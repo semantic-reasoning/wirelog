@@ -37,6 +37,44 @@ make_relation(int64_t value)
     return rel;
 }
 
+/* A real one-column payload at the cache boundary, including one spare row. */
+static col_rel_t *
+make_limit_result(void)
+{
+    uint32_t rows = (uint32_t)(COL_MAT_CACHE_LIMIT_BYTES / sizeof(int64_t));
+    col_rel_t *result = col_rel_new_auto("cache-boundary", 1);
+    bool denied = false;
+    if (!result || col_rel_reserve_capacity_admitted(result, rows + 1,
+        &denied)) {
+        col_rel_destroy(result);
+        return NULL;
+    }
+    memset(result->columns[0], 0, (size_t)rows * sizeof(int64_t));
+    result->nrows = rows;
+    return result;
+}
+
+static void
+test_oversize_result(void)
+{
+    tests_run++;
+    col_mat_cache_t cache = { 0 };
+    col_rel_t *left = make_relation(1), *right = make_relation(2);
+    col_rel_t *large = make_limit_result(), *warm = make_relation(3);
+    ASSERT_TRUE(left && right && large && warm, "boundary fixture");
+    ASSERT_TRUE(!col_mat_cache_insert(&cache, left, right, warm), "warm entry");
+    int64_t extra = 4;
+    ASSERT_TRUE(!col_rel_append_row(large, &extra), "one row over the limit");
+    ASSERT_TRUE(col_mat_cache_insert(&cache, left, right, large) == ENOSPC,
+        "oversize result stays caller-owned");
+    ASSERT_TRUE(cache.count == 1 && cache.entries[0].result == warm
+        && cache.total_bytes == sizeof(int64_t), "warm entry survives refusal");
+    col_rel_destroy(large);
+    col_mat_cache_clear(&cache);
+    col_rel_destroy(left);
+    col_rel_destroy(right);
+}
+
 static col_mat_cache_pin_t
 make_stale_pin(col_mat_cache_t *cache)
 {
@@ -884,6 +922,7 @@ main(void)
     test_all_pinned_insert_retains_callers_ownership();
     test_copy_survives_cache_eviction();
     test_snapshot_invalidates_same_shape_and_poisoned_generations();
+    test_oversize_result();
     test_join_signature_separates_operations();
     test_keyed_entries_match_only_their_signature();
     printf("materialization-cache lifetime: %d tests, %d failures\n",
