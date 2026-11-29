@@ -1503,3 +1503,10 @@ The seed and retired relations of input rule heads now preserve the full name.
 Source inspection follows the same seed name without building an index. Recursive and
 pipeline intersections, complete memory and work accounting, and hosted platform
 qualification remain open under #2371 and #2300.
+
+The compiler's four-operand recursive chain now has an exact branch oracle in
+both K-fusion and flat builds. Each branch selects one delta operand and marks
+its first two recursive JOINs for materialization. A single-worker session
+publishes each expected pair once before and after appending an edge. The test
+covers plan selection and snapshot contents. Cache reuse, bounded interruption
+and retraction on this route require separate runtime evidence.
