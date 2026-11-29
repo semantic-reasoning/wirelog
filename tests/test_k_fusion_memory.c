@@ -402,6 +402,102 @@ test_materialized_join_cache_survives_worker_reset(void)
     PASS();
 }
 
+static bool
+check_k4_ops(const wl_plan_op_t *ops, uint32_t count, uint32_t *operand)
+{
+    for (uint32_t i = 0; i < count; ++i) {
+        const wl_plan_op_t *op = &ops[i];
+        if (op->op == WL_PLAN_OP_K_FUSION) {
+            const wl_plan_op_k_fusion_t *meta = op->opaque_data;
+            if (!meta || meta->k != 4)
+                return false;
+            for (uint32_t b = 0; b < meta->k; ++b)
+                if (!check_k4_ops(meta->k_ops[b], meta->k_op_counts[b], operand)
+                    || *operand != (b + 1) * 4)
+                    return false;
+        } else if (op->op == WL_PLAN_OP_VARIABLE || op->op == WL_PLAN_OP_JOIN) {
+            uint32_t position = *operand % 4;
+            if ((position == 0) != (op->op == WL_PLAN_OP_VARIABLE)
+                || op->delta_mode != (position == *operand / 4
+                    ? WL_DELTA_FORCE_DELTA : WL_DELTA_FORCE_FULL)
+                || op->materialized != (position == 1 || position == 2))
+                return false;
+            ++*operand;
+        } else if (op->materialized || op->delta_mode != WL_DELTA_AUTO) {
+            return false;
+        }
+    }
+    return true;
+}
+
+struct path_rows {
+    unsigned pairs[9][9];
+    bool invalid;
+};
+
+static void
+collect_path(const char *relation, const int64_t *row, uint32_t ncols,
+    void *data)
+{
+    struct path_rows *rows = data;
+    if (strcmp(relation, "path") != 0)
+        return;
+    if (ncols != 2 || row[0] < 0 || row[0] >= 9 || row[1] < 0 || row[1] >= 9)
+        rows->invalid = true;
+    else
+        ++rows->pairs[row[0]][row[1]];
+}
+
+static void
+test_compiled_k4_chain(void)
+{
+    TEST("compiled K=4 JOIN hints and exact closure after append");
+    const char *src = ".decl path(x: int32, y: int32)\n"
+        "path(x,z) :- path(x,y), path(y,w), path(w,v), path(v,z).\n";
+    wirelog_error_t err;
+    wirelog_program_t *prog = wirelog_parse_string(src, &err);
+    wl_plan_t *plan = NULL;
+    wl_session_t *sess = NULL;
+    ASSERT(prog && !wl_plan_from_program(prog, &plan), "compile chain");
+    uint32_t operand = 0, fused = 0;
+    for (uint32_t s = 0; s < plan->stratum_count; ++s)
+        for (uint32_t r = 0; r < plan->strata[s].relation_count; ++r) {
+            const wl_plan_relation_t *rel = &plan->strata[s].relations[r];
+            for (uint32_t i = 0; i < rel->op_count; ++i)
+                if (rel->ops[i].op == WL_PLAN_OP_K_FUSION)
+                    ++fused;
+            ASSERT(check_k4_ops(rel->ops, rel->op_count, &operand),
+                "branch annotations");
+        }
+#if !defined(ENABLE_K_FUSION) || ENABLE_K_FUSION
+    ASSERT(fused == 1, "one fused branch group");
+#else
+    ASSERT(fused == 0, "flat branch sequence");
+#endif
+    ASSERT(operand == 16, "four recursive operands per branch");
+    ASSERT(!wl_session_create(wl_backend_columnar(), plan, 1, &sess),
+        "create session");
+    const int64_t edges[] = {0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8};
+    ASSERT(!wl_session_insert(sess, "path", edges, 7, 2), "seed chain");
+    for (int end = 7; end <= 8; ++end) {
+        struct path_rows rows = {0};
+        if (end == 8)
+            ASSERT(!wl_session_insert(sess, "path", edges + 14, 1, 2),
+                "append edge");
+        ASSERT(!wl_session_snapshot(sess, collect_path, &rows) && !rows.invalid,
+            "snapshot");
+        for (int x = 0; x < 9; ++x)
+            for (int y = 0; y < 9; ++y)
+                ASSERT(rows.pairs[x][y] == (unsigned)(y <= end && y > x &&
+                    (y-x)%3 == 1),
+                    "each reachable path of length 1 modulo 3 occurs exactly once");
+    }
+    wl_session_destroy(sess);
+    wl_plan_free(plan);
+    wirelog_program_free(prog);
+    PASS();
+}
+
 /* ================================================================
  * main
  * ================================================================ */
@@ -411,6 +507,7 @@ main(void)
 {
     printf("\n=== K-Fusion Memory Isolation Tests (Issue #196) ===\n\n");
 
+    test_compiled_k4_chain();
     test_k2_memory_opt_correctness();
     test_k4_matches_k2();
     test_k2_isolation_5node_chain();

@@ -2894,6 +2894,25 @@ wl_plan_test_expanded_count(uint32_t ops, uint32_t k, bool fused, uint32_t *out)
 }
 #endif
 
+/* count_delta_positions emits IDB positions in operator order. */
+static void
+wl_exec_plan_gen_annotate_delta(wl_plan_op_t *op, uint32_t index,
+    const uint32_t *positions, uint32_t k, uint32_t branch, uint32_t *next,
+    uint32_t *joins)
+{
+    op->delta_mode = WL_DELTA_AUTO;
+    if (*next == k || positions[*next] != index)
+        return;
+    op->delta_mode = *next ==
+        branch ? WL_DELTA_FORCE_DELTA : WL_DELTA_FORCE_FULL;
+    ++*next;
+    if (op->op == WL_PLAN_OP_JOIN) {
+        if (*joins < k - 2)
+            op->materialized = true;
+        ++*joins;
+    }
+}
+
 /* Only the non-K-Fusion build calls this: the multi-way expansion site
  * below selects it from the #else of its #if ENABLE_K_FUSION.  Compiling it
  * unconditionally leaves an unused static in every default build. */
@@ -2939,6 +2958,7 @@ expand_multiway_delta(const wl_plan_op_t *ops, uint32_t op_count,
     uint32_t wi = 0;
 
     for (uint32_t d = 0; d < k; d++) {
+        uint32_t next = 0, joins = 0;
         for (uint32_t i = 0; i < op_count; i++) {
             if (clone_plan_op(&ops[i], &new_ops[wi]) != 0) {
                 for (uint32_t j = 0; j < wi; j++)
@@ -2947,39 +2967,8 @@ expand_multiway_delta(const wl_plan_op_t *ops, uint32_t op_count,
                 return NULL;
             }
 
-            /* Set delta_mode: position d gets FORCE_DELTA, all other
-            * IDB positions get FORCE_FULL, non-IDB ops stay AUTO. */
-            bool is_delta_pos = false;
-            for (uint32_t p = 0; p < k; p++) {
-                if (delta_pos[p] == i) {
-                    new_ops[wi].delta_mode
-                        = (p == d) ? WL_DELTA_FORCE_DELTA : WL_DELTA_FORCE_FULL;
-                    is_delta_pos = true;
-                    break;
-                }
-            }
-            if (!is_delta_pos)
-                new_ops[wi].delta_mode = WL_DELTA_AUTO;
-
-            /* Materialization hint: mark the first K-2 JOIN operators
-             * (among all delta positions) as materializable. These represent
-             * the shared join prefix that the evaluator can cache and reuse
-             * across all K copies. */
-            if (is_delta_pos && new_ops[wi].op == WL_PLAN_OP_JOIN) {
-                /* Count how many JOINs appear before this one in delta_pos */
-                uint32_t join_idx = 0;
-                for (uint32_t p = 0; p < k; p++) {
-                    if (ops[delta_pos[p]].op == WL_PLAN_OP_JOIN) {
-                        if (delta_pos[p] == i)
-                            break;
-                        join_idx++;
-                    }
-                }
-                /* Materialize if this is one of the first K-2 JOINs */
-                if (join_idx < k - 2)
-                    new_ops[wi].materialized = true;
-            }
-
+            wl_exec_plan_gen_annotate_delta(&new_ops[wi], i, delta_pos, k, d,
+                &next, &joins);
             wi++;
         }
 
@@ -3173,6 +3162,7 @@ expand_multiway_k_fusion(const wl_plan_op_t *ops, uint32_t op_count,
         meta->k_ops[d] = seq;
         meta->k_op_counts[d] = width;
 
+        uint32_t next = 0, joins = 0;
         for (uint32_t i = 0; i < op_count; i++) {
             if (clone_plan_op(&ops[i], &seq[i]) != 0) {
                 /* free successfully cloned ops in this sequence */
@@ -3184,34 +3174,8 @@ expand_multiway_k_fusion(const wl_plan_op_t *ops, uint32_t op_count,
                 goto fail;
             }
 
-            /* Apply delta_mode: position d gets FORCE_DELTA,
-             * other IDB positions get FORCE_FULL, rest stay AUTO. */
-            bool is_delta_pos = false;
-            for (uint32_t p = 0; p < k; p++) {
-                if (delta_pos[p] == i) {
-                    seq[i].delta_mode
-                        = (p == d) ? WL_DELTA_FORCE_DELTA : WL_DELTA_FORCE_FULL;
-                    is_delta_pos = true;
-                    break;
-                }
-            }
-            if (!is_delta_pos)
-                seq[i].delta_mode = WL_DELTA_AUTO;
-
-            /* Materialization hint: first K-2 JOIN delta positions. */
-
-            if (is_delta_pos && seq[i].op == WL_PLAN_OP_JOIN) {
-                uint32_t join_idx = 0;
-                for (uint32_t p = 0; p < k; p++) {
-                    if (ops[delta_pos[p]].op == WL_PLAN_OP_JOIN) {
-                        if (delta_pos[p] == i)
-                            break;
-                        join_idx++;
-                    }
-                }
-                if (join_idx < k - 2)
-                    seq[i].materialized = true;
-            }
+            wl_exec_plan_gen_annotate_delta(&seq[i], i, delta_pos, k, d,
+                &next, &joins);
         }
         /* Append CONSOLIDATE so each worker produces sorted+deduped output.
          * This allows col_op_k_fusion to skip the post-completion qsort. */
