@@ -3604,3 +3604,57 @@ The qualified scope is the discovered finite reader release and reversible
 claim envelope. Registry and cutoff had zero public returns in these fixtures.
 Precommit cutoff, publication and postcommit delivery END, other legal hosts,
 and remaining Source/carry proofs remain open under #2299.
+
+## Original END after committed STRING publication
+
+On `a21d8708`, a real Original END at a public DIFF READY return left the
+columnar step at EAGAIN with committed relations already published. The
+columnar state getter classified the transaction as generically pending.
+Core had no active Original attempt and returned EIO. With the phase 15
+classification corrected, the replay reached the same mismatch at a phase 16
+STORAGE READY return.
+
+The getter now recognizes retained committed cleanup at these two phases
+before applying the generic retirement state. It checks the stale Original
+origin, canonical published EDB and head membership, a closed generation
+and the phase-specific cursor. The check is read-only and leaves cleanup,
+ownership, funding and Core retry behavior on their existing paths.
+
+| Heads | Observer | RETIRE returns / classes / endpoints | FINISH returns / classes / endpoints | DONE returns | Unavailable view |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 1 | 0 | 310 / 82 / 112 | 42 / 6 / 12 | 43 | 67 |
+| 1 | 1 | 310 / 82 / 112 | 447 / 286 / 332 | 43 | 67 |
+| 2 | 0 | 609 / 153 / 213 | 42 / 6 / 12 | 44 | 67 |
+| 2 | 1 | 609 / 153 / 213 | 487 / 326 / 372 | 44 | 67 |
+
+The audit counts every public EAGAIN after publication before selecting replay
+cuts. RETIRE and FINISH keep the first and last distinct endpoints in each
+copied state class. Each endpoint runs real Original END both alone and with a
+live successor. The tests check the published snapshots and signed events,
+the frozen Original report, protected operation refusals and actual private
+MAIN progress and reports when present. The successor consumes zero work.
+The ordinary ACK path and the reserved ticket with a live successor are checked
+separately. After completion a no-input poll checks that the committed batch
+is still delivered exactly once. The first FINISH endpoint in each fixture and
+outcome also deletes the inserted row and checks the negative batch against
+the raw reference.
+
+The unsharded ASan FINISH test with two heads and an observer took 114.92
+seconds in one passing run. Two unsharded GCC TSan RETIRE tests with two heads
+reached the 480-second limit. The test registry uses eight shards per fixture
+and phase, assigns endpoints by their index in the complete first/last union,
+and keeps both END outcomes together. The 120-second watchdog, TSan multiplier
+of four and 20,000-call drain guard are retained.
+
+Each of six non-LTO builds passed 64 replay and four audit registrations.
+The replay covered 2,756 END histories per build, including eight subsequent
+input cases. Native and ASan/UBSan ran with mbedTLS both disabled and enabled.
+GCC and Clang ran POSIX TSan. Native and ASan/UBSan also passed 67 adjacent and
+44 previous retirement registrations each on the same production runtime.
+
+The qualified scope covers the finite RETIRE and FINISH fixtures for the
+ordinary unary STRING mode. Original was inactive at the observed DONE and
+unavailable-view returns. Those returns are counted without attempting an END
+injection, and the unavailable view provides no resource classification.
+Precommit cutoff, further postcommit delivery qualification, other legal
+hosts and remaining Source/carry proofs remain open under #2299.
