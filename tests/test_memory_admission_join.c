@@ -5256,6 +5256,80 @@ out:
 }
 
 static void
+test_materialized_filtered_reuse(bool diff)
+{
+    static uint8_t predicate[] = {
+        WL_PLAN_EXPR_VAR, 4, 0, 'c', 'o', 'l', '1',
+        WL_PLAN_EXPR_CONST_INT, 150, 0, 0, 0, 0, 0, 0, 0, WL_PLAN_EXPR_CMP_GT
+    };
+    wl_plan_t plan = {0};
+    wl_session_t *session = NULL;
+    wl_session_options_t options;
+    wl_session_options_init(&options);
+    options.memory_governor = make_governor(64ull * 1024 * 1024);
+    col_rel_t *left = make_left(2, 2), *right = make_right(2, 1);
+    col_filt_cache_pin_t pin = {0};
+    eval_entry_t result = {0};
+    wl_plan_op_t op;
+    int (*run)(wl_col_session_t *, col_rel_t *, const wl_plan_op_t *,
+        eval_entry_t *) = diff ? run_diff_join : run_join;
+    TEST(
+        "filtered materialized JOIN preserves a pinned old image across same-count mutations");
+    MAT_CHECK(options.memory_governor && left && right);
+    MAT_CHECK(!wl_session_create_with_options(wl_backend_columnar(), &plan, 1,
+        &options, &session));
+    wl_col_session_t *s = COL_SESSION(session);
+    MAT_CHECK(!session_add_rel(s, right));
+    col_rel_t *source = right, *old_image = NULL;
+    right = NULL;
+    init_diff_keyed_op(&op);
+    op.right_filter_expr.data = predicate;
+    op.right_filter_expr.size = sizeof(predicate);
+    for (unsigned pass = 0; pass < 8; ++pass) {
+        if (pass == 2) {
+            bool unavailable = false;
+            MAT_CHECK(!wl_columnar_filter_apply_right_filter_cached_pin_checked(
+                    s, &op.right_filter_expr, "right", source, &pin, &old_image,
+                    &unavailable)
+                && old_image && !unavailable && old_image->nrows == 1);
+            MAT_CHECK(!col_rel_set(source, 1, 1, 99));
+        }
+        if (pass == 4) col_filt_cache_pin_release(&pin);
+        if (pass == 6) MAT_CHECK(!col_rel_set(source, 0, 1, 200));
+        uint64_t hits = s->mat_cache.hits;
+        MAT_CHECK(!run(s, left, &op, &result) && result.owned);
+        bool warm = pass == 1 || pass == 5 || pass == 7;
+        MAT_CHECK(s->mat_cache.hits == hits + warm &&
+            !s->mat_cache.active_pins);
+        bool nonempty = pass < 2 || pass >= 6;
+        MAT_CHECK(result.rel->ncols == 4 &&
+            result.rel->nrows == (unsigned)nonempty);
+        if (nonempty) {
+            int64_t key = pass < 2 ? 1 : 0;
+            for (uint32_t c = 0; c < 3; ++c)
+                MAT_CHECK(col_rel_get(result.rel, 0, c) == key);
+            MAT_CHECK(col_rel_get(result.rel, 0, 3) == (pass < 2 ? 1000 : 200));
+        }
+        if (pass == 2 || pass == 3)
+            MAT_CHECK(old_image->nrows == 1 && col_rel_get(old_image, 0,
+                1) == 1000);
+        col_rel_destroy(result.rel);
+        result = (eval_entry_t){0};
+    }
+    PASS();
+out:
+    col_filt_cache_pin_release(&pin);
+    if (result.owned && result.rel) col_rel_destroy(result.rel);
+    col_rel_destroy(left); col_rel_destroy(right);
+    if (session) wl_session_destroy(session);
+    if (options.memory_governor) {
+        if (reserved_for(options.memory_governor)) FAIL(
+                "filtered JOIN retained governor credit");
+        wl_columnar_memory_governor_ref_release(options.memory_governor);
+    }
+}
+
+static void
 test_materialized_product_shape(bool diff, uint32_t width)
 {
     wl_col_session_t *s = make_session(64ull * 1024 * 1024);
@@ -6089,6 +6163,7 @@ main(void)
     test_source_governed_anti_semi_outputs();
     test_cache_adoption_charges_once();
     for (unsigned diff = 0; diff < 2; ++diff) {
+        test_materialized_filtered_reuse(diff != 0);
         test_materialized_product_shape(diff != 0, 0);
         test_materialized_product_shape(diff != 0, 33);
     }
