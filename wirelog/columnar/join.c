@@ -236,6 +236,16 @@ wl_columnar_join_original_is_accounted(const col_rel_t *source,
            && source->retained_reservation.bytes >= needed;
 }
 
+/* A full cache can leave the completed result with the caller. Only take
+ * that shortcut for an owner that meets the original publication contract. */
+static bool
+wl_columnar_join_needs_cache_copy(wl_col_session_t *sess, col_rel_t *out)
+{
+    return wl_columnar_cache_result_fits(&sess->mat_cache, out)
+           || !wl_columnar_join_original_is_accounted(out,
+               wl_columnar_join_effective_governor(sess, out));
+}
+
 static int
 diff_txn_commit_after_push(eval_stack_t *stack,
     wl_columnar_arrangement_diff_txn_t *txn, col_mat_cache_t *cache,
@@ -3701,7 +3711,7 @@ wl_columnar_join_op(const wl_plan_op_t *op, eval_stack_t *stack,
      * inside this operation and avoids borrowed stack entries. */
     /* Owned filtered fallbacks are operation-local; see the ordinary path. */
     if (op->materialized && !sess->tdd_input_run && !projected_join &&
-        !right_filtered) {
+        !right_filtered && wl_columnar_join_needs_cache_copy(sess, out)) {
 #ifdef WL_PROFILE
         if (out->nrows == 0)
             sess->profile.join_empty_out++;
@@ -5559,7 +5569,8 @@ join_success:
     col_rel_t *publish = out;
     bool cached = false;
     int primary_rc = 0;
-    if (op->materialized && !projected_join && !right_filtered) {
+    if (op->materialized && !projected_join && !right_filtered
+        && wl_columnar_join_needs_cache_copy(sess, out)) {
         col_rel_t *copy = NULL;
         wl_columnar_memory_governor_ref_t *effective
             = wl_columnar_join_effective_governor(sess, out);

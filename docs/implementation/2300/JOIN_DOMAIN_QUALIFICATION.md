@@ -41,6 +41,22 @@ acceptance” below records that current boundary. Earlier increment description
 and numeric test counts are historical checkpoints: their “remaining ordinary”
 phrases are superseded by the completed17-row inventory, not new residual tasks.
 
+## Materialized result-cache admission under pressure
+
+The cache compares logical result cells with its 100 MiB payload limit before
+taking ownership. An oversized result stays with its caller. Pinned results
+retain their byte and slot charges, including while awaiting eviction. On a
+capacity miss the cache checks whether eligible LRU victims can actually make
+room before removing the first one. Releasing a pin permits a subsequent
+exact-limit insertion.
+
+Ordinary CROSS and raw differential keyed JOIN can publish an already-accounted
+result directly when every cache slot is pinned. The memory admission fixture
+checks all output tuples, observes zero stack-copy admissions and checks the
+released output credit. These cases cover direct materialized JOIN consumers.
+Compiler selection, recursive/pipeline intersections and whole-path accounting
+remain open under #2371.
+
 ## Materialized warm-result policy increment
 
 Two real result-cache defects are repaired in `wirelog/columnar/join.c`.

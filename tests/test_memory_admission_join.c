@@ -5613,6 +5613,28 @@ out:
     destroy_session(sess);
 }
 
+/* left(k=i%2,v=i) for i=0..3; right(k=j,r=1000*j) for j=0..1. */
+static bool
+pinned_cache_join_rows(const col_rel_t *result, bool keyed)
+{
+    if (!result || result->ncols != 4 || result->nrows != (keyed ? 4u : 8u))
+        return false;
+    for (int64_t i = 0; i < 4; ++i) {
+        for (int64_t j = 0; j < 2; ++j) {
+            unsigned matches = 0;
+            for (uint32_t row = 0; row < result->nrows; ++row)
+                if (col_rel_get(result, row, 0) == i % 2
+                    && col_rel_get(result, row, 1) == i
+                    && col_rel_get(result, row, 2) == j
+                    && col_rel_get(result, row, 3) == 1000 * j)
+                    ++matches;
+            if (matches != (unsigned)(!keyed || i % 2 == j))
+                return false;
+        }
+    }
+    return true;
+}
+
 static void
 test_materialized_cache_insert_failure_unwinds_both_results(void)
 {
@@ -5661,9 +5683,11 @@ test_materialized_cache_insert_failure_unwinds_both_results(void)
         FAIL("could not fill and pin every cache slot");
         goto out;
     }
+    arm_diff_peak(sess);
     init_cross_op(&op);
     if (run_join(sess, left, &op, &ordinary) != 0 || !ordinary.rel
-        || !ordinary.owned
+        || !pinned_cache_join_rows(ordinary.rel, false)
+        || diff_peak_copy_admissions != 0 || !ordinary.owned
         || ordinary.rel->memory_governor != sess->memory_governor
         || !admission_invariant(ordinary.rel)
         || sess->mat_cache.count != COL_MAT_CACHE_MAX
@@ -5682,7 +5706,9 @@ test_materialized_cache_insert_failure_unwinds_both_results(void)
 
     init_diff_keyed_op(&op);
     if (run_diff_join(sess, left, &op, &differential) != 0
-        || !differential.rel || !differential.owned
+        || !pinned_cache_join_rows(differential.rel, true)
+        || diff_peak_copy_admissions != 0 || !differential.rel ||
+        !differential.owned
         || differential.rel->memory_governor != sess->memory_governor
         || !admission_invariant(differential.rel)
         || sess->mat_cache.count != COL_MAT_CACHE_MAX
@@ -5709,6 +5735,7 @@ test_materialized_cache_insert_failure_unwinds_both_results(void)
     }
     PASS();
 out:
+    diff_peak_sess = NULL;
     if (ordinary.owned && ordinary.rel)
         col_rel_destroy(ordinary.rel);
     if (differential.owned && differential.rel)

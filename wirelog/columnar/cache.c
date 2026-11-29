@@ -487,6 +487,32 @@ col_mat_cache_insert_pin(col_mat_cache_t *cache, const col_rel_t *left,
     return col_mat_cache_insert_pin_keyed(cache, left, right, 0, result, pin);
 }
 
+/* Check capacity before taking ownership or evicting any result. Deferred
+ * entries still occupy their slot and bytes until their last pin is released. */
+bool
+wl_columnar_cache_result_fits(const col_mat_cache_t *cache,
+    const col_rel_t *result)
+{
+    uint64_t cells = (uint64_t)result->nrows * result->ncols;
+    if (cells > COL_MAT_CACHE_LIMIT_BYTES / sizeof(int64_t))
+        return false;
+    size_t remaining = COL_MAT_CACHE_LIMIT_BYTES - (size_t)cells *
+        sizeof(int64_t);
+    if (cache->count < COL_MAT_CACHE_MAX && cache->total_bytes <= remaining)
+        return true;
+
+    size_t retained = cache->total_bytes;
+    for (uint32_t i = 0; i < cache->count; ++i) {
+        const col_mat_entry_t *entry = &cache->entries[i];
+        if (entry->pin_count || entry->eviction_deferred || !entry->result)
+            continue;
+        retained -= entry->mem_bytes;
+        if (retained <= remaining)
+            return true;
+    }
+    return false;
+}
+
 int
 col_mat_cache_insert_pin_keyed(col_mat_cache_t *cache, const col_rel_t *left,
     const col_rel_t *right, uint64_t op_signature, col_rel_t *result,
@@ -507,12 +533,10 @@ col_mat_cache_insert_pin_keyed(col_mat_cache_t *cache, const col_rel_t *left,
             && cache->entries[i].result == result)
             return EEXIST;
     }
-    /* Compare cell counts before multiplying by sizeof(int64_t), including
-     * on 32-bit hosts. An oversize result cannot fit even in an empty cache. */
-    uint64_t cells = (uint64_t)result->nrows * result->ncols;
-    if (cells > COL_MAT_CACHE_LIMIT_BYTES / sizeof(int64_t))
+    if (!wl_columnar_cache_result_fits(cache, result))
         return ENOSPC;
-    size_t result_bytes = (size_t)cells * sizeof(int64_t);
+    size_t result_bytes = (size_t)result->nrows * result->ncols *
+        sizeof(int64_t);
     size_t remaining = COL_MAT_CACHE_LIMIT_BYTES - result_bytes;
 
     while (cache->total_bytes > remaining) {

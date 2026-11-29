@@ -69,7 +69,21 @@ test_oversize_result(void)
         "oversize result stays caller-owned");
     ASSERT_TRUE(cache.count == 1 && cache.entries[0].result == warm
         && cache.total_bytes == sizeof(int64_t), "warm entry survives refusal");
-    col_rel_destroy(large);
+    /* The exact-limit result fits only after the live pin is released. */
+    --large->nrows;
+    col_rel_t *pinned = make_relation(5);
+    col_mat_cache_pin_t pin = { 0 };
+    ASSERT_TRUE(pinned && !col_mat_cache_insert_pin(&cache, left, right,
+        pinned, &pin), "pin another entry");
+    ASSERT_TRUE(col_mat_cache_insert(&cache, left, right, large) == ENOSPC
+        && cache.count == 2 && cache.entries[0].result == warm
+        && cache.total_bytes == 2 * sizeof(int64_t),
+        "unattainable admission must preserve the evictable warm entry");
+    col_mat_cache_pin_release(&pin);
+    ASSERT_TRUE(!col_mat_cache_insert(&cache, left, right, large)
+        && cache.count == 1 && cache.entries[0].result == large
+        && cache.total_bytes == COL_MAT_CACHE_LIMIT_BYTES,
+        "exact limit succeeds after releasing the pin");
     col_mat_cache_clear(&cache);
     col_rel_destroy(left);
     col_rel_destroy(right);

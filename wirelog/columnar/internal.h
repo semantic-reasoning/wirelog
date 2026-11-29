@@ -6115,6 +6115,10 @@ col_mat_cache_join_signature(const wl_plan_op_t *op, bool diff_path);
 int
 col_mat_cache_insert_keyed(col_mat_cache_t *cache, const col_rel_t *left,
     const col_rel_t *right, uint64_t op_signature, col_rel_t *result);
+bool
+wl_columnar_cache_result_fits(const col_mat_cache_t *cache,
+    const col_rel_t *result);
+
 int
 col_mat_cache_insert_pin_keyed(col_mat_cache_t *cache, const col_rel_t *left,
     const col_rel_t *right, uint64_t op_signature, col_rel_t *result,
