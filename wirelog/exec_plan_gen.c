@@ -2871,6 +2871,29 @@ fail:
     return -1;
 }
 
+/* Each branch appends one operator. A flat plan holds all branches and
+ * one final CONSOLIDATE, while fused branches are allocated separately. */
+static bool
+wl_exec_plan_gen_expanded_count(uint32_t ops, uint32_t branches, bool fused,
+    uint32_t *out)
+{
+    uint64_t width = (uint64_t)ops + 1;
+    uint64_t count = fused ? width : width * branches + 1;
+    if (count > UINT32_MAX || count > SIZE_MAX / sizeof(wl_plan_op_t))
+        return false;
+    *out = (uint32_t)count;
+    return true;
+}
+
+#ifdef WIRELOG_TEST_DELTA_LINEARITY
+bool wl_plan_test_expanded_count(uint32_t, uint32_t, bool, uint32_t *);
+bool
+wl_plan_test_expanded_count(uint32_t ops, uint32_t k, bool fused, uint32_t *out)
+{
+    return wl_exec_plan_gen_expanded_count(ops, k, fused, out);
+}
+#endif
+
 /* Only the non-K-Fusion build calls this: the multi-way expansion site
  * below selects it from the #else of its #if ENABLE_K_FUSION.  Compiling it
  * unconditionally leaves an unused static in every default build. */
@@ -2906,7 +2929,9 @@ expand_multiway_delta(const wl_plan_op_t *ops, uint32_t op_count,
 
     /* Total ops: K copies of original + K CONCATs + 1 CONSOLIDATE
      * (each copy followed by a CONCAT, then CONSOLIDATE at the end) */
-    uint32_t total = k * op_count + k + 1;
+    uint32_t total;
+    if (!wl_exec_plan_gen_expanded_count(op_count, k, false, &total))
+        return NULL;
     wl_plan_op_t *new_ops = (wl_plan_op_t *)calloc(total, sizeof(wl_plan_op_t));
     if (!new_ops)
         return NULL;
@@ -3111,6 +3136,9 @@ expand_multiway_k_fusion(const wl_plan_op_t *ops, uint32_t op_count,
             return NULL;
     }
 
+    uint32_t width;
+    if (!wl_exec_plan_gen_expanded_count(op_count, k, true, &width))
+        return NULL;
     wl_plan_op_t *result = (wl_plan_op_t *)calloc(1, sizeof(wl_plan_op_t));
     if (!result)
         return NULL;
@@ -3138,12 +3166,12 @@ expand_multiway_k_fusion(const wl_plan_op_t *ops, uint32_t op_count,
         * so each worker produces sorted+deduped output, enabling the
         * K-fusion merge to skip an expensive post-completion qsort. */
         wl_plan_op_t *seq
-            = (wl_plan_op_t *)calloc(op_count + 1, sizeof(wl_plan_op_t));
+            = (wl_plan_op_t *)calloc(width, sizeof(wl_plan_op_t));
         if (!seq)
             goto fail;
 
         meta->k_ops[d] = seq;
-        meta->k_op_counts[d] = op_count + 1;
+        meta->k_op_counts[d] = width;
 
         for (uint32_t i = 0; i < op_count; i++) {
             if (clone_plan_op(&ops[i], &seq[i]) != 0) {
@@ -3360,7 +3388,7 @@ rewrite_multiway_delta(wl_plan_t *plan)
                 continue;
 
             uint32_t *dpos
-                = (uint32_t *)malloc(rel->op_count * sizeof(uint32_t));
+                = (uint32_t *)calloc(rel->op_count, sizeof(uint32_t));
             if (!dpos)
                 continue;
             uint32_t k = count_delta_positions(

@@ -24,6 +24,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+bool wl_plan_test_expanded_count(uint32_t, uint32_t, bool, uint32_t *);
 char *wl_test_make_delta_name(const char *name);
 bool wl_plan_test_delta_alternatives_linear(const wl_plan_op_t *, uint32_t,
     const uint32_t *, uint32_t);
@@ -856,6 +857,22 @@ test_join_project_fusion_keeps_computed_map(void)
 
     wl_plan_free(plan);
     wirelog_program_free(prog);
+    PASS();
+}
+
+static void
+test_multiway_expanded_count(void)
+{
+    TEST("recursive expansion bounds for flat and fused layouts");
+    uint32_t count = 99;
+    ASSERT(!wl_plan_test_expanded_count(65536, 65536, false, &count)
+        && count == 99, "flat branch product exceeds the plan count");
+    ASSERT(!wl_plan_test_expanded_count(UINT32_MAX, 2, true, &count)
+        && count == 99, "fused branch terminator exceeds the plan count");
+    ASSERT(wl_plan_test_expanded_count(65536, 65536, true, &count)
+        && count == 65537, "fused arrays have independent counts");
+    ASSERT(wl_plan_test_expanded_count(7, 4, false, &count)
+        && count == 33, "four copies with CONCAT and final CONSOLIDATE");
     PASS();
 }
 
@@ -2252,6 +2269,7 @@ main(void)
     test_tc_end_to_end();
     test_join_project_fusion_plan_shape();
     test_join_project_fusion_keeps_computed_map();
+    test_multiway_expanded_count();
     test_linear_union_degree();
     test_default_linear_union_plan();
     test_k_fusion_sequences_fuse_join_project();
