@@ -93,7 +93,7 @@ a prerequisite for this operator issue.
 | X.V | Accepted empty/nullary/wide/typed/owned/borrowed/segmented and metadata representations | Existing scalar/source/row/copy components and direct cases; ordinary left/right/both INLINE public histories, typed physical lanes, signed changes and held-reader stops; configured no-tail INLINE numeric cap and malformed/SIDE/unknown descriptor controls; typed INLINE-EDB inputs to scalar recursive preserved bodies, without compound recursive-head qualification; typed INLINE LEFT consumption of actual persistent scalar-RHS indexes with private comparison and fault recovery; new cycles retain typed zero-row scalar/INLINE descriptors/maps and actual source readers | Explicit remaining other-operator/pipeline/recursive representation intersections and containing bounds; ordinary local J07/J08 completed in the linked inventory | OPEN |
 | L.ROW | Actual RUNNING output append and displaced/partial storage | Merged quiet owned-row debt component | Authentic RUNNING adapter, real production consumers, footer refusal and exact retained debt | OPEN |
 | L.END | Batch/source/output/input FINISH and registered native cleanup | Merged finite components; canonical recovery; actual nonstream retained BEGIN/finite scalar END and33 new public recovery histories; all seven controlled owners clear the scalar retirement receipt in funded 64-byte chunks | Sourced per-action inventories for the join batch abort, join host and LFTJ attempt chunk actions; finish stream source adapters, RUNNING ROW/batch and generic FINISH; qualify containing source/carry and all accepted intersections | OPEN |
-| L.PARENT | Observer/transaction/frame/child acquisition and terminal or WORK handoff | Canonical owners and observed recovery; actual abort-observer BUILD/PREPARE/READY reader barrier, finite resource actions and durable ACK; phased private-financier FINISH/detach/release/consume; canonical terminal receipt retains array/header disposal, moved header credit and real controller close after header free; early producer disposition covers every header-zero packet and each allocation/initialization stage; 1,117 public histories cover Original turnover, live successor0, real peer CAS loss, refused close phases, WORK retention and future signed events; retained real Normal generations survive permanent global identity exhaustion; 74 constructor histories and two isolated exhaustion cases cover real creation failure, turnover and before/after BANK refusal; bootstrap receipts settle before header disposal; 20 Snapshot finish histories preserve actual BANK versus OUTER observation/ownership rejection, one reset, retained committed-DONE Tx and the sole Original FINISH; permanent bootstrap BANK stops settle through real MAIN and maintenance outer financial/observation owners, with report stability paired within each actual action; seven actual MAIN-only prior-Snapshot CLOSE histories preserve Original/report/id0 and private funding IDs across real parked before/after refusal and healthy retry, and explicitly reject an unproduced maintenance owner; isolated retained-generation overflow preserves its selected result; financial FINISH commit and matching report observation advance separately before a refusing footer; stable role recipes bind before private births; grouped preparation observes the actual saved BANK generation; 20 real initializer histories cover fresh/reset/Snapshot/CLOSE refusal and pending admission, plus five inactive/id0 failed-retry reset histories; pre-commit non-publication by the abort-observer scenarios of `test_evaluation_observer_resources.c` (unchanged head and input, no callbacks); actual-parent MAIN_DIFF retirement and committed-observer REGISTER/BEGIN/OBSERVE/STEP/FINISH/ACK/RELEASE histories with one-short refusals, a post-action cancel and healthy retry, whose action sequences, reference-session events, settled ledger and Original report equal the healthy history's; recursive MERGE_ACK histories with refusals at fixed positions and a post-action cancel (normal cleanup) or a refused acknowledgement after a WORK stop (abort cleanup); every effective MERGE_ACK action spends 256, the normal-cleanup effective count equals the healthy history's, the abort cleanup proceeds after exactly one refusal, and published paths, the stop result and no cleanup residue are checked; the same MAIN_DIFF, MERGE_ACK (normal and abort cleanup) and committed-observer histories with a cancel latched by the test on the private MAIN grant after its rebegin and before the action's first charge, each stopping CANCELLED with nothing spent and the whole grant left before a healthy retry; every acknowledged merge takes the MERGE_ACK action count derived from its layout, abort cleanup acknowledges exactly one whole merge from its BEGIN, and the refused and cancelled MERGE_ACK histories settle the ledger and Original report as their baselines do; the committed-observer resources after the final release equal their pre-epoch state; in the abort-observer histories of `test_evaluation_observer_resources.c` that have observer MAIN grants the abort observer is RELEASEd exactly once and effectively (the others RELEASE nothing), with no build or prepare object held, and after the later healthy epochs the observer resources equal their state before the stopped epoch; a prepared CLOSE of a retained READY retry (the staging-native fixture) registers and releases its own reason-7 observer once on its reused grant, each paying the observer MAIN fee, with no build or prepare object held at RELEASE, and CLOSEs of completed owners run no MAIN action on a reused grant | Private-object owner stop histories, and round owners other than the recursive merge acknowledgement; an Original or user cancellation reaching MAIN actions (the pre-action cancels are test-latched on the private grant); error and pending-denial metadata through disposal (an error-ready owner's CLOSE was observed locally not to reach the prepared route; no test asserts it); the prepared-close observer resources after the session's final release, and source/index baselines; qualify complete producer/registration/bootstrap/ACK/caller/native/source/carry intervals | OPEN |
+| L.PARENT | Observer/transaction/frame/child acquisition and terminal or WORK handoff | Canonical owners and observed recovery; actual abort-observer BUILD/PREPARE/READY reader barrier, finite resource actions and durable ACK; phased private-financier FINISH/detach/release/consume; canonical terminal receipt retains array/header disposal, moved header credit and real controller close after header free; early producer disposition covers every header-zero packet and each allocation/initialization stage; 1,117 public histories cover Original turnover, live successor0, real peer CAS loss, refused close phases, WORK retention and future signed events; retained real Normal generations survive permanent global identity exhaustion; 74 constructor histories and two isolated exhaustion cases cover real creation failure, turnover and before/after BANK refusal; bootstrap receipts settle before header disposal; 20 Snapshot finish histories preserve actual BANK versus OUTER observation/ownership rejection, one reset, retained committed-DONE Tx and the sole Original FINISH; permanent bootstrap BANK stops settle through real MAIN and maintenance outer financial/observation owners, with report stability paired within each actual action; seven actual MAIN-only prior-Snapshot CLOSE histories preserve Original/report/id0 and private funding IDs across real parked before/after refusal and healthy retry, and explicitly reject an unproduced maintenance owner; isolated retained-generation overflow preserves its selected result; financial FINISH commit and matching report observation advance separately before a refusing footer; stable role recipes bind before private births; grouped preparation observes the actual saved BANK generation; 20 real initializer histories cover fresh/reset/Snapshot/CLOSE refusal and pending admission, plus five inactive/id0 failed-retry reset histories; pre-commit non-publication by the abort-observer scenarios of `test_evaluation_observer_resources.c` (unchanged head and input, no callbacks); actual-parent MAIN_DIFF retirement and committed-observer REGISTER/BEGIN/OBSERVE/STEP/FINISH/ACK/RELEASE histories with one-short refusals, a post-action cancel and healthy retry, whose action sequences, reference-session events, settled ledger and Original report equal the healthy history's; recursive MERGE_ACK histories with refusals at fixed positions and a post-action cancel (normal cleanup) or a refused acknowledgement after a WORK stop (abort cleanup); every effective MERGE_ACK action spends 256, the normal-cleanup effective count equals the healthy history's, the abort cleanup proceeds after exactly one refusal, and published paths, the stop result and no cleanup residue are checked; the same MAIN_DIFF, MERGE_ACK (normal and abort cleanup) and committed-observer histories with a cancel latched by the test on the private MAIN grant after its rebegin and before the action's first charge, each stopping CANCELLED with nothing spent and the whole grant left before a healthy retry; every acknowledged merge takes the MERGE_ACK action count derived from its layout, abort cleanup acknowledges exactly one whole merge from its BEGIN, and the refused and cancelled MERGE_ACK histories settle the ledger and Original report as their baselines do; the committed-observer resources after the final release equal their pre-epoch state; in the abort-observer histories of `test_evaluation_observer_resources.c` that have observer MAIN grants the abort observer is RELEASEd exactly once and effectively (the others RELEASE nothing), with no build or prepare object held, and after the later healthy epochs the observer resources equal their state before the stopped epoch; a prepared CLOSE of a retained READY retry (the staging-native fixture) registers and releases its own reason-7 observer once on its reused grant, each paying the observer MAIN fee, with no build or prepare object held at RELEASE, and CLOSEs of completed owners run no MAIN action on a reused grant; a CLOSE takes prepared custody exactly once on each staging-native trial that retains its retry, never on the others, and is financial only exactly when its observer is not READY (stage 0); no CLOSE of the observer error-metadata fixture takes prepared custody, and the never-retried error-ready owner holds no session observer, which custody requires; at the destroy seal (after destroy-prepare and the control transfer, before the backend frees the session) of both fixtures' CLOSEs the observer-resource snapshot equals the one taken at session creation and no relation Source or descriptor gate, Source lease, deferred relation, retained evaluator entry, differential arrangement or replacement transaction remains; the staging-native Original report is unchanged on entry to every MAIN action that CLOSE runs on its reused grant, on exit from its observer REGISTER and RELEASE actions, and after every CLOSE | Private-object owner stop histories, and round owners other than the recursive merge acknowledgement; an Original or user cancellation reaching MAIN actions (the pre-action cancels are test-latched on the private grant); error and pending-denial metadata through disposal, including an error-ready owner on the prepared-close route; resources beyond the destroy seal (after the free only the governor's zero reservation is checked), index baselines, Source-term seal checks shown to fail, and the abort-observer fixture's seal; qualify complete producer/registration/bootstrap/ACK/caller/native/source/carry intervals | OPEN |
 | S.FIN | Actual Source/financial protocols reached by the enabled operator domains and their new owners | Canonical class/backend-token role policies, issued binder and financial offers; bound Snapshot outer observation/guard/constructor/financier/local-finish producers; prepared checked CLOSE retains slot/ownership before BANK retirement and atomic Original seal, with real cancellation, both seal orders and last-reference tests; GCC/ASan/POSIX focused recovery suites | Whole actual issuer/receipt/provenance graph, ordinary STEP observation schedule, FIRST/CLOSE/publication/FINISH/refusal four-platform intervals and simultaneous Native/Source carry remain unqualified | OPEN |
 | A.FINAL | Activated complete production coverage and platform validation | Existing reviewed numeric probe commits | All rows complete, no disabled-only integration, current-main rebase, independent final gates and actual CI including MSVC | OPEN |
 
@@ -337,6 +337,90 @@ It does not complete #2368, L.PARENT or L.END. Still open within #2368:
   error-ready owner on the prepared-close route;
 - prepared-close observer resources after the session's final release,
   and source/index baselines;
+- the sourced inventories above;
+- whole caller/registration/ACK bounds.
+
+The fourth #2368 bundle (Refs #2368 only) delivers:
+
+- a test-only hook, `wl_columnar_session_test_prepared_close_entered`,
+  that `wl_columnar_session_close_drive` calls once when CLOSE first takes
+  custody of a retained prepared retry, with the custodian's financial-only
+  mode. It grants no permission; there is still no direct view of the
+  retention latch itself. In the staging-native fixture the hook is
+  installed from session creation: no custody is taken before the final
+  CLOSE, the CLOSE takes it exactly once on even trials (which retain
+  their retry), including the four close-fault passes whose refused turns
+  keep the custodian, and never on odd trials (which complete a healthy
+  retry). It is financial only exactly for stage 0, whose observer is not
+  READY. No CLOSE of the observer error-metadata fixture takes custody;
+- for the never-retried error-ready owner, an assertion that it holds no
+  session observer before its CLOSE. The custody predicate
+  (`wl_columnar_session_prepared_retry_custody`, also evaluated by
+  `close_drive`) requires one, so this CLOSE takes no prepared custody.
+  A local diagnostic, since removed, showed the step also published when
+  custody was evaluated; that second failing term is observed only;
+- a destroy-seal snapshot on the CLOSEs of both fixtures, through the
+  existing `wl_session_test_after_destroy_seal` hook. It runs after
+  destroy-prepare, the Source-bank destroy and the control transfer have
+  succeeded and before the backend frees the session. Every step after it
+  commits the destroy or is fatal, so it runs exactly once, as the test
+  asserts. There the observer-resource snapshot equals the one taken at
+  session creation, which is by construction the all-zero resting state
+  (an all-zero observer resource view, no observer, build or prepare
+  object, no reserved bytes, an empty retirement metadata token, no
+  retirement governor and a clear GC flag); the test asserts only the
+  equality. No relation Source or descriptor gate is held, and no Source
+  lease, deferred relation, retained evaluator entry, differential
+  arrangement or replacement transaction remains. A witness asserts that some staging CLOSE starts with a relation
+  gate held; locally that is trial 6 (stage 0) in every pass;
+- the staging-native Original report through every prepared CLOSE. The
+  report read just before CLOSE carries the actual result of the
+  Original's last step, and its attempt id has advanced whenever a retry
+  ran. It is compared on entry to every MAIN action CLOSE runs on its
+  reused grant and on exit from its observer REGISTER and RELEASE actions,
+  and after CLOSE the whole report equals it on every trial, WORK value
+  and close-fault pass. The route is funded by its
+  private terminal financier, not the Original.
+
+Limits of this bundle:
+
+- the in-action report comparison has content only on even trials with a
+  nonzero stage (trials 0, 2 and 4), where 89 reused-grant actions ran per
+  CLOSE locally. A financial-only CLOSE only settles its financial
+  custody, and the MAIN action entry points refuse while it is live;
+  trial 6 ran no reused-grant action locally, and odd trials take no
+  custody. Elsewhere only the after-CLOSE
+  equality applies;
+- the seal is the last point at which the session can be observed; the
+  memory after the free is covered only by the governor's zero reservation;
+- the Source terms of the seal check are postcondition checks. In a local
+  mutation (not committed), leaving the observer's reserved bytes unreset
+  in the observer discard failed the new seal comparison in the
+  staging-native fixture, on trials where an observer existed. Skipping
+  the Source lease release in destroy-prepare failed no check: the gate
+  held at trial 6 is released earlier in destroy-prepare, by its
+  controlled-step drain (apparently the successor input reader's release;
+  observed locally, not asserted), not by its Source-lease release. No
+  known change leaves a gate, lease, deferred relation, retained entry,
+  arrangement or transaction set while the destroy still commits, and the
+  lease, deferred, retained, arrangement and transaction terms have no
+  witness at these call sites;
+- index baselines are not checked: neither fixture has a join, and
+  persistent indexes are freed after the seal;
+- error and pending-denial metadata through disposal remain open. The
+  error-ready owner does not reach the prepared route, and no fixture
+  combines a governor denial with a prepared CLOSE (trial 6's prepare
+  ENOMEM is test-injected, not a governor denial).
+
+It does not complete #2368, L.PARENT or L.END. Still open within #2368:
+
+- private-object owner stop histories, and round owners other than the
+  recursive merge acknowledgement;
+- an Original or user cancellation reaching MAIN actions;
+- error and pending-denial metadata through disposal, including an
+  error-ready owner on the prepared-close route;
+- index baselines, and Source-term seal checks shown to fail;
+- the abort-observer fixture's destroy seal;
 - the sourced inventories above;
 - whole caller/registration/ACK bounds.
 
