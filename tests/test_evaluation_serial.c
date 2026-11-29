@@ -18475,6 +18475,8 @@ test_staging_native_pending_admission(void)
                 &report) && report.result == expected
                 && !report.cleanup_status && cleanup == (trial == 3 ? EINVAL
                     : trial == 0 ? WL_EVALUATION_CONTROL_WORK_LIMIT : 0));
+            /* The result of the Original's last step before CLOSE. */
+            int last_result = report.result;
             if (work) {
                 /* Existing WORK_LIMIT logical retry admission remains closed.
                  * The native owner ends it through a genuine canceled retry. */
@@ -18484,8 +18486,8 @@ test_staging_native_pending_admission(void)
                 CHECK(!wl_evaluation_control_reset(control) &&
                     !wl_evaluation_control_configure(control, 0));
                 wl_evaluation_control_request_cancel(control);
-                CHECK(observed_multi_step(session) ==
-                    WL_EVALUATION_CONTROL_CANCELLED);
+                last_result = observed_multi_step(session);
+                CHECK(last_result == WL_EVALUATION_CONTROL_CANCELLED);
             }
             if (trial & 1u) {
                 CHECK(!wl_evaluation_control_reset(control) &&
@@ -18496,6 +18498,7 @@ test_staging_native_pending_admission(void)
                         "staging healthy retry: trial=%u work=%u rc=%d events=%u\n",
                         trial, work, retry_result, events->count);
                 CHECK(!retry_result && events->count == 4);
+                last_result = retry_result;
                 const col_rel_t *out =
                     session_find_rel((wl_col_session_t *)session, "output");
                 CHECK(out && out->nrows == 2 && out->columns[0][0] == 1 &&
@@ -18512,10 +18515,20 @@ test_staging_native_pending_admission(void)
              * a stopped attempt is retried and changes nothing. Odd trials
              * complete a healthy retry, so no retry is retained to close, and
              * stage 0 fails preparation, so the observer is not READY and
-             * CLOSE is financial only. Neither runs the observer route. */
+             * CLOSE is financial only. Neither runs the observer route.
+             * The prepared route is funded by its private terminal financier
+             * on its reused grant, never by the Original, so the Original's
+             * report is unchanged inside every action on the reused grant
+             * (these run only on even trials with a staged action) and after
+             * every CLOSE. */
+            wl_evaluation_control_report_t before_close;
+            CHECK(!wl_evaluation_control_report(control, &before_close)
+                && before_close.result == last_result);
+            if (work || (trial & 1u))
+                CHECK(before_close.attempt_id > report.attempt_id);
             observer_close_probe_t close_probe = {
                 .session = (const wl_col_session_t *)session,
-                .control = control
+                .control = control, .expected = &before_close
             };
             CHECK(!entry.entered);
             /* Some CLOSE starts with a relation gate still held, so the
@@ -18541,7 +18554,8 @@ test_staging_native_pending_admission(void)
                 && close_probe.releases == prepared);
             wl_columnar_eval_delta_test_close_validation_checkpoint = NULL;
             wl_evaluation_control_report_t after;
-            CHECK(!wl_evaluation_control_report(control, &after));
+            CHECK(!wl_evaluation_control_report(control, &after)
+                && wl_test_completed_step_report_equal(&after, &before_close));
             if (!work &&
                 !(trial & 1u)) CHECK(after.attempt_id == report.attempt_id
                     && after.consumed == report.consumed &&
