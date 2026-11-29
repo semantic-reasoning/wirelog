@@ -1510,3 +1510,31 @@ its first two recursive JOINs for materialization. A single-worker session
 publishes each expected pair once before and after appending an edge. The test
 covers plan selection and snapshot contents. Cache reuse, bounded interruption
 and retraction on this route require separate runtime evidence.
+
+### Recursive recovery and cold/warm output policy
+
+The compiler-selected K=4 single-worker chain now exercises observed STEP and
+plain SNAPSHOT. During an append and a removal, a checkpoint after positive
+JOIN probe progress injects WORK_LIMIT and CANCEL respectively. Each attempt
+reports the stop, preserves the previously published relation and delivers zero
+callbacks. Retrying the pending input produces the independently specified
+chain closure. The observed route checks the sign and uniqueness of each change
+and repeats each operation without further input.
+
+Two-worker ordinary product and differential keyed materialized JOINs previously
+returned 16 rows on a cold miss with three rows of shared allowance left.
+Both now use the existing per-row output accounting when a shared counter is
+installed. Cold and warm refusals consume exactly three rows and preserve the
+cache and pin contracts. With the shared policy removed, retries return all
+16 distinct pairs and report peak 16.
+
+Direct ordinary and differential consumers also verify cold/warm zero-column
+multiplicity, 33-column payloads, empty-to-populated transitions and same-count
+mutation. A filtered result held by an external pin stays readable across two
+all-rejected JOINs. After release, the rebuilt empty image can be cached and a
+later accepted value replaces it. These direct cache observations and the
+compiled recursive recovery observations have distinct test entry points.
+
+Still open are operator-specific pipeline RUNNING/consume/ACK/FINISH and
+signed frontier intersections, remaining representation/predicate combinations,
+and reached lifecycle and whole-path accounting integration with #2367–#2370.
