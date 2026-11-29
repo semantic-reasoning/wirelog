@@ -8673,6 +8673,49 @@ observer_metadata_validation_run(observer_metadata_validation_t *p)
     return EAGAIN;
 }
 
+/* The session's observer and Source resources at the destroy seal: after
+ * destroy-prepare and the control transfer succeeded, before the backend
+ * frees the session. */
+typedef struct {
+    const wl_session_t *session;
+    observer_resource_baseline_t fresh, at_seal;
+    unsigned seals;
+    bool sources_idle;
+} final_release_probe_t;
+
+static final_release_probe_t *final_release_probe;
+
+static void
+final_release_after_seal(wl_session_t *session)
+{
+    final_release_probe_t *p = final_release_probe;
+    if (!p || session != p->session) return;
+    ++p->seals;
+    const wl_col_session_t *cs = (const wl_col_session_t *)session;
+    CHECK(!observer_resource_baseline(cs, &p->at_seal));
+    p->sources_idle = session_source_resources_idle(cs);
+}
+
+static void
+final_release_probe_install(final_release_probe_t *p)
+{
+    CHECK(!final_release_probe && !wl_session_test_after_destroy_seal);
+    final_release_probe = p;
+    wl_session_test_after_destroy_seal = final_release_after_seal;
+}
+
+/* The seal runs only on the path that commits the destroy, so exactly once;
+ * every observer field is back at its creation value. */
+static void
+final_release_probe_remove(const final_release_probe_t *p)
+{
+    CHECK(final_release_probe == p);
+    wl_session_test_after_destroy_seal = NULL;
+    final_release_probe = NULL;
+    CHECK(p->seals == 1u && p->sources_idle
+        && !memcmp(&p->fresh, &p->at_seal, sizeof(p->fresh)));
+}
+
 /* Counts the custodies a CLOSE takes of a retained prepared retry. There is
  * no direct view of the retention latch: close_drive takes its custodian once,
  * when CLOSE first drains a retained retry, and keeps it across refused turns. */
@@ -8719,6 +8762,7 @@ typedef struct {
     controlled_observer_capture_t capture;
     observer_metadata_validation_t probe;
     prepared_close_entry_t entry;
+    final_release_probe_t release;
 } observer_metadata_fixture_t;
 
 static void
@@ -8749,6 +8793,9 @@ observer_metadata_fixture_create(observer_metadata_fixture_t *f,
         &options, &f->session));
     f->entry.session = (const wl_col_session_t *)f->session;
     prepared_close_entry_install(&f->entry);
+    f->release.session = f->session;
+    CHECK(!observer_resource_baseline((const wl_col_session_t *)f->session,
+        &f->release.fresh));
     CHECK(!wl_session_insert(f->session, "input", rows, 4, 1));
     f->capture.control = f->control;
     f->capture.cancel_on_first = true;
@@ -8934,6 +8981,7 @@ observer_metadata_fixture_close(observer_metadata_fixture_t *f,
         .control = f->control, .expected = expected
     };
     observer_close_probe_install(&probe);
+    final_release_probe_install(&f->release);
     for (unsigned turn = 0; f->session && turn < 10000; ++turn) {
         int rc = wl_session_try_destroy(&f->session);
         CHECK(!rc || rc == EBUSY || rc == EAGAIN);
@@ -8947,6 +8995,7 @@ observer_metadata_fixture_close(observer_metadata_fixture_t *f,
     CHECK(!f->session && !f->probe.inside && f->probe.body_entries == bodies
         && controlled_observer_framed_lookup_hits == rules);
     observer_close_probe_remove(&probe);
+    final_release_probe_remove(&f->release);
     prepared_close_entry_remove(&f->entry);
     CHECK(!f->entry.entered);
     if (completed)
@@ -18130,6 +18179,7 @@ static void
 test_staging_native_pending_admission(void)
 {
     const unsigned stages[] = {1, 2, 3, 4, 8, 9, 0};
+    unsigned gates_held_at_close = 0;
     staging_close_validation_calls = 0;
     staging_close_fault_seen = false;
     for (unsigned work = 0; work < 2; ++work)
@@ -18156,6 +18206,9 @@ test_staging_native_pending_admission(void)
                 .session = (const wl_col_session_t *)session
             };
             prepared_close_entry_install(&entry);
+            final_release_probe_t release = {.session = session};
+            CHECK(!observer_resource_baseline((const wl_col_session_t *)session,
+                &release.fresh));
             const int64_t rows[] = {1, 3, 8};
             CHECK(!wl_session_insert(session, "input", rows, 3, 1));
             observed_multi_capture_t *events = calloc(1, sizeof(*events));
@@ -18465,8 +18518,16 @@ test_staging_native_pending_admission(void)
                 .control = control
             };
             CHECK(!entry.entered);
+            /* Some CLOSE starts with a relation gate still held, so the
+             * seal's gate check does not only see an already idle session.
+             * It is a postcondition check: no known change leaves a gate held
+             * while the destroy still commits. */
+            if (session_source_gates_held((const wl_col_session_t *)session))
+                ++gates_held_at_close;
             observer_close_probe_install(&close_probe);
+            final_release_probe_install(&release);
             staging_run_peer(session, control, true); session = NULL;
+            final_release_probe_remove(&release);
             observer_close_probe_remove(&close_probe);
             prepared_close_entry_remove(&entry);
             /* Even trials retain their retry, so CLOSE takes custody exactly
@@ -18493,6 +18554,7 @@ test_staging_native_pending_admission(void)
             wl_columnar_memory_governor_ref_release(g); free(events);
         }
     CHECK(staging_close_validation_calls);
+    CHECK(gates_held_at_close);
     CHECK(!staging_close_fault_kind || staging_close_fault_seen);
 }
 
