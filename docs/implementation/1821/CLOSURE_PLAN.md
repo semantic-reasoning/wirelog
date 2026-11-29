@@ -810,3 +810,19 @@ transaction, a frame that holds the copies of two cold inputs, a single scan
 for both sides with no prefix, a third input in a rule over two cold inputs, an
 aggregate after a later JOIN, the program refusals of the sixth bundle and more
 than one worker stay open.
+
+A twenty-first bundle admits, under control, an evaluating SNAPSHOT in a
+session with a cold input when no JOIN of the plan reads a cold input as its
+right input: a cold projection or aggregate, a cold-left JOIN and the aggregate
+after it. The general observed transaction's composed child scans the cold
+input as a controlled STEP does; the transaction leaves the cold binding's
+entry empty, with no reader, claim or retirement, its SCHEMA phase skips that
+entry and its CUTOFF phase publishes the others. A plan in which a JOIN reads a
+cold input as its right input stays refused under control only, with ENOTSUP
+before any attempt, because in probes a cancelled evaluating SNAPSHOT of such a
+plan did not return, for a cause not yet established. See "An evaluating
+controlled SNAPSHOT over a cold first input (#2301)". That SNAPSHOT, a frame
+that holds the copies of two cold inputs, a single scan for both sides with no
+prefix, a third input in a rule over two cold inputs, an aggregate after a
+later JOIN, the program refusals of the sixth bundle and more than one worker
+stay open.
