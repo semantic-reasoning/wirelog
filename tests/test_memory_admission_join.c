@@ -5256,6 +5256,99 @@ out:
 }
 
 static void
+test_materialized_product_shape(bool diff, uint32_t width)
+{
+    wl_col_session_t *s = make_session(64ull * 1024 * 1024);
+    col_rel_t *left = make_rel("left", 0, NULL);
+    col_rel_t *right = make_rel("right", width, NULL);
+    int64_t row[33];
+    eval_entry_t result = {0};
+    wl_plan_op_t op = {.op = WL_PLAN_OP_JOIN, .right_relation = "right",
+                       .materialized = true, .delta_mode = WL_DELTA_FORCE_FULL};
+    int (*run)(wl_col_session_t *, col_rel_t *, const wl_plan_op_t *,
+        eval_entry_t *) = diff ? run_diff_join : run_join;
+    TEST(
+        "materialized product preserves nullary multiplicity and wide rows across reuse");
+    MAT_CHECK(s && left && right);
+    for (unsigned i = 0; i < 33; ++i) row[i] = i + 10;
+    MAT_CHECK(!col_rel_append_row(left, row) && !col_rel_append_row(left, row));
+    MAT_CHECK(!session_add_rel(s, right));
+    col_rel_t *source = right;
+    right = NULL;
+    for (unsigned stage = 0; stage < (width ? 3u : 2u); ++stage) {
+        if (stage == 1) MAT_CHECK(!col_rel_append_row(source, row));
+        if (stage == 2) MAT_CHECK(!col_rel_set(source, 0, width - 1, 902));
+        for (unsigned warm = 0; warm < 2; ++warm) {
+            uint64_t hits = s->mat_cache.hits;
+            MAT_CHECK(!run(s, left, &op, &result) && result.owned);
+            MAT_CHECK(s->mat_cache.hits == hits + warm &&
+                !s->mat_cache.active_pins);
+            MAT_CHECK(result.rel->ncols == width &&
+                result.rel->nrows == (stage ? 2u : 0u));
+            for (uint32_t r = 0; r < result.rel->nrows; ++r)
+                for (uint32_t c = 0; c < width; ++c)
+                    MAT_CHECK(col_rel_get(result.rel, r, c)
+                        == (stage == 2 && c == width - 1 ? 902 : row[c]));
+            col_rel_destroy(result.rel);
+            result = (eval_entry_t){0};
+        }
+    }
+    PASS();
+out:
+    if (result.owned && result.rel) col_rel_destroy(result.rel);
+    col_rel_destroy(left); col_rel_destroy(right); destroy_session(s);
+}
+
+static void
+test_materialized_parallel_shared_limit(bool diff)
+{
+    wl_col_session_t *s = make_session_workers(64ull * 1024 * 1024, 2);
+    col_rel_t *left = make_left(8, 1), *right = make_right(1, 2);
+    eval_entry_t result = { 0 };
+    wl_plan_op_t op;
+    atomic_uint_fast64_t count;
+    atomic_init(&count, 7);
+    int (*run)(wl_col_session_t *, col_rel_t *, const wl_plan_op_t *,
+        eval_entry_t *) = diff ? run_diff_join : run_join;
+    TEST("shared cap at a materialized parallel JOIN, cold and warm");
+    setenv("WIRELOG_JOIN_PAR_MIN_LEFT_ROWS", "2", 1);
+    MAT_CHECK(s && left && right && !session_add_rel(s, right));
+    right = NULL;
+    init_diff_keyed_op(&op);
+    if (!diff) op.key_count = 0;
+    for (unsigned warm = 0; warm <= 1; ++warm) {
+        s->join_output_peak = 0;
+        s->join_output_shared_count = &count;
+        s->join_output_shared_limit = 10;
+        atomic_store_explicit(&count, 7, memory_order_seq_cst);
+        uint64_t hits = s->mat_cache.hits;
+        MAT_CHECK(run(s, left, &op, &result) == EOVERFLOW && !result.rel);
+        MAT_CHECK(atomic_load_explicit(&count, memory_order_seq_cst) == 10
+            && s->join_output_peak == 3);
+        MAT_CHECK(s->mat_cache.hits == hits + warm &&
+            !s->mat_cache.active_pins);
+        MAT_CHECK(s->mat_cache.count == warm);
+        s->join_output_shared_count = NULL;
+        MAT_CHECK(!run(s, left, &op, &result) && result.owned);
+        MAT_CHECK(s->join_output_peak == 16 && result.rel->nrows == 16);
+        unsigned pairs[8][2] = {{0}};
+        for (uint32_t i = 0; i < result.rel->nrows; ++i) {
+            int64_t l = col_rel_get(result.rel, i, 1);
+            int64_t r = col_rel_get(result.rel, i, 3);
+            MAT_CHECK(l >= 0 && l < 8 && r >= 0 && r < 2 && !pairs[l][r]++);
+        }
+        col_rel_destroy(result.rel);
+        result = (eval_entry_t){0};
+    }
+    PASS();
+out:
+    if (s) s->join_output_shared_count = NULL;
+    if (result.owned && result.rel) col_rel_destroy(result.rel);
+    col_rel_destroy(left); col_rel_destroy(right); destroy_session(s);
+    unsetenv("WIRELOG_JOIN_PAR_MIN_LEFT_ROWS");
+}
+
+static void
 test_materialized_cache_copy_failure(bool diff, bool physical, bool owned)
 {
     wl_col_session_t *s = make_session(64ull * 1024 * 1024);
@@ -5995,6 +6088,12 @@ main(void)
     test_source_governor_output_precedence();
     test_source_governed_anti_semi_outputs();
     test_cache_adoption_charges_once();
+    for (unsigned diff = 0; diff < 2; ++diff) {
+        test_materialized_product_shape(diff != 0, 0);
+        test_materialized_product_shape(diff != 0, 33);
+    }
+    test_materialized_parallel_shared_limit(false);
+    test_materialized_parallel_shared_limit(true);
     test_parallel_cross_output_is_governed();
     test_parallel_cross_source_governor_accounts_contexts();
     test_parallel_semijoin_source_governor_accounts_scratch();

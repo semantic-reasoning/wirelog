@@ -361,12 +361,16 @@ static bool
 col_join_should_parallelize_cross(const wl_col_session_t *sess,
     const col_rel_t *left, const col_rel_t *right)
 {
-    if (!col_join_should_parallelize_rows(sess, left, right))
+    /* Bulk workers have private counters. A shared output budget needs the
+     * per-row accounting path, including when it overrides a local cap. */
+    if (!col_join_should_parallelize_rows(sess, left, right)
+        || sess->join_output_shared_count)
         return false;
     if (right->nrows != 0 && left->nrows > UINT64_MAX / right->nrows)
         return false;
     uint64_t total = (uint64_t)left->nrows * right->nrows;
-    return sess->join_output_limit == 0 || total < sess->join_output_limit;
+    return total >= 2 &&
+           (!sess->join_output_limit || total < sess->join_output_limit);
 }
 
 static void
@@ -3565,9 +3569,8 @@ wl_columnar_join_op(const wl_plan_op_t *op, eval_stack_t *stack,
         if (kc == 0 && col_join_should_parallelize_cross(sess, left, right)) {
             join_rc = col_join_parallel_cross(sess, left, right, op, &out,
                     &join_overflow);
-            if (join_rc == EINVAL)
-                join_rc = 0;
-            else if (join_rc == 0 && join_overflow)
+            if (join_rc == 0 && (join_overflow ||
+                wl_columnar_join_output_limit_reached(sess, out, out->nrows)))
                 join_rc = EOVERFLOW;
         } else if (!run_bounded) {
             col_rel_append_batch_t pair_batch = { 0 };
@@ -5160,7 +5163,7 @@ wl_columnar_join_diff_op(const wl_plan_op_t *op, eval_stack_t *stack,
         uint32_t W = left->nrows / min_left;
         if (W > sess->num_workers)
             W = sess->num_workers;
-        if (!sess->coordinator && W > 1) {
+        if (!sess->coordinator && !sess->join_output_shared_count && W > 1) {
             int ensure_rc = wl_columnar_session_ensure_workqueue(sess, W);
             if (ensure_rc != 0) {
                 WL_DIFF_RELEASE_TMP();
@@ -5334,9 +5337,14 @@ wl_columnar_join_diff_op(const wl_plan_op_t *op, eval_stack_t *stack,
             if (prc == ENOSPC)
                 sess->memory_budget_denied = true;
             offsets[W] = total;
-            if (prc == 0 && sess->join_output_limit > 0
-                && total >= sess->join_output_limit)
-                prc = EOVERFLOW;
+            if (prc == 0 || (prc == EOVERFLOW && sess->join_output_limit
+                && total >= sess->join_output_limit)) {
+                uint64_t prefix = sess->join_output_limit &&
+                    total >= sess->join_output_limit
+                    ? sess->join_output_limit : total;
+                if (wl_columnar_join_output_count_limit(sess, prefix, prefix))
+                    prc = EOVERFLOW;
+            }
             if (prc == 0 && total > UINT32_MAX)
                 prc = EOVERFLOW;
             if (prc == 0) {
