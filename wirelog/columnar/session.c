@@ -25968,6 +25968,9 @@ wl_columnar_session_test_string_custody(const wl_col_session_t *sess,
     const wl_columnar_controlled_step_t *step = sess->controlled_step;
     if (!step) return 0;
     out->published = step->published;
+    if (out->published && step->operation_active && step->operation_id)
+        out->original_active = wl_evaluation_control_active_attempt_id(
+            sess->base.evaluation_control) == step->operation_id;
     if (!step->transaction_initialized || !step->transaction
         || step->transaction_initialized_bytes != sizeof(*step->transaction))
         return 0;
@@ -26025,12 +26028,14 @@ wl_columnar_session_test_string_custody(const wl_col_session_t *sess,
                 e->public_relation) mask |= UINT64_C(1) << 10;
         out->owners[i] = mask;
     }
-    if (!tx->committed && !step->published
+    bool prepublication = !tx->committed && !step->published
         && tx->phase >= WL_SESSION_OBSERVED_REGISTRY
-        && tx->phase <= WL_SESSION_OBSERVED_CUTOFF) {
+        && tx->phase <= WL_SESSION_OBSERVED_CUTOFF;
+    if (prepublication || (tx->committed && step->published
+        && tx->phase == WL_SESSION_OBSERVED_RETIRE)) {
         out->claim[0] = tx->index;
         out->claim[1] = tx->old_count;
-        if (tx->old_count <= 3)
+        if (prepublication && tx->old_count <= 3)
             for (uint32_t i = 0; i < tx->index && i < tx->old_count; i++) {
                 const wl_columnar_session_observed_original_t *o =
                     &tx->originals[i];
@@ -31583,6 +31588,50 @@ col_session_step(wl_session_t *session)
     return rc;
 }
 
+/* A settled MAIN receipt can still belong to committed maintenance after
+ * the Original ends. Classify the retained owner without granting work. */
+static bool
+wl_columnar_session_string_committed_pending(const wl_col_session_t *sess,
+    const wl_columnar_controlled_step_t *step)
+{
+    if (!step || !step->general_observed || !step->operation_active
+        || !step->operation_id || !step->published || step->complete
+        || step->snapshot || step->snapshot_retry || step->snapshot_owned
+        || sess->base.source_c1_admission || sess->join_batch_bytes
+        || !step->transaction_initialized
+        || step->transaction_initialized_bytes != sizeof(*step->transaction)
+        || !step->transaction
+        || step->observed_origin.attempt_id != step->operation_id
+        || !wl_columnar_session_observed_origin_current(sess, step)
+        || wl_evaluation_control_active_attempt_id(
+            sess->base.evaluation_control) == step->operation_id)
+        return false;
+    const wl_columnar_session_observed_transaction_t *tx = step->transaction;
+    if (!tx->committed || !tx->string_projection || tx->seed_selected
+        || !((tx->phase == WL_SESSION_OBSERVED_RETIRE &&
+        tx->index <= tx->old_count)
+        || (tx->phase == WL_SESSION_OBSERVED_FINISH
+        && tx->index <= sess->plan->edb_count))
+        || !tx->arrays_ready || !tx->originals_started || !tx->schema_started
+        || !tx->entries || !tx->heads || !tx->originals || tx->image
+        || tx->head_count < 1 || tx->head_count > 2 ||
+        sess->plan->edb_count != 1
+        || tx->count != tx->head_count + 1 || tx->image_count != tx->count
+        || sess->nrels != tx->count || !sess->rels
+        || !tx->generation || tx->generation != tx->closed_generation
+        || tx->child_active || tx->receipt_pending || tx->receipt_ack
+        || tx->rollback || step->transaction_discard)
+        return false;
+    if (!sess->rels[0] || sess->rels[0] != tx->entries[0].public_relation)
+        return false;
+    for (uint32_t i = 0; i < tx->head_count; i++) {
+        col_rel_t *published = sess->rels[i + 1];
+        if (!published || published != tx->heads[i].candidate
+            || published != tx->entries[i + 1].relation) return false;
+    }
+    return true;
+}
+
 static wl_controlled_step_state_t
 col_session_controlled_step_state(const wl_session_t *session)
 {
@@ -31673,6 +31722,8 @@ col_session_controlled_step_state(const wl_session_t *session)
         && !step->join_cleanup.kind && !step->unary_cleanup.registered
         && wl_evaluation_control_active_attempt_id(session->evaluation_control)
         != step->operation_id)
+        return WL_CONTROLLED_STEP_NATIVE_ERROR_CLEANUP_PENDING;
+    if (wl_columnar_session_string_committed_pending(sess, step))
         return WL_CONTROLLED_STEP_NATIVE_ERROR_CLEANUP_PENDING;
     if (step->staging_cancel_pending || step->retirement_native_count
         || step->retirement_begin_failure_pending) return
