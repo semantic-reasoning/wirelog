@@ -793,3 +793,20 @@ inputs, for a rule that reads its first input again beside the other, a single
 scan for both sides with no prefix, a third input in such a rule, an aggregate
 after a later JOIN, a SNAPSHOT or an observed STEP over a cold input, the
 program refusals of the sixth bundle and more than one worker stay open.
+
+A twentieth bundle admits, under control, a SNAPSHOT in a session with a cold
+input once a controlled STEP over it has completed. In that state the
+controlled SNAPSHOT reads the published heads without evaluating, skips the
+empty registry slot of each cold input and builds no transaction; the seal
+refuses the inserts and removals that would make the step dirty again. A
+SNAPSHOT that would evaluate, before a STEP or after a stopped or refused one,
+stays refused under control only, with ENOTSUP, and the STEP that follows
+completes. See "A controlled SNAPSHOT of a completed STEP over a cold input
+(#2301)". A STEP or a SNAPSHOT begun with a delta callback over a cold input is
+refused by the uncontrolled session as well, so the observed STEP that the
+earlier bundles list as open is not a gap of control. An evaluating SNAPSHOT
+over a cold input, which needs a cold entry in the general observed
+transaction, a frame that holds the copies of two cold inputs, a single scan
+for both sides with no prefix, a third input in a rule over two cold inputs, an
+aggregate after a later JOIN, the program refusals of the sixth bundle and more
+than one worker stay open.

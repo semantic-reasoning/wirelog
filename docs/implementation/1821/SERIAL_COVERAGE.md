@@ -3226,13 +3226,15 @@ larger than three relations, counted as the registry's slots, which a seal does
 not free, plus the heads not yet registered. The raw cold scan, aggregate and
 JOIN entry points and the raw evaluator's cold branches return ENOTSUP under
 control, and the controlled JOIN lookup returns ENOTSUP for a cold name. A
-controlled SNAPSHOT with a cold input returns ENOTSUP, and so does a STEP with a
-delta callback set; the session ignores a callback set while an attempt is
-parked, as it does in a resident controlled session. A STEP that would begin an
-observed or general attempt over a cold input finishes with ENOTSUP before any
-transaction exists. The loading calls are neither metered nor cancelled by the
-control, and the step-time eligibility check is not charged; its cost is
-bounded by the plan and the number of cold bindings.
+controlled SNAPSHOT that would evaluate over a cold input returns ENOTSUP, a
+later section admitting one after a completed controlled STEP, and so does a
+STEP with a delta callback set, which the uncontrolled session refuses too; the
+session ignores a callback set while an attempt is parked, as it does in a
+resident controlled session. A STEP that would begin an observed or general
+attempt over a cold input finishes with ENOTSUP before any transaction exists.
+The loading calls are neither metered nor cancelled by the control, and the
+step-time eligibility check is not charged; its cost is bounded by the plan and
+the number of cold bindings.
 
 `evaluation_cold_sources` runs a controlled session and an uncontrolled one
 with the same program, spill store and JOIN caps, the cold input sealed or
@@ -4421,3 +4423,72 @@ cases tried, the STEP judging the second input under the pair rule either way;
 the dispatch no longer sends it; and the name comparison in
 `wl_columnar_eval_stack_composed_cold_right`, which no admitted rule reaches
 with a second cold right input.
+
+### A controlled SNAPSHOT of a completed STEP over a cold input (#2301)
+
+A controlled SNAPSHOT in a session with a cold binding was refused with ENOTSUP
+whenever it reached the cold check, as an evaluating controlled SNAPSHOT takes
+the general observed transaction, which has no cold binding.
+`col_session_snapshot` now refuses it only while
+`col_session_controlled_step_state` is not `WL_CONTROLLED_STEP_COMPLETE`. In
+that state `col_session_snapshot_controlled` does not evaluate: it begins an
+attempt, `wl_session_snapshot_prepare` resolves the plan's heads in the
+published registry, where the slot of a cold input stays empty after its seal
+and is skipped, and `wl_columnar_session_snapshot_deliver` delivers the rows;
+no transaction, registry publication, claim or retirement exists, and the cold
+binding is not read. The seal freezes the inputs: the insert, removal and facts
+entry points check `input_sealed`, so a completed STEP over a cold input stays
+complete in the cases tried. A SNAPSHOT that stops or is denied ends its
+attempt with its code and frees its payload; the retry after
+`wl_evaluation_control_reset` prepares again.
+
+The refusal stays at `col_session_snapshot`, ahead of the controlled SNAPSHOT:
+without it an evaluating SNAPSHOT reaches the general route, whose own refusal
+ends it with the same ENOTSUP and leaves the next STEP busy, the heads never
+computed. A pending metadata bind with a SNAPSHOT retry reads as a retryable
+state and is refused, which no case here reaches. Refused under control only: a
+SNAPSHOT before a controlled STEP over the input has completed, that is any
+evaluating one, as before any STEP, after a stopped STEP and after a STEP
+refused for its delta callback, each returning ENOTSUP, after which the STEP
+completes and a SNAPSHOT delivers; and, as before this unit, the program
+refusals of the sixth bundle and more than one worker. A SNAPSHOT while an
+attempt is parked returns EBUSY, from the checks that precede the cold one, as
+in a resident controlled session. Refused by both sessions: a STEP or a
+SNAPSHOT begun with a delta callback set over a cold input, which
+`wl_columnar_session_cold_mode` excludes, so that the observed STEP over a cold
+input that the earlier sections list as open is not a gap of control; the
+comment at the drive's refusal of an observed route over a cold binding now
+says so.
+
+`run_qcase` of `test_evaluation_cold_sources` now ends each of its two rounds,
+in every run, with a controlled SNAPSHOT that must deliver every head row and
+what the uncontrolled SNAPSHOT delivers, by count and by a hash of each name
+and row that does not depend on the order of delivery, with no cold scan, JOIN
+or REDUCE checkpoint, no raw cold counter moved and every reservation returned.
+The refusal rows of the default run pin the ENOTSUP states above and the STEP
+and SNAPSHOT that follow, the parked EBUSY, the delta callback refused by both
+sessions before any STEP and the uncontrolled SNAPSHOT that delivers before any
+STEP. `evaluation_cold_snapshot_sources`, a new run with the argument
+`snapshot`, takes a cold projection, a cold-left JOIN, a COUNT after it, a cold
+right input, one read by two JOINs, a self-JOIN and two cold inputs in either
+order, each sealed and loaded, and stops the SNAPSHOT after the completed STEP
+with a work limit of one unit and of one unit below its work, which then admits
+it, a cancellation at the first checkpoint of each of its five phases, an
+allocation that fails first or second, a writer held on the head and a governor
+reservation that leaves no room. Each returns its code with no row delivered,
+the registry, the active attempt and every reservation as before, and the retry
+delivers what the uncontrolled SNAPSHOT delivers. In a sandbox copy, with the
+unmodified build passing, restoring the unconditional refusal and deleting the
+refusal each fail the tests.
+
+Open after this unit: an evaluating controlled SNAPSHOT over a cold input,
+which needs a cold entry in the general observed transaction, whose SCHEMA
+phase refuses an empty registry entry, whose REGISTRY phase would carry it and
+whose CUTOFF phase reads every entry; a frame that holds the copies of two cold
+inputs, for a rule that reads its first input again beside the other; a single
+scan for both sides with no prefix; a third input in a rule over two cold
+inputs; an aggregate after a later JOIN; the program refusals of the sixth
+bundle; and more than one worker. Limits: a SNAPSHOT after a later STEP that a
+successor mutation makes dirty is not reached, as the seal refuses the
+mutations checked; the entry points that load inputs in other ways are not
+checked against a sealed session here.
