@@ -26069,6 +26069,21 @@ wl_columnar_session_test_string_custody(const wl_col_session_t *sess,
             }
         }
     }
+    if (tx->committed && step->published
+        && tx->phase == WL_SESSION_OBSERVED_FINISH) {
+        const wl_columnar_session_retirement_progress_t *p =
+            &tx->disposal_progress;
+        out->claim[0] = tx->index;
+        out->claim[1] = sess->plan->edb_count;
+        out->claim[4] = p->identity == p;
+        if (out->claim[4]) {
+            out->claim[5] = p->role;
+            out->claim[6] = p->begun;
+            if (p->begun && !p->physical_done && !p->cancel_clear)
+                out->claim[7] = tx->disposal.phase;
+            out->claim[9] = p->registered;
+        }
+    }
     const wl_columnar_session_retirement_progress_t *p = &tx->round_progress;
     out->retirement[0] = p->identity == p;
     if (p->identity == p) {
