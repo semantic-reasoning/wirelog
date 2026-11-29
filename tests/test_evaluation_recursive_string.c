@@ -2146,7 +2146,7 @@ typedef enum {
 
 typedef struct {
     wl_evaluation_control_t *control;
-    uint64_t consumed;
+    uint64_t attempt_id, consumed;
     unsigned visits;
 } cutoff_meter_t;
 
@@ -2163,7 +2163,9 @@ cutoff_measure(wl_evaluation_control_t *control, unsigned phase, uint32_t index,
     uint64_t consumed = 0;
     CHECK(id && !wl_evaluation_control_test_active_consumed(control, id,
         &consumed));
-    CHECK(!cutoff_meter->visits || cutoff_meter->consumed < consumed);
+    CHECK(!cutoff_meter->visits || (cutoff_meter->attempt_id == id
+        && cutoff_meter->consumed < consumed));
+    cutoff_meter->attempt_id = id;
     cutoff_meter->consumed = consumed;
     cutoff_meter->visits++;
 }
@@ -2179,9 +2181,18 @@ cutoff_report(const wl_evaluation_control_report_t *report, uint64_t original,
         && !report->execution_status && !report->cleanup_status);
 }
 
-static uint64_t
+typedef struct {
+    uint64_t before, charged;
+} cutoff_charges_t;
+
+typedef struct {
+    public_key_t key;
+    unsigned turn;
+} cutoff_witness_t;
+
+static cutoff_charges_t
 cutoff_case(unsigned heads, bool observed, uint64_t limit,
-    cutoff_outcome_t outcome)
+    cutoff_outcome_t outcome, cutoff_witness_t *witness)
 {
     fixture_t f;
     fixture_init(&f, heads, observed);
@@ -2210,6 +2221,7 @@ cutoff_case(unsigned heads, bool observed, uint64_t limit,
     uint64_t original = 0, successor = 0, charged = 0;
     wl_evaluation_control_report_t frozen;
     owner_auth_t auth = {.fixture = &f};
+    unsigned witness_turn = 0;
     bool published = false;
     bool refused = outcome != CUTOFF_CONTROL;
     int rc = EAGAIN;
@@ -2231,14 +2243,21 @@ cutoff_case(unsigned heads, bool observed, uint64_t limit,
                 successor);
         }
         if (!original && key.available && key.phase == 14) {
-            CHECK(refused && rc == EAGAIN && !key.child[0] && !key.main[0]
+            CHECK(refused && witness && rc == EAGAIN && !key.child[0] &&
+                !key.main[0]
                 && key.head_count == heads && key.claim[0] == heads + 1
                 && key.claim[1] == heads + 1
                 && key.claim[11] == ((1u << (heads + 1)) - 2u)
                 && key.cutoff_rollback && !key.cutoff_rollback_index
                 && key.cutoff_work_limited && !key.cutoff_differential);
+            witness_turn = turn;
+            if (witness->key.available)
+                CHECK(witness->turn == turn && public_equal(&witness->key,
+                    &key));
+            else *witness = (cutoff_witness_t){.key = key, .turn = turn};
             original = wl_evaluation_control_active_attempt_id(f.control);
-            CHECK(original && !wl_evaluation_control_test_active_consumed(
+            CHECK(original && original == meter.attempt_id
+                && !wl_evaluation_control_test_active_consumed(
                     f.control, original,
                     &charged) && charged == meter.consumed + 1
                 && charged <= limit);
@@ -2318,7 +2337,15 @@ cutoff_case(unsigned heads, bool observed, uint64_t limit,
         CHECK(!wl_evaluation_control_reset(f.control)
             && !wl_evaluation_control_configure(f.control, 0)
             && !step(&f));
-    } else CHECK(!rc && !original && published);
+    } else {
+        wl_evaluation_control_report_t report;
+        CHECK(!rc && !original && published
+            && !wl_evaluation_control_report(f.control, &report)
+            && report.attempt_id == meter.attempt_id && report.limit == limit
+            && !report.result && !report.stop_reason
+            && !report.execution_status && !report.cleanup_status);
+        charged = report.consumed;
+    }
     CHECK(!wl_session_step(f.reference));
     const int64_t values[] = {0, 1, 2};
     check_rows(&f, values, 3);
@@ -2328,21 +2355,56 @@ cutoff_case(unsigned heads, bool observed, uint64_t limit,
     check_events(&f, fresh, 1);
     fixture_close(&f);
     printf(
-        "cutoff heads%u observer%d outcome%u limit%llu before%llu charged%llu passed\n",
+        "cutoff heads%u observer%d outcome%u limit%llu before%llu charged%llu turn%u passed\n",
         heads, observed, outcome, (unsigned long long)limit,
-        (unsigned long long)meter.consumed, (unsigned long long)charged);
-    return meter.consumed;
+        (unsigned long long)meter.consumed, (unsigned long long)charged,
+        witness_turn);
+    return (cutoff_charges_t){.before = meter.consumed, .charged = charged};
 }
 
 static void
 run_cutoff_stop(unsigned heads, bool observed)
 {
-    uint64_t before = cutoff_case(heads, observed, UINT64_C(1000000000),
-            CUTOFF_CONTROL);
-    CHECK(before && before < UINT64_MAX);
+    cutoff_charges_t control = cutoff_case(heads, observed,
+            UINT64_C(1000000000), CUTOFF_CONTROL, NULL);
+    CHECK(control.before && control.before < UINT64_MAX);
+    cutoff_witness_t witness = {0};
     for (cutoff_outcome_t outcome = CUTOFF_WORK; outcome <= CUTOFF_SUCCESSOR;
         outcome++)
-        CHECK(cutoff_case(heads, observed, before + 1, outcome) == before);
+        CHECK(cutoff_case(heads, observed, control.before + 1, outcome,
+            &witness).before == control.before);
+}
+
+static void
+run_cutoff_audit(unsigned heads, bool observed)
+{
+    cutoff_charges_t control = cutoff_case(heads, observed,
+            UINT64_C(1000000000), CUTOFF_CONTROL, NULL);
+    CHECK(control.before && control.before < UINT64_MAX);
+    const uint64_t first = control.before + 1;
+    CHECK(control.charged > first);
+    const uint64_t payable = control.charged;
+    /* The admitted fixture has one EDB, one or two heads, no seed and no
+     * differential. The cutoff charges old_count + count + 18. */
+    CHECK(payable - first == 2 * (heads + 1) + 18);
+    cutoff_charges_t exact = cutoff_case(heads, observed, payable,
+            CUTOFF_CONTROL, NULL);
+    CHECK(exact.before == control.before && exact.charged == payable);
+    cutoff_witness_t witness = {0};
+    for (uint64_t limit = first; limit < payable; limit++) {
+        cutoff_charges_t stopped = cutoff_case(heads, observed, limit,
+                CUTOFF_WORK, &witness);
+        CHECK(stopped.before == control.before && stopped.charged == first);
+    }
+    for (cutoff_outcome_t outcome = CUTOFF_END; outcome <= CUTOFF_SUCCESSOR;
+        outcome++)
+        CHECK(cutoff_case(heads, observed, payable - 1, outcome,
+            &witness).charged == first);
+    printf(
+        "cutoff_audit heads%u observer%d first%llu last%llu payable%llu refusals%llu passed\n",
+        heads, observed, (unsigned long long)first,
+        (unsigned long long)(payable - 1), (unsigned long long)payable,
+        (unsigned long long)(payable - first));
 }
 
 /* Committed END preserves the new model and the batch already delivered. */
@@ -3030,11 +3092,14 @@ main(int argc, char **argv)
 {
     CHECK(!environment("WIRELOG_JOIN_BATCH_BYTES", "")
         && !environment("WIRELOG_JOIN_BATCH_STRICT", ""));
-    if (argc == 4 && !strcmp(argv[1], "cutoff-stop")) {
+    if (argc == 4 && (!strcmp(argv[1], "cutoff-stop")
+        || !strcmp(argv[1], "cutoff-audit"))) {
         unsigned heads = (unsigned)strtoul(argv[2], NULL, 10);
         unsigned observed = (unsigned)strtoul(argv[3], NULL, 10);
         CHECK(heads >= 1 && heads <= 2 && observed <= 1);
-        run_cutoff_stop(heads, observed != 0);
+        if (!strcmp(argv[1], "cutoff-stop"))
+            run_cutoff_stop(heads, observed != 0);
+        else run_cutoff_audit(heads, observed != 0);
         return 0;
     }
     if (argc == 4 && !strcmp(argv[1], "publication-audit")) {
