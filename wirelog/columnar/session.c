@@ -29761,8 +29761,10 @@ col_controlled_step_drive(wl_col_session_t *sess,
     if (teardown) wl_evaluation_control_request_cancel(control);
 
     /* No observed route reads a cold binding (#2301). Refuse before any
-     * transaction exists; seal and begin refuse the programs that would
-     * route there, so this covers a delta callback set after them. */
+     * transaction exists. Seal and begin refuse the programs that would
+     * route there, the STEP entry refuses a delta callback over a cold
+     * input and a controlled SNAPSHOT refuses before it would evaluate;
+     * this guards any route that those refusals might miss. */
     if (sess->cold_relation && (step->general_observed || step->observed)
         && !step->transaction && !step->complete)
         return col_controlled_step_finish(sess, step, ENOTSUP);
@@ -33752,9 +33754,15 @@ col_session_snapshot(wl_session_t *session, wirelog_on_tuple_fn callback,
     sess->cold_seal_closed = true;
     int cold_rc = wl_columnar_session_cold_execution_check(sess);
     if (cold_rc != 0) return cold_rc;
-    /* A controlled SNAPSHOT takes the general observed transaction, which
-     * has no cold binding (#2301). */
-    if (session->evaluation_control && sess->cold_relation) return ENOTSUP;
+    /* An evaluating controlled SNAPSHOT takes the general observed
+     * transaction, which has no cold binding (#2301). Once a controlled
+     * STEP over the inputs has completed, which the seal freezes, the
+     * SNAPSHOT reads the published heads and no transaction exists. The
+     * refusal must stay here: the general route's own refusal would end
+     * the SNAPSHOT with the same error but leave the next STEP busy. */
+    if (session->evaluation_control && sess->cold_relation &&
+        col_session_controlled_step_state(session) !=
+        WL_CONTROLLED_STEP_COMPLETE) return ENOTSUP;
     if (session->evaluation_control)
         return col_session_snapshot_controlled(session, callback, user_data);
     const uint64_t denials = col_session_governor_denials(sess);

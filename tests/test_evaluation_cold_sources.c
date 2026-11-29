@@ -9,9 +9,11 @@
  * cold scan, the raw cold aggregate, the raw cold-left JOIN, the raw cold JOIN
  * aggregate nor the raw JOIN of a cold right input ran, and that both sessions
  * hold the same head image, row values and column types, after a first and a
- * second STEP. The cold right input cases run as their own test,
- * evaluation_cold_right_sources, which passes this executable the argument
- * "right".
+ * second STEP, and that a controlled SNAPSHOT after each STEP delivers every
+ * head row and what the uncontrolled SNAPSHOT delivers, passing no checkpoint,
+ * moving no raw cold counter and returning every reservation. The cold right
+ * input cases run as their own test, evaluation_cold_right_sources, which
+ * passes this executable the argument "right".
  *
  * Five shapes are admitted, each case asserting its plan's op order and
  * whether the cold input is the left input or the JOIN's right one. VARIABLE
@@ -246,10 +248,14 @@
  * an edited plan. Over a resident input declared but never inserted, the
  * earlier JOIN's output has no column, and the STEP returns ENOTSUP on both
  * sessions, the controlled one before the scan with every reservation
- * returned. A controlled SNAPSHOT returns ENOTSUP and a STEP with a delta
- * callback set returns ENOTSUP. A STEP after a callback was set and cleared
- * following a completed STEP completes without an attempt, the inputs being
- * frozen; a callback set while an attempt is parked is ignored, as in a
+ * returned. A controlled SNAPSHOT before any STEP, after a stopped STEP and
+ * after a STEP refused for its delta callback returns ENOTSUP, and the STEP
+ * then completes and a SNAPSHOT delivers; while an attempt is parked the
+ * SNAPSHOT returns EBUSY. A STEP or a SNAPSHOT with a delta callback set
+ * before any STEP returns ENOTSUP on both sessions, and the uncontrolled
+ * SNAPSHOT before any STEP delivers rows. A STEP after a callback was set and
+ * cleared following a completed STEP completes without an attempt, the inputs
+ * being frozen; a callback set while an attempt is parked is ignored, as in a
  * resident controlled session.
  *
  * Right filters: with no prefix and one key at every JOIN, a JOIN of the
@@ -378,44 +384,54 @@
  * first, whose MAP lane, not a plain column, the suffix audit refuses; and an
  * INLINE compound column in either input.
  *
- * Not checked here: more than one worker; an observed STEP or an observed
- * SNAPSHOT over a cold source, both refused; a MAP whose lanes, or a REDUCE
- * whose group keys and operand, exceed one quantum of resolution lanes; a
- * work-limit stop requested between public calls, which the control does not
- * accept while an attempt is active; the loading calls under the control,
- * which neither meters nor cancels them; the least free memory at which an
- * aggregate after a JOIN succeeds; a work-limit stop at every checkpoint of
- * such an aggregate's REDUCE; stops at the scan and JOIN checkpoints before
- * it, which are not run for this shape; a FLOAT or unsigned column carried
- * through the JOIN to the aggregate; the least free memory at which the JOIN
- * of a cold right input succeeds, whose copy is held until the attempt
- * releases it after the final CONSOLIDATE; and, for a JOIN with two keys, a
- * MAP before it, a FLOAT or unsigned key, an allocation failure inside a later
- * one, the read fault, the cancellation inside a spill read, the parked STEP
- * and the governor denials; and, for a cold right input after the resident
- * input's prefix, a MAP that the planner emits before the JOIN, a REDUCE other
- * than a grouped COUNT, the governor denials on the loading route, the least
- * free memory at which a STEP succeeds and the amount of work that the scan's
- * type lanes charge, which only the parity of the two routes and a stop one
- * unit lower check; and, for a cold right input after a JOIN of the resident
- * input with itself, a REDUCE, a MAP that the planner emits between the JOINs,
- * an earlier JOIN with a projection over a resident input never inserted, a
- * key type other than INT64 and STRING declared on the resident input, which
- * carries no column types once inserted in the cases tried, a work-limit stop
- * at every JOIN checkpoint on the loading route and a cancellation at every
- * one on the seal route, the least free memory at which a STEP succeeds and an
- * insert into the resident input after the seal; and, for a cold input read as
- * the rule's first input and again as a right input, a single scan for both,
+ * Snapshot, run with the argument "snapshot": after a completed STEP, a
+ * controlled SNAPSHOT over a cold projection, a cold-left JOIN, a COUNT after
+ * it, a cold right input, one read by two JOINs, a self-JOIN and two cold
+ * inputs in either order, each sealed and loaded, is stopped by a work limit
+ * of one unit and of one unit below its work, which then admits it, by a
+ * cancellation at the first checkpoint of each of its five phases, by an
+ * allocation that fails first or second, by a writer held on the head and by a
+ * governor reservation leaving no room. Each returns its code with no row
+ * delivered, the registry and every reservation unchanged and no active
+ * attempt, and the retry delivers what the uncontrolled SNAPSHOT delivers.
+ *
+ * Not checked here: more than one worker; evaluation by a controlled SNAPSHOT
+ * over a cold source, which is refused; a MAP whose lanes, or a REDUCE whose
+ * group keys and operand, exceed one quantum of resolution lanes; a work-limit
+ * stop requested between public calls, which the control does not accept while
+ * an attempt is active; the loading calls under the control, which neither
+ * meters nor cancels them; the least free memory at which an aggregate after a
+ * JOIN succeeds; a work-limit stop at every checkpoint of such an aggregate's
+ * REDUCE; stops at the scan and JOIN checkpoints before it, which are not run
+ * for this shape; a FLOAT or unsigned column carried through the JOIN to the
+ * aggregate; the least free memory at which the JOIN of a cold right input
+ * succeeds, whose copy is held until the attempt releases it after the final
+ * CONSOLIDATE; and, for a JOIN with two keys, a MAP before it, a FLOAT or
+ * unsigned key, an allocation failure inside a later one, the read fault, the
+ * cancellation inside a spill read, the parked STEP and the governor denials;
+ * and, for a cold right input after the resident input's prefix, a MAP that
+ * the planner emits before the JOIN, a REDUCE other than a grouped COUNT, the
+ * governor denials on the loading route, the least free memory at which a STEP
+ * succeeds and the amount of work that the scan's type lanes charge, which
+ * only the parity of the two routes and a stop one unit lower check; and, for
+ * a cold right input after a JOIN of the resident input with itself, a REDUCE,
+ * a MAP that the planner emits between the JOINs, an earlier JOIN with a
+ * projection over a resident input never inserted, a key type other than INT64
+ * and STRING declared on the resident input, which carries no column types
+ * once inserted in the cases tried, a work-limit stop at every JOIN checkpoint
+ * on the loading route and a cancellation at every one on the seal route, the
+ * least free memory at which a STEP succeeds and an insert into the resident
+ * input after the seal; and, for a cold input read as the rule's first input
+ * and again as a right input, a single scan for both, the least free memory at
+ * which a STEP succeeds, which holds the first scan's output beside the copy
+ * when the copy's JOIN is the rule's first, a park between the two scans,
+ * which run within one public call, a MAP that the planner emits between JOINs
+ * of the copy, an aggregate after a later JOIN, a FLOAT or unsigned key and a
+ * cold input read by JOINs of two rules; and, for two cold inputs of one rule,
  * the least free memory at which a STEP succeeds, which holds the first scan's
- * output beside the copy when the copy's JOIN is the rule's first, a park
- * between the two scans, which run within one public call, a MAP that the
- * planner emits between JOINs of the copy, an aggregate after a later JOIN, a
- * FLOAT or unsigned key and a cold input read by JOINs of two rules; and, for
- * two cold inputs of one rule, the least free memory at which a STEP succeeds,
- * which holds the first scan's output beside the copy, a park between the two
- * scans, a MAP that the planner emits between JOINs of the copy, an aggregate
- * after a later JOIN, a FLOAT or unsigned key and a third input in such a
- * rule. */
+ * output beside the copy, a park between the two scans, a MAP that the planner
+ * emits between JOINs of the copy, an aggregate after a later JOIN, a FLOAT or
+ * unsigned key and a third input in such a rule. */
 #include "../wirelog/columnar/internal.h"
 #include "../wirelog/exec_plan_gen.h"
 #include "../wirelog/session.h"
@@ -694,6 +710,32 @@ image_equal(const image_t *a, const image_t *b)
     return a->count == b->count && a->width == b->width &&
            !memcmp(a->types, b->types, sizeof(a->types)) &&
            !memcmp(a->rows, b->rows, a->count * sizeof(a->rows[0]));
+}
+
+/* ---- snapshots ----------------------------------------------------------- */
+
+extern void (*wl_columnar_session_test_snapshot_checkpoint)(
+    wl_evaluation_control_t *, unsigned, size_t);
+extern int wl_columnar_session_test_snapshot_allocation;
+
+typedef struct {
+    uint64_t rows, hash;
+} capture_t;
+
+/* Counts the delivered rows and sums a hash of each name and row, which
+ * does not depend on the order of delivery. */
+static void
+capture_tuple(const char *name, const int64_t *v, uint32_t width, void *data)
+{
+    capture_t *c = data;
+    uint64_t h = UINT64_C(1469598103934665603);
+    for (const char *p = name; *p; p++)
+        h = (h ^ (unsigned char)*p) * UINT64_C(1099511628211);
+    h = (h ^ width) * UINT64_C(1099511628211);
+    for (uint32_t i = 0; i < width; i++)
+        h = (h ^ (uint64_t)v[i]) * UINT64_C(1099511628211);
+    c->rows++;
+    c->hash += h * UINT64_C(0x9e3779b97f4a7c15) | 1;
 }
 
 /* ---- hooks --------------------------------------------------------------- */
@@ -1071,6 +1113,41 @@ head_rows(wl_session_t *s, const char *head)
 {
     const col_rel_t *r = session_find_rel((wl_col_session_t *)s, head);
     return r ? r->nrows : 0;
+}
+
+/* After a completed STEP, a controlled SNAPSHOT reads the published heads
+ * without an attempt over a cold input: it delivers every head row and what
+ * the uncontrolled SNAPSHOT delivers, passes no cold scan, JOIN or REDUCE
+ * checkpoint, moves no raw cold counter and returns every reservation. */
+static void
+snapshot_check(fixture_t *f)
+{
+    uint64_t heads = 0;
+    for (uint32_t si = 0; si < f->plan->stratum_count; si++)
+        for (uint32_t ri = 0; ri < f->plan->strata[si].relation_count; ri++)
+            heads += head_rows(f->s, f->plan->strata[si].relations[ri].name);
+    uint64_t scans = wl_columnar_ops_test_raw_cold_scans;
+    uint64_t aggregates = wl_columnar_ops_test_raw_cold_aggregates;
+    uint64_t joins = wl_columnar_join_test_raw_cold_joins;
+    uint64_t rights = wl_columnar_join_test_raw_cold_right_joins;
+    uint64_t join_aggregates = wl_columnar_join_test_raw_cold_join_aggregates;
+    uint64_t before = reserved(f);
+    capture_t a = {0, 0}, b = {0, 0};
+    hooks_clear();
+    CHECK(!wl_session_snapshot(f->s, capture_tuple, &a));
+    CHECK(!checkpoints && !join_checkpoints && !reduce_checkpoints);
+    CHECK(wl_columnar_ops_test_raw_cold_scans == scans &&
+        wl_columnar_ops_test_raw_cold_aggregates == aggregates &&
+        wl_columnar_join_test_raw_cold_joins == joins &&
+        wl_columnar_join_test_raw_cold_right_joins == rights &&
+        wl_columnar_join_test_raw_cold_join_aggregates == join_aggregates);
+    CHECK(reserved(f) == before);
+    CHECK(!wl_session_snapshot(f->raw, capture_tuple, &b));
+    if (a.rows != b.rows || a.hash != b.hash || a.rows != heads)
+        fprintf(stderr, "%s: snapshot rows %llu, uncontrolled %llu, heads "
+            "%llu\n", where, (unsigned long long)a.rows,
+            (unsigned long long)b.rows, (unsigned long long)heads);
+    CHECK(a.rows == heads && a.rows == b.rows && a.hash == b.hash);
 }
 
 /* ---- corpus -------------------------------------------------------------- */
@@ -2120,6 +2197,7 @@ run_qcase(const qcase_t *c, via_t via)
         CHECK(wl_columnar_ops_test_raw_cold_aggregates == raw_aggregates);
         if (round) CHECK(!until_done(f.raw));
         expect_heads(&f, c);
+        snapshot_check(&f);
     }
     if (c->edit || join_reduce || PAIRED(c) ||
         ((c->cold_right || composite || c->later) && c->width)) {
@@ -3731,11 +3809,91 @@ mode_refusals(void)
     const qcase_t *c = find_qcase("projection");
     fixture_t f;
 
+    /* A controlled SNAPSHOT that would evaluate returns ENOTSUP and leaves
+     * the session usable: before any STEP, after a stopped STEP and after
+     * a STEP refused for its delta callback, the STEP then completes and a
+     * SNAPSHOT delivers its heads. */
     where = "mode/snapshot";
     fixture(&f, case_text(c));
     prepare(&f, c, VIA_SEAL);
+    CHECK(!until_done(f.raw));
     CHECK(wl_session_snapshot(f.s, on_tuple, NULL) == ENOTSUP);
     CHECK(head_rows(f.s, c->head) == 0);
+    CHECK(!until_done(f.s));
+    expect_heads(&f, c);
+    snapshot_check(&f);
+    fixture_destroy(&f);
+
+    where = "mode/snapshot_stopped";
+    fixture(&f, case_text(c));
+    prepare(&f, c, VIA_SEAL);
+    CHECK(!until_done(f.raw));
+    hooks_clear();
+    stop_at = 1;
+    stop_mode = 1;
+    CHECK(until_done(f.s) == WL_EVALUATION_CONTROL_CANCELLED && stop_hit);
+    hooks_clear();
+    CHECK(wl_session_snapshot(f.s, on_tuple, NULL) == ENOTSUP);
+    CHECK(!wl_evaluation_control_reset(f.control));
+    CHECK(wl_session_snapshot(f.s, on_tuple, NULL) == ENOTSUP);
+    CHECK(head_rows(f.s, c->head) == 0);
+    CHECK(!until_done(f.s));
+    expect_heads(&f, c);
+    snapshot_check(&f);
+    fixture_destroy(&f);
+
+    where = "mode/snapshot_refused";
+    fixture(&f, case_text(c));
+    prepare(&f, c, VIA_SEAL);
+    CHECK(!until_done(f.raw));
+    wl_session_set_delta_cb(f.s, on_delta, NULL);
+    CHECK(wl_session_step(f.s) == ENOTSUP);
+    CHECK(wl_session_snapshot(f.s, on_tuple, NULL) == ENOTSUP);
+    wl_session_set_delta_cb(f.s, NULL, NULL);
+    CHECK(wl_session_snapshot(f.s, on_tuple, NULL) == ENOTSUP);
+    CHECK(!until_done(f.s));
+    expect_heads(&f, c);
+    snapshot_check(&f);
+    fixture_destroy(&f);
+
+    /* While an attempt is parked the SNAPSHOT is busy, as in a resident
+     * controlled session; after the attempt completes it delivers. */
+    where = "mode/snapshot_parked";
+    fixture(&f, case_text(c));
+    prepare(&f, c, VIA_SEAL);
+    CHECK(!until_done(f.raw));
+    int parked = wl_session_step(f.s);
+    CHECK(parked == EAGAIN);
+    CHECK(wl_session_snapshot(f.s, on_tuple, NULL) == EBUSY);
+    for (unsigned i = 0; parked == EAGAIN; i++) {
+        CHECK(i < 200000);
+        parked = wl_session_step(f.s);
+    }
+    CHECK(!parked);
+    expect_heads(&f, c);
+    snapshot_check(&f);
+    fixture_destroy(&f);
+
+    /* A delta callback over a cold input is refused uncontrolled as well:
+     * the STEP and the SNAPSHOT return ENOTSUP on both sessions. Without
+     * one, the uncontrolled SNAPSHOT evaluates before any STEP. */
+    where = "mode/callback_both";
+    fixture(&f, case_text(c));
+    prepare(&f, c, VIA_SEAL);
+    for (int raw = 0; raw < 2; raw++) {
+        wl_session_t *s = raw ? f.raw : f.s;
+        wl_session_set_delta_cb(s, on_delta, NULL);
+        CHECK(wl_session_step(s) == ENOTSUP);
+        CHECK(wl_session_snapshot(s, on_tuple, NULL) == ENOTSUP);
+        wl_session_set_delta_cb(s, NULL, NULL);
+    }
+    capture_t first = {0, 0};
+    CHECK(!wl_session_snapshot(f.raw, capture_tuple, &first));
+    CHECK(first.rows > 0);
+    CHECK(!until_done(f.raw));
+    CHECK(!until_done(f.s));
+    expect_heads(&f, c);
+    snapshot_check(&f);
     fixture_destroy(&f);
 
     where = "mode/callback_first";
@@ -4216,6 +4374,124 @@ both_cases(void)
     both_late_left_case(VIA_LOAD);
 }
 
+/* A controlled SNAPSHOT of a completed STEP over cold inputs (#2301), run
+ * with the argument "snapshot". */
+static unsigned snapshot_stop_phase, snapshot_hits;
+
+static void
+snapshot_stop(wl_evaluation_control_t *control, unsigned phase, size_t index)
+{
+    (void)index;
+    if (phase != snapshot_stop_phase || snapshot_hits++) return;
+    wl_evaluation_control_request_cancel(control);
+}
+
+/* Each stop, denial or busy writer ends the SNAPSHOT with its code, having
+ * delivered no row and left the registry and every reservation as they
+ * were; the retry delivers what the uncontrolled SNAPSHOT delivers. A limit
+ * one unit below the work of a SNAPSHOT stops it, and that work admits it. */
+static void
+snapshot_stops(const qcase_t *c, via_t via)
+{
+    set_where(c, via, "snapshot");
+    fixture_t f;
+    fixture(&f, case_text(c));
+    prepare(&f, c, via);
+    CHECK(!until_done(f.raw));
+    CHECK(!until_done(f.s));
+    expect_heads(&f, c);
+    capture_t want = {0, 0}, got = {0, 0};
+    CHECK(!wl_session_snapshot(f.raw, capture_tuple, &want));
+    CHECK(want.rows > 0);
+    wl_col_session_t *col = (wl_col_session_t *)f.s;
+    col_rel_t **registry = col->rels;
+    uint32_t count = col->nrels;
+    uint64_t before = reserved(&f);
+    wl_columnar_memory_governor_t *g =
+        wl_columnar_memory_governor_ref_get(f.governor);
+    wl_evaluation_control_report_t report;
+    CHECK(!wl_evaluation_control_reset(f.control));
+    CHECK(!wl_session_snapshot(f.s, capture_tuple, &got));
+    CHECK(!wl_evaluation_control_report(f.control, &report));
+    uint64_t work = report.consumed;
+    CHECK(work > 1 && got.rows == want.rows && got.hash == want.hash);
+    for (unsigned mode = 0; mode < 11; mode++) {
+        CHECK(!wl_evaluation_control_reset(f.control));
+        CHECK(!wl_evaluation_control_configure(f.control,
+            mode == 0 ? 1 : mode == 1 ? work - 1 : 0));
+        snapshot_stop_phase = mode >= 2 && mode <= 6 ? mode - 1 : 0;
+        snapshot_hits = 0;
+        wl_columnar_session_test_snapshot_checkpoint = snapshot_stop;
+        wl_columnar_session_test_snapshot_allocation =
+            mode == 7 ? 0 : mode == 8 ? 1 : -1;
+        wl_columnar_source_access_writer_t writer = {0};
+        if (mode == 9) {
+            const col_rel_t *out = session_find_rel(col, c->head);
+            CHECK(out && !col_rel_source_writer_acquire(out, &writer));
+        }
+        wl_columnar_memory_reservation_t pressure;
+        wl_columnar_memory_reservation_init(&pressure);
+        if (mode == 10)
+            CHECK(wl_columnar_memory_reserve_checked(g,
+                g->budget_bytes - reserved(&f), &pressure) ==
+                WL_COLUMNAR_MEMORY_ADMISSION_OK);
+        int code = mode < 2 ? WL_EVALUATION_CONTROL_WORK_LIMIT
+            : mode < 7 ? WL_EVALUATION_CONTROL_CANCELLED
+            : mode < 9 ? ENOMEM : mode == 9 ? EBUSY : ENOSPC;
+        got = (capture_t){0, 0};
+        int rc = wl_session_snapshot(f.s, capture_tuple, &got);
+        if (rc != code)
+            fprintf(stderr, "%s: mode %u rc %d, want %d\n", where, mode, rc,
+                code);
+        CHECK(rc == code);
+        CHECK(!got.rows && col->rels == registry && col->nrels == count &&
+            !col->cleanup_pending &&
+            !wl_evaluation_control_active_attempt_id(f.control));
+        CHECK(!wl_evaluation_control_report(f.control, &report));
+        CHECK(report.result == rc && !report.cleanup_status);
+        CHECK(mode < 2 || mode > 6 || snapshot_hits == 1);
+        if (mode == 9)
+            CHECK(!wl_columnar_source_access_writer_release(&writer));
+        if (mode == 10) CHECK(wl_columnar_memory_rollback(&pressure));
+        CHECK(reserved(&f) == before);
+        wl_columnar_session_test_snapshot_checkpoint = NULL;
+        wl_columnar_session_test_snapshot_allocation = -1;
+        CHECK(!wl_evaluation_control_reset(f.control));
+        CHECK(!wl_evaluation_control_configure(f.control, 0));
+        got = (capture_t){0, 0};
+        CHECK(!wl_session_snapshot(f.s, capture_tuple, &got));
+        CHECK(got.rows == want.rows && got.hash == want.hash);
+        CHECK(reserved(&f) == before);
+    }
+    CHECK(!wl_evaluation_control_reset(f.control));
+    CHECK(!wl_evaluation_control_configure(f.control, work));
+    got = (capture_t){0, 0};
+    CHECK(!wl_session_snapshot(f.s, capture_tuple, &got));
+    CHECK(got.rows == want.rows && got.hash == want.hash);
+    CHECK(!wl_evaluation_control_reset(f.control));
+    CHECK(!wl_evaluation_control_configure(f.control, 0));
+    snapshot_check(&f);
+    fixture_destroy(&f);
+}
+
+static void
+snapshot_cases(void)
+{
+    static const char *const names[] = {
+        "projection", "pair_join", "count_join", "right_pair", "right_twice",
+        "self", "both"
+    };
+    for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
+        const qcase_t *c = find_qcase(names[i]);
+        for (int v = 0; v < 2; v++)
+            for (int order = 0; order < (c->both ? 2 : 1); order++) {
+                both_order(!order, v ? VIA_LOAD : VIA_SEAL);
+                snapshot_stops(c, v ? VIA_LOAD : VIA_SEAL);
+            }
+    }
+    both_order(true, VIA_SEAL);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -4238,6 +4514,12 @@ main(int argc, char **argv)
         self_cases();
         wl_columnar_join_test_attempt_checkpoint = NULL;
         printf("evaluation_cold_sources self: ok\n");
+        return 0;
+    }
+    if (argc > 1 && !strcmp(argv[1], "snapshot")) {
+        snapshot_cases();
+        wl_columnar_join_test_attempt_checkpoint = NULL;
+        printf("evaluation_cold_sources snapshot: ok\n");
         return 0;
     }
     if (argc > 1 && !strcmp(argv[1], "both")) {
