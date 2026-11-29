@@ -3658,3 +3658,55 @@ unavailable-view returns. Those returns are counted without attempting an END
 injection, and the unavailable view provides no resource classification.
 Precommit cutoff, further postcommit delivery qualification, other legal
 hosts and remaining Source/carry proofs remain open under #2299.
+
+## Configured work limit at the STRING publication cutoff
+
+A normal run reaches the cutoff inside STEP. The healthy public trace has
+zero phase 14 returns. An ordinary finite budget can pay through the last
+phase 14 entry charge and leave the subsequent 22- or 24-unit publication
+charge unpaid. STEP then returns EAGAIN with the Original active, the old
+registry still installed and every retired head held by a reversible READY
+claim.
+
+On `333435e3`, externally finishing the Original at that return produced a
+genuine WORK_LIMIT report. The next STEP returned EINVAL and left the
+transaction pending. The stale rollback check required a positive result
+code. For this completed unary STRING cutoff, it now recognizes the recorded
+WORK_LIMIT when it matches the saved Original report and the initialized
+rollback and registry state. Each claim continues through the existing MAIN
+cancellation path.
+
+| Heads | Observer | First refused limit | Last refused limit | First payable limit | Public ordinal |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 1 | 0 | 1,351,623 | 1,351,644 | 1,351,645 | 2,771 |
+| 1 | 1 | 1,353,044 | 1,353,065 | 1,353,066 | 3,479 |
+| 2 | 0 | 3,416,516 | 3,416,539 | 3,416,540 | 7,038 |
+| 2 | 1 | 3,418,375 | 3,418,398 | 3,418,399 | 7,964 |
+
+The table records the native build geometry. The test learns
+its limit from actual consumption in a healthy run, configures each replay
+before BEGIN, and confirms it reaches the same full copied custody key and
+public ordinal. All 92 limits in the tariff-refusal intervals ran without
+external END. The first and last refused limits in each fixture ran both
+Original END and END with a live successor. The immediately payable limit
+committed the new image and delivered its signed batch once.
+
+The refused cases preserve the old rows and registry during cleanup.
+The Original report stays frozen after END and the successor consumes zero.
+Claim rollback leaves the original retry image
+pending with claim cursor zero and the MAIN work settled. After ending the
+successor where applicable, the test configures a retry of the same input
+and checks rows and events against the raw reference. A no-input poll checks
+that the batch is still delivered exactly once.
+
+Eight cutoff registrations passed in each of six non-LTO builds. Native
+and ASan/UBSan ran with mbedTLS disabled and enabled, and GCC and Clang ran
+POSIX TSan. Native and ASan/UBSan also passed 108 adjacent registrations
+each on the same runtime, including the earlier observer, claim and
+committed-publication paths. The 120-second watchdog, TSan multiplier of
+four and 20,000-call drain guard were retained.
+
+The qualification covers the observed budget window and its END endpoints in
+ordinary unary STRING fixtures. Publication interleavings within a single
+cutoff action, other hosts, further postcommit delivery and remaining
+Source/carry proofs are open under #2299.
