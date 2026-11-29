@@ -2143,7 +2143,8 @@ run_prepublication_audit(unsigned heads, bool observed)
 /* Committed END preserves the new model and the batch already delivered. */
 static void
 publication_case(unsigned heads, bool observed, public_trace_t *trace,
-    const public_key_t *expected, unsigned target, unsigned outcome)
+    const public_key_t *expected, unsigned target, unsigned outcome,
+    bool next_input)
 {
     fixture_t f;
     fixture_init(&f, heads, observed);
@@ -2233,7 +2234,7 @@ publication_case(unsigned heads, bool observed, public_trace_t *trace,
     }
     CHECK(!rc && committed && (!expected || stop.hit));
     if (stop.hit) {
-        CHECK(auth.advances && auth.reports);
+        if (expected->phase == 15) CHECK(auth.advances && auth.reports);
         wl_columnar_session_test_main_action_advanced = NULL;
         wl_columnar_session_test_main_report_finished = NULL;
         owner_auth = NULL;
@@ -2273,30 +2274,49 @@ publication_case(unsigned heads, bool observed, public_trace_t *trace,
             target, outcome, poll);
     CHECK(!poll);
     check_rows(&f, values, 3);
+    check_events(&f, fresh, 1);
+    if (next_input) {
+        const int64_t initial[] = {0, 1};
+        f.actual.count = f.expected.count = 0;
+        CHECK(!wl_evaluation_control_configure(f.control, 0)
+            && !wl_session_remove(f.session, "input", &fresh, 1, 1)
+            && !wl_session_remove(f.reference, "input", &fresh, 1, 1)
+            && !step(&f) && !wl_session_step(f.reference));
+        check_rows(&f, initial, 2);
+        check_events(&f, fresh, -1);
+        CHECK(!wl_columnar_session_test_completed_view(col, &completed)
+            && !completed.phase && !completed.transaction_present
+            && !completed.main_pending && !completed.parent_pending);
+    }
     fixture_close(&f);
 }
 
 static void
-run_publication_retire(unsigned heads, bool observed)
+run_publication_end(unsigned heads, bool observed, unsigned phase)
 {
     public_trace_t trace = {0};
     trace.keys = calloc(16384, sizeof(*trace.keys));
     trace.public_ordinal = calloc(16384, sizeof(*trace.public_ordinal));
     CHECK(trace.keys && trace.public_ordinal);
-    publication_case(heads, observed, &trace, NULL, UINT32_MAX, 0);
+    publication_case(heads, observed, &trace, NULL, UINT32_MAX, 0, false);
     CHECK(trace.count && trace.keys[0].available && trace.keys[0].phase == 15);
-    unsigned first[256], last[256], classes = 0, returns = 0, histories = 0;
+    unsigned first[1024], last[1024], classes = 0, returns = 0, histories = 0;
     for (unsigned i = 0; i < trace.count; i++) {
         const public_key_t *key = &trace.keys[i];
-        if (!key->available || key->phase != 15) continue;
+        if (!key->available || key->phase != phase) continue;
         CHECK(key->committed && key->original_active && !key->child[0]
-            && key->claim[0] <= key->claim[1]
-            && (!key->main[0] || (key->main[2] == 2 || key->main[2] == 4)));
+            && key->claim[0] <= key->claim[1]);
+        if (key->main[0]) {
+            uint64_t recipient = key->main[2];
+            CHECK(phase == 15 ? recipient == 2 || recipient == 4
+                : recipient == 6 || recipient == 13 || recipient == 14
+                || recipient == 15 || recipient == 17);
+        }
         unsigned c = 0;
         for (; c < classes; c++)
             if (public_equal(key, &trace.keys[first[c]])) break;
         if (c == classes) {
-            CHECK(classes < 256);
+            CHECK(classes < 1024);
             first[classes++] = i;
         }
         last[c] = i;
@@ -2309,7 +2329,8 @@ run_publication_retire(unsigned heads, bool observed)
             if (end && at == first[c]) continue;
             for (unsigned outcome = 2; outcome <= 3; outcome++) {
                 publication_case(heads, observed, NULL, &trace.keys[at],
-                    trace.public_ordinal[at], outcome);
+                    trace.public_ordinal[at], outcome,
+                    phase == 16 && c == 0 && end == 0);
                 printf(
                     "publication_cut class%u public%u endpoint%u outcome%u passed\n",
                     c, trace.public_ordinal[at], end, outcome);
@@ -2317,8 +2338,8 @@ run_publication_retire(unsigned heads, bool observed)
             }
         }
     printf(
-        "publication_retire heads%u observer%d returns%u classes%u histories%u passed\n",
-        heads, observed, returns, classes, histories);
+        "publication_end heads%u observer%d phase%u returns%u classes%u histories%u passed\n",
+        heads, observed, phase, returns, classes, histories);
     free(trace.public_ordinal);
     free(trace.keys);
 }
@@ -2746,11 +2767,13 @@ main(int argc, char **argv)
 {
     CHECK(!environment("WIRELOG_JOIN_BATCH_BYTES", "")
         && !environment("WIRELOG_JOIN_BATCH_STRICT", ""));
-    if (argc == 4 && !strcmp(argv[1], "publication-retire")) {
+    if (argc == 4 && (!strcmp(argv[1], "publication-retire")
+        || !strcmp(argv[1], "publication-finish"))) {
         unsigned heads = (unsigned)strtoul(argv[2], NULL, 10);
         unsigned observed = (unsigned)strtoul(argv[3], NULL, 10);
         CHECK(heads >= 1 && heads <= 2 && observed <= 1);
-        run_publication_retire(heads, observed != 0);
+        run_publication_end(heads, observed != 0,
+            !strcmp(argv[1], "publication-retire") ? 15u : 16u);
         return 0;
     }
     if (argc == 4 && (!strcmp(argv[1], "readers-end")

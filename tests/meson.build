@@ -8605,3 +8605,13 @@ foreach heads : [1, 2]
       suite: ['unit', 'tsan', 'evaluation_recursive_string_publication_end'], timeout: 120)
   endforeach
 endforeach
+
+# END during committed storage and observer finalization.
+foreach heads : [1, 2]
+  foreach observed : [0, 1]
+    test('evaluation_recursive_string_publication_finish_@0@_@1@'.format(heads, observed),
+      evaluation_recursive_string_exe,
+      args: ['publication-finish', heads.to_string(), observed.to_string()],
+      suite: ['unit', 'tsan', 'evaluation_recursive_string_publication_end'], timeout: 120)
+  endforeach
+endforeach
