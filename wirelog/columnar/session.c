@@ -23110,6 +23110,8 @@ void (*wl_columnar_session_test_main_action_advanced)(
 void (*wl_columnar_session_test_main_action_begun)(
     wl_col_session_t *, wl_evaluation_control_t *, uint64_t, unsigned,
     unsigned, bool);
+void (*wl_columnar_session_test_prepared_close_entered)(
+    const wl_col_session_t *, bool);
 #endif
 
 static int
@@ -24418,6 +24420,11 @@ wl_columnar_session_close_drive(wl_col_session_t *sess,
         c->actor = pthread_self();
 #endif
         c->actor_valid = true; c->identity = c;
+#ifdef WL_SESSION_TEST_HOOKS
+        if (wl_columnar_session_test_prepared_close_entered)
+            wl_columnar_session_test_prepared_close_entered(sess,
+                c->financial_only);
+#endif
     }
     if (c->complete) return 0;
     if (!wl_columnar_session_close_scope(sess, step)) return EBUSY;
