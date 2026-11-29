@@ -8595,3 +8595,13 @@ foreach heads : [1, 2]
       suite: ['unit', 'tsan', 'evaluation_recursive_string_prepublication_end'], timeout: 120)
   endforeach
 endforeach
+
+# END after committed STRING publication while retiring the old model.
+foreach heads : [1, 2]
+  foreach observed : [0, 1]
+    test('evaluation_recursive_string_publication_retire_@0@_@1@'.format(heads, observed),
+      evaluation_recursive_string_exe,
+      args: ['publication-retire', heads.to_string(), observed.to_string()],
+      suite: ['unit', 'tsan', 'evaluation_recursive_string_publication_end'], timeout: 120)
+  endforeach
+endforeach

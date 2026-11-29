@@ -1578,7 +1578,11 @@ owner_selected(const public_key_t *k)
     return owner_domain(k) && k->main[0] && k->main[2] == 2;
 }
 
-typedef struct { fixture_t *fixture; unsigned advances, reports; } owner_auth_t;
+typedef struct {
+    fixture_t *fixture;
+    unsigned advances, reports;
+    bool any_recipient;
+} owner_auth_t;
 static owner_auth_t *owner_auth;
 
 static void
@@ -1587,7 +1591,7 @@ owner_advanced(wl_col_session_t *col, wl_evaluation_control_t *control,
     int result)
 {
     (void)before; (void)after; (void)result;
-    if (!owner_auth || recipient != 2) return;
+    if (!owner_auth || (!owner_auth->any_recipient && recipient != 2)) return;
     CHECK(col == (wl_col_session_t *)owner_auth->fixture->session
         && control != owner_auth->fixture->control && id
         && wl_evaluation_control_active_attempt_id(control) == id);
@@ -1602,7 +1606,7 @@ owner_report(const wl_col_session_t *col, wl_evaluation_control_t *control,
     uint64_t main[16];
     CHECK(col == (wl_col_session_t *)owner_auth->fixture->session
         && !wl_columnar_session_test_main_view(col, main));
-    if (!main[0] || main[2] != 2) return;
+    if (!main[0] || (!owner_auth->any_recipient && main[2] != 2)) return;
     wl_evaluation_control_report_t actual;
     CHECK(control != owner_auth->fixture->control && allocation_identity
         && allocation_identity == wl_evaluation_control_identity(control)
@@ -2136,6 +2140,189 @@ run_prepublication_audit(unsigned heads, bool observed)
     free(trace.keys);
 }
 
+/* Committed END preserves the new model and the batch already delivered. */
+static void
+publication_case(unsigned heads, bool observed, public_trace_t *trace,
+    const public_key_t *expected, unsigned target, unsigned outcome)
+{
+    fixture_t f;
+    fixture_init(&f, heads, observed);
+    CHECK(!step(&f) && !wl_session_step(f.reference));
+    f.actual.count = f.expected.count = 0;
+    int64_t fresh = wl_intern_put(f.plan->intern, "fresh");
+    CHECK(fresh == 2 && !wl_session_insert(f.session, "input", &fresh, 1, 1)
+        && !wl_session_insert(f.reference, "input", &fresh, 1, 1)
+        && !wl_session_step(f.reference)
+        && !wl_evaluation_control_configure(f.control, UINT64_C(1000000000)));
+    const int64_t values[] = {0, 1, 2};
+    wl_col_session_t *col = (wl_col_session_t *)f.session;
+    col_rel_t *published[2] = {NULL, NULL};
+    col_relation_snapshot_t snapshots[2];
+    stop_t stop = {.fixture = &f, .outcome = outcome};
+    owner_auth_t auth = {.fixture = &f, .any_recipient = true};
+    bool committed = false;
+    int rc = EAGAIN;
+    for (unsigned call = 0; rc == EAGAIN && call < 20000; call++) {
+        rc = wl_session_step(f.session);
+        public_key_t key;
+        CHECK(!wl_columnar_session_test_string_custody(col, &key));
+        if (!committed && key.published && key.committed) {
+            committed = true;
+            CHECK(!rc || rc == EAGAIN);
+            for (unsigned h = 0; h < heads; h++) {
+                published[h] = session_find_rel(col, head_name(&f, h));
+                CHECK(published[h]);
+                snapshots[h] = wl_columnar_relation_snapshot(published[h]);
+            }
+            check_rows(&f, values, 3);
+            check_events(&f, fresh, 1);
+        }
+        if (committed) {
+            for (unsigned h = 0; h < heads; h++) {
+                col_rel_t *r = session_find_rel(col, head_name(&f, h));
+                CHECK(r == published[h] && wl_columnar_relation_snapshot_equal(
+                        snapshots[h], wl_columnar_relation_snapshot(r)));
+            }
+            check_events(&f, fresh, 1);
+        }
+        if (trace && committed && rc == EAGAIN && key.published) {
+            CHECK(trace->count < 16384);
+            unsigned at = trace->count++;
+            trace->keys[at] = key;
+            trace->public_ordinal[at] = call;
+        }
+        if (expected && call == target) {
+            CHECK(rc == EAGAIN && committed && key.original_active
+                && public_equal(&key, expected));
+            inject(&stop);
+            CHECK(!owner_auth && !wl_columnar_session_test_main_action_advanced
+                && !wl_columnar_session_test_main_report_finished);
+            owner_auth = &auth;
+            wl_columnar_session_test_main_action_advanced = owner_advanced;
+            wl_columnar_session_test_main_report_finished = owner_report;
+            CHECK(wl_session_insert(f.session, "input", &fresh, 1, 1) == EBUSY
+                && wl_session_remove(f.session, "input", &fresh, 1,
+                1) == EBUSY);
+            events_t unexpected = {0};
+            CHECK(wl_session_snapshot(f.session, public_snapshot, &unexpected)
+                == EBUSY && !unexpected.count);
+            wl_session_t *same = f.session;
+            CHECK(wl_session_try_destroy(&same) == EBUSY && same == f.session);
+        }
+        if (stop.hit) {
+            wl_evaluation_control_report_t report;
+            CHECK(!wl_evaluation_control_report(f.control, &report)
+                && wl_test_completed_step_report_equal(&report, &stop.frozen));
+            if (stop.successor) {
+                uint64_t used = UINT64_MAX;
+                CHECK(wl_evaluation_control_active_attempt_id(f.control)
+                    == stop.successor
+                    && !wl_evaluation_control_test_active_consumed(f.control,
+                    stop.successor, &used) && !used);
+            }
+            if (rc && rc != EAGAIN)
+                fprintf(stderr,
+                    "publication target%u outcome%u rc%d phase%llu main%llu recipient%llu packet%llu state%d\n",
+                    target, outcome, rc, (unsigned long long)key.phase,
+                    (unsigned long long)key.main[0],
+                    (unsigned long long)key.main[2],
+                    (unsigned long long)key.main[1],
+                    f.session->backend->session_controlled_step_state(
+                        f.session));
+        }
+    }
+    CHECK(!rc && committed && (!expected || stop.hit));
+    if (stop.hit) {
+        CHECK(auth.advances && auth.reports);
+        wl_columnar_session_test_main_action_advanced = NULL;
+        wl_columnar_session_test_main_report_finished = NULL;
+        owner_auth = NULL;
+    }
+    CHECK(f.session->backend->session_controlled_step_state(f.session)
+        == WL_CONTROLLED_STEP_COMPLETE);
+    wl_columnar_session_test_completed_view_t completed;
+    uint64_t retirement[16];
+    CHECK(!wl_columnar_session_test_completed_view(col, &completed)
+        && !completed.main_pending && !completed.parent_pending
+        && !wl_columnar_session_test_retirement_view(col, retirement)
+        && !retirement[0] && !col->cleanup_active && !col->cleanup_pending
+        && !col->cleanup_reserved_bytes && !col->delta_observer
+        && !col->delta_observer_build && !col->delta_observer_prepare
+        && !col->delta_observer_retirement_governor
+        && !col->delta_observer_retirement_gc);
+    if (stop.successor) {
+        /* FINISH with a different current attempt has no Original report
+         * to transfer. Its reserved ticket has not become a live handoff. */
+        CHECK(completed.phase == 1 && completed.ticket
+            && !completed.report.attempt_id && !completed.local_reset_completed
+            && !completed.ack_paid && !completed.ack_prepared
+            && completed.transaction_present);
+        wl_evaluation_control_attempt_finish_result_t ended =
+            wl_evaluation_control_finish_attempt(f.control,
+                f.session->operation_admission, stop.successor, 0, 0);
+        CHECK(!ended.protocol && ended.report_valid && !ended.report.result
+            && !ended.report.consumed);
+    } else {
+        CHECK(!completed.phase && !completed.ticket && completed.ack_paid
+            && completed.ack_prepared && completed.local_reset_completed
+            && completed.finance_consumed && !completed.transaction_present);
+    }
+    CHECK(!wl_evaluation_control_active_attempt_id(f.control));
+    int poll = step(&f);
+    if (poll) fprintf(stderr, "publication poll target%u outcome%u rc%d\n",
+            target, outcome, poll);
+    CHECK(!poll);
+    check_rows(&f, values, 3);
+    fixture_close(&f);
+}
+
+static void
+run_publication_retire(unsigned heads, bool observed)
+{
+    public_trace_t trace = {0};
+    trace.keys = calloc(16384, sizeof(*trace.keys));
+    trace.public_ordinal = calloc(16384, sizeof(*trace.public_ordinal));
+    CHECK(trace.keys && trace.public_ordinal);
+    publication_case(heads, observed, &trace, NULL, UINT32_MAX, 0);
+    CHECK(trace.count && trace.keys[0].available && trace.keys[0].phase == 15);
+    unsigned first[256], last[256], classes = 0, returns = 0, histories = 0;
+    for (unsigned i = 0; i < trace.count; i++) {
+        const public_key_t *key = &trace.keys[i];
+        if (!key->available || key->phase != 15) continue;
+        CHECK(key->committed && key->original_active && !key->child[0]
+            && key->claim[0] <= key->claim[1]
+            && (!key->main[0] || (key->main[2] == 2 || key->main[2] == 4)));
+        unsigned c = 0;
+        for (; c < classes; c++)
+            if (public_equal(key, &trace.keys[first[c]])) break;
+        if (c == classes) {
+            CHECK(classes < 256);
+            first[classes++] = i;
+        }
+        last[c] = i;
+        returns++;
+    }
+    CHECK(returns && classes);
+    for (unsigned c = 0; c < classes; c++)
+        for (unsigned end = 0; end < 2; end++) {
+            unsigned at = end ? last[c] : first[c];
+            if (end && at == first[c]) continue;
+            for (unsigned outcome = 2; outcome <= 3; outcome++) {
+                publication_case(heads, observed, NULL, &trace.keys[at],
+                    trace.public_ordinal[at], outcome);
+                printf(
+                    "publication_cut class%u public%u endpoint%u outcome%u passed\n",
+                    c, trace.public_ordinal[at], end, outcome);
+                histories++;
+            }
+        }
+    printf(
+        "publication_retire heads%u observer%d returns%u classes%u histories%u passed\n",
+        heads, observed, returns, classes, histories);
+    free(trace.public_ordinal);
+    free(trace.keys);
+}
+
 static void
 run_ended(unsigned heads, bool observed)
 {
@@ -2559,6 +2746,13 @@ main(int argc, char **argv)
 {
     CHECK(!environment("WIRELOG_JOIN_BATCH_BYTES", "")
         && !environment("WIRELOG_JOIN_BATCH_STRICT", ""));
+    if (argc == 4 && !strcmp(argv[1], "publication-retire")) {
+        unsigned heads = (unsigned)strtoul(argv[2], NULL, 10);
+        unsigned observed = (unsigned)strtoul(argv[3], NULL, 10);
+        CHECK(heads >= 1 && heads <= 2 && observed <= 1);
+        run_publication_retire(heads, observed != 0);
+        return 0;
+    }
     if (argc == 4 && (!strcmp(argv[1], "readers-end")
         || !strcmp(argv[1], "claims-end")
         || !strcmp(argv[1], "prepublication-audit"))) {
