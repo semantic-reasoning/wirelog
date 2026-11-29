@@ -99,7 +99,31 @@ static void capture(const char *name, const int64_t *row, uint32_t width,
         row[1] < 16);
     CHECK(!image->seen[row[0]][row[1]]++); ++image->count;
 }
-static void natural(size_t length, unsigned k, bool controlled) {
+static bool interrupt_cancel, interrupted;
+static void interrupt_join(wl_evaluation_control_t *control, unsigned phase,
+    uint64_t progress) {
+    if (interrupted || (phase != 17 && phase != 48) || !progress) return;
+    interrupted = true;
+    if (interrupt_cancel) wl_evaluation_control_request_cancel(control);
+    else CHECK(wl_evaluation_control_charge_attempt(control,
+            wl_evaluation_control_active_attempt_id(control), UINT64_MAX)
+            == WL_EVALUATION_CONTROL_WORK_LIMIT);
+}
+typedef struct {
+    const char *name;
+    int changes[16][16];
+    unsigned count;
+} history_t;
+static void change(const char *name, const int64_t *row, uint32_t width,
+    int32_t diff, void *data) {
+    history_t *h = data;
+    CHECK(!strcmp(name, h->name) && width == 2 && (diff == 1 || diff == -1));
+    CHECK(row[0] >= 0 && row[0] < 16 && row[1] >= 0 && row[1] < 16);
+    CHECK(!h->changes[row[0]][row[1]]);
+    h->changes[row[0]][row[1]] = diff;
+    ++h->count;
+}
+static void natural(size_t length, unsigned k, bool controlled, bool observed) {
     char name[301], text[8192]; name_fill(name, length);
     size_t used = 0;
 #define ADD(...) do { int n = snprintf(text + used, sizeof(text) - used, \
@@ -145,13 +169,17 @@ static void natural(size_t length, unsigned k, bool controlled) {
             &control));
     wl_session_options_t options; wl_session_options_init(&options);
     options.memory_governor = ref; options.evaluation_control = control;
-    wl_session_t *session = NULL; unsigned workers = k == 4 ? 4 : 1;
+    wl_session_t *session = NULL;
+    unsigned workers = k == 4 && !controlled ? 4 : 1;
     CHECK(!wl_session_create_with_options(wl_backend_columnar(), plan, workers,
         &options, &session));
     unsigned edges = k == 3 ? 6 : 12; int64_t rows[24];
     for (unsigned i = 0; i < edges; ++i) {
         rows[2*i] = i; rows[2*i+1] = i+1;
     }
+    history_t history = {.name = name};
+    int previous[16][16] = {{0}};
+    if (observed) wl_session_set_delta_cb(session, change, &history);
     CHECK(!wl_session_insert(session, "edge", rows, edges, 2));
     clones = 0; wl_columnar_kfusion_test_clone = clone_seen;
     for (unsigned phase = 0; phase < 5; ++phase) {
@@ -164,6 +192,44 @@ static void natural(size_t length, unsigned k, bool controlled) {
             CHECK(!wl_session_remove(session, "edge", row, 1, 2));
         }
         image_t image = {.name = name}; int rc; unsigned calls = 0;
+        if (controlled && k == 4 && (phase == 1 || phase == 3)) {
+            interrupt_cancel = phase == 3;
+            interrupted = false;
+            wl_columnar_join_test_attempt_checkpoint = interrupt_join;
+            do {
+                rc =
+                    observed ? wl_session_step(session) :
+                    wl_session_snapshot(session, capture, &image);
+                CHECK(++calls < 1000000 && !image.count && !history.count);
+            } while (rc == EAGAIN);
+            wl_columnar_join_test_attempt_checkpoint = NULL;
+            CHECK(interrupted);
+            CHECK(rc == (phase == 1 ? WL_EVALUATION_CONTROL_WORK_LIMIT
+                : WL_EVALUATION_CONTROL_CANCELLED));
+            wl_evaluation_control_report_t report;
+            CHECK(!wl_evaluation_control_report(control, &report));
+            CHECK(report.result == rc && (int)report.stop_reason == rc &&
+                report.consumed
+                && !report.execution_status && !report.cleanup_status);
+            col_rel_t *head = session_find_rel(COL_SESSION(session), name);
+            CHECK(head && head->ncols == 2);
+            image_t committed = {.name = name};
+            for (uint32_t r = 0; r < head->nrows; ++r) {
+                int64_t pair[] = {col_rel_get(head, r, 0),
+                                  col_rel_get(head, r, 1)};
+                capture(name, pair, 2, &committed);
+            }
+            for (unsigned a = 0; a < 16; ++a)
+                for (unsigned b = 0; b < 16; ++b)
+                    CHECK(committed.seen[a][b] == (unsigned)previous[a][b]);
+            CHECK(!wl_evaluation_control_reset(control));
+        }
+        if (observed) {
+            do {
+                CHECK(++calls < 1000000); rc = wl_session_step(session);
+            } while (rc == EAGAIN);
+            CHECK(!rc);
+        }
         do {
             CHECK(++calls < 1000000); memset(image.seen, 0, sizeof(image.seen));
             image.count = 0; rc = wl_session_snapshot(session, capture, &image);
@@ -171,21 +237,27 @@ static void natural(size_t length, unsigned k, bool controlled) {
         } while (rc == EAGAIN);
         CHECK(!rc);
         unsigned end = edges + (phase != 0), expected = 0;
-        for (unsigned a = 0; a <= end; ++a)
-            for (unsigned b = 0; b <= end; ++b) {
-                bool wanted = a < b && (b-a) % (k-1) == 1
+        for (unsigned a = 0; a < 16; ++a)
+            for (unsigned b = 0; b < 16; ++b) {
+                bool wanted = b <= end && a < b && (b-a) % (k-1) == 1
                     && !(phase >= 3 && a <= 2 && b >= 3);
                 CHECK(image.seen[a][b] == (wanted ? 1u : 0u));
+                if (observed) {
+                    CHECK(history.changes[a][b] ==
+                        (int)wanted - previous[a][b]);
+                }
+                previous[a][b] = wanted;
                 expected += wanted;
             }
         CHECK(image.count == expected);
+        memset(history.changes, 0, sizeof(history.changes)); history.count = 0;
         if (control) CHECK(!wl_evaluation_control_reset(control));
     }
     wl_columnar_kfusion_test_clone = NULL;
     if (k == 4 && !controlled) CHECK(clones > 0);
     printf(
-        "natural name%zu K%u controlled%u: initial/append/repeat/remove/repeat, clones=%u\n",
-        length, k, controlled, clones);
+        "natural name%zu K%u controlled%u observed%u: initial/append/repeat/remove/repeat, clones=%u\n",
+        length, k, controlled, observed, clones);
     wl_session_destroy(session);
     if (control) wl_evaluation_control_release(control);
     wl_plan_free(plan); wirelog_program_free(program);
@@ -332,8 +404,10 @@ int main(int argc, char **argv) {
         cache_consumer(false); cache_consumer(true);
     }else if (!strcmp(argv[1], "natural")) {
         const size_t lengths[] = {4, 252, 253, 300};
-        for (unsigned i = 0; i < 4; ++i) natural(lengths[i], 3, false);
-        natural(300, 4, false); natural(300, 3, true);
+        for (unsigned i = 0; i < 4; ++i) natural(lengths[i], 3, false, false);
+        natural(300, 4, false, false); natural(300, 3, true, false);
+        natural(300, 4, true, false);
+        natural(300, 4, true, true);
     } else CHECK(false);
     return 0;
 }
