@@ -8673,6 +8673,43 @@ observer_metadata_validation_run(observer_metadata_validation_t *p)
     return EAGAIN;
 }
 
+/* Counts the custodies a CLOSE takes of a retained prepared retry. There is
+ * no direct view of the retention latch: close_drive takes its custodian once,
+ * when CLOSE first drains a retained retry, and keeps it across refused turns. */
+typedef struct {
+    const wl_col_session_t *session;
+    unsigned entered;
+    bool financial_only;
+} prepared_close_entry_t;
+
+static prepared_close_entry_t *prepared_close_entry;
+
+static void
+prepared_close_entered(const wl_col_session_t *session, bool financial_only)
+{
+    prepared_close_entry_t *e = prepared_close_entry;
+    if (!e || session != e->session) return;
+    ++e->entered;
+    e->financial_only = financial_only;
+}
+
+static void
+prepared_close_entry_install(prepared_close_entry_t *e)
+{
+    CHECK(!prepared_close_entry
+        && !wl_columnar_session_test_prepared_close_entered);
+    prepared_close_entry = e;
+    wl_columnar_session_test_prepared_close_entered = prepared_close_entered;
+}
+
+static void
+prepared_close_entry_remove(const prepared_close_entry_t *e)
+{
+    CHECK(prepared_close_entry == e);
+    wl_columnar_session_test_prepared_close_entered = NULL;
+    prepared_close_entry = NULL;
+}
+
 typedef struct {
     wirelog_program_t *program;
     wl_plan_t *plan;
@@ -8681,6 +8718,7 @@ typedef struct {
     wl_session_t *session;
     controlled_observer_capture_t capture;
     observer_metadata_validation_t probe;
+    prepared_close_entry_t entry;
 } observer_metadata_fixture_t;
 
 static void
@@ -8709,6 +8747,8 @@ observer_metadata_fixture_create(observer_metadata_fixture_t *f,
     options.memory_governor = f->governor;
     CHECK(!wl_session_create_with_options(wl_backend_columnar(), f->plan, 1,
         &options, &f->session));
+    f->entry.session = (const wl_col_session_t *)f->session;
+    prepared_close_entry_install(&f->entry);
     CHECK(!wl_session_insert(f->session, "input", rows, 4, 1));
     f->capture.control = f->control;
     f->capture.cancel_on_first = true;
@@ -8881,8 +8921,9 @@ observer_close_probe_remove(const observer_close_probe_t *p)
     observer_close_probe = NULL;
 }
 
-/* completed: the owner reached COMPLETE, so no retained retry remains for a
- * prepared CLOSE and CLOSE runs no MAIN action on its own grant. */
+/* No owner of this fixture is retained for a prepared CLOSE, so CLOSE never
+ * takes prepared custody. completed: the owner reached COMPLETE, so CLOSE
+ * also runs no MAIN action on its own grant. */
 static void
 observer_metadata_fixture_close(observer_metadata_fixture_t *f,
     const wl_evaluation_control_report_t *expected,
@@ -8906,6 +8947,8 @@ observer_metadata_fixture_close(observer_metadata_fixture_t *f,
     CHECK(!f->session && !f->probe.inside && f->probe.body_entries == bodies
         && controlled_observer_framed_lookup_hits == rules);
     observer_close_probe_remove(&probe);
+    prepared_close_entry_remove(&f->entry);
+    CHECK(!f->entry.entered);
     if (completed)
         CHECK(!probe.close_grants && !probe.registers && !probe.releases);
     wl_columnar_session_test_observer_error_phase = NULL;
@@ -9037,6 +9080,12 @@ test_observer_error_metadata(void)
     observer_metadata_fixture_t f = {0};
     observer_metadata_fixture_create(&f, OBS_META_NO_FAULT, 0);
     observer_metadata_error_ready(&f);
+    /* Retention requires the session's observer (the !delta_observer term of
+     * wl_columnar_session_prepared_retry_custody), and the error-ready owner
+     * holds none, so its CLOSE takes no prepared custody. */
+    observer_resource_baseline_t ready;
+    CHECK(!observer_resource_baseline((const wl_col_session_t *)f.session,
+        &ready) && !ready.observer);
     observer_metadata_fixture_close(&f, &f.probe.original, 3, 1, 1, false);
     CHECK(!f.probe.retry_id);
 }
@@ -18103,6 +18152,10 @@ test_staging_native_pending_admission(void)
             wl_session_t *session = NULL;
             CHECK(!wl_session_create_with_options(wl_backend_columnar(), plan,
                 1, &options, &session));
+            prepared_close_entry_t entry = {
+                .session = (const wl_col_session_t *)session
+            };
+            prepared_close_entry_install(&entry);
             const int64_t rows[] = {1, 3, 8};
             CHECK(!wl_session_insert(session, "input", rows, 3, 1));
             observed_multi_capture_t *events = calloc(1, sizeof(*events));
@@ -18411,9 +18464,17 @@ test_staging_native_pending_admission(void)
                 .session = (const wl_col_session_t *)session,
                 .control = control
             };
+            CHECK(!entry.entered);
             observer_close_probe_install(&close_probe);
             staging_run_peer(session, control, true); session = NULL;
             observer_close_probe_remove(&close_probe);
+            prepared_close_entry_remove(&entry);
+            /* Even trials retain their retry, so CLOSE takes custody exactly
+             * once; it is financial only exactly when the observer is not
+             * READY, which is stage 0. */
+            CHECK(entry.entered == (trial & 1u ? 0u : 1u));
+            if (entry.entered)
+                CHECK(entry.financial_only == !stages[trial]);
             unsigned prepared = !(trial & 1u) && stages[trial] ? 1u : 0u;
             CHECK(close_probe.registers == prepared
                 && close_probe.releases == prepared);

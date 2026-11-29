@@ -3151,6 +3151,10 @@ extern void (*wl_columnar_session_test_main_action_advanced)(
 extern void (*wl_columnar_session_test_main_action_begun)(
     struct wl_col_session_t *, wl_evaluation_control_t *, uint64_t,
     unsigned, unsigned, bool);
+/* Runs once, when CLOSE first takes custody of a retained prepared retry.
+ * financial_only is the custodian's mode; the hook grants no permission. */
+extern void (*wl_columnar_session_test_prepared_close_entered)(
+    const struct wl_col_session_t *, bool);
 int wl_columnar_session_test_observer_main_view(
     const struct wl_col_session_t *, uint64_t[16]);
 bool wl_columnar_session_test_terminal_credit(const struct wl_col_session_t *,
