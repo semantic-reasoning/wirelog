@@ -507,14 +507,15 @@ col_mat_cache_insert_pin_keyed(col_mat_cache_t *cache, const col_rel_t *left,
             && cache->entries[i].result == result)
             return EEXIST;
     }
-    size_t result_bytes
-        = (result->nrows > 0 && result->ncols > 0)
-              ? (size_t)result->nrows * result->ncols * sizeof(int64_t)
-              : 0;
+    /* Compare cell counts before multiplying by sizeof(int64_t), including
+     * on 32-bit hosts. An oversize result cannot fit even in an empty cache. */
+    uint64_t cells = (uint64_t)result->nrows * result->ncols;
+    if (cells > COL_MAT_CACHE_LIMIT_BYTES / sizeof(int64_t))
+        return ENOSPC;
+    size_t result_bytes = (size_t)cells * sizeof(int64_t);
+    size_t remaining = COL_MAT_CACHE_LIMIT_BYTES - result_bytes;
 
-    /* Evict LRU entries until within memory limit */
-    while (cache->count > 0
-        && cache->total_bytes + result_bytes > COL_MAT_CACHE_LIMIT_BYTES) {
+    while (cache->total_bytes > remaining) {
         if (!mat_cache_evict_lru(cache))
             return ENOSPC;
     }
