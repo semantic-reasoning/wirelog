@@ -8779,11 +8779,120 @@ observer_metadata_retry(observer_metadata_fixture_t *f)
         && f->probe.bodies[0].attempt_id == f->probe.original_id);
 }
 
+/* MAIN actions that a prepared CLOSE runs on its reused grant (the begun
+ * hook reports rebegun false for exactly those). Effective observer REGISTER
+ * and RELEASE actions each pay exactly the observer MAIN fee. When expected is
+ * set, the Original report is checked against it inside every such action. */
+typedef struct {
+    const wl_col_session_t *session;
+    wl_evaluation_control_t *control;
+    const wl_evaluation_control_report_t *expected;
+    unsigned close_grants, registers, releases, recipient;
+    uint64_t begun_consumed;
+    bool in_action;
+    observer_resource_baseline_t at_release;
+} observer_close_probe_t;
+
+static observer_close_probe_t *observer_close_probe;
+
+static bool
+observer_close_fee_recipient(unsigned recipient)
+{
+    return recipient == WL_COLUMNAR_SESSION_MAIN_OBSERVER_REGISTER
+           || recipient == WL_COLUMNAR_SESSION_MAIN_OBSERVER_RELEASE;
+}
+
+static void
+observer_close_report_check(const observer_close_probe_t *p)
+{
+    if (!p->expected) return;
+    wl_evaluation_control_report_t report;
+    CHECK(!wl_evaluation_control_report(p->control, &report)
+        && wl_test_completed_step_report_equal(&report, p->expected));
+}
+
+static void
+observer_close_begun(wl_col_session_t *session,
+    wl_evaluation_control_t *funding, uint64_t id, unsigned recipient,
+    unsigned action, bool rebegun)
+{
+    (void)action;
+    observer_close_probe_t *p = observer_close_probe;
+    if (!p || session != p->session || rebegun) return;
+    CHECK(!p->in_action);
+    ++p->close_grants;
+    observer_close_report_check(p);
+    if (!observer_close_fee_recipient(recipient)) return;
+    if (recipient == WL_COLUMNAR_SESSION_MAIN_OBSERVER_RELEASE) {
+        /* The released observer is the one CLOSE registered for itself. */
+        uint64_t view[16];
+        CHECK(!wl_columnar_session_test_observer_main_view(session, view)
+            && view[6] == 7u);
+    }
+    CHECK(!wl_evaluation_control_test_active_consumed(funding, id,
+        &p->begun_consumed));
+    p->recipient = recipient;
+    p->in_action = true;
+}
+
+static void
+observer_close_advanced(wl_col_session_t *session,
+    wl_evaluation_control_t *funding, uint64_t id, unsigned recipient,
+    unsigned before, unsigned after, int result)
+{
+    (void)before; (void)after;
+    observer_close_probe_t *p = observer_close_probe;
+    if (!p || session != p->session || !p->in_action) return;
+    CHECK(recipient == p->recipient);
+    p->in_action = false;
+    observer_close_report_check(p);
+    if (result) return; /* A stopped action is retried; only effects count. */
+    uint64_t consumed = 0;
+    CHECK(!wl_evaluation_control_test_active_consumed(funding, id, &consumed)
+        && consumed - p->begun_consumed
+        == (uint64_t)WL_COLUMNAR_SESSION_OBSERVER_MAIN_WORK);
+    if (recipient == WL_COLUMNAR_SESSION_MAIN_OBSERVER_REGISTER) {
+        ++p->registers;
+        return;
+    }
+    ++p->releases;
+    /* RELEASE requires the resource identity gone, which only the resource
+     * ACK clears, and ACK refuses while a build or prepare object is held. */
+    CHECK(!observer_resource_baseline(session, &p->at_release));
+    CHECK(!p->at_release.build && !p->at_release.prepare);
+}
+
+static void
+observer_close_probe_install(observer_close_probe_t *p)
+{
+    CHECK(!observer_close_probe && !wl_columnar_session_test_main_action_begun
+        && !wl_columnar_session_test_main_action_advanced);
+    observer_close_probe = p;
+    wl_columnar_session_test_main_action_begun = observer_close_begun;
+    wl_columnar_session_test_main_action_advanced = observer_close_advanced;
+}
+
+static void
+observer_close_probe_remove(const observer_close_probe_t *p)
+{
+    CHECK(observer_close_probe == p && !p->in_action);
+    wl_columnar_session_test_main_action_begun = NULL;
+    wl_columnar_session_test_main_action_advanced = NULL;
+    observer_close_probe = NULL;
+}
+
+/* completed: the owner reached COMPLETE, so no retained retry remains for a
+ * prepared CLOSE and CLOSE runs no MAIN action on its own grant. */
 static void
 observer_metadata_fixture_close(observer_metadata_fixture_t *f,
     const wl_evaluation_control_report_t *expected,
-    unsigned events, unsigned rules, unsigned bodies)
+    unsigned events, unsigned rules, unsigned bodies, bool completed)
 {
+    observer_close_probe_t probe = {
+        .session = (const wl_col_session_t *)f->session,
+        .control = f->control, .expected = expected
+    };
+    observer_close_probe_install(&probe);
     for (unsigned turn = 0; f->session && turn < 10000; ++turn) {
         int rc = wl_session_try_destroy(&f->session);
         CHECK(!rc || rc == EBUSY || rc == EAGAIN);
@@ -8796,6 +8905,9 @@ observer_metadata_fixture_close(observer_metadata_fixture_t *f,
     }
     CHECK(!f->session && !f->probe.inside && f->probe.body_entries == bodies
         && controlled_observer_framed_lookup_hits == rules);
+    observer_close_probe_remove(&probe);
+    if (completed)
+        CHECK(!probe.close_grants && !probe.registers && !probe.releases);
     wl_columnar_session_test_observer_error_phase = NULL;
     wl_columnar_eval_serial_test_framed_checkpoint = NULL;
     observer_metadata_validation = NULL;
@@ -8912,19 +9024,20 @@ test_observer_error_metadata(void)
                 successor_raw_lookups
                 && f.probe.body_entries == 2);
             observer_metadata_fixture_close(&f, &report, 3,
-                successor_raw_lookups, 2);
+                successor_raw_lookups, 2, true);
             /* The actual installed callback remains live throughout CLOSE. */
             CHECK(newer.count == 1 && newer.rows[0] == 13
                 && newer.diffs[0] == 1);
         }
         if (trial)
-            observer_metadata_fixture_close(&f, &f.probe.retry, 3, 1, 1);
+            observer_metadata_fixture_close(&f, &f.probe.retry, 3, 1, 1,
+                true);
     }
     /* CLOSE a real error-ready owner without ever BEGINning its retry. */
     observer_metadata_fixture_t f = {0};
     observer_metadata_fixture_create(&f, OBS_META_NO_FAULT, 0);
     observer_metadata_error_ready(&f);
-    observer_metadata_fixture_close(&f, &f.probe.original, 3, 1, 1);
+    observer_metadata_fixture_close(&f, &f.probe.original, 3, 1, 1, false);
     CHECK(!f.probe.retry_id);
 }
 
@@ -18288,7 +18401,22 @@ test_staging_native_pending_admission(void)
             staging_close_allocation = close_main[7];
             wl_columnar_eval_delta_test_close_validation_checkpoint =
                 staging_close_validation;
+            /* A prepared CLOSE registers its own observer once and releases
+             * it once, each paying the observer MAIN fee on the reused grant;
+             * a stopped attempt is retried and changes nothing. Odd trials
+             * complete a healthy retry, so no retry is retained to close, and
+             * stage 0 fails preparation, so the observer is not READY and
+             * CLOSE is financial only. Neither runs the observer route. */
+            observer_close_probe_t close_probe = {
+                .session = (const wl_col_session_t *)session,
+                .control = control
+            };
+            observer_close_probe_install(&close_probe);
             staging_run_peer(session, control, true); session = NULL;
+            observer_close_probe_remove(&close_probe);
+            unsigned prepared = !(trial & 1u) && stages[trial] ? 1u : 0u;
+            CHECK(close_probe.registers == prepared
+                && close_probe.releases == prepared);
             wl_columnar_eval_delta_test_close_validation_checkpoint = NULL;
             wl_evaluation_control_report_t after;
             CHECK(!wl_evaluation_control_report(control, &after));
