@@ -2186,7 +2186,7 @@ publication_case(unsigned heads, bool observed, public_trace_t *trace,
             }
             check_events(&f, fresh, 1);
         }
-        if (trace && committed && rc == EAGAIN && key.published) {
+        if (trace && committed && rc == EAGAIN) {
             CHECK(trace->count < 16384);
             unsigned at = trace->count++;
             trace->keys[at] = key;
@@ -2292,8 +2292,10 @@ publication_case(unsigned heads, bool observed, public_trace_t *trace,
 }
 
 static void
-run_publication_end(unsigned heads, bool observed, unsigned phase)
+run_publication_end(unsigned heads, bool observed, unsigned phase,
+    unsigned shard, unsigned shards)
 {
+    CHECK(shards && shard < shards);
     public_trace_t trace = {0};
     trace.keys = calloc(16384, sizeof(*trace.keys));
     trace.public_ordinal = calloc(16384, sizeof(*trace.public_ordinal));
@@ -2323,23 +2325,79 @@ run_publication_end(unsigned heads, bool observed, unsigned phase)
         returns++;
     }
     CHECK(returns && classes);
+    unsigned cuts = 0;
     for (unsigned c = 0; c < classes; c++)
         for (unsigned end = 0; end < 2; end++) {
             unsigned at = end ? last[c] : first[c];
             if (end && at == first[c]) continue;
+            unsigned index = cuts++;
+            if (index % shards != shard) continue;
             for (unsigned outcome = 2; outcome <= 3; outcome++) {
+                bool next_input = phase == 16 && index == 0;
                 publication_case(heads, observed, NULL, &trace.keys[at],
-                    trace.public_ordinal[at], outcome,
-                    phase == 16 && c == 0 && end == 0);
+                    trace.public_ordinal[at], outcome, next_input);
                 printf(
-                    "publication_cut class%u public%u endpoint%u outcome%u passed\n",
-                    c, trace.public_ordinal[at], end, outcome);
+                    "publication_cut index%u class%u public%u endpoint%u outcome%u next%d passed\n",
+                    index, c, trace.public_ordinal[at], end, outcome,
+                    next_input);
                 histories++;
             }
         }
+    unsigned owned = cuts / shards + (shard < cuts % shards);
+    CHECK(histories == 2 * owned);
     printf(
-        "publication_end heads%u observer%d phase%u returns%u classes%u histories%u passed\n",
-        heads, observed, phase, returns, classes, histories);
+        "publication_end heads%u observer%d phase%u returns%u classes%u cuts%u shard%u/%u histories%u passed\n",
+        heads, observed, phase, returns, classes, cuts, shard, shards,
+        histories);
+    free(trace.public_ordinal);
+    free(trace.keys);
+}
+
+/* Inventory every public return after publication before selecting END cuts.
+ * An unavailable key does not describe the resources in the handoff tail. */
+static void
+run_publication_audit(unsigned heads, bool observed)
+{
+    public_trace_t trace = {0};
+    trace.keys = calloc(16384, sizeof(*trace.keys));
+    trace.public_ordinal = calloc(16384, sizeof(*trace.public_ordinal));
+    CHECK(trace.keys && trace.public_ordinal);
+    publication_case(heads, observed, &trace, NULL, UINT32_MAX, 0, false);
+    unsigned counts[3] = {0}, unavailable = 0;
+    uint64_t recipients[2] = {0};
+    for (unsigned i = 0; i < trace.count; i++) {
+        const public_key_t *key = &trace.keys[i];
+        if (!key->available) {
+            CHECK(!key->original_active);
+            unavailable++;
+            continue;
+        }
+        CHECK(key->published && key->committed);
+        CHECK(key->phase >= 15 && key->phase <= 17 && key->head_count == heads);
+        unsigned stage = (unsigned)key->phase - 15;
+        counts[stage]++;
+        if (stage == 2) {
+            CHECK(!key->original_active);
+            continue;
+        }
+        CHECK(key->original_active && !key->child[0]);
+        CHECK(key->claim[0] <= key->claim[1]);
+        if (key->main[0]) {
+            CHECK(key->main[2] < 64 && key->main[3]
+                && (key->main[1] == 3 || key->main[1] == 4));
+            recipients[stage] |= UINT64_C(1) << key->main[2];
+        }
+    }
+    CHECK(counts[0] && counts[1] && counts[2] && unavailable
+        && counts[0] + counts[1] + counts[2] + unavailable == trace.count);
+    CHECK(recipients[0] == ((UINT64_C(1) << 2) | (UINT64_C(1) << 4)));
+    uint64_t finish = UINT64_C(1) << 6;
+    if (observed) finish |= (UINT64_C(1) << 13) | (UINT64_C(1) << 14)
+            | (UINT64_C(1) << 15) | (UINT64_C(1) << 17);
+    CHECK(recipients[1] == finish);
+    printf(
+        "publication_audit heads%u observer%d retire%u finish%u done%u unavailable%u passed\n",
+        heads, observed, counts[0], counts[1], counts[2], unavailable);
     free(trace.public_ordinal);
     free(trace.keys);
 }
@@ -2767,13 +2825,22 @@ main(int argc, char **argv)
 {
     CHECK(!environment("WIRELOG_JOIN_BATCH_BYTES", "")
         && !environment("WIRELOG_JOIN_BATCH_STRICT", ""));
-    if (argc == 4 && (!strcmp(argv[1], "publication-retire")
+    if (argc == 4 && !strcmp(argv[1], "publication-audit")) {
+        unsigned heads = (unsigned)strtoul(argv[2], NULL, 10);
+        unsigned observed = (unsigned)strtoul(argv[3], NULL, 10);
+        CHECK(heads >= 1 && heads <= 2 && observed <= 1);
+        run_publication_audit(heads, observed != 0);
+        return 0;
+    }
+    if (argc == 6 && (!strcmp(argv[1], "publication-retire")
         || !strcmp(argv[1], "publication-finish"))) {
         unsigned heads = (unsigned)strtoul(argv[2], NULL, 10);
         unsigned observed = (unsigned)strtoul(argv[3], NULL, 10);
         CHECK(heads >= 1 && heads <= 2 && observed <= 1);
+        unsigned shard = (unsigned)strtoul(argv[4], NULL, 10);
+        unsigned shards = (unsigned)strtoul(argv[5], NULL, 10);
         run_publication_end(heads, observed != 0,
-            !strcmp(argv[1], "publication-retire") ? 15u : 16u);
+            !strcmp(argv[1], "publication-retire") ? 15u : 16u, shard, shards);
         return 0;
     }
     if (argc == 4 && (!strcmp(argv[1], "readers-end")

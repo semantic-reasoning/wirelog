@@ -8596,22 +8596,27 @@ foreach heads : [1, 2]
   endforeach
 endforeach
 
-# END after committed STRING publication while retiring the old model.
+# ASan and TSan pilots approached the watchdog. Partition the full endpoint
+# union across eight shards and run both END outcomes on the same shard.
 foreach heads : [1, 2]
   foreach observed : [0, 1]
-    test('evaluation_recursive_string_publication_retire_@0@_@1@'.format(heads, observed),
-      evaluation_recursive_string_exe,
-      args: ['publication-retire', heads.to_string(), observed.to_string()],
-      suite: ['unit', 'tsan', 'evaluation_recursive_string_publication_end'], timeout: 120)
+    foreach phase : ['retire', 'finish']
+      foreach shard : range(8)
+        test('evaluation_recursive_string_publication_@0@_@1@_@2@_@3@'.format(phase, heads, observed, shard),
+          evaluation_recursive_string_exe,
+          args: ['publication-' + phase, heads.to_string(), observed.to_string(), shard.to_string(), '8'],
+          suite: ['unit', 'tsan', 'evaluation_recursive_string_publication_end'], timeout: 120)
+      endforeach
+    endforeach
   endforeach
 endforeach
 
-# END during committed storage and observer finalization.
+# Count every postpublication return, including inactive completion tails.
 foreach heads : [1, 2]
   foreach observed : [0, 1]
-    test('evaluation_recursive_string_publication_finish_@0@_@1@'.format(heads, observed),
+    test('evaluation_recursive_string_publication_audit_@0@_@1@'.format(heads, observed),
       evaluation_recursive_string_exe,
-      args: ['publication-finish', heads.to_string(), observed.to_string()],
+      args: ['publication-audit', heads.to_string(), observed.to_string()],
       suite: ['unit', 'tsan', 'evaluation_recursive_string_publication_end'], timeout: 120)
   endforeach
 endforeach
