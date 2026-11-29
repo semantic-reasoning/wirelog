@@ -1,4 +1,5 @@
 /* Authentic observed-parent cleanup, without fabricated Step/observer owners. */
+#include "observer_resource_baseline.h"
 #include "../wirelog/columnar/internal.h"
 #include "../wirelog/exec_plan_gen.h"
 #include "../wirelog/session.h"
@@ -19,6 +20,10 @@ static bool injected, turned, footer_refused, short_refused, foreign_checked,
     alias_checked;
 static unsigned grant_calls, kernel_actions, callbacks;
 static unsigned finished_calls, close_grant, close_stage;
+/* Observer resources between the seeded epoch and the stopped one, at the
+ * abort observer's effective RELEASE, and after the later healthy epochs. */
+static observer_resource_baseline_t pre_epoch, at_release;
+static unsigned release_reports;
 static bool child_close_injected, bank_close_injected, terminal_entry_cancelled;
 static wl_evaluation_control_report_t child_close_report;
 static bool terminal_enabled, terminal_destroying, terminal_injected,
@@ -388,8 +393,14 @@ static void
 main_observer_report(const wl_col_session_t *s, unsigned recipient,
     unsigned action, wl_evaluation_control_report_t report, int protocol)
 {
-    if (observer_recipient(recipient) && injected)
-        finished(s, action, report, protocol);
+    if (!observer_recipient(recipient) || !injected) return;
+    finished(s, action, report, protocol);
+    /* No injection targets RELEASE, and an effective RELEASE retires the
+     * observer's MAIN ownership, so the abort observer RELEASEs once. */
+    if (recipient == MAIN_OBSERVER_RELEASE && !protocol && !report.result) {
+        ++release_reports;
+        CHECK(!observer_resource_baseline(s, &at_release));
+    }
 }
 
 static void
@@ -875,6 +886,9 @@ history(unsigned selected_stage, unsigned selected_scenario,
     child_close_injected = bank_close_injected = terminal_entry_cancelled =
         false;
     finished_calls = close_grant = close_stage = 0;
+    release_reports = 0;
+    memset(&pre_epoch, 0, sizeof(pre_epoch));
+    memset(&at_release, 0, sizeof(at_release));
     terminal_enabled = scenario >= 20 && scenario <= 45;
     terminal_destroying = terminal_injected = terminal_short = false;
     terminal_free_seen = terminal_move_seen = terminal_foreign_seen = false;
@@ -997,6 +1011,13 @@ history(unsigned selected_stage, unsigned selected_scenario,
             "output");
     CHECK(old_head && old_head->nrows == 3);
     col_relation_snapshot_t old_image = wl_columnar_relation_snapshot(old_head);
+    /* The seeded epoch is acknowledged: no observer object or reservation
+     * remains before the stopped epoch. */
+    CHECK(!observer_resource_baseline((const wl_col_session_t *)session,
+        &pre_epoch));
+    CHECK(!pre_epoch.observer && !pre_epoch.build && !pre_epoch.prepare
+        && !pre_epoch.reserved_bytes && !pre_epoch.retirement_gc
+        && pre_epoch.retirement == WL_COLUMNAR_EVAL_DELTA_OBSERVER_RETIRE_NONE);
     if (scenario >= 100)
         wl_columnar_session_test_observed_transaction_checkpoint =
             producer_checkpoint;
@@ -1029,7 +1050,7 @@ history(unsigned selected_stage, unsigned selected_scenario,
             stage, scenario, stop_kind, target_phase, injected, rc, expected);
     CHECK(injected && rc == expected && !callbacks);
     if (scenario >= 100) {
-        CHECK(!grant_calls && !kernel_actions);
+        CHECK(!grant_calls && !kernel_actions && !release_reports);
         CHECK(scenario == 104 || scenario == 105 || turned);
     } else {
         CHECK(grant_calls && kernel_actions);
@@ -1044,6 +1065,11 @@ history(unsigned selected_stage, unsigned selected_scenario,
             && ((scenario != 10 && scenario != 11) || child_close_injected)
             && ((scenario < 12 || (scenario > 19 && scenario != 46
             && scenario != 47)) || bank_close_injected));
+        /* RELEASE requires the resource identity gone, which only the
+         * resource ACK clears, and ACK refuses while a build or prepare object
+         * is held. So none is left when the abort observer is released. */
+        CHECK(release_reports == 1u && !at_release.build
+            && !at_release.prepare);
     }
     if (terminal_enabled) {
         CHECK(terminal_move_seen && terminal_free_seen && terminal_foreign_seen
@@ -1135,6 +1161,12 @@ history(unsigned selected_stage, unsigned selected_scenario,
         CHECK(!wl_thread_join(&thread) && !migrated.result);
     } else CHECK(!run(session));
     CHECK(callbacks == 1 && !event_mask);
+    /* After the healthy retry and the two later epochs are acknowledged, the
+     * observer resources are back where they were before the stopped epoch. */
+    observer_resource_baseline_t settled;
+    CHECK(!observer_resource_baseline((const wl_col_session_t *)session,
+        &settled));
+    CHECK(!memcmp(&settled, &pre_epoch, sizeof(settled)));
     wl_evaluation_control_report_t destroy_report, destroyed_report;
     CHECK(!wl_evaluation_control_report(c, &destroy_report));
     terminal_destroying = terminal_enabled;
