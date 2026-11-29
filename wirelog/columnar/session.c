@@ -2930,6 +2930,28 @@ wl_columnar_session_cold_mode(const wl_col_session_t *s)
            !s->delta_publish_active;
 }
 
+/* True when a JOIN of some rule reads a cold binding as its right input. The
+ * walk is uncharged and bounded by the plan, like the step-time checks; under
+ * control, seal and begin refuse every other op that names a cold input after
+ * a rule's first op, so only JOINs can read one there. */
+static bool
+wl_columnar_session_cold_right_read(const wl_col_session_t *s)
+{
+    const wl_plan_t *plan = s->plan;
+    for (uint32_t si = 0; plan && si < plan->stratum_count; si++) {
+        const wl_plan_stratum_t *sp = &plan->strata[si];
+        for (uint32_t ri = 0; ri < sp->relation_count; ri++) {
+            const wl_plan_relation_t *rp = &sp->relations[ri];
+            for (uint32_t oi = 0; oi < rp->op_count; oi++)
+                if (rp->ops[oi].op == WL_PLAN_OP_JOIN &&
+                    rp->ops[oi].right_relation &&
+                    wl_columnar_session_cold_find(s,
+                    rp->ops[oi].right_relation)) return true;
+        }
+    }
+    return false;
+}
+
 int
 wl_columnar_session_cold_execution_check(const wl_col_session_t *s)
 {
@@ -19749,6 +19771,13 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
             uint32_t i = tx->index, width = plan->edb_declared_width[i];
             bool undeclared = width == WL_PLAN_WIDTH_UNDECLARED;
             col_rel_t *r = tx->entries[i].relation;
+            /* A cold binding has no relation in the registry, so its entry
+             * stays empty; the composed child reads it from the spill
+             * (#2301). */
+            if (!r && wl_columnar_session_cold_find(sess,
+                tx->entries[i].name)) {
+                tx->index++; tx->op = 0; return 0;
+            }
             /* Inferred type counts describe compiler context, not a physical
              * declaration. Actual arity (including nonempty nullary input)
              * remains owned by the source and its raw mutation validator. */
@@ -20482,7 +20511,8 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
         sess->nrels = tx->image_count; sess->rel_cap = tx->image_cap;
         for (uint32_t i = 0; i < tx->count; ++i) {
             col_rel_t *published = sess->rels[i];
-            published->base_nrows = published->nrows;
+            /* The empty entry of a cold binding (#2301). */
+            if (published) published->base_nrows = published->nrows;
         }
         /* The preserved shadow follows the canonical entries in the image.
          * Its host rows become committed at this same publication cutoff. */
@@ -29780,13 +29810,15 @@ col_controlled_step_drive(wl_col_session_t *sess,
 
     if (teardown) wl_evaluation_control_request_cancel(control);
 
-    /* No observed route reads a cold binding (#2301). Refuse before any
-     * transaction exists. Seal and begin refuse the programs that would
-     * route there, the STEP entry refuses a delta callback over a cold
-     * input and a controlled SNAPSHOT refuses before it would evaluate;
-     * this guards any route that those refusals might miss. */
+    /* A STEP's observed route does not read a cold binding (#2301). Refuse
+     * before any transaction exists. Seal and begin refuse the programs
+     * that a STEP would route there and the STEP entry refuses a delta
+     * callback over a cold input; this guards any route that those
+     * refusals might miss. A SNAPSHOT's general route passes: its composed
+     * child scans the cold input, and the SNAPSHOT entry refuses the plans
+     * that read one as a JOIN's right input. */
     if (sess->cold_relation && (step->general_observed || step->observed)
-        && !step->transaction && !step->complete)
+        && !step->snapshot && !step->transaction && !step->complete)
         return col_controlled_step_finish(sess, step, ENOTSUP);
 
     if (step->general_observed)
@@ -33821,14 +33853,17 @@ col_session_snapshot(wl_session_t *session, wirelog_on_tuple_fn callback,
     int cold_rc = wl_columnar_session_cold_execution_check(sess);
     if (cold_rc != 0) return cold_rc;
     /* An evaluating controlled SNAPSHOT takes the general observed
-     * transaction, which has no cold binding (#2301). Once a controlled
-     * STEP over the inputs has completed, which the seal freezes, the
-     * SNAPSHOT reads the published heads and no transaction exists. The
-     * refusal must stay here: the general route's own refusal would end
-     * the SNAPSHOT with the same error but leave the next STEP busy. */
+     * transaction, whose composed child scans a cold input (#2301). It is
+     * refused here, before any attempt, when a rule reads a cold input as a
+     * JOIN's right input: in probes such a SNAPSHOT, cancelled while the
+     * rule held the cold right copy, did not return, for a cause not yet
+     * established. Once a controlled STEP over the inputs has completed,
+     * which the seal freezes, the SNAPSHOT reads the published heads, no
+     * transaction exists and nothing is refused here. */
     if (session->evaluation_control && sess->cold_relation &&
         col_session_controlled_step_state(session) !=
-        WL_CONTROLLED_STEP_COMPLETE) return ENOTSUP;
+        WL_CONTROLLED_STEP_COMPLETE &&
+        wl_columnar_session_cold_right_read(sess)) return ENOTSUP;
     if (session->evaluation_control)
         return col_session_snapshot_controlled(session, callback, user_data);
     const uint64_t denials = col_session_governor_denials(sess);
