@@ -26031,6 +26031,13 @@ wl_columnar_session_test_string_custody(const wl_col_session_t *sess,
     bool prepublication = !tx->committed && !step->published
         && tx->phase >= WL_SESSION_OBSERVED_REGISTRY
         && tx->phase <= WL_SESSION_OBSERVED_CUTOFF;
+    if (prepublication && tx->phase == WL_SESSION_OBSERVED_CUTOFF) {
+        out->cutoff_rollback = tx->rollback;
+        out->cutoff_rollback_index = tx->rollback_index;
+        out->cutoff_work_limited =
+            tx->rollback_result == WL_EVALUATION_CONTROL_WORK_LIMIT;
+        out->cutoff_differential = tx->differential.started;
+    }
     if (prepublication || (tx->committed && step->published
         && tx->phase == WL_SESSION_OBSERVED_RETIRE)) {
         out->claim[0] = tx->index;
@@ -28965,6 +28972,38 @@ wl_columnar_session_rollback_main_funded(const wl_col_session_t *sess,
            && wl_columnar_session_financier_metadata_quiet(f);
 }
 
+/* An ended cutoff can still owe reversible claims after its finite budget
+ * was exhausted. The saved Original report identifies this stopped epoch. */
+static bool
+wl_columnar_session_string_cutoff_work_ended(const wl_col_session_t *sess,
+    const wl_columnar_controlled_step_t *step,
+    const wl_columnar_session_observed_transaction_t *tx)
+{
+    if (tx->rollback_result != WL_EVALUATION_CONTROL_WORK_LIMIT
+        || tx->phase != WL_SESSION_OBSERVED_CUTOFF
+        || step->transaction_initialized_bytes != sizeof(*tx)
+        || !tx->string_projection || tx->seed_selected
+        || step->snapshot || step->snapshot_retry
+        || sess->base.source_c1_admission || sess->join_batch_bytes
+        || !tx->arrays_ready || !tx->originals_started || !tx->schema_started
+        || !tx->old_registry || !tx->image || !tx->originals
+        || tx->head_count < 1 || tx->head_count > 2
+        || sess->plan->edb_count != 1 || tx->old_count != tx->head_count + 1
+        || tx->index != tx->old_count || tx->differential.started
+        || !wl_columnar_session_retirement_native_equal(step)
+        || step->observed_origin.attempt_id != step->operation_id
+        || !wl_columnar_session_observed_origin_current(sess, step))
+        return false;
+    wl_evaluation_control_report_t report;
+    return !wl_evaluation_control_report(step->observed_origin.control,
+               &report)
+           && report.attempt_id == step->operation_id
+           && report.limit && report.consumed <= report.limit
+           && report.stop_reason == WL_EVALUATION_CONTROL_WORK_LIMIT
+           && report.result == tx->rollback_result
+           && !report.execution_status && !report.cleanup_status;
+}
+
 /* Admission-only recognition of genuine quiescent rollback debt. The actual
  * claim/reader/retirement owners still prove and perform every cleanup step.
  * No receipt, forward permission or control epoch is synthesized here. */
@@ -28978,7 +29017,7 @@ wl_columnar_session_general_rollback_pending(const wl_col_session_t *sess,
         !step->operation_identity || step->snapshot_owned)return false;
     const wl_columnar_session_observed_transaction_t *tx = step->transaction;
     if (!tx || !tx->rollback)return false;
-    if (tx->rollback_result <= 0 || tx->phase < WL_SESSION_OBSERVED_CLAIMS ||
+    if (tx->phase < WL_SESSION_OBSERVED_CLAIMS ||
         tx->phase > WL_SESSION_OBSERVED_CUTOFF || step->transaction_discard ||
         tx->committed || step->published || tx->child_active ||
         tx->receipt_pending ||
@@ -28992,6 +29031,9 @@ wl_columnar_session_general_rollback_pending(const wl_col_session_t *sess,
         step->native_error_phase != WL_COLUMNAR_SESSION_NATIVE_ERROR_INERT ||
         step->finish_source_pending || step->staging_cancel_pending ||
         step->retirement_begin_failure_pending)return false;
+    if (tx->rollback_result <= 0
+        && !wl_columnar_session_string_cutoff_work_ended(sess, step, tx))
+        return false;
     /* Rollback past the first Original is MAIN debt: it is pending only
      * while this Step's own MAIN either runs an action for this transaction
      * or is parked between packets under authentic retained custody. */

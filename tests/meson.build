@@ -8596,6 +8596,16 @@ foreach heads : [1, 2]
   endforeach
 endforeach
 
+# Actual configured work exhaustion at the prepublication cutoff.
+foreach heads : [1, 2]
+  foreach observed : [0, 1]
+    test('evaluation_recursive_string_cutoff_stop_@0@_@1@'.format(heads, observed),
+      evaluation_recursive_string_exe,
+      args: ['cutoff-stop', heads.to_string(), observed.to_string()],
+      suite: ['unit', 'tsan', 'evaluation_recursive_string_cutoff'], timeout: 120)
+  endforeach
+endforeach
+
 # ASan and TSan pilots approached the watchdog. Partition the full endpoint
 # union across eight shards and run both END outcomes on the same shard.
 foreach heads : [1, 2]

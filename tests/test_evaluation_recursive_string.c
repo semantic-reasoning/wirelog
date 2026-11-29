@@ -2140,6 +2140,211 @@ run_prepublication_audit(unsigned heads, bool observed)
     free(trace.keys);
 }
 
+typedef enum {
+    CUTOFF_CONTROL, CUTOFF_WORK, CUTOFF_END, CUTOFF_SUCCESSOR
+} cutoff_outcome_t;
+
+typedef struct {
+    wl_evaluation_control_t *control;
+    uint64_t consumed;
+    unsigned visits;
+} cutoff_meter_t;
+
+static cutoff_meter_t *cutoff_meter;
+
+static void
+cutoff_measure(wl_evaluation_control_t *control, unsigned phase, uint32_t index,
+    const wl_columnar_eval_private_bindings_t *bindings)
+{
+    (void)index;
+    (void)bindings;
+    if (control != cutoff_meter->control || phase != 14) return;
+    uint64_t id = wl_evaluation_control_active_attempt_id(control);
+    uint64_t consumed = 0;
+    CHECK(id && !wl_evaluation_control_test_active_consumed(control, id,
+        &consumed));
+    CHECK(!cutoff_meter->visits || cutoff_meter->consumed < consumed);
+    cutoff_meter->consumed = consumed;
+    cutoff_meter->visits++;
+}
+
+static void
+cutoff_report(const wl_evaluation_control_report_t *report, uint64_t original,
+    uint64_t limit, uint64_t consumed)
+{
+    CHECK(report->attempt_id == original && report->limit == limit
+        && report->consumed == consumed
+        && report->stop_reason == WL_EVALUATION_CONTROL_WORK_LIMIT
+        && report->result == WL_EVALUATION_CONTROL_WORK_LIMIT
+        && !report->execution_status && !report->cleanup_status);
+}
+
+static uint64_t
+cutoff_case(unsigned heads, bool observed, uint64_t limit,
+    cutoff_outcome_t outcome)
+{
+    fixture_t f;
+    fixture_init(&f, heads, observed);
+    CHECK(!step(&f) && !wl_session_step(f.reference));
+    f.actual.count = f.expected.count = 0;
+    const int64_t fresh = wl_intern_put(f.plan->intern, "fresh");
+    CHECK(fresh == 2 && !wl_session_insert(f.session, "input", &fresh, 1, 1)
+        && !wl_session_insert(f.reference, "input", &fresh, 1, 1)
+        && !wl_evaluation_control_configure(f.control, limit));
+    wl_col_session_t *col = (wl_col_session_t *)f.session;
+    col_rel_t **old_registry = col->rels;
+    col_rel_t *old[2];
+    col_relation_snapshot_t snapshots[2];
+    for (unsigned h = 0; h < heads; h++) {
+        old[h] = session_find_rel(col, head_name(&f, h));
+        CHECK(old[h]);
+        snapshots[h] = wl_columnar_relation_snapshot(old[h]);
+    }
+    cutoff_meter_t meter = {.control = f.control};
+    CHECK(!cutoff_meter &&
+        !wl_columnar_session_test_observed_transaction_checkpoint
+        && !owner_auth && !wl_columnar_session_test_main_action_advanced
+        && !wl_columnar_session_test_main_report_finished);
+    cutoff_meter = &meter;
+    wl_columnar_session_test_observed_transaction_checkpoint = cutoff_measure;
+    uint64_t original = 0, successor = 0, charged = 0;
+    wl_evaluation_control_report_t frozen;
+    owner_auth_t auth = {.fixture = &f};
+    bool published = false;
+    bool refused = outcome != CUTOFF_CONTROL;
+    int rc = EAGAIN;
+    for (unsigned turn = 0; rc == EAGAIN && turn < 20000; turn++) {
+        rc = wl_session_step(f.session);
+        public_key_t key;
+        CHECK(!wl_columnar_session_test_string_custody(col, &key));
+        published |= key.published || key.committed;
+        if (refused || (!published && rc == EAGAIN)) {
+            CHECK(!published && col->rels == old_registry
+                && col->nrels == heads + 1);
+            life_public(&f, old, snapshots, successor);
+        }
+        if (original && outcome >= CUTOFF_END) {
+            wl_evaluation_control_report_t report;
+            CHECK(!wl_evaluation_control_report(f.control, &report)
+                && wl_test_completed_step_report_equal(&report, &frozen)
+                && wl_evaluation_control_active_attempt_id(f.control) ==
+                successor);
+        }
+        if (!original && key.available && key.phase == 14) {
+            CHECK(refused && rc == EAGAIN && !key.child[0] && !key.main[0]
+                && key.head_count == heads && key.claim[0] == heads + 1
+                && key.claim[1] == heads + 1
+                && key.claim[11] == ((1u << (heads + 1)) - 2u)
+                && key.cutoff_rollback && !key.cutoff_rollback_index
+                && key.cutoff_work_limited && !key.cutoff_differential);
+            original = wl_evaluation_control_active_attempt_id(f.control);
+            CHECK(original && !wl_evaluation_control_test_active_consumed(
+                    f.control, original,
+                    &charged) && charged == meter.consumed + 1
+                && charged <= limit);
+            if (outcome >= CUTOFF_END) {
+                wl_evaluation_control_attempt_finish_result_t ended =
+                    wl_evaluation_control_finish_attempt(f.control,
+                        f.session->operation_admission, original, 0, 0);
+                CHECK(!ended.protocol && ended.report_valid &&
+                    ended.kind ==
+                    WL_EVALUATION_CONTROL_ATTEMPT_FINISH_OWN_FINISHED);
+                frozen = ended.report;
+                cutoff_report(&frozen, original, limit, charged);
+                if (outcome == CUTOFF_SUCCESSOR) {
+                    CHECK(!wl_evaluation_control_begin(f.control,
+                        f.session->operation_admission));
+                    successor =
+                        wl_evaluation_control_active_attempt_id(f.control);
+                    CHECK(successor && successor != original);
+                }
+            }
+            CHECK(wl_session_insert(f.session, "input", &fresh, 1, 1) == EBUSY
+                && wl_session_remove(f.session, "input", &fresh, 1, 1) ==
+                EBUSY);
+            events_t unexpected = {0};
+            wl_session_t *same = f.session;
+            CHECK(wl_session_snapshot(f.session, public_snapshot,
+                &unexpected) == EBUSY && !unexpected.count
+                && wl_session_try_destroy(&same) == EBUSY && same == f.session);
+            owner_auth = &auth;
+            wl_columnar_session_test_main_action_advanced = owner_advanced;
+            wl_columnar_session_test_main_report_finished = owner_report;
+        }
+    }
+    wl_columnar_session_test_observed_transaction_checkpoint = NULL;
+    cutoff_meter = NULL;
+    wl_columnar_session_test_main_action_advanced = NULL;
+    wl_columnar_session_test_main_report_finished = NULL;
+    owner_auth = NULL;
+    CHECK(meter.visits == (observed ? heads + 1 : 1));
+    if (refused) {
+        if (rc != WL_EVALUATION_CONTROL_WORK_LIMIT)
+            fprintf(stderr,
+                "cutoff heads%u observer%d outcome%u limit%llu charged%llu rc%d state%d\n",
+                heads, observed, outcome, (unsigned long long)limit,
+                (unsigned long long)charged, rc,
+                f.session->backend->session_controlled_step_state(f.session));
+        CHECK(original && rc == WL_EVALUATION_CONTROL_WORK_LIMIT
+            && auth.advances && auth.advances == auth.reports);
+        wl_evaluation_control_report_t report;
+        CHECK(!wl_evaluation_control_report(f.control, &report));
+        cutoff_report(&report, original, limit, charged);
+        wl_columnar_session_test_completed_view_t completed;
+        public_key_t retained;
+        uint64_t main[16], retirement[16];
+        CHECK(!wl_columnar_session_test_completed_view(col, &completed)
+            && completed.phase == 1 && completed.ticket
+            && completed.transaction_present && !completed.report.attempt_id
+            && !completed.ack_paid && !completed.ack_prepared
+            && !completed.main_pending && !completed.parent_pending
+            && f.session->backend->session_controlled_step_state(f.session) ==
+            WL_CONTROLLED_STEP_PENDING
+            && !wl_columnar_session_test_string_custody(col, &retained)
+            && retained.available && retained.phase == 13
+            && !retained.claim[0] && !retained.claim[4]
+            && !wl_columnar_session_test_main_view(col, main) && !main[0]
+            && !wl_columnar_session_test_retirement_view(col, retirement)
+            && !retirement[0] && !col->cleanup_active && !col->cleanup_pending
+            && !col->cleanup_reserved_bytes);
+        if (successor) {
+            wl_evaluation_control_attempt_finish_result_t ended =
+                wl_evaluation_control_finish_attempt(f.control,
+                    f.session->operation_admission, successor, 0, 0);
+            CHECK(!ended.protocol && ended.report_valid
+                && ended.report.attempt_id == successor && !ended.report.result
+                && !ended.report.consumed);
+        } else CHECK(!wl_evaluation_control_active_attempt_id(f.control));
+        CHECK(!wl_evaluation_control_reset(f.control)
+            && !wl_evaluation_control_configure(f.control, 0)
+            && !step(&f));
+    } else CHECK(!rc && !original && published);
+    CHECK(!wl_session_step(f.reference));
+    const int64_t values[] = {0, 1, 2};
+    check_rows(&f, values, 3);
+    check_events(&f, fresh, 1);
+    CHECK(!step(&f));
+    check_rows(&f, values, 3);
+    check_events(&f, fresh, 1);
+    fixture_close(&f);
+    printf(
+        "cutoff heads%u observer%d outcome%u limit%llu before%llu charged%llu passed\n",
+        heads, observed, outcome, (unsigned long long)limit,
+        (unsigned long long)meter.consumed, (unsigned long long)charged);
+    return meter.consumed;
+}
+
+static void
+run_cutoff_stop(unsigned heads, bool observed)
+{
+    uint64_t before = cutoff_case(heads, observed, UINT64_C(1000000000),
+            CUTOFF_CONTROL);
+    CHECK(before && before < UINT64_MAX);
+    for (cutoff_outcome_t outcome = CUTOFF_WORK; outcome <= CUTOFF_SUCCESSOR;
+        outcome++)
+        CHECK(cutoff_case(heads, observed, before + 1, outcome) == before);
+}
+
 /* Committed END preserves the new model and the batch already delivered. */
 static void
 publication_case(unsigned heads, bool observed, public_trace_t *trace,
@@ -2825,6 +3030,13 @@ main(int argc, char **argv)
 {
     CHECK(!environment("WIRELOG_JOIN_BATCH_BYTES", "")
         && !environment("WIRELOG_JOIN_BATCH_STRICT", ""));
+    if (argc == 4 && !strcmp(argv[1], "cutoff-stop")) {
+        unsigned heads = (unsigned)strtoul(argv[2], NULL, 10);
+        unsigned observed = (unsigned)strtoul(argv[3], NULL, 10);
+        CHECK(heads >= 1 && heads <= 2 && observed <= 1);
+        run_cutoff_stop(heads, observed != 0);
+        return 0;
+    }
     if (argc == 4 && !strcmp(argv[1], "publication-audit")) {
         unsigned heads = (unsigned)strtoul(argv[2], NULL, 10);
         unsigned observed = (unsigned)strtoul(argv[3], NULL, 10);
