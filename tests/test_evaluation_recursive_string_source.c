@@ -64,7 +64,8 @@ typedef enum { BANK_HEALTHY, BANK_BEFORE_CONSUME,
                BANK_TAKE_IN_PROOF, BANK_TAKE_IN_TERMINAL_ORIGIN,
                BANK_TAKE_AFTER_ACK, BANK_AFTER_PRESENTATION,
                BANK_TAKE_BEFORE_BACKEND,
-               BANK_AFTER_ISSUED_HANDOFF } bank_stop_t;
+               BANK_AFTER_ISSUED_HANDOFF, BANK_READY_PARKED_OPEN,
+               BANK_READY_PARKED_RELEASE } bank_stop_t;
 
 static bool
 stops_in_claim(bank_stop_t stop)
@@ -305,6 +306,12 @@ main_report(const wl_col_session_t *session, wl_evaluation_control_t *funding,
     }
 }
 
+static bool
+stops_in_parked_ready(bank_stop_t stop)
+{
+    return stop == BANK_READY_PARKED_OPEN || stop == BANK_READY_PARKED_RELEASE;
+}
+
 static void
 terminal_finance(wl_col_session_t *session, bool maintenance,
     wl_evaluation_control_t *funding, uint64_t id, unsigned phase, bool after,
@@ -359,6 +366,11 @@ terminal_finance(wl_col_session_t *session, bool maintenance,
     if (trace->stop == BANK_AFTER_ISSUED_HANDOFF)
         wl_evaluation_control_test_source_metadata_cancel_at =
             WL_EVALUATION_CONTROL_TEST_SOURCE_AFTER_ISSUED_HANDOFF;
+    if (stops_in_parked_ready(trace->stop))
+        wl_evaluation_control_test_source_observation_cancel_at =
+            trace->stop == BANK_READY_PARKED_OPEN ?
+            WL_EVALUATION_CONTROL_TEST_SOURCE_READY_PARKED_OPEN :
+            WL_EVALUATION_CONTROL_TEST_SOURCE_READY_PARKED_RELEASE;
     trace->armed = true;
 }
 
@@ -455,6 +467,10 @@ check_foreign_ready(trace_t *trace, const wl_backend_financial_offer_t *offer)
         && !recipe->result->scheduled && !recipe->result->financial_result);
     wl_evaluation_control_report_t before, after;
     CHECK(!wl_session_test_source_pending_report(trace->session, &before));
+    wl_session_t *same = trace->session;
+    CHECK(wl_session_try_destroy(&same) == EBUSY && same == trace->session);
+    CHECK(wl_session_test_source_pending_reset_cancel(trace->session, &after)
+        == EBUSY);
     foreign_step_t call = {.session = trace->session};
     wl_thread_t thread;
     CHECK(!wl_thread_create(&thread, foreign_step, &call)
@@ -477,15 +493,33 @@ drain(wl_session_t *session)
         if (current && current->called && !current->foreign_checked
             && offer && offer->recipe && offer->foreign_result == EBUSY)
             check_foreign_offer(current, offer);
-        if (current && current->stop == BANK_HEALTHY
+        bool check_replay = current && current->stop == BANK_HEALTHY
             && !current->foreign_ready_checked && offer && offer->result_recipe
             && offer->result_recipe->result->before_phase ==
-            WL_COLUMNAR_SESSION_FINANCE_CLOSE_CONSUME)
+            WL_COLUMNAR_SESSION_FINANCE_CLOSE_CONSUME;
+        if (check_replay) {
             check_foreign_ready(current, offer);
-        bool take_stop = arm_take_stop(current, offer);
+            CHECK(!wl_session_test_source_ready_context_rejections(session,
+                true));
+        }
+        bool parked_stop = current && stops_in_parked_ready(current->stop)
+            && current->armed && !current->refused && offer
+            && offer->result_recipe && offer->result_recipe->result->ready;
+        bool take_stop = parked_stop || arm_take_stop(current, offer);
+        if (parked_stop) {
+            wl_evaluation_control_report_t prior;
+            CHECK(!wl_session_test_source_pending_report(session, &prior)
+                && prior.attempt_id == 1 && prior.consumed == 29
+                && !prior.result && !prior.stop_reason
+                && wl_session_test_source_pending_reset_cancel(session, &prior)
+                == EBUSY);
+        }
         const wl_session_source_metadata_recipe_t *receipt =
             take_stop ? offer->result_recipe : NULL;
         rc = wl_session_step(session);
+        if (check_replay)
+            CHECK(!wl_session_test_source_ready_context_rejections(session,
+                false));
         if (take_stop) {
             wl_evaluation_control_report_t *report = &current->cancelled_bank;
             CHECK(!wl_evaluation_control_test_source_observation_cancel_at);
@@ -500,7 +534,8 @@ drain(wl_session_t *session)
                 && report->attempt_id == 1
                 && report->limit == 3 * WL_EVALUATION_CONTROL_QUANTUM
                 && report->consumed ==
-                (current->stop == BANK_TAKE_BEFORE_CHARGE ? 0u : 10u)
+                (current->stop == BANK_TAKE_BEFORE_CHARGE
+                || stops_in_parked_ready(current->stop) ? 0u : 10u)
                 && !report->execution_status && !report->cleanup_status
                 && report->stop_reason == WL_EVALUATION_CONTROL_CANCELLED
                 && report->result == WL_EVALUATION_CONTROL_CANCELLED);
@@ -678,7 +713,7 @@ run(unsigned heads, bool observed, bank_stop_t stop)
         && completed.operation_identity == trace.operation
         && completed.ack_paid && completed.ack_prepared);
     bool issued_refused = trace.refused && stop != BANK_BEFORE_OPEN
-        && !stops_in_take(stop);
+        && !stops_in_take(stop) && !stops_in_parked_ready(stop);
     CHECK(trace.called && trace.foreign_checked
         && trace.source_work == 29 * (trace.called - issued_refused)
         + (issued_refused ? trace.cancelled_work : 0)
@@ -750,7 +785,7 @@ main(int argc, char *argv[])
     unsigned observed = (unsigned)strtoul(argv[2], NULL, 10);
     unsigned stop = argc == 4 ? (unsigned)strtoul(argv[3], NULL, 10) : 0;
     CHECK((heads == 1 || heads == 2) && observed <= 1 &&
-        stop <= BANK_AFTER_ISSUED_HANDOFF);
+        stop <= BANK_READY_PARKED_RELEASE);
     run(heads, observed != 0, (bank_stop_t)stop);
     return 0;
 }

@@ -511,6 +511,7 @@ int wl_session_test_source_pending_reset_cancel(wl_session_t *,
     wl_evaluation_control_report_t *);
 int wl_session_test_source_pending_report(wl_session_t *,
     wl_evaluation_control_report_t *);
+int wl_session_test_source_ready_context_rejections(wl_session_t *, bool);
 extern void (*wl_session_test_before_source_observation)(wl_session_t *, bool);
 /* Different producer from a BANK metadata action/report. */
 extern void (*wl_session_test_metadata_observation_stop)(wl_session_t *, bool,
