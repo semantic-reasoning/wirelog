@@ -58,9 +58,9 @@ call interiors and the cancellation atomic RMW interior are opaque. A call to
 the atomic intrinsic costs one plus its argument and comparison fronts. The
 count uses production code with test hooks elided.
 
-Positive charges and the finisher zero are anchored at the accepted
-`control->consumed += work` store. An issued preparation zero is anchored
-at the successful cancellation RMW in
+Positive charges are anchored at the accepted
+`control->consumed += work` store. Issued preparation and settlement
+zeroes are anchored at the successful cancellation RMW in
 `wl_evaluation_control_source_observation_zero_locked`. It runs on the
 same active BANK generation and makes no consumed store. A sticky stop
 returns before that RMW. An RMW that observes cancellation refuses the
@@ -88,7 +88,7 @@ helper return (1) and caller bind (1). It also fits the 16-unit cap.
 | --- | --- | ---: |
 | Group 2 zero → CURRENT 13 | Increment (4), loop return and termination test (8), action/result readiness guard (13), next-success guard (3), policy argument and call (5) and extra issued payment front (11). Sum 44, cap 48. | 16 + 48 + 64 = **128** |
 | CURRENT 13 → CLOSE 6 | Success guard (3), two active flag stores (6), action and payload reads, indirect call and outcome store (11), consume body (17), three clear/called stores (11), policy argument and call (5) and extra issued payment front (11). Sum 64. | 16 + 64 + 64 = **144** |
-| CLOSE 6 → finisher zero | Settle transition (1), retained selection and issued finisher call (4), controller bind (4), owner/active/attempt guards (19), charge arguments and call (3). Sum 31, cap 32. | 16 + 32 + 64 = **112** |
+| CLOSE 6 → settlement preproof RMW | Payment suffix (15), settle front (1), preparation guard (2), direct zero front (3), observation through RMW (16). | **37** |
 
 The 17 in `wl_columnar_session_financier_action_consume` are payload
 binding (2), control read, short-circuit decision, report-valid read,
@@ -111,7 +111,7 @@ release credited here.
   payload evaluations (2), the two consume member reads (2), phase store
   and callback return (2), returned action result store (1), lock flag
   clear, action-called store and callback-active clear (3). Lower **13**.
-- From the CLOSE store to the finisher zero store, count the issued payment
+- From the CLOSE store to the settlement preproof RMW, count the issued payment
   suffix, including the actual charged-total update. Lower **15**.
 - Use lower 0 for the other intervals ending at preparation zeroes and from
   the group 2 zero to CURRENT.
@@ -123,18 +123,17 @@ zeroes add no coupon. CURRENT raises the residual to at most `P + 13`.
 Before CLOSE it drops to at most `P`. CLOSE raises this to at most
 `P + 6`, and the residual at the finisher zero is at most `P`. The
 largest peak is at most `P + 13`, so this successful path from BOOT to
-finisher zero stays within 256 when `P <= 243`. The outgoing residual
-passes to its actual successor.
+public return stays within 256 when `P <= 243`. The settlement zeroes add
+no coupon, so the residual at public return is also at most `P`. It passes
+to the actual successor.
 
 The incoming 243 condition must be established by the caller. That proof
 includes OP admission, BANK OPEN, recipe selection/CLAIM and any
 carried promise from prior FINISH, REPORT, DETACH and RELEASE. The outgoing
-residual still applies through the rest of
-BANK FINISH, report publication and unlock, the issuer's result publication,
-the admission epilogue and the next deferred TAKE or public return. Neither
-the private attempt rearm nor the settled report discards it. Those caller edges,
-other financial recipes, refused paths and MSVC source widths have separate
-proof obligations.
+residual applies to the next public operation and deferred TAKE. Neither the
+private attempt rearm nor the settled report discards it. Those caller edges,
+other financial recipes, production protocol refusals and MSVC source
+widths have separate proof obligations.
 
 ### Issued BANK settlement
 
@@ -237,24 +236,44 @@ path from BOOT to finisher zero. Other selector branches, OPEN through
 BOOT, financial predecessors and containing caller intervals need
 separate bounds.
 
-The successful return still exceeds the interval quantum. Starting
-after the new finisher's accepted zero, a disjoint performed subset is
-**261** at the store clearing `metadata_offer.recipe` in RESULT_STORED.
-It includes finisher settlement (67), context settlement (13), the BANK
-unlock wrapper body (14), two issuer result stores (14), the resolver
-dispatch and local bindings (42), bound-pair and receipt guards (75),
-the receipt call and other mode checks (18), and the receipt-mask and
-offer stores (18). Presentation publication and the admission epilogue
-still follow. The suffix requires another bounded production interval
-and carry proof before qualification.
+### Claimed result and public return
 
-## Actual cancellation at the consume boundary
+The former post-settlement resolver path reached a performed lower of
+**283** before public return. The typed canonical issued path now runs
+the shared result checks in two packets under the live BANK. The first
+authenticates the role, step, busy slot and bound recipe/result pair.
+The second validates scheduled/ready state and offer consistency,
+computes the exact receipt mask and stores the protocol, action outcome
+and semantic validity. Only the actual final BANK observation determines
+the final financial result. After the report and context settle, the
+issuer uses the checked callback to publish the mask and head and clears
+the existing ready/busy scheduling state. The automatic receipt stays
+inside the same admitted operation. A failed CLAIM never earns a
+publication receipt.
+
+| Successful interval | Expanded reached work | Upper |
+| --- | --- | ---: |
+| Preproof RMW → result auth RMW | Observation return and status (13), prepare callback and adapter (35), resolver dispatch and call (16), actual bound-pair proof (67), receipt and callback return (17), next observation (19). Sum 167. | **176** |
+| Result auth RMW → final RMW | Observation return and status (13), prepare/callback/adapter (30), resolver receipt and call (23), scheduled and offer proof (60), publisher receipt (9), outcome copy (42), callback return (8), and finisher entry, owner and accounting checks and observation (70). Sum 255. | **256** |
+| Final RMW → public return | Report and inactive publication (54), context settlement and result bind (51), settled guard (12), typed publisher front and body (32), ready/busy/scheduled stores (13), and checked admission release (90). Sum 252. | **256** |
+
+The ordinary issued admission sets pending and sole active operation
+before OPEN. Both public destroy APIs check that state under admission
+before setting closing. Neither can set it during this scope. The typed
+return still uses the shared checked unlock and closing signal for the
+callers that can reach that branch. The test calls `wl_session_try_destroy`
+before release and checks EBUSY plus unchanged ownership.
+
+## Injected private BANK cancellation at the consume boundary
 
 The test targets the real terminal MAIN phase before its BANK call, outside
 the BANK lock. It uses cancellation seams on either side of the action and
 after CLOSE pays. In every fixture the Original was already committed and
 inactive, and the cutoff batch and Original report remain intact during
-recovery.
+recovery. These tests request cancellation on the real private BANK
+through test hooks. In the production build that controller is private
+and never loaned, and the lane-cancel requests are hook-only. Cancellation
+on the separately owned Original does not write the BANK flag.
 
 | Stop | Settled BANK report | Action and continuation |
 | --- | ---: | --- |
@@ -264,15 +283,15 @@ recovery.
 | After action selection | CANCELLED, consumed **10** | Groups 0 and 1 complete. Group 2 leaves the tuple unpublished and the action uncalled. |
 | Before consume at CURRENT | CANCELLED, consumed **10** | The consume action is omitted. The same phase is retried and applies once. |
 | After consume at CLOSE | CANCELLED, consumed **23** | The action has advanced to CLOSE_OBSERVED. Retry observes that phase and does not repeat consume. |
-| After accepted CLOSE, at final zero | CANCELLED, consumed **29** | Retry observes CLOSE_OBSERVED and preserves the once-applied consume. |
+| After accepted CLOSE, after result authentication or after result preparation | CANCELLED, consumed **29** | Retry observes CLOSE_OBSERVED and preserves the once-applied consume. |
 
 The actual public EAGAIN retains the completion pin. The quiescent test
 reset captures and matches the stopped BANK report before allowing recovery.
 All refusal histories finish with one consume, the unchanged Original report,
 settled private reports, ACK and pin release, raw-matching rows and events,
 and zero governor reservations after teardown. The success recurrence above
-covers the healthy interval. Each refused interval needs its own expanded
-count and performed lower.
+covers the healthy production interval. The injected stops supply no
+new accepted cut and do not provide a source bound for a refused interval.
 
 The original 12 registered histories passed with native and ASan/UBSan builds
 with mbedTLS disabled and enabled, and POSIX GCC and Clang TSan builds.

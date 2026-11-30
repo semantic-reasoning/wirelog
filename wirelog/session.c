@@ -2546,8 +2546,19 @@ wl_session_operation_end_step(wl_session_t *session,
     wl_session_checked_unlock(admission);
 }
 
-/* Actual admission epilogue shared by the compatibility and stable recipe
- * issuers. The closing waiter is real; no session/result access follows unlock. */
+/* Admission is locked and the sole active operation has been authenticated.
+ * No session/result access follows unlock. */
+static void
+wl_session_source_metadata_admission_release_locked(
+    wl_session_admission_t *admission)
+{
+    admission->active_operations = 0;
+    admission->controlled_step_pending = true;
+    if (admission->closing && wl_cond_signal(&admission->idle))
+        wl_session_gate_fatal();
+    wl_session_checked_unlock(admission);
+}
+
 static int
 wl_session_source_metadata_admission_end(wl_session_source_scope_t *scope,
     int pending_result)
@@ -2570,11 +2581,22 @@ wl_session_source_metadata_admission_end(wl_session_source_scope_t *scope,
             WL_SESSION_SOURCE_TICKET_BIND_RESULT;
         if (scope->retained_protocol_only) ticket->root = NULL;
     }
-    admission->active_operations = 0;
-    admission->controlled_step_pending = true;
-    if (admission->closing && wl_cond_signal(&admission->idle))
-        wl_session_gate_fatal();
-    wl_session_checked_unlock(admission);
+    wl_session_source_metadata_admission_release_locked(admission);
+    return pending_result;
+}
+
+/* The canonical issued publisher has settled the BANK context and has
+ * never opened an observation or acquired a retained ticket. */
+static int
+wl_session_source_metadata_admission_end_issued(
+    wl_session_source_scope_t *scope, int pending_result)
+{
+    if (scope->observation_open) wl_session_gate_fatal();
+    wl_session_source_scope = scope->previous;
+    wl_session_admission_t *admission = scope->admission;
+    if (wl_session_admission_lock(admission)) wl_session_gate_fatal();
+    if (admission->active_operations != 1) wl_session_gate_fatal();
+    wl_session_source_metadata_admission_release_locked(admission);
     return pending_result;
 }
 
@@ -2610,6 +2632,16 @@ void (*wl_session_test_before_destroy_seal)(wl_session_t *);
 void (*wl_session_test_after_destroy_seal)(wl_session_t *);
 #endif
 
+static void
+wl_session_source_metadata_store_outcome(
+    wl_session_source_metadata_result_t *result,
+    const wl_evaluation_control_source_metadata_preparation_t *prepared)
+{
+    result->preparation_protocol = prepared->preparation_protocol;
+    result->outcome = prepared->outcome;
+    result->semantic_valid = prepared->result_published;
+}
+
 static int
 wl_session_source_metadata_prepare_bound(const void *opaque, unsigned group,
     wl_evaluation_control_source_metadata_preparation_t *prepared)
@@ -2634,6 +2666,17 @@ wl_session_source_metadata_prepare_bound(const void *opaque, unsigned group,
     case WL_EVALUATION_CONTROL_SOURCE_METADATA_ACTION_PACKET:
         group = WL_SESSION_SOURCE_METADATA_ACTION_SELECT;
         break;
+    case WL_EVALUATION_CONTROL_SOURCE_METADATA_RESULT_AUTH_PACKET:
+        group = WL_SESSION_SOURCE_METADATA_RESULT_AUTH;
+        break;
+    case WL_EVALUATION_CONTROL_SOURCE_METADATA_RESULT_PREPARE_PACKET: {
+        int rc = recipe->resolve(recipe,
+                WL_SESSION_SOURCE_METADATA_RESULT_PREPARE,
+                (wl_session_source_metadata_preparation_t *)prepared);
+        if (!rc)
+            wl_session_source_metadata_store_outcome(recipe->result, prepared);
+        return rc;
+    }
     case 0:
         group = WL_SESSION_SOURCE_METADATA_BINDING_RESUME;
         break;
@@ -2697,6 +2740,8 @@ wl_session_source_step_metadata_execute_issued(wl_session_source_scope_t *scope)
     prepared.binding_recipe = NULL;
     prepared.tuple_recipe = NULL;
     prepared.action_recipe = NULL;
+    prepared.presentation_recipe = NULL;
+    prepared.publish_presentation = NULL;
     int protocol = !r || r->identity != r || r->session != scope->session
         || !r->root || !r->resolve ? EINVAL :
         r->resolve(r, WL_SESSION_SOURCE_METADATA_CLAIM, &prepared);
@@ -2726,11 +2771,13 @@ wl_session_source_step_metadata_execute_issued(wl_session_source_scope_t *scope)
         r, &prepared.source);
     if (!prepared.source.entry.settled || scope->issued_context.identity)
         wl_session_gate_fatal();
-    result->preparation_protocol = prepared.source.preparation_protocol;
-    result->outcome = prepared.source.outcome;
-    result->semantic_valid = prepared.source.result_published;
-    if (r->resolve(r, WL_SESSION_SOURCE_METADATA_RESULT_STORED, NULL))
-        wl_session_gate_fatal();
+    if (prepared.publish_presentation) {
+        prepared.publish_presentation(r, prepared.presentation_mask);
+    } else {
+        wl_session_source_metadata_store_outcome(result, &prepared.source);
+        if (r->resolve(r, WL_SESSION_SOURCE_METADATA_RESULT_STORED, NULL))
+            wl_session_gate_fatal();
+    }
     result->ready = true;
 #ifdef WL_SESSION_TEST_HOOKS
     if (r->resolve(r, WL_SESSION_SOURCE_METADATA_AFTER, NULL))
@@ -2754,6 +2801,9 @@ wl_session_source_step_metadata_execute_issued(wl_session_source_scope_t *scope)
     }
 #endif
     *r->busy = false; result->scheduled = false;
+    if (prepared.publish_presentation)
+        return wl_session_source_metadata_admission_end_issued(scope,
+                   scope->issued_pending_result);
     return wl_session_source_metadata_admission_end(scope,
                scope->issued_pending_result);
 }
