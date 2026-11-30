@@ -22118,10 +22118,29 @@ wl_columnar_session_metadata_binding_prove(
 }
 
 static int
+wl_columnar_session_metadata_binding_ready(
+    const wl_session_source_metadata_recipe_t *r)
+{
+    return !*r->busy || *r->phase != r->result->before_phase ? EINVAL : 0;
+}
+
+static int
 wl_columnar_session_metadata_resolve(
     const wl_session_source_metadata_recipe_t *r, unsigned group,
     wl_session_source_metadata_preparation_t *prepared)
 {
+    /* Issued CLAIM holds the Session reservation and busy slot through both
+     * packets. The receipt is local and no user callback runs between them. */
+    if (group == WL_SESSION_SOURCE_METADATA_BINDING_PROVE) {
+        int rc = wl_columnar_session_metadata_binding_prove(r, prepared);
+        if (!rc) prepared->binding_recipe = r;
+        return rc;
+    }
+    if (group == WL_SESSION_SOURCE_METADATA_BINDING_RESUME) {
+        if (!prepared || prepared->binding_recipe != r) return EINVAL;
+        prepared->binding_recipe = NULL;
+        return wl_columnar_session_metadata_binding_ready(r);
+    }
     if (group == WL_SESSION_SOURCE_METADATA_CLAIM)
         return prepared ? wl_columnar_session_metadata_select_mode(r, true,
                    prepared->financial_record, false) : EINVAL;
@@ -22135,7 +22154,7 @@ wl_columnar_session_metadata_resolve(
     if (group == 0) {
         int rc = wl_columnar_session_metadata_binding_prove(r, prepared);
         if (rc) return rc;
-        return !*r->busy || *r->phase != r->result->before_phase ? EINVAL : 0;
+        return wl_columnar_session_metadata_binding_ready(r);
     }
     wl_columnar_controlled_step_t *step = (void *)r->root;
     wl_col_session_t *sess = COL_SESSION(r->session);

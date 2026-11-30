@@ -91,7 +91,9 @@ enum {
     WL_SESSION_SOURCE_METADATA_RESULT_STORED,
     WL_SESSION_SOURCE_METADATA_OBSERVATION_STOP,
     WL_SESSION_SOURCE_METADATA_PRESENTATION_TAKEN,
-    WL_SESSION_SOURCE_METADATA_OFFER_PROVE
+    WL_SESSION_SOURCE_METADATA_OFFER_PROVE,
+    WL_SESSION_SOURCE_METADATA_BINDING_PROVE,
+    WL_SESSION_SOURCE_METADATA_BINDING_RESUME
 };
 /* Automatic synchronous preparation, Core prefix first. Dynamic tuple
  * fields are written by group1 before group2 reads them; not zero-filled or
@@ -99,6 +101,7 @@ enum {
 typedef struct wl_session_source_metadata_preparation {
     wl_evaluation_control_source_metadata_preparation_t source;
     void *financial_record;
+    const wl_session_source_metadata_recipe_t *binding_recipe;
     const void *owner;
     uint64_t operation_id, operation_identity;
     wl_session_source_metadata_kind_t kind;
