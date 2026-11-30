@@ -86,7 +86,7 @@ jobs:
           git fetch --no-tags origin "${BASE_REF}:refs/remotes/origin/${BASE_REF}"
 
           # Get list of changed .c and .h files in this PR
-          CHANGED_FILES=$(git diff "origin/${BASE_REF}...HEAD" --name-only --diff-filter=ACM | grep -E '\.(c|h)$' | grep -E '^(wirelog|tests)/' || true)
+          CHANGED_FILES=$(git diff "origin/${BASE_REF}...HEAD" --name-only --diff-filter=ACMR | grep -E '\.(c|h)$' | grep -E '^(wirelog|tests)/' || true)
 
           if [ -z "$CHANGED_FILES" ]; then
             echo "No C/H files changed in this PR."
@@ -97,22 +97,24 @@ jobs:
           echo "$CHANGED_FILES"
           echo ""
 
-          echo "$CHANGED_FILES" | while read file; do \
-            uncrustify -c uncrustify.cfg --check "$file" 2>&1; \
-          done | tee format-results.txt
-
-          if grep -q "FAIL" format-results.txt; then
-            echo "uncrustify found formatting issues. PR blocked."
-            exit 1
-          fi
+          # The gate checks every file and fails on any non-zero exit, so a
+          # crash or parse error on any file blocks the PR, not only on the last.
+          mapfile -t files <<< "$CHANGED_FILES"
+          python3 scripts/ci/run-uncrustify-gate.py \
+            --results format-results.txt "${files[@]}"
 
       - name: Publish results
         if: always()
         run: |
           echo '## uncrustify Results' >> "$GITHUB_STEP_SUMMARY"
           echo '' >> "$GITHUB_STEP_SUMMARY"
+          # Count FAIL and ERROR lines only: the results also hold PASS and
+          # parse-progress lines, which are not findings.
+          count=0
           if [ -s format-results.txt ]; then
-            count=$(wc -l < format-results.txt | tr -d ' ')
+            count=$(grep -cE '^(FAIL|ERROR)' format-results.txt || true)
+          fi
+          if [ "$count" -gt 0 ]; then
             echo "**${count} finding(s) — PR blocked**" >> "$GITHUB_STEP_SUMMARY"
             echo '' >> "$GITHUB_STEP_SUMMARY"
             echo '```' >> "$GITHUB_STEP_SUMMARY"

@@ -86,21 +86,30 @@ jobs:
 
       - name: Run uncrustify
         run: |
-          find wirelog/ tests/ \
-            -name '*.c' -o -name '*.h' \
-            | xargs uncrustify -c uncrustify.cfg --check 2>&1 | tee format-results.txt || true
+          # Non-blocking monitor: report every finding, never fail the job.
+          # The gate script adds an ERROR line for a file the formatter could
+          # not judge, so a crash is counted instead of reading as clean.
+          mapfile -t files < <(find wirelog/ tests/ \( -name '*.c' -o -name '*.h' \) | LC_ALL=C sort)
+          python3 scripts/ci/run-uncrustify-gate.py \
+            --results format-results.txt "${files[@]}" || true
 
       - name: Publish results
         if: always()
         run: |
           echo '## uncrustify Results (main monitor)' >> "$GITHUB_STEP_SUMMARY"
           echo '' >> "$GITHUB_STEP_SUMMARY"
+          # Count and list FAIL and ERROR lines only: the output also holds a
+          # PASS and a parse-progress line for every clean file, which are not
+          # findings.
+          count=0
           if [ -s format-results.txt ]; then
-            count=$(wc -l < format-results.txt | tr -d ' ')
+            count=$(grep -cE '^(FAIL|ERROR)' format-results.txt || true)
+          fi
+          if [ "$count" -gt 0 ]; then
             echo "**${count} finding(s) — non-blocking**" >> "$GITHUB_STEP_SUMMARY"
             echo '' >> "$GITHUB_STEP_SUMMARY"
             echo '```' >> "$GITHUB_STEP_SUMMARY"
-            head -100 format-results.txt >> "$GITHUB_STEP_SUMMARY"
+            grep -E '^(FAIL|ERROR)' format-results.txt | head -100 >> "$GITHUB_STEP_SUMMARY"
             echo '```' >> "$GITHUB_STEP_SUMMARY"
           else
             echo 'No formatting issues found.' >> "$GITHUB_STEP_SUMMARY"
