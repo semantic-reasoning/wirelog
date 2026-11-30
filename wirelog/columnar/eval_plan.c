@@ -4847,7 +4847,17 @@ wl_columnar_eval_plan_numeric_native_cleanup_step(
         rc = wl_columnar_eval_plan_composed_unary_advance(n);
         break;
     case WL_COLUMNAR_EVAL_PLAN_NUMERIC_COMPOSE_RELEASE:
-        n->phase = WL_COLUMNAR_EVAL_PLAN_NUMERIC_COMPOSE_DONE;
+        /* Drop the copy of a cold right input that a JOIN of the rule
+         * scanned, as the registered cleanup does, before DONE: the ACK
+         * releases the owner, and a frame left holding the copy without one
+         * never retires (#2301). The drop refuses while a scan of the copy
+         * is live. */
+        if (n->cold_right_held) {
+            rc = wl_evaluation_control_charge_attempt(funding, id, 0);
+            if (rc) break;
+            rc = wl_columnar_eval_stack_composed_cold_right_drop(n->frame, n,
+                    funding, id);
+        } else n->phase = WL_COLUMNAR_EVAL_PLAN_NUMERIC_COMPOSE_DONE;
         break;
     default:
         rc = EBUSY;
@@ -4881,7 +4891,10 @@ wl_columnar_eval_plan_numeric_native_cleanup_ack(
 {
     int rc = wl_columnar_eval_stack_auto_cleanup_admit(ctx, funding, id);
     if (rc) return rc;
-    if (ctx->child.phase != WL_COLUMNAR_EVAL_PLAN_NUMERIC_COMPOSE_DONE)
+    /* Defensive, like the registered ACK: no path tried reaches DONE here
+     * with a cold right copy held. */
+    if (ctx->child.phase != WL_COLUMNAR_EVAL_PLAN_NUMERIC_COMPOSE_DONE
+        || ctx->child.cold_right_held)
         return EBUSY;
     /* This confined framed child has never acquired LFTJ identity. The full
      * native proof excludes all active/completed LFTJ state; generic ACK still
