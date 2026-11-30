@@ -9142,7 +9142,9 @@ test_observer_error_metadata(void)
 /* An in-STEP discard of a failed prepare (#2368). Mode 0 completes it,
  * 1 cancels the Original after call 0, 2 exhausts the Original's WORK limit
  * at call 0, 3 makes one gate CAS fail, and 4 cancels after call 1 and then
- * destroys the session. */
+ * destroys the session. Modes 5 and 6 discard a prepare cancelled with its
+ * stream reader held: 5 completes it, and 6 fails call 0's stream release
+ * with a cancel requested after that call. */
 typedef struct {
     wl_col_session_t *session;
     wl_evaluation_control_t *control;
@@ -9169,7 +9171,7 @@ prepare_discard_observed(wl_col_session_t *sess, uint64_t n, int rc)
     /* Each mode acts once, in the first discarding STEP. */
     if (p->fired || n != (p->mode == 4 ? 1u : 0u)) return;
     p->fired = true;
-    if (p->mode == 1 || p->mode == 4)
+    if (p->mode == 1 || p->mode == 4 || p->mode == 6)
         wl_evaluation_control_request_cancel(p->control);
     if (p->mode == 2)
         CHECK(!wl_evaluation_control_charge_attempt(p->control, id,
@@ -9189,6 +9191,21 @@ prepare_discard_peer(wl_evaluation_control_t *control,
     CHECK(observed && observed < WL_COLUMNAR_SOURCE_ACCESS_WRITER - 1);
     CHECK(!wl_columnar_source_access_reader_acquire(gate, &p->peer));
     p->peer_held = true;
+}
+
+static wl_evaluation_control_t *prepare_discard_stream_control;
+
+/* Cancels the Original once its prepare validates the stream, which holds
+ * the stream reader. 8 is 1 + WL_COLUMNAR_DELTA_PREPARE_STREAM_VALIDATE in
+ * the view; the phase enum is private to eval_delta.c. */
+static void
+prepare_discard_stream_cancel(wl_col_session_t *sess)
+{
+    uint64_t view[4] = {0};
+    wl_columnar_eval_delta_test_prepublication_view(sess, view);
+    if (view[2] != 8u) return;
+    wl_columnar_eval_delta_test_observer_advanced = NULL;
+    wl_evaluation_control_request_cancel(prepare_discard_stream_control);
 }
 
 /* Reader references held on every relation's Source and descriptor gates. */
@@ -9234,29 +9251,41 @@ test_observer_prepare_discard_work(unsigned mode)
     CHECK(!wl_session_insert(session, "input", rows, 4, 1));
     controlled_observer_capture_t capture = { .control = control };
     wl_session_set_delta_cb(session, controlled_observer_capture, &capture);
-    CHECK(!observed_multi_step(session));
-    int64_t successor_row = 13, failed_row = 17;
-    CHECK(!wl_session_insert(session, "input", &successor_row, 1, 1));
-    CHECK(!wl_evaluation_control_reset(control));
-    CHECK(!observed_multi_step(session));
-    CHECK(capture.count == 4);
-
-    /* The successor's prepare fails with its reader held; its discard is
-     * left to the next STEP. */
-    CHECK(!wl_session_insert(session, "input", &failed_row, 1, 1));
-    CHECK(!wl_evaluation_control_reset(control));
-    uint64_t gates_idle = prepare_discard_gate_sum(cs);
-    wl_columnar_eval_delta_test_fail_prepare_current_alloc = true;
-    CHECK(observed_multi_step(session) == ENOMEM);
-    CHECK(!wl_columnar_eval_delta_test_fail_prepare_current_alloc);
-    CHECK(capture.count == 4);
+    /* The successor's prepare fails with its reader held. Only the initial
+     * STEP streams its output, so modes 5 and 6 cancel that STEP with its
+     * stream reader held. Either discard is left to the next STEP. */
+    const bool stream = mode >= 5;
+    const uint32_t before = stream ? 0u : 4u;
+    uint64_t gates_idle = 0;
+    if (stream) {
+        gates_idle = prepare_discard_gate_sum(cs);
+        prepare_discard_stream_control = control;
+        wl_columnar_eval_delta_test_observer_advanced =
+            prepare_discard_stream_cancel;
+        CHECK(observed_multi_step(session) == WL_EVALUATION_CONTROL_CANCELLED);
+        CHECK(!wl_columnar_eval_delta_test_observer_advanced);
+    } else {
+        CHECK(!observed_multi_step(session));
+        int64_t successor_row = 13, failed_row = 17;
+        CHECK(!wl_session_insert(session, "input", &successor_row, 1, 1));
+        CHECK(!wl_evaluation_control_reset(control));
+        CHECK(!observed_multi_step(session));
+        CHECK(capture.count == 4);
+        CHECK(!wl_session_insert(session, "input", &failed_row, 1, 1));
+        CHECK(!wl_evaluation_control_reset(control));
+        gates_idle = prepare_discard_gate_sum(cs);
+        wl_columnar_eval_delta_test_fail_prepare_current_alloc = true;
+        CHECK(observed_multi_step(session) == ENOMEM);
+        CHECK(!wl_columnar_eval_delta_test_fail_prepare_current_alloc);
+    }
+    CHECK(capture.count == before);
     uint64_t view[4] = {0};
     wl_columnar_eval_delta_test_prepublication_view(cs, view);
-    CHECK(view[2] && view[3]);
-    /* Each held gate reference is one release call: the prepare reader holds
-     * its relation's owner and descriptor gates. The plan observes one head,
-     * output, so one entry call, and the call that frees the object is one
-     * more. */
+    CHECK(view[2] && (stream ? view[2] == 8u && !view[3] : view[3] != 0));
+    /* Each held gate reference is one release call: the prepare reader, or
+     * the stream reader, holds its relation's owner and descriptor gates.
+     * The plan observes one head, output, so one entry call, and the call
+     * that frees the object is one more. */
     uint64_t held = prepare_discard_gate_sum(cs) - gates_idle;
     CHECK(held == 2u);
     const uint64_t head_entries = 1u, final_call = 1u;
@@ -9274,13 +9303,15 @@ test_observer_prepare_discard_work(unsigned mode)
     CHECK(!wl_evaluation_control_reset(control));
     CHECK(!wl_evaluation_control_configure(control,
         mode == 2 ? probe.limit : 0));
+    if (mode == 6)
+        wl_columnar_eval_delta_test_fail_observer_stream_release_once = true;
     wl_evaluation_control_report_t report;
     int rc = wl_session_step(session);
     /* A stop is reported once the STEP's cleanup has run; no later call
      * discards anything more. */
-    if (mode == 1 || mode == 2 || mode == 4)
+    if (mode == 1 || mode == 2 || mode == 4 || mode == 6)
         while (rc == EAGAIN) rc = wl_session_step(session);
-    if (mode == 0) {
+    if (mode == 0 || mode == 5) {
         while (rc == EAGAIN) rc = wl_session_step(session);
         CHECK(!rc && probe.calls == expected);
     } else if (mode == 1) {
@@ -9302,13 +9333,21 @@ test_observer_prepare_discard_work(unsigned mode)
         CHECK(!wl_columnar_source_access_reader_release(&probe.peer));
         probe.peer_held = false;
         wl_columnar_relation_test_before_reader_cas = NULL;
-    } else {
+    } else if (mode == 4) {
         CHECK(rc == WL_EVALUATION_CONTROL_CANCELLED && probe.calls == 2u);
+    } else if (mode == 6) {
+        /* The error is returned before the poll, so the cancel requested
+         * after the call is not reported beside it. */
+        CHECK(rc == EIO && probe.calls == 1u && probe.rc[0] == EIO);
+        CHECK(!wl_columnar_eval_delta_test_fail_observer_stream_release_once);
+        CHECK(!wl_evaluation_control_report(control, &report)
+            && report.result == EIO
+            && report.stop_reason == WL_EVALUATION_CONTROL_NONE);
     }
     const uint64_t first = probe.calls;
     memset(view, 0, sizeof(view));
     wl_columnar_eval_delta_test_prepublication_view(cs, view);
-    CHECK(mode == 0 ? !view[2] : view[2] != 0);
+    CHECK(mode == 0 || mode == 5 ? !view[2] : view[2] != 0);
     if (mode == 1) CHECK(view[3]);
     if (mode == 4) CHECK(!view[3]);
 
@@ -9326,9 +9365,9 @@ test_observer_prepare_discard_work(unsigned mode)
         final_release_probe_remove(&seal);
         prepared_close_entry_remove(&entry);
         CHECK(entry.entered == 1u && entry.financial_only);
-        CHECK(capture.count == 4);
+        CHECK(capture.count == before);
     } else {
-        if (mode != 0) {
+        if (mode != 0 && mode != 5) {
             /* A stopped attempt is retried after a reset; the parked one of
              * mode 3 is simply resumed. */
             if (mode != 3) {
@@ -9339,18 +9378,23 @@ test_observer_prepare_discard_work(unsigned mode)
             while (rc == EAGAIN) rc = wl_session_step(session);
             CHECK(!rc);
             /* The cursor survived the stop: the calls total the bound, plus
-             * the one whose CAS failed. */
-            CHECK(probe.calls == expected + (mode == 3 ? 1u : 0u));
+             * the one whose CAS failed or whose release was refused. */
+            CHECK(probe.calls == expected + (mode == 3 || mode == 6 ? 1u : 0u));
         }
-        CHECK(capture.count == 5 && capture.rows[4] == 17
-            && capture.diffs[4] == 1);
+        /* The initial STEP delivers the three distinct rows; the successor
+         * delivers the one inserted row. */
+        if (stream)
+            CHECK(capture.count == 3);
+        else
+            CHECK(capture.count == 5 && capture.rows[4] == 17
+                && capture.diffs[4] == 1);
         CHECK(!wl_evaluation_control_report(control, &report)
             && !report.result);
         wl_columnar_session_test_observer_prepare_discard = NULL;
         prepare_discard_probe = NULL;
         /* Only the call that frees the object returns 0. Within one attempt,
          * each call is charged exactly the discard work before it runs. */
-        for (uint64_t i = 0; i < probe.calls; ++i) {
+        for (uint64_t i = mode == 6 ? 1u : 0u; i < probe.calls; ++i) {
             CHECK(probe.rc[i] == (i + 1 == probe.calls ? 0 : EAGAIN));
             if (i && i != first)
                 CHECK(probe.consumed[i] - probe.consumed[i - 1]
@@ -21564,7 +21608,7 @@ main(int argc, char **argv)
         test_controlled_recursive_two_join_step(); return 0;
     }
     if (argc == 2 && !strcmp(argv[1], "--observer-prepare-discard-work")) {
-        for (unsigned mode = 0; mode < 5; ++mode)
+        for (unsigned mode = 0; mode < 7; ++mode)
             test_observer_prepare_discard_work(mode);
         return 0;
     }
