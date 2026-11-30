@@ -115,7 +115,7 @@ typedef struct {
     wl_session_source_metadata_kind_t kind;
 } wl_session_source_metadata_terminal_selection_t;
 typedef void (*wl_session_source_metadata_publish_fn)(
-    const wl_session_source_metadata_recipe_t *, unsigned);
+    const wl_session_source_metadata_recipe_t *, unsigned, bool);
 typedef enum {
     WL_SESSION_SOURCE_TUPLE_NONE,
     WL_SESSION_SOURCE_TUPLE_TERMINAL,
@@ -138,6 +138,7 @@ typedef struct wl_session_source_metadata_preparation {
     const wl_session_source_metadata_recipe_t *presentation_recipe;
     unsigned presentation_mask;
     wl_session_source_metadata_publish_fn publish_presentation;
+    bool take_offer_ready;
     const void *owner;
     uint64_t operation_id, operation_identity;
     wl_session_source_metadata_kind_t kind;

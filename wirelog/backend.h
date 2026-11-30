@@ -65,6 +65,7 @@ typedef struct wl_backend_financial_offer {
     /* Live only for an ordinary deferred binding before recipe publication. */
     const void *ordinary_bind_root;
     const bool *ordinary_bind_busy;
+    const struct wl_session_source_metadata_recipe *result_recipe;
 } wl_backend_financial_offer_t;
 typedef struct {
     const void *root;

@@ -181,6 +181,7 @@ result receipt uses the existing backend discovery.
 | Published offer after a fixed rearm proof | **253** |
 | Published ordinary BIND on a newly attached private control | **256** |
 | Published ordinary BIND after a fixed rearm proof | **242** |
+| Ordinary MAIN result receipt before its successor TAKE | **247** |
 
 The private factory proves the owner and reference pair before exposing
 BANK, and initializes the inactive controller's limit. This state has
@@ -256,6 +257,30 @@ identity and binding guards (62), MAIN selection (8), canonical recipe,
 result, phase and busy addresses (38), preparation and phase checks (9),
 record store (6) and return (2). The binding RMW accepts no work.
 Outstanding carry passes through it subject to performed work.
+
+### Ready receipt observation
+
+The canonical result publisher identifies a successful called MAIN
+receipt before settling BANK. The next ordinary STEP checks the same
+result's ready flag, final financial result and current thread before
+opening the private OP generation. It adopts that context at its
+original address, pays 10 and observes cancellation. The scope is
+initialized before a further observation under admission. Only the
+matching result can use its TAKE observations. Refusal before delivery
+keeps the existing ready receipt and does not repeat the financial
+action. The cancellation reports consume 0 before payment and 10 after
+it.
+
+| Successful interval | Expanded upper |
+| --- | ---: |
+| OPEN RMW → adoption RMW | **190** |
+| Adoption RMW → accepted payment 10 | **100** |
+| Payment 10 → post-payment RMW | **36** |
+| Post-payment RMW → initialized scope RMW | **252** |
+
+These bounds end at the initialized scope. The backend dispatch,
+semantic TAKE, confirmation and public return still need counted
+intervals and a carried-promise proof.
 
 ### Completed terminal tuple preparation
 
@@ -355,9 +380,10 @@ publication receipt.
 | Successful interval | Expanded reached work | Upper |
 | --- | --- | ---: |
 | Preproof RMW → result auth RMW | Observation return and status (13), prepare callback and adapter (35), resolver dispatch and call (16), actual bound-pair proof (67), receipt and callback return (17), next observation (19). Sum 167. | **176** |
-| Result auth RMW → pre-report RMW | Observation return and status (13), prepare/callback/adapter (30), resolver receipt and call (23), scheduled and offer proof (60), publisher receipt (9), outcome copy (42), callback return (8), and finisher entry, owner and accounting checks and observation (70). Sum 255. | **256** |
+| Result auth RMW → prepared result RMW | Observation return and status (13), prepare/callback/adapter (30), resolver receipt and call (23), scheduled and offer proof (60), publisher receipt (9), outcome copy (42), callback return (8), direct observation and status (21). Sum 206. | **208** |
+| Prepared result RMW → pre-report RMW | Observation return and status (13), eligibility callback and adapter (30), immutable TAKE eligibility proof (34), callback return (8), finisher entry, ownership and observation (70). Sum 155, capped at 160. | **160** |
 | Pre-report RMW → final RMW | Observation return (7), five invariant report field stores (31), final observation (18). Sum 56. | **64** |
-| Final RMW → public return | Stop, result and inactive publication (42), context settlement and result bind (51), settled guard (12), typed publisher front and body (34), ready/busy/scheduled stores (13), and checked admission release (90). Sum 242. | **248** |
+| Final RMW → public return | Stop, result and inactive publication (42), context settlement and result bind (51), settled guard (12), typed publisher front and body including the result descriptor (44), ready/busy/scheduled stores (13), and checked admission release (90). Sum 252. | **256** |
 
 The staged report is private under BANK exclusion. Stop and result are
 stored after the actual final observation and the report becomes visible

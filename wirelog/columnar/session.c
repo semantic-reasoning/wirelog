@@ -22520,11 +22520,12 @@ wl_columnar_session_metadata_presentation_prepare(
 
 static void
 wl_columnar_session_metadata_result_publish(
-    const wl_session_source_metadata_recipe_t *r, unsigned mask)
+    const wl_session_source_metadata_recipe_t *r, unsigned mask, bool take)
 {
     wl_columnar_controlled_step_t *step = (void *)r->root;
     step->metadata_presentation_mask = mask;
     step->metadata_offer.recipe = NULL;
+    step->metadata_offer.result_recipe = take ? r : NULL;
     /* The validated role's receipt bit is distinct from OFFER. */
     r->session->source_financial_head = &step->metadata_offer;
 }
@@ -22641,6 +22642,8 @@ wl_columnar_session_metadata_resolve(
                 || sess->base.source_financial_head != &step->metadata_offer)
                 return EINVAL;
             step->metadata_presentation_mask &= ~bit;
+            if (step->metadata_offer.result_recipe == r)
+                step->metadata_offer.result_recipe = NULL;
             wl_columnar_session_presentation_publish(sess, step);
 #ifdef WL_SESSION_TEST_HOOKS
             if (wl_columnar_session_test_metadata_taken)
@@ -22658,7 +22661,7 @@ wl_columnar_session_metadata_resolve(
             || !r->result->financial_result ||
             *r->phase != r->result->before_phase))
             return EINVAL;
-        wl_columnar_session_metadata_result_publish(r, mask);
+        wl_columnar_session_metadata_result_publish(r, mask, false);
         return 0;
     }
 #ifdef WL_SESSION_TEST_HOOKS
@@ -29843,6 +29846,7 @@ wl_columnar_session_metadata_bind_start(wl_col_session_t *sess,
     if (step->metadata_presentation_mask || sess->base.source_financial_head)
         return EBUSY;
     step->metadata_offer.recipe = NULL;
+    step->metadata_offer.result_recipe = NULL;
     step->metadata_bind_last.role_called = false;
     step->metadata_bind_last.settled = false;
     step->metadata_bind_session = sess;

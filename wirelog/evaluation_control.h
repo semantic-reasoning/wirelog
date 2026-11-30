@@ -337,7 +337,8 @@ enum {
     WL_EVALUATION_CONTROL_SOURCE_METADATA_CLAIM_BIND_PACKET,
     WL_EVALUATION_CONTROL_SOURCE_METADATA_CLAIM_ACTOR_PACKET,
     WL_EVALUATION_CONTROL_SOURCE_METADATA_CLAIM_OFFER_CHECK_PACKET,
-    WL_EVALUATION_CONTROL_SOURCE_METADATA_CLAIM_OFFER_PACKET
+    WL_EVALUATION_CONTROL_SOURCE_METADATA_CLAIM_OFFER_PACKET,
+    WL_EVALUATION_CONTROL_SOURCE_METADATA_RESULT_READY_PACKET
 };
 int wl_evaluation_control_source_bank_run_metadata_recipe(
     wl_evaluation_control_source_bank_t *, wl_evaluation_control_source_lane_t,
@@ -497,6 +498,19 @@ int wl_evaluation_control_source_metadata_continue_issued(
 /* Only the canonical issued adapter accepts additional preparation packets. */
 int wl_evaluation_control_source_metadata_observe_issued(
     wl_evaluation_control_source_context_t *);
+/* Adopts the fresh issued generation at the same context address.
+ * A financial stop settles it. A protocol error leaves context ownership
+ * with the caller. */
+int wl_evaluation_control_source_observation_adopt_issued(
+    wl_evaluation_control_source_context_t *);
+typedef enum {
+    WL_EVALUATION_CONTROL_SOURCE_READY_SETUP,
+    WL_EVALUATION_CONTROL_SOURCE_READY_BEFORE_TAKE,
+    WL_EVALUATION_CONTROL_SOURCE_READY_FINISH
+} wl_evaluation_control_source_ready_cut_t;
+int wl_evaluation_control_source_observation_ready_cut(
+    wl_evaluation_control_source_context_t *,
+    wl_evaluation_control_source_ready_cut_t);
 int wl_evaluation_control_source_metadata_claim_issued(
     wl_evaluation_control_source_context_t *,
     wl_evaluation_control_source_metadata_prepare_fn, const void *,

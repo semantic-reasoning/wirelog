@@ -58,7 +58,9 @@ typedef enum { BANK_HEALTHY, BANK_BEFORE_CONSUME,
                BANK_AFTER_RESULT_PREPARE, BANK_AFTER_CLAIM_BIND,
                BANK_AFTER_CLAIM_ACTOR, BANK_AFTER_CLAIM_OFFER_CHECK,
                BANK_AFTER_CLAIM_OFFER, BANK_BEFORE_OPEN,
-               BANK_AFTER_REPORT_FIELDS } bank_stop_t;
+               BANK_AFTER_REPORT_FIELDS, BANK_TAKE_BEFORE_CHARGE,
+               BANK_TAKE_AFTER_CHARGE, BANK_TAKE_BEFORE_PROOF,
+               BANK_TAKE_AFTER_PROOF } bank_stop_t;
 
 static bool
 stops_in_claim(bank_stop_t stop)
@@ -72,6 +74,12 @@ stops_after_close(bank_stop_t stop)
     return stop == BANK_BEFORE_FINISH || stop == BANK_AFTER_REPORT_FIELDS
            || (stop >= BANK_AFTER_RESULT_AUTH
            && stop <= BANK_AFTER_RESULT_PREPARE);
+}
+
+static bool
+stops_in_take(bank_stop_t stop)
+{
+    return stop >= BANK_TAKE_BEFORE_CHARGE && stop <= BANK_TAKE_AFTER_PROOF;
 }
 
 typedef struct {
@@ -298,6 +306,7 @@ terminal_finance(wl_col_session_t *session, bool maintenance,
     trace_t *trace = current;
     CHECK(trace && (wl_session_t *)session == trace->session);
     if (trace->stop == BANK_HEALTHY || trace->stop == BANK_BEFORE_OPEN
+        || stops_in_take(trace->stop)
         || trace->armed || after || maintenance
         || phase != WL_COLUMNAR_SESSION_FINANCE_CLOSE_CONSUME) return;
     CHECK(!funding && !id && !financial
@@ -398,6 +407,27 @@ check_foreign_offer(trace_t *trace, const wl_backend_financial_offer_t *offer)
     trace->foreign_checked = true;
 }
 
+static bool
+arm_take_stop(trace_t *trace, const wl_backend_financial_offer_t *offer)
+{
+    if (!trace || !stops_in_take(trace->stop) || trace->armed || !offer
+        || !offer->result_recipe) return false;
+    const wl_session_source_metadata_recipe_t *recipe = offer->result_recipe;
+    const wl_session_source_metadata_result_t *result = recipe->result;
+    if (recipe->role != WL_SESSION_SOURCE_METADATA_MAIN || !result->ready
+        || result->before_phase != WL_COLUMNAR_SESSION_FINANCE_CLOSE_CONSUME)
+        return false;
+    CHECK(!result->financial_result && result->outcome.action_called
+        && !wl_evaluation_control_test_source_observation_cancel_at
+        && !wl_evaluation_control_active_attempt_id(trace->original)
+        && !wl_evaluation_control_report(trace->original,
+        &trace->committed_original) && !trace->committed_original.result);
+    wl_evaluation_control_test_source_observation_cancel_at =
+        2 + (unsigned)trace->stop - BANK_TAKE_BEFORE_CHARGE;
+    trace->armed = true;
+    return true;
+}
+
 static void
 drain(wl_session_t *session)
 {
@@ -408,7 +438,25 @@ drain(wl_session_t *session)
         if (current && current->called && !current->foreign_checked
             && offer && offer->recipe && offer->foreign_result == EBUSY)
             check_foreign_offer(current, offer);
+        bool take_stop = arm_take_stop(current, offer);
         rc = wl_session_step(session);
+        if (take_stop) {
+            wl_evaluation_control_report_t *report = &current->cancelled_bank;
+            CHECK(!wl_evaluation_control_test_source_observation_cancel_at
+                && session->source_financial_head == offer
+                && offer->result_recipe
+                && offer->result_recipe->result->ready
+                && !wl_session_test_source_pending_report(session, report)
+                && report->attempt_id == 1
+                && report->limit == 3 * WL_EVALUATION_CONTROL_QUANTUM
+                && report->consumed ==
+                (current->stop == BANK_TAKE_BEFORE_CHARGE ? 0u : 10u)
+                && !report->execution_status && !report->cleanup_status
+                && report->stop_reason == WL_EVALUATION_CONTROL_CANCELLED
+                && report->result == WL_EVALUATION_CONTROL_CANCELLED);
+            current->refused = true;
+            current->cancelled_work = report->consumed;
+        }
         if (current && current->stop == BANK_BEFORE_OPEN && current->armed
             && !current->refused
             && !wl_evaluation_control_test_source_metadata_cancel_at) {
@@ -515,10 +563,11 @@ run(unsigned heads, bool observed, bank_stop_t stop)
         && wl_test_completed_step_report_equal(&completed.report, &result)
         && completed.operation_identity == trace.operation
         && completed.ack_paid && completed.ack_prepared);
+    bool issued_refused = trace.refused && stop != BANK_BEFORE_OPEN
+        && !stops_in_take(stop);
     CHECK(trace.called && trace.foreign_checked
-        && trace.source_work ==
-        29 * (trace.called - (trace.refused && stop != BANK_BEFORE_OPEN))
-        + trace.cancelled_work
+        && trace.source_work == 29 * (trace.called - issued_refused)
+        + (issued_refused ? trace.cancelled_work : 0)
         && trace.begun && trace.consume_actions == 1
         && trace.main_tuple_finishes
         && trace.main_tuple_finishes == trace.main_tuple_reports
@@ -586,7 +635,7 @@ main(int argc, char *argv[])
     unsigned observed = (unsigned)strtoul(argv[2], NULL, 10);
     unsigned stop = argc == 4 ? (unsigned)strtoul(argv[3], NULL, 10) : 0;
     CHECK((heads == 1 || heads == 2) && observed <= 1 &&
-        stop <= BANK_AFTER_REPORT_FIELDS);
+        stop <= BANK_TAKE_AFTER_PROOF);
     run(heads, observed != 0, (bank_stop_t)stop);
     return 0;
 }
