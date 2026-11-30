@@ -89,7 +89,7 @@ wl_columnar_radix_admission_test_hook_t
 #define WL_RELATION_TIMESTAMP_TEST_THREAD_LOCAL _Thread_local
 #endif
 static WL_RELATION_TIMESTAMP_TEST_THREAD_LOCAL bool
-wl_columnar_relation_fail_next_governed_timestamp_alloc;
+    wl_columnar_relation_fail_next_governed_timestamp_alloc;
 #undef WL_RELATION_TIMESTAMP_TEST_THREAD_LOCAL
 
 void
@@ -179,7 +179,7 @@ wl_columnar_relation_test_rollback_cleanup_was_ordered(void)
 #define WL_RELATION_TEST_THREAD_LOCAL _Thread_local
 #endif
 static WL_RELATION_TEST_THREAD_LOCAL bool
-wl_columnar_relation_fail_governed_copy_payload_alloc;
+    wl_columnar_relation_fail_governed_copy_payload_alloc;
 #undef WL_RELATION_TEST_THREAD_LOCAL
 static bool wl_columnar_relation_fail_mutable_image_overflow;
 void (*wl_columnar_relation_test_after_governed_copy_admission)(

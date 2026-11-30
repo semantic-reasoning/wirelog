@@ -886,7 +886,7 @@ enum { WL_EVALUATION_CONTROL_SOURCE_LANES = 2 };
 #endif
 /* Identity cookie only, never a TLS BANK/context/control issuer. */
 static WL_EVALUATION_CONTROL_SOURCE_THREAD_LOCAL unsigned char
-wl_evaluation_control_source_thread_cookie;
+    wl_evaluation_control_source_thread_cookie;
 /* Enforced sealed-callback precondition: no nested BANK of any lane. */
 static WL_EVALUATION_CONTROL_SOURCE_THREAD_LOCAL bool
     wl_evaluation_control_locked_metadata_action;

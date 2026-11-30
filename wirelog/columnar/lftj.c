@@ -36,7 +36,7 @@
 #define WL_COLUMNAR_LFTJ_TEST_TLS _Thread_local
 #endif
 static WL_COLUMNAR_LFTJ_TEST_TLS wl_columnar_lftj_test_hook_state_t
-lftj_test_hook_state;
+    lftj_test_hook_state;
 
 void
 wl_columnar_lftj_test_fail_next_iters_alloc(void)
