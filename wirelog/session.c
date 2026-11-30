@@ -2209,31 +2209,43 @@ wl_session_operation_begin_step(wl_session_t *session,
     }
     wl_session_source_ticket_t *ticket = &admission->source_ticket;
     wl_session_source_ticket_kind_t kind = ticket->kind;
-    bool retained_role = kind == WL_SESSION_SOURCE_TICKET_PREPARED_ROLE;
-    bool retained_bind = kind == WL_SESSION_SOURCE_TICKET_PREPARED_BIND;
-    if (kind && !retained_role && !retained_bind)
-        return wl_session_source_packet_step_locked(session, admission);
-    if (kind && (ticket->session != session ||
-        !wl_session_source_actor_current_equal(ticket->actor))) {
-        int result = ticket->session !=
-            session ? EINVAL : ticket->foreign_result;
-        wl_session_checked_unlock(admission); return result;
+    bool retained_role = false, retained_bind = false;
+    if (kind) {
+        retained_role = kind == WL_SESSION_SOURCE_TICKET_PREPARED_ROLE;
+        retained_bind = kind == WL_SESSION_SOURCE_TICKET_PREPARED_BIND;
+        if (!retained_role && !retained_bind)
+            return wl_session_source_packet_step_locked(session, admission);
+        if (ticket->session != session ||
+            !wl_session_source_actor_current_equal(ticket->actor)) {
+            int result = ticket->session !=
+                session ? EINVAL : ticket->foreign_result;
+            wl_session_checked_unlock(admission); return result;
+        }
     }
     wl_backend_pending_bind_t pending;
-    const wl_backend_financial_offer_t *offer;
-    if (session->backend->session_controlled_financial_offer)
-        offer = session->backend->session_controlled_financial_offer(session,
-                &pending);
-    else {
-        offer = NULL; pending.root = NULL; pending.refusal = 0;
+    const wl_backend_financial_offer_t *offer = session->source_financial_head;
+    /* Publication and removal of the real offer are serialized by the
+     * admitted operation. Its identity and owning session are fixed while
+     * a recipe is published. Check the actual busy slot and caller below. */
+    bool published = !kind && offer && offer->recipe
+        && !session->source_c1_admission;
+    if (!published) {
+        if (session->backend->session_controlled_financial_offer)
+            offer = session->backend->session_controlled_financial_offer(
+                session, &pending);
+        else {
+            offer = NULL; pending.root = NULL; pending.refusal = 0;
+        }
     }
     if (offer) {
-        if (retained_bind || (retained_role &&
-            (!offer->recipe || offer->recipe->root != ticket->root))) {
-            wl_session_checked_unlock(admission); return EINVAL;
-        }
-        if (offer->identity != offer || offer->session != session) {
-            wl_session_checked_unlock(admission); return EINVAL;
+        if (!published) {
+            if (retained_bind || (retained_role &&
+                (!offer->recipe || offer->recipe->root != ticket->root))) {
+                wl_session_checked_unlock(admission); return EINVAL;
+            }
+            if (offer->identity != offer || offer->session != session) {
+                wl_session_checked_unlock(admission); return EINVAL;
+            }
         }
         if (*offer->busy) {
             wl_session_checked_unlock(admission); return EBUSY;
@@ -2259,7 +2271,7 @@ wl_session_operation_begin_step(wl_session_t *session,
         if (wl_session_test_before_issued_open && !retained_role
             && offer->recipe && offer->recipe->phase)
             wl_session_test_before_issued_open(session, offer->recipe->role,
-                *offer->recipe->phase);
+                *offer->recipe->phase, published);
 #endif
         if (retained_role) {
             scope->issued_context = (wl_evaluation_control_source_context_t){0};
@@ -2651,7 +2663,7 @@ void (*wl_session_test_before_source_observation)(wl_session_t *, bool);
 void (*wl_session_test_issued_metadata)(
     wl_session_t *, wl_session_test_issued_metadata_t);
 void (*wl_session_test_before_issued_open)(
-    wl_session_t *, wl_session_source_metadata_role_t, unsigned);
+    wl_session_t *, wl_session_source_metadata_role_t, unsigned, bool);
 void (*wl_session_test_issued_claim_bound)(
     wl_session_t *, wl_session_source_metadata_role_t, unsigned);
 void (*wl_session_test_metadata_observation_stop)(wl_session_t *, bool, int);

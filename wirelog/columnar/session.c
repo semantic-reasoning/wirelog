@@ -1529,7 +1529,7 @@ wl_columnar_session_presentation_publish(wl_col_session_t *sess,
     /* Description under the real operation/exclusive reservation; never a
      * controller/epoch loan or permission to call a Native action. */
     sess->base.source_financial_head =
-        step->metadata_presentation_mask ? step : NULL;
+        step->metadata_presentation_mask ? &step->metadata_offer : NULL;
 }
 
 /* Publish only for a future ordinary STEP. Immediate Snapshot/CLOSE keeps its
@@ -22526,7 +22526,7 @@ wl_columnar_session_metadata_result_publish(
     step->metadata_presentation_mask = mask;
     step->metadata_offer.recipe = NULL;
     /* The validated role's receipt bit is distinct from OFFER. */
-    r->session->source_financial_head = step;
+    r->session->source_financial_head = &step->metadata_offer;
 }
 
 static int
@@ -22638,7 +22638,8 @@ wl_columnar_session_metadata_resolve(
         if (group == WL_SESSION_SOURCE_METADATA_PRESENTATION_TAKEN) {
             if (!(step->metadata_presentation_mask & bit) || r->result->ready
                 || r->result->scheduled || r->result->semantic_valid
-                || sess->base.source_financial_head != step) return EINVAL;
+                || sess->base.source_financial_head != &step->metadata_offer)
+                return EINVAL;
             step->metadata_presentation_mask &= ~bit;
             wl_columnar_session_presentation_publish(sess, step);
 #ifdef WL_SESSION_TEST_HOOKS
@@ -29925,7 +29926,7 @@ wl_columnar_session_test_retained_bind_prove(const wl_session_t *base,
     if (!step || step != root || step->metadata_bind_session != sess
         || step->metadata_bind_phase != WL_COLUMNAR_SESSION_METADATA_PENDING
         || step->metadata_bind_cursor > WL_SESSION_SOURCE_METADATA_ROLE_COUNT
-        || base->source_financial_head != step
+        || base->source_financial_head != &step->metadata_offer
         || step->metadata_presentation_mask !=
         WL_COLUMNAR_SESSION_PRESENTATION_BIND
         || step->metadata_offer.recipe) return EINVAL;
@@ -31612,7 +31613,7 @@ col_controlled_step(wl_col_session_t *sess,
                 sess->controlled_step = fresh;
                 return EAGAIN;
             }
-            if (sess->base.source_financial_head == fresh) {
+            if (sess->base.source_financial_head == &fresh->metadata_offer) {
                 /* Unescaped binding-only failure: no operation/financier or
                 * canonical role result exists before this header's bind. */
                 if (fresh->metadata_presentation_mask !=

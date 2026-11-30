@@ -2225,7 +2225,7 @@ metadata_head(void)
         }
         const wl_session_source_metadata_recipe_t *recipe = offer->recipe;
         wl_columnar_eval_stack_test_fail_allocation = -1;
-        CHECK(recipe && recipe->root == session->source_financial_head
+        CHECK(recipe && offer == session->source_financial_head
             && recipe->role == WL_SESSION_SOURCE_METADATA_MAINTENANCE
             && !recipe->result->ready && !recipe->result->scheduled
             && !*recipe->busy);
@@ -2251,7 +2251,7 @@ metadata_head(void)
             && recipe->result->outcome.action_called == (after_action != 0)
             && !recipe->result->outcome.action_result
             && recipe->result->before_phase == before
-            && session->source_financial_head == recipe->root);
+            && session->source_financial_head == offer);
         unsigned saved_phase = *recipe->phase;
         CHECK(saved_phase == (after_action ?
             WL_COLUMNAR_SESSION_FINANCE_CLOSE_REPORT : before));
@@ -2264,7 +2264,7 @@ metadata_head(void)
                 && recipe->result->ready && !recipe->result->scheduled
                 && !*recipe->busy && *recipe->phase == saved_phase
                 && !head_takes
-                && session->source_financial_head == recipe->root
+                && session->source_financial_head == offer
                 && wl_evaluation_control_active_attempt_id(f.control) ==
                 active);
             if (active) {
