@@ -541,6 +541,15 @@ typedef struct {
     int preparation_protocol;
     bool role_called, complete_selected, settled;
 } wl_evaluation_control_source_metadata_bind_outcome_t;
+/* The bounded form uses these additional read-only preparation groups
+ * instead of group 1 when the saved cursor already denotes completion. */
+enum {
+    WL_EVALUATION_CONTROL_SOURCE_BIND_COMPLETE_HEADER = 2,
+    WL_EVALUATION_CONTROL_SOURCE_BIND_COMPLETE_MAIN,
+    WL_EVALUATION_CONTROL_SOURCE_BIND_COMPLETE_MAINTENANCE,
+    WL_EVALUATION_CONTROL_SOURCE_BIND_COMPLETE_OBSERVER,
+    WL_EVALUATION_CONTROL_SOURCE_BIND_COMPLETE_CONSTRUCTOR,
+};
 typedef int (*wl_evaluation_control_source_metadata_bind_prepare_fn)(
     void *, unsigned,
     wl_evaluation_control_source_metadata_bind_outcome_t *);
@@ -823,7 +832,12 @@ enum {
     WL_EVALUATION_CONTROL_TEST_SOURCE_AFTER_ISSUED_CLAIM_ACTOR,
     WL_EVALUATION_CONTROL_TEST_SOURCE_AFTER_ISSUED_CLAIM_OFFER_CHECK,
     WL_EVALUATION_CONTROL_TEST_SOURCE_AFTER_ISSUED_CLAIM_OFFER,
-    WL_EVALUATION_CONTROL_TEST_SOURCE_AFTER_ISSUED_REPORT_FIELDS
+    WL_EVALUATION_CONTROL_TEST_SOURCE_AFTER_ISSUED_REPORT_FIELDS,
+    WL_EVALUATION_CONTROL_TEST_SOURCE_AFTER_BIND_COMPLETE_HEADER,
+    WL_EVALUATION_CONTROL_TEST_SOURCE_AFTER_BIND_COMPLETE_MAIN,
+    WL_EVALUATION_CONTROL_TEST_SOURCE_AFTER_BIND_COMPLETE_MAINTENANCE,
+    WL_EVALUATION_CONTROL_TEST_SOURCE_AFTER_BIND_COMPLETE_OBSERVER,
+    WL_EVALUATION_CONTROL_TEST_SOURCE_AFTER_BIND_COMPLETE_CONSTRUCTOR,
 };
 extern unsigned wl_evaluation_control_test_source_metadata_cancel_at;
 /* Separate producer:1 first0,2 before10,3 after10,4 poll,5 final0. */

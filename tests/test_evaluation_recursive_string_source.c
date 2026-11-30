@@ -480,6 +480,58 @@ drain(wl_session_t *session)
 }
 
 static void
+check_binding_completion(wl_session_t *session,
+    wl_evaluation_control_t *control)
+{
+    uint64_t view[10];
+    CHECK(wl_session_step(session) == EAGAIN);
+    for (unsigned cursor = 0; cursor < WL_SESSION_SOURCE_METADATA_ROLE_COUNT;
+        ++cursor) {
+        CHECK(!wl_columnar_session_test_metadata_bind_view(
+                (wl_col_session_t *)session, view) && view[0] == 1
+            && view[1] == cursor && !view[3] && !view[4] && !view[5]
+            && wl_session_step(session) == EAGAIN);
+        wl_evaluation_control_report_t bank;
+        CHECK(!wl_session_test_source_pending_report(session, &bank)
+            && bank.consumed == 10 && !bank.result);
+    }
+
+    const wl_backend_financial_offer_t *offer = session->source_financial_head;
+    CHECK(offer && offer->ordinary_bind_root);
+    for (unsigned checkpoint =
+        WL_EVALUATION_CONTROL_TEST_SOURCE_AFTER_BIND_COMPLETE_HEADER;
+        checkpoint <=
+        WL_EVALUATION_CONTROL_TEST_SOURCE_AFTER_BIND_COMPLETE_CONSTRUCTOR;
+        ++checkpoint) {
+        CHECK(!wl_evaluation_control_test_source_metadata_cancel_at);
+        wl_evaluation_control_test_source_metadata_cancel_at = checkpoint;
+        CHECK(wl_session_step(session) == EAGAIN
+            && !wl_evaluation_control_test_source_metadata_cancel_at
+            && session->source_financial_head == offer
+            && offer->ordinary_bind_root
+            && !wl_columnar_session_test_metadata_bind_view(
+                (wl_col_session_t *)session, view) && view[0] == 1
+            && view[1] == WL_SESSION_SOURCE_METADATA_ROLE_COUNT
+            && !view[3] && !view[4] && !view[5]
+            && !wl_evaluation_control_active_attempt_id(control));
+        wl_evaluation_control_report_t bank;
+        CHECK(!wl_session_test_source_pending_reset_cancel(session, &bank)
+            && bank.attempt_id == 1 && !bank.consumed
+            && bank.result == WL_EVALUATION_CONTROL_CANCELLED
+            && bank.stop_reason == WL_EVALUATION_CONTROL_CANCELLED
+            && !bank.execution_status && !bank.cleanup_status);
+    }
+    wl_evaluation_control_report_t bank;
+    CHECK(wl_session_step(session) == EAGAIN && !offer->ordinary_bind_root
+        && !wl_columnar_session_test_metadata_bind_view(
+            (wl_col_session_t *)session, view) && view[0] == 2
+        && view[1] == WL_SESSION_SOURCE_METADATA_ROLE_COUNT
+        && !view[3] && !view[4] && !view[5]
+        && !wl_session_test_source_pending_report(session, &bank)
+        && bank.attempt_id == 1 && !bank.consumed && !bank.result);
+}
+
+static void
 run(unsigned heads, bool observed, bank_stop_t stop)
 {
     wirelog_error_t error;
@@ -515,6 +567,7 @@ run(unsigned heads, bool observed, bank_stop_t stop)
         wl_session_set_delta_cb(session, event, &actual);
         wl_session_set_delta_cb(reference, event, &expected);
     }
+    if (stop == BANK_HEALTHY) check_binding_completion(session, control);
     drain(session);
     CHECK(!wl_session_step(reference));
     for (unsigned i = 0; i < heads; i++)

@@ -29716,27 +29716,56 @@ wl_columnar_session_metadata_bound_pair(
 /* Actual pending-reset lineage and all four publish-last links must agree.
  * Current BANK history may have been replaced by another legitimate issuer. */
 static bool
-wl_columnar_session_metadata_binding_observable(const wl_col_session_t *sess,
+wl_columnar_session_metadata_binding_observable_header(
+    const wl_col_session_t *sess,
     const wl_columnar_controlled_step_t *step)
 {
     bool final_role = step->metadata_bind_last.role_called
         && step->metadata_bind_last.settled
         && step->metadata_bind_last.before_cursor == 3
         && step->metadata_bind_last.after_cursor == 4;
-    if (sess->controlled_step != step
-        || (!step->metadata_bind_result && !final_role))
+    return sess->controlled_step == step
+           && (step->metadata_bind_result || final_role);
+}
+
+static bool
+wl_columnar_session_metadata_binding_observable_role(
+    const wl_columnar_controlled_step_t *step, unsigned group)
+{
+    switch (group) {
+    case WL_EVALUATION_CONTROL_SOURCE_BIND_COMPLETE_MAIN:
+        return wl_columnar_session_metadata_bound_pair(
+            &step->observed_origin.terminal_funding.recipe,
+            &step->observed_origin.terminal_funding.metadata);
+    case WL_EVALUATION_CONTROL_SOURCE_BIND_COMPLETE_MAINTENANCE:
+        return wl_columnar_session_metadata_bound_pair(
+            &step->observed_origin.terminal_maintenance.recipe,
+            &step->observed_origin.terminal_maintenance.metadata);
+    case WL_EVALUATION_CONTROL_SOURCE_BIND_COMPLETE_OBSERVER:
+        return wl_columnar_session_metadata_bound_pair(
+            &step->observed_observer.finance.recipe,
+            &step->observed_observer.finance.metadata);
+    case WL_EVALUATION_CONTROL_SOURCE_BIND_COMPLETE_CONSTRUCTOR:
+        return wl_columnar_session_metadata_bound_pair(
+            &step->constructor_error.recipe, &step->constructor_error.metadata);
+    default:
         return false;
-    return wl_columnar_session_metadata_bound_pair(
-        &step->observed_origin.terminal_funding.recipe,
-        &step->observed_origin.terminal_funding.metadata)
-           && wl_columnar_session_metadata_bound_pair(
-        &step->observed_origin.terminal_maintenance.recipe,
-        &step->observed_origin.terminal_maintenance.metadata)
-           && wl_columnar_session_metadata_bound_pair(
-        &step->observed_observer.finance.recipe,
-        &step->observed_observer.finance.metadata)
-           && wl_columnar_session_metadata_bound_pair(
-        &step->constructor_error.recipe, &step->constructor_error.metadata);
+    }
+}
+
+static bool
+wl_columnar_session_metadata_binding_observable(const wl_col_session_t *sess,
+    const wl_columnar_controlled_step_t *step)
+{
+    return wl_columnar_session_metadata_binding_observable_header(sess, step)
+           && wl_columnar_session_metadata_binding_observable_role(step,
+               WL_EVALUATION_CONTROL_SOURCE_BIND_COMPLETE_MAIN)
+           && wl_columnar_session_metadata_binding_observable_role(step,
+               WL_EVALUATION_CONTROL_SOURCE_BIND_COMPLETE_MAINTENANCE)
+           && wl_columnar_session_metadata_binding_observable_role(step,
+               WL_EVALUATION_CONTROL_SOURCE_BIND_COMPLETE_OBSERVER)
+           && wl_columnar_session_metadata_binding_observable_role(step,
+               WL_EVALUATION_CONTROL_SOURCE_BIND_COMPLETE_CONSTRUCTOR);
 }
 
 /* Both OP and authentic inactive Snapshot-retry CLOSE use the same admitted
@@ -29791,7 +29820,7 @@ wl_columnar_session_metadata_bind_drive(wl_col_session_t *sess,
     return rc;
 }
 
-/* These two groups access only canonical unpublished financial slots.
+/* Preparation reads canonical financial slots and their completion links.
  * No Original/Native controller or resource consumer is invoked. */
 static int
 wl_columnar_session_metadata_bind_prepare(void *root, unsigned group,
@@ -29826,11 +29855,19 @@ wl_columnar_session_metadata_bind_prepare(void *root, unsigned group,
         out->before_cursor = step->metadata_bind_cursor;
         return 0;
     }
-    if (group != 1 || out->cursor != &step->metadata_bind_cursor
+    if (out->cursor != &step->metadata_bind_cursor
         || out->before_cursor != step->metadata_bind_cursor) return EINVAL;
-    if (out->before_cursor == WL_SESSION_SOURCE_METADATA_ROLE_COUNT)
-        return wl_columnar_session_metadata_binding_observable(sess, step)
-               ? 0 : EINVAL;
+    if (out->before_cursor == WL_SESSION_SOURCE_METADATA_ROLE_COUNT) {
+        if (group == 1)
+            return wl_columnar_session_metadata_binding_observable(sess, step)
+                   ? 0 : EINVAL;
+        if (group == WL_EVALUATION_CONTROL_SOURCE_BIND_COMPLETE_HEADER)
+            return wl_columnar_session_metadata_binding_observable_header(
+                sess, step) ? 0 : EINVAL;
+        return wl_columnar_session_metadata_binding_observable_role(step,
+                   group) ? 0 : EINVAL;
+    }
+    if (group != 1) return EINVAL;
     const wl_session_source_metadata_recipe_t *r;
     const wl_session_source_metadata_result_t *result;
     if (out->before_cursor == WL_SESSION_SOURCE_METADATA_CONSTRUCTOR) {
