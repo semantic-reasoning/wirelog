@@ -802,9 +802,15 @@ fail before observing or transferring the pending generation.
 | Selected healthy interval | Expanded reached work | Upper |
 | --- | --- | ---: |
 | Issuer final RMW → parked OPEN RMW | Prior settlement suffix and context release (61), next activation stores and actual observation (45). | **112** |
-| Parked OPEN RMW → admission release RMW | Actual BANK suffix and stable context setup (71), Session receipt, scope and release fronts (81), and sealed BANK observation (89). | **256** |
-| Admission release RMW → next attach RMW | BANK and admission release and public return (66), succeeding public STEP and admission selection (93), and exact same-thread parked attachment through its real zero (96). | **256** |
+| Parked OPEN RMW → before receipt publication | Actual BANK suffix and stable context setup (71), next call and guards (16), and parked observation (89). | **176** |
+| Before receipt publication → admission release RMW | Parked-observation suffix (32), Session receipt, scope and release fronts (81), saved terminal-kind check and store (21), and sealed BANK observation (89). | **240** |
+| Admission release RMW → first reentry RMW → next attach RMW | The first parked observation uses the exact actor cookie before selecting the attach. The completed pin variant includes the additional identity checks. | **251 / 168** |
 | Next attach RMW → adoption RMW | BANK relink, return and Session transition (80) and adopter authentication and observation (132). | **224** |
+
+For an issued terminal BEGIN refusal, the qualified receipt keeps its existing
+foreign WORK_LIMIT result after it is parked. A foreign STEP checks the exact
+published result slot and actor and leaves the BANK, paid report and pending
+receipt intact. Active MAIN finance retains its existing EBUSY precedence.
 
 These intervals use the real active parked generation at both sides of
 the public boundary. No extra coupon is accepted at OPEN or attach. The

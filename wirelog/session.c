@@ -106,6 +106,7 @@ struct wl_session_admission {
     wl_evaluation_control_source_context_t parked_ready;
     const void *parked_subject;
     wl_session_source_parked_kind_t parked_kind;
+    bool parked_ready_foreign_work_limit;
     unsigned parked_issue_phase;
     uint64_t parked_completed_ticket, parked_completed_identity;
     uint64_t parked_completed_attempt;
@@ -3064,6 +3065,21 @@ attach_parked: {
         int entry = wl_evaluation_control_source_metadata_observe_parked_ready(
             admission->source_bank, &admission->parked_ready, false);
         if (entry > 0) {
+            if (entry == EBUSY && admission->parked_kind ==
+                WL_SESSION_SOURCE_PARKED_READY &&
+                admission->parked_ready_foreign_work_limit) {
+                const wl_backend_financial_offer_t *ready =
+                    session->source_financial_head;
+                /* The actual pending result retains its foreign actor
+                * status when READY owns a parked BANK observation. */
+                if (ready && ready->identity == ready
+                    && ready->session == session
+                    && ready->result_recipe == parked_subject
+                    && ready->foreign_result == WL_EVALUATION_CONTROL_WORK_LIMIT
+                    && ready->actor &&
+                    !wl_session_source_actor_current_equal(*ready->actor))
+                    entry = ready->foreign_result;
+            }
             wl_session_checked_unlock(admission);
             return entry;
         }
@@ -3828,7 +3844,16 @@ wl_session_source_step_metadata_execute_issued(wl_session_source_scope_t *scope)
             &scope->bank_context, &prepared.source,
             &ending_admission->parked_ready);
         if (ending_admission->parked_ready.identity) {
+            if (wl_evaluation_control_source_metadata_observe_parked_ready(
+                    ending_admission->source_bank,
+                    &ending_admission->parked_ready, false) > 0)
+                wl_session_gate_fatal();
             ending_admission->parked_kind = WL_SESSION_SOURCE_PARKED_READY;
+            ending_admission->parked_ready_foreign_work_limit =
+                prepared.source.groups_completed >= 2
+                && prepared.tuple_route == WL_SESSION_SOURCE_TUPLE_TERMINAL
+                && prepared.kind ==
+                WL_SESSION_SOURCE_METADATA_FINANCIER_BEGIN_FAILURE;
             ending_admission->parked_subject = r;
         }
     }
