@@ -29635,9 +29635,59 @@ wl_columnar_session_general_rollback_pending(const wl_col_session_t *sess,
     return true;
 }
 
-/* Bind the actual four stable slots before any new private owner exists.
- * Ten binding stores plus the real cursor store are performed in each sealed
- * packet. Publication of recipe identity is last; no partial role is usable. */
+/* The caller has checked the actual cursor, root and unpublished slot. */
+static void
+wl_columnar_session_metadata_bind_publish(void *root, unsigned role,
+    const wl_evaluation_control_source_metadata_bind_role_t *slot)
+{
+    wl_columnar_controlled_step_t *step = root;
+    wl_session_source_metadata_recipe_t *r = slot->recipe;
+    wl_session_source_metadata_result_t *result = slot->result;
+    if (!role) {
+        step->metadata_offer.identity = &step->metadata_offer;
+        step->metadata_offer.session = &step->metadata_bind_session->base;
+        step->metadata_offer.recipe = NULL;
+    }
+    r->session = &step->metadata_bind_session->base; r->root = step;
+    r->root_identity = step->operation_identity;
+    r->role = (wl_session_source_metadata_role_t)role;
+    r->result = result; r->busy = slot->busy; r->phase = slot->phase;
+    r->resolve = wl_columnar_session_metadata_resolve;
+    r->accounting_class = WL_SESSION_SOURCE_METADATA_ACCOUNTING_COLUMNAR_ROLE;
+    result->recipe = r;
+    /* Publish the exact pair before advancing the real cursor. */
+    r->identity = r;
+    step->metadata_bind_cursor = role + 1;
+}
+
+static void
+wl_columnar_session_metadata_bind_role_prepare(void *root, unsigned role,
+    wl_evaluation_control_source_metadata_bind_role_t *slot)
+{
+    wl_columnar_controlled_step_t *step = root;
+    if (role == WL_SESSION_SOURCE_METADATA_CONSTRUCTOR) {
+        wl_columnar_session_constructor_error_t *e = &step->constructor_error;
+        slot->recipe = &e->recipe;
+        slot->result = &e->metadata;
+        slot->busy = &e->busy;
+        slot->phase = &e->phase;
+    } else {
+        wl_columnar_session_financier_t *f =
+            role == WL_SESSION_SOURCE_METADATA_MAIN ?
+            &step->observed_origin.terminal_funding :
+            role == WL_SESSION_SOURCE_METADATA_MAINTENANCE ?
+            &step->observed_origin.terminal_maintenance :
+            &step->observed_observer.finance;
+        slot->recipe = &f->recipe;
+        slot->result = &f->metadata;
+        slot->phase = &f->phase;
+        slot->busy = role == WL_SESSION_SOURCE_METADATA_OBSERVER ?
+            &step->observed_observer.close_busy :
+            &step->observed_origin.terminal_busy;
+    }
+    slot->publish = wl_columnar_session_metadata_bind_publish;
+}
+
 static int
 wl_columnar_session_metadata_bind_role(void *root, unsigned role)
 {
@@ -29647,42 +29697,13 @@ wl_columnar_session_metadata_bind_role(void *root, unsigned role)
         || step->metadata_bind_phase != WL_COLUMNAR_SESSION_METADATA_PENDING
         || !step->metadata_bind_busy || !step->metadata_bind_session)
         return EINVAL;
-    wl_session_source_metadata_recipe_t *r;
-    wl_session_source_metadata_result_t *result;
-    bool *busy;
-    const unsigned *phase;
-    if (role == WL_SESSION_SOURCE_METADATA_CONSTRUCTOR) {
-        wl_columnar_session_constructor_error_t *e = &step->constructor_error;
-        r = &e->recipe; result = &e->metadata; busy = &e->busy;
-        phase = &e->phase;
-    } else {
-        wl_columnar_session_financier_t *f =
-            role == WL_SESSION_SOURCE_METADATA_MAIN ?
-            &step->observed_origin.terminal_funding :
-            role == WL_SESSION_SOURCE_METADATA_MAINTENANCE ?
-            &step->observed_origin.terminal_maintenance :
-            &step->observed_observer.finance;
-        r = &f->recipe; result = &f->metadata; phase = &f->phase;
-        busy = role == WL_SESSION_SOURCE_METADATA_OBSERVER ?
-            &step->observed_observer.close_busy :
-            &step->observed_origin.terminal_busy;
-    }
+    wl_evaluation_control_source_metadata_bind_role_t slot;
+    wl_columnar_session_metadata_bind_role_prepare(root, role, &slot);
+    const wl_session_source_metadata_recipe_t *r = slot.recipe;
+    const wl_session_source_metadata_result_t *result = slot.result;
     if (r->identity || result->recipe || result->scheduled || result->ready)
         return EBUSY;
-    if (!role) {
-        step->metadata_offer.identity = &step->metadata_offer;
-        step->metadata_offer.session = &step->metadata_bind_session->base;
-        step->metadata_offer.recipe = NULL;
-    }
-    r->session = &step->metadata_bind_session->base; r->root = step;
-    r->root_identity = step->operation_identity;
-    r->role = (wl_session_source_metadata_role_t)role;
-    r->result = result; r->busy = busy; r->phase = phase;
-    r->resolve = wl_columnar_session_metadata_resolve;
-    r->accounting_class = WL_SESSION_SOURCE_METADATA_ACCOUNTING_COLUMNAR_ROLE;
-    result->recipe = r;
-    r->identity = r;
-    step->metadata_bind_cursor = role + 1;
+    wl_columnar_session_metadata_bind_publish(root, role, &slot);
     return 0;
 }
 
@@ -29932,7 +29953,8 @@ col_session_controlled_metadata_bind_continue(wl_session_t *base,
     out.settled = false;
     int rc = wl_session_source_metadata_bind_issued(base, step,
             wl_columnar_session_metadata_bind_prepare,
-            wl_columnar_session_metadata_bind_role, &out);
+            wl_columnar_session_metadata_bind_role,
+            wl_columnar_session_metadata_bind_role_prepare, &out);
     if (!out.settled) {
         step->metadata_bind_busy = false;
         return rc;

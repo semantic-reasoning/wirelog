@@ -660,6 +660,7 @@ int
 wl_session_source_metadata_bind_issued(wl_session_t *session, void *root,
     wl_evaluation_control_source_metadata_bind_prepare_fn prepare,
     wl_evaluation_control_source_metadata_bind_fn bind,
+    wl_evaluation_control_source_metadata_bind_role_fn prepare_role,
     wl_evaluation_control_source_metadata_bind_outcome_t *out)
 {
     wl_session_source_scope_t *scope = wl_session_source_scope;
@@ -678,7 +679,7 @@ wl_session_source_metadata_bind_issued(wl_session_t *session, void *root,
         if (!rc) rc = scope->retained_output.financial_result;
     } else if (scope->issued_bound)
         rc = wl_evaluation_control_source_metadata_bind_continue_issued_bound(
-            &scope->issued_context, prepare, bind, root, out);
+            &scope->issued_context, prepare, prepare_role, root, out);
     else rc = wl_evaluation_control_source_metadata_bind_continue_issued(
             &scope->issued_context, prepare, bind, root, out);
     if (!out || !out->settled || scope->issued_context.identity)

@@ -557,6 +557,19 @@ enum {
 typedef int (*wl_evaluation_control_source_metadata_bind_prepare_fn)(
     void *, unsigned,
     wl_evaluation_control_source_metadata_bind_outcome_t *);
+typedef struct wl_evaluation_control_source_metadata_bind_role
+    wl_evaluation_control_source_metadata_bind_role_t;
+struct wl_evaluation_control_source_metadata_bind_role {
+    void *recipe, *result;
+    bool *busy;
+    const unsigned *phase;
+    void (*publish)(void *, unsigned,
+        const wl_evaluation_control_source_metadata_bind_role_t *);
+};
+/* Receives the validated cursor and returns its exact slot geometry. The
+ * sealed publisher uses the receipt only in this same locked invocation. */
+typedef void (*wl_evaluation_control_source_metadata_bind_role_fn)(
+    void *, unsigned, wl_evaluation_control_source_metadata_bind_role_t *);
 /* Same retained owned-error settlement and disjoint-storage contract above. */
 int wl_evaluation_control_source_metadata_bind_continue_retained_owned(
     wl_evaluation_control_source_context_t *,
@@ -572,7 +585,7 @@ int wl_evaluation_control_source_metadata_bind_continue_issued(
 int wl_evaluation_control_source_metadata_bind_continue_issued_bound(
     wl_evaluation_control_source_context_t *,
     wl_evaluation_control_source_metadata_bind_prepare_fn,
-    wl_evaluation_control_source_metadata_bind_fn, void *,
+    wl_evaluation_control_source_metadata_bind_role_fn, void *,
     wl_evaluation_control_source_metadata_bind_outcome_t *);
 
 /* out is NULL-initialized exclusive external owning storage and must
@@ -842,6 +855,8 @@ enum {
     WL_EVALUATION_CONTROL_TEST_SOURCE_AFTER_BIND_COMPLETE_MAINTENANCE,
     WL_EVALUATION_CONTROL_TEST_SOURCE_AFTER_BIND_COMPLETE_OBSERVER,
     WL_EVALUATION_CONTROL_TEST_SOURCE_AFTER_BIND_COMPLETE_CONSTRUCTOR,
+    WL_EVALUATION_CONTROL_TEST_SOURCE_AFTER_BIND_ROLE_PREPARE,
+    WL_EVALUATION_CONTROL_TEST_SOURCE_AFTER_BIND_ROLE_PAYMENT,
 };
 extern unsigned wl_evaluation_control_test_source_metadata_cancel_at;
 /* Separate producer:1 first0,2 before10,3 after10,4 poll,5 final0. */
