@@ -116,6 +116,11 @@ typedef struct {
 } wl_session_source_metadata_terminal_selection_t;
 typedef void (*wl_session_source_metadata_publish_fn)(
     const wl_session_source_metadata_recipe_t *, unsigned);
+typedef enum {
+    WL_SESSION_SOURCE_TUPLE_NONE,
+    WL_SESSION_SOURCE_TUPLE_TERMINAL,
+    WL_SESSION_SOURCE_TUPLE_MAIN
+} wl_session_source_metadata_tuple_route_t;
 /* Automatic synchronous preparation, Core prefix first. Dynamic tuple
  * fields are written by group1 before group2 reads them; not zero-filled or
  * retained as a token. No controller/BANK/context/id loan is stored here. */
@@ -126,7 +131,7 @@ typedef struct wl_session_source_metadata_preparation {
     const wl_backend_financial_actor_t *claim_actor;
     const wl_session_source_metadata_recipe_t *binding_recipe;
     const wl_session_source_metadata_recipe_t *tuple_recipe;
-    bool terminal_tuple_pending;
+    wl_session_source_metadata_tuple_route_t tuple_route;
     wl_session_source_metadata_terminal_selection_t terminal_selection;
     const wl_session_source_metadata_recipe_t *action_recipe;
     wl_evaluation_control_source_action_fn selected_action;
@@ -449,6 +454,7 @@ typedef struct {
     uint64_t operation_identity;
     int financial_result, preparation_protocol, action_result;
     bool action_called, semantic_valid;
+    bool main_tuple_prepared;
 } wl_session_test_issued_metadata_t;
 extern void (*wl_session_test_issued_metadata)(
     wl_session_t *, wl_session_test_issued_metadata_t);

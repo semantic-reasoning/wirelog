@@ -249,6 +249,34 @@ owner checks. It records the selected kind in the automatic workspace
 before its zero. The group 1 completion then copies the tuple and applies
 the existing kind guard. The packet observations contribute no coupon.
 
+### Active MAIN tuple preparation
+
+The four fixtures also reach the selected MAIN route for FINISH and REPORT
+with a live transaction, an inert prepared parent and no begin failure.
+The preceding implementation performed at least 261 units from group 0
+while still validating the tuple. The same packets now route and check
+the Original and actor, check the current financier, and validate the
+transaction context. The final packet checks the reported funding identity
+and ID when required, then builds and validates the tuple. Each boundary
+uses the real BANK observation and adds no coupon.
+
+| Successful interval | Expanded reached work | Upper |
+| --- | --- | ---: |
+| Group 0 RMW → MAIN role selection RMW | Common route less the terminal and prepared-parent paths. Sum 214. | **224** |
+| MAIN role selection RMW → Original and actor RMW | Entry (59), receipt, route and call (21), Original and actor checks (111), callback, status and observation (29). Sum 220. | **224** |
+| Original and actor RMW → financier RMW | Entry (59), receipt and call (18), financier checks (106), callback, status and observation (29). Sum 212. | **224** |
+| Financier RMW → transaction context RMW | Entry (59), receipt, route and call (21), live context and origin checks (145), callback, status and observation (29). Sum 254. | **256** |
+| Transaction context RMW → group 1 RMW | Entry (63), receipt, route and call (29), report agreement and tuple (71), kind validation (17), callback, status and observation (45). Sum 225. | **240** |
+
+Within the separate CURRENT → CLOSE interval, the selected FINISH action
+with an active attempt and the selected REPORT action each have an upper
+of 250. Both use 118 for the common payment and callback fronts. FINISH
+adds 21 for its wrapper and 111 for its checked active finish. REPORT adds
+30 for its wrapper and 102 for its checked report, including a 24-unit
+cap for copying the seven fields of the saved report. These are local
+bounds. The full FINISH and REPORT carry paths and the PARKED and
+begin-failure tuple branches still need their own proof.
+
 ### Action selection and group 2 publication
 
 Canonical issued preparation selects the same action as the synchronous
