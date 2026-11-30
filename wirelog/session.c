@@ -2603,6 +2603,8 @@ wl_session_source_unstarted_end(wl_session_source_scope_t *scope, int result)
 const wl_backend_financial_offer_t *(*wl_session_test_retained_claim_offer)(
     const wl_backend_financial_offer_t *);
 void (*wl_session_test_before_source_observation)(wl_session_t *, bool);
+void (*wl_session_test_issued_metadata)(
+    wl_session_t *, wl_session_test_issued_metadata_t);
 void (*wl_session_test_metadata_observation_stop)(wl_session_t *, bool, int);
 void (*wl_session_test_before_destroy_seal)(wl_session_t *);
 void (*wl_session_test_after_destroy_seal)(wl_session_t *);
@@ -2685,6 +2687,23 @@ wl_session_source_step_metadata_execute_issued(wl_session_source_scope_t *scope)
 #ifdef WL_SESSION_TEST_HOOKS
     if (r->resolve(r, WL_SESSION_SOURCE_METADATA_AFTER, NULL))
         wl_session_gate_fatal();
+    if (wl_session_test_issued_metadata
+        && scope->metadata_mode == WL_SESSION_SOURCE_METADATA_ISSUED
+        && r->accounting_class ==
+        WL_SESSION_SOURCE_METADATA_ACCOUNTING_COLUMNAR_ROLE) {
+        wl_session_test_issued_metadata_t sample = {
+            .role = r->role, .before_phase = result->before_phase,
+            .after_phase = *r->phase,
+            .groups_completed = prepared.source.groups_completed,
+            .operation_identity = result->operation_identity,
+            .financial_result = result->financial_result,
+            .preparation_protocol = result->preparation_protocol,
+            .action_result = result->outcome.action_result,
+            .action_called = result->outcome.action_called,
+            .semantic_valid = result->semantic_valid
+        };
+        wl_session_test_issued_metadata(scope->session, sample);
+    }
 #endif
     *r->busy = false; result->scheduled = false;
     return wl_session_source_metadata_admission_end(scope,
