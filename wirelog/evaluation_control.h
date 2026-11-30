@@ -514,15 +514,19 @@ typedef enum {
     WL_EVALUATION_CONTROL_SOURCE_READY_BACKEND_BODY,
     WL_EVALUATION_CONTROL_SOURCE_READY_PROGRESS,
     WL_EVALUATION_CONTROL_SOURCE_READY_FINANCIER_ENTRY,
+    WL_EVALUATION_CONTROL_SOURCE_READY_AFTER_TAKE,
+    WL_EVALUATION_CONTROL_SOURCE_READY_FINANCIER_RETURN,
+    WL_EVALUATION_CONTROL_SOURCE_READY_TERMINAL_RETURN,
+    WL_EVALUATION_CONTROL_SOURCE_READY_BACKEND_RETURN,
     WL_EVALUATION_CONTROL_SOURCE_READY_BEFORE_TAKE
 } wl_evaluation_control_source_ready_cut_t;
 int wl_evaluation_control_source_observation_ready_cut(
     wl_evaluation_control_source_context_t *,
     wl_evaluation_control_source_ready_cut_t);
 typedef int (*wl_evaluation_control_source_ready_proof_fn)(void *);
-typedef void (*wl_evaluation_control_source_ready_deliver_fn)(void *);
-/* Deliver is the sealed, infallible receipt commit under BANK. The second
- * observation affects the report but cannot retract a delivered receipt. */
+typedef bool (*wl_evaluation_control_source_ready_deliver_fn)(void *);
+/* Deliver commits the receipt under BANK and may request the same live
+ * context on success. A stop after delivery settles without retracting it. */
 int wl_evaluation_control_source_observation_ready_prove(
     wl_evaluation_control_source_context_t *,
     wl_evaluation_control_source_ready_proof_fn,
@@ -917,6 +921,10 @@ enum {
     WL_EVALUATION_CONTROL_TEST_SOURCE_READY_VALIDATION_DISPOSE_TERMINAL,
     WL_EVALUATION_CONTROL_TEST_SOURCE_READY_BACKEND_BODY,
     WL_EVALUATION_CONTROL_TEST_SOURCE_READY_FINANCIER_ENTRY,
+    WL_EVALUATION_CONTROL_TEST_SOURCE_READY_AFTER_TAKE,
+    WL_EVALUATION_CONTROL_TEST_SOURCE_READY_FINANCIER_RETURN,
+    WL_EVALUATION_CONTROL_TEST_SOURCE_READY_TERMINAL_RETURN,
+    WL_EVALUATION_CONTROL_TEST_SOURCE_READY_BACKEND_RETURN,
 };
 extern unsigned wl_evaluation_control_test_source_observation_cancel_at;
 extern bool wl_evaluation_control_test_source_bank_destroy_cancel;
