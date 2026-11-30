@@ -126,15 +126,7 @@ wl_columnar_join_output_governor(const wl_col_session_t *sess,
     return right ? right->memory_governor : NULL;
 }
 
-typedef struct {
-    wl_columnar_memory_reservation_t reservation;
-    wl_columnar_memory_governor_ref_t *governor;
-    uint32_t *left_keys;
-    uint32_t *right_keys;
-    bool admitted;
-} wl_columnar_join_key_scratch_t;
-
-static int
+int
 wl_columnar_join_key_scratch_alloc(wl_col_session_t *sess,
     const col_rel_t *left, const col_rel_t *right, uint32_t key_count,
     wl_columnar_join_key_scratch_t *scratch)
@@ -211,6 +203,14 @@ wl_columnar_join_key_scratch_free(wl_columnar_join_key_scratch_t *scratch,
         (void)wl_columnar_memory_rollback(&scratch->reservation);
         scratch->admitted = false;
     }
+}
+
+void
+wl_columnar_join_key_scratch_release(wl_columnar_join_key_scratch_t *scratch)
+{
+    uint32_t *lk = scratch->left_keys, *rk = scratch->right_keys;
+    wl_columnar_join_key_scratch_free(scratch, &lk);
+    wl_columnar_join_key_scratch_free(scratch, &rk);
 }
 
 /* ENOMEM may leave the single original result publishable only when its
