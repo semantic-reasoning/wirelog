@@ -195,6 +195,10 @@ typedef struct wl_session_source_scope {
 
 static WL_SESSION_THREAD_LOCAL wl_session_source_scope_t *
     wl_session_source_scope;
+/* The post-dispatch STATUS observer borrows the admission held by STEP,
+ * whose lifetime covers the synchronous backend classification. */
+static WL_SESSION_THREAD_LOCAL wl_session_admission_t *
+    wl_session_source_status_capture_admission;
 
 /* Published only around the backend prepare callback of an actually claimed
  * checked CLOSE. Other Source scopes cannot acquire this provenance by copying
@@ -327,6 +331,27 @@ wl_session_source_status_progress(const wl_session_t *session)
         && scope->metadata_step
         && scope->lane == WL_EVALUATION_CONTROL_SOURCE_OPERATION)
         wl_session_source_status_observe(session, scope->admission);
+    else if (session && wl_session_source_status_capture_admission
+        && session->operation_admission ==
+        wl_session_source_status_capture_admission)
+        wl_session_source_status_observe(session,
+            wl_session_source_status_capture_admission);
+}
+
+static int
+wl_session_source_status_capture_backend(wl_session_t *session,
+    wl_session_admission_t *admission, bool dispatched,
+    wl_backend_controlled_completion_t *completion)
+{
+    wl_session_admission_t *previous =
+        wl_session_source_status_capture_admission;
+    wl_session_source_status_capture_admission = admission;
+    wl_session_source_status_observe(session, admission);
+    int observed = session->backend->session_controlled_step_observe(session,
+            WL_BACKEND_CONTROLLED_COMPLETION_STEP, dispatched, completion);
+    wl_session_source_status_capture_admission = previous;
+    wl_session_source_status_observe(session, admission);
+    return observed;
 }
 
 #ifdef WL_SESSION_TEST_HOOKS
@@ -5413,8 +5438,7 @@ wl_session_step(wl_session_t *session)
         && scope.admission->source_status_attempt
         && wl_session_source_actor_current_equal(
         scope.admission->source_status_actor);
-    if (controlled && !capture_scoped && !delivered && !live_resume
-        && !status_capture)
+    if (controlled && !capture_scoped && !delivered && !live_resume)
         wl_session_source_scope = scope.previous;
     if (controlled) {
         if (capture_scoped) (void)wl_session_source_step_checkpoint(session);
@@ -5428,15 +5452,12 @@ wl_session_step(wl_session_t *session)
             else if (live_resume)
                 wl_session_source_ready_live_main_progress(session,
                     WL_EVALUATION_CONTROL_SOURCE_READY_COMPLETION_CAPTURE);
-            else if (status_capture)
-                wl_session_source_status_observe(session, scope.admission);
-            int observed = session->backend->session_controlled_step_observe(
+            int observed = status_capture ?
+                wl_session_source_status_capture_backend(session,
+                    scope.admission, dispatched, &completion) :
+                session->backend->session_controlled_step_observe(
                 session, WL_BACKEND_CONTROLLED_COMPLETION_STEP, dispatched,
                 &completion);
-            if (status_capture) {
-                wl_session_source_scope = scope.previous;
-                wl_session_source_status_observe(session, scope.admission);
-            }
             if (live_main || live_resume) {
                 if ((observed != WL_CONTROLLED_STEP_PENDING && observed !=
                     WL_CONTROLLED_STEP_NATIVE_ERROR_CLEANUP_PENDING)
@@ -5480,12 +5501,17 @@ wl_session_step(wl_session_t *session)
                 wl_session_gate_fatal();
             state = (wl_controlled_step_state_t)observed;
         } else {
-            if (delivered) wl_session_gate_fatal();
+            if (delivered || live_resume) wl_session_gate_fatal();
+            wl_session_admission_t *previous_status =
+                wl_session_source_status_capture_admission;
+            if (status_capture)
+                wl_session_source_status_capture_admission = scope.admission;
             state = session->backend
                 && session->backend->session_controlled_step_state
                 ? session->backend->session_controlled_step_state(session)
                 : WL_CONTROLLED_STEP_IDLE;
-            if (status_capture) wl_session_source_scope = scope.previous;
+            if (status_capture)
+                wl_session_source_status_capture_admission = previous_status;
         }
         /* Only an actual owned observation refusal with an authenticated
          * retained Root selects this continuation. A pre-BEGIN IDLE result
@@ -5591,7 +5617,11 @@ wl_session_snapshot(wl_session_t *session, wirelog_on_tuple_fn callback,
                 wl_session_test_before_source_observation(session, true);
 #endif
             rc = wl_session_source_footer(session);
-            if (rc) return wl_session_source_unstarted_end(&scope, rc);
+            if (rc) {
+                rc = wl_session_source_unstarted_end(&scope, rc);
+                wl_session_source_scope = scope.previous;
+                return rc;
+            }
         }
     }
     if (!session->backend || !session->backend->session_snapshot
