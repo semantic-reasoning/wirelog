@@ -2407,11 +2407,177 @@ run_cutoff_audit(unsigned heads, bool observed)
         (unsigned long long)(payable - first));
 }
 
+enum { DELIVERY_WAIT_SOURCE = 2, DELIVERY_CLEANUP = 3, DELIVERY_HANDOFF = 4 };
+enum { DELIVERY_STAGES = 21 };
+
+typedef struct {
+    fixture_t *fixture;
+    wl_evaluation_control_report_t original;
+    uint64_t ticket, operation;
+    unsigned source_events[5], active, revoked, commits;
+    unsigned stage_count[DELIVERY_STAGES], original_returns, done, unavailable;
+    unsigned without_tx, paid;
+} delivery_probe_t;
+
+static delivery_probe_t *delivery_probe;
+
+static void
+delivery_owner(const wl_session_t *session, delivery_probe_t *probe,
+    wl_columnar_session_test_completed_view_t *view,
+    wl_session_test_completed_pin_t *pin)
+{
+    CHECK(session == probe->fixture->session
+        && !wl_columnar_session_test_completed_view(
+            (const wl_col_session_t *)session, view)
+        && !wl_session_test_completed_pin_view(session, pin)
+        && view->ticket && view->operation_identity
+        && view->original_attempt_id && view->actor_current
+        && view->local_reset_completed && view->finance_consumed
+        && view->finance_kind == 1 && !view->backend_active
+        && !view->endpoint_busy && !view->main_pending
+        && !view->parent_pending);
+    wl_evaluation_control_report_t report;
+    wl_evaluation_control_t *control = probe->fixture->control;
+    CHECK(!wl_evaluation_control_active_attempt_id(control)
+        && !wl_evaluation_control_report(control, &report)
+        && report.attempt_id == view->original_attempt_id
+        && report.consumed && !report.stop_reason && !report.result
+        && !report.execution_status && !report.cleanup_status
+        && wl_test_completed_step_report_equal(&report, &view->report));
+    if (!probe->ticket) {
+        probe->ticket = view->ticket;
+        probe->operation = view->operation_identity;
+        probe->original = report;
+    }
+    CHECK(probe->ticket == view->ticket
+        && probe->operation == view->operation_identity
+        && wl_test_completed_step_report_equal(&probe->original, &report));
+    if (pin->selected)
+        CHECK(pin->ticket == probe->ticket
+            && pin->operation_identity == probe->operation
+            && pin->completed_attempt_id == report.attempt_id && !pin->result);
+    check_events(probe->fixture, 2, 1);
+}
+
+static void
+delivery_event(wl_session_test_completed_event_t event,
+    const wl_session_t *session,
+    const wl_backend_controlled_completion_t *receipt,
+    wl_backend_completed_source_kind_t kind, int result)
+{
+    delivery_probe_t *probe = delivery_probe;
+    wl_columnar_session_test_completed_view_t view;
+    wl_session_test_completed_pin_t pin;
+    delivery_owner(session, probe, &view, &pin);
+    CHECK(pin.active_operations == 1 && receipt->selected
+        && receipt->ticket == probe->ticket
+        && receipt->operation_identity == probe->operation
+        && receipt->completed_attempt_id == probe->original.attempt_id
+        && receipt->domain == WL_BACKEND_CONTROLLED_COMPLETION_POST_FINISH_TX
+        && receipt->kind == WL_BACKEND_CONTROLLED_COMPLETION_STEP
+        && !receipt->result && !result);
+    if (event == WL_SESSION_TEST_COMPLETED_BEFORE_COMMIT) {
+        CHECK(kind == WL_BACKEND_COMPLETED_SOURCE_UNKNOWN && pin.selected
+            && view.phase == DELIVERY_HANDOFF && view.source_ready
+            && view.ack_paid && view.ack_prepared && !view.transaction_present
+            && view.invocation_accepted && receipt->invocation_accepted
+            && !probe->commits);
+        probe->commits++;
+        return;
+    }
+    CHECK(kind == WL_BACKEND_COMPLETED_SOURCE_NOT_REQUIRED
+        && view.phase >= DELIVERY_WAIT_SOURCE &&
+        view.phase <= DELIVERY_HANDOFF);
+    bool endpoint = wl_session_source_completed_endpoint_owned(session,
+            receipt, kind, result);
+    CHECK(endpoint == (event == WL_SESSION_TEST_COMPLETED_ENDPOINT_ACTIVE));
+    if (event == WL_SESSION_TEST_COMPLETED_BEFORE_SOURCE_END)
+        probe->source_events[view.phase]++;
+    else if (event == WL_SESSION_TEST_COMPLETED_ENDPOINT_ACTIVE)
+        probe->active++;
+    else {
+        CHECK(event == WL_SESSION_TEST_COMPLETED_ENDPOINT_REVOKED);
+        probe->revoked++;
+    }
+}
+
+static void
+delivery_public_return(delivery_probe_t *probe, const public_key_t *key)
+{
+    fixture_t *f = probe->fixture;
+    wl_col_session_t *col = (wl_col_session_t *)f->session;
+    wl_columnar_session_test_completed_view_t view;
+    wl_session_test_completed_pin_t pin;
+    uint64_t terminal[16];
+    delivery_owner(f->session, probe, &view, &pin);
+    CHECK(pin.selected && !pin.active_operations &&
+        view.phase == DELIVERY_CLEANUP
+        && view.source_ready && !view.ack_prepared
+        && !wl_columnar_session_test_terminal_view(col, terminal)
+        && terminal[0] < DELIVERY_STAGES &&
+        terminal[2] == view.transaction_present);
+    if (terminal[11])
+        CHECK(!terminal[13]
+            && terminal[14] == probe->operation);
+    if (key->available) {
+        CHECK(key->phase == 17 && key->published && key->committed
+            && view.transaction_present);
+        probe->done++;
+    } else probe->unavailable++;
+    probe->stage_count[terminal[0]]++;
+    if (!view.transaction_present) {
+        CHECK(!key->available && terminal[11]);
+        probe->without_tx++;
+    }
+    if (view.ack_paid) CHECK(!view.transaction_present);
+    probe->paid += view.ack_paid;
+
+    if (probe->done + probe->unavailable == 1) {
+        const int64_t fresh = 2;
+        events_t unexpected = {0};
+        wl_session_t *same = f->session;
+        CHECK(wl_session_insert(f->session, "input", &fresh, 1, 1) == EBUSY
+            && wl_session_remove(f->session, "input", &fresh, 1, 1) == EBUSY
+            && wl_session_snapshot(f->session, public_snapshot,
+            &unexpected) == EBUSY && !unexpected.count
+            && wl_session_try_destroy(&same) == EBUSY && same == f->session);
+    }
+}
+
+static void
+delivery_finished(delivery_probe_t *probe)
+{
+    fixture_t *f = probe->fixture;
+    wl_columnar_session_test_completed_view_t view;
+    wl_session_test_completed_pin_t pin;
+    wl_evaluation_control_report_t report;
+    CHECK(!wl_columnar_session_test_completed_view(
+            (wl_col_session_t *)f->session,
+            &view) && !wl_session_test_completed_pin_view(f->session, &pin)
+        && !view.phase && !view.ticket && view.ack_paid && view.ack_prepared
+        && view.local_reset_completed && view.finance_consumed
+        && !view.transaction_present && !view.main_pending &&
+        !view.parent_pending
+        && !pin.selected && !pin.active_operations
+        && !wl_evaluation_control_active_attempt_id(f->control)
+        && !wl_evaluation_control_report(f->control, &report)
+        && wl_test_completed_step_report_equal(&probe->original, &report)
+        && wl_test_completed_step_report_equal(&probe->original, &view.report));
+    CHECK(probe->done && probe->unavailable && probe->paid &&
+        probe->commits == 1
+        && probe->source_events[DELIVERY_WAIT_SOURCE] == 1
+        && probe->source_events[DELIVERY_CLEANUP] &&
+        probe->source_events[DELIVERY_HANDOFF] == 1
+        && probe->active == probe->revoked
+        && probe->active == 2 + probe->source_events[DELIVERY_CLEANUP]);
+    check_events(f, 2, 1);
+}
+
 /* Committed END preserves the new model and the batch already delivered. */
 static void
 publication_case(unsigned heads, bool observed, public_trace_t *trace,
     const public_key_t *expected, unsigned target, unsigned outcome,
-    bool next_input)
+    bool next_input, delivery_probe_t *delivery)
 {
     fixture_t f;
     fixture_init(&f, heads, observed);
@@ -2428,6 +2594,12 @@ publication_case(unsigned heads, bool observed, public_trace_t *trace,
     col_relation_snapshot_t snapshots[2];
     stop_t stop = {.fixture = &f, .outcome = outcome};
     owner_auth_t auth = {.fixture = &f, .any_recipient = true};
+    if (delivery) {
+        CHECK(!delivery_probe && !wl_session_test_completed_event);
+        delivery->fixture = &f;
+        delivery_probe = delivery;
+        wl_session_test_completed_event = delivery_event;
+    }
     bool committed = false;
     int rc = EAGAIN;
     for (unsigned call = 0; rc == EAGAIN && call < 20000; call++) {
@@ -2452,6 +2624,13 @@ publication_case(unsigned heads, bool observed, public_trace_t *trace,
                         snapshots[h], wl_columnar_relation_snapshot(r)));
             }
             check_events(&f, fresh, 1);
+        }
+        if (delivery && committed && rc == EAGAIN) {
+            if (key.original_active) {
+                CHECK(!delivery->done && !delivery->unavailable && key.available
+                    && (key.phase == 15 || key.phase == 16));
+                delivery->original_returns++;
+            } else delivery_public_return(delivery, &key);
         }
         if (trace && committed && rc == EAGAIN) {
             CHECK(trace->count < 16384);
@@ -2499,6 +2678,7 @@ publication_case(unsigned heads, bool observed, public_trace_t *trace,
                         f.session));
         }
     }
+    if (delivery) delivery_finished(delivery);
     CHECK(!rc && committed && (!expected || stop.hit));
     if (stop.hit) {
         if (expected->phase == 15) CHECK(auth.advances && auth.reports);
@@ -2555,6 +2735,12 @@ publication_case(unsigned heads, bool observed, public_trace_t *trace,
             && !completed.phase && !completed.transaction_present
             && !completed.main_pending && !completed.parent_pending);
     }
+    if (delivery) {
+        delivery_finished(delivery);
+        wl_session_test_completed_event = NULL;
+        delivery_probe = NULL;
+        delivery->fixture = NULL;
+    }
     fixture_close(&f);
 }
 
@@ -2567,7 +2753,7 @@ run_publication_end(unsigned heads, bool observed, unsigned phase,
     trace.keys = calloc(16384, sizeof(*trace.keys));
     trace.public_ordinal = calloc(16384, sizeof(*trace.public_ordinal));
     CHECK(trace.keys && trace.public_ordinal);
-    publication_case(heads, observed, &trace, NULL, UINT32_MAX, 0, false);
+    publication_case(heads, observed, &trace, NULL, UINT32_MAX, 0, false, NULL);
     CHECK(trace.count && trace.keys[0].available && trace.keys[0].phase == 15);
     unsigned first[1024], last[1024], classes = 0, returns = 0, histories = 0;
     for (unsigned i = 0; i < trace.count; i++) {
@@ -2602,7 +2788,7 @@ run_publication_end(unsigned heads, bool observed, unsigned phase,
             for (unsigned outcome = 2; outcome <= 3; outcome++) {
                 bool next_input = phase == 16 && index == 0;
                 publication_case(heads, observed, NULL, &trace.keys[at],
-                    trace.public_ordinal[at], outcome, next_input);
+                    trace.public_ordinal[at], outcome, next_input, NULL);
                 printf(
                     "publication_cut index%u class%u public%u endpoint%u outcome%u next%d passed\n",
                     index, c, trace.public_ordinal[at], end, outcome,
@@ -2629,7 +2815,7 @@ run_publication_audit(unsigned heads, bool observed)
     trace.keys = calloc(16384, sizeof(*trace.keys));
     trace.public_ordinal = calloc(16384, sizeof(*trace.public_ordinal));
     CHECK(trace.keys && trace.public_ordinal);
-    publication_case(heads, observed, &trace, NULL, UINT32_MAX, 0, false);
+    publication_case(heads, observed, &trace, NULL, UINT32_MAX, 0, false, NULL);
     unsigned counts[3] = {0}, unavailable = 0;
     uint64_t recipients[2] = {0};
     for (unsigned i = 0; i < trace.count; i++) {
@@ -2667,6 +2853,22 @@ run_publication_audit(unsigned heads, bool observed)
         heads, observed, counts[0], counts[1], counts[2], unavailable);
     free(trace.public_ordinal);
     free(trace.keys);
+}
+
+static void
+run_delivery_audit(unsigned heads, bool observed)
+{
+    delivery_probe_t probe = {0};
+    publication_case(heads, observed, NULL, NULL, UINT32_MAX, 0, false, &probe);
+    printf(
+        "delivery_audit heads%u observer%d original%u done%u unavailable%u without_tx%u paid%u endpoints%u commits%u stages",
+        heads, observed, probe.original_returns, probe.done, probe.unavailable,
+        probe.without_tx,
+        probe.paid,
+        probe.active, probe.commits);
+    for (unsigned stage = 0; stage < DELIVERY_STAGES; stage++)
+        printf(" %u", probe.stage_count[stage]);
+    puts(" passed");
 }
 
 static void
@@ -3100,6 +3302,13 @@ main(int argc, char **argv)
         if (!strcmp(argv[1], "cutoff-stop"))
             run_cutoff_stop(heads, observed != 0);
         else run_cutoff_audit(heads, observed != 0);
+        return 0;
+    }
+    if (argc == 4 && !strcmp(argv[1], "delivery-audit")) {
+        unsigned heads = (unsigned)strtoul(argv[2], NULL, 10);
+        unsigned observed = (unsigned)strtoul(argv[3], NULL, 10);
+        CHECK(heads >= 1 && heads <= 2 && observed <= 1);
+        run_delivery_audit(heads, observed != 0);
         return 0;
     }
     if (argc == 4 && !strcmp(argv[1], "publication-audit")) {

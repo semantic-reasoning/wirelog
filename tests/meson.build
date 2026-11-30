@@ -8648,3 +8648,12 @@ foreach heads : [1, 2]
       suite: ['unit', 'tsan', 'evaluation_recursive_string_publication_end'], timeout: 120)
   endforeach
 endforeach
+
+foreach heads : [1, 2]
+  foreach observed : [0, 1]
+    test('evaluation_recursive_string_delivery_audit_@0@_@1@'.format(heads, observed),
+      evaluation_recursive_string_exe,
+      args: ['delivery-audit', heads.to_string(), observed.to_string()],
+      suite: ['unit', 'tsan', 'evaluation_recursive_string_delivery'], timeout: 120)
+  endforeach
+endforeach
