@@ -310,8 +310,20 @@ wl_session_source_ready_validate(wl_session_t *session,
     if (!stopped) return rc;
     scope->observation_open = false;
     scope->observation_stop = stopped;
-    scope->observation_refusal = WL_SESSION_READY_REFUSAL_BEFORE_BACKEND_WORK;
+    scope->observation_refusal = WL_SESSION_READY_REFUSAL_TAKE;
     return rc ? rc : ECANCELED;
+}
+
+int
+wl_session_source_ready_unstarted(wl_session_t *session, int result)
+{
+    wl_session_source_scope_t *scope = wl_session_source_scope;
+    if (result == ECANCELED && scope && scope->session == session
+        && scope->observation_stop
+        && scope->observation_refusal == WL_SESSION_READY_REFUSAL_TAKE)
+        scope->observation_refusal =
+            WL_SESSION_READY_REFUSAL_BEFORE_BACKEND_WORK;
+    return result;
 }
 
 bool
