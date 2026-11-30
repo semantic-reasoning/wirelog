@@ -890,6 +890,9 @@ static WL_EVALUATION_CONTROL_SOURCE_THREAD_LOCAL unsigned char
 /* Enforced sealed-callback precondition: no nested BANK of any lane. */
 static WL_EVALUATION_CONTROL_SOURCE_THREAD_LOCAL bool
     wl_evaluation_control_locked_metadata_action;
+static WL_EVALUATION_CONTROL_SOURCE_THREAD_LOCAL
+const struct wl_evaluation_control_source_ready_proof
+*wl_evaluation_control_source_ready_proof;
 #undef WL_EVALUATION_CONTROL_SOURCE_THREAD_LOCAL
 
 typedef enum {
@@ -910,6 +913,11 @@ typedef struct {
     bool observation_active;
     wl_evaluation_control_source_financial_state_t retained_state;
 } wl_evaluation_control_source_lane_state_t;
+
+struct wl_evaluation_control_source_ready_proof {
+    const wl_evaluation_control_source_context_t *context;
+    wl_evaluation_control_source_lane_state_t *lane;
+};
 
 struct wl_evaluation_control_source_bank {
     struct wl_evaluation_control_source_bank *identity;
@@ -3047,13 +3055,75 @@ wl_evaluation_control_source_observation_ready_cut(
 #ifdef WL_SESSION_TEST_HOOKS
     if (cut != WL_EVALUATION_CONTROL_SOURCE_READY_SETUP)
         wl_evaluation_control_source_observation_test_cancel(lane,
-            cut == WL_EVALUATION_CONTROL_SOURCE_READY_FINISH ? 5 : 4);
+            cut == WL_EVALUATION_CONTROL_SOURCE_READY_PROGRESS ? 6 : 4);
 #endif
     rc = wl_evaluation_control_source_observation_zero_locked(lane);
-    if (rc || cut == WL_EVALUATION_CONTROL_SOURCE_READY_FINISH)
+    if (rc)
         wl_evaluation_control_source_observation_settle_locked(lane, context);
     wl_evaluation_control_source_bank_unlock(bank);
     return rc;
+}
+
+/* Only the admitted read-only TAKE proof can reach this observation while
+ * its BANK lock is held. Settlement and unlock belong to its runner. */
+int
+wl_evaluation_control_source_observation_ready_proof_cut(
+    wl_evaluation_control_source_context_t *context)
+{
+    const struct wl_evaluation_control_source_ready_proof *proof =
+        wl_evaluation_control_source_ready_proof;
+    if (!proof || proof->context != context) return EINVAL;
+#ifdef WL_SESSION_TEST_HOOKS
+    wl_evaluation_control_source_observation_test_cancel(proof->lane, 7);
+#endif
+    return wl_evaluation_control_source_observation_zero_locked(proof->lane);
+}
+
+int
+wl_evaluation_control_source_observation_ready_prove(
+    wl_evaluation_control_source_context_t *context,
+    wl_evaluation_control_source_ready_proof_fn prove, void *receipt)
+{
+    if (wl_evaluation_control_source_ready_proof) return EBUSY;
+    if (!prove || !receipt || !context || context->identity != context
+        || !context->bank ||
+        context->lane != WL_EVALUATION_CONTROL_SOURCE_OPERATION
+        || context->thread_cookie !=
+        &wl_evaluation_control_source_thread_cookie)
+        return EINVAL;
+    wl_evaluation_control_source_bank_t *bank = context->bank;
+    int rc = wl_evaluation_control_source_bank_lock(bank);
+    if (rc) return rc;
+    wl_evaluation_control_source_lane_state_t *lane =
+        &bank->lanes[WL_EVALUATION_CONTROL_SOURCE_OPERATION];
+    if (bank->closing || lane->context != context || !lane->running
+        || !lane->observation_active || lane->callback_active
+        || lane->retained_state != WL_EVALUATION_CONTROL_SOURCE_QUIESCENT
+        || lane->charged_total !=
+        WL_EVALUATION_CONTROL_SOURCE_OBSERVATION_WORK) {
+        wl_evaluation_control_source_bank_unlock(bank); return EINVAL;
+    }
+    rc = wl_evaluation_control_source_observation_zero_locked(lane);
+    if (!rc) {
+        const struct wl_evaluation_control_source_ready_proof proof = {
+            context, lane
+        };
+        lane->callback_active = true;
+        wl_evaluation_control_locked_metadata_action = true;
+        wl_evaluation_control_source_ready_proof = &proof;
+        rc = prove(receipt);
+        wl_evaluation_control_source_ready_proof = NULL;
+        wl_evaluation_control_locked_metadata_action = false;
+        lane->callback_active = false;
+    }
+#ifdef WL_SESSION_TEST_HOOKS
+    if (!rc) wl_evaluation_control_source_observation_test_cancel(lane, 5);
+#endif
+    /* Delivery remains with Session after this real observation and settle. */
+    int stopped = wl_evaluation_control_source_observation_zero_locked(lane);
+    wl_evaluation_control_source_observation_settle_locked(lane, context);
+    wl_evaluation_control_source_bank_unlock(bank);
+    return rc ? rc : stopped;
 }
 
 int

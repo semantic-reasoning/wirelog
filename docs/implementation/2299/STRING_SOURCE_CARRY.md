@@ -296,9 +296,19 @@ it.
 | Payment 10 → post-payment RMW | **36** |
 | Post-payment RMW → initialized scope RMW | **252** |
 
-These bounds end at the initialized scope. The backend dispatch,
-semantic TAKE, confirmation and public return still need counted
-intervals and a carried-promise proof.
+Dispatch observes the adopted generation at the invocation, relevant
+MAIN or terminal branch, and the matching receipt. The read-only TAKE
+proof holds the actual BANK and uses that same generation between
+validation packets. Its private context is cleared before release. On
+the observed live MAIN branch, the base and financier packets have
+expanded upper bounds of 197 and 191. The proof authenticates the ready
+receipt, mask and head before the final observation. The caller copies
+the result, clears readiness and publishes the confirmation only after
+that observation succeeds. A refused proof keeps the existing receipt.
+
+The remaining dispatch, terminal and confirmation-to-public-return
+intervals need their own counts, together with the carried-promise
+proof.
 
 ### Completed terminal tuple preparation
 

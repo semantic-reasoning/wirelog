@@ -836,6 +836,51 @@ issued_bind_cases(wl_evaluation_control_source_bank_t *bank,
     same_report(&before, &after);
 }
 
+typedef struct {
+    wl_evaluation_control_source_context_t *owned;
+    wl_evaluation_control_source_context_t *other;
+} ready_proof_test_t;
+
+static int
+ready_proof_test_run(void *opaque)
+{
+    ready_proof_test_t *proof = opaque;
+    CHECK(wl_evaluation_control_source_observation_ready_prove(proof->other,
+        ready_proof_test_run, proof) == EBUSY);
+    CHECK(wl_evaluation_control_source_observation_ready_proof_cut(
+            proof->other) == EINVAL);
+    return wl_evaluation_control_source_observation_ready_proof_cut(
+        proof->owned);
+}
+
+static void
+ready_proof_contexts(wl_evaluation_control_source_bank_t *bank)
+{
+    wl_evaluation_control_source_bank_t *other = NULL;
+    CHECK(!wl_evaluation_control_source_bank_create(&other));
+    wl_evaluation_control_source_context_t owned, foreign;
+    CHECK(!wl_evaluation_control_source_metadata_enter_issued(bank, &owned)
+        && !wl_evaluation_control_source_observation_adopt_issued(&owned)
+        && !wl_evaluation_control_source_metadata_enter_issued(other, &foreign)
+        && !wl_evaluation_control_source_observation_adopt_issued(&foreign));
+    CHECK(wl_evaluation_control_source_observation_ready_proof_cut(&owned)
+        == EINVAL);
+    ready_proof_test_t proof = {&owned, &foreign};
+    CHECK(!wl_evaluation_control_source_observation_ready_prove(&owned,
+        ready_proof_test_run, &proof) && !owned.identity && foreign.identity);
+    proof = (ready_proof_test_t){&foreign, &owned};
+    CHECK(!wl_evaluation_control_source_observation_ready_prove(&foreign,
+        ready_proof_test_run, &proof) && !foreign.identity);
+    wl_evaluation_control_report_t report;
+    CHECK(!wl_evaluation_control_test_source_early_report(bank,
+        WL_EVALUATION_CONTROL_SOURCE_OPERATION, &report)
+        && report.consumed == 10 && !report.result);
+    CHECK(!wl_evaluation_control_test_source_early_report(other,
+        WL_EVALUATION_CONTROL_SOURCE_OPERATION, &report)
+        && report.consumed == 10 && !report.result);
+    CHECK(!wl_evaluation_control_source_bank_destroy(&other));
+}
+
 /* Fixed observation is a financial component; it creates no operator/Native
  * owner and never calls a supplied callback. Stops use the real cancel flag. */
 static void
@@ -2851,6 +2896,7 @@ main(int argc, char **argv)
     issued_bind_cases(bank, original, true);
     fixed_observation(bank, original);
     scoped_observation(bank, original);
+    ready_proof_contexts(bank);
     lexical_lifetime(bank, original);
     constructor_lifetime(bank, original);
     wl_evaluation_control_source_context_t context = {0};
