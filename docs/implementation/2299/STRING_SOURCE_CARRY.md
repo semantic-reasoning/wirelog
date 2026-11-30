@@ -345,7 +345,17 @@ it.
 | OPEN RMW → adoption RMW | **208** |
 | Adoption RMW → accepted payment 10 | **100** |
 | Payment 10 → post-payment RMW | **36** |
-| Post-payment RMW → initialized scope RMW | **252** |
+| Post-payment RMW → initialized scope RMW | **240** |
+
+An adopted observation kind is set only after the same issued OP context
+pays 10 and passes its next real RMW. Settlement clears that kind under
+BANK. Both READY progress and proof still check the current thread, actual
+context, bank lock, callback exclusion and adopted kind. The adoption
+proves the running, quiescent and paid state for the linked context. A
+generic observation with the same payment cannot use these READY cuts.
+The repeated Core progress front through the actual RMW is bounded at
+105 units, including context and thread checks (27), BANK lock and lane
+selection (40), live context and kind checks (20) and the RMW front (18).
 
 Dispatch observes the adopted generation at the invocation, relevant
 MAIN or terminal branch, and the matching receipt. The read-only TAKE

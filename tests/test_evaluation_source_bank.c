@@ -938,6 +938,15 @@ ready_proof_contexts(wl_evaluation_control_source_bank_t *bank)
 {
     wl_evaluation_control_source_bank_t *other = NULL;
     CHECK(!wl_evaluation_control_source_bank_create(&other));
+    wl_evaluation_control_source_context_t generic;
+    CHECK(!wl_evaluation_control_source_observation_open(other, &generic));
+    ready_proof_test_t rejected = {.owned = &generic};
+    CHECK(wl_evaluation_control_source_observation_ready_cut(&generic,
+        WL_EVALUATION_CONTROL_SOURCE_READY_SETUP) == EINVAL
+        && wl_evaluation_control_source_observation_ready_prove(&generic,
+        ready_proof_test_run, ready_proof_test_deliver, &rejected) == EINVAL
+        && !rejected.deliveries && generic.identity == &generic
+        && !wl_evaluation_control_source_observation_end(&generic));
     wl_evaluation_control_source_context_t owned, foreign;
     CHECK(!wl_evaluation_control_source_metadata_enter_issued(bank, &owned)
         && !wl_evaluation_control_source_observation_adopt_issued(&owned)
