@@ -24357,7 +24357,10 @@ wl_columnar_session_main_action(wl_col_session_t *sess,
             if (wl_columnar_session_close_live(step))
                 step->prepared_close.progress++;
             wl_columnar_session_main_release(j);
-            if (result == EAGAIN)
+            if (result == EAGAIN && step->operation_active
+                && step->operation_id ==
+                wl_evaluation_control_active_attempt_id(
+                    sess->base.evaluation_control))
                 wl_session_source_main_rebegin_consumed(&sess->base, step);
             return result == WL_EVALUATION_CONTROL_WORK_LIMIT
                    || result ==
