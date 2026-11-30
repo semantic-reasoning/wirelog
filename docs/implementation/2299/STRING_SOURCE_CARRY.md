@@ -127,13 +127,50 @@ public return stays within 256 when `P <= 243`. The settlement zeroes add
 no coupon, so the residual at public return is also at most `P`. It passes
 to the actual successor.
 
-The incoming 243 condition must be established by the caller. That proof
-includes OP admission, BANK OPEN, recipe selection/CLAIM and any
-carried promise from prior FINISH, REPORT, DETACH and RELEASE. The outgoing
-residual applies to the next public operation and deferred TAKE. Neither the
-private attempt rearm nor the settled report discards it. Those caller edges,
-other financial recipes, production protocol refusals and MSVC source
-widths have separate proof obligations.
+Let `Q` be the combined incoming promise at the successful OPEN RMW.
+The five context and lane stores in the OPEN suffix perform at least 20
+units, disjoint from the later payment suffixes. No positive coupon is
+accepted before BOOT. Thus `P <= max(0, Q - 20)` and the incoming BOOT
+condition holds for `Q <= 256`. The remaining entry proof precedes OPEN
+and includes carried promise from FINISH, REPORT, DETACH and RELEASE.
+The outgoing residual applies to the next public operation and deferred
+TAKE. Neither private rearm nor settlement discards it. Other financial
+recipes, production protocol refusals and MSVC widths have separate
+proof obligations.
+
+### Issued OPEN and offer claim
+
+Ordinary offer admission fills the automatic scope before OPEN and
+publishes it only after success. It recognizes the actual canonical
+policy, caches eligibility within that admitted stack frame, and
+observes the live BANK again before releasing admission. The canonical
+executor observes again after initializing its preparation prefix.
+CLAIM then checks the exact stable slot, the actual actor and result
+link, the canonical offer, and the offer's policy and idle state in
+four packets. Each uses the same validation helpers as synchronous
+generic CLAIM. Only the last successful packet sets busy. After the
+issuer schedules the result, continuation authenticates the saved
+context and observes before checking and charging BOOT. These
+observations issue no work and retain a sticky stop. A refused CLAIM
+does not publish a result.
+
+| Successful interval | Expanded reached work | Upper |
+| --- | --- | ---: |
+| OPEN RMW → admission RMW | OPEN suffix (48), result and recipe checks (7), canonical eligibility (39), observation front (9), saved context and observation (128). Sum 231. | **240** |
+| Admission RMW → executor RMW | Observation return (33), admission release (26), STEP dispatch (26), executor setup and preparation prefix initialization (34), observation call (7), saved context and observation (128). Sum 254. | **256** |
+| Executor RMW → pre-CLAIM RMW | Observation return (33), offer and receipt stores (30), recipe/eligibility checks (33), claim call (10), arguments (9), context call and checks (108), result guard (2), observation (18). Sum 243. | **248** |
+| Pre-CLAIM RMW → slot RMW | Loop and callback front (40), adapter and resolver (31), slot proof (72), status and observation (20). Sum 163. | **176** |
+| Slot RMW → actor RMW | Loop through observation fronts (62), adapter and resolver (32), actual actor checks (147). Sum 241. | **248** |
+| Actor RMW → offer check RMW | Loop through observation fronts (62), adapter and resolver (32), offer checks (60). Sum 154. | **160** |
+| Offer check RMW → claimed offer RMW | Loop through observation fronts (62), adapter and resolver (37), offer policy and busy publication (116). Sum 215. | **224** |
+| Claimed offer RMW → continuation RMW | Claim return (40), issuer binding and checks (7), result scheduling (20), canonical guard and calls (26), context lookup and observation (134). Sum 227. | **240** |
+| Continuation RMW → BOOT store | Observation return (7), preparation setup (20), policy guard (52), success guard and call (10), payment helper and kernel (66). Sum 155. | **160** |
+
+The context lookup's 102 units cover context guards (20), thread
+cookie (7), BANK binding (4), lock and status (30), lane address (6),
+lane ownership and active-state checks (30) and output and return (5).
+The actor proof above covers the observed completed terminal route.
+Different actor and terminal selectors need their own counts.
 
 ### Issued BANK settlement
 
@@ -231,10 +268,9 @@ Action selection includes the phase check, role dispatch and the actual
 48-unit financier selector for CONSUME. Publication counts six result
 field assignments (38), receipt checks, clear and result binding (17),
 source action and payload stores (14), publish flag (5) and return (2).
-These bounds complete the successful completed-id0 MAIN CLOSE_CONSUME
-path from BOOT to finisher zero. Other selector branches, OPEN through
-BOOT, financial predecessors and containing caller intervals need
-separate bounds.
+These bounds connect group 1 and group 2 in the successful completed-id0
+MAIN CLOSE_CONSUME path. Other selector branches, financial predecessors
+and containing caller intervals need separate bounds.
 
 ### Claimed result and public return
 
@@ -277,6 +313,7 @@ on the separately owned Original does not write the BANK flag.
 
 | Stop | Settled BANK report | Action and continuation |
 | --- | ---: | --- |
+| After slot, actor, offer check or final offer claim | CANCELLED, consumed **0** | The actual CLAIM completes, BOOT refuses, and no preparation group or action runs. |
 | After binding proof | CANCELLED, consumed **10** | No preparation group completes, CONSUME is omitted and the same phase is retried. |
 | After preparation group 0 | CANCELLED, consumed **10** | Exactly one preparation group completes. The action is omitted and the same phase is retried. |
 | After role selection, terminal origin, terminal selection or terminal validation | CANCELLED, consumed **10** | Group 0 is complete, group 1 and CONSUME are omitted, and the same phase is retried with a fresh workspace. |

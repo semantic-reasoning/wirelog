@@ -333,7 +333,11 @@ enum {
     WL_EVALUATION_CONTROL_SOURCE_METADATA_TUPLE_VALIDATE_PACKET,
     WL_EVALUATION_CONTROL_SOURCE_METADATA_ACTION_PACKET,
     WL_EVALUATION_CONTROL_SOURCE_METADATA_RESULT_AUTH_PACKET,
-    WL_EVALUATION_CONTROL_SOURCE_METADATA_RESULT_PREPARE_PACKET
+    WL_EVALUATION_CONTROL_SOURCE_METADATA_RESULT_PREPARE_PACKET,
+    WL_EVALUATION_CONTROL_SOURCE_METADATA_CLAIM_BIND_PACKET,
+    WL_EVALUATION_CONTROL_SOURCE_METADATA_CLAIM_ACTOR_PACKET,
+    WL_EVALUATION_CONTROL_SOURCE_METADATA_CLAIM_OFFER_CHECK_PACKET,
+    WL_EVALUATION_CONTROL_SOURCE_METADATA_CLAIM_OFFER_PACKET
 };
 int wl_evaluation_control_source_bank_run_metadata_recipe(
     wl_evaluation_control_source_bank_t *, wl_evaluation_control_source_lane_t,
@@ -491,6 +495,12 @@ int wl_evaluation_control_source_metadata_continue_issued(
     wl_evaluation_control_source_metadata_prepare_fn, const void *,
     wl_evaluation_control_source_metadata_preparation_t *);
 /* Only the canonical issued adapter accepts additional preparation packets. */
+int wl_evaluation_control_source_metadata_observe_issued(
+    wl_evaluation_control_source_context_t *);
+int wl_evaluation_control_source_metadata_claim_issued(
+    wl_evaluation_control_source_context_t *,
+    wl_evaluation_control_source_metadata_prepare_fn, const void *,
+    wl_evaluation_control_source_metadata_preparation_t *);
 int wl_evaluation_control_source_metadata_continue_issued_bound(
     wl_evaluation_control_source_context_t *,
     const wl_evaluation_control_source_phase_policy_t *,
@@ -783,7 +793,11 @@ enum {
     WL_EVALUATION_CONTROL_TEST_SOURCE_AFTER_ISSUED_TUPLE_VALIDATE,
     WL_EVALUATION_CONTROL_TEST_SOURCE_AFTER_ISSUED_ACTION_SELECTION,
     WL_EVALUATION_CONTROL_TEST_SOURCE_AFTER_ISSUED_RESULT_AUTH,
-    WL_EVALUATION_CONTROL_TEST_SOURCE_AFTER_ISSUED_RESULT_PREPARE
+    WL_EVALUATION_CONTROL_TEST_SOURCE_AFTER_ISSUED_RESULT_PREPARE,
+    WL_EVALUATION_CONTROL_TEST_SOURCE_AFTER_ISSUED_CLAIM_BIND,
+    WL_EVALUATION_CONTROL_TEST_SOURCE_AFTER_ISSUED_CLAIM_ACTOR,
+    WL_EVALUATION_CONTROL_TEST_SOURCE_AFTER_ISSUED_CLAIM_OFFER_CHECK,
+    WL_EVALUATION_CONTROL_TEST_SOURCE_AFTER_ISSUED_CLAIM_OFFER
 };
 extern unsigned wl_evaluation_control_test_source_metadata_cancel_at;
 /* Separate producer:1 first0,2 before10,3 after10,4 poll,5 final0. */

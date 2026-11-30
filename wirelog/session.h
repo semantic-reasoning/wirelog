@@ -102,7 +102,11 @@ enum {
     WL_SESSION_SOURCE_METADATA_ACTION_SELECT,
     WL_SESSION_SOURCE_METADATA_ACTION_RESUME,
     WL_SESSION_SOURCE_METADATA_RESULT_AUTH,
-    WL_SESSION_SOURCE_METADATA_RESULT_PREPARE
+    WL_SESSION_SOURCE_METADATA_RESULT_PREPARE,
+    WL_SESSION_SOURCE_METADATA_CLAIM_BIND,
+    WL_SESSION_SOURCE_METADATA_CLAIM_ACTOR,
+    WL_SESSION_SOURCE_METADATA_CLAIM_OFFER_CHECK,
+    WL_SESSION_SOURCE_METADATA_CLAIM_OFFER
 };
 typedef struct {
     uint64_t operation_id;
@@ -118,6 +122,8 @@ typedef void (*wl_session_source_metadata_publish_fn)(
 typedef struct wl_session_source_metadata_preparation {
     wl_evaluation_control_source_metadata_preparation_t source;
     void *financial_record;
+    const wl_session_source_metadata_recipe_t *claim_recipe;
+    const wl_backend_financial_actor_t *claim_actor;
     const wl_session_source_metadata_recipe_t *binding_recipe;
     const wl_session_source_metadata_recipe_t *tuple_recipe;
     bool terminal_tuple_pending;
@@ -446,6 +452,8 @@ typedef struct {
 } wl_session_test_issued_metadata_t;
 extern void (*wl_session_test_issued_metadata)(
     wl_session_t *, wl_session_test_issued_metadata_t);
+extern void (*wl_session_test_issued_claim_bound)(
+    wl_session_t *, wl_session_source_metadata_role_t, unsigned);
 
 typedef enum {
     WL_SESSION_TEST_COMPLETED_BEFORE_SOURCE_END = 1,
