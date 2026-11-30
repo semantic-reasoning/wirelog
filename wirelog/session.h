@@ -142,7 +142,7 @@ typedef struct wl_session_source_metadata_preparation {
     unsigned presentation_mask;
     wl_session_source_metadata_publish_fn publish_presentation;
     wl_session_source_metadata_ack_fn ack_presentation;
-    bool take_offer_ready;
+    bool presentation_staged;
     const void *owner;
     uint64_t operation_id, operation_identity;
     wl_session_source_metadata_kind_t kind;
