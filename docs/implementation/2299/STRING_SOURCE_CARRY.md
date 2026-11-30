@@ -321,9 +321,32 @@ receipt, mask and head before the final observation. The caller copies
 the result, clears readiness and publishes the confirmation only after
 that observation succeeds. A refused proof keeps the existing receipt.
 
-The remaining dispatch, terminal and confirmation-to-public-return
-intervals need their own counts, together with the carried-promise
-proof.
+The observed completed MAIN branch selects the terminal origin after the
+constructor, observer, live CLOSE, active MAIN and prepared-parent route
+checks. It makes a real observation after the origin identity checks
+and before selecting the financial record, owner and operation ID. It
+then verifies the completed kind at operation ID zero before the next
+observation. Each of the four STRING fixtures cancels at this origin
+observation for the terminal CONSUME receipt and consumes the existing
+receipt once on retry.
+
+| Completed MAIN receipt interval | Expanded reached work | Upper |
+| --- | --- | ---: |
+| Route entry RMW → origin RMW | Observation return (13), constructor and observer exclusions and origin bind (16), CLOSE, active MAIN and prepared-parent selectors (106), origin identity checks (14), and held-BANK observation front (75). | **256** |
+| Origin RMW → tuple selection RMW | Observation return (13), record and owner selection (19), prior and bootstrap route checks and operation ID bind (35), completed kind guard and assignment (15), and held-BANK observation front (75). | **192** |
+
+The sole positive READY payment is 10. The same issued payment suffix
+performs at least 15 before the post-payment observation, without using
+receipt validation or private MAIN work as evidence. With incoming
+promise `Q` at OPEN, the five actual OPEN stores perform at least 20
+before payment. The payment peak is at most `max(10, Q - 10)` and
+remaining promise is at most `max(0, Q - 25)`. These are conditional on
+the given incoming promise. Receipt proof, settlement and delivery add
+no Source coupon and do not discard that residual. This does not bound
+intervening grants or the bridge to the next OPEN.
+
+The remaining dispatch, phase-transition and confirmation-to-public-return
+intervals and cross-call carried-promise proof remain separate.
 
 ### Completed terminal tuple preparation
 

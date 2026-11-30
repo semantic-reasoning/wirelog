@@ -841,6 +841,10 @@ enum {
 };
 extern unsigned wl_evaluation_control_test_source_metadata_cancel_at;
 /* Separate producer:1 first0,2 before10,3 after10,4 poll,5 final0. */
+enum {
+    WL_EVALUATION_CONTROL_TEST_SOURCE_READY_PROOF = 7,
+    WL_EVALUATION_CONTROL_TEST_SOURCE_READY_TERMINAL_ORIGIN,
+};
 extern unsigned wl_evaluation_control_test_source_observation_cancel_at;
 extern bool wl_evaluation_control_test_source_bank_destroy_cancel;
 /* Deliberately invalid financial callers. Statistics are observations only;

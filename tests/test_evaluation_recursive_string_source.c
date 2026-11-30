@@ -61,7 +61,7 @@ typedef enum { BANK_HEALTHY, BANK_BEFORE_CONSUME,
                BANK_AFTER_REPORT_FIELDS, BANK_TAKE_BEFORE_CHARGE,
                BANK_TAKE_AFTER_CHARGE, BANK_TAKE_BEFORE_PROOF,
                BANK_TAKE_AFTER_PROOF, BANK_TAKE_DURING_DISPATCH,
-               BANK_TAKE_IN_PROOF } bank_stop_t;
+               BANK_TAKE_IN_PROOF, BANK_TAKE_IN_TERMINAL_ORIGIN } bank_stop_t;
 
 static bool
 stops_in_claim(bank_stop_t stop)
@@ -80,7 +80,8 @@ stops_after_close(bank_stop_t stop)
 static bool
 stops_in_take(bank_stop_t stop)
 {
-    return stop >= BANK_TAKE_BEFORE_CHARGE && stop <= BANK_TAKE_IN_PROOF;
+    return stop >= BANK_TAKE_BEFORE_CHARGE &&
+           stop <= BANK_TAKE_IN_TERMINAL_ORIGIN;
 }
 
 typedef struct {
@@ -424,6 +425,8 @@ arm_take_stop(trace_t *trace, const wl_backend_financial_offer_t *offer)
         && !wl_evaluation_control_report(trace->original,
         &trace->committed_original) && !trace->committed_original.result);
     wl_evaluation_control_test_source_observation_cancel_at =
+        trace->stop == BANK_TAKE_IN_TERMINAL_ORIGIN ?
+        WL_EVALUATION_CONTROL_TEST_SOURCE_READY_TERMINAL_ORIGIN :
         2 + (unsigned)trace->stop - BANK_TAKE_BEFORE_CHARGE;
     trace->armed = true;
     return true;
@@ -689,7 +692,7 @@ main(int argc, char *argv[])
     unsigned observed = (unsigned)strtoul(argv[2], NULL, 10);
     unsigned stop = argc == 4 ? (unsigned)strtoul(argv[3], NULL, 10) : 0;
     CHECK((heads == 1 || heads == 2) && observed <= 1 &&
-        stop <= BANK_TAKE_IN_PROOF);
+        stop <= BANK_TAKE_IN_TERMINAL_ORIGIN);
     run(heads, observed != 0, (bank_stop_t)stop);
     return 0;
 }
