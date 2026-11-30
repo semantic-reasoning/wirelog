@@ -84,7 +84,7 @@ typedef struct {
     uint64_t terminal_id, terminal_identity;
     unsigned terminal_actions, terminal_reports, reserve_reports;
     bank_stop_t stop;
-    bool armed, refused, reset;
+    bool armed, refused, reset, foreign_checked;
     unsigned consume_actions;
     uint64_t cancelled_work;
     wl_evaluation_control_report_t cancelled_bank, committed_original;
@@ -95,10 +95,10 @@ static trace_t *current;
 static void
 before_issued_open(wl_session_t *session,
     wl_session_source_metadata_role_t role,
-    unsigned phase)
+    unsigned phase, bool published)
 {
     trace_t *trace = current;
-    CHECK(trace && trace->session == session);
+    CHECK(trace && trace->session == session && published);
     if (trace->stop != BANK_BEFORE_OPEN || trace->armed
         || role != WL_SESSION_SOURCE_METADATA_MAIN
         || phase != WL_COLUMNAR_SESSION_FINANCE_CLOSE_CONSUME) return;
@@ -360,11 +360,49 @@ reset_bank(trace_t *trace, int public_result)
     trace->reset = true;
 }
 
+typedef struct {
+    wl_session_t *session;
+    int result;
+} foreign_step_t;
+
+static void *
+foreign_step(void *argument)
+{
+    foreign_step_t *call = argument;
+    call->result = wl_session_step(call->session);
+    return NULL;
+}
+
+static void
+check_foreign_offer(trace_t *trace, const wl_backend_financial_offer_t *offer)
+{
+    wl_evaluation_control_report_t before, after;
+    CHECK(!wl_session_test_source_pending_report(trace->session, &before));
+    const wl_session_source_metadata_recipe_t *recipe = offer->recipe;
+    unsigned phase = *recipe->phase;
+    foreign_step_t call = {.session = trace->session};
+    wl_thread_t thread;
+    CHECK(!wl_thread_create(&thread, foreign_step, &call)
+        && !wl_thread_join(&thread));
+    CHECK(call.result == EBUSY
+        && trace->session->source_financial_head == offer
+        && offer->recipe == recipe && *recipe->phase == phase
+        && !*offer->busy && !recipe->result->scheduled && !recipe->result->ready
+        && !wl_session_test_source_pending_report(trace->session, &after)
+        && wl_test_completed_step_report_equal(&before, &after));
+    trace->foreign_checked = true;
+}
+
 static void
 drain(wl_session_t *session)
 {
     int rc = EAGAIN;
     for (unsigned turn = 0; rc == EAGAIN && turn < 20000; turn++) {
+        const wl_backend_financial_offer_t *offer =
+            session->source_financial_head;
+        if (current && current->called && !current->foreign_checked
+            && offer && offer->recipe && offer->foreign_result == EBUSY)
+            check_foreign_offer(current, offer);
         rc = wl_session_step(session);
         if (current && current->stop == BANK_BEFORE_OPEN && current->armed
             && !current->refused
@@ -472,7 +510,7 @@ run(unsigned heads, bool observed, bank_stop_t stop)
         && wl_test_completed_step_report_equal(&completed.report, &result)
         && completed.operation_identity == trace.operation
         && completed.ack_paid && completed.ack_prepared);
-    CHECK(trace.called
+    CHECK(trace.called && trace.foreign_checked
         && trace.source_work ==
         29 * (trace.called - (trace.refused && stop != BANK_BEFORE_OPEN))
         + trace.cancelled_work

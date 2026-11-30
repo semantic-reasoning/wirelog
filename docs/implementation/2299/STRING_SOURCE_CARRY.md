@@ -159,9 +159,17 @@ its fixed ID, capacity and two references, and publishes inactivity under
 BANK. A later issued OPEN can reuse that proof under the same lock if
 there is no context, running action, observation, retained frame or close.
 It still creates the active attempt and performs the actual cancellation
-RMW. Other reports select the full rearm checks. The expanded pre-OPEN
-upper is 287 when reusing issued settlement and 347 on the full-check
-path, so the entry condition remains a separate obligation.
+RMW. Other reports select the full rearm checks.
+
+The Columnar producer publishes its actual offer address in the Session
+head. An ordinary no-ticket STEP with a nonempty recipe reads that slot
+under admission and checks the live busy slot and current actor before
+opening BANK. A binding or result receipt has an empty recipe and uses
+the existing backend discovery. On the selected healthy issued path, the
+expanded STEP entry to OPEN upper is **251** with a previously verified
+issued report and **311** with full rearm checks. The latter upper does
+not establish the 256 condition. This interval alone gives no bound on
+the combined promise carried in from a prior STEP.
 
 | Successful interval | Expanded reached work | Upper |
 | --- | --- | ---: |
@@ -329,7 +337,7 @@ publication receipt.
 | --- | --- | ---: |
 | Preproof RMW → result auth RMW | Observation return and status (13), prepare callback and adapter (35), resolver dispatch and call (16), actual bound-pair proof (67), receipt and callback return (17), next observation (19). Sum 167. | **176** |
 | Result auth RMW → final RMW | Observation return and status (13), prepare/callback/adapter (30), resolver receipt and call (23), scheduled and offer proof (60), publisher receipt (9), outcome copy (42), callback return (8), and finisher entry, owner and accounting checks and observation (70). Sum 255. | **256** |
-| Final RMW → public return | Report and inactive publication (54), context settlement and result bind (51), settled guard (12), typed publisher front and body (32), ready/busy/scheduled stores (13), and checked admission release (90). Sum 252. | **256** |
+| Final RMW → public return | Report and inactive publication (54), context settlement and result bind (51), settled guard (12), typed publisher front and body (34), ready/busy/scheduled stores (13), and checked admission release (90). Sum 254. | **256** |
 
 The ordinary issued admission sets pending and sole active operation
 before OPEN. Both public destroy APIs check that state under admission

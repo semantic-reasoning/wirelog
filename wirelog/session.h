@@ -325,9 +325,10 @@ struct wl_session {
     bool owns_evaluation_control;
     /* Selects SOURCE finance only; actual eligibility is always rechecked. */
     bool source_c1_admission;
-    /* Descriptive canonical Step address only; presence selects the complete
-     * provider callback. It never grants action or Native permission. */
-    const void *source_financial_head;
+    /* The backend publishes its canonical offer slot for the pending STEP.
+     * An empty recipe denotes a binding or result receipt. This pointer
+     * grants neither action nor Native permission. */
+    const wl_backend_financial_offer_t *source_financial_head;
 };
 
 /* Internal: lease protects the session between controlled attempt calls.
@@ -459,7 +460,7 @@ typedef struct {
 extern void (*wl_session_test_issued_metadata)(
     wl_session_t *, wl_session_test_issued_metadata_t);
 extern void (*wl_session_test_before_issued_open)(
-    wl_session_t *, wl_session_source_metadata_role_t, unsigned);
+    wl_session_t *, wl_session_source_metadata_role_t, unsigned, bool);
 extern void (*wl_session_test_issued_claim_bound)(
     wl_session_t *, wl_session_source_metadata_role_t, unsigned);
 
