@@ -4457,6 +4457,18 @@ col_arrangement_bucket_head_typed(const col_arrangement_t *arr,
 uint32_t
 col_join_output_width(const col_rel_t *left, const col_rel_t *right,
     const wl_plan_op_t *op);
+typedef struct {
+    wl_columnar_memory_reservation_t reservation;
+    wl_columnar_memory_governor_ref_t *governor;
+    uint32_t *left_keys;
+    uint32_t *right_keys;
+    bool admitted;
+} wl_columnar_join_key_scratch_t;
+
+int wl_columnar_join_key_scratch_alloc(wl_col_session_t *, const col_rel_t *,
+    const col_rel_t *, uint32_t, wl_columnar_join_key_scratch_t *);
+void wl_columnar_join_key_scratch_release(wl_columnar_join_key_scratch_t *);
+
 int
 col_join_set_output_types(col_rel_t *out, const col_rel_t *left,
     const col_rel_t *right, const wl_plan_op_t *op);

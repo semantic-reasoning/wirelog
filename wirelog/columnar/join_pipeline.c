@@ -267,25 +267,58 @@ wl_columnar_join_pipeline_eligibility_name(
 typedef struct {
     bool active;
     col_rel_t *right;
-    uint32_t *lk;
-    uint32_t *rk;
+    wl_columnar_join_key_scratch_t keys;
     uint64_t identity;
     uint64_t view_generation;
     uint64_t storage_generation;
     wl_columnar_join_probe_set_t set;
 } wl_join_pipeline_stage_t;
 
+typedef struct {
+    wl_join_pipeline_stage_t *items;
+    uint32_t count;
+    wl_columnar_memory_reservation_t credit;
+    bool admitted;
+} wl_join_pipeline_stages_t;
+
 static void
-pipeline_stages_release(wl_join_pipeline_stage_t *stages, uint32_t count)
+pipeline_stages_release(wl_join_pipeline_stages_t *stages)
 {
-    if (!stages)
-        return;
-    for (uint32_t i = 0; i < count; i++) {
-        wl_columnar_join_probe_set_release(&stages[i].set);
-        free(stages[i].lk);
-        free(stages[i].rk);
+    for (uint32_t i = 0; i < stages->count; ++i) {
+        wl_columnar_join_probe_set_release(&stages->items[i].set);
+        wl_columnar_join_key_scratch_release(&stages->items[i].keys);
     }
-    free(stages);
+    free(stages->items);
+    if (stages->admitted)
+        (void)wl_columnar_memory_rollback(&stages->credit);
+}
+
+static int
+pipeline_stages_alloc(wl_join_pipeline_stages_t *stages, uint32_t count,
+    wl_col_session_t *sess, wl_columnar_memory_governor_ref_t *governor)
+{
+    uint64_t bytes;
+    if (!wl_columnar_memory_size_mul(count, sizeof(*stages->items), &bytes)
+        || bytes > SIZE_MAX) return EOVERFLOW;
+    if (governor) {
+        wl_columnar_memory_reservation_init(&stages->credit);
+        wl_columnar_memory_admission_status_t status =
+            wl_columnar_memory_reserve_checked(
+            wl_columnar_memory_governor_ref_get(governor), bytes,
+            &stages->credit);
+        if (status != WL_COLUMNAR_MEMORY_ADMISSION_OK &&
+            status != WL_COLUMNAR_MEMORY_ADMISSION_ADVISORY)
+            return wl_columnar_join_budget_denial(sess, NULL,
+                       status == WL_COLUMNAR_MEMORY_ADMISSION_DENIED ? ENOSPC :
+                       status ==
+                       WL_COLUMNAR_MEMORY_ADMISSION_OVERFLOW ? EOVERFLOW :
+                       ENOMEM);
+        stages->admitted = true;
+    }
+    stages->items = calloc(count, sizeof(*stages->items));
+    if (!stages->items) return ENOMEM;
+    stages->count = count;
+    return 0;
 }
 
 typedef struct {
@@ -376,7 +409,8 @@ pipeline_apply_stage(wl_join_pipeline_sink_t *sink, const wl_plan_op_t *op,
     if (!stage->set.built) {
         rc = wl_columnar_join_probe_set_build(sink->sess,
                 wl_columnar_join_output_governor(sink->sess, input.rel,
-                stage->right), stage->right, stage->rk, op->key_count,
+                stage->right), stage->right, stage->keys.right_keys,
+                op->key_count,
                 op->op == WL_PLAN_OP_SEMIJOIN
                 ? WL_COLUMNAR_JOIN_PROBE_NEXT_ROWS
                 : WL_COLUMNAR_JOIN_PROBE_NEXT_ROWS_PLUS_ONE, &stage->set);
@@ -387,9 +421,10 @@ pipeline_apply_stage(wl_join_pipeline_sink_t *sink, const wl_plan_op_t *op,
     }
     rc = op->op == WL_PLAN_OP_SEMIJOIN
         ? wl_columnar_semijoin_emit(op, sink->sess, input.rel, stage->right,
-            stage->lk, stage->rk, &stage->set, &output)
+            stage->keys.left_keys, stage->keys.right_keys, &stage->set, &output)
         : wl_columnar_antijoin_emit(op, sink->sess, input.rel, stage->right,
-            stage->lk, stage->rk, &stage->set, &output);
+            stage->keys.left_keys, stage->keys.right_keys, &stage->set,
+            &output);
     (void)eval_entry_dispose(&input);
     if (rc != 0)
         return rc;
@@ -485,17 +520,46 @@ pipeline_sink_abort(void *context)
         sink->begun = false;
 }
 
-static int
-pipeline_resolve_key(const col_rel_t *rel, const char *name, uint32_t *out)
+/* Match ordinary JOIN's column-0 fallback for lowered symbolic keys. */
+static uint32_t
+pipeline_resolve_key(const col_rel_t *rel, const char *name)
 {
-    int index;
-    if (!rel || !out || !name)
-        return EINVAL;
-    index = col_rel_col_idx(rel, name);
-    /* The ordinary join operator preserves its historical column-0 fallback
-     * for plans whose symbolic names were lowered without relation schemas.
-     * Keep the pipeline on that same resolution contract. */
-    *out = index >= 0 ? (uint32_t)index : 0u;
+    int index = col_rel_col_idx(rel, name);
+    return index >= 0 ? (uint32_t)index : 0u;
+}
+
+static int
+pipeline_check_keys(const wl_plan_op_t *op, const col_rel_t *left,
+    const col_rel_t *right)
+{
+    if (!op->left_keys || !op->right_keys)
+        return ENOTSUP;
+    for (uint32_t i = 0; i < op->key_count; ++i)
+        if (!op->left_keys[i] || !op->right_keys[i])
+            return ENOTSUP;
+    if (!left->ncols || !right->ncols)
+        return ENOENT;
+    for (uint32_t i = 0; i < op->key_count; ++i) {
+        uint32_t lk = pipeline_resolve_key(left, op->left_keys[i]);
+        uint32_t rk = pipeline_resolve_key(right, op->right_keys[i]);
+        if (!col_join_key_types_compatible(left, &lk, right, &rk, 1))
+            return EINVAL;
+    }
+    return 0;
+}
+
+static int
+pipeline_prepare_keys(wl_col_session_t *sess, const wl_plan_op_t *op,
+    const col_rel_t *left, const col_rel_t *right,
+    wl_columnar_join_key_scratch_t *keys)
+{
+    int rc = wl_columnar_join_key_scratch_alloc(sess, left, right,
+            op->key_count, keys);
+    if (rc) return rc;
+    for (uint32_t i = 0; i < op->key_count; ++i) {
+        keys->left_keys[i] = pipeline_resolve_key(left, op->left_keys[i]);
+        keys->right_keys[i] = pipeline_resolve_key(right, op->right_keys[i]);
+    }
     return 0;
 }
 
@@ -668,82 +732,57 @@ pipeline_join_shape(const char *name, wl_col_session_t *sess,
  * range with compatible types against the stage input, ends the tail
  * before it (*@tail_end is lowered).  On success with at least one stage,
  * *@stages holds one slot per tail operator and *@final_template the
- * schema of the last stage's output; both are NULL when the tail has no
- * stage.  Errors are the output constructors' or ENOMEM. */
+ * schema of the last stage's output. A truncated first probe may leave
+ * only the input template. Setup failures release every acquired owner. */
 static int
 pipeline_setup_stages(const wl_plan_relation_t *plan, uint32_t join_index,
     uint32_t *tail_end, wl_col_session_t *sess, const col_rel_t *left,
     const col_rel_t *right, const wl_plan_op_t *join,
-    wl_join_pipeline_stage_t **stages_out, col_rel_t **final_template)
+    wl_join_pipeline_stages_t *stages, col_rel_t **final_template)
 {
-    wl_join_pipeline_stage_t *stages;
     col_rel_t *tpl = NULL;
+    int rc = 0;
     uint32_t count = *tail_end - join_index;
-    bool any = false;
-    int rc;
-
-    *stages_out = NULL;
+    /* Once the first tail operator is usable, a truncated probe would itself
+     * read the output. A known materializing successor therefore rules out
+     * every possible nonempty prefix before it needs execution storage. */
+    bool strict_refusal = sess->join_batch_strict
+        && wl_columnar_join_pipeline_successor(plan, *tail_end + 1u)
+        == WL_COLUMNAR_JOIN_SUCCESSOR_MATERIALIZING;
     *final_template = NULL;
-    for (uint32_t i = join_index + 1u; i <= *tail_end; i++) {
-        if (plan->ops[i].op == WL_PLAN_OP_SEMIJOIN
-            || plan->ops[i].op == WL_PLAN_OP_ANTIJOIN)
-            any = true;
-    }
-    if (!any)
-        return 0;
-    stages = (wl_join_pipeline_stage_t *)calloc(count, sizeof(*stages));
-    if (!stages)
-        return ENOMEM;
-    rc = pipeline_join_shape("$join_pipeline_shape", sess, left, right, join,
-            &tpl);
-    if (rc != 0) {
-        col_rel_destroy(tpl);
-        free(stages);
-        return rc;
-    }
-    for (uint32_t i = join_index + 1u; i <= *tail_end; i++) {
+    for (uint32_t i = join_index + 1u; i <= *tail_end; ++i) {
         const wl_plan_op_t *op = &plan->ops[i];
-        wl_join_pipeline_stage_t *stage = &stages[i - join_index - 1u];
-        col_rel_t *stage_right;
-        col_rel_t *next = NULL;
-        bool usable = true;
-
-        if (op->op != WL_PLAN_OP_SEMIJOIN && op->op != WL_PLAN_OP_ANTIJOIN)
-            continue; /* FILTER keeps its input's schema; a MAP ends it */
-        stage_right = session_find_rel(sess, op->right_relation);
-        if (stage_right) {
-            stage->lk = (uint32_t *)calloc(op->key_count, sizeof(uint32_t));
-            stage->rk = (uint32_t *)calloc(op->key_count, sizeof(uint32_t));
-            if (!stage->lk || !stage->rk) {
-                rc = ENOMEM;
-                break;
-            }
-            for (uint32_t k = 0; k < op->key_count && usable; k++) {
-                if (pipeline_resolve_key(tpl,
-                    op->left_keys ? op->left_keys[k] : NULL,
-                    &stage->lk[k]) != 0
-                    || pipeline_resolve_key(stage_right,
-                    op->right_keys ? op->right_keys[k] : NULL,
-                    &stage->rk[k]) != 0
-                    || stage->lk[k] >= tpl->ncols
-                    || stage->rk[k] >= stage_right->ncols)
-                    usable = false;
-            }
-            if (usable && !col_join_key_types_compatible(tpl, stage->lk,
-                stage_right, stage->rk, op->key_count))
-                usable = false;
-        } else {
-            usable = false;
+        if (op->op != WL_PLAN_OP_SEMIJOIN && op->op != WL_PLAN_OP_ANTIJOIN) {
+            if (strict_refusal) return ENOTSUP;
+            continue;
         }
-        if (!usable) {
-            /* The operator runs on its own after the tail, as today. */
-            free(stage->lk);
-            free(stage->rk);
-            stage->lk = NULL;
-            stage->rk = NULL;
+        col_rel_t *stage_right = session_find_rel(sess, op->right_relation);
+        if (!stage_right) {
             *tail_end = i - 1u;
             break;
         }
+        if (!tpl) {
+            rc = pipeline_join_shape("$join_pipeline_shape", sess, left, right,
+                    join, &tpl);
+            if (rc) break;
+        }
+        if (pipeline_check_keys(op, tpl, stage_right)) {
+            *tail_end = i - 1u;
+            break;
+        }
+        if (strict_refusal) {
+            rc = ENOTSUP;
+            break;
+        }
+        if (!stages->items) {
+            rc = pipeline_stages_alloc(stages, count, sess,
+                    wl_columnar_join_output_governor(sess, tpl, stage_right));
+            if (rc) break;
+        }
+        wl_join_pipeline_stage_t *stage = &stages->items[i - join_index - 1u];
+        rc = pipeline_prepare_keys(sess, op, tpl, stage_right, &stage->keys);
+        if (rc) break;
+        col_rel_t *next = NULL;
         rc = op->op == WL_PLAN_OP_SEMIJOIN
             ? wl_columnar_semijoin_new_output(op, sess, tpl, stage_right,
                 &next)
@@ -761,10 +800,9 @@ pipeline_setup_stages(const wl_plan_relation_t *plan, uint32_t join_index,
     }
     if (rc != 0) {
         col_rel_destroy(tpl);
-        pipeline_stages_release(stages, count);
+        pipeline_stages_release(stages);
         return rc;
     }
-    *stages_out = stages;
     *final_template = tpl;
     return 0;
 }
@@ -795,9 +833,8 @@ wl_columnar_join_pipeline_try_eval(const wl_plan_relation_t *plan,
     wl_join_pipeline_sink_t sink_ctx;
     wl_columnar_continuation_sink_t sink;
     uint32_t tail_end = UINT32_MAX;
-    uint32_t *lk = NULL;
-    uint32_t *rk = NULL;
-    wl_join_pipeline_stage_t *stages = NULL;
+    wl_columnar_join_key_scratch_t keys = {0};
+    wl_join_pipeline_stages_t stages = {0};
     col_rel_t *stage_template = NULL;
     int rc;
 
@@ -869,60 +906,24 @@ wl_columnar_join_pipeline_try_eval(const wl_plan_relation_t *plan,
         return 0;
     }
 
-    lk = (uint32_t *)calloc(join->key_count, sizeof(*lk));
-    rk = (uint32_t *)calloc(join->key_count, sizeof(*rk));
-    if (!lk || !rk) {
-        free(lk);
-        free(rk);
-        return ENOMEM;
+    rc = pipeline_check_keys(join, stack->items[stack->top - 1].rel,
+            selection.right);
+    if (rc == ENOENT) {
+        if (decline) *decline = WL_COLUMNAR_JOIN_PIPELINE_DECLINE_ORDINARY;
+        return 0;
     }
-    for (uint32_t i = 0; i < join->key_count; i++) {
-        rc = pipeline_resolve_key(stack->items[stack->top - 1].rel,
-                join->left_keys ? join->left_keys[i] : NULL, &lk[i]);
-        if (rc == 0)
-            rc = pipeline_resolve_key(selection.right,
-                    join->right_keys ? join->right_keys[i] : NULL, &rk[i]);
-        if (rc != 0) {
-            free(lk);
-            free(rk);
-            return ENOTSUP;
-        }
-    }
-    /* A key that resolved out of range came from the column-0 fallback
-     * above on a zero-column relation; the ordinary JOIN handles that
-     * input, so decline it.  This check must precede the type check,
-     * which indexes the column types by these keys. */
-    for (uint32_t i = 0; i < join->key_count; i++) {
-        if (lk[i] >= stack->items[stack->top - 1].rel->ncols
-            || rk[i] >= selection.right->ncols) {
-            free(lk);
-            free(rk);
-            if (decline)
-                *decline = WL_COLUMNAR_JOIN_PIPELINE_DECLINE_ORDINARY;
-            return 0;
-        }
-    }
-    if (!col_join_key_types_compatible(stack->items[stack->top - 1].rel, lk,
-        selection.right, rk, join->key_count)) {
-        free(lk);
-        free(rk);
-        return EINVAL;
-    }
+    if (rc) return rc;
     /* Today every substituted right operand also sets used_right_delta;
      * the pointer comparison also declines a future substitution that does
      * not set it.  A slot-resolved run reads a delta in the slot through
      * the producer's own index, so it does not decline (#2201). */
     if (!sess->tdd_input_run
         && (selection.used_right_delta || selection.right != right)) {
-        free(lk);
-        free(rk);
         if (decline)
             *decline = WL_COLUMNAR_JOIN_PIPELINE_DECLINE_DELTA_RIGHT;
         return 0;
     }
     if (eligibility != WL_COLUMNAR_JOIN_PIPELINE_ELIGIBLE) {
-        free(lk);
-        free(rk);
         if (decline)
             *decline = WL_COLUMNAR_JOIN_PIPELINE_DECLINE_NOT_ELIGIBLE;
         return 0;
@@ -935,14 +936,10 @@ wl_columnar_join_pipeline_try_eval(const wl_plan_relation_t *plan,
             stack->items[stack->top - 1].rel, right, join, &stages,
             &stage_template);
     if (rc != 0) {
-        free(lk);
-        free(rk);
         return rc;
     }
     if (tail_end == join_index) {
-        free(lk);
-        free(rk);
-        pipeline_stages_release(stages, tail_end - join_index);
+        pipeline_stages_release(&stages);
         col_rel_destroy(stage_template);
         if (decline)
             *decline = WL_COLUMNAR_JOIN_PIPELINE_DECLINE_NOT_ELIGIBLE;
@@ -955,9 +952,7 @@ wl_columnar_join_pipeline_try_eval(const wl_plan_relation_t *plan,
     if (sess->join_batch_strict
         && wl_columnar_join_pipeline_successor(plan, tail_end + 1u)
         == WL_COLUMNAR_JOIN_SUCCESSOR_MATERIALIZING) {
-        free(lk);
-        free(rk);
-        pipeline_stages_release(stages, tail_end - join_index);
+        pipeline_stages_release(&stages);
         col_rel_destroy(stage_template);
         return ENOTSUP;
     }
@@ -970,24 +965,32 @@ wl_columnar_join_pipeline_try_eval(const wl_plan_relation_t *plan,
      * here before any batch is drawn.  In a slot-resolved run the producer
      * builds its own index over the slot's relation and holds its own
      * reader on it for as long. */
+    rc = pipeline_prepare_keys(sess, join, stack->items[stack->top - 1].rel,
+            right, &keys);
+    if (rc) {
+        pipeline_stages_release(&stages);
+        col_rel_destroy(stage_template);
+        return rc;
+    }
     if (sess->tdd_input_run) {
         rc = col_join_batch_producer_create_over(sess, join,
                 stack->items[stack->top - 1].rel,
-                stack->items[stack->top - 1].is_delta, right, lk, rk,
+                stack->items[stack->top - 1].is_delta, right, keys.left_keys,
+                keys.right_keys,
                 join->key_count, sess->join_batch_bytes, &continuation);
     } else {
         rc = col_rel_source_reader_acquire(right, &right_reader);
         if (rc == 0)
             rc = col_join_batch_producer_create(sess, join,
                     stack->items[stack->top - 1].rel,
-                    stack->items[stack->top - 1].is_delta, lk, rk,
+                    stack->items[stack->top - 1].is_delta, keys.left_keys,
+                    keys.right_keys,
                     join->key_count, sess->join_batch_bytes, &continuation);
     }
-    free(lk);
-    free(rk);
+    wl_columnar_join_key_scratch_release(&keys);
     if (rc != 0) {
         pipeline_release_right_reader(&right_reader);
-        pipeline_stages_release(stages, tail_end - join_index);
+        pipeline_stages_release(&stages);
         col_rel_destroy(stage_template);
         return rc;
     }
@@ -1028,7 +1031,7 @@ wl_columnar_join_pipeline_try_eval(const wl_plan_relation_t *plan,
         wl_columnar_continuation_cancel(continuation);
         wl_columnar_continuation_destroy(continuation);
         pipeline_release_right_reader(&right_reader);
-        pipeline_stages_release(stages, tail_end - join_index);
+        pipeline_stages_release(&stages);
         return rc;
     }
 
@@ -1038,7 +1041,7 @@ wl_columnar_join_pipeline_try_eval(const wl_plan_relation_t *plan,
     sink_ctx.plan = plan;
     sink_ctx.first_tail = join_index + 1u;
     sink_ctx.tail_end = tail_end;
-    sink_ctx.stages = stages;
+    sink_ctx.stages = stages.items;
     sink_ctx.out = out;
     memset(&sink, 0, sizeof(sink));
     sink.context = &sink_ctx;
@@ -1060,7 +1063,7 @@ wl_columnar_join_pipeline_try_eval(const wl_plan_relation_t *plan,
             wl_columnar_continuation_destroy(continuation);
             pipeline_release_right_reader(&right_reader);
             col_rel_destroy(out);
-            pipeline_stages_release(stages, tail_end - join_index);
+            pipeline_stages_release(&stages);
             if (eval_stack_repush_entry(stack, &left_entry) != 0)
                 return EFAULT;
             if (status == WL_COLUMNAR_CONTINUATION_STALE)
@@ -1079,7 +1082,7 @@ wl_columnar_join_pipeline_try_eval(const wl_plan_relation_t *plan,
             wl_columnar_continuation_destroy(continuation);
             pipeline_release_right_reader(&right_reader);
             col_rel_destroy(out);
-            pipeline_stages_release(stages, tail_end - join_index);
+            pipeline_stages_release(&stages);
             if (eval_stack_repush_entry(stack, &left_entry) != 0)
                 return EFAULT;
             return EOVERFLOW;
@@ -1087,8 +1090,7 @@ wl_columnar_join_pipeline_try_eval(const wl_plan_relation_t *plan,
     }
     wl_columnar_continuation_destroy(continuation);
     pipeline_release_right_reader(&right_reader);
-    pipeline_stages_release(stages, tail_end - join_index);
-    stages = NULL;
+    pipeline_stages_release(&stages);
     rc = eval_entry_dispose(&left_entry);
     if (rc != 0) {
         col_rel_destroy(out);

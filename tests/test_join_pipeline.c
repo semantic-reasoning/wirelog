@@ -3570,6 +3570,19 @@ test_pipeline_output_governor(enum pipeline_tail_case tail,
                 wl_columnar_memory_governor_ref_get(g),
                 bytes, &peer) == WL_COLUMNAR_MEMORY_ADMISSION_OK,
             "hold later probe budget");
+        /* A strict materializing successor is authoritative even when the
+         * probe's governor cannot admit a stage descriptor. */
+        wl_plan_op_t saved = p.ops[2];
+        p.ops[2].op = WL_PLAN_OP_REDUCE;
+        sess->join_batch_strict = true;
+        int refused = wl_columnar_join_pipeline_try_eval(&p.plan, 0, &stack,
+                sess, &next, NULL);
+        CHECK(refused == ENOTSUP && !sess->memory_budget_denied && !next
+            && stack.top == 1 && stack.items[0].rel == left
+            && a1_reserved(g) == base + bytes,
+            "strict refusal precedes stage allocation");
+        sess->join_batch_strict = false;
+        p.ops[2] = saved;
         int denied = wl_columnar_join_pipeline_try_eval(&p.plan, 0, &stack,
                 sess, &next, NULL);
         CHECK(denied == ENOSPC && sess->memory_budget_denied && !next &&
@@ -3577,6 +3590,21 @@ test_pipeline_output_governor(enum pipeline_tail_case tail,
             a1_reserved(g) == base + bytes,
             "later probe denial restores input with peer held");
         CHECK(wl_columnar_memory_rollback(&peer), "restore later probe budget");
+    }
+    if ((owner == LEFT_BUDGET && tail == FILTER_TAIL)
+        || (owner == PROBE_BUDGET && tail == PROBE_MAP_TAIL)) {
+        uint64_t base = a1_reserved(g);
+        extern bool wl_columnar_join_test_fail_next_key_scratch_alloc;
+        sess->memory_budget_denied = false;
+        wl_columnar_join_test_fail_next_key_scratch_alloc = true;
+        int failed = wl_columnar_join_pipeline_try_eval(&p.plan, 0, &stack,
+                sess, &next, NULL);
+        CHECK(failed == ENOMEM &&
+            !wl_columnar_join_test_fail_next_key_scratch_alloc
+            && !sess->memory_budget_denied && !next && stack.top == 1
+            && stack.items[0].rel == left && a1_reserved(g) == base,
+            "scoped key allocation failure refunds admitted setup");
+        wl_columnar_join_test_fail_next_key_scratch_alloc = false;
     }
     int rc = wl_columnar_join_pipeline_try_eval(&p.plan, 0, &stack, sess, &next,
             NULL);

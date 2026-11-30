@@ -34,6 +34,8 @@ static unsigned hits[15], target;
 static unsigned consumer_ordinal, stop_consumer_ordinal;
 static wl_columnar_filter_stage_t stop_consumer_stage;
 static bool stopped, work_stop;
+static bool wait_for_mixed_ack, empty_ack, nonempty_after_empty;
+static uint32_t prior_extent;
 static unsigned denial_event, denial_phase;
 static bool sink_allocation_fault;
 static wl_columnar_memory_reservation_t peer;
@@ -127,6 +129,12 @@ checkpoint(wl_evaluation_control_t *control, unsigned event,
     if (event == WL_COLUMNAR_JOIN_PIPELINE_TEST_AFTER_ACK) {
         CHECK(generation == last_generation + 1 && extent <= 64
             && producer_work > 0);
+        if (wait_for_mixed_ack) {
+            CHECK(extent >= prior_extent);
+            if (extent == prior_extent) empty_ack = true;
+            else if (empty_ack) nonempty_after_empty = true;
+            prior_extent = extent;
+        }
         last_generation = generation;
     }
     if (event == WL_COLUMNAR_JOIN_PIPELINE_TEST_SINK)
@@ -210,7 +218,8 @@ checkpoint(wl_evaluation_control_t *control, unsigned event,
         if (stop_consumer_stage == WL_COLUMNAR_FILTER_STAGE_FINISH)
             CHECK(!consumer->control && !consumer->pin_owned);
     }
-    if (event != target || stopped) return;
+    if (event != target || stopped
+        || (wait_for_mixed_ack && !nonempty_after_empty)) return;
     stopped = true;
     if (work_stop) CHECK(wl_evaluation_control_charge(control, UINT64_MAX)
             == WL_EVALUATION_CONTROL_WORK_LIMIT);
@@ -633,6 +642,43 @@ recovery(void)
                 (f.kind == 5 ? 0 : 32));
             destroy(&f);
         }
+    for (unsigned work = 0; work < 2; ++work) {
+        fixture_t f;
+        init(&f, 0, true, 1);
+        observe(&f);
+        wl_columnar_memory_governor_t *gov =
+            wl_columnar_memory_governor_ref_get(f.governor);
+        wl_columnar_memory_reservation_init(&peer);
+        CHECK(wl_columnar_memory_reserve(gov,
+            (UINT64_C(508) << 20) - wl_columnar_memory_reserved(gov), &peer));
+        wait_for_mixed_ack = true;
+        empty_ack = nonempty_after_empty = stopped = false;
+        prior_extent = 0;
+        target = work ? WL_COLUMNAR_JOIN_PIPELINE_TEST_PRODUCER_DONE
+            : WL_COLUMNAR_JOIN_PIPELINE_TEST_AFTER_ACK;
+        work_stop = work;
+        if (work) CHECK(!wl_evaluation_control_configure(f.control,
+                UINT64_C(1000000000)));
+        int rc = finish(f.session);
+        CHECK(stopped && nonempty_after_empty && !f.events
+            && rc ==
+            (work ? WL_EVALUATION_CONTROL_WORK_LIMIT :
+            WL_EVALUATION_CONTROL_CANCELLED));
+        col_rel_t *head = session_find_rel((wl_col_session_t *)f.session,
+                "output");
+        CHECK(!head || !head->nrows);
+        CHECK(wl_columnar_memory_reserved(gov) >= peer.bytes);
+        wait_for_mixed_ack = false;
+        target = 0;
+        CHECK(!wl_evaluation_control_reset(f.control));
+        CHECK(!wl_evaluation_control_configure(f.control, 0));
+        observe(&f);
+        CHECK(!finish(f.session));
+        verify(&f, f.session);
+        CHECK(hits[WL_COLUMNAR_JOIN_PIPELINE_TEST_AFTER_ACK] == 64);
+        CHECK(wl_columnar_memory_rollback(&peer));
+        destroy(&f);
+    }
 }
 
 static void
