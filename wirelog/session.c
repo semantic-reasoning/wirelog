@@ -930,11 +930,13 @@ wl_session_source_completed_endpoint_owned(const wl_session_t *session,
 {
     const wl_session_completed_source_event_t *e =
         wl_session_completed_source_event;
-    return e && e->identity == e && e->scope == wl_session_source_scope
-           && e->scope->session == session
-           && e->scope->admission == session->operation_admission
-           && e->completion == completion && e->kind == kind
-           && e->result == result;
+    if (!e || e->identity != e || e->scope != wl_session_source_scope
+        || e->scope->session != session
+        || e->scope->admission != session->operation_admission) return false;
+    (void)wl_session_source_ready_after_delivery(session,
+        WL_EVALUATION_CONTROL_SOURCE_READY_COMPLETION_ENDPOINT_PROOF);
+    return e->completion == completion && e->kind == kind &&
+           e->result == result;
 }
 
 bool
@@ -2829,15 +2831,61 @@ wl_session_completed_owner_shape(const wl_backend_controlled_completion_t *c)
 }
 
 static bool
+wl_session_completed_owner_fields_equal(
+    const wl_backend_controlled_completion_t *a,
+    const wl_backend_controlled_completion_t *b)
+{
+    return a->operation_identity == b->operation_identity
+           && a->ticket == b->ticket
+           && a->completed_attempt_id == b->completed_attempt_id
+           && a->result == b->result;
+}
+
+static bool
 wl_session_completed_owner_equal(const wl_backend_controlled_completion_t *a,
     const wl_backend_controlled_completion_t *b)
 {
     return wl_session_completed_owner_shape(a)
            && wl_session_completed_owner_shape(b)
-           && a->operation_identity == b->operation_identity
-           && a->ticket == b->ticket
-           && a->completed_attempt_id == b->completed_attempt_id
-           && a->result == b->result;
+           && wl_session_completed_owner_fields_equal(a, b);
+}
+
+typedef struct {
+    const wl_backend_controlled_completion_t *first;
+    const wl_backend_controlled_completion_t *second;
+} wl_session_completed_owner_comparison_t;
+
+static int
+wl_session_completed_owner_compare(
+    wl_evaluation_control_source_context_t *context, void *data)
+{
+    const wl_session_completed_owner_comparison_t *comparison = data;
+    if (!wl_session_completed_owner_shape(comparison->first)) return EINVAL;
+    if (context) {
+        int rc = wl_evaluation_control_source_observation_ready_validation_cut(
+            context,
+            WL_EVALUATION_CONTROL_SOURCE_READY_VALIDATION_COMPLETION_FIRST);
+        if (rc) return rc;
+    }
+    if (!wl_session_completed_owner_shape(comparison->second)) return EINVAL;
+    if (context) {
+        int rc = wl_evaluation_control_source_observation_ready_validation_cut(
+            context,
+            WL_EVALUATION_CONTROL_SOURCE_READY_VALIDATION_COMPLETION_SECOND);
+        if (rc) return rc;
+    }
+    return wl_session_completed_owner_fields_equal(comparison->first,
+               comparison->second) ? 0 : EINVAL;
+}
+
+static bool
+wl_session_completed_owner_equal_delivered(const wl_session_t *session,
+    const wl_backend_controlled_completion_t *a,
+    const wl_backend_controlled_completion_t *b)
+{
+    wl_session_completed_owner_comparison_t comparison = {a, b};
+    return wl_session_source_ready_validate(session,
+               wl_session_completed_owner_compare, &comparison) == 0;
 }
 
 /* No Native operation or backend callback runs under this lock. A foreign
@@ -2848,15 +2896,29 @@ wl_session_completed_owner_pending_end(wl_session_t *session,
     wl_session_source_scope_t *delivered)
 {
     wl_session_admission_t *admission = session->operation_admission;
-    if (!admission || !wl_session_completed_owner_shape(completion)
+    /* The delivered path has already compared this same local receipt. */
+    if (!admission ||
+        (!delivered && !wl_session_completed_owner_shape(completion))
         || completion->state != WL_CONTROLLED_STEP_PENDING)
         wl_session_gate_fatal();
+    if (delivered && delivered->observation_open)
+        (void)wl_session_source_ready_cut(delivered,
+            WL_EVALUATION_CONTROL_SOURCE_READY_COMPLETION_PENDING);
     if (wl_session_admission_lock(admission)) wl_session_gate_fatal();
     if (admission->active_operations != 1
-        || completion->ticket > admission->next_completed_owner_ticket
-        || (admission->completed_owner.selected
-        && !wl_session_completed_owner_equal(&admission->completed_owner,
-        completion))) wl_session_gate_fatal();
+        || completion->ticket > admission->next_completed_owner_ticket)
+        wl_session_gate_fatal();
+    if (delivered && delivered->observation_open)
+        (void)wl_session_source_ready_cut(delivered,
+            WL_EVALUATION_CONTROL_SOURCE_READY_COMPLETION_PIN);
+    if (admission->completed_owner.selected) {
+        const bool same = delivered ?
+            wl_session_completed_owner_equal_delivered(session,
+                &admission->completed_owner, completion) :
+            wl_session_completed_owner_equal(&admission->completed_owner,
+                completion);
+        if (!same) wl_session_gate_fatal();
+    }
     admission->completed_owner = *completion;
     admission->controlled_step_pending = true;
     admission->controlled_step_complete = false;
@@ -3569,7 +3631,14 @@ wl_session_completed_owner_source_return(wl_session_t *session,
             WL_EVALUATION_CONTROL_SOURCE_READY_COMPLETION_RECAPTURE);
     int observed_after = session->backend->session_controlled_step_observe(
         session, WL_BACKEND_CONTROLLED_COMPLETION_STEP, true, &after);
-    if (!wl_session_completed_owner_equal(completion, &after)
+    if (delivered)
+        (void)wl_session_source_ready_after_delivery(session,
+            WL_EVALUATION_CONTROL_SOURCE_READY_COMPLETION_COMPARE);
+    const bool same = delivered ?
+        wl_session_completed_owner_equal_delivered(session, completion,
+            &after) :
+        wl_session_completed_owner_equal(completion, &after);
+    if (!same
         || after.invocation_accepted != completion->invocation_accepted
         || (observed_after !=
         WL_BACKEND_CONTROLLED_OBSERVATION_COMPLETED_OWNER_PENDING
@@ -3586,7 +3655,7 @@ wl_session_completed_owner_source_return(wl_session_t *session,
         || after.state == WL_CONTROLLED_STEP_NATIVE_ERROR_CLEANUP_PENDING
         || after.state == WL_CONTROLLED_STEP_SNAPSHOT_RETRYABLE)))
         wl_session_gate_fatal();
-    wl_session_source_scope = scope->previous;
+    if (!delivered) wl_session_source_scope = scope->previous;
     if (delivered && observed_after !=
         WL_BACKEND_CONTROLLED_OBSERVATION_COMPLETED_OWNER_PENDING)
         wl_session_gate_fatal();
@@ -3601,6 +3670,7 @@ wl_session_completed_owner_source_return(wl_session_t *session,
     after.state = WL_CONTROLLED_STEP_PENDING;
     wl_session_completed_owner_pending_end(session, &after,
         delivered ? scope : NULL);
+    if (delivered) wl_session_source_scope = scope->previous;
     wl_session_completed_postcall = previous_postcall;
     return semantic_return ? EAGAIN : backend_result;
 }

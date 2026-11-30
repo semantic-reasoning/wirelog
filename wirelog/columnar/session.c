@@ -34764,6 +34764,8 @@ col_session_controlled_step_observe(const wl_session_t *session,
         const wl_columnar_session_completed_owner_t *c = &step->completed_owner;
         if (!selected_out || !wl_columnar_session_completed_valid(sess,
             step)) abort();
+        (void)wl_session_source_ready_after_delivery(session,
+            WL_EVALUATION_CONTROL_SOURCE_READY_COMPLETION_VALUE);
         bool ready = c->phase == WL_COLUMNAR_SESSION_COMPLETED_HANDOFF
             && c->ack_prepared && c->source_ready && c->invocation_accepted;
         *selected_out = (wl_backend_controlled_completion_t){
