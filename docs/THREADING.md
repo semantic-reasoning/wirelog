@@ -228,7 +228,7 @@ These exist so struct fields can be declared portably; the audit in
 
 Every `atomic_*` call site in `wirelog/` production sources. Counted
 mechanically by `scripts/ci/check-threading-doc.sh`; row count must
-match the script's count (currently **621**).
+match the script's count (currently **619**).
 
 Format: `file:function[#N]` | field | operation | order | justification.
 
@@ -667,7 +667,7 @@ concurrent alias removals cannot underflow the count.
 | `session.c:session_pool_rel_promote#3` | `src->storage_alias_borrows` | `atomic_store_explicit` | relaxed | Leave the closed pool tombstone with no child aliases |
 
 112 + 21 + 37 = **170 atomic call sites** in the summarized groups; the full
-symbol-anchored inventory below covers 621 sites.
+symbol-anchored inventory below covers 619 sites.
 
 The `#N` suffix counts all atomic sites in a symbol, regardless of operation;
 the first site remains unsuffixed. `scripts/ci/check-threading-doc.sh` uses
@@ -1666,18 +1666,25 @@ isolated test process.
 | `evaluation_control.c:wl_evaluation_control_release#2` | references | `atomic_fetch_add_explicit` | acquire | Last release acquires preceding release sequence before destruction |
 | `evaluation_control.c:wl_evaluation_control_reset` | cancelled | `atomic_exchange_explicit` | relaxed | Quiescent reset serialized with requests by atomic modification order |
 | `evaluation_control.c:wl_evaluation_control_request_cancel` | cancelled | `atomic_exchange_explicit` | relaxed | Sticky request, no payload or session lock dependency |
-| `evaluation_control.c:wl_evaluation_control_charge_locked` | cancelled | `atomic_fetch_add_explicit` | relaxed | Shared locked charge path polls using Interlocked-compatible atomic read; attempt-scoped callers validate identity before mutation |
+| `evaluation_control.c:WL_EVALUATION_CONTROL_SAMPLE_CANCEL` | `control->cancelled` | `atomic_fetch_add_explicit` | relaxed | Observe sticky cancellation in the locked charge, exact Original zero and fixed BANK observation paths |
 | `evaluation_control.c:wl_evaluation_control_next_identity` | next_evaluation_control_identity | `atomic_load_explicit` | relaxed | Read the next process-unique control identity before checked allocation |
 | `evaluation_control.c:wl_evaluation_control_next_identity#2` | next_evaluation_control_identity | `atomic_compare_exchange_weak_explicit` | relaxed/relaxed | Allocate one identity without reuse or wrap; retry with the observed next value |
 | `evaluation_control.c:wl_evaluation_control_test_seed_next_identity` | next_evaluation_control_identity | `atomic_store_explicit` | relaxed | Isolated test-only exhaustion setup after concurrent identity tests complete |
-| `evaluation_control.c:wl_evaluation_control_begin` | active_attempt_id | `atomic_exchange_explicit` | release | Publish identity after complete active initialization |
-| `evaluation_control.c:wl_evaluation_control_active_attempt_id` | active_attempt_id | `atomic_fetch_add_explicit` | acquire | Neutral MSVC Interlocked read preserves full unsigned identity |
-| `evaluation_control.c:wl_evaluation_control_active_attempt_id#2` | active_attempt_id | `atomic_load_explicit` | acquire | C11 observation of active identity without mutex or attempt pin |
+| `evaluation_control.c:WL_EVALUATION_CONTROL_PUBLISH_ACTIVE` | `control->active_attempt_id` | `atomic_exchange_explicit` | release | Publish the active generation after initialization under the controller mutex for begin and financier rebegin |
+| `evaluation_control.c:wl_evaluation_control_active_attempt_id` | active_attempt_id | `atomic_load_explicit` | acquire | C11 observation of active identity without mutex or attempt pin |
 | `evaluation_control.c:wl_evaluation_control_finish` | active_attempt_id | `atomic_exchange_explicit` | release | Clear identity after completion and before unlocking |
-| `evaluation_control.c:wl_evaluation_control_source_bank_rearm_phase` | references | `atomic_fetch_add_explicit` | acquire | Neutral MSVC read under BANK and controller mutexes; require the original private attached ref2 before sealed-class rearm |
-| `evaluation_control.c:wl_evaluation_control_source_bank_rearm_phase#2` | references | `atomic_load_explicit` | acquire | C11 counterpart of the same private ref2 check; no control or saved ID escapes the class |
-| `evaluation_control.c:wl_evaluation_control_begin_attempt` | active_attempt_id | `atomic_exchange_explicit` | release | Publish the actual new generation after initialization; copy its ID into the result before releasing the same controller mutex |
+| `evaluation_control.c:wl_evaluation_control_source_bank_rearm_phase_status` | references | `atomic_fetch_add_explicit` | acquire | Neutral MSVC read under BANK and controller mutexes; require the original private attached ref2 before sealed-class rearm |
+| `evaluation_control.c:wl_evaluation_control_source_bank_rearm_phase_status#2` | references | `atomic_load_explicit` | acquire | C11 counterpart of the same private ref2 check; no control or saved ID escapes the class |
+| `evaluation_control.c:wl_evaluation_control_finish_observe_original` | `grant->active_attempt_id` | `atomic_exchange_explicit` | release | Clear the private grant identity after publishing its completed report under its mutex |
 | `evaluation_control.c:wl_evaluation_control_finish_attempt` | active_attempt_id | `atomic_exchange_explicit` | release | Clear only the matching active generation after publishing all seven completed fields under the controller mutex; stale expectations never exchange it |
+
+MSVC uses exact-width Interlocked operations for the cancellation sample,
+active generation publication and identity read. The cancellation sample and
+identity read use `_InterlockedExchangeAdd64` with zero. Active publication
+and the private financier's cancellation reset use `_InterlockedExchange64`.
+The control verifies the alignment and width of both fields. A private grant
+can observe its Original while holding the grant mutex. The Original charge
+path acquires only its own mutex.
 
 See the [evaluation-control contract](SEMANTICS.md#evaluation-control-foundation-1819-engine-integration-pending)
 for prospective checkpoint coverage and the publication cutoff. The future
@@ -1805,7 +1812,7 @@ DONE. If a stop leaves the receipt holding a claim, its caller preserves that
 receipt and resumes with a fresh live maintenance attempt; it cannot abandon or
 reinitialize the receipt/token while the claim remains held.
 
-The complete current atomic-source inventory contains 621 call sites.
+The complete current atomic-source inventory contains 619 call sites.
 
 ### Caller-attempt-bound single mutation admission
 
@@ -2893,8 +2900,8 @@ performs those atomic operations.
 | `evaluation_control.c:wl_evaluation_control_lexical_finance_fresh_birth_try#5` | `control->active_attempt_id` | `atomic_init` | initialization | Claim one unique identity and initialize the actual first positive financial Source generation on a fresh unpublished allocation; no existing owner, report or cancellation is reset and pointer publication remains the caller synchronization contract |
 | `evaluation_control.c:wl_evaluation_control_lexical_finance_finish_owned` | `control->references` | `atomic_fetch_add_explicit` | relaxed | Under the controller mutex require the actual creation and attachment references before the saved-generation financial checkpoint; refusal preserves the owner and report |
 | `evaluation_control.c:wl_evaluation_control_lexical_finance_finish_owned#2` | `control->active_attempt_id` | `atomic_exchange_explicit` | release | Publish the actual completed financial generation after its final checkpoint and report; retain both references and attachment for a genuine rebegin or later disposal |
-| `evaluation_control.c:wl_evaluation_control_lexical_finance_retire_active_owned` | `control->references` | `atomic_fetch_add_explicit` | relaxed | Under the controller mutex require the actual exclusive unexposed creation and attachment pair before final financial completion and both physical releases |
-| `evaluation_control.c:wl_evaluation_control_lexical_finance_retire_active_owned#2` | `control->active_attempt_id` | `atomic_exchange_explicit` | release | Publish the saved generation's real completed report and inactive identity before clearing its owner and dropping the private pair; copied report survives physical free |
+| `evaluation_control.c:wl_evaluation_control_lexical_finance_retire_status` | `control->references` | `atomic_fetch_add_explicit` | relaxed | Under the controller mutex require the actual exclusive unexposed creation and attachment pair before final financial completion and both physical releases |
+| `evaluation_control.c:wl_evaluation_control_lexical_finance_retire_status#2` | `control->active_attempt_id` | `atomic_exchange_explicit` | release | Publish the saved generation's real completed report and inactive identity before clearing its owner and dropping the private pair; copied report survives physical free |
 | `evaluation_control.c:wl_evaluation_control_lexical_finance_prove_locked` | `control->references` | `atomic_fetch_add_explicit` | relaxed | Under the actual controller mutex verify exclusive two-reference ownership and saved active or completed generation; neutral reads grant no Native authority |
 | `evaluation_control.c:wl_evaluation_control_lexical_finance_prove_locked#2` | `control->active_attempt_id` | `atomic_fetch_add_explicit` | relaxed | Under the actual controller mutex verify exclusive two-reference ownership and saved active or completed generation; neutral reads grant no Native authority |
 | `evaluation_control.c:wl_evaluation_control_lexical_finance_close_checked` | `control->active_attempt_id` | `atomic_exchange_explicit` | release | Publish inactive identity only for the authenticated active financial generation after its genuine final checkpoint and completed report |
@@ -2949,10 +2956,9 @@ attempt counter; it does not inherit the sealed BANK class's rearm exception.
 
 | Source anchor | Object | Atomic operation | Ordering | Synchronization purpose |
 | --- | --- | --- | --- | --- |
-| `evaluation_control.c:wl_evaluation_control_private_financier_rebegin` | `control->active_attempt_id` | `atomic_load_explicit` | acquire | Require no actual active publication before renewing the exact owned completed financial generation |
-| `evaluation_control.c:wl_evaluation_control_private_financier_rebegin#2` | `control->references` | `atomic_load_explicit` | acquire | Require the actual private creation and attachment pair before any configure or cancellation reset |
-| `evaluation_control.c:wl_evaluation_control_private_financier_rebegin#3` | `control->cancelled` | `atomic_exchange_explicit` | relaxed | Clear sticky cancellation only after the exact owned inactive generation and private lifetime have been proved |
-| `evaluation_control.c:wl_evaluation_control_private_financier_rebegin#4` | `control->active_attempt_id` | `atomic_exchange_explicit` | release | Publish the genuine next monotone Normal attempt after fixed financial initialization under the same mutex |
+| `evaluation_control.c:wl_evaluation_control_private_financier_rebegin_mode` | `control->active_attempt_id` | `atomic_load_explicit` | acquire | Require no actual active publication before renewing the exact owned completed financial generation |
+| `evaluation_control.c:wl_evaluation_control_private_financier_rebegin_mode#2` | `control->references` | `atomic_load_explicit` | acquire | Require the actual private creation and attachment pair before any configure or cancellation reset |
+| `evaluation_control.c:wl_evaluation_control_private_financier_rebegin_mode#3` | `control->cancelled` | `atomic_exchange_explicit` | relaxed | Clear sticky cancellation only after the exact owned inactive generation and private lifetime have been proved |
 | `evaluation_control.c:wl_evaluation_control_private_financier_parked_owned` | `control->active_attempt_id` | `atomic_load_explicit` | acquire | Read-only proof that the exact owned completed financial generation has no active publication before callback-free adoption |
 | `evaluation_control.c:wl_evaluation_control_private_financier_parked_owned#2` | `control->references` | `atomic_load_explicit` | acquire | Require the actual creation and attachment pair without retaining, renewing or changing financial state |
 
@@ -3059,7 +3065,7 @@ checks in the zero-only conversion; the closed invariant is not Native authority
 
 | Source anchor | Object | Atomic operation | Ordering | Rationale |
 |---|---|---|---|---|
-| `evaluation_control.c:wl_evaluation_control_source_observation_zero_locked` | `control->cancelled` | `atomic_fetch_add_explicit` | relaxed | Observe the actual unloaned fixed family's sticky cancellation while BANK serializes all other state; MSVC uses exact-width InterlockedExchangeAdd64 |
+| `evaluation_control.c:wl_evaluation_control_source_metadata_park_locked` | `control->active_attempt_id` | `atomic_store_explicit` | release | Publish the next fixed BANK generation before its zero observation and stable context publication |
 | `evaluation_control.c:wl_evaluation_control_source_observation_open` | `control->references` | `atomic_load_explicit` | acquire | Prove the actual private creation/attachment pair before first0; MSVC uses exact-width InterlockedCompareExchange64 |
 | `evaluation_control.c:wl_evaluation_control_source_observation_open#2` | `control->active_attempt_id` | `atomic_store_explicit` | release | Publish the actual OP observation generation before its real first check; MSVC uses exact-width InterlockedExchange64 |
 | `evaluation_control.c:wl_evaluation_control_source_retained_lock` | `control->references` | `atomic_load_explicit` | acquire | Authenticate the birth-slot-owned BANK and its actual private creation/attachment pair before a retained financial transition; no controller or generation is loaned |
