@@ -2830,6 +2830,23 @@ wl_evaluation_control_source_bank_run_metadata_recipe(
     return rc ? rc : finished;
 }
 
+/* The unretained issued context owns a private active generation under BANK.
+ * OPEN clears accounting_error and the finite charge kernel keeps consumed
+ * within lane capacity. A preparation zero can only observe the stop. */
+static int
+wl_evaluation_control_source_metadata_charge_locked(
+    wl_evaluation_control_source_lane_state_t *lane, uint64_t work,
+    bool retained)
+{
+    if (retained) return wl_evaluation_control_source_bank_charge(lane, work);
+    if (!work) return wl_evaluation_control_source_observation_zero_locked(
+            lane);
+
+    int rc = wl_evaluation_control_charge_locked(lane->control, work);
+    if (!rc) lane->charged_total += work;
+    return rc;
+}
+
 /* continue_mode has authenticated an issued OP context under BANK. The
  * private controller established by enter_issued is never loaned. BANK
  * serializes report and lifetime operations, while cancellation is atomic. */
@@ -2913,8 +2930,8 @@ wl_evaluation_control_source_metadata_continue_mode(
         || (retained && !out)) {
         protocol = EINVAL; rc = EINVAL; goto settle;
     }
-    if (!rc) rc = wl_evaluation_control_source_bank_charge(lane,
-                policy->bootstrap_work);
+    if (!rc) rc = wl_evaluation_control_source_metadata_charge_locked(lane,
+                policy->bootstrap_work, retained);
     for (unsigned group = 0; !rc && group < 3; ++group) {
         lane->callback_active = true;
         wl_evaluation_control_locked_metadata_action = true;
@@ -2931,7 +2948,8 @@ wl_evaluation_control_source_metadata_continue_mode(
 #ifdef WL_SESSION_TEST_HOOKS
         wl_evaluation_control_source_metadata_test_cancel(lane, group + 2);
 #endif
-        rc = wl_evaluation_control_source_bank_charge(lane, 0);
+        rc = wl_evaluation_control_source_metadata_charge_locked(lane, 0,
+                retained);
     }
 #ifdef WL_SESSION_TEST_HOOKS
     if (!rc && wl_evaluation_control_test_source_lexical_cancel_before_action) {
@@ -2942,8 +2960,8 @@ wl_evaluation_control_source_metadata_continue_mode(
     if (!rc && (!prepared->action || !prepared->result_published)) {
         protocol = EINVAL; rc = EINVAL;
     }
-    if (!rc) rc = wl_evaluation_control_source_bank_charge(lane,
-                policy->current_work);
+    if (!rc) rc = wl_evaluation_control_source_metadata_charge_locked(lane,
+                policy->current_work, retained);
     if (!rc) {
         lane->callback_active = true;
         wl_evaluation_control_locked_metadata_action = true;
@@ -2958,7 +2976,8 @@ wl_evaluation_control_source_metadata_continue_mode(
         }
 #endif
         lane->callback_active = false;
-        rc = wl_evaluation_control_source_bank_charge(lane, policy->close_work);
+        rc = wl_evaluation_control_source_metadata_charge_locked(lane,
+                policy->close_work, retained);
 #ifdef WL_SESSION_TEST_HOOKS
         if (!retained && !rc
             && wl_evaluation_control_test_source_issued_cancel_before_finish) {

@@ -58,38 +58,37 @@ call interiors and the cancellation atomic RMW interior are opaque. A call to
 the atomic intrinsic costs one plus its argument and comparison fronts. The
 count uses production code with test hooks elided.
 
-The table anchors each accepted charge at the successful
-`control->consumed += work` store in `wl_evaluation_control_charge_locked`.
-The group 2 and finisher zeroes traverse the same successful store in the
-source counting model. The counts include evaluated operations through that
-store and exclude the subsequently executed return.
+Positive charges and the finisher zero are anchored at the accepted
+`control->consumed += work` store. An issued preparation zero is anchored
+at the successful cancellation RMW in
+`wl_evaluation_control_source_observation_zero_locked`. It runs on the
+same active BANK generation and makes no consumed store. A sticky stop
+returns before that RMW. An RMW that observes cancellation refuses the
+preparation zero. Neither refusal supplies the successful edge below.
 
-| Charge prefix | Reached source operations | Upper |
+| Locked charge kernel prefix | Reached source operations | Upper |
 | --- | --- | ---: |
-| `wl_evaluation_control_source_bank_charge` | Read control and id (3 each), work (1) and call (1) | 8 |
-| `wl_evaluation_control_charge_attempt` arguments | Two local reads, two negations, short-circuit decision and branch | 6 |
-| Acquire mutex | Caller address expression and call (4), wrapper null check (3), system address, call and result bind (5), result read, comparison, literals, selection and return (6) | 18 |
-| Saved attempt selection | Active member read (3), short-circuit decision (1), id read (3), expected id read (1), comparison (1), ternary decision (1), two kernel arguments and call (3) | 13 |
 | Kernel initialization and first guards | `rc` initialization (2), inactive check (5), accounting check (4), stop check (6) | 17 |
 | Kernel cancellation check | Address argument (3), zero and order arguments (2), intrinsic (1), comparison right operand, comparison and branch (3) | 9 |
 | Kernel finite-limit check | Left comparison (5), short-circuit decision (1), remaining calculation and right comparison (9), branch (1) | 16 |
 | Kernel overflow and store | Overflow predicate and branch (8), consumed address, load, work read, add and store (6) | 14 |
 
-These rows sum to **101**, capped at **112**. The finisher directly invokes
-the attempt helper with no BANK adapter and uses the same conservative
-ceiling. The same mutex expansion applies to `wl_mutex_lock` and
-`wl_mutex_unlock` in [POSIX](../../../wirelog/thread_posix.c) and
-[C11](../../../wirelog/thread_c11.c). The success suffix from the accepted
-store to its caller result has the kernel return (2), attempt result bind
-(1), expanded unlock (18), attempt return (2), BANK bind and successful
-guard (4), charged-total address, old value, work, add and store (6), BANK return (2) and
-caller result bind (1). The sum is **36**, capped at **48**.
+The kernel prefix sums to **56**, capped at **64**. On the unretained
+issued path, the caller adds one retained-mode argument (1). Inside the
+payment helper the two mode/work checks (5) and the direct kernel
+arguments and call (5) add **11** before the accepted store. The
+success suffix through the caller's result bind holds the kernel
+return (2), local bind (1), success branch (3), charged-total update
+(6), helper return (2) and caller bind (1). Its sum is **15**, capped at
+**16**. The issued preparation zero's success suffix through that same
+bind holds cancellation binding and guard (3), stop read and return (4),
+helper return (1) and caller bind (1). It also fits the 16-unit cap.
 
 | Connected interval | Actual continuation before the next charge prefix | Total upper with reserve |
 | --- | --- | ---: |
-| Group 2 zero → CURRENT 13 | Increment (4), loop return and termination test (8), action/result readiness guard (13), next-success guard (3), policy argument and call (5). Sum 33, cap 48. | 48 + 48 + 112 = **208** |
-| CURRENT 13 → CLOSE 6 | Success guard (3), two active flag stores (6), action and payload reads, indirect call and outcome store (11), consume body (17), three clear/called stores (11), policy argument and call (5). Sum 53, cap 64. | 48 + 64 + 112 = **224** |
-| CLOSE 6 → finisher zero | Settle transition (1), retained selection and issued finisher call (4), controller bind (4), owner/active/attempt guards (19), charge arguments and call (3). Sum 31, cap 32. The zero runs the 56-unit locked charge kernel from the table above under BANK exclusion. | 48 + 32 + 64 = **144** |
+| Group 2 zero → CURRENT 13 | Increment (4), loop return and termination test (8), action/result readiness guard (13), next-success guard (3), policy argument and call (5) and extra issued payment front (11). Sum 44, cap 48. | 16 + 48 + 64 = **128** |
+| CURRENT 13 → CLOSE 6 | Success guard (3), two active flag stores (6), action and payload reads, indirect call and outcome store (11), consume body (17), three clear/called stores (11), policy argument and call (5) and extra issued payment front (11). Sum 64. | 16 + 64 + 64 = **144** |
+| CLOSE 6 → finisher zero | Settle transition (1), retained selection and issued finisher call (4), controller bind (4), owner/active/attempt guards (19), charge arguments and call (3). Sum 31, cap 32. | 16 + 32 + 64 = **112** |
 
 The 17 in `wl_columnar_session_financier_action_consume` are payload
 binding (2), control read, short-circuit decision, report-valid read,
@@ -110,9 +109,8 @@ release credited here.
   payload evaluations (2), the two consume member reads (2), phase store
   and callback return (2), returned action result store (1), lock flag
   clear, action-called store and callback-active clear (3). Lower **13**.
-- From the CLOSE store to the finisher zero store, count the charge kernel
-  return, attempt result binding, unlock call, attempt return, BANK result
-  binding and successful charged-total store. Lower **6**.
+- From the CLOSE store to the finisher zero store, count the issued payment
+  suffix, including the actual charged-total update. Lower **15**.
 - Use lower 0 between group 2 zero and the CURRENT store.
 
 Let `P` be the combined incoming Source promise immediately after the
@@ -154,6 +152,20 @@ generation and latches cancellation before publishing the seven report
 fields and inactive ID. The retained path still uses the generic
 finisher. These facts bound the specific preceding edge in the table.
 
+Issued payments now run the same finite charge kernel under BANK exclusion.
+OPEN establishes an active saved generation with no accounting error.
+Successful payments keep the count within capacity and update the lane
+ledger once. Preparation zero therefore requires only the existing real
+stop observation. The retained path continues to use generic payments.
+The change removes the duplicate private-control lock pair from each
+issued positive payment. The BOOT store to group 0 RMW still exceeds
+256 in the healthy canonical MAIN path. A performed lower of **260**
+counts the BOOT return (15), loop and preparation adapter/dispatch
+fronts (49), binding proof subsets (136), resolver's post-bind checks
+(17), the loop's post-prepare stores (16), and the zero caller and
+helper through the RMW (27). OPEN, CLAIM and the remaining preparation
+intervals require separate bounds.
+
 The successful return still exceeds the interval quantum. Starting
 after the new finisher's accepted zero, a disjoint performed subset is
 **261** at the store clearing `metadata_offer.recipe` in RESULT_STORED.
@@ -175,13 +187,14 @@ recovery.
 
 | Stop | Settled BANK report | Action and continuation |
 | --- | ---: | --- |
+| After preparation group 0 | CANCELLED, consumed **10** | Exactly one preparation group completes. The action is omitted and the same phase is retried. |
 | Before consume at CURRENT | CANCELLED, consumed **10** | The consume action is omitted. The same phase is retried and applies once. |
 | After consume at CLOSE | CANCELLED, consumed **23** | The action has advanced to CLOSE_OBSERVED. Retry observes that phase and does not repeat consume. |
 | After accepted CLOSE, at final zero | CANCELLED, consumed **29** | Retry observes CLOSE_OBSERVED and preserves the once-applied consume. |
 
 The actual public EAGAIN retains the completion pin. The quiescent test
 reset captures and matches the stopped BANK report before allowing recovery.
-All three histories finish with one consume, the unchanged Original report,
+All four histories finish with one consume, the unchanged Original report,
 settled private reports, ACK and pin release, raw-matching rows and events,
 and zero governor reservations after teardown. The success recurrence above
 covers the healthy interval. Each refused interval needs its own expanded

@@ -50,7 +50,8 @@ event(const char *name, const int64_t *row, uint32_t width, int32_t sign,
 }
 
 typedef enum { BANK_HEALTHY, BANK_BEFORE_CONSUME,
-               BANK_AFTER_CONSUME, BANK_BEFORE_FINISH } bank_stop_t;
+               BANK_AFTER_CONSUME, BANK_BEFORE_FINISH,
+               BANK_AFTER_GROUP0 } bank_stop_t;
 
 typedef struct {
     wl_session_t *session;
@@ -78,8 +79,11 @@ issued(wl_session_t *session, wl_session_test_issued_metadata_t state)
     CHECK(trace && session == trace->session && !session->source_c1_admission
         && state.role == WL_SESSION_SOURCE_METADATA_MAIN
         && state.operation_identity && state.before_phase < 8
-        && !state.preparation_protocol && state.groups_completed == 3
-        && state.semantic_valid && !state.action_result);
+        && !state.preparation_protocol && !state.action_result);
+    bool stopped_in_preparation = state.financial_result
+        && trace->stop == BANK_AFTER_GROUP0;
+    CHECK(state.groups_completed == (stopped_in_preparation ? 1u : 3u)
+        && state.semantic_valid == !stopped_in_preparation);
     if (!trace->operation) trace->operation = state.operation_identity;
     CHECK(trace->operation == state.operation_identity);
     /* An issued BANK phase genuinely rearms its private lane as id 1. The
@@ -96,7 +100,8 @@ issued(wl_session_t *session, wl_session_test_issued_metadata_t state)
         CHECK(trace->armed && !trace->refused && consume
             && state.financial_result == WL_EVALUATION_CONTROL_CANCELLED
             && bank.stop_reason == WL_EVALUATION_CONTROL_CANCELLED);
-        bool applied = trace->stop != BANK_BEFORE_CONSUME;
+        bool applied = trace->stop == BANK_AFTER_CONSUME
+            || trace->stop == BANK_BEFORE_FINISH;
         uint64_t expected_work = trace->stop == BANK_BEFORE_FINISH ? 29u
             : applied ? 23u : 10u;
         CHECK(state.action_called == applied &&
@@ -224,13 +229,16 @@ terminal_finance(wl_col_session_t *session, bool maintenance,
         !trace->committed_original.result
         && !wl_evaluation_control_test_source_lexical_cancel_before_action
         && !wl_evaluation_control_test_source_lexical_cancel_after_action
-        && !wl_evaluation_control_test_source_issued_cancel_before_finish);
+        && !wl_evaluation_control_test_source_issued_cancel_before_finish
+        && !wl_evaluation_control_test_source_metadata_cancel_at);
     wl_evaluation_control_test_source_lexical_cancel_before_action =
         trace->stop == BANK_BEFORE_CONSUME;
     wl_evaluation_control_test_source_lexical_cancel_after_action =
         trace->stop == BANK_AFTER_CONSUME;
     wl_evaluation_control_test_source_issued_cancel_before_finish =
         trace->stop == BANK_BEFORE_FINISH;
+    if (trace->stop == BANK_AFTER_GROUP0)
+        wl_evaluation_control_test_source_metadata_cancel_at = 2;
     trace->armed = true;
 }
 
@@ -243,6 +251,7 @@ reset_bank(trace_t *trace, int public_result)
         && !wl_evaluation_control_test_source_lexical_cancel_before_action
         && !wl_evaluation_control_test_source_lexical_cancel_after_action
         && !wl_evaluation_control_test_source_issued_cancel_before_finish
+        && !wl_evaluation_control_test_source_metadata_cancel_at
         && !wl_session_test_completed_pin_view(trace->session, &pin)
         && pin.selected && !pin.active_operations
         && pin.completed_attempt_id == trace->committed_original.attempt_id
@@ -357,7 +366,7 @@ run(unsigned heads, bool observed, bank_stop_t stop)
         29 * (trace.called - trace.refused) + trace.cancelled_work
         && trace.begun && trace.consume_actions == 1
         && trace.phase_count[WL_COLUMNAR_SESSION_FINANCE_CLOSE_CONSUME] ==
-        (stop == BANK_BEFORE_CONSUME ? 2u : 1u)
+        (stop == BANK_BEFORE_CONSUME || stop == BANK_AFTER_GROUP0 ? 2u : 1u)
         && trace.phase_count[WL_COLUMNAR_SESSION_FINANCE_CLOSE_OBSERVED] ==
         (unsigned)(stop == BANK_AFTER_CONSUME || stop == BANK_BEFORE_FINISH)
         && trace.phase_count[WL_COLUMNAR_SESSION_FINANCE_CLOSE_FINISH]
@@ -416,7 +425,7 @@ main(int argc, char *argv[])
     unsigned observed = (unsigned)strtoul(argv[2], NULL, 10);
     unsigned stop = argc == 4 ? (unsigned)strtoul(argv[3], NULL, 10) : 0;
     CHECK((heads == 1 || heads == 2) && observed <= 1 &&
-        stop <= BANK_BEFORE_FINISH);
+        stop <= BANK_AFTER_GROUP0);
     run(heads, observed != 0, (bank_stop_t)stop);
     return 0;
 }
