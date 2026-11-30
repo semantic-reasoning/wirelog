@@ -2846,7 +2846,10 @@ wl_session_source_step_metadata_execute_issued(wl_session_source_scope_t *scope)
             .preparation_protocol = result->preparation_protocol,
             .action_result = result->outcome.action_result,
             .action_called = result->outcome.action_called,
-            .semantic_valid = result->semantic_valid
+            .semantic_valid = result->semantic_valid,
+            .main_tuple_prepared = canonical &&
+                prepared.source.groups_completed >= 2
+                && prepared.tuple_route == WL_SESSION_SOURCE_TUPLE_MAIN
         };
         wl_session_test_issued_metadata(scope->session, sample);
     }

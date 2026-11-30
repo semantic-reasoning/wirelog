@@ -74,6 +74,7 @@ typedef struct {
     unsigned role_count[WL_SESSION_SOURCE_METADATA_ROLE_COUNT];
     unsigned phase_count[8];
     unsigned begun, advanced, reports, called;
+    unsigned main_tuple_finishes, main_tuple_reports;
     uint64_t terminal_id, terminal_identity;
     unsigned terminal_actions, terminal_reports, reserve_reports;
     bank_stop_t stop;
@@ -119,6 +120,15 @@ issued(wl_session_t *session, wl_session_test_issued_metadata_t state)
         groups = 2;
     CHECK(state.groups_completed == groups
         && state.semantic_valid == (groups == 3));
+    if (state.main_tuple_prepared) {
+        CHECK(state.action_called
+            && (state.before_phase == WL_COLUMNAR_SESSION_FINANCE_CLOSE_FINISH
+            || state.before_phase == WL_COLUMNAR_SESSION_FINANCE_CLOSE_REPORT));
+        trace->main_tuple_finishes +=
+            state.before_phase == WL_COLUMNAR_SESSION_FINANCE_CLOSE_FINISH;
+        trace->main_tuple_reports +=
+            state.before_phase == WL_COLUMNAR_SESSION_FINANCE_CLOSE_REPORT;
+    }
     if (!trace->operation) trace->operation = state.operation_identity;
     CHECK(trace->operation == state.operation_identity);
     /* An issued BANK phase genuinely rearms its private lane as id 1. The
@@ -422,6 +432,8 @@ run(unsigned heads, bool observed, bank_stop_t stop)
         && trace.source_work ==
         29 * (trace.called - trace.refused) + trace.cancelled_work
         && trace.begun && trace.consume_actions == 1
+        && trace.main_tuple_finishes
+        && trace.main_tuple_finishes == trace.main_tuple_reports
         && trace.phase_count[WL_COLUMNAR_SESSION_FINANCE_CLOSE_CONSUME] ==
         (stop == BANK_BEFORE_CONSUME || stop == BANK_AFTER_GROUP0
         || stop == BANK_AFTER_BINDING ||
