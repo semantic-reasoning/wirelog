@@ -22356,56 +22356,116 @@ wl_columnar_session_metadata_action_publish(
 }
 
 static int
+wl_columnar_session_metadata_presentation_auth(
+    const wl_session_source_metadata_recipe_t *r,
+    wl_columnar_controlled_step_t *step, wl_col_session_t *sess, unsigned *bit)
+{
+    if ((unsigned)r->role >= WL_SESSION_SOURCE_METADATA_ROLE_COUNT
+        || sess->controlled_step != step || !*r->busy
+        || !wl_columnar_session_metadata_bound_pair(r, r->result))
+        return EINVAL;
+    *bit = wl_columnar_session_presentation_receipt(r->role);
+    return 0;
+}
+
+static int
+wl_columnar_session_metadata_presentation_prepare(
+    const wl_session_source_metadata_recipe_t *r,
+    const wl_columnar_controlled_step_t *step, unsigned bit, unsigned *mask)
+{
+    unsigned before = step->metadata_presentation_mask;
+    const wl_session_source_metadata_recipe_t *offered =
+        step->metadata_offer.recipe;
+    if (!r->result->scheduled || r->result->ready || (before & bit)
+        || (offered && offered != r)
+        || ((before & WL_COLUMNAR_SESSION_PRESENTATION_OFFER) != 0)
+        != (offered != NULL)) return EINVAL;
+    *mask = (before | bit) & ~WL_COLUMNAR_SESSION_PRESENTATION_OFFER;
+    return 0;
+}
+
+static void
+wl_columnar_session_metadata_result_publish(
+    const wl_session_source_metadata_recipe_t *r, unsigned mask)
+{
+    wl_columnar_controlled_step_t *step = (void *)r->root;
+    step->metadata_presentation_mask = mask;
+    step->metadata_offer.recipe = NULL;
+    /* The validated role's receipt bit is distinct from OFFER. */
+    r->session->source_financial_head = step;
+}
+
+static int
 wl_columnar_session_metadata_resolve(
     const wl_session_source_metadata_recipe_t *r, unsigned group,
     wl_session_source_metadata_preparation_t *prepared)
 {
     /* Issued CLAIM holds the Session reservation and busy slot through both
      * packets. The receipt is local and no user callback runs between them. */
-    if (group == WL_SESSION_SOURCE_METADATA_BINDING_PROVE) {
+    switch (group) {
+    case WL_SESSION_SOURCE_METADATA_BINDING_PROVE: {
         int rc = wl_columnar_session_metadata_binding_prove(r, prepared);
         if (!rc) prepared->binding_recipe = r;
         return rc;
     }
-    if (group == WL_SESSION_SOURCE_METADATA_BINDING_RESUME) {
+    case WL_SESSION_SOURCE_METADATA_BINDING_RESUME: {
         if (!prepared || prepared->binding_recipe != r) return EINVAL;
         prepared->binding_recipe = NULL;
         return wl_columnar_session_metadata_binding_ready(r);
     }
-    if (group == WL_SESSION_SOURCE_METADATA_TUPLE_ROUTE) {
+    case WL_SESSION_SOURCE_METADATA_TUPLE_ROUTE: {
         if (!prepared) return EINVAL;
         prepared->terminal_tuple_pending = false;
         int rc = wl_columnar_session_metadata_tuple_route(r, prepared, true);
         if (!rc) prepared->tuple_recipe = r;
         return rc;
     }
-    if (group == WL_SESSION_SOURCE_METADATA_TUPLE_ORIGIN)
+    case WL_SESSION_SOURCE_METADATA_TUPLE_ORIGIN:
         return wl_columnar_session_metadata_tuple_origin(r, prepared);
-    if (group == WL_SESSION_SOURCE_METADATA_TUPLE_SELECT)
+    case WL_SESSION_SOURCE_METADATA_TUPLE_SELECT:
         return wl_columnar_session_metadata_tuple_select(r, prepared);
-    if (group == WL_SESSION_SOURCE_METADATA_TUPLE_VALIDATE)
+    case WL_SESSION_SOURCE_METADATA_TUPLE_VALIDATE:
         return wl_columnar_session_metadata_tuple_validate_terminal(r,
                    prepared);
-    if (group == WL_SESSION_SOURCE_METADATA_TUPLE_RESUME)
+    case WL_SESSION_SOURCE_METADATA_TUPLE_RESUME:
         return wl_columnar_session_metadata_tuple_resume(r, prepared);
-    if (group == WL_SESSION_SOURCE_METADATA_ACTION_SELECT)
+    case WL_SESSION_SOURCE_METADATA_ACTION_SELECT:
         return wl_columnar_session_metadata_action_select(r, prepared);
-    if (group == WL_SESSION_SOURCE_METADATA_ACTION_RESUME)
+    case WL_SESSION_SOURCE_METADATA_ACTION_RESUME:
         return wl_columnar_session_metadata_action_publish(r, prepared);
-    if (group == WL_SESSION_SOURCE_METADATA_CLAIM)
+    case WL_SESSION_SOURCE_METADATA_RESULT_AUTH: {
+        if (!prepared) return EINVAL;
+        int rc = wl_columnar_session_metadata_presentation_auth(r,
+                (void *)r->root, COL_SESSION(r->session),
+                &prepared->presentation_mask);
+        if (!rc) prepared->presentation_recipe = r;
+        return rc;
+    }
+    case WL_SESSION_SOURCE_METADATA_RESULT_PREPARE: {
+        if (!prepared || prepared->presentation_recipe != r) return EINVAL;
+        int rc = wl_columnar_session_metadata_presentation_prepare(r, r->root,
+                prepared->presentation_mask, &prepared->presentation_mask);
+        if (!rc) prepared->publish_presentation =
+                wl_columnar_session_metadata_result_publish;
+        return rc;
+    }
+    case WL_SESSION_SOURCE_METADATA_CLAIM:
         return prepared ? wl_columnar_session_metadata_select_mode(r, true,
                    prepared->financial_record, false) : EINVAL;
-    if (group == WL_SESSION_SOURCE_METADATA_OFFER_PROVE)
+    case WL_SESSION_SOURCE_METADATA_OFFER_PROVE:
         return prepared ? wl_columnar_session_metadata_select_mode(r, true,
                    prepared->financial_record, true) : EINVAL;
-    if (group == WL_SESSION_SOURCE_METADATA_SELECT)
+    case WL_SESSION_SOURCE_METADATA_SELECT:
         return wl_columnar_session_metadata_select(r);
-    if (group == WL_SESSION_SOURCE_METADATA_TAKE)
+    case WL_SESSION_SOURCE_METADATA_TAKE:
         return wl_columnar_session_metadata_take(r);
-    if (group == 0) {
+    case 0: {
         int rc = wl_columnar_session_metadata_binding_prove(r, prepared);
         if (rc) return rc;
         return wl_columnar_session_metadata_binding_ready(r);
+    }
+    default:
+        break;
     }
     wl_columnar_controlled_step_t *step = (void *)r->root;
     wl_col_session_t *sess = COL_SESSION(r->session);
@@ -22418,11 +22478,10 @@ wl_columnar_session_metadata_resolve(
     if (group == WL_SESSION_SOURCE_METADATA_RESULT_STORED
         || group == WL_SESSION_SOURCE_METADATA_OBSERVATION_STOP
         || group == WL_SESSION_SOURCE_METADATA_PRESENTATION_TAKEN) {
-        if ((unsigned)r->role >= WL_SESSION_SOURCE_METADATA_ROLE_COUNT
-            || sess->controlled_step != step || !*r->busy
-            || !wl_columnar_session_metadata_bound_pair(r, r->result))
-            return EINVAL;
-        unsigned bit = wl_columnar_session_presentation_receipt(r->role);
+        unsigned bit;
+        int rc = wl_columnar_session_metadata_presentation_auth(r, step, sess,
+                &bit);
+        if (rc) return rc;
         if (group == WL_SESSION_SOURCE_METADATA_PRESENTATION_TAKEN) {
             if (!(step->metadata_presentation_mask & bit) || r->result->ready
                 || r->result->scheduled || r->result->semantic_valid
@@ -22436,22 +22495,16 @@ wl_columnar_session_metadata_resolve(
 #endif
             return 0;
         }
-        if (!r->result->scheduled || r->result->ready
-            || (step->metadata_presentation_mask & bit)
-            || (step->metadata_offer.recipe && step->metadata_offer.recipe != r)
-            || ((step->metadata_presentation_mask &
-            WL_COLUMNAR_SESSION_PRESENTATION_OFFER) != 0)
-            != (step->metadata_offer.recipe != NULL)) return EINVAL;
+        unsigned mask;
+        rc = wl_columnar_session_metadata_presentation_prepare(r, step, bit,
+                &mask);
+        if (rc) return rc;
         if (group == WL_SESSION_SOURCE_METADATA_OBSERVATION_STOP
             && (r->result->semantic_valid || r->result->outcome.action_called
             || !r->result->financial_result ||
             *r->phase != r->result->before_phase))
             return EINVAL;
-        step->metadata_presentation_mask |= bit;
-        step->metadata_presentation_mask &=
-            ~WL_COLUMNAR_SESSION_PRESENTATION_OFFER;
-        step->metadata_offer.recipe = NULL;
-        wl_columnar_session_presentation_publish(sess, step);
+        wl_columnar_session_metadata_result_publish(r, mask);
         return 0;
     }
 #ifdef WL_SESSION_TEST_HOOKS

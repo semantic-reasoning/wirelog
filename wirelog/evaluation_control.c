@@ -2856,13 +2856,14 @@ wl_evaluation_control_source_bank_finish_issued_metadata_locked(
 {
     wl_evaluation_control_t *control = lane->control;
     if (control->owner != lane || !control->active
-        || control->attempt_id != lane->id) abort();
+        || control->attempt_id != lane->id
+        || control->attempt_limit != WL_EVALUATION_CONTROL_SOURCE_PHASE_CAPACITY
+        || control->consumed != lane->charged_total
+        || control->consumed > control->attempt_limit
+        || control->accounting_error) abort();
 
     /* Keep the last real observation, including a sticky prior refusal. */
-    int finished = wl_evaluation_control_charge_locked(control, 0);
-    if (control->attempt_limit != WL_EVALUATION_CONTROL_SOURCE_PHASE_CAPACITY
-        || control->consumed != lane->charged_total || control->accounting_error
-        || finished != (int)control->stop) abort();
+    int finished = wl_evaluation_control_source_observation_zero_locked(lane);
     control->completed = (wl_evaluation_control_report_t){
         .attempt_id = control->attempt_id,
         .limit = control->attempt_limit,
@@ -2925,6 +2926,7 @@ wl_evaluation_control_source_metadata_continue_mode(
         wl_evaluation_control_source_bank_unlock(bank); return EBUSY;
     }
     int protocol = 0;
+    bool prepare_result = false;
     if (prepared) {
         prepared->entry.begun = true;
         prepared->entry.checkpoint_result = 0; /* Actual prior OPEN. */
@@ -2946,6 +2948,7 @@ wl_evaluation_control_source_metadata_continue_mode(
         || (retained && !out)) {
         protocol = EINVAL; rc = EINVAL; goto settle;
     }
+    prepare_result = split_preparation;
     if (!rc) rc = wl_evaluation_control_source_metadata_charge_locked(lane,
                 policy->bootstrap_work, retained);
     if (!rc && split_preparation) {
@@ -3054,6 +3057,28 @@ wl_evaluation_control_source_metadata_continue_mode(
 #endif
     }
 settle:;
+    if (prepare_result) {
+        int stop = wl_evaluation_control_source_observation_zero_locked(lane);
+        if (!rc) rc = stop;
+        if (!wl_evaluation_control_source_metadata_prepare_locked(lane, prepare,
+            recipe, WL_EVALUATION_CONTROL_SOURCE_METADATA_RESULT_AUTH_PACKET,
+            prepared)) {
+#ifdef WL_SESSION_TEST_HOOKS
+            wl_evaluation_control_source_metadata_test_cancel(lane,
+                WL_EVALUATION_CONTROL_TEST_SOURCE_AFTER_ISSUED_RESULT_AUTH);
+#endif
+            stop = wl_evaluation_control_source_observation_zero_locked(lane);
+            if (!rc) rc = stop;
+            (void)wl_evaluation_control_source_metadata_prepare_locked(lane,
+                prepare, recipe,
+                WL_EVALUATION_CONTROL_SOURCE_METADATA_RESULT_PREPARE_PACKET,
+                prepared);
+#ifdef WL_SESSION_TEST_HOOKS
+            wl_evaluation_control_source_metadata_test_cancel(lane,
+                WL_EVALUATION_CONTROL_TEST_SOURCE_AFTER_ISSUED_RESULT_PREPARE);
+#endif
+        }
+    }
     int finished =
         retained ? wl_evaluation_control_source_bank_finish_phase(lane)
         : wl_evaluation_control_source_bank_finish_issued_metadata_locked(lane);

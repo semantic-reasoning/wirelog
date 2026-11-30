@@ -54,7 +54,14 @@ typedef enum { BANK_HEALTHY, BANK_BEFORE_CONSUME,
                BANK_AFTER_GROUP0, BANK_AFTER_BINDING,
                BANK_AFTER_TUPLE_ROUTE, BANK_AFTER_TUPLE_ORIGIN,
                BANK_AFTER_TUPLE_SELECT, BANK_AFTER_TUPLE_VALIDATE,
-               BANK_AFTER_ACTION_SELECT } bank_stop_t;
+               BANK_AFTER_ACTION_SELECT, BANK_AFTER_RESULT_AUTH,
+               BANK_AFTER_RESULT_PREPARE } bank_stop_t;
+
+static bool
+stops_after_close(bank_stop_t stop)
+{
+    return stop == BANK_BEFORE_FINISH || stop >= BANK_AFTER_RESULT_AUTH;
+}
 
 typedef struct {
     wl_session_t *session;
@@ -106,13 +113,17 @@ issued(wl_session_t *session, wl_session_test_issued_metadata_t state)
         && !bank.execution_status && !bank.cleanup_status);
     bool consume = state.before_phase ==
         WL_COLUMNAR_SESSION_FINANCE_CLOSE_CONSUME;
+    if (consume) {
+        wl_session_t *slot = session;
+        CHECK(wl_session_try_destroy(&slot) == EBUSY && slot == session);
+    }
     if (state.financial_result) {
         CHECK(trace->armed && !trace->refused && consume
             && state.financial_result == WL_EVALUATION_CONTROL_CANCELLED
             && bank.stop_reason == WL_EVALUATION_CONTROL_CANCELLED);
         bool applied = trace->stop == BANK_AFTER_CONSUME
-            || trace->stop == BANK_BEFORE_FINISH;
-        uint64_t expected_work = trace->stop == BANK_BEFORE_FINISH ? 29u
+            || stops_after_close(trace->stop);
+        uint64_t expected_work = stops_after_close(trace->stop) ? 29u
             : applied ? 23u : 10u;
         CHECK(state.action_called == applied &&
             bank.consumed == expected_work);
@@ -260,6 +271,10 @@ terminal_finance(wl_col_session_t *session, bool maintenance,
     if (trace->stop == BANK_AFTER_ACTION_SELECT)
         wl_evaluation_control_test_source_metadata_cancel_at =
             WL_EVALUATION_CONTROL_TEST_SOURCE_AFTER_ISSUED_ACTION_SELECTION;
+    if (trace->stop >= BANK_AFTER_RESULT_AUTH)
+        wl_evaluation_control_test_source_metadata_cancel_at =
+            WL_EVALUATION_CONTROL_TEST_SOURCE_AFTER_ISSUED_RESULT_AUTH
+            + (unsigned)trace->stop - BANK_AFTER_RESULT_AUTH;
     trace->armed = true;
 }
 
@@ -389,9 +404,10 @@ run(unsigned heads, bool observed, bank_stop_t stop)
         && trace.phase_count[WL_COLUMNAR_SESSION_FINANCE_CLOSE_CONSUME] ==
         (stop == BANK_BEFORE_CONSUME || stop == BANK_AFTER_GROUP0
         || stop == BANK_AFTER_BINDING ||
-        stop >= BANK_AFTER_TUPLE_ROUTE ? 2u : 1u)
+        (stop >= BANK_AFTER_TUPLE_ROUTE && stop <= BANK_AFTER_ACTION_SELECT)
+        ? 2u : 1u)
         && trace.phase_count[WL_COLUMNAR_SESSION_FINANCE_CLOSE_OBSERVED] ==
-        (unsigned)(stop == BANK_AFTER_CONSUME || stop == BANK_BEFORE_FINISH)
+        (unsigned)(stop == BANK_AFTER_CONSUME || stops_after_close(stop))
         && trace.phase_count[WL_COLUMNAR_SESSION_FINANCE_CLOSE_FINISH]
         == trace.phase_count[WL_COLUMNAR_SESSION_FINANCE_CLOSE_REPORT]
         && !trace.main_id && trace.begun == trace.advanced
@@ -448,7 +464,7 @@ main(int argc, char *argv[])
     unsigned observed = (unsigned)strtoul(argv[2], NULL, 10);
     unsigned stop = argc == 4 ? (unsigned)strtoul(argv[3], NULL, 10) : 0;
     CHECK((heads == 1 || heads == 2) && observed <= 1 &&
-        stop <= BANK_AFTER_ACTION_SELECT);
+        stop <= BANK_AFTER_RESULT_PREPARE);
     run(heads, observed != 0, (bank_stop_t)stop);
     return 0;
 }

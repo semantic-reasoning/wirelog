@@ -100,7 +100,9 @@ enum {
     WL_SESSION_SOURCE_METADATA_TUPLE_VALIDATE,
     WL_SESSION_SOURCE_METADATA_TUPLE_RESUME,
     WL_SESSION_SOURCE_METADATA_ACTION_SELECT,
-    WL_SESSION_SOURCE_METADATA_ACTION_RESUME
+    WL_SESSION_SOURCE_METADATA_ACTION_RESUME,
+    WL_SESSION_SOURCE_METADATA_RESULT_AUTH,
+    WL_SESSION_SOURCE_METADATA_RESULT_PREPARE
 };
 typedef struct {
     uint64_t operation_id;
@@ -108,6 +110,8 @@ typedef struct {
     bool check_owner;
     wl_session_source_metadata_kind_t kind;
 } wl_session_source_metadata_terminal_selection_t;
+typedef void (*wl_session_source_metadata_publish_fn)(
+    const wl_session_source_metadata_recipe_t *, unsigned);
 /* Automatic synchronous preparation, Core prefix first. Dynamic tuple
  * fields are written by group1 before group2 reads them; not zero-filled or
  * retained as a token. No controller/BANK/context/id loan is stored here. */
@@ -120,6 +124,9 @@ typedef struct wl_session_source_metadata_preparation {
     wl_session_source_metadata_terminal_selection_t terminal_selection;
     const wl_session_source_metadata_recipe_t *action_recipe;
     wl_evaluation_control_source_action_fn selected_action;
+    const wl_session_source_metadata_recipe_t *presentation_recipe;
+    unsigned presentation_mask;
+    wl_session_source_metadata_publish_fn publish_presentation;
     const void *owner;
     uint64_t operation_id, operation_identity;
     wl_session_source_metadata_kind_t kind;
