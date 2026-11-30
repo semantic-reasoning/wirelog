@@ -487,6 +487,30 @@ financier entry returns through the ordinary TAKE refusal path, leaving
 the terminal phase, completed pin and ready receipt unchanged. All four
 STRING configurations exercise this stop with actual consumption 10.
 
+The selected completed terminal FINISH and retained REPORT deliveries
+can leave the actual adopted observation active after ACK. The old
+FINISH path to Core's completion capture had a performed lower of
+**286**. The subset includes the post-ACK settlement and return (88)
+and separately reached completion guards (198). The four configurations
+reach completed CLEANUP with the same owner before and after delivery.
+FINISH advances to a pending REPORT offer. A retained REPORT advances
+the financier to REBEGIN.
+
+The typed proof selects this continuation under BANK for the completed
+terminal route. It checks the actual ready output, live invocation and
+financial phase, then delivers the same receipt once. A stop at the
+existing post-ACK observation still settles immediately. A successful
+observation keeps the controller active through receipt application,
+the financier's scalar continuation and backend return. Only the
+future offer descriptor may be published before Core settles. No new
+payment or BANK phase is made in this tail.
+
+A later stop records the actual payment of 10 and preserves the
+already copied phase. All four STRING configurations exercise each of
+the new post-ACK boundaries on FINISH and check that the old receipt
+stays consumed and the next REPORT remains pending. The public
+completion capture and the following OPEN need separate bounds.
+
 Dispatch observes the adopted generation at the invocation, relevant
 MAIN or terminal branch, and the matching receipt. The read-only TAKE
 proof holds the actual BANK and uses that same generation between

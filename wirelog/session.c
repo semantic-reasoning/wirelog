@@ -160,7 +160,8 @@ typedef struct wl_session_source_scope {
         WL_SESSION_READY_REFUSAL_NONE,
         WL_SESSION_READY_REFUSAL_TAKE,
         WL_SESSION_READY_REFUSAL_BEFORE_BACKEND_WORK,
-    } observation_refusal;
+        WL_SESSION_READY_DELIVERED,
+    } observation_state;
     bool observation_open;
     int observation_stop;
 } wl_session_source_scope_t;
@@ -210,7 +211,7 @@ wl_session_source_scope_initialize(wl_session_source_scope_t *scope,
     scope->snapshot_observation = NULL;
     scope->observation_open = false;
     scope->observation_stop = 0;
-    scope->observation_refusal = WL_SESSION_READY_REFUSAL_NONE;
+    scope->observation_state = WL_SESSION_READY_REFUSAL_NONE;
 }
 
 /* Call only after the requested Session/current-Scope association is proved.
@@ -275,7 +276,7 @@ wl_session_source_ready_progress_at(wl_session_t *session,
         || !scope->observation_open || session->source_c1_admission
         || !scope->observation_recipe) return 0;
     if (!wl_session_source_ready_cut(scope, cut)) return 0;
-    scope->observation_refusal =
+    scope->observation_state =
         (cut == WL_EVALUATION_CONTROL_SOURCE_READY_PROGRESS
         || cut == WL_EVALUATION_CONTROL_SOURCE_READY_FINANCIER_ENTRY) ?
         WL_SESSION_READY_REFUSAL_TAKE :
@@ -311,7 +312,7 @@ wl_session_source_ready_validate(wl_session_t *session,
     if (!stopped) return rc;
     scope->observation_open = false;
     scope->observation_stop = stopped;
-    scope->observation_refusal = WL_SESSION_READY_REFUSAL_TAKE;
+    scope->observation_state = WL_SESSION_READY_REFUSAL_TAKE;
     return rc ? rc : ECANCELED;
 }
 
@@ -321,10 +322,20 @@ wl_session_source_ready_unstarted(wl_session_t *session, int result)
     wl_session_source_scope_t *scope = wl_session_source_scope;
     if (result == ECANCELED && scope && scope->session == session
         && scope->observation_stop
-        && scope->observation_refusal == WL_SESSION_READY_REFUSAL_TAKE)
-        scope->observation_refusal =
+        && scope->observation_state == WL_SESSION_READY_REFUSAL_TAKE)
+        scope->observation_state =
             WL_SESSION_READY_REFUSAL_BEFORE_BACKEND_WORK;
     return result;
+}
+
+void
+wl_session_source_ready_after_delivery(wl_session_t *session,
+    wl_evaluation_control_source_ready_cut_t cut)
+{
+    wl_session_source_scope_t *scope = wl_session_source_scope;
+    if (scope && scope->session == session && scope->observation_open
+        && scope->observation_state == WL_SESSION_READY_DELIVERED)
+        (void)wl_session_source_ready_cut(scope, cut);
 }
 
 bool
@@ -454,6 +465,7 @@ wl_session_source_step_metadata_ready_proof(void *opaque)
     wl_session_source_metadata_preparation_t *prepared = &take->prepared;
     const wl_session_source_metadata_recipe_t *recipe =
         prepared->presentation_recipe;
+    prepared->continue_after_ack = false;
     int rc = recipe->resolve(recipe, WL_SESSION_SOURCE_METADATA_TAKE_OBSERVED,
             prepared);
     if (!rc && !prepared->ack_presentation) wl_session_gate_fatal();
@@ -474,7 +486,7 @@ wl_session_source_step_metadata_deliver(
     result->semantic_valid = false;
 }
 
-static void
+static bool
 wl_session_source_step_metadata_ready_deliver(void *opaque)
 {
     wl_session_source_ready_receipt_t *take = opaque;
@@ -484,6 +496,7 @@ wl_session_source_step_metadata_ready_deliver(void *opaque)
     wl_session_source_step_metadata_deliver(recipe->result, take->out,
         take->before_phase);
     prepared->ack_presentation(recipe, prepared->presentation_mask);
+    return prepared->continue_after_ack;
 }
 
 int
@@ -509,7 +522,7 @@ wl_session_source_step_metadata_take_recipe(wl_session_t *session,
         && !session->source_c1_admission && scope->observation_recipe == recipe;
     if (observed_take && wl_session_source_ready_cut(scope,
         WL_EVALUATION_CONTROL_SOURCE_READY_SETUP)) {
-        scope->observation_refusal = WL_SESSION_READY_REFUSAL_TAKE;
+        scope->observation_state = WL_SESSION_READY_REFUSAL_TAKE;
         return -ECANCELED;
     }
     if (!recipe || recipe->identity != recipe || !recipe->result
@@ -519,7 +532,7 @@ wl_session_source_step_metadata_take_recipe(wl_session_t *session,
     if (!result->scheduled && !result->ready) return 0;
     if (observed_take && wl_session_source_ready_cut(scope,
         WL_EVALUATION_CONTROL_SOURCE_READY_SETUP)) {
-        scope->observation_refusal = WL_SESSION_READY_REFUSAL_TAKE;
+        scope->observation_state = WL_SESSION_READY_REFUSAL_TAKE;
         return -ECANCELED;
     }
     if (!scope || !session || scope->session != session
@@ -531,7 +544,7 @@ wl_session_source_step_metadata_take_recipe(wl_session_t *session,
         int stopped = wl_session_source_ready_cut(scope,
                 WL_EVALUATION_CONTROL_SOURCE_READY_BEFORE_TAKE);
         if (stopped) {
-            scope->observation_refusal = WL_SESSION_READY_REFUSAL_TAKE;
+            scope->observation_state = WL_SESSION_READY_REFUSAL_TAKE;
             return -ECANCELED;
         }
     }
@@ -545,11 +558,18 @@ wl_session_source_step_metadata_take_recipe(wl_session_t *session,
             &scope->observation_context,
             wl_session_source_step_metadata_ready_proof,
             wl_session_source_step_metadata_ready_deliver, &take);
-        if (scope->observation_context.identity) wl_session_gate_fatal();
+        if (scope->observation_context.identity) {
+            if (rc ||
+                !take.prepared.continue_after_ack) wl_session_gate_fatal();
+            scope->observation_state = WL_SESSION_READY_DELIVERED;
+            (void)wl_session_source_ready_cut(scope,
+                WL_EVALUATION_CONTROL_SOURCE_READY_AFTER_TAKE);
+            return 1;
+        }
         scope->observation_open = false;
         if (rc < 0) {
             scope->observation_stop = rc;
-            scope->observation_refusal = WL_SESSION_READY_REFUSAL_TAKE;
+            scope->observation_state = WL_SESSION_READY_REFUSAL_TAKE;
             return -ECANCELED;
         }
         return rc ? -rc : 1;
@@ -4334,7 +4354,7 @@ wl_session_step(wl_session_t *session)
         dispatched = true;
         rc = session->backend->session_step(session);
     }
-    if (controlled && rc == ECANCELED && scope.observation_refusal ==
+    if (controlled && rc == ECANCELED && scope.observation_state ==
         WL_SESSION_READY_REFUSAL_BEFORE_BACKEND_WORK)
         return wl_session_source_unstarted_end(&scope, EAGAIN);
     if (controlled &&
@@ -4351,6 +4371,9 @@ wl_session_step(wl_session_t *session)
         return wl_session_source_step_metadata_execute(session, &scope, rc);
     }
     if (controlled && !session->source_c1_admission && scope.observation_open) {
+        if (scope.observation_state == WL_SESSION_READY_DELIVERED)
+            (void)wl_session_source_ready_cut(&scope,
+                WL_EVALUATION_CONTROL_SOURCE_READY_BACKEND_RETURN);
         (void)wl_session_source_observation_end(&scope);
         if (scope.observation_open) wl_session_gate_fatal();
     }
@@ -4358,7 +4381,7 @@ wl_session_step(wl_session_t *session)
      * interpreting this refusal as a request to defer fresh metadata. */
     if (controlled && rc == ECANCELED && scope.observation_stop
         && scope.observation_recipe
-        && scope.observation_refusal == WL_SESSION_READY_REFUSAL_TAKE)
+        && scope.observation_state == WL_SESSION_READY_REFUSAL_TAKE)
         rc = EAGAIN;
     if (controlled && !dispatched && scope.admission
         && session->source_c1_admission)
@@ -4417,7 +4440,7 @@ wl_session_step(wl_session_t *session)
         bool observation_pending = scope.observation_stop
             && ((capture_scoped && rc == scope.observation_stop)
             || (scope.observation_recipe
-            && scope.observation_refusal == WL_SESSION_READY_REFUSAL_TAKE
+            && scope.observation_state == WL_SESSION_READY_REFUSAL_TAKE
             && rc == EAGAIN))
             && state == WL_CONTROLLED_STEP_PENDING;
         if (observation_pending) rc = EAGAIN;

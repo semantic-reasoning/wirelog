@@ -73,7 +73,9 @@ typedef enum { BANK_HEALTHY, BANK_BEFORE_CONSUME,
                BANK_TAKE_BACKEND_BODY, BANK_TAKE_DISPOSE_FRONTIER,
                BANK_TAKE_DISPOSE_BOOTSTRAP,
                BANK_TAKE_DISPOSE_TERMINAL,
-               BANK_TAKE_FINANCIER_ENTRY } bank_stop_t;
+               BANK_TAKE_FINANCIER_ENTRY, BANK_AFTER_TAKE_APPLY,
+               BANK_AFTER_TAKE_FINANCIER, BANK_AFTER_TAKE_TERMINAL,
+               BANK_AFTER_TAKE_BACKEND } bank_stop_t;
 
 static bool
 stops_in_claim(bank_stop_t stop)
@@ -99,11 +101,17 @@ stops_before_completed_take(bank_stop_t stop)
 }
 
 static bool
+stops_after_delivery(bank_stop_t stop)
+{
+    return stop >= BANK_AFTER_TAKE_APPLY && stop <= BANK_AFTER_TAKE_BACKEND;
+}
+
+static bool
 stops_in_take(bank_stop_t stop)
 {
     return (stop >= BANK_TAKE_BEFORE_CHARGE && stop <= BANK_TAKE_AFTER_ACK)
            || stop == BANK_TAKE_BEFORE_BACKEND ||
-           stops_before_completed_take(stop);
+           stops_before_completed_take(stop) || stops_after_delivery(stop);
 }
 
 typedef enum {
@@ -527,6 +535,14 @@ take_cancel_point(bank_stop_t stop)
             WL_EVALUATION_CONTROL_TEST_SOURCE_READY_VALIDATION_DISPOSE_TERMINAL;
     case BANK_TAKE_FINANCIER_ENTRY:
         return WL_EVALUATION_CONTROL_TEST_SOURCE_READY_FINANCIER_ENTRY;
+    case BANK_AFTER_TAKE_APPLY:
+        return WL_EVALUATION_CONTROL_TEST_SOURCE_READY_AFTER_TAKE;
+    case BANK_AFTER_TAKE_FINANCIER:
+        return WL_EVALUATION_CONTROL_TEST_SOURCE_READY_FINANCIER_RETURN;
+    case BANK_AFTER_TAKE_TERMINAL:
+        return WL_EVALUATION_CONTROL_TEST_SOURCE_READY_TERMINAL_RETURN;
+    case BANK_AFTER_TAKE_BACKEND:
+        return WL_EVALUATION_CONTROL_TEST_SOURCE_READY_BACKEND_RETURN;
     default:
         return 2 + (unsigned)stop - BANK_TAKE_BEFORE_CHARGE;
     }
@@ -539,9 +555,17 @@ arm_take_stop(trace_t *trace, const wl_backend_financial_offer_t *offer)
         || !offer->result_recipe) return false;
     const wl_session_source_metadata_recipe_t *recipe = offer->result_recipe;
     const wl_session_source_metadata_result_t *result = recipe->result;
+    bool delivered = stops_after_delivery(trace->stop);
+    unsigned before = delivered ? WL_COLUMNAR_SESSION_FINANCE_CLOSE_FINISH :
+        WL_COLUMNAR_SESSION_FINANCE_CLOSE_CONSUME;
     if (recipe->role != WL_SESSION_SOURCE_METADATA_MAIN || !result->ready
-        || result->before_phase != WL_COLUMNAR_SESSION_FINANCE_CLOSE_CONSUME)
+        || result->before_phase != before)
         return false;
+    if (delivered) {
+        wl_session_test_completed_pin_t pin;
+        CHECK(!wl_session_test_completed_pin_view(trace->session, &pin));
+        if (!pin.selected) return false;
+    }
     CHECK(!result->financial_result && result->outcome.action_called
         && !wl_evaluation_control_test_source_observation_cancel_at
         && !wl_evaluation_control_active_attempt_id(trace->original)
@@ -636,7 +660,8 @@ drain(wl_session_t *session)
         const wl_session_source_metadata_recipe_t *receipt =
             take_stop ? offer->result_recipe : NULL;
         bool check_completed_pin = take_stop &&
-            stops_before_completed_take(current->stop);
+            (stops_before_completed_take(current->stop)
+            || stops_after_delivery(current->stop));
         wl_session_test_completed_pin_t before;
         unsigned pending_phase = 0;
         if (check_completed_pin) {
@@ -662,7 +687,14 @@ drain(wl_session_t *session)
         if (take_stop) {
             wl_evaluation_control_report_t *report = &current->cancelled_bank;
             CHECK(!wl_evaluation_control_test_source_observation_cancel_at);
-            if (current->stop == BANK_TAKE_AFTER_ACK)
+            if (stops_after_delivery(current->stop))
+                CHECK(session->source_financial_head == offer
+                    && offer->result_recipe != receipt &&
+                    offer->recipe == receipt
+                    && !receipt->result->ready && !receipt->result->scheduled
+                    && *receipt->phase ==
+                    WL_COLUMNAR_SESSION_FINANCE_CLOSE_REPORT);
+            else if (current->stop == BANK_TAKE_AFTER_ACK)
                 CHECK(offer->result_recipe != receipt
                     && !receipt->result->ready && !receipt->result->scheduled);
             else CHECK(session->source_financial_head == offer
@@ -926,7 +958,7 @@ main(int argc, char *argv[])
     unsigned observed = (unsigned)strtoul(argv[2], NULL, 10);
     unsigned stop = argc == 4 ? (unsigned)strtoul(argv[3], NULL, 10) : 0;
     CHECK((heads == 1 || heads == 2) && observed <= 1 &&
-        stop <= BANK_TAKE_FINANCIER_ENTRY);
+        stop <= BANK_AFTER_TAKE_BACKEND);
     run(heads, observed != 0, (bank_stop_t)stop);
     return 0;
 }

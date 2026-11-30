@@ -143,6 +143,7 @@ typedef struct wl_session_source_metadata_preparation {
     wl_session_source_metadata_publish_fn publish_presentation;
     wl_session_source_metadata_ack_fn ack_presentation;
     bool presentation_staged;
+    bool continue_after_ack;
     const void *owner;
     uint64_t operation_id, operation_identity;
     wl_session_source_metadata_kind_t kind;
@@ -265,6 +266,8 @@ int wl_session_source_ready_backend_progress(wl_session_t *,
 int wl_session_source_ready_validate(wl_session_t *,
     wl_evaluation_control_source_ready_validate_fn, void *);
 int wl_session_source_ready_unstarted(wl_session_t *, int);
+void wl_session_source_ready_after_delivery(wl_session_t *,
+    wl_evaluation_control_source_ready_cut_t);
 int wl_session_source_ready_proof_cut(
     const wl_session_source_metadata_recipe_t *);
 

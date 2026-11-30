@@ -909,9 +909,10 @@ typedef struct {
     wl_evaluation_control_source_context_t *owned;
     wl_evaluation_control_source_context_t *other;
     unsigned deliveries;
+    bool continue_observation;
 } ready_proof_test_t;
 
-static void
+static bool
 ready_proof_test_deliver(void *opaque)
 {
     ready_proof_test_t *proof = opaque;
@@ -919,6 +920,7 @@ ready_proof_test_deliver(void *opaque)
         && wl_evaluation_control_source_observation_ready_proof_cut(
             proof->owned) == EINVAL);
     ++proof->deliveries;
+    return proof->continue_observation;
 }
 
 static int
@@ -960,11 +962,22 @@ ready_proof_contexts(wl_evaluation_control_source_bank_t *bank)
         && !owned.identity && foreign.identity && proof.deliveries == 1);
     wl_evaluation_control_test_source_observation_cancel_at =
         WL_EVALUATION_CONTROL_TEST_SOURCE_READY_AFTER_ACK;
-    proof = (ready_proof_test_t){.owned = &foreign, .other = &owned};
+    proof = (ready_proof_test_t){
+        .owned = &foreign, .other = &owned, .continue_observation = true
+    };
     CHECK(!wl_evaluation_control_source_observation_ready_prove(&foreign,
         ready_proof_test_run, ready_proof_test_deliver, &proof)
         && !foreign.identity && proof.deliveries == 1
         && !wl_evaluation_control_test_source_observation_cancel_at);
+    proof = (ready_proof_test_t){
+        .owned = &owned, .other = &foreign, .continue_observation = true
+    };
+    CHECK(!wl_evaluation_control_source_metadata_enter_issued(bank, &owned)
+        && !wl_evaluation_control_source_observation_adopt_issued(&owned)
+        && !wl_evaluation_control_source_observation_ready_prove(&owned,
+        ready_proof_test_run, ready_proof_test_deliver, &proof)
+        && owned.identity == &owned && proof.deliveries == 1
+        && !wl_evaluation_control_source_observation_end(&owned));
     wl_evaluation_control_report_t report;
     CHECK(!wl_evaluation_control_test_source_early_report(bank,
         WL_EVALUATION_CONTROL_SOURCE_OPERATION, &report)

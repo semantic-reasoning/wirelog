@@ -22613,6 +22613,29 @@ wl_columnar_session_metadata_take_observed(
         || step->metadata_offer.result_recipe != r) return EINVAL;
     prepared->presentation_mask = step->metadata_presentation_mask & ~bit;
     prepared->ack_presentation = wl_columnar_session_metadata_ack_publish;
+    wl_columnar_session_observed_origin_t *origin = &step->observed_origin;
+    const wl_columnar_session_financier_t *funding = &origin->terminal_funding;
+    const wl_columnar_session_completed_owner_t *owner = &step->completed_owner;
+    if (r == &funding->recipe
+        && owner->phase == WL_COLUMNAR_SESSION_COMPLETED_CLEANUP) {
+        rc = wl_session_source_ready_proof_cut(r);
+        if (rc) return rc;
+        const wl_session_source_metadata_result_t *result = r->result;
+        prepared->continue_after_ack = owner->backend_active
+            && owner->invocation_accepted && !owner->ack_prepared
+            && origin->terminal_route == WL_COLUMNAR_SESSION_TERMINAL_COMPLETED
+            && origin->terminal_phase != WL_COLUMNAR_SESSION_TERMINAL_HANDOFF
+            && origin->terminal_busy && funding->retained
+            && !wl_columnar_session_close_live(step)
+            && step->main_action.identity != &step->main_action
+            && !result->financial_result && result->outcome.action_called
+            && !result->outcome.action_result
+            && ((result->before_phase ==
+            WL_COLUMNAR_SESSION_FINANCE_CLOSE_FINISH
+            && funding->phase == WL_COLUMNAR_SESSION_FINANCE_CLOSE_REPORT)
+            || (result->before_phase == WL_COLUMNAR_SESSION_FINANCE_CLOSE_REPORT
+            && funding->phase == WL_COLUMNAR_SESSION_FINANCE_CLOSE_OBSERVED));
+    }
     return 0;
 }
 
@@ -22917,6 +22940,8 @@ wl_columnar_session_financier_settle(wl_col_session_t *sess,
     if (preparation_protocol) return preparation_protocol;
     if (outer && phase.action_result) return phase.action_result;
     if (!taken && phase.financial_result) return phase.financial_result;
+    wl_session_source_ready_after_delivery(&sess->base,
+        WL_EVALUATION_CONTROL_SOURCE_READY_FINANCIER_RETURN);
     return phase.financial_result || !phase.action_called || phase.action_result
            || f->phase !=
            WL_COLUMNAR_SESSION_FINANCE_CLOSE_OBSERVED ? EAGAIN : 0;
@@ -26100,6 +26125,8 @@ wl_columnar_session_terminal_finance_continue(wl_col_session_t *sess,
                 WL_COLUMNAR_SESSION_TERMINAL_BEGIN_FAILURE ?
                 WL_EVALUATION_CONTROL_WORK_LIMIT : EBUSY);
         o->terminal_busy = false;
+        wl_session_source_ready_after_delivery(&sess->base,
+            WL_EVALUATION_CONTROL_SOURCE_READY_TERMINAL_RETURN);
         return EAGAIN;
     }
     if (o->terminal_phase == WL_COLUMNAR_SESSION_TERMINAL_MAINTENANCE) {

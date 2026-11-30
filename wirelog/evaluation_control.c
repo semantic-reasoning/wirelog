@@ -3098,6 +3098,14 @@ wl_evaluation_control_source_observation_ready_cut(
             WL_EVALUATION_CONTROL_TEST_SOURCE_READY_BACKEND_BODY :
             cut == WL_EVALUATION_CONTROL_SOURCE_READY_FINANCIER_ENTRY ?
             WL_EVALUATION_CONTROL_TEST_SOURCE_READY_FINANCIER_ENTRY :
+            cut == WL_EVALUATION_CONTROL_SOURCE_READY_AFTER_TAKE ?
+            WL_EVALUATION_CONTROL_TEST_SOURCE_READY_AFTER_TAKE :
+            cut == WL_EVALUATION_CONTROL_SOURCE_READY_FINANCIER_RETURN ?
+            WL_EVALUATION_CONTROL_TEST_SOURCE_READY_FINANCIER_RETURN :
+            cut == WL_EVALUATION_CONTROL_SOURCE_READY_TERMINAL_RETURN ?
+            WL_EVALUATION_CONTROL_TEST_SOURCE_READY_TERMINAL_RETURN :
+            cut == WL_EVALUATION_CONTROL_SOURCE_READY_BACKEND_RETURN ?
+            WL_EVALUATION_CONTROL_TEST_SOURCE_READY_BACKEND_RETURN :
             cut == WL_EVALUATION_CONTROL_SOURCE_READY_PROGRESS ? 6 : 4);
 #endif
     rc = wl_evaluation_control_source_observation_zero_locked(lane);
@@ -3148,6 +3156,7 @@ wl_evaluation_control_source_observation_ready_prove(
         wl_evaluation_control_source_bank_unlock(bank); return EINVAL;
     }
     rc = wl_evaluation_control_source_observation_zero_locked(lane);
+    bool continued = false;
     if (!rc) {
         const struct wl_evaluation_control_source_ready_proof proof = {
             context, lane
@@ -3163,18 +3172,20 @@ wl_evaluation_control_source_observation_ready_prove(
         int stopped =
             wl_evaluation_control_source_observation_zero_locked(lane);
         if (!rc && !stopped) {
-            deliver(receipt);
+            continued = deliver(receipt);
 #ifdef WL_SESSION_TEST_HOOKS
             wl_evaluation_control_source_observation_test_cancel(lane,
                 WL_EVALUATION_CONTROL_TEST_SOURCE_READY_AFTER_ACK);
 #endif
-            (void)wl_evaluation_control_source_observation_zero_locked(lane);
+            if (wl_evaluation_control_source_observation_zero_locked(lane))
+                continued = false;
         }
         wl_evaluation_control_locked_metadata_action = false;
         lane->callback_active = false;
         if (!rc) rc = stopped;
     }
-    wl_evaluation_control_source_observation_settle_locked(lane, context);
+    if (!continued)
+        wl_evaluation_control_source_observation_settle_locked(lane, context);
     wl_evaluation_control_source_bank_unlock(bank);
     return rc;
 }
