@@ -3074,7 +3074,8 @@ wl_evaluation_control_source_observation_ready_proof_cut(
         wl_evaluation_control_source_ready_proof;
     if (!proof || proof->context != context) return EINVAL;
 #ifdef WL_SESSION_TEST_HOOKS
-    wl_evaluation_control_source_observation_test_cancel(proof->lane, 7);
+    wl_evaluation_control_source_observation_test_cancel(proof->lane,
+        WL_EVALUATION_CONTROL_TEST_SOURCE_READY_PROOF);
 #endif
     return wl_evaluation_control_source_observation_zero_locked(proof->lane);
 }

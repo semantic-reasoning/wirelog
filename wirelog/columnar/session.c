@@ -22159,6 +22159,20 @@ wl_columnar_session_metadata_take(
             if (o->identity != o ||
                 o->operation_identity != step->operation_identity)
                 return EINVAL;
+            if (observed) {
+#ifdef WL_SESSION_TEST_HOOKS
+                if (wl_evaluation_control_test_source_observation_cancel_at ==
+                    WL_EVALUATION_CONTROL_TEST_SOURCE_READY_TERMINAL_ORIGIN
+                    && r->role == WL_SESSION_SOURCE_METADATA_MAIN
+                    && result->kind ==
+                    WL_SESSION_SOURCE_METADATA_FINANCIER_COMPLETED
+                    && !result->operation_id && step->complete)
+                    wl_evaluation_control_test_source_observation_cancel_at =
+                        WL_EVALUATION_CONTROL_TEST_SOURCE_READY_PROOF;
+#endif
+                rc = wl_session_source_ready_proof_cut(r);
+                if (rc) return rc;
+            }
             f = r->role == WL_SESSION_SOURCE_METADATA_MAIN ?
                 &o->terminal_funding : &o->terminal_maintenance;
             owner = o; identity = o->operation_identity;
