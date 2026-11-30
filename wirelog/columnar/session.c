@@ -32088,6 +32088,60 @@ wl_columnar_session_completed_valid(const wl_col_session_t *sess,
     return wl_columnar_session_completed_validate(NULL, &validation) == 0;
 }
 
+typedef struct {
+    wl_col_session_t *session;
+    wl_columnar_controlled_step_t *step;
+    bool terminal_finance;
+} wl_columnar_session_completed_disposal_t;
+
+/* Prove the read-only choices that lead to terminal finance. An earlier
+ * eligible dispatcher keeps its normal priority in observed_dispose. */
+static int
+wl_columnar_session_completed_disposal_validate(
+    wl_evaluation_control_source_context_t *context, void *data)
+{
+    if (!context) return 0;
+    wl_columnar_session_completed_disposal_t *disposal = data;
+    wl_col_session_t *sess = disposal->session;
+    wl_columnar_controlled_step_t *step = disposal->step;
+    const wl_columnar_session_main_action_t *main = &step->main_action;
+    if (main->identity == main || main->phase != WL_COLUMNAR_SESSION_MAIN_INERT
+        || wl_columnar_session_frontier_pending(step)) return 0;
+    int rc = wl_evaluation_control_source_observation_ready_validation_cut(
+        context,
+        WL_EVALUATION_CONTROL_SOURCE_READY_VALIDATION_DISPOSE_FRONTIER);
+    if (rc) return rc;
+    if (wl_columnar_session_step_reset_pending(sess)
+        || wl_columnar_session_bootstrap_finance_pending(sess, step)) return 0;
+    rc = wl_evaluation_control_source_observation_ready_validation_cut(
+        context,
+        WL_EVALUATION_CONTROL_SOURCE_READY_VALIDATION_DISPOSE_BOOTSTRAP);
+    if (rc) return rc;
+    if (!wl_columnar_session_retirement_native_equal(step)
+        || !wl_columnar_session_terminal_pending(step)
+        || !wl_columnar_session_terminal_financial_pending(step)) return 0;
+    rc = wl_evaluation_control_source_observation_ready_validation_cut(
+        context,
+        WL_EVALUATION_CONTROL_SOURCE_READY_VALIDATION_DISPOSE_TERMINAL);
+    if (rc) return rc;
+    rc = wl_columnar_session_terminal_birth_guard(sess, step);
+    disposal->terminal_finance = rc == 0;
+    return rc;
+}
+
+static int
+wl_columnar_session_completed_dispose(wl_col_session_t *sess,
+    wl_columnar_controlled_step_t *step)
+{
+    wl_columnar_session_completed_disposal_t disposal = {sess, step, false};
+    int rc = wl_session_source_ready_validate(&sess->base,
+            wl_columnar_session_completed_disposal_validate, &disposal);
+    if (rc) return rc;
+    if (disposal.terminal_finance)
+        return wl_columnar_session_terminal_finance_continue(sess, step);
+    return wl_columnar_session_observed_dispose(sess, step);
+}
+
 static int
 wl_columnar_session_completed_drive(wl_col_session_t *sess,
     wl_columnar_controlled_step_t *step)
@@ -32095,7 +32149,7 @@ wl_columnar_session_completed_drive(wl_col_session_t *sess,
     wl_columnar_session_completed_validation_t validation = {sess, step};
     int valid = wl_session_source_ready_validate(&sess->base,
             wl_columnar_session_completed_validate, &validation);
-    if (valid) return valid;
+    if (valid) return wl_session_source_ready_unstarted(&sess->base, valid);
     wl_columnar_session_completed_owner_t *c = &step->completed_owner;
     if (!wl_columnar_session_actor_current(c->actor)) return EBUSY;
     c->invocation_accepted = true;
@@ -32106,7 +32160,7 @@ wl_columnar_session_completed_drive(wl_col_session_t *sess,
         || !c->local_reset_completed || !c->finance_consumed) return EINVAL;
     int observed = wl_session_source_ready_progress(&sess->base);
     if (observed) return observed;
-    int rc = wl_columnar_session_observed_dispose(sess, step);
+    int rc = wl_columnar_session_completed_dispose(sess, step);
     if (rc) return rc;
     wl_columnar_session_observed_origin_t *o = &step->observed_origin;
     if (o->terminal_phase != WL_COLUMNAR_SESSION_TERMINAL_HANDOFF

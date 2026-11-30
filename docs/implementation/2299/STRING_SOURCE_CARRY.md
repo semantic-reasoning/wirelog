@@ -448,6 +448,37 @@ completion pin pending for retry. The surrounding invocation clears its
 temporary backend marker on return. The four STRING configurations
 exercise cancellation before the body and at each new packet boundary.
 
+The selected healthy completed CLEANUP path reaches these observations
+with C1 disabled and no reset or prepared acknowledgement.
+
+| Interval | Expanded reached work | Upper |
+| --- | --- | ---: |
+| Invocation second RMW → body RMW | Prior scoped return (57), unselected C1 checkpoint (38), scoped body observation (153). | **248** |
+| Body RMW → validation entry RMW | Prior scoped return (57), body dispatch and validator call (42), Session scope front (40), BANK authentication and observation (116). | **255** |
+| Validation entry RMW → envelope RMW | Entry return, proof setup and callback (31), callback binds and initial guards (52), envelope predicates and observation (82). | **165** |
+| Envelope RMW → state RMW | Observation return (11), Original and published-state checks (67), next observation (36). | **114** |
+| State RMW → origin RMW | Observation return (11), no prepared ACK (4), origin and actor checks (58), next observation (36). | **109** |
+| Origin RMW → validation exit RMW | Observation return (11), transaction checks (38) or terminal checks (29), clear the temporary proof and flags (9), final zero (18). | **76** |
+| Validation exit RMW → cleanup progress RMW | BANK and Session return (50), result and owner bind (7), current actor and acceptance (18), phase and cleanup checks (26), scoped observation (153). | **254** |
+
+The former path from completed cleanup progress to terminal financier
+progress had a performed lower of **269**. It includes a subset of MAIN
+dispatch (12), both reached bootstrap eligibility checks and their
+dispatcher (111), the terminal birth proof (70), and the surrounding
+observation subsets (7 and 69). The four fixtures select the completed
+terminal route with a pending financier and no selected MAIN, frontier
+or bootstrap dispatcher. They include both live and freed transaction
+states.
+
+The admitted completed caller now checks those read-only dispatch
+conditions under the same adopted BANK with an observation after each
+group. It checks the actual terminal birth proof before releasing BANK
+and invokes the existing terminal financier only on that selection.
+When an earlier dispatcher is eligible, the original disposal path
+keeps priority. It acquires no selection from this proof. The injected
+stops after the frontier, bootstrap and terminal selection checks retain
+the same pin, financial phase and pending receipt with actual payment 10.
+
 Dispatch observes the adopted generation at the invocation, relevant
 MAIN or terminal branch, and the matching receipt. The read-only TAKE
 proof holds the actual BANK and uses that same generation between

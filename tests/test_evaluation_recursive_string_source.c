@@ -70,7 +70,9 @@ typedef enum { BANK_HEALTHY, BANK_BEFORE_CONSUME,
                BANK_TAKE_BACKEND_COMPLETED, BANK_TAKE_VALIDATION_ENVELOPE,
                BANK_TAKE_VALIDATION_STATE,
                BANK_TAKE_VALIDATION_ORIGIN,
-               BANK_TAKE_BACKEND_BODY } bank_stop_t;
+               BANK_TAKE_BACKEND_BODY, BANK_TAKE_DISPOSE_FRONTIER,
+               BANK_TAKE_DISPOSE_BOOTSTRAP,
+               BANK_TAKE_DISPOSE_TERMINAL } bank_stop_t;
 
 static bool
 stops_in_claim(bank_stop_t stop)
@@ -89,10 +91,10 @@ stops_after_close(bank_stop_t stop)
 }
 
 static bool
-stops_before_backend_work(bank_stop_t stop)
+stops_before_completed_take(bank_stop_t stop)
 {
     return stop >= BANK_TAKE_BACKEND_ENTRY &&
-           stop <= BANK_TAKE_BACKEND_BODY;
+           stop <= BANK_TAKE_DISPOSE_TERMINAL;
 }
 
 static bool
@@ -100,7 +102,7 @@ stops_in_take(bank_stop_t stop)
 {
     return (stop >= BANK_TAKE_BEFORE_CHARGE && stop <= BANK_TAKE_AFTER_ACK)
            || stop == BANK_TAKE_BEFORE_BACKEND ||
-           stops_before_backend_work(stop);
+           stops_before_completed_take(stop);
 }
 
 typedef enum {
@@ -513,6 +515,15 @@ take_cancel_point(bank_stop_t stop)
         return WL_EVALUATION_CONTROL_TEST_SOURCE_READY_VALIDATION_ORIGIN;
     case BANK_TAKE_BACKEND_BODY:
         return WL_EVALUATION_CONTROL_TEST_SOURCE_READY_BACKEND_BODY;
+    case BANK_TAKE_DISPOSE_FRONTIER:
+        return
+            WL_EVALUATION_CONTROL_TEST_SOURCE_READY_VALIDATION_DISPOSE_FRONTIER;
+    case BANK_TAKE_DISPOSE_BOOTSTRAP:
+        return
+            WL_EVALUATION_CONTROL_TEST_SOURCE_READY_VALIDATION_DISPOSE_BOOTSTRAP;
+    case BANK_TAKE_DISPOSE_TERMINAL:
+        return
+            WL_EVALUATION_CONTROL_TEST_SOURCE_READY_VALIDATION_DISPOSE_TERMINAL;
     default:
         return 2 + (unsigned)stop - BANK_TAKE_BEFORE_CHARGE;
     }
@@ -621,21 +632,25 @@ drain(wl_session_t *session)
         }
         const wl_session_source_metadata_recipe_t *receipt =
             take_stop ? offer->result_recipe : NULL;
-        bool early_backend_stop = take_stop &&
-            stops_before_backend_work(current->stop);
+        bool check_completed_pin = take_stop &&
+            stops_before_completed_take(current->stop);
         wl_session_test_completed_pin_t before;
-        if (early_backend_stop)
+        unsigned pending_phase = 0;
+        if (check_completed_pin) {
             CHECK(!wl_session_test_completed_pin_view(session, &before)
                 && before.selected && !before.active_operations);
+            pending_phase = *receipt->phase;
+        }
         rc = wl_session_step(session);
-        if (early_backend_stop) {
+        if (check_completed_pin) {
             wl_session_test_completed_pin_t after;
             CHECK(!wl_session_test_completed_pin_view(session, &after)
                 && after.selected && !after.active_operations
                 && after.ticket == before.ticket
                 && after.operation_identity == before.operation_identity
                 && after.completed_attempt_id == before.completed_attempt_id
-                && after.result == before.result);
+                && after.result == before.result
+                && *receipt->phase == pending_phase);
         }
         if (cycle_take) check_native_cycle_take(current, cycle_take, rc);
         if (check_replay)
@@ -908,7 +923,7 @@ main(int argc, char *argv[])
     unsigned observed = (unsigned)strtoul(argv[2], NULL, 10);
     unsigned stop = argc == 4 ? (unsigned)strtoul(argv[3], NULL, 10) : 0;
     CHECK((heads == 1 || heads == 2) && observed <= 1 &&
-        stop <= BANK_TAKE_BACKEND_BODY);
+        stop <= BANK_TAKE_DISPOSE_TERMINAL);
     run(heads, observed != 0, (bank_stop_t)stop);
     return 0;
 }
