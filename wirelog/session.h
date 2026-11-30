@@ -260,7 +260,7 @@ typedef wl_session_source_snapshot_checkpoint_result_t
 wl_session_source_step_checkpoint_result_t
 wl_session_source_step_checkpoint(wl_session_t *);
 int wl_session_source_ready_progress(wl_session_t *);
-int wl_session_source_ready_backend_entry(wl_session_t *,
+int wl_session_source_ready_backend_progress(wl_session_t *,
     wl_evaluation_control_source_ready_cut_t);
 int wl_session_source_ready_validate(wl_session_t *,
     wl_evaluation_control_source_ready_validate_fn, void *);

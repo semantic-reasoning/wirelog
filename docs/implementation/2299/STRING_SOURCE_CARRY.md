@@ -479,6 +479,14 @@ keeps priority. It acquires no selection from this proof. The injected
 stops after the frontier, bootstrap and terminal selection checks retain
 the same pin, financial phase and pending receipt with actual payment 10.
 
+The terminal financier observes a ready ordinary receipt before preparing
+its local outcome and retains its observation before TAKE. The early
+observation requires the actual ready receipt and an absent outer-source
+result. The outer-source route retains its precedence. A stop at
+financier entry returns through the ordinary TAKE refusal path, leaving
+the terminal phase, completed pin and ready receipt unchanged. All four
+STRING configurations exercise this stop with actual consumption 10.
+
 Dispatch observes the adopted generation at the invocation, relevant
 MAIN or terminal branch, and the matching receipt. The read-only TAKE
 proof holds the actual BANK and uses that same generation between
