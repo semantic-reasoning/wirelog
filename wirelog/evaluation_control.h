@@ -511,6 +511,7 @@ typedef enum {
     WL_EVALUATION_CONTROL_SOURCE_READY_BACKEND_ENTRY,
     WL_EVALUATION_CONTROL_SOURCE_READY_BACKEND_COMPLETED,
     WL_EVALUATION_CONTROL_SOURCE_READY_BACKEND_OWNER,
+    WL_EVALUATION_CONTROL_SOURCE_READY_BACKEND_BODY,
     WL_EVALUATION_CONTROL_SOURCE_READY_PROGRESS,
     WL_EVALUATION_CONTROL_SOURCE_READY_BEFORE_TAKE
 } wl_evaluation_control_source_ready_cut_t;
@@ -527,6 +528,21 @@ int wl_evaluation_control_source_observation_ready_prove(
     wl_evaluation_control_source_ready_deliver_fn, void *);
 int wl_evaluation_control_source_observation_ready_proof_cut(
     wl_evaluation_control_source_context_t *);
+typedef enum {
+    WL_EVALUATION_CONTROL_SOURCE_READY_VALIDATION_ENVELOPE,
+    WL_EVALUATION_CONTROL_SOURCE_READY_VALIDATION_STATE,
+    WL_EVALUATION_CONTROL_SOURCE_READY_VALIDATION_ORIGIN,
+} wl_evaluation_control_source_ready_validation_stage_t;
+typedef int (*wl_evaluation_control_source_ready_validate_fn)(
+    wl_evaluation_control_source_context_t *, void *);
+/* Check a read-only receiver under its adopted BANK. The context stays
+ * active after validation unless the actual controller stops. */
+int wl_evaluation_control_source_observation_ready_validate(
+    wl_evaluation_control_source_context_t *,
+    wl_evaluation_control_source_ready_validate_fn, void *, int *);
+int wl_evaluation_control_source_observation_ready_validation_cut(
+    wl_evaluation_control_source_context_t *,
+    wl_evaluation_control_source_ready_validation_stage_t);
 int wl_evaluation_control_source_metadata_claim_issued(
     wl_evaluation_control_source_context_t *,
     wl_evaluation_control_source_metadata_prepare_fn, const void *,
@@ -889,6 +905,10 @@ enum {
     WL_EVALUATION_CONTROL_TEST_SOURCE_READY_BACKEND_ENTRY,
     WL_EVALUATION_CONTROL_TEST_SOURCE_READY_BACKEND_OWNER,
     WL_EVALUATION_CONTROL_TEST_SOURCE_READY_BACKEND_COMPLETED,
+    WL_EVALUATION_CONTROL_TEST_SOURCE_READY_VALIDATION_ENVELOPE,
+    WL_EVALUATION_CONTROL_TEST_SOURCE_READY_VALIDATION_STATE,
+    WL_EVALUATION_CONTROL_TEST_SOURCE_READY_VALIDATION_ORIGIN,
+    WL_EVALUATION_CONTROL_TEST_SOURCE_READY_BACKEND_BODY,
 };
 extern unsigned wl_evaluation_control_test_source_observation_cancel_at;
 extern bool wl_evaluation_control_test_source_bank_destroy_cancel;

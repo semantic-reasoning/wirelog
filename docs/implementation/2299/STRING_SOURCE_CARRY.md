@@ -421,8 +421,32 @@ cleanup. The tests retain the same completed ticket, operation identity,
 attempt ID and receipt across the stop. The selected pre-backend to
 Columnar entry interval comprises the Session return and backend call
 (57), the existing Columnar entry checks and call front (43), and the
-scoped progress observation (153), for upper **256**. The subsequent
-completed-owner and invocation intervals need their own counts.
+scoped progress observation (153), for upper **256**. On the healthy
+completed-owner path, the next edges are entry to completed selection
+(57 + 23 + 153 = **233**), completed selection to owner
+(57 + 46 + 153 = **256**) and owner to the first invocation observation
+(57 + 37 + 153 = **247**). Each sum includes the preceding observation's
+return and the next full scoped observation.
+
+The second invocation observation formerly led through the full
+completed-owner validation before the next READY observation. A disjoint
+performed subset on the selected CLEANUP path was **274**. It includes
+the preceding RMW suffix (7), the four initial guards (34), two local
+bindings (8), the main completed-owner predicates (104), the origin
+predicates (52) and a subset of the next Core observation (69).
+
+The invocation observes again before entering the backend body.
+Completed dispatch checks the same predicates in order with the actual
+adopted BANK locked. It checks the owner envelope, the Original and
+published state, and the observed origin before the existing transaction
+or terminal proof. Each successful packet takes a real observation.
+The read-only validation releases the BANK before changing invocation
+acceptance or starting cleanup. Successful validation leaves the adopted
+generation available for the same receipt. An actual stop settles that
+generation with its earlier payment of 10. It leaves the receipt and
+completion pin pending for retry. The surrounding invocation clears its
+temporary backend marker on return. The four STRING configurations
+exercise cancellation before the body and at each new packet boundary.
 
 Dispatch observes the adopted generation at the invocation, relevant
 MAIN or terminal branch, and the matching receipt. The read-only TAKE

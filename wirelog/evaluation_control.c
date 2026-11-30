@@ -3094,6 +3094,8 @@ wl_evaluation_control_source_observation_ready_cut(
             WL_EVALUATION_CONTROL_TEST_SOURCE_READY_BACKEND_OWNER :
             cut == WL_EVALUATION_CONTROL_SOURCE_READY_BACKEND_COMPLETED ?
             WL_EVALUATION_CONTROL_TEST_SOURCE_READY_BACKEND_COMPLETED :
+            cut == WL_EVALUATION_CONTROL_SOURCE_READY_BACKEND_BODY ?
+            WL_EVALUATION_CONTROL_TEST_SOURCE_READY_BACKEND_BODY :
             cut == WL_EVALUATION_CONTROL_SOURCE_READY_PROGRESS ? 6 : 4);
 #endif
     rc = wl_evaluation_control_source_observation_zero_locked(lane);
@@ -3171,6 +3173,67 @@ wl_evaluation_control_source_observation_ready_prove(
         if (!rc) rc = stopped;
     }
     wl_evaluation_control_source_observation_settle_locked(lane, context);
+    wl_evaluation_control_source_bank_unlock(bank);
+    return rc;
+}
+
+int
+wl_evaluation_control_source_observation_ready_validation_cut(
+    wl_evaluation_control_source_context_t *context,
+    wl_evaluation_control_source_ready_validation_stage_t stage)
+{
+    const struct wl_evaluation_control_source_ready_proof *proof =
+        wl_evaluation_control_source_ready_proof;
+    if (!proof || proof->context != context) return EINVAL;
+#ifdef WL_SESSION_TEST_HOOKS
+    wl_evaluation_control_source_observation_test_cancel(proof->lane,
+        WL_EVALUATION_CONTROL_TEST_SOURCE_READY_VALIDATION_ENVELOPE + stage);
+#else
+    (void)stage;
+#endif
+    return wl_evaluation_control_source_observation_zero_locked(proof->lane);
+}
+
+int
+wl_evaluation_control_source_observation_ready_validate(
+    wl_evaluation_control_source_context_t *context,
+    wl_evaluation_control_source_ready_validate_fn validate, void *data,
+    int *stopped)
+{
+    if (wl_evaluation_control_locked_metadata_action) return EBUSY;
+    if (!validate || !stopped || !context || context->identity != context
+        || !context->bank
+        || context->lane != WL_EVALUATION_CONTROL_SOURCE_OPERATION
+        || context->thread_cookie !=
+        &wl_evaluation_control_source_thread_cookie)
+        return EINVAL;
+    wl_evaluation_control_source_bank_t *bank = context->bank;
+    int rc = wl_evaluation_control_source_bank_lock(bank);
+    if (rc) return rc;
+    wl_evaluation_control_source_lane_state_t *lane =
+        &bank->lanes[WL_EVALUATION_CONTROL_SOURCE_OPERATION];
+    if (bank->closing || lane->context != context || lane->callback_active
+        || lane->observation !=
+        WL_EVALUATION_CONTROL_SOURCE_OBSERVATION_ADOPTED) {
+        wl_evaluation_control_source_bank_unlock(bank); return EINVAL;
+    }
+    *stopped = wl_evaluation_control_source_observation_zero_locked(lane);
+    if (!*stopped) {
+        const struct wl_evaluation_control_source_ready_proof proof = {
+            context, lane
+        };
+        lane->callback_active = true;
+        wl_evaluation_control_locked_metadata_action = true;
+        wl_evaluation_control_source_ready_proof = &proof;
+        rc = validate(context, data);
+        wl_evaluation_control_source_ready_proof = NULL;
+        wl_evaluation_control_locked_metadata_action = false;
+        lane->callback_active = false;
+        *stopped = wl_evaluation_control_source_observation_zero_locked(lane);
+        if (rc == *stopped) rc = 0;
+    }
+    if (*stopped)
+        wl_evaluation_control_source_observation_settle_locked(lane, context);
     wl_evaluation_control_source_bank_unlock(bank);
     return rc;
 }

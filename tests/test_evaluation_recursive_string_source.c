@@ -67,7 +67,10 @@ typedef enum { BANK_HEALTHY, BANK_BEFORE_CONSUME,
                BANK_AFTER_ISSUED_HANDOFF, BANK_READY_PARKED_OPEN,
                BANK_READY_PARKED_RELEASE, BANK_TAKE_BACKEND_ENTRY,
                BANK_TAKE_BACKEND_OWNER,
-               BANK_TAKE_BACKEND_COMPLETED } bank_stop_t;
+               BANK_TAKE_BACKEND_COMPLETED, BANK_TAKE_VALIDATION_ENVELOPE,
+               BANK_TAKE_VALIDATION_STATE,
+               BANK_TAKE_VALIDATION_ORIGIN,
+               BANK_TAKE_BACKEND_BODY } bank_stop_t;
 
 static bool
 stops_in_claim(bank_stop_t stop)
@@ -88,8 +91,8 @@ stops_after_close(bank_stop_t stop)
 static bool
 stops_before_backend_work(bank_stop_t stop)
 {
-    return stop == BANK_TAKE_BACKEND_ENTRY || stop == BANK_TAKE_BACKEND_OWNER
-           || stop == BANK_TAKE_BACKEND_COMPLETED;
+    return stop >= BANK_TAKE_BACKEND_ENTRY &&
+           stop <= BANK_TAKE_BACKEND_BODY;
 }
 
 static bool
@@ -502,6 +505,14 @@ take_cancel_point(bank_stop_t stop)
         return WL_EVALUATION_CONTROL_TEST_SOURCE_READY_BACKEND_OWNER;
     case BANK_TAKE_BACKEND_COMPLETED:
         return WL_EVALUATION_CONTROL_TEST_SOURCE_READY_BACKEND_COMPLETED;
+    case BANK_TAKE_VALIDATION_ENVELOPE:
+        return WL_EVALUATION_CONTROL_TEST_SOURCE_READY_VALIDATION_ENVELOPE;
+    case BANK_TAKE_VALIDATION_STATE:
+        return WL_EVALUATION_CONTROL_TEST_SOURCE_READY_VALIDATION_STATE;
+    case BANK_TAKE_VALIDATION_ORIGIN:
+        return WL_EVALUATION_CONTROL_TEST_SOURCE_READY_VALIDATION_ORIGIN;
+    case BANK_TAKE_BACKEND_BODY:
+        return WL_EVALUATION_CONTROL_TEST_SOURCE_READY_BACKEND_BODY;
     default:
         return 2 + (unsigned)stop - BANK_TAKE_BEFORE_CHARGE;
     }
@@ -897,7 +908,7 @@ main(int argc, char *argv[])
     unsigned observed = (unsigned)strtoul(argv[2], NULL, 10);
     unsigned stop = argc == 4 ? (unsigned)strtoul(argv[3], NULL, 10) : 0;
     CHECK((heads == 1 || heads == 2) && observed <= 1 &&
-        stop <= BANK_TAKE_BACKEND_COMPLETED);
+        stop <= BANK_TAKE_BACKEND_BODY);
     run(heads, observed != 0, (bank_stop_t)stop);
     return 0;
 }

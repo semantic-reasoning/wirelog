@@ -32017,50 +32017,85 @@ wl_columnar_session_completed_quiet(const wl_col_session_t *sess,
            && wl_columnar_session_completed_inert(sess, step);
 }
 
-static bool
-wl_columnar_session_completed_valid(const wl_col_session_t *sess,
-    const wl_columnar_controlled_step_t *step)
+typedef struct {
+    const wl_col_session_t *session;
+    const wl_columnar_controlled_step_t *step;
+} wl_columnar_session_completed_validation_t;
+
+static int
+wl_columnar_session_completed_validate(
+    wl_evaluation_control_source_context_t *context, void *data)
 {
+    const wl_columnar_session_completed_validation_t *validation = data;
+    const wl_col_session_t *sess = validation->session;
+    const wl_columnar_controlled_step_t *step = validation->step;
     if (!sess || !step || sess->controlled_step != step
-        || !wl_columnar_session_completed_live(step)) return false;
+        || !wl_columnar_session_completed_live(step)) return EINVAL;
     const wl_columnar_session_completed_owner_t *c = &step->completed_owner;
     const wl_columnar_session_observed_origin_t *o = &step->observed_origin;
     if (c->session != sess || c->step != step || !c->actor_valid
         || c->phase > WL_COLUMNAR_SESSION_COMPLETED_HANDOFF
         || !c->ticket || !c->operation_id || !c->generation
-        || c->operation_identity != step->operation_identity
-        || c->original != sess->base.evaluation_control
+        || c->operation_identity != step->operation_identity) return EINVAL;
+    if (context) {
+        int rc = wl_evaluation_control_source_observation_ready_validation_cut(
+            context, WL_EVALUATION_CONTROL_SOURCE_READY_VALIDATION_ENVELOPE);
+        if (rc) return rc;
+    }
+    if (c->original != sess->base.evaluation_control
         || c->original_identity != wl_evaluation_control_identity(c->original)
         || c->report.attempt_id != c->operation_id
         || !step->general_observed || !step->published || !step->complete
         || step->operation_active || step->operation_id
         || step->snapshot_owned || step->snapshot ||
-        step->snapshot_retry) return false;
+        step->snapshot_retry) return EINVAL;
+    if (context) {
+        int rc = wl_evaluation_control_source_observation_ready_validation_cut(
+            context, WL_EVALUATION_CONTROL_SOURCE_READY_VALIDATION_STATE);
+        if (rc) return rc;
+    }
     if (c->ack_prepared)
         return c->ack_paid && c->phase == WL_COLUMNAR_SESSION_COMPLETED_HANDOFF
-               && wl_columnar_session_completed_inert(sess, step);
+               && wl_columnar_session_completed_inert(sess, step) ? 0 : EINVAL;
     if (o->identity != o || o->control != c->original
         || o->control_identity != c->original_identity
         || o->operation_identity != c->operation_identity
         || o->attempt_id != c->origin_attempt_id || !o->thread_valid
-        || !wl_columnar_session_actor_equal(c->actor, o->thread)) return false;
+        || !wl_columnar_session_actor_equal(c->actor, o->thread)) return EINVAL;
+    if (context) {
+        int rc = wl_evaluation_control_source_observation_ready_validation_cut(
+            context, WL_EVALUATION_CONTROL_SOURCE_READY_VALIDATION_ORIGIN);
+        if (rc) return rc;
+    }
     if (step->transaction) {
         const wl_columnar_session_observed_transaction_t *tx =
             step->transaction;
         return o->transaction == tx && step->transaction_initialized
                && tx->committed && tx->phase == WL_SESSION_OBSERVED_DONE
-               && tx->generation == c->generation;
+               && tx->generation == c->generation ? 0 : EINVAL;
     }
     return !o->transaction && o->terminal_session == sess
            && o->terminal_route == WL_COLUMNAR_SESSION_TERMINAL_COMPLETED
-           && o->terminal_phase >= WL_COLUMNAR_SESSION_TERMINAL_CREDIT;
+           && o->terminal_phase >= WL_COLUMNAR_SESSION_TERMINAL_CREDIT ?
+           0 : EINVAL;
+}
+
+static bool
+wl_columnar_session_completed_valid(const wl_col_session_t *sess,
+    const wl_columnar_controlled_step_t *step)
+{
+    wl_columnar_session_completed_validation_t validation = {sess, step};
+    return wl_columnar_session_completed_validate(NULL, &validation) == 0;
 }
 
 static int
 wl_columnar_session_completed_drive(wl_col_session_t *sess,
     wl_columnar_controlled_step_t *step)
 {
-    if (!wl_columnar_session_completed_valid(sess, step)) return EINVAL;
+    wl_columnar_session_completed_validation_t validation = {sess, step};
+    int valid = wl_session_source_ready_validate(&sess->base,
+            wl_columnar_session_completed_validate, &validation);
+    if (valid) return valid;
     wl_columnar_session_completed_owner_t *c = &step->completed_owner;
     if (!wl_columnar_session_actor_current(c->actor)) return EBUSY;
     c->invocation_accepted = true;
@@ -32270,6 +32305,9 @@ col_session_step_invocation(wl_session_t *session)
     if (ready_observed) return ready_observed;
     source_observed = wl_columnar_session_step_source_checkpoint(sess);
     if (source_observed) return source_observed;
+    ready_observed = wl_session_source_ready_backend_entry(session,
+            WL_EVALUATION_CONTROL_SOURCE_READY_BACKEND_BODY);
+    if (ready_observed) return ready_observed;
     int rc = col_session_step_body(session);
     (void)wl_columnar_session_step_source_checkpoint(sess);
     /* Follow the attempt this call ran, so a later call of the same attempt
