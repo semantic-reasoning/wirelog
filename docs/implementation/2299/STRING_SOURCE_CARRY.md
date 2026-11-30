@@ -171,14 +171,45 @@ and generic paths still perform binding within group 0.
 | Successful interval | Expanded reached work | Upper |
 | --- | --- | ---: |
 | BOOT store → binding RMW | BOOT return (15), binding guard and call front (12), callback guard stores and indirect call (12), adapter (16), resolver dispatch and binding call (8), MAIN binding proof (147), receipt store and resolver return (9), callback clears and return (8), result guard (2) and BANK observation (19). | **248** |
-| Binding RMW → group 0 RMW | Observation return (8), loop and callback front (30), adapter (19), resolver and receipt checks (43), callback clears and return (8), status and group count (10), and BANK observation (28). Sum 146. | **160** |
+| Binding RMW → group 0 RMW | Observation return (8), loop and callback front including the false tuple-packet guard (36), adapter (15), resolver and receipt checks (43), callback clears and return (8), status and group count (10), and BANK observation (28). Sum 148. | **160** |
 
 The MAIN binding proof's 147 units cover six local bindings (22),
 identity and binding guards (62), MAIN selection (8), canonical recipe,
 result, phase and busy addresses (38), preparation and phase checks (9),
 record store (6) and return (2). The binding RMW accepts no work.
-Outstanding carry passes through it subject to performed work. OPEN,
-CLAIM and the remaining preparation intervals need separate bounds.
+Outstanding carry passes through it subject to performed work.
+
+### Completed terminal tuple preparation
+
+The four reference configurations reach group 1 for a completed
+CLOSE_CONSUME with terminal operation ID zero and an inactive, complete
+step. The earlier, bootstrap, prepared CLOSE, main action and prepared
+parent selectors take their false branches in those observations. The
+former group 0 to group 1 interval had a conservative lower of **309**
+on this branch. Canonical issued preparation runs role selection, origin
+validation, terminal record selection and terminal validation as separate
+packets. Each packet reaches a real BANK observation before the next.
+The last group records the validated tuple. Session admission and the
+claimed busy slot protect the same local recipe and record throughout.
+Generic and retained callers use the shared checks synchronously.
+
+| Successful interval | Expanded reached work | Upper |
+| --- | --- | ---: |
+| Group 0 RMW → role selection RMW | Loop through resolver entry (91), role routing (101), receipt and callback return (17), status guard (2), BANK observation (19). Sum 230. | **240** |
+| Role selection RMW → terminal origin RMW | Through resolver dispatch (73), receipt and validation call (27), origin checks (118), callback return, guard and observation (29). Sum 247. | **256** |
+| Terminal origin RMW → terminal selection RMW | Through resolver dispatch (77), receipt and selection call (25), selection body (56), callback return, guard and observation (29). Sum 187. | **208** |
+| Terminal selection RMW → terminal validation RMW | Through resolver dispatch (81), receipt and validation call (27), terminal validation (113), callback return, guard and observation (29). Sum 250. | **256** |
+| Terminal validation RMW → group 1 RMW | Through resolver entry (89), receipt and tuple call (25), tuple stores (27), tuple kind validation (17), callback return, status and completed group store (18), BANK observation (27). Sum 203. | **208** |
+
+The origin checks include the actual allocation identity and actor thread
+checks. Terminal validation includes the completed route's full identity,
+session, inactive step, operation, controller, actor thread, phase and
+owner checks. It records the selected kind in the automatic workspace
+before its zero. The group 1 completion then copies the tuple and applies
+the existing kind guard. The packet observations contribute no coupon.
+Other selector branches, OPEN through BOOT, group 1 through group 2,
+financial predecessors and containing caller intervals still need
+separate bounds.
 
 The successful return still exceeds the interval quantum. Starting
 after the new finisher's accepted zero, a disjoint performed subset is
@@ -203,13 +234,14 @@ recovery.
 | --- | ---: | --- |
 | After binding proof | CANCELLED, consumed **10** | No preparation group completes, CONSUME is omitted and the same phase is retried. |
 | After preparation group 0 | CANCELLED, consumed **10** | Exactly one preparation group completes. The action is omitted and the same phase is retried. |
+| After role selection, terminal origin, terminal selection or terminal validation | CANCELLED, consumed **10** | Group 0 is complete, group 1 and CONSUME are omitted, and the same phase is retried with a fresh workspace. |
 | Before consume at CURRENT | CANCELLED, consumed **10** | The consume action is omitted. The same phase is retried and applies once. |
 | After consume at CLOSE | CANCELLED, consumed **23** | The action has advanced to CLOSE_OBSERVED. Retry observes that phase and does not repeat consume. |
 | After accepted CLOSE, at final zero | CANCELLED, consumed **29** | Retry observes CLOSE_OBSERVED and preserves the once-applied consume. |
 
 The actual public EAGAIN retains the completion pin. The quiescent test
 reset captures and matches the stopped BANK report before allowing recovery.
-All five refusal histories finish with one consume, the unchanged Original report,
+All refusal histories finish with one consume, the unchanged Original report,
 settled private reports, ACK and pin release, raw-matching rows and events,
 and zero governor reservations after teardown. The success recurrence above
 covers the healthy interval. Each refused interval needs its own expanded

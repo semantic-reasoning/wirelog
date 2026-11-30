@@ -21543,31 +21543,44 @@ wl_columnar_session_terminal_prove(wl_col_session_t *sess,
     return funding ? wl_evaluation_control_charge_attempt(funding, id, 0) : 0;
 }
 
-static int
-wl_columnar_session_metadata_terminal_tuple(wl_col_session_t *sess,
-    wl_columnar_controlled_step_t *step, wl_columnar_session_financier_t *f,
-    wl_session_source_metadata_preparation_t *prepared)
+static void
+wl_columnar_session_metadata_terminal_select(
+    wl_columnar_controlled_step_t *step,
+    wl_columnar_session_financier_t *f,
+    wl_session_source_metadata_terminal_selection_t *selection)
 {
-    wl_columnar_session_observed_origin_t *o = &step->observed_origin;
+    const wl_columnar_session_observed_origin_t *o = &step->observed_origin;
     uint64_t operation_id = wl_columnar_session_earlier_financial(o)
         ? o->earlier_operation_id : o->bootstrap_finance_pending
         ? o->bootstrap_finance_operation_id : o->terminal_operation_id;
-    wl_session_source_metadata_kind_t kind =
-        WL_SESSION_SOURCE_METADATA_FINANCIER;
-    if (!operation_id && (o->terminal_route ==
+    bool check_owner = !operation_id && (o->terminal_route ==
         WL_COLUMNAR_SESSION_TERMINAL_COMPLETED || o->terminal_route ==
         WL_COLUMNAR_SESSION_TERMINAL_BEGIN_FAILURE || o->terminal_route ==
-        WL_COLUMNAR_SESSION_TERMINAL_SNAPSHOT_PRIOR)) {
-        const void *financial_owner = f == &o->terminal_funding ?
-            (const void *)step : f == &o->terminal_maintenance ?
-            (const void *)o->transaction : NULL;
+        WL_COLUMNAR_SESSION_TERMINAL_SNAPSHOT_PRIOR);
+    selection->operation_id = operation_id;
+    selection->check_owner = check_owner;
+    selection->financial_owner = check_owner ? (f == &o->terminal_funding ?
+        (const void *)step : f == &o->terminal_maintenance ?
+        (const void *)o->transaction : NULL) : NULL;
+}
+
+static int
+wl_columnar_session_metadata_terminal_validate(wl_col_session_t *sess,
+    wl_columnar_controlled_step_t *step, wl_columnar_session_financier_t *f,
+    wl_session_source_metadata_terminal_selection_t *selection)
+{
+    wl_columnar_session_observed_origin_t *o = &step->observed_origin;
+    wl_session_source_metadata_kind_t kind =
+        WL_SESSION_SOURCE_METADATA_FINANCIER;
+    if (selection->check_owner) {
         if (o->identity != o || o->terminal_session != sess
             || step->operation_active || step->operation_id
             || o->operation_identity != step->operation_identity
             || o->control != sess->base.evaluation_control
             || o->control_identity != wl_evaluation_control_identity(o->control)
             || !wl_columnar_session_terminal_thread(o)
-            || !f->phase || !financial_owner || f->owner != financial_owner)
+            || !f->phase || !selection->financial_owner ||
+            f->owner != selection->financial_owner)
             return EINVAL;
         if (o->terminal_route == WL_COLUMNAR_SESSION_TERMINAL_COMPLETED) {
             if (!step->complete) return EINVAL;
@@ -21594,11 +21607,20 @@ wl_columnar_session_metadata_terminal_tuple(wl_col_session_t *sess,
             kind = WL_SESSION_SOURCE_METADATA_FINANCIER_BEGIN_FAILURE;
         }
     }
-    prepared->owner = o;
-    prepared->operation_id = operation_id;
-    prepared->operation_identity = o->operation_identity;
-    prepared->kind = kind;
+    selection->kind = kind;
     return 0;
+}
+
+static void
+wl_columnar_session_metadata_terminal_tuple(wl_columnar_controlled_step_t *step,
+    const wl_session_source_metadata_terminal_selection_t *selection,
+    wl_session_source_metadata_preparation_t *prepared)
+{
+    const wl_columnar_session_observed_origin_t *o = &step->observed_origin;
+    prepared->owner = o;
+    prepared->operation_id = selection->operation_id;
+    prepared->operation_identity = o->operation_identity;
+    prepared->kind = selection->kind;
 }
 
 static bool
@@ -22125,6 +22147,175 @@ wl_columnar_session_metadata_binding_ready(
 }
 
 static int
+wl_columnar_session_metadata_tuple_validate(
+    const wl_session_source_metadata_preparation_t *tuple)
+{
+    if (!tuple->operation_id && tuple->kind !=
+        WL_SESSION_SOURCE_METADATA_FINANCIER_COMPLETED
+        && tuple->kind != WL_SESSION_SOURCE_METADATA_FINANCIER_BEGIN_FAILURE
+        && tuple->kind !=
+        WL_SESSION_SOURCE_METADATA_FINANCIER_SNAPSHOT_PRIOR
+        && tuple->kind != WL_SESSION_SOURCE_METADATA_FINANCIER_PRE_RESOURCE)
+        return EINVAL;
+    return 0;
+}
+
+static int
+wl_columnar_session_metadata_terminal_origin(wl_col_session_t *sess,
+    wl_columnar_controlled_step_t *step, wl_columnar_session_financier_t *f,
+    wl_session_source_metadata_role_t role)
+{
+    const wl_columnar_session_observed_origin_t *o = &step->observed_origin;
+    bool earlier = wl_columnar_session_earlier_financial(o);
+    if (o->identity != o || (!o->bootstrap_finance_pending && !earlier
+        && o->terminal_session != sess)
+        || o->control != sess->base.evaluation_control
+        || o->control_identity !=
+        wl_evaluation_control_identity(o->control)
+        || o->operation_identity != step->operation_identity
+        || (!o->bootstrap_finance_pending && !earlier
+        && !wl_columnar_session_terminal_thread(o))) return EINVAL;
+    if (earlier && (role != WL_SESSION_SOURCE_METADATA_MAIN
+        || o->earlier_session != sess || f->owner != step
+        || o->earlier_operation_id != step->operation_id
+        || o->earlier_operation_identity != o->operation_identity
+        || !wl_columnar_session_metadata_origin_actor(
+            o))) return EINVAL;
+    if (o->bootstrap_finance_pending
+        && (role != WL_SESSION_SOURCE_METADATA_MAINTENANCE
+        || f->owner != step || f->retained
+        || o->bootstrap_finance_operation_id != step->operation_id
+        || o->bootstrap_finance_result != step->primary_result
+        || step->previous_funding ||
+        step->previous_valid)) return EINVAL;
+    if (!o->bootstrap_finance_pending && f->owner !=
+        (role ==
+        WL_SESSION_SOURCE_METADATA_MAIN ? (const void *)step :
+        (const void *)o->transaction)) return EINVAL;
+    return 0;
+}
+
+static int
+wl_columnar_session_metadata_tuple_route(
+    const wl_session_source_metadata_recipe_t *r,
+    wl_session_source_metadata_preparation_t *tuple, bool defer_terminal)
+{
+    if (!tuple) return EINVAL;
+    wl_columnar_controlled_step_t *step = (void *)r->root;
+    wl_col_session_t *sess = COL_SESSION(r->session);
+    wl_columnar_session_observed_origin_t *o = &step->observed_origin;
+    wl_columnar_session_observed_observer_t *j = &step->observed_observer;
+    wl_columnar_session_financier_t *f = tuple->financial_record;
+    if (r->role == WL_SESSION_SOURCE_METADATA_CONSTRUCTOR) {
+        wl_columnar_session_constructor_error_t *e = tuple->financial_record;
+        if (e->identity != e || e->session != sess || e->step != step
+            || e->control != sess->base.evaluation_control
+            || e->allocation_identity !=
+            wl_evaluation_control_identity(e->control)
+            || e->admission != sess->base.operation_admission
+            || e->operation_identity != step->operation_identity
+            || !wl_columnar_session_constructor_error_thread(e)
+            || e->cause <= 0) return EINVAL;
+        tuple->owner = e; tuple->operation_id = e->operation_id;
+        tuple->operation_identity = e->operation_identity;
+        tuple->kind = WL_SESSION_SOURCE_METADATA_CONSTRUCTION;
+    } else if (r->role == WL_SESSION_SOURCE_METADATA_OBSERVER) {
+        if (j->identity != j || j->session != sess
+            || j->control != sess->base.evaluation_control
+            || j->control_identity !=
+            wl_evaluation_control_identity(j->control)
+            || j->operation_identity != step->operation_identity
+            || !j->disposal_attempt_id || f->owner != step
+            || o->identity != o || j->control != o->control
+            || j->control_identity != o->control_identity
+            || j->operation_identity != o->operation_identity)
+            return EINVAL;
+        tuple->owner = j; tuple->operation_id = j->disposal_attempt_id;
+        tuple->operation_identity = j->operation_identity;
+        tuple->kind = WL_SESSION_SOURCE_METADATA_FINANCIER;
+    } else if (r->role == WL_SESSION_SOURCE_METADATA_MAIN
+        && wl_columnar_session_close_live(step)) {
+        int rc = wl_columnar_session_close_tuple(sess, step, tuple);
+        if (rc) return rc;
+    } else if (r->role == WL_SESSION_SOURCE_METADATA_MAIN
+        && wl_columnar_session_main_selected(step)) {
+        int rc = wl_columnar_session_main_tuple(sess, step, tuple);
+        if (rc) return rc;
+    } else if (r->role == WL_SESSION_SOURCE_METADATA_MAIN
+        && wl_columnar_session_prepared_parent_selected(step)) {
+        int rc = wl_columnar_session_prepared_parent_tuple(sess, step,
+                tuple);
+        if (rc) return rc;
+    } else {
+        if (defer_terminal) {
+            tuple->terminal_tuple_pending = true;
+            return 0;
+        }
+        int rc = wl_columnar_session_metadata_terminal_origin(sess, step, f,
+                r->role);
+        if (rc) return rc;
+        wl_session_source_metadata_terminal_selection_t selection;
+        wl_columnar_session_metadata_terminal_select(step, f, &selection);
+        rc = wl_columnar_session_metadata_terminal_validate(sess, step, f,
+                &selection);
+        if (rc) return rc;
+        wl_columnar_session_metadata_terminal_tuple(step, &selection, tuple);
+    }
+    return 0;
+}
+
+/* These packets run in order under the same Session reservation and BANK
+ * activation. The successful route receipt is cleared by the final packet. */
+static int
+wl_columnar_session_metadata_tuple_origin(
+    const wl_session_source_metadata_recipe_t *r,
+    wl_session_source_metadata_preparation_t *tuple)
+{
+    if (!tuple || tuple->tuple_recipe != r) return EINVAL;
+    if (!tuple->terminal_tuple_pending) return 0;
+    return wl_columnar_session_metadata_terminal_origin(COL_SESSION(r->session),
+               (void *)r->root, tuple->financial_record, r->role);
+}
+
+static int
+wl_columnar_session_metadata_tuple_select(
+    const wl_session_source_metadata_recipe_t *r,
+    wl_session_source_metadata_preparation_t *tuple)
+{
+    if (!tuple || tuple->tuple_recipe != r) return EINVAL;
+    if (tuple->terminal_tuple_pending)
+        wl_columnar_session_metadata_terminal_select((void *)r->root,
+            tuple->financial_record, &tuple->terminal_selection);
+    return 0;
+}
+
+static int
+wl_columnar_session_metadata_tuple_validate_terminal(
+    const wl_session_source_metadata_recipe_t *r,
+    wl_session_source_metadata_preparation_t *tuple)
+{
+    if (!tuple || tuple->tuple_recipe != r) return EINVAL;
+    if (!tuple->terminal_tuple_pending) return 0;
+    return wl_columnar_session_metadata_terminal_validate(COL_SESSION(
+                   r->session),
+               (void *)r->root, tuple->financial_record,
+               &tuple->terminal_selection);
+}
+
+static int
+wl_columnar_session_metadata_tuple_resume(
+    const wl_session_source_metadata_recipe_t *r,
+    wl_session_source_metadata_preparation_t *tuple)
+{
+    if (!tuple || tuple->tuple_recipe != r) return EINVAL;
+    tuple->tuple_recipe = NULL;
+    if (tuple->terminal_tuple_pending)
+        wl_columnar_session_metadata_terminal_tuple((void *)r->root,
+            &tuple->terminal_selection, tuple);
+    return wl_columnar_session_metadata_tuple_validate(tuple);
+}
+
+static int
 wl_columnar_session_metadata_resolve(
     const wl_session_source_metadata_recipe_t *r, unsigned group,
     wl_session_source_metadata_preparation_t *prepared)
@@ -22141,6 +22332,22 @@ wl_columnar_session_metadata_resolve(
         prepared->binding_recipe = NULL;
         return wl_columnar_session_metadata_binding_ready(r);
     }
+    if (group == WL_SESSION_SOURCE_METADATA_TUPLE_ROUTE) {
+        if (!prepared) return EINVAL;
+        prepared->terminal_tuple_pending = false;
+        int rc = wl_columnar_session_metadata_tuple_route(r, prepared, true);
+        if (!rc) prepared->tuple_recipe = r;
+        return rc;
+    }
+    if (group == WL_SESSION_SOURCE_METADATA_TUPLE_ORIGIN)
+        return wl_columnar_session_metadata_tuple_origin(r, prepared);
+    if (group == WL_SESSION_SOURCE_METADATA_TUPLE_SELECT)
+        return wl_columnar_session_metadata_tuple_select(r, prepared);
+    if (group == WL_SESSION_SOURCE_METADATA_TUPLE_VALIDATE)
+        return wl_columnar_session_metadata_tuple_validate_terminal(r,
+                   prepared);
+    if (group == WL_SESSION_SOURCE_METADATA_TUPLE_RESUME)
+        return wl_columnar_session_metadata_tuple_resume(r, prepared);
     if (group == WL_SESSION_SOURCE_METADATA_CLAIM)
         return prepared ? wl_columnar_session_metadata_select_mode(r, true,
                    prepared->financial_record, false) : EINVAL;
@@ -22246,95 +22453,15 @@ wl_columnar_session_metadata_resolve(
     /* Core, or the audited synchronous Snapshot outer-Source producer,
      * calls groups1/2 in order after successful group0. Actual admission and
      * busy protect the lexical view; it grants financial selection only. */
-    if (group == 1 || group == 2) {
-        if (!prepared) return EINVAL;
-        if (r->role == WL_SESSION_SOURCE_METADATA_CONSTRUCTOR)
-            e = prepared->financial_record;
-        else f = prepared->financial_record;
-    } else return EINVAL;
-    wl_session_source_metadata_preparation_t *tuple = prepared;
     if (group == 1) {
-        if (!tuple) return EINVAL;
-        if (r->role == WL_SESSION_SOURCE_METADATA_CONSTRUCTOR) {
-            if (e->identity != e || e->session != sess || e->step != step
-                || e->control != sess->base.evaluation_control
-                || e->allocation_identity !=
-                wl_evaluation_control_identity(e->control)
-                || e->admission != sess->base.operation_admission
-                || e->operation_identity != step->operation_identity
-                || !wl_columnar_session_constructor_error_thread(e)
-                || e->cause <= 0) return EINVAL;
-            tuple->owner = e; tuple->operation_id = e->operation_id;
-            tuple->operation_identity = e->operation_identity;
-            tuple->kind = WL_SESSION_SOURCE_METADATA_CONSTRUCTION;
-        } else if (r->role == WL_SESSION_SOURCE_METADATA_OBSERVER) {
-            if (j->identity != j || j->session != sess
-                || j->control != sess->base.evaluation_control
-                || j->control_identity !=
-                wl_evaluation_control_identity(j->control)
-                || j->operation_identity != step->operation_identity
-                || !j->disposal_attempt_id || f->owner != step
-                || o->identity != o || j->control != o->control
-                || j->control_identity != o->control_identity
-                || j->operation_identity != o->operation_identity)
-                return EINVAL;
-            tuple->owner = j; tuple->operation_id = j->disposal_attempt_id;
-            tuple->operation_identity = j->operation_identity;
-            tuple->kind = WL_SESSION_SOURCE_METADATA_FINANCIER;
-        } else if (r->role == WL_SESSION_SOURCE_METADATA_MAIN
-            && wl_columnar_session_close_live(step)) {
-            int rc = wl_columnar_session_close_tuple(sess, step, tuple);
-            if (rc) return rc;
-        } else if (r->role == WL_SESSION_SOURCE_METADATA_MAIN
-            && wl_columnar_session_main_selected(step)) {
-            int rc = wl_columnar_session_main_tuple(sess, step, tuple);
-            if (rc) return rc;
-        } else if (r->role == WL_SESSION_SOURCE_METADATA_MAIN
-            && wl_columnar_session_prepared_parent_selected(step)) {
-            int rc = wl_columnar_session_prepared_parent_tuple(sess, step,
-                    tuple);
-            if (rc) return rc;
-        } else {
-            bool earlier = wl_columnar_session_earlier_financial(o);
-            if (o->identity != o || (!o->bootstrap_finance_pending && !earlier
-                && o->terminal_session != sess)
-                || o->control != sess->base.evaluation_control
-                || o->control_identity !=
-                wl_evaluation_control_identity(o->control)
-                || o->operation_identity != step->operation_identity
-                || (!o->bootstrap_finance_pending && !earlier
-                && !wl_columnar_session_terminal_thread(o))) return EINVAL;
-            if (earlier && (r->role != WL_SESSION_SOURCE_METADATA_MAIN
-                || o->earlier_session != sess || f->owner != step
-                || o->earlier_operation_id != step->operation_id
-                || o->earlier_operation_identity != o->operation_identity
-                || !wl_columnar_session_metadata_origin_actor(
-                    o))) return EINVAL;
-            if (o->bootstrap_finance_pending
-                && (r->role != WL_SESSION_SOURCE_METADATA_MAINTENANCE
-                || f->owner != step || f->retained
-                || o->bootstrap_finance_operation_id != step->operation_id
-                || o->bootstrap_finance_result != step->primary_result
-                || step->previous_funding ||
-                step->previous_valid)) return EINVAL;
-            if (!o->bootstrap_finance_pending && f->owner !=
-                (r->role ==
-                WL_SESSION_SOURCE_METADATA_MAIN ? (const void *)step :
-                (const void *)o->transaction)) return EINVAL;
-            int rc = wl_columnar_session_metadata_terminal_tuple(sess, step,
-                    f, tuple);
-            if (rc) return rc;
-        }
-        if (!tuple->operation_id && tuple->kind !=
-            WL_SESSION_SOURCE_METADATA_FINANCIER_COMPLETED
-            && tuple->kind != WL_SESSION_SOURCE_METADATA_FINANCIER_BEGIN_FAILURE
-            && tuple->kind !=
-            WL_SESSION_SOURCE_METADATA_FINANCIER_SNAPSHOT_PRIOR
-            && tuple->kind != WL_SESSION_SOURCE_METADATA_FINANCIER_PRE_RESOURCE)
-            return EINVAL;
-        return 0;
+        int rc = wl_columnar_session_metadata_tuple_route(r, prepared, false);
+        return rc ? rc : wl_columnar_session_metadata_tuple_validate(prepared);
     }
-    if (group != 2 || !prepared || *r->phase != r->result->before_phase)
+    if (group != 2 || !prepared) return EINVAL;
+    if (r->role == WL_SESSION_SOURCE_METADATA_CONSTRUCTOR)
+        e = prepared->financial_record;
+    else f = prepared->financial_record;
+    if (*r->phase != r->result->before_phase)
         return EINVAL;
     wl_evaluation_control_source_action_fn action =
         r->role == WL_SESSION_SOURCE_METADATA_CONSTRUCTOR ?
