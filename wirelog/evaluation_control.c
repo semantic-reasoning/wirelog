@@ -2897,17 +2897,22 @@ wl_evaluation_control_source_bank_finish_issued_metadata_locked(
         || control->consumed > control->attempt_limit
         || control->accounting_error) abort();
 
-    /* Keep the last real observation, including a sticky prior refusal. */
+    /* This private report stays behind BANK exclusion until the final
+     * observation and inactive publication. The status remains live while
+     * the invariant fields are stored. */
+    (void)wl_evaluation_control_source_observation_zero_locked(lane);
+    control->completed.attempt_id = control->attempt_id;
+    control->completed.limit = control->attempt_limit;
+    control->completed.consumed = control->consumed;
+    control->completed.execution_status = 0;
+    control->completed.cleanup_status = 0;
+#ifdef WL_SESSION_TEST_HOOKS
+    wl_evaluation_control_source_metadata_test_cancel(lane,
+        WL_EVALUATION_CONTROL_TEST_SOURCE_AFTER_ISSUED_REPORT_FIELDS);
+#endif
     int finished = wl_evaluation_control_source_observation_zero_locked(lane);
-    control->completed = (wl_evaluation_control_report_t){
-        .attempt_id = control->attempt_id,
-        .limit = control->attempt_limit,
-        .consumed = control->consumed,
-        .stop_reason = control->stop,
-        .execution_status = 0,
-        .cleanup_status = 0,
-        .result = finished,
-    };
+    control->completed.stop_reason = control->stop;
+    control->completed.result = finished;
     wl_evaluation_control_financier_publish_inactive(control);
     lane->report_status = WL_EVALUATION_CONTROL_SOURCE_REPORT_ISSUED;
     lane->running = false;
@@ -3405,7 +3410,9 @@ wl_evaluation_control_source_metadata_bind_continue_mode(
         out->complete_selected = true;
     }
 settle:;
-    int finished = wl_evaluation_control_source_bank_finish_phase(lane);
+    int finished = retained ? wl_evaluation_control_source_bank_finish_phase(
+        lane) : wl_evaluation_control_source_bank_finish_issued_metadata_locked(
+        lane);
     if (out) out->settled = true;
     lane->context = NULL; context->identity = NULL;
     if (retained) {

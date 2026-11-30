@@ -159,7 +159,10 @@ its fixed ID, capacity and two references, and publishes inactivity under
 BANK. A later issued OPEN can reuse that proof under the same lock if
 there is no context, running action, observation, retained frame or close.
 It still creates the active attempt and performs the actual cancellation
-RMW. Other reports select the full rearm checks.
+RMW. The ordinary BIND issuer uses the same checked settlement, including
+an actual zero-consumed report when it selects binding complete. That
+report establishes the rearm proof for the first subsequent offer just
+as a settled metadata action does. Other reports select the full checks.
 
 The Columnar producer publishes its actual offer address in the Session
 head. An ordinary no-ticket STEP with a nonempty recipe reads that slot
@@ -336,8 +339,14 @@ publication receipt.
 | Successful interval | Expanded reached work | Upper |
 | --- | --- | ---: |
 | Preproof RMW → result auth RMW | Observation return and status (13), prepare callback and adapter (35), resolver dispatch and call (16), actual bound-pair proof (67), receipt and callback return (17), next observation (19). Sum 167. | **176** |
-| Result auth RMW → final RMW | Observation return and status (13), prepare/callback/adapter (30), resolver receipt and call (23), scheduled and offer proof (60), publisher receipt (9), outcome copy (42), callback return (8), and finisher entry, owner and accounting checks and observation (70). Sum 255. | **256** |
-| Final RMW → public return | Report and inactive publication (54), context settlement and result bind (51), settled guard (12), typed publisher front and body (34), ready/busy/scheduled stores (13), and checked admission release (90). Sum 254. | **256** |
+| Result auth RMW → pre-report RMW | Observation return and status (13), prepare/callback/adapter (30), resolver receipt and call (23), scheduled and offer proof (60), publisher receipt (9), outcome copy (42), callback return (8), and finisher entry, owner and accounting checks and observation (70). Sum 255. | **256** |
+| Pre-report RMW → final RMW | Observation return (7), five invariant report field stores (31), final observation (18). Sum 56. | **64** |
+| Final RMW → public return | Stop, result and inactive publication (42), context settlement and result bind (51), settled guard (12), typed publisher front and body (34), ready/busy/scheduled stores (13), and checked admission release (90). Sum 242. | **248** |
+
+The staged report is private under BANK exclusion. Stop and result are
+stored after the actual final observation and the report becomes visible
+only on settlement. A sticky stop returns without another cancellation
+RMW and does not furnish the successful edge in the table.
 
 The ordinary issued admission sets pending and sole active operation
 before OPEN. Both public destroy APIs check that state under admission
@@ -367,7 +376,7 @@ on the separately owned Original does not write the BANK flag.
 | After action selection | CANCELLED, consumed **10** | Groups 0 and 1 complete. Group 2 leaves the tuple unpublished and the action uncalled. |
 | Before consume at CURRENT | CANCELLED, consumed **10** | The consume action is omitted. The same phase is retried and applies once. |
 | After consume at CLOSE | CANCELLED, consumed **23** | The action has advanced to CLOSE_OBSERVED. Retry observes that phase and does not repeat consume. |
-| After accepted CLOSE, after result authentication or after result preparation | CANCELLED, consumed **29** | Retry observes CLOSE_OBSERVED and preserves the once-applied consume. |
+| After accepted CLOSE, after result authentication, after result preparation or after staging the report fields | CANCELLED, consumed **29** | Retry observes CLOSE_OBSERVED and preserves the once-applied consume. |
 
 The actual public EAGAIN retains the completion pin. The quiescent test
 reset captures and matches the stopped BANK report before allowing recovery.
