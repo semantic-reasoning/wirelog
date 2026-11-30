@@ -173,6 +173,7 @@ typedef struct {
     unsigned main_rebegin_checked;
     unsigned main_rebegin_observed;
     bool main_rebegin_final_checked;
+    unsigned handoff_preconsume_checked;
     unsigned completed_rebegin_checked;
     unsigned completed_rebegin_native;
     native_cycle_t native_cycle;
@@ -906,6 +907,52 @@ drain(wl_session_t *session)
     for (unsigned turn = 0; rc == EAGAIN && turn < 20000; turn++) {
         const wl_backend_financial_offer_t *offer =
             session->source_financial_head;
+        bool handoff_before_open = false;
+        if (current && current->stop == BANK_BEFORE_OPEN && !current->armed
+            && offer && offer->result_recipe
+            && offer->result_recipe->result->before_phase ==
+            WL_COLUMNAR_SESSION_FINANCE_CLOSE_RELEASE) {
+            uint64_t terminal[16];
+            CHECK(!wl_columnar_session_test_terminal_view(
+                    (wl_col_session_t *)session, terminal));
+            if (terminal[0] == 20 /* HANDOFF */) {
+                CHECK(!wl_evaluation_control_active_attempt_id(
+                        current->original)
+                    && !wl_evaluation_control_report(current->original,
+                    &current->committed_original));
+                current->called_before_open = current->called;
+                current->armed = true;
+                handoff_before_open = true;
+                wl_evaluation_control_test_source_observation_cancel_at =
+                    WL_EVALUATION_CONTROL_TEST_SOURCE_READY_PARKED_OPEN;
+            }
+        }
+        const wl_session_source_metadata_recipe_t *handoff = NULL;
+        unsigned handoff_bit = 0;
+        if (current && current->stop == BANK_HEALTHY && offer &&
+            offer->result_recipe) {
+            uint64_t terminal[16];
+            const wl_session_source_metadata_recipe_t *r = offer->result_recipe;
+            CHECK(!wl_columnar_session_test_terminal_view(
+                    (wl_col_session_t *)session, terminal));
+            if (terminal[0] == 20 /* HANDOFF */ && r->result->ready) {
+                unsigned before = r->result->before_phase;
+                handoff_bit = before ==
+                    WL_COLUMNAR_SESSION_FINANCE_CLOSE_FINISH ? 1u
+                    : before == WL_COLUMNAR_SESSION_FINANCE_CLOSE_REPORT ? 2u
+                    : before == WL_COLUMNAR_SESSION_FINANCE_CLOSE_DETACH ? 4u
+                    : before ==
+                    WL_COLUMNAR_SESSION_FINANCE_CLOSE_RELEASE ? 8u : 0;
+                if (handoff_bit &&
+                    !(current->handoff_preconsume_checked & handoff_bit)) {
+                    handoff = r;
+                    wl_evaluation_control_test_source_observation_cancel_at =
+                        handoff_bit &
+                        5u ? WL_EVALUATION_CONTROL_TEST_SOURCE_READY_PARKED_OPEN
+                        : WL_EVALUATION_CONTROL_TEST_SOURCE_READY_PARKED_RELEASE;
+                }
+            }
+        }
         const wl_session_source_metadata_recipe_t *live_report =
             current && current->live_report_stop &&
             !current->live_report_checked
@@ -1132,6 +1179,61 @@ drain(wl_session_t *session)
                 current->completed_rebegin_checked++);
         }
         rc = wl_session_step(session);
+        if (handoff_before_open) {
+            wl_evaluation_control_report_t paid;
+            CHECK(rc == EAGAIN &&
+                !wl_evaluation_control_test_source_observation_cancel_at
+                && !wl_session_test_source_pending_report(session, &paid)
+                && paid.consumed == 10 && !paid.result);
+            rc = wl_session_step(session);
+        }
+        if (handoff) {
+            wl_evaluation_control_report_t bank;
+            wl_session_test_completed_pin_t before, after;
+            unsigned next = handoff_bit ==
+                1 ? WL_COLUMNAR_SESSION_FINANCE_CLOSE_REPORT
+                : handoff_bit == 2 ? WL_COLUMNAR_SESSION_FINANCE_CLOSE_DETACH
+                : handoff_bit == 4 ? WL_COLUMNAR_SESSION_FINANCE_CLOSE_RELEASE
+                : WL_COLUMNAR_SESSION_FINANCE_CLOSE_CONSUME;
+            CHECK(rc == EAGAIN &&
+                !wl_evaluation_control_test_source_observation_cancel_at
+                && session->source_financial_head == offer &&
+                offer->recipe == handoff
+                && !offer->result_recipe && *handoff->phase == next
+                && !handoff->result->ready && !handoff->result->scheduled
+                && !wl_session_test_completed_pin_view(session, &before)
+                && before.selected &&
+                !wl_evaluation_control_active_attempt_id(current->original)
+                && !wl_session_test_source_pending_report(session, &bank)
+                && bank.consumed == 10 && !bank.result
+                && wl_session_test_source_pending_reset_cancel(session,
+                &bank) == EBUSY
+                && !wl_session_test_source_ready_context_rejections(session,
+                true));
+            check_foreign_offer(current, offer);
+            unsigned called = current->called;
+            CHECK(wl_session_step(session) == EAGAIN &&
+                current->called == called
+                && session->source_financial_head == offer &&
+                offer->recipe == handoff
+                && *handoff->phase == next && !offer->result_recipe
+                && !wl_session_test_source_pending_report(session, &bank)
+                && !bank.consumed &&
+                bank.result == WL_EVALUATION_CONTROL_CANCELLED
+                && bank.stop_reason == WL_EVALUATION_CONTROL_CANCELLED
+                && !wl_session_test_completed_pin_view(session, &after)
+                && after.selected && before.ticket == after.ticket
+                && before.completed_attempt_id == after.completed_attempt_id
+                && before.operation_identity == after.operation_identity
+                && !wl_session_test_source_ready_context_rejections(session,
+                false)
+                && !wl_session_test_source_pending_reset_cancel(session,
+                &bank));
+            current->handoff_preconsume_checked |= handoff_bit;
+            printf(
+                "handoff preconsume %u->%u: paid10, successor stop0, same pin, foreign refused\n",
+                handoff->result->before_phase, next);
+        }
         if (live_report) {
             wl_evaluation_control_report_t bank;
             uint64_t main[16];
@@ -1655,6 +1757,8 @@ run(unsigned heads, bool observed, bank_stop_t stop, bool stop_status)
     CHECK(trace.main_rebegin_checked == (stop == BANK_HEALTHY ? 13u : 0u));
     CHECK(trace.main_rebegin_final_checked == (stop == BANK_HEALTHY));
     if (stop == BANK_HEALTHY) CHECK(trace.main_rebegin_observed == 12u);
+    CHECK(trace.handoff_preconsume_checked ==
+        (stop == BANK_HEALTHY ? 15u : 0u));
     CHECK(trace.completed_rebegin_checked == (stop == BANK_HEALTHY ? 9u : 0u));
     CHECK(trace.completed_rebegin_native);
     CHECK(trace.parked_issue_checked ==
