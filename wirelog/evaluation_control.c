@@ -3347,10 +3347,17 @@ settle:;
 #endif
             stop = wl_evaluation_control_source_observation_zero_locked(lane);
             if (!rc) rc = stop;
-            (void)wl_evaluation_control_source_metadata_prepare_locked(lane,
-                prepare, recipe,
-                WL_EVALUATION_CONTROL_SOURCE_METADATA_RESULT_READY_PACKET,
-                prepared);
+            int staged =
+                wl_evaluation_control_source_metadata_prepare_locked(lane,
+                    prepare, recipe,
+                    WL_EVALUATION_CONTROL_SOURCE_METADATA_RESULT_READY_PACKET,
+                    prepared);
+#ifdef WL_SESSION_TEST_HOOKS
+            if (!staged) wl_evaluation_control_source_metadata_test_cancel(lane,
+                    WL_EVALUATION_CONTROL_TEST_SOURCE_AFTER_ISSUED_PRESENTATION);
+#else
+            (void)staged;
+#endif
         }
     }
     int finished =

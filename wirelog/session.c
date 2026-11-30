@@ -2932,11 +2932,16 @@ wl_session_source_metadata_prepare_bound(const void *opaque, unsigned group,
     }
     case WL_EVALUATION_CONTROL_SOURCE_METADATA_RESULT_READY_PACKET: {
         wl_session_source_metadata_preparation_t *take = (void *)prepared;
-        take->take_offer_ready =
+        if (!take->publish_presentation) return ENOENT;
+        bool ready =
             recipe->role == WL_SESSION_SOURCE_METADATA_MAIN
             && !recipe->session->source_c1_admission
             && prepared->result_published && prepared->outcome.action_called
             && !prepared->outcome.action_result;
+        /* The active Session reservation and busy slot still exclude a
+         * receiver. The actual result becomes ready after BANK settlement. */
+        take->publish_presentation(recipe, take->presentation_mask, ready);
+        take->presentation_staged = true;
         return 0;
     }
     case 0:
@@ -3008,6 +3013,7 @@ wl_session_source_step_metadata_execute_issued(wl_session_source_scope_t *scope)
     prepared.action_recipe = NULL;
     prepared.presentation_recipe = NULL;
     prepared.publish_presentation = NULL;
+    prepared.presentation_staged = false;
     int protocol = !r || r->identity != r || r->session != scope->session
         || !r->root || !r->resolve ? EINVAL : 0;
     if (!protocol) {
@@ -3051,10 +3057,7 @@ wl_session_source_step_metadata_execute_issued(wl_session_source_scope_t *scope)
                 wl_session_source_metadata_prepare, r, &prepared.source);
     if (!prepared.source.entry.settled || scope->issued_context.identity)
         wl_session_gate_fatal();
-    if (prepared.publish_presentation) {
-        prepared.publish_presentation(r, prepared.presentation_mask,
-            prepared.take_offer_ready);
-    } else {
+    if (!prepared.presentation_staged) {
         wl_session_source_metadata_store_outcome(result, &prepared.source);
         if (r->resolve(r, WL_SESSION_SOURCE_METADATA_RESULT_STORED, NULL))
             wl_session_gate_fatal();
@@ -3085,7 +3088,7 @@ wl_session_source_step_metadata_execute_issued(wl_session_source_scope_t *scope)
     }
 #endif
     *r->busy = false; result->scheduled = false;
-    if (prepared.publish_presentation)
+    if (prepared.presentation_staged)
         return wl_session_source_metadata_admission_end_issued(scope,
                    scope->issued_pending_result);
     return wl_session_source_metadata_admission_end(scope,

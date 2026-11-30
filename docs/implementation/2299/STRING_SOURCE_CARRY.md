@@ -204,7 +204,7 @@ STEP or on the BIND work after OPEN.
 | OPEN RMW → first admission RMW | OPEN suffix (60), result and recipe checks (7), canonical eligibility (35), observation front (9), saved context and observation (128). Sum 239. | **248** |
 | First → second admission RMW | Observation return (33), scope setup (75), observation front (7), saved context and observation (128). Sum 243. | **248** |
 | Second admission RMW → executor RMW | Observation return (33), admission release (26), STEP dispatch (26), executor setup and preparation prefix initialization (34), observation call (7), saved context and observation (128). Sum 254. | **256** |
-| Executor RMW → pre-CLAIM RMW | Observation return (33), offer and receipt stores (30), recipe/eligibility checks (33), claim call (10), arguments (9), context call and checks (108), result guard (2), observation (18). Sum 243. | **248** |
+| Executor RMW → pre-CLAIM RMW | Observation return (33), offer and receipt stores (34), recipe/eligibility checks (33), claim call (10), arguments (9), context call and checks (108), result guard (2), observation (18). Sum 247. | **248** |
 | Pre-CLAIM RMW → slot RMW | Loop and callback front (40), adapter and resolver (31), slot proof (72), status and observation (20). Sum 163. | **176** |
 | Slot RMW → actor RMW | Loop through observation fronts (62), adapter and resolver (32), actual actor checks (147). Sum 241. | **248** |
 | Actor RMW → offer check RMW | Loop through observation fronts (62), adapter and resolver (32), offer checks (60). Sum 154. | **160** |
@@ -485,25 +485,37 @@ the shared result checks in two packets under the live BANK. The first
 authenticates the role, step, busy slot and bound recipe/result pair.
 The second validates scheduled/ready state and offer consistency,
 computes the exact receipt mask and stores the protocol, action outcome
-and semantic validity. Only the actual final BANK observation determines
-the final financial result. After the report and context settle, the
-issuer uses the checked callback to publish the mask and head and clears
-the existing ready/busy scheduling state. The automatic receipt stays
-inside the same admitted operation. A failed CLAIM never earns a
-publication receipt.
+and semantic validity. The next packet stages the checked mask and head
+under the same active BANK. The exact receipt records that the publisher
+ran. The financial result and ready flag are set after the final BANK
+observation and report settlement. The occupied Session reservation and
+busy slot protect the staged descriptor until it can be consumed. A failed
+CLAIM never earns a publication receipt.
 
 | Successful interval | Expanded reached work | Upper |
 | --- | --- | ---: |
 | Preproof RMW → result auth RMW | Observation return and status (13), prepare callback and adapter (35), resolver dispatch and call (16), actual bound-pair proof (67), receipt and callback return (17), next observation (19). Sum 167. | **176** |
 | Result auth RMW → prepared result RMW | Observation return and status (13), prepare/callback/adapter (30), resolver receipt and call (23), scheduled and offer proof (60), publisher receipt (9), outcome copy (42), callback return (8), direct observation and status (21). Sum 206. | **208** |
-| Prepared result RMW → pre-report RMW | Observation return and status (13), eligibility callback and adapter (30), immutable TAKE eligibility proof (34), callback return (8), finisher entry, ownership and observation (70). Sum 155, capped at 160. | **160** |
+| Prepared result RMW → pre-report RMW | Observation return and status (13), eligibility callback and adapter (30), immutable TAKE eligibility proof (34), typed staging and receipt flag (52), callback return (9), finisher entry, ownership and observation (70). Sum 208. | **224** |
 | Pre-report RMW → final RMW | Observation return (7), five invariant report field stores (31), final observation (18). Sum 56. | **64** |
-| Final RMW → public return | Stop, result and inactive publication (42), context settlement and result bind (51), settled guard (12), typed publisher front and body including the result descriptor (44), ready/busy/scheduled stores (13), and checked admission release (90). Sum 252. | **256** |
+| Final RMW → public return | Stop, result and inactive publication (42), context settlement and result bind (51), settled guard (12), staged receipt selection (6), ready/busy/scheduled stores (13), and checked admission release (90). Sum 214. | **224** |
 
 The staged report is private under BANK exclusion. Stop and result are
 stored after the actual final observation and the report becomes visible
 only on settlement. A sticky stop returns without another cancellation
 RMW and does not furnish the successful edge in the table.
+
+The four STRING fixtures also cancel after the typed presentation is
+staged and before the first report observation. The report records 29
+consumed, and retry delivers the already performed action without a
+second CONSUME.
+
+The earlier issued-publisher to successor READY OPEN bridge exceeded
+256 before this staging and the shorter READY entry. The live trace
+paired a published typed recipe with its next same-thread setup and TAKE.
+The conservative source-work lower was 259 on that path, excluding the
+application and mutex interiors. The new table and READY entry bounds
+are local. The combined bridge on this implementation remains open.
 
 The ordinary issued admission sets pending and sole active operation
 before OPEN. Both public destroy APIs check that state under admission
