@@ -913,6 +913,7 @@ typedef struct {
     wl_evaluation_control_source_context_t *context;
     const wl_evaluation_control_source_metadata_preparation_t *
         pending_issued_report;
+    wl_evaluation_control_source_context_t *parked_ready;
     uint64_t id;
     uint64_t charged_total;
     bool running;
@@ -3456,9 +3457,11 @@ wl_evaluation_control_source_metadata_continue_issued_bound(
 int
 wl_evaluation_control_source_metadata_finish_issued_ready(
     wl_evaluation_control_source_context_t *context,
-    wl_evaluation_control_source_metadata_preparation_t *prepared)
+    wl_evaluation_control_source_metadata_preparation_t *prepared,
+    wl_evaluation_control_source_context_t *parked)
 {
-    if (!prepared || !context || context->identity != context || !context->bank
+    if (!prepared || !parked || parked->identity || !context
+        || context->identity != context || !context->bank
         || context->lane != WL_EVALUATION_CONTROL_SOURCE_OPERATION
         || context->thread_cookie !=
         &wl_evaluation_control_source_thread_cookie)
@@ -3482,6 +3485,104 @@ wl_evaluation_control_source_metadata_finish_issued_ready(
     prepared->entry.settled = true;
     lane->context = NULL;
     context->identity = NULL;
+    if (!rc) {
+        /* The predecessor report is sealed. The pending READY receipt owns
+         * the next real generation at the stable admission-owned address. */
+        wl_evaluation_control_t *control = lane->control;
+        control->active = true;
+        control->stop = WL_EVALUATION_CONTROL_NONE;
+#ifdef _MSC_VER
+        (void)_InterlockedExchange64(
+            (volatile __int64 *)&control->active_attempt_id, 1);
+#else
+        atomic_store_explicit(&control->active_attempt_id, 1,
+            memory_order_release);
+#endif
+        lane->running = true;
+#ifdef WL_SESSION_TEST_HOOKS
+        wl_evaluation_control_source_observation_test_cancel(lane,
+            WL_EVALUATION_CONTROL_TEST_SOURCE_READY_PARKED_OPEN);
+#endif
+        (void)wl_evaluation_control_source_observation_zero_locked(lane);
+        lane->charged_total = 0;
+        lane->report_status = WL_EVALUATION_CONTROL_SOURCE_REPORT_UNVERIFIED;
+        control->consumed = 0;
+        parked->identity = parked;
+        parked->bank = bank;
+        parked->lane = WL_EVALUATION_CONTROL_SOURCE_OPERATION;
+        parked->thread_cookie = &wl_evaluation_control_source_thread_cookie;
+        lane->context = parked;
+        lane->parked_ready = parked;
+    }
+    wl_evaluation_control_source_bank_unlock(bank);
+    return rc;
+}
+
+static int
+wl_evaluation_control_source_metadata_lock_parked_ready(
+    wl_evaluation_control_source_bank_t *bank,
+    wl_evaluation_control_source_context_t *parked,
+    wl_evaluation_control_source_lane_state_t **out)
+{
+    /* The caller holds the owning admission. The marker was installed
+     * under BANK only for its initialized, live standby context. */
+    if (parked->thread_cookie != &wl_evaluation_control_source_thread_cookie)
+        return EBUSY;
+    int rc = wl_evaluation_control_source_bank_lock(bank);
+    if (rc) return rc;
+    wl_evaluation_control_source_lane_state_t *lane =
+        &bank->lanes[WL_EVALUATION_CONTROL_SOURCE_OPERATION];
+    if (lane->parked_ready != parked || lane->context != parked) {
+        wl_evaluation_control_source_bank_unlock(bank);
+        return EINVAL;
+    }
+    *out = lane;
+    return 0;
+}
+
+int
+wl_evaluation_control_source_metadata_observe_parked_ready(
+    wl_evaluation_control_source_bank_t *bank,
+    wl_evaluation_control_source_context_t *parked)
+{
+    wl_evaluation_control_source_lane_state_t *lane;
+    int rc = wl_evaluation_control_source_metadata_lock_parked_ready(bank,
+            parked,
+            &lane);
+    if (rc) return rc;
+#ifdef WL_SESSION_TEST_HOOKS
+    wl_evaluation_control_source_observation_test_cancel(lane,
+        WL_EVALUATION_CONTROL_TEST_SOURCE_READY_PARKED_RELEASE);
+#endif
+    rc = wl_evaluation_control_source_observation_zero_locked(lane);
+    wl_evaluation_control_source_bank_unlock(bank);
+    return rc;
+}
+
+int
+wl_evaluation_control_source_metadata_attach_issued_ready(
+    wl_evaluation_control_source_bank_t *bank,
+    wl_evaluation_control_source_context_t *parked,
+    wl_evaluation_control_source_context_t *context)
+{
+    if (!context || context == parked) return EINVAL;
+    wl_evaluation_control_source_lane_state_t *lane;
+    int rc = wl_evaluation_control_source_metadata_lock_parked_ready(bank,
+            parked,
+            &lane);
+    if (rc) return rc;
+    rc = wl_evaluation_control_source_observation_zero_locked(lane);
+    lane->parked_ready = NULL;
+    if (rc) wl_evaluation_control_source_observation_settle_locked(lane,
+            parked);
+    else {
+        context->identity = context;
+        context->bank = bank;
+        context->lane = WL_EVALUATION_CONTROL_SOURCE_OPERATION;
+        context->thread_cookie = &wl_evaluation_control_source_thread_cookie;
+        lane->context = context;
+        parked->identity = NULL;
+    }
     wl_evaluation_control_source_bank_unlock(bank);
     return rc;
 }
@@ -4107,6 +4208,13 @@ wl_evaluation_control_test_source_early_report(
         }
     }
     wl_evaluation_control_source_lane_state_t *lane = &bank->lanes[index];
+    if (!fault && lane->parked_ready && lane->context == lane->parked_ready
+        && !bank->closing) {
+        /* The pending generation did not modify the last settled report. */
+        *out = lane->control->completed;
+        wl_evaluation_control_source_bank_unlock(bank);
+        return 0;
+    }
     if (lane->retained_state != WL_EVALUATION_CONTROL_SOURCE_QUIESCENT
         || bank->closing || lane->context || lane->running ||
         lane->callback_active

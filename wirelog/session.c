@@ -94,6 +94,8 @@ struct wl_session_admission {
     const void *close_owner;
     wl_session_exclusive_attempt_t *exclusive_attempt;
     wl_evaluation_control_source_bank_t *source_bank;
+    wl_evaluation_control_source_context_t parked_ready;
+    const wl_session_source_metadata_recipe_t *parked_ready_recipe;
     wl_session_source_ticket_t source_ticket;
     wl_backend_controlled_completion_t completed_owner;
     uint64_t next_completed_owner_ticket;
@@ -1664,7 +1666,8 @@ wl_session_test_source_quiescent_reset_cancel(wl_session_t *session,
     wl_session_admission_t *admission = session->operation_admission;
     if (wl_session_admission_lock(admission)) return EIO;
     int rc = EBUSY;
-    if ((!reset || !admission->source_ticket.kind) && !admission->closing &&
+    if ((!reset || (!admission->source_ticket.kind &&
+        !admission->parked_ready_recipe)) && !admission->closing &&
         !admission->active_operations
         && (!require_pending || admission->controlled_step_pending) &&
         !admission->exclusive_attempt) {
@@ -1694,6 +1697,32 @@ wl_session_test_source_pending_report(wl_session_t *session,
 {
     return wl_session_test_source_quiescent_reset_cancel(session, report, true,
                false);
+}
+
+int
+wl_session_test_source_ready_context_rejections(wl_session_t *session,
+    bool live)
+{
+    wl_session_admission_t *admission = session->operation_admission;
+    if (wl_session_admission_lock(admission)) return EIO;
+    bool expected = (admission->parked_ready_recipe != NULL) == live;
+    wl_evaluation_control_source_context_t copied = admission->parked_ready;
+    copied.identity = &copied;
+    wl_evaluation_control_source_context_t out = {0};
+    wl_evaluation_control_source_context_t *parked = &admission->parked_ready;
+    int rc = wl_evaluation_control_source_metadata_attach_issued_ready(
+        admission->source_bank, live ? &copied : parked, &out);
+    if (!expected || rc != EINVAL || out.identity) abort();
+    if (live) {
+        wl_evaluation_control_source_bank_t *other = NULL;
+        if (wl_evaluation_control_source_bank_create(&other)) abort();
+        rc = wl_evaluation_control_source_metadata_attach_issued_ready(other,
+                parked, &out);
+        if (rc != EINVAL || out.identity
+            || wl_evaluation_control_source_bank_destroy(&other)) abort();
+    }
+    wl_session_checked_unlock(admission);
+    return 0;
 }
 
 int
@@ -2342,6 +2371,10 @@ wl_session_operation_begin_step(wl_session_t *session,
         || admission->exclusive_attempt) {
         wl_session_checked_unlock(admission); return EBUSY;
     }
+    const wl_session_source_metadata_recipe_t *observation_recipe =
+        admission->parked_ready_recipe;
+    /* Its real linked context excludes a retained BANK activation. */
+    if (observation_recipe) goto attach_take;
     wl_session_source_ticket_t *ticket = &admission->source_ticket;
     wl_session_source_ticket_kind_t kind = ticket->kind;
     bool retained_role = false, retained_bind = false;
@@ -2359,7 +2392,6 @@ wl_session_operation_begin_step(wl_session_t *session,
     }
     wl_backend_pending_bind_t pending;
     const wl_backend_financial_offer_t *offer = session->source_financial_head;
-    const wl_session_source_metadata_recipe_t *observation_recipe;
     /* Publication and removal of the real offer are serialized by the
      * admitted operation. Its identity and owning session are fixed while
      * a recipe is published. Check the actual busy slot and caller below. */
@@ -2567,6 +2599,22 @@ begin_bind:
         }
     }
     goto initialize_step;
+attach_take: {
+        int attached =
+            wl_evaluation_control_source_metadata_attach_issued_ready(
+            admission->source_bank, &admission->parked_ready,
+            &scope->observation_context);
+        if (attached > 0) {
+            wl_session_checked_unlock(admission);
+            return attached;
+        }
+        admission->parked_ready_recipe = NULL;
+        if (attached) {
+            wl_session_checked_unlock(admission);
+            return EAGAIN;
+        }
+        goto adopt_take;
+    }
 begin_take: {
         int entered = wl_evaluation_control_source_metadata_enter_issued(
             admission->source_bank, &scope->observation_context);
@@ -2574,6 +2622,8 @@ begin_take: {
             wl_session_checked_unlock(admission);
             return entered < 0 ? -entered : EAGAIN;
         }
+    }
+adopt_take: {
         int rc = wl_evaluation_control_source_observation_adopt_issued(
             &scope->observation_context);
         if (rc) {
@@ -2785,6 +2835,10 @@ wl_session_source_metadata_admission_release_locked(
     admission->active_operations = 0;
     admission->controlled_step_pending = true;
     if (admission->closing && wl_cond_signal(&admission->idle))
+        wl_session_gate_fatal();
+    if (admission->parked_ready_recipe &&
+        wl_evaluation_control_source_metadata_observe_parked_ready(
+            admission->source_bank, &admission->parked_ready) > 0)
         wl_session_gate_fatal();
     wl_session_checked_unlock(admission);
 }
@@ -3063,10 +3117,14 @@ wl_session_source_step_metadata_execute_issued(wl_session_source_scope_t *scope)
          * Acquire admission before reacquiring BANK for the final report. */
         ending_admission = scope->admission;
         if (wl_session_admission_lock(ending_admission)
-            || ending_admission->active_operations !=
-            1) wl_session_gate_fatal();
+            || ending_admission->active_operations != 1
+            || ending_admission->source_ticket.kind
+            || ending_admission->parked_ready_recipe) wl_session_gate_fatal();
         financial = wl_evaluation_control_source_metadata_finish_issued_ready(
-            &scope->issued_context, &prepared.source);
+            &scope->issued_context, &prepared.source,
+            &ending_admission->parked_ready);
+        if (ending_admission->parked_ready.identity)
+            ending_admission->parked_ready_recipe = r;
     }
     if (!prepared.source.entry.settled || scope->issued_context.identity)
         wl_session_gate_fatal();

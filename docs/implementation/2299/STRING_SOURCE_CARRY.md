@@ -180,10 +180,10 @@ A foreign call falls back and leaves the receipt and report intact.
 
 | Successful STEP entry → OPEN interval | Expanded upper |
 | --- | ---: |
-| Published offer after a fixed rearm proof | **248** |
-| Published ordinary BIND on a newly attached private control | **252** |
-| Published ordinary BIND after a fixed rearm proof | **240** |
-| Ordinary MAIN result receipt before its successor TAKE | **232** |
+| Published offer after a fixed rearm proof | **256** |
+| Published ordinary BIND on a newly attached private control | **256** |
+| Published ordinary BIND after a fixed rearm proof | **248** |
+| Ordinary MAIN result receipt opening a fresh retry | **240** |
 
 The private factory proves the owner and reference pair before exposing
 BANK, and initializes the inactive controller's limit. This state has
@@ -195,7 +195,8 @@ accounting and report-status resets. BANK excludes readers through the
 resets, cancellation report and context publication. Moving these three
 stores costs 12 units after OPEN and saves 12 before it. The earlier
 typed receipt check adds six units to BIND and offer entry and avoids
-eight units in ordinary ready entry. These
+eight units in ordinary ready entry. The admission-owned context test
+adds six units when it falls through to a fresh OPEN. These
 intervals give no bound on the combined promise carried in from a prior
 STEP or on the BIND work after OPEN.
 
@@ -517,7 +518,7 @@ CLAIM never earns a publication receipt.
 | Result auth RMW → prepared result RMW | Observation return and status (13), prepare/callback/adapter (30), resolver receipt and call (23), scheduled and offer proof (60), publisher receipt (9), outcome copy (42), callback return (8), direct observation and status (21). Sum 206. | **208** |
 | Prepared result RMW → pre-report RMW | Observation return and status (13), eligibility callback and adapter (30), immutable TAKE eligibility proof (34), typed staging and receipt flag (52), callback return (9), finisher entry, ownership and observation (70). Sum 208. | **224** |
 | Pre-report RMW → next report RMW | Observation return (7), five invariant report field stores (31), continuation selection and call fronts (16), next observation (18). Sum 72. | **80** |
-| Active report handoff RMW → final RMW | BANK release and return to Session (44), exact pending continuation and admission lock (64), same-context BANK reentry and validation (104), final report observation (24). Sum 236. | **256** |
+| Active report handoff RMW → final RMW | BANK release and return to Session (44), exact pending continuation, admission lock, holder checks and parked argument (77), same-context BANK reentry and both context checks (110), final report observation (24). Sum 255. | **256** |
 | Active handoff's final RMW → public return | Stop, result and inactive publication (42), linked context settlement and result bind (55), settled and staged checks (18), ready/busy/scheduled stores (13), and already-held admission release (56). Sum 184. | **192** |
 
 The staged report is private under BANK exclusion. Stop and result are
@@ -539,12 +540,44 @@ staged and before the first report observation. The report records 29
 consumed, and retry delivers the already performed action without a
 second CONSUME.
 
-The earlier issued-publisher to successor READY OPEN bridge exceeded
-256 before this staging and the shorter READY entry. The live trace
-paired a published typed recipe with its next same-thread setup and TAKE.
-The conservative source-work lower was 259 on that path, excluding the
-application and mutex interiors. The new table and READY entry bounds
-are local. The combined bridge on this implementation remains open.
+The completed issued-to-READY bridge on `0c0ca863` still exceeded 256.
+Actual matching traces in all four STRING configurations paired the
+active issuer's last RMW with the successor OPEN and the same TAKE. A
+conservative performed subset after removing doubtful branches was 114
+units in the predecessor and 149 in the successor. This excluded user
+and mutex interiors and was a lower bound of 263.
+
+An eligible settled issuer now starts the next real zero-paid OP phase
+at a stable address owned by its existing admission. The predecessor's
+actual completed report stays intact. The next same-thread STEP attaches
+that generation to its own automatic scope. The active token excludes
+other BANK use, a foreign STEP and destruction while the receipt is
+pending. The prior report can still be read by diagnostics. A reset
+while the pending generation is active returns EBUSY. A stop at either
+of the two predecessor observations remains sticky and settles in the
+next STEP with consumption 0. That stop leaves the receipt pending for
+retry, with a single CONSUME in all four fixtures.
+
+Installation requires an empty retained ticket. A new retained ticket
+requires a successful standby prepare before writing that ticket. The
+attached parked context makes that prepare fail. The other retained
+ticket writers advance an existing ticket. A copied parked context, a
+context presented to another BANK and a replay after attachment all
+fail before observing or transferring the pending generation.
+
+| Selected healthy interval | Expanded reached work | Upper |
+| --- | --- | ---: |
+| Issuer final RMW → parked OPEN RMW | Prior settlement suffix and context release (61), next activation stores and actual observation (45). | **112** |
+| Parked OPEN RMW → admission release RMW | Actual BANK suffix and stable context setup (71), Session receipt, scope and release fronts (81), and sealed BANK observation (89). | **256** |
+| Admission release RMW → next attach RMW | BANK and admission release and public return (66), succeeding public STEP and admission selection (93), and exact same-thread parked attachment through its real zero (96). | **256** |
+| Next attach RMW → adoption RMW | BANK relink, return and Session transition (80) and adopter authentication and observation (132). | **224** |
+
+These intervals use the real active parked generation at both sides of
+the public boundary. No extra coupon is accepted at OPEN or attach. The
+remaining carried promise is retained through both, with the actual
+READY payment made only by successful adoption. The terminals and
+transition-to-public-return paths that do not select this parked form
+need their own proof.
 
 The ordinary issued admission sets pending and sole active operation
 before OPEN. Both public destroy APIs check that state under admission

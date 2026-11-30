@@ -535,7 +535,15 @@ int wl_evaluation_control_source_metadata_continue_issued_bound(
     wl_evaluation_control_source_metadata_preparation_t *);
 int wl_evaluation_control_source_metadata_finish_issued_ready(
     wl_evaluation_control_source_context_t *,
-    wl_evaluation_control_source_metadata_preparation_t *);
+    wl_evaluation_control_source_metadata_preparation_t *,
+    wl_evaluation_control_source_context_t *);
+int wl_evaluation_control_source_metadata_attach_issued_ready(
+    wl_evaluation_control_source_bank_t *,
+    wl_evaluation_control_source_context_t *,
+    wl_evaluation_control_source_context_t *);
+int wl_evaluation_control_source_metadata_observe_parked_ready(
+    wl_evaluation_control_source_bank_t *,
+    wl_evaluation_control_source_context_t *);
 int wl_evaluation_control_source_metadata_continue_close_owned(
     wl_evaluation_control_source_context_t *,
     const wl_evaluation_control_source_phase_policy_t *,
@@ -873,6 +881,8 @@ enum {
     WL_EVALUATION_CONTROL_TEST_SOURCE_READY_TERMINAL_ORIGIN,
     WL_EVALUATION_CONTROL_TEST_SOURCE_READY_AFTER_ACK,
     WL_EVALUATION_CONTROL_TEST_SOURCE_READY_BEFORE_BACKEND,
+    WL_EVALUATION_CONTROL_TEST_SOURCE_READY_PARKED_OPEN,
+    WL_EVALUATION_CONTROL_TEST_SOURCE_READY_PARKED_RELEASE,
 };
 extern unsigned wl_evaluation_control_test_source_observation_cancel_at;
 extern bool wl_evaluation_control_test_source_bank_destroy_cancel;
