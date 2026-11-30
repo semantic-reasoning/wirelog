@@ -60,7 +60,8 @@ typedef enum { BANK_HEALTHY, BANK_BEFORE_CONSUME,
                BANK_AFTER_CLAIM_OFFER, BANK_BEFORE_OPEN,
                BANK_AFTER_REPORT_FIELDS, BANK_TAKE_BEFORE_CHARGE,
                BANK_TAKE_AFTER_CHARGE, BANK_TAKE_BEFORE_PROOF,
-               BANK_TAKE_AFTER_PROOF } bank_stop_t;
+               BANK_TAKE_AFTER_PROOF, BANK_TAKE_DURING_DISPATCH,
+               BANK_TAKE_IN_PROOF } bank_stop_t;
 
 static bool
 stops_in_claim(bank_stop_t stop)
@@ -79,7 +80,7 @@ stops_after_close(bank_stop_t stop)
 static bool
 stops_in_take(bank_stop_t stop)
 {
-    return stop >= BANK_TAKE_BEFORE_CHARGE && stop <= BANK_TAKE_AFTER_PROOF;
+    return stop >= BANK_TAKE_BEFORE_CHARGE && stop <= BANK_TAKE_IN_PROOF;
 }
 
 typedef struct {
@@ -635,7 +636,7 @@ main(int argc, char *argv[])
     unsigned observed = (unsigned)strtoul(argv[2], NULL, 10);
     unsigned stop = argc == 4 ? (unsigned)strtoul(argv[3], NULL, 10) : 0;
     CHECK((heads == 1 || heads == 2) && observed <= 1 &&
-        stop <= BANK_TAKE_AFTER_PROOF);
+        stop <= BANK_TAKE_IN_PROOF);
     run(heads, observed != 0, (bank_stop_t)stop);
     return 0;
 }

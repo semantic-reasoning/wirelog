@@ -21696,21 +21696,24 @@ wl_columnar_session_main_tuple_finance(wl_columnar_controlled_step_t *step)
 
 static int
 wl_columnar_session_main_tuple_context(wl_col_session_t *sess,
-    wl_columnar_controlled_step_t *step)
+    wl_columnar_controlled_step_t *step, bool origin_checked)
 {
     wl_columnar_session_main_action_t *j = &step->main_action;
-    wl_columnar_session_observed_origin_t *o = &step->observed_origin;
-    wl_columnar_session_prepared_parent_t *p = &step->prepared_parent;
     if (j->transaction) {
-        if (!wl_columnar_session_observed_origin_current(sess, step)
+        if ((!origin_checked
+            && !wl_columnar_session_observed_origin_current(sess, step))
             || !step->transaction_initialized || j->transaction->child_active
             || sess->cleanup_active || sess->cleanup_pending
             || step->previous_funding || step->previous_valid) return EINVAL;
-    } else if (o->identity || (p->identity != p
-        || p->phase != WL_COLUMNAR_SESSION_PREPARED_PARENT_PARKED
-        || p->control != j->original ||
-        p->operation_identity != j->operation_identity
-        || p->operation_id != j->operation_id)) return EINVAL;
+    } else {
+        wl_columnar_session_observed_origin_t *o = &step->observed_origin;
+        wl_columnar_session_prepared_parent_t *p = &step->prepared_parent;
+        if (o->identity || (p->identity != p
+            || p->phase != WL_COLUMNAR_SESSION_PREPARED_PARENT_PARKED
+            || p->control != j->original ||
+            p->operation_identity != j->operation_identity
+            || p->operation_id != j->operation_id)) return EINVAL;
+    }
     return 0;
 }
 
@@ -21767,7 +21770,7 @@ wl_columnar_session_main_tuple(wl_col_session_t *sess,
     }
     int rc = wl_columnar_session_main_tuple_base(sess, step);
     if (!rc) rc = wl_columnar_session_main_tuple_finance(step);
-    if (!rc) rc = wl_columnar_session_main_tuple_context(sess, step);
+    if (!rc) rc = wl_columnar_session_main_tuple_context(sess, step, false);
     return rc ? rc : wl_columnar_session_main_tuple_output(sess, step, tuple);
 }
 
@@ -22048,9 +22051,20 @@ wl_columnar_session_metadata_select(
  * reuses a Native proof or re-reads a historical WORK report as permission. */
 static int
 wl_columnar_session_metadata_take(
-    const wl_session_source_metadata_recipe_t *r)
+    const wl_session_source_metadata_recipe_t *r, bool observed)
 {
-    int rc = wl_columnar_session_metadata_select(r);
+    int rc;
+    if (observed) {
+        rc = wl_columnar_session_metadata_select_binding(r, false);
+        if (rc) return rc;
+        rc = wl_session_source_ready_proof_cut(r);
+        if (rc) return rc;
+        const wl_backend_financial_actor_t *actor;
+        rc = wl_columnar_session_metadata_select_actor(r, &actor);
+        if (rc) return rc;
+        if (!*r->busy) return EINVAL;
+        rc = wl_session_source_ready_proof_cut(r);
+    } else rc = wl_columnar_session_metadata_select(r);
     if (rc) return rc;
     wl_columnar_controlled_step_t *step = (void *)r->root;
     if (step->metadata_bind_phase != WL_COLUMNAR_SESSION_METADATA_COMPLETE
@@ -22063,6 +22077,7 @@ wl_columnar_session_metadata_take(
     wl_session_source_metadata_kind_t kind =
         WL_SESSION_SOURCE_METADATA_FINANCIER;
     const wl_columnar_session_financier_t *f = NULL;
+    if (observed && (rc = wl_session_source_ready_proof_cut(r))) return rc;
     if (r->role == WL_SESSION_SOURCE_METADATA_CONSTRUCTOR) {
         const wl_columnar_session_constructor_error_t *e =
             &step->constructor_error;
@@ -22110,8 +22125,23 @@ wl_columnar_session_metadata_take(
         } else if (r->role == WL_SESSION_SOURCE_METADATA_MAIN
             && wl_columnar_session_main_selected(step)) {
             wl_session_source_metadata_preparation_t tuple;
-            rc = wl_columnar_session_main_tuple(COL_SESSION(r->session), step,
-                    &tuple);
+            wl_col_session_t *sess = COL_SESSION(r->session);
+            if (observed) {
+                rc = wl_session_source_ready_proof_cut(r);
+                if (!rc) rc = wl_columnar_session_main_tuple_base(sess, step);
+                if (!rc) rc = wl_session_source_ready_proof_cut(r);
+                if (!rc) rc = wl_columnar_session_main_tuple_finance(step);
+                if (!rc) rc = wl_session_source_ready_proof_cut(r);
+                if (!rc && step->main_action.transaction &&
+                    !wl_columnar_session_observed_origin_current(sess, step))
+                    rc = EINVAL;
+                if (!rc) rc = wl_session_source_ready_proof_cut(r);
+                if (!rc) rc = wl_columnar_session_main_tuple_context(sess,
+                            step, true);
+                if (!rc) rc = wl_session_source_ready_proof_cut(r);
+                if (!rc) rc = wl_columnar_session_main_tuple_output(sess, step,
+                            &tuple);
+            } else rc = wl_columnar_session_main_tuple(sess, step, &tuple);
             if (rc) return rc;
             f = &o->terminal_funding;
             owner = tuple.owner; id = tuple.operation_id;
@@ -22152,6 +22182,7 @@ wl_columnar_session_metadata_take(
                 else return EINVAL;
             }
         }
+        if (observed && (rc = wl_session_source_ready_proof_cut(r))) return rc;
         if (result->outcome.action_called && !result->outcome.action_result) {
             if (r->role == WL_SESSION_SOURCE_METADATA_MAIN
                 && wl_columnar_session_close_live(step)
@@ -22195,6 +22226,7 @@ wl_columnar_session_metadata_take(
                 }
         }
     }
+    if (observed && (rc = wl_session_source_ready_proof_cut(r))) return rc;
     return *r->phase != expected || result->owner != owner
            || result->operation_id != id ||
            result->operation_identity != identity
@@ -22416,7 +22448,7 @@ wl_columnar_session_metadata_tuple_validate_phase(
     switch (tuple->tuple_route) {
     case WL_SESSION_SOURCE_TUPLE_MAIN:
         return wl_columnar_session_main_tuple_context(COL_SESSION(r->session),
-                   (void *)r->root);
+                   (void *)r->root, false);
     case WL_SESSION_SOURCE_TUPLE_TERMINAL:
         return wl_columnar_session_metadata_terminal_validate(COL_SESSION(
                        r->session),
@@ -22530,6 +22562,46 @@ wl_columnar_session_metadata_result_publish(
     r->session->source_financial_head = &step->metadata_offer;
 }
 
+static void
+wl_columnar_session_metadata_ack_publish(
+    const wl_session_source_metadata_recipe_t *r, unsigned mask)
+{
+    wl_columnar_controlled_step_t *step = (void *)r->root;
+    wl_col_session_t *sess = COL_SESSION(r->session);
+    step->metadata_presentation_mask = mask;
+    if (step->metadata_offer.result_recipe == r)
+        step->metadata_offer.result_recipe = NULL;
+    wl_columnar_session_presentation_publish(sess, step);
+#ifdef WL_SESSION_TEST_HOOKS
+    if (wl_columnar_session_test_metadata_taken)
+        wl_columnar_session_test_metadata_taken(sess, (unsigned)r->role, mask);
+#endif
+}
+
+static int
+wl_columnar_session_metadata_take_observed(
+    const wl_session_source_metadata_recipe_t *r,
+    wl_session_source_metadata_preparation_t *prepared)
+{
+    if (!prepared || prepared->presentation_recipe != r) return EINVAL;
+    int rc = wl_columnar_session_metadata_take(r, true);
+    if (rc) return rc;
+    rc = wl_session_source_ready_proof_cut(r);
+    if (rc) return rc;
+    wl_columnar_controlled_step_t *step = (void *)r->root;
+    unsigned bit;
+    rc = wl_columnar_session_metadata_presentation_auth(r, step,
+            COL_SESSION(r->session), &bit);
+    if (rc) return rc;
+    if (!(step->metadata_presentation_mask & bit) || !r->result->ready
+        || r->result->scheduled || !r->result->semantic_valid
+        || r->session->source_financial_head != &step->metadata_offer
+        || step->metadata_offer.result_recipe != r) return EINVAL;
+    prepared->presentation_mask = step->metadata_presentation_mask & ~bit;
+    prepared->ack_presentation = wl_columnar_session_metadata_ack_publish;
+    return 0;
+}
+
 static int
 wl_columnar_session_metadata_resolve(
     const wl_session_source_metadata_recipe_t *r, unsigned group,
@@ -22612,7 +22684,9 @@ wl_columnar_session_metadata_resolve(
     case WL_SESSION_SOURCE_METADATA_SELECT:
         return wl_columnar_session_metadata_select(r);
     case WL_SESSION_SOURCE_METADATA_TAKE:
-        return wl_columnar_session_metadata_take(r);
+        return wl_columnar_session_metadata_take(r, false);
+    case WL_SESSION_SOURCE_METADATA_TAKE_OBSERVED:
+        return wl_columnar_session_metadata_take_observed(r, prepared);
     case 0: {
         int rc = wl_columnar_session_metadata_binding_prove(r, prepared);
         if (rc) return rc;
@@ -22641,15 +22715,8 @@ wl_columnar_session_metadata_resolve(
                 || r->result->scheduled || r->result->semantic_valid
                 || sess->base.source_financial_head != &step->metadata_offer)
                 return EINVAL;
-            step->metadata_presentation_mask &= ~bit;
-            if (step->metadata_offer.result_recipe == r)
-                step->metadata_offer.result_recipe = NULL;
-            wl_columnar_session_presentation_publish(sess, step);
-#ifdef WL_SESSION_TEST_HOOKS
-            if (wl_columnar_session_test_metadata_taken)
-                wl_columnar_session_test_metadata_taken(sess, (unsigned)r->role,
-                    step->metadata_presentation_mask);
-#endif
+            wl_columnar_session_metadata_ack_publish(r,
+                step->metadata_presentation_mask & ~bit);
             return 0;
         }
         unsigned mask;
@@ -22769,6 +22836,10 @@ wl_columnar_session_financier_settle(wl_col_session_t *sess,
     unsigned before = f->phase;
     int outer = wl_columnar_session_financier_outer_take(f, &phase, &before);
     if (outer < 0) return -outer;
+    if (!outer && f->metadata.ready) {
+        int observed = wl_session_source_ready_progress(&sess->base);
+        if (observed) return observed;
+    }
     int taken = outer ? 1 : (f->metadata.ready || f->metadata.scheduled) ?
         wl_session_source_step_metadata_take_recipe(&sess->base,
             &f->recipe, &phase, &before) : 0;
@@ -23660,6 +23731,8 @@ wl_columnar_session_main_dispatch(wl_col_session_t *sess,
     wl_columnar_session_main_action_t *j = &step->main_action;
     if (j->phase == WL_COLUMNAR_SESSION_MAIN_AVAILABLE) return 0;
     *selected = true;
+    int observed = wl_session_source_ready_progress(&sess->base);
+    if (observed) return observed;
     wl_columnar_session_observed_origin_t *o = &step->observed_origin;
     wl_columnar_session_financier_t *f = &o->terminal_funding;
     if (!wl_columnar_session_main_actor(j)) return EBUSY;
@@ -25963,6 +26036,8 @@ wl_columnar_session_terminal_finance_continue(wl_col_session_t *sess,
 {
     wl_columnar_session_observed_origin_t *o = &step->observed_origin;
     if (o->terminal_busy) return EBUSY;
+    int observed = wl_session_source_ready_progress(&sess->base);
+    if (observed) return observed;
     int rc;
     o->terminal_busy = true;
     wl_columnar_session_financier_t *f = &o->terminal_funding;
@@ -31921,6 +31996,8 @@ wl_columnar_session_completed_drive(wl_col_session_t *sess,
         return c->source_ready ? c->result : EAGAIN;
     if (c->phase != WL_COLUMNAR_SESSION_COMPLETED_CLEANUP
         || !c->local_reset_completed || !c->finance_consumed) return EINVAL;
+    int observed = wl_session_source_ready_progress(&sess->base);
+    if (observed) return observed;
     int rc = wl_columnar_session_observed_dispose(sess, step);
     if (rc) return rc;
     wl_columnar_session_observed_origin_t *o = &step->observed_origin;
@@ -32096,6 +32173,8 @@ col_session_step_invocation(wl_session_t *session)
     if (!session) return EINVAL;
     if (!session->evaluation_control) return col_session_step_body(session);
     wl_col_session_t *sess = COL_SESSION(session);
+    int ready_observed = wl_session_source_ready_progress(session);
+    if (ready_observed) return ready_observed;
     int source_observed = wl_columnar_session_step_source_checkpoint(sess);
     if (source_observed) return source_observed;
     uint64_t attempt = sess->controlled_step
@@ -32114,6 +32193,8 @@ col_session_step_invocation(wl_session_t *session)
         sess->controlled_denial_attempt = attempt;
         sess->controlled_denial_open = true;
     }
+    ready_observed = wl_session_source_ready_progress(session);
+    if (ready_observed) return ready_observed;
     source_observed = wl_columnar_session_step_source_checkpoint(sess);
     if (source_observed) return source_observed;
     int rc = col_session_step_body(session);

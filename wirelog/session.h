@@ -106,7 +106,8 @@ enum {
     WL_SESSION_SOURCE_METADATA_CLAIM_BIND,
     WL_SESSION_SOURCE_METADATA_CLAIM_ACTOR,
     WL_SESSION_SOURCE_METADATA_CLAIM_OFFER_CHECK,
-    WL_SESSION_SOURCE_METADATA_CLAIM_OFFER
+    WL_SESSION_SOURCE_METADATA_CLAIM_OFFER,
+    WL_SESSION_SOURCE_METADATA_TAKE_OBSERVED
 };
 typedef struct {
     uint64_t operation_id;
@@ -116,6 +117,8 @@ typedef struct {
 } wl_session_source_metadata_terminal_selection_t;
 typedef void (*wl_session_source_metadata_publish_fn)(
     const wl_session_source_metadata_recipe_t *, unsigned, bool);
+typedef void (*wl_session_source_metadata_ack_fn)(
+    const wl_session_source_metadata_recipe_t *, unsigned);
 typedef enum {
     WL_SESSION_SOURCE_TUPLE_NONE,
     WL_SESSION_SOURCE_TUPLE_TERMINAL,
@@ -138,6 +141,7 @@ typedef struct wl_session_source_metadata_preparation {
     const wl_session_source_metadata_recipe_t *presentation_recipe;
     unsigned presentation_mask;
     wl_session_source_metadata_publish_fn publish_presentation;
+    wl_session_source_metadata_ack_fn ack_presentation;
     bool take_offer_ready;
     const void *owner;
     uint64_t operation_id, operation_identity;
@@ -254,6 +258,9 @@ typedef wl_session_source_snapshot_checkpoint_result_t
  * genuine refusal (or its owned stopped receipt), never a Native permit. */
 wl_session_source_step_checkpoint_result_t
 wl_session_source_step_checkpoint(wl_session_t *);
+int wl_session_source_ready_progress(wl_session_t *);
+int wl_session_source_ready_proof_cut(
+    const wl_session_source_metadata_recipe_t *);
 
 typedef struct {
     wl_evaluation_control_source_phase_result_t phase;

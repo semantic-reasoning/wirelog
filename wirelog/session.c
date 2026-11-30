@@ -259,6 +259,19 @@ wl_session_source_observation_poll(wl_session_source_scope_t *scope)
     return result;
 }
 
+int
+wl_session_source_ready_progress(wl_session_t *session)
+{
+    wl_session_source_scope_t *scope = wl_session_source_scope;
+    if (!scope || scope->session != session || !scope->metadata_step
+        || !scope->observation_open || session->source_c1_admission
+        || !scope->observation_recipe) return 0;
+    if (!wl_session_source_ready_cut(scope,
+        WL_EVALUATION_CONTROL_SOURCE_READY_PROGRESS)) return 0;
+    scope->observation_take_refused = true;
+    return ECANCELED;
+}
+
 bool
 wl_session_source_step_metadata_can_defer(const wl_session_t *session)
 {
@@ -373,24 +386,57 @@ wl_session_source_step_metadata_select_recipe(wl_session_t *session,
     return 1;
 }
 
+static int
+wl_session_source_step_metadata_ready_proof(void *opaque)
+{
+    wl_session_source_metadata_preparation_t *prepared = opaque;
+    const wl_session_source_metadata_recipe_t *recipe =
+        prepared->presentation_recipe;
+    return recipe->resolve(recipe, WL_SESSION_SOURCE_METADATA_TAKE_OBSERVED,
+               prepared);
+}
+
+int
+wl_session_source_ready_proof_cut(
+    const wl_session_source_metadata_recipe_t *recipe)
+{
+    wl_session_source_scope_t *scope = wl_session_source_scope;
+    if (!scope || !scope->metadata_step || !scope->observation_open
+        || scope->session->source_c1_admission ||
+        scope->observation_recipe != recipe) return EINVAL;
+    return wl_evaluation_control_source_observation_ready_proof_cut(
+        &scope->observation_context);
+}
+
 int
 wl_session_source_step_metadata_take_recipe(wl_session_t *session,
     const wl_session_source_metadata_recipe_t *recipe,
     wl_evaluation_control_source_phase_result_t *out, unsigned *before_phase)
 {
+    wl_session_source_scope_t *scope = wl_session_source_scope;
+    bool observed_take = session && scope && scope->session == session
+        && scope->metadata_step && scope->observation_open
+        && !session->source_c1_admission && scope->observation_recipe == recipe;
+    if (observed_take && wl_session_source_ready_cut(scope,
+        WL_EVALUATION_CONTROL_SOURCE_READY_SETUP)) {
+        scope->observation_take_refused = true;
+        return -ECANCELED;
+    }
     if (!recipe || recipe->identity != recipe || !recipe->result
         || recipe->result->recipe != recipe || !out || !before_phase)
         return -EINVAL;
     wl_session_source_metadata_result_t *result = recipe->result;
     if (!result->scheduled && !result->ready) return 0;
-    wl_session_source_scope_t *scope = wl_session_source_scope;
+    if (observed_take && wl_session_source_ready_cut(scope,
+        WL_EVALUATION_CONTROL_SOURCE_READY_SETUP)) {
+        scope->observation_take_refused = true;
+        return -ECANCELED;
+    }
     if (!scope || !session || scope->session != session
         || scope->admission != session->operation_admission
         || recipe->session != session || !recipe->root || !recipe->resolve
         || result->thread_cookie != &wl_session_thread_cookie) return -EINVAL;
     if (result->scheduled || !result->ready) return -EBUSY;
-    bool observed_take = scope->metadata_step && scope->observation_open
-        && !session->source_c1_admission && scope->observation_recipe == recipe;
     if (observed_take) {
         int stopped = wl_session_source_ready_cut(scope,
                 WL_EVALUATION_CONTROL_SOURCE_READY_BEFORE_TAKE);
@@ -399,22 +445,30 @@ wl_session_source_step_metadata_take_recipe(wl_session_t *session,
             return -ECANCELED;
         }
     }
-    int rc = recipe->resolve(recipe, result->semantic_valid ?
-            WL_SESSION_SOURCE_METADATA_TAKE :
-            WL_SESSION_SOURCE_METADATA_SELECT, NULL);
+    int rc;
+    wl_session_source_metadata_preparation_t take;
+    if (observed_take) {
+        take.presentation_recipe = recipe;
+        take.ack_presentation = NULL;
+        rc = wl_evaluation_control_source_observation_ready_prove(
+            &scope->observation_context,
+            wl_session_source_step_metadata_ready_proof, &take);
+        if (scope->observation_context.identity) wl_session_gate_fatal();
+        scope->observation_open = false;
+        if (rc < 0) {
+            scope->observation_stop = rc;
+            scope->observation_take_refused = true;
+            return -ECANCELED;
+        }
+        if (!rc && !take.ack_presentation) wl_session_gate_fatal();
+    } else rc = recipe->resolve(recipe, result->semantic_valid ?
+                WL_SESSION_SOURCE_METADATA_TAKE :
+                WL_SESSION_SOURCE_METADATA_SELECT, NULL);
     if (rc) return -rc;
     if (!result->semantic_valid && (!recipe->phase
         || *recipe->phase != result->before_phase
         || result->outcome.action_called || !result->financial_result))
         return -EINVAL;
-    if (observed_take) {
-        int stopped = wl_session_source_ready_cut(scope,
-                WL_EVALUATION_CONTROL_SOURCE_READY_FINISH);
-        if (stopped) {
-            scope->observation_take_refused = true;
-            return -ECANCELED;
-        }
-    }
     *out = (wl_evaluation_control_source_phase_result_t){
         result->financial_result, result->outcome.action_result,
         result->outcome.action_called
@@ -422,7 +476,9 @@ wl_session_source_step_metadata_take_recipe(wl_session_t *session,
     *before_phase = result->before_phase;
     result->ready = false;
     result->semantic_valid = false;
-    if (session->backend->session_controlled_financial_head_complete
+    if (observed_take)
+        take.ack_presentation(recipe, take.presentation_mask);
+    else if (session->backend->session_controlled_financial_head_complete
         && recipe->resolve(recipe,
         WL_SESSION_SOURCE_METADATA_PRESENTATION_TAKEN, NULL))
         wl_session_gate_fatal();

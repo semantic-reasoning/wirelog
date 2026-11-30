@@ -505,12 +505,18 @@ int wl_evaluation_control_source_observation_adopt_issued(
     wl_evaluation_control_source_context_t *);
 typedef enum {
     WL_EVALUATION_CONTROL_SOURCE_READY_SETUP,
-    WL_EVALUATION_CONTROL_SOURCE_READY_BEFORE_TAKE,
-    WL_EVALUATION_CONTROL_SOURCE_READY_FINISH
+    WL_EVALUATION_CONTROL_SOURCE_READY_PROGRESS,
+    WL_EVALUATION_CONTROL_SOURCE_READY_BEFORE_TAKE
 } wl_evaluation_control_source_ready_cut_t;
 int wl_evaluation_control_source_observation_ready_cut(
     wl_evaluation_control_source_context_t *,
     wl_evaluation_control_source_ready_cut_t);
+typedef int (*wl_evaluation_control_source_ready_proof_fn)(void *);
+int wl_evaluation_control_source_observation_ready_prove(
+    wl_evaluation_control_source_context_t *,
+    wl_evaluation_control_source_ready_proof_fn, void *);
+int wl_evaluation_control_source_observation_ready_proof_cut(
+    wl_evaluation_control_source_context_t *);
 int wl_evaluation_control_source_metadata_claim_issued(
     wl_evaluation_control_source_context_t *,
     wl_evaluation_control_source_metadata_prepare_fn, const void *,
