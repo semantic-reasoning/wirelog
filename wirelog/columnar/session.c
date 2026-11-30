@@ -29703,6 +29703,7 @@ wl_columnar_session_metadata_bind_drive(wl_col_session_t *sess,
     if (!rc && step->metadata_bind_cursor ==
         WL_SESSION_SOURCE_METADATA_ROLE_COUNT){
         step->metadata_bind_phase = WL_COLUMNAR_SESSION_METADATA_COMPLETE;
+        step->metadata_offer.ordinary_bind_root = NULL;
         wl_columnar_session_step_reset_bind_ack(sess, step);
         step->metadata_presentation_mask &=
             ~WL_COLUMNAR_SESSION_PRESENTATION_BIND;
@@ -29822,6 +29823,7 @@ col_session_controlled_metadata_bind_continue(wl_session_t *base,
 #endif
     if (!rc && out.complete_selected) {
         step->metadata_bind_phase = WL_COLUMNAR_SESSION_METADATA_COMPLETE;
+        step->metadata_offer.ordinary_bind_root = NULL;
         wl_columnar_session_step_reset_bind_ack(sess, step);
         step->metadata_presentation_mask &=
             ~WL_COLUMNAR_SESSION_PRESENTATION_BIND;
@@ -29847,10 +29849,14 @@ wl_columnar_session_metadata_bind_start(wl_col_session_t *sess,
     step->metadata_bind_snapshot = snapshot;
     step->metadata_bind_cursor = 0;
     step->metadata_bind_phase = WL_COLUMNAR_SESSION_METADATA_PENDING;
+    bool defer = !snapshot
+        && wl_session_source_step_metadata_can_defer(&sess->base);
+    step->metadata_offer.ordinary_bind_busy = &step->metadata_bind_busy;
+    step->metadata_offer.ordinary_bind_root =
+        defer && !sess->base.source_c1_admission ? step : NULL;
     step->metadata_presentation_mask = WL_COLUMNAR_SESSION_PRESENTATION_BIND;
     wl_columnar_session_presentation_publish(sess, step);
-    if (!snapshot && wl_session_source_step_metadata_can_defer(&sess->base))
-        return EAGAIN;
+    if (defer) return EAGAIN;
     return wl_columnar_session_metadata_bind_drive(sess, step);
 }
 

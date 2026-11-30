@@ -2227,8 +2227,20 @@ wl_session_operation_begin_step(wl_session_t *session,
     /* Publication and removal of the real offer are serialized by the
      * admitted operation. Its identity and owning session are fixed while
      * a recipe is published. Check the actual busy slot and caller below. */
-    bool published = !kind && offer && offer->recipe
-        && !session->source_c1_admission;
+    bool published;
+    if (!kind && offer) {
+        if (offer->recipe && !session->source_c1_admission) {
+            published = true;
+        } else if (offer->ordinary_bind_root) {
+            /* The deferred binder owns this descriptor until completion
+             * and has no per-actor test before opening BANK. */
+            if (*offer->ordinary_bind_busy) {
+                wl_session_checked_unlock(admission); return EBUSY;
+            }
+            pending.root = offer->ordinary_bind_root;
+            goto begin_bind;
+        } else published = false;
+    } else published = false;
     if (!published) {
         if (session->backend->session_controlled_financial_offer)
             offer = session->backend->session_controlled_financial_offer(
@@ -2343,6 +2355,7 @@ wl_session_operation_begin_step(wl_session_t *session,
         if (!session->backend->session_controlled_metadata_bind_continue) {
             wl_session_checked_unlock(admission); return EINVAL;
         }
+begin_bind:
         admission->controlled_step_pending = true;
         admission->active_operations = 1;
         int rc;

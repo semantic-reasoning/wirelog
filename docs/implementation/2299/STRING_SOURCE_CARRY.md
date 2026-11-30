@@ -172,12 +172,23 @@ continuation. Other reports select the full checks.
 The Columnar producer publishes its actual offer address in the Session
 head. An ordinary no-ticket STEP with a nonempty recipe reads that slot
 under admission and checks the live busy slot and current actor before
-opening BANK. A binding or result receipt has an empty recipe and uses
-the existing backend discovery. On the selected healthy issued path, the
-expanded STEP entry to OPEN upper is **251** with a previously verified
-issued report and **311** with full rearm checks. The latter upper does
-not establish the 256 condition. This interval alone gives no bound on
-the combined promise carried in from a prior STEP.
+opening BANK. The ordinary deferred binding also publishes its exact
+root and busy slot before opening. A binding under another mode or a
+result receipt uses the existing backend discovery.
+
+| Successful STEP entry → OPEN interval | Expanded upper |
+| --- | ---: |
+| Published offer after a fixed rearm proof | **253** |
+| Published ordinary BIND on a newly attached private control | **256** |
+| Published ordinary BIND after a fixed rearm proof | **242** |
+
+The private factory proves the owner and reference pair before exposing
+BANK, and initializes the inactive controller's limit. This state has
+no report and does not activate a generation. OPEN still publishes the
+actual attempt ID and observes cancellation. The full-check offer path
+after another kind of report remains outside these bounds. These
+intervals give no bound on the combined promise carried in from a prior
+STEP or on the BIND work after OPEN.
 
 | Successful interval | Expanded reached work | Upper |
 | --- | --- | ---: |
