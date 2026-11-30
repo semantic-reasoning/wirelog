@@ -32299,16 +32299,27 @@ col_session_step(wl_session_t *session)
     if (wl_session_completed_postcall_pending(session)) return EBUSY;
     wl_col_session_t *sess = COL_SESSION(session);
     wl_columnar_controlled_step_t *step = sess->controlled_step;
-    if (step && step->completed_owner.identity == &step->completed_owner) {
-        wl_columnar_session_completed_owner_t *c = &step->completed_owner;
-        if (c->backend_active || c->endpoint_busy) return EBUSY;
+    wl_columnar_session_completed_owner_t *c = step &&
+        step->completed_owner.identity == &step->completed_owner ?
+        &step->completed_owner : NULL;
+    if (c && (c->backend_active || c->endpoint_busy)) return EBUSY;
+    int rc = wl_session_source_ready_backend_entry(session,
+            WL_EVALUATION_CONTROL_SOURCE_READY_BACKEND_ENTRY);
+    if (rc) return rc;
+    if (c) {
         if (wl_columnar_session_completed_live(step)) {
+            rc = wl_session_source_ready_backend_entry(session,
+                    WL_EVALUATION_CONTROL_SOURCE_READY_BACKEND_COMPLETED);
+            if (rc) return rc;
             if (!wl_session_source_operation_scope_owned(session)) return EBUSY;
+            rc = wl_session_source_ready_backend_entry(session,
+                    WL_EVALUATION_CONTROL_SOURCE_READY_BACKEND_OWNER);
+            if (rc) return rc;
             c->invocation_accepted = false;
         }
         c->backend_active = true;
     }
-    int rc = col_session_step_invocation(session);
+    rc = col_session_step_invocation(session);
     step = sess->controlled_step;
     if (step && step->completed_owner.identity == &step->completed_owner)
         step->completed_owner.backend_active = false;

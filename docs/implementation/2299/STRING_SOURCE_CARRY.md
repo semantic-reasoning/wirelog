@@ -249,7 +249,7 @@ STEP or on the BIND work after OPEN.
 | Successful interval | Expanded reached work | Upper |
 | --- | --- | ---: |
 | OPEN RMW → first admission RMW | OPEN suffix (60), result and recipe checks (7), canonical eligibility (35), observation front (9), saved context and observation (128). Sum 239. | **248** |
-| First → second admission RMW | Observation return (33), scope setup (75), observation front (7), saved context and observation (128). Sum 243. | **248** |
+| First → second admission RMW | Observation return (33), scope setup (79), observation front (7), saved context and observation (128). Sum 247. | **248** |
 | Second admission RMW → executor RMW | Observation return (33), admission release (26), STEP dispatch (26), executor setup and preparation prefix initialization (34), observation call (7), saved context and observation (128). Sum 254. | **256** |
 | Executor RMW → pre-CLAIM RMW | Observation return (33), offer and receipt stores (34), recipe/eligibility checks (33), claim call (10), arguments (9), context call and checks (108), result guard (2), observation (18). Sum 247. | **248** |
 | Pre-CLAIM RMW → slot RMW | Loop and callback front (40), adapter and resolver (31), slot proof (72), status and observation (20). Sum 163. | **176** |
@@ -324,7 +324,7 @@ preparation observations, payment 10 and settlement.
 | Successful interval | Expanded upper |
 | --- | ---: |
 | OPEN RMW → admission RMW | **208** |
-| Admission RMW → initialized scope RMW | **239** |
+| Admission RMW → initialized scope RMW | **244** |
 | Initialized scope RMW → executor RMW | **213** |
 
 For cursors zero through three, the ordinary binder keeps slot and protocol
@@ -412,6 +412,17 @@ the direct READY call and Core observation (118). A stop takes the
 unstarted cleanup path, which restores the previous pending state while
 leaving the ready receipt intact. The tests inject that stop on all four
 STRING fixtures and consume the same result once on retry.
+
+Columnar observes again after the live backend and endpoint busy checks
+and before changing the completed owner's invocation markers. The selected
+completed branch observes before and after the actual owner scope check.
+Stops at these boundaries return through the admitted unstarted
+cleanup. The tests retain the same completed ticket, operation identity,
+attempt ID and receipt across the stop. The selected pre-backend to
+Columnar entry interval comprises the Session return and backend call
+(57), the existing Columnar entry checks and call front (43), and the
+scoped progress observation (153), for upper **256**. The subsequent
+completed-owner and invocation intervals need their own counts.
 
 Dispatch observes the adopted generation at the invocation, relevant
 MAIN or terminal branch, and the matching receipt. The read-only TAKE
