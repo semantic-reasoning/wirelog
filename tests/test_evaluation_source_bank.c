@@ -2826,6 +2826,12 @@ main(int argc, char **argv)
 
     wl_evaluation_control_source_bank_t *bank = NULL;
     CHECK(!wl_evaluation_control_source_bank_create(&bank) && bank);
+    wl_evaluation_control_source_financial_view_t unused = {0};
+    CHECK(!wl_evaluation_control_test_source_financial_view(&bank, &unused)
+        && unused.state == WL_EVALUATION_CONTROL_SOURCE_QUIESCENT
+        && !unused.active_id && !unused.charged && !unused.verified
+        && wl_evaluation_control_test_source_early_report(bank,
+        WL_EVALUATION_CONTROL_SOURCE_OPERATION, &after) == EBUSY);
     sealed_metadata(bank, original);
     sealed_metadata_recipe(bank, original);
     sealed_metadata_binding(bank, original);

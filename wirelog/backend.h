@@ -62,6 +62,9 @@ typedef struct wl_backend_financial_offer {
     const wl_backend_financial_actor_t *actor;
     const bool *busy;
     int pending_result, foreign_result;
+    /* Live only for an ordinary deferred binding before recipe publication. */
+    const void *ordinary_bind_root;
+    const bool *ordinary_bind_busy;
 } wl_backend_financial_offer_t;
 typedef struct {
     const void *root;
