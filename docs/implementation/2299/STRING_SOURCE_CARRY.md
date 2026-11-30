@@ -1013,6 +1013,37 @@ assigned Source coupon in this interval. An inherited Source promise at most
 incoming condition and the later scalar-head STATUS financier still require
 their own carry proof.
 
+### Original BEGIN through the first work admission
+
+The selected BIND successor reaches the real Original BEGIN with an unbound
+prepared parent. The old interval to the first cancellation observation had
+a performed lower of **261**. This counts reached BEGIN guards and stores,
+the returned ID and active fields, and the mandatory unbound-parent predicate.
+Publishing the active generation is separate from observing cancellation.
+
+The actual owned Source frame settles its unpaid report under BANK before
+the Original lock is acquired. The existing BEGIN guards and publication
+then run, followed by an actual zero observation on the new Original.
+The returned generation and bound root identify the remaining checks in
+that public call. The parent predicates preserve their evaluation order
+and publish the same single abort-intent decision. The existing first
+operation at 64 remains the first positive Original payment.
+
+| Selected successful interval | Expanded upper |
+| --- | ---: |
+| Final Source observation → in-BEGIN Original zero → returned BEGIN zero | **238 / 216** |
+| Returned BEGIN → copied ID → abort head → abort middle → abort decision | **224 / 232 / 232 / 254** |
+| Abort decision → binding → parent → final bookkeeping | **216 / 208 / 246** |
+| Bookkeeping → observed drive → producer selector → producer return | **200 / 254 / 254** |
+| Producer return → retirement owner → pre-work zero → accepted 64 store | **200 / 216 / 176** |
+
+Each fixture reached fourteen accepted Original zeroes on the same initial
+generation before the 64 payment. Across four configurations, 56 injected
+stops settle a genuine Original report as cancelled with zero consumed
+and leave the head rows and events unpublished. After reset the same input
+completes through the existing retry path. The added zeroes preserve the
+existing first work refusal and create no Source coupon.
+
 ### Live scalar REPORT with an inert retirement journal
 
 The four healthy fixture traces reach scalar roles two and three at actual

@@ -1564,6 +1564,7 @@ wl_evaluation_control_source_bank_run_metadata(
 #ifdef WL_SESSION_TEST_HOOKS
 unsigned wl_evaluation_control_test_source_metadata_cancel_at;
 unsigned wl_evaluation_control_test_source_observation_cancel_at;
+unsigned wl_evaluation_control_test_original_entry_cancel_at;
 bool wl_evaluation_control_test_source_issued_cancel_before_finish;
 
 static void
@@ -5821,9 +5822,9 @@ wl_evaluation_control_detach_attempt(wl_evaluation_control_t *control,
 }
 
 /* Fully counted sibling. The produced ID is copied before mutex release. */
-wl_evaluation_control_attempt_begin_result_t
-wl_evaluation_control_begin_attempt(wl_evaluation_control_t *control,
-    const void *owner)
+static wl_evaluation_control_attempt_begin_result_t
+wl_evaluation_control_begin_attempt_mode(wl_evaluation_control_t *control,
+    const void *owner, bool observe)
 {
     wl_evaluation_control_attempt_begin_result_t out = {0};
     if (!control || !owner) {
@@ -5843,11 +5844,43 @@ wl_evaluation_control_begin_attempt(wl_evaluation_control_t *control,
         control->accounting_error = 0;
         (void)atomic_exchange_explicit(&control->active_attempt_id,
             control->attempt_id, memory_order_release);
+        if (observe) {
+#ifdef WL_SESSION_TEST_HOOKS
+            if (wl_evaluation_control_test_original_entry_cancel_at ==
+                WL_EVALUATION_CONTROL_ORIGINAL_ENTRY_BEGIN) {
+                wl_evaluation_control_test_original_entry_cancel_at = 0;
+                wl_evaluation_control_request_cancel(control);
+            }
+#endif
+            /* BEGIN still succeeds when pre-cancelled. The real zero only
+             * latches the sticky runtime result for the existing first work. */
+            (void)wl_evaluation_control_charge_locked(control, 0);
+        }
         out.attempt_id = control->attempt_id;
     }
     out.protocol = rc;
     wl_mutex_unlock(&control->mutex);
     return out;
+}
+
+wl_evaluation_control_attempt_begin_result_t
+wl_evaluation_control_begin_attempt(wl_evaluation_control_t *control,
+    const void *owner)
+{
+    return wl_evaluation_control_begin_attempt_mode(control, owner, false);
+}
+
+wl_evaluation_control_attempt_begin_result_t
+wl_evaluation_control_begin_attempt_from_unpaid(
+    wl_evaluation_control_t *control,
+    const void *owner, wl_evaluation_control_source_context_t *source,
+    int *source_status)
+{
+    *source_status = wl_evaluation_control_source_observation_unpaid(source,
+            true, WL_EVALUATION_CONTROL_SOURCE_UNPAID_NATIVE_SEAL);
+    if (*source_status)
+        return (wl_evaluation_control_attempt_begin_result_t){0};
+    return wl_evaluation_control_begin_attempt_mode(control, owner, true);
 }
 
 wl_evaluation_control_lexical_finance_checkpoint_result_t

@@ -178,6 +178,7 @@ typedef struct wl_session_source_scope {
         WL_SESSION_READY_REFUSAL_BEFORE_BACKEND_WORK,
         WL_SESSION_READY_DELIVERED,
         WL_SESSION_READY_ORIGINAL_ENTRY,
+        WL_SESSION_READY_ORIGINAL_ACTIVE,
         WL_SESSION_READY_MAIN_REBEGIN,
         WL_SESSION_READY_COMPLETED_REBEGIN,
     } observation_state;
@@ -186,6 +187,7 @@ typedef struct wl_session_source_scope {
     bool delivered_main_rebegin;
     bool delivered_completed_rebegin;
     bool main_result_consumed;
+    uint64_t original_entry_id; /* Only ORIGINAL_ACTIVE initializes this. */
     unsigned delivered_issue_phase; /* Set before DELIVERED is published. */
     bool observation_open;
     int observation_stop;
@@ -522,6 +524,67 @@ wl_session_source_original_entry(wl_session_t *session, const void *root,
     }
     return wl_session_source_unpaid_poll(scope, finish,
                WL_EVALUATION_CONTROL_SOURCE_UNPAID_PROGRESS);
+}
+
+wl_evaluation_control_attempt_begin_result_t
+wl_session_source_original_entry_begin(wl_session_t *session, const void *root,
+    wl_evaluation_control_t *control, const void *owner, bool *selected)
+{
+    wl_session_source_scope_t *scope = wl_session_source_scope;
+    *selected = scope && scope->session == session
+        && scope->observation_state == WL_SESSION_READY_ORIGINAL_ENTRY;
+    if (!*selected) return wl_evaluation_control_begin_attempt(control, owner);
+    if (!scope->observation_open || !root || scope->metadata_bind_root != root
+        || control != session->evaluation_control
+        || owner != session->operation_admission)
+        return (wl_evaluation_control_attempt_begin_result_t){EINVAL, 0};
+    int stopped;
+    wl_evaluation_control_attempt_begin_result_t begin =
+        wl_evaluation_control_begin_attempt_from_unpaid(control, owner,
+            &scope->bank_context, &stopped);
+    if (stopped > 0 || scope->bank_context.identity) wl_session_gate_fatal();
+    scope->observation_open = false;
+    scope->observation_state = WL_SESSION_READY_REFUSAL_NONE;
+    if (stopped) {
+        scope->observation_stop = stopped;
+        scope->observation_state = WL_SESSION_READY_REFUSAL_BEFORE_BACKEND_WORK;
+        return (wl_evaluation_control_attempt_begin_result_t){ECANCELED, 0};
+    }
+    if (!begin.protocol) {
+        scope->original_entry_id = begin.attempt_id;
+        scope->observation_state = WL_SESSION_READY_ORIGINAL_ACTIVE;
+#ifdef WL_SESSION_TEST_HOOKS
+        if (wl_evaluation_control_test_original_entry_cancel_at ==
+            WL_EVALUATION_CONTROL_ORIGINAL_ENTRY_RETURN) {
+            wl_evaluation_control_test_original_entry_cancel_at = 0;
+            wl_evaluation_control_request_cancel(control);
+        }
+#endif
+        (void)wl_evaluation_control_charge_attempt(control, begin.attempt_id,
+            0);
+    }
+    return begin;
+}
+
+/* Operational zeroes never bypass the existing first positive work result. */
+void
+wl_session_source_original_entry_observe(const wl_session_t *session,
+    const void *root, wl_evaluation_control_original_entry_cut_t cut)
+{
+    const wl_session_source_scope_t *scope = wl_session_source_scope;
+    if (!scope || scope->session != session
+        || scope->observation_state != WL_SESSION_READY_ORIGINAL_ACTIVE
+        || scope->metadata_bind_root != root) return;
+#ifdef WL_SESSION_TEST_HOOKS
+    if (wl_evaluation_control_test_original_entry_cancel_at == (unsigned)cut) {
+        wl_evaluation_control_test_original_entry_cancel_at = 0;
+        wl_evaluation_control_request_cancel(session->evaluation_control);
+    }
+#else
+    (void)cut;
+#endif
+    (void)wl_evaluation_control_charge_attempt(session->evaluation_control,
+        scope->original_entry_id, 0);
 }
 
 /* Columnar calls only after applying the selected live SCALAR REPORT. */
