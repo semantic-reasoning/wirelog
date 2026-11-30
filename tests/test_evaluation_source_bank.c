@@ -970,6 +970,48 @@ ready_validation_contexts(wl_evaluation_control_source_context_t *owned,
 }
 
 static void
+original_entry_contexts(wl_evaluation_control_source_bank_t *bank)
+{
+    wl_evaluation_control_source_context_t context;
+    CHECK(!wl_evaluation_control_source_observation_open(bank, &context)
+        && wl_evaluation_control_source_observation_adopt_original_entry(
+            &context) == EBUSY
+        && context.identity == &context
+        && !wl_evaluation_control_source_observation_end(&context));
+    CHECK(!wl_evaluation_control_source_metadata_enter_issued(bank, &context)
+        && !wl_evaluation_control_source_observation_adopt_original_entry(
+            &context));
+    wl_evaluation_control_source_context_t copied = context;
+    CHECK(wl_evaluation_control_source_observation_original_entry(&copied,
+        false, false) == EINVAL
+        && wl_evaluation_control_source_observation_ready_cut(&context,
+        WL_EVALUATION_CONTROL_SOURCE_READY_SETUP) == EINVAL
+        && wl_evaluation_control_source_observation_end(&context) == EINVAL
+        && context.identity == &context
+        && !wl_evaluation_control_source_observation_original_entry(&context,
+        true, false) && !context.identity);
+    wl_evaluation_control_report_t report;
+    CHECK(!wl_evaluation_control_test_source_early_report(bank,
+        WL_EVALUATION_CONTROL_SOURCE_OPERATION, &report)
+        && !report.consumed && !report.result);
+    CHECK(!wl_evaluation_control_source_metadata_enter_issued(bank, &context)
+        && !wl_evaluation_control_source_observation_adopt_original_entry(
+            &context));
+    wl_evaluation_control_test_source_observation_cancel_at =
+        WL_EVALUATION_CONTROL_TEST_SOURCE_ORIGINAL_ENTRY_DISPATCH;
+    CHECK(wl_evaluation_control_source_observation_original_entry(&context,
+        false, true) == WL_EVALUATION_CONTROL_CANCELLED
+        && !context.identity
+        && !wl_evaluation_control_test_source_observation_cancel_at
+        && !wl_evaluation_control_test_source_early_report(bank,
+        WL_EVALUATION_CONTROL_SOURCE_OPERATION, &report)
+        && !report.consumed &&
+        report.result == WL_EVALUATION_CONTROL_CANCELLED);
+    CHECK(!wl_evaluation_control_test_source_final_reset_cancel(bank,
+        WL_EVALUATION_CONTROL_SOURCE_OPERATION));
+}
+
+static void
 ready_proof_contexts(wl_evaluation_control_source_bank_t *bank)
 {
     wl_evaluation_control_source_bank_t *other = NULL;
@@ -3046,6 +3088,7 @@ main(int argc, char **argv)
     fixed_observation(bank, original);
     scoped_observation(bank, original);
     ready_proof_contexts(bank);
+    original_entry_contexts(bank);
     lexical_lifetime(bank, original);
     constructor_lifetime(bank, original);
     wl_evaluation_control_source_context_t context = {0};
