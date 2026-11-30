@@ -458,6 +458,8 @@ typedef struct {
 } wl_session_test_issued_metadata_t;
 extern void (*wl_session_test_issued_metadata)(
     wl_session_t *, wl_session_test_issued_metadata_t);
+extern void (*wl_session_test_before_issued_open)(
+    wl_session_t *, wl_session_source_metadata_role_t, unsigned);
 extern void (*wl_session_test_issued_claim_bound)(
     wl_session_t *, wl_session_source_metadata_role_t, unsigned);
 

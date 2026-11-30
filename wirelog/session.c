@@ -2208,11 +2208,12 @@ wl_session_operation_begin_step(wl_session_t *session,
         wl_session_checked_unlock(admission); return EBUSY;
     }
     wl_session_source_ticket_t *ticket = &admission->source_ticket;
-    bool retained_role = ticket->kind == WL_SESSION_SOURCE_TICKET_PREPARED_ROLE;
-    bool retained_bind = ticket->kind == WL_SESSION_SOURCE_TICKET_PREPARED_BIND;
-    if (ticket->kind && !retained_role && !retained_bind)
+    wl_session_source_ticket_kind_t kind = ticket->kind;
+    bool retained_role = kind == WL_SESSION_SOURCE_TICKET_PREPARED_ROLE;
+    bool retained_bind = kind == WL_SESSION_SOURCE_TICKET_PREPARED_BIND;
+    if (kind && !retained_role && !retained_bind)
         return wl_session_source_packet_step_locked(session, admission);
-    if (ticket->kind && (ticket->session != session ||
+    if (kind && (ticket->session != session ||
         !wl_session_source_actor_current_equal(ticket->actor))) {
         int result = ticket->session !=
             session ? EINVAL : ticket->foreign_result;
@@ -2253,18 +2254,13 @@ wl_session_operation_begin_step(wl_session_t *session,
         }
         admission->controlled_step_pending = true;
         admission->active_operations = 1;
-        /* Fill the automatic scope before observing OPEN. Neither it nor
-         * its issued context is published to TLS on a refusal. */
-        wl_session_source_scope_initialize(scope, session, admission,
-            WL_EVALUATION_CONTROL_SOURCE_OPERATION, true);
-        scope->metadata_mode = retained_role ?
-            WL_SESSION_SOURCE_METADATA_RETAINED_ISSUED :
-            WL_SESSION_SOURCE_METADATA_ISSUED;
-        scope->retained_protocol_only = false;
-        scope->metadata_offer = offer;
-        scope->metadata_recipe = offer->recipe;
-        scope->issued_pending_result = offer->pending_result;
         int rc;
+#ifdef WL_SESSION_TEST_HOOKS
+        if (wl_session_test_before_issued_open && !retained_role
+            && offer->recipe && offer->recipe->phase)
+            wl_session_test_before_issued_open(session, offer->recipe->role,
+                *offer->recipe->phase);
+#endif
         if (retained_role) {
             scope->issued_context = (wl_evaluation_control_source_context_t){0};
             rc = wl_evaluation_control_source_metadata_attach_retained_owned(
@@ -2298,11 +2294,26 @@ wl_session_operation_begin_step(wl_session_t *session,
             return result;
         }
         const wl_session_source_metadata_recipe_t *recipe =
-            scope->metadata_recipe;
-        scope->issued_bound = !retained_role && recipe
+            offer->recipe;
+        bool canonical = !retained_role && recipe
             && wl_session_source_metadata_policy(session, recipe)
             == &wl_session_source_metadata_role_policy;
-        if (scope->issued_bound
+        if (canonical
+            && wl_evaluation_control_source_metadata_observe_issued(
+                &scope->issued_context)) wl_session_gate_fatal();
+        /* OPEN owns the context at its final address. Initialize the rest
+         * of the scope between observations and publish it only on success. */
+        wl_session_source_scope_initialize(scope, session, admission,
+            WL_EVALUATION_CONTROL_SOURCE_OPERATION, true);
+        scope->metadata_mode = retained_role ?
+            WL_SESSION_SOURCE_METADATA_RETAINED_ISSUED :
+            WL_SESSION_SOURCE_METADATA_ISSUED;
+        scope->retained_protocol_only = false;
+        scope->metadata_offer = offer;
+        scope->metadata_recipe = recipe;
+        scope->issued_pending_result = offer->pending_result;
+        scope->issued_bound = canonical;
+        if (canonical
             && wl_evaluation_control_source_metadata_observe_issued(
                 &scope->issued_context)) wl_session_gate_fatal();
         wl_session_source_scope = scope;
@@ -2639,6 +2650,8 @@ const wl_backend_financial_offer_t *(*wl_session_test_retained_claim_offer)(
 void (*wl_session_test_before_source_observation)(wl_session_t *, bool);
 void (*wl_session_test_issued_metadata)(
     wl_session_t *, wl_session_test_issued_metadata_t);
+void (*wl_session_test_before_issued_open)(
+    wl_session_t *, wl_session_source_metadata_role_t, unsigned);
 void (*wl_session_test_issued_claim_bound)(
     wl_session_t *, wl_session_source_metadata_role_t, unsigned);
 void (*wl_session_test_metadata_observation_stop)(wl_session_t *, bool, int);

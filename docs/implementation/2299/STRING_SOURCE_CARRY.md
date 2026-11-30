@@ -140,10 +140,10 @@ proof obligations.
 
 ### Issued OPEN and offer claim
 
-Ordinary offer admission fills the automatic scope before OPEN and
-publishes it only after success. It recognizes the actual canonical
-policy, caches eligibility within that admitted stack frame, and
-observes the live BANK again before releasing admission. The canonical
+Ordinary offer admission opens the actual BANK at the final context
+address. It recognizes the canonical policy and initializes the rest of
+the automatic scope between two live BANK observations. It publishes
+the scope and releases admission only after successful OPEN. The canonical
 executor observes again after initializing its preparation prefix.
 CLAIM then checks the exact stable slot, the actual actor and result
 link, the canonical offer, and the offer's policy and idle state in
@@ -156,8 +156,9 @@ does not publish a result.
 
 | Successful interval | Expanded reached work | Upper |
 | --- | --- | ---: |
-| OPEN RMW → admission RMW | OPEN suffix (48), result and recipe checks (7), canonical eligibility (39), observation front (9), saved context and observation (128). Sum 231. | **240** |
-| Admission RMW → executor RMW | Observation return (33), admission release (26), STEP dispatch (26), executor setup and preparation prefix initialization (34), observation call (7), saved context and observation (128). Sum 254. | **256** |
+| OPEN RMW → first admission RMW | OPEN suffix (48), result and recipe checks (7), canonical eligibility (35), observation front (9), saved context and observation (128). Sum 227. | **240** |
+| First → second admission RMW | Observation return (33), scope setup (75), observation front (7), saved context and observation (128). Sum 243. | **248** |
+| Second admission RMW → executor RMW | Observation return (33), admission release (26), STEP dispatch (26), executor setup and preparation prefix initialization (34), observation call (7), saved context and observation (128). Sum 254. | **256** |
 | Executor RMW → pre-CLAIM RMW | Observation return (33), offer and receipt stores (30), recipe/eligibility checks (33), claim call (10), arguments (9), context call and checks (108), result guard (2), observation (18). Sum 243. | **248** |
 | Pre-CLAIM RMW → slot RMW | Loop and callback front (40), adapter and resolver (31), slot proof (72), status and observation (20). Sum 163. | **176** |
 | Slot RMW → actor RMW | Loop through observation fronts (62), adapter and resolver (32), actual actor checks (147). Sum 241. | **248** |
@@ -341,6 +342,7 @@ on the separately owned Original does not write the BANK flag.
 
 | Stop | Settled BANK report | Action and continuation |
 | --- | ---: | --- |
+| Before the initial OPEN cancellation observation | CANCELLED, consumed **0** | No issued preparation or action runs and no scope is published. The pending step retries the same action. |
 | After slot, actor, offer check or final offer claim | CANCELLED, consumed **0** | The actual CLAIM completes, BOOT refuses, and no preparation group or action runs. |
 | After binding proof | CANCELLED, consumed **10** | No preparation group completes, CONSUME is omitted and the same phase is retried. |
 | After preparation group 0 | CANCELLED, consumed **10** | Exactly one preparation group completes. The action is omitted and the same phase is retried. |
