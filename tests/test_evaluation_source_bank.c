@@ -787,7 +787,7 @@ issued_bind_continue_bound(wl_evaluation_control_source_context_t *context,
     CHECK(!bind || bind == issued_bind_one);
     return wl_evaluation_control_source_metadata_bind_continue_issued_bound(
         context, prepare, bind ? issued_bind_prepare_role : NULL, root,
-        out);
+        out, NULL);
 }
 
 static void

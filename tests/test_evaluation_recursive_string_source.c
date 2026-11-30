@@ -916,6 +916,32 @@ check_binding_stop(wl_session_t *session, wl_evaluation_control_t *control,
 }
 
 static void
+check_binding_parked_stop(wl_session_t *session,
+    const wl_backend_financial_offer_t *offer, unsigned cursor)
+{
+    wl_evaluation_control_report_t bank;
+    wl_session_t *same = session;
+    CHECK(!wl_evaluation_control_test_source_observation_cancel_at
+        && wl_session_try_destroy(&same) == EBUSY && same == session
+        && !wl_session_test_source_ready_context_rejections(session, true)
+        && wl_session_test_source_pending_reset_cancel(session,
+        &bank) == EBUSY);
+    CHECK(wl_session_step(session) == EAGAIN
+        && !wl_session_test_source_ready_context_rejections(session, false)
+        && session->source_financial_head == offer &&
+        offer->ordinary_bind_root);
+    uint64_t view[10];
+    CHECK(!wl_columnar_session_test_metadata_bind_view(
+            (wl_col_session_t *)session, view)
+        && view[0] == 1 && view[1] == cursor && !view[3] && !view[4] && !view[5]
+        && !wl_session_test_source_pending_reset_cancel(session, &bank)
+        && bank.attempt_id == 1 && !bank.consumed
+        && bank.result == WL_EVALUATION_CONTROL_CANCELLED
+        && bank.stop_reason == WL_EVALUATION_CONTROL_CANCELLED
+        && !bank.execution_status && !bank.cleanup_status);
+}
+
+static void
 check_binding_completion(wl_session_t *session,
     wl_evaluation_control_t *control)
 {
@@ -934,10 +960,26 @@ check_binding_completion(wl_session_t *session,
             WL_EVALUATION_CONTROL_TEST_SOURCE_AFTER_BIND_ROLE_PREPARE, 0);
         check_binding_stop(session, control, offer, cursor,
             WL_EVALUATION_CONTROL_TEST_SOURCE_AFTER_BIND_ROLE_PAYMENT, 10);
-        CHECK(wl_session_step(session) == EAGAIN);
+        if (cursor >= 2)
+            wl_evaluation_control_test_source_observation_cancel_at =
+                cursor ==
+                2 ? WL_EVALUATION_CONTROL_TEST_SOURCE_READY_PARKED_OPEN :
+                WL_EVALUATION_CONTROL_TEST_SOURCE_READY_PARKED_RELEASE;
+        if (cursor == 0) {
+            /* The main thread attaches this thread's standby at cursor 1.
+             * The dispatch stop there proves the attached BIND was reached. */
+            foreign_step_t call = {.session = session};
+            wl_thread_t thread;
+            CHECK(!wl_thread_create(&thread, foreign_step, &call)
+                && !wl_thread_join(&thread) && call.result == EAGAIN);
+        } else CHECK(wl_session_step(session) == EAGAIN);
         wl_evaluation_control_report_t bank;
         CHECK(!wl_session_test_source_pending_report(session, &bank)
             && bank.consumed == 10 && !bank.result);
+        if (cursor >= 2) check_binding_parked_stop(session, offer, cursor + 1);
+        else if (cursor == 1)
+            CHECK(!wl_session_test_source_ready_context_rejections(session,
+                true));
     }
 
     check_binding_stop(session, control, offer,
