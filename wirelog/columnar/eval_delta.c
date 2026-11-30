@@ -1007,19 +1007,29 @@ wl_columnar_eval_delta_observer_readers(
     return 0;
 }
 
+static void
+wl_columnar_eval_delta_observer_stream_clear(
+    wl_columnar_eval_delta_observer_t *observer)
+{
+    observer->stream_relation = NULL;
+    observer->stream_relation_identity = 0;
+    observer->stream_storage_generation = 0;
+    observer->stream_row_count = 0;
+    observer->stream_previous_valid = false;
+}
+
+/* At most one stream reader gate CAS. EAGAIN follows the owner release, a
+ * failed CAS and the descriptor release that clears the stream; 0 means no
+ * stream reader remains. */
 static int
-wl_columnar_eval_delta_observer_stream_reader_release(
+wl_columnar_eval_delta_observer_stream_reader_release_step(
     wl_columnar_eval_delta_observer_t *observer)
 {
     if (!observer || !observer->stream_relation)
         return 0;
     if (!observer->stream_reader.descriptor_held
         && !observer->stream_reader.token.owner) {
-        observer->stream_relation = NULL;
-        observer->stream_relation_identity = 0;
-        observer->stream_storage_generation = 0;
-        observer->stream_row_count = 0;
-        observer->stream_previous_valid = false;
+        wl_columnar_eval_delta_observer_stream_clear(observer);
         return 0;
     }
 #ifdef WL_SESSION_TEST_HOOKS
@@ -1028,20 +1038,23 @@ wl_columnar_eval_delta_observer_stream_reader_release(
         return EIO;
     }
 #endif
-    for (;;) {
-        int rc = wl_columnar_relation_reader_step(
-            observer->stream_relation, &observer->stream_reader, true,
-            NULL, 0);
-        if (rc == EAGAIN) continue;
-        if (rc) return rc;
-        break;
-    }
-    observer->stream_relation = NULL;
-    observer->stream_relation_identity = 0;
-    observer->stream_storage_generation = 0;
-    observer->stream_row_count = 0;
-    observer->stream_previous_valid = false;
-    return 0;
+    int rc = wl_columnar_relation_reader_step(observer->stream_relation,
+            &observer->stream_reader, true, NULL, 0);
+    if (rc) return rc;
+    wl_columnar_eval_delta_observer_stream_clear(observer);
+    return EAGAIN;
+}
+
+static int
+wl_columnar_eval_delta_observer_stream_reader_release(
+    wl_columnar_eval_delta_observer_t *observer)
+{
+    int rc;
+    do {
+        rc = wl_columnar_eval_delta_observer_stream_reader_release_step(
+            observer);
+    } while (rc == EAGAIN);
+    return rc;
 }
 
 static int
@@ -3081,6 +3094,10 @@ wl_columnar_eval_delta_observer_prepare_discard_actions(
      * descriptor; the owner implies the descriptor. */
     if (p->reader_held)
         *out += 1 + (p->reader.token.owner != NULL);
+    /* The stream reader releases one held gate per call. */
+    if (p->observer->stream_relation)
+        *out += (p->observer->stream_reader.token.owner != NULL)
+            + p->observer->stream_reader.descriptor_held;
     *out += p->observer->count - p->discard_entry;
     return 0;
 }
@@ -3103,7 +3120,7 @@ wl_columnar_eval_delta_observer_prepare_discard(wl_col_session_t *sess)
         return EAGAIN;
     }
     wl_columnar_eval_delta_observer_t *o = p->observer;
-    int rc = wl_columnar_eval_delta_observer_stream_reader_release(o);
+    int rc = wl_columnar_eval_delta_observer_stream_reader_release_step(o);
     if (rc) return rc;
     if (p->discard_entry < o->count) {
         wl_columnar_eval_delta_observer_entry_t *e =

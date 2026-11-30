@@ -4072,8 +4072,9 @@ typedef char wl_columnar_eval_delta_observer_discard_bound[
         WL_COLUMNAR_EVAL_DELTA_OBSERVER_DISCARD_WORK
         <= WL_EVALUATION_CONTROL_QUANTUM ? 1 : -1];
 /* The number of prepare discard calls that finish the current prepare object
- * when no gate CAS fails: one per remaining reader release stage, one per
- * remaining entry and one final call. *out is 1 when there is none. */
+ * when no gate CAS fails: one per remaining prepare or stream reader release
+ * stage, one per remaining entry and one final call. *out is 1 when there is
+ * none. */
 int wl_columnar_eval_delta_observer_prepare_discard_actions(
     const wl_col_session_t *, uint64_t *out);
 int
