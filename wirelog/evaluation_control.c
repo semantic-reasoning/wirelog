@@ -703,59 +703,120 @@ refused:
     return out;
 }
 
+#ifdef WL_SESSION_TEST_HOOKS
+void (*wl_evaluation_control_test_status_close_paid)(
+    wl_evaluation_control_t *, uint64_t, uint64_t);
+#endif
+
 wl_evaluation_control_lexical_finance_result_t
-wl_evaluation_control_lexical_finance_retire_active_owned(
+wl_evaluation_control_lexical_finance_retire_status(
     wl_evaluation_control_t *control, const void *owner, size_t owner_bytes,
-    uint64_t saved_id, uint64_t limit, uint64_t charged)
+    uint64_t saved_id, uint64_t limit, uint64_t charged, uint64_t work,
+    wl_evaluation_control_t *original, uint64_t original_id, bool *observed)
 {
-    wl_evaluation_control_lexical_finance_result_t out = {0};
-    out.protocol = EINVAL;
     if (!control || !owner || !owner_bytes || !saved_id || !limit
-        || charged > limit) return out;
-    uintptr_t c = (uintptr_t)control, o = (uintptr_t)owner;
-    if (sizeof(*control) > UINTPTR_MAX - c || owner_bytes > UINTPTR_MAX - o)
-        return out;
-    if (c < o + owner_bytes && o < c + sizeof(*control)) return out;
-    if (wl_mutex_lock(&control->mutex)) {
-        out.protocol = EIO; return out;
+        || charged > limit || work > limit - charged
+        || work > WL_EVALUATION_CONTROL_QUANTUM)
+        return (wl_evaluation_control_lexical_finance_result_t){
+                   .protocol = EINVAL
+        };
+    if (!work) {
+        /* The additive paid completion uses the lexically bound Session
+         * record from its actual constructor. The general API verifies
+         * disjoint caller storage before it acquires the mutex. */
+        uintptr_t c = (uintptr_t)control, o = (uintptr_t)owner;
+        if (sizeof(*control) > UINTPTR_MAX - c
+            || owner_bytes > UINTPTR_MAX - o
+            || (c < o + owner_bytes && o < c + sizeof(*control)))
+            return (wl_evaluation_control_lexical_finance_result_t){
+                       .protocol = EINVAL
+            };
     }
+    if (wl_mutex_lock(&control->mutex))
+        return (wl_evaluation_control_lexical_finance_result_t){
+                   .protocol = EIO
+        };
+    int protocol = EINVAL;
     uint64_t references = (uint64_t)atomic_fetch_add_explicit(
         &control->references, 0, memory_order_relaxed);
     if (control->source_bank_class || control->owner != owner
-        || control->configured_limit != limit || control->attempt_limit != limit
-        || control->consumed != charged || control->accounting_error
         || !control->active || control->attempt_id != saved_id
-        || wl_evaluation_control_active_attempt_id(control) != saved_id
+        || wl_evaluation_control_active_attempt_id(control) != saved_id)
+        goto refused;
+    if (work && references != 2) {
+        protocol = EBUSY; goto refused;
+    }
+    if (work) {
+        protocol = wl_evaluation_control_charge_locked(control, 0);
+        if (protocol) goto refused;
+        protocol = EINVAL;
+    }
+    if (control->configured_limit != limit || control->attempt_limit != limit
+        || control->consumed != charged || control->accounting_error
         || (control->stop != WL_EVALUATION_CONTROL_NONE
         && control->stop != WL_EVALUATION_CONTROL_CANCELLED
         && control->stop != WL_EVALUATION_CONTROL_WORK_LIMIT)) goto refused;
-    if (references != 2) {
-        out.protocol = EBUSY; goto refused;
+    if (!work && references != 2) {
+        protocol = EBUSY; goto refused;
+    }
+    if (work) {
+        protocol = wl_evaluation_control_charge_locked(control, work);
+        if (protocol) goto refused;
+#ifdef WL_SESSION_TEST_HOOKS
+        if (wl_evaluation_control_test_status_close_paid)
+            wl_evaluation_control_test_status_close_paid(control, saved_id,
+                control->consumed);
+#endif
     }
     /* The private caller keeps the creation/attachment pair unexposed
      * through both drops. This is final financial retirement, never a
      * Native handoff or a transferable two-reference permit. */
-    out.checkpoint_result = wl_evaluation_control_charge_locked(control, 0);
-    out.result = (int)control->stop;
+    int checkpoint = wl_evaluation_control_charge_locked(control, 0);
+    int result = (int)control->stop;
     control->completed = (wl_evaluation_control_report_t){
         .attempt_id = control->attempt_id, .limit = control->attempt_limit,
         .consumed = control->consumed, .stop_reason = control->stop,
-        .execution_status = 0, .cleanup_status = 0, .result = out.result,
+        .execution_status = 0, .cleanup_status = 0, .result = result,
     };
     control->active = false;
     uint64_t previous = (uint64_t)atomic_exchange_explicit(
         &control->active_attempt_id, 0, memory_order_release);
     if (previous != saved_id) abort();
-    out.report = control->completed; out.report_valid = true;
+    wl_evaluation_control_report_t report = control->completed;
     control->owner = NULL;
     if (wl_mutex_unlock(&control->mutex)) abort();
+    /* The Session owns the saved Original and still holds its real public
+     * reservation. The finished private controller cannot publish another
+     * payment, and its mutex is no longer held across the Original check. */
+    if (original && original_id && original != control && observed
+        && !result) {
+        int stop = wl_evaluation_control_charge_attempt(original, original_id,
+                0);
+        *observed = stop != EINVAL;
+    }
     wl_evaluation_control_release(control);
     wl_evaluation_control_release(control);
-    out.closed = true; out.protocol = 0;
-    return out;
+    if (observed && *observed)
+        (void)wl_evaluation_control_charge_attempt(original, original_id, 0);
+    return (wl_evaluation_control_lexical_finance_result_t){
+               .result = result, .checkpoint_result = checkpoint,
+               .closed = true,
+               .report_valid = true, .report = report
+    };
 refused:
     if (wl_mutex_unlock(&control->mutex)) abort();
-    return out;
+    return (wl_evaluation_control_lexical_finance_result_t){.protocol =
+                                                                protocol};
+}
+
+wl_evaluation_control_lexical_finance_result_t
+wl_evaluation_control_lexical_finance_retire_active_owned(
+    wl_evaluation_control_t *control, const void *owner, size_t owner_bytes,
+    uint64_t saved_id, uint64_t limit, uint64_t charged)
+{
+    return wl_evaluation_control_lexical_finance_retire_status(
+        control, owner, owner_bytes, saved_id, limit, charged, 0, NULL, 0,
+        NULL);
 }
 
 static int
@@ -958,9 +1019,13 @@ wl_evaluation_control_source_bank_unlock(
  * never a native-control/owner pair supplied by an original/BODY caller.
  * Class marker, lane membership, real owner/ref2 and quiescence all agree.
  * New native/mutex/atomic fronts here are ordinary source, not exact-nine. */
+static void wl_evaluation_control_source_status_observe(
+    const wl_evaluation_control_source_status_attempt_t *);
+
 static int
-wl_evaluation_control_source_bank_rearm_phase(
-    wl_evaluation_control_source_bank_t *bank, unsigned index)
+wl_evaluation_control_source_bank_rearm_phase_status(
+    wl_evaluation_control_source_bank_t *bank, unsigned index,
+    const wl_evaluation_control_source_status_attempt_t *original)
 {
     if (!bank || bank->identity != bank
         || index >= WL_EVALUATION_CONTROL_SOURCE_LANES) return EINVAL;
@@ -969,6 +1034,7 @@ wl_evaluation_control_source_bank_rearm_phase(
     if (lane->retained_state != WL_EVALUATION_CONTROL_SOURCE_QUIESCENT
         || !control || !lane->context || lane->running || lane->callback_active
         || (lane->id && !lane->report_status)) return EBUSY;
+    if (original) wl_evaluation_control_source_status_observe(original);
     if (wl_mutex_lock(&control->mutex)) return EIO;
 #ifdef _MSC_VER
     uint64_t references = (uint64_t)atomic_fetch_add_explicit(
@@ -992,6 +1058,14 @@ wl_evaluation_control_source_bank_rearm_phase(
     }
     if (wl_mutex_unlock(&control->mutex)) abort();
     return rc;
+}
+
+static int
+wl_evaluation_control_source_bank_rearm_phase(
+    wl_evaluation_control_source_bank_t *bank, unsigned index)
+{
+    return wl_evaluation_control_source_bank_rearm_phase_status(bank, index,
+               NULL);
 }
 
 #ifdef WL_SESSION_TEST_HOOKS
@@ -5068,16 +5142,29 @@ wl_evaluation_control_source_bank_run_lexical_early(
     return result;
 }
 
+static void
+wl_evaluation_control_source_status_observe(
+    const wl_evaluation_control_source_status_attempt_t *original)
+{
+    /* Session retains this caller-owned Original for the whole call. While
+     * BANK is held, Original is the only additional lock. Its predicates,
+     * charge and unlock cannot invoke BANK or a callback. */
+    wl_evaluation_control_t *control = original->control;
+    if (wl_mutex_lock(&control->mutex)) abort();
+    if (control->owner == original->owner && control->active
+        && control->attempt_id == original->id)
+        (void)wl_evaluation_control_charge_locked(control, 0);
+    if (wl_mutex_unlock(&control->mutex)) abort();
+}
+
 wl_evaluation_control_source_early_result_t
-wl_evaluation_control_source_bank_run_lexical_constructor_early(
+wl_evaluation_control_source_bank_run_status_constructor(
     wl_evaluation_control_source_bank_t *bank,
     wl_evaluation_control_source_lane_t index,
     const wl_evaluation_control_source_phase_policy_t *policy,
-    wl_evaluation_control_source_action_fn action, void *payload)
+    wl_evaluation_control_source_action_fn action, void *payload,
+    const wl_evaluation_control_source_status_attempt_t *original)
 {
-    wl_evaluation_control_source_early_result_t result = {
-        .protocol = EINVAL, .financial_result = EINVAL
-    };
     if (!bank || bank->identity != bank
         || (unsigned)index >= WL_EVALUATION_CONTROL_SOURCE_LANES
         || !policy || !action || payload == bank
@@ -5086,8 +5173,22 @@ wl_evaluation_control_source_bank_run_lexical_constructor_early(
         || policy->bootstrap_work > WL_EVALUATION_CONTROL_QUANTUM
         || policy->current_work > WL_EVALUATION_CONTROL_QUANTUM
         || policy->close_work > WL_EVALUATION_CONTROL_QUANTUM)
-        return result;
-    result.protocol = 0;
+        return (wl_evaluation_control_source_early_result_t){
+                   .protocol = EINVAL, .financial_result = EINVAL
+        };
+    if (original) {
+        if (wl_evaluation_control_locked_metadata_action)
+            return (wl_evaluation_control_source_early_result_t){
+                       .protocol = EBUSY, .financial_result = EBUSY
+            };
+        if (!original->control || !original->owner || !original->id
+            || original->control->source_bank_class)
+            return (wl_evaluation_control_source_early_result_t){
+                       .protocol = EINVAL, .financial_result = EINVAL
+            };
+        wl_evaluation_control_source_status_observe(original);
+    }
+    wl_evaluation_control_source_early_result_t result = {0};
     int rc = wl_evaluation_control_source_bank_lock(bank);
     if (rc) {
         result.protocol = rc; result.financial_result = rc; return result;
@@ -5105,13 +5206,17 @@ wl_evaluation_control_source_bank_run_lexical_constructor_early(
         .thread_cookie = &wl_evaluation_control_source_thread_cookie
     };
     lane->context = &context;
-    rc = WL_SOURCE_EARLY_REARM(bank, (unsigned)index);
+    if (original) wl_evaluation_control_source_status_observe(original);
+    rc = original ? wl_evaluation_control_source_bank_rearm_phase_status(
+        bank, (unsigned)index, original)
+        : WL_SOURCE_EARLY_REARM(bank, (unsigned)index);
     if (rc) {
         lane->context = NULL;
         wl_evaluation_control_source_bank_unlock(bank);
         result.protocol = rc; result.financial_result = rc;
         return result;
     }
+    if (original) wl_evaluation_control_source_status_observe(original);
     wl_evaluation_control_source_early_begin_t begun =
         wl_evaluation_control_source_bank_begin_checkpoint(lane);
     result.begin_protocol = begun.protocol;
@@ -5147,6 +5252,17 @@ wl_evaluation_control_source_bank_run_lexical_constructor_early(
     result.phase_finished = true;
     wl_evaluation_control_source_bank_unlock(bank);
     return result;
+}
+
+wl_evaluation_control_source_early_result_t
+wl_evaluation_control_source_bank_run_lexical_constructor_early(
+    wl_evaluation_control_source_bank_t *bank,
+    wl_evaluation_control_source_lane_t index,
+    const wl_evaluation_control_source_phase_policy_t *policy,
+    wl_evaluation_control_source_action_fn action, void *payload)
+{
+    return wl_evaluation_control_source_bank_run_status_constructor(
+        bank, index, policy, action, payload, NULL);
 }
 
 wl_evaluation_control_source_early_result_t

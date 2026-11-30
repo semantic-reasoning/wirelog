@@ -3050,6 +3050,43 @@ financial_packets(wl_evaluation_control_t *original)
     same_report(&original_before, &original_after);
 }
 
+static void
+status_constructor_original(void)
+{
+    wl_evaluation_control_source_bank_t *bank = NULL;
+    wl_evaluation_control_t *original = NULL;
+    int owner, other;
+    CHECK(!wl_evaluation_control_source_bank_create(&bank)
+        && !wl_evaluation_control_create(9, &original)
+        && !wl_evaluation_control_attach(original, &owner));
+    for (unsigned fault = 0; fault < 3; ++fault) {
+        CHECK(!wl_evaluation_control_begin(original, &owner));
+        uint64_t id = wl_evaluation_control_active_attempt_id(original);
+        CHECK(id && !wl_evaluation_control_charge_attempt(original, id, 3));
+        const wl_evaluation_control_source_status_attempt_t saved = {
+            original, fault == 1 ? &other : &owner, id + (fault == 2)
+        };
+        wl_evaluation_control_request_cancel(original);
+        unsigned called = 0;
+        wl_evaluation_control_source_early_result_t born =
+            wl_evaluation_control_source_bank_run_status_constructor(bank,
+                WL_EVALUATION_CONTROL_SOURCE_OPERATION, &test_policy,
+                count_action, &called, &saved);
+        CHECK(!born.protocol && !born.financial_result && born.phase_started
+            && born.phase_finished && born.first_called && called == 1);
+        int result = fault ? 0 : WL_EVALUATION_CONTROL_CANCELLED;
+        wl_evaluation_control_report_t report;
+        CHECK(wl_evaluation_control_finish(original, &owner, 0, 0) == result
+            && !wl_evaluation_control_report(original, &report)
+            && report.attempt_id == id && report.consumed == 3
+            && report.result == result && report.stop_reason == result
+            && !wl_evaluation_control_reset(original));
+    }
+    CHECK(!wl_evaluation_control_detach(original, &owner));
+    wl_evaluation_control_release(original);
+    CHECK(!wl_evaluation_control_source_bank_destroy(&bank));
+}
+
 int
 main(int argc, char **argv)
 {
@@ -3062,6 +3099,7 @@ main(int argc, char **argv)
     early_close_refusal_cases();
     early_phase_cases();
     early_invalid_cases();
+    status_constructor_original();
     final_metadata_geometry();
     lexical_pair();
     int owner;
