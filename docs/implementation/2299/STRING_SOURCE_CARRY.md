@@ -1335,3 +1335,40 @@ issue-and-TAKE pairs before the measured input insert. Their combined
 performed lower net of payments is at least 305. The warm tail therefore
 passes zero into the next input and BIND sequence. Neither Original
 generation publication nor BANK settlement is used as a reset.
+
+### Exact-width MSVC control observations
+
+The existing Windows width-dispatch helpers select eight bytes for
+the evaluation control's cancellation and active-attempt fields.
+The direct paths use the same Interlocked operations on those named
+fields. The containing control checks their width and eight-byte
+alignment. Casting an active attempt to the old signed intrinsic
+argument preserves its representation under the same Windows conversion.
+The cancellation sample is used as a truth value.
+
+The C11 paths retain the same relaxed cancellation RMW, acquire
+active-attempt read and release active publication. On Windows the
+direct cancellation expression uses the address cast in place of
+the C11 order operand. Active publication adds the argument cast
+through the exact-width intrinsic, and the rebegin cancel reset keeps
+the same returned value discarded. Generation publication is separate
+from cancellation observation.
+
+The selected 233 Source seal to Native zero interval has actual BANK
+unlock and Native lock wrapper fronts. The existing Windows wrapper
+comparison saves five on each. The existing direct Source inactivity
+cast and the active publication cast together add at most two. No
+new Windows width-dispatch helper appears in the cancellation sample
+or the two rebegin exchanges. The existing 233 bound remains a
+conservative upper for those selected Windows primitive expansions.
+The selected Native zero to next Native zero and Native zero to the
+accepted terminal 128 clauses retain their existing 245 and 238
+uppers by the same wrapper comparison and direct cancellation prefix.
+These rows do not transfer to unrelated branches.
+
+An isolated Clang frontend probe built the actual new intrinsic
+expressions for x86_64-pc-windows-msvc and aarch64-pc-windows-msvc.
+Both generated four aligned i64 sequentially consistent RMWs.
+The probe compiles the intrinsic expressions, with their declarations
+and equivalent control fields, independently of the repository build.
+The hosted Windows compiler and test workflow is a separate check.
