@@ -3155,6 +3155,10 @@ extern void (*wl_columnar_session_test_main_action_begun)(
  * financial_only is the custodian's mode; the hook grants no permission. */
 extern void (*wl_columnar_session_test_prepared_close_entered)(
     const struct wl_col_session_t *, bool);
+/* Runs after each in-STEP prepare discard call n (from 0), with its result,
+ * after its charge and before the poll that follows it. */
+extern void (*wl_columnar_session_test_observer_prepare_discard)(
+    struct wl_col_session_t *, uint64_t, int);
 int wl_columnar_session_test_observer_main_view(
     const struct wl_col_session_t *, uint64_t[16]);
 bool wl_columnar_session_test_terminal_credit(const struct wl_col_session_t *,
@@ -4060,9 +4064,18 @@ int wl_columnar_eval_delta_observer_prepare_start_with_override(
     wl_col_session_t *, const char *, col_rel_t *);
 int wl_columnar_eval_delta_observer_prepare_advance(wl_col_session_t *,
     wl_evaluation_control_t *, uint64_t, bool *ready);
-int wl_columnar_eval_delta_observer_prepare_reader_release_step(
-    wl_col_session_t *, bool *);
 int wl_columnar_eval_delta_observer_prepare_discard(wl_col_session_t *);
+/* An in-STEP prepare discard runs before the cutoff inside the Original
+ * attempt, which pays this much work before each discard call. */
+enum { WL_COLUMNAR_EVAL_DELTA_OBSERVER_DISCARD_WORK = 1 };
+typedef char wl_columnar_eval_delta_observer_discard_bound[
+        WL_COLUMNAR_EVAL_DELTA_OBSERVER_DISCARD_WORK
+        <= WL_EVALUATION_CONTROL_QUANTUM ? 1 : -1];
+/* The number of prepare discard calls that finish the current prepare object
+ * when no gate CAS fails: one per remaining reader release stage, one per
+ * remaining entry and one final call. *out is 1 when there is none. */
+int wl_columnar_eval_delta_observer_prepare_discard_actions(
+    const wl_col_session_t *, uint64_t *out);
 int
 wl_columnar_eval_delta_observer_begin(wl_col_session_t *sess,
     uint64_t mask);

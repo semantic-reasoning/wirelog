@@ -15457,12 +15457,42 @@ col_controlled_step_observer_drive(wl_col_session_t *sess,
         wl_columnar_eval_delta_observer_set_evaluated(sess);
         step->observer_evaluated = true;
     }
-    while (step->observer_prepare_discard) {
-        int rc = wl_columnar_eval_delta_observer_prepare_discard(sess);
-        if (rc == EAGAIN) continue;
+    /* Discarding a cancelled or failed prepare is the Original's own
+     * pre-cutoff cleanup: each call is charged to it, a stop is seen after
+     * the call's effect, and one STEP makes at most the calls that finish the
+     * object without a failed gate CAS before it returns EAGAIN. The cursor
+     * stays in the prepare object, so a later STEP resumes it. */
+    if (step->observer_prepare_discard) {
+        uint64_t bound = 0;
+        rc = wl_columnar_eval_delta_observer_prepare_discard_actions(sess,
+                &bound);
         if (rc) return rc;
-        step->observer_prepare_discard = false;
-        step->observer_preparing = false;
+        for (uint64_t n = 0;; ++n) {
+            if (n == bound) return EAGAIN;
+            rc = wl_evaluation_control_charge_attempt(control,
+                    step->operation_id,
+                    WL_COLUMNAR_EVAL_DELTA_OBSERVER_DISCARD_WORK);
+            if (rc) return rc;
+            int discard_rc = wl_columnar_eval_delta_observer_prepare_discard(
+                sess);
+#ifdef WL_SESSION_TEST_HOOKS
+            if (wl_columnar_session_test_observer_prepare_discard)
+                wl_columnar_session_test_observer_prepare_discard(sess, n,
+                    discard_rc);
+#endif
+            /* An error is returned before the poll, which would otherwise
+             * latch a pending stop into the report beside it. */
+            if (discard_rc && discard_rc != EAGAIN) return discard_rc;
+            int poll_rc = wl_evaluation_control_charge_attempt(control,
+                    step->operation_id, 0);
+            if (!discard_rc) {
+                step->observer_prepare_discard = false;
+                step->observer_preparing = false;
+                if (poll_rc) return poll_rc;
+                break;
+            }
+            if (poll_rc) return poll_rc;
+        }
     }
     if (!step->observer_prepared) {
         if (!step->observer_preparing) {
@@ -23142,6 +23172,8 @@ void (*wl_columnar_session_test_main_action_begun)(
     unsigned, bool);
 void (*wl_columnar_session_test_prepared_close_entered)(
     const wl_col_session_t *, bool);
+void (*wl_columnar_session_test_observer_prepare_discard)(
+    wl_col_session_t *, uint64_t, int);
 #endif
 
 static int
