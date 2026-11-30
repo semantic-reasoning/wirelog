@@ -386,14 +386,49 @@ wl_session_source_step_metadata_select_recipe(wl_session_t *session,
     return 1;
 }
 
+typedef struct {
+    wl_session_source_metadata_preparation_t prepared;
+    wl_evaluation_control_source_phase_result_t *out;
+    unsigned *before_phase;
+} wl_session_source_ready_receipt_t;
+
 static int
 wl_session_source_step_metadata_ready_proof(void *opaque)
 {
-    wl_session_source_metadata_preparation_t *prepared = opaque;
+    wl_session_source_ready_receipt_t *take = opaque;
+    wl_session_source_metadata_preparation_t *prepared = &take->prepared;
     const wl_session_source_metadata_recipe_t *recipe =
         prepared->presentation_recipe;
-    return recipe->resolve(recipe, WL_SESSION_SOURCE_METADATA_TAKE_OBSERVED,
-               prepared);
+    int rc = recipe->resolve(recipe, WL_SESSION_SOURCE_METADATA_TAKE_OBSERVED,
+            prepared);
+    if (!rc && !prepared->ack_presentation) wl_session_gate_fatal();
+    return rc;
+}
+
+static void
+wl_session_source_step_metadata_deliver(
+    wl_session_source_metadata_result_t *result,
+    wl_evaluation_control_source_phase_result_t *out, unsigned *before_phase)
+{
+    *out = (wl_evaluation_control_source_phase_result_t){
+        result->financial_result, result->outcome.action_result,
+        result->outcome.action_called
+    };
+    *before_phase = result->before_phase;
+    result->ready = false;
+    result->semantic_valid = false;
+}
+
+static void
+wl_session_source_step_metadata_ready_deliver(void *opaque)
+{
+    wl_session_source_ready_receipt_t *take = opaque;
+    wl_session_source_metadata_preparation_t *prepared = &take->prepared;
+    const wl_session_source_metadata_recipe_t *recipe =
+        prepared->presentation_recipe;
+    wl_session_source_step_metadata_deliver(recipe->result, take->out,
+        take->before_phase);
+    prepared->ack_presentation(recipe, prepared->presentation_mask);
 }
 
 int
@@ -445,14 +480,16 @@ wl_session_source_step_metadata_take_recipe(wl_session_t *session,
             return -ECANCELED;
         }
     }
-    int rc;
-    wl_session_source_metadata_preparation_t take;
     if (observed_take) {
-        take.presentation_recipe = recipe;
-        take.ack_presentation = NULL;
-        rc = wl_evaluation_control_source_observation_ready_prove(
+        wl_session_source_ready_receipt_t take;
+        take.prepared.presentation_recipe = recipe;
+        take.prepared.ack_presentation = NULL;
+        take.out = out;
+        take.before_phase = before_phase;
+        int rc = wl_evaluation_control_source_observation_ready_prove(
             &scope->observation_context,
-            wl_session_source_step_metadata_ready_proof, &take);
+            wl_session_source_step_metadata_ready_proof,
+            wl_session_source_step_metadata_ready_deliver, &take);
         if (scope->observation_context.identity) wl_session_gate_fatal();
         scope->observation_open = false;
         if (rc < 0) {
@@ -460,25 +497,18 @@ wl_session_source_step_metadata_take_recipe(wl_session_t *session,
             scope->observation_take_refused = true;
             return -ECANCELED;
         }
-        if (!rc && !take.ack_presentation) wl_session_gate_fatal();
-    } else rc = recipe->resolve(recipe, result->semantic_valid ?
-                WL_SESSION_SOURCE_METADATA_TAKE :
-                WL_SESSION_SOURCE_METADATA_SELECT, NULL);
+        return rc ? -rc : 1;
+    }
+    int rc = recipe->resolve(recipe, result->semantic_valid ?
+            WL_SESSION_SOURCE_METADATA_TAKE :
+            WL_SESSION_SOURCE_METADATA_SELECT, NULL);
     if (rc) return -rc;
     if (!result->semantic_valid && (!recipe->phase
         || *recipe->phase != result->before_phase
         || result->outcome.action_called || !result->financial_result))
         return -EINVAL;
-    *out = (wl_evaluation_control_source_phase_result_t){
-        result->financial_result, result->outcome.action_result,
-        result->outcome.action_called
-    };
-    *before_phase = result->before_phase;
-    result->ready = false;
-    result->semantic_valid = false;
-    if (observed_take)
-        take.ack_presentation(recipe, take.presentation_mask);
-    else if (session->backend->session_controlled_financial_head_complete
+    wl_session_source_step_metadata_deliver(result, out, before_phase);
+    if (session->backend->session_controlled_financial_head_complete
         && recipe->resolve(recipe,
         WL_SESSION_SOURCE_METADATA_PRESENTATION_TAKEN, NULL))
         wl_session_gate_fatal();

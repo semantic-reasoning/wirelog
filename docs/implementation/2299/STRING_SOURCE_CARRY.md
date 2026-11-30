@@ -319,7 +319,20 @@ the observed live MAIN branch, the base and financier packets have
 expanded upper bounds of 197 and 191. The proof authenticates the ready
 receipt, mask and head before the final observation. The caller copies
 the result, clears readiness and publishes the confirmation only after
-that observation succeeds. A refused proof keeps the existing receipt.
+that observation succeeds. The same BANK lock protects the sealed
+delivery callback, and the read-only proof capability is revoked first.
+A real observation after delivery determines the report's stop before
+settlement. A refusal before delivery keeps the existing receipt. A stop
+after delivery leaves the receipt consumed and the backend applies the
+already copied phase. Four real STRING cases exercise that latter stop
+and check that the old ready flag stays clear and CONSUME runs once.
+
+The confirmation observation to the post-delivery observation includes
+the pre-delivery guards and callback front (24), the Session receipt
+binding, output copy and ready clears (76), typed confirmation and
+head publication (58), and the callback return and real observation
+front (24). The selected successful interval fits within **208**. The
+stop-affected report and public return are subsequent work.
 
 The observed completed MAIN branch selects the terminal origin after the
 constructor, observer, live CLOSE, active MAIN and prepared-parent route
