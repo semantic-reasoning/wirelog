@@ -564,6 +564,15 @@ comparison. Cancellation preserves the same mandatory comparison,
 pending receipt and existing completion pin. No copied completion
 record acquires its own controller or authority.
 
+The pending release finishes the exact adopted READY generation with
+one BANK acquisition and one final cancellation observation. This
+replaces the earlier release observation followed by a separate generic
+end. It records the actual report and invalidates the context before
+Core releases admission. Generic observations and copies of the actual
+context cannot use this finalizer. The four FINISH and retained REPORT
+fixtures stop at the actual final observation and preserve the
+delivered phase and settled payment of 10.
+
 Dispatch observes the adopted generation at the invocation, relevant
 MAIN or terminal branch, and the matching receipt. The read-only TAKE
 proof holds the actual BANK and uses that same generation between

@@ -2923,11 +2923,10 @@ wl_session_completed_owner_pending_end(wl_session_t *session,
     admission->controlled_step_pending = true;
     admission->controlled_step_complete = false;
     if (delivered && delivered->observation_open) {
-        (void)wl_session_source_ready_cut(delivered,
-            WL_EVALUATION_CONTROL_SOURCE_READY_COMPLETION_RELEASE);
-        (void)wl_session_source_observation_end(delivered);
-        if (delivered->observation_open
-            || delivered->observation_context.identity) wl_session_gate_fatal();
+        (void)wl_evaluation_control_source_observation_ready_finish(
+            &delivered->observation_context);
+        if (delivered->observation_context.identity) wl_session_gate_fatal();
+        delivered->observation_open = false;
     }
     admission->active_operations = 0;
     if (admission->closing && wl_cond_signal(&admission->idle))
