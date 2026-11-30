@@ -550,6 +550,11 @@ int wl_evaluation_control_source_metadata_bind_continue_issued(
     wl_evaluation_control_source_metadata_bind_prepare_fn,
     wl_evaluation_control_source_metadata_bind_fn, void *,
     wl_evaluation_control_source_metadata_bind_outcome_t *);
+int wl_evaluation_control_source_metadata_bind_continue_issued_bound(
+    wl_evaluation_control_source_context_t *,
+    wl_evaluation_control_source_metadata_bind_prepare_fn,
+    wl_evaluation_control_source_metadata_bind_fn, void *,
+    wl_evaluation_control_source_metadata_bind_outcome_t *);
 
 /* out is NULL-initialized exclusive external owning storage and must
  * outlive BANK. Its address is the immutable owner_slot; never move/copy

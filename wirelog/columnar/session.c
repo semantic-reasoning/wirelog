@@ -29793,6 +29793,7 @@ col_session_controlled_metadata_bind_continue(wl_session_t *base,
         || step->metadata_bind_cursor > WL_SESSION_SOURCE_METADATA_ROLE_COUNT)
         return EINVAL;
     if (step->metadata_bind_busy) return EBUSY;
+    wl_session_source_metadata_bind_checkpoint(base, root);
     step->metadata_bind_busy = true;
 #ifdef WL_SESSION_TEST_HOOKS
     if (wl_columnar_session_test_metadata_bind_phase)
