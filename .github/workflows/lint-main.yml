@@ -76,13 +76,14 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
+      # Pinned release built from source (see the action for the pin); the
+      # distro package lags upstream.
       - name: Install uncrustify
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y uncrustify
+        id: uncrustify
+        uses: ./.github/actions/setup-uncrustify
 
       - name: Verify tool version
-        run: uncrustify --version
+        run: '"${{ steps.uncrustify.outputs.path }}" --version'
 
       - name: Run uncrustify
         run: |
@@ -91,6 +92,7 @@ jobs:
           # not judge, so a crash is counted instead of reading as clean.
           mapfile -t files < <(find wirelog/ tests/ \( -name '*.c' -o -name '*.h' \) | LC_ALL=C sort)
           python3 scripts/ci/run-uncrustify-gate.py \
+            --uncrustify "${{ steps.uncrustify.outputs.path }}" \
             --results format-results.txt "${files[@]}" || true
 
       - name: Publish results

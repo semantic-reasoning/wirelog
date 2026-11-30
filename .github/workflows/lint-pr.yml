@@ -71,13 +71,14 @@ jobs:
         with:
           fetch-depth: 0
 
+      # Pinned release built from source (see the action for the pin); the
+      # distro package lags upstream.
       - name: Install uncrustify
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y uncrustify
+        id: uncrustify
+        uses: ./.github/actions/setup-uncrustify
 
       - name: Verify tool version
-        run: uncrustify --version
+        run: '"${{ steps.uncrustify.outputs.path }}" --version'
 
       - name: Run uncrustify (hard gate)
         run: |
@@ -101,6 +102,7 @@ jobs:
           # crash or parse error on any file blocks the PR, not only on the last.
           mapfile -t files <<< "$CHANGED_FILES"
           python3 scripts/ci/run-uncrustify-gate.py \
+            --uncrustify "${{ steps.uncrustify.outputs.path }}" \
             --results format-results.txt "${files[@]}"
 
       - name: Publish results
