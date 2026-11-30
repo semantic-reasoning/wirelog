@@ -3030,6 +3030,23 @@ wl_evaluation_control_source_metadata_observe_issued(
 }
 
 int
+wl_evaluation_control_source_metadata_observe_bind_dispatch(
+    wl_evaluation_control_source_context_t *context)
+{
+    wl_evaluation_control_source_lane_state_t *lane;
+    int rc = wl_evaluation_control_source_metadata_lock_context(context, false,
+            &lane);
+    if (rc) return rc;
+#ifdef WL_SESSION_TEST_HOOKS
+    wl_evaluation_control_source_metadata_test_cancel(lane,
+        WL_EVALUATION_CONTROL_TEST_SOURCE_BIND_DISPATCH);
+#endif
+    (void)wl_evaluation_control_source_observation_zero_locked(lane);
+    wl_evaluation_control_source_bank_unlock(context->bank);
+    return 0;
+}
+
+int
 wl_evaluation_control_source_observation_adopt_issued(
     wl_evaluation_control_source_context_t *context)
 {

@@ -929,6 +929,8 @@ check_binding_completion(wl_session_t *session,
                 (wl_col_session_t *)session, view) && view[0] == 1
             && view[1] == cursor && !view[3] && !view[4] && !view[5]);
         check_binding_stop(session, control, offer, cursor,
+            WL_EVALUATION_CONTROL_TEST_SOURCE_BIND_DISPATCH, 0);
+        check_binding_stop(session, control, offer, cursor,
             WL_EVALUATION_CONTROL_TEST_SOURCE_AFTER_BIND_ROLE_PREPARE, 0);
         check_binding_stop(session, control, offer, cursor,
             WL_EVALUATION_CONTROL_TEST_SOURCE_AFTER_BIND_ROLE_PAYMENT, 10);
@@ -938,6 +940,9 @@ check_binding_completion(wl_session_t *session,
             && bank.consumed == 10 && !bank.result);
     }
 
+    check_binding_stop(session, control, offer,
+        WL_SESSION_SOURCE_METADATA_ROLE_COUNT,
+        WL_EVALUATION_CONTROL_TEST_SOURCE_BIND_DISPATCH, 0);
     for (unsigned checkpoint =
         WL_EVALUATION_CONTROL_TEST_SOURCE_AFTER_BIND_COMPLETE_HEADER;
         checkpoint <=

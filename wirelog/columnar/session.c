@@ -30009,6 +30009,7 @@ col_session_controlled_metadata_bind_continue(wl_session_t *base,
             WL_COLUMNAR_SESSION_STEP_RESET_BIND)
             return EBUSY;
     }
+    wl_session_source_metadata_bind_checkpoint(base, root, true);
 
     wl_col_session_t *sess = (void *)base;
     wl_columnar_controlled_step_t *step = sess->controlled_step;
@@ -30017,7 +30018,7 @@ col_session_controlled_metadata_bind_continue(wl_session_t *base,
         || step->metadata_bind_cursor > WL_SESSION_SOURCE_METADATA_ROLE_COUNT)
         return EINVAL;
     if (step->metadata_bind_busy) return EBUSY;
-    wl_session_source_metadata_bind_checkpoint(base, root);
+    wl_session_source_metadata_bind_checkpoint(base, root, false);
     step->metadata_bind_busy = true;
 #ifdef WL_SESSION_TEST_HOOKS
     if (wl_columnar_session_test_metadata_bind_phase)

@@ -317,9 +317,13 @@ Outstanding carry passes through it subject to performed work.
 
 The selected published binder observes the same live BANK before and
 after initializing its scope and before dispatching the backend. The
-backend observes again after authenticating the actual bind root and busy
-slot. The Core binder uses the same sealed controller for its real
-preparation observations, payment 10 and settlement.
+backend observes after the reset guard and again after authenticating
+the actual bind root and busy slot. The first backend observation
+matches the admitted root without dereferencing it. The subsequent
+root, cursor and busy checks retain their original protocol order. A
+stop at the first observation leaves the cursor and root pending and
+records zero in all five cursors. The Core binder uses the same sealed
+controller for its preparation observations, payment 10 and settlement.
 
 | Successful interval | Expanded upper |
 | --- | ---: |

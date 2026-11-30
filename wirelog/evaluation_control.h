@@ -500,6 +500,8 @@ int wl_evaluation_control_source_metadata_continue_issued(
 /* Only the canonical issued adapter accepts additional preparation packets. */
 int wl_evaluation_control_source_metadata_observe_issued(
     wl_evaluation_control_source_context_t *);
+int wl_evaluation_control_source_metadata_observe_bind_dispatch(
+    wl_evaluation_control_source_context_t *);
 /* Adopts the fresh issued generation at the same context address.
  * A financial stop settles it. A protocol error leaves context ownership
  * with the caller. */
@@ -924,6 +926,7 @@ enum {
     WL_EVALUATION_CONTROL_TEST_SOURCE_AFTER_BIND_ROLE_PAYMENT,
     WL_EVALUATION_CONTROL_TEST_SOURCE_AFTER_ISSUED_PRESENTATION,
     WL_EVALUATION_CONTROL_TEST_SOURCE_AFTER_ISSUED_HANDOFF,
+    WL_EVALUATION_CONTROL_TEST_SOURCE_BIND_DISPATCH,
 };
 extern unsigned wl_evaluation_control_test_source_metadata_cancel_at;
 /* Separate producer:1 first0,2 before10,3 after10,4 poll,5 final0. */
