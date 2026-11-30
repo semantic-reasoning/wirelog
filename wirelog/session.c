@@ -276,7 +276,8 @@ wl_session_source_ready_progress_at(wl_session_t *session,
         || !scope->observation_recipe) return 0;
     if (!wl_session_source_ready_cut(scope, cut)) return 0;
     scope->observation_refusal =
-        cut == WL_EVALUATION_CONTROL_SOURCE_READY_PROGRESS ?
+        (cut == WL_EVALUATION_CONTROL_SOURCE_READY_PROGRESS
+        || cut == WL_EVALUATION_CONTROL_SOURCE_READY_FINANCIER_ENTRY) ?
         WL_SESSION_READY_REFUSAL_TAKE :
         WL_SESSION_READY_REFUSAL_BEFORE_BACKEND_WORK;
     return ECANCELED;
@@ -290,7 +291,7 @@ wl_session_source_ready_progress(wl_session_t *session)
 }
 
 int
-wl_session_source_ready_backend_entry(wl_session_t *session,
+wl_session_source_ready_backend_progress(wl_session_t *session,
     wl_evaluation_control_source_ready_cut_t cut)
 {
     return wl_session_source_ready_progress_at(session, cut);

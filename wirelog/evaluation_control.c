@@ -3096,6 +3096,8 @@ wl_evaluation_control_source_observation_ready_cut(
             WL_EVALUATION_CONTROL_TEST_SOURCE_READY_BACKEND_COMPLETED :
             cut == WL_EVALUATION_CONTROL_SOURCE_READY_BACKEND_BODY ?
             WL_EVALUATION_CONTROL_TEST_SOURCE_READY_BACKEND_BODY :
+            cut == WL_EVALUATION_CONTROL_SOURCE_READY_FINANCIER_ENTRY ?
+            WL_EVALUATION_CONTROL_TEST_SOURCE_READY_FINANCIER_ENTRY :
             cut == WL_EVALUATION_CONTROL_SOURCE_READY_PROGRESS ? 6 : 4);
 #endif
     rc = wl_evaluation_control_source_observation_zero_locked(lane);

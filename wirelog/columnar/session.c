@@ -22846,6 +22846,11 @@ static int
 wl_columnar_session_financier_settle(wl_col_session_t *sess,
     wl_columnar_session_financier_t *f)
 {
+    if (!f->outer_source.ready && f->metadata.ready) {
+        int observed = wl_session_source_ready_backend_progress(&sess->base,
+                WL_EVALUATION_CONTROL_SOURCE_READY_FINANCIER_ENTRY);
+        if (observed) return observed;
+    }
     wl_evaluation_control_source_phase_result_t phase = {0};
     unsigned before = f->phase;
     int outer = wl_columnar_session_financier_outer_take(f, &phase, &before);
@@ -32359,7 +32364,7 @@ col_session_step_invocation(wl_session_t *session)
     if (ready_observed) return ready_observed;
     source_observed = wl_columnar_session_step_source_checkpoint(sess);
     if (source_observed) return source_observed;
-    ready_observed = wl_session_source_ready_backend_entry(session,
+    ready_observed = wl_session_source_ready_backend_progress(session,
             WL_EVALUATION_CONTROL_SOURCE_READY_BACKEND_BODY);
     if (ready_observed) return ready_observed;
     int rc = col_session_step_body(session);
@@ -32395,16 +32400,16 @@ col_session_step(wl_session_t *session)
         step->completed_owner.identity == &step->completed_owner ?
         &step->completed_owner : NULL;
     if (c && (c->backend_active || c->endpoint_busy)) return EBUSY;
-    int rc = wl_session_source_ready_backend_entry(session,
+    int rc = wl_session_source_ready_backend_progress(session,
             WL_EVALUATION_CONTROL_SOURCE_READY_BACKEND_ENTRY);
     if (rc) return rc;
     if (c) {
         if (wl_columnar_session_completed_live(step)) {
-            rc = wl_session_source_ready_backend_entry(session,
+            rc = wl_session_source_ready_backend_progress(session,
                     WL_EVALUATION_CONTROL_SOURCE_READY_BACKEND_COMPLETED);
             if (rc) return rc;
             if (!wl_session_source_operation_scope_owned(session)) return EBUSY;
-            rc = wl_session_source_ready_backend_entry(session,
+            rc = wl_session_source_ready_backend_progress(session,
                     WL_EVALUATION_CONTROL_SOURCE_READY_BACKEND_OWNER);
             if (rc) return rc;
             c->invocation_accepted = false;
