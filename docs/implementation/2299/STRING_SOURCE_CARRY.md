@@ -902,3 +902,48 @@ with mbedTLS disabled and enabled, and POSIX GCC and Clang TSan builds.
 Native and ASan/UBSan also passed 85 adjacent Source, completion and STRING
 registrations each before the cancellation tests were added. The remaining
 caller and host proofs are tracked under #2299.
+
+### Live Original scalar FINISH to issued REPORT
+
+The separate live MAIN branch permits an adopted READY observation to remain
+active through a successful FINISH-to-REPORT application only for the actual
+SCALAR retirement roles two and three. The existing MAIN tuple and actor proof,
+matching active Original generation, retained funding, and successful called
+FINISH receipt remain required. REPORT application and journal capture do not
+use this extension.
+
+Once the future REPORT descriptor is published and MAIN clears its busy slot,
+the actual READY observation follows that delivery through the backend return
+and Core's existing pending-state classification. The classifier can return
+the existing native-cleanup-pending state for an outstanding MAIN action.
+Session keeps the ordinary pending operation under admission and validates the
+published REPORT descriptor, actor and phase before opening its zero-paid
+issued standby. The completed-owner endpoint and ticket remain separate.
+
+All four fixtures see the same active Original ID and consumption at MAIN
+return and next REPORT attach. They reach live retirement roles two and
+three. A stop before the standby opens records the delivered FINISH payment
+of 10. Stops at parked OPEN and public release leave that report readable and
+settle the successor at 0 on attachment. The FINISH receipt remains consumed,
+and the same REPORT proceeds once after retry.
+
+| Selected successful interval | Expanded upper |
+| --- | ---: |
+| Presentation entry → bound-pair proof | **171** |
+| Bound-pair proof → staged receipt | **133** |
+| Staged receipt → live MAIN eligibility | **140** |
+| Live MAIN eligibility → pre-ACK | **207** |
+| Financier return → defer entry | **246** |
+| Defer entry → held proof → slot checks → proof exit | **217 / 147 / 102** |
+| Held proof exit → MAIN return | **249** |
+| MAIN return → body return → invocation return → Core return | **203 / 252 / 240** |
+| Capture → outer ordinary observer → first seed guard → second seed guard | **237 / 242 / 233** |
+| Ordinary observer → state read → before admission | **249 / 248** |
+| Before admission → next-offer observation | **242** |
+| Parked OPEN → public release → attach | **211 / 256** |
+
+The ordinary state capture counts both seed predicate checks even though the
+selected transaction has no seed. Descriptor validation and issued attach use
+the same header, actor and phase checks as the completed FINISH successor.
+The incoming combined carry and the later REPORT journal capture remain
+separate obligations.

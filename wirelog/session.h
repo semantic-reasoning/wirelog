@@ -144,6 +144,7 @@ typedef struct wl_session_source_metadata_preparation {
     wl_session_source_metadata_ack_fn ack_presentation;
     bool presentation_staged;
     bool continue_after_ack;
+    bool live_main_after_ack;
     unsigned next_issued_phase;
     const void *owner;
     uint64_t operation_id, operation_identity;
@@ -271,6 +272,8 @@ int wl_session_source_ready_unstarted(wl_session_t *, int);
 /* True only for the caller that already delivered the observed receipt.
  * An owned stop settles the observation and leaves the delivery intact. */
 bool wl_session_source_ready_after_delivery(const wl_session_t *,
+    wl_evaluation_control_source_ready_cut_t);
+void wl_session_source_ready_live_main_progress(const wl_session_t *,
     wl_evaluation_control_source_ready_cut_t);
 int wl_session_source_ready_proof_cut(
     const wl_session_source_metadata_recipe_t *);
