@@ -1278,6 +1278,12 @@ test('uncrustify_gate_selftest', py3,
      args: [meson.project_source_root() / 'scripts/ci/test-uncrustify-gate.py'],
      suite: 'abi', timeout: 60)
 
+# Both lint workflows check formatting with the one uncrustify release pinned
+# (version and tarball sha256) in .github/actions/setup-uncrustify.
+test('uncrustify_pin_contract', py3,
+     args: [meson.project_source_root() / 'scripts/ci/test-uncrustify-pin.py'],
+     suite: 'abi', timeout: 60)
+
 test('version_sync', py3,
      args: [meson.project_source_root() / 'scripts/ci/check-version-sync.py',
             meson.project_build_root() / 'wirelog'],

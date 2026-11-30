@@ -1,0 +1,76 @@
+name: Set up pinned uncrustify
+description: >
+  Build the pinned uncrustify release from its sha256-verified source tarball
+  and put it on PATH.  The pin is these input defaults and nowhere else;
+  callers pass no inputs.  To bump, change version and sha256 together (the
+  sha256 of the release asset uncrustify-<version>.tar.gz).
+
+inputs:
+  version:
+    description: uncrustify release to build
+    default: '0.84.0'
+  sha256:
+    description: sha256 of the release asset uncrustify-<version>.tar.gz
+    default: 'f1e55bd319c100980eef6ad14bb39d2f2915363b76d8c91d089814006a773c62'
+
+outputs:
+  path:
+    description: Absolute path of the verified uncrustify binary
+    value: ${{ steps.build.outputs.path }}
+
+runs:
+  using: composite
+  steps:
+    # ImageOS is a runner-process variable, which the `env` expression
+    # context does not include, so read it in a shell step for the cache key.
+    - name: Identify runner image
+      id: image
+      shell: bash
+      run: echo "image=${ImageOS:-unknown}" >> "$GITHUB_OUTPUT"
+
+    # Keyed on the pin and the runner image (ImageOS, e.g. ubuntu26), so a
+    # binary built on one image release line is not restored onto another.
+    # The binary is version-checked below either way, and rebuilt when the
+    # check fails.
+    - name: Restore uncrustify build
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/.cache/wirelog-uncrustify/${{ inputs.version }}
+        key: uncrustify-${{ inputs.version }}-${{ inputs.sha256 }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.image.outputs.image }}
+
+    - name: Build uncrustify ${{ inputs.version }}
+      id: build
+      shell: bash
+      env:
+        VERSION: ${{ inputs.version }}
+        SHA256: ${{ inputs.sha256 }}
+      run: |
+        set -euo pipefail
+        prefix="$HOME/.cache/wirelog-uncrustify/$VERSION"
+        bin="$prefix/bin/uncrustify"
+        # A release-tarball build has no .git, so uncrustify reports the
+        # hard-coded "_f" suffix from its CMakeLists.txt.
+        want="Uncrustify-${VERSION}_f"
+        if [ -x "$bin" ] && [ "$("$bin" --version)" = "$want" ]; then
+          echo "Using cached $want"
+        else
+          rm -rf "$prefix"
+          work="$RUNNER_TEMP/uncrustify-src"
+          rm -rf "$work"
+          mkdir -p "$work/src"
+          tarball="$work/uncrustify-$VERSION.tar.gz"
+          curl -fsSL --retry 3 -o "$tarball" \
+            "https://github.com/uncrustify/uncrustify/releases/download/uncrustify-${VERSION}/uncrustify-${VERSION}.tar.gz"
+          printf '%s  %s\n' "$SHA256" "$tarball" | sha256sum -c -
+          tar -xzf "$tarball" -C "$work/src" --strip-components=1
+          if ! command -v cmake >/dev/null || ! command -v ninja >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y cmake ninja-build
+          fi
+          cmake -S "$work/src" -B "$work/build" -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build "$work/build" --target uncrustify
+          install -D -m 0755 "$work/build/uncrustify" "$bin"
+        fi
+        test "$("$bin" --version)" = "$want"
+        echo "$prefix/bin" >> "$GITHUB_PATH"
+        echo "path=$bin" >> "$GITHUB_OUTPUT"

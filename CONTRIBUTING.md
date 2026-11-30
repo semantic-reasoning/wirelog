@@ -72,6 +72,15 @@ wirelog uses automated formatting and linting. The `uncrustify.cfg` file is the 
 find wirelog/ tests/ \( -name '*.c' -o -name '*.h' \) -print0 | xargs -0 uncrustify -c uncrustify.cfg --check
 ```
 
+CI checks formatting with one pinned uncrustify release, built from its
+source tarball by `.github/actions/setup-uncrustify` (the version and the
+tarball's sha256 are that action's input defaults). Other releases format a
+few constructs differently, so use the same release locally: build it from
+`https://github.com/uncrustify/uncrustify/releases/download/uncrustify-<version>/uncrustify-<version>.tar.gz`
+with CMake and put that binary first on `PATH`. The pre-commit hook runs
+whichever `uncrustify` is first on `PATH`, so with a different release it can
+rewrite a staged file into a form the CI check rejects.
+
 **clang-tidy:**
 ```sh
 meson setup builddir-tidy --reconfigure -Dtests=true 2>/dev/null || meson setup builddir-tidy -Dtests=true
