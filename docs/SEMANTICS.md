@@ -2004,6 +2004,12 @@ remain private until READY marks the completed buffer publishable; publication
 is a no-op before that point. STEP, raw prepare, a second observer begin and
 worker cloning refuse while preparation is live. Discard drains partial reader
 acquisition and staging; teardown retries EAGAIN before freeing the observer.
+When a controlled STEP discards its own cancelled or failed prepare before the
+cutoff, the Original attempt is charged
+`WL_COLUMNAR_EVAL_DELTA_OBSERVER_DISCARD_WORK` before each discard call and
+polled after it. A stop therefore lands after that call's effect, and the
+discard cursor is kept for a later attempt. One STEP makes at most the calls
+that finish the object when no gate CAS fails, then returns EAGAIN (#2368).
 Positive terminal errors are sticky: later advances return the same error until
 discard drains the continuation. Only EAGAIN and WORK_LIMIT retain a resumable
 cursor; cancellation is sticky and requires discard.

@@ -7255,6 +7255,10 @@ test('evaluation_observer_error_metadata', test_evaluation_serial_exe,
      args: ['--observer-error-metadata'],
      env: ['WIRELOG_JOIN_BATCH_BYTES=', 'WIRELOG_JOIN_BATCH_STRICT='],
      suite: ['unit', 'tsan'], timeout: 120)
+test('evaluation_observer_prepare_discard_work', test_evaluation_serial_exe,
+     args: ['--observer-prepare-discard-work'],
+     env: ['WIRELOG_JOIN_BATCH_BYTES=', 'WIRELOG_JOIN_BATCH_STRICT='],
+     suite: ['unit', 'tsan'], timeout: 60)
 test('evaluation_prepared_close_validation', test_evaluation_serial_exe,
      args: ['--staging-native-recovery'],
      env: ['WIRELOG_JOIN_BATCH_BYTES=', 'WIRELOG_JOIN_BATCH_STRICT='],

@@ -9139,6 +9139,232 @@ test_observer_error_metadata(void)
     CHECK(!f.probe.retry_id);
 }
 
+/* An in-STEP discard of a failed prepare (#2368). Mode 0 completes it,
+ * 1 cancels the Original after call 0, 2 exhausts the Original's WORK limit
+ * at call 0, 3 makes one gate CAS fail, and 4 cancels after call 1 and then
+ * destroys the session. */
+typedef struct {
+    wl_col_session_t *session;
+    wl_evaluation_control_t *control;
+    unsigned mode;
+    uint64_t calls, limit;
+    uint64_t consumed[16];
+    int rc[16];
+    bool fired, peer_armed, peer_held;
+    wl_columnar_source_access_reader_t peer;
+} prepare_discard_probe_t;
+
+static prepare_discard_probe_t *prepare_discard_probe;
+
+static void
+prepare_discard_observed(wl_col_session_t *sess, uint64_t n, int rc)
+{
+    prepare_discard_probe_t *p = prepare_discard_probe;
+    if (!p || sess != p->session) return;
+    CHECK(p->calls < 16u);
+    uint64_t id = wl_evaluation_control_active_attempt_id(p->control);
+    CHECK(id && !wl_evaluation_control_test_active_consumed(p->control, id,
+        &p->consumed[p->calls]));
+    p->rc[p->calls++] = rc;
+    /* Each mode acts once, in the first discarding STEP. */
+    if (p->fired || n != (p->mode == 4 ? 1u : 0u)) return;
+    p->fired = true;
+    if (p->mode == 1 || p->mode == 4)
+        wl_evaluation_control_request_cancel(p->control);
+    if (p->mode == 2)
+        CHECK(!wl_evaluation_control_charge_attempt(p->control, id,
+            p->limit - p->consumed[0]));
+    if (p->mode == 3) p->peer_armed = true;
+}
+
+/* The release CAS of the call after call 0 sees one more reader than it
+ * loaded, fails, and changes nothing. */
+static void
+prepare_discard_peer(wl_evaluation_control_t *control,
+    wl_columnar_source_access_gate_t *gate, uint64_t observed)
+{
+    prepare_discard_probe_t *p = prepare_discard_probe;
+    if (!p || !p->peer_armed || control) return;
+    p->peer_armed = false;
+    CHECK(observed && observed < WL_COLUMNAR_SOURCE_ACCESS_WRITER - 1);
+    CHECK(!wl_columnar_source_access_reader_acquire(gate, &p->peer));
+    p->peer_held = true;
+}
+
+/* Reader references held on every relation's Source and descriptor gates. */
+static uint64_t
+prepare_discard_gate_sum(const wl_col_session_t *cs)
+{
+    uint64_t sum = 0;
+    for (uint32_t i = 0; i < cs->nrels; ++i) {
+        const col_rel_t *r = cs->rels[i];
+        if (!r) continue;
+        sum += atomic_load_explicit(&r->source_access.state,
+                memory_order_acquire);
+        sum += atomic_load_explicit(&r->descriptor_access.state,
+                memory_order_acquire);
+    }
+    return sum;
+}
+
+static void
+test_observer_prepare_discard_work(unsigned mode)
+{
+    static const char source[] =
+        ".decl input(x:int64)\n"
+        ".decl output(x:int64)\n"
+        "output(x) :- input(x).\n";
+    const int64_t rows[] = {7, 3, 7, 11};
+    wirelog_error_t error;
+    wirelog_program_t *program = wirelog_parse_string(source, &error);
+    CHECK(program);
+    wl_plan_t *plan = NULL;
+    CHECK(!wl_plan_from_program(program, &plan));
+    wl_evaluation_control_t *control = NULL;
+    CHECK(!wl_evaluation_control_create(0, &control));
+    wl_session_options_t options;
+    wl_session_options_init(&options);
+    options.evaluation_control = control;
+    wl_session_t *session = NULL;
+    CHECK(!wl_session_create_with_options(wl_backend_columnar(), plan, 1,
+        &options, &session));
+    wl_col_session_t *cs = (wl_col_session_t *)session;
+    final_release_probe_t seal = { .session = session };
+    CHECK(!observer_resource_baseline(cs, &seal.fresh));
+    CHECK(!wl_session_insert(session, "input", rows, 4, 1));
+    controlled_observer_capture_t capture = { .control = control };
+    wl_session_set_delta_cb(session, controlled_observer_capture, &capture);
+    CHECK(!observed_multi_step(session));
+    int64_t successor_row = 13, failed_row = 17;
+    CHECK(!wl_session_insert(session, "input", &successor_row, 1, 1));
+    CHECK(!wl_evaluation_control_reset(control));
+    CHECK(!observed_multi_step(session));
+    CHECK(capture.count == 4);
+
+    /* The successor's prepare fails with its reader held; its discard is
+     * left to the next STEP. */
+    CHECK(!wl_session_insert(session, "input", &failed_row, 1, 1));
+    CHECK(!wl_evaluation_control_reset(control));
+    uint64_t gates_idle = prepare_discard_gate_sum(cs);
+    wl_columnar_eval_delta_test_fail_prepare_current_alloc = true;
+    CHECK(observed_multi_step(session) == ENOMEM);
+    CHECK(!wl_columnar_eval_delta_test_fail_prepare_current_alloc);
+    CHECK(capture.count == 4);
+    uint64_t view[4] = {0};
+    wl_columnar_eval_delta_test_prepublication_view(cs, view);
+    CHECK(view[2] && view[3]);
+    /* Each held gate reference is one release call: the prepare reader holds
+     * its relation's owner and descriptor gates. The plan observes one head,
+     * output, so one entry call, and the call that frees the object is one
+     * more. */
+    uint64_t held = prepare_discard_gate_sum(cs) - gates_idle;
+    CHECK(held == 2u);
+    const uint64_t head_entries = 1u, final_call = 1u;
+    const uint64_t expected = held + head_entries + final_call;
+
+    prepare_discard_probe_t probe = {
+        .session = cs, .control = control, .mode = mode,
+        .limit = (uint64_t)1 << 40
+    };
+    prepare_discard_probe = &probe;
+    wl_columnar_session_test_observer_prepare_discard =
+        prepare_discard_observed;
+    if (mode == 3)
+        wl_columnar_relation_test_before_reader_cas = prepare_discard_peer;
+    CHECK(!wl_evaluation_control_reset(control));
+    CHECK(!wl_evaluation_control_configure(control,
+        mode == 2 ? probe.limit : 0));
+    wl_evaluation_control_report_t report;
+    int rc = wl_session_step(session);
+    /* A stop is reported once the STEP's cleanup has run; no later call
+     * discards anything more. */
+    if (mode == 1 || mode == 2 || mode == 4)
+        while (rc == EAGAIN) rc = wl_session_step(session);
+    if (mode == 0) {
+        while (rc == EAGAIN) rc = wl_session_step(session);
+        CHECK(!rc && probe.calls == expected);
+    } else if (mode == 1) {
+        /* The cancel is seen after call 0's effect, before call 1. */
+        CHECK(rc == WL_EVALUATION_CONTROL_CANCELLED && probe.calls == 1u);
+        CHECK(!wl_evaluation_control_report(control, &report)
+            && report.result == WL_EVALUATION_CONTROL_CANCELLED);
+    } else if (mode == 2) {
+        /* Call 1's charge is refused, so it changes nothing. */
+        CHECK(rc == WL_EVALUATION_CONTROL_WORK_LIMIT && probe.calls == 1u);
+        CHECK(!wl_evaluation_control_report(control, &report)
+            && report.result == WL_EVALUATION_CONTROL_WORK_LIMIT
+            && report.consumed == probe.limit);
+    } else if (mode == 3) {
+        /* The failed CAS leaves one call's work, so the STEP stops at its
+         * bound with the object not yet freed. */
+        CHECK(rc == EAGAIN && probe.calls == expected && probe.peer_held);
+        CHECK(probe.rc[1] == EAGAIN);
+        CHECK(!wl_columnar_source_access_reader_release(&probe.peer));
+        probe.peer_held = false;
+        wl_columnar_relation_test_before_reader_cas = NULL;
+    } else {
+        CHECK(rc == WL_EVALUATION_CONTROL_CANCELLED && probe.calls == 2u);
+    }
+    const uint64_t first = probe.calls;
+    memset(view, 0, sizeof(view));
+    wl_columnar_eval_delta_test_prepublication_view(cs, view);
+    CHECK(mode == 0 ? !view[2] : view[2] != 0);
+    if (mode == 1) CHECK(view[3]);
+    if (mode == 4) CHECK(!view[3]);
+
+    if (mode == 4) {
+        /* CLOSE resumes the partial discard and returns every resource. */
+        prepared_close_entry_t entry = { .session = cs };
+        prepared_close_entry_install(&entry);
+        final_release_probe_install(&seal);
+        wl_columnar_session_test_observer_prepare_discard = NULL;
+        prepare_discard_probe = NULL;
+        CHECK(probe.rc[0] == EAGAIN && probe.rc[1] == EAGAIN);
+        CHECK(probe.consumed[1] - probe.consumed[0]
+            == WL_COLUMNAR_EVAL_DELTA_OBSERVER_DISCARD_WORK);
+        wl_session_destroy(session);
+        final_release_probe_remove(&seal);
+        prepared_close_entry_remove(&entry);
+        CHECK(entry.entered == 1u && entry.financial_only);
+        CHECK(capture.count == 4);
+    } else {
+        if (mode != 0) {
+            /* A stopped attempt is retried after a reset; the parked one of
+             * mode 3 is simply resumed. */
+            if (mode != 3) {
+                CHECK(!wl_evaluation_control_reset(control));
+                CHECK(!wl_evaluation_control_configure(control, 0));
+            }
+            rc = wl_session_step(session);
+            while (rc == EAGAIN) rc = wl_session_step(session);
+            CHECK(!rc);
+            /* The cursor survived the stop: the calls total the bound, plus
+             * the one whose CAS failed. */
+            CHECK(probe.calls == expected + (mode == 3 ? 1u : 0u));
+        }
+        CHECK(capture.count == 5 && capture.rows[4] == 17
+            && capture.diffs[4] == 1);
+        CHECK(!wl_evaluation_control_report(control, &report)
+            && !report.result);
+        wl_columnar_session_test_observer_prepare_discard = NULL;
+        prepare_discard_probe = NULL;
+        /* Only the call that frees the object returns 0. Within one attempt,
+         * each call is charged exactly the discard work before it runs. */
+        for (uint64_t i = 0; i < probe.calls; ++i) {
+            CHECK(probe.rc[i] == (i + 1 == probe.calls ? 0 : EAGAIN));
+            if (i && i != first)
+                CHECK(probe.consumed[i] - probe.consumed[i - 1]
+                    == WL_COLUMNAR_EVAL_DELTA_OBSERVER_DISCARD_WORK);
+        }
+        final_release_probe_install(&seal);
+        wl_session_destroy(session);
+        final_release_probe_remove(&seal);
+    }
+    wl_evaluation_control_release(control);
+    wl_plan_free(plan);
+    wirelog_program_free(program);
+}
+
 static void
 test_controlled_observed_step(void)
 {
@@ -21336,6 +21562,11 @@ main(int argc, char **argv)
     if (argc == 2 && !strcmp(argv[1], "--recursive-two-join-work")) {
         controlled_recursive_watchdog_report = true;
         test_controlled_recursive_two_join_step(); return 0;
+    }
+    if (argc == 2 && !strcmp(argv[1], "--observer-prepare-discard-work")) {
+        for (unsigned mode = 0; mode < 5; ++mode)
+            test_observer_prepare_discard_work(mode);
+        return 0;
     }
     if (argc == 2 && !strcmp(argv[1], "--staging-native-recovery")) {
         test_staging_native_pending_admission();
