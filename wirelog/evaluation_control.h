@@ -505,6 +505,7 @@ int wl_evaluation_control_source_observation_adopt_issued(
     wl_evaluation_control_source_context_t *);
 typedef enum {
     WL_EVALUATION_CONTROL_SOURCE_READY_SETUP,
+    WL_EVALUATION_CONTROL_SOURCE_READY_DISPATCH,
     WL_EVALUATION_CONTROL_SOURCE_READY_PROGRESS,
     WL_EVALUATION_CONTROL_SOURCE_READY_BEFORE_TAKE
 } wl_evaluation_control_source_ready_cut_t;
@@ -865,6 +866,7 @@ enum {
     WL_EVALUATION_CONTROL_TEST_SOURCE_READY_PROOF = 7,
     WL_EVALUATION_CONTROL_TEST_SOURCE_READY_TERMINAL_ORIGIN,
     WL_EVALUATION_CONTROL_TEST_SOURCE_READY_AFTER_ACK,
+    WL_EVALUATION_CONTROL_TEST_SOURCE_READY_BEFORE_BACKEND,
 };
 extern unsigned wl_evaluation_control_test_source_observation_cancel_at;
 extern bool wl_evaluation_control_test_source_bank_destroy_cancel;

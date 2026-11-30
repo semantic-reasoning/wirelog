@@ -346,6 +346,7 @@ it.
 | Adoption RMW → accepted payment 10 | **100** |
 | Payment 10 → post-payment RMW | **36** |
 | Post-payment RMW → initialized scope RMW | **240** |
+| Initialized scope RMW → pre-backend RMW | **256** |
 
 An adopted observation kind is set only after the same issued OP context
 pays 10 and passes its next real RMW. Settlement clears that kind under
@@ -356,6 +357,14 @@ generic observation with the same payment cannot use these READY cuts.
 The repeated Core progress front through the actual RMW is bounded at
 105 units, including context and thread checks (27), BANK lock and lane
 selection (40), live context and kind checks (20) and the RMW front (18).
+
+The pre-backend observation follows selection of the legal STEP callback.
+The successful interval includes the setup observation return and
+admission unlock (68), STEP mode, scope and callback selection (64), and
+the direct READY call and Core observation (118). A stop takes the
+unstarted cleanup path, which restores the previous pending state while
+leaving the ready receipt intact. The tests inject that stop on all four
+STRING fixtures and consume the same result once on retry.
 
 Dispatch observes the adopted generation at the invocation, relevant
 MAIN or terminal branch, and the matching receipt. The read-only TAKE
