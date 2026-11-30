@@ -312,6 +312,8 @@ wl_session_source_ready_validate(wl_session_t *session,
     if (!stopped) return rc;
     scope->observation_open = false;
     scope->observation_stop = stopped;
+    if (scope->observation_state == WL_SESSION_READY_DELIVERED)
+        return rc ? rc : validate(NULL, data);
     scope->observation_state = WL_SESSION_READY_REFUSAL_TAKE;
     return rc ? rc : ECANCELED;
 }
@@ -328,14 +330,15 @@ wl_session_source_ready_unstarted(wl_session_t *session, int result)
     return result;
 }
 
-void
+bool
 wl_session_source_ready_after_delivery(wl_session_t *session,
     wl_evaluation_control_source_ready_cut_t cut)
 {
     wl_session_source_scope_t *scope = wl_session_source_scope;
-    if (scope && scope->session == session && scope->observation_open
-        && scope->observation_state == WL_SESSION_READY_DELIVERED)
-        (void)wl_session_source_ready_cut(scope, cut);
+    if (!scope || scope->session != session
+        || scope->observation_state != WL_SESSION_READY_DELIVERED) return false;
+    if (scope->observation_open) (void)wl_session_source_ready_cut(scope, cut);
+    return true;
 }
 
 bool

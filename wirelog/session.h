@@ -266,7 +266,9 @@ int wl_session_source_ready_backend_progress(wl_session_t *,
 int wl_session_source_ready_validate(wl_session_t *,
     wl_evaluation_control_source_ready_validate_fn, void *);
 int wl_session_source_ready_unstarted(wl_session_t *, int);
-void wl_session_source_ready_after_delivery(wl_session_t *,
+/* True only for the caller that already delivered the observed receipt.
+ * An owned stop settles the observation and leaves the delivery intact. */
+bool wl_session_source_ready_after_delivery(wl_session_t *,
     wl_evaluation_control_source_ready_cut_t);
 int wl_session_source_ready_proof_cut(
     const wl_session_source_metadata_recipe_t *);
