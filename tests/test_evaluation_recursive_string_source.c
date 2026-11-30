@@ -185,6 +185,8 @@ typedef struct {
 } trace_t;
 
 static trace_t *current;
+static unsigned ack_cancel_at;
+static bool ack_cancel_checked;
 
 extern void (*wl_columnar_session_test_source_host_retirement)(
     const wl_col_session_t *, wl_columnar_eval_serial_framed_host_action_t,
@@ -192,6 +194,8 @@ extern void (*wl_columnar_session_test_source_host_retirement)(
 extern void (*wl_evaluation_control_test_status_close_paid)(
     wl_evaluation_control_t *, uint64_t, uint64_t);
 extern void (*wl_session_test_source_status_birth)(wl_session_t *, uint64_t);
+extern void (*wl_session_test_source_status_transport)(const wl_session_t *,
+    uint64_t, wl_session_source_status_cut_t);
 static wl_evaluation_control_t *closing_status;
 static uint64_t closing_status_id;
 static uint64_t status_original_id;
@@ -201,6 +205,22 @@ static bool stop_status_original;
 static bool stop_status_receipt;
 static bool stop_status_ack;
 static bool stop_status_birth;
+static wl_session_source_status_cut_t stop_status_transport;
+static bool stop_main_classifier;
+
+static void
+cancel_status_transport(const wl_session_t *session, uint64_t id,
+    wl_session_source_status_cut_t cut)
+{
+    if (status_cancelled || cut != stop_status_transport) return;
+    CHECK(current && current->session == session && id
+        && wl_evaluation_control_active_attempt_id(current->original) == id
+        && !wl_evaluation_control_test_active_consumed(current->original, id,
+        &status_original_work));
+    status_original_id = id;
+    status_cancelled = true;
+    wl_evaluation_control_request_cancel(current->original);
+}
 
 static void
 cancel_status_birth(wl_session_t *session, uint64_t id)
@@ -905,6 +925,57 @@ drain(wl_session_t *session)
 {
     int rc = EAGAIN;
     for (unsigned turn = 0; rc == EAGAIN && turn < 20000; turn++) {
+        if (current && ack_cancel_at && !ack_cancel_checked
+            && wl_session_test_source_completed_ack_pending(session)) {
+            wl_session_test_completed_pin_t before, after;
+            wl_evaluation_control_report_t bank, original, original_after;
+            CHECK(!wl_session_test_completed_pin_view(session, &before)
+                && before.selected && before.ticket && !before.active_operations
+                && !wl_evaluation_control_active_attempt_id(current->original)
+                && !wl_evaluation_control_report(current->original, &original)
+                && !wl_session_test_source_pending_report(session, &bank)
+                && bank.consumed == 10 && !bank.result
+                && !wl_session_test_source_ready_context_rejections(session,
+                true));
+            foreign_step_t peer = {.session = session};
+            wl_thread_t thread;
+            CHECK(!wl_thread_create(&thread, foreign_step, &peer)
+                && !wl_thread_join(&thread) && peer.result == EBUSY);
+            wl_evaluation_control_test_source_observation_cancel_at =
+                ack_cancel_at;
+            rc = wl_session_step(session);
+            CHECK(!wl_evaluation_control_test_source_observation_cancel_at
+                && !wl_evaluation_control_report(current->original,
+                &original_after)
+                && !memcmp(&original, &original_after, sizeof(original))
+                && !wl_session_test_source_completed_ack_report(session, &bank,
+                false)
+                && !bank.consumed &&
+                bank.result == WL_EVALUATION_CONTROL_CANCELLED
+                && bank.stop_reason == WL_EVALUATION_CONTROL_CANCELLED
+                && !bank.execution_status && !bank.cleanup_status);
+            if (ack_cancel_at ==
+                WL_EVALUATION_CONTROL_TEST_SOURCE_COMPLETED_ACK_COMMIT
+                || ack_cancel_at ==
+                WL_EVALUATION_CONTROL_TEST_SOURCE_READY_VALIDATION_ACK_INERT) {
+                CHECK(!rc && !wl_session_test_completed_pin_view(session,
+                    &after)
+                    && !after.selected && !after.active_operations);
+            } else {
+                CHECK(rc == EAGAIN
+                    && !wl_session_test_completed_pin_view(session, &after)
+                    && after.selected && after.ticket == before.ticket
+                    && after.operation_identity == before.operation_identity
+                    && after.completed_attempt_id ==
+                    before.completed_attempt_id);
+            }
+            CHECK(!wl_session_test_source_completed_ack_report(session, &bank,
+                true));
+            ack_cancel_checked = true;
+            printf("completed ACK stage%u cancelled0 actual_result%d\n",
+                ack_cancel_at, rc);
+            if (!rc) break;
+        }
         const wl_backend_financial_offer_t *offer =
             session->source_financial_head;
         bool handoff_before_open = false;
@@ -1081,8 +1152,11 @@ drain(wl_session_t *session)
             wl_thread_t thread;
             CHECK(!wl_thread_create(&thread, foreign_step, &foreign)
                 && !wl_thread_join(&thread) && foreign.result == EBUSY);
+            bool classify_stop = stop_main_classifier && role == 2;
             wl_evaluation_control_test_source_observation_cancel_at = final ?
                 WL_EVALUATION_CONTROL_TEST_SOURCE_NATIVE_REBEGIN_FINAL :
+                classify_stop ?
+                WL_EVALUATION_CONTROL_TEST_SOURCE_MAIN_REBEGIN_CLASSIFIER :
                 WL_EVALUATION_CONTROL_TEST_SOURCE_MAIN_REBEGIN_DISPATCH;
             CHECK(wl_session_step(session) == EAGAIN
                 && !wl_evaluation_control_test_source_observation_cancel_at
@@ -1092,9 +1166,11 @@ drain(wl_session_t *session)
                 && bank.stop_reason == WL_EVALUATION_CONTROL_CANCELLED
                 && !wl_columnar_session_test_main_view(
                     (wl_col_session_t *)session, after_main)
-                && (final ? !after_main[3] && before_main[5] == after_main[5]
+                && (final || classify_stop ? !after_main[3]
+                && before_main[5] == after_main[5]
                 && before_main[6] == after_main[6]
-                && before_main[7] == after_main[7] :
+                && before_main[7] == after_main[7]
+                && before_main[9] == after_main[9] :
                 !memcmp(before_main, after_main, sizeof(before_main)))
                 && wl_evaluation_control_active_attempt_id(current->original)
                 == original_id && !wl_evaluation_control_test_active_consumed(
@@ -1105,7 +1181,8 @@ drain(wl_session_t *session)
             if (final) current->main_rebegin_final_checked = true;
             else current->main_rebegin_checked |= 1u << role;
             printf("main_rebegin %s stop0; Native unchanged\n",
-                final ? "final Source observation" : "dispatch");
+                final ? "final Source observation" :
+                classify_stop ? "classifier" : "dispatch");
         }
         if (current && current->stop == BANK_HEALTHY
             && current->completed_rebegin_checked < 9
@@ -1329,7 +1406,7 @@ drain(wl_session_t *session)
         if (cycle_take) check_native_cycle_take(current, cycle_take, rc);
         if (check_replay)
             CHECK(!wl_session_test_source_ready_context_rejections(session,
-                false));
+                wl_session_test_source_completed_ack_pending(session)));
         if (take_stop) {
             wl_evaluation_control_report_t *report = &current->cancelled_bank;
             CHECK(!wl_evaluation_control_test_source_observation_cancel_at);
@@ -1655,6 +1732,8 @@ run(unsigned heads, bool observed, bank_stop_t stop, bool stop_status)
     if (stop_status_original) {
         if (stop_status_birth)
             wl_session_test_source_status_birth = cancel_status_birth;
+        else if (stop_status_transport)
+            wl_session_test_source_status_transport = cancel_status_transport;
         else
             wl_columnar_session_test_source_host_retirement =
                 cancel_status_retirement;
@@ -1663,6 +1742,7 @@ run(unsigned heads, bool observed, bank_stop_t stop, bool stop_status)
             rc = wl_session_step(session);
         wl_columnar_session_test_source_host_retirement = NULL;
         wl_session_test_source_status_birth = NULL;
+        wl_session_test_source_status_transport = NULL;
         wl_evaluation_control_report_t report;
         CHECK(status_cancelled && rc == WL_EVALUATION_CONTROL_CANCELLED
             && !wl_evaluation_control_active_attempt_id(control)
@@ -1814,20 +1894,42 @@ main(int argc, char *argv[])
     CHECK(argc == 3 || argc == 4);
     unsigned heads = (unsigned)strtoul(argv[1], NULL, 10);
     unsigned observed = (unsigned)strtoul(argv[2], NULL, 10);
+    if (argc == 4 && !strcmp(argv[3], "ack_dispatch"))
+        ack_cancel_at =
+            WL_EVALUATION_CONTROL_TEST_SOURCE_COMPLETED_ACK_DISPATCH;
+    if (argc == 4 && !strcmp(argv[3], "ack_prepare"))
+        ack_cancel_at = WL_EVALUATION_CONTROL_TEST_SOURCE_COMPLETED_ACK_PREPARE;
+    if (argc == 4 && !strcmp(argv[3], "ack_commit"))
+        ack_cancel_at = WL_EVALUATION_CONTROL_TEST_SOURCE_COMPLETED_ACK_COMMIT;
+    if (argc == 4 && !strcmp(argv[3], "ack_inert"))
+        ack_cancel_at =
+            WL_EVALUATION_CONTROL_TEST_SOURCE_READY_VALIDATION_ACK_INERT;
     bool stop_status = argc == 4 && !strcmp(argv[3], "status_retire");
     stop_status_receipt = argc == 4 && !strcmp(argv[3], "status_receipt");
     stop_status_ack = argc == 4 && !strcmp(argv[3], "status_ack");
     stop_status_birth = argc == 4 && !strcmp(argv[3], "status_birth");
+    stop_main_classifier = argc == 4 && !strcmp(argv[3], "main_classifier");
+    const char transport_mode[] = "status_transport_";
+    if (argc == 4 && !strncmp(argv[3], transport_mode,
+        sizeof(transport_mode) - 1)) {
+        const char *number = argv[3] + sizeof(transport_mode) - 1;
+        unsigned cut = (unsigned)strtoul(number, NULL, 10);
+        CHECK(cut >= WL_SESSION_SOURCE_STATUS_AFTER_MODE &&
+            cut <= WL_SESSION_SOURCE_STATUS_BEFORE_RELEASE);
+        stop_status_transport = (wl_session_source_status_cut_t)cut;
+    }
     stop_status_original = stop_status_receipt || stop_status_ack ||
-        stop_status_birth ||
+        stop_status_birth || stop_status_transport ||
         (argc == 4 && !strcmp(argv[3], "status_original"));
-    unsigned stop = argc == 4 && !stop_status && !stop_status_original
+    unsigned stop = argc == 4 && !stop_status && !stop_status_original &&
+        !ack_cancel_at
         ? (unsigned)strtoul(argv[3], NULL, 10) : 0;
     CHECK((heads == 1 || heads == 2) && observed <= 1 &&
         stop <= BANK_LIVE_MAIN_REPORT_RETURN
         && ((!stop_status && !stop_status_original) || heads == 2));
-    if (!stop && !stop_status && !stop_status_original)
+    if (!stop && !stop_status && !stop_status_original && !stop_main_classifier)
         check_original_entry_observations(heads, observed != 0);
     run(heads, observed != 0, (bank_stop_t)stop, stop_status);
+    CHECK(ack_cancel_checked == (ack_cancel_at != 0));
     return 0;
 }

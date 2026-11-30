@@ -8330,6 +8330,18 @@ foreach heads : [1, 2]
       args: [heads.to_string(), observed.to_string()],
       env: ['WIRELOG_JOIN_BATCH_BYTES=', 'WIRELOG_JOIN_BATCH_STRICT='],
       suite: ['unit', 'tsan', 'evaluation_recursive_string_source'], timeout: 120)
+    foreach ack_stop : ['ack_dispatch', 'ack_prepare', 'ack_commit', 'ack_inert']
+      test('evaluation_recursive_string_source_@0@_@1@_@2@'.format(heads, observed, ack_stop),
+        evaluation_recursive_string_source_exe,
+        args: [heads.to_string(), observed.to_string(), ack_stop],
+        env: ['WIRELOG_JOIN_BATCH_BYTES=', 'WIRELOG_JOIN_BATCH_STRICT='],
+        suite: ['unit', 'tsan', 'evaluation_recursive_string_source'], timeout: 120)
+    endforeach
+    test('evaluation_recursive_string_source_@0@_@1@_main_classifier'.format(heads, observed),
+      evaluation_recursive_string_source_exe,
+      args: [heads.to_string(), observed.to_string(), 'main_classifier'],
+      env: ['WIRELOG_JOIN_BATCH_BYTES=', 'WIRELOG_JOIN_BATCH_STRICT='],
+      suite: ['unit', 'tsan', 'evaluation_recursive_string_source'], timeout: 120)
     foreach stop : range(1, 74)
       test('evaluation_recursive_string_source_@0@_@1@_stop_@2@'.format(heads, observed, stop),
         evaluation_recursive_string_source_exe,
@@ -8341,6 +8353,14 @@ foreach heads : [1, 2]
 endforeach
 
 foreach observed : [0, 1]
+  foreach cut : range(1, 16)
+    mode = 'status_transport_' + cut.to_string()
+    test('evaluation_recursive_string_source_2_@0@_@1@'.format(observed, mode),
+      evaluation_recursive_string_source_exe,
+      args: ['2', observed.to_string(), mode],
+      env: ['WIRELOG_JOIN_BATCH_BYTES=', 'WIRELOG_JOIN_BATCH_STRICT='],
+      suite: ['unit', 'tsan', 'evaluation_recursive_string_source'], timeout: 120)
+  endforeach
   foreach mode : ['status_retire', 'status_original', 'status_receipt', 'status_ack', 'status_birth']
     test('evaluation_recursive_string_source_2_@0@_@1@'.format(observed, mode),
       evaluation_recursive_string_source_exe,

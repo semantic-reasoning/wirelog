@@ -70,6 +70,47 @@ active_consumed_observation(void)
 }
 
 static void
+status_attempt_observation(void)
+{
+    for (unsigned mode = 0; mode < 4; mode++) {
+        int owner;
+        wl_evaluation_control_t *control = NULL;
+        uint64_t used = mode == 3 ? UINT64_MAX : 3;
+        CHECK(!wl_evaluation_control_create(mode == 3 ? 0 : used, &control));
+        CHECK(!wl_evaluation_control_attach(control, &owner));
+        CHECK(!wl_evaluation_control_begin(control, &owner));
+        uint64_t id = wl_evaluation_control_active_attempt_id(control);
+        CHECK(id && !wl_evaluation_control_charge_attempt(control, id, used));
+        CHECK(!wl_evaluation_control_observe_attempt(control, id));
+        int expected = 0;
+        if (mode == 1) expected = WL_EVALUATION_CONTROL_CANCELLED;
+        if (mode == 2) expected = WL_EVALUATION_CONTROL_WORK_LIMIT;
+        if (mode == 3) expected = EOVERFLOW;
+        if (mode >= 2)
+            CHECK(wl_evaluation_control_charge_attempt(control, id, 1)
+                == expected);
+        wl_evaluation_control_request_cancel(control);
+        if (!mode) {
+            CHECK(wl_evaluation_control_observe_attempt(control, id + 1)
+                == EINVAL);
+        } else {
+            CHECK(wl_evaluation_control_observe_attempt(control, id) ==
+                expected);
+            CHECK(wl_evaluation_control_charge_attempt(control, id, 0)
+                == expected);
+        }
+        CHECK(wl_evaluation_control_finish(control, &owner, 0, 0) == expected);
+        wl_evaluation_control_report_t report;
+        CHECK(!wl_evaluation_control_report(control, &report)
+            && report.attempt_id == id && report.consumed == used
+            && report.result == expected);
+        CHECK(wl_evaluation_control_observe_attempt(control, id) == EINVAL);
+        CHECK(!wl_evaluation_control_detach(control, &owner));
+        wl_evaluation_control_release(control);
+    }
+}
+
+static void
 completion_generation_observation(void)
 {
     int owner;
@@ -1397,6 +1438,7 @@ main(void)
     nonfinal_release_attachment();
     completion_generation_observation();
     active_consumed_observation();
+    status_attempt_observation();
     boundaries();
     limits_and_errors();
     active_identity();
