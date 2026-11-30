@@ -416,6 +416,8 @@ int wl_session_source_finance_start_early(wl_session_t *,
     const wl_evaluation_control_source_phase_policy_t *, uint64_t,
     wl_session_source_status_owner_t *, uint64_t);
 void wl_session_source_status_progress(const wl_session_t *);
+void wl_session_source_status_begin(wl_session_t *, uint64_t);
+bool wl_session_source_status_pending(const wl_session_t *, uint64_t);
 void wl_session_source_status_complete(const wl_session_t *, uint64_t);
 int wl_session_source_finance_retire_status(wl_session_source_finance_t *,
     const wl_session_source_status_owner_t *, uint64_t);

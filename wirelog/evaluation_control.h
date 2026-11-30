@@ -144,6 +144,9 @@ int wl_evaluation_control_charge_attempt(wl_evaluation_control_t *control,
  */
 int wl_evaluation_control_finish(wl_evaluation_control_t *control,
     const void *owner, int execution_status, int cleanup_status);
+int wl_evaluation_control_finish_observe_original(
+    wl_evaluation_control_t *grant, const void *owner, uint64_t grant_id,
+    wl_evaluation_control_t *original, uint64_t original_id);
 /* ENOENT before first finish; returns the prior completed report if active. */
 int wl_evaluation_control_report(wl_evaluation_control_t *control,
     wl_evaluation_control_report_t *out);

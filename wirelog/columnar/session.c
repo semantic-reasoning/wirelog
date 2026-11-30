@@ -11871,6 +11871,19 @@ wl_columnar_session_join_journal_reset(wl_columnar_session_join_cleanup_t *p)
     p->ack_committed = false;
     p->ended_report = (wl_evaluation_control_report_t){0};
 }
+
+static bool
+wl_columnar_session_string_pair(const wl_col_session_t *sess,
+    const wl_columnar_controlled_step_t *step,
+    const wl_columnar_session_observed_transaction_t *tx)
+{
+    return !sess->base.source_c1_admission && !sess->join_batch_bytes
+           && !step->snapshot_owned && !step->snapshot && !step->snapshot_retry
+           && step->general_observed && step->transaction_initialized && tx
+           && tx->string_projection && tx->head_count == 2
+           && !tx->seed_route_started;
+}
+
 /* No child can run before this call. Failed registration leaves no record;
  * framed bootstrap rolls its genuinely fresh owner back, including its pin.
  * Every fixed region is independently prepaid; the shape scan pays per op. */
@@ -11944,6 +11957,11 @@ wl_columnar_session_unary_cleanup_register(wl_col_session_t *sess,
         ? 0 : EBUSY;
     rc = wl_columnar_session_fresh_birth_region(ctx, funding, id, 105, 0);
     if (rc) return rc;
+    bool first_host = wl_columnar_session_string_pair(sess, step, tx)
+        && wl_session_source_operation_scope_owned(&sess->base);
+    if (first_host)
+        (void)wl_evaluation_control_charge_attempt(ctx->control,
+            ctx->attempt_id, 0);
     int bind_rc =
         wl_columnar_eval_stack_cleanup_receipt_frame_index_bind(ctx->frame,
             receipt_index, &key);
@@ -11955,14 +11973,22 @@ wl_columnar_session_unary_cleanup_register(wl_col_session_t *sess,
     p->control_identity = wl_evaluation_control_identity(ctx->control);
     p->attempt_id = ctx->attempt_id;
     p->operation_identity = ctx->operation_identity;
+    if (first_host)
+        (void)wl_evaluation_control_charge_attempt(ctx->control,
+            ctx->attempt_id, 0);
     p->key = key; p->transaction = tx; p->entries = tx->entries;
     p->generation = tx->generation; p->head = tx->head; p->count = tx->count;
     p->thread = ctx->owner_thread; p->thread_valid = true;
+    if (first_host)
+        (void)wl_evaluation_control_charge_attempt(ctx->control,
+            ctx->attempt_id, 0);
     p->phase = WL_COLUMNAR_SESSION_NATIVE_ERROR_INERT; p->result = 0;
     p->receipt_index = receipt_index;
     p->receipt_acknowledged = false; p->ack_journal_valid = false;
     p->registered = true;
     ctx->unary_native_cleanup = true;
+    if (first_host)
+        wl_session_source_status_begin(&sess->base, ctx->attempt_id);
     return 0;
 }
 
@@ -12494,33 +12520,50 @@ wl_columnar_session_observed_ack_valid(const wl_col_session_t *sess,
 
 static bool
 wl_columnar_session_observed_parent_current(const wl_col_session_t *sess,
-    const wl_columnar_controlled_step_t *step)
+    const wl_columnar_controlled_step_t *step, bool observe)
 {
     if (!step || sess->controlled_step != step || !step->operation_active
         || !step->general_observed || !step->transaction_initialized
         || step->snapshot_owned || step->published || !step->operation_id
         || !step->operation_identity) return false;
+    if (observe)
+        (void)wl_evaluation_control_charge_attempt(
+            sess->base.evaluation_control,
+            step->operation_id, 0);
     const wl_columnar_session_observed_transaction_t *tx = step->transaction;
     if (!tx || !tx->child_thread_valid || tx->committed
         || tx->phase != WL_SESSION_OBSERVED_EVALUATE
         || !tx->heads || tx->head > tx->head_count ||
         tx->child_head >= tx->head_count)
         return false;
+    if (observe)
+        (void)wl_evaluation_control_charge_attempt(
+            sess->base.evaluation_control,
+            step->operation_id, 0);
     const wl_columnar_eval_private_bindings_t *b = &tx->bindings;
-    return b->identity == (uintptr_t)b && b->session == sess
-           && b->control == sess->base.evaluation_control
-           && b->attempt_id == step->operation_id &&
-           b->generation == tx->generation
-           && b->count == tx->count && b->dynamic_entries == tx->entries
+    if (b->identity != (uintptr_t)b || b->session != sess
+        || b->control != sess->base.evaluation_control
+        || b->attempt_id != step->operation_id
+        || b->generation != tx->generation) return false;
+    if (observe)
+        (void)wl_evaluation_control_charge_attempt(
+            sess->base.evaluation_control,
+            step->operation_id, 0);
+    return b->count == tx->count && b->dynamic_entries == tx->entries
            && b->plan == &tx->heads[tx->child_head].plan
            && (!tx->child_active || tx->child_head == tx->head);
 }
 
 static void
 wl_columnar_session_observed_capture_key(wl_col_session_t *sess,
-    wl_columnar_controlled_step_t *step)
+    wl_columnar_controlled_step_t *step, bool observe)
 {
-    if (!wl_columnar_session_observed_parent_current(sess, step)) return;
+    if (!wl_columnar_session_observed_parent_current(sess, step, observe))
+        return;
+    if (observe)
+        (void)wl_evaluation_control_charge_attempt(
+            sess->base.evaluation_control,
+            step->operation_id, 0);
     wl_columnar_session_observed_transaction_t *tx = step->transaction;
     const wl_columnar_eval_cleanup_receipt_key_t *key =
         &step->reply.cleanup_receipt_key;
@@ -12549,7 +12592,7 @@ wl_columnar_session_observed_ack_resume(wl_col_session_t *sess,
     int rc = wl_columnar_session_observed_check(funding, id, NULL, 192);
     if (rc) return (wl_columnar_session_observed_ack_result_t){true, rc, 0, 0,
                                                                false};
-    if (!wl_columnar_session_observed_parent_current(sess, step)
+    if (!wl_columnar_session_observed_parent_current(sess, step, false)
         || !wl_columnar_session_observed_thread(tx) || !key
         || !wl_columnar_session_observed_key_current(sess, step, key)
         || !wl_columnar_session_unary_cleanup_key_equal(key, &tx->receipt_key)
@@ -12701,7 +12744,7 @@ col_controlled_step_host_action_financed(wl_col_session_t *sess,
     }
     bool observed_ack = action == WL_COLUMNAR_EVAL_SERIAL_FRAMED_RECEIPT_ACK
         && !step->join_cleanup.kind && !step->unary_cleanup.registered
-        && wl_columnar_session_observed_parent_current(sess, step)
+        && wl_columnar_session_observed_parent_current(sess, step, false)
         && step->transaction->child_active;
     if (observed_ack && !step->transaction->receipt_acknowledged) {
         int journal = wl_evaluation_control_charge_attempt(grant, grant_id,
@@ -12836,6 +12879,11 @@ col_controlled_step_host_action_financed(wl_col_session_t *sess,
             &request, source)
         : wl_columnar_eval_serial_framed_relation(relation, sess, false,
             &request);
+    bool first_bootstrap = !source
+        && action == WL_COLUMNAR_EVAL_SERIAL_FRAMED_ADVANCE
+        && step->reply.kind == WL_COLUMNAR_EVAL_SERIAL_FRAMED_REPLY_MORE
+        && wl_session_source_status_pending(&sess->base, step->operation_id);
+    if (first_bootstrap) wl_session_source_status_progress(&sess->base);
     if (action == WL_COLUMNAR_EVAL_SERIAL_FRAMED_RECEIPT_ACK && !protocol
         && step->reply.kind == WL_COLUMNAR_EVAL_SERIAL_FRAMED_REPLY_TERMINAL
         && step->join_cleanup.kind) {
@@ -12868,7 +12916,8 @@ col_controlled_step_host_action_financed(wl_col_session_t *sess,
             }
         }
     }
-    wl_columnar_session_observed_capture_key(sess, step);
+    wl_columnar_session_observed_capture_key(sess, step, first_bootstrap);
+    if (first_bootstrap) wl_session_source_status_progress(&sess->base);
     if (observed_ack && !protocol
         && step->reply.kind == WL_COLUMNAR_EVAL_SERIAL_FRAMED_REPLY_TERMINAL
         && !step->transaction->receipt_acknowledged) {
@@ -12930,8 +12979,19 @@ col_controlled_step_host_action_financed(wl_col_session_t *sess,
             p->ack_journal_valid = true;
         }
     }
-    int finish_rc = wl_evaluation_control_finish(grant, step, 0, 0);
+    if (first_bootstrap)
+        (void)wl_evaluation_control_charge_attempt(
+            sess->base.evaluation_control,
+            step->operation_id, 0);
+    int finish_rc = first_bootstrap
+        ? wl_evaluation_control_finish_observe_original(grant, step, grant_id,
+            sess->base.evaluation_control, step->operation_id)
+        : wl_evaluation_control_finish(grant, step, 0, 0);
     if (finish_rc && !protocol) protocol = finish_rc;
+    if (first_bootstrap)
+        (void)wl_evaluation_control_charge_attempt(
+            sess->base.evaluation_control,
+            step->operation_id, 0);
 #ifdef WL_SESSION_TEST_HOOKS
     if (wl_columnar_session_test_framed_grant_finished)
         wl_columnar_session_test_framed_grant_finished(sess, action, grant,
@@ -12998,6 +13058,10 @@ col_controlled_step_host_action_financed(wl_col_session_t *sess,
             grant = NULL;
         }
     }
+    if (first_bootstrap)
+        (void)wl_evaluation_control_charge_attempt(
+            sess->base.evaluation_control,
+            step->operation_id, 0);
     if (observed_tail)
         col_controlled_step_grant_release_observed(step, &grant, source);
     else col_controlled_step_grant_release(step, &grant);
@@ -13071,11 +13135,8 @@ col_controlled_step_host_action(wl_col_session_t *sess,
         && (action == WL_COLUMNAR_EVAL_SERIAL_FRAMED_STATUS
         || action == WL_COLUMNAR_EVAL_SERIAL_FRAMED_ADVANCE
         || action == WL_COLUMNAR_EVAL_SERIAL_FRAMED_RECEIPT_ACK);
-    bool string_pair = repeated_host && !sess->base.source_c1_admission
-        && !sess->join_batch_bytes && !step->snapshot_owned && !step->snapshot
-        && !step->snapshot_retry && step->general_observed
-        && step->transaction_initialized && tx && tx->string_projection
-        && tx->head_count == 2 && !tx->seed_route_started;
+    bool string_pair = repeated_host
+        && wl_columnar_session_string_pair(sess, step, tx);
     wl_session_source_status_owner_t owner;
     if (string_pair) {
         wl_session_source_status_progress(&sess->base);
@@ -28495,7 +28556,7 @@ static int
 wl_columnar_session_native_error_origin(const wl_col_session_t *sess,
     const wl_columnar_controlled_step_t *step)
 {
-    if (!wl_columnar_session_observed_parent_current(sess, step)
+    if (!wl_columnar_session_observed_parent_current(sess, step, false)
         || wl_evaluation_control_active_attempt_id(
             sess->base.evaluation_control)
         == step->operation_id
@@ -28534,7 +28595,7 @@ wl_columnar_session_observed_owner_prove(wl_col_session_t *sess,
             registered ? 128 : 0);
     if (rc) return (wl_columnar_session_observed_cleanup_result_t){rc, 0,
                                                                    false};
-    if (!wl_columnar_session_observed_parent_current(sess, step)
+    if (!wl_columnar_session_observed_parent_current(sess, step, false)
         || !wl_columnar_session_observed_thread(step->transaction)
         || step->join_cleanup.kind || step->unary_cleanup.registered
         || funding == sess->base.evaluation_control

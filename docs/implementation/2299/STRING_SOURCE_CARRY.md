@@ -1200,6 +1200,52 @@ check that a stale attempt or foreign owner cannot latch Original's pending
 cancellation or change BANK's action. The table covers the listed constructor
 intervals. The other public and Native intervals have separate bounds.
 
+### First BANK constructor after a unary frame is registered
+
+The first funded STATUS in each measured two-head configuration follows the
+actual unfinanced ADVANCE that registers the unary frame. The previous final
+Original observation occurred in registration stage 106. Successful
+registration published at least 54 units of frame and receipt metadata.
+The next constructor performed at least 218 more through its real BANK BEGIN
+observation. Those disjoint operations give a lower of 272 before counting
+any of the intervening callers.
+
+The ordinary two-head registration now checks the same Original before
+binding its receipt index and while publishing the existing frame fields.
+After the canonical unary state is visible, the owned STEP saves the actual
+Original attempt and actor. The saved observation carries through the existing
+bootstrap reply and Native grant FINISH to the first funded STATUS. The first
+BANK constructor consumes this witness through the same Original checks used
+by repeated STATUS. No additional positive work is accepted.
+
+The first reply retains the existing session, child and binding proofs before
+capturing its receipt key. Same-generation observations separate the proof
+groups, and another follows the existing previous-grant tuple publication.
+
+The special grant FINISH authenticates the existing grant owner and attempt
+under its private mutex. It observes Original without changing the grant's
+result or first-error precedence. Original's charge kernel takes no grant or
+BANK lock. The registration completes its mandatory publication, and the
+existing Native path handles a sticky Original stop. The ordinary FINISH
+entry retains its existing behavior.
+
+| Selected successful first-host interval | Expanded upper |
+| --- | ---: |
+| Stage 106 observation → private frame fields observation | **192** |
+| Private frame fields observation → owner-thread observation | **192** |
+| Owner-thread observation → published registration witness observation | **240** |
+| Published registration witness → bootstrap reply observation | **232** |
+| Reply capture entry → owner proof → child proof | **208 / 184** |
+| Child proof → binding identity proof → receipt-key proof | **196 / 208** |
+| Before real Native FINISH → observation while holding the Native grant | **224** |
+| Native grant observation → Original observation after FINISH | **240** |
+
+The two cancellation fixtures target the actual first registration with the
+observer off and on. They check an active canonical unary frame at the stop,
+the same Original attempt and consumed work in its final report, and normal
+retry with the expected rows and events. Warm and fresh traces both reach the
+first BANK constructor on the saved Original and still accept BOOT 248.
+
 ### Combined promise across the selected warm and fresh STEP
 
 Let `R` be the outstanding Source promise. Before each actual payment

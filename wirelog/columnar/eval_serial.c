@@ -1223,6 +1223,8 @@ wl_columnar_eval_serial_framed_bootstrap(const wl_plan_relation_t *rp,
                 request->controlled_materialized_batch_fallback,
                 request->funding, request->funding_id);
     if (ctx && ctx->identity == ctx) {
+        if (ctx->unary_native_cleanup)
+            wl_session_source_status_progress(&sess->base);
         request->reply->kind = WL_COLUMNAR_EVAL_SERIAL_FRAMED_REPLY_MORE;
         request->reply->cleanup_receipt_key = receipt_key;
         return rc;

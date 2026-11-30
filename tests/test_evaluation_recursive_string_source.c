@@ -190,6 +190,7 @@ extern void (*wl_columnar_session_test_source_host_retirement)(
     const wl_session_source_finance_t *, int, int);
 extern void (*wl_evaluation_control_test_status_close_paid)(
     wl_evaluation_control_t *, uint64_t, uint64_t);
+extern void (*wl_session_test_source_status_birth)(wl_session_t *, uint64_t);
 static wl_evaluation_control_t *closing_status;
 static uint64_t closing_status_id;
 static uint64_t status_original_id;
@@ -198,6 +199,28 @@ static bool status_cancelled;
 static bool stop_status_original;
 static bool stop_status_receipt;
 static bool stop_status_ack;
+static bool stop_status_birth;
+
+static void
+cancel_status_birth(wl_session_t *session, uint64_t id)
+{
+    if (status_cancelled) return;
+    CHECK(current && current->session == session && id
+        && wl_evaluation_control_active_attempt_id(current->original) == id
+        && !wl_evaluation_control_test_active_consumed(current->original, id,
+        &status_original_work));
+    wl_col_session_t *columnar = (wl_col_session_t *)session;
+    wl_columnar_eval_serial_framed_attempt_t *context = NULL;
+    CHECK(columnar->cleanup_active
+        && !wl_columnar_eval_stack_framed_context(columnar->cleanup_active,
+        columnar, &context)
+        && context->unary_native_cleanup &&
+        context->control == current->original
+        && context->attempt_id == id);
+    status_original_id = id;
+    status_cancelled = true;
+    wl_evaluation_control_request_cancel(current->original);
+}
 
 static void
 cancel_paid_status(wl_evaluation_control_t *control, uint64_t id,
@@ -1454,12 +1477,16 @@ run(unsigned heads, bool observed, bank_stop_t stop, bool stop_status)
     trace.live_report_stop = live_report_stop;
     current = &trace;
     if (stop_status_original) {
-        wl_columnar_session_test_source_host_retirement =
-            cancel_status_retirement;
+        if (stop_status_birth)
+            wl_session_test_source_status_birth = cancel_status_birth;
+        else
+            wl_columnar_session_test_source_host_retirement =
+                cancel_status_retirement;
         int rc = EAGAIN;
         for (unsigned turn = 0; rc == EAGAIN && turn < 20000; ++turn)
             rc = wl_session_step(session);
         wl_columnar_session_test_source_host_retirement = NULL;
+        wl_session_test_source_status_birth = NULL;
         wl_evaluation_control_report_t report;
         CHECK(status_cancelled && rc == WL_EVALUATION_CONTROL_CANCELLED
             && !wl_evaluation_control_active_attempt_id(control)
@@ -1612,7 +1639,9 @@ main(int argc, char *argv[])
     bool stop_status = argc == 4 && !strcmp(argv[3], "status_retire");
     stop_status_receipt = argc == 4 && !strcmp(argv[3], "status_receipt");
     stop_status_ack = argc == 4 && !strcmp(argv[3], "status_ack");
+    stop_status_birth = argc == 4 && !strcmp(argv[3], "status_birth");
     stop_status_original = stop_status_receipt || stop_status_ack ||
+        stop_status_birth ||
         (argc == 4 && !strcmp(argv[3], "status_original"));
     unsigned stop = argc == 4 && !stop_status && !stop_status_original
         ? (unsigned)strtoul(argv[3], NULL, 10) : 0;
