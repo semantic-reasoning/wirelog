@@ -902,6 +902,12 @@ typedef enum {
     WL_EVALUATION_CONTROL_SOURCE_REPORT_FIXED_REARM
 } wl_evaluation_control_source_report_status_t;
 
+typedef enum {
+    WL_EVALUATION_CONTROL_SOURCE_OBSERVATION_NONE,
+    WL_EVALUATION_CONTROL_SOURCE_OBSERVATION_GENERIC,
+    WL_EVALUATION_CONTROL_SOURCE_OBSERVATION_ADOPTED,
+} wl_evaluation_control_source_observation_t;
+
 typedef struct {
     wl_evaluation_control_t *control;
     wl_evaluation_control_source_context_t *context;
@@ -910,7 +916,7 @@ typedef struct {
     bool running;
     bool callback_active;
     wl_evaluation_control_source_report_status_t report_status;
-    bool observation_active;
+    wl_evaluation_control_source_observation_t observation;
     wl_evaluation_control_source_financial_state_t retained_state;
 } wl_evaluation_control_source_lane_state_t;
 
@@ -1584,7 +1590,7 @@ wl_evaluation_control_source_metadata_enter_issued(
         &bank->lanes[WL_EVALUATION_CONTROL_SOURCE_OPERATION];
     if (lane->retained_state != WL_EVALUATION_CONTROL_SOURCE_QUIESCENT
         || bank->closing || !lane->control || lane->context || lane->running
-        || lane->callback_active || lane->observation_active
+        || lane->callback_active || lane->observation
         || (lane->id && !lane->report_status)) {
         wl_evaluation_control_source_bank_unlock(bank); return -EBUSY;
     }
@@ -1707,7 +1713,8 @@ wl_evaluation_control_source_observation_settle_locked(
     wl_evaluation_control_financier_publish_inactive(control);
     lane->report_status = WL_EVALUATION_CONTROL_SOURCE_REPORT_FIXED_REARM;
     lane->running = false;
-    lane->observation_active = false; lane->context = NULL;
+    lane->observation = WL_EVALUATION_CONTROL_SOURCE_OBSERVATION_NONE;
+    lane->context = NULL;
     if (context) context->identity = NULL;
 }
 
@@ -1731,7 +1738,7 @@ wl_evaluation_control_source_retained_lock(
         || atomic_load_explicit(&control->references, memory_order_acquire) != 2
         || control->configured_limit !=
         WL_EVALUATION_CONTROL_SOURCE_PHASE_CAPACITY
-        || lane->context || lane->callback_active || lane->observation_active) {
+        || lane->context || lane->callback_active || lane->observation) {
         wl_evaluation_control_source_bank_unlock(bank); return EBUSY;
     }
     *out = lane;
@@ -1890,7 +1897,7 @@ wl_evaluation_control_source_standby_observe_owned(
         && state != WL_EVALUATION_CONTROL_SOURCE_STOPPED_STANDBY) {
         /* Preserve the legacy busy-before-variant refusal, including a real
         * FRAME context. A mode tag cannot hide an occupied legacy owner. */
-        rc = lane->context || lane->callback_active || lane->observation_active
+        rc = lane->context || lane->callback_active || lane->observation
             || control->configured_limit !=
             WL_EVALUATION_CONTROL_SOURCE_PHASE_CAPACITY
             ? EBUSY : EINVAL;
@@ -2052,7 +2059,7 @@ wl_evaluation_control_test_source_retained_rejection(
     if (control->consumed != consumed || control->stop != stop
         || lane->retained_state != state || lane->context ||
         lane->report_status != report_status
-        || lane->observation_active || lane->callback_active || !lane->running)
+        || lane->observation || lane->callback_active || !lane->running)
         abort();
     wl_evaluation_control_source_bank_unlock(bank);
     return rc;
@@ -2125,7 +2132,9 @@ wl_evaluation_control_source_standby_attach_owned(
             context->thread_cookie =
                 &wl_evaluation_control_source_thread_cookie;
             context->identity = context;
-            lane->context = context; lane->observation_active = true;
+            lane->context = context;
+            lane->observation =
+                WL_EVALUATION_CONTROL_SOURCE_OBSERVATION_GENERIC;
             lane->retained_state = WL_EVALUATION_CONTROL_SOURCE_FRAME;
         }
         out->financial_result = rc;
@@ -2332,7 +2341,7 @@ wl_evaluation_control_test_source_financial_view(
     wl_evaluation_control_source_lane_state_t *lane =
         &bank->lanes[WL_EVALUATION_CONTROL_SOURCE_OPERATION];
     if (!lane->control || lane->context || lane->callback_active
-        || lane->observation_active || bank->closing) {
+        || lane->observation || bank->closing) {
         wl_evaluation_control_source_bank_unlock(bank); return EBUSY;
     }
     out->state = lane->retained_state;
@@ -2493,7 +2502,8 @@ wl_evaluation_control_source_observation_open(
     context->lane = WL_EVALUATION_CONTROL_SOURCE_OPERATION;
     context->thread_cookie = &wl_evaluation_control_source_thread_cookie;
     context->identity = context;
-    lane->context = context; lane->observation_active = true;
+    lane->context = context;
+    lane->observation = WL_EVALUATION_CONTROL_SOURCE_OBSERVATION_GENERIC;
     wl_evaluation_control_source_bank_unlock(bank);
     return WL_EVALUATION_CONTROL_SOURCE_METADATA_OPEN;
 }
@@ -2514,7 +2524,7 @@ wl_evaluation_control_source_observation_continue(
     wl_evaluation_control_source_lane_state_t *lane =
         &bank->lanes[WL_EVALUATION_CONTROL_SOURCE_OPERATION];
     wl_evaluation_control_t *control = lane->control;
-    if (bank->closing || !lane->observation_active || lane->context != context
+    if (bank->closing || !lane->observation || lane->context != context
         || !lane->running || lane->callback_active || lane->id != 1
         || !control || control->source_bank_class != bank ||
         control->owner != lane
@@ -2536,7 +2546,8 @@ wl_evaluation_control_source_observation_continue(
         if (rc) {
             /* Preserve the genuine active generation and exact admitted
              * extent, while unlinking this still-live automatic frame. */
-            lane->context = NULL; lane->observation_active = false;
+            lane->context = NULL;
+            lane->observation = WL_EVALUATION_CONTROL_SOURCE_OBSERVATION_NONE;
             context->identity = NULL;
             lane->retained_state = WL_EVALUATION_CONTROL_SOURCE_STOPPED_STANDBY;
         } else if (finish) {
@@ -2979,7 +2990,7 @@ wl_evaluation_control_source_metadata_lock_context(
         (retained ? WL_EVALUATION_CONTROL_SOURCE_METADATA
             : WL_EVALUATION_CONTROL_SOURCE_QUIESCENT)
         || lane->context != context || !lane->running || lane->callback_active
-        || lane->observation_active || (retained &&
+        || lane->observation || (retained &&
         !wl_evaluation_control_source_retained_metadata_valid(bank, lane))) {
         wl_evaluation_control_source_bank_unlock(bank); return EBUSY;
     }
@@ -3025,7 +3036,7 @@ wl_evaluation_control_source_observation_adopt_issued(
     }
     if (rc) wl_evaluation_control_source_observation_settle_locked(lane,
             context);
-    else lane->observation_active = true;
+    else lane->observation = WL_EVALUATION_CONTROL_SOURCE_OBSERVATION_ADOPTED;
     wl_evaluation_control_source_bank_unlock(bank);
     return rc;
 }
@@ -3045,11 +3056,11 @@ wl_evaluation_control_source_observation_ready_cut(
     if (rc) return rc;
     wl_evaluation_control_source_lane_state_t *lane =
         &bank->lanes[WL_EVALUATION_CONTROL_SOURCE_OPERATION];
-    if (bank->closing || lane->context != context || !lane->running
-        || !lane->observation_active || lane->callback_active
-        || lane->retained_state != WL_EVALUATION_CONTROL_SOURCE_QUIESCENT
-        || lane->charged_total !=
-        WL_EVALUATION_CONTROL_SOURCE_OBSERVATION_WORK) {
+    /* Only successful issued adoption installs this kind. The exact
+     * still-linked context prevents another issuer/retained transition. */
+    if (bank->closing || lane->context != context || lane->callback_active
+        || lane->observation !=
+        WL_EVALUATION_CONTROL_SOURCE_OBSERVATION_ADOPTED) {
         wl_evaluation_control_source_bank_unlock(bank); return EINVAL;
     }
     /* The live admitted context keeps the same private fixed controller
@@ -3101,11 +3112,9 @@ wl_evaluation_control_source_observation_ready_prove(
     if (rc) return rc;
     wl_evaluation_control_source_lane_state_t *lane =
         &bank->lanes[WL_EVALUATION_CONTROL_SOURCE_OPERATION];
-    if (bank->closing || lane->context != context || !lane->running
-        || !lane->observation_active || lane->callback_active
-        || lane->retained_state != WL_EVALUATION_CONTROL_SOURCE_QUIESCENT
-        || lane->charged_total !=
-        WL_EVALUATION_CONTROL_SOURCE_OBSERVATION_WORK) {
+    if (bank->closing || lane->context != context || lane->callback_active
+        || lane->observation !=
+        WL_EVALUATION_CONTROL_SOURCE_OBSERVATION_ADOPTED) {
         wl_evaluation_control_source_bank_unlock(bank); return EINVAL;
     }
     rc = wl_evaluation_control_source_observation_zero_locked(lane);
@@ -3528,7 +3537,7 @@ wl_evaluation_control_source_metadata_bind_continue_mode(
         (retained ? WL_EVALUATION_CONTROL_SOURCE_METADATA
             : WL_EVALUATION_CONTROL_SOURCE_QUIESCENT)
         || lane->context != context || !lane->running || lane->callback_active
-        || lane->observation_active || (retained &&
+        || lane->observation || (retained &&
         !wl_evaluation_control_source_retained_metadata_valid(bank, lane))) {
         wl_evaluation_control_source_bank_unlock(bank); return EBUSY;
     }
