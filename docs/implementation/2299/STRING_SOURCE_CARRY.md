@@ -548,10 +548,21 @@ The guards keep their original order with separate observations after
 the backend ownership checks and after the Session scope and protocol
 checks. A real observation also precedes the shared completed
 validator on the continued delivery. A stop keeps the existing
-completion event and the pending continuation. The separate
-recapture to admission release span has a performed lower of **266**
-on the selected path with the existing completion pin. It requires
-its own observations and verification.
+completion event and the pending continuation. The selected contract
+edges have uppers 246, 254 and 235. The capture and recapture fronts
+reach the shared validator entry through bounds of 246 and 217.
+
+The preceding Core recapture to admission release had a performed
+lower of **266** with the existing completion pin. Core now observes
+after proving the endpoint event's Session and admission. It keeps
+the same observation through the copied completion values, the two
+owner comparisons and the pending record. The actual comparison still
+checks each receipt's shape followed by its exact identity and result.
+The second comparison runs with admission held and takes BANK in that
+order. Only those read-only checks execute during the held BANK
+comparison. Cancellation preserves the same mandatory comparison,
+pending receipt and existing completion pin. No copied completion
+record acquires its own controller or authority.
 
 Dispatch observes the adopted generation at the invocation, relevant
 MAIN or terminal branch, and the matching receipt. The read-only TAKE

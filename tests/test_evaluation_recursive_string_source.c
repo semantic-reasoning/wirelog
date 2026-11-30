@@ -82,7 +82,11 @@ typedef enum { BANK_HEALTHY, BANK_BEFORE_CONSUME,
                BANK_AFTER_REPORT_CORE_RELEASE,
                BANK_AFTER_TAKE_CORE_BACKEND_PROOF,
                BANK_AFTER_TAKE_CORE_SCOPE_PROOF,
-               BANK_AFTER_TAKE_CORE_VALIDATION } bank_stop_t;
+               BANK_AFTER_TAKE_CORE_VALIDATION, BANK_AFTER_TAKE_ENDPOINT_PROOF,
+               BANK_AFTER_TAKE_CORE_VALUE, BANK_AFTER_TAKE_CORE_COMPARE,
+               BANK_AFTER_TAKE_COMPARE_FIRST, BANK_AFTER_TAKE_COMPARE_SECOND,
+               BANK_AFTER_TAKE_CORE_PENDING,
+               BANK_AFTER_TAKE_CORE_PIN } bank_stop_t;
 
 static bool
 stops_in_claim(bank_stop_t stop)
@@ -111,7 +115,7 @@ static bool
 stops_after_delivery(bank_stop_t stop)
 {
     return stop >= BANK_AFTER_TAKE_APPLY &&
-           stop <= BANK_AFTER_TAKE_CORE_VALIDATION;
+           stop <= BANK_AFTER_TAKE_CORE_PIN;
 }
 
 static bool
@@ -572,6 +576,22 @@ take_cancel_point(bank_stop_t stop)
         return WL_EVALUATION_CONTROL_TEST_SOURCE_READY_COMPLETION_SCOPE_PROOF;
     case BANK_AFTER_TAKE_CORE_VALIDATION:
         return WL_EVALUATION_CONTROL_TEST_SOURCE_READY_COMPLETION_VALIDATION;
+    case BANK_AFTER_TAKE_ENDPOINT_PROOF:
+        return WL_EVALUATION_CONTROL_TEST_SOURCE_READY_COMPLETION_ENDPOINT_PROOF;
+    case BANK_AFTER_TAKE_CORE_VALUE:
+        return WL_EVALUATION_CONTROL_TEST_SOURCE_READY_COMPLETION_VALUE;
+    case BANK_AFTER_TAKE_CORE_COMPARE:
+        return WL_EVALUATION_CONTROL_TEST_SOURCE_READY_COMPLETION_COMPARE;
+    case BANK_AFTER_TAKE_COMPARE_FIRST:
+        return
+            WL_EVALUATION_CONTROL_TEST_SOURCE_READY_VALIDATION_COMPLETION_FIRST;
+    case BANK_AFTER_TAKE_COMPARE_SECOND:
+        return
+            WL_EVALUATION_CONTROL_TEST_SOURCE_READY_VALIDATION_COMPLETION_SECOND;
+    case BANK_AFTER_TAKE_CORE_PENDING:
+        return WL_EVALUATION_CONTROL_TEST_SOURCE_READY_COMPLETION_PENDING;
+    case BANK_AFTER_TAKE_CORE_PIN:
+        return WL_EVALUATION_CONTROL_TEST_SOURCE_READY_COMPLETION_PIN;
     default:
         return 2 + (unsigned)stop - BANK_TAKE_BEFORE_CHARGE;
     }
@@ -992,7 +1012,7 @@ main(int argc, char *argv[])
     unsigned observed = (unsigned)strtoul(argv[2], NULL, 10);
     unsigned stop = argc == 4 ? (unsigned)strtoul(argv[3], NULL, 10) : 0;
     CHECK((heads == 1 || heads == 2) && observed <= 1 &&
-        stop <= BANK_AFTER_TAKE_CORE_VALIDATION);
+        stop <= BANK_AFTER_TAKE_CORE_PIN);
     run(heads, observed != 0, (bank_stop_t)stop);
     return 0;
 }
