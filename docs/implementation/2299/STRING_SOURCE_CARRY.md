@@ -272,9 +272,24 @@ preparation observations, payment 10 and settlement.
 | Admission RMW → initialized scope RMW | **239** |
 | Initialized scope RMW → executor RMW | **213** |
 
-The backend dispatch, cursor validation, role publication and return
-require separate counts. In particular, cursor four checks binding
-completion and issues no role payment.
+At cursor four, the existing slot checks still precede the completion
+check. The bounded binder then verifies the last-role journal and the MAIN,
+MAINTENANCE, OBSERVER and CONSTRUCTOR recipe/result pairs in that order.
+Every successful packet reaches a real observation under the same BANK
+lock. No role runs and no positive work is charged. A cancellation leaves
+the cursor and published bind offer intact for retry. All four STRING
+fixtures cancel after each of the five packets, then complete the binding
+once. The generic and retained binders keep the synchronous check.
+
+The post-slot intervals include the zero helper, iteration and group
+selection, the callback fronts, the common root/cursor checks and the
+entire selected header or role check. The header interval reserves 256
+units and each role interval reserves 240. From the last role observation
+to the settlement pre-report observation the cursor guard, completion
+outcome and finisher fit within 176. These bounds cover the selected
+successful cursor-four path. The earlier backend dispatch, slot checks,
+role publication at cursors zero through three and the completed bind's
+public return need separate counts.
 
 ### Ready receipt observation
 

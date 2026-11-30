@@ -3522,7 +3522,8 @@ wl_evaluation_control_source_metadata_bind_continue_mode(
         || (retained && !retained_out)) {
         protocol = EINVAL; rc = EINVAL; goto settle;
     }
-    for (unsigned group = 0; !rc && group < 2; ++group) {
+    unsigned last_group = 1;
+    for (unsigned group = 0; !rc && group <= last_group; ++group) {
         lane->callback_active = true;
         wl_evaluation_control_locked_metadata_action = true;
         out->preparation_protocol = prepare(root, group, out);
@@ -3534,10 +3535,20 @@ wl_evaluation_control_source_metadata_bind_continue_mode(
             rc = out->preparation_protocol; break;
         }
 #ifdef WL_SESSION_TEST_HOOKS
-        wl_evaluation_control_source_metadata_test_cancel(lane, group + 2);
+        if (group >= WL_EVALUATION_CONTROL_SOURCE_BIND_COMPLETE_HEADER)
+            wl_evaluation_control_source_metadata_test_cancel(lane,
+                WL_EVALUATION_CONTROL_TEST_SOURCE_AFTER_BIND_COMPLETE_HEADER
+                + group - WL_EVALUATION_CONTROL_SOURCE_BIND_COMPLETE_HEADER);
+        if (group == 0 || group == last_group)
+            wl_evaluation_control_source_metadata_test_cancel(lane,
+                group ? 3 : 2);
 #endif
         rc = wl_evaluation_control_source_metadata_charge_locked(lane, 0,
                 !bounded);
+        if (!rc && bounded && group == 0 && out->before_cursor == 4) {
+            group = WL_EVALUATION_CONTROL_SOURCE_BIND_COMPLETE_HEADER - 1;
+            last_group = WL_EVALUATION_CONTROL_SOURCE_BIND_COMPLETE_CONSTRUCTOR;
+        }
     }
     if (!rc && (!out->cursor || out->before_cursor > 4
         || *out->cursor != out->before_cursor)) {

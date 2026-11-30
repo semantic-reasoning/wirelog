@@ -729,6 +729,7 @@ sealed_issued_metadata(wl_evaluation_control_source_bank_t *bank,
 
 typedef struct {
     unsigned cursor, groups, calls, fault;
+    bool bounded;
 } issued_bind_probe_t;
 
 static int
@@ -736,9 +737,13 @@ issued_bind_prepare(void *root, unsigned group,
     wl_evaluation_control_source_metadata_bind_outcome_t *out)
 {
     issued_bind_probe_t *p = root;
-    CHECK(group == p->groups && group < 2);
+    unsigned expected = p->groups;
+    if (expected && p->bounded && p->cursor == 4)
+        expected += WL_EVALUATION_CONTROL_SOURCE_BIND_COMPLETE_HEADER - 1;
+    CHECK(group == expected && group <= (p->bounded && p->cursor == 4 ?
+        WL_EVALUATION_CONTROL_SOURCE_BIND_COMPLETE_CONSTRUCTOR : 1));
     ++p->groups;
-    if (p->fault == group + 1) return EINVAL;
+    if (p->fault == p->groups) return EINVAL;
     if (!group) {
         out->cursor = &p->cursor; out->before_cursor = p->cursor;
     }
@@ -768,7 +773,7 @@ issued_bind_cases(wl_evaluation_control_source_bank_t *bank,
     CHECK(!wl_evaluation_control_report(original, &before));
     for (unsigned cursor = 0; cursor <= 4; ++cursor) {
         for (unsigned stop = 0; stop <= 4; ++stop) {
-            issued_bind_probe_t p = {.cursor = cursor};
+            issued_bind_probe_t p = {.cursor = cursor, .bounded = bounded};
             wl_evaluation_control_source_context_t context = {0};
             if (stop == 1)
                 wl_evaluation_control_test_source_metadata_cancel_at = 1;
@@ -820,7 +825,7 @@ issued_bind_cases(wl_evaluation_control_source_bank_t *bank,
         }
     }
     for (unsigned fault = 0; fault < 6; ++fault) {
-        issued_bind_probe_t p = {.fault = fault};
+        issued_bind_probe_t p = {.fault = fault, .bounded = bounded};
         wl_evaluation_control_source_context_t context;
         wl_evaluation_control_source_metadata_bind_outcome_t out;
         CHECK(!wl_evaluation_control_source_metadata_enter_issued(bank,
@@ -831,6 +836,26 @@ issued_bind_cases(wl_evaluation_control_source_bank_t *bank,
                 fault == 0 ? NULL : &out) == EINVAL && !context.identity
             && !p.calls);
         if (fault) CHECK(out.settled);
+    }
+    if (bounded) {
+        for (unsigned packet = 0; packet < 5; ++packet) {
+            issued_bind_probe_t p = {
+                .cursor = 4, .fault = packet + 2, .bounded = true,
+            };
+            wl_evaluation_control_source_context_t context;
+            wl_evaluation_control_source_metadata_bind_outcome_t out;
+            CHECK(!wl_evaluation_control_source_metadata_enter_issued(bank,
+                &context));
+            CHECK(continue_bind(&context, issued_bind_prepare, issued_bind_one,
+                &p, &out) == EINVAL && out.preparation_protocol == EINVAL
+                && !context.identity && out.settled && !out.complete_selected
+                && !out.role_called && p.groups == packet + 2 && !p.calls
+                && p.cursor == 4);
+            wl_evaluation_control_report_t report;
+            CHECK(!wl_evaluation_control_test_source_early_report(bank,
+                WL_EVALUATION_CONTROL_SOURCE_OPERATION, &report)
+                && !report.consumed && !report.result);
+        }
     }
     CHECK(!wl_evaluation_control_report(original, &after));
     same_report(&before, &after);
