@@ -1427,6 +1427,7 @@ wl_evaluation_control_source_bank_run_metadata(
 #ifdef WL_SESSION_TEST_HOOKS
 unsigned wl_evaluation_control_test_source_metadata_cancel_at;
 unsigned wl_evaluation_control_test_source_observation_cancel_at;
+bool wl_evaluation_control_test_source_issued_cancel_before_finish;
 
 static void
 wl_evaluation_control_source_observation_test_cancel(
@@ -2829,6 +2830,37 @@ wl_evaluation_control_source_bank_run_metadata_recipe(
     return rc ? rc : finished;
 }
 
+/* continue_mode has authenticated an issued OP context under BANK. The
+ * private controller established by enter_issued is never loaned. BANK
+ * serializes report and lifetime operations, while cancellation is atomic. */
+static int
+wl_evaluation_control_source_bank_finish_issued_metadata_locked(
+    wl_evaluation_control_source_lane_state_t *lane)
+{
+    wl_evaluation_control_t *control = lane->control;
+    if (control->owner != lane || !control->active
+        || control->attempt_id != lane->id) abort();
+
+    /* Keep the last real observation, including a sticky prior refusal. */
+    int finished = wl_evaluation_control_charge_locked(control, 0);
+    if (control->attempt_limit != WL_EVALUATION_CONTROL_SOURCE_PHASE_CAPACITY
+        || control->consumed != lane->charged_total || control->accounting_error
+        || finished != (int)control->stop) abort();
+    control->completed = (wl_evaluation_control_report_t){
+        .attempt_id = control->attempt_id,
+        .limit = control->attempt_limit,
+        .consumed = control->consumed,
+        .stop_reason = control->stop,
+        .execution_status = 0,
+        .cleanup_status = 0,
+        .result = finished,
+    };
+    wl_evaluation_control_financier_publish_inactive(control);
+    lane->report_verified = true;
+    lane->running = false;
+    return finished;
+}
+
 /* The only active context returned to a caller belongs to issued entry.
  * Authentication precedes parameter rejection: an actual owned phase must
  * settle even when the continuation recipe/policy is refused. */
@@ -2927,9 +2959,19 @@ wl_evaluation_control_source_metadata_continue_mode(
 #endif
         lane->callback_active = false;
         rc = wl_evaluation_control_source_bank_charge(lane, policy->close_work);
+#ifdef WL_SESSION_TEST_HOOKS
+        if (!retained && !rc
+            && wl_evaluation_control_test_source_issued_cancel_before_finish) {
+            wl_evaluation_control_test_source_issued_cancel_before_finish =
+                false;
+            wl_evaluation_control_request_cancel(lane->control);
+        }
+#endif
     }
 settle:;
-    int finished = wl_evaluation_control_source_bank_finish_phase(lane);
+    int finished =
+        retained ? wl_evaluation_control_source_bank_finish_phase(lane)
+        : wl_evaluation_control_source_bank_finish_issued_metadata_locked(lane);
     if (prepared) prepared->entry.settled = true;
     lane->context = NULL;
     context->identity = NULL;

@@ -89,7 +89,7 @@ caller result bind (1). The sum is **36**, capped at **48**.
 | --- | --- | ---: |
 | Group 2 zero → CURRENT 13 | Increment (4), loop return and termination test (8), action/result readiness guard (13), next-success guard (3), policy argument and call (5). Sum 33, cap 48. | 48 + 48 + 112 = **208** |
 | CURRENT 13 → CLOSE 6 | Success guard (3), two active flag stores (6), action and payload reads, indirect call and outcome store (11), consume body (17), three clear/called stores (11), policy argument and call (5). Sum 53, cap 64. | 48 + 64 + 112 = **224** |
-| CLOSE 6 → finisher zero | Settle transition (1), finisher call (2) and direct zero charge arguments and call (8). Sum 11, cap 16. | 48 + 16 + 112 = **176** |
+| CLOSE 6 → finisher zero | Settle transition (1), retained selection and issued finisher call (4), controller bind (4), owner/active/attempt guards (19), charge arguments and call (3). Sum 31, cap 32. The zero runs the 56-unit locked charge kernel from the table above under BANK exclusion. | 48 + 32 + 64 = **144** |
 
 The 17 in `wl_columnar_session_financier_action_consume` are payload
 binding (2), control read, short-circuit decision, report-valid read,
@@ -127,33 +127,67 @@ The incoming 243 condition must be established by the caller. That proof
 includes OP admission, BANK OPEN, recipe selection/CLAIM, BOOT 10,
 preparation groups 0–2 and any carried promise from prior FINISH, REPORT,
 DETACH and RELEASE. The outgoing residual still applies through the rest of
-BANK FINISH, report readback and unlock, the issuer's result publication,
+BANK FINISH, report publication and unlock, the issuer's result publication,
 the admission epilogue and the next deferred TAKE or public return. Neither
 the private attempt rearm nor the settled report discards it. Those caller edges,
 other financial recipes, refused paths and MSVC source widths have separate
 proof obligations.
 
+### Issued BANK settlement
+
+The former generic finisher exceeded the interval quantum after the
+accepted final zero. In the healthy Linux POSIX/C11 path, a conservative
+performed lower of **264** reached only the report's first five field
+checks. It comprises the zero return (23), FINISH call and binding (8),
+FINISH predicates and result selection (67), report construction (22),
+inactive publication, unlock and return (30), report call and getter
+(5 + 71), active-ID accessor (13), and the first five field checks (25).
+The getter's aggregate copy counts seven scalar loads and seven stores.
+
+The issued finisher now uses the authenticated live OP context while BANK
+is held. Issued OPEN establishes the actual controller owner, two private
+references and active generation. Continue checks the live context and
+thread, requires the quiescent retained state and excludes an active
+callback or observation. BANK serializes private controller consumers.
+The final zero still executes the charge kernel against the saved
+generation and latches cancellation before publishing the seven report
+fields and inactive ID. The retained path still uses the generic
+finisher. These facts bound the specific preceding edge in the table.
+
+The successful return still exceeds the interval quantum. Starting
+after the new finisher's accepted zero, a disjoint performed subset is
+**261** at the store clearing `metadata_offer.recipe` in RESULT_STORED.
+It includes finisher settlement (67), context settlement (13), the BANK
+unlock wrapper body (14), two issuer result stores (14), the resolver
+dispatch and local bindings (42), bound-pair and receipt guards (75),
+the receipt call and other mode checks (18), and the receipt-mask and
+offer stores (18). Presentation publication and the admission epilogue
+still follow. The suffix requires another bounded production interval
+and carry proof before qualification.
+
 ## Actual cancellation at the consume boundary
 
 The test targets the real terminal MAIN phase before its BANK call, outside
-the BANK lock. It uses the existing cancellation seams on either side of
-the action. In every fixture the Original was already committed and inactive,
-and the cutoff batch and Original report remain intact during recovery.
+the BANK lock. It uses cancellation seams on either side of the action and
+after CLOSE pays. In every fixture the Original was already committed and
+inactive, and the cutoff batch and Original report remain intact during
+recovery.
 
 | Stop | Settled BANK report | Action and continuation |
 | --- | ---: | --- |
 | Before consume at CURRENT | CANCELLED, consumed **10** | The consume action is omitted. The same phase is retried and applies once. |
 | After consume at CLOSE | CANCELLED, consumed **23** | The action has advanced to CLOSE_OBSERVED. Retry observes that phase and does not repeat consume. |
+| After accepted CLOSE, at final zero | CANCELLED, consumed **29** | Retry observes CLOSE_OBSERVED and preserves the once-applied consume. |
 
 The actual public EAGAIN retains the completion pin. The quiescent test
 reset captures and matches the stopped BANK report before allowing recovery.
-Both histories finish with one consume, the unchanged Original report,
+All three histories finish with one consume, the unchanged Original report,
 settled private reports, ACK and pin release, raw-matching rows and events,
 and zero governor reservations after teardown. The success recurrence above
 covers the healthy interval. Each refused interval needs its own expanded
 count and performed lower.
 
-The 12 registered histories passed with native and ASan/UBSan builds
+The original 12 registered histories passed with native and ASan/UBSan builds
 with mbedTLS disabled and enabled, and POSIX GCC and Clang TSan builds.
 Native and ASan/UBSan also passed 85 adjacent Source, completion and STRING
 registrations each before the cancellation tests were added. The remaining

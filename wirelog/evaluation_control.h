@@ -755,6 +755,8 @@ extern unsigned wl_evaluation_control_test_source_final_geometry_fault;
 extern bool wl_evaluation_control_test_source_lexical_cancel_after_action;
 /* Cancel after actual bootstrap admission, before CURRENT observes its stop. */
 extern bool wl_evaluation_control_test_source_lexical_cancel_before_action;
+/* Cancel issued metadata after the actual CLOSE payment, before final zero. */
+extern bool wl_evaluation_control_test_source_issued_cancel_before_finish;
 /* 1 initial saved zero, 2..4 after preparation groups0..2;
  * the role binder additionally uses5 after its fourth actual role packet. */
 extern unsigned wl_evaluation_control_test_source_metadata_cancel_at;
