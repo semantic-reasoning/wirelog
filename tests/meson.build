@@ -1272,6 +1272,12 @@ test('uncrustify_hook_transaction_selftest', py3,
      args: [meson.project_source_root() / 'scripts/ci/test-run-uncrustify-pre-commit.py'],
      suite: 'abi', timeout: 120)
 
+# The PR uncrustify gate must fail on a formatter crash or parse error on any
+# changed file, not only the last, and its summary must count only findings.
+test('uncrustify_gate_selftest', py3,
+     args: [meson.project_source_root() / 'scripts/ci/test-uncrustify-gate.py'],
+     suite: 'abi', timeout: 60)
+
 test('version_sync', py3,
      args: [meson.project_source_root() / 'scripts/ci/check-version-sync.py',
             meson.project_build_root() / 'wirelog'],
