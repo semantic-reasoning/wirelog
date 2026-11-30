@@ -32157,8 +32157,10 @@ static bool
 wl_columnar_session_completed_valid(const wl_col_session_t *sess,
     const wl_columnar_controlled_step_t *step)
 {
+    const bool delivered = sess && wl_session_source_ready_after_delivery(
+        &sess->base, WL_EVALUATION_CONTROL_SOURCE_READY_COMPLETION_VALIDATION);
     wl_columnar_session_completed_validation_t validation = {sess, step};
-    if (sess && wl_session_source_ready_delivered(&sess->base))
+    if (delivered)
         return wl_session_source_ready_validate(&sess->base,
                    wl_columnar_session_completed_validate, &validation) == 0;
     return wl_columnar_session_completed_validate(NULL, &validation) == 0;

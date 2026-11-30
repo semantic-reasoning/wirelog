@@ -79,7 +79,10 @@ typedef enum { BANK_HEALTHY, BANK_BEFORE_CONSUME,
                BANK_AFTER_TAKE_DEFER_SLOTS, BANK_AFTER_TAKE_CORE_CAPTURE,
                BANK_AFTER_TAKE_CORE_RETURN, BANK_AFTER_TAKE_CORE_ENDPOINT,
                BANK_AFTER_TAKE_CORE_RECAPTURE, BANK_AFTER_TAKE_CORE_RELEASE,
-               BANK_AFTER_REPORT_CORE_RELEASE } bank_stop_t;
+               BANK_AFTER_REPORT_CORE_RELEASE,
+               BANK_AFTER_TAKE_CORE_BACKEND_PROOF,
+               BANK_AFTER_TAKE_CORE_SCOPE_PROOF,
+               BANK_AFTER_TAKE_CORE_VALIDATION } bank_stop_t;
 
 static bool
 stops_in_claim(bank_stop_t stop)
@@ -108,7 +111,7 @@ static bool
 stops_after_delivery(bank_stop_t stop)
 {
     return stop >= BANK_AFTER_TAKE_APPLY &&
-           stop <= BANK_AFTER_REPORT_CORE_RELEASE;
+           stop <= BANK_AFTER_TAKE_CORE_VALIDATION;
 }
 
 static bool
@@ -563,6 +566,12 @@ take_cancel_point(bank_stop_t stop)
     case BANK_AFTER_TAKE_CORE_RELEASE:
     case BANK_AFTER_REPORT_CORE_RELEASE:
         return WL_EVALUATION_CONTROL_TEST_SOURCE_READY_COMPLETION_RELEASE;
+    case BANK_AFTER_TAKE_CORE_BACKEND_PROOF:
+        return WL_EVALUATION_CONTROL_TEST_SOURCE_READY_COMPLETION_BACKEND_PROOF;
+    case BANK_AFTER_TAKE_CORE_SCOPE_PROOF:
+        return WL_EVALUATION_CONTROL_TEST_SOURCE_READY_COMPLETION_SCOPE_PROOF;
+    case BANK_AFTER_TAKE_CORE_VALIDATION:
+        return WL_EVALUATION_CONTROL_TEST_SOURCE_READY_COMPLETION_VALIDATION;
     default:
         return 2 + (unsigned)stop - BANK_TAKE_BEFORE_CHARGE;
     }
@@ -983,7 +992,7 @@ main(int argc, char *argv[])
     unsigned observed = (unsigned)strtoul(argv[2], NULL, 10);
     unsigned stop = argc == 4 ? (unsigned)strtoul(argv[3], NULL, 10) : 0;
     CHECK((heads == 1 || heads == 2) && observed <= 1 &&
-        stop <= BANK_AFTER_REPORT_CORE_RELEASE);
+        stop <= BANK_AFTER_TAKE_CORE_VALIDATION);
     run(heads, observed != 0, (bank_stop_t)stop);
     return 0;
 }

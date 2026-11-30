@@ -331,15 +331,7 @@ wl_session_source_ready_unstarted(wl_session_t *session, int result)
 }
 
 bool
-wl_session_source_ready_delivered(const wl_session_t *session)
-{
-    const wl_session_source_scope_t *scope = wl_session_source_scope;
-    return scope && scope->session == session
-           && scope->observation_state == WL_SESSION_READY_DELIVERED;
-}
-
-bool
-wl_session_source_ready_after_delivery(wl_session_t *session,
+wl_session_source_ready_after_delivery(const wl_session_t *session,
     wl_evaluation_control_source_ready_cut_t cut)
 {
     wl_session_source_scope_t *scope = wl_session_source_scope;
@@ -3486,8 +3478,12 @@ wl_session_completed_owner_source_return(wl_session_t *session,
     if (!wl_session_completed_owner_shape(completion)
         || !session->backend->session_controlled_completed_source_end
         || !session->backend->session_controlled_completion_commit
-        || !session->owns_operation_admission || !scope->admission
-        || scope->session != session
+        || !session->owns_operation_admission || !scope->admission)
+        wl_session_gate_fatal();
+    if (delivered)
+        (void)wl_session_source_ready_after_delivery(session,
+            WL_EVALUATION_CONTROL_SOURCE_READY_COMPLETION_BACKEND_PROOF);
+    if (scope->session != session
         || scope->admission != session->operation_admission
         || scope->lane != WL_EVALUATION_CONTROL_SOURCE_OPERATION
         || !scope->metadata_step
@@ -3502,6 +3498,9 @@ wl_session_completed_owner_source_return(wl_session_t *session,
         || completion->state == WL_CONTROLLED_STEP_NATIVE_ERROR_CLEANUP_PENDING
         || completion->state == WL_CONTROLLED_STEP_SNAPSHOT_RETRYABLE)))
         wl_session_gate_fatal();
+    if (delivered)
+        (void)wl_session_source_ready_after_delivery(session,
+            WL_EVALUATION_CONTROL_SOURCE_READY_COMPLETION_SCOPE_PROOF);
     bool semantic_return = was_ready && completion->invocation_accepted
         && backend_result == completion->result;
     bool progress_return = !was_ready && completion->invocation_accepted
