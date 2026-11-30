@@ -8330,7 +8330,7 @@ foreach heads : [1, 2]
       args: [heads.to_string(), observed.to_string()],
       env: ['WIRELOG_JOIN_BATCH_BYTES=', 'WIRELOG_JOIN_BATCH_STRICT='],
       suite: ['unit', 'tsan', 'evaluation_recursive_string_source'], timeout: 120)
-    foreach stop : range(1, 18)
+    foreach stop : range(1, 19)
       test('evaluation_recursive_string_source_@0@_@1@_stop_@2@'.format(heads, observed, stop),
         evaluation_recursive_string_source_exe,
         args: [heads.to_string(), observed.to_string(), stop.to_string()],
