@@ -408,6 +408,17 @@ wl_session_source_final_pair_result_t
     wl_evaluation_control_source_action_fn, void *, size_t, void *, size_t);
 
 #ifdef WL_SESSION_TEST_HOOKS
+/* Issued canonical metadata result, copied after actual BANK settlement. */
+typedef struct {
+    wl_session_source_metadata_role_t role;
+    unsigned before_phase, after_phase, groups_completed;
+    uint64_t operation_identity;
+    int financial_result, preparation_protocol, action_result;
+    bool action_called, semantic_valid;
+} wl_session_test_issued_metadata_t;
+extern void (*wl_session_test_issued_metadata)(
+    wl_session_t *, wl_session_test_issued_metadata_t);
+
 typedef enum {
     WL_SESSION_TEST_COMPLETED_BEFORE_SOURCE_END = 1,
     WL_SESSION_TEST_COMPLETED_ENDPOINT_ACTIVE,

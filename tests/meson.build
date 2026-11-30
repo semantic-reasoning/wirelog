@@ -8314,6 +8314,25 @@ foreach observed : range(2)
   endforeach
 endforeach
 
+# Ordinary unary STRING through the actual issued Source BANK metadata path.
+evaluation_recursive_string_source_exe = executable(
+  'test_evaluation_recursive_string_source',
+  files('test_evaluation_recursive_string_source.c'),
+  include_directories: [wirelog_inc, wirelog_src_inc],
+  dependencies: [nanoarrow_dep, threads_dep, xxhash_dep, mbedtls_dep, math_dep],
+  c_args: ['-DWL_SESSION_TEST_HOOKS=1'],
+  link_with: [testlib_prod],
+)
+foreach heads : [1, 2]
+  foreach observed : [0, 1]
+    test('evaluation_recursive_string_source_@0@_@1@'.format(heads, observed),
+      evaluation_recursive_string_source_exe,
+      args: [heads.to_string(), observed.to_string()],
+      env: ['WIRELOG_JOIN_BATCH_BYTES=', 'WIRELOG_JOIN_BATCH_STRICT='],
+      suite: ['unit', 'tsan', 'evaluation_recursive_string_source'], timeout: 120)
+  endforeach
+endforeach
+
 # Declared unary STRING SCCs through the actual retained Session transaction.
 evaluation_recursive_string_exe = executable('test_evaluation_recursive_string',
   files('test_evaluation_recursive_string.c'),

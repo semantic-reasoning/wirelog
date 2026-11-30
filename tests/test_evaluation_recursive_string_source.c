@@ -1,0 +1,324 @@
+/* Actual issued STEP metadata for ordinary unary STRING recursive projections. */
+#include "wirelog/columnar/internal.h"
+#include "wirelog/exec_plan_gen.h"
+#include "wirelog/session.h"
+#include "wirelog/session_facts.h"
+#include "wirelog/session_options.h"
+#include "wirelog/wirelog.h"
+#include "controlled_step_observation.h"
+
+#include <errno.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define CHECK(e) do { if (!(e)) { fprintf(stderr, "%s:%d: %s\n", __FILE__, \
+                                      __LINE__, #e); abort(); } } while (0)
+
+static const char *const programs[] = {
+    ".decl input(x:string)\n.decl out(x:string)\n"
+    "input(\"z\").\ninput(\"a\").\nout(x):-input(x).\nout(x):-out(x).\n",
+    ".decl input(x:string)\n.decl a(x:string)\n.decl b(x:string)\n"
+    "input(\"z\").\ninput(\"a\").\na(x):-input(x).\na(x):-b(x).\nb(x):-a(x).\n"
+};
+
+typedef struct {
+    unsigned rows[2];
+    unsigned heads;
+} events_t;
+
+static const char *
+head_name(unsigned heads, unsigned i)
+{
+    return heads == 1 ? "out" : i ? "b" : "a";
+}
+
+static void
+event(const char *name, const int64_t *row, uint32_t width, int32_t sign,
+    void *argument)
+{
+    events_t *events = argument;
+    CHECK(width == 1 && sign == 1 && row[0] >= 0 && row[0] <= 2);
+    unsigned bit = 1u << (unsigned)row[0];
+    for (unsigned i = 0; i < events->heads; i++)
+        if (!strcmp(name, head_name(events->heads, i))) {
+            CHECK(!(events->rows[i] & bit));
+            events->rows[i] |= bit;
+            return;
+        }
+    CHECK(false);
+}
+
+typedef struct {
+    wl_session_t *session;
+    wl_evaluation_control_t *original;
+    uint64_t operation, main_id, main_identity, main_consumed;
+    uint64_t source_work;
+    unsigned role_count[WL_SESSION_SOURCE_METADATA_ROLE_COUNT];
+    unsigned phase_count[8];
+    unsigned begun, advanced, reports, called;
+    uint64_t terminal_id, terminal_identity;
+    unsigned terminal_actions, terminal_reports, reserve_reports;
+} trace_t;
+
+static trace_t *current;
+
+static void
+issued(wl_session_t *session, wl_session_test_issued_metadata_t state)
+{
+    trace_t *trace = current;
+    CHECK(trace && session == trace->session && !session->source_c1_admission
+        && state.role == WL_SESSION_SOURCE_METADATA_MAIN
+        && state.operation_identity && state.before_phase < 8
+        && !state.financial_result && !state.preparation_protocol
+        && state.groups_completed == 3 && state.semantic_valid
+        && state.action_called && !state.action_result);
+    if (!trace->operation) trace->operation = state.operation_identity;
+    CHECK(trace->operation == state.operation_identity);
+    /* An issued BANK phase genuinely rearms its private lane as id 1. The
+     * synchronous settled-recipe callback identifies this occurrence. */
+    wl_evaluation_control_report_t bank;
+    CHECK(!wl_session_test_source_early_report(session, &bank)
+        && bank.attempt_id == 1 &&
+        bank.limit == 3 * WL_EVALUATION_CONTROL_QUANTUM
+        && bank.consumed == 29 && !bank.result && !bank.stop_reason
+        && !bank.execution_status && !bank.cleanup_status);
+    trace->source_work += bank.consumed;
+    trace->role_count[state.role]++;
+    if (state.before_phase == WL_COLUMNAR_SESSION_FINANCE_CLOSE_CONSUME)
+        CHECK(state.after_phase == WL_COLUMNAR_SESSION_FINANCE_CLOSE_OBSERVED);
+    trace->phase_count[state.before_phase]++;
+    trace->called++;
+}
+
+static void
+main_begin(wl_col_session_t *session, wl_evaluation_control_t *funding,
+    uint64_t id, unsigned recipient, unsigned action, bool rebegun)
+{
+    (void)recipient;
+    (void)action;
+    trace_t *trace = current;
+    uint64_t consumed = UINT64_MAX;
+    CHECK(trace && (wl_session_t *)session == trace->session
+        && funding != trace->original && id && rebegun && !trace->main_id
+        && !wl_evaluation_control_test_active_consumed(funding, id,
+        &consumed) && !consumed);
+    trace->main_identity = wl_evaluation_control_identity(funding);
+    CHECK(trace->main_identity
+        && trace->main_identity !=
+        wl_evaluation_control_identity(trace->original));
+    trace->main_id = id;
+    trace->begun++;
+}
+
+static void
+main_advance(wl_col_session_t *session, wl_evaluation_control_t *funding,
+    uint64_t id, unsigned recipient, unsigned before, unsigned after,
+    int result)
+{
+    (void)recipient;
+    (void)before;
+    (void)after;
+    trace_t *trace = current;
+    CHECK(trace && (wl_session_t *)session == trace->session
+        && id == trace->main_id && (result == 0 || result == EAGAIN)
+        && wl_evaluation_control_identity(funding) == trace->main_identity
+        && !wl_evaluation_control_test_active_consumed(funding, id,
+        &trace->main_consumed) && trace->main_consumed <= 256);
+    trace->advanced++;
+}
+
+static void
+terminal_advance(wl_col_session_t *session, wl_evaluation_control_t *funding,
+    uint64_t id, unsigned before, unsigned after, int result)
+{
+    (void)before;
+    (void)after;
+    trace_t *trace = current;
+    uint64_t consumed;
+    CHECK(trace && (wl_session_t *)session == trace->session
+        && funding != trace->original && id && !trace->terminal_id
+        && (result == 0 || result == EAGAIN)
+        && !wl_evaluation_control_test_active_consumed(funding, id, &consumed)
+        && consumed == 128);
+    trace->terminal_id = id;
+    trace->terminal_identity = wl_evaluation_control_identity(funding);
+    trace->terminal_actions++;
+}
+
+static void
+main_report(const wl_col_session_t *session, wl_evaluation_control_t *funding,
+    uint64_t allocation, wl_evaluation_control_report_t report)
+{
+    trace_t *trace = current;
+    wl_evaluation_control_report_t actual;
+    CHECK(trace && (const wl_session_t *)session == trace->session
+        && funding != trace->original && allocation
+        && allocation == wl_evaluation_control_identity(funding)
+        && !wl_evaluation_control_active_attempt_id(funding)
+        && !wl_evaluation_control_report(funding, &actual)
+        && wl_test_completed_step_report_equal(&actual, &report)
+        && actual.limit == 256 && !actual.result
+        && !actual.stop_reason && !actual.execution_status &&
+        !actual.cleanup_status);
+    if (trace->main_id) {
+        CHECK(allocation == trace->main_identity &&
+            report.attempt_id == trace->main_id
+            && report.consumed == trace->main_consumed);
+        trace->main_id = 0;
+        trace->reports++;
+    } else if (trace->terminal_id) {
+        CHECK(allocation == trace->terminal_identity
+            && report.attempt_id == trace->terminal_id &&
+            report.consumed == 128);
+        trace->terminal_id = 0;
+        trace->terminal_reports++;
+    } else {
+        CHECK(!trace->reserve_reports && report.attempt_id == 1 &&
+            !report.consumed);
+        trace->reserve_reports++;
+    }
+}
+
+static void
+drain(wl_session_t *session)
+{
+    int rc = EAGAIN;
+    for (unsigned turn = 0; rc == EAGAIN && turn < 20000; turn++)
+        rc = wl_session_step(session);
+    if (rc) fprintf(stderr, "STRING Source STEP returned %d\n", rc);
+    CHECK(!rc);
+}
+
+static void
+run(unsigned heads, bool observed)
+{
+    wirelog_error_t error;
+    wirelog_program_t *program = wirelog_parse_string(programs[heads - 1],
+            &error);
+    wl_plan_t *plan = NULL;
+    wl_session_t *session = NULL, *reference = NULL;
+    wl_evaluation_control_t *control = NULL;
+    CHECK(program && !wl_plan_from_program(program, &plan)
+        && plan->stratum_count == 1 && plan->strata[0].is_recursive
+        && plan->strata[0].relation_count == heads
+        && !wl_evaluation_control_create(0, &control));
+    wl_columnar_memory_resolution_t memory = {
+        .budget_bytes = WL_COLUMNAR_MEMORY_MIN_BUDGET,
+        .usable_bytes = WL_COLUMNAR_MEMORY_MIN_BUDGET,
+        .mode = WL_COLUMNAR_MEMORY_MODE_ENFORCING
+    };
+    wl_columnar_memory_governor_ref_t *governor =
+        wl_columnar_memory_governor_ref_create(&memory);
+    CHECK(governor);
+    wl_session_options_t options;
+    wl_session_options_init(&options);
+    options.evaluation_control = control;
+    options.memory_governor = governor;
+    CHECK(!wl_session_create_with_options(wl_backend_columnar(), plan, 1,
+        &options, &session)
+        && !session->source_c1_admission
+        && !wl_session_create(wl_backend_columnar(), plan, 1, &reference)
+        && !wl_session_load_facts(session, program)
+        && !wl_session_load_facts(reference, program));
+    events_t actual = {.heads = heads}, expected = actual;
+    if (observed) {
+        wl_session_set_delta_cb(session, event, &actual);
+        wl_session_set_delta_cb(reference, event, &expected);
+    }
+    drain(session);
+    CHECK(!wl_session_step(reference));
+    for (unsigned i = 0; i < heads; i++)
+        CHECK(actual.rows[i] == (observed ? 3u : 0u)
+            && expected.rows[i] == actual.rows[i]);
+    memset(actual.rows, 0, sizeof(actual.rows));
+    memset(expected.rows, 0, sizeof(expected.rows));
+    const int64_t row = wl_intern_put(plan->intern, "fresh");
+    CHECK(row == 2 && !wl_session_insert(session, "input", &row, 1, 1)
+        && !wl_session_insert(reference, "input", &row, 1, 1));
+
+    trace_t trace = {.session = session, .original = control};
+    current = &trace;
+    wl_session_test_issued_metadata = issued;
+    wl_columnar_session_test_main_action_begun = main_begin;
+    wl_columnar_session_test_main_action_advanced = main_advance;
+    wl_columnar_session_test_main_report_finished = main_report;
+    wl_columnar_session_test_terminal_advanced = terminal_advance;
+    drain(session);
+    wl_session_test_issued_metadata = NULL;
+    wl_columnar_session_test_main_action_begun = NULL;
+    wl_columnar_session_test_main_action_advanced = NULL;
+    wl_columnar_session_test_main_report_finished = NULL;
+    wl_columnar_session_test_terminal_advanced = NULL;
+    current = NULL;
+
+    wl_columnar_session_test_completed_view_t completed;
+    wl_session_test_completed_pin_t pin;
+    wl_evaluation_control_report_t result;
+    CHECK(!wl_evaluation_control_active_attempt_id(control)
+        && !wl_evaluation_control_report(control, &result)
+        && result.attempt_id && result.consumed && !result.result
+        && !result.stop_reason && !result.execution_status &&
+        !result.cleanup_status
+        && !wl_session_test_completed_pin_view(session, &pin)
+        && !pin.selected && !pin.active_operations
+        && !wl_columnar_session_test_completed_view((wl_col_session_t *)session,
+        &completed)
+        && !completed.phase && !completed.transaction_present
+        && !completed.main_pending && !completed.parent_pending
+        && wl_test_completed_step_report_equal(&completed.report, &result)
+        && completed.operation_identity == trace.operation
+        && completed.ack_paid && completed.ack_prepared);
+    CHECK(trace.called && trace.source_work == 29 * trace.called && trace.begun
+        && trace.phase_count[WL_COLUMNAR_SESSION_FINANCE_CLOSE_CONSUME] == 1
+        && trace.phase_count[WL_COLUMNAR_SESSION_FINANCE_CLOSE_FINISH]
+        == trace.phase_count[WL_COLUMNAR_SESSION_FINANCE_CLOSE_REPORT]
+        && !trace.main_id && trace.begun == trace.advanced
+        && trace.begun == trace.reports && trace.reserve_reports == 1
+        && trace.terminal_actions &&
+        trace.terminal_actions == trace.terminal_reports
+        && !trace.terminal_id);
+    CHECK(!wl_session_step(reference));
+    for (unsigned i = 0; i < heads; i++) {
+        const char *name = head_name(heads, i);
+        col_rel_t *a = session_find_rel((wl_col_session_t *)session, name);
+        col_rel_t *b = session_find_rel((wl_col_session_t *)reference, name);
+        CHECK(a && b && a->ncols == 1 && b->ncols == 1
+            && a->column_types[0] == WIRELOG_TYPE_STRING
+            && b->column_types[0] == WIRELOG_TYPE_STRING
+            && a->nrows == 3 && b->nrows == 3);
+        for (int64_t j = 0; j < 3; j++)
+            CHECK(a->columns[0][j] == j && b->columns[0][j] == j);
+        CHECK(actual.rows[i] == (observed ? 4u : 0u)
+            && expected.rows[i] == actual.rows[i]);
+    }
+    CHECK(!wl_session_step(session));
+    wl_session_destroy(session);
+    wl_session_destroy(reference);
+    wl_evaluation_control_release(control);
+    wl_plan_free(plan);
+    wirelog_program_free(program);
+    CHECK(!wl_columnar_memory_reserved(wl_columnar_memory_governor_ref_get(
+            governor))
+        && wl_columnar_memory_governor_ref_is_sole(governor));
+    wl_columnar_memory_governor_ref_release(governor);
+    printf("string_source heads%u observer%d issued%u main%u terminal%u roles",
+        heads,
+        observed, trace.called, trace.reports, trace.terminal_reports);
+    for (unsigned i = 0; i < WL_SESSION_SOURCE_METADATA_ROLE_COUNT; i++)
+        printf(" %u", trace.role_count[i]);
+    printf(" phases");
+    for (unsigned i = 0; i < 8; i++) printf(" %u", trace.phase_count[i]);
+    puts(" passed");
+}
+
+int
+main(int argc, char *argv[])
+{
+    CHECK(argc == 3);
+    unsigned heads = (unsigned)strtoul(argv[1], NULL, 10);
+    unsigned observed = (unsigned)strtoul(argv[2], NULL, 10);
+    CHECK((heads == 1 || heads == 2) && observed <= 1);
+    run(heads, observed != 0);
+    return 0;
+}
