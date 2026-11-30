@@ -960,6 +960,10 @@ int wl_columnar_relation_scalar_retirement_init_step(
     wl_columnar_relation_scalar_retirement_initializer_t *, const void *,
     wl_columnar_relation_scalar_retirement_t *, col_rel_t *,
     wl_evaluation_control_t *, uint64_t, bool *);
+int wl_columnar_relation_scalar_retirement_init_step_observed(
+    wl_columnar_relation_scalar_retirement_initializer_t *, const void *,
+    wl_columnar_relation_scalar_retirement_t *, col_rel_t *,
+    wl_evaluation_control_t *, uint64_t, bool *);
 /* RESET drops only initializer progress. Parent already acknowledges a DONE
  * begun receipt, or abandons pre-BIND initialization with no writer claims. */
 int wl_columnar_relation_scalar_retirement_init_reset(
@@ -3134,6 +3138,7 @@ int wl_columnar_session_test_terminal_view(const struct wl_col_session_t *,
 /* Descriptive MAIN protocol observations, never a Native permission. */
 int wl_columnar_session_test_main_view(const struct wl_col_session_t *,
     uint64_t[16]);
+unsigned wl_columnar_session_test_main_role(const struct wl_col_session_t *);
 extern void (*wl_columnar_session_test_main_birth)(
     const struct wl_col_session_t *, bool, wl_evaluation_control_t *,
     uint64_t, uint64_t, int);
@@ -3164,6 +3169,8 @@ extern void (*wl_columnar_session_test_prepared_close_entered)(
  * after its charge and before the poll that follows it. */
 extern void (*wl_columnar_session_test_observer_prepare_discard)(
     struct wl_col_session_t *, uint64_t, int);
+extern void (*wl_columnar_session_test_main_rebegin_observed)(
+    struct wl_col_session_t *, unsigned);
 int wl_columnar_session_test_observer_main_view(
     const struct wl_col_session_t *, uint64_t[16]);
 bool wl_columnar_session_test_terminal_credit(const struct wl_col_session_t *,

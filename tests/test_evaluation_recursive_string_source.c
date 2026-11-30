@@ -92,7 +92,8 @@ typedef enum { BANK_HEALTHY, BANK_BEFORE_CONSUME,
                BANK_ISSUE_PARKED_OPEN,
                BANK_ISSUE_PARKED_RELEASE,
                BANK_LIVE_MAIN_FINISH_RETURN, BANK_LIVE_MAIN_PARKED_OPEN,
-               BANK_LIVE_MAIN_PARKED_RELEASE } bank_stop_t;
+               BANK_LIVE_MAIN_PARKED_RELEASE,
+               BANK_LIVE_MAIN_REPORT_RETURN } bank_stop_t;
 
 static bool
 stops_in_claim(bank_stop_t stop)
@@ -165,6 +166,13 @@ typedef struct {
     unsigned consume_actions;
     unsigned live_finish_cancel_at;
     bool live_finish_checked;
+    bool live_report_stop, live_report_checked;
+    bool live_report_next_pending, live_report_next_native;
+    uint64_t live_report_original_id;
+    uint64_t live_report_funding_id, live_report_funding_identity;
+    unsigned main_rebegin_checked;
+    unsigned main_rebegin_observed;
+    bool main_rebegin_final_checked;
     native_cycle_t native_cycle;
     unsigned native_cycles, native_entries;
     uint64_t cycle_native_work;
@@ -312,6 +320,14 @@ main_begin(wl_col_session_t *session, wl_evaluation_control_t *funding,
 }
 
 static void
+main_rebegin_observed(wl_col_session_t *session, unsigned role)
+{
+    CHECK(current && (wl_session_t *)session == current->session
+        && (role == 2 || role == 3) && current->main_id);
+    current->main_rebegin_observed |= 1u << role;
+}
+
+static void
 main_advance(wl_col_session_t *session, wl_evaluation_control_t *funding,
     uint64_t id, unsigned recipient, unsigned before, unsigned after,
     int result)
@@ -325,6 +341,15 @@ main_advance(wl_col_session_t *session, wl_evaluation_control_t *funding,
         && !wl_evaluation_control_test_active_consumed(funding, id,
         &trace->main_consumed) && trace->main_consumed <= 256);
     uint64_t original_id = 0;
+    if (trace->live_report_next_pending) {
+        CHECK(trace->main_consumed &&
+            wl_evaluation_control_active_attempt_id(trace->original)
+            == trace->live_report_original_id
+            && trace->main_identity == trace->live_report_funding_identity
+            && id > trace->live_report_funding_id);
+        trace->live_report_next_pending = false;
+        trace->live_report_next_native = true;
+    }
     if (trace->stop == BANK_HEALTHY
         && recipient == WL_COLUMNAR_SESSION_MAIN_SCALAR
         && (trace->main_consumed <= 128 ||
@@ -770,6 +795,32 @@ drain(wl_session_t *session)
     for (unsigned turn = 0; rc == EAGAIN && turn < 20000; turn++) {
         const wl_backend_financial_offer_t *offer =
             session->source_financial_head;
+        const wl_session_source_metadata_recipe_t *live_report =
+            current && current->live_report_stop &&
+            !current->live_report_checked
+            && current->native_cycle == NATIVE_CYCLE_REPORT_TAKE && offer ?
+            offer->result_recipe : NULL;
+        uint64_t report_original_id = 0, report_original_work = 0;
+        if (live_report) {
+            uint64_t main[16];
+            CHECK(live_report->result->ready &&
+                live_report->result->before_phase ==
+                WL_COLUMNAR_SESSION_FINANCE_CLOSE_REPORT
+                && !wl_columnar_session_test_main_view(
+                    (wl_col_session_t *)session, main)
+                && main[0] && main[1] == 3 /* REPORT */
+                && main[2] == WL_COLUMNAR_SESSION_MAIN_SCALAR
+                && main[6] && main[7] && main[8]);
+            current->live_report_funding_id = main[6];
+            current->live_report_funding_identity = main[7];
+            report_original_id = wl_evaluation_control_active_attempt_id(
+                current->original);
+            CHECK(report_original_id &&
+                !wl_evaluation_control_test_active_consumed(current->original,
+                report_original_id, &report_original_work));
+            wl_evaluation_control_test_source_observation_cancel_at =
+                WL_EVALUATION_CONTROL_TEST_SOURCE_READY_MAIN_RETURN;
+        }
         const wl_session_source_metadata_recipe_t *live_finish =
             current && current->live_finish_cancel_at
             && !current->live_finish_checked
@@ -844,7 +895,94 @@ drain(wl_session_t *session)
             pending_phase = current->stop == BANK_AFTER_REPORT_CORE_RELEASE ?
                 WL_COLUMNAR_SESSION_FINANCE_REBEGIN : *receipt->phase;
         }
+        unsigned role = wl_columnar_session_test_main_role(
+            (wl_col_session_t *)session);
+        bool final = current && !role && (current->main_rebegin_checked & 1u)
+            && !current->main_rebegin_final_checked;
+        if (current && current->stop == BANK_HEALTHY
+            && wl_session_test_source_main_rebegin_pending(session)
+            && (final || !(current->main_rebegin_checked & (1u << role)))) {
+            CHECK(role == 0 || role == 2 || role == 3);
+            uint64_t original_id = wl_evaluation_control_active_attempt_id(
+                current->original), work, after_work, before_main[16],
+                after_main[16];
+            wl_evaluation_control_report_t bank;
+            CHECK(original_id && !wl_evaluation_control_test_active_consumed(
+                    current->original, original_id, &work)
+                && !wl_columnar_session_test_main_view(
+                    (wl_col_session_t *)session, before_main)
+                && !wl_session_test_source_pending_report(session, &bank)
+                && bank.consumed == 10 && !bank.result
+                && wl_session_test_source_pending_reset_cancel(session, &bank)
+                == EBUSY
+                && !wl_session_test_source_ready_context_rejections(session,
+                true));
+            if (!role) CHECK(!before_main[0]
+                    && before_main[5] == WL_COLUMNAR_SESSION_FINANCE_REBEGIN);
+            foreign_step_t foreign = {.session = session};
+            wl_thread_t thread;
+            CHECK(!wl_thread_create(&thread, foreign_step, &foreign)
+                && !wl_thread_join(&thread) && foreign.result == EBUSY);
+            wl_evaluation_control_test_source_observation_cancel_at = final ?
+                WL_EVALUATION_CONTROL_TEST_SOURCE_MAIN_REBEGIN_FINAL :
+                WL_EVALUATION_CONTROL_TEST_SOURCE_MAIN_REBEGIN_DISPATCH;
+            CHECK(wl_session_step(session) == EAGAIN
+                && !wl_evaluation_control_test_source_observation_cancel_at
+                && !wl_session_test_source_main_rebegin_pending(session)
+                && !wl_session_test_source_pending_report(session, &bank)
+                && bank.consumed == 0
+                && bank.stop_reason == WL_EVALUATION_CONTROL_CANCELLED
+                && !wl_columnar_session_test_main_view(
+                    (wl_col_session_t *)session, after_main)
+                && (final ? !after_main[3] && before_main[5] == after_main[5]
+                && before_main[6] == after_main[6]
+                && before_main[7] == after_main[7] :
+                !memcmp(before_main, after_main, sizeof(before_main)))
+                && wl_evaluation_control_active_attempt_id(current->original)
+                == original_id && !wl_evaluation_control_test_active_consumed(
+                    current->original, original_id,
+                    &after_work) && work == after_work
+                && !wl_session_test_source_pending_reset_cancel(session,
+                &bank));
+            if (final) current->main_rebegin_final_checked = true;
+            else current->main_rebegin_checked |= 1u << role;
+            printf("main_rebegin %s stop0; Native unchanged\n",
+                final ? "final Source observation" : "dispatch");
+        }
         rc = wl_session_step(session);
+        if (live_report) {
+            wl_evaluation_control_report_t bank;
+            uint64_t main[16];
+            uint64_t after_work;
+            CHECK(rc == EAGAIN &&
+                !wl_evaluation_control_test_source_observation_cancel_at
+                && !live_report->result->ready
+                && !live_report->result->scheduled
+                && !session->source_financial_head
+                && !offer->recipe && !offer->result_recipe
+                && *live_report->phase == WL_COLUMNAR_SESSION_FINANCE_REBEGIN
+                && !wl_columnar_session_test_main_view(
+                    (wl_col_session_t *)session, main)
+                && main[0] && main[1] == 4 /* READY */
+                && main[6] == current->live_report_funding_id
+                && main[7] == current->live_report_funding_identity
+                && !main[12]
+                && wl_evaluation_control_active_attempt_id(current->original)
+                == report_original_id
+                && !wl_evaluation_control_test_active_consumed(
+                    current->original,
+                    report_original_id, &after_work)
+                && after_work == report_original_work
+                && !wl_session_test_source_pending_report(session, &bank)
+                && bank.consumed == 10
+                && bank.result == WL_EVALUATION_CONTROL_CANCELLED
+                && bank.stop_reason == WL_EVALUATION_CONTROL_CANCELLED
+                && !wl_session_test_source_pending_reset_cancel(session,
+                &bank));
+            current->live_report_checked = true;
+            current->live_report_original_id = report_original_id;
+            current->live_report_next_pending = true;
+        }
         if (live_finish) {
             wl_evaluation_control_report_t bank;
             uint64_t after_work;
@@ -1094,6 +1232,8 @@ check_binding_completion(wl_session_t *session,
 static void
 run(unsigned heads, bool observed, bank_stop_t stop)
 {
+    bool live_report_stop = stop == BANK_LIVE_MAIN_REPORT_RETURN;
+    if (live_report_stop) stop = BANK_HEALTHY;
     unsigned live_finish_cancel_at = 0;
     if (stop == BANK_LIVE_MAIN_FINISH_RETURN)
         live_finish_cancel_at =
@@ -1152,11 +1292,13 @@ run(unsigned heads, bool observed, bank_stop_t stop)
 
     trace_t trace = {.session = session, .original = control, .stop = stop};
     trace.live_finish_cancel_at = live_finish_cancel_at;
+    trace.live_report_stop = live_report_stop;
     current = &trace;
     wl_session_test_issued_metadata = issued;
     wl_session_test_before_issued_open = before_issued_open;
     wl_session_test_issued_claim_bound = claim_bound;
     wl_columnar_session_test_main_action_begun = main_begin;
+    wl_columnar_session_test_main_rebegin_observed = main_rebegin_observed;
     wl_columnar_session_test_main_action_advanced = main_advance;
     wl_columnar_session_test_main_report_finished = main_report;
     wl_columnar_session_test_terminal_advanced = terminal_advance;
@@ -1166,6 +1308,7 @@ run(unsigned heads, bool observed, bank_stop_t stop)
     wl_session_test_before_issued_open = NULL;
     wl_session_test_issued_claim_bound = NULL;
     wl_columnar_session_test_main_action_begun = NULL;
+    wl_columnar_session_test_main_rebegin_observed = NULL;
     wl_columnar_session_test_main_action_advanced = NULL;
     wl_columnar_session_test_main_report_finished = NULL;
     wl_columnar_session_test_terminal_advanced = NULL;
@@ -1217,6 +1360,12 @@ run(unsigned heads, bool observed, bank_stop_t stop)
         && trace.refused == trace.armed && trace.reset == trace.armed);
     CHECK(trace.foreign_ready_checked == (stop == BANK_HEALTHY));
     CHECK(trace.live_finish_checked == (live_finish_cancel_at != 0));
+    CHECK(trace.live_report_checked == live_report_stop
+        && trace.live_report_next_native == live_report_stop
+        && !trace.live_report_next_pending);
+    CHECK(trace.main_rebegin_checked == (stop == BANK_HEALTHY ? 13u : 0u));
+    CHECK(trace.main_rebegin_final_checked == (stop == BANK_HEALTHY));
+    if (stop == BANK_HEALTHY) CHECK(trace.main_rebegin_observed == 12u);
     CHECK(trace.parked_issue_checked ==
         (stop == BANK_HEALTHY || stops_in_parked_issue(stop))
         && !trace.parked_issue);
@@ -1259,6 +1408,8 @@ run(unsigned heads, bool observed, bank_stop_t stop)
     printf(" phases");
     for (unsigned i = 0; i < 8; i++) printf(" %u", trace.phase_count[i]);
     printf(" live_finish%d", trace.live_finish_checked);
+    printf(" live_report%d next_native%d", trace.live_report_checked,
+        trace.live_report_next_native);
     puts(" passed");
 }
 
@@ -1270,7 +1421,7 @@ main(int argc, char *argv[])
     unsigned observed = (unsigned)strtoul(argv[2], NULL, 10);
     unsigned stop = argc == 4 ? (unsigned)strtoul(argv[3], NULL, 10) : 0;
     CHECK((heads == 1 || heads == 2) && observed <= 1 &&
-        stop <= BANK_LIVE_MAIN_PARKED_RELEASE);
+        stop <= BANK_LIVE_MAIN_REPORT_RETURN);
     run(heads, observed != 0, (bank_stop_t)stop);
     return 0;
 }

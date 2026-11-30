@@ -974,33 +974,41 @@ original_entry_contexts(wl_evaluation_control_source_bank_t *bank)
 {
     wl_evaluation_control_source_context_t context;
     CHECK(!wl_evaluation_control_source_observation_open(bank, &context)
-        && wl_evaluation_control_source_observation_adopt_original_entry(
+        && wl_evaluation_control_source_observation_adopt_unpaid(
             &context) == EBUSY
         && context.identity == &context
         && !wl_evaluation_control_source_observation_end(&context));
     CHECK(!wl_evaluation_control_source_metadata_enter_issued(bank, &context)
-        && !wl_evaluation_control_source_observation_adopt_original_entry(
+        && !wl_evaluation_control_source_observation_adopt_unpaid(
             &context));
     wl_evaluation_control_source_context_t copied = context;
-    CHECK(wl_evaluation_control_source_observation_original_entry(&copied,
-        false, false) == EINVAL
+    ready_validation_contexts(&context, &copied);
+    ready_proof_test_t proof = {.owned = &context, .other = &copied};
+    CHECK(wl_evaluation_control_source_observation_ready_prove(&context,
+        ready_proof_test_run, ready_proof_test_deliver, &proof) == EINVAL
+        && !proof.deliveries && context.identity == &context);
+    CHECK(wl_evaluation_control_source_observation_unpaid(&copied,
+        false, WL_EVALUATION_CONTROL_SOURCE_UNPAID_PROGRESS) == EINVAL
         && wl_evaluation_control_source_observation_ready_cut(&context,
         WL_EVALUATION_CONTROL_SOURCE_READY_SETUP) == EINVAL
         && wl_evaluation_control_source_observation_end(&context) == EINVAL
         && context.identity == &context
-        && !wl_evaluation_control_source_observation_original_entry(&context,
-        true, false) && !context.identity);
+        && !wl_evaluation_control_source_observation_unpaid(&context,
+        true,
+        WL_EVALUATION_CONTROL_SOURCE_UNPAID_PROGRESS) && !context.identity);
     wl_evaluation_control_report_t report;
     CHECK(!wl_evaluation_control_test_source_early_report(bank,
         WL_EVALUATION_CONTROL_SOURCE_OPERATION, &report)
         && !report.consumed && !report.result);
     CHECK(!wl_evaluation_control_source_metadata_enter_issued(bank, &context)
-        && !wl_evaluation_control_source_observation_adopt_original_entry(
+        && !wl_evaluation_control_source_observation_adopt_unpaid(
             &context));
     wl_evaluation_control_test_source_observation_cancel_at =
         WL_EVALUATION_CONTROL_TEST_SOURCE_ORIGINAL_ENTRY_DISPATCH;
-    CHECK(wl_evaluation_control_source_observation_original_entry(&context,
-        false, true) == WL_EVALUATION_CONTROL_CANCELLED
+    CHECK(wl_evaluation_control_source_observation_unpaid(&context,
+        false,
+        WL_EVALUATION_CONTROL_SOURCE_UNPAID_ORIGINAL_DISPATCH) ==
+        WL_EVALUATION_CONTROL_CANCELLED
         && !context.identity
         && !wl_evaluation_control_test_source_observation_cancel_at
         && !wl_evaluation_control_test_source_early_report(bank,

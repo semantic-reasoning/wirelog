@@ -4702,14 +4702,15 @@ wl_columnar_relation_scalar_retirement_init_begin(
     return wl_columnar_relation_scalar_init_leave(i, 0);
 }
 
-int
-wl_columnar_relation_scalar_retirement_init_step(
+static int
+wl_columnar_relation_scalar_retirement_init_step_mode(
     wl_columnar_relation_scalar_retirement_initializer_t *i, const void *parent,
     wl_columnar_relation_scalar_retirement_t *s, col_rel_t *relation,
-    wl_evaluation_control_t *control, uint64_t id, bool *done)
+    wl_evaluation_control_t *control, uint64_t id, bool *done, bool observed)
 {
     int rc = wl_columnar_relation_scalar_init_enter(i, parent);
     if (rc) return rc;
+    if (observed) (void)wl_evaluation_control_charge_attempt(control, id, 0);
     if (!done || !control || !id || i->retirement != s ||
         i->relation != relation
         || wl_columnar_relation_scalar_init_overlap(i, sizeof(*i), done,
@@ -4723,6 +4724,7 @@ wl_columnar_relation_scalar_retirement_init_step(
         return wl_columnar_relation_scalar_init_leave(i, EBUSY);
     *done = false;
     bool zero = i->phase == WL_COLUMNAR_RELATION_SCALAR_INIT_ZERO;
+    if (observed) (void)wl_evaluation_control_charge_attempt(control, id, 0);
     WL_COLUMNAR_RELATION_SCALAR_INIT_HOOK(i, control, zero ? 2 : 3);
     rc = wl_evaluation_control_charge_attempt(control, id, zero ? 256 : 192);
     if (rc) return wl_columnar_relation_scalar_init_leave(i, rc);
@@ -4758,6 +4760,26 @@ wl_columnar_relation_scalar_retirement_init_step(
 #endif
     rc = wl_evaluation_control_charge_attempt(control, id, 0);
     return wl_columnar_relation_scalar_init_leave(i, rc);
+}
+
+int
+wl_columnar_relation_scalar_retirement_init_step(
+    wl_columnar_relation_scalar_retirement_initializer_t *i, const void *parent,
+    wl_columnar_relation_scalar_retirement_t *s, col_rel_t *relation,
+    wl_evaluation_control_t *control, uint64_t id, bool *done)
+{
+    return wl_columnar_relation_scalar_retirement_init_step_mode(i, parent, s,
+               relation, control, id, done, false);
+}
+
+int
+wl_columnar_relation_scalar_retirement_init_step_observed(
+    wl_columnar_relation_scalar_retirement_initializer_t *i, const void *parent,
+    wl_columnar_relation_scalar_retirement_t *s, col_rel_t *relation,
+    wl_evaluation_control_t *control, uint64_t id, bool *done)
+{
+    return wl_columnar_relation_scalar_retirement_init_step_mode(i, parent, s,
+               relation, control, id, done, true);
 }
 
 int

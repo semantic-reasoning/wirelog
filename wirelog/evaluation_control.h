@@ -507,10 +507,21 @@ int wl_evaluation_control_source_metadata_observe_bind_dispatch(
  * with the caller. */
 int wl_evaluation_control_source_observation_adopt_issued(
     wl_evaluation_control_source_context_t *);
-int wl_evaluation_control_source_observation_adopt_original_entry(
+/* Only zero-paid observation authority; no Original or Native permission. */
+int wl_evaluation_control_source_observation_adopt_unpaid(
     wl_evaluation_control_source_context_t *);
-int wl_evaluation_control_source_observation_original_entry(
-    wl_evaluation_control_source_context_t *, bool finish, bool dispatch);
+typedef enum {
+    WL_EVALUATION_CONTROL_SOURCE_UNPAID_PROGRESS,
+    WL_EVALUATION_CONTROL_SOURCE_UNPAID_ORIGINAL_DISPATCH,
+    WL_EVALUATION_CONTROL_SOURCE_UNPAID_MAIN_DISPATCH,
+    WL_EVALUATION_CONTROL_SOURCE_UNPAID_NATIVE_SEAL,
+} wl_evaluation_control_source_unpaid_cut_t;
+int wl_evaluation_control_source_observation_unpaid(
+    wl_evaluation_control_source_context_t *, bool finish,
+    wl_evaluation_control_source_unpaid_cut_t);
+int wl_evaluation_control_source_observation_repark_unpaid(
+    wl_evaluation_control_source_context_t *,
+    wl_evaluation_control_source_context_t *parked);
 typedef enum {
     WL_EVALUATION_CONTROL_SOURCE_READY_SETUP,
     WL_EVALUATION_CONTROL_SOURCE_READY_DISPATCH,
@@ -571,10 +582,11 @@ typedef enum {
     WL_EVALUATION_CONTROL_SOURCE_READY_VALIDATION_DEFER_SLOTS,
     WL_EVALUATION_CONTROL_SOURCE_READY_VALIDATION_COMPLETION_FIRST,
     WL_EVALUATION_CONTROL_SOURCE_READY_VALIDATION_COMPLETION_SECOND,
+    WL_EVALUATION_CONTROL_SOURCE_READY_VALIDATION_UNLABELED,
 } wl_evaluation_control_source_ready_validation_stage_t;
 typedef int (*wl_evaluation_control_source_ready_validate_fn)(
     wl_evaluation_control_source_context_t *, void *);
-/* Check a read-only receiver under its adopted BANK. The context stays
+/* Check a read-only receiver under its adopted or unpaid BANK. The context stays
  * active after validation unless the actual controller stops. */
 int wl_evaluation_control_source_observation_ready_validate(
     wl_evaluation_control_source_context_t *,
@@ -937,6 +949,9 @@ enum {
     WL_EVALUATION_CONTROL_TEST_SOURCE_AFTER_ISSUED_HANDOFF,
     WL_EVALUATION_CONTROL_TEST_SOURCE_BIND_DISPATCH,
     WL_EVALUATION_CONTROL_TEST_SOURCE_ORIGINAL_ENTRY_DISPATCH,
+    WL_EVALUATION_CONTROL_TEST_SOURCE_MAIN_REBEGIN_DISPATCH,
+    WL_EVALUATION_CONTROL_TEST_SOURCE_MAIN_REBEGIN_NATIVE_OPEN,
+    WL_EVALUATION_CONTROL_TEST_SOURCE_MAIN_REBEGIN_FINAL,
 };
 extern unsigned wl_evaluation_control_test_source_metadata_cancel_at;
 /* Separate producer:1 first0,2 before10,3 after10,4 poll,5 final0. */
@@ -1095,6 +1110,17 @@ wl_evaluation_control_attempt_begin_result_t
 wl_evaluation_control_private_financier_rebegin(wl_evaluation_control_t *,
     const void *owner, uint64_t allocation_identity, uint64_t completed_id,
     uint64_t positive_limit);
+wl_evaluation_control_attempt_begin_result_t
+wl_evaluation_control_private_financier_rebegin_observed(
+    wl_evaluation_control_t *,
+    const void *owner, uint64_t allocation_identity, uint64_t completed_id,
+    uint64_t positive_limit);
+/* Finish the exact unpaid Source lane before acquiring the Native mutex. */
+wl_evaluation_control_attempt_begin_result_t
+wl_evaluation_control_private_financier_rebegin_from_unpaid(
+    wl_evaluation_control_t *, const void *owner, uint64_t allocation_identity,
+    uint64_t completed_id, uint64_t positive_limit,
+    wl_evaluation_control_source_context_t *, int *source_status);
 
 /* Read-only financial proof of an actual inactive positive NORMAL generation
  * and its exact creation+attachment pair. Host independently owns the live
