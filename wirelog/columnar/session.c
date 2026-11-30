@@ -22647,12 +22647,16 @@ wl_columnar_session_metadata_take_observed(
     rc = wl_columnar_session_metadata_presentation_auth(r, step,
             COL_SESSION(r->session), &bit);
     if (rc) return rc;
+    rc = wl_session_source_ready_proof_cut(r);
+    if (rc) return rc;
     if (!(step->metadata_presentation_mask & bit) || !r->result->ready
         || r->result->scheduled || !r->result->semantic_valid
         || r->session->source_financial_head != &step->metadata_offer
         || step->metadata_offer.result_recipe != r) return EINVAL;
     prepared->presentation_mask = step->metadata_presentation_mask & ~bit;
     prepared->ack_presentation = wl_columnar_session_metadata_ack_publish;
+    rc = wl_session_source_ready_proof_cut(r);
+    if (rc) return rc;
     wl_columnar_session_observed_origin_t *origin = &step->observed_origin;
     const wl_columnar_session_financier_t *funding = &origin->terminal_funding;
     const wl_columnar_session_completed_owner_t *owner = &step->completed_owner;
@@ -22679,6 +22683,33 @@ wl_columnar_session_metadata_take_observed(
             && funding->phase == WL_COLUMNAR_SESSION_FINANCE_CLOSE_OBSERVED));
         if (prepared->continue_after_ack && finished && funding->control
             && funding->id && !funding->report_valid)
+            prepared->next_issued_phase = funding->phase;
+    } else if (r == &funding->recipe
+        && wl_columnar_session_main_selected(step)) {
+        const wl_columnar_session_main_action_t *main = &step->main_action;
+        rc = wl_session_source_ready_proof_cut(r);
+        if (rc) return rc;
+        const wl_session_source_metadata_result_t *result = r->result;
+        const wl_columnar_session_retirement_progress_t *progress =
+            main->target;
+        prepared->continue_after_ack = main->recipient ==
+            WL_COLUMNAR_SESSION_MAIN_SCALAR && progress
+            && (progress->role == 2 || progress->role == 3)
+            && !main->begin_failure && !main->executing
+            && main->phase == WL_COLUMNAR_SESSION_MAIN_REPORT
+            && !wl_columnar_session_close_live(step)
+            && step->operation_active &&
+            main->operation_id == step->operation_id
+            && wl_evaluation_control_active_attempt_id(main->original)
+            == main->operation_id
+            && origin->terminal_busy && funding->retained && funding->control
+            && funding->id && !funding->report_valid
+            && !result->financial_result && !result->preparation_protocol
+            && result->outcome.action_called && !result->outcome.action_result
+            && result->before_phase == WL_COLUMNAR_SESSION_FINANCE_CLOSE_FINISH
+            && funding->phase == WL_COLUMNAR_SESSION_FINANCE_CLOSE_REPORT;
+        prepared->live_main_after_ack = prepared->continue_after_ack;
+        if (prepared->live_main_after_ack)
             prepared->next_issued_phase = funding->phase;
     }
     return 0;
@@ -23893,6 +23924,8 @@ wl_columnar_session_main_dispatch(wl_col_session_t *sess,
             j->begin_failure ? WL_EVALUATION_CONTROL_WORK_LIMIT : EBUSY);
     }
     o->terminal_busy = false;
+    (void)wl_session_source_ready_after_delivery(&sess->base,
+        WL_EVALUATION_CONTROL_SOURCE_READY_MAIN_RETURN);
     return rc && rc != EAGAIN ? rc : j->begin_failure ?
            WL_EVALUATION_CONTROL_WORK_LIMIT : EAGAIN;
 }
@@ -32446,12 +32479,18 @@ col_session_step_invocation(wl_session_t *session)
             WL_EVALUATION_CONTROL_SOURCE_READY_BACKEND_BODY);
     if (ready_observed) return ready_observed;
     int rc = col_session_step_body(session);
+    (void)wl_session_source_ready_after_delivery(session,
+        WL_EVALUATION_CONTROL_SOURCE_READY_SETUP);
     (void)wl_columnar_session_step_source_checkpoint(sess);
     /* Follow the attempt this call ran, so a later call of the same attempt
      * is never mistaken for a new one. */
     if (sess->controlled_step && sess->controlled_step->operation_id)
         sess->controlled_denial_attempt = sess->controlled_step->operation_id;
-    if (rc == EAGAIN) return rc;
+    if (rc == EAGAIN) {
+        wl_session_source_ready_live_main_progress(session,
+            WL_EVALUATION_CONTROL_SOURCE_READY_SETUP);
+        return rc;
+    }
     rc = col_session_note_budget_outcome(sess, rc,
             sess->controlled_denial_baseline);
     if (!col_controlled_step_debt(sess)) {
@@ -32564,6 +32603,8 @@ col_session_controlled_step_state(const wl_session_t *session)
             return WL_CONTROLLED_STEP_SNAPSHOT_RETRYABLE;
         return WL_CONTROLLED_STEP_NATIVE_ERROR_CLEANUP_PENDING;
     }
+    wl_session_source_ready_live_main_progress(session,
+        WL_EVALUATION_CONTROL_SOURCE_READY_SETUP);
     if (step && step->prepared_parent.identity == &step->prepared_parent
         && (step->prepared_parent.action_frame
         || step->prepared_parent.action_pending
@@ -32802,6 +32843,8 @@ wl_columnar_session_controlled_step_observe(const wl_session_t *session,
         && wl_columnar_session_observed_origin_current(sess, step)
         && step->observed_origin.transaction == step->transaction)
         return WL_CONTROLLED_STEP_NATIVE_ERROR_CLEANUP_PENDING;
+    wl_session_source_ready_live_main_progress(session,
+        WL_EVALUATION_CONTROL_SOURCE_READY_SETUP);
     if (step && kind == WL_BACKEND_CONTROLLED_COMPLETION_STEP && dispatched
         && step->transaction_initialized && step->transaction
         && step->transaction->seed_selected && step->transaction->committed
@@ -32822,6 +32865,8 @@ wl_columnar_session_controlled_step_observe(const wl_session_t *session,
                 return WL_CONTROLLED_STEP_NATIVE_ERROR_CLEANUP_PENDING;
         }
     }
+    wl_session_source_ready_live_main_progress(session,
+        WL_EVALUATION_CONTROL_SOURCE_READY_SETUP);
     wl_controlled_step_state_t state =
         col_session_controlled_step_state(session);
     if (kind != WL_BACKEND_CONTROLLED_COMPLETION_STEP || !dispatched ||
@@ -34795,6 +34840,8 @@ col_session_controlled_step_observe(const wl_session_t *session,
         *selected_out = sess->controlled_step_reset.completion;
         return WL_BACKEND_CONTROLLED_OBSERVATION_COMPLETION_READY;
     }
+    wl_session_source_ready_live_main_progress(session,
+        WL_EVALUATION_CONTROL_SOURCE_READY_SETUP);
     return wl_columnar_session_controlled_step_observe(session, kind,
                dispatched, selected_out);
 }

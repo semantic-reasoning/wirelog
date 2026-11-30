@@ -170,6 +170,8 @@ typedef struct wl_session_source_scope {
         WL_SESSION_READY_REFUSAL_BEFORE_BACKEND_WORK,
         WL_SESSION_READY_DELIVERED,
     } observation_state;
+    /* Initialized only when observation_state becomes DELIVERED. */
+    bool delivered_live_main;
     unsigned delivered_issue_phase; /* Set before DELIVERED is published. */
     bool observation_open;
     int observation_stop;
@@ -478,6 +480,7 @@ wl_session_source_step_metadata_ready_proof(void *opaque)
     const wl_session_source_metadata_recipe_t *recipe =
         prepared->presentation_recipe;
     prepared->continue_after_ack = false;
+    prepared->live_main_after_ack = false;
     prepared->next_issued_phase = 0;
     int rc = recipe->resolve(recipe, WL_SESSION_SOURCE_METADATA_TAKE_OBSERVED,
             prepared);
@@ -575,6 +578,7 @@ wl_session_source_step_metadata_take_recipe(wl_session_t *session,
             if (rc ||
                 !take.prepared.continue_after_ack) wl_session_gate_fatal();
             scope->delivered_issue_phase = take.prepared.next_issued_phase;
+            scope->delivered_live_main = take.prepared.live_main_after_ack;
             scope->observation_state = WL_SESSION_READY_DELIVERED;
             (void)wl_session_source_ready_cut(scope,
                 WL_EVALUATION_CONTROL_SOURCE_READY_AFTER_TAKE);
@@ -3524,6 +3528,34 @@ wl_session_source_step_metadata_execute_bind(wl_session_source_scope_t *scope)
     return wl_session_source_metadata_admission_end(scope, rc);
 }
 
+void
+wl_session_source_ready_live_main_progress(const wl_session_t *session,
+    wl_evaluation_control_source_ready_cut_t cut)
+{
+    wl_session_source_scope_t *scope = wl_session_source_scope;
+    if (!scope || scope->session != session
+        || scope->observation_state != WL_SESSION_READY_DELIVERED
+        || !scope->delivered_live_main || !scope->observation_open) return;
+    (void)wl_session_source_ready_cut(scope, cut);
+}
+
+static int
+wl_session_source_ready_live_main_end(wl_session_source_scope_t *scope, int rc)
+{
+    if (scope->observation_open)
+        (void)wl_session_source_ready_cut(scope,
+            WL_EVALUATION_CONTROL_SOURCE_READY_SETUP);
+    wl_session_admission_t *admission = scope->admission;
+    if (wl_session_admission_lock(admission)
+        || admission->active_operations != 1
+        || admission->completed_owner.selected) wl_session_gate_fatal();
+    if (scope->observation_open)
+        wl_session_source_finish_delivered(scope->session, scope);
+    wl_session_source_scope = scope->previous;
+    wl_session_source_metadata_admission_release_locked(admission);
+    return rc;
+}
+
 static int
 wl_session_source_step_metadata_execute_recipe(
     wl_session_source_scope_t *scope, int pending_result)
@@ -4656,6 +4688,7 @@ wl_session_step(wl_session_t *session)
     }
     const bool delivered = controlled &&
         scope.observation_state == WL_SESSION_READY_DELIVERED;
+    const bool live_main = delivered && scope.delivered_live_main;
     if (controlled && !session->source_c1_admission && scope.observation_open) {
         if (delivered)
             (void)wl_session_source_ready_cut(&scope,
@@ -4690,6 +4723,14 @@ wl_session_step(wl_session_t *session)
             int observed = session->backend->session_controlled_step_observe(
                 session, WL_BACKEND_CONTROLLED_COMPLETION_STEP, dispatched,
                 &completion);
+            if (live_main) {
+                if ((observed != WL_CONTROLLED_STEP_PENDING && observed !=
+                    WL_CONTROLLED_STEP_NATIVE_ERROR_CLEANUP_PENDING)
+                    || rc != EAGAIN
+                    || !wl_evaluation_control_active_attempt_id(
+                        session->evaluation_control)) wl_session_gate_fatal();
+                return wl_session_source_ready_live_main_end(&scope, rc);
+            }
             if (delivered && observed !=
                 WL_BACKEND_CONTROLLED_OBSERVATION_COMPLETED_OWNER_PENDING)
                 wl_session_gate_fatal();
