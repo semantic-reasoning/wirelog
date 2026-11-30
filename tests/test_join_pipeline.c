@@ -3423,6 +3423,201 @@ a3_stage(wl_plan_op_t *op, wl_plan_op_type_t type, const char *right,
     op->key_count = 1;
 }
 
+static unsigned pipeline_filter_calls;
+static bool fail_filter_allocation;
+extern void wl_columnar_relation_test_fail_next_metadata_alloc(void);
+
+static void
+pipeline_pressure_filter(eval_stack_t *stack, eval_entry_t *entry)
+{
+    (void)stack;
+    (void)entry;
+    ++pipeline_filter_calls;
+    if (fail_filter_allocation) {
+        fail_filter_allocation = false;
+        wl_columnar_relation_test_fail_next_metadata_alloc();
+    }
+}
+
+static void
+test_pipeline_output_pressure(void)
+{
+    const char *const names[] = {"k", "v"};
+    const int64_t row[] = {0, 10};
+    const uint64_t budget = 1u << 20;
+    wl_columnar_memory_governor_ref_t *g = a1_governor(budget);
+    wl_col_session_t *sess = a1_fanout_session(NULL, 64);
+    col_rel_t *left = pipeline_relation("left", names, 2, row, 1);
+    sel_plan_t p;
+    sel_plan_init(&p, WL_DELTA_FORCE_FULL);
+    p.plan.op_count = 2;
+    eval_stack_t stack;
+    eval_stack_init(&stack);
+    CHECK(g && sess && left, "pressure fixture");
+    if (!g || !sess || !left) goto done;
+    CHECK(!col_rel_attach_memory_governor(left, g) && !eval_stack_push(&stack,
+        left, false), "attach and borrow");
+    uint64_t baseline = a1_reserved(g);
+    wl_columnar_filter_test_before_filter_dispose = pipeline_pressure_filter;
+    bool denied_during_stream = false;
+    for (uint64_t allowance = 2048; allowance <= 65536 && !denied_during_stream;
+        allowance += 1024) {
+        wl_columnar_memory_reservation_t peer;
+        wl_columnar_memory_reservation_init(&peer);
+        uint64_t bytes = budget-baseline-allowance;
+        CHECK(wl_columnar_memory_reserve_checked(
+                wl_columnar_memory_governor_ref_get(g), bytes,
+                &peer) == WL_COLUMNAR_MEMORY_ADMISSION_OK, "hold peer");
+        uint32_t next = 0;
+        pipeline_filter_calls = 0;
+        int rc = wl_columnar_join_pipeline_try_eval(&p.plan, 0, &stack, sess,
+                &next, NULL);
+        CHECK(rc == ENOSPC && sess->memory_budget_denied && next == 0
+            && stack.top == 1 && stack.items[0].rel == left,
+            "denial restores exact left");
+        CHECK(a1_reserved(g) == baseline+bytes,
+            "peer remains live after full cleanup");
+        CHECK(wl_columnar_memory_rollback(&peer), "release peer");
+        if (rc != ENOSPC) goto done;
+        denied_during_stream = pipeline_filter_calls > 1;
+    }
+    CHECK(denied_during_stream, "deny after a completed batch");
+    sess->memory_budget_denied = false;
+    fail_filter_allocation = true;
+    int rc = wl_columnar_join_pipeline_try_eval(&p.plan, 0, &stack, sess, NULL,
+            NULL);
+    CHECK(rc == ENOMEM && !fail_filter_allocation && !sess->memory_budget_denied
+        && stack.top == 1 && stack.items[0].rel == left &&
+        a1_reserved(g) == baseline,
+        "physical failure retains input and refunds before retry");
+    rc = wl_columnar_join_pipeline_try_eval(&p.plan, 0, &stack, sess, NULL,
+            NULL);
+    CHECK(rc == 1 && stack.top == 1 && stack.items[0].rel->nrows == A1_FANOUT,
+        "same-input retry");
+    if (rc == 1) {
+        bool seen[A1_FANOUT] = {false};
+        col_rel_t *out = stack.items[0].rel;
+        for (uint32_t i = 0; i < out->nrows; ++i) {
+            int64_t value = col_rel_get(out, i, 3);
+            CHECK(value >= 0 && value < A1_FANOUT && !seen[value]
+                && col_rel_get(out, i, 0) == 0 && col_rel_get(out, i, 1) == 10
+                && col_rel_get(out, i, 2) == 0, "retry fanout pairs");
+            if (value >= 0 && value < A1_FANOUT)seen[value] = true;
+        }
+    }
+done:
+    wl_columnar_filter_test_before_filter_dispose = NULL;
+    fail_filter_allocation = false;
+    (void)eval_stack_drain(&stack);
+    col_rel_destroy(left);
+    a1_fanout_session_destroy(sess);
+    if (g)CHECK(!a1_reserved(g), "all pipeline pressure credit refunded");
+    wl_columnar_memory_governor_ref_release(g);
+}
+
+enum pipeline_tail_case { FILTER_TAIL, MAP_TAIL, PROBE_TAIL, PROBE_MAP_TAIL,
+                          TWO_PROBES, MISSING_PROBE };
+enum pipeline_budget_case { SESSION_BUDGET, LEFT_BUDGET, RIGHT_BUDGET,
+                            PROBE_BUDGET };
+
+static void
+test_pipeline_output_governor(enum pipeline_tail_case tail,
+    enum pipeline_budget_case owner)
+{
+    const char *const names[] = {"k", "v"};
+    const int64_t values[] = {0, 10, 1, 20};
+    wl_col_session_t *sess = a3_session(true);
+    col_rel_t *left = pipeline_relation("left", names, 2, values, 2);
+    wl_columnar_memory_governor_ref_t *g = a1_governor(1u << 24);
+    wl_columnar_memory_governor_ref_t *other = a1_governor(1u << 24);
+    sel_plan_t p;
+    sel_plan_init(&p, WL_DELTA_FORCE_FULL);
+    if (tail == FILTER_TAIL) p.plan.op_count = 2;
+    if (tail >= PROBE_TAIL) {
+        a3_stage(&p.ops[1], WL_PLAN_OP_SEMIJOIN, "S", a3_col3);
+        if (tail == PROBE_TAIL) p.plan.op_count = 2;
+    }
+    if (tail == TWO_PROBES) a3_stage(&p.ops[2], WL_PLAN_OP_ANTIJOIN, "N",
+            a3_col3);
+    if (tail == MISSING_PROBE) {
+        sel_plan_init(&p, WL_DELTA_FORCE_FULL);
+        a3_stage(&p.ops[2], WL_PLAN_OP_SEMIJOIN, "missing", a3_col3);
+    }
+    CHECK(sess && left && g && other, "pipeline governor fixture");
+    if (!sess || !left || !g || !other) goto done;
+    col_rel_t *src = owner == LEFT_BUDGET ? left : session_find_rel(sess,
+            owner == RIGHT_BUDGET ? "right" : "S");
+    if (owner == SESSION_BUDGET) sess->memory_governor = g;
+    else CHECK(!col_rel_attach_memory_governor(src, g), "attach input budget");
+    if (owner == SESSION_BUDGET || owner == LEFT_BUDGET)
+        CHECK(!col_rel_attach_memory_governor(session_find_rel(sess, "right"),
+            other),
+            "lower priority right budget");
+    if (owner < PROBE_BUDGET)
+        CHECK(!col_rel_attach_memory_governor(session_find_rel(sess, "S"),
+            other),
+            "lower priority or unused stage budget");
+    sess->join_batch_bytes = 32;
+    eval_stack_t stack;
+    eval_stack_init(&stack);
+    CHECK(!eval_stack_push(&stack, left, false), "borrow left");
+    uint32_t next = 0;
+    if (owner == PROBE_BUDGET && tail == PROBE_MAP_TAIL) {
+        wl_columnar_memory_reservation_t peer;
+        wl_columnar_memory_reservation_init(&peer);
+        uint64_t base = a1_reserved(g), bytes = (1u << 24) - base - 1;
+        CHECK(wl_columnar_memory_reserve_checked(
+                wl_columnar_memory_governor_ref_get(g),
+                bytes, &peer) == WL_COLUMNAR_MEMORY_ADMISSION_OK,
+            "hold later probe budget");
+        int denied = wl_columnar_join_pipeline_try_eval(&p.plan, 0, &stack,
+                sess, &next, NULL);
+        CHECK(denied == ENOSPC && sess->memory_budget_denied && !next &&
+            stack.top == 1 && stack.items[0].rel == left &&
+            a1_reserved(g) == base + bytes,
+            "later probe denial restores input with peer held");
+        CHECK(wl_columnar_memory_rollback(&peer), "restore later probe budget");
+    }
+    int rc = wl_columnar_join_pipeline_try_eval(&p.plan, 0, &stack, sess, &next,
+            NULL);
+    CHECK(rc == 1 && next == (tail == MISSING_PROBE ? 1u : p.plan.op_count-1) &&
+        stack.top == 1, "actual pipeline completion");
+    if (rc == 1 && next) {
+        col_rel_t *out = stack.items[0].rel;
+        CHECK(out->memory_governor == g && out->retained_reserved_bytes,
+            "published pipeline output uses operand budget");
+        bool map = tail == MAP_TAIL || tail == PROBE_MAP_TAIL;
+        bool probe = tail >= PROBE_TAIL && tail != MISSING_PROBE;
+        CHECK(out->nrows == (tail == TWO_PROBES ? 1u : probe ? 2u : 4u) &&
+            out->ncols == (map ? 2u : 4u) && !out->timestamps,
+            "pipeline output shape");
+        unsigned seen = 0;
+        for (uint32_t i = 0; i < out->nrows; ++i) {
+            int64_t v = col_rel_get(out, i, map ? 0 : 1),
+                r = col_rel_get(out, i, map ? 1 : 3);
+            unsigned bit = r == 100 ? 1u : r == 101 ? 2u : r == 200 ? 4u : r ==
+                201 ? 8u : 0;
+            CHECK(bit && !(seen & bit) && v == (r < 200 ? 10 : 20),
+                "each qualified pair once");
+            if (!map) CHECK(col_rel_get(out, i,
+                    0) == (v == 20) && col_rel_get(out, i, 2) == (v == 20),
+                    "both keys");
+            seen |= bit;
+        }
+        CHECK(seen == (tail == TWO_PROBES ? 4u : probe ? 6u : 15u),
+            "complete filtered or projected rows");
+    }
+    CHECK(!eval_stack_drain(&stack), "release result");
+done:
+    if (sess) sess->memory_governor = NULL;
+    col_rel_destroy(left);
+    pipeline_session_destroy(sess);
+    if (g) CHECK(!a1_reserved(g), "complete credit refund");
+    if (other) CHECK(!a1_reserved(other), "second governor refund");
+    wl_columnar_memory_governor_ref_release(other);
+    wl_columnar_memory_governor_ref_release(g);
+}
+
 static uint8_t a3_true[] = { WL_PLAN_EXPR_BOOL, 1 };
 
 static void
@@ -5154,6 +5349,12 @@ main(void)
     test_tail_grammar_preflight();
     test_filter_only_tail_matches_oracle();
     test_map_ends_the_tail_before_a_filter();
+    for (unsigned tail = 0; tail <= MISSING_PROBE; ++tail)
+        for (unsigned owner = 0;
+            owner <= (tail >= PROBE_TAIL &&
+            tail != MISSING_PROBE ? PROBE_BUDGET : RIGHT_BUDGET); ++owner)
+            test_pipeline_output_governor(tail, owner);
+    test_pipeline_output_pressure();
     test_filter_tail_output_parity();
     test_map_tail_output_parity();
     test_filter_tail_budget_sweep();

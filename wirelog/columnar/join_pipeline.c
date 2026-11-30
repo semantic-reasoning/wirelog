@@ -639,6 +639,30 @@ wl_columnar_join_pipeline_successor(const wl_plan_relation_t *plan,
     return WL_COLUMNAR_JOIN_SUCCESSOR_RELATION_SINK;
 }
 
+/* Construct pipeline relations under the same governor as the sequential
+ * operator output, including zero-row templates passed to later probes. */
+static int
+pipeline_new_auto(const char *name, uint32_t width,
+    wl_columnar_memory_governor_ref_t *governor, col_rel_t **out)
+{
+    if (governor)
+        return wl_columnar_relation_new_auto_governed(name, width,
+                   COL_REL_INIT_CAP, false, governor, out);
+    *out = col_rel_new_auto(name, width);
+    return *out ? 0 : ENOMEM;
+}
+
+static int
+pipeline_join_shape(const char *name, wl_col_session_t *sess,
+    const col_rel_t *left, const col_rel_t *right, const wl_plan_op_t *join,
+    col_rel_t **out)
+{
+    int rc = pipeline_new_auto(name, col_join_output_width(left, right, join),
+            wl_columnar_join_output_governor(sess, left, right), out);
+    if (!rc) rc = col_join_set_output_types(*out, left, right, join);
+    return wl_columnar_join_budget_denial(sess, *out, rc);
+}
+
 /* Walk the statically consumable tail and set up its probe stages.  A
  * stage whose right relation is missing, or whose keys do not resolve in
  * range with compatible types against the stage input, ends the tail
@@ -670,9 +694,8 @@ pipeline_setup_stages(const wl_plan_relation_t *plan, uint32_t join_index,
     stages = (wl_join_pipeline_stage_t *)calloc(count, sizeof(*stages));
     if (!stages)
         return ENOMEM;
-    tpl = col_rel_new_auto("$join_pipeline_shape",
-            col_join_output_width(left, right, join));
-    rc = tpl ? col_join_set_output_types(tpl, left, right, join) : ENOMEM;
+    rc = pipeline_join_shape("$join_pipeline_shape", sess, left, right, join,
+            &tpl);
     if (rc != 0) {
         col_rel_destroy(tpl);
         free(stages);
@@ -973,42 +996,33 @@ wl_columnar_join_pipeline_try_eval(const wl_plan_relation_t *plan,
      * has the column types col_op_map() gives the tail's input, resolved
      * without evaluating an expression; a FILTER's is its input's, which
      * is the JOIN output's for a FILTER-only tail. */
+    const col_rel_t *left = stack->items[stack->top - 1].rel;
+    wl_columnar_memory_governor_ref_t *governor = stage_template
+        ? stage_template->memory_governor
+        : wl_columnar_join_output_governor(sess, left, right);
     if (last->op == WL_PLAN_OP_MAP) {
-        /* The MAP's input is the last stage's schema, or the JOIN output's
-         * (the producer's batch schema) when no stage precedes it. */
         col_rel_t *shape = stage_template;
         col_rel_t *join_shape = NULL;
-        out = col_rel_new_auto("$join_pipeline", last->project_count);
-        rc = out ? 0 : ENOMEM;
-        if (rc == 0 && !shape) {
-            join_shape = col_rel_new_auto("$join_pipeline_shape",
-                    col_join_output_width(stack->items[stack->top - 1].rel,
-                    right, join));
-            rc = join_shape ? col_join_set_output_types(join_shape,
-                    stack->items[stack->top - 1].rel, right, join) : ENOMEM;
+        rc = pipeline_new_auto("$join_pipeline", last->project_count, governor,
+                &out);
+        if (!rc && !shape) {
+            rc = pipeline_join_shape("$join_pipeline_shape", sess, left, right,
+                    join, &join_shape);
             shape = join_shape;
         }
-        if (rc == 0) {
-            const col_rel_t *left_rel = stack->items[stack->top - 1].rel;
-            rc = col_op_map_output_types(last, shape, sess,
-                    sess->memory_governor ? sess->memory_governor
-                    : left_rel->memory_governor ? left_rel->memory_governor
-                    : right->memory_governor, out);
-        }
+        if (!rc) rc = col_op_map_output_types(last, shape, sess, governor, out);
         col_rel_destroy(join_shape);
     } else if (stage_template) {
-        /* The last stage's schema; new_like copies no timestamps. */
-        out = col_rel_new_like("$join_pipeline", stage_template);
-        rc = out ? 0 : ENOMEM;
+        rc =
+            wl_columnar_relation_new_like_governed_checked_mode(
+            "$join_pipeline",
+            stage_template, governor, false, &out);
     } else {
-        out = col_rel_new_auto("$join_pipeline",
-                col_join_output_width(stack->items[stack->top - 1].rel,
-                right, join));
-        rc = out ? col_join_set_output_types(out,
-                stack->items[stack->top - 1].rel, right, join) : ENOMEM;
+        rc = pipeline_join_shape("$join_pipeline", sess, left, right, join,
+                &out);
     }
+    rc = wl_columnar_join_budget_denial(sess, out, rc);
     col_rel_destroy(stage_template);
-    stage_template = NULL;
     if (rc != 0) {
         col_rel_destroy(out);
         wl_columnar_continuation_cancel(continuation);
@@ -1016,20 +1030,6 @@ wl_columnar_join_pipeline_try_eval(const wl_plan_relation_t *plan,
         pipeline_release_right_reader(&right_reader);
         pipeline_stages_release(stages, tail_end - join_index);
         return rc;
-    }
-    if (sess->memory_governor) {
-        rc = col_rel_attach_memory_governor(out, sess->memory_governor);
-        if (rc == 0)
-            rc = col_rel_reserve_capacity_admitted(out, out->capacity, NULL);
-        if (rc != 0) {
-            rc = wl_columnar_join_budget_denial(sess, out, rc);
-            col_rel_destroy(out);
-            wl_columnar_continuation_cancel(continuation);
-            wl_columnar_continuation_destroy(continuation);
-            pipeline_release_right_reader(&right_reader);
-            pipeline_stages_release(stages, tail_end - join_index);
-            return rc;
-        }
     }
 
     left_entry = eval_stack_pop(stack);
