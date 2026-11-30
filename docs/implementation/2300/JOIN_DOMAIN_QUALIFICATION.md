@@ -16,6 +16,42 @@ consuming/retirement tests `f7e234dc`. Use the reviewed PR HEAD/configuration
 for subsequent certificates; earlier green runs and experimental Native/Source
 snapshots are not current route certificates.
 
+## Bounded JOIN pipeline output and setup ownership
+
+On main `153f387f`, ten of fourteen consumed pipeline variants returned an
+output governed by the wrong owner. A separate one-key run returned all four
+expected rows, but the first reservation covered the 952-byte producer
+descriptor. Both key arrays had already been allocated without a reservation.
+
+The raw pipeline now constructs the joined shape under the session governor,
+then the LEFT or selected RHS governor in precedence order. Each consumed
+SEMIJOIN/ANTIJOIN derives its output governor from its own operands. FILTER and
+terminal MAP preserve that provenance even when the first governed operand is a
+later probe RHS. An unavailable probe ends the consumed prefix. The initial key
+pair, stage vector and each stage's key pair reserve their actual allocation
+sizes before allocation and release their reservations after their last use.
+
+`join_pipeline` checks the terminal owner, literal rows, multi-probe
+precedence, truncation, late denial with a live peer and same-input retry.
+On the one-key fixture the first reservation is now 8 bytes. An independent
+GCC link with `--wrap=malloc` returned NULL for the first key allocation.
+The JOIN returned ENOMEM, retained its original LEFT and restored the 2208-byte
+input baseline. Its retry produced the four expected rows.
+
+`evaluation_join_hosts_recovery` uses the compiled one-row-batch JOIN/FILTER
+route. It observes an empty filtered batch followed by a nonempty one, cancels
+after an ACK or exhausts work at producer completion, checks the unpublished
+head and retries with the peer reservation still held. The retry acknowledges
+64 input batches and publishes the 28 qualifying pairs. These checks cover
+the reached pipeline boundaries. Signed frontier composition, shared lifecycle
+and whole-path Native/Source/carry accounting remain open for #2371.
+
+A three-build strict-mode replay held a real peer while running a usable
+SEMIJOIN followed by REDUCE. With 4096 bytes left, the prior output-owner fix
+returned ENOTSUP. An intermediate stage-accounting change returned ENOSPC.
+Checking the known materializing successor before allocating execution storage
+restores ENOTSUP. A missing first probe can still decline the pipeline.
+
 ## Current ordinary/cache local completion in PR #2413
 
 The complete17-item [ordinary/cache inventory](ORDINARY_JOIN_CACHE_ACCEPTANCE.md)

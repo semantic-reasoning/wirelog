@@ -51,6 +51,13 @@ platform certificate follows. O04/F05/F05a and #2371/#2300 remain OPEN.
 
 The [observed EDB removal increment](JOIN_DOMAIN_QUALIFICATION.md#observed-edb-removal-and-typed-retractions) covers complete pending names, typed JOIN consumption, rollback and flat INLINE map disposal. Seed and retired input-rulehead names now use the full identifier. The containing F05 obligations remain open.
 
+The [bounded JOIN pipeline ownership checks](JOIN_DOMAIN_QUALIFICATION.md#bounded-join-pipeline-output-and-setup-ownership)
+qualify the raw path's final result, transient keys and stage storage under
+the effective operand budget. The compiled controlled host also demonstrates
+unpublished cancellation and work-limit recovery across empty and nonempty
+filtered batches under peer pressure. X.P and F05a retain their shared
+lifecycle, signed-frontier and whole-path accounting obligations.
+
 ## Scope and evaluating Roots
 
 The issue owns O04/O05/O06/O09 and F05/F05a. The X rows qualify accepted
