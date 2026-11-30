@@ -511,6 +511,17 @@ the new post-ACK boundaries on FINISH and check that the old receipt
 stays consumed and the next REPORT remains pending. The public
 completion capture and the following OPEN need separate bounds.
 
+The FINISH successor offer used to leave a performed lower of **264**
+between the financier and terminal return observations. The shared
+defer routine now separates its read-only eligibility checks from the
+descriptor stores. An already delivered FINISH observes at entry and
+holds its actual BANK through the slot proof. The descriptor publishes
+after release under the same Session reservation. A stop during the
+read-only proof settles the actual controller and completes the shared
+checks synchronously before the required publication. Tests stop at
+both boundaries and verify the same pending REPORT, consumed FINISH,
+and preserved completion pin.
+
 Dispatch observes the adopted generation at the invocation, relevant
 MAIN or terminal branch, and the matching receipt. The read-only TAKE
 proof holds the actual BANK and uses that same generation between

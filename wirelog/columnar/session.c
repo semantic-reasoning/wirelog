@@ -1532,21 +1532,23 @@ wl_columnar_session_presentation_publish(wl_col_session_t *sess,
         step->metadata_presentation_mask ? &step->metadata_offer : NULL;
 }
 
-/* Publish only for a future ordinary STEP. Immediate Snapshot/CLOSE keeps its
- * existing synchronous issuer. Outstanding receipts are consumed first. */
-static bool
-wl_columnar_session_metadata_defer(wl_col_session_t *sess,
+static int
+wl_columnar_session_metadata_defer_check(
+    wl_evaluation_control_source_context_t *context, wl_col_session_t *sess,
     wl_columnar_controlled_step_t *step,
-    const wl_session_source_metadata_recipe_t *recipe,
-    const wl_backend_financial_actor_t *actor, const bool *busy,
-    int pending, int foreign)
+    const wl_session_source_metadata_recipe_t *recipe)
 {
-    if (!wl_session_source_step_metadata_can_defer(&sess->base)) return false;
+    if (!wl_session_source_step_metadata_can_defer(&sess->base)) return EAGAIN;
     if (step->snapshot_owned || (step->snapshot_retry && !step->snapshot))
-        return false;
+        return EAGAIN;
     if (recipe->role == WL_SESSION_SOURCE_METADATA_OBSERVER
         && (!wl_columnar_session_metadata_origin_actor(&step->observed_origin)
         || !wl_columnar_session_retirement_native_equal(step))) abort();
+    if (context) {
+        int rc = wl_evaluation_control_source_observation_ready_validation_cut(
+            context, WL_EVALUATION_CONTROL_SOURCE_READY_VALIDATION_DEFER_SLOTS);
+        if (rc) return rc;
+    }
     if ((step->metadata_offer.recipe && step->metadata_offer.recipe != recipe)
         || step->constructor_error.metadata.ready
         || step->constructor_error.metadata.scheduled
@@ -1557,6 +1559,44 @@ wl_columnar_session_metadata_defer(wl_col_session_t *sess,
         || step->observed_origin.terminal_maintenance.metadata.ready
         || step->observed_origin.terminal_maintenance.metadata.scheduled)
         abort();
+    return 0;
+}
+
+typedef struct {
+    wl_col_session_t *session;
+    wl_columnar_controlled_step_t *step;
+    const wl_session_source_metadata_recipe_t *recipe;
+} wl_columnar_session_metadata_defer_validation_t;
+
+static int
+wl_columnar_session_metadata_defer_validate(
+    wl_evaluation_control_source_context_t *context, void *data)
+{
+    const wl_columnar_session_metadata_defer_validation_t *defer = data;
+    return wl_columnar_session_metadata_defer_check(context, defer->session,
+               defer->step, defer->recipe);
+}
+
+/* Publish only for a future ordinary STEP. Immediate Snapshot/CLOSE keeps its
+ * existing synchronous issuer. Outstanding receipts are consumed first. */
+static bool
+wl_columnar_session_metadata_defer(wl_col_session_t *sess,
+    wl_columnar_controlled_step_t *step,
+    const wl_session_source_metadata_recipe_t *recipe,
+    const wl_backend_financial_actor_t *actor, const bool *busy,
+    int pending, int foreign)
+{
+    if (wl_session_source_ready_after_delivery(&sess->base,
+        WL_EVALUATION_CONTROL_SOURCE_READY_DEFER_ENTRY)) {
+        wl_columnar_session_metadata_defer_validation_t defer = {
+            sess, step, recipe
+        };
+        int rc = wl_session_source_ready_validate(&sess->base,
+                wl_columnar_session_metadata_defer_validate, &defer);
+        if (rc && rc != EAGAIN) abort();
+        if (rc) return false;
+    } else if (wl_columnar_session_metadata_defer_check(NULL, sess, step,
+        recipe)) return false;
     step->metadata_offer.actor = actor; step->metadata_offer.busy = busy;
     step->metadata_offer.pending_result = pending;
     step->metadata_offer.foreign_result = foreign;

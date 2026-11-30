@@ -75,7 +75,8 @@ typedef enum { BANK_HEALTHY, BANK_BEFORE_CONSUME,
                BANK_TAKE_DISPOSE_TERMINAL,
                BANK_TAKE_FINANCIER_ENTRY, BANK_AFTER_TAKE_APPLY,
                BANK_AFTER_TAKE_FINANCIER, BANK_AFTER_TAKE_TERMINAL,
-               BANK_AFTER_TAKE_BACKEND } bank_stop_t;
+               BANK_AFTER_TAKE_BACKEND, BANK_AFTER_TAKE_DEFER_ENTRY,
+               BANK_AFTER_TAKE_DEFER_SLOTS } bank_stop_t;
 
 static bool
 stops_in_claim(bank_stop_t stop)
@@ -103,7 +104,7 @@ stops_before_completed_take(bank_stop_t stop)
 static bool
 stops_after_delivery(bank_stop_t stop)
 {
-    return stop >= BANK_AFTER_TAKE_APPLY && stop <= BANK_AFTER_TAKE_BACKEND;
+    return stop >= BANK_AFTER_TAKE_APPLY && stop <= BANK_AFTER_TAKE_DEFER_SLOTS;
 }
 
 static bool
@@ -543,6 +544,10 @@ take_cancel_point(bank_stop_t stop)
         return WL_EVALUATION_CONTROL_TEST_SOURCE_READY_TERMINAL_RETURN;
     case BANK_AFTER_TAKE_BACKEND:
         return WL_EVALUATION_CONTROL_TEST_SOURCE_READY_BACKEND_RETURN;
+    case BANK_AFTER_TAKE_DEFER_ENTRY:
+        return WL_EVALUATION_CONTROL_TEST_SOURCE_READY_DEFER_ENTRY;
+    case BANK_AFTER_TAKE_DEFER_SLOTS:
+        return WL_EVALUATION_CONTROL_TEST_SOURCE_READY_VALIDATION_DEFER_SLOTS;
     default:
         return 2 + (unsigned)stop - BANK_TAKE_BEFORE_CHARGE;
     }
@@ -958,7 +963,7 @@ main(int argc, char *argv[])
     unsigned observed = (unsigned)strtoul(argv[2], NULL, 10);
     unsigned stop = argc == 4 ? (unsigned)strtoul(argv[3], NULL, 10) : 0;
     CHECK((heads == 1 || heads == 2) && observed <= 1 &&
-        stop <= BANK_AFTER_TAKE_BACKEND);
+        stop <= BANK_AFTER_TAKE_DEFER_SLOTS);
     run(heads, observed != 0, (bank_stop_t)stop);
     return 0;
 }
