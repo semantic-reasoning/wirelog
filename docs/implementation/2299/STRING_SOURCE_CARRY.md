@@ -1,10 +1,17 @@
 # Source carry for ordinary unary STRING STEP (#2299)
 
-The one- and two-head fixtures run compiled recursive STRING projections
-with one declared input. Each performs a warm STEP and then inserts one fresh
-value. The second STEP uses the ordinary OP scope with C1 disabled. The tests
-observe the actual canonical MAIN recipe after BANK settlement and compare the
-published rows and signed events with a separate raw session.
+The ordinary columnar STEP uses one declared STRING input and one monotone,
+nonaggregate recursive stratum with one or two declared unary STRING pure-IDB
+heads. Bodies are projections composed of VARIABLE, identity MAP and
+CONSOLIDATE. CONCAT can join two such projections. FLOAT, wider or mixed typed
+SCCs, additional topology, expression or K bodies, evaluating Snapshot/C1/batch,
+seeded heads and pool/prepared-sort transport are outside this qualification.
+
+The four fixture configurations vary head count and observer use. Each
+performs a warm STEP and then inserts a fresh value. The second STEP uses the
+ordinary OP scope with C1 disabled. The tests observe the actual canonical
+MAIN recipe after BANK settlement and compare the published rows and signed
+events with a separate raw session.
 
 | Heads | Observer | Issued BANK recipes | Private MAIN actions | Terminal actions |
 | --- | ---: | ---: | ---: | ---: |
@@ -1102,6 +1109,12 @@ Those payment amounts are separate from the performed-work interval counts.
 | Final Source observation → actual Native zero | **233** |
 | Actual Native zero → first execution observation | **245** |
 
+The saved-result path checks the actual active Original ID before releasing
+the MAIN journal. The live continuation observes its unpaid BANK around
+the journal release. The active-ID read identifies the Original generation
+without sampling its cancellation flag. An ended Original follows the
+existing Native cleanup classification.
+
 The Source-to-Native interval includes the actual Source report suffix, BANK
 unlock, and the full Native owner, completed report, active generation,
 reference and overflow checks through the newly active cancellation
@@ -1415,3 +1428,66 @@ and copied contexts refuse. Retry applies the next action once and the existing
 final rows/events and consume checks remain in force. The earlier before-OPEN
 CONSUME regression now targets the actual parked successor OPEN and retains
 its zero-consumed refusal/reset checks.
+
+### Final CONSUME through the completed ACK
+
+The final nonretained CONSUME advances the actual funding phase to
+CLOSE_OBSERVED on the existing completion pin. The previous path then
+reached the scalar ACK without an active Source observation. The selected
+successful interval with assertions enabled performed at least 257 from
+the last paid observation through ACK and the backend's completed-drive
+return. The unpaid continuation preserves the paid result and Original's
+ended report.
+
+The delivered CONSUME parks a zero-paid generation on the same admitted
+completion root. The next same-actor STEP authenticates the existing pin
+before adopting the observation. The held validator observes the actual
+terminal predicates under BANK. The ACK commit writes the existing fields,
+including `source_ready = false`. The mandatory NOT_REQUIRED endpoint
+sets `source_ready`, and the same call recaptures and commits the prior
+semantic result. The active ACK observation settles before admission release.
+
+A refusal before ACK preserves the pending pin for retry. A refusal after
+ACK settles the actual zero-paid report and still permits the required
+completion of the original result. The four fixture configurations exercise
+dispatch, prepare, commit and the held inert check. They check the same
+ended Original, no duplicate CONSUME or publication, and exact rows and
+signed events.
+
+| Selected terminal ACK interval | Conservative expanded upper |
+| --- | ---: |
+| Common HANDOFF cut to final CONSUME pre-ACK | **144** |
+| Recapture to actual observer entry | **229** |
+| ACK-prepared validator STATE to inert cut to validator exit | **207 / 150** |
+
+The actual completed observer checks the matching scope both at entry and
+before validating the selected receipt. The paid completed and live MAIN
+paths use their own existing BANK observation. These checks preserve
+mandatory descriptor and endpoint publication after a sticky stop.
+
+### STATUS classifier and admission transport
+
+Repeated two-head STATUS observes the saved Original across synchronous
+classification and the next admission. The previous path from the actual
+backend-return zero to the next actual classifier zero performed at least
+263 units. The intervening Session selection and wrapper work contributed
+at least 141. The disjoint Original suffix and prefix contributed at least
+50 and 72 respectively.
+
+The classifier borrows the admitted Session while its ordinary automatic
+scope is restored. It observes the same active Original at the selected
+scope, seed, producer, unary ownership and native-error proofs. Shared
+classified MAIN returns instead observe their existing paid or unpaid BANK
+on the matched scope. Ordinary issued and BIND admission stay in the public
+caller ahead of the backend runner. The runner completes its borrow before
+returning to that caller.
+
+The last public release and first no-head admission check observe the same
+Original generation. The compact zero kernel holds its mutex, verifies the
+attempt ID and preserves the accounting error, sticky stop and cancellation
+order. The selected release-to-reentry upper is 256. It includes 28 for the
+previous zero suffix, 27 for unlock and return, 11 for the runner and public
+return, 31 for public entry, 62 for admission and ticket, 9 for typed offer
+selection, and 88 for the next zero prefix. On the no-ticket, no-offer path
+the retained-role defaults are set after this observation. The zero kernel
+leaves the active attempt's work unchanged.

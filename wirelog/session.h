@@ -145,6 +145,7 @@ typedef struct wl_session_source_metadata_preparation {
     bool presentation_staged;
     bool continue_after_ack;
     bool live_main_after_ack;
+    bool completed_ack_after_ack;
     unsigned next_issued_phase;
     const void *owner;
     uint64_t operation_id, operation_identity;
@@ -274,6 +275,7 @@ wl_session_source_original_entry_begin(wl_session_t *, const void *root,
 void wl_session_source_original_entry_observe(const wl_session_t *,
     const void *root, wl_evaluation_control_original_entry_cut_t);
 void wl_session_source_main_rebegin_arm(wl_session_t *, const void *root);
+void wl_session_source_main_rebegin_before_release(wl_session_t *);
 void wl_session_source_main_rebegin_consumed(wl_session_t *, const void *root);
 int wl_session_source_main_rebegin(wl_session_t *, const void *root,
     bool finish, bool *selected);
@@ -283,6 +285,12 @@ wl_session_source_rebegin_native(wl_session_t *, const void *root,
     uint64_t completed_id, uint64_t positive_limit, bool completed_owner);
 void wl_session_source_completed_rebegin_arm(wl_session_t *, const void *root);
 bool wl_session_source_completed_rebegin_active(const wl_session_t *);
+bool wl_session_source_completed_ack_active(const wl_session_t *);
+int wl_session_source_completed_entry(wl_session_t *, const void *);
+void wl_session_source_step_observe_entry(const wl_session_t *);
+int wl_session_source_completed_ack_prepare(wl_session_t *, const void *);
+int wl_session_source_completed_ack_run(wl_session_t *,
+    wl_evaluation_control_source_ready_validate_fn, void (*)(void *), void *);
 wl_session_source_step_checkpoint_result_t
 wl_session_source_completed_rebegin_checkpoint(wl_session_t *,
     const void *root, bool finish);
@@ -420,6 +428,27 @@ int wl_session_source_finance_start_early(wl_session_t *,
     wl_session_source_finance_t *,
     const wl_evaluation_control_source_phase_policy_t *, uint64_t,
     wl_session_source_status_owner_t *, uint64_t);
+typedef enum {
+    WL_SESSION_SOURCE_STATUS_AFTER_MODE = 1,
+    WL_SESSION_SOURCE_STATUS_BEFORE_CAPTURE,
+    WL_SESSION_SOURCE_STATUS_FORWARD_OBSERVER,
+    WL_SESSION_SOURCE_STATUS_INNER_OBSERVER,
+    WL_SESSION_SOURCE_STATUS_SEED_CHECKS,
+    WL_SESSION_SOURCE_STATUS_MAIN_DEBT,
+    WL_SESSION_SOURCE_STATUS_FRONTIER_CHECKS,
+    WL_SESSION_SOURCE_STATUS_PRODUCER_CHECKS,
+    WL_SESSION_SOURCE_STATUS_UNARY_CHECKS,
+    WL_SESSION_SOURCE_STATUS_UNARY_OWNER,
+    WL_SESSION_SOURCE_STATUS_NATIVE_ERROR_CHECKS,
+    WL_SESSION_SOURCE_STATUS_AFTER_NATIVE_ERROR,
+    WL_SESSION_SOURCE_STATUS_NO_FRAME_RETRY_CHECKS,
+    WL_SESSION_SOURCE_STATUS_PUBLIC_REENTRY,
+    WL_SESSION_SOURCE_STATUS_BEFORE_RELEASE,
+    WL_SESSION_SOURCE_STATUS_OBSERVER_MODE
+} wl_session_source_status_cut_t;
+bool wl_session_source_status_capture_matches(const wl_session_t *, uint64_t);
+void wl_session_source_classifier_progress(const wl_session_t *,
+    wl_session_source_status_cut_t, bool paid_main);
 void wl_session_source_status_progress(const wl_session_t *);
 void wl_session_source_status_begin(wl_session_t *, uint64_t);
 bool wl_session_source_status_pending(const wl_session_t *, uint64_t);
@@ -578,6 +607,9 @@ int wl_session_test_source_unstarted_reset_cancel(wl_session_t *,
     wl_evaluation_control_report_t *);
 bool wl_session_test_source_main_rebegin_pending(wl_session_t *);
 bool wl_session_test_source_completed_rebegin_pending(wl_session_t *);
+bool wl_session_test_source_completed_ack_pending(wl_session_t *);
+int wl_session_test_source_completed_ack_report(wl_session_t *,
+    wl_evaluation_control_report_t *, bool reset);
 int wl_session_test_source_completed_rebegin_pin_fault(wl_session_t *, bool);
 int wl_session_test_source_parked_close_reset_cancel(wl_session_t *,
     wl_evaluation_control_report_t *);

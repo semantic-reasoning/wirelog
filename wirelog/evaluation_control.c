@@ -413,6 +413,28 @@ wl_evaluation_control_charge_attempt(wl_evaluation_control_t *control,
     return rc;
 }
 
+/* With work zero, neither unsigned excess check can refuse and the consumed
+ * store would keep the same value under this mutex. Preserve the exact
+ * generation, accounting-error and sticky-stop order before sampling. */
+int
+wl_evaluation_control_observe_attempt(wl_evaluation_control_t *control,
+    uint64_t expected_attempt_id)
+{
+    if (!control || !expected_attempt_id) return EINVAL;
+    wl_mutex_lock(&control->mutex);
+    int rc = EINVAL;
+    if (control->active && control->attempt_id == expected_attempt_id) {
+        if (control->accounting_error) rc = control->accounting_error;
+        else {
+            if (!control->stop && WL_EVALUATION_CONTROL_SAMPLE_CANCEL(control))
+                control->stop = WL_EVALUATION_CONTROL_CANCELLED;
+            rc = control->stop;
+        }
+    }
+    wl_mutex_unlock(&control->mutex);
+    return rc;
+}
+
 static bool
 wl_evaluation_control_is_stop(int status)
 {
@@ -3210,6 +3232,16 @@ wl_evaluation_control_source_observation_unpaid(
     if (cut == WL_EVALUATION_CONTROL_SOURCE_UNPAID_COMPLETED_DISPATCH)
         wl_evaluation_control_source_observation_test_cancel(lane,
             WL_EVALUATION_CONTROL_TEST_SOURCE_COMPLETED_REBEGIN_DISPATCH);
+    if (cut == WL_EVALUATION_CONTROL_SOURCE_UNPAID_MAIN_CLASSIFIER)
+        wl_evaluation_control_source_observation_test_cancel(lane,
+            WL_EVALUATION_CONTROL_TEST_SOURCE_MAIN_REBEGIN_CLASSIFIER);
+#endif
+#ifdef WL_SESSION_TEST_HOOKS
+    if (cut >= WL_EVALUATION_CONTROL_SOURCE_UNPAID_ACK_DISPATCH
+        && cut <= WL_EVALUATION_CONTROL_SOURCE_UNPAID_ACK_COMMIT)
+        wl_evaluation_control_source_observation_test_cancel(lane,
+            WL_EVALUATION_CONTROL_TEST_SOURCE_COMPLETED_ACK_DISPATCH
+            + cut - WL_EVALUATION_CONTROL_SOURCE_UNPAID_ACK_DISPATCH);
 #endif
     rc = wl_evaluation_control_source_observation_zero_locked(lane);
     if (!rc && finish &&
@@ -3392,6 +3424,38 @@ wl_evaluation_control_source_observation_ready_cut(
     return rc;
 }
 
+/* Compact actual progress on a linked zero-paid continuation. */
+int
+wl_evaluation_control_source_observation_unpaid_progress(
+    wl_evaluation_control_source_context_t *context)
+{
+    if (!context || context->identity != context || !context->bank
+        || context->lane != WL_EVALUATION_CONTROL_SOURCE_OPERATION
+        || context->thread_cookie !=
+        &wl_evaluation_control_source_thread_cookie)
+        return EINVAL;
+    wl_evaluation_control_source_bank_t *bank = context->bank;
+    int rc = wl_evaluation_control_source_bank_lock(bank);
+    if (rc) return rc;
+    wl_evaluation_control_source_lane_state_t *lane =
+        &bank->lanes[WL_EVALUATION_CONTROL_SOURCE_OPERATION];
+    /* Only successful issued adoption installs this kind. The exact
+     * still-linked context prevents another issuer/retained transition. */
+    if (bank->closing || lane->context != context || lane->callback_active
+        || lane->observation !=
+        WL_EVALUATION_CONTROL_SOURCE_OBSERVATION_UNPAID) {
+        wl_evaluation_control_source_bank_unlock(bank); return EINVAL;
+    }
+    /* The live admitted context keeps the same private fixed controller
+     * and the adopted observation charge until this context settles. */
+
+    rc = wl_evaluation_control_source_observation_zero_locked(lane);
+    if (rc)
+        wl_evaluation_control_source_observation_settle_locked(lane, context);
+    wl_evaluation_control_source_bank_unlock(bank);
+    return rc;
+}
+
 /* The fixed predecessor report is already sealed under BANK. Start the
  * next actual phase while its admission owns the stable context address. */
 static void
@@ -3519,6 +3583,63 @@ wl_evaluation_control_source_observation_ready_prove(
 #ifdef WL_SESSION_TEST_HOOKS
             wl_evaluation_control_source_observation_test_cancel(lane,
                 WL_EVALUATION_CONTROL_TEST_SOURCE_READY_AFTER_ACK);
+#endif
+            if (wl_evaluation_control_source_observation_zero_locked(lane))
+                continued = false;
+        }
+        wl_evaluation_control_locked_metadata_action = false;
+        lane->callback_active = false;
+        if (!rc) rc = stopped;
+    }
+    if (!continued)
+        wl_evaluation_control_source_observation_settle_locked(lane, context);
+    wl_evaluation_control_source_bank_unlock(bank);
+    return rc;
+}
+
+/* Sealed scalar commit of an authenticated completed ACK, never Native work. */
+int
+wl_evaluation_control_source_observation_unpaid_commit(
+    wl_evaluation_control_source_context_t *context,
+    wl_evaluation_control_source_ready_proof_fn prove,
+    wl_evaluation_control_source_ready_deliver_fn deliver, void *receipt)
+{
+    if (wl_evaluation_control_source_ready_proof_lane) return EBUSY;
+    if (!prove || !deliver || !receipt || !context ||
+        context->identity != context
+        || !context->bank ||
+        context->lane != WL_EVALUATION_CONTROL_SOURCE_OPERATION
+        || context->thread_cookie !=
+        &wl_evaluation_control_source_thread_cookie)
+        return EINVAL;
+    wl_evaluation_control_source_bank_t *bank = context->bank;
+    int rc = wl_evaluation_control_source_bank_lock(bank);
+    if (rc) return rc;
+    wl_evaluation_control_source_lane_state_t *lane =
+        &bank->lanes[WL_EVALUATION_CONTROL_SOURCE_OPERATION];
+    if (bank->closing || lane->context != context || lane->callback_active
+        || lane->observation !=
+        WL_EVALUATION_CONTROL_SOURCE_OBSERVATION_UNPAID) {
+        wl_evaluation_control_source_bank_unlock(bank); return EINVAL;
+    }
+    rc = wl_evaluation_control_source_observation_zero_locked(lane);
+    bool continued = false;
+    if (!rc) {
+        lane->callback_active = true;
+        wl_evaluation_control_locked_metadata_action = true;
+        wl_evaluation_control_source_ready_proof_lane = lane;
+        rc = prove(receipt);
+        wl_evaluation_control_source_ready_proof_lane = NULL;
+#ifdef WL_SESSION_TEST_HOOKS
+        if (!rc) wl_evaluation_control_source_observation_test_cancel(lane, 5);
+#endif
+        int stopped =
+            wl_evaluation_control_source_observation_zero_locked(lane);
+        if (!rc && !stopped) {
+            continued = deliver(receipt);
+#ifdef WL_SESSION_TEST_HOOKS
+            wl_evaluation_control_source_observation_test_cancel(lane,
+                WL_EVALUATION_CONTROL_TEST_SOURCE_COMPLETED_ACK_COMMIT);
 #endif
             if (wl_evaluation_control_source_observation_zero_locked(lane))
                 continued = false;

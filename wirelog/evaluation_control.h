@@ -133,6 +133,9 @@ int wl_evaluation_control_test_seed_next_identity(uint64_t value);
  */
 int wl_evaluation_control_charge(wl_evaluation_control_t *control,
     uint64_t work);
+/* Sample cancellation and the sticky outcome of the exact active attempt. */
+int wl_evaluation_control_observe_attempt(wl_evaluation_control_t *control,
+    uint64_t expected_attempt_id);
 /* Charge only if expected_attempt_id is still active; stale calls mutate nothing. */
 int wl_evaluation_control_charge_attempt(wl_evaluation_control_t *control,
     uint64_t expected_attempt_id, uint64_t work);
@@ -525,6 +528,10 @@ typedef enum {
     WL_EVALUATION_CONTROL_SOURCE_UNPAID_MAIN_DISPATCH,
     WL_EVALUATION_CONTROL_SOURCE_UNPAID_NATIVE_SEAL,
     WL_EVALUATION_CONTROL_SOURCE_UNPAID_COMPLETED_DISPATCH,
+    WL_EVALUATION_CONTROL_SOURCE_UNPAID_ACK_DISPATCH,
+    WL_EVALUATION_CONTROL_SOURCE_UNPAID_ACK_PREPARE,
+    WL_EVALUATION_CONTROL_SOURCE_UNPAID_ACK_COMMIT,
+    WL_EVALUATION_CONTROL_SOURCE_UNPAID_MAIN_CLASSIFIER,
 } wl_evaluation_control_source_unpaid_cut_t;
 int wl_evaluation_control_source_observation_unpaid(
     wl_evaluation_control_source_context_t *, bool finish,
@@ -574,6 +581,12 @@ int wl_evaluation_control_source_observation_ready_finish(
     wl_evaluation_control_source_context_t *);
 typedef int (*wl_evaluation_control_source_ready_proof_fn)(void *);
 typedef bool (*wl_evaluation_control_source_ready_deliver_fn)(void *);
+int wl_evaluation_control_source_observation_unpaid_progress(
+    wl_evaluation_control_source_context_t *);
+int wl_evaluation_control_source_observation_unpaid_commit(
+    wl_evaluation_control_source_context_t *,
+    wl_evaluation_control_source_ready_proof_fn,
+    wl_evaluation_control_source_ready_deliver_fn, void *);
 /* Deliver commits the receipt under BANK and may request the same live
  * context on success. A stop after delivery settles without retracting it. */
 int wl_evaluation_control_source_observation_ready_prove(
@@ -593,6 +606,7 @@ typedef enum {
     WL_EVALUATION_CONTROL_SOURCE_READY_VALIDATION_COMPLETION_FIRST,
     WL_EVALUATION_CONTROL_SOURCE_READY_VALIDATION_COMPLETION_SECOND,
     WL_EVALUATION_CONTROL_SOURCE_READY_VALIDATION_TERMINAL_OWNER,
+    WL_EVALUATION_CONTROL_SOURCE_READY_VALIDATION_ACK_INERT,
     WL_EVALUATION_CONTROL_SOURCE_READY_VALIDATION_UNLABELED,
 } wl_evaluation_control_source_ready_validation_stage_t;
 typedef int (*wl_evaluation_control_source_ready_validate_fn)(
@@ -977,6 +991,10 @@ enum {
     WL_EVALUATION_CONTROL_TEST_SOURCE_MAIN_REBEGIN_NATIVE_OPEN,
     WL_EVALUATION_CONTROL_TEST_SOURCE_NATIVE_REBEGIN_FINAL,
     WL_EVALUATION_CONTROL_TEST_SOURCE_COMPLETED_REBEGIN_DISPATCH,
+    WL_EVALUATION_CONTROL_TEST_SOURCE_COMPLETED_ACK_DISPATCH,
+    WL_EVALUATION_CONTROL_TEST_SOURCE_COMPLETED_ACK_PREPARE,
+    WL_EVALUATION_CONTROL_TEST_SOURCE_COMPLETED_ACK_COMMIT,
+    WL_EVALUATION_CONTROL_TEST_SOURCE_MAIN_REBEGIN_CLASSIFIER,
 };
 extern unsigned wl_evaluation_control_test_source_metadata_cancel_at;
 /* Separate producer:1 first0,2 before10,3 after10,4 poll,5 final0. */
@@ -1000,6 +1018,7 @@ enum {
     WL_EVALUATION_CONTROL_TEST_SOURCE_READY_VALIDATION_COMPLETION_FIRST,
     WL_EVALUATION_CONTROL_TEST_SOURCE_READY_VALIDATION_COMPLETION_SECOND,
     WL_EVALUATION_CONTROL_TEST_SOURCE_READY_VALIDATION_TERMINAL_OWNER,
+    WL_EVALUATION_CONTROL_TEST_SOURCE_READY_VALIDATION_ACK_INERT,
     WL_EVALUATION_CONTROL_TEST_SOURCE_READY_BACKEND_BODY,
     WL_EVALUATION_CONTROL_TEST_SOURCE_READY_FINANCIER_ENTRY,
     WL_EVALUATION_CONTROL_TEST_SOURCE_READY_MAIN_RETURN,
