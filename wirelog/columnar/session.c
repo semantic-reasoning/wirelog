@@ -14403,6 +14403,8 @@ wl_columnar_session_retirement_select(wl_columnar_controlled_step_t *step,
 }
 
 #ifdef WL_SESSION_TEST_HOOKS
+void (*wl_columnar_session_test_completed_rebegin_native)(
+    const wl_col_session_t *, wl_evaluation_control_t *, uint64_t);
 bool wl_columnar_session_test_staging_stale_funding_once;
 /* Borrowed only for one actual owner STEP; no reference or authority moves. */
 wl_evaluation_control_t *wl_columnar_session_test_staging_end_funding;
@@ -21540,19 +21542,61 @@ wl_columnar_session_terminal_ended_tuple(
 }
 
 static int
-wl_columnar_session_terminal_birth_guard(wl_col_session_t *sess,
-    wl_columnar_controlled_step_t *step)
+wl_columnar_session_terminal_birth_guard_context(wl_col_session_t *sess,
+    wl_columnar_controlled_step_t *step,
+    wl_evaluation_control_source_context_t *context)
 {
     wl_columnar_session_observed_origin_t *o = &step->observed_origin;
     if (sess->controlled_step != step || o->identity != o
         || o->terminal_session != sess || !o->terminal_phase
         || o->control != sess->base.evaluation_control
-        || wl_evaluation_control_identity(o->control) != o->control_identity
-        || !wl_columnar_session_terminal_ended_tuple(o))
+        || wl_evaluation_control_identity(o->control) != o->control_identity)
         return EINVAL;
+    if (context) {
+        int rc = wl_evaluation_control_source_observation_ready_validation_cut(
+            context,
+            WL_EVALUATION_CONTROL_SOURCE_READY_VALIDATION_TERMINAL_OWNER);
+        if (rc) return rc;
+    }
+    if (!wl_columnar_session_terminal_ended_tuple(o)) return EINVAL;
     if (o->terminal_busy || !wl_columnar_session_terminal_thread(o))
         return EBUSY;
     return 0;
+}
+
+static int
+wl_columnar_session_terminal_birth_guard(wl_col_session_t *sess,
+    wl_columnar_controlled_step_t *step)
+{
+    return wl_columnar_session_terminal_birth_guard_context(sess, step, NULL);
+}
+
+typedef struct {
+    wl_col_session_t *session;
+    wl_columnar_controlled_step_t *step;
+} wl_columnar_session_terminal_validation_t;
+
+static int
+wl_columnar_session_terminal_validate_birth(
+    wl_evaluation_control_source_context_t *context, void *data)
+{
+    const wl_columnar_session_terminal_validation_t *v = data;
+    return wl_columnar_session_terminal_birth_guard_context(v->session, v->step,
+               context);
+}
+
+static int
+wl_columnar_session_terminal_birth_guard_selected(wl_col_session_t *sess,
+    wl_columnar_controlled_step_t *step)
+{
+    if (!wl_session_source_completed_rebegin_active(&sess->base))
+        return wl_columnar_session_terminal_birth_guard(sess, step);
+    wl_columnar_session_terminal_validation_t v = {sess, step};
+    int rc = wl_session_source_ready_validate(&sess->base,
+            wl_columnar_session_terminal_validate_birth, &v);
+    if (rc) return rc;
+    return wl_session_source_completed_rebegin_checkpoint(&sess->base,
+               step, false).financial_result;
 }
 
 static bool
@@ -24243,8 +24287,8 @@ wl_columnar_session_main_action(wl_col_session_t *sess,
     } else {
         wl_evaluation_control_attempt_begin_result_t next =
             observed ?
-            wl_session_source_main_rebegin_native(&sess->base, step,
-                f->control, f->allocation_identity, f->id, limit) :
+            wl_session_source_rebegin_native(&sess->base, step,
+                f->control, f->allocation_identity, f->id, limit, false) :
             wl_evaluation_control_private_financier_rebegin(f->control, step,
                 f->allocation_identity, f->id, limit);
         if (next.protocol) return next.protocol;
@@ -26076,12 +26120,21 @@ wl_columnar_session_bootstrap_finance_dispatch(wl_col_session_t *sess,
 }
 
 static int
-wl_columnar_session_terminal_finance_begin(wl_columnar_controlled_step_t *step)
+wl_columnar_session_terminal_finance_begin(wl_col_session_t *sess,
+    wl_columnar_controlled_step_t *step, bool *observed)
 {
+    wl_session_source_step_checkpoint_result_t source =
+        wl_session_source_completed_rebegin_checkpoint(&sess->base, step,
+            false);
+    *observed = source.selected;
     wl_columnar_session_financier_t *f =
         &step->observed_origin.terminal_funding;
     if (!f->control || f->phase != WL_COLUMNAR_SESSION_FINANCE_REBEGIN
-        || !f->id || f->owner != step || !f->allocation_identity
+        || !f->id) return EINVAL;
+    if (*observed && !source.financial_result)
+        source = wl_session_source_completed_rebegin_checkpoint(&sess->base,
+                step, false);
+    if (f->owner != step || !f->allocation_identity
         || f->report_valid || !f->retained) return EINVAL;
     if (f->outer_source.ready || f->snapshot_financial_stop) return EBUSY;
     uint64_t limit = 256;
@@ -26091,7 +26144,17 @@ wl_columnar_session_terminal_finance_begin(wl_columnar_controlled_step_t *step)
             step->observed_origin.terminal_session, limit);
 #endif
     if (!limit) return EINVAL;
+    /* The ordinary protocol checks above still select the first error. */
+    if (source.financial_result) return source.financial_result;
+    if (*observed) {
+        source = wl_session_source_completed_rebegin_checkpoint(&sess->base,
+                step, false);
+        if (source.financial_result) return source.financial_result;
+    }
     wl_evaluation_control_attempt_begin_result_t next =
+        *observed ? wl_session_source_rebegin_native(
+        &step->observed_origin.terminal_session->base, step,
+        f->control, f->allocation_identity, f->id, limit, true) :
         wl_evaluation_control_private_financier_rebegin(f->control, step,
             f->allocation_identity, f->id, limit);
     if (next.protocol) return next.protocol;
@@ -26355,6 +26418,30 @@ wl_columnar_session_terminal_finance_continue(wl_col_session_t *sess,
             f->phase = f->retained ? WL_COLUMNAR_SESSION_FINANCE_REBEGIN : 0;
             f->report_valid = false;
             if (!f->retained) f->owner = NULL;
+            (void)wl_session_source_ready_after_delivery(&sess->base,
+                WL_EVALUATION_CONTROL_SOURCE_READY_SETUP);
+            const wl_columnar_session_completed_owner_t *c =
+                &step->completed_owner;
+            if (c->phase == WL_COLUMNAR_SESSION_COMPLETED_CLEANUP
+                && c->ticket && c->generation && c->operation_identity ==
+                step->operation_identity && !c->ack_prepared
+                && c->local_reset_completed && c->finance_consumed
+                && o->terminal_route ==
+                WL_COLUMNAR_SESSION_TERMINAL_COMPLETED) {
+                (void)wl_session_source_ready_after_delivery(&sess->base,
+                    WL_EVALUATION_CONTROL_SOURCE_READY_SETUP);
+                if (o->terminal_phase != WL_COLUMNAR_SESSION_TERMINAL_HANDOFF
+                    && o->terminal_phase !=
+                    WL_COLUMNAR_SESSION_TERMINAL_MAINTENANCE
+                    && f->retained && !f->metadata.ready
+                    && f->metadata.before_phase ==
+                    WL_COLUMNAR_SESSION_FINANCE_CLOSE_REPORT
+                    && step->main_action.identity != &step->main_action) {
+                    (void)wl_session_source_ready_after_delivery(&sess->base,
+                        WL_EVALUATION_CONTROL_SOURCE_READY_SETUP);
+                    wl_session_source_completed_rebegin_arm(&sess->base, step);
+                }
+            }
         }
         if (rc == EAGAIN)
             (void)wl_columnar_session_metadata_defer(sess, step, &f->recipe,
@@ -26428,8 +26515,18 @@ wl_columnar_session_terminal_drive_proved(wl_col_session_t *sess,
         o->terminal_busy = false;
         return 0;
     }
-    rc = wl_columnar_session_terminal_finance_begin(step);
+    bool observed;
+    rc = wl_columnar_session_terminal_finance_begin(sess, step, &observed);
+    if (rc == ECANCELED && observed) {
+        o->terminal_busy = false;
+        return rc;
+    }
     if (!rc) rc = wl_evaluation_control_charge_attempt(f->control, f->id, 128);
+#ifdef WL_SESSION_TEST_HOOKS
+    if (!rc && observed && wl_columnar_session_test_completed_rebegin_native)
+        wl_columnar_session_test_completed_rebegin_native(sess, f->control,
+            f->id);
+#endif
     if (!rc) rc = wl_columnar_session_terminal_prove(sess, step, f->control,
                 f->id);
     unsigned before = o->terminal_phase;
@@ -26469,12 +26566,12 @@ static int
 wl_columnar_session_terminal_drive(wl_col_session_t *sess,
     wl_columnar_controlled_step_t *step)
 {
-    int rc = (wl_columnar_session_terminal_fresh_finance(step)
-        || wl_columnar_session_terminal_financial_pending(step))
-        ? wl_columnar_session_terminal_birth_guard(sess, step)
+    bool fresh = wl_columnar_session_terminal_fresh_finance(step);
+    int rc = (fresh || wl_columnar_session_terminal_financial_pending(step))
+        ? wl_columnar_session_terminal_birth_guard_selected(sess, step)
         : wl_columnar_session_terminal_prove(sess, step, NULL, 0);
     if (rc) return rc;
-    return wl_columnar_session_terminal_financial_pending(step) ?
+    return !fresh && wl_columnar_session_terminal_financial_pending(step) ?
            wl_columnar_session_terminal_finance_continue(sess, step) :
            wl_columnar_session_terminal_drive_proved(sess, step);
 }
@@ -32377,6 +32474,9 @@ wl_columnar_session_completed_validate(
         || c->phase > WL_COLUMNAR_SESSION_COMPLETED_HANDOFF
         || !c->ticket || !c->operation_id || !c->generation
         || c->operation_identity != step->operation_identity) return EINVAL;
+    int pinned = wl_session_source_completed_rebegin_pin(&sess->base, step,
+            c->ticket, c->operation_identity, c->operation_id);
+    if (pinned) return pinned;
     if (context) {
         int rc = wl_evaluation_control_source_observation_ready_validation_cut(
             context, WL_EVALUATION_CONTROL_SOURCE_READY_VALIDATION_ENVELOPE);
@@ -32427,7 +32527,8 @@ wl_columnar_session_completed_valid(const wl_col_session_t *sess,
     const bool delivered = sess && wl_session_source_ready_after_delivery(
         &sess->base, WL_EVALUATION_CONTROL_SOURCE_READY_COMPLETION_VALIDATION);
     wl_columnar_session_completed_validation_t validation = {sess, step};
-    if (delivered)
+    if (delivered || (sess &&
+        wl_session_source_completed_rebegin_active(&sess->base)))
         return wl_session_source_ready_validate(&sess->base,
                    wl_columnar_session_completed_validate, &validation) == 0;
     return wl_columnar_session_completed_validate(NULL, &validation) == 0;
@@ -32437,6 +32538,7 @@ typedef struct {
     wl_col_session_t *session;
     wl_columnar_controlled_step_t *step;
     bool terminal_finance;
+    bool terminal_rebegin;
 } wl_columnar_session_completed_disposal_t;
 
 /* Prove the read-only choices that lead to terminal finance. An earlier
@@ -32463,14 +32565,20 @@ wl_columnar_session_completed_disposal_validate(
         WL_EVALUATION_CONTROL_SOURCE_READY_VALIDATION_DISPOSE_BOOTSTRAP);
     if (rc) return rc;
     if (!wl_columnar_session_retirement_native_equal(step)
-        || !wl_columnar_session_terminal_pending(step)
-        || !wl_columnar_session_terminal_financial_pending(step)) return 0;
+        || !wl_columnar_session_terminal_pending(step)) return 0;
+    bool finance = wl_columnar_session_terminal_financial_pending(step);
+    bool rebegin = !finance
+        && wl_session_source_completed_rebegin_active(&sess->base)
+        && wl_columnar_session_terminal_fresh_finance(step);
+    if (!finance && !rebegin) return 0;
     rc = wl_evaluation_control_source_observation_ready_validation_cut(
         context,
         WL_EVALUATION_CONTROL_SOURCE_READY_VALIDATION_DISPOSE_TERMINAL);
     if (rc) return rc;
-    rc = wl_columnar_session_terminal_birth_guard(sess, step);
-    disposal->terminal_finance = rc == 0;
+    rc = wl_columnar_session_terminal_birth_guard_context(sess, step,
+            rebegin ? context : NULL);
+    disposal->terminal_finance = rc == 0 && finance;
+    disposal->terminal_rebegin = rc == 0 && rebegin;
     return rc;
 }
 
@@ -32478,12 +32586,21 @@ static int
 wl_columnar_session_completed_dispose(wl_col_session_t *sess,
     wl_columnar_controlled_step_t *step)
 {
-    wl_columnar_session_completed_disposal_t disposal = {sess, step, false};
+    wl_columnar_session_completed_disposal_t disposal = {sess, step, false,
+                                                         false};
     int rc = wl_session_source_ready_validate(&sess->base,
             wl_columnar_session_completed_disposal_validate, &disposal);
     if (rc) return rc;
     if (disposal.terminal_finance)
         return wl_columnar_session_terminal_finance_continue(sess, step);
+    if (disposal.terminal_rebegin) {
+        rc = wl_session_source_completed_rebegin_checkpoint(&sess->base,
+                step, false).financial_result;
+        return rc ? rc : wl_columnar_session_terminal_drive(sess, step);
+    }
+    rc = wl_session_source_completed_rebegin_checkpoint(&sess->base,
+            step, true).financial_result;
+    if (rc) return rc;
     return wl_columnar_session_observed_dispose(sess, step);
 }
 

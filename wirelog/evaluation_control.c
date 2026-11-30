@@ -3098,6 +3098,9 @@ wl_evaluation_control_source_observation_unpaid(
     if (cut == WL_EVALUATION_CONTROL_SOURCE_UNPAID_MAIN_DISPATCH)
         wl_evaluation_control_source_observation_test_cancel(lane,
             WL_EVALUATION_CONTROL_TEST_SOURCE_MAIN_REBEGIN_DISPATCH);
+    if (cut == WL_EVALUATION_CONTROL_SOURCE_UNPAID_COMPLETED_DISPATCH)
+        wl_evaluation_control_source_observation_test_cancel(lane,
+            WL_EVALUATION_CONTROL_TEST_SOURCE_COMPLETED_REBEGIN_DISPATCH);
 #endif
     rc = wl_evaluation_control_source_observation_zero_locked(lane);
     if (!rc && finish &&
@@ -3105,7 +3108,7 @@ wl_evaluation_control_source_observation_unpaid(
         wl_evaluation_control_source_bank_stage_issued_report_locked(lane);
 #ifdef WL_SESSION_TEST_HOOKS
         wl_evaluation_control_source_observation_test_cancel(lane,
-            WL_EVALUATION_CONTROL_TEST_SOURCE_MAIN_REBEGIN_FINAL);
+            WL_EVALUATION_CONTROL_TEST_SOURCE_NATIVE_REBEGIN_FINAL);
 #endif
         rc = wl_evaluation_control_source_bank_publish_staged_report_locked(
             lane);
@@ -3831,7 +3834,7 @@ wl_evaluation_control_source_metadata_lock_parked_ready(
 int
 wl_evaluation_control_source_metadata_observe_parked_ready(
     wl_evaluation_control_source_bank_t *bank,
-    wl_evaluation_control_source_context_t *parked)
+    wl_evaluation_control_source_context_t *parked, bool at_release)
 {
     wl_evaluation_control_source_lane_state_t *lane;
     int rc = wl_evaluation_control_source_metadata_lock_parked_ready(bank,
@@ -3839,8 +3842,10 @@ wl_evaluation_control_source_metadata_observe_parked_ready(
             &lane);
     if (rc) return rc;
 #ifdef WL_SESSION_TEST_HOOKS
-    wl_evaluation_control_source_observation_test_cancel(lane,
-        WL_EVALUATION_CONTROL_TEST_SOURCE_READY_PARKED_RELEASE);
+    if (at_release) wl_evaluation_control_source_observation_test_cancel(lane,
+            WL_EVALUATION_CONTROL_TEST_SOURCE_READY_PARKED_RELEASE);
+#else
+    (void)at_release;
 #endif
     rc = wl_evaluation_control_source_observation_zero_locked(lane);
     wl_evaluation_control_source_bank_unlock(bank);

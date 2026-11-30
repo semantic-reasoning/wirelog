@@ -1073,3 +1073,47 @@ generation to MAIN before executing its action. The repark intervals use the
 same active Source observation with zero paid work. These counts cover the
 listed selected edges. Other scalar action phases, wider refusal paths and
 the remaining incoming carry checks are separate obligations.
+
+### Completed REPORT to terminal Native rebegin
+
+The four fixture configurations reach retained terminal REPORT after the
+Original has completed. The terminal cleanup holds its existing completion
+ticket and the next actual Native generation pays 128. The previous final
+Source observation to the next actual terminal Native observation had a
+performed lower of 323 on this path.
+
+The applied retained REPORT keeps the ten-work generation observable
+through its owner and funding checks. Session caches the existing completed
+pin under admission, seals that report and parks a zero-paid successor.
+The next STEP observes the actual parked generation and checks the live
+actor through its BANK context. It checks the same completion ticket,
+operation identity and ended Original attempt before attaching. A foreign
+STEP returns EBUSY. A stale pin returns EINVAL and retains the parked
+generation and previous report.
+
+The attached Source observes the actual completed envelope, generation,
+disposal and finance birth predicates through the last Source seal. The
+funding envelope, outer receipt and limit checks retain their protocol
+priority when an earlier Source check refuses. The shared bridge completes
+Source under BANK before taking the Native mutex. The actual newly activated
+Native generation observes zero, then the prior terminal action path makes
+its 128 payment and evaluates its existing funded proof.
+
+| Selected successful interval | Expanded upper |
+| --- | ---: |
+| Financier return → first REPORT observation → completed-owner observation | **246 / 231** |
+| Owner observation → funding observation → terminal return | **222 / 242** |
+| Park OPEN → public release → first reentry observation → attach | **204 / 251 / 168** |
+| Completed rebegin inner pin proof | **242** |
+| Birth proof exit → finance entry → mid-guard → post-guard observation | **239 / 234 / 241** |
+| Post-guard observation → initial seal observation | **229** |
+| Final Source seal → actual Native zero → accepted Native 128 store | **233 / 238** |
+
+The expanded 238 includes the Native 128 charge's cancellation observation
+and the suffix through its accepted store. It is a source-operation count.
+The 128 is the independent payment. The healthy fixtures check those actual
+Native payments under the same completed pins. Across four configurations,
+36 injected stops settle the actual unpaid Source report at zero while
+preserving the ended Original, completion pin and Native action before
+rebegin. Each fixture resumes through the same real terminal work, preserves
+once-only consume and compares the final rows and signed events.

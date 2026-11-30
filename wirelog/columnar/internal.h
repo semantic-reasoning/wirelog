@@ -3139,6 +3139,8 @@ int wl_columnar_session_test_terminal_view(const struct wl_col_session_t *,
 int wl_columnar_session_test_main_view(const struct wl_col_session_t *,
     uint64_t[16]);
 unsigned wl_columnar_session_test_main_role(const struct wl_col_session_t *);
+extern void (*wl_columnar_session_test_completed_rebegin_native)(
+    const struct wl_col_session_t *, wl_evaluation_control_t *, uint64_t);
 extern void (*wl_columnar_session_test_main_birth)(
     const struct wl_col_session_t *, bool, wl_evaluation_control_t *,
     uint64_t, uint64_t, int);
