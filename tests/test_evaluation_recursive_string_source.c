@@ -63,7 +63,8 @@ typedef enum { BANK_HEALTHY, BANK_BEFORE_CONSUME,
                BANK_TAKE_AFTER_PROOF, BANK_TAKE_DURING_DISPATCH,
                BANK_TAKE_IN_PROOF, BANK_TAKE_IN_TERMINAL_ORIGIN,
                BANK_TAKE_AFTER_ACK, BANK_AFTER_PRESENTATION,
-               BANK_TAKE_BEFORE_BACKEND } bank_stop_t;
+               BANK_TAKE_BEFORE_BACKEND,
+               BANK_AFTER_ISSUED_HANDOFF } bank_stop_t;
 
 static bool
 stops_in_claim(bank_stop_t stop)
@@ -76,6 +77,7 @@ stops_after_close(bank_stop_t stop)
 {
     return stop == BANK_BEFORE_FINISH || stop == BANK_AFTER_REPORT_FIELDS
            || stop == BANK_AFTER_PRESENTATION
+           || stop == BANK_AFTER_ISSUED_HANDOFF
            || (stop >= BANK_AFTER_RESULT_AUTH
            && stop <= BANK_AFTER_RESULT_PREPARE);
 }
@@ -354,6 +356,9 @@ terminal_finance(wl_col_session_t *session, bool maintenance,
     if (trace->stop == BANK_AFTER_PRESENTATION)
         wl_evaluation_control_test_source_metadata_cancel_at =
             WL_EVALUATION_CONTROL_TEST_SOURCE_AFTER_ISSUED_PRESENTATION;
+    if (trace->stop == BANK_AFTER_ISSUED_HANDOFF)
+        wl_evaluation_control_test_source_metadata_cancel_at =
+            WL_EVALUATION_CONTROL_TEST_SOURCE_AFTER_ISSUED_HANDOFF;
     trace->armed = true;
 }
 
@@ -745,7 +750,7 @@ main(int argc, char *argv[])
     unsigned observed = (unsigned)strtoul(argv[2], NULL, 10);
     unsigned stop = argc == 4 ? (unsigned)strtoul(argv[3], NULL, 10) : 0;
     CHECK((heads == 1 || heads == 2) && observed <= 1 &&
-        stop <= BANK_TAKE_BEFORE_BACKEND);
+        stop <= BANK_AFTER_ISSUED_HANDOFF);
     run(heads, observed != 0, (bank_stop_t)stop);
     return 0;
 }

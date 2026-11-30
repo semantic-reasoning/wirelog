@@ -911,6 +911,8 @@ typedef enum {
 typedef struct {
     wl_evaluation_control_t *control;
     wl_evaluation_control_source_context_t *context;
+    const wl_evaluation_control_source_metadata_preparation_t *
+        pending_issued_report;
     uint64_t id;
     uint64_t charged_total;
     bool running;
@@ -2920,8 +2922,8 @@ wl_evaluation_control_source_metadata_charge_locked(
 /* continue_mode has authenticated an issued OP context under BANK. The
  * private controller established by enter_issued is never loaned. BANK
  * serializes report and lifetime operations, while cancellation is atomic. */
-static int
-wl_evaluation_control_source_bank_finish_issued_metadata_locked(
+static void
+wl_evaluation_control_source_bank_stage_issued_report_locked(
     wl_evaluation_control_source_lane_state_t *lane)
 {
     wl_evaluation_control_t *control = lane->control;
@@ -2941,6 +2943,13 @@ wl_evaluation_control_source_bank_finish_issued_metadata_locked(
     control->completed.consumed = control->consumed;
     control->completed.execution_status = 0;
     control->completed.cleanup_status = 0;
+}
+
+static int
+wl_evaluation_control_source_bank_publish_issued_report_locked(
+    wl_evaluation_control_source_lane_state_t *lane)
+{
+    wl_evaluation_control_t *control = lane->control;
 #ifdef WL_SESSION_TEST_HOOKS
     wl_evaluation_control_source_metadata_test_cancel(lane,
         WL_EVALUATION_CONTROL_TEST_SOURCE_AFTER_ISSUED_REPORT_FIELDS);
@@ -2952,6 +2961,14 @@ wl_evaluation_control_source_bank_finish_issued_metadata_locked(
     lane->report_status = WL_EVALUATION_CONTROL_SOURCE_REPORT_FIXED_REARM;
     lane->running = false;
     return finished;
+}
+
+static int
+wl_evaluation_control_source_bank_finish_issued_metadata_locked(
+    wl_evaluation_control_source_lane_state_t *lane)
+{
+    wl_evaluation_control_source_bank_stage_issued_report_locked(lane);
+    return wl_evaluation_control_source_bank_publish_issued_report_locked(lane);
 }
 
 static int
@@ -3202,6 +3219,10 @@ wl_evaluation_control_source_metadata_continue_mode(
             &lane);
     if (rc) return rc;
     wl_evaluation_control_source_bank_t *bank = context->bank;
+    if (lane->pending_issued_report) {
+        wl_evaluation_control_source_bank_unlock(bank);
+        return EBUSY;
+    }
     if (split_preparation)
         (void)wl_evaluation_control_source_observation_zero_locked(lane);
     int protocol = 0;
@@ -3336,6 +3357,7 @@ wl_evaluation_control_source_metadata_continue_mode(
 #endif
     }
 settle:;
+    bool defer_report = false;
     if (prepare_result) {
         int stop = wl_evaluation_control_source_observation_zero_locked(lane);
         if (!rc) rc = stop;
@@ -3364,16 +3386,31 @@ settle:;
                     WL_EVALUATION_CONTROL_SOURCE_METADATA_RESULT_READY_PACKET,
                     prepared);
 #ifdef WL_SESSION_TEST_HOOKS
-            if (!staged) wl_evaluation_control_source_metadata_test_cancel(lane,
+            if (!staged || staged ==
+                WL_EVALUATION_CONTROL_SOURCE_METADATA_PRESENTED_READY)
+                wl_evaluation_control_source_metadata_test_cancel(lane,
                     WL_EVALUATION_CONTROL_TEST_SOURCE_AFTER_ISSUED_PRESENTATION);
-#else
-            (void)staged;
 #endif
+            defer_report = !rc && staged ==
+                WL_EVALUATION_CONTROL_SOURCE_METADATA_PRESENTED_READY;
         }
     }
-    int finished =
-        retained ? wl_evaluation_control_source_bank_finish_phase(lane)
-        : wl_evaluation_control_source_bank_finish_issued_metadata_locked(lane);
+    int finished;
+    if (defer_report) {
+        wl_evaluation_control_source_bank_stage_issued_report_locked(lane);
+        if (!wl_evaluation_control_source_observation_zero_locked(lane)) {
+            /* Same automatic context and preparation, no public handoff. */
+            lane->pending_issued_report = prepared;
+            wl_evaluation_control_source_bank_unlock(bank);
+            return 0;
+        }
+        finished =
+            wl_evaluation_control_source_bank_publish_issued_report_locked(
+            lane);
+    } else finished =
+            retained ? wl_evaluation_control_source_bank_finish_phase(lane)
+            : wl_evaluation_control_source_bank_finish_issued_metadata_locked(
+            lane);
     if (prepared) prepared->entry.settled = true;
     lane->context = NULL;
     context->identity = NULL;
@@ -3414,6 +3451,39 @@ wl_evaluation_control_source_metadata_continue_issued_bound(
 {
     return wl_evaluation_control_source_metadata_continue_mode(context, policy,
                prepare, recipe, prepared, false, NULL, true);
+}
+
+int
+wl_evaluation_control_source_metadata_finish_issued_ready(
+    wl_evaluation_control_source_context_t *context,
+    wl_evaluation_control_source_metadata_preparation_t *prepared)
+{
+    if (!prepared || !context || context->identity != context || !context->bank
+        || context->lane != WL_EVALUATION_CONTROL_SOURCE_OPERATION
+        || context->thread_cookie !=
+        &wl_evaluation_control_source_thread_cookie)
+        return EINVAL;
+    wl_evaluation_control_source_bank_t *bank = context->bank;
+    int rc = wl_evaluation_control_source_bank_lock(bank);
+    if (rc) return rc;
+    wl_evaluation_control_source_lane_state_t *lane =
+        &bank->lanes[WL_EVALUATION_CONTROL_SOURCE_OPERATION];
+    if (bank->closing || lane->context != context || lane->callback_active
+        || lane->pending_issued_report != prepared) {
+        wl_evaluation_control_source_bank_unlock(bank);
+        return EINVAL;
+    }
+    lane->pending_issued_report = NULL;
+#ifdef WL_SESSION_TEST_HOOKS
+    wl_evaluation_control_source_metadata_test_cancel(lane,
+        WL_EVALUATION_CONTROL_TEST_SOURCE_AFTER_ISSUED_HANDOFF);
+#endif
+    rc = wl_evaluation_control_source_bank_publish_issued_report_locked(lane);
+    prepared->entry.settled = true;
+    lane->context = NULL;
+    context->identity = NULL;
+    wl_evaluation_control_source_bank_unlock(bank);
+    return rc;
 }
 
 int

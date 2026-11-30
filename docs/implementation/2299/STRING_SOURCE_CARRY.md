@@ -88,7 +88,7 @@ helper return (1) and caller bind (1). It also fits the 16-unit cap.
 | --- | --- | ---: |
 | Group 2 zero → CURRENT 13 | Increment (4), loop return and termination test (8), action/result readiness guard (13), next-success guard (3), policy argument and call (5) and extra issued payment front (11). Sum 44, cap 48. | 16 + 48 + 64 = **128** |
 | CURRENT 13 → CLOSE 6 | Success guard (3), two active flag stores (6), action and payload reads, indirect call and outcome store (11), consume body (17), three clear/called stores (11), policy argument and call (5) and extra issued payment front (11). Sum 64. | 16 + 64 + 64 = **144** |
-| CLOSE 6 → settlement preproof RMW | Payment suffix (15), settle front (1), preparation guard (2), direct zero front (3), observation through RMW (16). | **37** |
+| CLOSE 6 → settlement preproof RMW | Payment suffix (15), settle front and deferred report initialization (3), preparation guard (2), direct zero front (3), observation through RMW (16). | **39** |
 
 The 17 in `wl_columnar_session_financier_action_consume` are payload
 binding (2), control read, short-circuit decision, report-valid read,
@@ -209,7 +209,7 @@ STEP or on the BIND work after OPEN.
 | Slot RMW → actor RMW | Loop through observation fronts (62), adapter and resolver (32), actual actor checks (147). Sum 241. | **248** |
 | Actor RMW → offer check RMW | Loop through observation fronts (62), adapter and resolver (32), offer checks (60). Sum 154. | **160** |
 | Offer check RMW → claimed offer RMW | Loop through observation fronts (62), adapter and resolver (37), offer policy and busy publication (116). Sum 215. | **224** |
-| Claimed offer RMW → continuation RMW | Claim return (40), issuer binding and checks (7), result scheduling (20), canonical guard and calls (26), context lookup and observation (134). Sum 227. | **240** |
+| Claimed offer RMW → continuation RMW | Claim return (40), issuer binding and checks (7), result scheduling (20), canonical guard and calls (26), context lookup, pending-report guard and observation (138). Sum 231. | **240** |
 | Continuation RMW → BOOT store | Observation return (7), preparation setup (20), policy guard (52), success guard and call (10), payment helper and kernel (66). Sum 155. | **160** |
 
 The context lookup's 102 units cover context guards (20), thread
@@ -516,13 +516,23 @@ CLAIM never earns a publication receipt.
 | Preproof RMW → result auth RMW | Observation return and status (13), prepare callback and adapter (35), resolver dispatch and call (16), actual bound-pair proof (67), receipt and callback return (17), next observation (19). Sum 167. | **176** |
 | Result auth RMW → prepared result RMW | Observation return and status (13), prepare/callback/adapter (30), resolver receipt and call (23), scheduled and offer proof (60), publisher receipt (9), outcome copy (42), callback return (8), direct observation and status (21). Sum 206. | **208** |
 | Prepared result RMW → pre-report RMW | Observation return and status (13), eligibility callback and adapter (30), immutable TAKE eligibility proof (34), typed staging and receipt flag (52), callback return (9), finisher entry, ownership and observation (70). Sum 208. | **224** |
-| Pre-report RMW → final RMW | Observation return (7), five invariant report field stores (31), final observation (18). Sum 56. | **64** |
-| Final RMW → public return | Stop, result and inactive publication (42), context settlement and result bind (51), settled guard (12), staged receipt selection (6), ready/busy/scheduled stores (13), and checked admission release (90). Sum 214. | **224** |
+| Pre-report RMW → next report RMW | Observation return (7), five invariant report field stores (31), continuation selection and call fronts (16), next observation (18). Sum 72. | **80** |
+| Active report handoff RMW → final RMW | BANK release and return to Session (44), exact pending continuation and admission lock (64), same-context BANK reentry and validation (104), final report observation (24). Sum 236. | **256** |
+| Active handoff's final RMW → public return | Stop, result and inactive publication (42), linked context settlement and result bind (55), settled and staged checks (18), ready/busy/scheduled stores (13), and already-held admission release (56). Sum 184. | **192** |
 
 The staged report is private under BANK exclusion. Stop and result are
 stored after the actual final observation and the report becomes visible
 only on settlement. A sticky stop returns without another cancellation
 RMW and does not furnish the successful edge in the table.
+
+An accepted ordinary READY-producing issuer can leave its real active
+context registered while Session reacquires admission. It still owns the
+sole active operation. It first releases BANK, then acquires admission
+before BANK in the normal order. The final driver checks the exact live
+context, actor and preparation before the late RMW, settles the real
+report and releases the reservation once. No public call inherits that
+automatic context. Cancellation after reacquisition records 29 for the
+selected CONSUME action and retry observes that action once.
 
 The four STRING fixtures also cancel after the typed presentation is
 staged and before the first report observation. The report records 29

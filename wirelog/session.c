@@ -2942,7 +2942,8 @@ wl_session_source_metadata_prepare_bound(const void *opaque, unsigned group,
          * receiver. The actual result becomes ready after BANK settlement. */
         take->publish_presentation(recipe, take->presentation_mask, ready);
         take->presentation_staged = true;
-        return 0;
+        return ready ? WL_EVALUATION_CONTROL_SOURCE_METADATA_PRESENTED_READY :
+               0;
     }
     case 0:
         group = WL_SESSION_SOURCE_METADATA_BINDING_RESUME;
@@ -3046,17 +3047,30 @@ wl_session_source_step_metadata_execute_issued(wl_session_source_scope_t *scope)
     if (r->resolve(r, WL_SESSION_SOURCE_METADATA_BEFORE, NULL))
         wl_session_gate_fatal();
 #endif
+    int financial;
     if (canonical)
-        result->financial_result =
-            wl_evaluation_control_source_metadata_continue_issued_bound(
+        financial = wl_evaluation_control_source_metadata_continue_issued_bound(
             &scope->issued_context, &wl_session_source_metadata_role_policy,
             wl_session_source_metadata_prepare_bound, r, &prepared.source);
     else
-        result->financial_result = wl_session_source_issued_continue(scope,
+        financial = wl_session_source_issued_continue(scope,
                 wl_session_source_metadata_policy(scope->session, r),
                 wl_session_source_metadata_prepare, r, &prepared.source);
+    wl_session_admission_t *ending_admission = NULL;
+    if (!prepared.source.entry.settled && prepared.source.entry.begun
+        && canonical && prepared.presentation_staged && !financial) {
+        /* The active operation still excludes every other Session caller.
+         * Acquire admission before reacquiring BANK for the final report. */
+        ending_admission = scope->admission;
+        if (wl_session_admission_lock(ending_admission)
+            || ending_admission->active_operations !=
+            1) wl_session_gate_fatal();
+        financial = wl_evaluation_control_source_metadata_finish_issued_ready(
+            &scope->issued_context, &prepared.source);
+    }
     if (!prepared.source.entry.settled || scope->issued_context.identity)
         wl_session_gate_fatal();
+    result->financial_result = financial;
     if (!prepared.presentation_staged) {
         wl_session_source_metadata_store_outcome(result, &prepared.source);
         if (r->resolve(r, WL_SESSION_SOURCE_METADATA_RESULT_STORED, NULL))
@@ -3064,6 +3078,12 @@ wl_session_source_step_metadata_execute_issued(wl_session_source_scope_t *scope)
     }
     result->ready = true;
 #ifdef WL_SESSION_TEST_HOOKS
+    /* The diagnostic may try destruction. The real active operation is
+     * still reserved while it runs, just as in the ordinary issuer. */
+    if (ending_admission) {
+        wl_session_checked_unlock(ending_admission);
+        ending_admission = NULL;
+    }
     if (r->resolve(r, WL_SESSION_SOURCE_METADATA_AFTER, NULL))
         wl_session_gate_fatal();
     if (wl_session_test_issued_metadata
@@ -3088,6 +3108,12 @@ wl_session_source_step_metadata_execute_issued(wl_session_source_scope_t *scope)
     }
 #endif
     *r->busy = false; result->scheduled = false;
+    if (ending_admission) {
+        wl_session_source_scope = scope->previous;
+        int pending = scope->issued_pending_result;
+        wl_session_source_metadata_admission_release_locked(ending_admission);
+        return pending;
+    }
     if (prepared.presentation_staged)
         return wl_session_source_metadata_admission_end_issued(scope,
                    scope->issued_pending_result);

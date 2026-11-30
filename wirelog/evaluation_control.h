@@ -340,6 +340,8 @@ enum {
     WL_EVALUATION_CONTROL_SOURCE_METADATA_CLAIM_OFFER_PACKET,
     WL_EVALUATION_CONTROL_SOURCE_METADATA_RESULT_READY_PACKET
 };
+/* A successful RESULT_READY packet staged the typed READY presentation. */
+enum { WL_EVALUATION_CONTROL_SOURCE_METADATA_PRESENTED_READY = 1 };
 int wl_evaluation_control_source_bank_run_metadata_recipe(
     wl_evaluation_control_source_bank_t *, wl_evaluation_control_source_lane_t,
     const wl_evaluation_control_source_phase_policy_t *,
@@ -530,6 +532,9 @@ int wl_evaluation_control_source_metadata_continue_issued_bound(
     wl_evaluation_control_source_context_t *,
     const wl_evaluation_control_source_phase_policy_t *,
     wl_evaluation_control_source_metadata_prepare_fn, const void *,
+    wl_evaluation_control_source_metadata_preparation_t *);
+int wl_evaluation_control_source_metadata_finish_issued_ready(
+    wl_evaluation_control_source_context_t *,
     wl_evaluation_control_source_metadata_preparation_t *);
 int wl_evaluation_control_source_metadata_continue_close_owned(
     wl_evaluation_control_source_context_t *,
@@ -859,6 +864,7 @@ enum {
     WL_EVALUATION_CONTROL_TEST_SOURCE_AFTER_BIND_ROLE_PREPARE,
     WL_EVALUATION_CONTROL_TEST_SOURCE_AFTER_BIND_ROLE_PAYMENT,
     WL_EVALUATION_CONTROL_TEST_SOURCE_AFTER_ISSUED_PRESENTATION,
+    WL_EVALUATION_CONTROL_TEST_SOURCE_AFTER_ISSUED_HANDOFF,
 };
 extern unsigned wl_evaluation_control_test_source_metadata_cancel_at;
 /* Separate producer:1 first0,2 before10,3 after10,4 poll,5 final0. */
