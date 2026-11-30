@@ -195,6 +195,8 @@ int wl_session_source_metadata_bind_roles(wl_session_t *, void *, unsigned *,
     wl_evaluation_control_source_metadata_bind_fn);
 void wl_session_source_metadata_bind_checkpoint(wl_session_t *, const void *,
     bool);
+void wl_session_source_metadata_bind_completion_checkpoint(wl_session_t *,
+    const void *);
 int wl_session_source_metadata_bind_issued(wl_session_t *, void *,
     wl_evaluation_control_source_metadata_bind_prepare_fn,
     wl_evaluation_control_source_metadata_bind_fn,
@@ -264,6 +266,8 @@ typedef wl_session_source_snapshot_checkpoint_result_t
 wl_session_source_step_checkpoint_result_t
 wl_session_source_step_checkpoint(wl_session_t *);
 int wl_session_source_ready_progress(wl_session_t *);
+int wl_session_source_original_entry(wl_session_t *, const void *root,
+    bool finish);
 int wl_session_source_ready_backend_progress(wl_session_t *,
     wl_evaluation_control_source_ready_cut_t);
 int wl_session_source_ready_validate(const wl_session_t *,

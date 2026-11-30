@@ -507,6 +507,10 @@ int wl_evaluation_control_source_metadata_observe_bind_dispatch(
  * with the caller. */
 int wl_evaluation_control_source_observation_adopt_issued(
     wl_evaluation_control_source_context_t *);
+int wl_evaluation_control_source_observation_adopt_original_entry(
+    wl_evaluation_control_source_context_t *);
+int wl_evaluation_control_source_observation_original_entry(
+    wl_evaluation_control_source_context_t *, bool finish, bool dispatch);
 typedef enum {
     WL_EVALUATION_CONTROL_SOURCE_READY_SETUP,
     WL_EVALUATION_CONTROL_SOURCE_READY_DISPATCH,
@@ -932,6 +936,7 @@ enum {
     WL_EVALUATION_CONTROL_TEST_SOURCE_AFTER_ISSUED_PRESENTATION,
     WL_EVALUATION_CONTROL_TEST_SOURCE_AFTER_ISSUED_HANDOFF,
     WL_EVALUATION_CONTROL_TEST_SOURCE_BIND_DISPATCH,
+    WL_EVALUATION_CONTROL_TEST_SOURCE_ORIGINAL_ENTRY_DISPATCH,
 };
 extern unsigned wl_evaluation_control_test_source_metadata_cancel_at;
 /* Separate producer:1 first0,2 before10,3 after10,4 poll,5 final0. */

@@ -947,3 +947,62 @@ selected transaction has no seed. Descriptor validation and issued attach use
 the same header, actor and phase checks as the completed FINISH successor.
 The incoming combined carry and the later REPORT journal capture remain
 separate obligations.
+
+### Completed BIND to Original entry
+
+The previous successful cursor-four final observation to the next Original
+BEGIN had a performed lower of **260**. All four configurations reached the
+same completed bind root. The six ordinary dispatch checks in the old branch
+returned without observing an active Source context.
+
+A successful ordinary bounded cursor-four completion seals its genuine zero-work
+BIND report and opens a real zero-paid successor at the existing stable
+admission-owned address. Its distinct parked ORIGINAL_ENTRY kind denotes the
+same completed bind root. It uses the BIND BANK cookie so attachment remains
+actor-free; it is neither a READY receipt nor an issued financial offer.
+
+The next STEP transfers the actual context and authenticates a distinct
+ORIGINAL_ENTRY observation kind without accepting a positive charge. A genuine
+dispatch observation and observations at the existing Columnar source-checkpoint
+wrappers run on that generation. The frame is genuinely settled before the
+selected Original `begin_attempt`; the Original's owner, begin checks and
+subsequent work accounting remain unchanged. Earlier exits finish the frame
+through the owning Session cleanup. An owned checkpoint refusal uses the
+existing pre-work refusal path and preserves the completed BIND result.
+
+The four healthy STRING configurations now cancel at actual ordinary dispatch
+from a different thread after cursor-four completion. They verify consumption
+zero, cancellation, an inactive Original, unchanged completed bind cursor/root
+state, copied/cross-BANK context rejection, and successful normal retry. Core
+checks distinguish this zero-paid observation from GENERIC and ADOPTED READY
+observations.
+
+| Selected successful interval | Expanded upper |
+| --- | ---: |
+| Cursor-four outcome → completion publication → backend return | **220 / 239** |
+| Standby adoption → initialized Session observation | **235** |
+| Public dispatch → backend entry → initial invocation | **247 / 239** |
+| Ordinary body entry → first Source observation | **255** |
+| Prepared-parent entry and exit, with the parent absent | **225 / 243** |
+| Prepared-parent exit with reserve allowed on the observed root | **247** |
+| Observer-error check → producer entry → producer return | **230 / 217 / 252** |
+| Producer return → continuation and recursive selection | **254** |
+| Unselected reserve → Original-entry settlement | **230** |
+
+The retained-ticket read for an attached Original-entry scope uses the
+empty ticket checked under admission at attachment. The sole active operation
+excludes a new ticket until release. The repeated ordinary dispatch functions
+observe their own live Source scope between independent route selectors.
+The table covers the stated successful intervals through the zero-paid
+settlement. The actual Original BEGIN interior and earlier refusal paths have
+their own bounds.
+
+For the selected ordinary Original mark-sorted path, the first ten evaluated
+guards perform at least 40 units. Three accepted positive charges and their
+three saved-generation tails each execute the same charge kernel, giving six
+disjoint lower bounds of at least 36. The resulting performed lower is **256**.
+The actual Original WORK charges and the separate framed BODY charges add no
+assigned Source coupon in this interval. An inherited Source promise at most
+256 is therefore discharged by mark-sorted on this successful path. The
+incoming condition and the later scalar-head STATUS financier still require
+their own carry proof.

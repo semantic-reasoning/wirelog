@@ -25373,6 +25373,11 @@ wl_columnar_session_prepared_parent_drive(wl_col_session_t *sess,
     wl_columnar_session_prepared_parent_t *p = &step->prepared_parent;
     wl_columnar_session_observed_origin_t *o = &step->observed_origin;
     wl_columnar_session_financier_t *f = &o->terminal_funding;
+    int entry = wl_session_source_original_entry(&sess->base, step, false);
+    if (entry) {
+        *selected = true;
+        return entry;
+    }
     bool initializing = sess->cleanup_active &&
         wl_columnar_eval_stack_auto_initializer_pending(sess->cleanup_active);
     if (close) p->abort_requested = true;
@@ -27299,6 +27304,10 @@ wl_columnar_session_producer_dispatch(wl_col_session_t *sess,
         return (wl_columnar_session_native_error_dispatch_result_t){true,
                                                                     EBUSY};
 
+    int entry = wl_session_source_original_entry(&sess->base, step, false);
+    if (entry)
+        return (wl_columnar_session_native_error_dispatch_result_t){true,
+                                                                    entry};
     wl_columnar_session_native_error_dispatch_result_t out = {false, 0};
     if (!wl_columnar_session_producer_pending(sess, step)) return out;
     out.selected = true;
@@ -30087,6 +30096,7 @@ col_session_controlled_metadata_bind_continue(wl_session_t *base,
     if (!rc && out.complete_selected) {
         step->metadata_bind_phase = WL_COLUMNAR_SESSION_METADATA_COMPLETE;
         step->metadata_offer.ordinary_bind_root = NULL;
+        wl_session_source_metadata_bind_completion_checkpoint(base, step);
         wl_columnar_session_step_reset_bind_ack(sess, step);
         step->metadata_presentation_mask &=
             ~WL_COLUMNAR_SESSION_PRESENTATION_BIND;
@@ -30340,12 +30350,18 @@ col_controlled_step_drive(wl_col_session_t *sess,
     int main_progress = wl_columnar_session_main_dispatch(sess,
             sess->controlled_step, &main_selected);
     if (main_selected) return main_progress;
+    source_observed = wl_session_source_original_entry(&sess->base, step,
+            false);
+    if (source_observed) return source_observed;
     bool prepared_selected;
     int prepared = wl_columnar_session_prepared_parent_drive(sess,
             sess->controlled_step, false, teardown, &prepared_selected);
     if (prepared_selected)
         return wl_columnar_session_observer_error_parent_return(sess,
                    sess->controlled_step, prepared);
+    source_observed = wl_session_source_original_entry(&sess->base, step,
+            false);
+    if (source_observed) return source_observed;
     if (sess->controlled_step &&
         sess->controlled_step->snapshot_finish.phase ==
         WL_COLUMNAR_SESSION_SNAPSHOT_FINISH_SELECTED)
@@ -30365,10 +30381,16 @@ col_controlled_step_drive(wl_col_session_t *sess,
     wl_columnar_session_native_error_dispatch_result_t frontier =
         wl_columnar_session_frontier_dispatch(sess, sess->controlled_step);
     if (frontier.selected) return frontier.protocol;
+    source_observed = wl_session_source_original_entry(&sess->base, step,
+            false);
+    if (source_observed) return source_observed;
     wl_columnar_session_native_error_dispatch_result_t late_frontier =
         wl_columnar_session_frontier_disposition_dispatch(sess,
             sess->controlled_step);
     if (late_frontier.selected) return late_frontier.protocol;
+    source_observed = wl_session_source_original_entry(&sess->base, step,
+            false);
+    if (source_observed) return source_observed;
     if (step->native_error_busy || step->observed_observer.close_busy
         || step->retirement_begin_busy
         || step->retirement_busy || step->observed_observer.resource.busy)
@@ -30379,6 +30401,9 @@ col_controlled_step_drive(wl_col_session_t *sess,
     }
     int owner_guard = wl_columnar_session_retirement_entry_guard_c1(sess, step);
     if (owner_guard) return owner_guard;
+    source_observed = wl_session_source_original_entry(&sess->base, step,
+            false);
+    if (source_observed) return source_observed;
     if (step->retirement_begin_failure_pending)
         return wl_columnar_session_retirement_begin_failure_drive(sess, step);
     if (step->staging_cancel_pending) return
@@ -30386,6 +30411,9 @@ col_controlled_step_drive(wl_col_session_t *sess,
     wl_columnar_session_native_error_dispatch_result_t observer_error =
         wl_columnar_session_observer_error_dispatch(sess, step, teardown);
     if (observer_error.selected) return observer_error.protocol;
+    source_observed = wl_session_source_original_entry(&sess->base, step,
+            false);
+    if (source_observed) return source_observed;
     if (step->finish_source_pending)
         return col_controlled_step_finish(sess, step,
                    step->finish_source_result);
@@ -30405,6 +30433,9 @@ col_controlled_step_drive(wl_col_session_t *sess,
         || (step->recursive->scalar_original_ended
         && step->recursive->phase == COL_CONTROLLED_RECURSIVE_ABORT)))
         return col_controlled_step_recursive_drive(sess, step, teardown);
+    source_observed = wl_session_source_original_entry(&sess->base, step,
+            false);
+    if (source_observed) return source_observed;
     wl_evaluation_control_t *control = sess->base.evaluation_control;
     const void *owner = sess->base.operation_admission;
     step->default_preflight_call_actions = 0;
@@ -30414,6 +30445,9 @@ col_controlled_step_drive(wl_col_session_t *sess,
         int reserve = wl_columnar_session_prepared_parent_drive(sess, step,
                 true, false, &reserve_selected);
         if (reserve_selected) return reserve;
+        source_observed = wl_session_source_original_entry(&sess->base, step,
+                false);
+        if (source_observed) return source_observed;
         wl_columnar_session_prepared_parent_t *parent = &step->prepared_parent;
         wl_columnar_session_financier_t *main =
             &step->observed_origin.terminal_funding;
@@ -30448,6 +30482,8 @@ col_controlled_step_drive(wl_col_session_t *sess,
             !wl_columnar_session_restartable_no_native_valid(sess, step))
             return EBUSY;
         if (!parent->retained_retry) step->refused = false;
+        int entry = wl_session_source_original_entry(&sess->base, step, true);
+        if (entry) return entry;
         wl_evaluation_control_attempt_begin_result_t begin =
             wl_evaluation_control_begin_attempt(control, owner);
         int rc = begin.protocol;
@@ -31576,12 +31612,18 @@ col_controlled_step(wl_col_session_t *sess,
     int main_progress = wl_columnar_session_main_dispatch(sess,
             sess->controlled_step, &main_selected);
     if (main_selected) return main_progress;
+    source_observed = wl_session_source_original_entry(&sess->base,
+            sess->controlled_step, false);
+    if (source_observed) return source_observed;
     bool prepared_selected;
     int prepared = wl_columnar_session_prepared_parent_drive(sess,
             sess->controlled_step, false, false, &prepared_selected);
     if (prepared_selected)
         return wl_columnar_session_observer_error_parent_return(sess,
                    sess->controlled_step, prepared);
+    source_observed = wl_session_source_original_entry(&sess->base,
+            sess->controlled_step, false);
+    if (source_observed) return source_observed;
     if (sess->controlled_step &&
         sess->controlled_step->snapshot_finish.phase ==
         WL_COLUMNAR_SESSION_SNAPSHOT_FINISH_SELECTED)
@@ -31601,10 +31643,16 @@ col_controlled_step(wl_col_session_t *sess,
     wl_columnar_session_native_error_dispatch_result_t frontier =
         wl_columnar_session_frontier_dispatch(sess, sess->controlled_step);
     if (frontier.selected) return frontier.protocol;
+    source_observed = wl_session_source_original_entry(&sess->base,
+            sess->controlled_step, false);
+    if (source_observed) return source_observed;
     wl_columnar_session_native_error_dispatch_result_t late_frontier =
         wl_columnar_session_frontier_disposition_dispatch(sess,
             sess->controlled_step);
     if (late_frontier.selected) return late_frontier.protocol;
+    source_observed = wl_session_source_original_entry(&sess->base,
+            sess->controlled_step, false);
+    if (source_observed) return source_observed;
     if (sess->controlled_step &&
         (sess->controlled_step->native_error_busy
         || sess->controlled_step->observed_origin.terminal_busy
@@ -31624,11 +31672,17 @@ col_controlled_step(wl_col_session_t *sess,
     int seed_result = wl_columnar_session_seed_outer_drain(sess, step, false,
             &seed_selected);
     if (seed_selected) return seed_result;
+    source_observed = wl_session_source_original_entry(&sess->base, step,
+            false);
+    if (source_observed) return source_observed;
     wl_columnar_session_native_error_dispatch_result_t typed =
         wl_columnar_session_join_cleanup_dispatch(sess, step);
     if (!typed.selected) typed =
             wl_columnar_session_unary_cleanup_dispatch(sess, step);
     if (typed.selected) return typed.protocol;
+    source_observed = wl_session_source_original_entry(&sess->base, step,
+            false);
+    if (source_observed) return source_observed;
     wl_columnar_session_native_error_dispatch_result_t producer =
         wl_columnar_session_producer_dispatch(sess, step);
     if (producer.selected) return producer.protocol;
@@ -31650,6 +31704,9 @@ col_controlled_step(wl_col_session_t *sess,
     if (step && step->snapshot_retry && !snapshot) return EBUSY;
     bool failed_retry = wl_columnar_session_failed_retry_valid(sess, step,
             true);
+    source_observed = wl_session_source_original_entry(&sess->base, step,
+            false);
+    if (source_observed) return source_observed;
     if (step && wl_columnar_session_observed_observer_continuation(sess,
         step)) {
         int proof =
@@ -31664,6 +31721,9 @@ col_controlled_step(wl_col_session_t *sess,
             wl_columnar_session_observer_error_dispatch(sess, step, false);
         if (observer_error.selected) return observer_error.protocol;
     }
+    source_observed = wl_session_source_original_entry(&sess->base, step,
+            false);
+    if (source_observed) return source_observed;
     if (step && snapshot) {
         step->snapshot_owned = true;
         step->snapshot = snapshot;
@@ -32303,6 +32363,11 @@ col_session_step_body(wl_session_t *session)
         wl_columnar_session_completed_live(completed_session->controlled_step))
         return wl_columnar_session_completed_drive(completed_session,
                    completed_session->controlled_step);
+    if (completed_session) {
+        int entry = wl_session_source_original_entry(session,
+                completed_session->controlled_step, false);
+        if (entry) return entry;
+    }
     if (wl_session_source_retained_pending(session)) return EBUSY;
     if (wl_columnar_session_step_reset_pending(COL_SESSION(session))) {
         bool selected;
@@ -32334,6 +32399,9 @@ col_session_step_body(wl_session_t *session)
     int main_progress = wl_columnar_session_main_dispatch(sess,
             sess->controlled_step, &main_selected);
     if (main_selected) return main_progress;
+    source_observed = wl_session_source_original_entry(session,
+            sess->controlled_step, false);
+    if (source_observed) return source_observed;
     if (sess->controlled_step &&
         sess->controlled_step->snapshot_finish.phase ==
         WL_COLUMNAR_SESSION_SNAPSHOT_FINISH_SELECTED)
@@ -32362,6 +32430,9 @@ col_session_step_body(wl_session_t *session)
         || sess->controlled_step->unary_cleanup.busy
         || sess->controlled_step->retirement_begin_busy
         || sess->controlled_step->retirement_busy)) return EBUSY;
+    source_observed = wl_session_source_original_entry(session,
+            sess->controlled_step, false);
+    if (source_observed) return source_observed;
     wl_columnar_session_native_error_dispatch_result_t cleanup =
         wl_columnar_session_join_cleanup_dispatch(sess, sess->controlled_step);
     if (!cleanup.selected) cleanup =
@@ -32371,6 +32442,9 @@ col_session_step_body(wl_session_t *session)
             wl_columnar_session_native_error_dispatch(sess,
                 sess->controlled_step);
     if (cleanup.selected) return cleanup.protocol;
+    source_observed = wl_session_source_original_entry(session,
+            sess->controlled_step, false);
+    if (source_observed) return source_observed;
     wl_columnar_session_native_error_dispatch_result_t producer =
         wl_columnar_session_producer_dispatch(sess, sess->controlled_step);
     if (producer.selected) return producer.protocol;
@@ -32394,6 +32468,9 @@ col_session_step_body(wl_session_t *session)
         return wl_columnar_session_staging_cancel_drive(sess,
                    sess->controlled_step);
     if (wl_columnar_session_cold_pending(sess)) return EBUSY;
+    source_observed = wl_session_source_original_entry(session,
+            sess->controlled_step, false);
+    if (source_observed) return source_observed;
     sess->cold_seal_closed = true;
     int cold_rc = wl_columnar_session_cold_execution_check(sess);
     if (cold_rc != 0) return cold_rc;
@@ -32479,9 +32556,9 @@ col_session_step_invocation(wl_session_t *session)
             WL_EVALUATION_CONTROL_SOURCE_READY_BACKEND_BODY);
     if (ready_observed) return ready_observed;
     int rc = col_session_step_body(session);
+    (void)wl_columnar_session_step_source_checkpoint(sess);
     (void)wl_session_source_ready_after_delivery(session,
         WL_EVALUATION_CONTROL_SOURCE_READY_SETUP);
-    (void)wl_columnar_session_step_source_checkpoint(sess);
     /* Follow the attempt this call ran, so a later call of the same attempt
      * is never mistaken for a new one. */
     if (sess->controlled_step && sess->controlled_step->operation_id)

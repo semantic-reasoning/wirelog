@@ -1068,6 +1068,27 @@ check_binding_completion(wl_session_t *session,
         && !view[3] && !view[4] && !view[5]
         && !wl_session_test_source_pending_report(session, &bank)
         && bank.attempt_id == 1 && !bank.consumed && !bank.result);
+    /* Completing BIND owns a genuine zero-paid successor until Original
+     * entry. The next actor may differ, as for the preceding BIND roles. */
+    CHECK(!wl_session_test_source_ready_context_rejections(session, true));
+    wl_evaluation_control_test_source_observation_cancel_at =
+        WL_EVALUATION_CONTROL_TEST_SOURCE_ORIGINAL_ENTRY_DISPATCH;
+    foreign_step_t call = {.session = session};
+    wl_thread_t thread;
+    CHECK(!wl_thread_create(&thread, foreign_step, &call)
+        && !wl_thread_join(&thread) && call.result == EAGAIN
+        && !wl_evaluation_control_test_source_observation_cancel_at
+        && !wl_evaluation_control_active_attempt_id(control)
+        && !wl_columnar_session_test_metadata_bind_view(
+            (wl_col_session_t *)session, view)
+        && view[0] == 2 && view[1] == WL_SESSION_SOURCE_METADATA_ROLE_COUNT
+        && !view[3] && !view[4] && !view[5]
+        && !offer->ordinary_bind_root
+        && !wl_session_test_source_pending_report(session, &bank)
+        && !bank.consumed && bank.result == WL_EVALUATION_CONTROL_CANCELLED
+        && bank.stop_reason == WL_EVALUATION_CONTROL_CANCELLED
+        && !wl_session_test_source_pending_reset_cancel(session, &bank));
+    puts("original_entry dispatch stop0; Original not begun; BIND complete");
 }
 
 static void

@@ -86,7 +86,8 @@ wl_session_source_actor_current_equal(wl_backend_financial_actor_t actor)
 typedef enum {
     WL_SESSION_SOURCE_PARKED_READY,
     WL_SESSION_SOURCE_PARKED_ISSUE,
-    WL_SESSION_SOURCE_PARKED_BIND
+    WL_SESSION_SOURCE_PARKED_BIND,
+    WL_SESSION_SOURCE_PARKED_ORIGINAL_ENTRY
 } wl_session_source_parked_kind_t;
 
 struct wl_session_admission {
@@ -169,6 +170,7 @@ typedef struct wl_session_source_scope {
         WL_SESSION_READY_REFUSAL_TAKE,
         WL_SESSION_READY_REFUSAL_BEFORE_BACKEND_WORK,
         WL_SESSION_READY_DELIVERED,
+        WL_SESSION_READY_ORIGINAL_ENTRY,
     } observation_state;
     /* Initialized only when observation_state becomes DELIVERED. */
     bool delivered_live_main;
@@ -231,11 +233,15 @@ static int
 wl_session_source_observation_end(wl_session_source_scope_t *scope)
 {
     if (!scope->observation_open) return scope->observation_stop;
-    int result = wl_evaluation_control_source_observation_end(
-        &scope->bank_context);
+    int result = scope->observation_state == WL_SESSION_READY_ORIGINAL_ENTRY ?
+        wl_evaluation_control_source_observation_original_entry(
+        &scope->bank_context, true, false) :
+        wl_evaluation_control_source_observation_end(&scope->bank_context);
     if (!scope->bank_context.identity) {
         scope->observation_open = false;
         if (result) scope->observation_stop = result;
+        if (scope->observation_state == WL_SESSION_READY_ORIGINAL_ENTRY)
+            scope->observation_state = WL_SESSION_READY_REFUSAL_NONE;
     }
     return result;
 }
@@ -278,14 +284,21 @@ wl_session_source_observation_poll(wl_session_source_scope_t *scope)
     return result;
 }
 
+static int wl_session_source_original_entry_poll(wl_session_source_scope_t *,
+    bool finish, bool dispatch);
+
 static int
 wl_session_source_ready_progress_at(wl_session_t *session,
     wl_evaluation_control_source_ready_cut_t cut)
 {
     wl_session_source_scope_t *scope = wl_session_source_scope;
     if (!scope || scope->session != session || !scope->metadata_step
-        || !scope->observation_open || session->source_c1_admission
-        || !scope->observation_recipe) return 0;
+        || !scope->observation_open || session->source_c1_admission) return 0;
+    if (!scope->observation_recipe) {
+        if (scope->observation_state == WL_SESSION_READY_ORIGINAL_ENTRY)
+            return wl_session_source_original_entry_poll(scope, false, false);
+        return 0;
+    }
     if (!wl_session_source_ready_cut(scope, cut)) return 0;
     scope->observation_state =
         (cut == WL_EVALUATION_CONTROL_SOURCE_READY_PROGRESS
@@ -350,6 +363,38 @@ wl_session_source_ready_after_delivery(const wl_session_t *session,
         || scope->observation_state != WL_SESSION_READY_DELIVERED) return false;
     if (scope->observation_open) (void)wl_session_source_ready_cut(scope, cut);
     return true;
+}
+
+static int
+wl_session_source_original_entry_poll(wl_session_source_scope_t *scope,
+    bool finish, bool dispatch)
+{
+    int rc = wl_evaluation_control_source_observation_original_entry(
+        &scope->bank_context, finish, dispatch);
+    if (rc > 0) wl_session_gate_fatal();
+    if (!scope->bank_context.identity) scope->observation_open = false;
+    if (rc) {
+        scope->observation_stop = rc;
+        scope->observation_state = WL_SESSION_READY_REFUSAL_BEFORE_BACKEND_WORK;
+        return ECANCELED;
+    }
+    if (finish) scope->observation_state = WL_SESSION_READY_REFUSAL_NONE;
+    return 0;
+}
+
+int
+wl_session_source_original_entry(wl_session_t *session, const void *root,
+    bool finish)
+{
+    wl_session_source_scope_t *scope = wl_session_source_scope;
+    if (!scope || scope->session != session
+        || scope->observation_state != WL_SESSION_READY_ORIGINAL_ENTRY)
+        return 0;
+    if (!root || scope->metadata_bind_root != root) {
+        (void)wl_session_source_observation_end(scope);
+        return EINVAL;
+    }
+    return wl_session_source_original_entry_poll(scope, finish, false);
 }
 
 bool
@@ -753,6 +798,22 @@ wl_session_source_metadata_bind_checkpoint(wl_session_t *session,
     if (rc) wl_session_gate_fatal();
 }
 
+void
+wl_session_source_metadata_bind_completion_checkpoint(wl_session_t *session,
+    const void *root)
+{
+    wl_session_source_scope_t *scope = wl_session_source_scope;
+    if (!scope || scope->session != session
+        || scope->metadata_mode != WL_SESSION_SOURCE_METADATA_ISSUED_BIND
+        || !scope->issued_bound || scope->metadata_bind_root != root) return;
+    wl_session_admission_t *admission = scope->admission;
+    if (admission->parked_kind == WL_SESSION_SOURCE_PARKED_ORIGINAL_ENTRY
+        && admission->parked_subject == root
+        && wl_evaluation_control_source_metadata_observe_parked_bind(
+            admission->source_bank, &admission->parked_ready) > 0)
+        wl_session_gate_fatal();
+}
+
 static int wl_session_admission_lock(wl_session_admission_t *);
 static void wl_session_checked_unlock(wl_session_admission_t *);
 
@@ -791,7 +852,9 @@ wl_session_source_metadata_bind_issued(wl_session_t *session, void *root,
             &admission->parked_ready);
         bool parked = admission->parked_ready.identity != NULL;
         if (parked) {
-            admission->parked_kind = WL_SESSION_SOURCE_PARKED_BIND;
+            admission->parked_kind = out->complete_selected ?
+                WL_SESSION_SOURCE_PARKED_ORIGINAL_ENTRY :
+                WL_SESSION_SOURCE_PARKED_BIND;
             admission->parked_subject = root;
         }
         wl_session_checked_unlock(admission);
@@ -1146,8 +1209,17 @@ wl_session_source_step_checkpoint_result_t
 wl_session_source_step_checkpoint(wl_session_t *session)
 {
     wl_session_source_scope_t *scope = wl_session_source_scope;
-    if (!session || !scope || scope->session != session
-        || !session->source_c1_admission || !session->owns_operation_admission
+    if (!session || !scope || scope->session != session)
+        return (wl_session_source_step_checkpoint_result_t){false, 0};
+    if (!session->source_c1_admission) {
+        if (scope->observation_state != WL_SESSION_READY_ORIGINAL_ENTRY)
+            return (wl_session_source_step_checkpoint_result_t){false, 0};
+        return (wl_session_source_step_checkpoint_result_t){true,
+                                                            wl_session_source_original_entry_poll
+                                                                (scope, false,
+                                                                false)};
+    }
+    if (!session->owns_operation_admission
         || !session->owns_evaluation_control || !session->evaluation_control
         || !scope->admission || scope->admission != session->operation_admission
         || !scope->metadata_step
@@ -1837,7 +1909,9 @@ wl_session_test_source_ready_context_rejections(wl_session_t *session,
         if (wl_evaluation_control_source_bank_create(&other)) abort();
         rc = wl_evaluation_control_source_metadata_attach_issued_ready(other,
                 parked, &out);
-        int foreign = admission->parked_kind == WL_SESSION_SOURCE_PARKED_BIND ?
+        int foreign = (admission->parked_kind == WL_SESSION_SOURCE_PARKED_BIND
+            || admission->parked_kind ==
+            WL_SESSION_SOURCE_PARKED_ORIGINAL_ENTRY) ?
             EBUSY : EINVAL;
         if (rc != foreign || out.identity
             || wl_evaluation_control_source_bank_destroy(&other)) abort();
@@ -2369,6 +2443,12 @@ wl_session_source_retained_pending(const wl_session_t *session)
 {
     if (!session || !session->operation_admission) return false;
     wl_session_admission_t *admission = session->operation_admission;
+    const wl_session_source_scope_t *scope = wl_session_source_scope;
+    /* Attachment checked the empty ticket under this admission. Its sole
+     * active operation prevents another ticket from being installed. */
+    if (scope && scope->session == session && scope->admission == admission
+        && scope->observation_state == WL_SESSION_READY_ORIGINAL_ENTRY)
+        return false;
     if (wl_session_admission_lock(admission)) return true;
     bool pending = admission->source_ticket.kind !=
         WL_SESSION_SOURCE_TICKET_NONE;
@@ -2524,6 +2604,8 @@ wl_session_source_attached_offer(const wl_session_t *session,
         wl_session_gate_fatal();
     return wl_session_source_parked_offer_phase(session, recipe, phase);
 }
+
+static int wl_session_source_unstarted_end(wl_session_source_scope_t *, int);
 
 static int
 wl_session_operation_begin_step(wl_session_t *session,
@@ -2785,6 +2867,37 @@ attach_parked: {
         if (attached) {
             wl_session_checked_unlock(admission);
             return EAGAIN;
+        }
+        if (parked_kind == WL_SESSION_SOURCE_PARKED_ORIGINAL_ENTRY) {
+            if (admission->source_ticket.kind) wl_session_gate_fatal();
+            int rc =
+                wl_evaluation_control_source_observation_adopt_original_entry(
+                &scope->bank_context);
+            if (rc) {
+                if (scope->bank_context.identity) wl_session_gate_fatal();
+                wl_session_checked_unlock(admission);
+                return EAGAIN;
+            }
+            scope->pending_before_dispatch = admission->controlled_step_pending;
+            admission->controlled_step_pending = true;
+            admission->active_operations++;
+            wl_session_source_scope_initialize(scope, session, admission,
+                WL_EVALUATION_CONTROL_SOURCE_OPERATION, true);
+            scope->metadata_bind_root = parked_subject;
+            scope->observation_recipe = NULL;
+            scope->observation_open = true;
+            scope->observation_state = WL_SESSION_READY_ORIGINAL_ENTRY;
+            if (wl_session_source_original_entry_poll(scope, false, false)) {
+                admission->active_operations--;
+                admission->controlled_step_pending =
+                    scope->pending_before_dispatch;
+                wl_session_checked_unlock(admission);
+                return EAGAIN;
+            }
+            wl_session_checked_unlock(admission);
+            if (wl_session_source_original_entry_poll(scope, false, false))
+                return wl_session_source_unstarted_end(scope, EAGAIN);
+            return 0;
         }
         if (parked_kind == WL_SESSION_SOURCE_PARKED_BIND) {
             if (wl_evaluation_control_source_metadata_observe_issued(
@@ -4663,10 +4776,16 @@ wl_session_step(wl_session_t *session)
         || session->input_load_failed)
         rc = -1;
     else {
-        if (controlled && scope.observation_open && scope.observation_recipe
-            && wl_session_source_ready_cut(&scope,
-            WL_EVALUATION_CONTROL_SOURCE_READY_DISPATCH))
-            return wl_session_source_unstarted_end(&scope, EAGAIN);
+        if (controlled && scope.observation_open) {
+            if (scope.observation_recipe) {
+                if (wl_session_source_ready_cut(&scope,
+                    WL_EVALUATION_CONTROL_SOURCE_READY_DISPATCH))
+                    return wl_session_source_unstarted_end(&scope, EAGAIN);
+            } else if (scope.observation_state ==
+                WL_SESSION_READY_ORIGINAL_ENTRY
+                && wl_session_source_original_entry_poll(&scope, false, true))
+                return wl_session_source_unstarted_end(&scope, EAGAIN);
+        }
         dispatched = true;
         rc = session->backend->session_step(session);
     }

@@ -902,6 +902,7 @@ typedef enum {
     WL_EVALUATION_CONTROL_SOURCE_OBSERVATION_NONE,
     WL_EVALUATION_CONTROL_SOURCE_OBSERVATION_GENERIC,
     WL_EVALUATION_CONTROL_SOURCE_OBSERVATION_ADOPTED,
+    WL_EVALUATION_CONTROL_SOURCE_OBSERVATION_ORIGINAL_ENTRY,
 } wl_evaluation_control_source_observation_t;
 
 typedef struct {
@@ -3045,6 +3046,57 @@ wl_evaluation_control_source_metadata_observe_bind_dispatch(
 }
 
 int
+wl_evaluation_control_source_observation_adopt_original_entry(
+    wl_evaluation_control_source_context_t *context)
+{
+    wl_evaluation_control_source_lane_state_t *lane;
+    int rc = wl_evaluation_control_source_metadata_lock_context(context, false,
+            &lane);
+    if (rc) return rc;
+    if (lane->charged_total || lane->control->consumed || lane->id != 1)
+        abort();
+    rc = wl_evaluation_control_source_observation_zero_locked(lane);
+    if (rc) wl_evaluation_control_source_observation_settle_locked(lane,
+            context);
+    else lane->observation =
+            WL_EVALUATION_CONTROL_SOURCE_OBSERVATION_ORIGINAL_ENTRY;
+    wl_evaluation_control_source_bank_unlock(context->bank);
+    return rc;
+}
+
+int
+wl_evaluation_control_source_observation_original_entry(
+    wl_evaluation_control_source_context_t *context, bool finish, bool dispatch)
+{
+    if (!context || context->identity != context || !context->bank
+        || context->lane != WL_EVALUATION_CONTROL_SOURCE_OPERATION
+        || context->thread_cookie !=
+        &wl_evaluation_control_source_thread_cookie) return EINVAL;
+    wl_evaluation_control_source_bank_t *bank = context->bank;
+    int rc = wl_evaluation_control_source_bank_lock(bank);
+    if (rc) return rc;
+    wl_evaluation_control_source_lane_state_t *lane =
+        &bank->lanes[WL_EVALUATION_CONTROL_SOURCE_OPERATION];
+    if (bank->closing || lane->context != context || lane->callback_active
+        || lane->observation !=
+        WL_EVALUATION_CONTROL_SOURCE_OBSERVATION_ORIGINAL_ENTRY) {
+        wl_evaluation_control_source_bank_unlock(bank);
+        return EINVAL;
+    }
+#ifdef WL_SESSION_TEST_HOOKS
+    if (dispatch) wl_evaluation_control_source_observation_test_cancel(lane,
+            WL_EVALUATION_CONTROL_TEST_SOURCE_ORIGINAL_ENTRY_DISPATCH);
+#else
+    (void)dispatch;
+#endif
+    rc = wl_evaluation_control_source_observation_zero_locked(lane);
+    if (rc || finish)
+        wl_evaluation_control_source_observation_settle_locked(lane, context);
+    wl_evaluation_control_source_bank_unlock(bank);
+    return rc;
+}
+
+int
 wl_evaluation_control_source_observation_adopt_issued(
     wl_evaluation_control_source_context_t *context)
 {
@@ -4007,7 +4059,8 @@ settle:;
         lane);
     if (out) out->settled = true;
     lane->context = NULL; context->identity = NULL;
-    if (parked && !rc && !finished && out->role_called) {
+    if (parked && !rc && !finished
+        && (out->role_called || out->complete_selected)) {
         wl_evaluation_control_source_metadata_park_locked(bank, lane, parked);
         parked->thread_cookie = bank;
     }
