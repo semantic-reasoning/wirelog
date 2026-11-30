@@ -892,6 +892,12 @@ static WL_EVALUATION_CONTROL_SOURCE_THREAD_LOCAL bool
     wl_evaluation_control_locked_metadata_action;
 #undef WL_EVALUATION_CONTROL_SOURCE_THREAD_LOCAL
 
+typedef enum {
+    WL_EVALUATION_CONTROL_SOURCE_REPORT_UNVERIFIED,
+    WL_EVALUATION_CONTROL_SOURCE_REPORT_VERIFIED,
+    WL_EVALUATION_CONTROL_SOURCE_REPORT_ISSUED
+} wl_evaluation_control_source_report_status_t;
+
 typedef struct {
     wl_evaluation_control_t *control;
     wl_evaluation_control_source_context_t *context;
@@ -899,7 +905,7 @@ typedef struct {
     uint64_t charged_total;
     bool running;
     bool callback_active;
-    bool report_verified;
+    wl_evaluation_control_source_report_status_t report_status;
     bool observation_active;
     wl_evaluation_control_source_financial_state_t retained_state;
 } wl_evaluation_control_source_lane_state_t;
@@ -945,7 +951,7 @@ wl_evaluation_control_source_bank_rearm_phase(
     wl_evaluation_control_t *control = lane->control;
     if (lane->retained_state != WL_EVALUATION_CONTROL_SOURCE_QUIESCENT
         || !control || !lane->context || lane->running || lane->callback_active
-        || (lane->id && !lane->report_verified)) return EBUSY;
+        || (lane->id && !lane->report_status)) return EBUSY;
     if (wl_mutex_lock(&control->mutex)) return EIO;
 #ifdef _MSC_VER
     uint64_t references = (uint64_t)atomic_fetch_add_explicit(
@@ -965,7 +971,7 @@ wl_evaluation_control_source_bank_rearm_phase(
         control->attempt_id = 0;
         lane->id = 0;
         lane->charged_total = 0;
-        lane->report_verified = false;
+        lane->report_status = WL_EVALUATION_CONTROL_SOURCE_REPORT_UNVERIFIED;
     }
     if (wl_mutex_unlock(&control->mutex)) abort();
     return rc;
@@ -1024,7 +1030,7 @@ wl_evaluation_control_source_bank_finish_phase(
         || report.execution_status || report.cleanup_status
         || report.stop_reason != finished || report.result != finished)
         abort();
-    lane->report_verified = true;
+    lane->report_status = WL_EVALUATION_CONTROL_SOURCE_REPORT_VERIFIED;
     lane->running = false;
     return finished;
 }
@@ -1089,7 +1095,8 @@ wl_evaluation_control_source_bank_finish_constructor_phase(
         control->completed.cleanup_status
         || control->completed.stop_reason != finished
         || control->completed.result != finished) abort();
-    lane->report_verified = true; lane->running = false;
+    lane->report_status = WL_EVALUATION_CONTROL_SOURCE_REPORT_VERIFIED;
+    lane->running = false;
     if (wl_mutex_unlock(&control->mutex)) abort();
     return finished;
 }
@@ -1189,7 +1196,7 @@ wl_evaluation_control_source_context_end(
     if (lane->context != context) rc = EINVAL;
     else if (lane->running || lane->callback_active
         || wl_evaluation_control_active_attempt_id(lane->control)
-        || (lane->id && !lane->report_verified)) rc = EBUSY;
+        || (lane->id && !lane->report_status)) rc = EBUSY;
     if (!rc) {
         lane->context = NULL;
         context->identity = NULL;
@@ -1479,7 +1486,7 @@ wl_evaluation_control_source_metadata_start(
     wl_evaluation_control_t *control = lane->control;
     if (lane->retained_state != WL_EVALUATION_CONTROL_SOURCE_QUIESCENT
         || !control || lane->context || lane->running || lane->callback_active
-        || (lane->id && !lane->report_verified)) return EBUSY;
+        || (lane->id && !lane->report_status)) return EBUSY;
     if (wl_mutex_lock(&control->mutex)) return EIO;
 #ifdef _MSC_VER
     uint64_t references = (uint64_t)atomic_fetch_add_explicit(
@@ -1499,7 +1506,8 @@ wl_evaluation_control_source_metadata_start(
     /* This exact Source class alone may reuse its private id space, after
      * the prior actual report and ref2/quiescence proof. No Original reset. */
     control->attempt_id = 0;
-    lane->id = 0; lane->charged_total = 0; lane->report_verified = false;
+    lane->id = 0; lane->charged_total = 0;
+    lane->report_status = WL_EVALUATION_CONTROL_SOURCE_REPORT_UNVERIFIED;
     control->active = true;
     ++control->attempt_id;
     control->attempt_limit = control->configured_limit;
@@ -1534,7 +1542,8 @@ wl_evaluation_control_source_metadata_start(
             || control->active ||
             wl_evaluation_control_active_attempt_id(control))
             abort();
-        lane->report_verified = true; lane->running = false;
+        lane->report_status = WL_EVALUATION_CONTROL_SOURCE_REPORT_VERIFIED;
+        lane->running = false;
         entry->settled = true;
     }
     if (wl_mutex_unlock(&control->mutex)) abort();
@@ -1558,31 +1567,38 @@ wl_evaluation_control_source_metadata_enter_issued(
         &bank->lanes[WL_EVALUATION_CONTROL_SOURCE_OPERATION];
     if (lane->retained_state != WL_EVALUATION_CONTROL_SOURCE_QUIESCENT
         || bank->closing || !lane->control || lane->context || lane->running
-        || lane->callback_active || (lane->id && !lane->report_verified)) {
+        || lane->callback_active || lane->observation_active
+        || (lane->id && !lane->report_status)) {
         wl_evaluation_control_source_bank_unlock(bank); return -EBUSY;
     }
     wl_evaluation_control_t *control = lane->control;
+    /* Issued settlement publishes inactivity under this same lock. It
+     * retains the sealed owner, ref pair, fixed id and capacity. Other
+     * producers publish an ordinary report and take the full rearm path. */
+    if (lane->report_status != WL_EVALUATION_CONTROL_SOURCE_REPORT_ISSUED) {
 #ifdef _MSC_VER
-    uint64_t references = (uint64_t)_InterlockedCompareExchange64(
-        (volatile __int64 *)&control->references, 0, 0);
+        uint64_t references = (uint64_t)_InterlockedCompareExchange64(
+            (volatile __int64 *)&control->references, 0, 0);
 #else
-    uint64_t references = atomic_load_explicit(&control->references,
-            memory_order_acquire);
+        uint64_t references = atomic_load_explicit(&control->references,
+                memory_order_acquire);
 #endif
-    if (control->source_bank_class != bank || control->owner != lane
-        || references != UINT64_C(2) || control->active
-        || wl_evaluation_control_active_attempt_id(control)
-        || control->configured_limit !=
-        WL_EVALUATION_CONTROL_SOURCE_PHASE_CAPACITY) {
-        wl_evaluation_control_source_bank_unlock(bank); return -EBUSY;
+        if (control->source_bank_class != bank || control->owner != lane
+            || references != UINT64_C(2) || control->active
+            || wl_evaluation_control_active_attempt_id(control)
+            || control->configured_limit !=
+            WL_EVALUATION_CONTROL_SOURCE_PHASE_CAPACITY) {
+            wl_evaluation_control_source_bank_unlock(bank); return -EBUSY;
+        }
+        control->attempt_id = 1; lane->id = 1;
+        control->attempt_limit = WL_EVALUATION_CONTROL_SOURCE_PHASE_CAPACITY;
+        control->accounting_error = 0;
     }
     /* Actual proved Source-only private rearm/BEGIN, not an Original reset. */
-    control->attempt_id = 1; lane->id = 1;
-    lane->charged_total = 0; lane->report_verified = false;
-    control->active = true; control->attempt_limit =
-        WL_EVALUATION_CONTROL_SOURCE_PHASE_CAPACITY;
+    lane->charged_total = 0;
+    lane->report_status = WL_EVALUATION_CONTROL_SOURCE_REPORT_UNVERIFIED;
+    control->active = true;
     control->consumed = 0; control->stop = WL_EVALUATION_CONTROL_NONE;
-    control->accounting_error = 0;
 #ifdef _MSC_VER
     (void)_InterlockedExchange64(
         (volatile __int64 *)&control->active_attempt_id, 1);
@@ -1621,7 +1637,8 @@ wl_evaluation_control_source_metadata_enter_issued(
         atomic_store_explicit(&control->active_attempt_id, 0,
             memory_order_release);
 #endif
-        lane->report_verified = true; lane->running = false;
+        lane->report_status = WL_EVALUATION_CONTROL_SOURCE_REPORT_VERIFIED;
+        lane->running = false;
         if (wl_mutex_unlock(&bank->mutex)) abort();
         return WL_EVALUATION_CONTROL_SOURCE_METADATA_INITIAL_CANCELLED;
     }
@@ -1664,7 +1681,8 @@ wl_evaluation_control_source_observation_settle_locked(
         .execution_status = 0, .cleanup_status = 0, .result = (int)control->stop
     };
     wl_evaluation_control_financier_publish_inactive(control);
-    lane->report_verified = true; lane->running = false;
+    lane->report_status = WL_EVALUATION_CONTROL_SOURCE_REPORT_VERIFIED;
+    lane->running = false;
     lane->observation_active = false; lane->context = NULL;
     if (context) context->identity = NULL;
 }
@@ -1701,7 +1719,7 @@ wl_evaluation_control_source_retained_active(
     const wl_evaluation_control_source_lane_state_t *lane)
 {
     const wl_evaluation_control_t *control = lane->control;
-    return lane->running && !lane->report_verified && lane->id == 1
+    return lane->running && !lane->report_status && lane->id == 1
            && control->active && control->attempt_id == lane->id
            && wl_evaluation_control_active_attempt_id(lane->control) == lane->id
            && control->attempt_limit ==
@@ -1725,11 +1743,12 @@ wl_evaluation_control_source_standby_prepare_owned(
     if (lane->retained_state != WL_EVALUATION_CONTROL_SOURCE_QUIESCENT
         || lane->running || control->active
         || wl_evaluation_control_active_attempt_id(control)
-        || (lane->id && !lane->report_verified)) {
+        || (lane->id && !lane->report_status)) {
         wl_evaluation_control_source_bank_unlock(bank); return EBUSY;
     }
     control->attempt_id = 1; lane->id = 1;
-    lane->charged_total = 0; lane->report_verified = false;
+    lane->charged_total = 0;
+    lane->report_status = WL_EVALUATION_CONTROL_SOURCE_REPORT_UNVERIFIED;
     control->active = true;
     control->attempt_limit = WL_EVALUATION_CONTROL_SOURCE_PHASE_CAPACITY;
     control->consumed = 0; control->stop = WL_EVALUATION_CONTROL_NONE;
@@ -1746,7 +1765,8 @@ wl_evaluation_control_source_standby_prepare_owned(
     out->financial_result = rc;
     out->state = lane->retained_state;
     out->opened = !rc;
-    out->report_verified = lane->report_verified;
+    out->report_verified = lane->report_status !=
+        WL_EVALUATION_CONTROL_SOURCE_REPORT_UNVERIFIED;
     wl_evaluation_control_source_bank_unlock(bank);
     return 0;
 }
@@ -1767,11 +1787,12 @@ wl_evaluation_control_source_metadata_enter_retained_owned(
     if (lane->retained_state != WL_EVALUATION_CONTROL_SOURCE_QUIESCENT
         || lane->running || control->active
         || wl_evaluation_control_active_attempt_id(control)
-        || (lane->id && !lane->report_verified)) {
+        || (lane->id && !lane->report_status)) {
         wl_evaluation_control_source_bank_unlock(bank); return EBUSY;
     }
     control->attempt_id = 1; lane->id = 1;
-    lane->charged_total = 0; lane->report_verified = false;
+    lane->charged_total = 0;
+    lane->report_status = WL_EVALUATION_CONTROL_SOURCE_REPORT_UNVERIFIED;
     control->active = true;
     control->attempt_limit = WL_EVALUATION_CONTROL_SOURCE_PHASE_CAPACITY;
     control->consumed = 0; control->stop = WL_EVALUATION_CONTROL_NONE;
@@ -1975,7 +1996,8 @@ wl_evaluation_control_test_source_retained_rejection(
     const void *owner = control->owner;
     uint64_t id = lane->id, consumed = control->consumed, active = 0;
     wl_evaluation_control_stop_t stop = control->stop;
-    bool verified = lane->report_verified;
+    wl_evaluation_control_source_report_status_t report_status =
+        lane->report_status;
     wl_evaluation_control_source_financial_state_t state = lane->retained_state;
     int other_owner = 0;
     if (fault == 1) control->source_bank_class = NULL;
@@ -2005,7 +2027,7 @@ wl_evaluation_control_test_source_retained_rejection(
             active, memory_order_release);
     if (control->consumed != consumed || control->stop != stop
         || lane->retained_state != state || lane->context ||
-        lane->report_verified != verified
+        lane->report_status != report_status
         || lane->observation_active || lane->callback_active || !lane->running)
         abort();
     wl_evaluation_control_source_bank_unlock(bank);
@@ -2085,7 +2107,8 @@ wl_evaluation_control_source_standby_attach_owned(
         out->financial_result = rc;
         out->state = lane->retained_state;
         out->opened = !rc;
-        out->report_verified = lane->report_verified;
+        out->report_verified = lane->report_status !=
+            WL_EVALUATION_CONTROL_SOURCE_REPORT_UNVERIFIED;
     }
     wl_evaluation_control_source_bank_unlock(bank);
     return 0;
@@ -2109,7 +2132,7 @@ wl_evaluation_control_source_standby_handoff_owned(
     }
     if (lane->retained_state == WL_EVALUATION_CONTROL_SOURCE_FINISH_PENDING) {
         const wl_evaluation_control_report_t *r = &control->completed;
-        if (!lane->running || !lane->report_verified || control->active
+        if (!lane->running || !lane->report_status || control->active
             || wl_evaluation_control_active_attempt_id(control)
             || r->attempt_id != lane->id || r->limit != control->attempt_limit
             || r->consumed != lane->charged_total ||
@@ -2135,7 +2158,8 @@ wl_evaluation_control_source_standby_handoff_owned(
     out->financial_result = financial;
     out->state = lane->retained_state;
     out->opened = false;
-    out->report_verified = lane->report_verified;
+    out->report_verified = lane->report_status !=
+        WL_EVALUATION_CONTROL_SOURCE_REPORT_UNVERIFIED;
     wl_evaluation_control_source_bank_unlock(bank);
     return 0;
 }
@@ -2249,7 +2273,7 @@ wl_evaluation_control_source_financial_progress_owned(
             || report->result != (int)control->stop) {
             wl_evaluation_control_source_bank_unlock(bank); return EINVAL;
         }
-        lane->report_verified = true;
+        lane->report_status = WL_EVALUATION_CONTROL_SOURCE_REPORT_VERIFIED;
         lane->retained_state = WL_EVALUATION_CONTROL_SOURCE_PF_VERIFIED;
         break;
     case WL_EVALUATION_CONTROL_SOURCE_FINISH_PENDING:
@@ -2264,7 +2288,8 @@ wl_evaluation_control_source_financial_progress_owned(
     out->financial_result = (int)control->stop;
     out->state = lane->retained_state;
     out->opened = false;
-    out->report_verified = lane->report_verified;
+    out->report_verified = lane->report_status !=
+        WL_EVALUATION_CONTROL_SOURCE_REPORT_UNVERIFIED;
     wl_evaluation_control_source_bank_unlock(bank);
     return 0;
 }
@@ -2290,7 +2315,8 @@ wl_evaluation_control_test_source_financial_view(
     out->active_id = wl_evaluation_control_active_attempt_id(lane->control);
     out->charged = lane->charged_total;
     out->bank_bytes = sizeof(*bank);
-    out->verified = lane->report_verified;
+    out->verified = lane->report_status !=
+        WL_EVALUATION_CONTROL_SOURCE_REPORT_UNVERIFIED;
     out->history = lane->control->completed;
     wl_evaluation_control_source_bank_unlock(bank);
     return 0;
@@ -2353,7 +2379,7 @@ wl_evaluation_control_test_source_financial_readback_rejection(
     wl_evaluation_control_source_bank_unlock(bank);
     rc = wl_evaluation_control_source_financial_progress_owned(slot, out);
     if (wl_evaluation_control_source_bank_lock(bank)) abort();
-    if (rc != EINVAL || lane->retained_state != state || lane->report_verified
+    if (rc != EINVAL || lane->retained_state != state || lane->report_status
         || wl_evaluation_control_active_attempt_id(lane->control)) abort();
     switch (fault) {
     case 1: r->attempt_id = saved_count; break;
@@ -2381,7 +2407,7 @@ wl_evaluation_control_source_observation_open(
         &bank->lanes[WL_EVALUATION_CONTROL_SOURCE_OPERATION];
     if (lane->retained_state != WL_EVALUATION_CONTROL_SOURCE_QUIESCENT
         || bank->closing || !lane->control || lane->context || lane->running
-        || lane->callback_active || (lane->id && !lane->report_verified)) {
+        || lane->callback_active || (lane->id && !lane->report_status)) {
         wl_evaluation_control_source_bank_unlock(bank); return -EBUSY;
     }
     wl_evaluation_control_t *control = lane->control;
@@ -2401,7 +2427,8 @@ wl_evaluation_control_source_observation_open(
     }
     /* Actual proved Source-only private rearm/BEGIN, not an Original reset. */
     control->attempt_id = 1; lane->id = 1;
-    lane->charged_total = 0; lane->report_verified = false;
+    lane->charged_total = 0;
+    lane->report_status = WL_EVALUATION_CONTROL_SOURCE_REPORT_UNVERIFIED;
     control->active = true; control->attempt_limit =
         WL_EVALUATION_CONTROL_SOURCE_PHASE_CAPACITY;
     control->consumed = 0; control->stop = WL_EVALUATION_CONTROL_NONE;
@@ -2527,7 +2554,7 @@ wl_evaluation_control_source_metadata_enter_close_owned(
         &bank->lanes[WL_EVALUATION_CONTROL_SOURCE_CLOSE];
     if (lane->retained_state != WL_EVALUATION_CONTROL_SOURCE_QUIESCENT
         || bank->closing || !lane->control || lane->context || lane->running
-        || lane->callback_active || (lane->id && !lane->report_verified)) {
+        || lane->callback_active || (lane->id && !lane->report_status)) {
         wl_evaluation_control_source_bank_unlock(bank); return -EBUSY;
     }
     wl_evaluation_control_t *control = lane->control;
@@ -2547,7 +2574,8 @@ wl_evaluation_control_source_metadata_enter_close_owned(
     }
     /* Actual proved Source-only private rearm/BEGIN, not an Original reset. */
     control->attempt_id = 1; lane->id = 1;
-    lane->charged_total = 0; lane->report_verified = false;
+    lane->charged_total = 0;
+    lane->report_status = WL_EVALUATION_CONTROL_SOURCE_REPORT_UNVERIFIED;
     control->active = true; control->attempt_limit =
         WL_EVALUATION_CONTROL_SOURCE_PHASE_CAPACITY;
     control->consumed = 0; control->stop = WL_EVALUATION_CONTROL_NONE;
@@ -2590,7 +2618,8 @@ wl_evaluation_control_source_metadata_enter_close_owned(
         atomic_store_explicit(&control->active_attempt_id, 0,
             memory_order_release);
 #endif
-        lane->report_verified = true; lane->running = false;
+        lane->report_status = WL_EVALUATION_CONTROL_SOURCE_REPORT_VERIFIED;
+        lane->running = false;
         if (wl_mutex_unlock(&bank->mutex)) abort();
         return WL_EVALUATION_CONTROL_SOURCE_METADATA_INITIAL_CANCELLED;
     }
@@ -2649,7 +2678,8 @@ wl_evaluation_control_source_metadata_probe_state(
     out->report = control->completed;
     if (wl_mutex_unlock(&control->mutex)) abort();
     out->lane_id = lane->id; out->charged = lane->charged_total;
-    out->verified = lane->report_verified;
+    out->verified = lane->report_status !=
+        WL_EVALUATION_CONTROL_SOURCE_REPORT_UNVERIFIED;
 }
 
 int
@@ -2670,17 +2700,22 @@ wl_evaluation_control_test_source_metadata_start_rejection(
         wl_evaluation_control_source_bank_unlock(bank); return EBUSY;
     }
     if (lane->context || lane->running || lane->callback_active
-        || !lane->id || !lane->report_verified) abort();
+        || !lane->id || !lane->report_status) abort();
     /* Actual private counter changed by the existing test API. A refused
      * proof must not silently reset it while preserving an old id1 report. */
+    /* The artificial tuple replaces the fixed counter. Keep the real
+     * old report verified, but drop the issued rearm proof before mutation. */
+    lane->report_status = WL_EVALUATION_CONTROL_SOURCE_REPORT_VERIFIED;
     if (wl_evaluation_control_test_seed_attempt_id(owned, lane, 7)) abort();
     int other_owner = 0;
-    bool verified = lane->report_verified;
+    wl_evaluation_control_source_report_status_t report_status =
+        lane->report_status;
     if (fault == 1 && wl_evaluation_control_retain(owned)) abort();
     if (fault == 2 && wl_evaluation_control_transfer(owned, lane, &other_owner))
         abort();
     if (fault == 3 && wl_evaluation_control_begin(owned, lane)) abort();
-    if (fault == 4) lane->report_verified = false;
+    if (fault ==
+        4) lane->report_status = WL_EVALUATION_CONTROL_SOURCE_REPORT_UNVERIFIED;
     if (fault == 5) lane->control = foreign; /* Invalid borrowed Normal class. */
     if (fault == 6 && wl_evaluation_control_configure(owned,
         WL_EVALUATION_CONTROL_SOURCE_PHASE_CAPACITY - 1)) abort();
@@ -2725,9 +2760,9 @@ wl_evaluation_control_test_source_metadata_start_rejection(
             || report.consumed || report.stop_reason || report.execution_status
             || report.cleanup_status || report.result) abort();
         lane->id = report.attempt_id; lane->charged_total = report.consumed;
-        lane->report_verified = true;
+        lane->report_status = WL_EVALUATION_CONTROL_SOURCE_REPORT_VERIFIED;
     }
-    if (fault == 4) lane->report_verified = verified;
+    if (fault == 4) lane->report_status = report_status;
     if (fault == 5) lane->control = owned;
     if (fault == 6 && wl_evaluation_control_configure(owned,
         WL_EVALUATION_CONTROL_SOURCE_PHASE_CAPACITY)) abort();
@@ -2874,7 +2909,7 @@ wl_evaluation_control_source_bank_finish_issued_metadata_locked(
         .result = finished,
     };
     wl_evaluation_control_financier_publish_inactive(control);
-    lane->report_verified = true;
+    lane->report_status = WL_EVALUATION_CONTROL_SOURCE_REPORT_ISSUED;
     lane->running = false;
     return finished;
 }
@@ -3155,7 +3190,9 @@ settle:;
         if (out) {
             out->financial_result = finished;
             out->state = lane->retained_state;
-            out->opened = false; out->report_verified = lane->report_verified;
+            out->opened = false;
+            out->report_verified = lane->report_status !=
+                WL_EVALUATION_CONTROL_SOURCE_REPORT_UNVERIFIED;
         }
     }
     wl_evaluation_control_source_bank_unlock(bank);
@@ -3378,7 +3415,8 @@ settle:;
             retained_out->financial_result = finished;
             retained_out->state = lane->retained_state;
             retained_out->opened = false;
-            retained_out->report_verified = lane->report_verified;
+            retained_out->report_verified = lane->report_status !=
+                WL_EVALUATION_CONTROL_SOURCE_REPORT_UNVERIFIED;
         }
     }
     wl_evaluation_control_source_bank_unlock(bank);
@@ -3749,7 +3787,7 @@ wl_evaluation_control_test_source_early_report(
     if (lane->retained_state != WL_EVALUATION_CONTROL_SOURCE_QUIESCENT
         || bank->closing || lane->context || lane->running ||
         lane->callback_active
-        || !lane->control || !lane->id || !lane->report_verified) {
+        || !lane->control || !lane->id || !lane->report_status) {
         wl_evaluation_control_source_bank_unlock(bank); return EBUSY;
     }
     wl_evaluation_control_t *control = lane->control;
@@ -3804,7 +3842,7 @@ wl_evaluation_control_test_source_final_reset_cancel(
     if (lane->retained_state != WL_EVALUATION_CONTROL_SOURCE_QUIESCENT
         || bank->closing || lane->context || lane->running ||
         lane->callback_active
-        || !lane->control || !lane->id || !lane->report_verified) {
+        || !lane->control || !lane->id || !lane->report_status) {
         wl_evaluation_control_source_bank_unlock(bank); return EBUSY;
     }
     wl_evaluation_control_t *control = lane->control;
@@ -4725,7 +4763,7 @@ wl_evaluation_control_source_bank_destroy(
         if (lane->retained_state != WL_EVALUATION_CONTROL_SOURCE_QUIESCENT
             || lane->context || lane->running || lane->callback_active
             || wl_evaluation_control_active_attempt_id(lane->control)
-            || (lane->id && !lane->report_verified)) {
+            || (lane->id && !lane->report_status)) {
             wl_evaluation_control_source_bank_unlock(bank);
             return EBUSY;
         }

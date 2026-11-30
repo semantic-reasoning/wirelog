@@ -438,12 +438,27 @@ sealed_metadata_binding(wl_evaluation_control_source_bank_t *bank,
     same_report(&before, &after);
 }
 
+typedef struct { unsigned groups, calls; } issued_count_t;
+static int
+issued_count_prepare(const void *recipe, unsigned group,
+    wl_evaluation_control_source_metadata_preparation_t *prepared)
+{
+    issued_count_t *p = (issued_count_t *)recipe;
+    CHECK(group == p->groups++ && group < 3);
+    if (group == 2) {
+        prepared->action = count_action; prepared->payload = &p->calls;
+        prepared->result_published = true;
+    }
+    return 0;
+}
+
 static void
 sealed_metadata_start_rejections(void)
 {
-    for (unsigned variant = 0; variant < 21; ++variant) {
+    for (unsigned variant = 0; variant < 28; ++variant) {
         unsigned fault = variant % 7 + 1;
-        unsigned issued = variant / 7;
+        bool warm = variant >= 21;
+        unsigned issued = warm ? 1 : variant / 7;
         wl_evaluation_control_source_bank_t *bank = NULL;
         CHECK(!wl_evaluation_control_source_bank_create(&bank));
         unsigned calls = 0;
@@ -452,6 +467,19 @@ sealed_metadata_start_rejections(void)
             WL_EVALUATION_CONTROL_SOURCE_OPERATION, &test_policy,
             count_action, &calls,
             &outcome) && outcome.action_called && calls == 1);
+        if (warm) {
+            /* Leave a genuine issued report before the rejection helper
+             * mutates the private fixed-generation tuple. */
+            issued_count_t trace = {0};
+            wl_evaluation_control_source_context_t context;
+            wl_evaluation_control_source_metadata_preparation_t prepared = {0};
+            CHECK(!wl_evaluation_control_source_metadata_enter_issued(bank,
+                &context)
+                && !wl_evaluation_control_source_metadata_continue_issued(
+                    &context, &test_policy, issued_count_prepare, &trace,
+                    &prepared) && !context.identity && prepared.entry.settled
+                && trace.groups == 3 && trace.calls == 1);
+        }
         wl_evaluation_control_t *foreign = NULL;
         int owner = 0;
         wl_evaluation_control_report_t frozen = {0};
@@ -845,20 +873,6 @@ fixed_observation(wl_evaluation_control_source_bank_t *bank,
         NULL, NULL, NULL, &prepared) == EINVAL
         && !context.identity && prepared.entry.settled);
     CHECK(!wl_evaluation_control_source_operation_observe_owned(bank));
-}
-
-typedef struct { unsigned groups, calls; } issued_count_t;
-static int
-issued_count_prepare(const void *recipe, unsigned group,
-    wl_evaluation_control_source_metadata_preparation_t *prepared)
-{
-    issued_count_t *p = (issued_count_t *)recipe;
-    CHECK(group == p->groups++ && group < 3);
-    if (group == 2) {
-        prepared->action = count_action; prepared->payload = &p->calls;
-        prepared->result_published = true;
-    }
-    return 0;
 }
 
 static void

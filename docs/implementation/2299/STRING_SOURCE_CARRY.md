@@ -154,6 +154,15 @@ context and observes before checking and charging BOOT. These
 observations issue no work and retain a sticky stop. A refused CLAIM
 does not publish a result.
 
+Issued settlement records that the sealed private OP controller retained
+its fixed ID, capacity and two references, and publishes inactivity under
+BANK. A later issued OPEN can reuse that proof under the same lock if
+there is no context, running action, observation, retained frame or close.
+It still creates the active attempt and performs the actual cancellation
+RMW. Other reports select the full rearm checks. The expanded pre-OPEN
+upper is 287 when reusing issued settlement and 347 on the full-check
+path, so the entry condition remains a separate obligation.
+
 | Successful interval | Expanded reached work | Upper |
 | --- | --- | ---: |
 | OPEN RMW → first admission RMW | OPEN suffix (48), result and recipe checks (7), canonical eligibility (35), observation front (9), saved context and observation (128). Sum 227. | **240** |
