@@ -299,7 +299,7 @@ wl_session_source_ready_backend_progress(wl_session_t *session,
 }
 
 int
-wl_session_source_ready_validate(wl_session_t *session,
+wl_session_source_ready_validate(const wl_session_t *session,
     wl_evaluation_control_source_ready_validate_fn validate, void *data)
 {
     wl_session_source_scope_t *scope = wl_session_source_scope;
@@ -328,6 +328,14 @@ wl_session_source_ready_unstarted(wl_session_t *session, int result)
         scope->observation_state =
             WL_SESSION_READY_REFUSAL_BEFORE_BACKEND_WORK;
     return result;
+}
+
+bool
+wl_session_source_ready_delivered(const wl_session_t *session)
+{
+    const wl_session_source_scope_t *scope = wl_session_source_scope;
+    return scope && scope->session == session
+           && scope->observation_state == WL_SESSION_READY_DELIVERED;
 }
 
 bool
@@ -2844,7 +2852,8 @@ wl_session_completed_owner_equal(const wl_backend_controlled_completion_t *a,
  * STEP's genuine EBUSY still retains this descriptive owner. */
 static void
 wl_session_completed_owner_pending_end(wl_session_t *session,
-    const wl_backend_controlled_completion_t *completion)
+    const wl_backend_controlled_completion_t *completion,
+    wl_session_source_scope_t *delivered)
 {
     wl_session_admission_t *admission = session->operation_admission;
     if (!admission || !wl_session_completed_owner_shape(completion)
@@ -2859,6 +2868,13 @@ wl_session_completed_owner_pending_end(wl_session_t *session,
     admission->completed_owner = *completion;
     admission->controlled_step_pending = true;
     admission->controlled_step_complete = false;
+    if (delivered && delivered->observation_open) {
+        (void)wl_session_source_ready_cut(delivered,
+            WL_EVALUATION_CONTROL_SOURCE_READY_COMPLETION_RELEASE);
+        (void)wl_session_source_observation_end(delivered);
+        if (delivered->observation_open
+            || delivered->observation_context.identity) wl_session_gate_fatal();
+    }
     admission->active_operations = 0;
     if (admission->closing && wl_cond_signal(&admission->idle))
         wl_session_gate_fatal();
@@ -3463,6 +3479,10 @@ wl_session_completed_owner_source_return(wl_session_t *session,
     const wl_backend_controlled_completion_t *completion,
     bool had_observation, bool was_ready, int backend_result)
 {
+    bool delivered = scope->observation_state == WL_SESSION_READY_DELIVERED;
+    if (delivered)
+        (void)wl_session_source_ready_after_delivery(session,
+            WL_EVALUATION_CONTROL_SOURCE_READY_COMPLETION_RETURN);
     if (!wl_session_completed_owner_shape(completion)
         || !session->backend->session_controlled_completed_source_end
         || !session->backend->session_controlled_completion_commit
@@ -3473,6 +3493,8 @@ wl_session_completed_owner_source_return(wl_session_t *session,
         || !scope->metadata_step
         || scope->metadata_mode != WL_SESSION_SOURCE_METADATA_NONE
         || had_observation != session->source_c1_admission
+        || (delivered && (had_observation || was_ready
+        || backend_result != EAGAIN || wl_session_source_scope != scope))
         || (!was_ready && (!backend_result
         || completion->state != WL_CONTROLLED_STEP_PENDING))
         || (was_ready && (!wl_session_controlled_state_valid(completion->state)
@@ -3507,13 +3529,14 @@ wl_session_completed_owner_source_return(wl_session_t *session,
         financial = source.financial_result ? source.financial_result : ended;
         source_kind = WL_BACKEND_COMPLETED_SOURCE_OBSERVATION;
     } else {
-        /* The old non-C1 path already restored TLS before capture. Reinstall
-         * only this actual admitted scope for the descriptive endpoint. Its
-         * never-opened observation_context must not be read or initialized. */
-        if (scope->observation_open
-            || wl_session_source_scope != scope->previous)
-            wl_session_gate_fatal();
-        wl_session_source_scope = scope;
+        /* The delivered receipt's own observation remains independent of
+         * the completion endpoint's Source kind. */
+        if (!delivered) {
+            if (scope->observation_open
+                || wl_session_source_scope != scope->previous)
+                wl_session_gate_fatal();
+            wl_session_source_scope = scope;
+        }
         source_kind = WL_BACKEND_COMPLETED_SOURCE_NOT_REQUIRED;
     }
     wl_session_completed_source_event_t event = {
@@ -3529,6 +3552,9 @@ wl_session_completed_owner_source_return(wl_session_t *session,
             WL_SESSION_TEST_COMPLETED_ENDPOINT_ACTIVE,
             session, completion, source_kind, financial);
 #endif
+    if (delivered)
+        (void)wl_session_source_ready_after_delivery(session,
+            WL_EVALUATION_CONTROL_SOURCE_READY_COMPLETION_ENDPOINT);
     session->backend->session_controlled_completed_source_end(session,
         completion, source_kind, financial);
     wl_session_completed_source_event = previous;
@@ -3539,6 +3565,9 @@ wl_session_completed_owner_source_return(wl_session_t *session,
             source_kind, financial);
 #endif
     wl_backend_controlled_completion_t after = {0};
+    if (delivered)
+        (void)wl_session_source_ready_after_delivery(session,
+            WL_EVALUATION_CONTROL_SOURCE_READY_COMPLETION_RECAPTURE);
     int observed_after = session->backend->session_controlled_step_observe(
         session, WL_BACKEND_CONTROLLED_COMPLETION_STEP, true, &after);
     if (!wl_session_completed_owner_equal(completion, &after)
@@ -3559,6 +3588,9 @@ wl_session_completed_owner_source_return(wl_session_t *session,
         || after.state == WL_CONTROLLED_STEP_SNAPSHOT_RETRYABLE)))
         wl_session_gate_fatal();
     wl_session_source_scope = scope->previous;
+    if (delivered && observed_after !=
+        WL_BACKEND_CONTROLLED_OBSERVATION_COMPLETED_OWNER_PENDING)
+        wl_session_gate_fatal();
     if (!financial && observed_after ==
         WL_BACKEND_CONTROLLED_OBSERVATION_COMPLETION_READY
         && (semantic_return || progress_return)) {
@@ -3568,7 +3600,8 @@ wl_session_completed_owner_source_return(wl_session_t *session,
     }
     /* Refused Source or foreign Native execution cannot consume HANDOFF. */
     after.state = WL_CONTROLLED_STEP_PENDING;
-    wl_session_completed_owner_pending_end(session, &after);
+    wl_session_completed_owner_pending_end(session, &after,
+        delivered ? scope : NULL);
     wl_session_completed_postcall = previous_postcall;
     return semantic_return ? EAGAIN : backend_result;
 }
@@ -4373,12 +4406,16 @@ wl_session_step(wl_session_t *session)
             && rc != WL_EVALUATION_CONTROL_WORK_LIMIT)) wl_session_gate_fatal();
         return wl_session_source_step_metadata_execute(session, &scope, rc);
     }
+    const bool delivered = controlled &&
+        scope.observation_state == WL_SESSION_READY_DELIVERED;
     if (controlled && !session->source_c1_admission && scope.observation_open) {
-        if (scope.observation_state == WL_SESSION_READY_DELIVERED)
+        if (delivered)
             (void)wl_session_source_ready_cut(&scope,
                 WL_EVALUATION_CONTROL_SOURCE_READY_BACKEND_RETURN);
-        (void)wl_session_source_observation_end(&scope);
-        if (scope.observation_open) wl_session_gate_fatal();
+        else {
+            (void)wl_session_source_observation_end(&scope);
+            if (scope.observation_open) wl_session_gate_fatal();
+        }
     }
     /* The backend must keep the existing ready receipt instead of
      * interpreting this refusal as a request to defer fresh metadata. */
@@ -4391,16 +4428,23 @@ wl_session_step(wl_session_t *session)
         return wl_session_source_unstarted_end(&scope, rc);
     bool capture_scoped = controlled && session->source_c1_admission
         && scope.admission && session->owns_operation_admission;
-    if (controlled && !capture_scoped) wl_session_source_scope = scope.previous;
+    if (controlled && !capture_scoped && !delivered)
+        wl_session_source_scope = scope.previous;
     if (controlled) {
         if (capture_scoped) (void)wl_session_source_step_checkpoint(session);
         wl_controlled_step_state_t state;
         if (session->backend
             && session->backend->session_controlled_step_observe) {
             wl_backend_controlled_completion_t completion = {0};
+            if (delivered)
+                (void)wl_session_source_ready_after_delivery(session,
+                    WL_EVALUATION_CONTROL_SOURCE_READY_COMPLETION_CAPTURE);
             int observed = session->backend->session_controlled_step_observe(
                 session, WL_BACKEND_CONTROLLED_COMPLETION_STEP, dispatched,
                 &completion);
+            if (delivered && observed !=
+                WL_BACKEND_CONTROLLED_OBSERVATION_COMPLETED_OWNER_PENDING)
+                wl_session_gate_fatal();
             if (observed ==
                 WL_BACKEND_CONTROLLED_OBSERVATION_COMPLETED_OWNER_PENDING) {
                 if (!dispatched) wl_session_gate_fatal();
@@ -4432,6 +4476,7 @@ wl_session_step(wl_session_t *session)
                 wl_session_gate_fatal();
             state = (wl_controlled_step_state_t)observed;
         } else {
+            if (delivered) wl_session_gate_fatal();
             state = session->backend
                 && session->backend->session_controlled_step_state
                 ? session->backend->session_controlled_step_state(session)

@@ -520,7 +520,26 @@ after release under the same Session reservation. A stop during the
 read-only proof settles the actual controller and completes the shared
 checks synchronously before the required publication. Tests stop at
 both boundaries and verify the same pending REPORT, consumed FINISH,
-and preserved completion pin.
+and preserved completion pin. The selected healthy upper counts are
+252 from financier to defer entry, 217 to the held check's entry,
+147 to the slot observation, 102 to proof exit, and 249 through the
+descriptor stores and next terminal observation.
+
+The delivered receipt can keep its actual observation through Core's
+first completion capture, the admitted completion endpoint and the
+second capture. The endpoint keeps its ordinary Source kind. The
+separate READY observation observes cancellation during the same
+read-only checks, using its existing adopted generation. Stops leave
+the copied FINISH or retained REPORT state intact and the completion
+pin pending. Core settles the controller under the acquired admission
+lock before releasing the last active operation. No backend callback
+executes under that admission lock.
+
+The tests cover the new Core boundaries on the actual FINISH receipt
+and the final settlement boundary after a retained REPORT. The report
+records 10 consumed, with the FINISH successor pending at REPORT or
+the already received REPORT advanced to REBEGIN. The next operation
+still needs its own incoming carry and observation-distance proof.
 
 Dispatch observes the adopted generation at the invocation, relevant
 MAIN or terminal branch, and the matching receipt. The read-only TAKE

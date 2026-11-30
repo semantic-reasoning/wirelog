@@ -22668,7 +22668,8 @@ wl_columnar_session_metadata_take_observed(
             && origin->terminal_busy && funding->retained
             && !wl_columnar_session_close_live(step)
             && step->main_action.identity != &step->main_action
-            && !result->financial_result && result->outcome.action_called
+            && !result->financial_result && !result->preparation_protocol
+            && result->outcome.action_called
             && !result->outcome.action_result
             && ((result->before_phase ==
             WL_COLUMNAR_SESSION_FINANCE_CLOSE_FINISH
@@ -32157,6 +32158,9 @@ wl_columnar_session_completed_valid(const wl_col_session_t *sess,
     const wl_columnar_controlled_step_t *step)
 {
     wl_columnar_session_completed_validation_t validation = {sess, step};
+    if (sess && wl_session_source_ready_delivered(&sess->base))
+        return wl_session_source_ready_validate(&sess->base,
+                   wl_columnar_session_completed_validate, &validation) == 0;
     return wl_columnar_session_completed_validate(NULL, &validation) == 0;
 }
 

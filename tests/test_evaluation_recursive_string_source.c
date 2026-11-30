@@ -76,7 +76,10 @@ typedef enum { BANK_HEALTHY, BANK_BEFORE_CONSUME,
                BANK_TAKE_FINANCIER_ENTRY, BANK_AFTER_TAKE_APPLY,
                BANK_AFTER_TAKE_FINANCIER, BANK_AFTER_TAKE_TERMINAL,
                BANK_AFTER_TAKE_BACKEND, BANK_AFTER_TAKE_DEFER_ENTRY,
-               BANK_AFTER_TAKE_DEFER_SLOTS } bank_stop_t;
+               BANK_AFTER_TAKE_DEFER_SLOTS, BANK_AFTER_TAKE_CORE_CAPTURE,
+               BANK_AFTER_TAKE_CORE_RETURN, BANK_AFTER_TAKE_CORE_ENDPOINT,
+               BANK_AFTER_TAKE_CORE_RECAPTURE, BANK_AFTER_TAKE_CORE_RELEASE,
+               BANK_AFTER_REPORT_CORE_RELEASE } bank_stop_t;
 
 static bool
 stops_in_claim(bank_stop_t stop)
@@ -104,7 +107,8 @@ stops_before_completed_take(bank_stop_t stop)
 static bool
 stops_after_delivery(bank_stop_t stop)
 {
-    return stop >= BANK_AFTER_TAKE_APPLY && stop <= BANK_AFTER_TAKE_DEFER_SLOTS;
+    return stop >= BANK_AFTER_TAKE_APPLY &&
+           stop <= BANK_AFTER_REPORT_CORE_RELEASE;
 }
 
 static bool
@@ -548,6 +552,17 @@ take_cancel_point(bank_stop_t stop)
         return WL_EVALUATION_CONTROL_TEST_SOURCE_READY_DEFER_ENTRY;
     case BANK_AFTER_TAKE_DEFER_SLOTS:
         return WL_EVALUATION_CONTROL_TEST_SOURCE_READY_VALIDATION_DEFER_SLOTS;
+    case BANK_AFTER_TAKE_CORE_CAPTURE:
+        return WL_EVALUATION_CONTROL_TEST_SOURCE_READY_COMPLETION_CAPTURE;
+    case BANK_AFTER_TAKE_CORE_RETURN:
+        return WL_EVALUATION_CONTROL_TEST_SOURCE_READY_COMPLETION_RETURN;
+    case BANK_AFTER_TAKE_CORE_ENDPOINT:
+        return WL_EVALUATION_CONTROL_TEST_SOURCE_READY_COMPLETION_ENDPOINT;
+    case BANK_AFTER_TAKE_CORE_RECAPTURE:
+        return WL_EVALUATION_CONTROL_TEST_SOURCE_READY_COMPLETION_RECAPTURE;
+    case BANK_AFTER_TAKE_CORE_RELEASE:
+    case BANK_AFTER_REPORT_CORE_RELEASE:
+        return WL_EVALUATION_CONTROL_TEST_SOURCE_READY_COMPLETION_RELEASE;
     default:
         return 2 + (unsigned)stop - BANK_TAKE_BEFORE_CHARGE;
     }
@@ -563,6 +578,8 @@ arm_take_stop(trace_t *trace, const wl_backend_financial_offer_t *offer)
     bool delivered = stops_after_delivery(trace->stop);
     unsigned before = delivered ? WL_COLUMNAR_SESSION_FINANCE_CLOSE_FINISH :
         WL_COLUMNAR_SESSION_FINANCE_CLOSE_CONSUME;
+    if (trace->stop == BANK_AFTER_REPORT_CORE_RELEASE)
+        before = WL_COLUMNAR_SESSION_FINANCE_CLOSE_REPORT;
     if (recipe->role != WL_SESSION_SOURCE_METADATA_MAIN || !result->ready
         || result->before_phase != before)
         return false;
@@ -672,7 +689,8 @@ drain(wl_session_t *session)
         if (check_completed_pin) {
             CHECK(!wl_session_test_completed_pin_view(session, &before)
                 && before.selected && !before.active_operations);
-            pending_phase = *receipt->phase;
+            pending_phase = current->stop == BANK_AFTER_REPORT_CORE_RELEASE ?
+                WL_COLUMNAR_SESSION_FINANCE_REBEGIN : *receipt->phase;
         }
         rc = wl_session_step(session);
         if (check_completed_pin) {
@@ -692,14 +710,16 @@ drain(wl_session_t *session)
         if (take_stop) {
             wl_evaluation_control_report_t *report = &current->cancelled_bank;
             CHECK(!wl_evaluation_control_test_source_observation_cancel_at);
-            if (stops_after_delivery(current->stop))
-                CHECK(session->source_financial_head == offer
-                    && offer->result_recipe != receipt &&
-                    offer->recipe == receipt
-                    && !receipt->result->ready && !receipt->result->scheduled
-                    && *receipt->phase ==
-                    WL_COLUMNAR_SESSION_FINANCE_CLOSE_REPORT);
-            else if (current->stop == BANK_TAKE_AFTER_ACK)
+            if (stops_after_delivery(current->stop)) {
+                CHECK(!offer->result_recipe && !receipt->result->ready
+                    && !receipt->result->scheduled);
+                if (current->stop == BANK_AFTER_REPORT_CORE_RELEASE)
+                    CHECK(!session->source_financial_head && !offer->recipe);
+                else CHECK(session->source_financial_head == offer
+                        && offer->recipe == receipt
+                        && *receipt->phase ==
+                        WL_COLUMNAR_SESSION_FINANCE_CLOSE_REPORT);
+            }else if (current->stop == BANK_TAKE_AFTER_ACK)
                 CHECK(offer->result_recipe != receipt
                     && !receipt->result->ready && !receipt->result->scheduled);
             else CHECK(session->source_financial_head == offer
@@ -963,7 +983,7 @@ main(int argc, char *argv[])
     unsigned observed = (unsigned)strtoul(argv[2], NULL, 10);
     unsigned stop = argc == 4 ? (unsigned)strtoul(argv[3], NULL, 10) : 0;
     CHECK((heads == 1 || heads == 2) && observed <= 1 &&
-        stop <= BANK_AFTER_TAKE_DEFER_SLOTS);
+        stop <= BANK_AFTER_REPORT_CORE_RELEASE);
     run(heads, observed != 0, (bank_stop_t)stop);
     return 0;
 }
