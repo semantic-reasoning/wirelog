@@ -1695,7 +1695,7 @@ wl_evaluation_control_source_observation_settle_locked(
         .execution_status = 0, .cleanup_status = 0, .result = (int)control->stop
     };
     wl_evaluation_control_financier_publish_inactive(control);
-    lane->report_status = WL_EVALUATION_CONTROL_SOURCE_REPORT_VERIFIED;
+    lane->report_status = WL_EVALUATION_CONTROL_SOURCE_REPORT_FIXED_REARM;
     lane->running = false;
     lane->observation_active = false; lane->context = NULL;
     if (context) context->identity = NULL;
@@ -2991,6 +2991,72 @@ wl_evaluation_control_source_metadata_observe_issued(
 }
 
 int
+wl_evaluation_control_source_observation_adopt_issued(
+    wl_evaluation_control_source_context_t *context)
+{
+    wl_evaluation_control_source_lane_state_t *lane;
+    int rc = wl_evaluation_control_source_metadata_lock_context(context, false,
+            &lane);
+    if (rc) return rc;
+    wl_evaluation_control_source_bank_t *bank = context->bank;
+    rc = wl_evaluation_control_source_observation_zero_locked(lane);
+#ifdef WL_SESSION_TEST_HOOKS
+    if (!rc) wl_evaluation_control_source_observation_test_cancel(lane, 2);
+#endif
+    if (lane->charged_total || lane->control->consumed || lane->id != 1)
+        abort();
+    if (!rc) rc = wl_evaluation_control_source_metadata_charge_locked(lane,
+                WL_EVALUATION_CONTROL_SOURCE_OBSERVATION_WORK, false);
+    if (!rc) {
+#ifdef WL_SESSION_TEST_HOOKS
+        wl_evaluation_control_source_observation_test_cancel(lane, 3);
+#endif
+        rc = wl_evaluation_control_source_observation_zero_locked(lane);
+    }
+    if (rc) wl_evaluation_control_source_observation_settle_locked(lane,
+            context);
+    else lane->observation_active = true;
+    wl_evaluation_control_source_bank_unlock(bank);
+    return rc;
+}
+
+int
+wl_evaluation_control_source_observation_ready_cut(
+    wl_evaluation_control_source_context_t *context,
+    wl_evaluation_control_source_ready_cut_t cut)
+{
+    if (!context || context->identity != context || !context->bank
+        || context->lane != WL_EVALUATION_CONTROL_SOURCE_OPERATION
+        || context->thread_cookie !=
+        &wl_evaluation_control_source_thread_cookie)
+        return EINVAL;
+    wl_evaluation_control_source_bank_t *bank = context->bank;
+    int rc = wl_evaluation_control_source_bank_lock(bank);
+    if (rc) return rc;
+    wl_evaluation_control_source_lane_state_t *lane =
+        &bank->lanes[WL_EVALUATION_CONTROL_SOURCE_OPERATION];
+    if (bank->closing || lane->context != context || !lane->running
+        || !lane->observation_active || lane->callback_active
+        || lane->retained_state != WL_EVALUATION_CONTROL_SOURCE_QUIESCENT
+        || lane->charged_total !=
+        WL_EVALUATION_CONTROL_SOURCE_OBSERVATION_WORK) {
+        wl_evaluation_control_source_bank_unlock(bank); return EINVAL;
+    }
+    /* The live admitted context keeps the same private fixed controller
+     * and the adopted observation charge until this context settles. */
+#ifdef WL_SESSION_TEST_HOOKS
+    if (cut != WL_EVALUATION_CONTROL_SOURCE_READY_SETUP)
+        wl_evaluation_control_source_observation_test_cancel(lane,
+            cut == WL_EVALUATION_CONTROL_SOURCE_READY_FINISH ? 5 : 4);
+#endif
+    rc = wl_evaluation_control_source_observation_zero_locked(lane);
+    if (rc || cut == WL_EVALUATION_CONTROL_SOURCE_READY_FINISH)
+        wl_evaluation_control_source_observation_settle_locked(lane, context);
+    wl_evaluation_control_source_bank_unlock(bank);
+    return rc;
+}
+
+int
 wl_evaluation_control_source_metadata_claim_issued(
     wl_evaluation_control_source_context_t *context,
     wl_evaluation_control_source_metadata_prepare_fn prepare,
@@ -3195,6 +3261,12 @@ settle:;
             wl_evaluation_control_source_metadata_test_cancel(lane,
                 WL_EVALUATION_CONTROL_TEST_SOURCE_AFTER_ISSUED_RESULT_PREPARE);
 #endif
+            stop = wl_evaluation_control_source_observation_zero_locked(lane);
+            if (!rc) rc = stop;
+            (void)wl_evaluation_control_source_metadata_prepare_locked(lane,
+                prepare, recipe,
+                WL_EVALUATION_CONTROL_SOURCE_METADATA_RESULT_READY_PACKET,
+                prepared);
         }
     }
     int finished =
