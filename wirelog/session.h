@@ -192,7 +192,8 @@ wl_session_source_metadata_role_owned(wl_session_t *,
     const wl_session_source_metadata_recipe_t *);
 int wl_session_source_metadata_bind_roles(wl_session_t *, void *, unsigned *,
     wl_evaluation_control_source_metadata_bind_fn);
-void wl_session_source_metadata_bind_checkpoint(wl_session_t *, const void *);
+void wl_session_source_metadata_bind_checkpoint(wl_session_t *, const void *,
+    bool);
 int wl_session_source_metadata_bind_issued(wl_session_t *, void *,
     wl_evaluation_control_source_metadata_bind_prepare_fn,
     wl_evaluation_control_source_metadata_bind_fn,

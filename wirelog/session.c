@@ -729,14 +729,18 @@ wl_session_source_metadata_immediate_recipe(wl_session_t *session,
 
 void
 wl_session_source_metadata_bind_checkpoint(wl_session_t *session,
-    const void *root)
+    const void *root, bool dispatch)
 {
     wl_session_source_scope_t *scope = wl_session_source_scope;
-    if (scope && scope->session == session
-        && scope->metadata_mode == WL_SESSION_SOURCE_METADATA_ISSUED_BIND
-        && scope->issued_bound && scope->metadata_bind_root == root
-        && wl_evaluation_control_source_metadata_observe_issued(
-            &scope->bank_context)) wl_session_gate_fatal();
+    if (!scope || scope->session != session
+        || scope->metadata_mode != WL_SESSION_SOURCE_METADATA_ISSUED_BIND
+        || !scope->issued_bound || scope->metadata_bind_root != root) return;
+    int rc =
+        dispatch ? wl_evaluation_control_source_metadata_observe_bind_dispatch(
+        &scope->bank_context) :
+        wl_evaluation_control_source_metadata_observe_issued(
+        &scope->bank_context);
+    if (rc) wl_session_gate_fatal();
 }
 
 int
