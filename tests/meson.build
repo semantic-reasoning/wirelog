@@ -8340,6 +8340,16 @@ foreach heads : [1, 2]
   endforeach
 endforeach
 
+foreach observed : [0, 1]
+  foreach mode : ['status_retire', 'status_original', 'status_receipt', 'status_ack']
+    test('evaluation_recursive_string_source_2_@0@_@1@'.format(observed, mode),
+      evaluation_recursive_string_source_exe,
+      args: ['2', observed.to_string(), mode],
+      env: ['WIRELOG_JOIN_BATCH_BYTES=', 'WIRELOG_JOIN_BATCH_STRICT='],
+      suite: ['unit', 'tsan', 'evaluation_recursive_string_source'], timeout: 120)
+  endforeach
+endforeach
+
 # Declared unary STRING SCCs through the actual retained Session transaction.
 evaluation_recursive_string_exe = executable('test_evaluation_recursive_string',
   files('test_evaluation_recursive_string.c'),

@@ -1123,3 +1123,138 @@ Native payments under the same completed pins. Across four configurations,
 preserving the ended Original, completion pin and Native action before
 rebegin. Each fixture resumes through the same real terminal work, preserves
 once-only consume and compares the final rows and signed events.
+
+### Repeated two-head scalar host continuation
+
+The two-head STRING fixtures with observer off and on both pass through
+successive STATUS and ADVANCE activations on the same Original attempt.
+STATUS returns EAGAIN across public STEP admission. A live-frame ADVANCE can
+invoke STATUS again in the same call. An ADVANCE that removes its frame can
+also return a terminal receipt for the next call to acknowledge.
+The ordinary observed-child caller selects this financier for STATUS,
+ADVANCE and receipt ACK in the actual owned STEP scope. The previous CLOSE and
+Native error callers continue to use their existing financial path.
+
+After the existing tail payment, the same active lexical Source observes
+around the actual Native grant detach, final reference release and receipt
+journal cleanup. A frame-free ADVANCE can release both a previous ended grant
+and its current ended grant. The lexical financier then accepts the existing
+final 176 payment under its authenticated private control. Its real zero
+observation precedes FINISH.
+After publishing the result and clearing the private owner, it unlocks before
+observing the current Original. It releases the same two private references.
+A further Original observation runs after both reference releases and before
+the by-value report returns. An earlier Native result keeps precedence over a
+later financier stop.
+
+The Session's saved attempt and actor identify the active Original through
+the selected public continuation. These checks observe cancellation with
+zero work. The existing Native action and retirement path handle the sticky
+result. A terminal receipt produced by ADVANCE retains its original ACK
+owner. After successful ACK the existing child path consumes the receipt,
+and the saved observation ends at the next actual Original work admission.
+
+The next BANK constructor validates the retained Original against its
+Session owner and saved active ID. Its first check runs before locking BANK.
+The rearm checks observe Original before locking and after unlocking the BANK
+lane controller. They hold BANK while briefly checking Original. The Original
+charge kernel and its owner lifecycle do not acquire BANK. The constructor
+then begins its actual BANK attempt and observes that attempt before the
+existing 248 payment.
+
+| Selected successful constructor interval | Expanded upper |
+| --- | ---: |
+| Pre-BANK Original observation → linked-context Original observation | **236** |
+| Linked-context Original observation → pre-lane-lock Original observation | **204** |
+| Pre-lane-lock Original observation → post-rearm Original observation | **251** |
+| Post-rearm Original observation → actual BANK BEGIN observation | **191** |
+
+| Selected successful private retirement interval | Expanded upper |
+| --- | ---: |
+| First retirement observation → Session-bound private observation | **224** |
+| Session-bound private observation → locked owner observation | **240** |
+| Locked owner observation → accepted final 176 payment | **144** |
+| Accepted final 176 payment → private FINISH observation | **40** |
+| Private FINISH observation → Original observation before release | **220** |
+| Original observation before release → Original observation after release | **208** |
+
+The table includes Linux C11 and POSIX wrapper work and the finite Original
+zero suffix. BANK still accepts 248, 88 and 104. The selected private
+generations retain their existing payment vectors, including the final 176.
+The new zeros add no Source coupon. The successful adjacent constructor path
+performs at least 179 between that final payment and the next actual BOOT.
+The disjoint lower is 46 through the successful positive suffix and private
+FINISH kernel, 42 for its active/report/owner publication and unlock
+front, 36 in the genuine same-Original kernel before the reference
+releases, and 55 in the next accepted BANK payment kernel. This discharges
+the bounded residual before the new coupon. These components exclude the
+constructor and public return work. When the next product is MAIN, its
+separately counted 155 lower and the actual private tail lower of 88
+discharge the same bound before rebegin.
+
+Cancellation tests stop after the private final payment, at the retained
+Original through STATUS, at an unframed receipt, and after successful ACK.
+They check the same Original attempt and consumption, completion through the
+existing retry flow, and the eventual rows and signed events. Core tests
+check that a stale attempt or foreign owner cannot latch Original's pending
+cancellation or change BANK's action. The table covers the listed constructor
+intervals. The other public and Native intervals have separate bounds.
+
+### Combined promise across the selected warm and fresh STEP
+
+Let `R` be the outstanding Source promise. Before each actual payment
+of `p`, a disjoint performed lower `L` gives the new bound
+`max(0, R - L) + p`. A zero observation adds no payment. Parking,
+attachment, settlement and rearm retain the residual.
+
+At cold creation the private BANK controls are inactive. The selected
+first payments are the four BIND payments of 10. Each real payment
+suffix performs at least 15 before the next payment, so this sequence
+leaves zero. Cursor 4 and its unpaid handoff add no payment. The selected
+Original mark-sorted path then performs at least 256. The six Original
+charge kernels in that proof contribute their performed operation count.
+Their WORK amounts add no assigned Source payment. The selected framed
+BODY prices also add no assigned Source payment here.
+
+For the two-head cases, both observer settings execute the same counts
+of lexical host payment vectors. The warm and fresh STEP each use
+one matching live Original generation.
+
+| Actual lexical vector | Warm per observer | Fresh per observer | Highest promise | Final promise |
+| --- | ---: | ---: | ---: | ---: |
+| STATUS with live frame | 1,480 | 1,506 | 256 | 176 |
+| ADVANCE with live frame | 1,477 | 1,503 | 256 | 176 |
+| ADVANCE without frame, including LATE 48 | 3 | 3 | 256 | 176 |
+| RECEIPT ACK | 3 | 3 | 256 | 176 |
+
+The vector recurrence takes `R <= 8` before BOOT 248. The performed
+lowers between the common BOOT 248, CURRENT 88, BANK CLOSE 104 and first
+private 105 payments are respectively 95, 104 and 120. Those four
+payments leave at most 256, 249, 249 and 234. The adjacent private
+payments have performed lower 150. The remaining prices in each observed
+vector leave at most 176 at the final private CLOSE and keep the
+intermediate promises at most 256.
+
+In an adjacent lexical repeat, the actual private retirement, same
+Original observation and next finite BOOT kernel give a disjoint
+performed lower of 179. With no intervening assigned payment this
+reduces 176 to zero before the next BOOT. The first BOOT of each selected
+block follows a real mark-sorted path with no intervening assigned
+payment. The final lexical block before a private MAIN action gets
+at least 88 in the actual retirement tail and another 155 in the
+successfully evaluated MAIN BASE and finance prelude. These terms
+also reduce the inherited 176 to zero before the next actual MAIN
+payment.
+
+After a private Native payment, an issued FINISH 29 and its READY TAKE
+10, followed by an issued REPORT 29 and its READY TAKE 10, reduce the
+promise by at least 122. The selected MAIN prelude performs at least
+155 more, so each subsequent finite MAIN generation can accept up to
+256 from zero. For each selected completion generation, the existing
+terminal prelude performs at least 6 after the two pairs, so an inherited
+promise of at most 134 falls to at most 128 before its actual Native 128
+payment. The last warm terminal generation is followed by five actual
+issue-and-TAKE pairs before the measured input insert. Their combined
+performed lower net of payments is at least 305. The warm tail therefore
+passes zero into the next input and BIND sequence. Neither Original
+generation publication nor BANK settlement is used as a reset.

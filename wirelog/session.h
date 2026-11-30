@@ -405,6 +405,20 @@ int wl_session_exclusive_attempt_release(
 int wl_session_source_finance_start(wl_session_t *,
     wl_session_source_finance_t *,
     const wl_evaluation_control_source_phase_policy_t *, uint64_t);
+typedef struct {
+    const void *scope;
+    const wl_session_source_finance_t *record;
+    wl_evaluation_control_t *original;
+    uint64_t original_id;
+} wl_session_source_status_owner_t;
+int wl_session_source_finance_start_early(wl_session_t *,
+    wl_session_source_finance_t *,
+    const wl_evaluation_control_source_phase_policy_t *, uint64_t,
+    wl_session_source_status_owner_t *, uint64_t);
+void wl_session_source_status_progress(const wl_session_t *);
+void wl_session_source_status_complete(const wl_session_t *, uint64_t);
+int wl_session_source_finance_retire_status(wl_session_source_finance_t *,
+    const wl_session_source_status_owner_t *, uint64_t);
 int wl_session_source_finance_charge(wl_session_source_finance_t *, uint64_t);
 int wl_session_source_finance_finish(wl_session_source_finance_t *);
 /* Only final locally owned, unexposed active Source destruction. */

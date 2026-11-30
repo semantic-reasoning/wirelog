@@ -206,6 +206,12 @@ wl_evaluation_control_lexical_finance_retire_active_owned(
     wl_evaluation_control_t *control, const void *owner, size_t owner_bytes,
     uint64_t saved_id, uint64_t limit, uint64_t charged);
 
+wl_evaluation_control_lexical_finance_result_t
+wl_evaluation_control_lexical_finance_retire_status(
+    wl_evaluation_control_t *control, const void *owner, size_t owner_bytes,
+    uint64_t saved_id, uint64_t limit, uint64_t charged, uint64_t work,
+    wl_evaluation_control_t *original, uint64_t original_id, bool *observed);
+
 /* One immutable-identity claim, no retry loop. Establishes actual creation
  * and owner-attachment references on a fresh private NORMAL control, then
  * performs real BEGIN. The paired Session issuer supplies the empty record. */
@@ -872,6 +878,19 @@ wl_evaluation_control_source_bank_run_lexical_constructor_early(
     wl_evaluation_control_source_lane_t lane,
     const wl_evaluation_control_source_phase_policy_t *policy,
     wl_evaluation_control_source_action_fn action, void *payload);
+
+typedef struct {
+    wl_evaluation_control_t *control;
+    const void *owner;
+    uint64_t id;
+} wl_evaluation_control_source_status_attempt_t;
+
+wl_evaluation_control_source_early_result_t
+    wl_evaluation_control_source_bank_run_status_constructor(
+    wl_evaluation_control_source_bank_t *, wl_evaluation_control_source_lane_t,
+    const wl_evaluation_control_source_phase_policy_t *,
+    wl_evaluation_control_source_action_fn, void *,
+    const wl_evaluation_control_source_status_attempt_t *);
 
 wl_evaluation_control_source_early_result_t
     wl_evaluation_control_source_bank_run_lexical_pair_early(
