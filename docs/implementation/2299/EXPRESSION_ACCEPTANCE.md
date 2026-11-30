@@ -3710,3 +3710,53 @@ The qualification covers the observed budget window and its END endpoints in
 ordinary unary STRING fixtures. Publication interleavings within a single
 cutoff action, other hosts, further postcommit delivery and remaining
 Source/carry proofs are open under #2299.
+
+## Completed-owner delivery after STRING publication
+
+The completed-owner and Core pin views classify every public EAGAIN after
+the Original becomes inactive in the ordinary unary STRING fixtures. The
+Original was still active on the earlier RETIRE and FINISH returns. All
+later public returns had a live CLEANUP owner, the same operation and
+ticket, and the actual saved Original report.
+
+| Heads | Observer | Original active | DONE view | No custody view | Transaction released | ACK paid | Core endpoints |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 0 | 352 | 43 | 67 | 26 | 11 | 68 |
+| 1 | 1 | 757 | 43 | 67 | 26 | 11 | 68 |
+| 2 | 0 | 651 | 44 | 67 | 26 | 11 | 69 |
+| 2 | 1 | 1,096 | 44 | 67 | 26 | 11 | 69 |
+
+The terminal view shows 21 stages. Of the 67 returns without a custody view,
+41 still had a transaction and 26 had passed transaction release. ACK
+payment was visible in the last 11 returns. The real Core event hook
+observed WAIT_SOURCE and HANDOFF inside STEP and one completion commit in
+each fixture. Public returns in this corpus expose CLEANUP. The audit
+checks the lifetime of the actual endpoint and the operation identity
+across terminal disposal, while using the completion ticket to identify
+the finished Original.
+
+The successor tests replay the first and last distinct return in each of
+22 classes per fixture. Classes are defined by terminal stage, transaction
+presence, moved credit and ACK payment. Replay also matches the public
+ordinal, complete copied custody and current finance phase. An ordinary
+BEGIN at each of the 42 endpoints per fixture succeeded. The successor
+remained active with zero consumption while the old pin and report stayed
+intact and the old completion ACK committed once.
+
+Mutation, snapshot and destroy calls are refused at the pinned returns.
+The successor owner finishes after the old completion. A no-input poll
+checks that the previous signed batch is still delivered exactly once.
+Removing the inserted value then produces the expected negative batch and
+rows against the raw reference, and destruction releases the fixture's
+memory reservations.
+
+All eight delivery registrations passed in each of six non-LTO builds,
+covering 168 successor histories per build. Native and ASan/UBSan ran with
+mbedTLS disabled and enabled. GCC and Clang ran POSIX TSan. Native and
+ASan/UBSan separately passed 95 adjacent registrations each on the same
+production runtime, including earlier publication, cutoff and direct
+POST_FINISH_TX cases.
+
+The qualification covers the observed public CLEANUP classes and internal
+completion events on ordinary unary STRING STEP. Other schedules, Source
+and carry proofs, and additional host products remain open under #2299.

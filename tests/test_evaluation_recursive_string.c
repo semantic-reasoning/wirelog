@@ -2411,15 +2411,42 @@ enum { DELIVERY_WAIT_SOURCE = 2, DELIVERY_CLEANUP = 3, DELIVERY_HANDOFF = 4 };
 enum { DELIVERY_STAGES = 21 };
 
 typedef struct {
+    public_key_t custody;
+    uint64_t stage, finance_phase, transaction, credit, paid;
+    unsigned ordinal;
+} delivery_sample_t;
+
+typedef struct {
+    delivery_sample_t samples[128];
+    unsigned count;
+} delivery_trace_t;
+
+typedef struct {
     fixture_t *fixture;
     wl_evaluation_control_report_t original;
-    uint64_t ticket, operation;
+    const delivery_sample_t *target;
+    delivery_trace_t *trace;
+    uint64_t ticket, operation, successor;
     unsigned source_events[5], active, revoked, commits;
     unsigned stage_count[DELIVERY_STAGES], original_returns, done, unavailable;
     unsigned without_tx, paid;
 } delivery_probe_t;
 
 static delivery_probe_t *delivery_probe;
+
+static void
+delivery_control(const delivery_probe_t *probe,
+    wl_evaluation_control_report_t *report)
+{
+    wl_evaluation_control_t *control = probe->fixture->control;
+    CHECK(wl_evaluation_control_active_attempt_id(control) == probe->successor
+        && !wl_evaluation_control_report(control, report));
+    if (probe->successor) {
+        uint64_t consumed = UINT64_MAX;
+        CHECK(!wl_evaluation_control_test_active_consumed(control,
+            probe->successor, &consumed) && !consumed);
+    }
+}
 
 static void
 delivery_owner(const wl_session_t *session, delivery_probe_t *probe,
@@ -2437,10 +2464,8 @@ delivery_owner(const wl_session_t *session, delivery_probe_t *probe,
         && !view->endpoint_busy && !view->main_pending
         && !view->parent_pending);
     wl_evaluation_control_report_t report;
-    wl_evaluation_control_t *control = probe->fixture->control;
-    CHECK(!wl_evaluation_control_active_attempt_id(control)
-        && !wl_evaluation_control_report(control, &report)
-        && report.attempt_id == view->original_attempt_id
+    delivery_control(probe, &report);
+    CHECK(report.attempt_id == view->original_attempt_id
         && report.consumed && !report.stop_reason && !report.result
         && !report.execution_status && !report.cleanup_status
         && wl_test_completed_step_report_equal(&report, &view->report));
@@ -2502,7 +2527,21 @@ delivery_event(wl_session_test_completed_event_t event,
 }
 
 static void
-delivery_public_return(delivery_probe_t *probe, const public_key_t *key)
+delivery_protected(fixture_t *f)
+{
+    const int64_t fresh = 2;
+    events_t unexpected = {0};
+    wl_session_t *same = f->session;
+    CHECK(wl_session_insert(f->session, "input", &fresh, 1, 1) == EBUSY
+        && wl_session_remove(f->session, "input", &fresh, 1, 1) == EBUSY
+        && wl_session_snapshot(f->session, public_snapshot, &unexpected) ==
+        EBUSY && !unexpected.count
+        && wl_session_try_destroy(&same) == EBUSY && same == f->session);
+}
+
+static void
+delivery_public_return(delivery_probe_t *probe, const public_key_t *key,
+    unsigned ordinal)
 {
     fixture_t *f = probe->fixture;
     wl_col_session_t *col = (wl_col_session_t *)f->session;
@@ -2532,15 +2571,38 @@ delivery_public_return(delivery_probe_t *probe, const public_key_t *key)
     if (view.ack_paid) CHECK(!view.transaction_present);
     probe->paid += view.ack_paid;
 
-    if (probe->done + probe->unavailable == 1) {
-        const int64_t fresh = 2;
-        events_t unexpected = {0};
-        wl_session_t *same = f->session;
-        CHECK(wl_session_insert(f->session, "input", &fresh, 1, 1) == EBUSY
-            && wl_session_remove(f->session, "input", &fresh, 1, 1) == EBUSY
-            && wl_session_snapshot(f->session, public_snapshot,
-            &unexpected) == EBUSY && !unexpected.count
-            && wl_session_try_destroy(&same) == EBUSY && same == f->session);
+    if (probe->done + probe->unavailable == 1)
+        delivery_protected(f);
+
+    if (probe->trace || probe->target) {
+        delivery_sample_t sample = {
+            .custody = *key, .stage = terminal[0],
+            .finance_phase = terminal[7], .transaction = terminal[2],
+            .credit = terminal[12], .paid = view.ack_paid,
+            .ordinal = ordinal
+        };
+        if (probe->trace) {
+            CHECK(probe->trace->count < 128);
+            probe->trace->samples[probe->trace->count++] = sample;
+        }
+        const delivery_sample_t *target = probe->target;
+        if (target && ordinal == target->ordinal) {
+            CHECK(!probe->successor && public_equal(key, &target->custody)
+                && sample.stage == target->stage
+                && sample.finance_phase == target->finance_phase
+                && sample.transaction == target->transaction
+                && sample.credit == target->credit &&
+                sample.paid == target->paid
+                && !wl_evaluation_control_begin(f->control,
+                f->session->operation_admission));
+            probe->successor =
+                wl_evaluation_control_active_attempt_id(f->control);
+            CHECK(probe->successor &&
+                probe->successor != probe->original.attempt_id);
+            delivery_owner(f->session, probe, &view, &pin);
+            CHECK(pin.selected && !pin.active_operations);
+            delivery_protected(f);
+        }
     }
 }
 
@@ -2551,6 +2613,7 @@ delivery_finished(delivery_probe_t *probe)
     wl_columnar_session_test_completed_view_t view;
     wl_session_test_completed_pin_t pin;
     wl_evaluation_control_report_t report;
+    delivery_control(probe, &report);
     CHECK(!wl_columnar_session_test_completed_view(
             (wl_col_session_t *)f->session,
             &view) && !wl_session_test_completed_pin_view(f->session, &pin)
@@ -2559,8 +2622,6 @@ delivery_finished(delivery_probe_t *probe)
         && !view.transaction_present && !view.main_pending &&
         !view.parent_pending
         && !pin.selected && !pin.active_operations
-        && !wl_evaluation_control_active_attempt_id(f->control)
-        && !wl_evaluation_control_report(f->control, &report)
         && wl_test_completed_step_report_equal(&probe->original, &report)
         && wl_test_completed_step_report_equal(&probe->original, &view.report));
     CHECK(probe->done && probe->unavailable && probe->paid &&
@@ -2630,7 +2691,7 @@ publication_case(unsigned heads, bool observed, public_trace_t *trace,
                 CHECK(!delivery->done && !delivery->unavailable && key.available
                     && (key.phase == 15 || key.phase == 16));
                 delivery->original_returns++;
-            } else delivery_public_return(delivery, &key);
+            } else delivery_public_return(delivery, &key, call);
         }
         if (trace && committed && rc == EAGAIN) {
             CHECK(trace->count < 16384);
@@ -2678,7 +2739,22 @@ publication_case(unsigned heads, bool observed, public_trace_t *trace,
                         f.session));
         }
     }
-    if (delivery) delivery_finished(delivery);
+    if (delivery) {
+        delivery_finished(delivery);
+        if (delivery->target) {
+            CHECK(delivery->successor);
+            wl_evaluation_control_attempt_finish_result_t ended =
+                wl_evaluation_control_finish_attempt(f.control,
+                    f.session->operation_admission, delivery->successor, 0, 0);
+            CHECK(!ended.protocol && ended.report_valid
+                && ended.kind ==
+                WL_EVALUATION_CONTROL_ATTEMPT_FINISH_OWN_FINISHED
+                && ended.report.attempt_id == delivery->successor
+                && !ended.report.result && !ended.report.consumed
+                && !ended.report.stop_reason && !ended.report.execution_status
+                && !ended.report.cleanup_status);
+        }
+    }
     CHECK(!rc && committed && (!expected || stop.hit));
     if (stop.hit) {
         if (expected->phase == 15) CHECK(auth.advances && auth.reports);
@@ -2722,6 +2798,12 @@ publication_case(unsigned heads, bool observed, public_trace_t *trace,
     CHECK(!poll);
     check_rows(&f, values, 3);
     check_events(&f, fresh, 1);
+    if (delivery) {
+        if (!delivery->successor) delivery_finished(delivery);
+        wl_session_test_completed_event = NULL;
+        delivery_probe = NULL;
+        delivery->fixture = NULL;
+    }
     if (next_input) {
         const int64_t initial[] = {0, 1};
         f.actual.count = f.expected.count = 0;
@@ -2734,12 +2816,6 @@ publication_case(unsigned heads, bool observed, public_trace_t *trace,
         CHECK(!wl_columnar_session_test_completed_view(col, &completed)
             && !completed.phase && !completed.transaction_present
             && !completed.main_pending && !completed.parent_pending);
-    }
-    if (delivery) {
-        delivery_finished(delivery);
-        wl_session_test_completed_event = NULL;
-        delivery_probe = NULL;
-        delivery->fixture = NULL;
     }
     fixture_close(&f);
 }
@@ -2869,6 +2945,57 @@ run_delivery_audit(unsigned heads, bool observed)
     for (unsigned stage = 0; stage < DELIVERY_STAGES; stage++)
         printf(" %u", probe.stage_count[stage]);
     puts(" passed");
+}
+
+/* Select the ends of each actual terminal stage and ownership shape. The
+ * replay key also authenticates the observed finance phase at each cut. */
+static bool
+delivery_same_stage(const delivery_sample_t *a, const delivery_sample_t *b)
+{
+    return a->stage == b->stage && a->transaction == b->transaction
+           && a->credit == b->credit && a->paid == b->paid;
+}
+
+static void
+run_delivery_successor(unsigned heads, bool observed)
+{
+    delivery_trace_t *trace = calloc(1, sizeof(*trace));
+    CHECK(trace);
+    delivery_probe_t discovered = {.trace = trace};
+    publication_case(heads, observed, NULL, NULL, UINT32_MAX, 0, false,
+        &discovered);
+    CHECK(trace->count == discovered.done + discovered.unavailable);
+    unsigned first[128], last[128], classes = 0, cuts = 0;
+    for (unsigned i = 0; i < trace->count; i++) {
+        unsigned group = 0;
+        for (; group < classes; group++)
+            if (delivery_same_stage(&trace->samples[i],
+                &trace->samples[first[group]])) break;
+        if (group == classes) first[classes++] = i;
+        last[group] = i;
+    }
+    for (unsigned group = 0; group < classes; group++)
+        for (unsigned end = 0; end < 2; end++) {
+            unsigned index = end ? last[group] : first[group];
+            if (end && index == first[group]) continue;
+            const delivery_sample_t *target = &trace->samples[index];
+            delivery_probe_t replay = {.target = target};
+            publication_case(heads, observed, NULL, NULL, UINT32_MAX, 0, true,
+                &replay);
+            CHECK(replay.successor);
+            printf(
+                "delivery_cut group%u endpoint%u ordinal%u stage%llu finance%llu transaction%llu credit%llu paid%llu passed\n",
+                group, end, target->ordinal, (unsigned long long)target->stage,
+                (unsigned long long)target->finance_phase,
+                (unsigned long long)target->transaction,
+                (unsigned long long)target->credit,
+                (unsigned long long)target->paid);
+            cuts++;
+        }
+    printf(
+        "delivery_successor heads%u observer%d returns%u classes%u cuts%u passed\n",
+        heads, observed, trace->count, classes, cuts);
+    free(trace);
 }
 
 static void
@@ -3304,11 +3431,14 @@ main(int argc, char **argv)
         else run_cutoff_audit(heads, observed != 0);
         return 0;
     }
-    if (argc == 4 && !strcmp(argv[1], "delivery-audit")) {
+    if (argc == 4 && (!strcmp(argv[1], "delivery-audit")
+        || !strcmp(argv[1], "delivery-successor"))) {
         unsigned heads = (unsigned)strtoul(argv[2], NULL, 10);
         unsigned observed = (unsigned)strtoul(argv[3], NULL, 10);
         CHECK(heads >= 1 && heads <= 2 && observed <= 1);
-        run_delivery_audit(heads, observed != 0);
+        if (!strcmp(argv[1], "delivery-audit"))
+            run_delivery_audit(heads, observed != 0);
+        else run_delivery_successor(heads, observed != 0);
         return 0;
     }
     if (argc == 4 && !strcmp(argv[1], "publication-audit")) {
