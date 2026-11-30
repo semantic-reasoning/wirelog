@@ -8655,5 +8655,9 @@ foreach heads : [1, 2]
       evaluation_recursive_string_exe,
       args: ['delivery-audit', heads.to_string(), observed.to_string()],
       suite: ['unit', 'tsan', 'evaluation_recursive_string_delivery'], timeout: 120)
+    test('evaluation_recursive_string_delivery_successor_@0@_@1@'.format(heads, observed),
+      evaluation_recursive_string_exe,
+      args: ['delivery-successor', heads.to_string(), observed.to_string()],
+      suite: ['unit', 'tsan', 'evaluation_recursive_string_delivery'], timeout: 120)
   endforeach
 endforeach
