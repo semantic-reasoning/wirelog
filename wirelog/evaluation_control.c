@@ -3088,6 +3088,12 @@ wl_evaluation_control_source_observation_ready_cut(
         wl_evaluation_control_source_observation_test_cancel(lane,
             cut == WL_EVALUATION_CONTROL_SOURCE_READY_DISPATCH ?
             WL_EVALUATION_CONTROL_TEST_SOURCE_READY_BEFORE_BACKEND :
+            cut == WL_EVALUATION_CONTROL_SOURCE_READY_BACKEND_ENTRY ?
+            WL_EVALUATION_CONTROL_TEST_SOURCE_READY_BACKEND_ENTRY :
+            cut == WL_EVALUATION_CONTROL_SOURCE_READY_BACKEND_OWNER ?
+            WL_EVALUATION_CONTROL_TEST_SOURCE_READY_BACKEND_OWNER :
+            cut == WL_EVALUATION_CONTROL_SOURCE_READY_BACKEND_COMPLETED ?
+            WL_EVALUATION_CONTROL_TEST_SOURCE_READY_BACKEND_COMPLETED :
             cut == WL_EVALUATION_CONTROL_SOURCE_READY_PROGRESS ? 6 : 4);
 #endif
     rc = wl_evaluation_control_source_observation_zero_locked(lane);

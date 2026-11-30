@@ -65,7 +65,9 @@ typedef enum { BANK_HEALTHY, BANK_BEFORE_CONSUME,
                BANK_TAKE_AFTER_ACK, BANK_AFTER_PRESENTATION,
                BANK_TAKE_BEFORE_BACKEND,
                BANK_AFTER_ISSUED_HANDOFF, BANK_READY_PARKED_OPEN,
-               BANK_READY_PARKED_RELEASE } bank_stop_t;
+               BANK_READY_PARKED_RELEASE, BANK_TAKE_BACKEND_ENTRY,
+               BANK_TAKE_BACKEND_OWNER,
+               BANK_TAKE_BACKEND_COMPLETED } bank_stop_t;
 
 static bool
 stops_in_claim(bank_stop_t stop)
@@ -84,10 +86,18 @@ stops_after_close(bank_stop_t stop)
 }
 
 static bool
+stops_before_backend_work(bank_stop_t stop)
+{
+    return stop == BANK_TAKE_BACKEND_ENTRY || stop == BANK_TAKE_BACKEND_OWNER
+           || stop == BANK_TAKE_BACKEND_COMPLETED;
+}
+
+static bool
 stops_in_take(bank_stop_t stop)
 {
     return (stop >= BANK_TAKE_BEFORE_CHARGE && stop <= BANK_TAKE_AFTER_ACK)
-           || stop == BANK_TAKE_BEFORE_BACKEND;
+           || stop == BANK_TAKE_BEFORE_BACKEND ||
+           stops_before_backend_work(stop);
 }
 
 typedef enum {
@@ -476,6 +486,27 @@ check_foreign_offer(trace_t *trace, const wl_backend_financial_offer_t *offer)
     trace->foreign_checked = true;
 }
 
+static unsigned
+take_cancel_point(bank_stop_t stop)
+{
+    switch (stop) {
+    case BANK_TAKE_IN_TERMINAL_ORIGIN:
+        return WL_EVALUATION_CONTROL_TEST_SOURCE_READY_TERMINAL_ORIGIN;
+    case BANK_TAKE_AFTER_ACK:
+        return WL_EVALUATION_CONTROL_TEST_SOURCE_READY_AFTER_ACK;
+    case BANK_TAKE_BEFORE_BACKEND:
+        return WL_EVALUATION_CONTROL_TEST_SOURCE_READY_BEFORE_BACKEND;
+    case BANK_TAKE_BACKEND_ENTRY:
+        return WL_EVALUATION_CONTROL_TEST_SOURCE_READY_BACKEND_ENTRY;
+    case BANK_TAKE_BACKEND_OWNER:
+        return WL_EVALUATION_CONTROL_TEST_SOURCE_READY_BACKEND_OWNER;
+    case BANK_TAKE_BACKEND_COMPLETED:
+        return WL_EVALUATION_CONTROL_TEST_SOURCE_READY_BACKEND_COMPLETED;
+    default:
+        return 2 + (unsigned)stop - BANK_TAKE_BEFORE_CHARGE;
+    }
+}
+
 static bool
 arm_take_stop(trace_t *trace, const wl_backend_financial_offer_t *offer)
 {
@@ -492,13 +523,7 @@ arm_take_stop(trace_t *trace, const wl_backend_financial_offer_t *offer)
         && !wl_evaluation_control_report(trace->original,
         &trace->committed_original) && !trace->committed_original.result);
     wl_evaluation_control_test_source_observation_cancel_at =
-        trace->stop == BANK_TAKE_IN_TERMINAL_ORIGIN ?
-        WL_EVALUATION_CONTROL_TEST_SOURCE_READY_TERMINAL_ORIGIN :
-        trace->stop == BANK_TAKE_AFTER_ACK ?
-        WL_EVALUATION_CONTROL_TEST_SOURCE_READY_AFTER_ACK :
-        trace->stop == BANK_TAKE_BEFORE_BACKEND ?
-        WL_EVALUATION_CONTROL_TEST_SOURCE_READY_BEFORE_BACKEND :
-        2 + (unsigned)trace->stop - BANK_TAKE_BEFORE_CHARGE;
+        take_cancel_point(trace->stop);
     trace->armed = true;
     return true;
 }
@@ -585,7 +610,22 @@ drain(wl_session_t *session)
         }
         const wl_session_source_metadata_recipe_t *receipt =
             take_stop ? offer->result_recipe : NULL;
+        bool early_backend_stop = take_stop &&
+            stops_before_backend_work(current->stop);
+        wl_session_test_completed_pin_t before;
+        if (early_backend_stop)
+            CHECK(!wl_session_test_completed_pin_view(session, &before)
+                && before.selected && !before.active_operations);
         rc = wl_session_step(session);
+        if (early_backend_stop) {
+            wl_session_test_completed_pin_t after;
+            CHECK(!wl_session_test_completed_pin_view(session, &after)
+                && after.selected && !after.active_operations
+                && after.ticket == before.ticket
+                && after.operation_identity == before.operation_identity
+                && after.completed_attempt_id == before.completed_attempt_id
+                && after.result == before.result);
+        }
         if (cycle_take) check_native_cycle_take(current, cycle_take, rc);
         if (check_replay)
             CHECK(!wl_session_test_source_ready_context_rejections(session,
@@ -857,7 +897,7 @@ main(int argc, char *argv[])
     unsigned observed = (unsigned)strtoul(argv[2], NULL, 10);
     unsigned stop = argc == 4 ? (unsigned)strtoul(argv[3], NULL, 10) : 0;
     CHECK((heads == 1 || heads == 2) && observed <= 1 &&
-        stop <= BANK_READY_PARKED_RELEASE);
+        stop <= BANK_TAKE_BACKEND_COMPLETED);
     run(heads, observed != 0, (bank_stop_t)stop);
     return 0;
 }
