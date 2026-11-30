@@ -95,7 +95,9 @@ struct wl_session_admission {
     wl_session_exclusive_attempt_t *exclusive_attempt;
     wl_evaluation_control_source_bank_t *source_bank;
     wl_evaluation_control_source_context_t parked_ready;
-    const wl_session_source_metadata_recipe_t *parked_ready_recipe;
+    const wl_session_source_metadata_recipe_t *parked_recipe;
+    bool parked_issue;
+    unsigned parked_issue_phase;
     wl_session_source_ticket_t source_ticket;
     wl_backend_controlled_completion_t completed_owner;
     uint64_t next_completed_owner_ticket;
@@ -145,8 +147,9 @@ typedef struct wl_session_source_scope {
     const wl_session_source_metadata_recipe_t *metadata_recipe;
     const wl_backend_financial_offer_t *metadata_offer;
     const void *metadata_bind_root;
-    /* Initialized only on actual issued OPEN, never read in other modes. */
-    wl_evaluation_control_source_context_t issued_context;
+    /* Issued and observation modes own this exclusive address in turn.
+     * Each mode initializes it before using it and settles before reuse. */
+    wl_evaluation_control_source_context_t bank_context;
     int issued_pending_result;
     bool issued_bound;
     wl_evaluation_control_source_retained_output_t retained_output;
@@ -154,7 +157,6 @@ typedef struct wl_session_source_scope {
     /* Ordinary STEP only: restore admission if no backend was dispatched. */
     bool pending_before_dispatch;
     wl_session_source_snapshot_observation_t *snapshot_observation;
-    wl_evaluation_control_source_context_t observation_context;
     const wl_session_source_metadata_recipe_t *observation_recipe;
     enum {
         WL_SESSION_READY_REFUSAL_NONE,
@@ -162,6 +164,7 @@ typedef struct wl_session_source_scope {
         WL_SESSION_READY_REFUSAL_BEFORE_BACKEND_WORK,
         WL_SESSION_READY_DELIVERED,
     } observation_state;
+    unsigned delivered_issue_phase; /* Set before DELIVERED is published. */
     bool observation_open;
     int observation_stop;
 } wl_session_source_scope_t;
@@ -221,8 +224,8 @@ wl_session_source_observation_end(wl_session_source_scope_t *scope)
 {
     if (!scope->observation_open) return scope->observation_stop;
     int result = wl_evaluation_control_source_observation_end(
-        &scope->observation_context);
-    if (!scope->observation_context.identity) {
+        &scope->bank_context);
+    if (!scope->bank_context.identity) {
         scope->observation_open = false;
         if (result) scope->observation_stop = result;
     }
@@ -234,8 +237,8 @@ wl_session_source_ready_cut(wl_session_source_scope_t *scope,
     wl_evaluation_control_source_ready_cut_t cut)
 {
     int rc = wl_evaluation_control_source_observation_ready_cut(
-        &scope->observation_context, cut);
-    if (!scope->observation_context.identity) {
+        &scope->bank_context, cut);
+    if (!scope->bank_context.identity) {
         scope->observation_open = false;
         scope->observation_stop = rc;
     } else if (rc) wl_session_gate_fatal();
@@ -248,7 +251,7 @@ wl_session_source_observation_poll(wl_session_source_scope_t *scope)
     if (scope->observation_stop) return scope->observation_stop;
     if (!scope->observation_open) {
         int entered = wl_evaluation_control_source_observation_open(
-            scope->admission->source_bank, &scope->observation_context);
+            scope->admission->source_bank, &scope->bank_context);
         if (entered) {
             int result = entered <
                 0 ? -entered : WL_EVALUATION_CONTROL_CANCELLED;
@@ -259,8 +262,8 @@ wl_session_source_observation_poll(wl_session_source_scope_t *scope)
         return 0; /* Actual OPEN's real post10zero just succeeded. */
     }
     int result = wl_evaluation_control_source_observation_poll(
-        &scope->observation_context);
-    if (!scope->observation_context.identity) {
+        &scope->bank_context);
+    if (!scope->bank_context.identity) {
         scope->observation_open = false;
         if (result) scope->observation_stop = result;
     }
@@ -308,7 +311,7 @@ wl_session_source_ready_validate(const wl_session_t *session,
         || !scope->observation_recipe) return validate(NULL, data);
     int stopped = 0;
     int rc = wl_evaluation_control_source_observation_ready_validate(
-        &scope->observation_context, validate, data, &stopped);
+        &scope->bank_context, validate, data, &stopped);
     if (!stopped) return rc;
     scope->observation_open = false;
     scope->observation_stop = stopped;
@@ -469,6 +472,7 @@ wl_session_source_step_metadata_ready_proof(void *opaque)
     const wl_session_source_metadata_recipe_t *recipe =
         prepared->presentation_recipe;
     prepared->continue_after_ack = false;
+    prepared->next_issued_phase = 0;
     int rc = recipe->resolve(recipe, WL_SESSION_SOURCE_METADATA_TAKE_OBSERVED,
             prepared);
     if (!rc && !prepared->ack_presentation) wl_session_gate_fatal();
@@ -511,7 +515,7 @@ wl_session_source_ready_proof_cut(
         || scope->session->source_c1_admission ||
         scope->observation_recipe != recipe) return EINVAL;
     return wl_evaluation_control_source_observation_ready_proof_cut(
-        &scope->observation_context);
+        &scope->bank_context);
 }
 
 int
@@ -558,12 +562,13 @@ wl_session_source_step_metadata_take_recipe(wl_session_t *session,
         take.out = out;
         take.before_phase = before_phase;
         int rc = wl_evaluation_control_source_observation_ready_prove(
-            &scope->observation_context,
+            &scope->bank_context,
             wl_session_source_step_metadata_ready_proof,
             wl_session_source_step_metadata_ready_deliver, &take);
-        if (scope->observation_context.identity) {
+        if (scope->bank_context.identity) {
             if (rc ||
                 !take.prepared.continue_after_ack) wl_session_gate_fatal();
+            scope->delivered_issue_phase = take.prepared.next_issued_phase;
             scope->observation_state = WL_SESSION_READY_DELIVERED;
             (void)wl_session_source_ready_cut(scope,
                 WL_EVALUATION_CONTROL_SOURCE_READY_AFTER_TAKE);
@@ -731,7 +736,7 @@ wl_session_source_metadata_bind_checkpoint(wl_session_t *session,
         && scope->metadata_mode == WL_SESSION_SOURCE_METADATA_ISSUED_BIND
         && scope->issued_bound && scope->metadata_bind_root == root
         && wl_evaluation_control_source_metadata_observe_issued(
-            &scope->issued_context)) wl_session_gate_fatal();
+            &scope->bank_context)) wl_session_gate_fatal();
 }
 
 int
@@ -752,15 +757,15 @@ wl_session_source_metadata_bind_issued(wl_session_t *session, void *root,
     if (scope->metadata_mode ==
         WL_SESSION_SOURCE_METADATA_RETAINED_ISSUED_BIND){
         rc = wl_evaluation_control_source_metadata_bind_continue_retained_owned(
-            &scope->issued_context, prepare, bind, root, out,
+            &scope->bank_context, prepare, bind, root, out,
             &scope->retained_output);
         if (!rc) rc = scope->retained_output.financial_result;
     } else if (scope->issued_bound)
         rc = wl_evaluation_control_source_metadata_bind_continue_issued_bound(
-            &scope->issued_context, prepare, prepare_role, root, out);
+            &scope->bank_context, prepare, prepare_role, root, out);
     else rc = wl_evaluation_control_source_metadata_bind_continue_issued(
-            &scope->issued_context, prepare, bind, root, out);
-    if (!out || !out->settled || scope->issued_context.identity)
+            &scope->bank_context, prepare, bind, root, out);
+    if (!out || !out->settled || scope->bank_context.identity)
         wl_session_gate_fatal();
     return rc;
 }
@@ -1745,7 +1750,8 @@ wl_session_test_source_quiescent_reset_cancel(wl_session_t *session,
     if (wl_session_admission_lock(admission)) return EIO;
     int rc = EBUSY;
     if ((!reset || (!admission->source_ticket.kind &&
-        !admission->parked_ready_recipe)) && !admission->closing &&
+        !admission->parked_recipe))
+        && !admission->closing &&
         !admission->active_operations
         && (!require_pending || admission->controlled_step_pending) &&
         !admission->exclusive_attempt) {
@@ -1783,7 +1789,7 @@ wl_session_test_source_ready_context_rejections(wl_session_t *session,
 {
     wl_session_admission_t *admission = session->operation_admission;
     if (wl_session_admission_lock(admission)) return EIO;
-    bool expected = (admission->parked_ready_recipe != NULL) == live;
+    bool expected = (admission->parked_recipe != NULL) == live;
     wl_evaluation_control_source_context_t copied = admission->parked_ready;
     copied.identity = &copied;
     wl_evaluation_control_source_context_t out = {0};
@@ -2434,6 +2440,54 @@ wl_session_test_source_retained_view(wl_session_t *session,
 }
 #endif
 
+static bool
+wl_session_source_parked_offer_header(const wl_session_t *session,
+    const wl_backend_financial_offer_t *offer,
+    const wl_session_source_metadata_recipe_t *recipe)
+{
+    return !session->source_c1_admission && offer && offer->identity == offer
+           && offer->session == session && offer->recipe == recipe
+           && !offer->result_recipe && !offer->ordinary_bind_root
+           && recipe && recipe->identity == recipe && recipe->session == session
+           && recipe->root && recipe->phase && recipe->result;
+}
+
+static bool
+wl_session_source_parked_offer_actor(const wl_backend_financial_offer_t *offer)
+{
+    return offer->busy && !*offer->busy && offer->actor
+           && wl_session_source_actor_current_equal(*offer->actor)
+           && offer->pending_result == EAGAIN && offer->foreign_result == EBUSY;
+}
+
+static bool
+wl_session_source_parked_offer_phase(const wl_session_t *session,
+    const wl_session_source_metadata_recipe_t *recipe, unsigned phase)
+{
+    return *recipe->phase == phase && recipe->result->recipe == recipe
+           && !recipe->result->ready && !recipe->result->scheduled
+           && wl_session_source_metadata_policy(session, recipe) ==
+           &wl_session_source_metadata_role_policy;
+}
+
+static bool
+wl_session_source_attached_offer(const wl_session_t *session,
+    const wl_backend_financial_offer_t *offer,
+    const wl_session_source_metadata_recipe_t *recipe, unsigned phase,
+    wl_evaluation_control_source_context_t *context)
+{
+    if (wl_evaluation_control_source_metadata_observe_issued(context))
+        wl_session_gate_fatal();
+    if (!wl_session_source_parked_offer_header(session, offer, recipe))
+        return false;
+    if (wl_evaluation_control_source_metadata_observe_issued(context))
+        wl_session_gate_fatal();
+    if (!wl_session_source_parked_offer_actor(offer)) return false;
+    if (wl_evaluation_control_source_metadata_observe_issued(context))
+        wl_session_gate_fatal();
+    return wl_session_source_parked_offer_phase(session, recipe, phase);
+}
+
 static int
 wl_session_operation_begin_step(wl_session_t *session,
     wl_session_source_scope_t *scope)
@@ -2450,9 +2504,9 @@ wl_session_operation_begin_step(wl_session_t *session,
         wl_session_checked_unlock(admission); return EBUSY;
     }
     const wl_session_source_metadata_recipe_t *observation_recipe =
-        admission->parked_ready_recipe;
+        admission->parked_recipe;
     /* Its real linked context excludes a retained BANK activation. */
-    if (observation_recipe) goto attach_take;
+    if (observation_recipe) goto attach_parked;
     wl_session_source_ticket_t *ticket = &admission->source_ticket;
     wl_session_source_ticket_kind_t kind = ticket->kind;
     bool retained_role = false, retained_bind = false;
@@ -2542,9 +2596,9 @@ wl_session_operation_begin_step(wl_session_t *session,
                 *offer->recipe->phase, published);
 #endif
         if (retained_role) {
-            scope->issued_context = (wl_evaluation_control_source_context_t){0};
+            scope->bank_context = (wl_evaluation_control_source_context_t){0};
             rc = wl_evaluation_control_source_metadata_attach_retained_owned(
-                &admission->source_bank, &scope->issued_context,
+                &admission->source_bank, &scope->bank_context,
                 &scope->retained_output);
             if (rc || !scope->retained_output.opened) {
                 if (!rc) {
@@ -2556,7 +2610,7 @@ wl_session_operation_begin_step(wl_session_t *session,
                 wl_session_checked_unlock(admission); return result;
             }
         } else rc = wl_evaluation_control_source_metadata_enter_issued(
-                admission->source_bank, &scope->issued_context);
+                admission->source_bank, &scope->bank_context);
         if (rc) {
             /* Only this held reservation exists: no Scope/TLS was installed,
              * and non-OPEN never initialized context. Copy before unlock. */
@@ -2573,6 +2627,7 @@ wl_session_operation_begin_step(wl_session_t *session,
             if (wl_mutex_unlock(&admission->mutex)) wl_session_gate_fatal();
             return result;
         }
+initialize_offer:;
         const wl_session_source_metadata_recipe_t *recipe =
             offer->recipe;
         bool canonical = !retained_role && recipe
@@ -2580,7 +2635,7 @@ wl_session_operation_begin_step(wl_session_t *session,
             == &wl_session_source_metadata_role_policy;
         if (canonical
             && wl_evaluation_control_source_metadata_observe_issued(
-                &scope->issued_context)) wl_session_gate_fatal();
+                &scope->bank_context)) wl_session_gate_fatal();
         /* OPEN owns the context at its final address. Initialize the rest
          * of the scope between observations and publish it only on success. */
         wl_session_source_scope_initialize(scope, session, admission,
@@ -2595,7 +2650,7 @@ wl_session_operation_begin_step(wl_session_t *session,
         scope->issued_bound = canonical;
         if (canonical
             && wl_evaluation_control_source_metadata_observe_issued(
-                &scope->issued_context)) wl_session_gate_fatal();
+                &scope->bank_context)) wl_session_gate_fatal();
         wl_session_source_scope = scope;
         wl_session_checked_unlock(admission);
         return 0;
@@ -2616,9 +2671,9 @@ begin_bind:
         admission->active_operations = 1;
         int rc;
         if (retained_bind) {
-            scope->issued_context = (wl_evaluation_control_source_context_t){0};
+            scope->bank_context = (wl_evaluation_control_source_context_t){0};
             rc = wl_evaluation_control_source_metadata_attach_retained_owned(
-                &admission->source_bank, &scope->issued_context,
+                &admission->source_bank, &scope->bank_context,
                 &scope->retained_output);
             if (rc || !scope->retained_output.opened) {
                 if (!rc) {
@@ -2630,7 +2685,7 @@ begin_bind:
                 wl_session_checked_unlock(admission); return result;
             }
         } else rc = wl_evaluation_control_source_metadata_enter_issued(
-                admission->source_bank, &scope->issued_context);
+                admission->source_bank, &scope->bank_context);
         if (rc) {
             int result = rc < 0 ? -rc : EAGAIN;
             admission->active_operations = 0;
@@ -2646,7 +2701,7 @@ begin_bind:
         bool bounded_bind = offer && offer->ordinary_bind_root == pending.root;
         if (bounded_bind
             && wl_evaluation_control_source_metadata_observe_issued(
-                &scope->issued_context)) wl_session_gate_fatal();
+                &scope->bank_context)) wl_session_gate_fatal();
         wl_session_source_scope_initialize(scope, session, admission,
             WL_EVALUATION_CONTROL_SOURCE_OPERATION, true);
         scope->metadata_mode = retained_bind ?
@@ -2658,7 +2713,7 @@ begin_bind:
         scope->issued_bound = bounded_bind;
         if (bounded_bind
             && wl_evaluation_control_source_metadata_observe_issued(
-                &scope->issued_context)) wl_session_gate_fatal();
+                &scope->bank_context)) wl_session_gate_fatal();
         wl_session_source_scope = scope;
         wl_session_checked_unlock(admission);
         return 0;
@@ -2669,7 +2724,7 @@ begin_bind:
     observation_recipe = NULL;
     if (session->source_c1_admission) {
         int entered = wl_evaluation_control_source_observation_open(
-            admission->source_bank, &scope->observation_context);
+            admission->source_bank, &scope->bank_context);
         if (entered) {
             int result = entered <
                 0 ? -entered : WL_EVALUATION_CONTROL_CANCELLED;
@@ -2677,25 +2732,46 @@ begin_bind:
         }
     }
     goto initialize_step;
-attach_take: {
+attach_parked: {
         int attached =
             wl_evaluation_control_source_metadata_attach_issued_ready(
             admission->source_bank, &admission->parked_ready,
-            &scope->observation_context);
+            &scope->bank_context);
         if (attached > 0) {
             wl_session_checked_unlock(admission);
             return attached;
         }
-        admission->parked_ready_recipe = NULL;
+        admission->parked_recipe = NULL;
         if (attached) {
+            admission->parked_issue = false;
             wl_session_checked_unlock(admission);
             return EAGAIN;
+        }
+        if (admission->parked_issue) {
+            admission->parked_issue = false;
+            offer = session->source_financial_head;
+            if (!wl_session_source_attached_offer(session, offer,
+                observation_recipe, admission->parked_issue_phase,
+                &scope->bank_context)) {
+                wl_evaluation_control_source_metadata_preparation_t rejected;
+                rejected.entry.settled = false;
+                (void)wl_evaluation_control_source_metadata_continue_issued(
+                    &scope->bank_context, NULL, NULL, NULL, &rejected);
+                if (!rejected.entry.settled
+                    || scope->bank_context.identity) wl_session_gate_fatal();
+                wl_session_checked_unlock(admission);
+                return EINVAL;
+            }
+            retained_role = false;
+            admission->controlled_step_pending = true;
+            admission->active_operations = 1;
+            goto initialize_offer;
         }
         goto adopt_take;
     }
 begin_take: {
         int entered = wl_evaluation_control_source_metadata_enter_issued(
-            admission->source_bank, &scope->observation_context);
+            admission->source_bank, &scope->bank_context);
         if (entered) {
             wl_session_checked_unlock(admission);
             return entered < 0 ? -entered : EAGAIN;
@@ -2703,9 +2779,9 @@ begin_take: {
     }
 adopt_take: {
         int rc = wl_evaluation_control_source_observation_adopt_issued(
-            &scope->observation_context);
+            &scope->bank_context);
         if (rc) {
-            if (scope->observation_context.identity) wl_session_gate_fatal();
+            if (scope->bank_context.identity) wl_session_gate_fatal();
             wl_session_checked_unlock(admission);
             return EAGAIN;
         }
@@ -2888,6 +2964,41 @@ wl_session_completed_owner_equal_delivered(const wl_session_t *session,
                wl_session_completed_owner_compare, &comparison) == 0;
 }
 
+static void
+wl_session_source_finish_delivered(wl_session_t *session,
+    wl_session_source_scope_t *scope)
+{
+    wl_session_admission_t *admission = scope->admission;
+    const wl_session_source_metadata_recipe_t *recipe =
+        scope->observation_recipe;
+    const wl_backend_financial_offer_t *offer = session->source_financial_head;
+    bool park = false;
+    if (scope->delivered_issue_phase && !admission->source_ticket.kind
+        && !admission->parked_recipe) {
+        if (wl_session_source_ready_cut(scope,
+            WL_EVALUATION_CONTROL_SOURCE_READY_NEXT_OFFER)) return;
+        if (wl_session_source_parked_offer_header(session, offer, recipe)) {
+            if (wl_session_source_ready_cut(scope,
+                WL_EVALUATION_CONTROL_SOURCE_READY_NEXT_OFFER_HEADER)) return;
+            if (wl_session_source_parked_offer_actor(offer)) {
+                if (wl_session_source_ready_cut(scope,
+                    WL_EVALUATION_CONTROL_SOURCE_READY_NEXT_OFFER_ACTOR)) return;
+                park = wl_session_source_parked_offer_phase(session, recipe,
+                        scope->delivered_issue_phase);
+            }
+        }
+    }
+    (void)wl_evaluation_control_source_observation_ready_finish(
+        &scope->bank_context, park ? &admission->parked_ready : NULL);
+    if (scope->bank_context.identity) wl_session_gate_fatal();
+    scope->observation_open = false;
+    if (park && admission->parked_ready.identity) {
+        admission->parked_issue_phase = scope->delivered_issue_phase;
+        admission->parked_issue = true;
+        admission->parked_recipe = recipe;
+    }
+}
+
 /* No Native operation or backend callback runs under this lock. A foreign
  * STEP's genuine EBUSY still retains this descriptive owner. */
 static void
@@ -2922,14 +3033,14 @@ wl_session_completed_owner_pending_end(wl_session_t *session,
     admission->completed_owner = *completion;
     admission->controlled_step_pending = true;
     admission->controlled_step_complete = false;
-    if (delivered && delivered->observation_open) {
-        (void)wl_evaluation_control_source_observation_ready_finish(
-            &delivered->observation_context);
-        if (delivered->observation_context.identity) wl_session_gate_fatal();
-        delivered->observation_open = false;
-    }
+    if (delivered && delivered->observation_open)
+        wl_session_source_finish_delivered(session, delivered);
     admission->active_operations = 0;
     if (admission->closing && wl_cond_signal(&admission->idle))
+        wl_session_gate_fatal();
+    if (delivered && admission->parked_recipe &&
+        wl_evaluation_control_source_metadata_observe_parked_ready(
+            admission->source_bank, &admission->parked_ready) > 0)
         wl_session_gate_fatal();
     wl_session_checked_unlock(admission);
 }
@@ -2980,7 +3091,7 @@ wl_session_source_metadata_admission_release_locked(
     admission->controlled_step_pending = true;
     if (admission->closing && wl_cond_signal(&admission->idle))
         wl_session_gate_fatal();
-    if (admission->parked_ready_recipe &&
+    if (admission->parked_recipe &&
         wl_evaluation_control_source_metadata_observe_parked_ready(
             admission->source_bank, &admission->parked_ready) > 0)
         wl_session_gate_fatal();
@@ -3168,10 +3279,10 @@ wl_session_source_issued_continue(wl_session_source_scope_t *scope,
         || scope->metadata_mode ==
         WL_SESSION_SOURCE_METADATA_RETAINED_ISSUED_BIND) {
         int rc = wl_evaluation_control_source_metadata_continue_retained_owned(
-            &scope->issued_context, policy, prepare, recipe, prepared,
+            &scope->bank_context, policy, prepare, recipe, prepared,
             &scope->retained_output);
         /* Genuine settlement initializes the output even on rejected recipe. */
-        if (!prepared->entry.settled || scope->issued_context.identity)
+        if (!prepared->entry.settled || scope->bank_context.identity)
             wl_session_gate_fatal();
         return rc ? rc : scope->retained_output.financial_result;
     }
@@ -3179,11 +3290,11 @@ wl_session_source_issued_continue(wl_session_source_scope_t *scope,
         && policy == &wl_session_source_metadata_role_policy
         && prepare == wl_session_source_metadata_prepare)
         return wl_evaluation_control_source_metadata_continue_issued_bound(
-            &scope->issued_context, policy,
+            &scope->bank_context, policy,
             wl_session_source_metadata_prepare_bound,
             recipe, prepared);
     return wl_evaluation_control_source_metadata_continue_issued(
-        &scope->issued_context, policy, prepare, recipe, prepared);
+        &scope->bank_context, policy, prepare, recipe, prepared);
 }
 
 /* Actual OPEN belongs to this public frame and must settle on every exit. */
@@ -3196,7 +3307,7 @@ wl_session_source_step_metadata_execute_issued(wl_session_source_scope_t *scope)
     wl_session_source_metadata_preparation_t prepared;
     prepared.source = (wl_evaluation_control_source_metadata_preparation_t){0};
     if (canonical && wl_evaluation_control_source_metadata_observe_issued(
-            &scope->issued_context)) wl_session_gate_fatal();
+            &scope->bank_context)) wl_session_gate_fatal();
     /* CLAIM compares this actual returned offer with the canonical Root slot.
     * Core group0 later overwrites this temporary view with financial data. */
 #ifdef WL_SESSION_TEST_HOOKS
@@ -3218,7 +3329,7 @@ wl_session_source_step_metadata_execute_issued(wl_session_source_scope_t *scope)
     if (!protocol) {
         if (canonical) {
             protocol = wl_evaluation_control_source_metadata_claim_issued(
-                &scope->issued_context,
+                &scope->bank_context,
                 wl_session_source_metadata_prepare_bound, r,
                 &prepared.source);
             if (protocol < 0) wl_session_gate_fatal();
@@ -3231,7 +3342,7 @@ wl_session_source_step_metadata_execute_issued(wl_session_source_scope_t *scope)
         scope->retained_protocol_only = true;
         (void)wl_session_source_issued_continue(
             scope, NULL, NULL, NULL, &prepared.source);
-        if (!prepared.source.entry.settled || scope->issued_context.identity)
+        if (!prepared.source.entry.settled || scope->bank_context.identity)
             wl_session_gate_fatal();
         /* CLAIM failed before its final busy publication. No unproved or
          * already-busy slot belongs to this rejected invocation. */
@@ -3248,7 +3359,7 @@ wl_session_source_step_metadata_execute_issued(wl_session_source_scope_t *scope)
     int financial;
     if (canonical)
         financial = wl_evaluation_control_source_metadata_continue_issued_bound(
-            &scope->issued_context, &wl_session_source_metadata_role_policy,
+            &scope->bank_context, &wl_session_source_metadata_role_policy,
             wl_session_source_metadata_prepare_bound, r, &prepared.source);
     else
         financial = wl_session_source_issued_continue(scope,
@@ -3263,14 +3374,16 @@ wl_session_source_step_metadata_execute_issued(wl_session_source_scope_t *scope)
         if (wl_session_admission_lock(ending_admission)
             || ending_admission->active_operations != 1
             || ending_admission->source_ticket.kind
-            || ending_admission->parked_ready_recipe) wl_session_gate_fatal();
+            || ending_admission->parked_recipe) wl_session_gate_fatal();
         financial = wl_evaluation_control_source_metadata_finish_issued_ready(
-            &scope->issued_context, &prepared.source,
+            &scope->bank_context, &prepared.source,
             &ending_admission->parked_ready);
-        if (ending_admission->parked_ready.identity)
-            ending_admission->parked_ready_recipe = r;
+        if (ending_admission->parked_ready.identity) {
+            ending_admission->parked_issue = false;
+            ending_admission->parked_recipe = r;
+        }
     }
-    if (!prepared.source.entry.settled || scope->issued_context.identity)
+    if (!prepared.source.entry.settled || scope->bank_context.identity)
         wl_session_gate_fatal();
     result->financial_result = financial;
     if (!prepared.presentation_staged) {
@@ -3329,16 +3442,16 @@ wl_session_source_step_metadata_execute_bind(wl_session_source_scope_t *scope)
     if (scope->observation_open) wl_session_gate_fatal();
     if (scope->issued_bound
         && wl_evaluation_control_source_metadata_observe_issued(
-            &scope->issued_context)) wl_session_gate_fatal();
+            &scope->bank_context)) wl_session_gate_fatal();
     int rc = scope->session->backend->session_controlled_metadata_bind_continue(
         scope->session, scope->metadata_bind_root);
-    if (scope->issued_context.identity) {
+    if (scope->bank_context.identity) {
         scope->retained_protocol_only = true;
         wl_evaluation_control_source_metadata_preparation_t rejected;
         rejected.entry.settled = false;
         (void)wl_session_source_issued_continue(
             scope, NULL, NULL, NULL, &rejected);
-        if (!rejected.entry.settled || scope->issued_context.identity)
+        if (!rejected.entry.settled || scope->bank_context.identity)
             wl_session_gate_fatal();
     }
     return wl_session_source_metadata_admission_end(scope, rc);
@@ -3584,7 +3697,7 @@ wl_session_completed_owner_source_return(wl_session_t *session,
             wl_session_source_step_checkpoint(session);
         if (!source.selected) wl_session_gate_fatal();
         int ended = wl_session_source_observation_end(scope);
-        if (scope->observation_open || scope->observation_context.identity)
+        if (scope->observation_open || scope->bank_context.identity)
             wl_session_gate_fatal();
         financial = source.financial_result ? source.financial_result : ended;
         source_kind = WL_BACKEND_COMPLETED_SOURCE_OBSERVATION;

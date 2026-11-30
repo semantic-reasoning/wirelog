@@ -531,13 +531,18 @@ typedef enum {
     WL_EVALUATION_CONTROL_SOURCE_READY_COMPLETION_COMPARE,
     WL_EVALUATION_CONTROL_SOURCE_READY_COMPLETION_PENDING,
     WL_EVALUATION_CONTROL_SOURCE_READY_COMPLETION_PIN,
+    WL_EVALUATION_CONTROL_SOURCE_READY_NEXT_OFFER,
+    WL_EVALUATION_CONTROL_SOURCE_READY_NEXT_OFFER_HEADER,
+    WL_EVALUATION_CONTROL_SOURCE_READY_NEXT_OFFER_ACTOR,
     WL_EVALUATION_CONTROL_SOURCE_READY_BEFORE_TAKE
 } wl_evaluation_control_source_ready_cut_t;
 int wl_evaluation_control_source_observation_ready_cut(
     wl_evaluation_control_source_context_t *,
     wl_evaluation_control_source_ready_cut_t);
-/* Finish the exact adopted READY generation and preserve its actual report. */
+/* Finish the exact adopted READY generation. A validated successor may
+ * own a new issued generation at the supplied stable address. */
 int wl_evaluation_control_source_observation_ready_finish(
+    wl_evaluation_control_source_context_t *,
     wl_evaluation_control_source_context_t *);
 typedef int (*wl_evaluation_control_source_ready_proof_fn)(void *);
 typedef bool (*wl_evaluation_control_source_ready_deliver_fn)(void *);
@@ -961,6 +966,9 @@ enum {
     WL_EVALUATION_CONTROL_TEST_SOURCE_READY_COMPLETION_PENDING,
     WL_EVALUATION_CONTROL_TEST_SOURCE_READY_COMPLETION_PIN,
     WL_EVALUATION_CONTROL_TEST_SOURCE_READY_COMPLETION_RELEASE,
+    WL_EVALUATION_CONTROL_TEST_SOURCE_READY_NEXT_OFFER,
+    WL_EVALUATION_CONTROL_TEST_SOURCE_READY_NEXT_OFFER_HEADER,
+    WL_EVALUATION_CONTROL_TEST_SOURCE_READY_NEXT_OFFER_ACTOR,
 };
 extern unsigned wl_evaluation_control_test_source_observation_cancel_at;
 extern bool wl_evaluation_control_test_source_bank_destroy_cancel;

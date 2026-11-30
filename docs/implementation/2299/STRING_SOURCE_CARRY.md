@@ -573,6 +573,30 @@ context cannot use this finalizer. The four FINISH and retained REPORT
 fixtures stop at the actual final observation and preserve the
 delivered phase and settled payment of 10.
 
+The compact final observation alone left a performed lower of **258**
+before the next issued REPORT OPEN. All four configurations matched
+the completed FINISH, actual READY payment of 10, exact pending REPORT
+descriptor and the next opening of the same BANK.
+
+The successful FINISH now names its actual next phase in the typed
+delivery proof. After the pending completion comparisons, Session
+checks the exact next descriptor and phase, actor, empty retained
+ticket and settled presentation. It seals the FINISH receipt report
+and starts the next issued generation at the stable admission address.
+The old report remains readable. Both parked modes attach at the same
+real observation before reading the successor kind. The same actor's
+subsequent STEP rechecks the exact REPORT offer and runs the ordinary
+issued CLAIM and payments. A STEP scope uses one context address for
+its mutually exclusive issued and observation modes. Confirmed
+REPORT-to-REBEGIN and unmatched phases use the normal settlement.
+
+A stop before the handoff records 10 for the delivered receipt.
+A stop at parked OPEN or admission release records 0 when the next
+actor attaches. That stop leaves the pending REPORT untouched.
+The four configurations check healthy 10-to-29 settlement, sticky
+0 recovery and unchanged reports on foreign, copied, cross-BANK,
+reset and destroy refusals. The carried promise survives the handoff.
+
 Dispatch observes the adopted generation at the invocation, relevant
 MAIN or terminal branch, and the matching receipt. The read-only TAKE
 proof holds the actual BANK and uses that same generation between
