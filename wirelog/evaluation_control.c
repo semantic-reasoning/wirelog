@@ -890,10 +890,6 @@ static WL_EVALUATION_CONTROL_SOURCE_THREAD_LOCAL unsigned char
 /* Enforced sealed-callback precondition: no nested BANK of any lane. */
 static WL_EVALUATION_CONTROL_SOURCE_THREAD_LOCAL bool
     wl_evaluation_control_locked_metadata_action;
-static WL_EVALUATION_CONTROL_SOURCE_THREAD_LOCAL
-const struct wl_evaluation_control_source_ready_proof
-*wl_evaluation_control_source_ready_proof;
-#undef WL_EVALUATION_CONTROL_SOURCE_THREAD_LOCAL
 
 typedef enum {
     WL_EVALUATION_CONTROL_SOURCE_REPORT_UNVERIFIED,
@@ -923,10 +919,12 @@ typedef struct {
     wl_evaluation_control_source_financial_state_t retained_state;
 } wl_evaluation_control_source_lane_state_t;
 
-struct wl_evaluation_control_source_ready_proof {
-    const wl_evaluation_control_source_context_t *context;
-    wl_evaluation_control_source_lane_state_t *lane;
-};
+/* Borrow the BANK-owned lane only while its lock protects a read-only
+* callback. The exact admitted context is the lane's existing link. */
+static WL_EVALUATION_CONTROL_SOURCE_THREAD_LOCAL
+wl_evaluation_control_source_lane_state_t
+*wl_evaluation_control_source_ready_proof_lane;
+#undef WL_EVALUATION_CONTROL_SOURCE_THREAD_LOCAL
 
 struct wl_evaluation_control_source_bank {
     struct wl_evaluation_control_source_bank *identity;
@@ -3240,14 +3238,14 @@ int
 wl_evaluation_control_source_observation_ready_proof_cut(
     wl_evaluation_control_source_context_t *context)
 {
-    const struct wl_evaluation_control_source_ready_proof *proof =
-        wl_evaluation_control_source_ready_proof;
-    if (!proof || proof->context != context) return EINVAL;
+    wl_evaluation_control_source_lane_state_t *lane =
+        wl_evaluation_control_source_ready_proof_lane;
+    if (!lane || lane->context != context) return EINVAL;
 #ifdef WL_SESSION_TEST_HOOKS
-    wl_evaluation_control_source_observation_test_cancel(proof->lane,
+    wl_evaluation_control_source_observation_test_cancel(lane,
         WL_EVALUATION_CONTROL_TEST_SOURCE_READY_PROOF);
 #endif
-    return wl_evaluation_control_source_observation_zero_locked(proof->lane);
+    return wl_evaluation_control_source_observation_zero_locked(lane);
 }
 
 int
@@ -3256,7 +3254,7 @@ wl_evaluation_control_source_observation_ready_prove(
     wl_evaluation_control_source_ready_proof_fn prove,
     wl_evaluation_control_source_ready_deliver_fn deliver, void *receipt)
 {
-    if (wl_evaluation_control_source_ready_proof) return EBUSY;
+    if (wl_evaluation_control_source_ready_proof_lane) return EBUSY;
     if (!prove || !deliver || !receipt || !context ||
         context->identity != context
         || !context->bank ||
@@ -3277,14 +3275,11 @@ wl_evaluation_control_source_observation_ready_prove(
     rc = wl_evaluation_control_source_observation_zero_locked(lane);
     bool continued = false;
     if (!rc) {
-        const struct wl_evaluation_control_source_ready_proof proof = {
-            context, lane
-        };
         lane->callback_active = true;
         wl_evaluation_control_locked_metadata_action = true;
-        wl_evaluation_control_source_ready_proof = &proof;
+        wl_evaluation_control_source_ready_proof_lane = lane;
         rc = prove(receipt);
-        wl_evaluation_control_source_ready_proof = NULL;
+        wl_evaluation_control_source_ready_proof_lane = NULL;
 #ifdef WL_SESSION_TEST_HOOKS
         if (!rc) wl_evaluation_control_source_observation_test_cancel(lane, 5);
 #endif
@@ -3314,16 +3309,16 @@ wl_evaluation_control_source_observation_ready_validation_cut(
     wl_evaluation_control_source_context_t *context,
     wl_evaluation_control_source_ready_validation_stage_t stage)
 {
-    const struct wl_evaluation_control_source_ready_proof *proof =
-        wl_evaluation_control_source_ready_proof;
-    if (!proof || proof->context != context) return EINVAL;
+    wl_evaluation_control_source_lane_state_t *lane =
+        wl_evaluation_control_source_ready_proof_lane;
+    if (!lane || lane->context != context) return EINVAL;
 #ifdef WL_SESSION_TEST_HOOKS
-    wl_evaluation_control_source_observation_test_cancel(proof->lane,
+    wl_evaluation_control_source_observation_test_cancel(lane,
         WL_EVALUATION_CONTROL_TEST_SOURCE_READY_VALIDATION_ENVELOPE + stage);
 #else
     (void)stage;
 #endif
-    return wl_evaluation_control_source_observation_zero_locked(proof->lane);
+    return wl_evaluation_control_source_observation_zero_locked(lane);
 }
 
 int
@@ -3351,14 +3346,11 @@ wl_evaluation_control_source_observation_ready_validate(
     }
     *stopped = wl_evaluation_control_source_observation_zero_locked(lane);
     if (!*stopped) {
-        const struct wl_evaluation_control_source_ready_proof proof = {
-            context, lane
-        };
         lane->callback_active = true;
         wl_evaluation_control_locked_metadata_action = true;
-        wl_evaluation_control_source_ready_proof = &proof;
+        wl_evaluation_control_source_ready_proof_lane = lane;
         rc = validate(context, data);
-        wl_evaluation_control_source_ready_proof = NULL;
+        wl_evaluation_control_source_ready_proof_lane = NULL;
         wl_evaluation_control_locked_metadata_action = false;
         lane->callback_active = false;
         *stopped = wl_evaluation_control_source_observation_zero_locked(lane);
