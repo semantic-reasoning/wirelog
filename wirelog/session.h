@@ -194,6 +194,7 @@ void wl_session_source_metadata_bind_checkpoint(wl_session_t *, const void *);
 int wl_session_source_metadata_bind_issued(wl_session_t *, void *,
     wl_evaluation_control_source_metadata_bind_prepare_fn,
     wl_evaluation_control_source_metadata_bind_fn,
+    wl_evaluation_control_source_metadata_bind_role_fn,
     wl_evaluation_control_source_metadata_bind_outcome_t *);
 /* Caller authenticates its canonical pending initializer, cursor4, actual
  * prior outcome and all four published identity/result links before entry. */

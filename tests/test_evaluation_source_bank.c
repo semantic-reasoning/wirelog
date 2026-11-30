@@ -760,6 +760,37 @@ issued_bind_one(void *root, unsigned cursor)
 }
 
 static void
+issued_bind_publish(void *root, unsigned cursor,
+    const wl_evaluation_control_source_metadata_bind_role_t *slot)
+{
+    CHECK(slot->recipe == root);
+    CHECK(!issued_bind_one(root, cursor));
+}
+
+static void
+issued_bind_prepare_role(void *root, unsigned cursor,
+    wl_evaluation_control_source_metadata_bind_role_t *slot)
+{
+    const issued_bind_probe_t *p = root;
+    CHECK(p->bounded && p->cursor == cursor && cursor < 4 && p->groups == 2);
+    if (p->fault == 7) return;
+    slot->recipe = root;
+    slot->publish = issued_bind_publish;
+}
+
+static int
+issued_bind_continue_bound(wl_evaluation_control_source_context_t *context,
+    wl_evaluation_control_source_metadata_bind_prepare_fn prepare,
+    wl_evaluation_control_source_metadata_bind_fn bind, void *root,
+    wl_evaluation_control_source_metadata_bind_outcome_t *out)
+{
+    CHECK(!bind || bind == issued_bind_one);
+    return wl_evaluation_control_source_metadata_bind_continue_issued_bound(
+        context, prepare, bind ? issued_bind_prepare_role : NULL, root,
+        out);
+}
+
+static void
 issued_bind_cases(wl_evaluation_control_source_bank_t *bank,
     wl_evaluation_control_t *original, bool bounded)
 {
@@ -767,7 +798,7 @@ issued_bind_cases(wl_evaluation_control_source_bank_t *bank,
         wl_evaluation_control_source_metadata_bind_prepare_fn,
         wl_evaluation_control_source_metadata_bind_fn, void *,
         wl_evaluation_control_source_metadata_bind_outcome_t *) = bounded ?
-        wl_evaluation_control_source_metadata_bind_continue_issued_bound :
+        issued_bind_continue_bound :
         wl_evaluation_control_source_metadata_bind_continue_issued;
     wl_evaluation_control_report_t before, after;
     CHECK(!wl_evaluation_control_report(original, &before));
@@ -838,6 +869,19 @@ issued_bind_cases(wl_evaluation_control_source_bank_t *bank,
         if (fault) CHECK(out.settled);
     }
     if (bounded) {
+        issued_bind_probe_t invalid = {.bounded = true, .fault = 7};
+        wl_evaluation_control_source_context_t invalid_context;
+        wl_evaluation_control_source_metadata_bind_outcome_t invalid_out;
+        CHECK(!wl_evaluation_control_source_metadata_enter_issued(bank,
+            &invalid_context));
+        CHECK(continue_bind(&invalid_context, issued_bind_prepare,
+            issued_bind_one, &invalid, &invalid_out) == EINVAL
+            && !invalid_context.identity && invalid_out.settled
+            && !invalid_out.role_called && !invalid.calls && !invalid.cursor);
+        wl_evaluation_control_report_t invalid_report;
+        CHECK(!wl_evaluation_control_test_source_early_report(bank,
+            WL_EVALUATION_CONTROL_SOURCE_OPERATION, &invalid_report)
+            && !invalid_report.consumed && !invalid_report.result);
         for (unsigned packet = 0; packet < 5; ++packet) {
             issued_bind_probe_t p = {
                 .cursor = 4, .fault = packet + 2, .bounded = true,

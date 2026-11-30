@@ -3499,7 +3499,8 @@ static int
 wl_evaluation_control_source_metadata_bind_continue_mode(
     wl_evaluation_control_source_context_t *context,
     wl_evaluation_control_source_metadata_bind_prepare_fn prepare,
-    wl_evaluation_control_source_metadata_bind_fn bind, void *root,
+    wl_evaluation_control_source_metadata_bind_fn bind,
+    wl_evaluation_control_source_metadata_bind_role_fn prepare_role, void *root,
     wl_evaluation_control_source_metadata_bind_outcome_t *out, bool retained,
     bool bounded,
     wl_evaluation_control_source_retained_output_t *retained_out)
@@ -3530,10 +3531,14 @@ wl_evaluation_control_source_metadata_bind_continue_mode(
         out->preparation_protocol = 0; out->role_called = false;
         out->complete_selected = false; out->settled = false;
     }
-    if (!prepare || !bind || !root || root == bank || !out
+    if (!prepare || (bounded ? !prepare_role : !bind)
+        || !root || root == bank || !out
         || (retained && !retained_out)) {
         protocol = EINVAL; rc = EINVAL; goto settle;
     }
+    /* Keep slot validation and its protocol precedence after the cut. */
+    if (bounded) (void)wl_evaluation_control_source_observation_zero_locked(
+            lane);
     unsigned last_group = 1;
     for (unsigned group = 0; !rc && group <= last_group; ++group) {
         lane->callback_active = true;
@@ -3567,14 +3572,37 @@ wl_evaluation_control_source_metadata_bind_continue_mode(
         protocol = EINVAL; rc = EINVAL;
     }
     if (!rc && out->before_cursor < 4) {
-        rc = wl_evaluation_control_source_metadata_charge_locked(lane, 10,
-                !bounded);
-        if (bounded && !rc)
+        wl_evaluation_control_source_metadata_bind_role_t role;
+        if (bounded) {
+            role.publish = NULL;
+            lane->callback_active = true;
+            wl_evaluation_control_locked_metadata_action = true;
+            prepare_role(root, out->before_cursor, &role);
+            wl_evaluation_control_locked_metadata_action = false;
+            lane->callback_active = false;
+            if (!role.publish) {
+                protocol = EINVAL; rc = EINVAL; goto settle;
+            }
+#ifdef WL_SESSION_TEST_HOOKS
+            wl_evaluation_control_source_metadata_test_cancel(lane,
+                WL_EVALUATION_CONTROL_TEST_SOURCE_AFTER_BIND_ROLE_PREPARE);
+#endif
             rc = wl_evaluation_control_source_observation_zero_locked(lane);
+        }
+        if (!rc) rc = wl_evaluation_control_source_metadata_charge_locked(lane,
+                    10, !bounded);
+        if (bounded && !rc) {
+#ifdef WL_SESSION_TEST_HOOKS
+            wl_evaluation_control_source_metadata_test_cancel(lane,
+                WL_EVALUATION_CONTROL_TEST_SOURCE_AFTER_BIND_ROLE_PAYMENT);
+#endif
+            rc = wl_evaluation_control_source_observation_zero_locked(lane);
+        }
         if (!rc) {
             lane->callback_active = true;
             wl_evaluation_control_locked_metadata_action = true;
-            out->preparation_protocol = bind(root, out->before_cursor);
+            if (bounded) role.publish(root, out->before_cursor, &role);
+            else out->preparation_protocol = bind(root, out->before_cursor);
             wl_evaluation_control_locked_metadata_action = false;
             lane->callback_active = false;
             out->role_called = true;
@@ -3625,18 +3653,18 @@ wl_evaluation_control_source_metadata_bind_continue_issued(
     wl_evaluation_control_source_metadata_bind_outcome_t *out)
 {
     return wl_evaluation_control_source_metadata_bind_continue_mode(context,
-               prepare, bind, root, out, false, false, NULL);
+               prepare, bind, NULL, root, out, false, false, NULL);
 }
 
 int
 wl_evaluation_control_source_metadata_bind_continue_issued_bound(
     wl_evaluation_control_source_context_t *context,
     wl_evaluation_control_source_metadata_bind_prepare_fn prepare,
-    wl_evaluation_control_source_metadata_bind_fn bind, void *root,
+    wl_evaluation_control_source_metadata_bind_role_fn prepare_role, void *root,
     wl_evaluation_control_source_metadata_bind_outcome_t *out)
 {
     return wl_evaluation_control_source_metadata_bind_continue_mode(context,
-               prepare, bind, root, out, false, true, NULL);
+               prepare, NULL, prepare_role, root, out, false, true, NULL);
 }
 
 int
@@ -3648,7 +3676,7 @@ wl_evaluation_control_source_metadata_bind_continue_retained_owned(
     wl_evaluation_control_source_retained_output_t *out)
 {
     return wl_evaluation_control_source_metadata_bind_continue_mode(context,
-               prepare, bind, root, outcome, true, false, out);
+               prepare, bind, NULL, root, outcome, true, false, out);
 }
 
 /* Bootstrap recipes before any private financier/resource birth. Cursor

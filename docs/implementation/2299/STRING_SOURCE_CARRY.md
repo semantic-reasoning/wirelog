@@ -272,6 +272,34 @@ preparation observations, payment 10 and settlement.
 | Admission RMW → initialized scope RMW | **239** |
 | Initialized scope RMW → executor RMW | **213** |
 
+For cursors zero through three, the ordinary binder keeps slot and protocol
+validation ahead of payment. Within the same BANK lock, a separate read-only
+preparation resolves the already validated role's recipe, result, busy slot
+and phase. The role publisher receives only that automatic receipt. It runs
+after the real payment of 10 and an accepted observation, writes the same
+role fields and advances the cursor last. A stop before publication leaves
+the role and cursor unchanged. The STRING tests exercise refusal after
+preparation with consumption 0 and after payment with consumption 10, for
+each role in each configuration, followed by one successful publication.
+
+| Successful interval | Expanded reached work | Upper |
+| --- | --- | ---: |
+| First Core BIND RMW → pre-slot RMW | Observation return (8), outcome initialization (32), callback and root guard (24), and next observation front (20). | **112** |
+| Pre-slot RMW → group 0 RMW | Observation and loop fronts (17), callback entry (18), common root and slot checks (148), output cursor stores (13), and callback return and observation (38). | **256** |
+| Group 0 RMW → group 1 RMW | Observation return, loop and callback fronts (55), common root and cursor guards (77), slot selection and unpublished-role checks (65), and callback return and observation (38). | **256** |
+| Group 1 RMW → prepared role RMW | Observation, loop exit, cursor checks and callback front (74), slot selection and receipt stores (68), and callback exit and observation (40). | **192** |
+| Prepared role RMW → payment 10 | Observation return, branch and payment front (28), and charge kernel to the accepted store (64). | **96** |
+| Payment 10 → post-payment RMW | Actual issued payment suffix (15), bounded branch and observation front (28). | **64** |
+| Post-payment RMW → role-published RMW | Observation and callback fronts (37), role publication including MAIN's three offer stores (96), and callback return, outcome/cursor checks and next observation (58). | **208** |
+
+The accepted role payment has the same performed suffix of at least 15
+before its next observation. With the actual OPEN suffix's lower of 20,
+incoming promise `Q` suffices for a payment peak no greater than
+`max(10, Q - 10)` and residue no greater than `max(0, Q - 25)`. Cursor four
+adds no coupon and retains at most `max(0, Q - 20)` from its OPEN. This is
+conditional Source carry for the binder, with the actual residue still
+owed to the next operation.
+
 At cursor four, the existing slot checks still precede the completion
 check. The bounded binder then verifies the last-role journal and the MAIN,
 MAINTENANCE, OBSERVER and CONSTRUCTOR recipe/result pairs in that order.
@@ -287,9 +315,9 @@ entire selected header or role check. The header interval reserves 256
 units and each role interval reserves 240. From the last role observation
 to the settlement pre-report observation the cursor guard, completion
 outcome and finisher fit within 176. These bounds cover the selected
-successful cursor-four path. The earlier backend dispatch, slot checks,
-role publication at cursors zero through three and the completed bind's
-public return need separate counts.
+successful cursor-four path. The backend dispatch to the first Core
+observation and the later settlement to public return still require
+separate counts.
 
 ### Ready receipt observation
 
