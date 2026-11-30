@@ -2894,18 +2894,12 @@ wl_evaluation_control_source_metadata_prepare_locked(
     return protocol;
 }
 
-/* The only active context returned to a caller belongs to issued entry.
- * Authentication precedes parameter rejection: an actual owned phase must
- * settle even when the continuation recipe/policy is refused. */
+/* Validate the automatic context before touching its actual private lane.
+ * A successful lookup returns with BANK held. */
 static int
-wl_evaluation_control_source_metadata_continue_mode(
-    wl_evaluation_control_source_context_t *context,
-    const wl_evaluation_control_source_phase_policy_t *policy,
-    wl_evaluation_control_source_metadata_prepare_fn prepare,
-    const void *recipe,
-    wl_evaluation_control_source_metadata_preparation_t *prepared,
-    bool retained, wl_evaluation_control_source_retained_output_t *out,
-    bool split_preparation)
+wl_evaluation_control_source_metadata_lock_context(
+    wl_evaluation_control_source_context_t *context, bool retained,
+    wl_evaluation_control_source_lane_state_t **out)
 {
     if (!context || context->identity != context || !context->bank
         || context->lane != WL_EVALUATION_CONTROL_SOURCE_OPERATION)
@@ -2925,6 +2919,76 @@ wl_evaluation_control_source_metadata_continue_mode(
         !wl_evaluation_control_source_retained_metadata_valid(bank, lane))) {
         wl_evaluation_control_source_bank_unlock(bank); return EBUSY;
     }
+    *out = lane;
+    return 0;
+}
+
+int
+wl_evaluation_control_source_metadata_observe_issued(
+    wl_evaluation_control_source_context_t *context)
+{
+    wl_evaluation_control_source_lane_state_t *lane;
+    int rc = wl_evaluation_control_source_metadata_lock_context(context, false,
+            &lane);
+    if (rc) return rc;
+    (void)wl_evaluation_control_source_observation_zero_locked(lane);
+    wl_evaluation_control_source_bank_unlock(context->bank);
+    return 0;
+}
+
+int
+wl_evaluation_control_source_metadata_claim_issued(
+    wl_evaluation_control_source_context_t *context,
+    wl_evaluation_control_source_metadata_prepare_fn prepare,
+    const void *recipe,
+    wl_evaluation_control_source_metadata_preparation_t *prepared)
+{
+    if (!prepare || !recipe || !prepared) return -EINVAL;
+    wl_evaluation_control_source_lane_state_t *lane;
+    int rc = wl_evaluation_control_source_metadata_lock_context(context, false,
+            &lane);
+    if (rc) return -rc;
+    /* The saved stop affects later preparation, not CLAIM's protocol. */
+    (void)wl_evaluation_control_source_observation_zero_locked(lane);
+    for (unsigned packet =
+        WL_EVALUATION_CONTROL_SOURCE_METADATA_CLAIM_BIND_PACKET;
+        packet <= WL_EVALUATION_CONTROL_SOURCE_METADATA_CLAIM_OFFER_PACKET;
+        ++packet) {
+        rc = wl_evaluation_control_source_metadata_prepare_locked(lane, prepare,
+                recipe, packet, prepared);
+        if (rc) break;
+#ifdef WL_SESSION_TEST_HOOKS
+        wl_evaluation_control_source_metadata_test_cancel(lane,
+            WL_EVALUATION_CONTROL_TEST_SOURCE_AFTER_ISSUED_CLAIM_BIND
+            + packet - WL_EVALUATION_CONTROL_SOURCE_METADATA_CLAIM_BIND_PACKET);
+#endif
+        (void)wl_evaluation_control_source_observation_zero_locked(lane);
+    }
+    wl_evaluation_control_source_bank_unlock(context->bank);
+    return rc;
+}
+
+/* The only active context returned to a caller belongs to issued entry.
+ * Authentication precedes parameter rejection: an actual owned phase must
+ * settle even when the continuation recipe/policy is refused. */
+static int
+wl_evaluation_control_source_metadata_continue_mode(
+    wl_evaluation_control_source_context_t *context,
+    const wl_evaluation_control_source_phase_policy_t *policy,
+    wl_evaluation_control_source_metadata_prepare_fn prepare,
+    const void *recipe,
+    wl_evaluation_control_source_metadata_preparation_t *prepared,
+    bool retained, wl_evaluation_control_source_retained_output_t *out,
+    bool split_preparation)
+{
+    wl_evaluation_control_source_lane_state_t *lane;
+    int rc = wl_evaluation_control_source_metadata_lock_context(context,
+            retained,
+            &lane);
+    if (rc) return rc;
+    wl_evaluation_control_source_bank_t *bank = context->bank;
+    if (split_preparation)
+        (void)wl_evaluation_control_source_observation_zero_locked(lane);
     int protocol = 0;
     bool prepare_result = false;
     if (prepared) {

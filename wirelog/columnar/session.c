@@ -21826,12 +21826,10 @@ wl_columnar_session_prepared_parent_tuple(wl_col_session_t *sess,
     return 0;
 }
 
-/* Short transport proof, before cookie publication. Compare exact stable slot
- * addresses before following result/busy/phase; no Native Tx is inspected. */
+/* Check the stable slot before following result, busy or phase. */
 static int
-wl_columnar_session_metadata_select_mode(
-    const wl_session_source_metadata_recipe_t *r, bool claim,
-    const void *offer, bool read_only)
+wl_columnar_session_metadata_select_binding(
+    const wl_session_source_metadata_recipe_t *r, bool read_only)
 {
     wl_columnar_controlled_step_t *step = (void *)r->root;
     wl_col_session_t *sess = COL_SESSION(r->session);
@@ -21841,16 +21839,12 @@ wl_columnar_session_metadata_select_mode(
         || r->root_identity != step->operation_identity)) return EINVAL;
     const wl_columnar_session_observed_origin_t *o = &step->observed_origin;
     const wl_columnar_session_financier_t *f;
-    bool actor;
-    const wl_backend_financial_actor_t *expected_actor;
     switch (r->role) {
     case WL_SESSION_SOURCE_METADATA_CONSTRUCTOR: {
         const wl_columnar_session_constructor_error_t *e =
             &step->constructor_error;
         if (r != &e->recipe || r->result != &e->metadata
             || r->busy != &e->busy || r->phase != &e->phase) return EINVAL;
-        actor = wl_columnar_session_constructor_error_thread(e);
-        expected_actor = &e->thread;
         break;
     }
     case WL_SESSION_SOURCE_METADATA_OBSERVER:
@@ -21858,9 +21852,6 @@ wl_columnar_session_metadata_select_mode(
         if (r != &f->recipe || r->result != &f->metadata
             || r->busy != &step->observed_observer.close_busy
             || r->phase != &f->phase) return EINVAL;
-        actor = wl_columnar_session_metadata_origin_actor(o)
-            && wl_columnar_session_retirement_native_equal(step);
-        expected_actor = &o->thread;
         break;
     case WL_SESSION_SOURCE_METADATA_MAIN:
     case WL_SESSION_SOURCE_METADATA_MAINTENANCE:
@@ -21869,16 +21860,47 @@ wl_columnar_session_metadata_select_mode(
         if (r != &f->recipe || r->result != &f->metadata
             || r->busy != &o->terminal_busy || r->phase != &f->phase)
             return EINVAL;
+        break;
+    default: return EINVAL;
+    }
+    return 0;
+}
+
+static int
+wl_columnar_session_metadata_select_actor(
+    const wl_session_source_metadata_recipe_t *r,
+    const wl_backend_financial_actor_t **expected_actor)
+{
+    wl_columnar_controlled_step_t *step = (void *)r->root;
+    wl_col_session_t *sess = COL_SESSION(r->session);
+    const wl_columnar_session_observed_origin_t *o = &step->observed_origin;
+    bool actor;
+    const wl_backend_financial_actor_t *expected;
+    switch (r->role) {
+    case WL_SESSION_SOURCE_METADATA_CONSTRUCTOR: {
+        const wl_columnar_session_constructor_error_t *e =
+            &step->constructor_error;
+        actor = wl_columnar_session_constructor_error_thread(e);
+        expected = &e->thread;
+        break;
+    }
+    case WL_SESSION_SOURCE_METADATA_OBSERVER:
+        actor = wl_columnar_session_metadata_origin_actor(o)
+            && wl_columnar_session_retirement_native_equal(step);
+        expected = &o->thread;
+        break;
+    case WL_SESSION_SOURCE_METADATA_MAIN:
+    case WL_SESSION_SOURCE_METADATA_MAINTENANCE:
         if (r->role == WL_SESSION_SOURCE_METADATA_MAIN
             && wl_columnar_session_close_live(step)) {
             actor = wl_columnar_session_close_scope(sess, step);
-            expected_actor = &step->prepared_close.actor;
+            expected = &step->prepared_close.actor;
             break;
         }
         if (r->role == WL_SESSION_SOURCE_METADATA_MAIN
             && wl_columnar_session_main_selected(step)) {
             actor = wl_columnar_session_main_actor(&step->main_action);
-            expected_actor = &step->main_action.actor;
+            expected = &step->main_action.actor;
             break;
         }
         if (r->role == WL_SESSION_SOURCE_METADATA_MAIN
@@ -21886,14 +21908,14 @@ wl_columnar_session_metadata_select_mode(
             actor =
                 wl_columnar_session_prepared_parent_actor(
                 &step->prepared_parent);
-            expected_actor = &step->prepared_parent.actor;
+            expected = &step->prepared_parent.actor;
             break;
         }
         actor = (o->bootstrap_finance_pending
             || wl_columnar_session_earlier_financial(o)) ?
             wl_columnar_session_metadata_origin_actor(o) :
             wl_columnar_session_terminal_thread(o);
-        expected_actor = (o->bootstrap_finance_pending
+        expected = (o->bootstrap_finance_pending
             || wl_columnar_session_earlier_financial(o)) ?
             &o->thread : &o->terminal_thread;
         break;
@@ -21901,35 +21923,70 @@ wl_columnar_session_metadata_select_mode(
     }
     if (r->result->recipe != r || !*r->phase) return EINVAL;
     if (!actor) return EBUSY;
-    if (claim) {
-        if (step->metadata_bind_phase != WL_COLUMNAR_SESSION_METADATA_COMPLETE
-            || step->metadata_bind_cursor !=
-            WL_SESSION_SOURCE_METADATA_ROLE_COUNT)
-            return EINVAL;
-        if (offer != &step->metadata_offer || step->metadata_offer.identity !=
-            &step->metadata_offer || step->metadata_offer.session != &sess->base
-            || step->metadata_offer.recipe != r || (r->role !=
-            WL_SESSION_SOURCE_METADATA_CONSTRUCTOR && *r->phase ==
-            WL_COLUMNAR_SESSION_FINANCE_REBEGIN)) return EINVAL;
-        bool begin_failure = (wl_columnar_session_main_selected(step)
-            && r->role == WL_SESSION_SOURCE_METADATA_MAIN) ?
-            step->main_action.begin_failure : !o->bootstrap_finance_pending
-            && !wl_columnar_session_earlier_financial(o)
-            && (r->role == WL_SESSION_SOURCE_METADATA_MAIN || r->role ==
-            WL_SESSION_SOURCE_METADATA_MAINTENANCE)
-            && o->terminal_route == WL_COLUMNAR_SESSION_TERMINAL_BEGIN_FAILURE;
-        if (step->metadata_offer.actor != expected_actor
-            || step->metadata_offer.busy != r->busy
-            || step->metadata_offer.pending_result != (begin_failure ?
-            WL_EVALUATION_CONTROL_WORK_LIMIT : EAGAIN)
-            || step->metadata_offer.foreign_result != (begin_failure ?
-            WL_EVALUATION_CONTROL_WORK_LIMIT : EBUSY)) return EINVAL;
-        if (*r->busy || r->result->ready || r->result->scheduled) return EBUSY;
-        /* Standby preparation proves the actual idle offer without claiming
-         * its metadata slot. Only the later OPEN executor may publish busy. */
-        if (!read_only) *r->busy = true;
-    } else if (!*r->busy) return EINVAL;
+    *expected_actor = expected;
     return 0;
+}
+
+static int
+wl_columnar_session_metadata_check_offer(
+    const wl_session_source_metadata_recipe_t *r, const void *offer)
+{
+    wl_columnar_controlled_step_t *step = (void *)r->root;
+    if (step->metadata_bind_phase != WL_COLUMNAR_SESSION_METADATA_COMPLETE
+        || step->metadata_bind_cursor !=
+        WL_SESSION_SOURCE_METADATA_ROLE_COUNT)
+        return EINVAL;
+    if (offer != &step->metadata_offer || step->metadata_offer.identity !=
+        &step->metadata_offer || step->metadata_offer.session != r->session
+        || step->metadata_offer.recipe != r || (r->role !=
+        WL_SESSION_SOURCE_METADATA_CONSTRUCTOR && *r->phase ==
+        WL_COLUMNAR_SESSION_FINANCE_REBEGIN)) return EINVAL;
+    return 0;
+}
+
+static int
+wl_columnar_session_metadata_claim_offer(
+    const wl_session_source_metadata_recipe_t *r,
+    const wl_backend_financial_actor_t *expected_actor, bool read_only)
+{
+    wl_columnar_controlled_step_t *step = (void *)r->root;
+    const wl_columnar_session_observed_origin_t *o = &step->observed_origin;
+    bool begin_failure = (wl_columnar_session_main_selected(step)
+        && r->role == WL_SESSION_SOURCE_METADATA_MAIN) ?
+        step->main_action.begin_failure : !o->bootstrap_finance_pending
+        && !wl_columnar_session_earlier_financial(o)
+        && (r->role == WL_SESSION_SOURCE_METADATA_MAIN || r->role ==
+        WL_SESSION_SOURCE_METADATA_MAINTENANCE)
+        && o->terminal_route == WL_COLUMNAR_SESSION_TERMINAL_BEGIN_FAILURE;
+    if (step->metadata_offer.actor != expected_actor
+        || step->metadata_offer.busy != r->busy
+        || step->metadata_offer.pending_result != (begin_failure ?
+        WL_EVALUATION_CONTROL_WORK_LIMIT : EAGAIN)
+        || step->metadata_offer.foreign_result != (begin_failure ?
+        WL_EVALUATION_CONTROL_WORK_LIMIT : EBUSY)) return EINVAL;
+    if (*r->busy || r->result->ready || r->result->scheduled) return EBUSY;
+    /* Standby preparation proves the actual idle offer without claiming
+     * its metadata slot. Only the later OPEN executor may publish busy. */
+    if (!read_only) *r->busy = true;
+    return 0;
+}
+
+static int
+wl_columnar_session_metadata_select_mode(
+    const wl_session_source_metadata_recipe_t *r, bool claim,
+    const void *offer, bool read_only)
+{
+    int rc = wl_columnar_session_metadata_select_binding(r, read_only);
+    if (rc) return rc;
+    const wl_backend_financial_actor_t *expected_actor;
+    rc = wl_columnar_session_metadata_select_actor(r, &expected_actor);
+    if (rc) return rc;
+    if (claim) {
+        rc = wl_columnar_session_metadata_check_offer(r, offer);
+        return rc ? rc : wl_columnar_session_metadata_claim_offer(r,
+                   expected_actor, read_only);
+    }
+    return !*r->busy ? EINVAL : 0;
 }
 
 static int
@@ -22449,6 +22506,25 @@ wl_columnar_session_metadata_resolve(
                 wl_columnar_session_metadata_result_publish;
         return rc;
     }
+    case WL_SESSION_SOURCE_METADATA_CLAIM_BIND: {
+        if (!prepared) return EINVAL;
+        int rc = wl_columnar_session_metadata_select_binding(r, false);
+        if (!rc) prepared->claim_recipe = r;
+        return rc;
+    }
+    case WL_SESSION_SOURCE_METADATA_CLAIM_ACTOR:
+        if (!prepared || prepared->claim_recipe != r) return EINVAL;
+        return wl_columnar_session_metadata_select_actor(r,
+                   &prepared->claim_actor);
+    case WL_SESSION_SOURCE_METADATA_CLAIM_OFFER_CHECK:
+        if (!prepared || prepared->claim_recipe != r) return EINVAL;
+        return wl_columnar_session_metadata_check_offer(r,
+                   prepared->financial_record);
+    case WL_SESSION_SOURCE_METADATA_CLAIM_OFFER:
+        if (!prepared || prepared->claim_recipe != r) return EINVAL;
+        prepared->claim_recipe = NULL;
+        return wl_columnar_session_metadata_claim_offer(r,
+                   prepared->claim_actor, false);
     case WL_SESSION_SOURCE_METADATA_CLAIM:
         return prepared ? wl_columnar_session_metadata_select_mode(r, true,
                    prepared->financial_record, false) : EINVAL;

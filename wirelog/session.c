@@ -146,6 +146,7 @@ typedef struct wl_session_source_scope {
     /* Initialized only on actual issued OPEN, never read in other modes. */
     wl_evaluation_control_source_context_t issued_context;
     int issued_pending_result;
+    bool issued_bound;
     wl_evaluation_control_source_retained_output_t retained_output;
     bool retained_protocol_only;
     /* Ordinary STEP only: restore admission if no backend was dispatched. */
@@ -197,6 +198,7 @@ wl_session_source_scope_initialize(wl_session_source_scope_t *scope,
     scope->previous = wl_session_source_scope;
     scope->metadata_step = metadata_step;
     scope->metadata_mode = WL_SESSION_SOURCE_METADATA_NONE;
+    scope->issued_bound = false;
     scope->snapshot_observation = NULL;
     scope->observation_open = false;
     scope->observation_stop = 0;
@@ -2251,6 +2253,17 @@ wl_session_operation_begin_step(wl_session_t *session,
         }
         admission->controlled_step_pending = true;
         admission->active_operations = 1;
+        /* Fill the automatic scope before observing OPEN. Neither it nor
+         * its issued context is published to TLS on a refusal. */
+        wl_session_source_scope_initialize(scope, session, admission,
+            WL_EVALUATION_CONTROL_SOURCE_OPERATION, true);
+        scope->metadata_mode = retained_role ?
+            WL_SESSION_SOURCE_METADATA_RETAINED_ISSUED :
+            WL_SESSION_SOURCE_METADATA_ISSUED;
+        scope->retained_protocol_only = false;
+        scope->metadata_offer = offer;
+        scope->metadata_recipe = offer->recipe;
+        scope->issued_pending_result = offer->pending_result;
         int rc;
         if (retained_role) {
             scope->issued_context = (wl_evaluation_control_source_context_t){0};
@@ -2284,15 +2297,14 @@ wl_session_operation_begin_step(wl_session_t *session,
             if (wl_mutex_unlock(&admission->mutex)) wl_session_gate_fatal();
             return result;
         }
-        wl_session_source_scope_initialize(scope, session, admission,
-            WL_EVALUATION_CONTROL_SOURCE_OPERATION, true);
-        scope->metadata_mode = retained_role ?
-            WL_SESSION_SOURCE_METADATA_RETAINED_ISSUED :
-            WL_SESSION_SOURCE_METADATA_ISSUED;
-        scope->retained_protocol_only = false;
-        scope->metadata_offer = offer;
-        scope->metadata_recipe = offer->recipe;
-        scope->issued_pending_result = offer->pending_result;
+        const wl_session_source_metadata_recipe_t *recipe =
+            scope->metadata_recipe;
+        scope->issued_bound = !retained_role && recipe
+            && wl_session_source_metadata_policy(session, recipe)
+            == &wl_session_source_metadata_role_policy;
+        if (scope->issued_bound
+            && wl_evaluation_control_source_metadata_observe_issued(
+                &scope->issued_context)) wl_session_gate_fatal();
         wl_session_source_scope = scope;
         wl_session_checked_unlock(admission);
         return 0;
@@ -2627,6 +2639,8 @@ const wl_backend_financial_offer_t *(*wl_session_test_retained_claim_offer)(
 void (*wl_session_test_before_source_observation)(wl_session_t *, bool);
 void (*wl_session_test_issued_metadata)(
     wl_session_t *, wl_session_test_issued_metadata_t);
+void (*wl_session_test_issued_claim_bound)(
+    wl_session_t *, wl_session_source_metadata_role_t, unsigned);
 void (*wl_session_test_metadata_observation_stop)(wl_session_t *, bool, int);
 void (*wl_session_test_before_destroy_seal)(wl_session_t *);
 void (*wl_session_test_after_destroy_seal)(wl_session_t *);
@@ -2648,6 +2662,25 @@ wl_session_source_metadata_prepare_bound(const void *opaque, unsigned group,
 {
     const wl_session_source_metadata_recipe_t *recipe = opaque;
     switch (group) {
+    case WL_EVALUATION_CONTROL_SOURCE_METADATA_CLAIM_BIND_PACKET: {
+        int rc = recipe->resolve(recipe, WL_SESSION_SOURCE_METADATA_CLAIM_BIND,
+                (wl_session_source_metadata_preparation_t *)prepared);
+#ifdef WL_SESSION_TEST_HOOKS
+        if (!rc && wl_session_test_issued_claim_bound)
+            wl_session_test_issued_claim_bound(recipe->session, recipe->role,
+                *recipe->phase);
+#endif
+        return rc;
+    }
+    case WL_EVALUATION_CONTROL_SOURCE_METADATA_CLAIM_ACTOR_PACKET:
+        group = WL_SESSION_SOURCE_METADATA_CLAIM_ACTOR;
+        break;
+    case WL_EVALUATION_CONTROL_SOURCE_METADATA_CLAIM_OFFER_CHECK_PACKET:
+        group = WL_SESSION_SOURCE_METADATA_CLAIM_OFFER_CHECK;
+        break;
+    case WL_EVALUATION_CONTROL_SOURCE_METADATA_CLAIM_OFFER_PACKET:
+        group = WL_SESSION_SOURCE_METADATA_CLAIM_OFFER;
+        break;
     case WL_EVALUATION_CONTROL_SOURCE_METADATA_BINDING_PACKET:
         group = WL_SESSION_SOURCE_METADATA_BINDING_PROVE;
         break;
@@ -2726,8 +2759,11 @@ wl_session_source_step_metadata_execute_issued(wl_session_source_scope_t *scope)
 {
     if (scope->observation_open) wl_session_gate_fatal();
     const wl_session_source_metadata_recipe_t *r = scope->metadata_recipe;
+    bool canonical = scope->issued_bound;
     wl_session_source_metadata_preparation_t prepared;
     prepared.source = (wl_evaluation_control_source_metadata_preparation_t){0};
+    if (canonical && wl_evaluation_control_source_metadata_observe_issued(
+            &scope->issued_context)) wl_session_gate_fatal();
     /* CLAIM compares this actual returned offer with the canonical Root slot.
     * Core group0 later overwrites this temporary view with financial data. */
 #ifdef WL_SESSION_TEST_HOOKS
@@ -2737,14 +2773,26 @@ wl_session_source_step_metadata_execute_issued(wl_session_source_scope_t *scope)
             wl_session_test_retained_claim_offer(scope->metadata_offer);
 #endif
     prepared.financial_record = (void *)scope->metadata_offer;
+    prepared.claim_recipe = NULL;
     prepared.binding_recipe = NULL;
     prepared.tuple_recipe = NULL;
     prepared.action_recipe = NULL;
     prepared.presentation_recipe = NULL;
     prepared.publish_presentation = NULL;
     int protocol = !r || r->identity != r || r->session != scope->session
-        || !r->root || !r->resolve ? EINVAL :
-        r->resolve(r, WL_SESSION_SOURCE_METADATA_CLAIM, &prepared);
+        || !r->root || !r->resolve ? EINVAL : 0;
+    if (!protocol) {
+        if (canonical) {
+            protocol = wl_evaluation_control_source_metadata_claim_issued(
+                &scope->issued_context,
+                wl_session_source_metadata_prepare_bound, r,
+                &prepared.source);
+            if (protocol < 0) wl_session_gate_fatal();
+        } else {
+            protocol = r->resolve(r, WL_SESSION_SOURCE_METADATA_CLAIM,
+                    &prepared);
+        }
+    }
     if (protocol) {
         scope->retained_protocol_only = true;
         (void)wl_session_source_issued_continue(
@@ -2763,12 +2811,15 @@ wl_session_source_step_metadata_execute_issued(wl_session_source_scope_t *scope)
     if (r->resolve(r, WL_SESSION_SOURCE_METADATA_BEFORE, NULL))
         wl_session_gate_fatal();
 #endif
-    result->financial_result =
-        wl_session_source_issued_continue(
-        scope,
-        wl_session_source_metadata_policy(scope->session, r),
-        wl_session_source_metadata_prepare,
-        r, &prepared.source);
+    if (canonical)
+        result->financial_result =
+            wl_evaluation_control_source_metadata_continue_issued_bound(
+            &scope->issued_context, &wl_session_source_metadata_role_policy,
+            wl_session_source_metadata_prepare_bound, r, &prepared.source);
+    else
+        result->financial_result = wl_session_source_issued_continue(scope,
+                wl_session_source_metadata_policy(scope->session, r),
+                wl_session_source_metadata_prepare, r, &prepared.source);
     if (!prepared.source.entry.settled || scope->issued_context.identity)
         wl_session_gate_fatal();
     if (prepared.publish_presentation) {
