@@ -945,7 +945,7 @@ ready_proof_contexts(wl_evaluation_control_source_bank_t *bank)
     ready_proof_test_t rejected = {.owned = &generic};
     CHECK(wl_evaluation_control_source_observation_ready_cut(&generic,
         WL_EVALUATION_CONTROL_SOURCE_READY_SETUP) == EINVAL
-        && wl_evaluation_control_source_observation_ready_finish(&generic)
+        && wl_evaluation_control_source_observation_ready_finish(&generic, NULL)
         == EINVAL
         && wl_evaluation_control_source_observation_ready_prove(&generic,
         ready_proof_test_run, ready_proof_test_deliver, &rejected) == EINVAL
@@ -980,9 +980,9 @@ ready_proof_contexts(wl_evaluation_control_source_bank_t *bank)
         ready_proof_test_run, ready_proof_test_deliver, &proof)
         && owned.identity == &owned && proof.deliveries == 1);
     wl_evaluation_control_source_context_t copied = owned;
-    CHECK(wl_evaluation_control_source_observation_ready_finish(&copied)
+    CHECK(wl_evaluation_control_source_observation_ready_finish(&copied, NULL)
         == EINVAL && owned.identity == &owned
-        && !wl_evaluation_control_source_observation_ready_finish(&owned)
+        && !wl_evaluation_control_source_observation_ready_finish(&owned, NULL)
         && !owned.identity);
     wl_evaluation_control_report_t report;
     CHECK(!wl_evaluation_control_test_source_early_report(bank,

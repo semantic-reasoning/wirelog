@@ -22661,6 +22661,9 @@ wl_columnar_session_metadata_take_observed(
         rc = wl_session_source_ready_proof_cut(r);
         if (rc) return rc;
         const wl_session_source_metadata_result_t *result = r->result;
+        bool finished =
+            result->before_phase == WL_COLUMNAR_SESSION_FINANCE_CLOSE_FINISH
+            && funding->phase == WL_COLUMNAR_SESSION_FINANCE_CLOSE_REPORT;
         prepared->continue_after_ack = owner->backend_active
             && owner->invocation_accepted && !owner->ack_prepared
             && origin->terminal_route == WL_COLUMNAR_SESSION_TERMINAL_COMPLETED
@@ -22671,11 +22674,12 @@ wl_columnar_session_metadata_take_observed(
             && !result->financial_result && !result->preparation_protocol
             && result->outcome.action_called
             && !result->outcome.action_result
-            && ((result->before_phase ==
-            WL_COLUMNAR_SESSION_FINANCE_CLOSE_FINISH
-            && funding->phase == WL_COLUMNAR_SESSION_FINANCE_CLOSE_REPORT)
+            && (finished
             || (result->before_phase == WL_COLUMNAR_SESSION_FINANCE_CLOSE_REPORT
             && funding->phase == WL_COLUMNAR_SESSION_FINANCE_CLOSE_OBSERVED));
+        if (prepared->continue_after_ack && finished && funding->control
+            && funding->id && !funding->report_valid)
+            prepared->next_issued_phase = funding->phase;
     }
     return 0;
 }

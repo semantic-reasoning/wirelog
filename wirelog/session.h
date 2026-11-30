@@ -144,6 +144,7 @@ typedef struct wl_session_source_metadata_preparation {
     wl_session_source_metadata_ack_fn ack_presentation;
     bool presentation_staged;
     bool continue_after_ack;
+    unsigned next_issued_phase;
     const void *owner;
     uint64_t operation_id, operation_identity;
     wl_session_source_metadata_kind_t kind;
