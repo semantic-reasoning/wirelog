@@ -8341,7 +8341,7 @@ foreach heads : [1, 2]
 endforeach
 
 foreach observed : [0, 1]
-  foreach mode : ['status_retire', 'status_original', 'status_receipt', 'status_ack']
+  foreach mode : ['status_retire', 'status_original', 'status_receipt', 'status_ack', 'status_birth']
     test('evaluation_recursive_string_source_2_@0@_@1@'.format(observed, mode),
       evaluation_recursive_string_source_exe,
       args: ['2', observed.to_string(), mode],

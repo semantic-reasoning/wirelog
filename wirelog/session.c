@@ -327,6 +327,48 @@ wl_session_source_status_progress(const wl_session_t *session)
         wl_session_source_status_observe(session, scope->admission);
 }
 
+#ifdef WL_SESSION_TEST_HOOKS
+void (*wl_session_test_source_status_birth)(wl_session_t *, uint64_t);
+#endif
+
+void
+wl_session_source_status_begin(wl_session_t *session, uint64_t id)
+{
+    const wl_session_source_scope_t *scope = wl_session_source_scope;
+    if (!scope || scope->session != session || !scope->admission
+        || scope->admission != session->operation_admission
+        || !session->owns_evaluation_control || !scope->metadata_step
+        || scope->lane != WL_EVALUATION_CONTROL_SOURCE_OPERATION
+        || scope->metadata_mode != WL_SESSION_SOURCE_METADATA_NONE
+        || scope->observation_open || !id) return;
+    /* The observed child already proved the actual Session-owned Original
+    * and published its canonical unary receipt. Latch against that saved
+    * generation so normal Native cleanup owns any newly observed stop. */
+#ifdef WL_SESSION_TEST_HOOKS
+    if (wl_session_test_source_status_birth)
+        wl_session_test_source_status_birth(session, id);
+#endif
+    int rc = wl_evaluation_control_charge_attempt(session->evaluation_control,
+            id, 0);
+    if (rc != EINVAL) {
+        scope->admission->source_status_actor =
+            wl_session_source_actor_current();
+        scope->admission->source_status_attempt = id;
+    }
+}
+
+bool
+wl_session_source_status_pending(const wl_session_t *session, uint64_t id)
+{
+    const wl_session_source_scope_t *scope = wl_session_source_scope;
+    return id && scope && scope->session == session && scope->admission
+           && scope->metadata_step
+           && scope->lane == WL_EVALUATION_CONTROL_SOURCE_OPERATION
+           && scope->admission->source_status_attempt == id
+           && wl_session_source_actor_current_equal(
+        scope->admission->source_status_actor);
+}
+
 void
 wl_session_source_status_complete(const wl_session_t *session, uint64_t id)
 {

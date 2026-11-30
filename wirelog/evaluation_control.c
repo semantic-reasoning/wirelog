@@ -448,6 +448,37 @@ wl_evaluation_control_finish(wl_evaluation_control_t *control,
 }
 
 int
+wl_evaluation_control_finish_observe_original(
+    wl_evaluation_control_t *grant, const void *owner, uint64_t grant_id,
+    wl_evaluation_control_t *original, uint64_t original_id)
+{
+    if (!grant || !owner || !grant_id || !original || original == grant ||
+        !original_id) return EINVAL;
+    wl_mutex_lock(&grant->mutex);
+    if (grant->source_bank_class || grant->owner != owner || !grant->active
+        || grant->attempt_id != grant_id) {
+        wl_mutex_unlock(&grant->mutex);
+        return EINVAL;
+    }
+    /* Private grant before Original. This observation cannot change the
+     * grant's report. Original's charge kernel never enters a grant lock. */
+    (void)wl_evaluation_control_charge_attempt(original, original_id, 0);
+    int execution_status = grant->accounting_error;
+    int result = execution_status ? execution_status : (int)grant->stop;
+    grant->completed = (wl_evaluation_control_report_t){
+        .attempt_id = grant_id, .limit = grant->attempt_limit,
+        .consumed = grant->consumed, .stop_reason = grant->stop,
+        .execution_status = execution_status, .cleanup_status = 0,
+        .result = result
+    };
+    grant->active = false;
+    (void)atomic_exchange_explicit(&grant->active_attempt_id, 0,
+        memory_order_release);
+    wl_mutex_unlock(&grant->mutex);
+    return result;
+}
+
+int
 wl_evaluation_control_report(wl_evaluation_control_t *control,
     wl_evaluation_control_report_t *out)
 {
