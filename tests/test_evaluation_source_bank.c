@@ -935,6 +935,40 @@ ready_proof_test_run(void *opaque)
         proof->owned);
 }
 
+static int
+ready_validation_test_run(wl_evaluation_control_source_context_t *context,
+    void *opaque)
+{
+    ready_proof_test_t *proof = opaque;
+    const wl_evaluation_control_source_ready_validation_stage_t stage =
+        WL_EVALUATION_CONTROL_SOURCE_READY_VALIDATION_ENVELOPE;
+    wl_evaluation_control_source_context_t copied = *context;
+    CHECK(context == proof->owned
+        && wl_evaluation_control_source_observation_ready_validation_cut(
+            &copied, stage) == EINVAL
+        && wl_evaluation_control_source_observation_ready_validation_cut(
+            proof->other, stage) == EINVAL);
+    return wl_evaluation_control_source_observation_ready_validation_cut(
+        context, stage);
+}
+
+static void
+ready_validation_contexts(wl_evaluation_control_source_context_t *owned,
+    wl_evaluation_control_source_context_t *other)
+{
+    const wl_evaluation_control_source_ready_validation_stage_t stage =
+        WL_EVALUATION_CONTROL_SOURCE_READY_VALIDATION_ENVELOPE;
+    ready_proof_test_t proof = {.owned = owned, .other = other};
+    int stopped;
+    CHECK(wl_evaluation_control_source_observation_ready_validation_cut(
+            owned, stage) == EINVAL
+        && !wl_evaluation_control_source_observation_ready_validate(owned,
+        ready_validation_test_run, &proof, &stopped)
+        && !stopped && owned->identity == owned
+        && wl_evaluation_control_source_observation_ready_validation_cut(
+            owned, stage) == EINVAL);
+}
+
 static void
 ready_proof_contexts(wl_evaluation_control_source_bank_t *bank)
 {
@@ -958,6 +992,7 @@ ready_proof_contexts(wl_evaluation_control_source_bank_t *bank)
         && !wl_evaluation_control_source_observation_adopt_issued(&foreign));
     CHECK(wl_evaluation_control_source_observation_ready_proof_cut(&owned)
         == EINVAL);
+    ready_validation_contexts(&owned, &foreign);
     ready_proof_test_t proof = {.owned = &owned, .other = &foreign};
     CHECK(!wl_evaluation_control_source_observation_ready_prove(&owned,
         ready_proof_test_run, ready_proof_test_deliver, &proof)
