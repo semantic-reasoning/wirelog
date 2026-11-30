@@ -158,13 +158,27 @@ Successful payments keep the count within capacity and update the lane
 ledger once. Preparation zero therefore requires only the existing real
 stop observation. The retained path continues to use generic payments.
 The change removes the duplicate private-control lock pair from each
-issued positive payment. The BOOT store to group 0 RMW still exceeds
-256 in the healthy canonical MAIN path. A performed lower of **260**
-counts the BOOT return (15), loop and preparation adapter/dispatch
-fronts (49), binding proof subsets (136), resolver's post-bind checks
-(17), the loop's post-prepare stores (16), and the zero caller and
-helper through the RMW (27). OPEN, CLAIM and the remaining preparation
-intervals require separate bounds.
+issued positive payment. With binding and group 0 in one callback, this
+alone left a performed lower of **260** from BOOT to the group 0 RMW.
+The canonical issued adapter now observes a real BANK zero between
+binding proof and group 0. The public reservation, admitted actor and
+CLAIM busy slot protect the recipe throughout both calls. The binding
+proof writes the already validated financial record and exact recipe
+into the automatic preparation workspace. Group 0 matches and clears
+the recipe receipt, then checks the busy slot and phase. The retained
+and generic paths still perform binding within group 0.
+
+| Successful interval | Expanded reached work | Upper |
+| --- | --- | ---: |
+| BOOT store → binding RMW | BOOT return (15), binding guard and call front (12), callback guard stores and indirect call (12), adapter (16), resolver dispatch and binding call (8), MAIN binding proof (147), receipt store and resolver return (9), callback clears and return (8), result guard (2) and BANK observation (19). | **248** |
+| Binding RMW → group 0 RMW | Observation return (8), loop and callback front (30), adapter (19), resolver and receipt checks (43), callback clears and return (8), status and group count (10), and BANK observation (28). Sum 146. | **160** |
+
+The MAIN binding proof's 147 units cover six local bindings (22),
+identity and binding guards (62), MAIN selection (8), canonical recipe,
+result, phase and busy addresses (38), preparation and phase checks (9),
+record store (6) and return (2). The binding RMW accepts no work.
+Outstanding carry passes through it subject to performed work. OPEN,
+CLAIM and the remaining preparation intervals need separate bounds.
 
 The successful return still exceeds the interval quantum. Starting
 after the new finisher's accepted zero, a disjoint performed subset is
@@ -187,6 +201,7 @@ recovery.
 
 | Stop | Settled BANK report | Action and continuation |
 | --- | ---: | --- |
+| After binding proof | CANCELLED, consumed **10** | No preparation group completes, CONSUME is omitted and the same phase is retried. |
 | After preparation group 0 | CANCELLED, consumed **10** | Exactly one preparation group completes. The action is omitted and the same phase is retried. |
 | Before consume at CURRENT | CANCELLED, consumed **10** | The consume action is omitted. The same phase is retried and applies once. |
 | After consume at CLOSE | CANCELLED, consumed **23** | The action has advanced to CLOSE_OBSERVED. Retry observes that phase and does not repeat consume. |
@@ -194,7 +209,7 @@ recovery.
 
 The actual public EAGAIN retains the completion pin. The quiescent test
 reset captures and matches the stopped BANK report before allowing recovery.
-All four histories finish with one consume, the unchanged Original report,
+All five refusal histories finish with one consume, the unchanged Original report,
 settled private reports, ACK and pin release, raw-matching rows and events,
 and zero governor reservations after teardown. The success recurrence above
 covers the healthy interval. Each refused interval needs its own expanded

@@ -325,6 +325,7 @@ typedef struct {
 typedef int (*wl_evaluation_control_source_metadata_prepare_fn)(
     const void *, unsigned,
     wl_evaluation_control_source_metadata_preparation_t *);
+enum { WL_EVALUATION_CONTROL_SOURCE_METADATA_BINDING_PACKET = 3 };
 int wl_evaluation_control_source_bank_run_metadata_recipe(
     wl_evaluation_control_source_bank_t *, wl_evaluation_control_source_lane_t,
     const wl_evaluation_control_source_phase_policy_t *,
@@ -476,6 +477,12 @@ int wl_evaluation_control_source_metadata_continue_retained_owned(
  * frame. Every owned protocol/action/refusal exit settles and unbinds it.
  * A copied/foreign context cannot close its real owner's active phase. */
 int wl_evaluation_control_source_metadata_continue_issued(
+    wl_evaluation_control_source_context_t *,
+    const wl_evaluation_control_source_phase_policy_t *,
+    wl_evaluation_control_source_metadata_prepare_fn, const void *,
+    wl_evaluation_control_source_metadata_preparation_t *);
+/* The canonical issued adapter accepts the binding packet before groups 0–2. */
+int wl_evaluation_control_source_metadata_continue_issued_bound(
     wl_evaluation_control_source_context_t *,
     const wl_evaluation_control_source_phase_policy_t *,
     wl_evaluation_control_source_metadata_prepare_fn, const void *,
@@ -758,7 +765,8 @@ extern bool wl_evaluation_control_test_source_lexical_cancel_before_action;
 /* Cancel issued metadata after the actual CLOSE payment, before final zero. */
 extern bool wl_evaluation_control_test_source_issued_cancel_before_finish;
 /* 1 initial saved zero, 2..4 after preparation groups0..2;
- * the role binder additionally uses5 after its fourth actual role packet. */
+ * the role binder uses5 after its fourth packet and issued binding uses6. */
+enum { WL_EVALUATION_CONTROL_TEST_SOURCE_AFTER_ISSUED_BINDING = 6 };
 extern unsigned wl_evaluation_control_test_source_metadata_cancel_at;
 /* Separate producer:1 first0,2 before10,3 after10,4 poll,5 final0. */
 extern unsigned wl_evaluation_control_test_source_observation_cancel_at;

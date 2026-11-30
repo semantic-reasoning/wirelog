@@ -51,7 +51,7 @@ event(const char *name, const int64_t *row, uint32_t width, int32_t sign,
 
 typedef enum { BANK_HEALTHY, BANK_BEFORE_CONSUME,
                BANK_AFTER_CONSUME, BANK_BEFORE_FINISH,
-               BANK_AFTER_GROUP0 } bank_stop_t;
+               BANK_AFTER_GROUP0, BANK_AFTER_BINDING } bank_stop_t;
 
 typedef struct {
     wl_session_t *session;
@@ -80,10 +80,13 @@ issued(wl_session_t *session, wl_session_test_issued_metadata_t state)
         && state.role == WL_SESSION_SOURCE_METADATA_MAIN
         && state.operation_identity && state.before_phase < 8
         && !state.preparation_protocol && !state.action_result);
-    bool stopped_in_preparation = state.financial_result
-        && trace->stop == BANK_AFTER_GROUP0;
-    CHECK(state.groups_completed == (stopped_in_preparation ? 1u : 3u)
-        && state.semantic_valid == !stopped_in_preparation);
+    unsigned groups = 3;
+    if (state.financial_result && trace->stop == BANK_AFTER_BINDING)
+        groups = 0;
+    if (state.financial_result && trace->stop == BANK_AFTER_GROUP0)
+        groups = 1;
+    CHECK(state.groups_completed == groups
+        && state.semantic_valid == (groups == 3));
     if (!trace->operation) trace->operation = state.operation_identity;
     CHECK(trace->operation == state.operation_identity);
     /* An issued BANK phase genuinely rearms its private lane as id 1. The
@@ -239,6 +242,9 @@ terminal_finance(wl_col_session_t *session, bool maintenance,
         trace->stop == BANK_BEFORE_FINISH;
     if (trace->stop == BANK_AFTER_GROUP0)
         wl_evaluation_control_test_source_metadata_cancel_at = 2;
+    if (trace->stop == BANK_AFTER_BINDING)
+        wl_evaluation_control_test_source_metadata_cancel_at =
+            WL_EVALUATION_CONTROL_TEST_SOURCE_AFTER_ISSUED_BINDING;
     trace->armed = true;
 }
 
@@ -366,7 +372,8 @@ run(unsigned heads, bool observed, bank_stop_t stop)
         29 * (trace.called - trace.refused) + trace.cancelled_work
         && trace.begun && trace.consume_actions == 1
         && trace.phase_count[WL_COLUMNAR_SESSION_FINANCE_CLOSE_CONSUME] ==
-        (stop == BANK_BEFORE_CONSUME || stop == BANK_AFTER_GROUP0 ? 2u : 1u)
+        (stop == BANK_BEFORE_CONSUME || stop == BANK_AFTER_GROUP0
+        || stop == BANK_AFTER_BINDING ? 2u : 1u)
         && trace.phase_count[WL_COLUMNAR_SESSION_FINANCE_CLOSE_OBSERVED] ==
         (unsigned)(stop == BANK_AFTER_CONSUME || stop == BANK_BEFORE_FINISH)
         && trace.phase_count[WL_COLUMNAR_SESSION_FINANCE_CLOSE_FINISH]
@@ -425,7 +432,7 @@ main(int argc, char *argv[])
     unsigned observed = (unsigned)strtoul(argv[2], NULL, 10);
     unsigned stop = argc == 4 ? (unsigned)strtoul(argv[3], NULL, 10) : 0;
     CHECK((heads == 1 || heads == 2) && observed <= 1 &&
-        stop <= BANK_AFTER_GROUP0);
+        stop <= BANK_AFTER_BINDING);
     run(heads, observed != 0, (bank_stop_t)stop);
     return 0;
 }

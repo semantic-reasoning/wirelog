@@ -2611,6 +2611,19 @@ void (*wl_session_test_after_destroy_seal)(wl_session_t *);
 #endif
 
 static int
+wl_session_source_metadata_prepare_bound(const void *opaque, unsigned group,
+    wl_evaluation_control_source_metadata_preparation_t *prepared)
+{
+    const wl_session_source_metadata_recipe_t *recipe = opaque;
+    if (group == WL_EVALUATION_CONTROL_SOURCE_METADATA_BINDING_PACKET)
+        group = WL_SESSION_SOURCE_METADATA_BINDING_PROVE;
+    else if (!group)
+        group = WL_SESSION_SOURCE_METADATA_BINDING_RESUME;
+    return recipe->resolve(recipe, group,
+               (wl_session_source_metadata_preparation_t *)prepared);
+}
+
+static int
 wl_session_source_issued_continue(wl_session_source_scope_t *scope,
     const wl_evaluation_control_source_phase_policy_t *policy,
     wl_evaluation_control_source_metadata_prepare_fn prepare,
@@ -2628,6 +2641,13 @@ wl_session_source_issued_continue(wl_session_source_scope_t *scope,
             wl_session_gate_fatal();
         return rc ? rc : scope->retained_output.financial_result;
     }
+    if (scope->metadata_mode == WL_SESSION_SOURCE_METADATA_ISSUED
+        && policy == &wl_session_source_metadata_role_policy
+        && prepare == wl_session_source_metadata_prepare)
+        return wl_evaluation_control_source_metadata_continue_issued_bound(
+            &scope->issued_context, policy,
+            wl_session_source_metadata_prepare_bound,
+            recipe, prepared);
     return wl_evaluation_control_source_metadata_continue_issued(
         &scope->issued_context, policy, prepare, recipe, prepared);
 }
@@ -2649,6 +2669,7 @@ wl_session_source_step_metadata_execute_issued(wl_session_source_scope_t *scope)
             wl_session_test_retained_claim_offer(scope->metadata_offer);
 #endif
     prepared.financial_record = (void *)scope->metadata_offer;
+    prepared.binding_recipe = NULL;
     int protocol = !r || r->identity != r || r->session != scope->session
         || !r->root || !r->resolve ? EINVAL :
         r->resolve(r, WL_SESSION_SOURCE_METADATA_CLAIM, &prepared);

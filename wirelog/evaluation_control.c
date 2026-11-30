@@ -2878,6 +2878,21 @@ wl_evaluation_control_source_bank_finish_issued_metadata_locked(
     return finished;
 }
 
+static int
+wl_evaluation_control_source_metadata_prepare_locked(
+    wl_evaluation_control_source_lane_state_t *lane,
+    wl_evaluation_control_source_metadata_prepare_fn prepare,
+    const void *recipe, unsigned group,
+    wl_evaluation_control_source_metadata_preparation_t *prepared)
+{
+    lane->callback_active = true;
+    wl_evaluation_control_locked_metadata_action = true;
+    int protocol = prepare(recipe, group, prepared);
+    wl_evaluation_control_locked_metadata_action = false;
+    lane->callback_active = false;
+    return protocol;
+}
+
 /* The only active context returned to a caller belongs to issued entry.
  * Authentication precedes parameter rejection: an actual owned phase must
  * settle even when the continuation recipe/policy is refused. */
@@ -2888,7 +2903,8 @@ wl_evaluation_control_source_metadata_continue_mode(
     wl_evaluation_control_source_metadata_prepare_fn prepare,
     const void *recipe,
     wl_evaluation_control_source_metadata_preparation_t *prepared,
-    bool retained, wl_evaluation_control_source_retained_output_t *out)
+    bool retained, wl_evaluation_control_source_retained_output_t *out,
+    bool binding_packet)
 {
     if (!context || context->identity != context || !context->bank
         || context->lane != WL_EVALUATION_CONTROL_SOURCE_OPERATION)
@@ -2932,12 +2948,24 @@ wl_evaluation_control_source_metadata_continue_mode(
     }
     if (!rc) rc = wl_evaluation_control_source_metadata_charge_locked(lane,
                 policy->bootstrap_work, retained);
+    if (!rc && binding_packet) {
+        rc = wl_evaluation_control_source_metadata_prepare_locked(lane, prepare,
+                recipe, WL_EVALUATION_CONTROL_SOURCE_METADATA_BINDING_PACKET,
+                prepared);
+        if (rc) {
+            prepared->preparation_protocol = rc;
+            goto settle;
+        }
+#ifdef WL_SESSION_TEST_HOOKS
+        wl_evaluation_control_source_metadata_test_cancel(lane,
+            WL_EVALUATION_CONTROL_TEST_SOURCE_AFTER_ISSUED_BINDING);
+#endif
+        rc = wl_evaluation_control_source_observation_zero_locked(lane);
+    }
     for (unsigned group = 0; !rc && group < 3; ++group) {
-        lane->callback_active = true;
-        wl_evaluation_control_locked_metadata_action = true;
-        prepared->preparation_protocol = prepare(recipe, group, prepared);
-        wl_evaluation_control_locked_metadata_action = false;
-        lane->callback_active = false;
+        prepared->preparation_protocol =
+            wl_evaluation_control_source_metadata_prepare_locked(lane, prepare,
+                recipe, group, prepared);
         if (prepared->preparation_protocol) {
             protocol = prepared->preparation_protocol > 0 ?
                 prepared->preparation_protocol : EINVAL;
@@ -3016,7 +3044,19 @@ wl_evaluation_control_source_metadata_continue_issued(
     wl_evaluation_control_source_metadata_preparation_t *prepared)
 {
     return wl_evaluation_control_source_metadata_continue_mode(context, policy,
-               prepare, recipe, prepared, false, NULL);
+               prepare, recipe, prepared, false, NULL, false);
+}
+
+int
+wl_evaluation_control_source_metadata_continue_issued_bound(
+    wl_evaluation_control_source_context_t *context,
+    const wl_evaluation_control_source_phase_policy_t *policy,
+    wl_evaluation_control_source_metadata_prepare_fn prepare,
+    const void *recipe,
+    wl_evaluation_control_source_metadata_preparation_t *prepared)
+{
+    return wl_evaluation_control_source_metadata_continue_mode(context, policy,
+               prepare, recipe, prepared, false, NULL, true);
 }
 
 int
@@ -3029,7 +3069,7 @@ wl_evaluation_control_source_metadata_continue_retained_owned(
     wl_evaluation_control_source_retained_output_t *out)
 {
     return wl_evaluation_control_source_metadata_continue_mode(context, policy,
-               prepare, recipe, prepared, true, out);
+               prepare, recipe, prepared, true, out, false);
 }
 
 /* Authenticate and settle the actual fixed CLOSE lane. */
