@@ -22316,6 +22316,46 @@ wl_columnar_session_metadata_tuple_resume(
 }
 
 static int
+wl_columnar_session_metadata_action_select(
+    const wl_session_source_metadata_recipe_t *r,
+    wl_session_source_metadata_preparation_t *prepared)
+{
+    if (!prepared) return EINVAL;
+    unsigned phase = *r->phase;
+    if (phase != r->result->before_phase) return EINVAL;
+    wl_evaluation_control_source_action_fn action =
+        r->role == WL_SESSION_SOURCE_METADATA_CONSTRUCTOR ?
+        wl_columnar_session_constructor_error_action_select(
+        prepared->financial_record, phase) :
+        wl_columnar_session_financier_close_action_select(
+        prepared->financial_record, phase);
+    if (!action) return EINVAL;
+    prepared->selected_action = action;
+    prepared->action_recipe = r;
+    return 0;
+}
+
+static int
+wl_columnar_session_metadata_action_publish(
+    const wl_session_source_metadata_recipe_t *r,
+    wl_session_source_metadata_preparation_t *prepared)
+{
+    if (!prepared || prepared->action_recipe != r) return EINVAL;
+    prepared->action_recipe = NULL;
+    wl_session_source_metadata_result_t *result = r->result;
+    result->owner = prepared->owner;
+    result->session = r->session;
+    result->admission = r->session->operation_admission;
+    result->operation_id = prepared->operation_id;
+    result->operation_identity = prepared->operation_identity;
+    result->kind = prepared->kind;
+    prepared->source.action = prepared->selected_action;
+    prepared->source.payload = prepared->financial_record;
+    prepared->source.result_published = true;
+    return 0;
+}
+
+static int
 wl_columnar_session_metadata_resolve(
     const wl_session_source_metadata_recipe_t *r, unsigned group,
     wl_session_source_metadata_preparation_t *prepared)
@@ -22348,6 +22388,10 @@ wl_columnar_session_metadata_resolve(
                    prepared);
     if (group == WL_SESSION_SOURCE_METADATA_TUPLE_RESUME)
         return wl_columnar_session_metadata_tuple_resume(r, prepared);
+    if (group == WL_SESSION_SOURCE_METADATA_ACTION_SELECT)
+        return wl_columnar_session_metadata_action_select(r, prepared);
+    if (group == WL_SESSION_SOURCE_METADATA_ACTION_RESUME)
+        return wl_columnar_session_metadata_action_publish(r, prepared);
     if (group == WL_SESSION_SOURCE_METADATA_CLAIM)
         return prepared ? wl_columnar_session_metadata_select_mode(r, true,
                    prepared->financial_record, false) : EINVAL;
@@ -22365,10 +22409,12 @@ wl_columnar_session_metadata_resolve(
     }
     wl_columnar_controlled_step_t *step = (void *)r->root;
     wl_col_session_t *sess = COL_SESSION(r->session);
+#ifdef WL_SESSION_TEST_HOOKS
     wl_columnar_session_observed_origin_t *o = &step->observed_origin;
     wl_columnar_session_constructor_error_t *e = &step->constructor_error;
     wl_columnar_session_observed_observer_t *j = &step->observed_observer;
     wl_columnar_session_financier_t *f = NULL;
+#endif
     if (group == WL_SESSION_SOURCE_METADATA_RESULT_STORED
         || group == WL_SESSION_SOURCE_METADATA_OBSERVATION_STOP
         || group == WL_SESSION_SOURCE_METADATA_PRESENTATION_TAKEN) {
@@ -22457,26 +22503,9 @@ wl_columnar_session_metadata_resolve(
         int rc = wl_columnar_session_metadata_tuple_route(r, prepared, false);
         return rc ? rc : wl_columnar_session_metadata_tuple_validate(prepared);
     }
-    if (group != 2 || !prepared) return EINVAL;
-    if (r->role == WL_SESSION_SOURCE_METADATA_CONSTRUCTOR)
-        e = prepared->financial_record;
-    else f = prepared->financial_record;
-    if (*r->phase != r->result->before_phase)
-        return EINVAL;
-    wl_evaluation_control_source_action_fn action =
-        r->role == WL_SESSION_SOURCE_METADATA_CONSTRUCTOR ?
-        wl_columnar_session_constructor_error_action_select(e, *r->phase) :
-        wl_columnar_session_financier_close_action_select(f, *r->phase);
-    if (!action) return EINVAL;
-    r->result->owner = prepared->owner; r->result->session = &sess->base;
-    r->result->admission = sess->base.operation_admission;
-    r->result->operation_id = prepared->operation_id;
-    r->result->operation_identity = prepared->operation_identity;
-    r->result->kind = prepared->kind;
-    prepared->source.action = action;
-    prepared->source.payload = f ? (void *)f : (void *)e;
-    prepared->source.result_published = true;
-    return 0;
+    if (group != 2) return EINVAL;
+    int rc = wl_columnar_session_metadata_action_select(r, prepared);
+    return rc ? rc : wl_columnar_session_metadata_action_publish(r, prepared);
 }
 
 /* Consume only this canonical Snapshot producer's actual financial action.

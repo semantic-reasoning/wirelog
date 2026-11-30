@@ -104,6 +104,8 @@ The counted branches are in
 Use disjoint performed C work as the lower, with no private MAIN or physical
 release credited here.
 
+- From the BOOT store to the binding RMW, count the issued payment
+  suffix through the caller bind. Lower **15**.
 - From the CURRENT store to the CLOSE store, count the success predicate
   (1), callback-active and locked-metadata flag stores (2), action and
   payload evaluations (2), the two consume member reads (2), phase store
@@ -111,20 +113,23 @@ release credited here.
   clear, action-called store and callback-active clear (3). Lower **13**.
 - From the CLOSE store to the finisher zero store, count the issued payment
   suffix, including the actual charged-total update. Lower **15**.
-- Use lower 0 between group 2 zero and the CURRENT store.
+- Use lower 0 for the other intervals ending at preparation zeroes and from
+  the group 2 zero to CURRENT.
 
-Let `P` be the combined incoming Source promise immediately after the
-group 2 zero. CURRENT raises it to `P + 13`. Before CLOSE its residual
-is at most `max(0, P + 13 - 13) = P`. CLOSE raises this to at most `P + 6`,
-and the residual at the finisher zero is at most `P`. The largest peak is
-at most `P + 13`, so the checked interval has peak at most 256 when
-`P <= 243`. The finisher zero adds no coupon and the outgoing residual
+Let `P` be the combined incoming Source promise immediately before the
+accepted BOOT 10. BOOT raises it to `P + 10`. The suffix through the
+binding RMW performs at least 15, leaving at most `P`. The preparation
+zeroes add no coupon. CURRENT raises the residual to at most `P + 13`.
+Before CLOSE it drops to at most `P`. CLOSE raises this to at most
+`P + 6`, and the residual at the finisher zero is at most `P`. The
+largest peak is at most `P + 13`, so this successful path from BOOT to
+finisher zero stays within 256 when `P <= 243`. The outgoing residual
 passes to its actual successor.
 
 The incoming 243 condition must be established by the caller. That proof
-includes OP admission, BANK OPEN, recipe selection/CLAIM, BOOT 10,
-preparation groups 0–2 and any carried promise from prior FINISH, REPORT,
-DETACH and RELEASE. The outgoing residual still applies through the rest of
+includes OP admission, BANK OPEN, recipe selection/CLAIM and any
+carried promise from prior FINISH, REPORT, DETACH and RELEASE. The outgoing
+residual still applies through the rest of
 BANK FINISH, report publication and unlock, the issuer's result publication,
 the admission epilogue and the next deferred TAKE or public return. Neither
 the private attempt rearm nor the settled report discards it. Those caller edges,
@@ -171,7 +176,7 @@ and generic paths still perform binding within group 0.
 | Successful interval | Expanded reached work | Upper |
 | --- | --- | ---: |
 | BOOT store → binding RMW | BOOT return (15), binding guard and call front (12), callback guard stores and indirect call (12), adapter (16), resolver dispatch and binding call (8), MAIN binding proof (147), receipt store and resolver return (9), callback clears and return (8), result guard (2) and BANK observation (19). | **248** |
-| Binding RMW → group 0 RMW | Observation return (8), loop and callback front including the false tuple-packet guard (36), adapter (15), resolver and receipt checks (43), callback clears and return (8), status and group count (10), and BANK observation (28). Sum 148. | **160** |
+| Binding RMW → group 0 RMW | Observation return (8), loop and callback front including the false tuple and action guards (42), adapter (15), resolver and receipt checks (43), callback clears and return (8), status and group count (10), and BANK observation (28). Sum 154. | **160** |
 
 The MAIN binding proof's 147 units cover six local bindings (22),
 identity and binding guards (62), MAIN selection (8), canonical recipe,
@@ -199,7 +204,7 @@ Generic and retained callers use the shared checks synchronously.
 | Role selection RMW → terminal origin RMW | Through resolver dispatch (73), receipt and validation call (27), origin checks (118), callback return, guard and observation (29). Sum 247. | **256** |
 | Terminal origin RMW → terminal selection RMW | Through resolver dispatch (77), receipt and selection call (25), selection body (56), callback return, guard and observation (29). Sum 187. | **208** |
 | Terminal selection RMW → terminal validation RMW | Through resolver dispatch (81), receipt and validation call (27), terminal validation (113), callback return, guard and observation (29). Sum 250. | **256** |
-| Terminal validation RMW → group 1 RMW | Through resolver entry (89), receipt and tuple call (25), tuple stores (27), tuple kind validation (17), callback return, status and completed group store (18), BANK observation (27). Sum 203. | **208** |
+| Terminal validation RMW → group 1 RMW | Through resolver entry including the false action guard (95), receipt and tuple call (25), tuple stores (27), tuple kind validation (17), callback return, status and completed group store (18), BANK observation (27). Sum 209. | **224** |
 
 The origin checks include the actual allocation identity and actor thread
 checks. Terminal validation includes the completed route's full identity,
@@ -207,8 +212,29 @@ session, inactive step, operation, controller, actor thread, phase and
 owner checks. It records the selected kind in the automatic workspace
 before its zero. The group 1 completion then copies the tuple and applies
 the existing kind guard. The packet observations contribute no coupon.
-Other selector branches, OPEN through BOOT, group 1 through group 2,
-financial predecessors and containing caller intervals still need
+
+### Action selection and group 2 publication
+
+Canonical issued preparation selects the same action as the synchronous
+path and stores it with the exact recipe in the automatic workspace.
+Between selection and publication, the actual BANK observes cancellation.
+The admitted operation and busy slot keep the action inputs and phase
+stable. Group 2 consumes the receipt, copies the tuple and sets the
+published flag last. A stop at the selection observation leaves the
+action uncalled and group 2 incomplete.
+
+| Successful interval | Expanded reached work | Upper |
+| --- | --- | ---: |
+| Group 1 RMW → action selection RMW | Observation return, loop and packet guards (32), callback front (19), adapter and resolver (51), action selection (88), callback return, status and BANK observation (29). Sum 219. | **224** |
+| Action selection RMW → group 2 RMW | Observation return and status (10), prepare call and callback front (21), adapter and resolver (55), publication (76), callback return, status and group count (18), BANK observation (27). Sum 207. | **224** |
+
+Action selection includes the phase check, role dispatch and the actual
+48-unit financier selector for CONSUME. Publication counts six result
+field assignments (38), receipt checks, clear and result binding (17),
+source action and payload stores (14), publish flag (5) and return (2).
+These bounds complete the successful completed-id0 MAIN CLOSE_CONSUME
+path from BOOT to finisher zero. Other selector branches, OPEN through
+BOOT, financial predecessors and containing caller intervals need
 separate bounds.
 
 The successful return still exceeds the interval quantum. Starting
@@ -235,6 +261,7 @@ recovery.
 | After binding proof | CANCELLED, consumed **10** | No preparation group completes, CONSUME is omitted and the same phase is retried. |
 | After preparation group 0 | CANCELLED, consumed **10** | Exactly one preparation group completes. The action is omitted and the same phase is retried. |
 | After role selection, terminal origin, terminal selection or terminal validation | CANCELLED, consumed **10** | Group 0 is complete, group 1 and CONSUME are omitted, and the same phase is retried with a fresh workspace. |
+| After action selection | CANCELLED, consumed **10** | Groups 0 and 1 complete. Group 2 leaves the tuple unpublished and the action uncalled. |
 | Before consume at CURRENT | CANCELLED, consumed **10** | The consume action is omitted. The same phase is retried and applies once. |
 | After consume at CLOSE | CANCELLED, consumed **23** | The action has advanced to CLOSE_OBSERVED. Retry observes that phase and does not repeat consume. |
 | After accepted CLOSE, at final zero | CANCELLED, consumed **29** | Retry observes CLOSE_OBSERVED and preserves the once-applied consume. |

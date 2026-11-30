@@ -98,7 +98,9 @@ enum {
     WL_SESSION_SOURCE_METADATA_TUPLE_ORIGIN,
     WL_SESSION_SOURCE_METADATA_TUPLE_SELECT,
     WL_SESSION_SOURCE_METADATA_TUPLE_VALIDATE,
-    WL_SESSION_SOURCE_METADATA_TUPLE_RESUME
+    WL_SESSION_SOURCE_METADATA_TUPLE_RESUME,
+    WL_SESSION_SOURCE_METADATA_ACTION_SELECT,
+    WL_SESSION_SOURCE_METADATA_ACTION_RESUME
 };
 typedef struct {
     uint64_t operation_id;
@@ -116,6 +118,8 @@ typedef struct wl_session_source_metadata_preparation {
     const wl_session_source_metadata_recipe_t *tuple_recipe;
     bool terminal_tuple_pending;
     wl_session_source_metadata_terminal_selection_t terminal_selection;
+    const wl_session_source_metadata_recipe_t *action_recipe;
+    wl_evaluation_control_source_action_fn selected_action;
     const void *owner;
     uint64_t operation_id, operation_identity;
     wl_session_source_metadata_kind_t kind;

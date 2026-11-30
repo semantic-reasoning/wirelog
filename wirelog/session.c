@@ -2631,11 +2631,17 @@ wl_session_source_metadata_prepare_bound(const void *opaque, unsigned group,
     case WL_EVALUATION_CONTROL_SOURCE_METADATA_TUPLE_VALIDATE_PACKET:
         group = WL_SESSION_SOURCE_METADATA_TUPLE_VALIDATE;
         break;
+    case WL_EVALUATION_CONTROL_SOURCE_METADATA_ACTION_PACKET:
+        group = WL_SESSION_SOURCE_METADATA_ACTION_SELECT;
+        break;
     case 0:
         group = WL_SESSION_SOURCE_METADATA_BINDING_RESUME;
         break;
     case 1:
         group = WL_SESSION_SOURCE_METADATA_TUPLE_RESUME;
+        break;
+    case 2:
+        group = WL_SESSION_SOURCE_METADATA_ACTION_RESUME;
         break;
     }
     return recipe->resolve(recipe, group,
@@ -2690,6 +2696,7 @@ wl_session_source_step_metadata_execute_issued(wl_session_source_scope_t *scope)
     prepared.financial_record = (void *)scope->metadata_offer;
     prepared.binding_recipe = NULL;
     prepared.tuple_recipe = NULL;
+    prepared.action_recipe = NULL;
     int protocol = !r || r->identity != r || r->session != scope->session
         || !r->root || !r->resolve ? EINVAL :
         r->resolve(r, WL_SESSION_SOURCE_METADATA_CLAIM, &prepared);

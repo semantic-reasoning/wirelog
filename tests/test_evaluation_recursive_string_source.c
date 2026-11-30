@@ -53,7 +53,8 @@ typedef enum { BANK_HEALTHY, BANK_BEFORE_CONSUME,
                BANK_AFTER_CONSUME, BANK_BEFORE_FINISH,
                BANK_AFTER_GROUP0, BANK_AFTER_BINDING,
                BANK_AFTER_TUPLE_ROUTE, BANK_AFTER_TUPLE_ORIGIN,
-               BANK_AFTER_TUPLE_SELECT, BANK_AFTER_TUPLE_VALIDATE } bank_stop_t;
+               BANK_AFTER_TUPLE_SELECT, BANK_AFTER_TUPLE_VALIDATE,
+               BANK_AFTER_ACTION_SELECT } bank_stop_t;
 
 typedef struct {
     wl_session_t *session;
@@ -86,8 +87,11 @@ issued(wl_session_t *session, wl_session_test_issued_metadata_t state)
     if (state.financial_result && trace->stop == BANK_AFTER_BINDING)
         groups = 0;
     if (state.financial_result && (trace->stop == BANK_AFTER_GROUP0
-        || trace->stop >= BANK_AFTER_TUPLE_ROUTE))
+        || (trace->stop >= BANK_AFTER_TUPLE_ROUTE
+        && trace->stop <= BANK_AFTER_TUPLE_VALIDATE)))
         groups = 1;
+    if (state.financial_result && trace->stop == BANK_AFTER_ACTION_SELECT)
+        groups = 2;
     CHECK(state.groups_completed == groups
         && state.semantic_valid == (groups == 3));
     if (!trace->operation) trace->operation = state.operation_identity;
@@ -248,10 +252,14 @@ terminal_finance(wl_col_session_t *session, bool maintenance,
     if (trace->stop == BANK_AFTER_BINDING)
         wl_evaluation_control_test_source_metadata_cancel_at =
             WL_EVALUATION_CONTROL_TEST_SOURCE_AFTER_ISSUED_BINDING;
-    if (trace->stop >= BANK_AFTER_TUPLE_ROUTE)
+    if (trace->stop >= BANK_AFTER_TUPLE_ROUTE
+        && trace->stop <= BANK_AFTER_TUPLE_VALIDATE)
         wl_evaluation_control_test_source_metadata_cancel_at =
             WL_EVALUATION_CONTROL_TEST_SOURCE_AFTER_ISSUED_TUPLE_ROUTE
             + (unsigned)trace->stop - BANK_AFTER_TUPLE_ROUTE;
+    if (trace->stop == BANK_AFTER_ACTION_SELECT)
+        wl_evaluation_control_test_source_metadata_cancel_at =
+            WL_EVALUATION_CONTROL_TEST_SOURCE_AFTER_ISSUED_ACTION_SELECTION;
     trace->armed = true;
 }
 
@@ -440,7 +448,7 @@ main(int argc, char *argv[])
     unsigned observed = (unsigned)strtoul(argv[2], NULL, 10);
     unsigned stop = argc == 4 ? (unsigned)strtoul(argv[3], NULL, 10) : 0;
     CHECK((heads == 1 || heads == 2) && observed <= 1 &&
-        stop <= BANK_AFTER_TUPLE_VALIDATE);
+        stop <= BANK_AFTER_ACTION_SELECT);
     run(heads, observed != 0, (bank_stop_t)stop);
     return 0;
 }
