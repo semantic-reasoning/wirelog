@@ -61,7 +61,8 @@ typedef enum { BANK_HEALTHY, BANK_BEFORE_CONSUME,
                BANK_AFTER_REPORT_FIELDS, BANK_TAKE_BEFORE_CHARGE,
                BANK_TAKE_AFTER_CHARGE, BANK_TAKE_BEFORE_PROOF,
                BANK_TAKE_AFTER_PROOF, BANK_TAKE_DURING_DISPATCH,
-               BANK_TAKE_IN_PROOF, BANK_TAKE_IN_TERMINAL_ORIGIN } bank_stop_t;
+               BANK_TAKE_IN_PROOF, BANK_TAKE_IN_TERMINAL_ORIGIN,
+               BANK_TAKE_AFTER_ACK } bank_stop_t;
 
 static bool
 stops_in_claim(bank_stop_t stop)
@@ -81,7 +82,7 @@ static bool
 stops_in_take(bank_stop_t stop)
 {
     return stop >= BANK_TAKE_BEFORE_CHARGE &&
-           stop <= BANK_TAKE_IN_TERMINAL_ORIGIN;
+           stop <= BANK_TAKE_AFTER_ACK;
 }
 
 typedef struct {
@@ -427,6 +428,8 @@ arm_take_stop(trace_t *trace, const wl_backend_financial_offer_t *offer)
     wl_evaluation_control_test_source_observation_cancel_at =
         trace->stop == BANK_TAKE_IN_TERMINAL_ORIGIN ?
         WL_EVALUATION_CONTROL_TEST_SOURCE_READY_TERMINAL_ORIGIN :
+        trace->stop == BANK_TAKE_AFTER_ACK ?
+        WL_EVALUATION_CONTROL_TEST_SOURCE_READY_AFTER_ACK :
         2 + (unsigned)trace->stop - BANK_TAKE_BEFORE_CHARGE;
     trace->armed = true;
     return true;
@@ -443,14 +446,20 @@ drain(wl_session_t *session)
             && offer && offer->recipe && offer->foreign_result == EBUSY)
             check_foreign_offer(current, offer);
         bool take_stop = arm_take_stop(current, offer);
+        const wl_session_source_metadata_recipe_t *receipt =
+            take_stop ? offer->result_recipe : NULL;
         rc = wl_session_step(session);
         if (take_stop) {
             wl_evaluation_control_report_t *report = &current->cancelled_bank;
-            CHECK(!wl_evaluation_control_test_source_observation_cancel_at
-                && session->source_financial_head == offer
-                && offer->result_recipe
-                && offer->result_recipe->result->ready
-                && !wl_session_test_source_pending_report(session, report)
+            CHECK(!wl_evaluation_control_test_source_observation_cancel_at);
+            if (current->stop == BANK_TAKE_AFTER_ACK)
+                CHECK(offer->result_recipe != receipt
+                    && !receipt->result->ready && !receipt->result->scheduled);
+            else CHECK(session->source_financial_head == offer
+                    && offer->result_recipe == receipt &&
+                    receipt->result->ready);
+            CHECK(
+                !wl_session_test_source_pending_report(session, report)
                 && report->attempt_id == 1
                 && report->limit == 3 * WL_EVALUATION_CONTROL_QUANTUM
                 && report->consumed ==
@@ -692,7 +701,7 @@ main(int argc, char *argv[])
     unsigned observed = (unsigned)strtoul(argv[2], NULL, 10);
     unsigned stop = argc == 4 ? (unsigned)strtoul(argv[3], NULL, 10) : 0;
     CHECK((heads == 1 || heads == 2) && observed <= 1 &&
-        stop <= BANK_TAKE_IN_TERMINAL_ORIGIN);
+        stop <= BANK_TAKE_AFTER_ACK);
     run(heads, observed != 0, (bank_stop_t)stop);
     return 0;
 }

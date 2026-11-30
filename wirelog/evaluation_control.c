@@ -3083,10 +3083,12 @@ wl_evaluation_control_source_observation_ready_proof_cut(
 int
 wl_evaluation_control_source_observation_ready_prove(
     wl_evaluation_control_source_context_t *context,
-    wl_evaluation_control_source_ready_proof_fn prove, void *receipt)
+    wl_evaluation_control_source_ready_proof_fn prove,
+    wl_evaluation_control_source_ready_deliver_fn deliver, void *receipt)
 {
     if (wl_evaluation_control_source_ready_proof) return EBUSY;
-    if (!prove || !receipt || !context || context->identity != context
+    if (!prove || !deliver || !receipt || !context ||
+        context->identity != context
         || !context->bank ||
         context->lane != WL_EVALUATION_CONTROL_SOURCE_OPERATION
         || context->thread_cookie !=
@@ -3114,17 +3116,26 @@ wl_evaluation_control_source_observation_ready_prove(
         wl_evaluation_control_source_ready_proof = &proof;
         rc = prove(receipt);
         wl_evaluation_control_source_ready_proof = NULL;
+#ifdef WL_SESSION_TEST_HOOKS
+        if (!rc) wl_evaluation_control_source_observation_test_cancel(lane, 5);
+#endif
+        int stopped =
+            wl_evaluation_control_source_observation_zero_locked(lane);
+        if (!rc && !stopped) {
+            deliver(receipt);
+#ifdef WL_SESSION_TEST_HOOKS
+            wl_evaluation_control_source_observation_test_cancel(lane,
+                WL_EVALUATION_CONTROL_TEST_SOURCE_READY_AFTER_ACK);
+#endif
+            (void)wl_evaluation_control_source_observation_zero_locked(lane);
+        }
         wl_evaluation_control_locked_metadata_action = false;
         lane->callback_active = false;
+        if (!rc) rc = stopped;
     }
-#ifdef WL_SESSION_TEST_HOOKS
-    if (!rc) wl_evaluation_control_source_observation_test_cancel(lane, 5);
-#endif
-    /* Delivery remains with Session after this real observation and settle. */
-    int stopped = wl_evaluation_control_source_observation_zero_locked(lane);
     wl_evaluation_control_source_observation_settle_locked(lane, context);
     wl_evaluation_control_source_bank_unlock(bank);
-    return rc ? rc : stopped;
+    return rc;
 }
 
 int

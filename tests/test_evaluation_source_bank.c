@@ -864,14 +864,25 @@ issued_bind_cases(wl_evaluation_control_source_bank_t *bank,
 typedef struct {
     wl_evaluation_control_source_context_t *owned;
     wl_evaluation_control_source_context_t *other;
+    unsigned deliveries;
 } ready_proof_test_t;
+
+static void
+ready_proof_test_deliver(void *opaque)
+{
+    ready_proof_test_t *proof = opaque;
+    CHECK(proof->owned->identity == proof->owned
+        && wl_evaluation_control_source_observation_ready_proof_cut(
+            proof->owned) == EINVAL);
+    ++proof->deliveries;
+}
 
 static int
 ready_proof_test_run(void *opaque)
 {
     ready_proof_test_t *proof = opaque;
     CHECK(wl_evaluation_control_source_observation_ready_prove(proof->other,
-        ready_proof_test_run, proof) == EBUSY);
+        ready_proof_test_run, ready_proof_test_deliver, proof) == EBUSY);
     CHECK(wl_evaluation_control_source_observation_ready_proof_cut(
             proof->other) == EINVAL);
     return wl_evaluation_control_source_observation_ready_proof_cut(
@@ -890,19 +901,25 @@ ready_proof_contexts(wl_evaluation_control_source_bank_t *bank)
         && !wl_evaluation_control_source_observation_adopt_issued(&foreign));
     CHECK(wl_evaluation_control_source_observation_ready_proof_cut(&owned)
         == EINVAL);
-    ready_proof_test_t proof = {&owned, &foreign};
+    ready_proof_test_t proof = {.owned = &owned, .other = &foreign};
     CHECK(!wl_evaluation_control_source_observation_ready_prove(&owned,
-        ready_proof_test_run, &proof) && !owned.identity && foreign.identity);
-    proof = (ready_proof_test_t){&foreign, &owned};
+        ready_proof_test_run, ready_proof_test_deliver, &proof)
+        && !owned.identity && foreign.identity && proof.deliveries == 1);
+    wl_evaluation_control_test_source_observation_cancel_at =
+        WL_EVALUATION_CONTROL_TEST_SOURCE_READY_AFTER_ACK;
+    proof = (ready_proof_test_t){.owned = &foreign, .other = &owned};
     CHECK(!wl_evaluation_control_source_observation_ready_prove(&foreign,
-        ready_proof_test_run, &proof) && !foreign.identity);
+        ready_proof_test_run, ready_proof_test_deliver, &proof)
+        && !foreign.identity && proof.deliveries == 1
+        && !wl_evaluation_control_test_source_observation_cancel_at);
     wl_evaluation_control_report_t report;
     CHECK(!wl_evaluation_control_test_source_early_report(bank,
         WL_EVALUATION_CONTROL_SOURCE_OPERATION, &report)
         && report.consumed == 10 && !report.result);
     CHECK(!wl_evaluation_control_test_source_early_report(other,
         WL_EVALUATION_CONTROL_SOURCE_OPERATION, &report)
-        && report.consumed == 10 && !report.result);
+        && report.consumed == 10 && report.result ==
+        WL_EVALUATION_CONTROL_CANCELLED);
     CHECK(!wl_evaluation_control_source_bank_destroy(&other));
 }
 

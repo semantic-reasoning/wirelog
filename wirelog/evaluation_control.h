@@ -512,9 +512,13 @@ int wl_evaluation_control_source_observation_ready_cut(
     wl_evaluation_control_source_context_t *,
     wl_evaluation_control_source_ready_cut_t);
 typedef int (*wl_evaluation_control_source_ready_proof_fn)(void *);
+typedef void (*wl_evaluation_control_source_ready_deliver_fn)(void *);
+/* Deliver is the sealed, infallible receipt commit under BANK. The second
+ * observation affects the report but cannot retract a delivered receipt. */
 int wl_evaluation_control_source_observation_ready_prove(
     wl_evaluation_control_source_context_t *,
-    wl_evaluation_control_source_ready_proof_fn, void *);
+    wl_evaluation_control_source_ready_proof_fn,
+    wl_evaluation_control_source_ready_deliver_fn, void *);
 int wl_evaluation_control_source_observation_ready_proof_cut(
     wl_evaluation_control_source_context_t *);
 int wl_evaluation_control_source_metadata_claim_issued(
@@ -844,6 +848,7 @@ extern unsigned wl_evaluation_control_test_source_metadata_cancel_at;
 enum {
     WL_EVALUATION_CONTROL_TEST_SOURCE_READY_PROOF = 7,
     WL_EVALUATION_CONTROL_TEST_SOURCE_READY_TERMINAL_ORIGIN,
+    WL_EVALUATION_CONTROL_TEST_SOURCE_READY_AFTER_ACK,
 };
 extern unsigned wl_evaluation_control_test_source_observation_cancel_at;
 extern bool wl_evaluation_control_test_source_bank_destroy_cancel;
