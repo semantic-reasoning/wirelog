@@ -296,6 +296,24 @@ wl_session_source_ready_backend_entry(wl_session_t *session,
     return wl_session_source_ready_progress_at(session, cut);
 }
 
+int
+wl_session_source_ready_validate(wl_session_t *session,
+    wl_evaluation_control_source_ready_validate_fn validate, void *data)
+{
+    wl_session_source_scope_t *scope = wl_session_source_scope;
+    if (!scope || scope->session != session || !scope->metadata_step
+        || !scope->observation_open || session->source_c1_admission
+        || !scope->observation_recipe) return validate(NULL, data);
+    int stopped = 0;
+    int rc = wl_evaluation_control_source_observation_ready_validate(
+        &scope->observation_context, validate, data, &stopped);
+    if (!stopped) return rc;
+    scope->observation_open = false;
+    scope->observation_stop = stopped;
+    scope->observation_refusal = WL_SESSION_READY_REFUSAL_BEFORE_BACKEND_WORK;
+    return rc ? rc : ECANCELED;
+}
+
 bool
 wl_session_source_step_metadata_can_defer(const wl_session_t *session)
 {
