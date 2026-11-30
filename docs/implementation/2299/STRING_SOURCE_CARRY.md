@@ -541,6 +541,18 @@ records 10 consumed, with the FINISH successor pending at REPORT or
 the already received REPORT advanced to REBEGIN. The next operation
 still needs its own incoming carry and observation-distance proof.
 
+The former Core return observation to completion endpoint observation
+had a performed lower of **263**, from the exact contract guards,
+return classification, endpoint event setup, and observation fronts.
+The guards keep their original order with separate observations after
+the backend ownership checks and after the Session scope and protocol
+checks. A real observation also precedes the shared completed
+validator on the continued delivery. A stop keeps the existing
+completion event and the pending continuation. The separate
+recapture to admission release span has a performed lower of **266**
+on the selected path with the existing completion pin. It requires
+its own observations and verification.
+
 Dispatch observes the adopted generation at the invocation, relevant
 MAIN or terminal branch, and the matching receipt. The read-only TAKE
 proof holds the actual BANK and uses that same generation between
