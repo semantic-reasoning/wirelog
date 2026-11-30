@@ -4520,9 +4520,12 @@ wl_columnar_eval_stack_composed_source_release(
     int rc = wl_columnar_eval_stack_composed_source_frame(frame, sess, owner,
             false, false);
     if (rc) return rc;
+    /* The cold right checks match the validate sibling's; defensive, as no
+     * caller tried releases a frame that still holds the copy. */
     if (owner->phase != WL_COLUMNAR_EVAL_PLAN_NUMERIC_COMPOSE_DONE
         || owner->source_initialized || owner->source_bare
-        || owner->source_slot_borrowed)
+        || owner->source_slot_borrowed || owner->cold_right_held
+        || !wl_columnar_eval_stack_unary_entry_inert(&frame->cold_right))
         return EBUSY;
     frame->numeric_plan_owner = NULL;
     return 0;
