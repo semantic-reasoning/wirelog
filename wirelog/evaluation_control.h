@@ -1126,6 +1126,29 @@ typedef struct {
 wl_evaluation_control_attempt_begin_result_t
 wl_evaluation_control_begin_attempt(wl_evaluation_control_t *control,
     const void *owner);
+typedef enum {
+    WL_EVALUATION_CONTROL_ORIGINAL_ENTRY_BEGIN = 1,
+    WL_EVALUATION_CONTROL_ORIGINAL_ENTRY_RETURN,
+    WL_EVALUATION_CONTROL_ORIGINAL_ENTRY_ID,
+    WL_EVALUATION_CONTROL_ORIGINAL_ENTRY_ABORT_HEAD,
+    WL_EVALUATION_CONTROL_ORIGINAL_ENTRY_ABORT_MIDDLE,
+    WL_EVALUATION_CONTROL_ORIGINAL_ENTRY_ABORT_DONE,
+    WL_EVALUATION_CONTROL_ORIGINAL_ENTRY_BINDING,
+    WL_EVALUATION_CONTROL_ORIGINAL_ENTRY_PARENT,
+    WL_EVALUATION_CONTROL_ORIGINAL_ENTRY_BOOKKEEPING,
+    WL_EVALUATION_CONTROL_ORIGINAL_ENTRY_DRIVE,
+    WL_EVALUATION_CONTROL_ORIGINAL_ENTRY_SELECTOR,
+    WL_EVALUATION_CONTROL_ORIGINAL_ENTRY_PRODUCER,
+    WL_EVALUATION_CONTROL_ORIGINAL_ENTRY_OWNER,
+    WL_EVALUATION_CONTROL_ORIGINAL_ENTRY_WORK
+} wl_evaluation_control_original_entry_cut_t;
+#ifdef WL_SESSION_TEST_HOOKS
+extern unsigned wl_evaluation_control_test_original_entry_cancel_at;
+#endif
+wl_evaluation_control_attempt_begin_result_t
+wl_evaluation_control_begin_attempt_from_unpaid(wl_evaluation_control_t *,
+    const void *owner, wl_evaluation_control_source_context_t *,
+    int *source_status);
 
 /* Reuse only an exclusively owned private NORMAL financial allocation's
  * exact completed generation. Configuration, cancel reset and next BEGIN are

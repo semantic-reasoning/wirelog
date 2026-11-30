@@ -1412,6 +1412,80 @@ check_binding_completion(wl_session_t *session,
 }
 
 static void
+check_original_entry_observations(unsigned heads, bool observed)
+{
+    for (unsigned cut = WL_EVALUATION_CONTROL_ORIGINAL_ENTRY_BEGIN;
+        cut <= WL_EVALUATION_CONTROL_ORIGINAL_ENTRY_WORK; ++cut) {
+        wirelog_error_t error;
+        wirelog_program_t *program = wirelog_parse_string(programs[heads - 1],
+                &error);
+        wl_plan_t *plan = NULL;
+        wl_session_t *session = NULL;
+        wl_evaluation_control_t *control = NULL;
+        CHECK(program && !wl_plan_from_program(program, &plan)
+            && !wl_evaluation_control_create(0, &control));
+        wl_columnar_memory_resolution_t memory = {
+            .budget_bytes = WL_COLUMNAR_MEMORY_MIN_BUDGET,
+            .usable_bytes = WL_COLUMNAR_MEMORY_MIN_BUDGET,
+            .mode = WL_COLUMNAR_MEMORY_MODE_ENFORCING
+        };
+        wl_columnar_memory_governor_ref_t *governor =
+            wl_columnar_memory_governor_ref_create(&memory);
+        CHECK(governor);
+        wl_session_options_t options;
+        wl_session_options_init(&options);
+        options.evaluation_control = control;
+        options.memory_governor = governor;
+        CHECK(!wl_session_create_with_options(wl_backend_columnar(), plan, 1,
+            &options, &session) && !session->source_c1_admission
+            && !wl_session_load_facts(session, program));
+        events_t actual = {.heads = heads};
+        if (observed) wl_session_set_delta_cb(session, event, &actual);
+        wl_evaluation_control_test_original_entry_cancel_at = cut;
+        int rc = EAGAIN;
+        for (unsigned calls = 0; rc == EAGAIN && calls < 20000; ++calls)
+            rc = wl_session_step(session);
+        wl_evaluation_control_report_t stopped;
+        CHECK(rc == WL_EVALUATION_CONTROL_CANCELLED
+            && !wl_evaluation_control_test_original_entry_cancel_at
+            && !wl_evaluation_control_active_attempt_id(control)
+            && !wl_evaluation_control_report(control, &stopped)
+            && stopped.attempt_id == 1 && !stopped.consumed
+            && stopped.stop_reason == WL_EVALUATION_CONTROL_CANCELLED
+            && stopped.result == WL_EVALUATION_CONTROL_CANCELLED);
+        for (unsigned i = 0; i < heads; ++i) {
+            col_rel_t *relation = session_find_rel((wl_col_session_t *)session,
+                    head_name(heads, i));
+            CHECK((!relation || !relation->nrows) && !actual.rows[i]);
+        }
+        CHECK(!wl_evaluation_control_reset(control));
+        drain(session);
+        wl_evaluation_control_report_t completed;
+        CHECK(!wl_evaluation_control_report(control, &completed)
+            && completed.attempt_id == 2 && completed.consumed
+            && !completed.result && !completed.stop_reason);
+        for (unsigned i = 0; i < heads; ++i) {
+            col_rel_t *relation = session_find_rel((wl_col_session_t *)session,
+                    head_name(heads, i));
+            CHECK(relation && relation->nrows == 2 && actual.rows[i] ==
+                (observed ? 3u : 0u));
+        }
+        CHECK(!wl_session_step(session));
+        wl_session_destroy(session);
+        wl_evaluation_control_release(control);
+        wl_plan_free(plan);
+        wirelog_program_free(program);
+        CHECK(!wl_columnar_memory_reserved(wl_columnar_memory_governor_ref_get(
+                governor))
+            && wl_columnar_memory_governor_ref_is_sole(governor));
+        wl_columnar_memory_governor_ref_release(governor);
+        printf(
+            "original_entry heads%u observer%d cut%u: actual attempt1 cancel0/no publication; retry2 complete\n",
+            heads, observed, cut);
+    }
+}
+
+static void
 run(unsigned heads, bool observed, bank_stop_t stop, bool stop_status)
 {
     bool live_report_stop = stop == BANK_LIVE_MAIN_REPORT_RETURN;
@@ -1648,6 +1722,8 @@ main(int argc, char *argv[])
     CHECK((heads == 1 || heads == 2) && observed <= 1 &&
         stop <= BANK_LIVE_MAIN_REPORT_RETURN
         && ((!stop_status && !stop_status_original) || heads == 2));
+    if (!stop && !stop_status && !stop_status_original)
+        check_original_entry_observations(heads, observed != 0);
     run(heads, observed != 0, (bank_stop_t)stop, stop_status);
     return 0;
 }
