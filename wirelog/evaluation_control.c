@@ -895,7 +895,7 @@ static WL_EVALUATION_CONTROL_SOURCE_THREAD_LOCAL bool
 typedef enum {
     WL_EVALUATION_CONTROL_SOURCE_REPORT_UNVERIFIED,
     WL_EVALUATION_CONTROL_SOURCE_REPORT_VERIFIED,
-    WL_EVALUATION_CONTROL_SOURCE_REPORT_ISSUED
+    WL_EVALUATION_CONTROL_SOURCE_REPORT_FIXED_REARM
 } wl_evaluation_control_source_report_status_t;
 
 typedef struct {
@@ -1095,7 +1095,10 @@ wl_evaluation_control_source_bank_finish_constructor_phase(
         control->completed.cleanup_status
         || control->completed.stop_reason != finished
         || control->completed.result != finished) abort();
-    lane->report_status = WL_EVALUATION_CONTROL_SOURCE_REPORT_VERIFIED;
+    /* All constructor issuers rearm the sealed counter to zero before
+     * their actual BEGIN. This report confirms that generation's fixed
+     * capacity and inactivity while BANK still owns the ref pair. */
+    lane->report_status = WL_EVALUATION_CONTROL_SOURCE_REPORT_FIXED_REARM;
     lane->running = false;
     if (wl_mutex_unlock(&control->mutex)) abort();
     return finished;
@@ -1572,10 +1575,11 @@ wl_evaluation_control_source_metadata_enter_issued(
         wl_evaluation_control_source_bank_unlock(bank); return -EBUSY;
     }
     wl_evaluation_control_t *control = lane->control;
-    /* Issued settlement publishes inactivity under this same lock. It
+    /* Fixed settlement publishes inactivity under this same lock. It
      * retains the sealed owner, ref pair, fixed id and capacity. Other
-     * producers publish an ordinary report and take the full rearm path. */
-    if (lane->report_status != WL_EVALUATION_CONTROL_SOURCE_REPORT_ISSUED) {
+     * settled reports retain the full rearm path. */
+    if (lane->report_status !=
+        WL_EVALUATION_CONTROL_SOURCE_REPORT_FIXED_REARM) {
 #ifdef _MSC_VER
         uint64_t references = (uint64_t)_InterlockedCompareExchange64(
             (volatile __int64 *)&control->references, 0, 0);
@@ -2914,7 +2918,7 @@ wl_evaluation_control_source_bank_finish_issued_metadata_locked(
     control->completed.stop_reason = control->stop;
     control->completed.result = finished;
     wl_evaluation_control_financier_publish_inactive(control);
-    lane->report_status = WL_EVALUATION_CONTROL_SOURCE_REPORT_ISSUED;
+    lane->report_status = WL_EVALUATION_CONTROL_SOURCE_REPORT_FIXED_REARM;
     lane->running = false;
     return finished;
 }

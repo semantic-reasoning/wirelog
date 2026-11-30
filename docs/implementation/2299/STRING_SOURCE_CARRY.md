@@ -162,7 +162,12 @@ It still creates the active attempt and performs the actual cancellation
 RMW. The ordinary BIND issuer uses the same checked settlement, including
 an actual zero-consumed report when it selects binding complete. That
 report establishes the rearm proof for the first subsequent offer just
-as a settled metadata action does. Other reports select the full checks.
+as a settled metadata action does. The constructor finisher also
+publishes the same proof after checking the actual fixed attempt and
+settled report. Its callers all rearm the private counter before the
+first BEGIN. This covers the two-head Source constructor that precedes
+an issued offer. The constructor's paid work still carries into its
+continuation. Other reports select the full checks.
 
 The Columnar producer publishes its actual offer address in the Session
 head. An ordinary no-ticket STEP with a nonempty recipe reads that slot
