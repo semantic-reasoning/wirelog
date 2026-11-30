@@ -4191,6 +4191,10 @@ wl_session_step(wl_session_t *session)
         || session->input_load_failed)
         rc = -1;
     else {
+        if (controlled && scope.observation_open && scope.observation_recipe
+            && wl_session_source_ready_cut(&scope,
+            WL_EVALUATION_CONTROL_SOURCE_READY_DISPATCH))
+            return wl_session_source_unstarted_end(&scope, EAGAIN);
         dispatched = true;
         rc = session->backend->session_step(session);
     }
