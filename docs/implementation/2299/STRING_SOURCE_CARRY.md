@@ -138,6 +138,52 @@ TAKE. Neither private rearm nor settlement discards it. Other financial
 recipes, production protocol refusals and MSVC widths have separate
 proof obligations.
 
+### Repeated scalar MAIN funding while Original is active
+
+The four STRING fixtures exercise consecutive scalar MAIN actions while
+the same Original generation is still active. They cover entry from a
+private charge of at most 128 to a charge of 256 and repetition at 256.
+Between a pair, the actual MAIN FINISH issue, its TAKE,
+the MAIN REPORT issue and its TAKE occur in that order. The test records
+the active Original ID and its consumption at both MAIN endpoints and
+requires an unchanged pair. In that same active generation the consumed
+counter is monotone, so the witnessed interval has no additional Original
+coupon. The recorded amounts identify the executed financial products.
+
+For successful FINISH and REPORT, the three actual payment suffixes are
+the same issued helper suffix counted above. Each performs at least 15
+following its accepted store. The OPEN suffix performs at least 20.
+One issue reduces the incoming promise by at least 36, with floor zero,
+from lower 65 and payment 29. Its READY TAKE reduces it by at least 25
+from lower 35 and payment 10. The four actual stages therefore lower the
+residual by at least 122, with floor zero. These lower subsets are disjoint
+across the four stages. Each stage's local peak remains within 256 on
+incoming promise at most 256.
+
+Before the next private rebegin, `wl_columnar_session_main_action` invokes
+the actual `wl_columnar_session_main_native_prove` on the selected scalar
+route. Its live BASE checks perform at least 73, from the 12 predicate
+operand and call fronts (61) and their decisions (12). The financier
+checks perform at least 82, from the 15 predicate fronts (67) and their
+decisions (15). The total lower of 155 excludes the called helpers' work,
+the remaining tuple and slot checks and the later `main_execute` proof.
+This is a separate invocation of the checks from those counted in the
+previous Source stages.
+
+For entry, let the combined promise be at most 256 before the actual
+prelude of a qualifying charge of at most 128. The lower of 155 leaves
+at most 101, so the private payment leaves at most 229. The four Source
+stages and the next distinct prelude then reduce it to zero before the
+first 256. From that point each 256 acceptance starts with zero and
+reaches 256. Its four Source stages and the following prelude reduce it
+to `max(0, 256 - 122 - 155) = 0` before the next acceptance.
+
+This result assumes the given entry promise, the selected order and no
+additional coupon between the listed payments. The containing Original
+prefix must still establish that incoming promise. Original generation
+changes, unsuccessful branches and the remaining physical intervals
+require separate proof.
+
 ### Issued OPEN and offer claim
 
 Ordinary offer admission opens the actual BANK at the final context

@@ -90,6 +90,15 @@ stops_in_take(bank_stop_t stop)
            || stop == BANK_TAKE_BEFORE_BACKEND;
 }
 
+typedef enum {
+    NATIVE_CYCLE_NONE,
+    NATIVE_CYCLE_FINISH_ISSUE,
+    NATIVE_CYCLE_FINISH_TAKE,
+    NATIVE_CYCLE_REPORT_ISSUE,
+    NATIVE_CYCLE_REPORT_TAKE,
+    NATIVE_CYCLE_COMPLETE,
+} native_cycle_t;
+
 typedef struct {
     wl_session_t *session;
     wl_evaluation_control_t *original;
@@ -104,6 +113,10 @@ typedef struct {
     bank_stop_t stop;
     bool armed, refused, reset, foreign_checked, foreign_ready_checked;
     unsigned consume_actions;
+    native_cycle_t native_cycle;
+    unsigned native_cycles, native_entries;
+    uint64_t cycle_native_work;
+    uint64_t cycle_original_id, cycle_original_work;
     uint64_t cancelled_work;
     wl_evaluation_control_report_t cancelled_bank, committed_original;
 } trace_t;
@@ -174,6 +187,15 @@ issued(wl_session_t *session, wl_session_test_issued_metadata_t state)
         trace->main_tuple_reports +=
             state.before_phase == WL_COLUMNAR_SESSION_FINANCE_CLOSE_REPORT;
     }
+    if (state.main_tuple_prepared && !state.financial_result
+        && trace->native_cycle == NATIVE_CYCLE_FINISH_ISSUE
+        && state.before_phase == WL_COLUMNAR_SESSION_FINANCE_CLOSE_FINISH)
+        trace->native_cycle = NATIVE_CYCLE_FINISH_TAKE;
+    else if (state.main_tuple_prepared && !state.financial_result
+        && trace->native_cycle == NATIVE_CYCLE_REPORT_ISSUE
+        && state.before_phase == WL_COLUMNAR_SESSION_FINANCE_CLOSE_REPORT)
+        trace->native_cycle = NATIVE_CYCLE_REPORT_TAKE;
+    else trace->native_cycle = NATIVE_CYCLE_NONE;
     if (!trace->operation) trace->operation = state.operation_identity;
     CHECK(trace->operation == state.operation_identity);
     /* An issued BANK phase genuinely rearms its private lane as id 1. The
@@ -242,7 +264,6 @@ main_advance(wl_col_session_t *session, wl_evaluation_control_t *funding,
     uint64_t id, unsigned recipient, unsigned before, unsigned after,
     int result)
 {
-    (void)recipient;
     (void)before;
     (void)after;
     trace_t *trace = current;
@@ -251,6 +272,29 @@ main_advance(wl_col_session_t *session, wl_evaluation_control_t *funding,
         && wl_evaluation_control_identity(funding) == trace->main_identity
         && !wl_evaluation_control_test_active_consumed(funding, id,
         &trace->main_consumed) && trace->main_consumed <= 256);
+    uint64_t original_id = 0;
+    if (trace->stop == BANK_HEALTHY
+        && recipient == WL_COLUMNAR_SESSION_MAIN_SCALAR
+        && (trace->main_consumed <= 128 ||
+        trace->main_consumed == WL_EVALUATION_CONTROL_QUANTUM))
+        original_id = wl_evaluation_control_active_attempt_id(trace->original);
+    if (original_id) {
+        uint64_t original_work;
+        CHECK(!wl_evaluation_control_test_active_consumed(
+                trace->original, original_id, &original_work));
+        if (trace->main_consumed == WL_EVALUATION_CONTROL_QUANTUM
+            && trace->native_cycle == NATIVE_CYCLE_COMPLETE
+            && trace->cycle_original_id == original_id
+            && trace->cycle_original_work == original_work) {
+            if (trace->cycle_native_work == WL_EVALUATION_CONTROL_QUANTUM)
+                ++trace->native_cycles;
+            else ++trace->native_entries;
+        }
+        trace->cycle_original_id = original_id;
+        trace->cycle_original_work = original_work;
+        trace->cycle_native_work = trace->main_consumed;
+        trace->native_cycle = NATIVE_CYCLE_FINISH_ISSUE;
+    } else trace->native_cycle = NATIVE_CYCLE_NONE;
     trace->advanced++;
 }
 
@@ -484,12 +528,37 @@ check_foreign_ready(trace_t *trace, const wl_backend_financial_offer_t *offer)
 }
 
 static void
+check_native_cycle_take(trace_t *trace,
+    const wl_session_source_metadata_recipe_t *recipe, int rc)
+{
+    CHECK(rc == EAGAIN && !recipe->result->ready && !recipe->result->scheduled);
+    if (trace->native_cycle == NATIVE_CYCLE_FINISH_TAKE)
+        trace->native_cycle = NATIVE_CYCLE_REPORT_ISSUE;
+    else {
+        CHECK(trace->native_cycle == NATIVE_CYCLE_REPORT_TAKE);
+        trace->native_cycle = NATIVE_CYCLE_COMPLETE;
+    }
+}
+
+static void
 drain(wl_session_t *session)
 {
     int rc = EAGAIN;
     for (unsigned turn = 0; rc == EAGAIN && turn < 20000; turn++) {
         const wl_backend_financial_offer_t *offer =
             session->source_financial_head;
+        const wl_session_source_metadata_recipe_t *cycle_take =
+            current && offer &&
+            offer->result_recipe ? offer->result_recipe : NULL;
+        if (cycle_take && !(cycle_take->role == WL_SESSION_SOURCE_METADATA_MAIN
+            && cycle_take->result->ready &&
+            !cycle_take->result->financial_result
+            && ((current->native_cycle == NATIVE_CYCLE_FINISH_TAKE
+            && cycle_take->result->before_phase ==
+            WL_COLUMNAR_SESSION_FINANCE_CLOSE_FINISH)
+            || (current->native_cycle == NATIVE_CYCLE_REPORT_TAKE
+            && cycle_take->result->before_phase ==
+            WL_COLUMNAR_SESSION_FINANCE_CLOSE_REPORT)))) cycle_take = NULL;
         if (current && current->called && !current->foreign_checked
             && offer && offer->recipe && offer->foreign_result == EBUSY)
             check_foreign_offer(current, offer);
@@ -517,6 +586,7 @@ drain(wl_session_t *session)
         const wl_session_source_metadata_recipe_t *receipt =
             take_stop ? offer->result_recipe : NULL;
         rc = wl_session_step(session);
+        if (cycle_take) check_native_cycle_take(current, cycle_take, rc);
         if (check_replay)
             CHECK(!wl_session_test_source_ready_context_rejections(session,
                 false));
@@ -738,6 +808,8 @@ run(unsigned heads, bool observed, bank_stop_t stop)
     CHECK(trace.armed == (stop != BANK_HEALTHY)
         && trace.refused == trace.armed && trace.reset == trace.armed);
     CHECK(trace.foreign_ready_checked == (stop == BANK_HEALTHY));
+    if (stop == BANK_HEALTHY) CHECK(trace.native_entries &&
+            trace.native_cycles);
     if (trace.armed)
         CHECK(wl_test_completed_step_report_equal(&trace.committed_original,
             &result));
