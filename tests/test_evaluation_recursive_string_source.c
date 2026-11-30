@@ -173,6 +173,8 @@ typedef struct {
     unsigned main_rebegin_checked;
     unsigned main_rebegin_observed;
     bool main_rebegin_final_checked;
+    unsigned completed_rebegin_checked;
+    unsigned completed_rebegin_native;
     native_cycle_t native_cycle;
     unsigned native_cycles, native_entries;
     uint64_t cycle_native_work;
@@ -391,6 +393,29 @@ terminal_advance(wl_col_session_t *session, wl_evaluation_control_t *funding,
     trace->terminal_id = id;
     trace->terminal_identity = wl_evaluation_control_identity(funding);
     trace->terminal_actions++;
+}
+
+static void
+completed_rebegin_native(const wl_col_session_t *session,
+    wl_evaluation_control_t *funding, uint64_t id)
+{
+    trace_t *trace = current;
+    wl_session_test_completed_pin_t pin;
+    wl_columnar_session_test_completed_view_t completed;
+    uint64_t consumed;
+    CHECK(trace && (const wl_session_t *)session == trace->session
+        && funding != trace->original && id
+        && !wl_evaluation_control_active_attempt_id(trace->original)
+        && !wl_session_test_completed_pin_view(trace->session, &pin)
+        && pin.selected && pin.ticket && pin.active_operations == 1
+        && !wl_columnar_session_test_completed_view(session, &completed)
+        && completed.ticket == pin.ticket
+        && completed.operation_identity == pin.operation_identity
+        && completed.original_attempt_id == pin.completed_attempt_id
+        && !completed.main_pending && !completed.ack_prepared
+        && !wl_evaluation_control_test_active_consumed(funding, id, &consumed)
+        && consumed == 128);
+    trace->completed_rebegin_native++;
 }
 
 static void
@@ -924,7 +949,7 @@ drain(wl_session_t *session)
             CHECK(!wl_thread_create(&thread, foreign_step, &foreign)
                 && !wl_thread_join(&thread) && foreign.result == EBUSY);
             wl_evaluation_control_test_source_observation_cancel_at = final ?
-                WL_EVALUATION_CONTROL_TEST_SOURCE_MAIN_REBEGIN_FINAL :
+                WL_EVALUATION_CONTROL_TEST_SOURCE_NATIVE_REBEGIN_FINAL :
                 WL_EVALUATION_CONTROL_TEST_SOURCE_MAIN_REBEGIN_DISPATCH;
             CHECK(wl_session_step(session) == EAGAIN
                 && !wl_evaluation_control_test_source_observation_cancel_at
@@ -948,6 +973,77 @@ drain(wl_session_t *session)
             else current->main_rebegin_checked |= 1u << role;
             printf("main_rebegin %s stop0; Native unchanged\n",
                 final ? "final Source observation" : "dispatch");
+        }
+        if (current && current->stop == BANK_HEALTHY
+            && current->completed_rebegin_checked < 9
+            && wl_session_test_source_completed_rebegin_pending(session)) {
+            wl_session_test_completed_pin_t before, after;
+            wl_evaluation_control_report_t original, original_after, bank;
+            uint64_t main[16], main_after[16];
+            CHECK(!wl_session_test_source_main_rebegin_pending(session)
+                && !wl_evaluation_control_active_attempt_id(current->original)
+                && !wl_evaluation_control_report(current->original, &original)
+                && !wl_session_test_completed_pin_view(session, &before)
+                && before.selected && before.ticket && !before.active_operations
+                && !wl_columnar_session_test_main_view(
+                    (wl_col_session_t *)session, main)
+                && !main[0] && main[5] == WL_COLUMNAR_SESSION_FINANCE_REBEGIN
+                && !wl_session_test_source_pending_report(session, &bank)
+                && bank.consumed == 10 && !bank.result
+                && wl_session_test_source_pending_reset_cancel(session, &bank)
+                == EBUSY
+                && !wl_session_test_source_ready_context_rejections(session,
+                true));
+            foreign_step_t foreign = {.session = session};
+            wl_thread_t thread;
+            CHECK(!wl_session_test_source_completed_rebegin_pin_fault(session,
+                true)
+                && wl_session_step(session) == EINVAL
+                && !wl_thread_create(&thread, foreign_step, &foreign)
+                && !wl_thread_join(&thread) && foreign.result == EBUSY
+                && wl_session_test_source_completed_rebegin_pending(session)
+                && !wl_session_test_source_pending_report(session, &bank)
+                && bank.consumed == 10 && !bank.result
+                && !wl_session_test_source_completed_rebegin_pin_fault(session,
+                false));
+            CHECK(!wl_thread_create(&thread, foreign_step, &foreign)
+                && !wl_thread_join(&thread) && foreign.result == EBUSY);
+            static const unsigned cuts[] = {
+                WL_EVALUATION_CONTROL_TEST_SOURCE_COMPLETED_REBEGIN_DISPATCH,
+                WL_EVALUATION_CONTROL_TEST_SOURCE_READY_VALIDATION_ENVELOPE,
+                WL_EVALUATION_CONTROL_TEST_SOURCE_READY_VALIDATION_STATE,
+                WL_EVALUATION_CONTROL_TEST_SOURCE_READY_VALIDATION_ORIGIN,
+                WL_EVALUATION_CONTROL_TEST_SOURCE_READY_VALIDATION_DISPOSE_FRONTIER,
+                WL_EVALUATION_CONTROL_TEST_SOURCE_READY_VALIDATION_DISPOSE_BOOTSTRAP,
+                WL_EVALUATION_CONTROL_TEST_SOURCE_READY_VALIDATION_DISPOSE_TERMINAL,
+                WL_EVALUATION_CONTROL_TEST_SOURCE_READY_VALIDATION_TERMINAL_OWNER,
+                WL_EVALUATION_CONTROL_TEST_SOURCE_NATIVE_REBEGIN_FINAL
+            };
+            wl_evaluation_control_test_source_observation_cancel_at =
+                cuts[current->completed_rebegin_checked];
+            CHECK(wl_session_step(session) == EAGAIN
+                && !wl_evaluation_control_test_source_observation_cancel_at
+                && !wl_session_test_source_completed_rebegin_pending(session)
+                && !wl_session_test_source_pending_report(session, &bank)
+                && !bank.consumed &&
+                bank.stop_reason == WL_EVALUATION_CONTROL_CANCELLED
+                && !wl_session_test_completed_pin_view(session, &after)
+                && before.ticket == after.ticket && after.selected
+                && before.operation_identity == after.operation_identity
+                && before.completed_attempt_id == after.completed_attempt_id
+                && !after.active_operations
+                && !wl_columnar_session_test_main_view(
+                    (wl_col_session_t *)session, main_after)
+                && !memcmp(main, main_after, sizeof(main))
+                && !wl_evaluation_control_report(current->original,
+                &original_after)
+                && wl_test_completed_step_report_equal(&original,
+                &original_after)
+                && !wl_session_test_source_pending_reset_cancel(session,
+                &bank));
+            printf(
+                "completed_rebegin cut%u stop0; ended Original/pin/Native unchanged\n",
+                current->completed_rebegin_checked++);
         }
         rc = wl_session_step(session);
         if (live_report) {
@@ -1302,6 +1398,8 @@ run(unsigned heads, bool observed, bank_stop_t stop)
     wl_columnar_session_test_main_action_advanced = main_advance;
     wl_columnar_session_test_main_report_finished = main_report;
     wl_columnar_session_test_terminal_advanced = terminal_advance;
+    wl_columnar_session_test_completed_rebegin_native =
+        completed_rebegin_native;
     wl_columnar_session_test_terminal_finance_phase = terminal_finance;
     drain(session);
     wl_session_test_issued_metadata = NULL;
@@ -1312,6 +1410,7 @@ run(unsigned heads, bool observed, bank_stop_t stop)
     wl_columnar_session_test_main_action_advanced = NULL;
     wl_columnar_session_test_main_report_finished = NULL;
     wl_columnar_session_test_terminal_advanced = NULL;
+    wl_columnar_session_test_completed_rebegin_native = NULL;
     wl_columnar_session_test_terminal_finance_phase = NULL;
     current = NULL;
 
@@ -1366,6 +1465,8 @@ run(unsigned heads, bool observed, bank_stop_t stop)
     CHECK(trace.main_rebegin_checked == (stop == BANK_HEALTHY ? 13u : 0u));
     CHECK(trace.main_rebegin_final_checked == (stop == BANK_HEALTHY));
     if (stop == BANK_HEALTHY) CHECK(trace.main_rebegin_observed == 12u);
+    CHECK(trace.completed_rebegin_checked == (stop == BANK_HEALTHY ? 9u : 0u));
+    CHECK(trace.completed_rebegin_native);
     CHECK(trace.parked_issue_checked ==
         (stop == BANK_HEALTHY || stops_in_parked_issue(stop))
         && !trace.parked_issue);

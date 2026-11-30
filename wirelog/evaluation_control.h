@@ -515,6 +515,7 @@ typedef enum {
     WL_EVALUATION_CONTROL_SOURCE_UNPAID_ORIGINAL_DISPATCH,
     WL_EVALUATION_CONTROL_SOURCE_UNPAID_MAIN_DISPATCH,
     WL_EVALUATION_CONTROL_SOURCE_UNPAID_NATIVE_SEAL,
+    WL_EVALUATION_CONTROL_SOURCE_UNPAID_COMPLETED_DISPATCH,
 } wl_evaluation_control_source_unpaid_cut_t;
 int wl_evaluation_control_source_observation_unpaid(
     wl_evaluation_control_source_context_t *, bool finish,
@@ -582,6 +583,7 @@ typedef enum {
     WL_EVALUATION_CONTROL_SOURCE_READY_VALIDATION_DEFER_SLOTS,
     WL_EVALUATION_CONTROL_SOURCE_READY_VALIDATION_COMPLETION_FIRST,
     WL_EVALUATION_CONTROL_SOURCE_READY_VALIDATION_COMPLETION_SECOND,
+    WL_EVALUATION_CONTROL_SOURCE_READY_VALIDATION_TERMINAL_OWNER,
     WL_EVALUATION_CONTROL_SOURCE_READY_VALIDATION_UNLABELED,
 } wl_evaluation_control_source_ready_validation_stage_t;
 typedef int (*wl_evaluation_control_source_ready_validate_fn)(
@@ -613,7 +615,7 @@ int wl_evaluation_control_source_metadata_attach_issued_ready(
     wl_evaluation_control_source_context_t *);
 int wl_evaluation_control_source_metadata_observe_parked_ready(
     wl_evaluation_control_source_bank_t *,
-    wl_evaluation_control_source_context_t *);
+    wl_evaluation_control_source_context_t *, bool at_release);
 int wl_evaluation_control_source_metadata_observe_parked_bind(
     wl_evaluation_control_source_bank_t *,
     wl_evaluation_control_source_context_t *);
@@ -951,7 +953,8 @@ enum {
     WL_EVALUATION_CONTROL_TEST_SOURCE_ORIGINAL_ENTRY_DISPATCH,
     WL_EVALUATION_CONTROL_TEST_SOURCE_MAIN_REBEGIN_DISPATCH,
     WL_EVALUATION_CONTROL_TEST_SOURCE_MAIN_REBEGIN_NATIVE_OPEN,
-    WL_EVALUATION_CONTROL_TEST_SOURCE_MAIN_REBEGIN_FINAL,
+    WL_EVALUATION_CONTROL_TEST_SOURCE_NATIVE_REBEGIN_FINAL,
+    WL_EVALUATION_CONTROL_TEST_SOURCE_COMPLETED_REBEGIN_DISPATCH,
 };
 extern unsigned wl_evaluation_control_test_source_metadata_cancel_at;
 /* Separate producer:1 first0,2 before10,3 after10,4 poll,5 final0. */
@@ -974,6 +977,7 @@ enum {
     WL_EVALUATION_CONTROL_TEST_SOURCE_READY_VALIDATION_DEFER_SLOTS,
     WL_EVALUATION_CONTROL_TEST_SOURCE_READY_VALIDATION_COMPLETION_FIRST,
     WL_EVALUATION_CONTROL_TEST_SOURCE_READY_VALIDATION_COMPLETION_SECOND,
+    WL_EVALUATION_CONTROL_TEST_SOURCE_READY_VALIDATION_TERMINAL_OWNER,
     WL_EVALUATION_CONTROL_TEST_SOURCE_READY_BACKEND_BODY,
     WL_EVALUATION_CONTROL_TEST_SOURCE_READY_FINANCIER_ENTRY,
     WL_EVALUATION_CONTROL_TEST_SOURCE_READY_MAIN_RETURN,
