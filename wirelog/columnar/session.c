@@ -22903,6 +22903,43 @@ wl_columnar_session_metadata_take_observed(
         if (prepared->continue_after_ack && finished && funding->control
             && funding->id && !funding->report_valid)
             prepared->next_issued_phase = funding->phase;
+        if (origin->terminal_phase == WL_COLUMNAR_SESSION_TERMINAL_HANDOFF
+            && !funding->retained && result->before_phase !=
+            WL_COLUMNAR_SESSION_FINANCE_CLOSE_CONSUME) {
+            rc = wl_session_source_ready_proof_cut(r);
+            if (rc) return rc;
+            bool owner_current = owner->backend_active
+                && owner->invocation_accepted && !owner->ack_prepared
+                && origin->terminal_route ==
+                WL_COLUMNAR_SESSION_TERMINAL_COMPLETED
+                && origin->terminal_busy &&
+                !wl_columnar_session_close_live(step)
+                && step->main_action.identity != &step->main_action
+                && !result->financial_result && !result->preparation_protocol
+                && result->outcome.action_called &&
+                !result->outcome.action_result;
+            rc = wl_session_source_ready_proof_cut(r);
+            if (rc) return rc;
+            bool next_phase = (result->before_phase ==
+                WL_COLUMNAR_SESSION_FINANCE_CLOSE_FINISH
+                && funding->phase == WL_COLUMNAR_SESSION_FINANCE_CLOSE_REPORT
+                && funding->control && funding->id && !funding->report_valid)
+                || (result->before_phase ==
+                WL_COLUMNAR_SESSION_FINANCE_CLOSE_REPORT
+                && funding->phase == WL_COLUMNAR_SESSION_FINANCE_CLOSE_DETACH
+                && funding->control && funding->id && funding->report_valid)
+                || (result->before_phase ==
+                WL_COLUMNAR_SESSION_FINANCE_CLOSE_DETACH
+                && funding->phase == WL_COLUMNAR_SESSION_FINANCE_CLOSE_RELEASE
+                && funding->control && funding->id && funding->report_valid)
+                || (result->before_phase ==
+                WL_COLUMNAR_SESSION_FINANCE_CLOSE_RELEASE
+                && funding->phase == WL_COLUMNAR_SESSION_FINANCE_CLOSE_CONSUME
+                && !funding->control && !funding->id && funding->report_valid);
+            prepared->continue_after_ack = owner_current && next_phase;
+            if (prepared->continue_after_ack)
+                prepared->next_issued_phase = funding->phase;
+        }
     } else if (r == &funding->recipe
         && wl_columnar_session_main_selected(step)) {
         const wl_columnar_session_main_action_t *main = &step->main_action;

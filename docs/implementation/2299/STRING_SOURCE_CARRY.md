@@ -1372,3 +1372,46 @@ Both generated four aligned i64 sequentially consistent RMWs.
 The probe compiles the intrinsic expressions, with their declarations
 and equivalent control fields, independently of the repository build.
 The hosted Windows compiler and test workflow is a separate check.
+
+### Nonretained HANDOFF predecessors before final CONSUME
+
+The completed HANDOFF path applies FINISH to REPORT, REPORT to DETACH,
+DETACH to RELEASE, and RELEASE to CONSUME on the same funding recipe.
+The old paid TAKE discarded its observation at HANDOFF. A disjoint source
+subset after its final post-ACK zero and through the later same-call completed
+validation performs at least 286. This includes 88 for the zero, runner,
+settlement and unlock, plus 198 for the separate CLEANUP validation. The
+lower applies to the reached CLEANUP path with acknowledgement still pending.
+
+The successful nonretained receipt now keeps that actual ten-work observation
+through the mandatory future-offer publication. Exact before/after phase pairs,
+completed owner, actor, current invocation, outcome and report ownership remain
+required. RELEASE clears the funding pointer and ID before its CONSUME
+successor, which validates both cleared fields.
+The existing next-issued phase and parked ISSUE header/actor/phase checks
+transport a real zero-paid successor. No Native grant or price changes.
+The final CONSUME receipt and its terminal acknowledgement are separate.
+
+| Selected successful interval | Conservative expanded upper |
+| --- | ---: |
+| Existing completed eligibility cut to HANDOFF eligibility cut | **255** |
+| HANDOFF eligibility to common-owner proof cut | **146** |
+| Common-owner proof cut through exact phase selection to pre-ACK | **144** |
+| Financier return to mandatory defer entry | **252** |
+| Defer entry through pure receiver, slot proof and exit | **217 / 147 / 102** |
+| Pure defer exit through future offer to terminal return | **249** |
+
+The first bound includes the existing completed predicate and the explicit
+CONSUME exclusion. The latter defer intervals cover the read-only receiver
+and offer publication. The parked ISSUE OPEN, release, attach and CLAIM
+proofs apply to the same exact recipe and actor. The table covers these
+successful local intervals in the Linux build.
+
+All four healthy STRING fixtures sample all four actual phase pairs. They
+alternate cancellation at real parked OPEN and public release, preserve the
+old paid report at ten, then attach and settle the actual successor at zero.
+The completion pin, ended Original and pending next recipe survive. Foreign
+and copied contexts refuse. Retry applies the next action once and the existing
+final rows/events and consume checks remain in force. The earlier before-OPEN
+CONSUME regression now targets the actual parked successor OPEN and retains
+its zero-consumed refusal/reset checks.
