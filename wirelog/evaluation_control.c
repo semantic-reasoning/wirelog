@@ -2985,6 +2985,22 @@ wl_evaluation_control_source_metadata_continue_mode(
             }
             if (rc) break;
         }
+        if (split_preparation && group == 2) {
+            rc = wl_evaluation_control_source_metadata_prepare_locked(lane,
+                    prepare, recipe,
+                    WL_EVALUATION_CONTROL_SOURCE_METADATA_ACTION_PACKET,
+                    prepared);
+            if (rc) {
+                prepared->preparation_protocol = rc;
+                break;
+            }
+#ifdef WL_SESSION_TEST_HOOKS
+            wl_evaluation_control_source_metadata_test_cancel(lane,
+                WL_EVALUATION_CONTROL_TEST_SOURCE_AFTER_ISSUED_ACTION_SELECTION);
+#endif
+            rc = wl_evaluation_control_source_observation_zero_locked(lane);
+            if (rc) break;
+        }
         prepared->preparation_protocol =
             wl_evaluation_control_source_metadata_prepare_locked(lane, prepare,
                 recipe, group, prepared);
