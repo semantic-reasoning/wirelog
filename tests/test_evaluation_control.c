@@ -824,6 +824,23 @@ private_financier_rebegin(void)
     CHECK(!wl_evaluation_control_report(c, &report)
         && report.attempt_id == exact.attempt_id && report.limit == 128
         && report.consumed == 128 && !report.result);
+    wl_evaluation_control_test_source_observation_cancel_at =
+        WL_EVALUATION_CONTROL_TEST_SOURCE_MAIN_REBEGIN_NATIVE_OPEN;
+    next = wl_evaluation_control_private_financier_rebegin_observed(c, &owner,
+            born.identity, exact.attempt_id, 128);
+    CHECK(!next.protocol && next.attempt_id == exact.attempt_id + 1
+        && !wl_evaluation_control_test_source_observation_cancel_at);
+    CHECK(!wl_evaluation_control_report(c, &report)
+        && report.attempt_id == exact.attempt_id && report.consumed == 128
+        && !report.result);
+    CHECK(wl_evaluation_control_charge_attempt(c, next.attempt_id, 1)
+        == WL_EVALUATION_CONTROL_CANCELLED);
+    CHECK(wl_evaluation_control_finish(c, &owner, 0, 0)
+        == WL_EVALUATION_CONTROL_CANCELLED);
+    CHECK(!wl_evaluation_control_report(c, &report)
+        && report.attempt_id == next.attempt_id && !report.consumed
+        && report.stop_reason == WL_EVALUATION_CONTROL_CANCELLED);
+    CHECK(!wl_evaluation_control_reset(c));
     CHECK(!wl_evaluation_control_test_seed_attempt_id(c, &owner,
         UINT64_MAX - 1));
     CHECK(!wl_evaluation_control_begin(c, &owner)

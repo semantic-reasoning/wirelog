@@ -268,6 +268,14 @@ wl_session_source_step_checkpoint(wl_session_t *);
 int wl_session_source_ready_progress(wl_session_t *);
 int wl_session_source_original_entry(wl_session_t *, const void *root,
     bool finish);
+void wl_session_source_main_rebegin_arm(wl_session_t *, const void *root);
+void wl_session_source_main_rebegin_consumed(wl_session_t *, const void *root);
+int wl_session_source_main_rebegin(wl_session_t *, const void *root,
+    bool finish, bool *selected);
+wl_evaluation_control_attempt_begin_result_t
+wl_session_source_main_rebegin_native(wl_session_t *, const void *root,
+    wl_evaluation_control_t *, uint64_t allocation_identity,
+    uint64_t completed_id, uint64_t positive_limit);
 int wl_session_source_ready_backend_progress(wl_session_t *,
     wl_evaluation_control_source_ready_cut_t);
 int wl_session_source_ready_validate(const wl_session_t *,
@@ -539,6 +547,7 @@ extern void (*wl_session_test_before_destroy_seal)(wl_session_t *);
 extern void (*wl_session_test_after_destroy_seal)(wl_session_t *);
 int wl_session_test_source_unstarted_reset_cancel(wl_session_t *,
     wl_evaluation_control_report_t *);
+bool wl_session_test_source_main_rebegin_pending(wl_session_t *);
 int wl_session_test_source_parked_close_reset_cancel(wl_session_t *,
     wl_evaluation_control_report_t *);
 #endif

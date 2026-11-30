@@ -1006,3 +1006,70 @@ assigned Source coupon in this interval. An inherited Source promise at most
 256 is therefore discharged by mark-sorted on this successful path. The
 incoming condition and the later scalar-head STATUS financier still require
 their own carry proof.
+
+### Live scalar REPORT with an inert retirement journal
+
+The four healthy fixture traces reach scalar roles two and three at actual
+REPORT TAKE with an INERT retirement-journal description and no saved journal
+report. The report-capture function is not called in these observed runs.
+This is a branch witness, not a claim that all scalar journals are inert.
+
+The live MAIN continuation also admits that exact successful retained
+REPORT-to-OBSERVED receipt when its journal remains INERT and report-invalid.
+The dispatcher evaluates the existing capture condition. A CONSUMED journal
+follows its usual capture path.
+DIFF and MERGE_ACK remain outside it. The mandatory scalar transition clears
+the saved funding-report validity and publishes MAIN READY / finance REBEGIN
+before the live MAIN return observation, without accepting a new work coupon.
+
+The new cancellation fixture observes the actual MAIN-return cut after REPORT,
+keeps the old receipt consumed, checks that no future REPORT offer was minted,
+and verifies the same active Original generation and consumption. Its report is
+an actual cancelled ten-work Source report. After reset, a later actual Native
+advance must occur in that same Original generation and the full run still
+consumes once.
+
+The delivered REPORT closes the ten-work attempt and opens a zero-paid
+successor for the same root and actor. The first resumed STEP consumes the
+saved MAIN result and clears its READY journal. Admission transfers the same
+active zero-paid Source observation back to its stable slot for the following
+STEP. The charged total stays at zero and the preceding ten-work report
+remains readable until the observation settles.
+
+On the subsequent STEP, the Source observation covers the existing MAIN
+root, finance, Original, and scalar proofs. That path settles Source under
+BANK, releases BANK, and performs a real zero observation under the newly
+active Native generation's lock. The Native owner, allocation and predecessor
+generation are checked on rebegin. The existing proof and first Native payment
+still determine the action outcome.
+
+The healthy fixtures exercise both scalar roles and check cancellation at
+dispatch before consuming the saved MAIN result and after consuming it. They
+also cancel at the final actual Source observation after staging the report
+fields. That refusal returns EAGAIN to the live transaction before Native
+begins, so the retry completes without a semantic failure being saved.
+They verify the settled zero-work Source report, unchanged Native and active
+Original state, and foreign/copy/cross-BANK rejection. The same fixtures
+must also reach observed Native rebegin for both roles. Native traces of the
+two roles recorded the first actual positive awards of 256 and 1, respectively,
+with the Original generation and its consumed work preserved at rebegin.
+Those payment amounts are separate from the performed-work interval counts.
+
+| Selected successful interval | Expanded upper |
+| --- | ---: |
+| Financier return → before outer ACK → after outer ACK | **246 / 208** |
+| After outer ACK → READY publication → before arming rebegin | **243 / 237** |
+| Before arming rebegin → MAIN return | **232** |
+| Before admission → pre-finish observation | **251** |
+| Saved result repark → public release → next attach | **206 / 256** |
+| Final Source observation → actual Native zero | **233** |
+| Actual Native zero → first execution observation | **245** |
+
+The Source-to-Native interval includes the actual Source report suffix, BANK
+unlock, and the full Native owner, completed report, active generation,
+reference and overflow checks through the newly active cancellation
+observation. The next interval includes publishing the actual returned
+generation to MAIN before executing its action. The repark intervals use the
+same active Source observation with zero paid work. These counts cover the
+listed selected edges. Other scalar action phases, wider refusal paths and
+the remaining incoming carry checks are separate obligations.
