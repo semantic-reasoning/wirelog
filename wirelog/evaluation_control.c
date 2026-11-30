@@ -3698,10 +3698,11 @@ wl_evaluation_control_source_metadata_lock_parked_ready(
     wl_evaluation_control_source_context_t *parked,
     wl_evaluation_control_source_lane_state_t **out)
 {
-    /* The caller holds the owning admission. The marker was installed
-     * under BANK only for its initialized, live standby context. */
-    if (parked->thread_cookie != &wl_evaluation_control_source_thread_cookie)
-        return EBUSY;
+    /* Admission owns the standby. A successful BIND role uses the
+     * owning BANK as its cookie because the next role may change threads.
+     * Only the exact linked context can observe or transfer the standby. */
+    if (parked->thread_cookie != &wl_evaluation_control_source_thread_cookie
+        && parked->thread_cookie != bank) return EBUSY;
     int rc = wl_evaluation_control_source_bank_lock(bank);
     if (rc) return rc;
     wl_evaluation_control_source_lane_state_t *lane =
@@ -3728,6 +3729,21 @@ wl_evaluation_control_source_metadata_observe_parked_ready(
     wl_evaluation_control_source_observation_test_cancel(lane,
         WL_EVALUATION_CONTROL_TEST_SOURCE_READY_PARKED_RELEASE);
 #endif
+    rc = wl_evaluation_control_source_observation_zero_locked(lane);
+    wl_evaluation_control_source_bank_unlock(bank);
+    return rc;
+}
+
+int
+wl_evaluation_control_source_metadata_observe_parked_bind(
+    wl_evaluation_control_source_bank_t *bank,
+    wl_evaluation_control_source_context_t *parked)
+{
+    if (parked->thread_cookie != bank) return EINVAL;
+    wl_evaluation_control_source_lane_state_t *lane;
+    int rc = wl_evaluation_control_source_metadata_lock_parked_ready(bank,
+            parked, &lane);
+    if (rc) return rc;
     rc = wl_evaluation_control_source_observation_zero_locked(lane);
     wl_evaluation_control_source_bank_unlock(bank);
     return rc;
@@ -3868,9 +3884,11 @@ wl_evaluation_control_source_metadata_bind_continue_mode(
     wl_evaluation_control_source_metadata_bind_role_fn prepare_role, void *root,
     wl_evaluation_control_source_metadata_bind_outcome_t *out, bool retained,
     bool bounded,
-    wl_evaluation_control_source_retained_output_t *retained_out)
+    wl_evaluation_control_source_retained_output_t *retained_out,
+    wl_evaluation_control_source_context_t *parked)
 {
-    if (!context || context->identity != context || !context->bank
+    if ((parked && parked->identity)
+        || !context || context->identity != context || !context->bank
         || context->lane !=
         WL_EVALUATION_CONTROL_SOURCE_OPERATION) return EINVAL;
     if (context->thread_cookie != &wl_evaluation_control_source_thread_cookie)
@@ -3995,6 +4013,10 @@ settle:;
         lane);
     if (out) out->settled = true;
     lane->context = NULL; context->identity = NULL;
+    if (parked && !rc && !finished && out->role_called) {
+        wl_evaluation_control_source_metadata_park_locked(bank, lane, parked);
+        parked->thread_cookie = bank;
+    }
     if (retained) {
         lane->retained_state = WL_EVALUATION_CONTROL_SOURCE_FINISH_PENDING;
         lane->running = true;
@@ -4018,7 +4040,7 @@ wl_evaluation_control_source_metadata_bind_continue_issued(
     wl_evaluation_control_source_metadata_bind_outcome_t *out)
 {
     return wl_evaluation_control_source_metadata_bind_continue_mode(context,
-               prepare, bind, NULL, root, out, false, false, NULL);
+               prepare, bind, NULL, root, out, false, false, NULL, NULL);
 }
 
 int
@@ -4026,10 +4048,12 @@ wl_evaluation_control_source_metadata_bind_continue_issued_bound(
     wl_evaluation_control_source_context_t *context,
     wl_evaluation_control_source_metadata_bind_prepare_fn prepare,
     wl_evaluation_control_source_metadata_bind_role_fn prepare_role, void *root,
-    wl_evaluation_control_source_metadata_bind_outcome_t *out)
+    wl_evaluation_control_source_metadata_bind_outcome_t *out,
+    wl_evaluation_control_source_context_t *parked)
 {
     return wl_evaluation_control_source_metadata_bind_continue_mode(context,
-               prepare, NULL, prepare_role, root, out, false, true, NULL);
+               prepare, NULL, prepare_role, root, out, false, true, NULL,
+               parked);
 }
 
 int
@@ -4041,7 +4065,7 @@ wl_evaluation_control_source_metadata_bind_continue_retained_owned(
     wl_evaluation_control_source_retained_output_t *out)
 {
     return wl_evaluation_control_source_metadata_bind_continue_mode(context,
-               prepare, bind, NULL, root, outcome, true, false, out);
+               prepare, bind, NULL, root, outcome, true, false, out, NULL);
 }
 
 /* Bootstrap recipes before any private financier/resource birth. Cursor

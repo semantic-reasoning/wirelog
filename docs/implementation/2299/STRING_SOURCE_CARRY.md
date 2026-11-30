@@ -813,6 +813,52 @@ READY payment made only by successful adoption. The terminals and
 transition-to-public-return paths that do not select this parked form
 need their own proof.
 
+### BIND role through public return
+
+The completed ordinary role-0 report to the next opening on the same
+BIND root previously had a performed lower bound of **284**. The four
+STRING configurations paired the successful report of 10, the actual
+cursor advance to 1 and the next opening of the same BANK.
+
+After publishing a successful ordinary role, Core now seals that real
+report and opens the next zero-paid BIND phase at the stable admission
+address. Session releases its inner admission lock before Columnar
+receives the binding outcome. The sole active operation still reserves
+the context. The bound route observes the parked generation through
+the result return and public admission release. The next STEP attaches
+it before rechecking the published root and invoking the same binder.
+The owning BANK is the cookie for that BIND standby, so a different
+thread may continue the existing root, even after the previous thread
+leaves. READY and issued REPORT retain their thread cookies.
+
+The parked report remains readable at 10. Stops at parked OPEN or
+public admission release settle the successor at 0 on attachment,
+leaving the already advanced cursor and root available for retry.
+The four configurations check thread transfer, copy and cross-BANK
+rejection, reset and destroy refusal, cancellation and completion.
+Roles 0 through 3 can open the next BIND phase after successful
+publication. The cursor-4 validation selects completion with no role
+payment and no new BIND standby.
+
+| Selected successful interval | Expanded upper |
+| --- | ---: |
+| Authenticated root RMW → before admission lock RMW | **233** |
+| Before admission lock RMW → admission-held RMW | **203** |
+| Admission-held RMW → first Core BIND RMW | **181** |
+| Role report final RMW → next BIND parked OPEN RMW | **108** |
+| Parked OPEN RMW → binding outcome observation | **216** |
+| Binding outcome observation → backend return observation | **240** |
+| Backend return observation → public admission release RMW | **187** |
+| Public admission release RMW → attach RMW, including a changed thread | **250** |
+| Attach RMW → BIND-kind RMW | **218** |
+| BIND-kind RMW → initialized BIND scope's first RMW | **225** |
+
+These counts use the expanded production C rules above. The
+result-return interval includes the paid role's actual cursor journal.
+The attach interval includes the additional owning-BANK cookie
+comparison before its real zero. The completion return after cursor 4
+and the carry through the subsequent Original remain separate.
+
 The ordinary issued admission sets pending and sole active operation
 before OPEN. Both public destroy APIs check that state under admission
 before setting closing. Neither can set it during this scope. The typed
