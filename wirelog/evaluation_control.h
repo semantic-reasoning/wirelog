@@ -531,12 +531,14 @@ typedef enum {
     WL_EVALUATION_CONTROL_SOURCE_READY_COMPLETION_COMPARE,
     WL_EVALUATION_CONTROL_SOURCE_READY_COMPLETION_PENDING,
     WL_EVALUATION_CONTROL_SOURCE_READY_COMPLETION_PIN,
-    WL_EVALUATION_CONTROL_SOURCE_READY_COMPLETION_RELEASE,
     WL_EVALUATION_CONTROL_SOURCE_READY_BEFORE_TAKE
 } wl_evaluation_control_source_ready_cut_t;
 int wl_evaluation_control_source_observation_ready_cut(
     wl_evaluation_control_source_context_t *,
     wl_evaluation_control_source_ready_cut_t);
+/* Finish the exact adopted READY generation and preserve its actual report. */
+int wl_evaluation_control_source_observation_ready_finish(
+    wl_evaluation_control_source_context_t *);
 typedef int (*wl_evaluation_control_source_ready_proof_fn)(void *);
 typedef bool (*wl_evaluation_control_source_ready_deliver_fn)(void *);
 /* Deliver commits the receipt under BANK and may request the same live

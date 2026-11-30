@@ -3133,13 +3133,42 @@ wl_evaluation_control_source_observation_ready_cut(
             WL_EVALUATION_CONTROL_TEST_SOURCE_READY_COMPLETION_PENDING :
             cut == WL_EVALUATION_CONTROL_SOURCE_READY_COMPLETION_PIN ?
             WL_EVALUATION_CONTROL_TEST_SOURCE_READY_COMPLETION_PIN :
-            cut == WL_EVALUATION_CONTROL_SOURCE_READY_COMPLETION_RELEASE ?
-            WL_EVALUATION_CONTROL_TEST_SOURCE_READY_COMPLETION_RELEASE :
             cut == WL_EVALUATION_CONTROL_SOURCE_READY_PROGRESS ? 6 : 4);
 #endif
     rc = wl_evaluation_control_source_observation_zero_locked(lane);
     if (rc)
         wl_evaluation_control_source_observation_settle_locked(lane, context);
+    wl_evaluation_control_source_bank_unlock(bank);
+    return rc;
+}
+
+int
+wl_evaluation_control_source_observation_ready_finish(
+    wl_evaluation_control_source_context_t *context)
+{
+    if (!context || context->identity != context || !context->bank
+        || context->lane != WL_EVALUATION_CONTROL_SOURCE_OPERATION
+        || context->thread_cookie !=
+        &wl_evaluation_control_source_thread_cookie)
+        return EINVAL;
+    wl_evaluation_control_source_bank_t *bank = context->bank;
+    int rc = wl_evaluation_control_source_bank_lock(bank);
+    if (rc) return rc;
+    wl_evaluation_control_source_lane_state_t *lane =
+        &bank->lanes[WL_EVALUATION_CONTROL_SOURCE_OPERATION];
+    /* As for READY progress, successful adoption proved the fixed running
+     * state for this linked context and quiescent lane. */
+    if (bank->closing || lane->context != context || lane->callback_active
+        || lane->observation !=
+        WL_EVALUATION_CONTROL_SOURCE_OBSERVATION_ADOPTED) {
+        wl_evaluation_control_source_bank_unlock(bank); return EINVAL;
+    }
+#ifdef WL_SESSION_TEST_HOOKS
+    wl_evaluation_control_source_observation_test_cancel(lane,
+        WL_EVALUATION_CONTROL_TEST_SOURCE_READY_COMPLETION_RELEASE);
+#endif
+    rc = wl_evaluation_control_source_observation_zero_locked(lane);
+    wl_evaluation_control_source_observation_settle_locked(lane, context);
     wl_evaluation_control_source_bank_unlock(bank);
     return rc;
 }
