@@ -3419,6 +3419,7 @@ wl_evaluation_control_source_metadata_bind_continue_mode(
     wl_evaluation_control_source_metadata_bind_prepare_fn prepare,
     wl_evaluation_control_source_metadata_bind_fn bind, void *root,
     wl_evaluation_control_source_metadata_bind_outcome_t *out, bool retained,
+    bool bounded,
     wl_evaluation_control_source_retained_output_t *retained_out)
 {
     if (!context || context->identity != context || !context->bank
@@ -3439,6 +3440,8 @@ wl_evaluation_control_source_metadata_bind_continue_mode(
         !wl_evaluation_control_source_retained_metadata_valid(bank, lane))) {
         wl_evaluation_control_source_bank_unlock(bank); return EBUSY;
     }
+    if (bounded) (void)wl_evaluation_control_source_observation_zero_locked(
+            lane);
     int protocol = 0;
     if (out) {
         out->cursor = NULL; out->before_cursor = 0; out->after_cursor = 0;
@@ -3463,14 +3466,18 @@ wl_evaluation_control_source_metadata_bind_continue_mode(
 #ifdef WL_SESSION_TEST_HOOKS
         wl_evaluation_control_source_metadata_test_cancel(lane, group + 2);
 #endif
-        rc = wl_evaluation_control_source_bank_charge(lane, 0);
+        rc = wl_evaluation_control_source_metadata_charge_locked(lane, 0,
+                !bounded);
     }
     if (!rc && (!out->cursor || out->before_cursor > 4
         || *out->cursor != out->before_cursor)) {
         protocol = EINVAL; rc = EINVAL;
     }
     if (!rc && out->before_cursor < 4) {
-        rc = wl_evaluation_control_source_bank_charge(lane, 10);
+        rc = wl_evaluation_control_source_metadata_charge_locked(lane, 10,
+                !bounded);
+        if (bounded && !rc)
+            rc = wl_evaluation_control_source_observation_zero_locked(lane);
         if (!rc) {
             lane->callback_active = true;
             wl_evaluation_control_locked_metadata_action = true;
@@ -3489,7 +3496,8 @@ wl_evaluation_control_source_metadata_bind_continue_mode(
 #ifdef WL_SESSION_TEST_HOOKS
             wl_evaluation_control_source_metadata_test_cancel(lane, 4);
 #endif
-            if (!rc) rc = wl_evaluation_control_source_bank_charge(lane, 0);
+            if (!rc) rc = wl_evaluation_control_source_metadata_charge_locked(
+                    lane, 0, !bounded);
         }
     } else if (!rc) {
         out->after_cursor = out->before_cursor;
@@ -3524,7 +3532,18 @@ wl_evaluation_control_source_metadata_bind_continue_issued(
     wl_evaluation_control_source_metadata_bind_outcome_t *out)
 {
     return wl_evaluation_control_source_metadata_bind_continue_mode(context,
-               prepare, bind, root, out, false, NULL);
+               prepare, bind, root, out, false, false, NULL);
+}
+
+int
+wl_evaluation_control_source_metadata_bind_continue_issued_bound(
+    wl_evaluation_control_source_context_t *context,
+    wl_evaluation_control_source_metadata_bind_prepare_fn prepare,
+    wl_evaluation_control_source_metadata_bind_fn bind, void *root,
+    wl_evaluation_control_source_metadata_bind_outcome_t *out)
+{
+    return wl_evaluation_control_source_metadata_bind_continue_mode(context,
+               prepare, bind, root, out, false, true, NULL);
 }
 
 int
@@ -3536,7 +3555,7 @@ wl_evaluation_control_source_metadata_bind_continue_retained_owned(
     wl_evaluation_control_source_retained_output_t *out)
 {
     return wl_evaluation_control_source_metadata_bind_continue_mode(context,
-               prepare, bind, root, outcome, true, out);
+               prepare, bind, root, outcome, true, false, out);
 }
 
 /* Bootstrap recipes before any private financier/resource birth. Cursor

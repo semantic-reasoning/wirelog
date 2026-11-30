@@ -558,6 +558,18 @@ wl_session_source_metadata_immediate_recipe(wl_session_t *session,
     return out;
 }
 
+void
+wl_session_source_metadata_bind_checkpoint(wl_session_t *session,
+    const void *root)
+{
+    wl_session_source_scope_t *scope = wl_session_source_scope;
+    if (scope && scope->session == session
+        && scope->metadata_mode == WL_SESSION_SOURCE_METADATA_ISSUED_BIND
+        && scope->issued_bound && scope->metadata_bind_root == root
+        && wl_evaluation_control_source_metadata_observe_issued(
+            &scope->issued_context)) wl_session_gate_fatal();
+}
+
 int
 wl_session_source_metadata_bind_issued(wl_session_t *session, void *root,
     wl_evaluation_control_source_metadata_bind_prepare_fn prepare,
@@ -578,7 +590,10 @@ wl_session_source_metadata_bind_issued(wl_session_t *session, void *root,
             &scope->issued_context, prepare, bind, root, out,
             &scope->retained_output);
         if (!rc) rc = scope->retained_output.financial_result;
-    } else rc = wl_evaluation_control_source_metadata_bind_continue_issued(
+    } else if (scope->issued_bound)
+        rc = wl_evaluation_control_source_metadata_bind_continue_issued_bound(
+            &scope->issued_context, prepare, bind, root, out);
+    else rc = wl_evaluation_control_source_metadata_bind_continue_issued(
             &scope->issued_context, prepare, bind, root, out);
     if (!out || !out->settled || scope->issued_context.identity)
         wl_session_gate_fatal();
@@ -2431,6 +2446,10 @@ begin_bind:
             if (wl_mutex_unlock(&admission->mutex)) wl_session_gate_fatal();
             return result;
         }
+        bool bounded_bind = offer && offer->ordinary_bind_root == pending.root;
+        if (bounded_bind
+            && wl_evaluation_control_source_metadata_observe_issued(
+                &scope->issued_context)) wl_session_gate_fatal();
         wl_session_source_scope_initialize(scope, session, admission,
             WL_EVALUATION_CONTROL_SOURCE_OPERATION, true);
         scope->metadata_mode = retained_bind ?
@@ -2439,6 +2458,10 @@ begin_bind:
         scope->retained_protocol_only = false;
         scope->issued_pending_result = EAGAIN;
         scope->metadata_bind_root = pending.root;
+        scope->issued_bound = bounded_bind;
+        if (bounded_bind
+            && wl_evaluation_control_source_metadata_observe_issued(
+                &scope->issued_context)) wl_session_gate_fatal();
         wl_session_source_scope = scope;
         wl_session_checked_unlock(admission);
         return 0;
@@ -2986,6 +3009,9 @@ static int
 wl_session_source_step_metadata_execute_bind(wl_session_source_scope_t *scope)
 {
     if (scope->observation_open) wl_session_gate_fatal();
+    if (scope->issued_bound
+        && wl_evaluation_control_source_metadata_observe_issued(
+            &scope->issued_context)) wl_session_gate_fatal();
     int rc = scope->session->backend->session_controlled_metadata_bind_continue(
         scope->session, scope->metadata_bind_root);
     if (scope->issued_context.identity) {

@@ -756,8 +756,14 @@ issued_bind_one(void *root, unsigned cursor)
 
 static void
 issued_bind_cases(wl_evaluation_control_source_bank_t *bank,
-    wl_evaluation_control_t *original)
+    wl_evaluation_control_t *original, bool bounded)
 {
+    int (*continue_bind)(wl_evaluation_control_source_context_t *,
+        wl_evaluation_control_source_metadata_bind_prepare_fn,
+        wl_evaluation_control_source_metadata_bind_fn, void *,
+        wl_evaluation_control_source_metadata_bind_outcome_t *) = bounded ?
+        wl_evaluation_control_source_metadata_bind_continue_issued_bound :
+        wl_evaluation_control_source_metadata_bind_continue_issued;
     wl_evaluation_control_report_t before, after;
     CHECK(!wl_evaluation_control_report(original, &before));
     for (unsigned cursor = 0; cursor <= 4; ++cursor) {
@@ -779,18 +785,18 @@ issued_bind_cases(wl_evaluation_control_source_bank_t *bank,
                 wl_evaluation_control_source_metadata_bind_outcome_t out = {0};
                 wl_evaluation_control_source_context_t copy = context;
                 CHECK(
-                    wl_evaluation_control_source_metadata_bind_continue_issued(
+                    continue_bind(
                         &copy, issued_bind_prepare, issued_bind_one, &p, &out)
                     == EINVAL && !p.groups && !out.settled);
                 copy.identity = &copy;
                 CHECK(
-                    wl_evaluation_control_source_metadata_bind_continue_issued(
+                    continue_bind(
                         &copy, issued_bind_prepare, issued_bind_one, &p, &out)
                     == EBUSY && !p.groups && !out.settled);
                 if (stop > 1)
                     wl_evaluation_control_test_source_metadata_cancel_at = stop;
                 int rc =
-                    wl_evaluation_control_source_metadata_bind_continue_issued(
+                    continue_bind(
                     &context, issued_bind_prepare, issued_bind_one, &p, &out);
                 CHECK(rc == (cancelled ? WL_EVALUATION_CONTROL_CANCELLED : 0)
                     && !context.identity && out.settled
@@ -819,7 +825,7 @@ issued_bind_cases(wl_evaluation_control_source_bank_t *bank,
         wl_evaluation_control_source_metadata_bind_outcome_t out;
         CHECK(!wl_evaluation_control_source_metadata_enter_issued(bank,
             &context));
-        CHECK(wl_evaluation_control_source_metadata_bind_continue_issued(
+        CHECK(continue_bind(
                 &context, fault == 3 ? NULL : issued_bind_prepare,
                 fault == 4 ? NULL : issued_bind_one, fault == 5 ? NULL : &p,
                 fault == 0 ? NULL : &out) == EINVAL && !context.identity
@@ -2841,7 +2847,8 @@ main(int argc, char **argv)
     financial_packets(original);
     sealed_issued_metadata(bank, original, false);
     sealed_issued_metadata(bank, original, true);
-    issued_bind_cases(bank, original);
+    issued_bind_cases(bank, original, false);
+    issued_bind_cases(bank, original, true);
     fixed_observation(bank, original);
     scoped_observation(bank, original);
     lexical_lifetime(bank, original);

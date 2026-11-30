@@ -258,6 +258,24 @@ result, phase and busy addresses (38), preparation and phase checks (9),
 record store (6) and return (2). The binding RMW accepts no work.
 Outstanding carry passes through it subject to performed work.
 
+### Ordinary BIND after OPEN
+
+The selected published binder observes the same live BANK before and
+after initializing its scope and before dispatching the backend. The
+backend observes again after authenticating the actual bind root and busy
+slot. The Core binder uses the same sealed controller for its real
+preparation observations, payment 10 and settlement.
+
+| Successful interval | Expanded upper |
+| --- | ---: |
+| OPEN RMW → admission RMW | **194** |
+| Admission RMW → initialized scope RMW | **239** |
+| Initialized scope RMW → executor RMW | **213** |
+
+The backend dispatch, cursor validation, role publication and return
+require separate counts. In particular, cursor four checks binding
+completion and issues no role payment.
+
 ### Ready receipt observation
 
 The canonical result publisher identifies a successful called MAIN
