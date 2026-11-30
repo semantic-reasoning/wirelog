@@ -97,7 +97,7 @@ typedef struct {
     uint64_t terminal_id, terminal_identity;
     unsigned terminal_actions, terminal_reports, reserve_reports;
     bank_stop_t stop;
-    bool armed, refused, reset, foreign_checked;
+    bool armed, refused, reset, foreign_checked, foreign_ready_checked;
     unsigned consume_actions;
     uint64_t cancelled_work;
     wl_evaluation_control_report_t cancelled_bank, committed_original;
@@ -436,6 +436,26 @@ arm_take_stop(trace_t *trace, const wl_backend_financial_offer_t *offer)
 }
 
 static void
+check_foreign_ready(trace_t *trace, const wl_backend_financial_offer_t *offer)
+{
+    const wl_session_source_metadata_recipe_t *recipe = offer->result_recipe;
+    CHECK(!offer->recipe && !offer->ordinary_bind_root && recipe->result->ready
+        && !recipe->result->scheduled && !recipe->result->financial_result);
+    wl_evaluation_control_report_t before, after;
+    CHECK(!wl_session_test_source_pending_report(trace->session, &before));
+    foreign_step_t call = {.session = trace->session};
+    wl_thread_t thread;
+    CHECK(!wl_thread_create(&thread, foreign_step, &call)
+        && !wl_thread_join(&thread));
+    CHECK(call.result == EBUSY && trace->session->source_financial_head == offer
+        && offer->result_recipe == recipe && recipe->result->ready
+        && !recipe->result->scheduled && !recipe->result->financial_result
+        && !wl_session_test_source_pending_report(trace->session, &after)
+        && wl_test_completed_step_report_equal(&before, &after));
+    trace->foreign_ready_checked = true;
+}
+
+static void
 drain(wl_session_t *session)
 {
     int rc = EAGAIN;
@@ -445,6 +465,11 @@ drain(wl_session_t *session)
         if (current && current->called && !current->foreign_checked
             && offer && offer->recipe && offer->foreign_result == EBUSY)
             check_foreign_offer(current, offer);
+        if (current && current->stop == BANK_HEALTHY
+            && !current->foreign_ready_checked && offer && offer->result_recipe
+            && offer->result_recipe->result->before_phase ==
+            WL_COLUMNAR_SESSION_FINANCE_CLOSE_CONSUME)
+            check_foreign_ready(current, offer);
         bool take_stop = arm_take_stop(current, offer);
         const wl_session_source_metadata_recipe_t *receipt =
             take_stop ? offer->result_recipe : NULL;
@@ -665,6 +690,7 @@ run(unsigned heads, bool observed, bank_stop_t stop)
         && !trace.terminal_id);
     CHECK(trace.armed == (stop != BANK_HEALTHY)
         && trace.refused == trace.armed && trace.reset == trace.armed);
+    CHECK(trace.foreign_ready_checked == (stop == BANK_HEALTHY));
     if (trace.armed)
         CHECK(wl_test_completed_step_report_equal(&trace.committed_original,
             &result));
