@@ -325,7 +325,13 @@ typedef struct {
 typedef int (*wl_evaluation_control_source_metadata_prepare_fn)(
     const void *, unsigned,
     wl_evaluation_control_source_metadata_preparation_t *);
-enum { WL_EVALUATION_CONTROL_SOURCE_METADATA_BINDING_PACKET = 3 };
+enum {
+    WL_EVALUATION_CONTROL_SOURCE_METADATA_BINDING_PACKET = 3,
+    WL_EVALUATION_CONTROL_SOURCE_METADATA_TUPLE_ROUTE_PACKET,
+    WL_EVALUATION_CONTROL_SOURCE_METADATA_TUPLE_ORIGIN_PACKET,
+    WL_EVALUATION_CONTROL_SOURCE_METADATA_TUPLE_SELECT_PACKET,
+    WL_EVALUATION_CONTROL_SOURCE_METADATA_TUPLE_VALIDATE_PACKET
+};
 int wl_evaluation_control_source_bank_run_metadata_recipe(
     wl_evaluation_control_source_bank_t *, wl_evaluation_control_source_lane_t,
     const wl_evaluation_control_source_phase_policy_t *,
@@ -481,7 +487,7 @@ int wl_evaluation_control_source_metadata_continue_issued(
     const wl_evaluation_control_source_phase_policy_t *,
     wl_evaluation_control_source_metadata_prepare_fn, const void *,
     wl_evaluation_control_source_metadata_preparation_t *);
-/* The canonical issued adapter accepts the binding packet before groups 0–2. */
+/* Only the canonical issued adapter accepts additional preparation packets. */
 int wl_evaluation_control_source_metadata_continue_issued_bound(
     wl_evaluation_control_source_context_t *,
     const wl_evaluation_control_source_phase_policy_t *,
@@ -765,8 +771,14 @@ extern bool wl_evaluation_control_test_source_lexical_cancel_before_action;
 /* Cancel issued metadata after the actual CLOSE payment, before final zero. */
 extern bool wl_evaluation_control_test_source_issued_cancel_before_finish;
 /* 1 initial saved zero, 2..4 after preparation groups0..2;
- * the role binder uses5 after its fourth packet and issued binding uses6. */
-enum { WL_EVALUATION_CONTROL_TEST_SOURCE_AFTER_ISSUED_BINDING = 6 };
+ * the role binder also uses 5 after its fourth packet. */
+enum {
+    WL_EVALUATION_CONTROL_TEST_SOURCE_AFTER_ISSUED_BINDING = 6,
+    WL_EVALUATION_CONTROL_TEST_SOURCE_AFTER_ISSUED_TUPLE_ROUTE,
+    WL_EVALUATION_CONTROL_TEST_SOURCE_AFTER_ISSUED_TUPLE_ORIGIN,
+    WL_EVALUATION_CONTROL_TEST_SOURCE_AFTER_ISSUED_TUPLE_SELECT,
+    WL_EVALUATION_CONTROL_TEST_SOURCE_AFTER_ISSUED_TUPLE_VALIDATE
+};
 extern unsigned wl_evaluation_control_test_source_metadata_cancel_at;
 /* Separate producer:1 first0,2 before10,3 after10,4 poll,5 final0. */
 extern unsigned wl_evaluation_control_test_source_observation_cancel_at;

@@ -2904,7 +2904,7 @@ wl_evaluation_control_source_metadata_continue_mode(
     const void *recipe,
     wl_evaluation_control_source_metadata_preparation_t *prepared,
     bool retained, wl_evaluation_control_source_retained_output_t *out,
-    bool binding_packet)
+    bool split_preparation)
 {
     if (!context || context->identity != context || !context->bank
         || context->lane != WL_EVALUATION_CONTROL_SOURCE_OPERATION)
@@ -2948,7 +2948,7 @@ wl_evaluation_control_source_metadata_continue_mode(
     }
     if (!rc) rc = wl_evaluation_control_source_metadata_charge_locked(lane,
                 policy->bootstrap_work, retained);
-    if (!rc && binding_packet) {
+    if (!rc && split_preparation) {
         rc = wl_evaluation_control_source_metadata_prepare_locked(lane, prepare,
                 recipe, WL_EVALUATION_CONTROL_SOURCE_METADATA_BINDING_PACKET,
                 prepared);
@@ -2963,6 +2963,28 @@ wl_evaluation_control_source_metadata_continue_mode(
         rc = wl_evaluation_control_source_observation_zero_locked(lane);
     }
     for (unsigned group = 0; !rc && group < 3; ++group) {
+        if (split_preparation && group == 1) {
+            for (unsigned packet =
+                WL_EVALUATION_CONTROL_SOURCE_METADATA_TUPLE_ROUTE_PACKET;
+                !rc && packet <=
+                WL_EVALUATION_CONTROL_SOURCE_METADATA_TUPLE_VALIDATE_PACKET;
+                ++packet) {
+                rc = wl_evaluation_control_source_metadata_prepare_locked(lane,
+                        prepare, recipe, packet, prepared);
+                if (rc) {
+                    prepared->preparation_protocol = rc;
+                    break;
+                }
+#ifdef WL_SESSION_TEST_HOOKS
+                wl_evaluation_control_source_metadata_test_cancel(lane,
+                    WL_EVALUATION_CONTROL_TEST_SOURCE_AFTER_ISSUED_TUPLE_ROUTE
+                    + packet -
+                    WL_EVALUATION_CONTROL_SOURCE_METADATA_TUPLE_ROUTE_PACKET);
+#endif
+                rc = wl_evaluation_control_source_observation_zero_locked(lane);
+            }
+            if (rc) break;
+        }
         prepared->preparation_protocol =
             wl_evaluation_control_source_metadata_prepare_locked(lane, prepare,
                 recipe, group, prepared);
