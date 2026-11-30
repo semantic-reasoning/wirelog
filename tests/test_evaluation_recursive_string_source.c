@@ -50,7 +50,7 @@ event(const char *name, const int64_t *row, uint32_t width, int32_t sign,
 }
 
 typedef enum { BANK_HEALTHY, BANK_BEFORE_CONSUME,
-               BANK_AFTER_CONSUME } bank_stop_t;
+               BANK_AFTER_CONSUME, BANK_BEFORE_FINISH } bank_stop_t;
 
 typedef struct {
     wl_session_t *session;
@@ -96,9 +96,11 @@ issued(wl_session_t *session, wl_session_test_issued_metadata_t state)
         CHECK(trace->armed && !trace->refused && consume
             && state.financial_result == WL_EVALUATION_CONTROL_CANCELLED
             && bank.stop_reason == WL_EVALUATION_CONTROL_CANCELLED);
-        bool applied = trace->stop == BANK_AFTER_CONSUME;
+        bool applied = trace->stop != BANK_BEFORE_CONSUME;
+        uint64_t expected_work = trace->stop == BANK_BEFORE_FINISH ? 29u
+            : applied ? 23u : 10u;
         CHECK(state.action_called == applied &&
-            bank.consumed == (applied ? 23u : 10u));
+            bank.consumed == expected_work);
         trace->refused = true;
         trace->cancelled_bank = bank;
         trace->cancelled_work = bank.consumed;
@@ -221,11 +223,14 @@ terminal_finance(wl_col_session_t *session, bool maintenance,
         && trace->committed_original.attempt_id &&
         !trace->committed_original.result
         && !wl_evaluation_control_test_source_lexical_cancel_before_action
-        && !wl_evaluation_control_test_source_lexical_cancel_after_action);
+        && !wl_evaluation_control_test_source_lexical_cancel_after_action
+        && !wl_evaluation_control_test_source_issued_cancel_before_finish);
     wl_evaluation_control_test_source_lexical_cancel_before_action =
         trace->stop == BANK_BEFORE_CONSUME;
     wl_evaluation_control_test_source_lexical_cancel_after_action =
         trace->stop == BANK_AFTER_CONSUME;
+    wl_evaluation_control_test_source_issued_cancel_before_finish =
+        trace->stop == BANK_BEFORE_FINISH;
     trace->armed = true;
 }
 
@@ -237,6 +242,7 @@ reset_bank(trace_t *trace, int public_result)
     CHECK(public_result == EAGAIN && !trace->reset
         && !wl_evaluation_control_test_source_lexical_cancel_before_action
         && !wl_evaluation_control_test_source_lexical_cancel_after_action
+        && !wl_evaluation_control_test_source_issued_cancel_before_finish
         && !wl_session_test_completed_pin_view(trace->session, &pin)
         && pin.selected && !pin.active_operations
         && pin.completed_attempt_id == trace->committed_original.attempt_id
@@ -353,7 +359,7 @@ run(unsigned heads, bool observed, bank_stop_t stop)
         && trace.phase_count[WL_COLUMNAR_SESSION_FINANCE_CLOSE_CONSUME] ==
         (stop == BANK_BEFORE_CONSUME ? 2u : 1u)
         && trace.phase_count[WL_COLUMNAR_SESSION_FINANCE_CLOSE_OBSERVED] ==
-        (unsigned)(stop == BANK_AFTER_CONSUME)
+        (unsigned)(stop == BANK_AFTER_CONSUME || stop == BANK_BEFORE_FINISH)
         && trace.phase_count[WL_COLUMNAR_SESSION_FINANCE_CLOSE_FINISH]
         == trace.phase_count[WL_COLUMNAR_SESSION_FINANCE_CLOSE_REPORT]
         && !trace.main_id && trace.begun == trace.advanced
@@ -410,7 +416,7 @@ main(int argc, char *argv[])
     unsigned observed = (unsigned)strtoul(argv[2], NULL, 10);
     unsigned stop = argc == 4 ? (unsigned)strtoul(argv[3], NULL, 10) : 0;
     CHECK((heads == 1 || heads == 2) && observed <= 1 &&
-        stop <= BANK_AFTER_CONSUME);
+        stop <= BANK_BEFORE_FINISH);
     run(heads, observed != 0, (bank_stop_t)stop);
     return 0;
 }
