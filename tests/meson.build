@@ -7736,6 +7736,26 @@ test('evaluation_cold_evaluating_count_sources',
      test_evaluation_cold_sources_exe, args: ['evaluating_count'],
      suite: ['unit', 'tsan'], timeout: 300)
 
+test('evaluation_cold_evaluating_right_sources',
+     test_evaluation_cold_sources_exe, args: ['evaluating_right'],
+     suite: ['unit', 'tsan'], timeout: 300)
+
+test('evaluation_cold_evaluating_twice_sources',
+     test_evaluation_cold_sources_exe, args: ['evaluating_twice'],
+     suite: ['unit', 'tsan'], timeout: 300)
+
+test('evaluation_cold_evaluating_self_sources',
+     test_evaluation_cold_sources_exe, args: ['evaluating_self'],
+     suite: ['unit', 'tsan'], timeout: 300)
+
+test('evaluation_cold_evaluating_both_sources',
+     test_evaluation_cold_sources_exe, args: ['evaluating_both'],
+     suite: ['unit', 'tsan'], timeout: 300)
+
+test('evaluation_cold_evaluating_both_last_sources',
+     test_evaluation_cold_sources_exe, args: ['evaluating_both_last'],
+     suite: ['unit', 'tsan'], timeout: 300)
+
 test_evaluation_empty_edb_sources_exe = executable(
   'test_evaluation_empty_edb_sources', files('test_evaluation_empty_edb_sources.c'),
   include_directories: [wirelog_inc, wirelog_src_inc],

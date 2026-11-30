@@ -13,11 +13,9 @@
  * head row and what the uncontrolled SNAPSHOT delivers, passing no checkpoint,
  * moving no raw cold counter and returning every reservation. A fresh pair of
  * sessions with the same inputs then takes a controlled SNAPSHOT before any
- * STEP: over a cold input that no JOIN reads as its right input it passes the
- * cold scan, moves no raw cold counter and delivers what the uncontrolled
- * SNAPSHOT delivers, and the STEP after it completes without a checkpoint;
- * over a cold right input it returns ENOTSUP before any checkpoint, and the
- * STEP then completes. The cold right input cases run as their own test,
+ * STEP: it passes the cold scans, moves no raw cold counter and delivers what
+ * the uncontrolled SNAPSHOT delivers, and the STEP after it completes without
+ * a checkpoint. The cold right input cases run as their own test,
  * evaluation_cold_right_sources, which passes this executable the argument
  * "right".
  *
@@ -255,16 +253,16 @@
  * earlier JOIN's output has no column, and the STEP returns ENOTSUP on both
  * sessions, the controlled one before the scan with every reservation
  * returned. A controlled SNAPSHOT before any STEP and after a STEP refused for
- * its delta callback evaluates over a cold projection, delivering what the
- * uncontrolled SNAPSHOT delivers, and returns ENOTSUP over a cold right input;
- * after a stopped STEP it returns ENOTSUP, as in a resident controlled
- * session; each time the STEP then completes and a SNAPSHOT delivers; while an
- * attempt is parked the SNAPSHOT returns EBUSY. A STEP or a SNAPSHOT with a
- * delta callback set before any STEP returns ENOTSUP on both sessions, and the
- * uncontrolled SNAPSHOT before any STEP delivers rows. A STEP after a callback
- * was set and cleared following a completed STEP completes without an attempt,
- * the inputs being frozen; a callback set while an attempt is parked is
- * ignored, as in a resident controlled session.
+ * its delta callback evaluates over a cold projection and over a cold right
+ * input, delivering what the uncontrolled SNAPSHOT delivers; after a stopped
+ * STEP it returns ENOTSUP, as in a resident controlled session; each time the
+ * STEP then completes and a SNAPSHOT delivers; while an attempt is parked the
+ * SNAPSHOT returns EBUSY. A STEP or a SNAPSHOT with a delta callback set
+ * before any STEP returns ENOTSUP on both sessions, and the uncontrolled
+ * SNAPSHOT before any STEP delivers rows. A STEP after a callback was set and
+ * cleared following a completed STEP completes without an attempt, the inputs
+ * being frozen; a callback set while an attempt is parked is ignored, as in a
+ * resident controlled session.
  *
  * Right filters: with no prefix and one key at every JOIN, a JOIN of the
  * resident input before or after the one that reads a cold right input may
@@ -403,27 +401,31 @@
  * delivered, the registry and every reservation unchanged and no active
  * attempt, and the retry delivers what the uncontrolled SNAPSHOT delivers.
  *
- * Evaluating, run with the argument "evaluating", and "evaluating_join" and
- * "evaluating_count" for the cold-left JOIN and the COUNT after it: a
- * controlled SNAPSHOT before any STEP evaluates a cold projection, a SUM over
- * a filtered scan, a JOIN after a FILTER, a cold-left JOIN and a COUNT after
- * it, in a fresh pair of sessions per stop. Over the sealed input it is
- * cancelled and stopped at the work limit at every checkpoint of the cold
- * scan, the REDUCE and the JOIN, and cancelled at every checkpoint of the
- * observed transaction, every seventh for the SUM and the filtered JOIN; over
- * the loaded input it is cancelled at every seventh checkpoint of the observed
- * transaction. Over both it fails at the first and the second snapshot
- * allocation and is denied with room growing by 256 bytes until it succeeds. A
- * stop before the publication returns its code with no row delivered, no head
- * row, the registry and every reservation unchanged and no active attempt, and
- * the STEP returns EBUSY; a stop after it delivers the rows and returns its
- * code or 0. After a reset a SNAPSHOT that returned a code is retried and
- * delivers what the uncontrolled SNAPSHOT delivers; the STEP then completes
- * and a SNAPSHOT of the completed STEP delivers its heads. Work-limit stops at
- * the checkpoints of the observed transaction are not run.
+ * Evaluating, run with the argument "evaluating", and "evaluating_join",
+ * "evaluating_count", "evaluating_right", "evaluating_twice",
+ * "evaluating_self", "evaluating_both" and "evaluating_both_last" for one case
+ * each: a controlled SNAPSHOT before any STEP evaluates a cold projection, a
+ * SUM over a filtered scan, a JOIN after a FILTER, a cold-left JOIN and a
+ * COUNT after it, a cold right input of a JOIN, one read by two JOINs, one
+ * read as the first input too, and two cold inputs with the first sealed or
+ * loaded before the other and after it, in a fresh pair of sessions per stop.
+ * Over the sealed inputs it is cancelled and stopped at the work limit at
+ * every checkpoint of the cold scan, the REDUCE and the JOIN, and cancelled at
+ * every checkpoint of the observed transaction, every seventh for the SUM and
+ * the filtered JOIN; over the loaded inputs it is cancelled at every seventh
+ * checkpoint of the observed transaction. A SNAPSHOT that passes more than
+ * twice the checkpoints of the observed transaction of an unstopped one, and
+ * 4096 more, fails the test. Over both it fails at the first and the second
+ * snapshot allocation and is denied with room growing by 256 bytes until it
+ * succeeds. A stop before the publication returns its code with no row
+ * delivered, no head row, the registry and every reservation unchanged and no
+ * active attempt, and the STEP returns EBUSY; a stop after it delivers the
+ * rows and returns its code or 0. After a reset a SNAPSHOT that returned a
+ * code is retried and delivers what the uncontrolled SNAPSHOT delivers; the
+ * STEP then completes and a SNAPSHOT of the completed STEP delivers its heads.
+ * Work-limit stops at the checkpoints of the observed transaction are not run.
  *
- * Not checked here: more than one worker; evaluation by a controlled SNAPSHOT
- * over a cold right input, refused; a MAP whose lanes, or a REDUCE whose
+ * Not checked here: more than one worker; a MAP whose lanes, or a REDUCE whose
  * group keys and operand, exceed one quantum of resolution lanes; a work-limit
  * stop requested between public calls, which the control does not accept while
  * an attempt is active; the loading calls under the control, which neither
@@ -2005,11 +2007,10 @@ inputs(fixture_t *f, const qcase_t *c, via_t via)
         cold_input(f, c->right, 0, 0, 0, false, VIA_SEAL);
 }
 
-/* A controlled SNAPSHOT before any STEP evaluates over a cold input that no
- * JOIN reads as its right input: it passes the cold scan, moves no raw cold
- * counter and delivers what the uncontrolled SNAPSHOT delivers, and the
- * STEP after it completes without an attempt. Over a cold right input it
- * returns ENOTSUP before any attempt, and the STEP then completes. */
+/* A controlled SNAPSHOT before any STEP evaluates over the cold inputs: it
+ * passes the cold scans, moves no raw cold counter and delivers what the
+ * uncontrolled SNAPSHOT delivers, and the STEP after it completes without an
+ * attempt. */
 static void
 snapshot_first(const qcase_t *c, via_t via)
 {
@@ -2017,13 +2018,11 @@ snapshot_first(const qcase_t *c, via_t via)
     fixture_t f;
     fixture(&f, case_text(c));
     inputs(&f, c, via);
-    bool right = c->cold_right || c->self;
     uint64_t scans = wl_columnar_ops_test_raw_cold_scans;
     uint64_t aggregates = wl_columnar_ops_test_raw_cold_aggregates;
     uint64_t joins = wl_columnar_join_test_raw_cold_joins;
     uint64_t rights = wl_columnar_join_test_raw_cold_right_joins;
     uint64_t join_aggregates = wl_columnar_join_test_raw_cold_join_aggregates;
-    uint64_t before = reserved(&f);
     capture_t a = {0, 0}, b = {0, 0};
     hooks_clear();
     int rc = wl_session_snapshot(f.s, capture_tuple, &a);
@@ -2032,23 +2031,15 @@ snapshot_first(const qcase_t *c, via_t via)
         wl_columnar_join_test_raw_cold_joins == joins &&
         wl_columnar_join_test_raw_cold_right_joins == rights &&
         wl_columnar_join_test_raw_cold_join_aggregates == join_aggregates);
-    if (right) {
-        CHECK(rc == ENOTSUP && !a.rows && !checkpoints &&
-            !join_checkpoints && !reduce_checkpoints);
-        CHECK(reserved(&f) == before && !head_rows(f.s, c->head));
-    } else {
-        CHECK(!rc && checkpoints > 0);
-        CHECK(!wl_session_snapshot(f.raw, capture_tuple, &b));
-        if (a.rows != b.rows || a.hash != b.hash)
-            fprintf(stderr, "%s: snapshot rows %llu, uncontrolled %llu\n",
-                where, (unsigned long long)a.rows,
-                (unsigned long long)b.rows);
-        CHECK(a.rows == b.rows && a.hash == b.hash);
-    }
+    CHECK(!rc && checkpoints > 0);
+    CHECK(!wl_session_snapshot(f.raw, capture_tuple, &b));
+    if (a.rows != b.rows || a.hash != b.hash)
+        fprintf(stderr, "%s: snapshot rows %llu, uncontrolled %llu\n",
+            where, (unsigned long long)a.rows, (unsigned long long)b.rows);
+    CHECK(a.rows == b.rows && a.hash == b.hash);
     hooks_clear();
     CHECK(!until_done(f.s));
-    CHECK(right || (!checkpoints && !join_checkpoints &&
-        !reduce_checkpoints));
+    CHECK(!checkpoints && !join_checkpoints && !reduce_checkpoints);
     CHECK(!until_done(f.raw));
     expect_heads(&f, c);
     snapshot_check(&f);
@@ -3896,11 +3887,10 @@ mode_refusals(void)
     fixture_t f;
 
     /* A controlled SNAPSHOT that would evaluate, before any STEP and after
-     * a STEP refused for its delta callback, evaluates over a cold input
-     * that no JOIN reads as its right input and delivers what the
-     * uncontrolled SNAPSHOT delivers; over a cold right input it returns
-     * ENOTSUP. Either way the STEP then completes and a SNAPSHOT delivers
-     * its heads. */
+     * a STEP refused for its delta callback, evaluates over a cold first
+     * input and over a cold right input and delivers what the uncontrolled
+     * SNAPSHOT delivers. The STEP then completes and a SNAPSHOT delivers its
+     * heads. */
     for (int k = 0; k < 4; k++) {
         const qcase_t *q = find_qcase(k & 1 ? "right_pair" : "projection");
         bool right = k & 1, refused = k & 2;
@@ -3918,9 +3908,7 @@ mode_refusals(void)
         capture_t a = {0, 0}, b = {0, 0};
         CHECK(!wl_session_snapshot(f.raw, capture_tuple, &b) && b.rows);
         int rc = wl_session_snapshot(f.s, capture_tuple, &a);
-        CHECK(right ? rc == ENOTSUP && !a.rows &&
-            head_rows(f.s, q->head) == 0 :
-            !rc && a.rows == b.rows && a.hash == b.hash);
+        CHECK(!rc && a.rows == b.rows && a.hash == b.hash);
         CHECK(!until_done(f.raw));
         CHECK(!until_done(f.s));
         expect_heads(&f, q);
@@ -4585,14 +4573,17 @@ snapshot_cases(void)
     both_order(true, VIA_SEAL);
 }
 
-/* An evaluating controlled SNAPSHOT over a cold input that no JOIN reads
- * as its right input (#2301), run with the argument "evaluating". */
+/* An evaluating controlled SNAPSHOT over cold inputs (#2301), run with the
+ * arguments that begin with "evaluating". */
 extern void (*wl_columnar_session_test_observed_transaction_checkpoint)(
     wl_evaluation_control_t *, unsigned, uint32_t,
     const wl_columnar_eval_private_bindings_t *);
 
-static uint64_t tx_checkpoints, tx_stop_at;
+static uint64_t tx_checkpoints, tx_stop_at, tx_bound;
 
+/* With a bound set, a SNAPSHOT that passes more checkpoints of the observed
+ * transaction than the bound fails the test rather than running until the
+ * timeout, as a cancelled SNAPSHOT that kept driving its child did. */
 static void
 tx_checkpoint(wl_evaluation_control_t *control, unsigned phase,
     uint32_t index, const wl_columnar_eval_private_bindings_t *bindings)
@@ -4602,6 +4593,11 @@ tx_checkpoint(wl_evaluation_control_t *control, unsigned phase,
     (void)bindings;
     if (++tx_checkpoints == tx_stop_at)
         wl_evaluation_control_request_cancel(control);
+    if (tx_bound && tx_checkpoints > tx_bound) {
+        fprintf(stderr, "%s: livelock bound %llu passed\n", where,
+            (unsigned long long)tx_bound);
+        abort();
+    }
 }
 
 typedef enum {
@@ -4677,6 +4673,7 @@ evaluating_stop(const qcase_t *c, via_t via, ev_stop_t kind, uint64_t at,
         CHECK(!until_done(f.s));
     } else {
         got = (capture_t){0, 0};
+        tx_checkpoints = 0;
         CHECK(!wl_session_snapshot(f.s, capture_tuple, &got));
         CHECK(got.rows == want->rows && got.hash == want->hash);
         CHECK(!until_done(f.s));
@@ -4703,12 +4700,14 @@ evaluating_case(const qcase_t *c, via_t via, uint64_t stride, bool children)
     CHECK(!wl_session_snapshot(f.raw, capture_tuple, &want) && want.rows);
     hooks_clear();
     tx_checkpoints = 0;
+    tx_bound = 0;
     CHECK(!wl_session_snapshot(f.s, capture_tuple, &got));
     CHECK(got.rows == want.rows && got.hash == want.hash);
     const uint64_t counts[4] = {
         checkpoints, reduce_checkpoints, join_checkpoints, tx_checkpoints
     };
     CHECK(counts[EV_SCAN] > 0 && counts[EV_TX] > 0);
+    tx_bound = 2 * counts[EV_TX] + 4096;
     CHECK(!strchr(c->ops, 'R') == !counts[EV_REDUCE]);
     CHECK(!strchr(c->ops, 'J') == !counts[EV_JOIN]);
     fixture_destroy(&f);
@@ -4741,31 +4740,42 @@ evaluating_case(const qcase_t *c, via_t via, uint64_t stride, bool children)
         denials++;
     }
     CHECK(denials > 0);
+    tx_bound = 0;
 }
 
-/* The sealed inputs take every sweep, a JOIN after a FILTER and a SUM every
- * seventh checkpoint of the observed transaction; the loaded inputs every
- * seventh, with no stop at a checkpoint of the cold scan, the REDUCE or the
- * JOIN. The cold-left JOIN and the COUNT after it run as their own tests,
- * with the arguments "evaluating_join" and "evaluating_count". */
+/* One run per argument "evaluating<run>". The sealed inputs take every
+ * sweep, a JOIN after a FILTER and a SUM every seventh checkpoint of the
+ * observed transaction; the loaded inputs every seventh, with no stop at a
+ * checkpoint of the cold scan, the REDUCE or the JOIN. Over two cold inputs
+ * the first is sealed or loaded with the other, before it or after it. */
 static void
-evaluating_cases(int group)
+evaluating_cases(const char *run)
 {
     static const struct {
-        const char *name;
+        const char *run, *name;
         uint64_t stride;
-        int group;
+        int order; /* -1, or 1 when the first cold input is sealed first */
     } cases[] = {
-        {"projection", 1, 0}, {"sum_filtered", 7, 0}, {"filter_join", 7, 0},
-        {"pair_join", 1, 1}, {"count_join", 1, 2}
+        {"", "projection", 1, -1}, {"", "sum_filtered", 7, -1},
+        {"", "filter_join", 7, -1}, {"_join", "pair_join", 1, -1},
+        {"_count", "count_join", 1, -1}, {"_right", "right_pair", 1, -1},
+        {"_twice", "right_twice", 1, -1}, {"_self", "self", 1, -1},
+        {"_both", "both", 1, 1}, {"_both_last", "both", 1, 0}
     };
+    size_t ran = 0;
     wl_columnar_session_test_observed_transaction_checkpoint = tx_checkpoint;
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
-        if (cases[i].group != group) continue;
+        if (strcmp(cases[i].run, run)) continue;
         const qcase_t *c = find_qcase(cases[i].name);
-        evaluating_case(c, VIA_SEAL, cases[i].stride, true);
-        evaluating_case(c, VIA_LOAD, 7, false);
+        for (int v = 0; v < 2; v++) {
+            via_t via = v ? VIA_LOAD : VIA_SEAL;
+            if (cases[i].order >= 0) both_order(cases[i].order, via);
+            evaluating_case(c, via, v ? 7 : cases[i].stride, !v);
+        }
+        both_order(true, VIA_SEAL);
+        ran++;
     }
+    CHECK(ran > 0);
     wl_columnar_session_test_observed_transaction_checkpoint = NULL;
 }
 
@@ -4799,10 +4809,8 @@ main(int argc, char **argv)
         printf("evaluation_cold_sources snapshot: ok\n");
         return 0;
     }
-    if (argc > 1 && (!strcmp(argv[1], "evaluating") ||
-        !strcmp(argv[1], "evaluating_join") ||
-        !strcmp(argv[1], "evaluating_count"))) {
-        evaluating_cases(!argv[1][10] ? 0 : argv[1][11] == 'j' ? 1 : 2);
+    if (argc > 1 && !strncmp(argv[1], "evaluating", 10)) {
+        evaluating_cases(argv[1] + 10);
         wl_columnar_join_test_attempt_checkpoint = NULL;
         printf("evaluation_cold_sources %s: ok\n", argv[1]);
         return 0;

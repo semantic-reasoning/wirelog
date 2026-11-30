@@ -2930,28 +2930,6 @@ wl_columnar_session_cold_mode(const wl_col_session_t *s)
            !s->delta_publish_active;
 }
 
-/* True when a JOIN of some rule reads a cold binding as its right input. The
- * walk is uncharged and bounded by the plan, like the step-time checks; under
- * control, seal and begin refuse every other op that names a cold input after
- * a rule's first op, so only JOINs can read one there. */
-static bool
-wl_columnar_session_cold_right_read(const wl_col_session_t *s)
-{
-    const wl_plan_t *plan = s->plan;
-    for (uint32_t si = 0; plan && si < plan->stratum_count; si++) {
-        const wl_plan_stratum_t *sp = &plan->strata[si];
-        for (uint32_t ri = 0; ri < sp->relation_count; ri++) {
-            const wl_plan_relation_t *rp = &sp->relations[ri];
-            for (uint32_t oi = 0; oi < rp->op_count; oi++)
-                if (rp->ops[oi].op == WL_PLAN_OP_JOIN &&
-                    rp->ops[oi].right_relation &&
-                    wl_columnar_session_cold_find(s,
-                    rp->ops[oi].right_relation)) return true;
-        }
-    }
-    return false;
-}
-
 int
 wl_columnar_session_cold_execution_check(const wl_col_session_t *s)
 {
@@ -29864,8 +29842,7 @@ col_controlled_step_drive(wl_col_session_t *sess,
      * that a STEP would route there and the STEP entry refuses a delta
      * callback over a cold input; this guards any route that those
      * refusals might miss. A SNAPSHOT's general route passes: its composed
-     * child scans the cold input, and the SNAPSHOT entry refuses the plans
-     * that read one as a JOIN's right input. */
+     * child scans the cold inputs. */
     if (sess->cold_relation && (step->general_observed || step->observed)
         && !step->snapshot && !step->transaction && !step->complete)
         return col_controlled_step_finish(sess, step, ENOTSUP);
@@ -33901,18 +33878,6 @@ col_session_snapshot(wl_session_t *session, wirelog_on_tuple_fn callback,
     sess->cold_seal_closed = true;
     int cold_rc = wl_columnar_session_cold_execution_check(sess);
     if (cold_rc != 0) return cold_rc;
-    /* An evaluating controlled SNAPSHOT takes the general observed
-     * transaction, whose composed child scans a cold input (#2301). It is
-     * refused here, before any attempt, when a rule reads a cold input as a
-     * JOIN's right input: in probes such a SNAPSHOT, cancelled while the
-     * rule held the cold right copy, did not return, for a cause not yet
-     * established. Once a controlled STEP over the inputs has completed,
-     * which the seal freezes, the SNAPSHOT reads the published heads, no
-     * transaction exists and nothing is refused here. */
-    if (session->evaluation_control && sess->cold_relation &&
-        col_session_controlled_step_state(session) !=
-        WL_CONTROLLED_STEP_COMPLETE &&
-        wl_columnar_session_cold_right_read(sess)) return ENOTSUP;
     if (session->evaluation_control)
         return col_session_snapshot_controlled(session, callback, user_data);
     const uint64_t denials = col_session_governor_denials(sess);
