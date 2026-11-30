@@ -4518,19 +4518,21 @@ found by name. In the cases tried the SNAPSHOT delivers what the uncontrolled
 SNAPSHOT delivers, and the STEP after it completes without an attempt, a later
 SNAPSHOT taking the route of the previous section.
 
-`col_session_snapshot` still refuses, with ENOTSUP and before any attempt, an
-evaluating controlled SNAPSHOT of a plan in which a JOIN of some rule reads a
-cold input as its right input, which `wl_columnar_session_cold_right_read`
-finds by walking the plan's JOINs; the seal refuses every other op that names a
-cold input after a rule's first op. In probes, such a SNAPSHOT over a cold
-right input, one read by two JOINs, a self-JOIN or two cold inputs, cancelled
-at a checkpoint of the observed transaction while the rule held the copy of the
-cold right input, did not return: it kept driving a child that made no
-progress. The cause is not established. A SNAPSHOT after a stopped STEP returns
-ENOTSUP from the check that refuses it in a resident controlled session as
-well. Unchanged: the SNAPSHOT of a completed STEP, which every admitted shape
-takes; EBUSY while an attempt is parked; the delta callback, refused by both
-sessions; the program refusals of the sixth bundle; and more than one worker.
+Under this unit `col_session_snapshot` still refused, with ENOTSUP and before
+any attempt, an evaluating controlled SNAPSHOT of a plan in which a JOIN of
+some rule read a cold input as its right input, which a helper,
+`wl_columnar_session_cold_right_read`, found by walking the plan's JOINs; the
+seal refuses every other op that names a cold input after a rule's first op. In
+probes, such a SNAPSHOT over a cold right input, one read by two JOINs, a
+self-JOIN or two cold inputs, cancelled at a checkpoint of the observed
+transaction while the rule held the copy of the cold right input, did not
+return: it kept driving a child that made no progress. The cause was not
+established under this unit; the next section gives it, fixes it and removes
+the refusal and the helper. A SNAPSHOT after a stopped STEP returns ENOTSUP
+from the check that refuses it in a resident controlled session as well.
+Unchanged: the SNAPSHOT of a completed STEP, which every admitted shape takes;
+EBUSY while an attempt is parked; the delta callback, refused by both sessions;
+the program refusals of the sixth bundle; and more than one worker.
 
 A stop of the evaluating SNAPSHOT before the publication disposes of the
 transaction and returns its code with no row delivered, no head row, the
@@ -4546,38 +4548,126 @@ the same points.
 SNAPSHOT comes before any STEP: in every case without a cold right input it
 passes the cold scan, moves no raw cold counter, delivers what the uncontrolled
 SNAPSHOT delivers by count and by hash, and the STEP after it completes without
-a checkpoint; in every case with one it returns ENOTSUP with no checkpoint, no
-head row and every reservation returned, and the STEP then completes. The
-refusal rows of the default run take a cold projection and a cold right input
-before any STEP and after a STEP refused for its delta callback, and a stopped
-STEP. Three new runs, `evaluation_cold_evaluating_sources`,
-`evaluation_cold_evaluating_join_sources` and
-`evaluation_cold_evaluating_count_sources`, with the arguments `evaluating`,
-`evaluating_join` and `evaluating_count`, take a cold projection, a SUM over a
-filtered scan and a JOIN after a FILTER, a cold-left JOIN, and a COUNT after
-it, in a fresh pair of sessions per stop. Over the sealed input they cancel the
-SNAPSHOT and stop it at the work limit at every checkpoint of the cold scan,
-the REDUCE and the JOIN, and cancel it at every checkpoint of the observed
-transaction, every seventh for the SUM and the filtered JOIN; over the loaded
-input they cancel it at every seventh checkpoint of the observed transaction;
-over both they fail its first and second snapshot allocation and deny it with
-room growing by 256 bytes until it succeeds, with the checks of the previous
-paragraph after each. In a sandbox copy, with the unmodified build passing in
-four of its runs, the tests fail when the right-input check is made false or
-true, when the SCHEMA skip, the CUTOFF guard or the drive's exemption of a
-SNAPSHOT is removed; with the SCHEMA skip keyed on an empty entry alone,
+a checkpoint; in every case with one it returned ENOTSUP with no checkpoint, no
+head row and every reservation returned, and the STEP then completed, until the
+next section admitted it. The refusal rows of the default run take a cold
+projection and a cold right input before any STEP and after a STEP refused for
+its delta callback, and a stopped STEP. Three new runs,
+`evaluation_cold_evaluating_sources`, `evaluation_cold_evaluating_join_sources`
+and `evaluation_cold_evaluating_count_sources`, with the arguments
+`evaluating`, `evaluating_join` and `evaluating_count`, take a cold projection,
+a SUM over a filtered scan and a JOIN after a FILTER, a cold-left JOIN, and a
+COUNT after it, in a fresh pair of sessions per stop. Over the sealed input
+they cancel the SNAPSHOT and stop it at the work limit at every checkpoint of
+the cold scan, the REDUCE and the JOIN, and cancel it at every checkpoint of
+the observed transaction, every seventh for the SUM and the filtered JOIN; over
+the loaded input they cancel it at every seventh checkpoint of the observed
+transaction; over both they fail its first and second snapshot allocation and
+deny it with room growing by 256 bytes until it succeeds, with the checks of
+the previous paragraph after each. In a sandbox copy, with the unmodified build
+passing in four of its runs, the tests fail when the right-input check is made
+false or true, when the SCHEMA skip, the CUTOFF guard or the drive's exemption
+of a SNAPSHOT is removed; with the SCHEMA skip keyed on an empty entry alone,
 without the cold lookup, they pass.
 
 Open after this unit: an evaluating controlled SNAPSHOT of a plan in which a
 JOIN reads a cold input as its right input, whose cancelled SNAPSHOT did not
-return in probes; a frame that holds the copies of two cold inputs, for a rule
-that reads its first input again beside the other; a single scan for both sides
-with no prefix; a third input in a rule over two cold inputs; an aggregate
-after a later JOIN; the program refusals of the sixth bundle; and more than one
-worker. Limits: work-limit stops at the checkpoints of the observed transaction
-are not run, and the loaded inputs take every seventh of its checkpoints only;
-the SCHEMA skip without the cold lookup is probably equivalent, as a declared
-resident input keeps its registry slot in the cases tried, and is not told
-apart; the registry bound that each STEP checks again after the publication
-held in the cases tried, and a program whose published registry would exceed it
-is not constructed here.
+return in probes, which the next section admits; a frame that holds the copies
+of two cold inputs, for a rule that reads its first input again beside the
+other; a single scan for both sides with no prefix; a third input in a rule
+over two cold inputs; an aggregate after a later JOIN; the program refusals of
+the sixth bundle; and more than one worker. Limits: work-limit stops at the
+checkpoints of the observed transaction are not run, and the loaded inputs take
+every seventh of its checkpoints only; the SCHEMA skip without the cold lookup
+is probably equivalent, as a declared resident input keeps its registry slot in
+the cases tried, and is not told apart; the registry bound that each STEP
+checks again after the publication held in the cases tried, and a program whose
+published registry would exceed it is not constructed here.
+
+### A cold right input in an evaluating controlled SNAPSHOT (#2301)
+
+The SNAPSHOT of the previous section did not return after a stop because its
+cleanup never retired the frame that held the copy of a cold right input. The
+composed child's frame takes that copy, with its reservation, when a JOIN of
+the rule reads a cold input as its right input. A SNAPSHOT's child runs under
+the observed transaction's private bindings, so a stop sends its cleanup
+through `wl_columnar_eval_plan_numeric_native_cleanup_step` and
+`wl_columnar_eval_plan_numeric_native_cleanup_ack` (selected in
+`eval_serial.c`), not through `wl_columnar_eval_plan_registered_cleanup_step`,
+which a controlled STEP takes. The registered RELEASE drops the held copy with
+`wl_columnar_eval_stack_composed_cold_right_drop` before DONE; the native
+RELEASE went to DONE with the copy held, and the native ACK then called
+`wl_columnar_eval_stack_composed_source_release`, which cleared the frame's
+owner without the cold right checks of
+`wl_columnar_eval_stack_composed_source_release_validate`. The frame was left
+holding the copy with no owner, so it never retired and each drive of the
+transaction returned EAGAIN. A debugger on a probe of such a SNAPSHOT, with the
+refusal of the previous section removed, showed this sequence: the native
+cleanup reached RELEASE and then DONE with the copy held, and the owner was
+cleared in the ACK.
+
+The native RELEASE now drops a held copy as the registered one does, charged to
+the cleanup's funding, and goes to DONE only when no copy is held; a copy whose
+scan was still live is aborted by the composed RELEASE before the native path
+is taken. The native ACK and `wl_columnar_eval_stack_composed_source_release`
+now also refuse, with EBUSY, while a copy is held. Both refusals are defensive:
+no path tried reaches them with a copy held. In the code read, the frame's
+owner is cleared at five sites in `eval_stack.c`, of which only
+`wl_columnar_eval_stack_composed_source_release` serves the composed child, and
+of its three callers only the native ACK lacked the cold right check; the copy
+is taken only by `wl_columnar_eval_stack_composed_cold_right_output`; and the
+three RELEASE cases, of the composed step, the registered cleanup and the
+native cleanup, now drop it before DONE. In the code read, the native path
+needs the private bindings of the observed transaction, which a controlled STEP
+over a cold input does not take, and only a cold right input is held as such a
+copy, so neither a controlled STEP nor a resident session changes.
+
+`col_session_snapshot` no longer refuses an evaluating controlled SNAPSHOT
+under control, and `wl_columnar_session_cold_right_read` is removed. In the
+cases tried, an evaluating SNAPSHOT over a cold right input, one read by two
+JOINs, a self-JOIN and two cold inputs in either seal order delivers what the
+uncontrolled SNAPSHOT delivers, and its stops behave as the previous section
+describes. Unchanged: the SNAPSHOT of a completed STEP; ENOTSUP after a stopped
+STEP and EBUSY while an attempt is parked, as in a resident controlled session;
+the delta callback, refused by both sessions; the program refusals of the sixth
+bundle; and more than one worker.
+
+`run_qcase`'s SNAPSHOT before any STEP now evaluates in every case, those with
+a cold right input among them, delivering what the uncontrolled SNAPSHOT
+delivers and moving no raw cold counter, and the STEP after it completes
+without a checkpoint; the refusal rows of the default run take a cold right
+input before any STEP and after a STEP refused for its delta callback, and
+deliver. Five new runs, `evaluation_cold_evaluating_right_sources`,
+`evaluation_cold_evaluating_twice_sources`,
+`evaluation_cold_evaluating_self_sources`,
+`evaluation_cold_evaluating_both_sources` and
+`evaluation_cold_evaluating_both_last_sources`, take the sweeps of the previous
+section over a cold right input, one read by two JOINs, a self-JOIN, and two
+cold inputs with the first sealed or loaded before the other and after it: over
+the sealed inputs every checkpoint of the cold scan and the JOIN, cancelled and
+at the work limit, and every checkpoint of the observed transaction, cancelled;
+over the loaded inputs every seventh of those; both snapshot allocations; and
+denials with growing room. In every evaluating run a SNAPSHOT that passes more
+than twice the checkpoints of the observed transaction of an unstopped one, and
+4096 more, aborts the test. In a sandbox copy, with the unmodified build
+passing in seven of its runs, the tests fail when the native RELEASE goes to
+DONE without dropping the copy, with or without the two refusals, through that
+bound, and when the refusal of `col_session_snapshot` is restored; they pass
+with either refusal removed, with the native RELEASE's charge of no work
+removed, and with the native RELEASE going to DONE in the call that drops the
+copy. Under a local build with the CI TSan configuration the five runs took 125
+to 319 seconds, the longest the run over a cold input read by two JOINs,
+against a limit of 1200 seconds under the CI timeout multiplier.
+
+Open after this unit: a frame that holds the copies of two cold inputs, for a
+rule that reads its first input again beside the other; a single scan for both
+sides with no prefix; a third input in a rule over two cold inputs; an
+aggregate after a later JOIN; the program refusals of the sixth bundle; and
+more than one worker. Limits: the two refusals of a held copy and the native
+RELEASE's charge of no work are not told apart by any test, since no path tried
+reaches them with a copy held and the drop charges its own work; a drop that
+refuses and is retried is not constructed, so going to DONE in the same call is
+not told apart either; the claim that no other site clears the owner of a frame
+that holds the copy rests on the code read; work-limit stops at the checkpoints
+of the observed transaction are not run, and the loaded inputs take every
+seventh of its checkpoints only.

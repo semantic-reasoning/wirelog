@@ -818,11 +818,28 @@ after it. The general observed transaction's composed child scans the cold
 input as a controlled STEP does; the transaction leaves the cold binding's
 entry empty, with no reader, claim or retirement, its SCHEMA phase skips that
 entry and its CUTOFF phase publishes the others. A plan in which a JOIN reads a
-cold input as its right input stays refused under control only, with ENOTSUP
+cold input as its right input stayed refused under control only, with ENOTSUP
 before any attempt, because in probes a cancelled evaluating SNAPSHOT of such a
-plan did not return, for a cause not yet established. See "An evaluating
-controlled SNAPSHOT over a cold first input (#2301)". That SNAPSHOT, a frame
-that holds the copies of two cold inputs, a single scan for both sides with no
-prefix, a third input in a rule over two cold inputs, an aggregate after a
-later JOIN, the program refusals of the sixth bundle and more than one worker
-stay open.
+plan did not return, for a cause the twenty-second bundle establishes. See "An
+evaluating controlled SNAPSHOT over a cold first input (#2301)". That SNAPSHOT,
+open until the twenty-second bundle, a frame that holds the copies of two cold
+inputs, a single scan for both sides with no prefix, a third input in a rule
+over two cold inputs, an aggregate after a later JOIN, the program refusals of
+the sixth bundle and more than one worker stayed open.
+
+A twenty-second bundle admits, under control, an evaluating SNAPSHOT of a plan
+in which a JOIN reads a cold input as its right input: a cold right input, one
+read by two JOINs, a self-JOIN and two cold inputs in either seal order. The
+cancelled SNAPSHOT of the twenty-first bundle did not return because the
+cleanup that a SNAPSHOT's composed child takes went from RELEASE to DONE with
+the copy of the cold right input held, and its ACK then cleared the frame's
+owner, leaving a frame that held the copy and never retired. That RELEASE now
+drops the copy as the cleanup of a controlled STEP does, and the ACK and the
+owner release refuse while a copy is held. `col_session_snapshot` drops the
+refusal and its helper. Each new case runs as its own test, stopped at every
+checkpoint of the observed transaction over sealed inputs, and a SNAPSHOT that
+passes a bound on those checkpoints fails the test. See "A cold right input in
+an evaluating controlled SNAPSHOT (#2301)". A frame that holds the copies of
+two cold inputs, a single scan for both sides with no prefix, a third input in
+a rule over two cold inputs, an aggregate after a later JOIN, the program
+refusals of the sixth bundle and more than one worker stay open.
