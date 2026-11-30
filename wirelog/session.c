@@ -2365,6 +2365,16 @@ wl_session_operation_begin_step(wl_session_t *session,
      * a recipe is published. Check the actual busy slot and caller below. */
     bool published;
     if (!kind && offer) {
+        /* A typed ready receipt comes from a completed bind and replaces
+         * its offer. Generic or ineligible receipts use the old selectors. */
+        observation_recipe = offer->result_recipe;
+        if (observation_recipe) {
+            const wl_session_source_metadata_result_t *result =
+                observation_recipe->result;
+            if (result->thread_cookie == &wl_session_thread_cookie
+                && result->ready && !result->financial_result)
+                goto begin_take;
+        }
         if (offer->recipe && !session->source_c1_admission) {
             published = true;
         } else if (offer->ordinary_bind_root) {
@@ -2375,17 +2385,7 @@ wl_session_operation_begin_step(wl_session_t *session,
             }
             pending.root = offer->ordinary_bind_root;
             goto begin_bind;
-        } else {
-            observation_recipe = offer->result_recipe;
-            if (observation_recipe) {
-                const wl_session_source_metadata_result_t *result =
-                    observation_recipe->result;
-                if (result->thread_cookie == &wl_session_thread_cookie
-                    && result->ready && !result->financial_result)
-                    goto begin_take;
-            }
-            published = false;
-        }
+        } else published = false;
     } else published = false;
     if (!published) {
         if (session->backend->session_controlled_financial_offer)

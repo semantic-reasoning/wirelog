@@ -1617,10 +1617,8 @@ wl_evaluation_control_source_metadata_enter_issued(
         control->attempt_id = 1; lane->id = 1;
     }
     /* Actual proved Source-only private rearm/BEGIN, not an Original reset. */
-    lane->charged_total = 0;
-    lane->report_status = WL_EVALUATION_CONTROL_SOURCE_REPORT_UNVERIFIED;
     control->active = true;
-    control->consumed = 0; control->stop = WL_EVALUATION_CONTROL_NONE;
+    control->stop = WL_EVALUATION_CONTROL_NONE;
 #ifdef _MSC_VER
     (void)_InterlockedExchange64(
         (volatile __int64 *)&control->active_attempt_id, 1);
@@ -1631,8 +1629,9 @@ wl_evaluation_control_source_metadata_enter_issued(
 #ifdef WL_SESSION_TEST_HOOKS
     wl_evaluation_control_source_metadata_test_cancel(lane, 1);
 #endif
-    /* The exclusive fresh stores prove active/id/limit/count/accounting and
-     * zero price. This actual RMW is the remaining charge0 observation. */
+    /* The real generation is active. This cancellation observation does
+     * not read consumption. BANK still excludes every reader of the private
+     * report and accounting fields until their initialization below. */
 #ifdef _MSC_VER
     uint64_t cancelled = (uint64_t)_InterlockedExchangeAdd64(
         (volatile __int64 *)&control->cancelled, 0);
@@ -1640,6 +1639,9 @@ wl_evaluation_control_source_metadata_enter_issued(
     uint64_t cancelled = atomic_fetch_add_explicit(&control->cancelled, 0,
             memory_order_relaxed);
 #endif
+    lane->charged_total = 0;
+    lane->report_status = WL_EVALUATION_CONTROL_SOURCE_REPORT_UNVERIFIED;
+    control->consumed = 0;
     if (cancelled) {
         control->stop = WL_EVALUATION_CONTROL_CANCELLED;
         /* Every field is the real just-initialized/observed state, under

@@ -173,27 +173,35 @@ The Columnar producer publishes its actual offer address in the Session
 head. An ordinary no-ticket STEP with a nonempty recipe reads that slot
 under admission and checks the live busy slot and current actor before
 opening BANK. The ordinary deferred binding also publishes its exact
-root and busy slot before opening. A binding under another mode or a
-result receipt uses the existing backend discovery.
+root and busy slot before opening. A typed ready MAIN receipt replaces
+the offer after binding completes. A no-ticket STEP checks that receipt
+and its live actor before running the general offer and binder selectors.
+A foreign call falls back and leaves the receipt and report intact.
 
 | Successful STEP entry → OPEN interval | Expanded upper |
 | --- | ---: |
-| Published offer after a fixed rearm proof | **253** |
-| Published ordinary BIND on a newly attached private control | **256** |
-| Published ordinary BIND after a fixed rearm proof | **242** |
-| Ordinary MAIN result receipt before its successor TAKE | **247** |
+| Published offer after a fixed rearm proof | **248** |
+| Published ordinary BIND on a newly attached private control | **252** |
+| Published ordinary BIND after a fixed rearm proof | **240** |
+| Ordinary MAIN result receipt before its successor TAKE | **232** |
 
 The private factory proves the owner and reference pair before exposing
 BANK, and initializes the inactive controller's limit. This state has
 no report and does not activate a generation. OPEN still publishes the
 actual attempt ID and observes cancellation. The full-check offer path
-after another kind of report remains outside these bounds. These
+after another kind of report remains outside these bounds. The real
+active-generation RMW samples cancellation before the three private
+accounting and report-status resets. BANK excludes readers through the
+resets, cancellation report and context publication. Moving these three
+stores costs 12 units after OPEN and saves 12 before it. The earlier
+typed receipt check adds six units to BIND and offer entry and avoids
+eight units in ordinary ready entry. These
 intervals give no bound on the combined promise carried in from a prior
 STEP or on the BIND work after OPEN.
 
 | Successful interval | Expanded reached work | Upper |
 | --- | --- | ---: |
-| OPEN RMW → first admission RMW | OPEN suffix (48), result and recipe checks (7), canonical eligibility (35), observation front (9), saved context and observation (128). Sum 227. | **240** |
+| OPEN RMW → first admission RMW | OPEN suffix (60), result and recipe checks (7), canonical eligibility (35), observation front (9), saved context and observation (128). Sum 239. | **248** |
 | First → second admission RMW | Observation return (33), scope setup (75), observation front (7), saved context and observation (128). Sum 243. | **248** |
 | Second admission RMW → executor RMW | Observation return (33), admission release (26), STEP dispatch (26), executor setup and preparation prefix initialization (34), observation call (7), saved context and observation (128). Sum 254. | **256** |
 | Executor RMW → pre-CLAIM RMW | Observation return (33), offer and receipt stores (30), recipe/eligibility checks (33), claim call (10), arguments (9), context call and checks (108), result guard (2), observation (18). Sum 243. | **248** |
@@ -268,7 +276,7 @@ preparation observations, payment 10 and settlement.
 
 | Successful interval | Expanded upper |
 | --- | ---: |
-| OPEN RMW → admission RMW | **194** |
+| OPEN RMW → admission RMW | **208** |
 | Admission RMW → initialized scope RMW | **239** |
 | Initialized scope RMW → executor RMW | **213** |
 
@@ -334,7 +342,7 @@ it.
 
 | Successful interval | Expanded upper |
 | --- | ---: |
-| OPEN RMW → adoption RMW | **190** |
+| OPEN RMW → adoption RMW | **208** |
 | Adoption RMW → accepted payment 10 | **100** |
 | Payment 10 → post-payment RMW | **36** |
 | Post-payment RMW → initialized scope RMW | **252** |
