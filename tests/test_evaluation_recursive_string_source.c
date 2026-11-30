@@ -49,6 +49,9 @@ event(const char *name, const int64_t *row, uint32_t width, int32_t sign,
     CHECK(false);
 }
 
+typedef enum { BANK_HEALTHY, BANK_BEFORE_CONSUME,
+               BANK_AFTER_CONSUME } bank_stop_t;
+
 typedef struct {
     wl_session_t *session;
     wl_evaluation_control_t *original;
@@ -59,6 +62,11 @@ typedef struct {
     unsigned begun, advanced, reports, called;
     uint64_t terminal_id, terminal_identity;
     unsigned terminal_actions, terminal_reports, reserve_reports;
+    bank_stop_t stop;
+    bool armed, refused, reset;
+    unsigned consume_actions;
+    uint64_t cancelled_work;
+    wl_evaluation_control_report_t cancelled_bank, committed_original;
 } trace_t;
 
 static trace_t *current;
@@ -70,9 +78,8 @@ issued(wl_session_t *session, wl_session_test_issued_metadata_t state)
     CHECK(trace && session == trace->session && !session->source_c1_admission
         && state.role == WL_SESSION_SOURCE_METADATA_MAIN
         && state.operation_identity && state.before_phase < 8
-        && !state.financial_result && !state.preparation_protocol
-        && state.groups_completed == 3 && state.semantic_valid
-        && state.action_called && !state.action_result);
+        && !state.preparation_protocol && state.groups_completed == 3
+        && state.semantic_valid && !state.action_result);
     if (!trace->operation) trace->operation = state.operation_identity;
     CHECK(trace->operation == state.operation_identity);
     /* An issued BANK phase genuinely rearms its private lane as id 1. The
@@ -81,12 +88,30 @@ issued(wl_session_t *session, wl_session_test_issued_metadata_t state)
     CHECK(!wl_session_test_source_early_report(session, &bank)
         && bank.attempt_id == 1 &&
         bank.limit == 3 * WL_EVALUATION_CONTROL_QUANTUM
-        && bank.consumed == 29 && !bank.result && !bank.stop_reason
+        && bank.result == state.financial_result
         && !bank.execution_status && !bank.cleanup_status);
+    bool consume = state.before_phase ==
+        WL_COLUMNAR_SESSION_FINANCE_CLOSE_CONSUME;
+    if (state.financial_result) {
+        CHECK(trace->armed && !trace->refused && consume
+            && state.financial_result == WL_EVALUATION_CONTROL_CANCELLED
+            && bank.stop_reason == WL_EVALUATION_CONTROL_CANCELLED);
+        bool applied = trace->stop == BANK_AFTER_CONSUME;
+        CHECK(state.action_called == applied &&
+            bank.consumed == (applied ? 23u : 10u));
+        trace->refused = true;
+        trace->cancelled_bank = bank;
+        trace->cancelled_work = bank.consumed;
+    } else CHECK(state.action_called && bank.consumed == 29 &&
+            !bank.stop_reason);
+    if (consume) {
+        CHECK(state.after_phase == (state.action_called
+            ? WL_COLUMNAR_SESSION_FINANCE_CLOSE_OBSERVED
+            : WL_COLUMNAR_SESSION_FINANCE_CLOSE_CONSUME));
+        trace->consume_actions += state.action_called;
+    }
     trace->source_work += bank.consumed;
     trace->role_count[state.role]++;
-    if (state.before_phase == WL_COLUMNAR_SESSION_FINANCE_CLOSE_CONSUME)
-        CHECK(state.after_phase == WL_COLUMNAR_SESSION_FINANCE_CLOSE_OBSERVED);
     trace->phase_count[state.before_phase]++;
     trace->called++;
 }
@@ -181,17 +206,67 @@ main_report(const wl_col_session_t *session, wl_evaluation_control_t *funding,
 }
 
 static void
+terminal_finance(wl_col_session_t *session, bool maintenance,
+    wl_evaluation_control_t *funding, uint64_t id, unsigned phase, bool after,
+    int financial)
+{
+    trace_t *trace = current;
+    CHECK(trace && (wl_session_t *)session == trace->session);
+    if (trace->stop == BANK_HEALTHY || trace->armed || after || maintenance
+        || phase != WL_COLUMNAR_SESSION_FINANCE_CLOSE_CONSUME) return;
+    CHECK(!funding && !id && !financial
+        && !wl_evaluation_control_active_attempt_id(trace->original)
+        && !wl_evaluation_control_report(trace->original,
+        &trace->committed_original)
+        && trace->committed_original.attempt_id &&
+        !trace->committed_original.result
+        && !wl_evaluation_control_test_source_lexical_cancel_before_action
+        && !wl_evaluation_control_test_source_lexical_cancel_after_action);
+    wl_evaluation_control_test_source_lexical_cancel_before_action =
+        trace->stop == BANK_BEFORE_CONSUME;
+    wl_evaluation_control_test_source_lexical_cancel_after_action =
+        trace->stop == BANK_AFTER_CONSUME;
+    trace->armed = true;
+}
+
+static void
+reset_bank(trace_t *trace, int public_result)
+{
+    wl_evaluation_control_report_t bank, original;
+    wl_session_test_completed_pin_t pin;
+    CHECK(public_result == EAGAIN && !trace->reset
+        && !wl_evaluation_control_test_source_lexical_cancel_before_action
+        && !wl_evaluation_control_test_source_lexical_cancel_after_action
+        && !wl_session_test_completed_pin_view(trace->session, &pin)
+        && pin.selected && !pin.active_operations
+        && pin.completed_attempt_id == trace->committed_original.attempt_id
+        && !pin.result &&
+        !wl_evaluation_control_active_attempt_id(trace->original)
+        && !wl_evaluation_control_report(trace->original, &original)
+        && wl_test_completed_step_report_equal(&trace->committed_original,
+        &original)
+        && !wl_session_test_source_pending_report(trace->session, &bank)
+        && wl_test_completed_step_report_equal(&trace->cancelled_bank, &bank)
+        && !wl_session_test_source_pending_reset_cancel(trace->session, &bank)
+        && wl_test_completed_step_report_equal(&trace->cancelled_bank, &bank));
+    trace->reset = true;
+}
+
+static void
 drain(wl_session_t *session)
 {
     int rc = EAGAIN;
-    for (unsigned turn = 0; rc == EAGAIN && turn < 20000; turn++)
+    for (unsigned turn = 0; rc == EAGAIN && turn < 20000; turn++) {
         rc = wl_session_step(session);
+        if (current && current->refused && !current->reset)
+            reset_bank(current, rc);
+    }
     if (rc) fprintf(stderr, "STRING Source STEP returned %d\n", rc);
     CHECK(!rc);
 }
 
 static void
-run(unsigned heads, bool observed)
+run(unsigned heads, bool observed, bank_stop_t stop)
 {
     wirelog_error_t error;
     wirelog_program_t *program = wirelog_parse_string(programs[heads - 1],
@@ -237,19 +312,21 @@ run(unsigned heads, bool observed)
     CHECK(row == 2 && !wl_session_insert(session, "input", &row, 1, 1)
         && !wl_session_insert(reference, "input", &row, 1, 1));
 
-    trace_t trace = {.session = session, .original = control};
+    trace_t trace = {.session = session, .original = control, .stop = stop};
     current = &trace;
     wl_session_test_issued_metadata = issued;
     wl_columnar_session_test_main_action_begun = main_begin;
     wl_columnar_session_test_main_action_advanced = main_advance;
     wl_columnar_session_test_main_report_finished = main_report;
     wl_columnar_session_test_terminal_advanced = terminal_advance;
+    wl_columnar_session_test_terminal_finance_phase = terminal_finance;
     drain(session);
     wl_session_test_issued_metadata = NULL;
     wl_columnar_session_test_main_action_begun = NULL;
     wl_columnar_session_test_main_action_advanced = NULL;
     wl_columnar_session_test_main_report_finished = NULL;
     wl_columnar_session_test_terminal_advanced = NULL;
+    wl_columnar_session_test_terminal_finance_phase = NULL;
     current = NULL;
 
     wl_columnar_session_test_completed_view_t completed;
@@ -269,8 +346,14 @@ run(unsigned heads, bool observed)
         && wl_test_completed_step_report_equal(&completed.report, &result)
         && completed.operation_identity == trace.operation
         && completed.ack_paid && completed.ack_prepared);
-    CHECK(trace.called && trace.source_work == 29 * trace.called && trace.begun
-        && trace.phase_count[WL_COLUMNAR_SESSION_FINANCE_CLOSE_CONSUME] == 1
+    CHECK(trace.called
+        && trace.source_work ==
+        29 * (trace.called - trace.refused) + trace.cancelled_work
+        && trace.begun && trace.consume_actions == 1
+        && trace.phase_count[WL_COLUMNAR_SESSION_FINANCE_CLOSE_CONSUME] ==
+        (stop == BANK_BEFORE_CONSUME ? 2u : 1u)
+        && trace.phase_count[WL_COLUMNAR_SESSION_FINANCE_CLOSE_OBSERVED] ==
+        (unsigned)(stop == BANK_AFTER_CONSUME)
         && trace.phase_count[WL_COLUMNAR_SESSION_FINANCE_CLOSE_FINISH]
         == trace.phase_count[WL_COLUMNAR_SESSION_FINANCE_CLOSE_REPORT]
         && !trace.main_id && trace.begun == trace.advanced
@@ -278,6 +361,11 @@ run(unsigned heads, bool observed)
         && trace.terminal_actions &&
         trace.terminal_actions == trace.terminal_reports
         && !trace.terminal_id);
+    CHECK(trace.armed == (stop != BANK_HEALTHY)
+        && trace.refused == trace.armed && trace.reset == trace.armed);
+    if (trace.armed)
+        CHECK(wl_test_completed_step_report_equal(&trace.committed_original,
+            &result));
     CHECK(!wl_session_step(reference));
     for (unsigned i = 0; i < heads; i++) {
         const char *name = head_name(heads, i);
@@ -302,9 +390,11 @@ run(unsigned heads, bool observed)
             governor))
         && wl_columnar_memory_governor_ref_is_sole(governor));
     wl_columnar_memory_governor_ref_release(governor);
-    printf("string_source heads%u observer%d issued%u main%u terminal%u roles",
-        heads,
-        observed, trace.called, trace.reports, trace.terminal_reports);
+    printf(
+        "string_source heads%u observer%d stop%u issued%u main%u terminal%u refused%llu consume%u roles",
+        heads, observed, stop, trace.called, trace.reports,
+        trace.terminal_reports,
+        (unsigned long long)trace.cancelled_work, trace.consume_actions);
     for (unsigned i = 0; i < WL_SESSION_SOURCE_METADATA_ROLE_COUNT; i++)
         printf(" %u", trace.role_count[i]);
     printf(" phases");
@@ -315,10 +405,12 @@ run(unsigned heads, bool observed)
 int
 main(int argc, char *argv[])
 {
-    CHECK(argc == 3);
+    CHECK(argc == 3 || argc == 4);
     unsigned heads = (unsigned)strtoul(argv[1], NULL, 10);
     unsigned observed = (unsigned)strtoul(argv[2], NULL, 10);
-    CHECK((heads == 1 || heads == 2) && observed <= 1);
-    run(heads, observed != 0);
+    unsigned stop = argc == 4 ? (unsigned)strtoul(argv[3], NULL, 10) : 0;
+    CHECK((heads == 1 || heads == 2) && observed <= 1 &&
+        stop <= BANK_AFTER_CONSUME);
+    run(heads, observed != 0, (bank_stop_t)stop);
     return 0;
 }
