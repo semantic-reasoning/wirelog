@@ -33,18 +33,30 @@ struct wl_evaluation_control {
     const wl_evaluation_control_source_bank_t *source_bank_class;
 };
 
-/* The private active-generation observation requires an aligned uint64
- * field. MSVC's default C mode has no _Static_assert, so it checks the same
- * layout through the repository's typedef-array form. */
+/* The active-generation and cancellation RMWs address aligned uint64 fields. */
 #if defined(_MSC_VER)
 typedef char wl_evaluation_control_active_generation_layout_t
     [(sizeof(wl_atomic_u64) == 8 && __alignof(wl_atomic_u64) >= 8
-        && offsetof(wl_evaluation_control_t, active_attempt_id) % 8 == 0)
+        && offsetof(wl_evaluation_control_t, active_attempt_id) % 8 == 0
+        && offsetof(wl_evaluation_control_t, cancelled) % 8 == 0)
     ? 1 : -1];
+#define WL_EVALUATION_CONTROL_SAMPLE_CANCEL(control) \
+        _InterlockedExchangeAdd64((volatile __int64 *)&(control)->cancelled, 0)
+#define WL_EVALUATION_CONTROL_PUBLISH_ACTIVE(control) \
+        ((void)_InterlockedExchange64( \
+            (volatile __int64 *)&(control)->active_attempt_id, \
+            (__int64)(control)->attempt_id))
 #else
 _Static_assert(sizeof(wl_atomic_u64) == 8 && _Alignof(wl_atomic_u64) >= 8
-    && offsetof(wl_evaluation_control_t, active_attempt_id) % 8 == 0,
-    "The private active-generation observation requires an aligned uint64 field");
+    && offsetof(wl_evaluation_control_t, active_attempt_id) % 8 == 0
+    && offsetof(wl_evaluation_control_t, cancelled) % 8 == 0,
+    "Evaluation control RMWs require aligned uint64 fields");
+#define WL_EVALUATION_CONTROL_SAMPLE_CANCEL(control) \
+        atomic_fetch_add_explicit(&(control)->cancelled, 0, \
+            memory_order_relaxed)
+#define WL_EVALUATION_CONTROL_PUBLISH_ACTIVE(control) \
+        ((void)atomic_exchange_explicit(&(control)->active_attempt_id, \
+        (control)->attempt_id, memory_order_release))
 #endif
 
 static wl_atomic_u64 wl_next_evaluation_control_identity = 1;
@@ -274,8 +286,7 @@ wl_evaluation_control_begin(wl_evaluation_control_t *control,
         control->consumed = 0;
         control->stop = WL_EVALUATION_CONTROL_NONE;
         control->accounting_error = 0;
-        (void)atomic_exchange_explicit(&control->active_attempt_id,
-            control->attempt_id, memory_order_release);
+        WL_EVALUATION_CONTROL_PUBLISH_ACTIVE(control);
     }
     wl_mutex_unlock(&control->mutex);
     return rc;
@@ -288,9 +299,8 @@ wl_evaluation_control_active_attempt_id(const wl_evaluation_control_t *control)
         return 0;
 #ifdef _MSC_VER
     /* Logical const: neutral Interlocked read of privately mutable storage. */
-    return (uint64_t)atomic_fetch_add_explicit(
-        (wl_atomic_u64 *)&control->active_attempt_id, UINT64_C(0),
-        memory_order_acquire);
+    return (uint64_t)_InterlockedExchangeAdd64(
+        (volatile __int64 *)&control->active_attempt_id, 0);
 #else
     return atomic_load_explicit(&control->active_attempt_id,
                memory_order_acquire);
@@ -362,8 +372,7 @@ wl_evaluation_control_charge_locked(wl_evaluation_control_t *control,
         rc = control->accounting_error;
     } else if (control->stop != WL_EVALUATION_CONTROL_NONE) {
         rc = control->stop;
-    } else if (atomic_fetch_add_explicit(&control->cancelled, 0,
-        memory_order_relaxed) != 0) {
+    } else if (WL_EVALUATION_CONTROL_SAMPLE_CANCEL(control) != 0) {
         control->stop = WL_EVALUATION_CONTROL_CANCELLED;
         rc = control->stop;
     } else if (control->attempt_limit != 0
@@ -1796,14 +1805,8 @@ wl_evaluation_control_source_observation_zero_locked(
 {
     wl_evaluation_control_t *control = lane->control;
     if (control->stop != WL_EVALUATION_CONTROL_NONE) return (int)control->stop;
-#ifdef _MSC_VER
-    uint64_t cancelled = (uint64_t)_InterlockedExchangeAdd64(
-        (volatile __int64 *)&control->cancelled, 0);
-#else
-    uint64_t cancelled = atomic_fetch_add_explicit(&control->cancelled, 0,
-            memory_order_relaxed);
-#endif
-    if (cancelled) control->stop = WL_EVALUATION_CONTROL_CANCELLED;
+    if (WL_EVALUATION_CONTROL_SAMPLE_CANCEL(control))
+        control->stop = WL_EVALUATION_CONTROL_CANCELLED;
     return (int)control->stop;
 }
 
@@ -5842,8 +5845,7 @@ wl_evaluation_control_begin_attempt_mode(wl_evaluation_control_t *control,
         control->consumed = 0;
         control->stop = WL_EVALUATION_CONTROL_NONE;
         control->accounting_error = 0;
-        (void)atomic_exchange_explicit(&control->active_attempt_id,
-            control->attempt_id, memory_order_release);
+        WL_EVALUATION_CONTROL_PUBLISH_ACTIVE(control);
         if (observe) {
 #ifdef WL_SESSION_TEST_HOOKS
             if (wl_evaluation_control_test_original_entry_cancel_at ==
@@ -6073,12 +6075,15 @@ wl_evaluation_control_private_financier_rebegin_mode(
     control->consumed = 0;
     control->stop = WL_EVALUATION_CONTROL_NONE;
     control->accounting_error = 0;
+#ifdef _MSC_VER
+    (void)_InterlockedExchange64((volatile __int64 *)&control->cancelled, 0);
+#else
     (void)atomic_exchange_explicit(&control->cancelled, 0,
         memory_order_relaxed);
+#endif
     control->attempt_id = completed_id + 1;
     control->active = true;
-    (void)atomic_exchange_explicit(&control->active_attempt_id,
-        control->attempt_id, memory_order_release);
+    WL_EVALUATION_CONTROL_PUBLISH_ACTIVE(control);
     /* A real observation of this newly active Native generation. Its sticky
      * stop is reported by the unchanged first payment, after protocol proof. */
     if (observe) {
