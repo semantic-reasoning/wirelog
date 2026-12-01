@@ -58,6 +58,12 @@ unpublished cancellation and work-limit recovery across empty and nonempty
 filtered batches under peer pressure. X.P and F05a retain their shared
 lifecycle, signed-frontier and whole-path accounting obligations.
 
+The [signed input-rule-head baseline](JOIN_DOMAIN_QUALIFICATION.md#signed-callbacks-for-input-rule-heads-with-long-names)
+now uses complete seed and retired names in controlled observed STEP. The
+callback history covers funded capture, stop, retry and subsequent delivery
+to a second session executing a keyed JOIN. The recursive frontier and
+whole-path accounting obligations remain open.
+
 ## Scope and evaluating Roots
 
 The issue owns O04/O05/O06/O09 and F05/F05a. The X rows qualify accepted
