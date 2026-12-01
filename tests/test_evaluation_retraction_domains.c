@@ -890,6 +890,7 @@ inline_staging_metadata(void)
 typedef struct {
     char name[512];
     unsigned added, removed;
+    fixture_t *consumer;
     wl_session_t *session;
 } seed_history_t;
 
@@ -917,9 +918,9 @@ seed_run(seed_history_t *h)
 }
 
 static void
-seed_step(seed_history_t *h, unsigned added, unsigned removed, unsigned image)
+seed_check(seed_history_t *h, unsigned added, unsigned removed, unsigned image)
 {
-    CHECK(!seed_run(h) && h->added == added && h->removed == removed);
+    CHECK(h->added == added && h->removed == removed);
     col_rel_t *r = session_find_rel(COL_SESSION(h->session), h->name);
     CHECK(r && r->ncols == 1);
     unsigned seen = 0;
@@ -929,11 +930,145 @@ seed_step(seed_history_t *h, unsigned added, unsigned removed, unsigned image)
         seen |= 1u << value;
     }
     CHECK(seen == image);
+    if (h->consumer) {
+        /* Apply the delivered signs to a second public session. Every
+         * retained value participates in the same keyed self-JOIN. */
+        for (unsigned i = 0; i < 16; ++i) {
+            const int64_t row[] = {1, i};
+            if (h->removed & (1u << i)) remove_rows(h->consumer, 0, row, 1);
+            if (h->added & (1u << i)) insert(h->consumer, 0, row, 1);
+        }
+        if (added && removed) {
+            /* The observer has committed. Interrupt the consuming JOIN,
+             * then retry its already-applied input without redelivery. */
+            fixture_t *sink = h->consumer;
+            relation_image_t head;
+            save_relation(&head,
+                session_find_rel(COL_SESSION(sink->session), "out0"));
+            stop_control = sink->control;
+            cancel_probe = true;
+            stop_witnesses = 0;
+            wl_columnar_join_test_attempt_checkpoint = staged_join_checkpoint;
+            int rc;
+            do {
+                rc = wl_session_step(sink->session);
+            } while (rc == EAGAIN);
+            wl_columnar_join_test_attempt_checkpoint = NULL;
+            cancel_probe = false;
+            stop_control = NULL;
+            CHECK(stop_witnesses && rc == WL_EVALUATION_CONTROL_CANCELLED);
+            check_relation(&head,
+                session_find_rel(COL_SESSION(sink->session), "out0"));
+            for (unsigned a = 0; a < SIDE; ++a)
+                for (unsigned b = 0; b < SIDE; ++b)
+                    CHECK(!sink->deliveries[0][a][b]);
+            CHECK(!wl_evaluation_control_reset(sink->control));
+        }
+        step(h->consumer);
+        snapshot(h->consumer);
+    }
     h->added = h->removed = 0;
 }
 
 static void
-seed_history(unsigned length, bool controlled)
+seed_step(seed_history_t *h, unsigned added, unsigned removed, unsigned image)
+{
+    CHECK(!seed_run(h));
+    seed_check(h, added, removed, image);
+}
+
+typedef struct {
+    col_rel_t *source;
+    wl_evaluation_control_t *control;
+    uint64_t initial_readers, work, attempt;
+    bool started, cancel, reached;
+} seed_capture_t;
+
+static seed_capture_t *seed_capture;
+
+static void
+seed_capture_advanced(wl_col_session_t *s)
+{
+    seed_capture_t *cut = seed_capture;
+    if (cut->reached || !s->delta_observer_build) return;
+    uint64_t readers = atomic_load_explicit(&cut->source->source_access.state,
+            memory_order_acquire);
+    if (!cut->started) {
+        cut->initial_readers = readers;
+        cut->started = true;
+    }
+    uint64_t view[16];
+    CHECK(!wl_columnar_eval_delta_test_observer_resource_view(s, view));
+    if (!view[5] || readers != cut->initial_readers + 1) return;
+    cut->attempt = wl_evaluation_control_active_attempt_id(cut->control);
+    CHECK(cut->attempt && !wl_evaluation_control_test_active_consumed(
+            cut->control, cut->attempt, &cut->work));
+    cut->reached = true;
+    if (cut->cancel) wl_evaluation_control_request_cancel(cut->control);
+}
+
+typedef enum {
+    SEED_NORMAL, SEED_MEASURE, SEED_CANCEL, SEED_WORK
+} seed_stop_t;
+
+static void
+seed_capture_step(seed_history_t *h, wl_evaluation_control_t *control,
+    col_rel_t *source, seed_stop_t stop, uint64_t *limit)
+{
+    wl_col_session_t *s = COL_SESSION(h->session);
+    seed_capture_t cut = {.source = source, .control = control,
+                          .cancel = stop == SEED_CANCEL};
+    relation_image_t head, seed, retired;
+    save_relation(&head, session_find_rel(s, h->name));
+    save_relation(&seed, wl_columnar_session_seed_rows(s, h->name));
+    save_relation(&retired, wl_columnar_session_retired_rows(s, h->name));
+    uint64_t source_state = atomic_load_explicit(&source->source_access.state,
+            memory_order_acquire);
+    uint64_t descriptor_state =
+        atomic_load_explicit(&source->descriptor_access.state,
+            memory_order_acquire);
+    uint64_t reserved = wl_columnar_memory_reserved(
+        wl_columnar_memory_governor_ref_get(s->memory_governor));
+    if (stop == SEED_WORK) {
+        CHECK(*limit && !wl_evaluation_control_reset(control)
+            && !wl_evaluation_control_configure(control, *limit));
+    }
+    seed_capture = &cut;
+    wl_columnar_eval_delta_test_observer_advanced = seed_capture_advanced;
+    int rc = seed_run(h);
+    wl_columnar_eval_delta_test_observer_advanced = NULL;
+    seed_capture = NULL;
+    CHECK(cut.reached && cut.work);
+    if (stop == SEED_MEASURE) {
+        CHECK(!rc);
+        *limit = cut.work;
+        return;
+    }
+    int cause = stop == SEED_WORK ? WL_EVALUATION_CONTROL_WORK_LIMIT
+        : WL_EVALUATION_CONTROL_CANCELLED;
+    wl_evaluation_control_report_t report;
+    CHECK(rc == cause && !h->added && !h->removed
+        && !wl_evaluation_control_report(control, &report)
+        && report.attempt_id == cut.attempt && report.result == cause);
+    if (stop == SEED_WORK) CHECK(report.consumed == *limit);
+    CHECK(!s->delta_observer_build && !s->delta_observer &&
+        s->pending_input_change);
+    CHECK(source_state == atomic_load_explicit(&source->source_access.state,
+        memory_order_acquire) && descriptor_state ==
+        atomic_load_explicit(&source->descriptor_access.state,
+        memory_order_acquire));
+    check_relation(&head, session_find_rel(s, h->name));
+    check_relation(&seed, wl_columnar_session_seed_rows(s, h->name));
+    check_relation(&retired, wl_columnar_session_retired_rows(s, h->name));
+    CHECK(reserved == wl_columnar_memory_reserved(
+            wl_columnar_memory_governor_ref_get(s->memory_governor)));
+    CHECK(!wl_evaluation_control_reset(control)
+        && !wl_evaluation_control_configure(control, 0));
+}
+
+static void
+seed_history(unsigned length, bool controlled, seed_stop_t stop,
+    uint64_t *limit)
 {
     seed_history_t h = {0};
     CHECK(length > 0 && length < sizeof(h.name));
@@ -955,11 +1090,30 @@ seed_history(unsigned length, bool controlled)
     wl_evaluation_control_t *control = NULL;
     if (controlled) CHECK(!wl_evaluation_control_create(0, &control));
     options.evaluation_control = control;
+    wl_columnar_memory_governor_ref_t *governor = NULL;
+    const uint64_t budget = UINT64_C(64) << 20;
+    if (stop != SEED_NORMAL) {
+        wl_columnar_memory_resolution_t resolution = {
+            .budget_bytes = budget, .usable_bytes = budget,
+            .mode = WL_COLUMNAR_MEMORY_MODE_ENFORCING
+        };
+        governor = wl_columnar_memory_governor_ref_create(&resolution);
+        CHECK(governor);
+        options.memory_governor = governor;
+    }
     CHECK(!wl_session_create_with_options(wl_backend_columnar(), plan, 1,
         &options, &h.session) && !wl_session_load_facts(h.session, p));
     wl_session_set_delta_cb(h.session, seed_event, &h);
     const unsigned one = 1u << 1, seven = 1u << 7, eight = 1u << 8;
     const int64_t a = 7, b = 8;
+    fixture_t sink;
+    if (stop != SEED_NORMAL) {
+        fixture_open(&sink, 4, true, true, true, false, false);
+        const int64_t initial[] = {1, 7, 1, 9, 2, 8};
+        remove_rows(&sink, 0, initial, 3);
+        step(&sink);
+        h.consumer = &sink;
+    }
     seed_step(&h, one | seven, 0, one | seven);
     CHECK(!wl_session_insert(h.session, h.name, &b, 1, 1));
     seed_step(&h, eight, 0, one | seven | eight);
@@ -974,12 +1128,38 @@ seed_history(unsigned length, bool controlled)
     CHECK(in && in->nrows == in->base_nrows + 1
         && col_rel_get(in, in->base_nrows, 0) == a
         && out && out->nrows == 1 && col_rel_get(out, 0, 0) == b);
-    seed_step(&h, seven, eight, one | seven);
+    wl_columnar_memory_reservation_t peer;
+    if (stop != SEED_NORMAL) {
+        wl_columnar_memory_reservation_init(&peer);
+        wl_columnar_memory_governor_t *g =
+            wl_columnar_memory_governor_ref_get(governor);
+        uint64_t used = wl_columnar_memory_reserved(g);
+        CHECK(used + (UINT64_C(2) << 20) < budget
+            && wl_columnar_memory_reserve(g,
+            budget - used - (UINT64_C(2) << 20), &peer));
+        seed_capture_step(&h, control, stop == SEED_CANCEL ? out : in, stop,
+            limit);
+    }
+    if (stop == SEED_MEASURE)
+        seed_check(&h, seven, eight, one | seven);
+    else
+        seed_step(&h, seven, eight, one | seven);
     seed_step(&h, 0, 0, one | seven);
+    if (h.consumer) {
+        CHECK(peer.governor && wl_columnar_memory_rollback(&peer));
+        CHECK(!wl_session_insert(h.session, h.name, &b, 1, 1));
+        seed_step(&h, eight, 0, one | seven | eight);
+        fixture_close(h.consumer);
+    }
     wl_session_destroy(h.session);
-    if (control) wl_evaluation_control_release(control);
     wl_plan_free(plan);
     wirelog_program_free(p);
+    if (governor) {
+        CHECK(!wl_columnar_memory_reserved(wl_columnar_memory_governor_ref_get(
+                governor)));
+        wl_columnar_memory_governor_ref_release(governor);
+    }
+    if (control) wl_evaluation_control_release(control);
 }
 
 int
@@ -995,10 +1175,15 @@ main(int argc, char **argv)
     else if (!strcmp(argv[1], "seed_baseline")) {
         const unsigned lengths[] = {4, 250, 251, 252, 253, 300, 511};
         for (unsigned i = 0; i < sizeof(lengths) / sizeof(*lengths); ++i) {
-            seed_history(lengths[i], false);
-            seed_history(lengths[i], true);
+            seed_history(lengths[i], false, SEED_NORMAL, NULL);
+            seed_history(lengths[i], true, SEED_NORMAL, NULL);
         }
-    }else if (!strcmp(argv[1], "metadata"))inline_staging_metadata();
+    } else if (!strcmp(argv[1], "seed_recovery")) {
+        uint64_t limit = 0;
+        seed_history(300, true, SEED_MEASURE, &limit);
+        seed_history(300, true, SEED_CANCEL, &limit);
+        seed_history(300, true, SEED_WORK, &limit);
+    } else if (!strcmp(argv[1], "metadata"))inline_staging_metadata();
     else CHECK(false);
     return 0;
 }
