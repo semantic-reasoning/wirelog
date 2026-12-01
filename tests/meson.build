@@ -7747,9 +7747,13 @@ test('evaluation_cold_twice_sources', test_evaluation_cold_sources_exe,
 test('evaluation_cold_self_sources', test_evaluation_cold_sources_exe,
      args: ['self'], suite: ['unit', 'tsan'], timeout: 300)
 test('evaluation_cold_both_sources', test_evaluation_cold_sources_exe,
-     args: ['both'], suite: ['unit', 'tsan'], timeout: 300)
+     args: ['both'], suite: ['unit', 'tsan'], timeout: 600)
 test('evaluation_cold_snapshot_sources', test_evaluation_cold_sources_exe,
      args: ['snapshot'], suite: ['unit', 'tsan'], timeout: 300)
+test('evaluation_cold_turns_sources', test_evaluation_cold_sources_exe,
+     args: ['turns'], suite: ['unit', 'tsan'], timeout: 600)
+test('evaluation_cold_turns_last_sources', test_evaluation_cold_sources_exe,
+     args: ['turns_last'], suite: ['unit', 'tsan'], timeout: 600)
 
 test('evaluation_cold_evaluating_sources', test_evaluation_cold_sources_exe,
      args: ['evaluating'], suite: ['unit', 'tsan'], timeout: 300)
@@ -7781,6 +7785,22 @@ test('evaluation_cold_evaluating_both_sources',
 test('evaluation_cold_evaluating_both_last_sources',
      test_evaluation_cold_sources_exe, args: ['evaluating_both_last'],
      suite: ['unit', 'tsan'], timeout: 300)
+
+test('evaluation_cold_evaluating_other_self_sources',
+     test_evaluation_cold_sources_exe, args: ['evaluating_other_self'],
+     suite: ['unit', 'tsan'], timeout: 600)
+
+test('evaluation_cold_evaluating_other_self_last_sources',
+     test_evaluation_cold_sources_exe, args: ['evaluating_other_self_last'],
+     suite: ['unit', 'tsan'], timeout: 600)
+
+test('evaluation_cold_evaluating_alternate_sources',
+     test_evaluation_cold_sources_exe, args: ['evaluating_alternate'],
+     suite: ['unit', 'tsan'], timeout: 600)
+
+test('evaluation_cold_evaluating_alternate_last_sources',
+     test_evaluation_cold_sources_exe, args: ['evaluating_alternate_last'],
+     suite: ['unit', 'tsan'], timeout: 600)
 
 test_evaluation_empty_edb_sources_exe = executable(
   'test_evaluation_empty_edb_sources', files('test_evaluation_empty_edb_sources.c'),

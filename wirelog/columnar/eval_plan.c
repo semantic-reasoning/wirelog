@@ -3331,6 +3331,21 @@ wl_columnar_eval_plan_composed_unary_advance(
     return 0;
 }
 
+/* A JOIN at the cursor whose right input is a cold binding needs its copy
+ * scanned: none is held, or the held copy is of another cold input (#2301). */
+static bool
+wl_columnar_eval_plan_cold_right_needed(
+    const wl_columnar_eval_plan_numeric_attempt_t *r)
+{
+    const wl_plan_op_t *op = &r->plan->ops[r->cursor];
+    if (op->op != WL_PLAN_OP_JOIN || !r->session || !r->session->cold_relation
+        || !wl_columnar_session_cold_find(r->session, op->right_relation))
+        return false;
+    return !r->cold_right_held
+           || strcmp(r->plan->ops[r->cold_right_cursor].right_relation,
+               op->right_relation) != 0;
+}
+
 /* The sole caller has completed the full composed attempt proof and set
  * composed_busy immediately before entry, without a callback or yield.
  * This lexical proof is never retained across a return. */
@@ -3617,11 +3632,10 @@ wl_columnar_eval_plan_numeric_composed_attempt_step_validated_body(
          * installed at the rule's start; the input is then scanned a second
          * time, whole. It may also be another cold input, which the seal
          * admits under the cold pair rule; the cold scan installed its
-         * prefix's rows in the same way. */
-        if (record->plan->ops[record->cursor].op == WL_PLAN_OP_JOIN
-            && !record->cold_right_held && record->session->cold_relation
-            && wl_columnar_session_cold_find(record->session,
-            record->plan->ops[record->cursor].right_relation)) {
+         * prefix's rows in the same way. Under that rule a JOIN may read
+         * either input; at one whose input is not the held copy's, the slot
+         * is dropped and scanned again, so it holds one copy at a time. */
+        if (wl_columnar_eval_plan_cold_right_needed(record)) {
             if (record->cursor < wl_columnar_ops_cold_scan_end(record->plan,
                 0) || record->begin
                 || record->cursor + 1 >= record->end) {
@@ -3718,6 +3732,20 @@ wl_columnar_eval_plan_numeric_composed_attempt_step_validated_body(
         return 0;
     }
     case WL_COLUMNAR_EVAL_PLAN_NUMERIC_COMPOSE_COLD_RIGHT_SLOT:
+        if (record->cold_right_held) {
+            /* The slot holds the copy of the rule's other cold input: drop
+             * it first, as RELEASE does, and scan this JOIN's input on the
+             * next action (#2301). A failed drop is retried as RELEASE
+             * retries it. */
+            rc = wl_columnar_eval_stack_composed_cold_right_drop(
+                record->frame, record, funding, funding_id);
+            if (rc) {
+                record->pending_action = record->phase;
+                record->phase = WL_COLUMNAR_EVAL_PLAN_NUMERIC_COMPOSE_PENDING;
+                return rc;
+            }
+            return 0;
+        }
         rc = wl_columnar_eval_stack_composed_cold_right_output(record->frame,
                 record->session, record);
         if (!rc) rc = wl_columnar_ops_cold_scan_attempt_begin(&record->cold,
@@ -4928,11 +4956,8 @@ wl_columnar_eval_plan_numeric_composed_attempt_step(
         && (!record->controlled_materialized_batch_fallback
         || record->join_host_declined)));
     /* A cold right input is scanned into its slot at READY first. */
-    if (setup && record->plan->ops[record->cursor].op == WL_PLAN_OP_JOIN
-        && !record->cold_right_held && record->session
-        && record->session->cold_relation
-        && wl_columnar_session_cold_find(record->session,
-        record->plan->ops[record->cursor].right_relation)) setup = false;
+    if (setup && wl_columnar_eval_plan_cold_right_needed(record))
+        setup = false;
     if (setup) {
         if (!funding || funding == record->control || !funding_id)
             return EINVAL;

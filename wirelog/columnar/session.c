@@ -2498,23 +2498,23 @@ wl_columnar_session_cold_layout(const wl_col_session_t *sess,
     return !c || wl_columnar_session_cold_positional(c->col_names, c->ncols);
 }
 
-/* A controlled rule over two cold inputs (#2301): VARIABLE over the cold
- * input `left`, its MAP/FILTER prefix, if any, then the rule's first JOIN;
- * every op from that JOIN on that names a right input names the other cold
- * input `right`, so the first JOIN reads it and a JOIN that reads `left`
- * again is refused. Every JOIN of the rule has one key or more. The rule must
- * pass the audits that the cold self rule below runs over a cold first input:
- * with a REDUCE, which may follow only as the rule's next to last op, the
- * uncontrolled cold JOIN aggregate audit with the rule's first JOIN as its
- * first and an operand type the controlled REDUCE accepts; otherwise the cold
- * scan prefix audit after a prefix and the cold JOIN prefix audit with none,
- * and then, when a JOIN after the first reads `right`, the suffix audit from
- * the first JOIN on. Both inputs must pass the layout check. The verdict does
- * not depend on which of the two is being sealed, and a STEP checks the rule
- * again for each. The composed attempt scans `left` through its prefix into
- * the frame's result slot, as for any cold first input, and at the first JOIN
- * scans `right`, whole, into the cold right slot, which every JOIN of the
- * rule that reads `right` reads. */
+/* A controlled rule over two cold inputs (#2301): VARIABLE over the cold input
+ * `left`, its MAP/FILTER prefix, if any, then the rule's first JOIN; every op
+ * from that JOIN on that names a right input names `left` or the other cold
+ * input `right`, in any order. Every JOIN of the rule has one key or more. The
+ * rule must pass the audits that the cold self rule below runs over a cold
+ * first input: with a REDUCE, which may follow only as the rule's next to last
+ * op, the uncontrolled cold JOIN aggregate audit with the rule's first JOIN as
+ * its first and an operand type the controlled REDUCE accepts; otherwise the
+ * cold scan prefix audit after a prefix and the cold JOIN prefix audit with
+ * none, and then, when the rule has a JOIN after the first, the suffix audit
+ * from the first JOIN on. Both inputs must pass the layout check. The verdict
+ * does not depend on which of the two is being sealed, and a STEP checks the
+ * rule again for each. The composed attempt scans `left` through its prefix
+ * into the frame's result slot, as for any cold first input, and at each JOIN
+ * whose right input is not the one held in the cold right slot drops the held
+ * copy, if any, and scans that input, whole, into the slot, which the JOINs
+ * that read it then read. */
 static bool
 wl_columnar_session_cold_pair_rule(const wl_col_session_t *sess,
     const wl_plan_relation_t *rp, const char *left, const char *right)
@@ -2532,7 +2532,8 @@ wl_columnar_session_cold_pair_rule(const wl_col_session_t *sess,
         if ((rp->ops[i].op == WL_PLAN_OP_REDUCE &&
             (!reduction || i != last)) ||
             (rp->ops[i].op == WL_PLAN_OP_JOIN && !rp->ops[i].key_count) ||
-            (other && strcmp(other, right) != 0)) return false;
+            (other && strcmp(other, right) != 0 &&
+            strcmp(other, left) != 0)) return false;
         again |= i > end && rp->ops[i].op == WL_PLAN_OP_JOIN && other;
     }
     uint32_t join = 0;
@@ -2668,25 +2669,32 @@ wl_columnar_session_cold_right_rule(const wl_col_session_t *sess,
 /* A controlled self-JOIN of a cold input (#2301): VARIABLE over the cold
  * input, its MAP/FILTER prefix, if any, then the rule's first JOIN; that JOIN
  * or a later one, `at` the first of them, reads the same input as its right
- * input, and no JOIN reads another cold input. Every JOIN of the rule has one
- * key or more. The rule must pass the audits that the uncontrolled route runs
- * over a cold first input: with a REDUCE, which may follow only as the rule's
- * next to last op, the uncontrolled cold JOIN aggregate audit with the rule's
- * first JOIN as its first and an operand type the controlled REDUCE accepts;
- * otherwise the cold scan prefix audit after a prefix and the cold JOIN prefix
- * audit with none. The prefix audit with one key compares the key types of
- * the rule's first JOIN only, while the uncontrolled route compares those of a
- * later JOIN of the cold input at its STEP, so a rule with no prefix in which
- * a JOIN after the first reads the input must also pass the suffix audit from
- * the first JOIN on, which also refuses some MAPs that the uncontrolled route
- * admits. The composed attempt scans the input through its prefix into the
- * frame's result slot, as for any cold first input, and at `at` scans it
- * again, whole, into the cold right slot, which every JOIN of the rule that
- * reads the input reads. */
+ * input; a rule in which a JOIN reads another cold input is judged by the cold
+ * pair rule above instead. Every JOIN of the rule has one key or more. The
+ * rule must pass the audits that the uncontrolled route runs over a cold first
+ * input: with a REDUCE, which may follow only as the rule's next to last op,
+ * the uncontrolled cold JOIN aggregate audit with the rule's first JOIN as its
+ * first and an operand type the controlled REDUCE accepts; otherwise the cold
+ * scan prefix audit after a prefix and the cold JOIN prefix audit with none.
+ * The prefix audit with one key compares the key types of the rule's first
+ * JOIN only, while the uncontrolled route compares those of a later JOIN of
+ * the cold input at its STEP, so a rule with no prefix in which a JOIN after
+ * the first reads the input must also pass the suffix audit from the first
+ * JOIN on, which also refuses some MAPs that the uncontrolled route admits.
+ * The composed attempt scans the input through its prefix into the frame's
+ * result slot, as for any cold first input, and at `at` scans it again, whole,
+ * into the cold right slot, which every JOIN of the rule that reads the input
+ * reads. */
 static bool
 wl_columnar_session_cold_self_rule(const wl_col_session_t *sess,
     const wl_plan_relation_t *rp, const char *name, uint32_t at)
 {
+    for (uint32_t i = 0; i < rp->op_count; i++)
+        if (rp->ops[i].right_relation &&
+            strcmp(rp->ops[i].right_relation, name) != 0 &&
+            wl_columnar_session_cold_find(sess, rp->ops[i].right_relation))
+            return wl_columnar_session_cold_pair_rule(sess, rp, name,
+                       rp->ops[i].right_relation);
     uint32_t end = wl_columnar_ops_cold_scan_end(rp, 0);
     if (rp->op_count < 3 || end >= rp->op_count || at < end ||
         at >= rp->op_count || rp->ops[0].op != WL_PLAN_OP_VARIABLE ||

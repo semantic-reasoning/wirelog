@@ -242,27 +242,26 @@
  * FILTER after the JOINs. Of two cold inputs of one JOIN, both seals are
  * admitted under control in either order, and the STEP gives what the
  * uncontrolled session with both sealed gives (see Both below); of the input
- * of a JOIN with itself and the cold right input of a later JOIN, the one
- * sealed first is admitted under control and the other refused, in either
- * order, and the STEP gives what an uncontrolled session with only the first
- * sealed gives. A later JOIN of a cold right input whose left key is a STRING
- * column, against the cold input's INT64 key, is admitted at seal and begin
- * uncontrolled and fails its STEP with ENOTSUP, and is refused at seal and
- * begin under control; the parser refuses such a rule, so the key comes from
- * an edited plan. Over a resident input declared but never inserted, the
- * earlier JOIN's output has no column, and the STEP returns ENOTSUP on both
- * sessions, the controlled one before the scan with every reservation
- * returned. A controlled SNAPSHOT before any STEP and after a STEP refused for
- * its delta callback evaluates over a cold projection and over a cold right
- * input, delivering what the uncontrolled SNAPSHOT delivers; after a stopped
- * STEP it returns ENOTSUP, as in a resident controlled session; each time the
- * STEP then completes and a SNAPSHOT delivers; while an attempt is parked the
- * SNAPSHOT returns EBUSY. A STEP or a SNAPSHOT with a delta callback set
- * before any STEP returns ENOTSUP on both sessions, and the uncontrolled
- * SNAPSHOT before any STEP delivers rows. A STEP after a callback was set and
- * cleared following a completed STEP completes without an attempt, the inputs
- * being frozen; a callback set while an attempt is parked is ignored, as in a
- * resident controlled session.
+ * of a JOIN with itself and the cold right input of a later JOIN, both are
+ * admitted too, in either order, two copies are scanned, and the STEP gives
+ * what the uncontrolled session with both sealed gives. A later JOIN of a cold
+ * right input whose left key is a STRING column, against the cold input's
+ * INT64 key, is admitted at seal and begin uncontrolled and fails its STEP
+ * with ENOTSUP, and is refused at seal and begin under control; the parser
+ * refuses such a rule, so the key comes from an edited plan. Over a resident
+ * input declared but never inserted, the earlier JOIN's output has no column,
+ * and the STEP returns ENOTSUP on both sessions, the controlled one before the
+ * scan with every reservation returned. A controlled SNAPSHOT before any STEP
+ * and after a STEP refused for its delta callback evaluates over a cold
+ * projection and over a cold right input, delivering what the uncontrolled
+ * SNAPSHOT delivers; after a stopped STEP it returns ENOTSUP, as in a resident
+ * controlled session; each time the STEP then completes and a SNAPSHOT
+ * delivers; while an attempt is parked the SNAPSHOT returns EBUSY. A STEP or a
+ * SNAPSHOT with a delta callback set before any STEP returns ENOTSUP on both
+ * sessions, and the uncontrolled SNAPSHOT before any STEP delivers rows. A
+ * STEP after a callback was set and cleared following a completed STEP
+ * completes without an attempt, the inputs being frozen; a callback set while
+ * an attempt is parked is ignored, as in a resident controlled session.
  *
  * Right filters: with no prefix and one key at every JOIN, a JOIN of the
  * resident input before or after the one that reads a cold right input may
@@ -336,16 +335,16 @@
  * the same work on both routes; a STRING left key at a later JOIN of the copy
  * from an edited plan is refused under control while the uncontrolled STEP
  * returns ENOTSUP; and of the input of the self-JOIN and a cold input of a
- * later JOIN, the one sealed first is admitted under control and the other
- * refused. Refused under control only: the self-JOIN with a third input, whose
- * registry the controlled bound refuses, over a source with an INLINE compound
- * column, with a JOIN and with a COUNT, and with a constant or an arithmetic
- * head column after a later JOIN of the copy, with no prefix, after a JOIN of
- * it or of a resident input, whose MAP lane, not a plain column, the suffix
- * audit refuses; refused by both sessions: a SUM after it, a constant in the
- * copy's input, a comparison that the planner emits after the JOIN, and an
- * assignment between the atoms, which it emits as a FILTER and a MAP after the
- * JOIN.
+ * later JOIN, both are admitted under control in either order, and two copies
+ * are scanned. Refused under control only: the self-JOIN with a third input,
+ * whose registry the controlled bound refuses, over a source with an INLINE
+ * compound column, with a JOIN and with a COUNT, and with a constant or an
+ * arithmetic head column after a later JOIN of the copy, with no prefix, after
+ * a JOIN of it or of a resident input, whose MAP lane, not a plain column, the
+ * suffix audit refuses; refused by both sessions: a SUM after it, a constant
+ * in the copy's input, a comparison that the planner emits after the JOIN, and
+ * an assignment between the atoms, which it emits as a FILTER and a MAP after
+ * the JOIN.
  *
  * Both, run with the argument "both": the rule's first input and the right
  * input of its first JOIN may be two different cold inputs, sealed or loaded
@@ -360,35 +359,49 @@
  * 20 cold rows, and followed by a second JOIN of the copy; two and three JOINs
  * of the copy; a COUNT, a MIN and a MAX after the JOIN, a COUNT after the
  * FILTER and a COUNT over cold rows that repeat; from program facts, STRING
- * keys and, from an edited plan, a permuting MAP over the first input; and
- * empty inputs, one or both. Each case is compared with the uncontrolled
- * session and with the sessions that keep both inputs resident, and checks
- * that the scan of the first input comes first, that the copy is scanned once,
- * that every JOIN starts, that the first scan prepays its prefix's resolution
- * work and the second none, and which raw route the uncontrolled session took.
- * With either input sealed first, both stops at every checkpoint of the two
- * scans with the second input sealed or loaded, without and with the FILTER,
- * landing inside the scan of the copy too, a work-limit stop at every JOIN
- * checkpoint on the seal route and a cancellation at every one, with two JOINs
- * of the copy, on the loading route, a cancellation at every REDUCE checkpoint
- * of the COUNT, parks in the JOIN of the copy, in the REDUCE after it and in a
- * later JOIN of the copy, an allocation that a JOIN cannot make, also with two
- * keys and in a later JOIN, a cancellation from inside a spill read and a read
- * fault, in the scan of the first input and in that of the copy, and the
- * governor denials, some of them inside the scan of the copy, at its output
- * and at its reader, behave as for one scan; the full STEP consumes the same
- * work on both routes; and a STRING left key at a later JOIN of the copy from
- * an edited plan is refused under control, the right input sealed second or
- * first, while the uncontrolled STEP returns ENOTSUP. Refused under control
- * only: with a later JOIN of the copy, the right input sealed or loaded first
- * while the first input has no row and no column, as when the first input is
- * loaded next, which is then admitted; a rule that reads its first input again
- * after a JOIN of the other, the second input sealed in either order, and one
- * with a JOIN of the first input with itself before the JOIN of the other,
- * which the right and self runs check; a constant or an arithmetic head column
- * after a later JOIN of the copy, with no prefix, the first input sealed
- * first, whose MAP lane, not a plain column, the suffix audit refuses; and an
- * INLINE compound column in either input.
+ * keys and, from an edited plan, a permuting MAP over the first input; empty
+ * inputs, one or both; and the first input read again beside the other, by a
+ * JOIN of the other and then of the first over 8 and 20 cold rows, by a JOIN
+ * of the first with itself and then of the other, and by JOINs of the other,
+ * the first and the other in turns over 8 and 20 cold rows. Each case is
+ * compared with the uncontrolled session and with the sessions that keep both
+ * inputs resident, and checks that the scan of the first input comes first,
+ * that the copy is scanned once, or once at each change of input when the
+ * JOINs read the two inputs in turns, that every JOIN starts, that the first
+ * scan prepays its prefix's resolution work and the second none, and which raw
+ * route the uncontrolled session took. With either input sealed first, both
+ * stops at every checkpoint of the two scans with the second input sealed or
+ * loaded, without and with the FILTER, landing inside the scan of the copy
+ * too, a work-limit stop at every JOIN checkpoint on the seal route and a
+ * cancellation at every one, with two JOINs of the copy, on the loading route,
+ * a cancellation at every REDUCE checkpoint of the COUNT, parks in the JOIN of
+ * the copy, in the REDUCE after it and in a later JOIN of the copy, an
+ * allocation that a JOIN cannot make, also with two keys and in a later JOIN,
+ * a cancellation from inside a spill read and a read fault, in the scan of the
+ * first input and in that of the copy, and the governor denials, some of them
+ * inside the scan of the copy, at its output and at its reader, behave as for
+ * one scan; the full STEP consumes the same work on both routes; and a STRING
+ * left key at a later JOIN of the copy from an edited plan is refused under
+ * control, the right input sealed second or first, while the uncontrolled STEP
+ * returns ENOTSUP. Refused under control only: with a later JOIN of the copy,
+ * the right input sealed or loaded first while the first input has no row and
+ * no column, as when the first input is loaded next, which is then admitted; a
+ * constant or an arithmetic head column after a later JOIN of the copy, with
+ * no prefix, the first input sealed first, whose MAP lane, not a plain column,
+ * the suffix audit refuses; and an INLINE compound column in either input.
+ *
+ * Turns, run with the arguments "turns" and "turns_last", one per seal order:
+ * over two cold inputs whose JOINs read them in turns, stops at every
+ * checkpoint of the scans of the first input and of each copy, cancelled and
+ * at the work limit, sealed and, for a JOIN of the other and then of the
+ * first, loaded; a work-limit stop at every JOIN checkpoint of that case and a
+ * cancellation at every one of the JOINs of the other, the first and the
+ * other; a park in, and an allocation that cannot be made by, the JOIN after
+ * the last change of input; a drop of the held copy that fails once, at each
+ * change of input and at RELEASE, after which the STEP completes; a
+ * cancellation and a fault at the first spill read of the scan of the second
+ * copy and, with the first input sealed first, of the third; the governor
+ * denials; and the same work on both routes.
  *
  * Snapshot, run with the argument "snapshot": after a completed STEP, a
  * controlled SNAPSHOT over a cold projection, a cold-left JOIN, a COUNT after
@@ -403,27 +416,32 @@
  *
  * Evaluating, run with the argument "evaluating", and "evaluating_join",
  * "evaluating_count", "evaluating_right", "evaluating_twice",
- * "evaluating_self", "evaluating_both" and "evaluating_both_last" for one case
- * each: a controlled SNAPSHOT before any STEP evaluates a cold projection, a
- * SUM over a filtered scan, a JOIN after a FILTER, a cold-left JOIN and a
- * COUNT after it, a cold right input of a JOIN, one read by two JOINs, one
- * read as the first input too, and two cold inputs with the first sealed or
- * loaded before the other and after it, in a fresh pair of sessions per stop.
- * Over the sealed inputs it is cancelled and stopped at the work limit at
- * every checkpoint of the cold scan, the REDUCE and the JOIN, and cancelled at
- * every checkpoint of the observed transaction, every seventh for the SUM and
- * the filtered JOIN; over the loaded inputs it is cancelled at every seventh
- * checkpoint of the observed transaction. A SNAPSHOT that passes more than
- * twice the checkpoints of the observed transaction of an unstopped one, and
- * 4096 more, fails the test. Over both it fails at the first and the second
- * snapshot allocation and is denied with room growing by 256 bytes until it
- * succeeds. A stop before the publication returns its code with no row
- * delivered, no head row, the registry and every reservation unchanged and no
- * active attempt, and the STEP returns EBUSY; a stop after it delivers the
- * rows and returns its code or 0. After a reset a SNAPSHOT that returned a
- * code is retried and delivers what the uncontrolled SNAPSHOT delivers; the
- * STEP then completes and a SNAPSHOT of the completed STEP delivers its heads.
- * Work-limit stops at the checkpoints of the observed transaction are not run.
+ * "evaluating_self", "evaluating_both", "evaluating_both_last",
+ * "evaluating_other_self", "evaluating_other_self_last",
+ * "evaluating_alternate" and "evaluating_alternate_last" for one case each: a
+ * controlled SNAPSHOT before any STEP evaluates a cold projection, a SUM over
+ * a filtered scan, a JOIN after a FILTER, a cold-left JOIN and a COUNT after
+ * it, a cold right input of a JOIN, one read by two JOINs, one read as the
+ * first input too, two cold inputs, and two cold inputs whose JOINs read the
+ * first again after the other and read them in turns, over 8 cold rows, with
+ * the first sealed or loaded before the other and after it, the case that
+ * reads them in turns sealed only when the first comes after the other, in a
+ * fresh pair of sessions per stop. Over the sealed inputs it is cancelled and
+ * stopped at the work limit at every checkpoint of the cold scan, the REDUCE
+ * and the JOIN, and cancelled at every checkpoint of the observed transaction,
+ * every seventh for the SUM and the filtered JOIN; over the loaded inputs it
+ * is cancelled at every seventh checkpoint of the observed transaction. A
+ * SNAPSHOT that passes more than twice the checkpoints of the observed
+ * transaction of an unstopped one, and 4096 more, fails the test. Over both it
+ * fails at the first and the second snapshot allocation and is denied with
+ * room growing by 256 bytes until it succeeds. A stop before the publication
+ * returns its code with no row delivered, no head row, the registry and every
+ * reservation unchanged and no active attempt, and the STEP returns EBUSY; a
+ * stop after it delivers the rows and returns its code or 0. After a reset a
+ * SNAPSHOT that returned a code is retried and delivers what the uncontrolled
+ * SNAPSHOT delivers; the STEP then completes and a SNAPSHOT of the completed
+ * STEP delivers its heads. Work-limit stops at the checkpoints of the observed
+ * transaction are not run.
  *
  * Not checked here: more than one worker; a MAP whose lanes, or a REDUCE whose
  * group keys and operand, exceed one quantum of resolution lanes; a work-limit
@@ -797,6 +815,11 @@ static uint64_t checkpoints_before_right, reads_before_right;
 /* Set: at the first checkpoint of a cold right input's scan, arm the
  * cancellation that the next spill read requests. */
 static bool right_read_cancel;
+/* The copy, counted from 1, at the first checkpoint of whose scan the
+ * counts before the scan of a cold right input are latched; set for the
+ * runs that follow, not cleared by hooks_clear. */
+static uint64_t right_latch = 1;
+static bool right_latched;
 
 static uint64_t cell_consumed, cell_run;
 
@@ -850,7 +873,8 @@ cold_checkpoint(wl_evaluation_control_t *control,
     const wl_columnar_cold_scan_attempt_t *a)
 {
     last_phase = a->phase;
-    if (a->right && !right_scan_seen) {
+    if (a->right && !right_latched && right_scans + 1 == right_latch) {
+        right_latched = true;
         joins_before_right = join_checkpoints;
         checkpoints_before_right = checkpoints;
         reads_before_right = read_ios;
@@ -934,6 +958,7 @@ hooks_clear(void)
     last_phase = WL_COLUMNAR_COLD_SCAN_ATTEMPT_INERT;
     resolve_seen = false;
     right_scan_seen = false;
+    right_latched = false;
     right_scans = 0;
     join_starts = 0;
     joins_before_latch = 0;
@@ -994,6 +1019,10 @@ typedef struct {
                      * fill_fan. */
     bool both; /* With cold_right: `right`, the rule's first input, is a
                * cold input too, sealed or loaded with the other one. */
+    uint32_t copies; /* Nonzero, with both: the JOINs of the rule read the
+                      * two inputs as their right inputs in turns, and the
+                      * copies scanned, one at each change of input, number
+                      * this many. */
 } qcase_t;
 
 /* A self case or a both case: the rule's first input is cold, and the
@@ -1894,6 +1923,26 @@ static qcase_t qcases[] = {
     {"both_empty", BOTH2 ".decl out(x:int64,u:int64)\n"
      "out(x,u) :- a(x,y), c(y,z), c(z,u).\n", "c", 2, 0, "VJJC", 0, "out",
      NULL, "a", 2, 0, 0, true, .twice = true, .both = true},
+    /* The first input read again beside the other: after a JOIN of c, a
+     * JOIN of a; a JOIN of a with itself, then a JOIN of c; and JOINs of
+     * c, a and c in turn, which scan the copy of c twice. */
+    {"both_other_then_self", BOTH2 ".decl out(x:int64,u:int64)\n"
+     "out(x,u) :- a(x,y), c(y,z), a(z,u).\n", "c", 2, 20, "VJJC", 0, "out",
+     NULL, "a", 2, 20, 0, true, .both = true, .copies = 2},
+    {"both_other_then_self_few", BOTH2 ".decl out(x:int64,u:int64)\n"
+     "out(x,u) :- a(x,y), c(y,z), a(z,u).\n", "c", 2, 8, "VJJC", 0, "out",
+     NULL, "a", 2, 13, 0, true, .both = true, .copies = 2},
+    {"both_self_then_other", BOTH2 ".decl out(x:int64,u:int64)\n"
+     "out(x,u) :- a(x,y), a(y,z), c(z,u).\n", "c", 2, 20, "VJJC", 0, "out",
+     NULL, "a", 2, 20, 0, true, .both = true, .copies = 2},
+    {"both_alternate", BOTH2 ".decl out(x:int64,w:int64)\n"
+     "out(x,w) :- a(x,y), c(y,z), a(z,u), c(u,w).\n", "c", 2, 20, "VJJJC",
+     0, "out", NULL, "a", 2, 20, 0, true, .twice = true, .both = true,
+     .copies = 3},
+    {"both_alternate_few", BOTH2 ".decl out(x:int64,w:int64)\n"
+     "out(x,w) :- a(x,y), c(y,z), a(z,u), c(u,w).\n", "c", 2, 8, "VJJJC",
+     0, "out", NULL, "a", 2, 13, 0, true, .twice = true, .both = true,
+     .copies = 3},
 };
 
 #define NQCASES (sizeof(qcases) / sizeof(qcases[0]))
@@ -2088,12 +2137,25 @@ run_qcase(const qcase_t *c, via_t via)
             !strcmp(rp->ops[i].right_relation, c->cold);
         joins += rp->ops[i].op == WL_PLAN_OP_JOIN;
         cold_joins += cold_join;
-        later_cold += cold_join && i > join;
+        later_cold += (cold_join || (c->copies &&
+            rp->ops[i].op == WL_PLAN_OP_JOIN)) && i > join;
         if (cold_join && first_cold == rp->op_count) first_cold = i;
     }
+    /* In the cases that read both inputs in turns, every JOIN reads one of
+     * them, and the input read changes copies - 1 times. */
+    uint32_t turns = 0;
+    const char *read = NULL;
+    for (uint32_t i = 0; c->copies && i < rp->op_count; i++) {
+        if (rp->ops[i].op != WL_PLAN_OP_JOIN) continue;
+        CHECK(!strcmp(rp->ops[i].right_relation, c->cold) ||
+            !strcmp(rp->ops[i].right_relation, c->right));
+        turns += !read || strcmp(read, rp->ops[i].right_relation) != 0;
+        read = rp->ops[i].right_relation;
+    }
+    CHECK(turns == c->copies);
     CHECK(c->self ? !strcmp(rp->ops[0].relation_name, c->cold) &&
         cold_joins == c->self && !c->cold_right && !c->twice &&
-        !c->second : join == rp->op_count ||
+        !c->second : c->copies || join == rp->op_count ||
         (c->cold_right == !strcmp(rp->ops[join].right_relation, c->cold) &&
         c->cold_right == !!strcmp(rp->ops[0].relation_name, c->cold)));
     CHECK(c->self || (cold_joins > 1) == c->twice);
@@ -2162,8 +2224,12 @@ run_qcase(const qcase_t *c, via_t via)
         CHECK(round || !copied || join_checkpoints > joins_before_right);
         /* The input is scanned once as a right input, and every JOIN of
          * the rule runs; in the twice, self and both cases the JOINs that
-         * read the input read the same copy. */
-        CHECK(round || !copied || right_scans == 1);
+         * read the input read the same copy. A case that reads two inputs
+         * in turns scans a copy at each change. */
+        if (!round && copied && right_scans != (c->copies ? c->copies : 1))
+            fprintf(stderr, "%s: right scans %llu\n", where,
+                (unsigned long long)right_scans);
+        CHECK(round || !copied || right_scans == (c->copies ? c->copies : 1));
         CHECK(round || !(c->twice || PAIRED(c)) || join_starts == joins);
         CHECK(wl_columnar_join_test_raw_cold_right_joins == raw_right_joins);
         CHECK(round || !strchr(c->ops, 'R') || reduce_checkpoints > 0);
@@ -2596,11 +2662,10 @@ cold_both_case(bool left_first)
         "out(x,z) :- a(x,y,w), a(y,v,u), c(v,z).\n"
 
 /* Two cold inputs of a rule whose later JOIN reads one, the earlier JOIN
- * reading the other with itself: under control the input sealed first is
- * admitted and the second is refused, in either order, and the STEP gives
- * what an uncontrolled session with only the first sealed gives. Sealed
- * first, the input of the earlier JOIN is read by a self-JOIN, whose copy
- * is scanned at that JOIN. */
+ * reading the other with itself: under control both seals are admitted, in
+ * either order, and the STEP gives what an uncontrolled session with both
+ * sealed gives. The copy of the input of the earlier JOIN is scanned at that
+ * JOIN, then dropped, and the copy of the other at the later one. */
 static void
 cold_both_later_case(bool left_first)
 {
@@ -2615,14 +2680,16 @@ cold_both_later_case(bool left_first)
     fill(&f, "c", 2, 20, true);
     CHECK(wl_columnar_session_seal_join_input(f.raw, first, NULL, NULL) ==
         WL_COLUMNAR_SPILL_OK);
+    CHECK(wl_columnar_session_seal_join_input(f.raw, second, NULL, NULL) ==
+        WL_COLUMNAR_SPILL_OK);
     CHECK(wl_columnar_session_seal_join_input(f.s, first, NULL, NULL) ==
         WL_COLUMNAR_SPILL_OK);
     CHECK(wl_columnar_session_seal_join_input(f.s, second, NULL, NULL) ==
-        WL_COLUMNAR_SPILL_UNSUPPORTED);
+        WL_COLUMNAR_SPILL_OK);
     CHECK(!until_done(f.raw));
     hooks_clear();
     CHECK(!until_done(f.s));
-    CHECK(right_scan_seen && (joins_before_right > 0) == !left_first);
+    CHECK(right_scan_seen && !joins_before_right && right_scans == 2);
     image_t *a = malloc(sizeof(*a)), *b = malloc(sizeof(*b));
     CHECK(a && b);
     image_of(f.s, "out", a);
@@ -2820,11 +2887,10 @@ self_key_type_case(int kind)
     fixture_destroy(&f);
 }
 
-/* A self-JOIN of one cold input followed by a JOIN of another: whichever is
- * sealed first is admitted, the second is refused under control and stays
- * resident, and the STEP gives what an uncontrolled session with only the
- * first sealed gives; either way a copy is scanned, of the input of the
- * self-JOIN or of the other one. */
+/* A self-JOIN of one cold input followed by a JOIN of another: both seals
+ * are admitted under control, in either order, and the STEP gives what an
+ * uncontrolled session with both sealed gives; the copy of the input of the
+ * self-JOIN is scanned, then dropped, and the copy of the other one. */
 static void
 cold_self_both_case(bool self_first)
 {
@@ -2842,14 +2908,16 @@ cold_self_both_case(bool self_first)
     fill(&f, "d", 2, 20, true);
     CHECK(wl_columnar_session_seal_join_input(f.raw, first, NULL, NULL) ==
         WL_COLUMNAR_SPILL_OK);
+    CHECK(wl_columnar_session_seal_join_input(f.raw, second, NULL, NULL) ==
+        WL_COLUMNAR_SPILL_OK);
     CHECK(wl_columnar_session_seal_join_input(f.s, first, NULL, NULL) ==
         WL_COLUMNAR_SPILL_OK);
     CHECK(wl_columnar_session_seal_join_input(f.s, second, NULL, NULL) ==
-        WL_COLUMNAR_SPILL_UNSUPPORTED);
+        WL_COLUMNAR_SPILL_OK);
     CHECK(!until_done(f.raw));
     hooks_clear();
     CHECK(!until_done(f.s));
-    CHECK(checkpoints > 0 && right_scan_seen && right_scans == 1);
+    CHECK(checkpoints > 0 && right_scan_seen && right_scans == 2);
     image_t *a = malloc(sizeof(*a)), *b = malloc(sizeof(*b));
     CHECK(a && b);
     image_of(f.s, "out", a);
@@ -2975,6 +3043,24 @@ skewed_rows(const char *text)
     return n;
 }
 
+/* The copies scanned by the start of the nth JOIN of the rule: one, or in
+ * a case that reads two inputs in turns, one at each change of input. */
+static uint64_t
+copies_by(const fixture_t *f, const qcase_t *c, uint64_t n)
+{
+    if (!c->copies) return 1;
+    const wl_plan_relation_t *rp = &f->plan->strata[0].relations[0];
+    uint64_t copies = 0, joins = 0;
+    const char *read = NULL;
+    for (uint32_t i = 0; i < rp->op_count && joins < n; i++) {
+        if (rp->ops[i].op != WL_PLAN_OP_JOIN) continue;
+        joins++;
+        copies += !read || strcmp(read, rp->ops[i].right_relation) != 0;
+        read = rp->ops[i].right_relation;
+    }
+    return copies;
+}
+
 /* An allocation that the nth JOIN attempt of the rule cannot make, its
  * first one, after an earlier JOIN read the copy of the cold right input:
  * the STEP fails, the copy is dropped, and a later STEP gives the
@@ -3006,10 +3092,39 @@ join_fault_nth(const qcase_t *c, uint64_t n)
     int rc = until_done(f.s);
     wl_columnar_join_test_attempt_fail_allocation = -1;
     join_latch = 0;
-    CHECK(rc == ENOMEM && right_scans == 1 && join_starts == n);
+    CHECK(rc == ENOMEM && right_scans == copies_by(&f, c, n) &&
+        join_starts == n);
     CHECK(head_rows(f.s, c->head) == 0 && reserved(&f) == before);
     CHECK(!wl_evaluation_control_reset(f.control));
     CHECK(!until_done(f.s));
+    expect_heads(&f, c);
+    fixture_destroy(&f);
+}
+
+/* A drop of the held copy that fails once, as a charge that the action's grant
+ * cannot pay fails: the nth drop of the STEP, the first of a case that reads
+ * two inputs in turns at its first change of input and the last at RELEASE.
+ * The drop is retried, the STEP completes without a stop, as many copies are
+ * scanned as without the fault, and the heads are the uncontrolled ones. */
+static void
+drop_fault_case(const qcase_t *c, int n)
+{
+    char what[32];
+    snprintf(what, sizeof(what), "drop_fault_%d", n);
+    set_where(c, VIA_SEAL, what);
+    fixture_t f;
+    fixture(&f, case_text(c));
+    prepare(&f, c, VIA_SEAL);
+    CHECK(!until_done(f.raw));
+    hooks_clear();
+    wl_columnar_eval_stack_test_fail_cold_right_drop = n;
+    int rc = until_done(f.s);
+    int left = wl_columnar_eval_stack_test_fail_cold_right_drop;
+    wl_columnar_eval_stack_test_fail_cold_right_drop = -1;
+    if (rc || left != -1)
+        fprintf(stderr, "%s: rc %d, countdown %d\n", where, rc, left);
+    CHECK(!rc && left == -1);
+    CHECK(right_scans == (c->copies ? c->copies : 1));
     expect_heads(&f, c);
     fixture_destroy(&f);
 }
@@ -3039,7 +3154,8 @@ parked_later_join_case(const qcase_t *c, uint64_t n)
         rc = wl_session_step(f.s);
     }
     join_latch = 0;
-    CHECK(rc == EAGAIN && right_scans == 1 && join_starts == n);
+    CHECK(rc == EAGAIN && right_scans == copies_by(&f, c, n) &&
+        join_starts == n);
     wl_session_t *s = f.s;
     CHECK(wl_session_try_destroy(&s) == EBUSY && s == f.s);
     wl_evaluation_control_request_cancel(f.control);
@@ -3149,7 +3265,7 @@ read_cancel_right_case(const qcase_t *c)
     read_cancel_control = NULL;
     CHECK(!right_read_cancel && !read_cancel);
     CHECK(rc == WL_EVALUATION_CONTROL_CANCELLED && right_scan_seen &&
-        checkpoints_before_right > 0);
+        checkpoints_before_right > 0 && right_scans == right_latch - 1);
     CHECK(head_rows(f.s, c->head) == 0 && reserved(&f) == before);
     CHECK(!wl_evaluation_control_reset(f.control));
     CHECK(!until_done(f.s));
@@ -3179,7 +3295,8 @@ read_fault_right_case(const qcase_t *c)
     read_ios = 0;
     read_fault = fault;
     int rc = until_done(f.s);
-    CHECK(!read_fault && rc == EIO && right_scan_seen);
+    CHECK(!read_fault && rc == EIO && right_scan_seen &&
+        right_scans == right_latch - 1);
     CHECK(head_rows(f.s, c->head) == 0 && reserved(&f) == before);
     CHECK(!wl_evaluation_control_reset(f.control));
     CHECK(!until_done(f.s));
@@ -3757,17 +3874,10 @@ static const refusal_t refusals[] = {
      ".decl out(y:int64,x:int64)\n"
      "out(y,x) :- c(x,y), x > 1, x < 90.\n", "c", 2, true},
     /* Two cold inputs, refused under control only, the input named here
-     * sealed second: a rule that reads its first input again after a JOIN
-     * of the other, in either order; a constant or an arithmetic head
-     * column after a later JOIN of the second, with no prefix, whose MAP
-     * lane, not a plain column, the suffix audit refuses; and an INLINE
-     * compound column in either input. */
-    {"both_other_then_self", BOTH2 ".decl out(x:int64,u:int64)\n"
-     "out(x,u) :- a(x,y), c(y,z), a(z,u).\n", "c", 2, false, false, "VJJC",
-     1, "a", 2},
-    {"both_other_then_self_first", BOTH2 ".decl out(x:int64,u:int64)\n"
-     "out(x,u) :- a(x,y), c(y,z), a(z,u).\n", "a", 2, false, false, "VJJC",
-     1, "c", 2},
+     * sealed second: a constant or an arithmetic head column after a later
+     * JOIN of the second, with no prefix, whose MAP lane, not a plain
+     * column, the suffix audit refuses; and an INLINE compound column in
+     * either input. */
     {"both_const_head_twice", BOTH2 ".decl out(x:int64,k:int64)\n"
      "out(x,5) :- a(x,y), c(y,z), c(z,u).\n", "c", 2, false, false, "VJJMC",
      1, "a", 2},
@@ -4455,6 +4565,67 @@ both_cases(void)
     both_late_left_case(VIA_LOAD);
 }
 
+/* The cases of a rule over two cold inputs whose JOINs read them in turns
+ * (#2301), run with the argument "turns". */
+static void
+turns_cases(int order)
+{
+    {
+        /* The cases that read the two inputs in turns: stops at every
+         * checkpoint of the scans of the first input and of each copy and
+         * at every JOIN checkpoint; a park in, and an allocation that
+         * cannot be made by, the JOIN after the last change of input; a
+         * drop of a held copy that fails once; a cancellation and a fault
+         * at the first spill read of the scan of a later copy; and the
+         * governor denials. */
+        both_order(!order, VIA_SEAL);
+        for (int mode = 1; mode <= 2; mode++) {
+            stop_case(find_qcase("both_other_then_self_few"), VIA_SEAL,
+                mode, 0);
+            stop_case(find_qcase("both_other_then_self_few"), VIA_LOAD,
+                mode, 0);
+            stop_case(find_qcase("both_alternate_few"), VIA_SEAL, mode, 0);
+        }
+        stop_case(find_qcase("both_other_then_self_few"), VIA_SEAL, 2, 2);
+        stop_case(find_qcase("both_alternate_few"), VIA_SEAL, 1, 2);
+        parked_later_join_case(find_qcase("both_other_then_self"), 2);
+        parked_later_join_case(find_qcase("both_self_then_other"), 2);
+        parked_later_join_case(find_qcase("both_alternate"), 3);
+        join_fault_nth(find_qcase("both_other_then_self"), 2);
+        join_fault_nth(find_qcase("both_alternate"), 3);
+        for (int n = 0; n < 3; n++) {
+            if (n < 2) drop_fault_case(find_qcase("both_other_then_self"), n);
+            drop_fault_case(find_qcase("both_alternate"), n);
+        }
+        both_order(!order, VIA_LOAD);
+        right_latch = 2;
+        read_cancel_right_case(find_qcase("both_other_then_self"));
+        read_fault_right_case(find_qcase("both_other_then_self"));
+        read_cancel_right_case(find_qcase("both_self_then_other"));
+        read_fault_right_case(find_qcase("both_self_then_other"));
+        right_latch = 3;
+        if (!order) {
+            read_cancel_right_case(find_qcase("both_alternate"));
+            read_fault_right_case(find_qcase("both_alternate"));
+        }
+        right_latch = 1;
+        both_order(!order, VIA_SEAL);
+        denial_case(find_qcase("both_other_then_self"), VIA_SEAL);
+        denial_case(find_qcase("both_alternate"), VIA_SEAL);
+        both_order(!order, VIA_LOAD);
+        denial_case(find_qcase("both_other_then_self"), VIA_LOAD);
+        const char *exact[] = {"both_other_then_self", "both_alternate"};
+        for (size_t i = 0; i < sizeof(exact) / sizeof(exact[0]); i++) {
+            both_order(!order, VIA_SEAL);
+            uint64_t sealed = exact_case(find_qcase(exact[i]), VIA_SEAL);
+            both_order(!order, order ? VIA_SEAL : VIA_LOAD);
+            uint64_t loaded = exact_case(find_qcase(exact[i]), VIA_LOAD);
+            CHECK(sealed == loaded);
+        }
+    }
+    both_order(true, VIA_SEAL);
+}
+
 /* A controlled SNAPSHOT of a completed STEP over cold inputs (#2301), run
  * with the argument "snapshot". */
 static unsigned snapshot_stop_phase, snapshot_hits;
@@ -4755,12 +4926,17 @@ evaluating_cases(const char *run)
         const char *run, *name;
         uint64_t stride;
         int order; /* -1, or 1 when the first cold input is sealed first */
+        int vias; /* 0 both routes, or 1 sealed only, 2 loaded only */
     } cases[] = {
         {"", "projection", 1, -1}, {"", "sum_filtered", 7, -1},
         {"", "filter_join", 7, -1}, {"_join", "pair_join", 1, -1},
         {"_count", "count_join", 1, -1}, {"_right", "right_pair", 1, -1},
         {"_twice", "right_twice", 1, -1}, {"_self", "self", 1, -1},
-        {"_both", "both", 1, 1}, {"_both_last", "both", 1, 0}
+        {"_both", "both", 1, 1}, {"_both_last", "both", 1, 0},
+        {"_other_self", "both_other_then_self_few", 1, 1, 0},
+        {"_other_self_last", "both_other_then_self_few", 1, 0, 0},
+        {"_alternate", "both_alternate_few", 1, 1, 0},
+        {"_alternate_last", "both_alternate_few", 1, 0, 1}
     };
     size_t ran = 0;
     wl_columnar_session_test_observed_transaction_checkpoint = tx_checkpoint;
@@ -4769,6 +4945,7 @@ evaluating_cases(const char *run)
         const qcase_t *c = find_qcase(cases[i].name);
         for (int v = 0; v < 2; v++) {
             via_t via = v ? VIA_LOAD : VIA_SEAL;
+            if (cases[i].vias && cases[i].vias != v + 1) continue;
             if (cases[i].order >= 0) both_order(cases[i].order, via);
             evaluating_case(c, via, v ? 7 : cases[i].stride, !v);
         }
@@ -4813,6 +4990,18 @@ main(int argc, char **argv)
         evaluating_cases(argv[1] + 10);
         wl_columnar_join_test_attempt_checkpoint = NULL;
         printf("evaluation_cold_sources %s: ok\n", argv[1]);
+        return 0;
+    }
+    if (argc > 1 && !strcmp(argv[1], "turns")) {
+        turns_cases(0);
+        wl_columnar_join_test_attempt_checkpoint = NULL;
+        printf("evaluation_cold_sources turns: ok\n");
+        return 0;
+    }
+    if (argc > 1 && !strcmp(argv[1], "turns_last")) {
+        turns_cases(1);
+        wl_columnar_join_test_attempt_checkpoint = NULL;
+        printf("evaluation_cold_sources turns_last: ok\n");
         return 0;
     }
     if (argc > 1 && !strcmp(argv[1], "both")) {

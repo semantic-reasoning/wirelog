@@ -656,6 +656,9 @@ void (*wl_columnar_eval_stack_test_checkpoint)(
     wl_evaluation_control_t *, unsigned, uint64_t);
 int wl_columnar_eval_stack_test_fail_allocation = -1;
 unsigned wl_columnar_eval_stack_test_fail_cleanup_dispose;
+/* Counts down the drops of a held cold right copy; the drop at zero fails
+ * once, as a funding charge that the action's grant cannot pay fails. */
+int wl_columnar_eval_stack_test_fail_cold_right_drop = -1;
 
 size_t
 wl_columnar_eval_stack_test_frame_size(void)
@@ -4434,6 +4437,11 @@ wl_columnar_eval_stack_composed_cold_right_drop(
     if (!funding || funding == owner->control || !funding_id
         || wl_evaluation_control_active_attempt_id(funding) != funding_id)
         return EINVAL;
+#ifdef WL_SESSION_TEST_HOOKS
+    if (wl_columnar_eval_stack_test_fail_cold_right_drop >= 0 &&
+        !wl_columnar_eval_stack_test_fail_cold_right_drop--)
+        return WL_EVALUATION_CONTROL_WORK_LIMIT;
+#endif
     int rc = wl_evaluation_control_charge_attempt(funding, funding_id, 384);
     if (rc) return rc;
     rc = eval_entry_dispose(&frame->cold_right);
