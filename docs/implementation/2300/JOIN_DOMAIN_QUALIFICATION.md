@@ -16,6 +16,37 @@ consuming/retirement tests `f7e234dc`. Use the reviewed PR HEAD/configuration
 for subsequent certificates; earlier green runs and experimental Native/Source
 snapshots are not current route certificates.
 
+## Signed callbacks for input rule heads with long names
+
+On main `68a8772e`, removing a host-supplied fact from a 251-byte rule-head
+name produced the correct final head but lost its negative callback in
+controlled observed STEP. At 252 bytes the initial seed and subsequent host
+inserts also lost positive callbacks. The ordinary observed STEP delivered
+the expected changes. The controlled baseline builder skipped the retired
+relation at the first boundary and the seed relation at the second.
+
+The builder now compares the complete virtual key against each registry name,
+one byte per paid action including the terminating NUL. It adds retired rows
+and subtracts pending seeds from the baseline under the existing reader and
+reservation protocol. The `evaluation_retraction_domains_seed_baseline`
+registration checks both public modes at 4, 250, 251, 252, 253, 300 and 511
+bytes with a second input name differing only at the final byte. It checks
+each signed delivery, exact current rows and silence on a repeated STEP.
+
+The `evaluation_retraction_domains_seed_recovery` registration exercises a
+300-byte seeded head. It cancels with the observer reading the retired rows,
+then in a separate session exhausts a calibrated finite work allowance at
+the seed reader. Each refusal preserves the head, both private sources and
+the memory baseline with a competing reservation held. Retry delivers the
+pending removal and insertion once. A separate public session applies those
+deliveries to a keyed self-JOIN. It stops at a JOIN probe checkpoint and retries
+the already-applied input, then checks its signed changes and snapshot against
+an independent pair oracle. A later input verifies continued delivery.
+
+This qualifies signed baseline reconstruction in the admitted seeded actor
+and its callback consumer. Recursive signed-frontier composition and the
+shared lifecycle and whole-path accounting obligations remain open for #2371.
+
 ## Bounded JOIN pipeline output and setup ownership
 
 On main `153f387f`, ten of fourteen consumed pipeline variants returned an
