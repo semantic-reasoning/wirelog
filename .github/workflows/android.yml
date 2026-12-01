@@ -65,6 +65,13 @@ on:
       - '.github/workflows/android.yml'
       - '.github/actions/setup-meson/action.yml'
 
+# A new push to the PR supersedes the runs for its previous head: cancel
+# them.  Non-PR events get a group of their own (run_id) and are never
+# cancelled.  Contract: scripts/ci/test-pr-concurrency.py.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions:
   contents: read
 
