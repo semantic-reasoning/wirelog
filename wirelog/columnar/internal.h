@@ -1156,13 +1156,16 @@ typedef enum {
  * private grant of WL_COLUMNAR_SESSION_MAIN_GRANT_WORK, which equals the
  * quantum the ledger publication fees are bounded by. An observer MAIN
  * action and a differential payment each charge 128; an observer resource
- * STEP charges 128 unless its phase charges itself (then 1); a managed merge
- * acknowledgement action charges 256 and clears at most 64 bytes. */
+ * STEP charges 128 unless its phase charges itself (then 1); a staging END
+ * action charges 128 and makes at most one successor input-reader gate CAS;
+ * a managed merge acknowledgement action charges 256 and clears at most 64
+ * bytes. */
 enum {
     WL_COLUMNAR_SESSION_MAIN_GRANT_WORK = 256,
     WL_COLUMNAR_SESSION_OBSERVER_MAIN_WORK = 128,
     WL_COLUMNAR_EVAL_DELTA_RESOURCE_STEP_WORK = 128,
     WL_COLUMNAR_ARRANGEMENT_DIFF_PAY_WORK = 128,
+    WL_COLUMNAR_SESSION_STAGING_END_WORK = 128,
     WL_COLUMNAR_MANAGED_MERGE_ACK_ACTION_WORK = 256,
     WL_COLUMNAR_MANAGED_MERGE_ACK_CLEAR_CHUNK = 64
 };
@@ -1173,6 +1176,8 @@ typedef char wl_columnar_session_main_grant_bound[
         && WL_COLUMNAR_EVAL_DELTA_RESOURCE_STEP_WORK
         <= WL_COLUMNAR_SESSION_MAIN_GRANT_WORK
         && WL_COLUMNAR_ARRANGEMENT_DIFF_PAY_WORK
+        <= WL_COLUMNAR_SESSION_MAIN_GRANT_WORK
+        && WL_COLUMNAR_SESSION_STAGING_END_WORK
         <= WL_COLUMNAR_SESSION_MAIN_GRANT_WORK
         && WL_COLUMNAR_MANAGED_MERGE_ACK_ACTION_WORK
         <= WL_COLUMNAR_SESSION_MAIN_GRANT_WORK
