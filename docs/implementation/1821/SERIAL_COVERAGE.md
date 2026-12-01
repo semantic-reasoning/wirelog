@@ -1079,7 +1079,7 @@ Existing original per-leaf convergence work is preserved; new selection,
 BEGIN, clear and cleanup funding remain actual maintenance work.
 
 An unpublished legacy successor may own a native input reader before any
-staging selection. Real private maintenance therefore exists before that
+staging selection. Private maintenance is therefore reserved before that
 reader is acquired. A terminal error with either genuine selected staging
 or this reader latches its first result and keeps the original STEP active.
 STEP returns EAGAIN while its actual native owner performs one cancellation
@@ -1089,6 +1089,19 @@ attempts), storage first then descriptor. Stage1 does not revalidate an
 already released storage hold. Owner-NULL is terminal only when every active
 token field is inert. The saved native parent stays authoritative after
 scalar clear until reader END and a distinct FINALIZE128 complete.
+
+A published legacy successor keeps the same input reader past publication.
+After the delta callbacks and before observer REGISTER, which requires it
+inert, the STEP releases it through the same END action 1: each action is
+paid by MAIN maintenance (`WL_COLUMNAR_SESSION_STAGING_END_WORK`, 128) and
+makes one `release_step`, one action per STEP call, storage first then
+descriptor. The Original is not charged or polled for it. FINALIZE stays
+cancel-only. A failed CAS, a refused charge or a stopped MAIN settlement
+leaves the reader at its stage for the next call. Any result other than
+EAGAIN, EBUSY, WORK_LIMIT or CANCELLED (a proof or release refusal, or a
+MAIN protocol error) is kept and returned on later calls without a further
+action; the STEP then stays pending and the session cannot be destroyed. No
+fixture reaches that path.
 
 Foreign STEP during these selected/pending states returns EAGAIN without
 polling/debiting the original or mutating the continuation. The real active

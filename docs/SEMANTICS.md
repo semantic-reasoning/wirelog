@@ -2033,7 +2033,12 @@ net signed `+1`/`-1` events. The prior public output remains registered through
 work limits, cancellation and preparation errors. The candidate replaces it
 only after event preparation and the final control poll succeed. A stop before
 that boundary can be resumed without repeating the framed rule; post-commit
-cleanup cannot publish the events twice. This remains a controlled internal
+cleanup cannot publish the events twice. After publication, and after the
+events are delivered, the STEP releases its input reader with maintenance
+funding, at most one gate decrement per call. Intermediate calls return
+`EAGAIN` with the same active operation ID. The original control is not
+charged or polled for that release, so a cancellation requested then does not
+change the successful result. This remains a controlled internal
 route: it does not enable public/default activation, multirow updates, other
 plan shapes, weighted rows, JOIN, recursion or the remaining #1821 acceptance
 criteria.
@@ -2254,6 +2259,8 @@ those owners are inert. A foreign STEP preserves pending admission without
 advancing that native continuation, and checked destruction remains refused
 before backend entry. This does not impose a same-thread restriction on idle
 session destruction after cleanup, or change existing work-limit retry rules.
+The published successor's input-reader release behaves the same way for a
+foreign STEP and for checked destruction.
 
 A completed work-limit result may retain native transaction cleanup. Foreign
 STEP calls preserve pending admission by returning that same verified result;
