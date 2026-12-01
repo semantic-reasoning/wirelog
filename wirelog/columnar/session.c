@@ -1029,6 +1029,8 @@ struct wl_columnar_controlled_step {
     bool staging_cancel_pending, staging_cancel_result_saved,
         staging_cancel_thread_valid;
     int staging_cancel_result, staging_cancel_protocol_status;
+    /* First hard result of a published successor's input-reader release. */
+    int successor_reader_end_status;
 #if defined(WL_HAVE_C11_THREADS)
     thrd_t staging_cancel_thread;
 #elif defined(_WIN32) || defined(_WIN64)
@@ -13141,9 +13143,8 @@ col_controlled_step_successor_publish_candidate(wl_col_session_t *sess,
     step->observed_head_identity = step->observed_head->relation_identity;
     step->successor_candidate = NULL;
     step->successor_candidate_detached = false;
-    int release_rc = col_rel_source_reader_release(
-        &step->successor_input_reader);
-    assert(release_rc == 0);
+    /* The input reader stays held: its release is post-publication cleanup
+     * that MAIN maintenance pays (col_controlled_step_successor_reader_end). */
     return 0;
 }
 
@@ -15088,7 +15089,8 @@ wl_columnar_session_staging_cancel_drive(wl_col_session_t *sess,
                 if (wl_columnar_session_test_retirement_checkpoint)
                     wl_columnar_session_test_retirement_checkpoint(funding,
                         1, 7, 0, source);
-                rc = wl_evaluation_control_charge_attempt(funding, id, 128);
+                rc = wl_evaluation_control_charge_attempt(funding, id,
+                        WL_COLUMNAR_SESSION_STAGING_END_WORK);
                 bool done = false;
                 if (!rc) rc = wl_columnar_source_access_reader_release_step(
                         reader, &done);
@@ -15366,6 +15368,46 @@ wl_columnar_session_test_staging_reader_status(const wl_col_session_t *sess,
 }
 #endif
 
+/* A published successor's input reader is post-cutoff cleanup: the Original
+ * is not charged or polled again. Each STAGING_END action 1 is paid by MAIN
+ * maintenance (WL_COLUMNAR_SESSION_STAGING_END_WORK) and makes at most one
+ * gate CAS. One call consumes the previous action's READY and issues at most
+ * one new action, then returns EAGAIN until the reader is inert. A failed CAS
+ * or a MAIN stop leaves the reader at its stage for the next call. Any other
+ * result except EBUSY is kept and returned without a further action; the
+ * STEP then stays pending with the reader owned, as for other hard staging
+ * errors. The reader's thread is assumed to be the MAIN actor, as on the
+ * cancel route. */
+static int
+col_controlled_step_successor_reader_end(wl_col_session_t *sess,
+    wl_columnar_controlled_step_t *step)
+{
+    if (step->successor_reader_end_status)
+        return step->successor_reader_end_status;
+    const wl_columnar_source_access_reader_t *reader =
+        &step->successor_input_reader;
+    int rc = 0;
+    if (wl_columnar_session_main_ready_for(step,
+        WL_COLUMNAR_SESSION_MAIN_STAGING_END, step)
+        && step->main_action.action == 1)
+        rc = wl_columnar_session_main_action(sess, step,
+                WL_COLUMNAR_SESSION_MAIN_STAGING_END, step, NULL, 1);
+    if (!rc && reader->owner) {
+        rc = wl_columnar_session_main_action(sess, step,
+                WL_COLUMNAR_SESSION_MAIN_STAGING_END, step, NULL, 1);
+        if (!rc) rc = EAGAIN;
+    }
+    if (!rc && (reader->secondary_owner || reader->identity
+        || reader->thread_valid || reader->transferable
+        || reader->acquire_stage || reader->release_stage))
+        rc = EINVAL;
+    if (rc && rc != EAGAIN && rc != EBUSY
+        && rc != WL_EVALUATION_CONTROL_WORK_LIMIT
+        && rc != WL_EVALUATION_CONTROL_CANCELLED)
+        step->successor_reader_end_status = rc;
+    return rc;
+}
+
 static int
 col_controlled_step_staging_finish(wl_col_session_t *sess,
     wl_columnar_controlled_step_t *step)
@@ -15401,9 +15443,11 @@ col_controlled_step_staging_finish(wl_col_session_t *sess,
         step->staging_registry = NULL;
         col_controlled_step_staging_end(step);
     }
-    /* Insert successors have no $r$ receipt, but their real native input
-     * reader also required precreated maintenance. Release that owner before
-     * a later successor resets this step's metadata. */
+    /* Every published legacy successor releases its input reader here, after
+     * publication and any $r$ retirement, and before observer REGISTER, which
+     * requires it inert. */
+    int reader_rc = col_controlled_step_successor_reader_end(sess, step);
+    if (reader_rc) return reader_rc;
     col_controlled_step_staging_end(step);
     /* The legacy observed domain has at most four slots after a removal and
      * private candidate. Visits were prepaid before publication. No live slot
@@ -22874,6 +22918,51 @@ wl_columnar_session_bootstrap_receipt_execute(wl_col_session_t *sess,
     return 0;
 }
 
+/* STAGING_END action 1 releases the successor input reader by one gate CAS;
+ * action 2 finalizes a cancelled successor once that reader is inert. */
+static int
+wl_columnar_session_staging_end_prove(const wl_columnar_controlled_step_t *step,
+    const wl_columnar_session_main_action_t *j)
+{
+    const wl_columnar_source_access_reader_t *r =
+        &step->successor_input_reader;
+    if (step->transaction || j->target != step
+        || wl_columnar_session_staging_foreign(step)) return EINVAL;
+    bool cancel = step->staging_cancel_pending
+        && step->staging_cancel_result_saved;
+    /* A published successor releases its input reader after the cutoff; it
+     * has no cancel result and no finalization action. */
+    bool published = !step->staging_cancel_pending
+        && !step->staging_cancel_result_saved && j->action == 1
+        && step->successor_attempt && step->observed
+        && !step->general_observed && step->complete && step->published
+        && step->observer_cleanup_pending && !step->staging_done
+        && !step->staging_progress.identity && !step->successor_candidate
+        && step->operation_active && step->operation_id == j->operation_id
+        && !r->acquire_stage;
+    if (!cancel && !published) return EINVAL;
+    if (j->action == 1) {
+        const col_rel_t *source = step->observed_input;
+        if (!source || !r->owner || r->identity != (uintptr_t)r
+            || r->transferable ||
+            !wl_columnar_source_access_reader_thread_equal(r)
+            || (r->acquire_stage == 1 ?
+            r->owner != &source->descriptor_access || r->secondary_owner :
+            r->secondary_owner != &source->descriptor_access)
+            || source->relation_identity != step->successor_input_identity
+            || source->view_generation !=
+            step->successor_input_view_generation
+            || source->storage_generation !=
+            step->successor_input_storage_generation)
+            return EINVAL;
+        return 0;
+    }
+    if (j->action != 2 || step->staging_progress.identity || r->owner
+        || r->secondary_owner || r->identity || r->thread_valid
+        || r->acquire_stage || r->release_stage) return EINVAL;
+    return 0;
+}
+
 static int
 wl_columnar_session_main_native_prove(wl_col_session_t *sess,
     wl_columnar_controlled_step_t *step,
@@ -22962,33 +23051,7 @@ wl_columnar_session_main_native_prove(wl_col_session_t *sess,
                && step->successor_attempt && !step->retirement_native_count
             ? 0 : EINVAL;
     case WL_COLUMNAR_SESSION_MAIN_STAGING_END:
-        if (tx || j->target != step || !step->staging_cancel_pending
-            || !step->staging_cancel_result_saved
-            || wl_columnar_session_staging_foreign(step)) return EINVAL;
-        if (j->action == 1) {
-            wl_columnar_source_access_reader_t *r =
-                &step->successor_input_reader;
-            col_rel_t *source = step->observed_input;
-            if (!source || !r->owner || r->identity != (uintptr_t)r
-                || r->transferable ||
-                !wl_columnar_source_access_reader_thread_equal(r)
-                || (r->acquire_stage == 1 ?
-                r->owner != &source->descriptor_access || r->secondary_owner :
-                r->secondary_owner != &source->descriptor_access)
-                || source->relation_identity != step->successor_input_identity
-                || source->view_generation !=
-                step->successor_input_view_generation
-                || source->storage_generation !=
-                step->successor_input_storage_generation)
-                return EINVAL;
-        } else if (j->action != 2 || step->staging_progress.identity
-            || step->successor_input_reader.owner
-            || step->successor_input_reader.secondary_owner
-            || step->successor_input_reader.identity
-            || step->successor_input_reader.thread_valid
-            || step->successor_input_reader.acquire_stage
-            || step->successor_input_reader.release_stage) return EINVAL;
-        return 0;
+        return wl_columnar_session_staging_end_prove(step, j);
     case WL_COLUMNAR_SESSION_MAIN_MANAGED:
     case WL_COLUMNAR_SESSION_MAIN_EDGE:
     case WL_COLUMNAR_SESSION_MAIN_MERGE:
@@ -23128,7 +23191,8 @@ wl_columnar_session_main_execute(wl_col_session_t *sess,
             wl_columnar_session_test_retirement_checkpoint(control, 1, 7, 0,
                 step->observed_input);
 #endif
-        rc = wl_evaluation_control_charge_attempt(control, id, 128);
+        rc = wl_evaluation_control_charge_attempt(control, id,
+                WL_COLUMNAR_SESSION_STAGING_END_WORK);
         if (!rc && j->action == 1) {
             bool done = false;
             rc = wl_columnar_source_access_reader_release_step(
@@ -29827,6 +29891,7 @@ col_controlled_step_drive(wl_col_session_t *sess,
         step->retirement_work_valid = false;
         step->primary_result = 0;
         step->staging_cancel_protocol_status = 0;
+        step->successor_reader_end_status = 0;
 #ifdef WL_SESSION_TEST_HOOKS
         if (sess->controlled_step_reset.phase ==
             WL_COLUMNAR_SESSION_STEP_RESET_HANDOFF

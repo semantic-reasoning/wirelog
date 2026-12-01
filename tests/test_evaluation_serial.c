@@ -18288,6 +18288,311 @@ staging_run_peer(wl_session_t *session, wl_evaluation_control_t *original,
     CHECK(p.session == (idle_destroy ? NULL : session));
 }
 
+/* A published successor's input-reader release (#2368). Its two gate
+ * decrements are post-cutoff cleanup that MAIN maintenance pays: each runs
+ * inside a STAGING_END action charged WL_COLUMNAR_SESSION_STAGING_END_WORK,
+ * one per STEP call, and the Original's consumed work stays where its last
+ * charge left it before registration. Mode 0 is uncontended. In mode 1 a
+ * peer reader makes the first CAS fail; in mode 2 the first action's grant
+ * is one unit short of the fee. Mode 3 cancels the Original before the
+ * first CAS, and mode 4 from the delta callback. Mode 5 checks a foreign
+ * STEP and the attempt's admission between the two decrements. Mode 6 is
+ * mode 0 on a removal successor, which first retires its $r$ staging. */
+typedef struct {
+    wl_session_t *session;
+    wl_evaluation_control_t *control;
+    col_rel_t *input;
+    unsigned mode;
+    bool registered, in_action, limit_used, peer_held, callback_seen;
+    uint64_t c0, s0, d0, step_no, begin_consumed;
+    unsigned actions, cas;
+    int action_rc[8];
+    uint64_t action_work[8];
+    const void *cas_gate[8];
+    unsigned cas_stage[8];
+    uint64_t cas_step[8], cas_original[8];
+    const wl_columnar_source_access_reader_t *token;
+    wl_columnar_source_access_reader_t peer;
+    controlled_observer_capture_t capture;
+} reader_end_probe_t;
+
+static reader_end_probe_t *reader_end_probe;
+
+static uint64_t
+reader_end_gate(const wl_columnar_source_access_gate_t *gate)
+{
+    return atomic_load_explicit(&gate->state, memory_order_acquire);
+}
+
+static uint64_t
+reader_end_original(const reader_end_probe_t *p)
+{
+    uint64_t id = wl_evaluation_control_active_attempt_id(p->control);
+    uint64_t consumed = 0;
+    CHECK(id && !wl_evaluation_control_test_active_consumed(p->control, id,
+        &consumed));
+    return consumed;
+}
+
+static void
+reader_end_registration(col_rel_t *old_head)
+{
+    reader_end_probe_t *p = reader_end_probe;
+    (void)old_head;
+    if (!p) return;
+    CHECK(!p->registered);
+    p->registered = true;
+    p->c0 = reader_end_original(p);
+    p->s0 = reader_end_gate(&p->input->source_access);
+    p->d0 = reader_end_gate(&p->input->descriptor_access);
+}
+
+static void
+reader_end_begun(struct wl_col_session_t *sess,
+    wl_evaluation_control_t *control, uint64_t id, unsigned recipient,
+    unsigned action, bool rebegun)
+{
+    reader_end_probe_t *p = reader_end_probe;
+    if (!p || sess != (wl_col_session_t *)p->session || !p->registered
+        || recipient != WL_COLUMNAR_SESSION_MAIN_STAGING_END) return;
+    CHECK(action == 1 && rebegun && !p->in_action && p->actions < 8);
+    CHECK(!wl_evaluation_control_test_active_consumed(control, id,
+        &p->begin_consumed));
+    p->in_action = true;
+}
+
+static void
+reader_end_advanced(struct wl_col_session_t *sess,
+    wl_evaluation_control_t *control, uint64_t id, unsigned recipient,
+    unsigned before, unsigned after, int result)
+{
+    reader_end_probe_t *p = reader_end_probe;
+    (void)before;
+    (void)after;
+    if (!p || sess != (wl_col_session_t *)p->session || !p->registered
+        || recipient != WL_COLUMNAR_SESSION_MAIN_STAGING_END) return;
+    CHECK(p->in_action);
+    uint64_t consumed = 0;
+    CHECK(!wl_evaluation_control_test_active_consumed(control, id,
+        &consumed) && consumed >= p->begin_consumed);
+    p->action_work[p->actions] = consumed - p->begin_consumed;
+    p->action_rc[p->actions++] = result;
+    p->in_action = false;
+}
+
+static uint64_t
+reader_end_limit(const struct wl_col_session_t *sess, unsigned recipient,
+    unsigned action, uint64_t limit)
+{
+    reader_end_probe_t *p = reader_end_probe;
+    if (!p || sess != (const wl_col_session_t *)p->session || p->mode != 2
+        || !p->registered || p->limit_used
+        || recipient != WL_COLUMNAR_SESSION_MAIN_STAGING_END || action != 1)
+        return limit;
+    p->limit_used = true;
+    return WL_COLUMNAR_SESSION_STAGING_END_WORK - 1;
+}
+
+static void
+reader_end_cas(const wl_columnar_source_access_reader_t *token,
+    wl_columnar_source_access_gate_t *gate, uint64_t observed)
+{
+    reader_end_probe_t *p = reader_end_probe;
+    if (!p || !p->registered || (gate != &p->input->source_access
+        && gate != &p->input->descriptor_access)) return;
+    /* Every decrement of the published reader runs inside its own MAIN
+     * STAGING_END action, never inside the registering call. */
+    CHECK(p->in_action);
+    CHECK(p->cas < 8 && observed);
+    if (!p->token) p->token = token;
+    CHECK(token == p->token);
+    p->cas_gate[p->cas] = gate;
+    p->cas_stage[p->cas] = token->release_stage;
+    p->cas_step[p->cas] = p->step_no;
+    p->cas_original[p->cas] = reader_end_original(p);
+    if (p->cas++ == 0) {
+        if (p->mode == 1) {
+            CHECK(!wl_columnar_source_access_reader_acquire(gate, &p->peer));
+            p->peer_held = true;
+        }
+        if (p->mode == 3) wl_evaluation_control_request_cancel(p->control);
+    }
+}
+
+static void
+reader_end_capture(const char *relation, const int64_t *row, uint32_t ncols,
+    int diff, void *data)
+{
+    reader_end_probe_t *p = data;
+    controlled_observer_capture(relation, row, ncols, diff, &p->capture);
+    if (!p->registered) return;
+    bool held = false;
+    unsigned stage = 9;
+    uint64_t funding = 0;
+    CHECK(!wl_columnar_session_test_staging_reader_status(
+            (wl_col_session_t *)p->session, &held, &stage, &funding));
+    /* Delivery precedes the release. */
+    CHECK(held && stage == 0 && p->cas == 0);
+    p->callback_seen = true;
+    if (p->mode == 4) wl_evaluation_control_request_cancel(p->control);
+}
+
+static void
+test_successor_reader_release_work(unsigned mode)
+{
+    static const char source[] =
+        ".decl input(x:int64)\n"
+        ".decl output(x:int64)\n"
+        "output(x) :- input(x).\n";
+    const int64_t rows[] = {7, 3, 7, 11};
+    wirelog_error_t error;
+    wirelog_program_t *program = wirelog_parse_string(source, &error);
+    CHECK(program);
+    wl_plan_t *plan = NULL;
+    CHECK(!wl_plan_from_program(program, &plan));
+    wl_evaluation_control_t *control = NULL;
+    CHECK(!wl_evaluation_control_create(0, &control));
+    wl_session_options_t options;
+    wl_session_options_init(&options);
+    options.evaluation_control = control;
+    wl_session_t *session = NULL;
+    CHECK(!wl_session_create_with_options(wl_backend_columnar(), plan, 1,
+        &options, &session));
+    wl_col_session_t *cs = (wl_col_session_t *)session;
+    CHECK(!wl_session_insert(session, "input", rows, 4, 1));
+    reader_end_probe_t probe = {
+        .session = session, .control = control, .mode = mode
+    };
+    probe.capture.control = control;
+    wl_session_set_delta_cb(session, reader_end_capture, &probe);
+    CHECK(!observed_multi_step(session));
+    CHECK(probe.capture.count == 3);
+    const bool removal = mode == 6;
+    const int64_t changed_row = removal ? 3 : 13;
+    if (removal)
+        CHECK(!wl_session_remove(session, "input", &changed_row, 1, 1));
+    else
+        CHECK(!wl_session_insert(session, "input", &changed_row, 1, 1));
+    CHECK(!wl_evaluation_control_reset(control));
+    probe.input = session_find_rel(cs, "input");
+    CHECK(probe.input);
+
+    reader_end_probe = &probe;
+    wl_columnar_session_test_before_successor_registration =
+        reader_end_registration;
+    wl_columnar_session_test_main_action_begun = reader_end_begun;
+    wl_columnar_session_test_main_action_advanced = reader_end_advanced;
+    wl_columnar_session_test_main_limit = reader_end_limit;
+    wl_columnar_source_access_test_before_reader_release_cas = reader_end_cas;
+    bool boundary = false, failed_boundary = false;
+    int rc = EAGAIN;
+    while (rc == EAGAIN) {
+        CHECK(++probe.step_no < 1000u);
+        unsigned cas_before = probe.cas, actions_before = probe.actions;
+        rc = wl_session_step(session);
+        /* At most one action, so at most one decrement, per STEP call. */
+        CHECK(probe.cas - cas_before <= 1u
+            && probe.actions - actions_before <= 1u);
+        if (!probe.registered) continue;
+        bool held = false;
+        unsigned stage = 9;
+        uint64_t funding = 0;
+        CHECK(!wl_columnar_session_test_staging_reader_status(cs, &held,
+            &stage, &funding));
+        if (rc != EAGAIN || !held) continue;
+        if (mode == 1 && probe.cas == 1 && !failed_boundary) {
+            /* The failed CAS changed nothing and was not retried. */
+            failed_boundary = true;
+            CHECK(stage == 0 && probe.peer_held && probe.actions == 1
+                && probe.action_rc[0] == EAGAIN
+                && reader_end_gate(&probe.input->source_access)
+                == probe.s0 + 1);
+        }
+        if (stage != 1 || boundary) continue;
+        boundary = true;
+        CHECK(reader_end_gate(&probe.input->source_access)
+            == probe.s0 - 1 + (probe.peer_held ? 1u : 0u)
+            && reader_end_gate(&probe.input->descriptor_access) == probe.d0
+            && reader_end_original(&probe) == probe.c0);
+        if (mode == 5) {
+            /* Admission liveness: the attempt is still active. */
+            wl_session_t *alias = session;
+            CHECK(wl_session_try_destroy(&alias) == EBUSY && alias == session);
+            CHECK(wl_session_snapshot(session,
+                controlled_observer_snapshot_capture, NULL) == EBUSY);
+            CHECK(wl_evaluation_control_reset(control) == EBUSY);
+            /* Reader custody: a foreign STEP leaves it as it is. */
+            staging_run_peer(session, control, false);
+            CHECK(!wl_columnar_session_test_staging_reader_status(cs, &held,
+                &stage, &funding) && held && stage == 1);
+            CHECK(reader_end_gate(&probe.input->source_access)
+                == probe.s0 - 1
+                && reader_end_gate(&probe.input->descriptor_access)
+                == probe.d0
+                && reader_end_original(&probe) == probe.c0);
+        }
+    }
+    CHECK(rc == 0 && probe.registered && boundary);
+    CHECK(mode != 1 || failed_boundary);
+    wl_columnar_session_test_before_successor_registration = NULL;
+    wl_columnar_session_test_main_action_begun = NULL;
+    wl_columnar_session_test_main_action_advanced = NULL;
+    wl_columnar_session_test_main_limit = NULL;
+    wl_columnar_source_access_test_before_reader_release_cas = NULL;
+    reader_end_probe = NULL;
+
+    /* Two decrements, because the reader holds the storage gate and then
+     * the descriptor gate; a failed CAS costs one more. */
+    const unsigned cas = mode == 1 ? 3u : 2u;
+    CHECK(probe.cas == cas);
+    for (unsigned i = 0; i < cas; ++i) {
+        bool last = i + 1 == cas;
+        CHECK(probe.cas_gate[i] == (last ? (const void *)
+            &probe.input->descriptor_access
+            : (const void *)&probe.input->source_access));
+        CHECK(probe.cas_stage[i] == (last ? 1u : 0u));
+        CHECK(probe.cas_original[i] == probe.c0);
+        if (i) CHECK(probe.cas_step[i] > probe.cas_step[i - 1]);
+    }
+    /* One action per CAS, each paying exactly the fee; the short grant in
+     * mode 2 refuses its charge before any CAS. */
+    const unsigned actions = mode == 1 || mode == 2 ? 3u : 2u;
+    CHECK(probe.actions == actions);
+    for (unsigned i = 0; i < actions; ++i) {
+        bool refused = mode == 2 && i == 0;
+        bool failed = mode == 1 && i == 0;
+        CHECK(probe.action_rc[i] == (refused
+            ? WL_EVALUATION_CONTROL_WORK_LIMIT : failed ? EAGAIN : 0));
+        CHECK(probe.action_work[i] == (refused ? 0u
+            : (uint64_t)WL_COLUMNAR_SESSION_STAGING_END_WORK));
+    }
+    CHECK(mode != 2 || probe.limit_used);
+    CHECK(probe.callback_seen);
+    CHECK(probe.capture.count == 4 && probe.capture.rows[3] == changed_row
+        && probe.capture.diffs[3] == (removal ? -1 : 1));
+    wl_evaluation_control_report_t report;
+    CHECK(!wl_evaluation_control_report(control, &report)
+        && report.result == 0
+        && report.stop_reason == WL_EVALUATION_CONTROL_NONE
+        && report.consumed == probe.c0);
+    bool held = true;
+    unsigned stage = 9;
+    uint64_t funding = 0;
+    CHECK(!wl_columnar_session_test_staging_reader_status(cs, &held, &stage,
+        &funding) && !held && stage == 0);
+    if (probe.peer_held) {
+        CHECK(!wl_columnar_source_access_reader_release(&probe.peer));
+        probe.peer_held = false;
+    }
+    CHECK(reader_end_gate(&probe.input->source_access) == probe.s0 - 1
+        && reader_end_gate(&probe.input->descriptor_access) == probe.d0 - 1);
+    wl_session_t *alias = session;
+    CHECK(!wl_session_try_destroy(&alias) && !alias);
+    wl_evaluation_control_release(control);
+    wl_plan_free(plan);
+    wirelog_program_free(program);
+}
+
 static void
 staging_ready_stop(wl_evaluation_control_t *control)
 {
@@ -18656,7 +18961,10 @@ test_staging_native_pending_admission(void)
                         for (unsigned exact = 0; exact < 2; ++exact) {
                             int owner = 0;
                             wl_evaluation_control_t *grant =
-                                control_new(exact ? 128 : 127, &owner);
+                                control_new(exact
+                                ? WL_COLUMNAR_SESSION_STAGING_END_WORK
+                                : WL_COLUMNAR_SESSION_STAGING_END_WORK - 1,
+                                    &owner);
                             CHECK(!wl_evaluation_control_begin(grant, &owner));
                             uint64_t id =
                                 wl_evaluation_control_active_attempt_id(grant);
@@ -18686,7 +18994,9 @@ test_staging_native_pending_admission(void)
                             CHECK(!wl_evaluation_control_report(grant,
                                 &grant_report)
                                 && grant_report.consumed ==
-                                (exact ? 128u : 0u));
+                                (exact
+                                ? (uint64_t)WL_COLUMNAR_SESSION_STAGING_END_WORK
+                                : 0u));
                             CHECK(!wl_evaluation_control_detach(grant, &owner));
                             wl_evaluation_control_release(grant);
                             bool held; unsigned reader_stage;
@@ -21606,6 +21916,11 @@ main(int argc, char **argv)
     if (argc == 2 && !strcmp(argv[1], "--recursive-two-join-work")) {
         controlled_recursive_watchdog_report = true;
         test_controlled_recursive_two_join_step(); return 0;
+    }
+    if (argc == 2 && !strcmp(argv[1], "--successor-reader-release-work")) {
+        for (unsigned mode = 0; mode < 7; ++mode)
+            test_successor_reader_release_work(mode);
+        return 0;
     }
     if (argc == 2 && !strcmp(argv[1], "--observer-prepare-discard-work")) {
         for (unsigned mode = 0; mode < 7; ++mode)
