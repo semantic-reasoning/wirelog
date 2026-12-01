@@ -1157,6 +1157,12 @@ test('ci_pr_build_timeout_contract', py3,
      args: [meson.project_source_root() / 'scripts/ci/test-ci-pr-build-timeouts.py'],
      suite: 'abi')
 
+# Every pull_request-triggered workflow cancels the runs a newer push to the
+# same PR supersedes, without ever cancelling push/dispatch runs.
+test('ci_pr_concurrency_contract', py3,
+     args: [meson.project_source_root() / 'scripts/ci/test-pr-concurrency.py'],
+     suite: 'abi')
+
 # Issue #2397: the Linux Clang PR lane runs `meson test --slice K/N` in N
 # jobs; check-test-shards.py is the evidence that the slices ran every test
 # exactly once.  Its selftest rejects each way a shard could drop or repeat
