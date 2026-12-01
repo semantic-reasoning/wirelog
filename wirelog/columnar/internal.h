@@ -4183,6 +4183,7 @@ enum {
 extern void (*wl_columnar_eval_stack_test_checkpoint)(
     wl_evaluation_control_t *, unsigned, uint64_t);
 extern int wl_columnar_eval_stack_test_fail_allocation;
+extern int wl_columnar_eval_stack_test_fail_cold_right_drop;
 /* Refuse the next N frame disposals with EBUSY, as a still-borrowed result
  * would.  Plain counter: single-threaded (W=1) tests only. */
 extern unsigned wl_columnar_eval_stack_test_fail_cleanup_dispose;
