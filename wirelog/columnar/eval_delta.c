@@ -1542,14 +1542,15 @@ wl_columnar_eval_delta_build_action(wl_col_session_t *sess,
         return 0;
     }
     case WL_COLUMNAR_DELTA_BUILD_LOOKUP: {
-        /* Raw seed/retired lookup uses a 256-byte prefixed name. Preserve
-         * that absence rule without snprintf or an unbounded string scan. */
+        /* Compare the full virtual key one byte per action, including NUL. */
         size_t prefix = b->kind == 1 ? 5 : b->kind == 2 ? 4 : 0;
-        if (b->kind >= 3 || b->length == SIZE_MAX
-            || b->offset > prefix + b->length || (sess->nrels && !sess->rels))
+        if (b->kind >= 3 || (sess->nrels && !sess->rels))
             return EINVAL;
-        if (b->registry == sess->nrels ||
-            (prefix && b->length >= 256 - prefix)){
+        if (b->length >= SIZE_MAX - prefix)
+            return EOVERFLOW;
+        if (b->offset > prefix + b->length)
+            return EINVAL;
+        if (b->registry == sess->nrels) {
             b->phase = WL_COLUMNAR_DELTA_BUILD_SCHEMA;
             return 0;
         }
