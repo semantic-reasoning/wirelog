@@ -840,6 +840,23 @@ refusal and its helper. Each new case runs as its own test, stopped at every
 checkpoint of the observed transaction over sealed inputs, and a SNAPSHOT that
 passes a bound on those checkpoints fails the test. See "A cold right input in
 an evaluating controlled SNAPSHOT (#2301)". A frame that holds the copies of
-two cold inputs, a single scan for both sides with no prefix, a third input in
-a rule over two cold inputs, an aggregate after a later JOIN, the program
-refusals of the sixth bundle and more than one worker stay open.
+two cold inputs, open until the twenty-third bundle, a single scan for both
+sides with no prefix, a third input in a rule over two cold inputs, an
+aggregate after a later JOIN, the program refusals of the sixth bundle and more
+than one worker stayed open.
+
+A twenty-third bundle admits, under control, a rule over two cold inputs whose
+JOINs read the rule's first input again beside the other, in either seal
+order, which the uncontrolled session admitted and the controlled one refused
+at the second seal. The cold pair rule now admits a JOIN of either input from
+the rule's first JOIN on, and the cold self rule defers to it when another cold
+input is read. The composed attempt keeps its one cold right slot: at a JOIN
+whose input is not the held copy's it drops the copy and scans that input, so a
+rule that reads the two inputs in turns scans a copy at each change. Each case
+is compared with the uncontrolled session, and the new runs stop it at every
+checkpoint of the scans and the JOINs, at a drop that fails once and in the
+scan of a later copy, and sweep its evaluating SNAPSHOT. See "A rule over two
+cold inputs that reads its first input again (#2301)". A single scan for both
+sides with no prefix, a third input in a rule over two cold inputs, an
+aggregate after a later JOIN, the program refusals of the sixth bundle and more
+than one worker stay open.

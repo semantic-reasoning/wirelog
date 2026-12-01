@@ -4351,18 +4351,19 @@ first input again after the JOIN of the other, the second input sealed in
 either order (`both_other_then_self`, `both_other_then_self_first`), and one
 with a JOIN of the first input with itself before the JOIN of the other
 (`cold_both_later`, `cold_self_both`), as the frame has one cold right slot,
-which holds the copy of one input; a constant or an arithmetic head column
-after a later JOIN of the second input, with no prefix, the first input sealed
-first (`both_const_head_twice`, `both_arith_head_twice`), the MAP-lane refusal
-of the suffix audit, while with the second input sealed first the cold right
-rule refuses that input at its own seal, as before this unit; with a later JOIN
-of the second input, that input sealed or loaded first while the first input
-has no row and no column, as when the first input is loaded next
-(`both_late_left`), which the cold right rule refuses as above, since at that
-seal the first input may stay resident, the first input then being admitted and
-the second staying resident; an INLINE compound column in either input
-(`both_inline_left`, `both_inline_right`), which
-`wl_columnar_session_cold_layout` refuses; and a third input, which the
+which holds the copy of one input, until the section "A rule over two cold
+inputs that reads its first input again (#2301)" admitted both; a constant or
+an arithmetic head column after a later JOIN of the second input, with no
+prefix, the first input sealed first (`both_const_head_twice`,
+`both_arith_head_twice`), the MAP-lane refusal of the suffix audit, while with
+the second input sealed first the cold right rule refuses that input at its own
+seal, as before this unit; with a later JOIN of the second input, that input
+sealed or loaded first while the first input has no row and no column, as when
+the first input is loaded next (`both_late_left`), which the cold right rule
+refuses as above, since at that seal the first input may stay resident, the
+first input then being admitted and the second staying resident; an INLINE
+compound column in either input (`both_inline_left`, `both_inline_right`),
+which `wl_columnar_session_cold_layout` refuses; and a third input, which the
 registry bound refuses and which no test here pins for two cold inputs. In
 probes run for this unit and not pinned by the tests, both sessions refuse the
 seal of either input, the other one resident, for a right filter on the second
@@ -4421,23 +4422,25 @@ loaded first and admitted.
 
 Open after this unit: a frame that holds the copies of two cold inputs or
 rebinds its cold right slot, for a rule that reads its first input again beside
-the other; a single scan for both sides with no prefix; a third input in such a
-rule; an aggregate after a later JOIN; a SNAPSHOT or an observed STEP over a
-cold input; the program refusals of the sixth bundle; and more than one worker.
-Limits: no case has a MAP that the planner emits between JOINs of the copy or a
-FLOAT or unsigned key; the least free memory at which a STEP succeeds is not
-checked; a park between the two scans is not reached, as both run within one
-public call in the cases tried; and the tests do not tell these checks apart:
-in the pair rule, the aggregate audit's JOIN at the end of the prefix, the
-bound on the operand type, the refusal of a JOIN with no key and the place of a
-REDUCE, which no plan of the planner reaches otherwise;
-`wl_columnar_session_cold_join_rule`'s deferral to the pair rule, whose verdict
-for the first input sealed second the cold JOIN rule's own audits give in the
-cases tried, the STEP judging the second input under the pair rule either way;
-`wl_columnar_session_cold_right_rule`'s refusal of a cold first input, which
-the dispatch no longer sends it; and the name comparison in
-`wl_columnar_eval_stack_composed_cold_right`, which no admitted rule reaches
-with a second cold right input.
+the other, which the section "A rule over two cold inputs that reads its first
+input again (#2301)" admits by rebinding the slot; a single scan for both sides
+with no prefix; a third input in such a rule; an aggregate after a later JOIN;
+a SNAPSHOT or an observed STEP over a cold input; the program refusals of the
+sixth bundle; and more than one worker. Limits: no case has a MAP that the
+planner emits between JOINs of the copy or a FLOAT or unsigned key; the least
+free memory at which a STEP succeeds is not checked; a park between the two
+scans is not reached, as both run within one public call in the cases tried;
+and the tests do not tell these checks apart: in the pair rule, the aggregate
+audit's JOIN at the end of the prefix, the bound on the operand type, the
+refusal of a JOIN with no key and the place of a REDUCE, which no plan of the
+planner reaches otherwise; `wl_columnar_session_cold_join_rule`'s deferral to
+the pair rule, whose verdict for the first input sealed second the cold JOIN
+rule's own audits give in the cases tried, the STEP judging the second input
+under the pair rule either way; `wl_columnar_session_cold_right_rule`'s refusal
+of a cold first input, which the dispatch no longer sends it; and the name
+comparison in `wl_columnar_eval_stack_composed_cold_right`, which no admitted
+rule reached with a second cold right input until the section "A rule over two
+cold inputs that reads its first input again (#2301)".
 
 ### A controlled SNAPSHOT of a completed STEP over a cold input (#2301)
 
@@ -4504,12 +4507,13 @@ which needed a cold entry in the general observed transaction, whose SCHEMA
 phase refused an empty registry entry and whose CUTOFF phase read every entry,
 which the next section admits unless a JOIN reads a cold input as its right
 input; a frame that holds the copies of two cold inputs, for a rule that reads
-its first input again beside the other; a single scan for both sides with no
-prefix; a third input in a rule over two cold inputs; an aggregate after a
-later JOIN; the program refusals of the sixth bundle; and more than one worker.
-Limits: a SNAPSHOT after a later STEP that a successor mutation makes dirty is
-not reached, as the seal refuses the mutations checked; the entry points that
-load inputs in other ways are not checked against a sealed session here.
+its first input again beside the other, which a later section admits; a single
+scan for both sides with no prefix; a third input in a rule over two cold
+inputs; an aggregate after a later JOIN; the program refusals of the sixth
+bundle; and more than one worker. Limits: a SNAPSHOT after a later STEP that a
+successor mutation makes dirty is not reached, as the seal refuses the
+mutations checked; the entry points that load inputs in other ways are not
+checked against a sealed session here.
 
 ### An evaluating controlled SNAPSHOT over a cold first input (#2301)
 
@@ -4673,14 +4677,120 @@ to 319 seconds, the longest the run over a cold input read by two JOINs,
 against a limit of 1200 seconds under the CI timeout multiplier.
 
 Open after this unit: a frame that holds the copies of two cold inputs, for a
-rule that reads its first input again beside the other; a single scan for both
-sides with no prefix; a third input in a rule over two cold inputs; an
-aggregate after a later JOIN; the program refusals of the sixth bundle; and
-more than one worker. Limits: the two refusals of a held copy and the native
-RELEASE's charge of no work are not told apart by any test, since no path tried
-reaches them with a copy held and the drop charges its own work; a drop that
-refuses and is retried is not constructed, so going to DONE in the same call is
-not told apart either; the claim that no other site clears the owner of a frame
-that holds the copy rests on the code read; work-limit stops at the checkpoints
-of the observed transaction are not run, and the loaded inputs take every
-seventh of its checkpoints only.
+rule that reads its first input again beside the other, which the next section
+admits; a single scan for both sides with no prefix; a third input in a rule
+over two cold inputs; an aggregate after a later JOIN; the program refusals of
+the sixth bundle; and more than one worker. Limits: the two refusals of a held
+copy and the native RELEASE's charge of no work are not told apart by any test,
+since no path tried reaches them with a copy held and the drop charges its own
+work; a drop that refuses and is retried is not constructed, so going to DONE
+in the same call is not told apart either; the claim that no other site clears
+the owner of a frame that holds the copy rests on the code read; work-limit
+stops at the checkpoints of the observed transaction are not run, and the
+loaded inputs take every seventh of its checkpoints only.
+
+### A rule over two cold inputs that reads its first input again (#2301)
+
+Under control, a rule over two cold inputs whose JOINs read the rule's first
+input again beside the other was refused at the seal of the second input, which
+the uncontrolled session admits: the cold pair rule required every JOIN from
+the rule's first on to read the other input, as the composed attempt's frame
+holds one cold right copy. In the plans that the planner emits for the cases
+tried, `a(x,y), c(y,z), a(z,u)` reads c and then a as its right inputs,
+`c(x,y), c(y,z), d(z,u)` reads c and then d, `a(x,y,w), a(y,v,u), c(v,z)` reads
+a and then c, and `a(x,y), c(y,z), a(z,u), c(u,w)` reads c, a and c.
+
+`wl_columnar_session_cold_pair_rule` now admits, from the rule's first JOIN on,
+a right input that names either input, in any order, with its audits unchanged,
+the suffix audit running, with no prefix, whenever the rule has a JOIN after
+its first. `wl_columnar_session_cold_self_rule` defers to the pair rule when a
+JOIN of the rule reads another cold input, as
+`wl_columnar_session_cold_join_rule` already did; with only the first input
+cold it judges the rule as before. The seal of either input, in either order,
+and the STEP, which judges both names again, reach the pair rule with the same
+two inputs, through the self rule, the JOIN rule or the dispatch of
+`wl_columnar_session_cold_controlled_plan`.
+
+The composed attempt keeps one copy at a time. At a JOIN whose right input is a
+cold input other than that of the held copy,
+`wl_columnar_eval_plan_cold_right_needed` sends READY to the cold right slot
+phase, which first drops the held copy with
+`wl_columnar_eval_stack_composed_cold_right_drop`, charged to the action's
+funding, and on the next action scans the JOIN's input, whole, into the slot,
+as at the rule's first JOIN. A failed drop returns to the host with the phase
+pending, as a failed drop at RELEASE does, and the phase is taken again. The
+same predicate keeps the attempt step from setting such a JOIN up before its
+copy is scanned. A rule that reads the two inputs in turns scans a copy at each
+change of input, so `a(x,y), c(y,z), a(z,u), c(u,w)` scans the copy of c twice;
+no copy is kept across a change. In the code read, the copy is taken only by
+`wl_columnar_eval_stack_composed_cold_right_output`, which requires that none
+is held and that the slot is inert, and the held flag is cleared only by the
+drop and when the attempt is set up, so at most one copy is held and the
+RELEASE, ACK, owner-release and validate sites that the previous section lists
+need no change; and the JOIN_BATCH fallback, which a rebind's drop would find
+not inert, is set only when `join_batch_bytes` is, which
+`wl_columnar_session_cold_mode` requires to be zero. A change of input adds the
+drop's charge of 384 units and a scan of the new input to the work of a STEP,
+on the seal and the load route alike; the uncontrolled route reads a cold right
+input at each JOIN through the raw JOIN of a cold right input, so the two
+sessions give equal heads but not equal work. Peak memory holds one copy
+besides the output of the scan of the first input and of the JOIN.
+
+In `test_evaluation_cold_sources`, the refusal rows `both_other_then_self` and
+`both_other_then_self_first` are removed, and `cold_both_later_case` and
+`cold_self_both_case` now seal both inputs in either order under control and
+check that two copies are scanned and that the STEP gives what the uncontrolled
+session with both sealed gives. The run with the argument `both` takes five new
+cases, `both_other_then_self` over 20 and 8 cold rows, `both_self_then_other`,
+and `both_alternate` over 20 and 8 cold rows, by both routes and in both
+orders, with the SNAPSHOT before any STEP; for them `run_qcase` checks that
+every JOIN reads one of the two inputs and that the input read changes as often
+as the case says, and that as many copies are scanned. Two new runs,
+`evaluation_cold_turns_sources` and `evaluation_cold_turns_last_sources`, one
+per seal order, take: stops at every checkpoint of the scans of the first input
+and of each copy, cancelled and at the work limit, sealed and, for
+`both_other_then_self`, loaded; a work-limit stop at every JOIN checkpoint of
+`both_other_then_self` and a cancellation at every one of `both_alternate`; a
+park in, and an allocation that cannot be made by, the JOIN after the last
+change of input; a drop that fails once, at the first change of input, at the
+second and at RELEASE, through the test hook
+`wl_columnar_eval_stack_test_fail_cold_right_drop`, after which the STEP
+completes without a stop; a cancellation and a fault at the first spill read of
+the scan of the second copy and, in one order, of the third; the governor
+denials; and the same work on both routes. `right_latch` selects the copy whose
+scan latches the counts before it, and `join_fault_nth` and
+`parked_later_join_case` count the copies scanned by the nth JOIN. Four new
+evaluating runs, `evaluation_cold_evaluating_other_self_sources`,
+`..._other_self_last_sources`, `..._alternate_sources` and
+`..._alternate_last_sources`, take the sweeps of the previous section over
+`both_other_then_self` and `both_alternate` over 8 cold rows, with the first
+input sealed or loaded before the other and after it; the last takes the sealed
+inputs only, as the other input loaded first, with a later JOIN of it, is
+refused at its load as `both_late_left` is. In a sandbox copy, with the
+unmodified build passing in eight of its runs, the tests fail when the
+predicate ignores which input the held copy is of, when the cold right slot
+phase scans without dropping the held copy, when the pair rule admits only the
+other input, when the self rule's deferral is removed or also takes the rule's
+own input, when the attempt step's setup keeps its earlier test, when a failed
+drop is recorded as the rule's result instead of being retried, and when a copy
+is scanned again only for the rule's first input; they pass when the slot phase
+scans in the call that drops the copy. On one workstation, under a
+debugoptimized ASan and UBSan build with `MALLOC_PERTURB_` set, the six new runs
+took 76 to 136 seconds and the run with the argument `both` 123 seconds; under a
+second ASan and UBSan build of the same tree, optimised for size, the slowest of
+the three new runs measured took 191 seconds. The sanitizer leg applies no
+multiplier, so these seven runs have a limit of 600 seconds where the earlier
+runs of the test keep 300. Under a local build with the CI TSan configuration
+the six new runs took 215 to 368 seconds and the run with the argument `both`
+337 seconds, against a limit of 2400 seconds under the CI timeout multiplier.
+
+Open after this unit: a single scan for both sides with no prefix; a third
+input in a rule over two cold inputs; an aggregate after a later JOIN; the
+program refusals of the sixth bundle; and more than one worker. Limits: a rule
+that reads the two inputs in turns scans a copy at each change, and no case
+measures that cost; `both_self_then_other` takes no evaluating run, only the
+STEP harness and the SNAPSHOT before any STEP; scanning in the call that drops
+the copy is not told apart; the failed drop is constructed by the test hook,
+not by a grant that the drop's charge exhausts, which no case tried reaches;
+work-limit stops at the checkpoints of the observed transaction are not run,
+and the loaded inputs take every seventh of its checkpoints only.
