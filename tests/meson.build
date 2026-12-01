@@ -8616,7 +8616,7 @@ test_evaluation_retraction_domains_exe = executable(
   dependencies: [nanoarrow_dep, threads_dep, xxhash_dep, mbedtls_dep, math_dep],
   link_with: [testlib_prod],
 )
-foreach retraction_case : ['public', 'staging', 'typed', 'faults', 'stops', 'metadata', 'seed_baseline']
+foreach retraction_case : ['public', 'staging', 'typed', 'faults', 'stops', 'metadata', 'seed_baseline', 'seed_recovery']
   test('evaluation_retraction_domains_' + retraction_case,
        test_evaluation_retraction_domains_exe, args: [retraction_case],
        suite: ['unit', 'tsan', 'evaluation_join_hosts'], timeout: 120)
