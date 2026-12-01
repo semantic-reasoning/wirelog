@@ -5,6 +5,7 @@
 #include "../wirelog/columnar/internal.h"
 #include "../wirelog/exec_plan_gen.h"
 #include "../wirelog/session.h"
+#include "../wirelog/session_facts.h"
 #include "../wirelog/intern.h"
 #include "../wirelog/wirelog.h"
 #include <stdio.h>
@@ -883,6 +884,104 @@ inline_staging_metadata(void)
         "public INLINE symbol/FLOAT physical schema/map/declared width staged independently with signed projection futures passed");
 }
 
+/* A public fact can also be a rule head. Its committed baseline includes
+ * retired rows and excludes pending seeds even if the current head has
+ * already been changed by the caller. */
+typedef struct {
+    char name[512];
+    unsigned added, removed;
+    wl_session_t *session;
+} seed_history_t;
+
+static void
+seed_event(const char *name, const int64_t *row, uint32_t width, int32_t diff,
+    void *data)
+{
+    seed_history_t *h = data;
+    CHECK(!strcmp(name, h->name) && width == 1 && row[0] >= 0 && row[0] < 16
+        && (diff == 1 || diff == -1));
+    unsigned bit = 1u << (unsigned)row[0];
+    CHECK(!((h->added | h->removed) & bit));
+    if (diff == 1) h->added |= bit;
+    else h->removed |= bit;
+}
+
+static int
+seed_run(seed_history_t *h)
+{
+    int rc;
+    do {
+        rc = wl_session_step(h->session);
+    } while (rc == EAGAIN);
+    return rc;
+}
+
+static void
+seed_step(seed_history_t *h, unsigned added, unsigned removed, unsigned image)
+{
+    CHECK(!seed_run(h) && h->added == added && h->removed == removed);
+    col_rel_t *r = session_find_rel(COL_SESSION(h->session), h->name);
+    CHECK(r && r->ncols == 1);
+    unsigned seen = 0;
+    for (uint32_t i = 0; i < r->nrows; ++i) {
+        int64_t value = col_rel_get(r, i, 0);
+        CHECK(value >= 0 && value < 16 && !(seen & (1u << value)));
+        seen |= 1u << value;
+    }
+    CHECK(seen == image);
+    h->added = h->removed = 0;
+}
+
+static void
+seed_history(unsigned length, bool controlled)
+{
+    seed_history_t h = {0};
+    CHECK(length > 0 && length < sizeof(h.name));
+    memset(h.name, 'h', length);
+    char input[sizeof(h.name)];
+    memcpy(input, h.name, length + 1);
+    input[length - 1] = 'i';
+    char text[4096];
+    int written = snprintf(text, sizeof(text),
+            ".decl %s(x:int64)\n.decl %s(x:int64)\n%s(1). %s(7). %s(x):-%s(x).",
+            input, h.name, input, h.name, h.name, input);
+    CHECK(written > 0 && (size_t)written < sizeof(text));
+    wirelog_error_t error;
+    wirelog_program_t *p = wirelog_parse_string(text, &error);
+    wl_plan_t *plan = NULL;
+    CHECK(p && !wl_plan_from_program(p, &plan));
+    wl_session_options_t options;
+    wl_session_options_init(&options);
+    wl_evaluation_control_t *control = NULL;
+    if (controlled) CHECK(!wl_evaluation_control_create(0, &control));
+    options.evaluation_control = control;
+    CHECK(!wl_session_create_with_options(wl_backend_columnar(), plan, 1,
+        &options, &h.session) && !wl_session_load_facts(h.session, p));
+    wl_session_set_delta_cb(h.session, seed_event, &h);
+    const unsigned one = 1u << 1, seven = 1u << 7, eight = 1u << 8;
+    const int64_t a = 7, b = 8;
+    seed_step(&h, one | seven, 0, one | seven);
+    CHECK(!wl_session_insert(h.session, h.name, &b, 1, 1));
+    seed_step(&h, eight, 0, one | seven | eight);
+    CHECK(!wl_session_remove(h.session, h.name, &a, 1, 1));
+    seed_step(&h, 0, seven, one | eight);
+    CHECK(!wl_session_remove(h.session, h.name, &b, 1, 1)
+        && !wl_session_insert(h.session, h.name, &a, 1, 1));
+    col_rel_t *in = wl_columnar_session_seed_rows(COL_SESSION(h.session),
+            h.name);
+    col_rel_t *out = wl_columnar_session_retired_rows(COL_SESSION(h.session),
+            h.name);
+    CHECK(in && in->nrows == in->base_nrows + 1
+        && col_rel_get(in, in->base_nrows, 0) == a
+        && out && out->nrows == 1 && col_rel_get(out, 0, 0) == b);
+    seed_step(&h, seven, eight, one | seven);
+    seed_step(&h, 0, 0, one | seven);
+    wl_session_destroy(h.session);
+    if (control) wl_evaluation_control_release(control);
+    wl_plan_free(plan);
+    wirelog_program_free(p);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -893,7 +992,13 @@ main(int argc, char **argv)
     } else if (!strcmp(argv[1], "typed")) typed_histories();
     else if (!strcmp(argv[1], "faults")) staging_faults();
     else if (!strcmp(argv[1], "stops")) controlled_staging_stops();
-    else if (!strcmp(argv[1], "metadata")) inline_staging_metadata();
+    else if (!strcmp(argv[1], "seed_baseline")) {
+        const unsigned lengths[] = {4, 250, 251, 252, 253, 300, 511};
+        for (unsigned i = 0; i < sizeof(lengths) / sizeof(*lengths); ++i) {
+            seed_history(lengths[i], false);
+            seed_history(lengths[i], true);
+        }
+    }else if (!strcmp(argv[1], "metadata"))inline_staging_metadata();
     else CHECK(false);
     return 0;
 }
