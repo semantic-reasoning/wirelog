@@ -750,6 +750,17 @@ test_w1_fast_path(void)
     return 0;
 }
 
+/* Observe the STEP before destroying the fresh copy-rule session. */
+static int
+step_with_worker_width(wl_col_session_t *sess, uint32_t *width)
+{
+    knob_set("1");
+    int rc = wl_session_step(&sess->base);
+    *width = sess->tdd_max_active_workers;
+    knob_restore();
+    return rc;
+}
+
 /*
  * test_w2_correctness:
  * W=2 must produce the same row count as W=1 baseline.
@@ -788,7 +799,8 @@ test_w2_correctness(void)
     insert_edges(sess2, rows, nrows);
 
     int rc1 = wl_session_step(&sess1->base);
-    int rc2 = wl_session_step(&sess2->base);
+    uint32_t width = 0;
+    int rc2 = step_with_worker_width(sess2, &width);
 
     uint32_t cnt1 = count_rows(sess1, "edge_t");
     uint32_t cnt2 = count_rows(sess2, "edge_t");
@@ -800,7 +812,11 @@ test_w2_correctness(void)
         FAIL("session step failed");
         return 1;
     }
-    if (cnt1 != cnt2) {
+    if (width <= 1) {
+        FAIL("plain step selected only one worker");
+        return 1;
+    }
+    if (cnt1 != nrows || cnt1 != cnt2) {
         FAIL("W=2 row count differs from W=1 baseline");
         return 1;
     }
@@ -846,7 +862,8 @@ test_w4_correctness(void)
     insert_edges(sess4, rows, 20);
 
     int rc1 = wl_session_step(&sess1->base);
-    int rc4 = wl_session_step(&sess4->base);
+    uint32_t width = 0;
+    int rc4 = step_with_worker_width(sess4, &width);
 
     uint32_t cnt1 = count_rows(sess1, "edge_t");
     uint32_t cnt4 = count_rows(sess4, "edge_t");
@@ -858,7 +875,11 @@ test_w4_correctness(void)
         FAIL("session step failed");
         return 1;
     }
-    if (cnt1 != cnt4) {
+    if (width <= 1) {
+        FAIL("plain step selected only one worker");
+        return 1;
+    }
+    if (cnt1 != 20 || cnt1 != cnt4) {
         FAIL("W=4 row count differs from W=1 baseline");
         return 1;
     }
@@ -948,7 +969,8 @@ test_w2_large(void)
     free(rows);
 
     int rc1 = wl_session_step(&sess1->base);
-    int rc2 = wl_session_step(&sess2->base);
+    uint32_t width = 0;
+    int rc2 = step_with_worker_width(sess2, &width);
 
     uint32_t cnt1 = count_rows(sess1, "edge_t");
     uint32_t cnt2 = count_rows(sess2, "edge_t");
@@ -960,7 +982,11 @@ test_w2_large(void)
         FAIL("session step failed");
         return 1;
     }
-    if (cnt1 != cnt2) {
+    if (width <= 1) {
+        FAIL("plain step selected only one worker");
+        return 1;
+    }
+    if (cnt1 != nedges || cnt1 != cnt2) {
         FAIL("W=2 large: row count differs from W=1 baseline");
         return 1;
     }
