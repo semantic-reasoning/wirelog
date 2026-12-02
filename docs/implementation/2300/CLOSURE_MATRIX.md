@@ -860,3 +860,11 @@ lifecycle products, full Source/Native/carry accounting and hosted-platform
 qualification remain OPEN. The natural remove uses supported plain full rebuild
 and short EDB input; long read-only retraction controls do not certify the separate
 producer or staging limit.
+
+The [rule-local JOIN qualification](JOIN_DOMAIN_QUALIFICATION.md#rule-local-cache-selection-and-nonlinear-incremental-steps)
+covers actual compiler selection across rule alternatives (#2238) and the
+public nonlinear snapshot/step sequence at W1/W2/W4 (#2135). It records
+successful cache insertions, retained legitimate reuse and exact intermediate
+and final heads. Remaining #2371 coverage includes signed pipeline/frontier
+behavior, representation/predicate combinations and containing lifecycle
+and whole-path accounting.
