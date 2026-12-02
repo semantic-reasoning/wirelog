@@ -40,6 +40,9 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* Records the strategy without the stratum profile (#2244). */
+extern bool wl_columnar_session_test_force_tdd_audit;
+
 /* Order-independent digest of a snapshot, as in bench_flowlog. */
 struct digest {
     int64_t count;
@@ -311,15 +314,16 @@ int
 main(void)
 {
     test_tdd_knobs_t knobs;
-    if (test_tdd_knobs_isolate(&knobs, "1") != 0
-        || wl_test_setenv("WIRELOG_TDD_STRATUM_PROFILE", "1") != 0) {
+    if (test_tdd_knobs_isolate(&knobs, "1") != 0) {
         test_tdd_knobs_restore(&knobs);
         printf("FAILED: cannot isolate the TDD environment knobs\n");
         return 1;
     }
+    wl_columnar_session_test_force_tdd_audit = true;
     int failures = 0;
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++)
         failures += run_case(&cases[i]);
+    wl_columnar_session_test_force_tdd_audit = false;
     test_tdd_knobs_restore(&knobs);
     printf("%s: %d failure(s)\n", failures ? "FAILED" : "PASSED", failures);
     return failures ? 1 : 0;

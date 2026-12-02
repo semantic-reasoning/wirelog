@@ -40,6 +40,9 @@
 #include <unistd.h>
 #endif
 
+/* Records the strategy without the stratum profile (#2244). */
+extern bool wl_columnar_session_test_force_tdd_audit;
+
 extern void
 wl_columnar_session_get_tdd_worker_width_stats(wl_session_t *sess,
     uint32_t *out_last_active_workers, uint32_t *out_max_active_workers);
@@ -990,12 +993,12 @@ main(void)
 
     printf("test_recursive_model_parity (Issue #2127)\n");
     /* Six rows per fixture must still split across workers. */
-    if (test_tdd_knobs_isolate(&knobs, "1") != 0
-        || wl_test_setenv("WIRELOG_TDD_STRATUM_PROFILE", "1") != 0) {
+    if (test_tdd_knobs_isolate(&knobs, "1") != 0) {
         test_tdd_knobs_restore(&knobs);
         printf("FAIL: cannot isolate the TDD environment knobs\n");
         return 1;
     }
+    wl_columnar_session_test_force_tdd_audit = true;
     test_skip_scan();
     test_rule_joining_new_rows_after_filter();
     test_cached_join_matches_its_operation();
@@ -1006,6 +1009,7 @@ main(void)
     test_static_rule_still_skipped();
     test_parallel_strategy_runs();
     test_cross_product_antijoin();
+    wl_columnar_session_test_force_tdd_audit = false;
     test_tdd_knobs_restore(&knobs);
     printf("\n%d tests: %d passed, %d failed\n", tests_run, tests_passed,
         tests_failed);
