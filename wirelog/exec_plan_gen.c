@@ -2897,8 +2897,7 @@ wl_plan_test_expanded_count(uint32_t ops, uint32_t k, bool fused, uint32_t *out)
 /* count_delta_positions emits IDB positions in operator order. */
 static void
 wl_exec_plan_gen_annotate_delta(wl_plan_op_t *op, uint32_t index,
-    const uint32_t *positions, uint32_t k, uint32_t branch, uint32_t *next,
-    uint32_t *joins)
+    const uint32_t *positions, uint32_t k, uint32_t branch, uint32_t *next)
 {
     op->delta_mode = WL_DELTA_AUTO;
     if (*next == k || positions[*next] != index)
@@ -2906,10 +2905,35 @@ wl_exec_plan_gen_annotate_delta(wl_plan_op_t *op, uint32_t index,
     op->delta_mode = *next ==
         branch ? WL_DELTA_FORCE_DELTA : WL_DELTA_FORCE_FULL;
     ++*next;
-    if (op->op == WL_PLAN_OP_JOIN) {
-        if (*joins < k - 2)
-            op->materialized = true;
-        ++*joins;
+}
+
+/* VARIABLE starts an independent operand chain. CONCAT consumes two stack
+ * entries: a JOIN above that union no longer belongs to either rule's
+ * prefix. Analyze the cloned chain before the per-branch skip rewrite. */
+static void
+wl_exec_plan_gen_mark_shared_prefixes(wl_plan_op_t *ops, uint32_t count)
+{
+    for (uint32_t i = 0; i < count;) {
+        if (ops[i].op != WL_PLAN_OP_VARIABLE) {
+            i++;
+            continue;
+        }
+        uint32_t start = i++;
+        uint32_t operands = ops[start].delta_mode != WL_DELTA_AUTO;
+        while (i < count && ops[i].op != WL_PLAN_OP_VARIABLE
+            && ops[i].op != WL_PLAN_OP_CONCAT) {
+            if (ops[i].op == WL_PLAN_OP_JOIN
+                && ops[i].delta_mode != WL_DELTA_AUTO)
+                operands++;
+            i++;
+        }
+        for (uint32_t j = start + 1; operands > 2 && j < i; j++) {
+            if (ops[j].op == WL_PLAN_OP_JOIN
+                && ops[j].delta_mode != WL_DELTA_AUTO) {
+                ops[j].materialized = true;
+                operands--;
+            }
+        }
     }
 }
 
@@ -2925,7 +2949,7 @@ wl_exec_plan_gen_annotate_delta(wl_plan_op_t *op, uint32_t index,
  * K copies of the entire op sequence.  In copy d, delta_pos[d] gets
  * FORCE_DELTA and all other delta positions get FORCE_FULL.
  *
- * Materialization hints:  For the first K-2 delta positions (the
+ * Materialization hints:  For the first K_rule-2 recursive JOINs in each rule (the
  * "shared prefix"), mark the corresponding JOIN ops as materialized
  * so the evaluator can cache and reuse intermediate join results
  * across copies.  This reduces effective work from K full passes to
@@ -2958,7 +2982,7 @@ expand_multiway_delta(const wl_plan_op_t *ops, uint32_t op_count,
     uint32_t wi = 0;
 
     for (uint32_t d = 0; d < k; d++) {
-        uint32_t next = 0, joins = 0;
+        uint32_t next = 0;
         for (uint32_t i = 0; i < op_count; i++) {
             if (clone_plan_op(&ops[i], &new_ops[wi]) != 0) {
                 for (uint32_t j = 0; j < wi; j++)
@@ -2968,9 +2992,12 @@ expand_multiway_delta(const wl_plan_op_t *ops, uint32_t op_count,
             }
 
             wl_exec_plan_gen_annotate_delta(&new_ops[wi], i, delta_pos, k, d,
-                &next, &joins);
+                &next);
             wi++;
         }
+
+        wl_exec_plan_gen_mark_shared_prefixes(&new_ops[wi - op_count],
+            op_count);
 
         /* Add CONCAT after each copy to mark boundaries for the evaluator.
          * The evaluator concatenates K copies before consolidation. */
@@ -3108,7 +3135,7 @@ free_exchange_opaque(wl_plan_op_t *op)
  * other delta positions get FORCE_FULL.  Non-delta ops stay AUTO.
  *
  * Materialization hints are applied identically to expand_multiway_delta():
- * the first K-2 JOIN delta positions are marked materialized for CSE reuse.
+ * each rule's first K_rule-2 recursive JOINs are marked materialized for CSE reuse.
  *
  * Returns a 1-element ops array (caller owns) with *out_count = 1.
  * Returns NULL on allocation failure.
@@ -3162,7 +3189,7 @@ expand_multiway_k_fusion(const wl_plan_op_t *ops, uint32_t op_count,
         meta->k_ops[d] = seq;
         meta->k_op_counts[d] = width;
 
-        uint32_t next = 0, joins = 0;
+        uint32_t next = 0;
         for (uint32_t i = 0; i < op_count; i++) {
             if (clone_plan_op(&ops[i], &seq[i]) != 0) {
                 /* free successfully cloned ops in this sequence */
@@ -3175,8 +3202,9 @@ expand_multiway_k_fusion(const wl_plan_op_t *ops, uint32_t op_count,
             }
 
             wl_exec_plan_gen_annotate_delta(&seq[i], i, delta_pos, k, d,
-                &next, &joins);
+                &next);
         }
+        wl_exec_plan_gen_mark_shared_prefixes(seq, op_count);
         /* Append CONSOLIDATE so each worker produces sorted+deduped output.
          * This allows col_op_k_fusion to skip the post-completion qsort. */
         seq[op_count].op = WL_PLAN_OP_CONSOLIDATE;
