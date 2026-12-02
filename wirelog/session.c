@@ -1412,7 +1412,8 @@ wl_session_source_metadata_bind_issued(wl_session_t *session, void *root,
         && scope->metadata_mode !=
         WL_SESSION_SOURCE_METADATA_RETAINED_ISSUED_BIND)
         || scope->metadata_bind_root != root) return EINVAL;
-    if (out) out->settled = false;
+    if (!out) wl_session_gate_fatal();
+    out->settled = false;
     int rc;
     if (scope->metadata_mode ==
         WL_SESSION_SOURCE_METADATA_RETAINED_ISSUED_BIND){
@@ -1447,7 +1448,7 @@ wl_session_source_metadata_bind_issued(wl_session_t *session, void *root,
             wl_session_gate_fatal();
     } else rc = wl_evaluation_control_source_metadata_bind_continue_issued(
             &scope->bank_context, prepare, bind, root, out);
-    if (!out || !out->settled || scope->bank_context.identity)
+    if (!out->settled || scope->bank_context.identity)
         wl_session_gate_fatal();
     return rc;
 }
@@ -4518,7 +4519,7 @@ wl_session_source_ready_live_main_end(wl_session_source_scope_t *scope, int rc,
     wl_session_source_ready_live_main_progress(scope->session,
         WL_EVALUATION_CONTROL_SOURCE_READY_SETUP);
     wl_session_admission_t *admission = scope->admission;
-    if (wl_session_admission_lock(admission)
+    if (!admission || wl_session_admission_lock(admission)
         || admission->active_operations != 1
         || admission->completed_owner.selected) wl_session_gate_fatal();
     if (repark)
@@ -5682,15 +5683,17 @@ wl_session_step_run(wl_session_t *session, wl_session_source_scope_t *scope,
                 if (wl_session_source_unpaid_poll(scope, false,
                     WL_EVALUATION_CONTROL_SOURCE_UNPAID_ACK_DISPATCH))
                     return wl_session_source_unstarted_end(scope, EAGAIN);
-            } else if (scope->observation_state == WL_SESSION_READY_MAIN_REBEGIN
-                && wl_session_source_unpaid_poll(scope, false,
-                WL_EVALUATION_CONTROL_SOURCE_UNPAID_MAIN_DISPATCH))
-                return wl_session_source_unstarted_end(scope, EAGAIN);
-            else if (scope->observation_state ==
-                WL_SESSION_READY_COMPLETED_REBEGIN
-                && wl_session_source_unpaid_poll(scope, false,
-                WL_EVALUATION_CONTROL_SOURCE_UNPAID_COMPLETED_DISPATCH))
-                return wl_session_source_unstarted_end(scope, EAGAIN);
+            } else if (scope->observation_state ==
+                WL_SESSION_READY_MAIN_REBEGIN) {
+                if (wl_session_source_unpaid_poll(scope, false,
+                    WL_EVALUATION_CONTROL_SOURCE_UNPAID_MAIN_DISPATCH))
+                    return wl_session_source_unstarted_end(scope, EAGAIN);
+            } else if (scope->observation_state ==
+                WL_SESSION_READY_COMPLETED_REBEGIN) {
+                if (wl_session_source_unpaid_poll(scope, false,
+                    WL_EVALUATION_CONTROL_SOURCE_UNPAID_COMPLETED_DISPATCH))
+                    return wl_session_source_unstarted_end(scope, EAGAIN);
+            }
         } else if (controlled && scope->admission) {
             wl_session_source_status_observe(session, scope->admission);
         }

@@ -13014,7 +13014,7 @@ col_controlled_step_host_action_financed(wl_col_session_t *sess,
          * genuine tuple: processed lower16 keeps 96+176-16 within256. */
         if (wl_session_source_finance_charge(source,
             unary_tail ? 96 : 72)) abort();
-    }
+    } else if (observed_tail) abort();
 #ifdef WL_SESSION_TEST_HOOKS
     if (source && wl_columnar_session_test_source_tail)
         wl_columnar_session_test_source_tail(sess, source);
@@ -22388,7 +22388,10 @@ wl_columnar_session_metadata_take(
     wl_session_source_metadata_kind_t kind =
         WL_SESSION_SOURCE_METADATA_FINANCIER;
     const wl_columnar_session_financier_t *f = NULL;
-    if (observed && (rc = wl_session_source_ready_proof_cut(r))) return rc;
+    if (observed) {
+        rc = wl_session_source_ready_proof_cut(r);
+        if (rc) return rc;
+    }
     if (r->role == WL_SESSION_SOURCE_METADATA_CONSTRUCTOR) {
         const wl_columnar_session_constructor_error_t *e =
             &step->constructor_error;
@@ -22507,7 +22510,10 @@ wl_columnar_session_metadata_take(
                 else return EINVAL;
             }
         }
-        if (observed && (rc = wl_session_source_ready_proof_cut(r))) return rc;
+        if (observed) {
+            rc = wl_session_source_ready_proof_cut(r);
+            if (rc) return rc;
+        }
         if (result->outcome.action_called && !result->outcome.action_result) {
             if (r->role == WL_SESSION_SOURCE_METADATA_MAIN
                 && wl_columnar_session_close_live(step)
@@ -22551,7 +22557,10 @@ wl_columnar_session_metadata_take(
                 }
         }
     }
-    if (observed && (rc = wl_session_source_ready_proof_cut(r))) return rc;
+    if (observed) {
+        rc = wl_session_source_ready_proof_cut(r);
+        if (rc) return rc;
+    }
     return *r->phase != expected || result->owner != owner
            || result->operation_id != id ||
            result->operation_identity != identity
@@ -32327,7 +32336,7 @@ col_controlled_step(wl_col_session_t *sess,
             wl_columnar_session_snapshot_attempt_set(snapshot,
                 step->operation_id);
     }
-    if (!snapshot && wl_columnar_session_completed_quiet(sess, step)
+    if (step && !snapshot && wl_columnar_session_completed_quiet(sess, step)
         && !step->successor_mutation_seen
         && !sess->pending_input_change && !sess->pending_full_input_eval)
         return wl_evaluation_control_active_attempt_id(
