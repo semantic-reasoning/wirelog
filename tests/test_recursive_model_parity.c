@@ -162,6 +162,7 @@ typedef struct {
     uint32_t max_active_workers;
     uint64_t base_case_skips;
     uint64_t mat_cache_hits;
+    uint64_t mat_cache_inserts;
 } run_t;
 
 static void
@@ -284,6 +285,7 @@ run_fixture(const char *src, const char *data, passes_t passes,
             &out.max_active_workers);
         out.base_case_skips = cs->base_case_skips;
         out.mat_cache_hits = cs->mat_cache.hits;
+        out.mat_cache_inserts = cs->mat_cache.next_identity;
         wl_session_destroy(sess);
     }
     if (plan)
@@ -738,6 +740,13 @@ test_cached_join_matches_its_operation(void)
         "a(21,21) a(21,23) a(23,21) a(23,23)");
     check_fixture("B2: the same rows inserted in two steps", program_b,
         "e0 4 23 11|e2 21 4", "|a(21,21) a(21,23) a(23,21) a(23,23)");
+    TEST("different JOINs have no shared prefix to cache");
+    run_t run = run_fixture(program_b, "e0 4 23 11; e2 21 4",
+            PASSES_NONE, 1, false);
+    if (run.rc == 0 && run.mat_cache_inserts == 0)
+        PASS();
+    else
+        FAIL("unexpected cache insertion or evaluation failure");
 }
 
 /* Two occurrences of the same join still share a cached result.  The model

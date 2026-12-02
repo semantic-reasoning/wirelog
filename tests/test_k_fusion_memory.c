@@ -430,6 +430,61 @@ check_k4_ops(const wl_plan_op_t *ops, uint32_t count, uint32_t *operand)
     return true;
 }
 
+/* Every expanded branch retains both rules. A two-operand rule has no
+ * reusable intermediate JOIN, even when its sibling reads the same path. */
+static bool
+check_alternative_ops(const wl_plan_op_t *ops, uint32_t count, bool longer,
+    unsigned *joins)
+{
+    for (uint32_t i = 0; i < count; i++) {
+        const wl_plan_op_t *op = &ops[i];
+        if (op->op == WL_PLAN_OP_K_FUSION) {
+            const wl_plan_op_k_fusion_t *meta = op->opaque_data;
+            if (!meta)
+                return false;
+            for (uint32_t d = 0; d < meta->k; d++)
+                if (!check_alternative_ops(meta->k_ops[d],
+                    meta->k_op_counts[d], longer, joins))
+                    return false;
+        } else if (op->op == WL_PLAN_OP_JOIN) {
+            bool shared = longer && *joins % 3 == 1;
+            if (op->materialized != shared)
+                return false;
+            ++*joins;
+        }
+    }
+    return true;
+}
+
+static void
+test_alternative_prefixes(bool longer)
+{
+    TEST("compiled alternatives reuse only their own shared prefix");
+    const char *src = longer
+        ? ".decl path(x: int32, y: int32)\n"
+        "path(x,z) :- path(x,y), path(z,y).\n"
+        "path(x,w) :- path(x,y), path(y,z), path(z,w).\n"
+        : ".decl path(x: int32, y: int32)\n"
+        "path(x,z) :- path(x,y), path(z,y).\n"
+        "path(x,z) :- path(x,y), path(y,z).\n";
+    wirelog_error_t err;
+    wirelog_program_t *prog = wirelog_parse_string(src, &err);
+    wl_plan_t *plan = NULL;
+    ASSERT(prog && !wl_plan_from_program(prog, &plan), "compile alternatives");
+    unsigned joins = 0;
+    bool ok = true;
+    for (uint32_t s = 0; s < plan->stratum_count; s++)
+        for (uint32_t r = 0; r < plan->strata[s].relation_count; r++) {
+            const wl_plan_relation_t *rel = &plan->strata[s].relations[r];
+            if (!check_alternative_ops(rel->ops, rel->op_count, longer, &joins))
+                ok = false;
+        }
+    wl_plan_free(plan);
+    wirelog_program_free(prog);
+    ASSERT(ok && joins == (longer ? 15u : 8u), "per-branch JOIN hints");
+    PASS();
+}
+
 struct path_rows {
     unsigned pairs[9][9];
     bool invalid;
@@ -507,6 +562,8 @@ main(void)
 {
     printf("\n=== K-Fusion Memory Isolation Tests (Issue #196) ===\n\n");
 
+    test_alternative_prefixes(false);
+    test_alternative_prefixes(true);
     test_compiled_k4_chain();
     test_k2_memory_opt_correctness();
     test_k4_matches_k2();
