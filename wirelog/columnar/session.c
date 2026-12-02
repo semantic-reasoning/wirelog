@@ -10489,6 +10489,10 @@ col_session_set_delta_cb(wl_session_t *session, wirelog_on_delta_fn callback,
 #ifdef WL_SESSION_TEST_HOOKS
 bool wl_columnar_session_test_enable_correctness_replay;
 void (*wl_columnar_session_test_before_correctness_replay)(wl_col_session_t *);
+/* Record each evaluated stratum's tdd_audit, as WIRELOG_TDD_STRATUM_PROFILE
+ * does, without printing the profile (#2244).  A test sets it before it
+ * creates a session and clears it after the last one is destroyed. */
+bool wl_columnar_session_test_force_tdd_audit;
 #endif
 
 static void
@@ -37481,6 +37485,9 @@ col_session_snapshot_impl(wl_session_t *session, wirelog_on_tuple_fn callback,
         uint64_t merge_base = sess->tdd_final_merge_ns;
         memset(&sess->tdd_audit, 0, sizeof(sess->tdd_audit));
         sess->tdd_audit.enabled = tdd_profile_active;
+#ifdef WL_SESSION_TEST_HOOKS
+        sess->tdd_audit.enabled |= wl_columnar_session_test_force_tdd_audit;
+#endif
 
         int rc = use_tdd
             ? col_eval_stratum_tdd(&plan->strata[si], sess, si)
