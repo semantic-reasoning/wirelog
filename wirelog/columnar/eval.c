@@ -1077,10 +1077,10 @@ nonrec_plan_has_consolidate(const wl_plan_relation_t *rp)
 }
 
 static bool
-nonrec_plan_parallel_safe(const wl_plan_relation_t *rp,
-    const char **out_driver)
+nonrec_plan_parallel_safe(const wl_plan_relation_t *rp, bool plain_step,
+    uint32_t *out_driver)
 {
-    const char *driver = NULL;
+    uint32_t driver = 0;
     uint32_t variables = 0;
 
     for (uint32_t oi = 0; oi < rp->op_count; oi++) {
@@ -1090,7 +1090,7 @@ nonrec_plan_parallel_safe(const wl_plan_relation_t *rp,
             if (!op->relation_name || op->delta_mode != WL_DELTA_AUTO)
                 return false;
             if (variables++ == 0)
-                driver = op->relation_name;
+                driver = oi;
             break;
         case WL_PLAN_OP_FILTER:
         case WL_PLAN_OP_MAP:
@@ -1099,14 +1099,14 @@ nonrec_plan_parallel_safe(const wl_plan_relation_t *rp,
         case WL_PLAN_OP_CONSOLIDATE:
             break;
         case WL_PLAN_OP_JOIN:
-            if (op->key_count == 0)
+            if (!op->right_relation || (!plain_step && op->key_count == 0))
                 return false;
             break;
         default:
             return false;
         }
     }
-    if (variables != 1 || !driver || strcmp(driver, rp->name) == 0)
+    if (variables != 1 || strcmp(rp->ops[driver].relation_name, rp->name) == 0)
         return false;
     if (out_driver)
         *out_driver = driver;
@@ -1280,14 +1280,18 @@ tdd_shared_view_deep_copy_fallback(wl_col_session_t *sess, col_rel_t *dst,
     return rc;
 }
 
+static uint32_t
+tdd_worker_width_for_rows(uint64_t rows, uint32_t max_workers,
+    bool replicate_mode, uint32_t minimum_width);
+
 int
 wl_columnar_eval_nonrec_relation_parallel(const wl_plan_relation_t *rp,
-    wl_col_session_t *coord)
+    wl_col_session_t *coord, bool plain_step)
 {
     if (coord->cleanup_active || coord->cleanup_pending)
         return EBUSY;
-    const char *driver_name = NULL;
-    if (!nonrec_plan_parallel_safe(rp, &driver_name))
+    uint32_t driver_index;
+    if (!nonrec_plan_parallel_safe(rp, plain_step, &driver_index))
         return EAGAIN;
     if (coord->coordinator != NULL)
         return EAGAIN;
@@ -1302,12 +1306,18 @@ wl_columnar_eval_nonrec_relation_parallel(const wl_plan_relation_t *rp,
     if (ready_rc != 0)
         return ready_rc;
 
+    const char *driver_name = rp->ops[driver_index].relation_name;
     col_rel_t *driver = session_find_rel(coord, driver_name);
     if (!driver || driver->nrows == 0)
         return EAGAIN;
 
     uint32_t min_rows = nonrec_parallel_min_rows_per_worker();
     uint32_t W = driver->nrows / min_rows;
+    /* Retain the existing nonrecursive admission floor, and apply the
+     * plain-step threshold and active-worker cap to the sliced input. */
+    if (plain_step)
+        W = tdd_worker_width_for_rows(driver->nrows, coord->num_workers,
+                false, W);
     if (W > coord->num_workers)
         W = coord->num_workers;
     if (W > 32)
@@ -1329,20 +1339,9 @@ wl_columnar_eval_nonrec_relation_parallel(const wl_plan_relation_t *rp,
     if (!ops_copy)
         return ENOMEM;
     memcpy(ops_copy, rp->ops, sizeof(wl_plan_op_t) * rp->op_count);
-    bool replaced_driver = false;
-    for (uint32_t oi = 0; oi < rp->op_count; oi++) {
-        if (ops_copy[oi].op == WL_PLAN_OP_VARIABLE
-            && ops_copy[oi].relation_name
-            && strcmp(ops_copy[oi].relation_name, driver_name) == 0) {
-            ops_copy[oi].relation_name = slice_name;
-            replaced_driver = true;
-            break;
-        }
-    }
-    if (!replaced_driver) {
-        free(ops_copy);
-        return EAGAIN;
-    }
+    /* Only this VARIABLE reads the slice. RHS occurrences of the same
+     * relation still resolve to the worker's complete shared view. */
+    ops_copy[driver_index].relation_name = slice_name;
     rp_copy.ops = ops_copy;
 
     int rc = wl_columnar_session_ensure_workqueue(coord, W);
@@ -1395,7 +1394,8 @@ wl_columnar_eval_nonrec_relation_parallel(const wl_plan_relation_t *rp,
     stages->top = W;
     for (uint32_t w = 0; w < W; w++)
         ctxs[w].stage = &stages->items[w];
-    uint32_t chunk = (driver->nrows + W - 1u) / W;
+    uint32_t chunk = driver->nrows / W;
+    uint32_t extra = driver->nrows % W;
     atomic_uint_fast64_t shared_join_count;
     atomic_store_explicit(&shared_join_count, 0, memory_order_relaxed);
     for (uint32_t w = 0; w < W && rc == 0; w++) {
@@ -1416,12 +1416,8 @@ wl_columnar_eval_nonrec_relation_parallel(const wl_plan_relation_t *rp,
                 worker_rels[w][rels_built++] = rel; /* NOLINT(clang-analyzer-security.ArrayBound) */
         }
         if (rc == 0) {
-            uint32_t begin = w * chunk;
-            uint32_t end = begin + chunk;
-            if (begin > driver->nrows)
-                begin = driver->nrows;
-            if (end > driver->nrows)
-                end = driver->nrows;
+            uint32_t begin = w * chunk + (w < extra ? w : extra);
+            uint32_t end = begin + chunk + (w < extra);
             col_rel_t *slice = NULL;
             rc = nonrec_copy_relation_slice(coord, driver, slice_name,
                     begin, end,
@@ -5960,8 +5956,8 @@ fallback:
 }
 
 static uint32_t
-tdd_choose_active_workers(const wl_plan_stratum_t *sp,
-    wl_col_session_t *coord, uint32_t max_workers, bool replicate_mode)
+tdd_worker_width_for_rows(uint64_t rows, uint32_t max_workers,
+    bool replicate_mode, uint32_t minimum_width)
 {
     if (max_workers <= 1)
         return 1;
@@ -5976,15 +5972,16 @@ tdd_choose_active_workers(const wl_plan_stratum_t *sp,
             rows_per_worker = (uint64_t)v;
     }
 
-    uint64_t rows = tdd_estimate_stratum_work_rows(sp, coord);
     uint32_t active = 1;
     if (rows > 0) {
-        uint64_t wanted = (rows + rows_per_worker - 1) / rows_per_worker;
+        uint64_t wanted = 1 + (rows - 1) / rows_per_worker;
         if (wanted > UINT32_MAX)
             wanted = UINT32_MAX;
         active = (uint32_t)wanted;
     }
 
+    if (active < minimum_width)
+        active = minimum_width;
     if (replicate_mode && active > 8)
         active = 8;
     if (!replicate_mode) {
@@ -6006,6 +6003,16 @@ tdd_choose_active_workers(const wl_plan_stratum_t *sp,
     if (active > max_workers)
         active = max_workers;
     return active;
+}
+
+static uint32_t
+tdd_choose_active_workers(const wl_plan_stratum_t *sp,
+    wl_col_session_t *coord, uint32_t max_workers, bool replicate_mode)
+{
+    if (max_workers <= 1)
+        return 1;
+    return tdd_worker_width_for_rows(tdd_estimate_stratum_work_rows(sp, coord),
+               max_workers, replicate_mode, 1);
 }
 
 static uint32_t
@@ -8694,8 +8701,8 @@ done:
  * every coordinator relation by column 0, so a derivation stays on one
  * worker only when it reads one row.  A stratum with a join, antijoin,
  * semijoin, aggregate or LFTJ can give results different from one worker
- * under that partition (#2134), so it is evaluated as a snapshot evaluates
- * it.  An EXCHANGE counts only when it does not redistribute
+ * under that partition (#2134). Multi-atom rules use occurrence-bound
+ * slices when eligible, or execute on the coordinator.  An EXCHANGE counts only when it does not redistribute
  * (num_workers <= 1).  A VARIABLE over a zero-column relation of @coord
  * that holds rows does not count either: tdd_init_workers gives each
  * worker an empty copy of a zero-column relation, so a rule reading it
@@ -8742,7 +8749,7 @@ tdd_nonrec_stratum_row_local(const wl_plan_stratum_t *sp,
  * Non-recursive distributed path: PARTITION → DISPATCH → BARRIER →
  * CONSOLIDATE (no exchange needed for non-recursive rules).  Only a stratum
  * that tdd_nonrec_stratum_row_local accepts is partitioned; any other is
- * evaluated by col_eval_stratum on the coordinator (#2134).
+ * dispatched per relation so a worker slice binds only one occurrence.
  */
 static int
 col_eval_stratum_tdd_nonrecursive(const wl_plan_stratum_t *sp,
@@ -8751,8 +8758,12 @@ col_eval_stratum_tdd_nonrecursive(const wl_plan_stratum_t *sp,
     uint32_t W = coord->num_workers;
     int rc;
 
-    W = tdd_nonrec_stratum_row_local(sp, coord)
-        ? tdd_choose_active_workers(sp, coord, W, false) : 1;
+    if (!tdd_nonrec_stratum_row_local(sp, coord)) {
+        tdd_record_active_workers(coord, 1);
+        return wl_columnar_eval_stratum_with_step_slices(sp, coord,
+                   stratum_idx, coord->plain_step_completion_step_context);
+    }
+    W = tdd_choose_active_workers(sp, coord, W, false);
     if (W <= 1) {
         tdd_record_active_workers(coord, 1);
         return col_eval_stratum(sp, coord, stratum_idx);

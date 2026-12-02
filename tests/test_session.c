@@ -5556,7 +5556,7 @@ test_serial_cleanup_caller(unsigned storage, bool lower, bool existing,
     if (workers > 1 && !recursive_mode) {
         uint32_t registered = sess->nrels;
         SERIAL_CHECK(wl_columnar_eval_nonrec_relation_parallel(&relations[1],
-            sess) == EAGAIN && sess->nrels == registered
+            sess, false) == EAGAIN && sess->nrels == registered
             && sess->tdd_workers_count == 0, "real parallel fallback boundary");
     }
     if (delta_step)
@@ -12467,7 +12467,7 @@ test_final_normalization(uint32_t workers, unsigned route, unsigned mode)
     wl_columnar_eval_test_before_final_normalize = inject_final_normalization;
     int rc = route == 0 ? wl_session_snapshot(session, collect_tuple, &tuples)
         : route == 1 ? wl_session_step(session)
-        : wl_columnar_eval_nonrec_relation_parallel(&output, coord);
+        : wl_columnar_eval_nonrec_relation_parallel(&output, coord, false);
     idb_restore_budget(coord);
     FINAL_CHECK(final_normalize_hit && final_normalize_hook_rc == 0
         && coord->tdd_workers_cap >= workers && coord->tdd_workers_count == 0,

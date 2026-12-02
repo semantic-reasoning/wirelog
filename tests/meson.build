@@ -5685,6 +5685,19 @@ test_tdd_nonrecursive_exe = executable(
 )
 
 test('tdd_nonrecursive', test_tdd_nonrecursive_exe)
+foreach mode : ['step-slices', 'cap', 'limit', 'per-join-limit']
+  output_limit = mode == 'limit' ? '24' : '0'
+  if mode == 'per-join-limit'
+    output_limit = '6'
+  endif
+  test('tdd_nonrecursive_' + mode, test_tdd_nonrecursive_exe,
+       args: ['--' + mode],
+       env: ['WIRELOG_TDD_MIN_ROWS_PER_WORKER=1',
+             'WIRELOG_NONREC_TDD_MIN_ROWS_PER_WORKER=' + (mode == 'cap' ? '1' : '32768'),
+             'WIRELOG_TDD_MAX_ACTIVE_WORKERS=' + (mode == 'cap' ? '1' : '4'),
+             'WIRELOG_JOIN_OUTPUT_LIMIT=' + output_limit])
+endforeach
+
 
 # #1572 moved this target onto testlib_prod because it needed no per-target
 # macros.  The BDX seed fault injectors are compiled into eval.c behind

@@ -7205,6 +7205,9 @@ int
 col_eval_stratum(const wl_plan_stratum_t *sp, wl_col_session_t *sess,
     uint32_t stratum_idx);
 int
+wl_columnar_eval_stratum_with_step_slices(const wl_plan_stratum_t *sp,
+    wl_col_session_t *sess, uint32_t stratum_idx, bool plain_step);
+int
 col_eval_stratum_multiworker(const wl_plan_stratum_t *sp,
     wl_col_session_t *coord, uint32_t stratum_idx,
     wl_col_session_t *workers, uint32_t num_workers);
@@ -7500,7 +7503,7 @@ wl_columnar_eval_serial_canonicalize_aggregates(const wl_plan_stratum_t *sp,
  * columnar/eval_serial.c. */
 int
 wl_columnar_eval_nonrec_relation_parallel(const wl_plan_relation_t *rp,
-    wl_col_session_t *coord);
+    wl_col_session_t *coord, bool plain_step);
 /* The bytes of a TDD channel's side buffers for @workers lanes and @nrels
  * relations: the channel object, its lanes, and the consumer list heads
  * with one staging flag each.  Returns 0, EINVAL for zero workers, or

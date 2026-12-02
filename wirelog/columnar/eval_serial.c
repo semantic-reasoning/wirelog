@@ -2897,6 +2897,14 @@ int
 col_eval_stratum(const wl_plan_stratum_t *sp, wl_col_session_t *sess,
     uint32_t stratum_idx)
 {
+    return wl_columnar_eval_stratum_with_step_slices(sp, sess, stratum_idx,
+               false);
+}
+
+int
+wl_columnar_eval_stratum_with_step_slices(const wl_plan_stratum_t *sp,
+    wl_col_session_t *sess, uint32_t stratum_idx, bool plain_step)
+{
     if (!sp || !sess) return EINVAL;
     if (sess->base.evaluation_control) return ENOTSUP;
     /* Cleared here so every exit below reports "heads not final" unless one
@@ -2920,7 +2928,8 @@ col_eval_stratum(const wl_plan_stratum_t *sp, wl_col_session_t *sess,
         /* Non-recursive: evaluate each relation plan once */
         for (uint32_t ri = 0; ri < sp->relation_count; ri++) {
             const wl_plan_relation_t *rp = &sp->relations[ri];
-            int par_rc = wl_columnar_eval_nonrec_relation_parallel(rp, sess);
+            int par_rc = wl_columnar_eval_nonrec_relation_parallel(rp, sess,
+                    plain_step);
             if (par_rc == 0)
                 continue;
             if (par_rc != EAGAIN) {
