@@ -340,6 +340,70 @@ done:
     }
 }
 
+/* #2135 mixed snapshot/step sequence. Read the final head directly so
+ * another snapshot cannot repair a missing result from the last step. */
+static bool
+chain_pairs_match(const graph_result_t *result, int end)
+{
+    if (result->invalid)
+        return false;
+    for (int x = 0; x < GRAPH_NODES; x++)
+        for (int y = 0; y < GRAPH_NODES; y++)
+            if (result->seen[x][y] != (unsigned)(7 <= x && x < y && y <= end))
+                return false;
+    return true;
+}
+
+static void
+test_nonlinear_step_after_snapshots(uint32_t workers, bool snapshots)
+{
+    const char *src = ".decl e(x: int64)\n.decl edge(a: int64, b: int64)\n"
+        ".decl t(a: int64, b: int64)\nedge(x, x + 1) :- e(x).\n"
+        "t(x,y) :- edge(x,y).\nt(x,z) :- t(x,y), t(y,z).\n";
+    wirelog_easy_open_opts_t opts = WIRELOG_EASY_OPEN_OPTS_INIT;
+    wirelog_easy_session_t *s = NULL;
+    opts.num_workers = workers;
+    tests_run++;
+    bool ok = wirelog_easy_open_opts(src, &opts, &s) == WIRELOG_OK;
+    for (int64_t v = 7; ok && v <= 10; v++) {
+        ok = wirelog_easy_insert(s, "e", &v, 1) == WIRELOG_OK;
+        if (ok && snapshots && (v == 8 || v == 9)) {
+            graph_result_t result = { 0 };
+            ok = wirelog_easy_snapshot(s, "t", collect_graph, &result)
+                == WIRELOG_OK && chain_pairs_match(&result, (int)v + 1);
+        }
+        /* Measure worker selection for this step alone. */
+        if (ok && v == 10)
+            COL_SESSION(wirelog_easy_testhook_inner(
+                    s))->tdd_max_active_workers = 0;
+        if (ok && v >= 9)
+            ok = wirelog_easy_step(s) == WIRELOG_OK;
+    }
+    if (ok) {
+        wl_col_session_t *inner = COL_SESSION(wirelog_easy_testhook_inner(s));
+        const col_rel_t *head = session_find_rel(inner, "t");
+        graph_result_t result = { 0 };
+        ok = head && head->ncols == 2
+            && (workers == 1 || inner->tdd_max_active_workers > 1);
+        if (ok) {
+            for (uint32_t i = 0; i < head->nrows; i++) {
+                int64_t row[] = { col_rel_get(head, i, 0),
+                                  col_rel_get(head, i, 1) };
+                collect_graph("t", row, 2, &result);
+            }
+            ok = chain_pairs_match(&result, 11);
+        }
+    }
+    if (s)
+        wirelog_easy_close(s);
+    printf("  [%d] nonlinear steps (%u workers, snapshots=%d) ... %s\n",
+        tests_run, workers, snapshots, ok ? "PASS" : "FAIL");
+    if (ok)
+        tests_passed++;
+    else
+        tests_failed++;
+}
+
 int
 main(void)
 {
@@ -357,6 +421,10 @@ main(void)
         test_float_seed_easy_contract(workers[w]);
     if (setenv("WIRELOG_TDD_STRATUM_PROFILE", "1", 1) != 0)
         return 1;
+    for (unsigned w = 0; w < 3; w++) {
+        test_nonlinear_step_after_snapshots(workers[w], true);
+        test_nonlinear_step_after_snapshots(workers[w], false);
+    }
     const uint32_t graph_workers[] = { 1, 2, 8 };
     for (unsigned w = 0; w < 3; w++)
         for (unsigned seeded = 0; seeded < 2; seeded++)
