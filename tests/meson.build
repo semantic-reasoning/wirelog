@@ -7754,6 +7754,26 @@ test('evaluation_cold_turns_sources', test_evaluation_cold_sources_exe,
      args: ['turns'], suite: ['unit', 'tsan'], timeout: 600)
 test('evaluation_cold_turns_last_sources', test_evaluation_cold_sources_exe,
      args: ['turns_last'], suite: ['unit', 'tsan'], timeout: 600)
+# The sixth bundle's program refusals, admitted (#2301). The sanitizer leg
+# applies no timeout multiplier, so these sweeps have a limit of 600 seconds.
+test('evaluation_cold_third_sources', test_evaluation_cold_sources_exe,
+     args: ['third'], suite: ['unit', 'tsan'], timeout: 600)
+test('evaluation_cold_third_self_sources', test_evaluation_cold_sources_exe,
+     args: ['third_self'], suite: ['unit', 'tsan'], timeout: 600)
+test('evaluation_cold_third_registry_sources',
+     test_evaluation_cold_sources_exe, args: ['third_registry'],
+     suite: ['unit', 'tsan'], timeout: 600)
+test('evaluation_cold_third_both_after_sources',
+     test_evaluation_cold_sources_exe, args: ['third_both_after'],
+     suite: ['unit', 'tsan'], timeout: 600)
+test('evaluation_cold_third_both_mid_sources',
+     test_evaluation_cold_sources_exe, args: ['third_both_mid'],
+     suite: ['unit', 'tsan'], timeout: 600)
+test('evaluation_cold_third_right_two_sources',
+     test_evaluation_cold_sources_exe, args: ['third_right_two'],
+     suite: ['unit', 'tsan'], timeout: 600)
+test('evaluation_cold_general_step_sources', test_evaluation_cold_sources_exe,
+     args: ['general_step'], suite: ['unit', 'tsan'], timeout: 600)
 
 test('evaluation_cold_evaluating_sources', test_evaluation_cold_sources_exe,
      args: ['evaluating'], suite: ['unit', 'tsan'], timeout: 300)

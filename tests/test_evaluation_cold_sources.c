@@ -223,16 +223,13 @@
  * and WL_COLUMNAR_SPILL_OK uncontrolled, for a JOIN over a source with an
  * INLINE compound column and a COUNT over one, a cold right input read by a
  * second JOIN, a cold right input read again by a later JOIN, after an
- * equality FILTER over the resident input and with no prefix, a cold right
- * input read by the rule's second JOIN after a JOIN of a third input, whose
- * registry the controlled bound refuses, a two-EDB single-rule projection, a
- * head that is also an EDB, with a projection and with a COUNT, a registry
- * that a successor STEP would find larger than three relations, and a constant
- * or an arithmetic head column after a later JOIN that reads a cold right
- * input, with no prefix. Both sessions refuse a SUM over a JOIN, a cold right
- * input after an equality FILTER on its JOIN key, a COUNT after a later JOIN
- * that reads a cold right input, a JOIN with no key, a JOIN with no key after
- * a one-key JOIN with the cold input on the left and after a two-key JOIN with
+ * equality FILTER over the resident input and with no prefix, a head that is
+ * also an EDB, with a projection and with a COUNT, and a constant or an
+ * arithmetic head column after a later JOIN that reads a cold right input,
+ * with no prefix. Both sessions refuse a SUM over a JOIN, a cold right input
+ * after an equality FILTER on its JOIN key, a COUNT after a later JOIN that
+ * reads a cold right input, a JOIN with no key, a JOIN with no key after a
+ * one-key JOIN with the cold input on the left and after a two-key JOIN with
  * it on the right, and a COUNT after a two-key JOIN that follows a one-key
  * JOIN, with the cold input on either side. With a right filter and a cold
  * right input they also refuse the rule with the filter after a prefix, with
@@ -336,15 +333,14 @@
  * from an edited plan is refused under control while the uncontrolled STEP
  * returns ENOTSUP; and of the input of the self-JOIN and a cold input of a
  * later JOIN, both are admitted under control in either order, and two copies
- * are scanned. Refused under control only: the self-JOIN with a third input,
- * whose registry the controlled bound refuses, over a source with an INLINE
- * compound column, with a JOIN and with a COUNT, and with a constant or an
- * arithmetic head column after a later JOIN of the copy, with no prefix, after
- * a JOIN of it or of a resident input, whose MAP lane, not a plain column, the
- * suffix audit refuses; refused by both sessions: a SUM after it, a constant
- * in the copy's input, a comparison that the planner emits after the JOIN, and
- * an assignment between the atoms, which it emits as a FILTER and a MAP after
- * the JOIN.
+ * are scanned. Refused under control only: the self-JOIN over a source with an
+ * INLINE compound column, with a JOIN and with a COUNT, and with a constant or
+ * an arithmetic head column after a later JOIN of the copy, with no prefix,
+ * after a JOIN of it or of a resident input, whose MAP lane, not a plain
+ * column, the suffix audit refuses; refused by both sessions: a SUM after it,
+ * a constant in the copy's input, a comparison that the planner emits after
+ * the JOIN, and an assignment between the atoms, which it emits as a FILTER
+ * and a MAP after the JOIN.
  *
  * Both, run with the argument "both": the rule's first input and the right
  * input of its first JOIN may be two different cold inputs, sealed or loaded
@@ -443,6 +439,41 @@
  * STEP delivers its heads. Work-limit stops at the checkpoints of the observed
  * transaction are not run.
  *
+ * Programs, run with the arguments "third", "third_self", "third_registry",
+ * "third_both_after", "third_both_mid", "third_right_two" and "general_step":
+ * programs that the sixth bundle refused under control at the seal, each with
+ * every input generated as 20 rows and compared with the uncontrolled session:
+ * a cold right input read by the rule's second JOIN after a JOIN of a third,
+ * resident input; a self-JOIN of the cold input with two resident inputs
+ * between its JOINs; a second rule over a resident input beside a cold
+ * projection and beside a cold JOIN, which make the registry larger than three
+ * relations; a declared input with a side compound column, with and without
+ * the compound made; two cold inputs with a resident third input after both
+ * and between them, in either seal order; two cold right inputs of a rule over
+ * a resident first input, in either seal order; and the two-EDB single-rule
+ * seed shape. Each is sealed and loaded; its first STEP takes the general
+ * observed transaction for the seed shape only and the composed attempt
+ * otherwise; an evaluating SNAPSHOT before any STEP delivers what the
+ * uncontrolled one delivers; a second STEP passes no checkpoint of a cold scan
+ * or a JOIN. A cancellation and a work-limit stop at every cold scan
+ * checkpoint, every second one with two cold inputs, and at every third JOIN
+ * checkpoint, every one beside a second rule, return the stop's code with no
+ * head row and every reservation unchanged; after a reset the STEP completes
+ * with the uncontrolled heads and the reservations of a clean STEP. Over the
+ * seed shape the stops also come at every checkpoint of the observed
+ * transaction: a cancellation before the publication leaves no head row and
+ * every reservation unchanged, one after it may let the STEP complete, and a
+ * work-limit stop may hold bytes until the retry, each amount one that the
+ * same program holds with every input resident at a work-limit stop of the
+ * transaction. The governor denials, with room growing by 64 bytes until the
+ * STEP succeeds, return ENOSPC; with a second rule over a resident input some
+ * leave head rows, as many as a controlled STEP with every input resident
+ * leaves at the same room. Over loaded inputs a cancellation inside a spill
+ * read and a read fault return their codes with every reservation unchanged. A
+ * head that is also an EDB stays refused at the seal under control, and a
+ * controlled STEP of that program with the input resident returns ENOTSUP
+ * while the uncontrolled one completes.
+ *
  * Not checked here: more than one worker; a MAP whose lanes, or a REDUCE whose
  * group keys and operand, exceed one quantum of resolution lanes; a work-limit
  * stop requested between public calls, which the control does not accept while
@@ -477,8 +508,9 @@
  * cold input read by JOINs of two rules; and, for two cold inputs of one rule,
  * the least free memory at which a STEP succeeds, which holds the first scan's
  * output beside the copy, a park between the two scans, a MAP that the planner
- * emits between JOINs of the copy, an aggregate after a later JOIN, a FLOAT or
- * unsigned key and a third input in such a rule. */
+ * emits between JOINs of the copy, an aggregate after a later JOIN and a FLOAT
+ * or unsigned key; and, for the programs above, stops inside an evaluating
+ * SNAPSHOT of them and a third cold input. */
 #include "../wirelog/columnar/internal.h"
 #include "../wirelog/exec_plan_gen.h"
 #include "../wirelog/session.h"
@@ -3683,7 +3715,6 @@ typedef struct {
     const char *text;
     const char *cold;
     uint32_t width;
-    bool side_compound; /* Make a side compound before sealing. */
     bool raw_refuses;   /* The uncontrolled session refuses it too. */
     const char *ops;    /* If set, the rule's op order, and */
     uint32_t keys;      /* the key count of its last JOIN. */
@@ -3695,82 +3726,72 @@ typedef struct {
 static const refusal_t refusals[] = {
     {"right_sum", ".decl a(x:int64,y:int64)\n.decl c(y:int64,z:int64)\n"
      ".decl out(x:int64,n:int64)\nout(x,sum(z)) :- a(x,y), c(y,z).\n",
-     "c", 2, false, true},
+     "c", 2, true},
     {"right_count_after_filter", ".decl a(x:int64,y:int64)\n"
      ".decl c(y:int64,z:int64)\n.decl out(x:int64,n:int64)\n"
-     "out(x,count(z)) :- a(x,y), y = 3, c(y,z).\n", "c", 2, false, true},
+     "out(x,count(z)) :- a(x,y), y = 3, c(y,z).\n", "c", 2, true},
     {"right_after_filter", ".decl a(x:int64,y:int64)\n"
      ".decl c(y:int64,z:int64)\n.decl out(x:int64,z:int64)\n"
-     "out(x,z) :- a(x,y), y = 3, c(y,z).\n", "c", 2, false, true},
+     "out(x,z) :- a(x,y), y = 3, c(y,z).\n", "c", 2, true},
     {"right_inline", ".decl a(x:int64,y:int64)\n"
      ".decl c(y:int64,p:pair/2 inline)\n.decl out(x:int64,u:int64)\n"
-     "out(x,u) :- a(x,y), c(y,pair(u,v)).\n", "c", 3, false},
+     "out(x,u) :- a(x,y), c(y,pair(u,v)).\n", "c", 3},
     {"right_inline_count", ".decl a(x:int64,y:int64)\n"
      ".decl c(y:int64,p:pair/2 inline)\n.decl out(x:int64,n:int64)\n"
-     "out(x,count(u)) :- a(x,y), c(y,pair(u,v)).\n", "c", 3, false},
-    /* Three inputs and a head exceed the controlled registry bound. */
-    {"right_second_join", ".decl a(x:int64,y:int64)\n"
-     ".decl r(y:int64,w:int64)\n.decl c(w:int64,z:int64)\n"
-     ".decl out(x:int64,z:int64)\n"
-     "out(x,z) :- a(x,y), r(y,w), c(w,z).\n", "c", 2, false},
-    /* A self-JOIN of the cold input, refused under control only: with a
-     * third input, whose registry the controlled bound refuses, over a
+     "out(x,count(u)) :- a(x,y), c(y,pair(u,v)).\n", "c", 3},
+    /* A self-JOIN of the cold input, refused under control only: over a
      * source with an INLINE compound column, with a JOIN and with a COUNT,
      * and with a constant or arithmetic head column after a later JOIN of
      * the copy, with no prefix, whose MAP lane, not a plain column, the
      * suffix audit refuses. */
-    {"self_third_input", ".decl c(x:int64,y:int64)\n"
-     ".decl a(y:int64,z:int64)\n.decl b(z:int64,w:int64)\n"
-     ".decl out(x:int64,u:int64)\n"
-     "out(x,u) :- c(x,y), a(y,z), b(z,w), c(w,u).\n", "c", 2, false},
     {"self_inline", ".decl c(i:int64,p:pair/2 inline)\n"
      ".decl out(i:int64,j:int64)\n"
-     "out(i,j) :- c(i,pair(x,y)), c(x,pair(j,k)).\n", "c", 3, false},
+     "out(i,j) :- c(i,pair(x,y)), c(x,pair(j,k)).\n", "c", 3},
     {"self_inline_count", ".decl c(i:int64,p:pair/2 inline)\n"
      ".decl out(i:int64,n:int64)\n"
-     "out(i,count(j)) :- c(i,pair(x,y)), c(x,pair(j,k)).\n", "c", 3, false},
+     "out(i,count(j)) :- c(i,pair(x,y)), c(x,pair(j,k)).\n", "c", 3},
     {"self_const_head_twice", ".decl c(x:int64,y:int64)\n"
      ".decl out(x:int64,k:int64)\n"
-     "out(x,5) :- c(x,y), c(y,z), c(z,u).\n", "c", 2, false, false, "VJJMC",
+     "out(x,5) :- c(x,y), c(y,z), c(z,u).\n", "c", 2, false, "VJJMC",
      1},
     {"self_between_const", ".decl c(x:int64,y:int64)\n"
      ".decl a(y:int64,z:int64)\n.decl out(x:int64,k:int64)\n"
-     "out(x,5) :- c(x,y), a(y,z), c(z,u).\n", "c", 2, false, false, "VJJMC",
+     "out(x,5) :- c(x,y), a(y,z), c(z,u).\n", "c", 2, false, "VJJMC",
      1},
     {"self_between_arith", ".decl c(x:int64,y:int64)\n"
      ".decl a(y:int64,z:int64)\n.decl out(x:int64,k:int64)\n"
-     "out(x,u+1) :- c(x,y), a(y,z), c(z,u).\n", "c", 2, false, false,
+     "out(x,u+1) :- c(x,y), a(y,z), c(z,u).\n", "c", 2, false,
      "VJJMC", 1},
     {"self_arith_head_twice", ".decl c(x:int64,y:int64)\n"
      ".decl out(x:int64,k:int64)\n"
-     "out(x,u+1) :- c(x,y), c(y,z), c(z,u).\n", "c", 2, false, false,
+     "out(x,u+1) :- c(x,y), c(y,z), c(z,u).\n", "c", 2, false,
      "VJJMC", 1},
     /* A constant or arithmetic head column after a later JOIN that reads a
      * cold right input, with no prefix: the suffix audit refuses its MAP
      * lane, not a plain column, under control only. */
     {"right_second_const_head", ".decl a(x:int64,y:int64,w:int64)\n"
      ".decl c(v:int64,z:int64)\n.decl out(x:int64,k:int64)\n"
-     "out(x,5) :- a(x,y,w), a(y,v,u), c(v,z).\n", "c", 2, false, false,
+     "out(x,5) :- a(x,y,w), a(y,v,u), c(v,z).\n", "c", 2, false,
      "VJJMC", 1},
     {"right_second_arith_head", ".decl a(x:int64,y:int64,w:int64)\n"
      ".decl c(v:int64,z:int64)\n.decl out(x:int64,k:int64)\n"
-     "out(x,z+1) :- a(x,y,w), a(y,v,u), c(v,z).\n", "c", 2, false, false,
+     "out(x,z+1) :- a(x,y,w), a(y,v,u), c(v,z).\n", "c", 2, false,
      "VJJMC", 1},
     /* A self-JOIN refused uncontrolled too: a SUM after it, a constant in
      * the copy's input, a comparison that the planner emits after the JOIN,
      * and an assignment between the atoms, which it emits as a FILTER and a
      * MAP after the JOIN. */
     {"self_sum", ".decl c(x:int64,y:int64)\n.decl out(x:int64,n:int64)\n"
-     "out(x,sum(z)) :- c(x,y), c(y,z).\n", "c", 2, false, true},
+     "out(x,sum(z)) :- c(x,y), c(y,z).\n", "c", 2, true},
     {"self_cold_filter", ".decl c(x:int64,y:int64)\n"
      ".decl out(x:int64,y:int64)\nout(x,y) :- c(x,y), c(y,4).\n", "c", 2,
-     false, true, "VJC", 1},
+     true, "VJC", 1},
     {"self_compare", ".decl c(x:int64,y:int64)\n"
      ".decl out(x:int64,z:int64)\nout(x,z) :- c(x,y), y < 9, c(y,z).\n",
-     "c", 2, false, true, "VJFMC", 1},
+     "c", 2, true, "VJFMC", 1},
     {"self_map_after", ".decl c(x:int64,y:int64,w:int64)\n"
      ".decl out(x:int64,z:int64)\n"
-     "out(x,z) :- c(x,y,w), v = w + 1, c(y,z,v).\n", "c", 3, false, true,
+     "out(x,z) :- c(x,y,w), v = w + 1, c(y,z,v).\n", "c", 3, true,
      "VJFMC", 1},
     /* A cold right input read twice, refused uncontrolled too: a constant
      * in the second JOIN's cold input, over two columns of it and over
@@ -3778,27 +3799,27 @@ static const refusal_t refusals[] = {
      * reads on the same key, which the planner emits in another shape. */
     {"right_twice_filter_on_cold", ".decl a(x:int64,y:int64,w:int64)\n"
      ".decl c(y:int64,z:int64)\n.decl out(x:int64,z:int64)\n"
-     "out(x,z) :- a(x,y,w), c(y,z), c(z,4).\n", "c", 2, false, true, "VJJC",
+     "out(x,z) :- a(x,y,w), c(y,z), c(z,4).\n", "c", 2, true, "VJJC",
      1},
     {"right_twice_filter_cold_keys", ".decl a(x:int64,y:int64,w:int64)\n"
      ".decl c(y:int64,z:int64,v:int64)\n.decl out(x:int64,u:int64)\n"
-     "out(x,u) :- a(x,y,w), c(y,z,v), c(z,4,u).\n", "c", 3, false, true,
+     "out(x,u) :- a(x,y,w), c(y,z,v), c(z,4,u).\n", "c", 3, true,
      "VJJC", 1},
     {"right_twice_compare", ".decl a(x:int64,y:int64)\n"
      ".decl c(y:int64,z:int64)\n.decl out(x:int64,u:int64)\n"
-     "out(x,u) :- a(x,y), c(y,z), z < 9, c(z,u).\n", "c", 2, false, true,
+     "out(x,u) :- a(x,y), c(y,z), z < 9, c(z,u).\n", "c", 2, true,
      "VJJFMC", 1},
     {"right_twice_count", ".decl a(x:int64,y:int64)\n"
      ".decl c(y:int64,z:int64)\n.decl out(x:int64,n:int64)\n"
-     "out(x,count(u)) :- a(x,y), c(y,z), c(z,u).\n", "c", 2, false, true,
+     "out(x,count(u)) :- a(x,y), c(y,z), c(z,u).\n", "c", 2, true,
      "VJJRC", 1},
     {"right_twice_same_key", ".decl a(x:int64,y:int64)\n"
      ".decl c(y:int64,z:int64)\n.decl out(x:int64,u:int64)\n"
-     "out(x,u) :- a(x,y), c(y,z), c(y,u).\n", "c", 2, false, true},
+     "out(x,u) :- a(x,y), c(y,z), c(y,u).\n", "c", 2, true},
     /* A COUNT after a later JOIN that reads a cold right input. */
     {"right_second_count", ".decl a(x:int64,y:int64,w:int64)\n"
      ".decl c(v:int64,z:int64)\n.decl out(x:int64,n:int64)\n"
-     "out(x,count(z)) :- a(x,y,w), a(y,v,u), c(v,z).\n", "c", 2, false,
+     "out(x,count(z)) :- a(x,y,w), a(y,v,u), c(v,z).\n", "c", 2,
      true, "VJJRC", 1},
     /* A right filter and a cold right input, refused uncontrolled too: the
      * filter after a prefix, on the JOIN of the cold input, with two keys at
@@ -3807,100 +3828,90 @@ static const refusal_t refusals[] = {
      * the JOINs, with no prefix and one key, is refused as well. */
     {"right_filter_after_prefix", ".decl a(x:int64,y:int64,w:int64)\n"
      ".decl c(v:int64,z:int64)\n.decl out(x:int64,z:int64)\n"
-     "out(x,z) :- a(x,y,w), w = 7, a(y,3,u), c(u,z).\n", "c", 2, false,
+     "out(x,z) :- a(x,y,w), w = 7, a(y,3,u), c(u,z).\n", "c", 2,
      true, "VFJJFMC", 1},
     {"right_filter_on_cold", ".decl a(x:int64,y:int64,w:int64)\n"
      ".decl c(v:int64,z:int64)\n.decl out(x:int64,v:int64)\n"
-     "out(x,v) :- a(x,y,w), a(y,v,u), c(u,3).\n", "c", 2, false, true,
+     "out(x,v) :- a(x,y,w), a(y,v,u), c(u,3).\n", "c", 2, true,
      "VJJC", 1},
     {"right_filter_keys", ".decl a(x:int64,y:int64,w:int64)\n"
      ".decl c(v:int64,z:int64)\n.decl out(x:int64,z:int64)\n"
-     "out(x,z) :- a(x,y,w), a(y,w,3), c(y,z).\n", "c", 2, false, true,
+     "out(x,z) :- a(x,y,w), a(y,w,3), c(y,z).\n", "c", 2, true,
      "VJJC", 1},
     {"right_filter_cold_keys", ".decl a(x:int64,y:int64,w:int64)\n"
      ".decl c(v:int64,x:int64,z:int64)\n.decl out(x:int64,z:int64)\n"
-     "out(x,z) :- a(x,y,w), a(y,3,u), c(u,x,z).\n", "c", 3, false, true,
+     "out(x,z) :- a(x,y,w), a(y,3,u), c(u,x,z).\n", "c", 3, true,
      "VJJC", 2},
     {"right_filter_first_cold", ".decl a(x:int64,y:int64,w:int64)\n"
      ".decl c(v:int64,z:int64)\n.decl out(x:int64,z:int64)\n"
-     "out(x,z) :- a(x,y,w), c(y,z), a(z,3,u).\n", "c", 2, false, true,
+     "out(x,z) :- a(x,y,w), c(y,z), a(z,3,u).\n", "c", 2, true,
      "VJJC", 1},
     {"right_compare_after", ".decl a(x:int64,y:int64,w:int64)\n"
      ".decl c(v:int64,z:int64)\n.decl out(x:int64,z:int64)\n"
-     "out(x,z) :- a(x,y,w), a(y,v,u), u < 9, c(v,z).\n", "c", 2, false,
+     "out(x,z) :- a(x,y,w), a(y,v,u), u < 9, c(v,z).\n", "c", 2,
      true, "VJJFMC", 1},
     /* A later JOIN with no key, and one with two keys before a COUNT. */
     {"later_cross_join", ".decl c(x:int64,y:int64)\n"
      ".decl r(a:int64,b:int64,c:int64)\n.decl out(x:int64,u:int64)\n"
-     "out(x,u) :- c(x,y), r(y,w,v), r(p,q,u).\n", "c", 2, false, true,
+     "out(x,u) :- c(x,y), r(y,w,v), r(p,q,u).\n", "c", 2, true,
      "VJJC", 0},
     {"right_later_cross_join", ".decl a(x:int64,y:int64,w:int64)\n"
      ".decl c(x:int64,y:int64,z:int64)\n.decl out(x:int64,u:int64)\n"
-     "out(x,u) :- a(x,y,w), c(x,y,z), a(p,q,u).\n", "c", 3, false, true,
+     "out(x,u) :- a(x,y,w), c(x,y,z), a(p,q,u).\n", "c", 3, true,
      "VJJC", 0},
     {"later_keys_count", ".decl c(x:int64,y:int64)\n"
      ".decl r(a:int64,b:int64,c:int64)\n.decl out(v:int64,n:int64)\n"
-     "out(v,count(u)) :- c(x,y), r(x,w,v), r(x,w,u).\n", "c", 2, false,
+     "out(v,count(u)) :- c(x,y), r(x,w,v), r(x,w,u).\n", "c", 2,
      true, "VJJRC", 2},
     {"right_later_keys_count", ".decl a(x:int64,y:int64,w:int64)\n"
      ".decl c(x:int64,y:int64,z:int64)\n.decl out(x:int64,n:int64)\n"
-     "out(x,count(u)) :- a(x,y,w), c(x,p,q), a(x,p,u).\n", "c", 3, false,
+     "out(x,count(u)) :- a(x,y,w), c(x,p,q), a(x,p,u).\n", "c", 3,
      true, "VJJRC", 2},
     {"cross_join", ".decl c(x:int64,y:int64)\n.decl r(w:int64,z:int64)\n"
      ".decl out(x:int64,z:int64)\nout(x,z) :- c(x,y), r(w,z).\n", "c", 2,
-     false, true, "VJC", 0},
+     true, "VJC", 0},
     {"join_sum", ".decl c(x:int64,y:int64)\n.decl r(y:int64,z:int64)\n"
      ".decl out(x:int64,n:int64)\nout(x,sum(z)) :- c(x,y), r(y,z).\n",
-     "c", 2, false, true},
+     "c", 2, true},
     {"inline_join_count", ".decl c(i:int64,p:pair/2 inline)\n"
      ".decl r(x:int64,z:int64)\n.decl out(i:int64,n:int64)\n"
-     "out(i,count(z)) :- c(i,pair(x,y)), r(x,z).\n", "c", 3, false},
+     "out(i,count(z)) :- c(i,pair(x,y)), r(x,z).\n", "c", 3},
     {"inline_join", ".decl c(i:int64,p:pair/2 inline)\n"
      ".decl r(x:int64,z:int64)\n.decl out(i:int64,z:int64)\n"
-     "out(i,z) :- c(i,pair(x,y)), r(x,z).\n", "c", 3, false},
+     "out(i,z) :- c(i,pair(x,y)), r(x,z).\n", "c", 3},
     {"head_is_edb_count", ".decl c(x:int64,y:int64)\n"
      ".decl d(x:int64,n:int64)\nd(9,9).\nd(x,count(y)) :- c(x,y).\n", "c",
-     2, false},
-    {"seed_shape", ".decl c(x:int64,y:int64)\n.decl d(x:int64)\n"
-     ".decl out(y:int64,x:int64)\nout(y,x) :- c(x,y), x > 1.\n", "c", 2,
-     false},
+     2},
     {"head_is_edb", ".decl c(x:int64,y:int64)\n.decl d(y:int64,x:int64)\n"
-     "d(9,9).\nd(y,x) :- c(x,y), x > 1, x < 90.\n", "c", 2, false},
-    {"registry", ".decl c(x:int64,y:int64)\n.decl r(x:int64)\n"
-     ".decl out(y:int64,x:int64)\n.decl out2(x:int64)\n"
-     "out(y,x) :- c(x,y), x > 1.\nout2(x) :- r(x).\n", "c", 2, false},
-    {"registry_side", ".decl c(x:int64,y:int64)\n"
-     ".decl e(i:int64,h:pair/2 side)\n"
-     ".decl out(y:int64,x:int64)\n"
-     "out(y,x) :- c(x,y), x > 1, x < 90.\n", "c", 2, true},
+     "d(9,9).\nd(y,x) :- c(x,y), x > 1, x < 90.\n", "c", 2},
     /* Two cold inputs, refused under control only, the input named here
      * sealed second: a constant or an arithmetic head column after a later
      * JOIN of the second, with no prefix, whose MAP lane, not a plain
      * column, the suffix audit refuses; and an INLINE compound column in
      * either input. */
     {"both_const_head_twice", BOTH2 ".decl out(x:int64,k:int64)\n"
-     "out(x,5) :- a(x,y), c(y,z), c(z,u).\n", "c", 2, false, false, "VJJMC",
+     "out(x,5) :- a(x,y), c(y,z), c(z,u).\n", "c", 2, false, "VJJMC",
      1, "a", 2},
     {"both_arith_head_twice", BOTH2 ".decl out(x:int64,k:int64)\n"
-     "out(x,u+1) :- a(x,y), c(y,z), c(z,u).\n", "c", 2, false, false,
+     "out(x,u+1) :- a(x,y), c(y,z), c(z,u).\n", "c", 2, false,
      "VJJMC", 1, "a", 2},
     {"both_inline_right", ".decl a(x:int64,y:int64)\n"
      ".decl c(y:int64,p:pair/2 inline)\n.decl out(x:int64,j:int64)\n"
-     "out(x,j) :- a(x,y), c(y,pair(j,k)).\n", "c", 3, false, false, NULL, 0,
+     "out(x,j) :- a(x,y), c(y,pair(j,k)).\n", "c", 3, false, NULL, 0,
      "a", 2},
     {"both_inline_left", ".decl a(i:int64,p:pair/2 inline)\n"
      ".decl c(x:int64,z:int64)\n.decl out(i:int64,z:int64)\n"
-     "out(i,z) :- a(i,pair(x,y)), c(x,z).\n", "a", 3, false, false, NULL, 0,
+     "out(i,z) :- a(i,pair(x,y)), c(x,z).\n", "a", 3, false, NULL, 0,
      "c", 2},
 };
 
 #define NREFUSALS (sizeof(refusals) / sizeof(refusals[0]))
 
 static void
-refusal_case(const refusal_t *r, via_t via, bool compound)
+refusal_case(const refusal_t *r, via_t via)
 {
-    snprintf(where_buf, sizeof(where_buf), "refusal/%s/%s%s", r->name,
-        via == VIA_SEAL ? "seal" : "load", compound ? "" : "/control");
+    snprintf(where_buf, sizeof(where_buf), "refusal/%s/%s", r->name,
+        via == VIA_SEAL ? "seal" : "load");
     where = where_buf;
     fixture_t f;
     fixture(&f, r->text);
@@ -3913,17 +3924,7 @@ refusal_case(const refusal_t *r, via_t via, bool compound)
         CHECK(!strcmp(got, r->ops) && join &&
             rp->ops[join - 1].key_count == r->keys);
     }
-    if (compound) {
-        wirelog_compound_arg_t args[2] = {
-            {WIRELOG_TYPE_INT64, 1}, {WIRELOG_TYPE_INT64, 2}
-        };
-        uint64_t h[2];
-        CHECK(!wl_session_make_compound(f.s, "pair", 2, args, &h[0]));
-        CHECK(!wl_session_make_compound(f.raw, "pair", 2, args, &h[1]));
-    }
-    bool refuse = !r->side_compound || compound;
-    wl_columnar_spill_status_t want = refuse
-        ? WL_COLUMNAR_SPILL_UNSUPPORTED : WL_COLUMNAR_SPILL_OK;
+    wl_columnar_spill_status_t want = WL_COLUMNAR_SPILL_UNSUPPORTED;
     wl_columnar_spill_status_t raw_want = r->raw_refuses
         ? WL_COLUMNAR_SPILL_UNSUPPORTED : WL_COLUMNAR_SPILL_OK;
     if (via == VIA_SEAL) {
@@ -3942,38 +3943,27 @@ refusal_case(const refusal_t *r, via_t via, bool compound)
     }
     /* A refused source stays resident: the STEP returns what it returns in
      * a session that never tried the seal, with the admitted first input
-     * cold if there is one, whose scan then runs. An admitted one runs the
-     * attempt. */
+     * cold if there is one, whose scan then runs. */
     hooks_clear();
     int rc = until_done(f.s);
-    CHECK(refuse ? (checkpoints > 0) == (r->pre != NULL) :
-        checkpoints > 0 && !rc);
-    if (refuse) {
-        fixture_t g;
-        fixture(&g, r->text);
-        if (compound) {
-            wirelog_compound_arg_t args[2] = {
-                {WIRELOG_TYPE_INT64, 1}, {WIRELOG_TYPE_INT64, 2}
-            };
-            uint64_t h;
-            CHECK(!wl_session_make_compound(g.s, "pair", 2, args, &h));
-        }
-        if (via == VIA_SEAL) {
-            if (r->pre) fill(&g, r->pre, r->pre_width, 4, false);
-            fill(&g, r->cold, r->width, 4, false);
-        }
-        if (r->pre && via == VIA_SEAL)
-            CHECK(wl_columnar_session_seal_join_input(g.s, r->pre, NULL,
-                NULL) == WL_COLUMNAR_SPILL_OK);
-        else if (r->pre)
-            CHECK(load(g.s, r->pre, r->pre_width, 4) ==
-                WL_COLUMNAR_SPILL_OK);
-        int expected = until_done(g.s);
-        if (rc != expected)
-            fprintf(stderr, "%s: rc %d, unsealed %d\n", where, rc, expected);
-        CHECK(rc == expected);
-        fixture_destroy(&g);
+    CHECK((checkpoints > 0) == (r->pre != NULL));
+    fixture_t g;
+    fixture(&g, r->text);
+    if (via == VIA_SEAL) {
+        if (r->pre) fill(&g, r->pre, r->pre_width, 4, false);
+        fill(&g, r->cold, r->width, 4, false);
     }
+    if (r->pre && via == VIA_SEAL)
+        CHECK(wl_columnar_session_seal_join_input(g.s, r->pre, NULL,
+            NULL) == WL_COLUMNAR_SPILL_OK);
+    else if (r->pre)
+        CHECK(load(g.s, r->pre, r->pre_width, 4) ==
+            WL_COLUMNAR_SPILL_OK);
+    int expected = until_done(g.s);
+    if (rc != expected)
+        fprintf(stderr, "%s: rc %d, unsealed %d\n", where, rc, expected);
+    CHECK(rc == expected);
+    fixture_destroy(&g);
     fixture_destroy(&f);
 }
 
@@ -4751,6 +4741,9 @@ extern void (*wl_columnar_session_test_observed_transaction_checkpoint)(
     const wl_columnar_eval_private_bindings_t *);
 
 static uint64_t tx_checkpoints, tx_stop_at, tx_bound;
+/* The stop at checkpoint tx_stop_at: 0 or 1 cancels, 2 the work limit. */
+static int tx_stop_mode;
+static bool tx_stop_hit;
 
 /* With a bound set, a SNAPSHOT that passes more checkpoints of the observed
  * transaction than the bound fails the test rather than running until the
@@ -4762,8 +4755,14 @@ tx_checkpoint(wl_evaluation_control_t *control, unsigned phase,
     (void)phase;
     (void)index;
     (void)bindings;
-    if (++tx_checkpoints == tx_stop_at)
-        wl_evaluation_control_request_cancel(control);
+    if (++tx_checkpoints == tx_stop_at) {
+        tx_stop_hit = true;
+        if (tx_stop_mode == 2)
+            CHECK(wl_evaluation_control_charge(control, UINT64_MAX) ==
+                WL_EVALUATION_CONTROL_WORK_LIMIT);
+        else
+            wl_evaluation_control_request_cancel(control);
+    }
     if (tx_bound && tx_checkpoints > tx_bound) {
         fprintf(stderr, "%s: livelock bound %llu passed\n", where,
             (unsigned long long)tx_bound);
@@ -4956,6 +4955,526 @@ evaluating_cases(const char *run)
     wl_columnar_session_test_observed_transaction_checkpoint = NULL;
 }
 
+/* ---- programs ------------------------------------------------------------ */
+
+/* The programs that the sixth bundle refused under control and that a
+ * controlled STEP now runs (#2301): a third input, a registry larger than
+ * three relations and the two-EDB single-rule seed shape. Every input is
+ * generated as fill() generates it, PROG_ROWS rows; `cold` and, if set,
+ * `cold2` are sealed or loaded, in that order or the other, and the inputs
+ * in `resident` stay resident. */
+#define PROG_ROWS 20u
+
+typedef struct {
+    const char *name, *text;
+    const char *cold, *cold2;
+    uint32_t width, width2;
+    const char *resident[2];
+    uint32_t resident_width[2];
+    bool side;    /* Make the side compound pair/2 in both sessions. */
+    bool general; /* Its first STEP takes the general observed
+                   * transaction. */
+    uint32_t join_stride; /* Stop at every this many JOIN checkpoints; 0
+                           * for a program with no JOIN. */
+    uint32_t scan_stride; /* Stop at every this many cold scan
+                           * checkpoints; 0 for every one. */
+} prog_t;
+
+static const prog_t progs[] = {
+    {"right_second_join", ".decl a(x:int64,y:int64)\n"
+     ".decl r(y:int64,w:int64)\n.decl c(w:int64,z:int64)\n"
+     ".decl out(x:int64,z:int64)\n"
+     "out(x,z) :- a(x,y), r(y,w), c(w,z).\n", "c", NULL, 2, 0, {"a", "r"},
+     {2, 2}, false, false, 3},
+    {"self_third_input", ".decl c(x:int64,y:int64)\n"
+     ".decl a(y:int64,z:int64)\n.decl b(z:int64,w:int64)\n"
+     ".decl out(x:int64,u:int64)\n"
+     "out(x,u) :- c(x,y), a(y,z), b(z,w), c(w,u).\n", "c", NULL, 2, 0,
+     {"a", "b"}, {2, 2}, false, false, 3},
+    {"registry", ".decl c(x:int64,y:int64)\n.decl r(x:int64)\n"
+     ".decl out(y:int64,x:int64)\n.decl out2(x:int64)\n"
+     "out(y,x) :- c(x,y), x > 1.\nout2(x) :- r(x).\n", "c", NULL, 2, 0,
+     {"r", NULL}, {1, 0}, false, false, 0},
+    {"registry_join", ".decl c(x:int64,y:int64)\n"
+     ".decl r(y:int64,z:int64)\n.decl q(x:int64)\n"
+     ".decl out(x:int64,z:int64)\n.decl out2(x:int64)\n"
+     "out(x,z) :- c(x,y), r(y,z).\nout2(x) :- q(x).\n", "c", NULL, 2, 0,
+     {"r", "q"}, {2, 1}, false, false, 1},
+    {"registry_side", ".decl c(x:int64,y:int64)\n"
+     ".decl e(i:int64,h:pair/2 side)\n"
+     ".decl out(y:int64,x:int64)\n"
+     "out(y,x) :- c(x,y), x > 1, x < 90.\n", "c", NULL, 2, 0, {NULL, NULL},
+     {0, 0}, false, false, 0},
+    {"registry_side_compound", ".decl c(x:int64,y:int64)\n"
+     ".decl e(i:int64,h:pair/2 side)\n"
+     ".decl out(y:int64,x:int64)\n"
+     "out(y,x) :- c(x,y), x > 1, x < 90.\n", "c", NULL, 2, 0, {NULL, NULL},
+     {0, 0}, true, false, 0},
+    {"both_third_after", ".decl a(x:int64,y:int64)\n"
+     ".decl c(y:int64,z:int64)\n.decl r(z:int64,w:int64)\n"
+     ".decl out(x:int64,w:int64)\n"
+     "out(x,w) :- a(x,y), c(y,z), r(z,w).\n", "a", "c", 2, 2, {"r", NULL},
+     {2, 0}, false, false, 3, 2},
+    {"both_third_mid", ".decl a(x:int64,y:int64)\n"
+     ".decl r(y:int64,z:int64)\n.decl c(z:int64,u:int64)\n"
+     ".decl out(x:int64,u:int64)\n"
+     "out(x,u) :- a(x,y), r(y,z), c(z,u).\n", "a", "c", 2, 2, {"r", NULL},
+     {2, 0}, false, false, 3, 2},
+    {"right_two_cold", ".decl a(x:int64,y:int64)\n"
+     ".decl d(y:int64,z:int64)\n.decl c(z:int64,u:int64)\n"
+     ".decl out(x:int64,u:int64)\n"
+     "out(x,u) :- a(x,y), d(y,z), c(z,u).\n", "d", "c", 2, 2, {"a", NULL},
+     {2, 0}, false, false, 3, 2},
+    {"seed_shape", ".decl c(x:int64,y:int64)\n.decl d(x:int64)\n"
+     ".decl out(y:int64,x:int64)\nout(y,x) :- c(x,y), x > 1.\n", "c", NULL,
+     2, 0, {"d", NULL}, {1, 0}, false, true, 0},
+};
+
+static const prog_t *
+find_prog(const char *name)
+{
+    for (size_t i = 0; i < sizeof(progs) / sizeof(progs[0]); i++)
+        if (!strcmp(progs[i].name, name)) return &progs[i];
+    CHECK(false);
+    return NULL;
+}
+
+static void
+prog_where(const prog_t *p, via_t via, bool swap, const char *what)
+{
+    snprintf(where_buf, sizeof(where_buf), "prog/%s/%s%s/%s", p->name,
+        via == VIA_SEAL ? "seal" : "load", swap ? "/swap" : "", what);
+    where = where_buf;
+}
+
+/* With `resident` the cold inputs are filled and stay resident too. */
+static void
+prog_prepare(fixture_t *f, const prog_t *p, via_t via, bool swap,
+    bool resident)
+{
+    if (p->side) {
+        wirelog_compound_arg_t args[2] = {
+            {WIRELOG_TYPE_INT64, 1}, {WIRELOG_TYPE_INT64, 2}
+        };
+        uint64_t h;
+        CHECK(!wl_session_make_compound(f->s, "pair", 2, args, &h));
+        CHECK(!wl_session_make_compound(f->raw, "pair", 2, args, &h));
+    }
+    for (int i = 0; i < 2; i++)
+        if (p->resident[i])
+            fill(f, p->resident[i], p->resident_width[i], PROG_ROWS, true);
+    if (via == VIA_SEAL || resident) {
+        fill(f, p->cold, p->width, PROG_ROWS, true);
+        if (p->cold2) fill(f, p->cold2, p->width2, PROG_ROWS, true);
+    }
+    if (!resident) {
+        const char *first = swap && p->cold2 ? p->cold2 : p->cold;
+        const char *second = swap && p->cold2 ? p->cold : p->cold2;
+        uint32_t w1 = swap && p->cold2 ? p->width2 : p->width;
+        uint32_t w2 = swap && p->cold2 ? p->width : p->width2;
+        cold_input(f, first, w1, PROG_ROWS, 0, false, via);
+        if (second) cold_input(f, second, w2, PROG_ROWS, 0, false, via);
+    }
+    registry_hash(f);
+}
+
+static uint64_t
+prog_head_rows(fixture_t *f)
+{
+    uint64_t heads = 0;
+    for (uint32_t si = 0; si < f->plan->stratum_count; si++)
+        for (uint32_t ri = 0; ri < f->plan->strata[si].relation_count; ri++)
+            heads += head_rows(f->s, f->plan->strata[si].relations[ri].name);
+    return heads;
+}
+
+/* A STEP, or a SNAPSHOT before it, equals the uncontrolled one; the first
+ * STEP takes the route the program names; a second STEP completes without
+ * an attempt; and the SNAPSHOT of the completed STEP reads the heads. After
+ * a SNAPSHOT before any STEP, each later STEP passes one checkpoint of the
+ * observed transaction, as it does in a resident controlled session in the
+ * cases tried, and no cold scan, JOIN or REDUCE checkpoint. */
+static void
+prog_parity(const prog_t *p, via_t via, bool swap, bool snapshot_first)
+{
+    prog_where(p, via, swap, snapshot_first ? "snapshot_first" : "run");
+    fixture_t f;
+    fixture(&f, p->text);
+    prog_prepare(&f, p, via, swap, false);
+    hooks_clear();
+    tx_checkpoints = 0;
+    if (snapshot_first) {
+        capture_t a = {0, 0}, b = {0, 0};
+        CHECK(!wl_session_snapshot(f.s, capture_tuple, &a));
+        CHECK(!wl_session_snapshot(f.raw, capture_tuple, &b));
+        CHECK(checkpoints > 0 && tx_checkpoints > 0);
+        CHECK(a.rows && a.rows == b.rows && a.hash == b.hash);
+        hooks_clear();
+        tx_checkpoints = 0;
+    }
+    CHECK(!until_done(f.s));
+    if (!snapshot_first) {
+        if (checkpoints == 0 || p->general != (tx_checkpoints > 0))
+            fprintf(stderr, "%s: cold %llu tx %llu\n", where,
+                (unsigned long long)checkpoints,
+                (unsigned long long)tx_checkpoints);
+        CHECK(checkpoints > 0 && p->general == (tx_checkpoints > 0));
+    }
+    CHECK(!until_done(f.raw));
+    hooks_clear();
+    tx_checkpoints = 0;
+    CHECK(!until_done(f.s));
+    if (checkpoints || join_checkpoints || reduce_checkpoints ||
+        tx_checkpoints != (snapshot_first ? 1u : 0u))
+        fprintf(stderr, "%s: second STEP cold %llu join %llu reduce %llu "
+            "tx %llu\n", where, (unsigned long long)checkpoints,
+            (unsigned long long)join_checkpoints,
+            (unsigned long long)reduce_checkpoints,
+            (unsigned long long)tx_checkpoints);
+    CHECK(!checkpoints && !join_checkpoints && !reduce_checkpoints &&
+        tx_checkpoints == (snapshot_first ? 1u : 0u));
+    snapshot_check(&f);
+    fixture_destroy(&f);
+}
+
+/* The checkpoints of a clean STEP of the kind: EV_SCAN, EV_JOIN or EV_TX. */
+static uint64_t
+prog_count(const prog_t *p, via_t via, bool swap, ev_stop_t kind,
+    bool resident, uint64_t *final)
+{
+    fixture_t f;
+    fixture(&f, p->text);
+    prog_prepare(&f, p, via, swap, resident);
+    CHECK(!until_done(f.raw));
+    hooks_clear();
+    tx_checkpoints = 0;
+    CHECK(!until_done(f.s));
+    /* Reading the heads builds the session's name hash; read them before
+     * measuring, as the stops do. */
+    (void)prog_head_rows(&f);
+    if (final) *final = reserved(&f);
+    uint64_t n = kind == EV_SCAN ? checkpoints : kind == EV_JOIN ?
+        join_checkpoints : tx_checkpoints;
+    fixture_destroy(&f);
+    return n;
+}
+
+/* Bytes still reserved after a work-limit stop at a checkpoint of the
+ * observed transaction, beyond those before the STEP, with or without the
+ * cold inputs; each distinct amount once. */
+#define PROG_RETAINED 64
+static uint64_t retained[2][PROG_RETAINED];
+static unsigned nretained[2];
+
+static void
+prog_retained(int resident, uint64_t bytes)
+{
+    for (unsigned i = 0; i < nretained[resident]; i++)
+        if (retained[resident][i] == bytes) return;
+    CHECK(nretained[resident] < PROG_RETAINED);
+    retained[resident][nretained[resident]++] = bytes;
+}
+
+/* Stops at every checkpoint of the kind, or every `stride`th, cancelled
+ * (mode 1) or at the work limit (2), each in a fresh fixture. The STEP
+ * returns the stop's code. On the plain route, or cancelled before the
+ * publication, it leaves no head row and every reservation as it was; at
+ * the work limit on the general route it may hold bytes until the retry,
+ * which `resident` collects. After a reset the STEP completes, the heads
+ * equal the uncontrolled heads and every reservation equals a clean
+ * STEP's. */
+static void
+prog_stops(const prog_t *p, via_t via, bool swap, ev_stop_t kind, int mode,
+    uint64_t stride, bool resident)
+{
+    static const char *names[3][2] = {
+        {"cancel", "work"}, {"join_cancel", "join_work"},
+        {"tx_cancel", "tx_work"}
+    };
+    int slot = kind == EV_SCAN ? 0 : kind == EV_JOIN ? 1 : 2;
+    prog_where(p, via, swap, names[slot][mode - 1]);
+    if (resident) {
+        snprintf(where_buf + strlen(where_buf),
+            sizeof(where_buf) - strlen(where_buf), "/resident");
+    }
+    uint64_t final = 0;
+    uint64_t n = prog_count(p, via, swap, kind, resident, &final);
+    CHECK(n > 0);
+    int code = mode == 1 ? WL_EVALUATION_CONTROL_CANCELLED
+        : WL_EVALUATION_CONTROL_WORK_LIMIT;
+    for (uint64_t k = 1; k <= n; k += stride) {
+        fixture_t f;
+        fixture(&f, p->text);
+        prog_prepare(&f, p, via, swap, resident);
+        CHECK(!until_done(f.raw));
+        uint64_t before = reserved(&f);
+        hooks_clear();
+        tx_checkpoints = 0;
+        tx_stop_hit = false;
+        if (kind == EV_TX) {
+            tx_stop_at = k;
+            tx_stop_mode = mode;
+        } else {
+            stop_at = k;
+            stop_mode = mode;
+            stop_child = kind == EV_JOIN ? 2 : 0;
+        }
+        tx_bound = 0;
+        int rc = until_done(f.s);
+        stop_child = 0;
+        tx_stop_at = 0;
+        tx_stop_mode = 0;
+        CHECK(kind == EV_TX ? tx_stop_hit : stop_hit);
+        uint64_t now = reserved(&f);
+        uint64_t heads = prog_head_rows(&f);
+        /* On the general route a cancellation after the publication may
+         * let the STEP complete. */
+        bool done = !rc && p->general && mode == 1 && heads;
+        if (rc != code && !done)
+            fprintf(stderr, "%s: k=%llu rc=%d\n", where,
+                (unsigned long long)k, rc);
+        CHECK(rc == code || done);
+        if (!p->general || (mode == 1 && !heads)) {
+            if (now != before || heads)
+                fprintf(stderr, "%s: k=%llu reserved %llu before %llu "
+                    "heads %llu\n", where, (unsigned long long)k,
+                    (unsigned long long)now, (unsigned long long)before,
+                    (unsigned long long)heads);
+            CHECK(now == before && !heads);
+        } else {
+            CHECK(now >= before);
+            if (mode == 2 && kind == EV_TX && !heads)
+                prog_retained(resident, now - before);
+        }
+        CHECK(!wl_session_budget_denied(f.s));
+        hooks_clear();
+        CHECK(!wl_evaluation_control_reset(f.control));
+        if (!done) CHECK(!until_done(f.s));
+        (void)prog_head_rows(&f);
+        if (reserved(&f) != final)
+            fprintf(stderr, "%s: k=%llu after retry %llu, clean %llu\n",
+                where, (unsigned long long)k,
+                (unsigned long long)reserved(&f),
+                (unsigned long long)final);
+        CHECK(reserved(&f) == final);
+        snapshot_check(&f);
+        fixture_destroy(&f);
+    }
+}
+
+/* The head rows that a controlled STEP leaves with `room` bytes free, its
+ * inputs resident, and its rc. */
+static uint64_t
+prog_resident_denial(const prog_t *p, uint64_t room, int *rc)
+{
+    fixture_t f;
+    fixture(&f, p->text);
+    prog_prepare(&f, p, VIA_SEAL, false, true);
+    CHECK(!until_done(f.raw));
+    uint64_t before = reserved(&f);
+    wl_columnar_memory_reservation_t blocker;
+    wl_columnar_memory_reservation_init(&blocker);
+    CHECK(wl_columnar_memory_reserve(wl_columnar_memory_governor_ref_get(
+            f.governor), BUDGET - before - room, &blocker));
+    hooks_clear();
+    *rc = until_done(f.s);
+    uint64_t heads = prog_head_rows(&f);
+    CHECK(wl_columnar_memory_release(&blocker));
+    if (*rc) {
+        CHECK(!wl_evaluation_control_reset(f.control));
+        CHECK(!until_done(f.s));
+    }
+    fixture_destroy(&f);
+    return heads;
+}
+
+/* Governor denials: a blocker leaves `room` bytes free before the STEP,
+ * growing by 64 until the STEP completes. Each denial returns ENOSPC; it
+ * leaves no head row, or, where the program has a rule over resident inputs
+ * only, the head rows that a controlled STEP with every input resident
+ * leaves at the same room after the same denial. After the blocker's release
+ * and a reset the STEP completes with the uncontrolled heads. */
+static void
+prog_denials(const prog_t *p, via_t via, bool swap)
+{
+    prog_where(p, via, swap, "denial");
+    unsigned denials = 0, published = 0;
+    bool passed = false;
+    for (uint64_t room = 0; room <= UINT64_C(256) * 1024 && !passed;
+        room += 64) {
+        fixture_t f;
+        fixture(&f, p->text);
+        prog_prepare(&f, p, via, swap, false);
+        CHECK(!until_done(f.raw));
+        uint64_t before = reserved(&f);
+        CHECK(before + room <= BUDGET);
+        wl_columnar_memory_reservation_t blocker;
+        wl_columnar_memory_reservation_init(&blocker);
+        CHECK(wl_columnar_memory_reserve(wl_columnar_memory_governor_ref_get(
+                f.governor), BUDGET - before - room, &blocker));
+        hooks_clear();
+        int rc = until_done(f.s);
+        if (!rc) {
+            passed = true;
+        } else {
+            if (rc != ENOSPC)
+                fprintf(stderr, "%s: room %llu rc %d\n", where,
+                    (unsigned long long)room, rc);
+            CHECK(rc == ENOSPC && wl_session_budget_denied(f.s));
+            uint64_t heads = prog_head_rows(&f);
+            if (heads) {
+                int resident_rc;
+                uint64_t want = prog_resident_denial(p, room, &resident_rc);
+                if (heads != want || resident_rc != ENOSPC)
+                    fprintf(stderr, "%s: room %llu heads %llu, resident "
+                        "%llu rc %d\n", where, (unsigned long long)room,
+                        (unsigned long long)heads, (unsigned long long)want,
+                        resident_rc);
+                CHECK(heads == want && resident_rc == ENOSPC);
+                published++;
+            }
+            denials++;
+            CHECK(!wl_evaluation_control_reset(f.control));
+        }
+        CHECK(wl_columnar_memory_release(&blocker));
+        if (rc) CHECK(!until_done(f.s));
+        snapshot_check(&f);
+        fixture_destroy(&f);
+    }
+    CHECK(passed && denials > published);
+}
+
+/* A cancellation the control first sees inside a spill read, and a fault
+ * injected into the first spill read, over loaded inputs. */
+static void
+prog_reads(const prog_t *p, bool swap)
+{
+    for (int fault = 0; fault < 2; fault++) {
+        prog_where(p, VIA_LOAD, swap, fault ? "read_fault" : "read_cancel");
+        fixture_t f;
+        fixture(&f, p->text);
+        prog_prepare(&f, p, VIA_LOAD, swap, false);
+        CHECK(!until_done(f.raw));
+        uint64_t before = reserved(&f);
+        hooks_clear();
+        if (fault) {
+            read_fault = 1;
+        } else {
+            read_cancel_control = f.control;
+            read_cancel = true;
+        }
+        int rc = until_done(f.s);
+        read_cancel_control = NULL;
+        CHECK(!read_cancel && !read_fault);
+        CHECK(rc == (fault ? EIO : WL_EVALUATION_CONTROL_CANCELLED));
+        CHECK(reserved(&f) == before && prog_head_rows(&f) == 0);
+        CHECK(!wl_evaluation_control_reset(f.control));
+        CHECK(!until_done(f.s));
+        snapshot_check(&f);
+        fixture_destroy(&f);
+    }
+}
+
+/* One program over both routes and, with two cold inputs, both orders. */
+static void
+prog_case(const prog_t *p)
+{
+    for (int v = 0; v < 2; v++)
+        for (int o = 0; o < (p->cold2 ? 2 : 1); o++) {
+            via_t via = v ? VIA_LOAD : VIA_SEAL;
+            bool swap = o != 0;
+            prog_parity(p, via, swap, false);
+            prog_parity(p, via, swap, true);
+            for (int mode = 1; mode <= 2; mode++) {
+                prog_stops(p, via, swap, EV_SCAN, mode,
+                    p->scan_stride ? p->scan_stride : 1, false);
+                if (p->join_stride)
+                    prog_stops(p, via, swap, EV_JOIN, mode, p->join_stride,
+                        false);
+            }
+            prog_denials(p, via, swap);
+            if (via == VIA_LOAD) prog_reads(p, swap);
+        }
+}
+
+/* Arguments "third<run>": a third input, and a registry larger than three
+ * relations, one run per group of programs. */
+static void
+third_cases(const char *run)
+{
+    static const struct {
+        const char *run, *name;
+    } cases[] = {
+        {"", "right_second_join"}, {"_self", "self_third_input"},
+        {"_registry", "registry"}, {"_registry", "registry_join"},
+        {"_registry", "registry_side"},
+        {"_registry", "registry_side_compound"},
+        {"_both_after", "both_third_after"},
+        {"_both_mid", "both_third_mid"},
+        {"_right_two", "right_two_cold"}
+    };
+    size_t ran = 0;
+    wl_columnar_session_test_observed_transaction_checkpoint = tx_checkpoint;
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        if (strcmp(cases[i].run, run)) continue;
+        prog_case(find_prog(cases[i].name));
+        ran++;
+    }
+    CHECK(ran > 0);
+    wl_columnar_session_test_observed_transaction_checkpoint = NULL;
+}
+
+/* Argument "general_step": the seed shape, whose first STEP takes the general
+ * observed transaction. Stops at every checkpoint of the transaction too; the
+ * amounts held after a work-limit stop there are among those that the same
+ * program holds with its inputs resident. A head that is also an EDB stays
+ * refused at the seal under control, and a resident controlled STEP of it
+ * returns ENOTSUP. */
+static void
+general_step_cases(void)
+{
+    const prog_t *p = find_prog("seed_shape");
+    wl_columnar_session_test_observed_transaction_checkpoint = tx_checkpoint;
+    for (int v = 0; v < 2; v++) {
+        via_t via = v ? VIA_LOAD : VIA_SEAL;
+        prog_parity(p, via, false, false);
+        prog_parity(p, via, false, true);
+        for (int mode = 1; mode <= 2; mode++) {
+            prog_stops(p, via, false, EV_SCAN, mode, 1, false);
+            prog_stops(p, via, false, EV_TX, mode, 1, false);
+        }
+        prog_denials(p, via, false);
+        if (via == VIA_LOAD) prog_reads(p, false);
+    }
+    prog_stops(p, VIA_SEAL, false, EV_TX, 2, 1, true);
+    CHECK(nretained[0] > 0);
+    for (unsigned i = 0; i < nretained[0]; i++) {
+        bool found = false;
+        for (unsigned j = 0; j < nretained[1]; j++)
+            found |= retained[0][i] == retained[1][j];
+        if (!found)
+            fprintf(stderr, "seed_shape: %llu bytes held, never resident\n",
+                (unsigned long long)retained[0][i]);
+        CHECK(found);
+    }
+    static const char *const edb_heads[] = {
+        ".decl c(x:int64,y:int64)\n.decl d(y:int64,x:int64)\n"
+        "d(9,9).\nd(y,x) :- c(x,y), x > 1, x < 90.\n",
+        ".decl c(x:int64,y:int64)\n.decl d(x:int64,n:int64)\n"
+        "d(9,9).\nd(x,count(y)) :- c(x,y).\n"
+    };
+    for (int i = 0; i < 2; i++) {
+        where = i ? "head_is_edb_count/resident" : "head_is_edb/resident";
+        fixture_t f;
+        fixture(&f, edb_heads[i]);
+        fill(&f, "c", 2, PROG_ROWS, true);
+        CHECK(until_done(f.s) == ENOTSUP);
+        CHECK(!until_done(f.raw));
+        fixture_destroy(&f);
+    }
+    wl_columnar_session_test_observed_transaction_checkpoint = NULL;
+}
+
 int
 main(int argc, char **argv)
 {
@@ -4990,6 +5509,18 @@ main(int argc, char **argv)
         evaluating_cases(argv[1] + 10);
         wl_columnar_join_test_attempt_checkpoint = NULL;
         printf("evaluation_cold_sources %s: ok\n", argv[1]);
+        return 0;
+    }
+    if (argc > 1 && !strncmp(argv[1], "third", 5)) {
+        third_cases(argv[1] + 5);
+        wl_columnar_join_test_attempt_checkpoint = NULL;
+        printf("evaluation_cold_sources %s: ok\n", argv[1]);
+        return 0;
+    }
+    if (argc > 1 && !strcmp(argv[1], "general_step")) {
+        general_step_cases();
+        wl_columnar_join_test_attempt_checkpoint = NULL;
+        printf("evaluation_cold_sources general_step: ok\n");
         return 0;
     }
     if (argc > 1 && !strcmp(argv[1], "turns")) {
@@ -5070,12 +5601,8 @@ main(int argc, char **argv)
         CHECK(sealed == loaded);
     }
     for (size_t i = 0; i < NREFUSALS; i++) {
-        refusal_case(&refusals[i], VIA_SEAL, refusals[i].side_compound);
-        refusal_case(&refusals[i], VIA_LOAD, refusals[i].side_compound);
-        if (refusals[i].side_compound) {
-            refusal_case(&refusals[i], VIA_SEAL, false);
-            refusal_case(&refusals[i], VIA_LOAD, false);
-        }
+        refusal_case(&refusals[i], VIA_SEAL);
+        refusal_case(&refusals[i], VIA_LOAD);
     }
     mode_refusals();
     parked_callback();
