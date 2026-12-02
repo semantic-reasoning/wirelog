@@ -624,6 +624,82 @@ test_row_local_plain_step_stays_partitioned(void)
         FAIL("row-local stratum fell back or differs from one worker");
 }
 
+/* One stratum and one STEP per observation: its width cannot come from a
+ * preceding evaluation or another head. Sorting in capture_head makes the
+ * full cross-worker Cartesian product directly comparable to literal rows. */
+static bool
+test_occurrence_step(uint32_t workers, bool capped, bool limited)
+{
+    const int64_t values[] = { 1, 2, 3, 4, 5 };
+    const seq_op_t product[] = {
+        { OP_INSERT, "e", 1, 5, values }, { OP_STEP, NULL, 0, 0, NULL },
+    };
+    seq_result_t result = run_sequence(cross_src, false, "p", workers,
+            product, 2);
+    if (limited)
+        return result.rc == EOVERFLOW && result.nreads == 0;
+    uint32_t width = capped ? 1 : workers;
+    if (result.rc || result.nreads != 1 || result.ncols[0] != 2
+        || result.nrows[0] != 25 || result.max_active_workers[0] != width)
+        return false;
+    for (unsigned i = 0; i < 25; i++)
+        if (result.rows[0][i][0] != values[i / 5]
+            || result.rows[0][i][1] != values[i % 5])
+            return false;
+    const seq_op_t joins[] = {
+        { OP_INSERT, "e", 2, 4, join_e }, { OP_INSERT, "f", 2, 4, join_f },
+        { OP_STEP, NULL, 0, 0, NULL },
+    };
+    const seq_result_t keyed = run_sequence(join_src, false, "p", workers,
+            joins, 3);
+    const seq_result_t serial = run_sequence(join_src, false, "p", 1, joins, 3);
+    if (keyed.rc || serial.rc || keyed.nreads != 1 || keyed.nrows[0] != 6
+        || !same_reads(&keyed, &serial) || keyed.max_active_workers[0] != width)
+        return false;
+    const seq_op_t probe[] = {
+        { OP_INSERT, "e", 2, 4, exist_e }, { OP_INSERT, "f", 2, 2, exist_f },
+        { OP_STEP, NULL, 0, 0, NULL },
+    };
+    result = run_sequence(neg_src, false, "c", workers, probe, 3);
+    if (result.rc || result.nreads != 1 || result.nrows[0] != 2
+        || result.max_active_workers[0] != width)
+        return false;
+    const seq_op_t snapshot[] = {
+        { OP_INSERT, "e", 1, 5, values }, { OP_SNAPSHOT, NULL, 0, 0, NULL },
+    };
+    result = run_sequence(cross_src, false, "p", workers, snapshot, 2);
+    if (result.rc || result.nreads != 1 || result.nrows[0] != 25
+        || result.max_active_workers[0] > 1)
+        return false;
+    const seq_op_t group[] = {
+        { OP_INSERT, "e", 2, 5, count_e }, { OP_STEP, NULL, 0, 0, NULL },
+    };
+    result = run_sequence(count_src, false, "c", workers, group, 2);
+    return result.rc == 0 && result.nreads == 1
+           && result.max_active_workers[0] <= 1 && result.nrows[0] == 3;
+}
+
+/* Each JOIN produces four rows under the per-operation limit of six.
+ * The worker cohort's conservative combined counter may request serial
+ * replay. Only the completed four-row result may reach the public head. */
+static bool
+test_step_per_join_limit(uint32_t workers)
+{
+    const char *src = ".decl e(x: int64, y: int64)\n"
+        ".decl p(x: int64, y: int64)\np(x,w) :- e(x,y), e(y,z), e(z,w).\n";
+    const int64_t cycle[] = { 0, 1, 1, 2, 2, 3, 3, 0 };
+    const seq_op_t ops[] = {
+        { OP_INSERT, "e", 2, 4, cycle }, { OP_STEP, NULL, 0, 0, NULL },
+    };
+    seq_result_t r = run_sequence(src, false, "p", workers, ops, 2);
+    if (r.rc || r.nreads != 1 || r.ncols[0] != 2 || r.nrows[0] != 4)
+        return false;
+    for (int i = 0; i < 4; i++)
+        if (r.rows[0][i][0] != i || r.rows[0][i][1] != (i + 3) % 4)
+            return false;
+    return true;
+}
+
 /* ======================================================================== */
 /* Tests                                                                    */
 /* ======================================================================== */
@@ -898,8 +974,24 @@ test_w2_large(void)
 /* ======================================================================== */
 
 int
-main(void)
+main(int argc, char **argv)
 {
+    if (argc == 2 && strcmp(argv[1], "--per-join-limit") == 0)
+        return test_step_per_join_limit(1) && test_step_per_join_limit(2)
+               && test_step_per_join_limit(4) ? 0 : 1;
+    if (argc == 2) {
+        bool capped = strcmp(argv[1], "--cap") == 0;
+        bool limited = strcmp(argv[1], "--limit") == 0;
+        if (!capped && !limited && strcmp(argv[1], "--step-slices"))
+            return 2;
+        for (uint32_t workers = 2; workers <= 4; workers *= 2)
+            if (!test_occurrence_step(workers, capped, limited)) {
+                fprintf(stderr, "step slices failed at W=%u (%s)\n",
+                    workers, argv[1]);
+                return 1;
+            }
+        return 0;
+    }
     printf("TDD Non-Recursive Distributed Evaluator Tests\n");
     printf("=============================================\n");
 
