@@ -32,21 +32,13 @@
 #include "../wirelog/session_facts.h"
 #include "../wirelog/wirelog.h"
 #include "plan_fixture.h"
+#include "test_tdd_knobs.h"
 
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-
-#ifdef _MSC_VER
-static int
-setenv(const char *name, const char *value, int overwrite)
-{
-    (void)overwrite;
-    return _putenv_s(name, value);
-}
-#endif
 
 /* Order-independent digest of a snapshot, as in bench_flowlog. */
 struct digest {
@@ -318,11 +310,17 @@ static const struct test_case cases[] = {
 int
 main(void)
 {
-    setenv("WIRELOG_TDD_MIN_ROWS_PER_WORKER", "1", 1);
-    setenv("WIRELOG_TDD_STRATUM_PROFILE", "1", 1);
+    test_tdd_knobs_t knobs;
+    if (test_tdd_knobs_isolate(&knobs, "1") != 0
+        || wl_test_setenv("WIRELOG_TDD_STRATUM_PROFILE", "1") != 0) {
+        test_tdd_knobs_restore(&knobs);
+        printf("FAILED: cannot isolate the TDD environment knobs\n");
+        return 1;
+    }
     int failures = 0;
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++)
         failures += run_case(&cases[i]);
+    test_tdd_knobs_restore(&knobs);
     printf("%s: %d failure(s)\n", failures ? "FAILED" : "PASSED", failures);
     return failures ? 1 : 0;
 }
