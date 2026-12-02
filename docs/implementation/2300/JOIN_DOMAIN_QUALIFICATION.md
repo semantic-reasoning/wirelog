@@ -1605,3 +1605,38 @@ compiled recursive recovery observations have distinct test entry points.
 Still open are operator-specific pipeline RUNNING/consume/ACK/FINISH and
 signed frontier intersections, remaining representation/predicate combinations,
 and reached lifecycle and whole-path accounting integration with #2367–#2370.
+
+### Rule-local cache selection and nonlinear incremental steps
+
+The compiler gives each recursive rule its own JOIN prefix budget (#2238).
+Both the fused and flat plan tests inspect every copy of two rules joining
+the same relation on different columns. Neither two-operand rule gets a
+hint. When one rule has three operands, its first JOIN retains the hint.
+The four-operand chain retains two hints, and the separate same-JOIN
+execution still records a real cache hit at one worker.
+
+The W1 benchmark uses `program_b` in `test_recursive_model_parity.c`,
+without optimizer passes. B inserts both facts before one snapshot. B2
+inserts the same facts on opposite sides of a snapshot. Counts below are
+session totals immediately before teardown. A successful cache insertion
+advances `mat_cache.next_identity`, including entries cleared before teardown.
+
+| Input schedule | Successful inserts, before → after | Hits, before → after | Misses, before → after |
+| --- | ---: | ---: | ---: |
+| B | 46 → 0 | 2 → 0 | 46 → 0 |
+| B2 | 56 → 0 | 4 → 0 | 56 → 0 |
+
+Both versions return precisely the four ordered pairs on {21, 23}, with
+an empty first snapshot for B2. The comparison links the original compiler
+from `d036c832` and the revised compiler separately into the same Clang
+build. The shipped CSPA W1 baseline also records zero successful inserts
+in both versions and the same 20,381-row overlap hash (`85e4d567004287de`).
+
+The #2135 public reproduction already ran to completion on the parent
+runtime. The permanent regression inserts 7 and 8, snapshots, inserts 9,
+snapshots again, steps, inserts 10 and steps. Its two snapshots contain
+the exact three and six reachable pairs. It reads the final head directly
+after the last step and requires all ten pairs on 7–11 exactly once. The
+same oracle passes with the snapshots omitted. Both sequences run at one,
+two and four requested workers, with a parallel-width assertion for the
+multiworker final step and a one-row minimum per worker.
