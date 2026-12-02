@@ -3231,25 +3231,26 @@ with `WL_COLUMNAR_SPILL_UNSUPPORTED` every other use of the input: a JOIN after
 the prefix, which the attempt cannot serve because a FILTER-only prefix keeps
 the source's column names and the JOIN resolves its keys against them; a JOIN
 right input or a self-JOIN; a VARIABLE/JOIN pair; a COUNT or other aggregate.
-They also refuse the programs that a controlled STEP routes to the general
-observed transaction, which has no cold binding: a head that is also an EDB,
-the two-EDB single-rule seed shape, which covers every such projection whether
-or not the second EDB is read, and a registry that a successor STEP would find
-larger than three relations, counted as the registry's slots, which a seal does
-not free, plus the heads not yet registered. The raw cold scan, aggregate and
-JOIN entry points and the raw evaluator's cold branches return ENOTSUP under
-control, and the controlled JOIN lookup returns ENOTSUP for a cold name. A
-controlled SNAPSHOT that would evaluate over a cold input returned ENOTSUP,
-later sections admitting one after a completed controlled STEP and an
-evaluating one when no JOIN reads a cold input as its right input; a STEP with
-a delta callback set returns ENOTSUP, which the uncontrolled session refuses
-too; the session ignores a callback set while an attempt is parked, as it does
-in a resident controlled session. A STEP that would begin an observed or
-general attempt over a cold input finishes with ENOTSUP before any transaction
-exists; a SNAPSHOT's general attempt passes, as a later section describes. The
-loading calls are neither metered nor cancelled by the control, and the
-step-time eligibility check is not charged; its cost is bounded by the plan and
-the number of cold bindings.
+They also refused the programs that a controlled STEP routes to the general
+observed transaction, which then had no cold binding: a head that is also an
+EDB, the two-EDB single-rule seed shape, which covers every such projection
+whether or not the second EDB is read, and a registry that a successor STEP
+would find larger than three relations, counted as the registry's slots, which
+a seal does not free, plus the heads not yet registered; "A third input, a
+larger registry and the seed shape under control (#2301)" admits all but the
+first. The raw cold scan, aggregate and JOIN entry points and the raw
+evaluator's cold branches return ENOTSUP under control, and the controlled JOIN
+lookup returns ENOTSUP for a cold name. A controlled SNAPSHOT that would
+evaluate over a cold input returned ENOTSUP, later sections admitting one after
+a completed controlled STEP and an evaluating one when no JOIN reads a cold
+input as its right input; a STEP with a delta callback set returns ENOTSUP,
+which the uncontrolled session refuses too; the session ignores a callback set
+while an attempt is parked, as it does in a resident controlled session. A STEP
+that would begin an observed or general attempt over a cold input finishes with
+ENOTSUP before any transaction exists; a SNAPSHOT's general attempt passes, as
+a later section describes. The loading calls are neither metered nor cancelled
+by the control, and the step-time eligibility check is not charged; its cost is
+bounded by the plan and the number of cold bindings.
 
 `evaluation_cold_sources` runs a controlled session and an uncontrolled one
 with the same program, spill store and JOIN caps, the cold input sealed or
@@ -3301,14 +3302,15 @@ Open after this unit, as refusals of routes the uncontrolled session supports:
 a cold input read by a JOIN, by a JOIN after the prefix or by an aggregate; a
 SNAPSHOT or an observed STEP over a cold input; and, under control, a head that
 is also an EDB, every two-EDB single-rule projection and a registry larger than
-three relations. Limits: more than one worker, the loading calls under the
-control and a successor STEP that evaluates, which a frozen input does not
-start, were not run, and neither the drive-time refusal nor the JOIN lookup
-refusal was reached. A stop after a work limit keeps `wl_session_try_destroy`
-busy in this session as in a resident controlled one, so only cancelled
-sessions are destroyed without a reset. A later unit admits the aggregates that
-the uncontrolled cold aggregate admits; see "Cold aggregates in controlled
-single-worker sessions (#2301)".
+three relations, the last two of which "A third input, a larger registry and
+the seed shape under control (#2301)" admits. Limits: more than one worker, the
+loading calls under the control and a successor STEP that evaluates, which a
+frozen input does not start, were not run, and neither the drive-time refusal
+nor the JOIN lookup refusal was reached. A stop after a work limit keeps
+`wl_session_try_destroy` busy in this session as in a resident controlled one,
+so only cancelled sessions are destroyed without a reset. A later unit admits
+the aggregates that the uncontrolled cold aggregate admits; see "Cold
+aggregates in controlled single-worker sessions (#2301)".
 
 ### Cold aggregates in controlled single-worker sessions (#2301)
 
@@ -3373,12 +3375,14 @@ aggregates in controlled single-worker sessions (#2301)" admits.
 Open after this unit: a cold input read by a JOIN, which the next section
 covers in part; a SNAPSHOT or an observed STEP over a cold input; under
 control, a head that is also an EDB, every two-EDB single-rule projection and a
-registry larger than three relations; and more than one worker. Limits: a MAP
-whose lanes, or a REDUCE whose group keys and operand, exceed one quantum of
-resolution lanes was not run, and neither was a host ABORT of a parked
-aggregate attempt, which the composed attempt refuses for every REDUCE as it
-does for a resident one; in a probe of the grouped COUNT on the seal route, no
-EAGAIN return left a framed cleanup active, and that refusal was not reached.
+registry larger than three relations, the last two of which "A third input, a
+larger registry and the seed shape under control (#2301)" admits; and more than
+one worker. Limits: a MAP whose lanes, or a REDUCE whose group keys and
+operand, exceed one quantum of resolution lanes was not run, and neither was a
+host ABORT of a parked aggregate attempt, which the composed attempt refuses
+for every REDUCE as it does for a resident one; in a probe of the grouped COUNT
+on the seal route, no EAGAIN return left a framed cleanup active, and that
+refusal was not reached.
 
 ### Cold JOINs in controlled single-worker sessions (#2301)
 
@@ -3465,9 +3469,11 @@ the last section covers in part, an aggregate after a JOIN, which the next
 section covers in part, and a source with an INLINE compound column before a
 JOIN; a SNAPSHOT or an observed STEP over a cold input; under control, a head
 that is also an EDB, every two-EDB single-rule projection and a registry larger
-than three relations, which a JOIN rule with its own head already fills; and
-more than one worker. A work-limit stop between public calls was not run: the
-control does not accept a new limit while an attempt is active.
+than three relations, which a JOIN rule with its own head already fills, the
+last two of which "A third input, a larger registry and the seed shape under
+control (#2301)" admits; and more than one worker. A work-limit stop between
+public calls was not run: the control does not accept a new limit while an
+attempt is active.
 
 ### Cold JOIN aggregates in controlled single-worker sessions (#2301)
 
@@ -3970,12 +3976,13 @@ rule read.
 The registry bound of the earlier sections, the registry's size plus the heads
 not yet registered at most three, counts every EDB that the session registered
 at its creation, the cold one included. A rule with a third input before the
-later JOIN is therefore refused under control (`right_second_join`), and every
-admitted case has the resident input joined with itself before the JOIN that
-reads the cold one. A second cold input of such a rule would be that resident
-input, whose seal was refused under control as a self-JOIN of a cold input, in
-either order; a later section admits that self-JOIN when its input is sealed
-first, and then refuses the other input.
+later JOIN was therefore refused under control (`right_second_join`), until "A
+third input, a larger registry and the seed shape under control (#2301)", and
+every admitted case has the resident input joined with itself before the JOIN
+that reads the cold one. A second cold input of such a rule would be that
+resident input, whose seal was refused under control as a self-JOIN of a cold
+input, in either order; a later section admits that self-JOIN when its input is
+sealed first, and then refuses the other input.
 
 No new operator runs the rule. The composed numeric attempt runs the ops
 before the JOIN that reads the cold input over the resident input, as it does
@@ -4032,11 +4039,12 @@ prefix, which seal and begin refused under control at this unit, is admitted by
 a later section.
 
 Open after this unit: a third input before a later JOIN that reads a cold right
-input, which the registry bound refuses; a self-JOIN of the cold input and two
-cold inputs of one rule, which for a later JOIN under the registry bound comes
-down to that self-JOIN; an aggregate after a later JOIN; a source with an
-INLINE compound column before a JOIN; a SNAPSHOT or an observed STEP over a
-cold input; the program refusals of the earlier units; and more than one
+input, which the registry bound refused and "A third input, a larger registry
+and the seed shape under control (#2301)" admits; a self-JOIN of the cold input
+and two cold inputs of one rule, which for a later JOIN under the registry
+bound comes down to that self-JOIN; an aggregate after a later JOIN; a source
+with an INLINE compound column before a JOIN; a SNAPSHOT or an observed STEP
+over a cold input; the program refusals of the earlier units; and more than one
 worker. A comparison in the body of such a rule with no prefix, which in the
 cases tried the planner emits as a FILTER after the JOINs, is refused with one
 key by the uncontrolled seal as well (`right_compare_after`, from the next
@@ -4113,8 +4121,10 @@ Open after this unit: those of the previous section. Limits: no admitted case
 has a right filter on a column that is also the JOIN's key, a repeated variable
 in a resident JOIN's right input, which the generated rows never satisfy, or a
 filtered JOIN whose right input is a resident input other than the rule's
-first, which under control needs a third input that the registry bound refuses.
-In `wl_columnar_join_cold_later_filtered` and
+first, which under control needed a third input that the registry bound
+refused, and which "A third input, a larger registry and the seed shape under
+control (#2301)", admitting the third input, does not construct. In
+`wl_columnar_join_cold_later_filtered` and
 `wl_columnar_session_cold_right_rule`, the refusals of a JOIN on two keys with
 a right filter, of a right filter on the JOIN that reads the cold input and of
 the cold input at the first JOIN with a right filter elsewhere are made again
@@ -4192,11 +4202,12 @@ a right input, and the others of the previous sections. Limits: no case has a
 MAP that the planner emits between two JOINs of the copy, a cold input read by
 JOINs of two rules, or a delta of the first input at a later JOIN of the copy,
 which the session refuses at insert after the seal. Two cold right inputs of
-one rule, which the name comparison in
-`wl_columnar_eval_stack_composed_cold_right` refuses, are refused at seal by
-the registry bound, and the cursor before the slot's that it also refuses is
-never reached, as the composed attempt's cursor only advances; the tests do not
-tell either check apart.
+one rule were refused at seal by the registry bound, which "A third input, a
+larger registry and the seed shape under control (#2301)" removes; the composed
+attempt then rebinds its cold right slot at the second, as "A rule over two
+cold inputs that reads its first input again (#2301)" describes, and the cursor
+before the slot's that `wl_columnar_eval_stack_composed_cold_right` refuses is
+never reached, as the composed attempt's cursor only advances.
 
 ### A cold input read as the rule's first input and again as a right input in controlled single-worker sessions (#2301)
 
@@ -4234,12 +4245,13 @@ column after a later JOIN of a cold right input over a resident first input
 input in the rule is refused, in either seal order (with the self-JOIN of the
 first input; the next section admits two cold inputs of a rule that does not
 read its first input again); `wl_columnar_session_cold_layout` still refuses a
-source with an INLINE compound column; and the registry bound, which counts
-every relation that the session registered at its creation, refuses a third
-input in such a rule (`self_third_input`). Refused by both sessions in the
-cases tried: a SUM after the JOIN, a constant in the copy's input, a comparison
-that the planner emits after the JOIN, and an assignment between the atoms,
-which it emits as a FILTER and a MAP after the JOIN.
+source with an INLINE compound column; and the registry bound, which counted
+every relation that the session registered at its creation, refused a third
+input in such a rule (`self_third_input`), which "A third input, a larger
+registry and the seed shape under control (#2301)" admits. Refused by both
+sessions in the cases tried: a SUM after the JOIN, a constant in the copy's
+input, a comparison that the planner emits after the JOIN, and an assignment
+between the atoms, which it emits as a FILTER and a MAP after the JOIN.
 
 The composed attempt's cold scan of the VARIABLE installs the prefix's rows on
 the stack, as for any cold first input. At a JOIN whose right input is cold the
@@ -4291,20 +4303,22 @@ sealed first is now admitted under control and the other refused, in either
 order, where the former was refused in either order.
 
 Open after this unit: a single scan for both sides with no prefix, a third
-input in such a rule, two cold inputs of one rule, an aggregate after a later
-JOIN, a SNAPSHOT or an observed STEP over a cold input, the program refusals of
-the sixth bundle and more than one worker. Limits: no case has a MAP that the
-planner emits between two JOINs of the copy, a FLOAT or unsigned key, or a cold
-input read by JOINs of two rules; the least free memory at which a STEP
-succeeds is not checked; a park between the two scans is not reached, as both
-run within one public call in the cases tried; and the tests do not tell four
-checks apart: the READY step's refusal of a cold first input that is not the
-JOIN's right input, which the next section removes, as the seal refused two
-cold inputs of one rule in either order; in the self rule, the aggregate
-audit's JOIN at the end of the prefix, which is where that audit takes its
-first JOIN, and the bound on the operand type, which no operand type of the
-planner exceeds; and the self rule's refusal of a JOIN with no key, which no
-case reaches.
+input in such a rule, which "A third input, a larger registry and the seed
+shape under control (#2301)" admits, two cold inputs of one rule, an aggregate
+after a later JOIN, a SNAPSHOT or an observed STEP over a cold input, the
+program refusals of the sixth bundle, which "A third input, a larger registry
+and the seed shape under control (#2301)" admits but for a head that is also an
+EDB, and more than one worker. Limits: no case has a MAP that the planner emits
+between two JOINs of the copy, a FLOAT or unsigned key, or a cold input read by
+JOINs of two rules; the least free memory at which a STEP succeeds is not
+checked; a park between the two scans is not reached, as both run within one
+public call in the cases tried; and the tests do not tell four checks apart:
+the READY step's refusal of a cold first input that is not the JOIN's right
+input, which the next section removes, as the seal refused two cold inputs of
+one rule in either order; in the self rule, the aggregate audit's JOIN at the
+end of the prefix, which is where that audit takes its first JOIN, and the
+bound on the operand type, which no operand type of the planner exceeds; and
+the self rule's refusal of a JOIN with no key, which no case reaches.
 
 ### Two cold inputs of one rule in controlled single-worker sessions (#2301)
 
@@ -4313,14 +4327,16 @@ A controlled STEP now also reads a rule over two different cold inputs, as in
 input, its MAP/FILTER prefix, if any, then the rule's first JOIN, which reads
 the other cold input as its right input, and later JOINs that may read that
 input again; every JOIN of the rule on one key or more. The registry bound
-counts every relation that the session registered at its creation, unused
-declarations included, so a program with such a rule declares the two inputs
-and the head and nothing else. The uncontrolled seal admits the shapes of this
-section in either order, and its STEP reads the inputs through the raw
-cold-left JOIN at the rule's first JOIN after no prefix, through the raw scan
-of the first input after a prefix, through the raw JOIN of a cold right input
-at a JOIN of the second input after a prefix or after the rule's first JOIN,
-and through the raw cold JOIN aggregate when a REDUCE follows the JOIN.
+counted every relation that the session registered at its creation, unused
+declarations included, so a program with such a rule declared the two inputs
+and the head and nothing else, until "A third input, a larger registry and the
+seed shape under control (#2301)" removed the bound. The uncontrolled seal
+admits the shapes of this section in either order, and its STEP reads the
+inputs through the raw cold-left JOIN at the rule's first JOIN after no prefix,
+through the raw scan of the first input after a prefix, through the raw JOIN of
+a cold right input at a JOIN of the second input after a prefix or after the
+rule's first JOIN, and through the raw cold JOIN aggregate when a REDUCE
+follows the JOIN.
 
 A seal or load judges the rule for the input it names, and a STEP judges it
 again for each cold binding. Before this unit the second of the two inputs was
@@ -4364,11 +4380,12 @@ refuses as above, since at that seal the first input may stay resident, the
 first input then being admitted and the second staying resident; an INLINE
 compound column in either input (`both_inline_left`, `both_inline_right`),
 which `wl_columnar_session_cold_layout` refuses; and a third input, which the
-registry bound refuses and which no test here pins for two cold inputs. In
-probes run for this unit and not pinned by the tests, both sessions refuse the
-seal of either input, the other one resident, for a right filter on the second
-input, a comparison prefix, a SUM, a COUNT after a later JOIN and a constant
-head column after a prefix and a later JOIN.
+registry bound refused, which no test here pinned for two cold inputs and which
+"A third input, a larger registry and the seed shape under control (#2301)"
+admits. In probes run for this unit and not pinned by the tests, both sessions
+refuse the seal of either input, the other one resident, for a right filter on
+the second input, a comparison prefix, a SUM, a COUNT after a later JOIN and a
+constant head column after a prefix and a later JOIN.
 
 The composed attempt's cold scan of the VARIABLE installs the first input's
 prefix rows on the stack, as for any cold first input. At a JOIN whose right
@@ -4424,23 +4441,26 @@ Open after this unit: a frame that holds the copies of two cold inputs or
 rebinds its cold right slot, for a rule that reads its first input again beside
 the other, which the section "A rule over two cold inputs that reads its first
 input again (#2301)" admits by rebinding the slot; a single scan for both sides
-with no prefix; a third input in such a rule; an aggregate after a later JOIN;
-a SNAPSHOT or an observed STEP over a cold input; the program refusals of the
-sixth bundle; and more than one worker. Limits: no case has a MAP that the
-planner emits between JOINs of the copy or a FLOAT or unsigned key; the least
-free memory at which a STEP succeeds is not checked; a park between the two
-scans is not reached, as both run within one public call in the cases tried;
-and the tests do not tell these checks apart: in the pair rule, the aggregate
-audit's JOIN at the end of the prefix, the bound on the operand type, the
-refusal of a JOIN with no key and the place of a REDUCE, which no plan of the
-planner reaches otherwise; `wl_columnar_session_cold_join_rule`'s deferral to
-the pair rule, whose verdict for the first input sealed second the cold JOIN
-rule's own audits give in the cases tried, the STEP judging the second input
-under the pair rule either way; `wl_columnar_session_cold_right_rule`'s refusal
-of a cold first input, which the dispatch no longer sends it; and the name
-comparison in `wl_columnar_eval_stack_composed_cold_right`, which no admitted
-rule reached with a second cold right input until the section "A rule over two
-cold inputs that reads its first input again (#2301)".
+with no prefix; a third input in such a rule, which "A third input, a larger
+registry and the seed shape under control (#2301)" admits; an aggregate after a
+later JOIN; a SNAPSHOT or an observed STEP over a cold input; the program
+refusals of the sixth bundle, which "A third input, a larger registry and the
+seed shape under control (#2301)" admits but for a head that is also an EDB;
+and more than one worker. Limits: no case has a MAP that the planner emits
+between JOINs of the copy or a FLOAT or unsigned key; the least free memory at
+which a STEP succeeds is not checked; a park between the two scans is not
+reached, as both run within one public call in the cases tried; and the tests
+do not tell these checks apart: in the pair rule, the aggregate audit's JOIN at
+the end of the prefix, the bound on the operand type, the refusal of a JOIN
+with no key and the place of a REDUCE, which no plan of the planner reaches
+otherwise; `wl_columnar_session_cold_join_rule`'s deferral to the pair rule,
+whose verdict for the first input sealed second the cold JOIN rule's own audits
+give in the cases tried, the STEP judging the second input under the pair rule
+either way; `wl_columnar_session_cold_right_rule`'s refusal of a cold first
+input, which the dispatch no longer sends it; and the name comparison in
+`wl_columnar_eval_stack_composed_cold_right`, which no admitted rule reached
+with a second cold right input until the section "A rule over two cold inputs
+that reads its first input again (#2301)".
 
 ### A controlled SNAPSHOT of a completed STEP over a cold input (#2301)
 
@@ -4472,10 +4492,12 @@ a cold input as its right input: a SNAPSHOT before a controlled STEP over the
 input has completed, that is any evaluating one, as before any STEP, after a
 stopped STEP and after a STEP refused for its delta callback, each returning
 ENOTSUP, after which the STEP completes and a SNAPSHOT delivers; and, as before
-this unit, the program refusals of the sixth bundle and more than one worker. A
-SNAPSHOT while an attempt is parked returns EBUSY, from the checks that precede
-the cold one, as in a resident controlled session. Refused by both sessions: a
-STEP or a SNAPSHOT begun with a delta callback set over a cold input, which
+this unit, the program refusals of the sixth bundle, which "A third input, a
+larger registry and the seed shape under control (#2301)" admits but for a head
+that is also an EDB, and more than one worker. A SNAPSHOT while an attempt is
+parked returns EBUSY, from the checks that precede the cold one, as in a
+resident controlled session. Refused by both sessions: a STEP or a SNAPSHOT
+begun with a delta callback set over a cold input, which
 `wl_columnar_session_cold_mode` excludes, so that the observed STEP over a cold
 input that the earlier sections list as open is not a gap of control; the
 comment at the drive's refusal of an observed route over a cold binding now
@@ -4509,11 +4531,14 @@ which the next section admits unless a JOIN reads a cold input as its right
 input; a frame that holds the copies of two cold inputs, for a rule that reads
 its first input again beside the other, which a later section admits; a single
 scan for both sides with no prefix; a third input in a rule over two cold
-inputs; an aggregate after a later JOIN; the program refusals of the sixth
-bundle; and more than one worker. Limits: a SNAPSHOT after a later STEP that a
-successor mutation makes dirty is not reached, as the seal refuses the
-mutations checked; the entry points that load inputs in other ways are not
-checked against a sealed session here.
+inputs, which "A third input, a larger registry and the seed shape under
+control (#2301)" admits; an aggregate after a later JOIN; the program refusals
+of the sixth bundle, which "A third input, a larger registry and the seed shape
+under control (#2301)" admits but for a head that is also an EDB; and more than
+one worker. Limits: a SNAPSHOT after a later STEP that a successor mutation
+makes dirty is not reached, as the seal refuses the mutations checked; the
+entry points that load inputs in other ways are not checked against a sealed
+session here.
 
 ### An evaluating controlled SNAPSHOT over a cold first input (#2301)
 
@@ -4549,7 +4574,9 @@ the refusal and the helper. A SNAPSHOT after a stopped STEP returns ENOTSUP
 from the check that refuses it in a resident controlled session as well.
 Unchanged: the SNAPSHOT of a completed STEP, which every admitted shape takes;
 EBUSY while an attempt is parked; the delta callback, refused by both sessions;
-the program refusals of the sixth bundle; and more than one worker.
+the program refusals of the sixth bundle, which "A third input, a larger
+registry and the seed shape under control (#2301)" admits but for a head that
+is also an EDB; and more than one worker.
 
 A stop of the evaluating SNAPSHOT before the publication disposes of the
 transaction and returns its code with no row delivered, no head row, the
@@ -4592,14 +4619,18 @@ JOIN reads a cold input as its right input, whose cancelled SNAPSHOT did not
 return in probes, which the next section admits; a frame that holds the copies
 of two cold inputs, for a rule that reads its first input again beside the
 other; a single scan for both sides with no prefix; a third input in a rule
-over two cold inputs; an aggregate after a later JOIN; the program refusals of
-the sixth bundle; and more than one worker. Limits: work-limit stops at the
-checkpoints of the observed transaction are not run, and the loaded inputs take
-every seventh of its checkpoints only; the SCHEMA skip without the cold lookup
-is probably equivalent, as a declared resident input keeps its registry slot in
-the cases tried, and is not told apart; the registry bound that each STEP
-checks again after the publication held in the cases tried, and a program whose
-published registry would exceed it is not constructed here.
+over two cold inputs, which "A third input, a larger registry and the seed
+shape under control (#2301)" admits; an aggregate after a later JOIN; the
+program refusals of the sixth bundle, which "A third input, a larger registry
+and the seed shape under control (#2301)" admits but for a head that is also an
+EDB; and more than one worker. Limits: work-limit stops at the checkpoints of
+the observed transaction are not run, and the loaded inputs take every seventh
+of its checkpoints only; the SCHEMA skip without the cold lookup is probably
+equivalent, as a declared resident input keeps its registry slot in the cases
+tried, and is not told apart; the registry bound that each STEP checks again
+after the publication held in the cases tried, and a program whose published
+registry would exceed it is not constructed here; "A third input, a larger
+registry and the seed shape under control (#2301)" removes the bound.
 
 ### A cold right input in an evaluating controlled SNAPSHOT (#2301)
 
@@ -4647,7 +4678,9 @@ uncontrolled SNAPSHOT delivers, and its stops behave as the previous section
 describes. Unchanged: the SNAPSHOT of a completed STEP; ENOTSUP after a stopped
 STEP and EBUSY while an attempt is parked, as in a resident controlled session;
 the delta callback, refused by both sessions; the program refusals of the sixth
-bundle; and more than one worker.
+bundle, which "A third input, a larger registry and the seed shape under
+control (#2301)" admits but for a head that is also an EDB; and more than one
+worker.
 
 `run_qcase`'s SNAPSHOT before any STEP now evaluates in every case, those with
 a cold right input among them, delivering what the uncontrolled SNAPSHOT
@@ -4679,15 +4712,18 @@ against a limit of 1200 seconds under the CI timeout multiplier.
 Open after this unit: a frame that holds the copies of two cold inputs, for a
 rule that reads its first input again beside the other, which the next section
 admits; a single scan for both sides with no prefix; a third input in a rule
-over two cold inputs; an aggregate after a later JOIN; the program refusals of
-the sixth bundle; and more than one worker. Limits: the two refusals of a held
-copy and the native RELEASE's charge of no work are not told apart by any test,
-since no path tried reaches them with a copy held and the drop charges its own
-work; a drop that refuses and is retried is not constructed, so going to DONE
-in the same call is not told apart either; the claim that no other site clears
-the owner of a frame that holds the copy rests on the code read; work-limit
-stops at the checkpoints of the observed transaction are not run, and the
-loaded inputs take every seventh of its checkpoints only.
+over two cold inputs, which "A third input, a larger registry and the seed
+shape under control (#2301)" admits; an aggregate after a later JOIN; the
+program refusals of the sixth bundle, which "A third input, a larger registry
+and the seed shape under control (#2301)" admits but for a head that is also an
+EDB; and more than one worker. Limits: the two refusals of a held copy and the
+native RELEASE's charge of no work are not told apart by any test, since no
+path tried reaches them with a copy held and the drop charges its own work; a
+drop that refuses and is retried is not constructed, so going to DONE in the
+same call is not told apart either; the claim that no other site clears the
+owner of a frame that holds the copy rests on the code read; work-limit stops
+at the checkpoints of the observed transaction are not run, and the loaded
+inputs take every seventh of its checkpoints only.
 
 ### A rule over two cold inputs that reads its first input again (#2301)
 
@@ -4785,12 +4821,127 @@ the six new runs took 215 to 368 seconds and the run with the argument `both`
 337 seconds, against a limit of 2400 seconds under the CI timeout multiplier.
 
 Open after this unit: a single scan for both sides with no prefix; a third
-input in a rule over two cold inputs; an aggregate after a later JOIN; the
-program refusals of the sixth bundle; and more than one worker. Limits: a rule
-that reads the two inputs in turns scans a copy at each change, and no case
-measures that cost; `both_self_then_other` takes no evaluating run, only the
-STEP harness and the SNAPSHOT before any STEP; scanning in the call that drops
-the copy is not told apart; the failed drop is constructed by the test hook,
-not by a grant that the drop's charge exhausts, which no case tried reaches;
-work-limit stops at the checkpoints of the observed transaction are not run,
-and the loaded inputs take every seventh of its checkpoints only.
+input in a rule over two cold inputs, which "A third input, a larger registry
+and the seed shape under control (#2301)" admits; an aggregate after a later
+JOIN; the program refusals of the sixth bundle, which "A third input, a larger
+registry and the seed shape under control (#2301)" admits but for a head that
+is also an EDB; and more than one worker. Limits: a rule that reads the two
+inputs in turns scans a copy at each change, and no case measures that cost;
+`both_self_then_other` takes no evaluating run, only the STEP harness and the
+SNAPSHOT before any STEP; scanning in the call that drops the copy is not told
+apart; the failed drop is constructed by the test hook, not by a grant that the
+drop's charge exhausts, which no case tried reaches; work-limit stops at the
+checkpoints of the observed transaction are not run, and the loaded inputs take
+every seventh of its checkpoints only.
+
+### A third input, a larger registry and the seed shape under control (#2301)
+
+The sixth bundle refused at the seal and at begin, under control only, the
+programs that a controlled STEP routes to the general observed transaction,
+which then had no cold binding: a head that is also an EDB, the two-EDB
+single-rule seed shape, and a registry that a successor STEP would find larger
+than three relations, counted as the registry's slots plus the heads not yet
+registered. The last refused a program with three inputs and a head, among them
+a cold right input read by the rule's second JOIN after a JOIN of a resident
+input (`right_second_join`), a self-JOIN of the cold input with two resident
+inputs between its JOINs (`self_third_input`), two cold inputs of a rule with a
+resident third input, and two cold right inputs of a rule over a resident first
+input. It also refused a second rule over a resident input beside a cold one
+and a declared input with a side compound column once its compound was made.
+This unit admits all of them but a head that is also an EDB.
+
+`wl_columnar_session_cold_controlled_plan` drops the seed-shape refusal, the
+registry bound and the count of heads not yet registered, with the helper that
+only that count used, and keeps the refusal of a head that is also an EDB: a
+controlled STEP of such a program with every input resident returns ENOTSUP,
+while the uncontrolled one completes, in the cases tried, so that refusal is
+not one of cold inputs. `wl_columnar_session_cold_pair_rule` admits, from the
+rule's first JOIN on, a right input that is not cold, which reaches the rule's
+audits as before, and refuses only a cold input other than the rule's two.
+`wl_columnar_session_cold_right_rule` is unchanged: it judges a cold right
+input at its own JOINs and does not read the right inputs of the rule's other
+JOINs, so a second cold right input of the rule, which only the registry bound
+refused, is admitted once both seals pass, the composed attempt rebinding its
+cold right slot at each change of input as the previous section describes. The
+drive's refusal of an observed route over a cold binding now applies to the
+route that is not the general one, which only a delta callback selects and
+which the STEP entry refuses first over a cold input, so that refusal is
+defensive; the general route passes for a STEP as it passed for a SNAPSHOT. The
+registry bound guarded the general route of a successor STEP over changed
+inputs; after a seal the session refuses inserts and removals, through the
+sealed-input checks of the insert, compound, incremental insert, removal,
+incremental removal and facts entry points, so no such STEP follows a cold
+input, and the general route that a STEP still takes over one, for the seed
+shape or for the retry after a stop on that route, is the one whose composed
+child an evaluating SNAPSHOT already runs over cold inputs (see "An evaluating
+controlled SNAPSHOT over a cold first input (#2301)" and "A cold right input in
+an evaluating controlled SNAPSHOT (#2301)").
+
+In the cases tried, only the seed shape's first STEP takes the general observed
+transaction; every other program here takes the composed attempt, its resident
+JOINs reading their inputs as in a resident rule. The seed shape does not take
+the transaction's seed route: the count phase starts the seed match, which
+compares the head's name with the names of the two EDBs, finds no match for
+`out(y,x) :- c(x,y), x > 1` over `c` and `d`, and runs the ordinary general
+transaction. The seed route is selected only by a head that is also an EDB,
+which stays refused at the seal, so it is not reached over a cold input. On the
+general route, a cancellation before the publication returns every reservation,
+and one after it may let the STEP complete with the heads published; a
+work-limit stop at a checkpoint of the observed transaction holds some bytes
+until the retry, and each amount held in the cases tried is one that the same
+program holds at such a stop with every input resident. In a probe for this
+unit the amounts were 10504 bytes over one range of checkpoints and 12719 bytes
+over two later ranges, with the cold inputs and with every input resident
+alike. After a SNAPSHOT before any STEP, each later STEP passes one checkpoint
+of the observed transaction and none of a cold scan or a JOIN, as in a resident
+controlled session. With a second rule over a resident input, some governor
+denials leave head rows, as many as a controlled STEP with every input resident
+leaves at the same room.
+
+In `test_evaluation_cold_sources`, the refusal rows `right_second_join`,
+`self_third_input`, `seed_shape`, `registry` and `registry_side` are removed,
+with the side-compound flag that only the last used; `head_is_edb` and
+`head_is_edb_count` stay. A table of programs runs each with every input
+generated as 20 rows, sealed and loaded, two cold inputs in either seal order:
+the cold right input after a resident JOIN, the self-JOIN with two resident
+inputs, the second rule beside a cold projection and beside a cold JOIN, the
+declared side compound input with and without the compound made, two cold
+inputs with a resident third input after both and between them, two cold right
+inputs over a resident first input, and the seed shape. Each case checks the
+route of its first STEP, an evaluating SNAPSHOT before any STEP and a second
+STEP against the uncontrolled session, and is cancelled and stopped at the work
+limit at every cold scan checkpoint, every second one with two cold inputs, and
+at every third JOIN checkpoint, every one beside a second rule; the seed shape
+is stopped at every checkpoint of the observed transaction too, the amounts
+held after its work-limit stops there checked against those of a resident
+fixture stopped the same way. Each case is denied with room growing by 64 bytes
+until the STEP succeeds and, over loaded inputs, cancelled inside a spill read
+and faulted there; after each stop a reset and a STEP give the uncontrolled
+heads and the reservations of a clean STEP. The runs `third`, `third_self`,
+`third_registry`, `third_both_after`, `third_both_mid`, `third_right_two` and
+`general_step` hold them. A controlled STEP of each of the two programs with a
+head that is also an EDB, its input resident, returns ENOTSUP while the
+uncontrolled STEP completes. In a sandbox copy, with the unmodified build
+passing in its eight runs, the tests fail when the seed-shape refusal is
+restored, when the registry bound is restored as it was, when the drive's
+refusal applies to the general route again, when the pair rule refuses a
+resident right input, when the refusal of a head that is also an EDB is
+removed, and when the cold right rule refuses a JOIN of another cold input;
+they pass when the drive's refusal is deleted, as the STEP entry refuses the
+delta callback first. Under a local debugoptimized ASan and UBSan build with
+`MALLOC_PERTURB_` set, the new runs took 48 to 139 seconds under meson test, two
+at a time, and under a local build with the CI TSan configuration 136 to 394
+seconds, against limits of 600 and 2400 seconds; the sanitizer leg applies no
+multiplier.
+
+Open after this unit: a single scan for both sides with no prefix; an aggregate
+after a later JOIN, which both sessions refuse; a head that is also an EDB,
+which a resident controlled STEP refuses too; and more than one worker. Limits:
+the amounts held after a work-limit stop of the observed transaction are
+compared with a resident fixture as a set, not checkpoint by checkpoint; the
+drive's remaining refusal is not told apart from its absence; stops inside an
+evaluating SNAPSHOT of these programs are not run; the scans with two cold
+inputs are stopped at every second checkpoint and the JOINs other than those
+beside a second rule at every third; and a third cold input, a filtered JOIN
+whose right input is a resident input other than the rule's first, and the seed
+route of the observed transaction over a cold input are not constructed.
