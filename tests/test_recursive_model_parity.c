@@ -742,7 +742,15 @@ test_same_join_still_shares_cache(void)
     }
 }
 
-/* Joins that filter their right relation differently are not confused. */
+/* Two joins of `a` that filter their right input differently return the
+ * model written out below at each worker count.  This checks the model,
+ * not the materialization cache key.  A right input the join filters
+ * itself skips the cache lookup (`right_filtered` in wl_columnar_join_op),
+ * and one served by the filter cache is a relation of its own, so the two
+ * joins already differ in their right input.  The case therefore does not
+ * depend on the right-filter bytes of col_mat_cache_join_signature;
+ * tests/test_mat_cache_lifetime.c asserts those bytes directly ("right
+ * filter bytes are part of the signature"). */
 static void
 test_right_filter_guard(void)
 {
