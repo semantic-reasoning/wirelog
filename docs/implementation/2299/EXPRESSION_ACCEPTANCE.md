@@ -4083,3 +4083,33 @@ Pure identity MAPs also use the two-arm source selection when two or more
 FILTERs are present. With two seed inputs, a callback among two EDB FILTERs
 runs twice. A callback on each arm runs four times. The raw and controlled
 tests assert the ordered arguments as well as the resulting two rows.
+
+## Recursive INT64 MAPs across declared inputs, heads and JOIN results
+
+A single-worker STEP or evaluating Snapshot with no delta observer audits each computed MAP against the
+original relation and preserved body. It resolves each declared INT64 column
+before passing the matching tape and input width to the scalar classifier.
+A direct projection can read an EDB, a completed earlier-stratum IDB or the
+current SCC. A MAP following an unprojected recursive JOIN reads the combined
+left and right width. Both raw JOIN key arrays and operand names must agree.
+
+The operator-indexed source table identifies each static input occurrence,
+including multiple callback MAPs in a head. An input also used as a JOIN's
+right operand retains raw AUTO selection. On the first sub-pass an IDB read
+may see a preceding head's completed rows. Later sub-passes read the previous
+frontier. The private union applies that head's declared type vector and
+records the actual body cardinality for serial timestamp retention. The same
+per-row stamp storage handles unary and wider results. Observer baselines
+and prepared events accept only the matching public or private head.
+
+The generated carrier suite compares raw and controlled execution across
+cold, unchanged, insert, JOIN-side insert and removal histories. It covers
+mutual recursion, a two-column head, one- and two-column recursive JOINs,
+a MAP computing from a joined column, multiple or shared EDB occurrences,
+and an earlier-stratum IDB input. Its callbacks record order and arguments.
+A failed invocation is retried; a cancellation or work stop before invocation
+preserves the previous head and event stream. Changing a JOIN key or MAP
+byte on either compiler tape refuses the query. Recursive public rows, type
+and stamp columns, signed events, terminal iteration count and final governor
+balance are checked against the raw executor. Snapshot histories also compare
+every delivered tuple and extension argument after each input change.

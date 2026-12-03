@@ -1,0 +1,354 @@
+/* A computed EDB seed must preserve the recursive carrier's observable rows,
+* signed events and serial stamp/iteration decisions across input changes. */
+#include "../wirelog/columnar/internal.h"
+#include "../wirelog/exec_plan_gen.h"
+#include "../wirelog/session.h"
+#include "../wirelog/session_facts.h"
+#include "../wirelog/wirelog.h"
+#include "../wirelog/wirelog-extension.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define CHECK(x) do { if (!(x)) { fprintf(stderr, "%s:%d: %s\n", __FILE__, \
+                                      __LINE__, #x); abort(); } } while (0)
+
+typedef struct {
+    char head;
+    int sign;
+    uint32_t width;
+    int64_t cells[2];
+} event_t;
+
+typedef struct {
+    wl_session_t *session;
+    uint32_t count;
+    event_t events[32];
+    uint32_t calls;
+    int64_t arguments[32];
+    uint64_t snapshot[5][2][32];
+    unsigned snapshots;
+} result_t;
+
+typedef struct {
+    result_t *running;
+    bool fail;
+    uint32_t destroyed;
+} callback_t;
+
+static int
+increment(const wirelog_extension_value_t *args, uint32_t count,
+    wirelog_extension_value_t *out, void *data)
+{
+    callback_t *cb = data;
+    result_t *r = cb->running;
+    wl_col_session_t *s = (wl_col_session_t *)r->session;
+    CHECK(count == 1 && args[0].type == WIRELOG_EXTENSION_VALUE_INT64
+        && s->callback_session_key == s && s->callback_active_workers == 1
+        && !s->callback_parallel_execution && r->calls < 32);
+    r->arguments[r->calls++] = args[0].as.int64_value;
+    if (cb->fail) return -1;
+    out->type = WIRELOG_EXTENSION_VALUE_INT64;
+    out->size = sizeof(int64_t); out->as.int64_value = args[0].as.int64_value+1;
+    return 0;
+}
+static void destroyed(void *data) {
+    ((callback_t *)data)->destroyed++;
+}
+
+static void
+observe(const char *name, const int64_t *row, uint32_t width, int sign,
+    void *data)
+{
+    result_t *r = data;
+    CHECK((!strcmp(name, "a") || !strcmp(name,
+        "b")) && (sign == -1 || sign == 1)
+        && r->count < 32 && width > 0 && width <= 2);
+    event_t *event = &r->events[r->count++];
+    event->head = *name; event->sign = sign; event->width = width;
+    memcpy(event->cells, row, width * sizeof(*row));
+}
+
+extern void (*wl_columnar_expr_test_checkpoint)(wl_evaluation_control_t *,
+    unsigned, uint64_t, bool);
+static bool exhaust, stopped;
+
+static void
+stop_before_invoke(wl_evaluation_control_t *control, unsigned phase,
+    uint64_t offset, bool failed)
+{
+    if (phase != 512 || failed || stopped) return;
+    stopped = true;
+    if (exhaust) CHECK(wl_evaluation_control_charge(control, UINT64_MAX) ==
+            WL_EVALUATION_CONTROL_WORK_LIMIT);
+    else wl_evaluation_control_request_cancel(control);
+}
+
+static void
+snapshot_row(const char *name, const int64_t *row, uint32_t width, void *opaque)
+{
+    result_t *r = opaque;
+    unsigned relation = !strcmp(name, "a") ? 0 : !strcmp(name, "b") ? 1 :
+        !strcmp(name, "input") ? 2 : !strcmp(name, "edge") ? 3 : 4;
+    CHECK(relation != 4 || !strcmp(name, "extra"));
+    CHECK(width > 0 && width <= 2 && row && row[0] >= 0 && row[0] < 32);
+    CHECK(width == 1 || (row[1] >= 0 && row[1] < 64));
+    uint64_t bit = width == 2 ? (UINT64_C(1)<<row[1]) : 1;
+    CHECK(!(r->snapshot[relation][width-1][row[0]]&bit));
+    r->snapshot[relation][width-1][row[0]] |= bit;
+    r->snapshots++;
+}
+
+static int
+snapshot_evaluate(result_t *r)
+{
+    for (unsigned i = 0; i < 1000000; i++) {
+        int rc = wl_session_snapshot(r->session, snapshot_row, r);
+        if (rc != EAGAIN) return rc;
+    }
+    return EAGAIN;
+}
+
+static int
+evaluate(wl_session_t *s)
+{
+    for (uint32_t i = 0; i < 1000000; i++) {
+        int rc = wl_session_step(s);
+        if (rc != EAGAIN) return rc;
+    }
+    return EAGAIN;
+}
+
+static void
+compare_heads(result_t *raw, result_t *controlled, const char *name,
+    bool recursive)
+{
+    col_rel_t *a = session_find_rel((wl_col_session_t *)raw->session, name);
+    col_rel_t *b = session_find_rel((wl_col_session_t *)controlled->session,
+            name);
+    CHECK(a && b && a->ncols == b->ncols && a->nrows == b->nrows
+        && (!recursive || a->sorted_nrows == b->sorted_nrows) &&
+        a->declared_ncols == b->declared_ncols
+        && a->schema_ok && b->schema_ok && !!a->timestamps == !!b->timestamps
+        && !!a->column_types == !!b->column_types);
+    for (uint32_t c = 0; c < a->ncols; c++) {
+        CHECK(!strcmp(a->schema.children[c]->format,
+            b->schema.children[c]->format)
+            && (!a->column_types || a->column_types[c] == b->column_types[c]));
+        if (a->nrows) CHECK(!memcmp(a->columns[c], b->columns[c],
+                a->nrows * sizeof(int64_t)));
+    }
+    if (a->timestamps)
+        CHECK(!memcmp(a->timestamps, b->timestamps,
+            a->nrows*sizeof(*a->timestamps)));
+}
+
+static void
+run(unsigned shape, unsigned computed, bool observed, bool snapshot)
+{
+    static const char *const schemas[] = {
+        ".decl input(x:int64)\n.decl a(x:int64)\n.decl b(x:int64)\ninput(3).\n",
+        ".decl input(x:int64,y:int64)\n.decl a(x:int64,y:int64)\ninput(3,1).\n",
+        ".decl input(x:int64)\n.decl edge(x:int64,y:int64)\n.decl a(x:int64)\ninput(3).\nedge(3,5).\n",
+        ".decl input(x:int64)\n.decl extra(x:int64)\n.decl a(x:int64)\ninput(3).\nextra(9).\n",
+        ".decl input(x:int64,y:int64)\n.decl edge(y:int64,z:int64)\n.decl a(x:int64,y:int64)\ninput(3,1).\nedge(1,5).\n",
+        ".decl input(x:int64)\n.decl a(x:int64)\ninput(3).\n",
+        ".decl input(x:int64)\n.decl edge(x:int64,y:int64)\n.decl a(x:int64)\ninput(3).\nedge(3,5).\n",
+        ".decl input(x:int64)\n.decl b(x:int64)\n.decl a(x:int64)\ninput(3).\nb(x):-input(x).\n"
+    };
+    static const char *const feedback[] = {
+        "a(x):-b(x).\nb(x):-a(x).", "a(x,y):-a(x,y).", "a(y):-a(x),edge(x,y).",
+        "a(@call(\"test.carrier\",x)):-extra(x).\na(x):-a(x).",
+        "a(x,z):-a(x,y),edge(y,z).", "a(x):-a(x),input(x).",
+        "a(y+0):-a(x),edge(x,y).", "a(x):-a(x)."
+    };
+    bool wide = shape == 1 || shape == 4;
+    const char *seed_source = shape == 7 ? "b" : "input";
+    char source[360];
+    snprintf(source, sizeof(source), "%sa(%s%s):-%s(%s).\n%s",
+        schemas[shape == 8 ? 0 : shape],
+        computed == 2 ? "@call(\"test.carrier\",x)" : computed ? "x+1" : "x",
+        wide ? ",y" : "", seed_source,
+        wide ? "x,y" : "x", feedback[shape == 8 ? 0 : shape]);
+    if (shape == 8)
+        snprintf(source, sizeof(source),
+            ".decl input(x:int64)\n.decl a(x:int64)\n.decl b(x:int64)\n"
+            "input(3).\nb(%s):-input(x).\nb(x):-b(x).\na(x):-b(x).",
+            computed ==
+            2 ? "@call(\"test.carrier\",x)" : computed ? "x+1" : "x");
+    wirelog_error_t error;
+    wirelog_program_t *program = wirelog_parse_string(source, &error);
+    wl_plan_t *plan = NULL;
+    callback_t callback = {0};
+    wirelog_extension_registry_t *registry =
+        wirelog_extension_registry_create();
+    uint32_t arg = WIRELOG_EXTENSION_VALUE_INT64;
+    wirelog_extension_descriptor_t desc = {
+        .abi_version = WIRELOG_EXTENSION_ABI_VERSION, .size = sizeof(desc),
+        .name = "test.carrier", .arity = 1, .argument_types = &arg,
+        .result_type = arg,
+        .invoke = increment, .destroy = destroyed, .user_data = &callback
+    };
+    CHECK(registry && !wirelog_extension_register(registry, &desc));
+    wirelog_extension_snapshot_t *extensions =
+        wirelog_extension_snapshot_acquire(registry);
+    CHECK(program && extensions && !wl_plan_from_program_with_snapshot(program,
+        extensions, &plan));
+    wl_evaluation_control_t *control = NULL;
+    CHECK(!wl_evaluation_control_create(0, &control));
+    wl_columnar_memory_resolution_t resolution = {
+        .budget_bytes = WL_COLUMNAR_MEMORY_MIN_BUDGET,
+        .usable_bytes = WL_COLUMNAR_MEMORY_MIN_BUDGET,
+        .mode = WL_COLUMNAR_MEMORY_MODE_ENFORCING
+    };
+    wl_columnar_memory_governor_ref_t *governor =
+        wl_columnar_memory_governor_ref_create(&resolution);
+    CHECK(governor);
+    result_t runs[2] = {0};
+    for (unsigned side = 0; side < 2; side++) {
+        wl_session_options_t options; wl_session_options_init(&options);
+        if (side) {
+            options.evaluation_control = control;
+            options.memory_governor = governor;
+        }
+        CHECK(!wl_session_create_with_snapshot_options(wl_backend_columnar(),
+            plan, 1, extensions, &options, &runs[side].session)
+            && !wl_session_load_facts(runs[side].session, program));
+        if (observed) wl_session_set_delta_cb(runs[side].session, observe,
+                &runs[side]);
+    }
+    CHECK(!wirelog_extension_unregister(registry, "test.carrier"));
+    wirelog_extension_snapshot_release(extensions);
+    for (unsigned phase = 0; phase < 6; phase++) {
+        for (unsigned side = 0; side < 2; side++) {
+            result_t *r = &runs[side]; r->count = r->calls = r->snapshots = 0;
+            memset(r->snapshot, 0, sizeof(r->snapshot));
+            callback.running = r;
+            int64_t first[2] = {3, 1}, next[2] = {4, 2}, edge[2] = {5, 7};
+            uint32_t width = wide ? 2 : 1;
+            if (phase == 2) CHECK(!wl_session_insert(r->session, "input", next,
+                    1, width));
+            if (phase == 3 &&
+                (shape == 2 || shape == 4 ||
+                shape == 6)) CHECK(!wl_session_insert(r->session, "edge", edge,
+                    1, 2));
+            if (phase == 4) CHECK(!wl_session_remove(r->session, "input", first,
+                    1, width));
+            if (phase == 5) CHECK(!wl_session_remove(r->session, "input", next,
+                    1, width));
+            if (!phase && computed == 2) {
+                callback.fail = true;
+                CHECK((snapshot ? snapshot_evaluate(r) :
+                    evaluate(r->session)) == WL_COLUMNAR_EXPR_CALLBACK_FAILURE
+                    && !r->count && !r->snapshots && r->calls == 1);
+                callback.fail = false;
+            }
+            if (side && phase == 2 && computed == 2) {
+                wl_col_session_t *col = (wl_col_session_t *)r->session;
+                col_rel_t *previous = session_find_rel(col, "a");
+                col_relation_snapshot_t saved =
+                    wl_columnar_relation_snapshot(previous);
+                CHECK(!wl_evaluation_control_configure(control,
+                    UINT64_C(1000000000)));
+                stopped = false; exhaust = observed;
+                wl_columnar_expr_test_checkpoint = stop_before_invoke;
+                int refusal =
+                    snapshot ? snapshot_evaluate(r) : evaluate(r->session);
+                wl_columnar_expr_test_checkpoint = NULL;
+                CHECK(stopped &&
+                    refusal == (exhaust ? WL_EVALUATION_CONTROL_WORK_LIMIT :
+                    WL_EVALUATION_CONTROL_CANCELLED) && !r->calls &&
+                    !r->count &&
+                    session_find_rel(col, "a") == previous &&
+                    wl_columnar_relation_snapshot_equal(saved,
+                    wl_columnar_relation_snapshot(previous)));
+                CHECK(!wl_evaluation_control_reset(control) &&
+                    !wl_evaluation_control_configure(control, 0));
+            }
+            int rc = snapshot ? snapshot_evaluate(r) : evaluate(r->session);
+            CHECK(!rc);
+        }
+        if (snapshot && phase == 0) CHECK(runs[0].snapshots);
+        CHECK(runs[0].snapshots == runs[1].snapshots &&
+            !memcmp(runs[0].snapshot, runs[1].snapshot,
+            sizeof(runs[0].snapshot)));
+        CHECK(runs[0].count == runs[1].count && runs[0].calls == runs[1].calls);
+        CHECK(!memcmp(runs[0].arguments, runs[1].arguments,
+            runs[0].calls*sizeof(int64_t)));
+        for (uint32_t i = 0; i < runs[0].count; i++) {
+            const event_t *a = &runs[0].events[i], *b = &runs[1].events[i];
+            CHECK(a->head == b->head && a->sign == b->sign &&
+                a->width == b->width &&
+                !memcmp(a->cells, b->cells, a->width*sizeof(int64_t)));
+        }
+        compare_heads(runs, runs+1, "a", shape != 8);
+        if (!shape || shape == 7 || shape == 8) compare_heads(runs, runs+1, "b",
+                shape != 7);
+        CHECK(col_session_get_iteration_count(runs[0].session) ==
+            col_session_get_iteration_count(runs[1].session));
+    }
+    for (unsigned side = 0; side < 2;
+        side++) CHECK(!wl_session_try_destroy(&runs[side].session));
+    wl_evaluation_control_release(control); wl_plan_free(plan);
+    wirelog_program_free(program);
+    CHECK(!wl_columnar_memory_reserved(wl_columnar_memory_governor_ref_get(
+            governor)) && wl_columnar_memory_governor_ref_is_sole(governor));
+    wl_columnar_memory_governor_ref_release(governor);
+    CHECK(callback.destroyed == 1 &&
+        !wirelog_extension_registry_destroy(registry));
+}
+
+static void
+mismatched_join(bool original, bool key)
+{
+    const char *source =
+        ".decl input(x:int64)\n.decl edge(x:int64,y:int64)\n.decl a(x:int64)\n"
+        "input(3).\nedge(3,5).\na(x):-input(x).\na(y+0):-a(x),edge(x,y).";
+    wirelog_error_t error;
+    wirelog_program_t *program = wirelog_parse_string(source, &error);
+    wl_plan_t *plan = NULL;
+    CHECK(program && !wl_plan_from_program(program, &plan));
+    const wl_plan_op_t *ops =
+        original ? plan->strata[0].relations[0].ops :
+        plan->strata[0].bodies[0].ops;
+    wl_plan_op_t *join = (wl_plan_op_t *)&ops[3];
+    CHECK(join->op == WL_PLAN_OP_JOIN && join->key_count == 1 &&
+        ops[4].op == WL_PLAN_OP_MAP);
+    const char *const *saved = join->left_keys; const char *other[] = {"col27"};
+    wl_plan_expr_buffer_t *expr = ops[4].map_exprs;
+    CHECK(expr->size && expr->data[expr->size-1] == WL_PLAN_EXPR_ARITH_ADD);
+    if (key) join->left_keys = other;
+    else expr->data[expr->size-1] = WL_PLAN_EXPR_ARITH_SUB;
+    wl_evaluation_control_t *control = NULL;
+    CHECK(!wl_evaluation_control_create(0, &control));
+    wl_session_options_t options; wl_session_options_init(&options);
+    options.evaluation_control = control;
+    result_t r = {0};
+    CHECK(!wl_session_create_with_options(wl_backend_columnar(), plan, 1,
+        &options, &r.session)
+        && !wl_session_load_facts(r.session, program));
+    wl_session_set_delta_cb(r.session, observe, &r);
+    CHECK(evaluate(r.session) == ENOTSUP && !r.count &&
+        !session_find_rel((wl_col_session_t *)r.session, "a"));
+    CHECK(!wl_session_try_destroy(&r.session));
+    join->left_keys = saved; expr->data[expr->size-1] = WL_PLAN_EXPR_ARITH_ADD;
+    wl_evaluation_control_release(control); wl_plan_free(plan);
+    wirelog_program_free(program);
+}
+
+int main(int argc, char **argv)
+{
+    if (argc == 2 && !strcmp(argv[1], "snapshot")) {
+        for (unsigned s = 0; s < 9; s++)for (unsigned c =
+                (s == 3 || s == 5) ? 2:1;
+                c < 3; c++) run(s, c, false, true);
+        return 0;
+    }
+    CHECK(argc == 1);
+    for (unsigned original = 0; original < 2; original++)
+        for (unsigned key = 0; key < 2; key++)mismatched_join(original, key);
+    for (unsigned s = 0; s < 9; s++)
+        for (unsigned c = s == 3 || s == 5 ? 2 : s == 4 ? 1 : 0; c < 3; c++)
+            for (unsigned o = 0; o < 2; o++)run(s, c, o, false);
+    return 0;
+}

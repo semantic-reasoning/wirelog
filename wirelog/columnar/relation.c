@@ -21376,16 +21376,16 @@ wl_columnar_relation_row_bytes_operator(unsigned char *to,
     return 0;
 }
 
-/* The converged unary candidate is still exclusively owned by the session
-* transaction. Serial consolidation enables a zero-filled public timestamp
-* lane when it accepts rows. Its delta timestamps are separate storage. */
+/* The converged candidate is still exclusively owned by the session
+ * transaction. Serial consolidation enables a zero-filled public timestamp
+ * lane when it accepts rows. Its delta timestamps are separate storage. */
 int
-wl_columnar_relation_stamp_unary_candidate_attempt_controlled(col_rel_t *r,
+wl_columnar_relation_stamp_candidate_attempt_controlled(col_rel_t *r,
     wl_evaluation_control_t *control, uint64_t id)
 {
     int rc = wl_evaluation_control_charge_attempt(control, id, 64);
     if (rc) return rc;
-    if (!r || r->ncols != 1 || r->storage_owner != r || r->arena_owned
+    if (!r || !r->ncols || r->storage_owner != r || r->arena_owned
         || r->pool_owned || r->col_shared ||
         col_rel_storage_alias_borrow_count(r)
         || r->nrows > r->capacity ||
