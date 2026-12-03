@@ -468,6 +468,10 @@ invalid_fusion_rotation(void)
     CHECK(program && !wl_plan_from_program(program, &plan));
     const wl_plan_op_k_fusion_t *group =
         plan->strata[0].relations[0].ops[0].opaque_data;
+#ifdef WL_TEST_FLAT_SCALAR_PLANNER
+    CHECK(!group &&
+        plan->strata[0].bodies[0].lineage == WL_PLAN_BODY_LINEAGE_DELTA_COPIES);
+#endif
     wl_plan_op_t *ops;
     if (group) {
         CHECK(group->k == 3);
