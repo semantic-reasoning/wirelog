@@ -5535,6 +5535,9 @@ wl_columnar_merge_concat_native_cleanup_latch_owned(
         rc = proof.protocol;
         cause = proof.provisional && r->semantic_result
             ? r->semantic_result : proof.cause;
+    } else if (parent->unary_native_cleanup) {
+        rc = wl_columnar_session_unary_cleanup_prove(parent, funding, id, NULL,
+                &cause);
     } else rc = wl_columnar_session_join_cleanup_prove(parent, funding, id,
                 NULL, &cause);
     if (rc) return rc;

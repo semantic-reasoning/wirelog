@@ -12223,6 +12223,23 @@ wl_columnar_session_unary_cleanup_register(wl_col_session_t *sess,
         case WL_PLAN_OP_VARIABLE: case WL_PLAN_OP_FILTER: case WL_PLAN_OP_MAP:
         case WL_PLAN_OP_REDUCE:
         case WL_PLAN_OP_CONSOLIDATE: break;
+        case WL_PLAN_OP_CONCAT: {
+            /* Ordinary unary insertion appends the retained head after the
+             * selected rows. Only its generated capture CONCAT belongs here. */
+            const wl_columnar_controlled_step_t *owner = sess->controlled_step;
+            const wl_columnar_session_observed_transaction_t *tx =
+                owner ? owner->transaction : NULL;
+            eligible = tx && owner->transaction_initialized && tx->scope_slices
+                && tx->child_active && tx->heads && tx->head < tx->head_count
+                && !tx->heads[tx->head].recursive
+                && &tx->heads[tx->head].plan == plan
+                && tx->snapshot_slices.ordinary &&
+                tx->snapshot_slices.ops == plan->ops
+                && tx->snapshot_slices.count == plan->op_count
+                && plan->op_count >= 3 && i == plan->op_count-2
+                && tx->heads[tx->head].union_op == &plan->ops[i];
+            break;
+        }
         default: eligible = false; break;
         }
     }
