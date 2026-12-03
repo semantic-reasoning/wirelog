@@ -8320,8 +8320,22 @@ test('evaluation_recursive_filtered_scalar_carriers', recursive_scalar_carriers_
   args: ['filters'], suite: ['unit', 'tsan'], timeout: 120)
 test('evaluation_recursive_scalar_fusion', recursive_scalar_carriers_exe,
   args: ['nonlinear'], suite: ['unit', 'tsan'], timeout: 120)
+foreach family : ['peer', 'reader', 'prior', 'peers', 'strata', 'inferred']
+  test('evaluation_recursive_scalar_flat_cross_' + family, recursive_scalar_flat_exe,
+    args: ['k-cross', family], suite: ['unit', 'tsan'], timeout: 120)
+  test('evaluation_recursive_scalar_fusion_cross_' + family, recursive_scalar_carriers_exe,
+    args: ['k-cross', family], suite: ['unit', 'tsan'], timeout: 120)
+  test('evaluation_recursive_scalar_fusion_cross_' + family + '_batch', recursive_scalar_carriers_exe,
+    args: ['k-cross', family], env: ['WIRELOG_JOIN_BATCH_BYTES=128'], suite: ['unit', 'tsan'], timeout: 120)
+endforeach
 test('evaluation_recursive_scalar_fusion_group', recursive_scalar_carriers_exe,
   args: ['fusion_group'], suite: ['unit', 'tsan'], timeout: 120)
+test('evaluation_recursive_scalar_flat_mixed', recursive_scalar_flat_exe,
+  args: ['fusion_mixed'], suite: ['unit', 'tsan'], timeout: 120)
+test('evaluation_recursive_scalar_fusion_mixed', recursive_scalar_carriers_exe,
+  args: ['fusion_mixed'], suite: ['unit', 'tsan'], timeout: 120)
+test('evaluation_recursive_scalar_fusion_mixed_batch', recursive_scalar_carriers_exe,
+  args: ['fusion_mixed'], env: ['WIRELOG_JOIN_BATCH_BYTES=128'], suite: ['unit', 'tsan'], timeout: 120)
 test('evaluation_recursive_scalar_fusion_group_batch', recursive_scalar_carriers_exe,
   args: ['fusion_group'], env: ['WIRELOG_JOIN_BATCH_BYTES=128'], suite: ['unit', 'tsan'], timeout: 120)
 test('evaluation_recursive_scalar_fusion_batch', recursive_scalar_carriers_exe,
