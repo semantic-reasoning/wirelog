@@ -8430,6 +8430,8 @@ test('evaluation_recursive_string_filter', evaluation_recursive_string_exe,
   args: ['filter'], suite: ['unit', 'tsan'], timeout: 120)
 test('evaluation_recursive_string_feedback_map', evaluation_recursive_string_exe,
   args: ['feedback-map'], suite: ['unit', 'tsan'], timeout: 120)
+test('evaluation_recursive_string_two_head_expression', evaluation_recursive_string_exe,
+  args: ['two-head-expression'], suite: ['unit', 'tsan'], timeout: 120)
 test('evaluation_recursive_string_nested_map', evaluation_recursive_string_exe,
   args: ['nested-map'], suite: ['unit', 'tsan'], timeout: 120)
 test('evaluation_recursive_string_rows', evaluation_recursive_string_exe,
