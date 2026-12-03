@@ -6,6 +6,7 @@
 #include "../wirelog/session_facts.h"
 #include "../wirelog/session_options.h"
 #include "../wirelog/wirelog.h"
+#include "../wirelog/wirelog-extension.h"
 #include "controlled_step_observation.h"
 #include <errno.h>
 #include <stdio.h>
@@ -87,13 +88,15 @@ head_name(const fixture_t *f, unsigned head)
 }
 
 static void
-fixture_init_text(fixture_t *f, const char *text, unsigned heads, bool observed,
-    unsigned workers)
+fixture_init_with_snapshot(fixture_t *f, const char *text, unsigned heads,
+    bool observed,
+    unsigned workers, wirelog_extension_snapshot_t *snapshot)
 {
     memset(f, 0, sizeof(*f)); f->heads = heads; f->observed = observed;
     wirelog_error_t error;
     f->program = wirelog_parse_string(text, &error);
-    CHECK(f->program && !wl_plan_from_program(f->program, &f->plan));
+    CHECK(f->program && !wl_plan_from_program_with_snapshot(f->program,
+        snapshot, &f->plan));
     CHECK(!wl_evaluation_control_create(0, &f->control));
     wl_columnar_memory_resolution_t resolution = {
         .budget_bytes = WL_COLUMNAR_MEMORY_MIN_BUDGET,
@@ -105,15 +108,24 @@ fixture_init_text(fixture_t *f, const char *text, unsigned heads, bool observed,
     wl_session_options_t options; wl_session_options_init(&options);
     options.evaluation_control = f->control;
     options.memory_governor = f->governor;
-    CHECK(!wl_session_create_with_options(wl_backend_columnar(), f->plan,
-        workers, &options, &f->session));
-    CHECK(!wl_session_create(wl_backend_columnar(), f->plan, 1, &f->reference));
+    CHECK(!wl_session_create_with_snapshot_options(wl_backend_columnar(),
+        f->plan,
+        workers, snapshot, &options, &f->session));
+    CHECK(!wl_session_create_with_snapshot_options(wl_backend_columnar(),
+        f->plan, 1, snapshot, NULL, &f->reference));
     CHECK(!wl_session_load_facts(f->session, f->program)
         && !wl_session_load_facts(f->reference, f->program));
     if (observed) {
         wl_session_set_delta_cb(f->session, capture, &f->actual);
         wl_session_set_delta_cb(f->reference, capture, &f->expected);
     }
+}
+
+static void
+fixture_init_text(fixture_t *f, const char *text, unsigned heads, bool observed,
+    unsigned workers)
+{
+    fixture_init_with_snapshot(f, text, heads, observed, workers, NULL);
 }
 
 static void
@@ -771,6 +783,155 @@ run_stops(unsigned heads, bool observed)
         heads, observed);
 }
 
+static int
+two_head_predicate(const wirelog_extension_value_t *args, uint32_t count,
+    wirelog_extension_value_t *result, void *context)
+{
+    CHECK(count == 1 && args[0].type == WIRELOG_EXTENSION_VALUE_STRING);
+    ++*(unsigned *)context;
+    result->type = WIRELOG_EXTENSION_VALUE_BOOL;
+    result->size = 1;
+    result->as.bool_value = args[0].as.string_value.length
+        && args[0].as.string_value.data[0] == ' ';
+    return 0;
+}
+
+static void
+two_head_step(fixture_t *f, unsigned *calls, unsigned retained_calls,
+    const int64_t *values, unsigned count)
+{
+    *calls = 0;
+    CHECK(!wl_session_step(f->reference));
+    unsigned raw_calls = *calls;
+    *calls = 0;
+    CHECK(!step(f));
+    CHECK(*calls + retained_calls == raw_calls);
+    check_rows(f, values, count);
+}
+
+static void
+stop_before_peer(wl_evaluation_control_t *control, unsigned phase,
+    uint32_t index, const wl_columnar_eval_private_bindings_t *bindings)
+{
+    if (phase == 8 && index == 1 && !bindings && !stopping->hit) {
+        CHECK(control == stopping->fixture->control);
+        inject(stopping);
+    }
+}
+
+static void
+stop_linked_head(fixture_t *f, unsigned outcome)
+{
+    col_rel_t *old[2];
+    col_relation_snapshot_t snapshots[2];
+    for (unsigned i = 0; i < 2; i++) {
+        old[i] = session_find_rel(COL_SESSION(f->session), head_name(f, i));
+        snapshots[i] = wl_columnar_relation_snapshot(old[i]);
+    }
+    CHECK(!wl_evaluation_control_configure(f->control, UINT64_C(1000000000)));
+    stop_t stop = {.fixture = f, .outcome = outcome};
+    stopping = &stop;
+    wl_columnar_session_test_observed_transaction_checkpoint = stop_before_peer;
+    int rc = step(f);
+    wl_columnar_session_test_observed_transaction_checkpoint = NULL;
+    stopping = NULL;
+    CHECK(stop.hit && rc == (outcome ? WL_EVALUATION_CONTROL_WORK_LIMIT :
+        WL_EVALUATION_CONTROL_CANCELLED) && !f->actual.count);
+    for (unsigned i = 0; i < 2; ++i) {
+        CHECK(old[i] ==
+            session_find_rel(COL_SESSION(f->session), head_name(f, i))
+            && wl_columnar_relation_snapshot_equal(snapshots[i],
+            wl_columnar_relation_snapshot(old[i])));
+    }
+    wl_evaluation_control_report_t report;
+    CHECK(!wl_evaluation_control_report(f->control,
+        &report) && report.result == rc
+        && !report.cleanup_status && !wl_evaluation_control_reset(f->control)
+        && !wl_evaluation_control_configure(f->control, 0));
+}
+
+static void
+run_two_head_expression_case(unsigned delta, bool observed)
+{
+    const char *program = ".decl input(x:string)\n.decl a(x:string)\n"
+        ".decl b(x:string)\ninput(\" Z \"). input(\"SKIP\").\n"
+        "a(trim(x)):-input(x), @call(\"test.keep\",x). a(x):-b(x).\n"
+        "b(x):-a(x). b(to_lower(x)):-input(x),x=\"SKIP\".\n";
+    unsigned calls = 0;
+    uint32_t type = WIRELOG_EXTENSION_VALUE_STRING;
+    wirelog_extension_descriptor_t descriptor = {
+        .abi_version = WIRELOG_EXTENSION_ABI_VERSION,
+        .size = sizeof(descriptor),
+        .name = "test.keep", .arity = 1, .argument_types = &type,
+        .result_type = WIRELOG_EXTENSION_VALUE_BOOL,
+        .invoke = two_head_predicate, .user_data = &calls
+    };
+    wirelog_extension_registry_t *registry =
+        wirelog_extension_registry_create();
+    CHECK(registry && !wirelog_extension_register(registry, &descriptor));
+    wirelog_extension_snapshot_t *snapshot =
+        wirelog_extension_snapshot_acquire(registry);
+    fixture_t f;
+    fixture_init_with_snapshot(&f, program, 2, observed, 1, snapshot);
+    CHECK(!wirelog_extension_unregister(registry, "test.keep"));
+    wirelog_extension_snapshot_release(snapshot);
+    int64_t first = wl_intern_get(f.plan->intern, " Z ");
+    CHECK(first >= 0);
+    if (delta){
+        wl_session_t *sessions[] = {f.reference, f.session};
+        for (unsigned i = 0; i < 2; ++i){
+            wl_col_session_t *s = COL_SESSION(sessions[i]);
+            col_rel_t *d = col_rel_new_like("$d$input",
+                    session_find_rel(s, "input"));
+            CHECK(d);
+            bool denied = false;
+            if (delta == 2) CHECK(!col_rel_append_rows_atomic(d, &first, 1, 1,
+                    &denied));
+            CHECK(!session_add_rel(s, d));
+        }
+    }
+    int64_t values[] = {wl_intern_put(f.plan->intern, "Z"),
+                        wl_intern_put(f.plan->intern, "skip")};
+    CHECK(values[0] >= 0 && values[1] > values[0]);
+    unsigned n = delta == 2 ? 1 : 2;
+    two_head_step(&f, &calls, 0, values, n);
+    CHECK(calls == 2 && f.actual.count == (observed ? 2*n : 0));
+    f.actual.count = f.expected.count = 0;
+    two_head_step(&f, &calls, 0, values, n);
+    CHECK(!calls && !f.actual.count);
+    if (delta != 2){
+        CHECK(!wl_session_remove(f.reference, "input", &first, 1, 1)
+            && !wl_session_remove(f.session, "input", &first, 1, 1));
+        calls = 0;
+        stop_linked_head(&f, delta);
+        CHECK(calls == 1);
+        /* A work-limited attempt resumes at its peer. Cancellation starts
+         * again at the first head and repeats its callback on retry. */
+        two_head_step(&f, &calls, delta ? calls : 0, values + 1, 1);
+        check_events(&f, values[0], -1);
+    }
+    fixture_close(&f);
+    CHECK(!wirelog_extension_registry_destroy(registry));
+}
+
+static void
+run_two_head_expression(void)
+{
+    for (unsigned observed = 0; observed < 2; observed++)
+        for (unsigned delta = 0; delta < 3; delta++)
+            run_two_head_expression_case(delta, observed != 0);
+
+    fixture_t f;
+    fixture_init_text(&f,
+        ".decl input(x:string)\n.decl a(x:string)\n.decl b(x:string)\n"
+        "input(\"z\"). input(\"a\").\n"
+        "a(x):-input(x), x != \"a\". a(x):-b(x). b(x):-a(x).\n", 2, true, 1);
+    CHECK(!wl_session_step(f.reference) && !step(&f));
+    int64_t value = wl_intern_get(f.plan->intern, "z");
+    check_rows(&f, &value, 1); check_events(&f, value, 1);
+    fixture_close(&f);
+}
+
 static unsigned refused_children;
 static void
 refusal_checkpoint(wl_evaluation_control_t *control, unsigned phase,
@@ -822,7 +983,7 @@ run_refusals(void)
         ".decl input(x:string)\n.decl out(x:string)\ninput(\"z\").\n"
         "out(trim(x)):-input(x).\nout(trim(x)):-out(x).\n",
         ".decl input(x:string)\n.decl a(x:string)\n.decl b(x:string)\n"
-        "input(\"z\").\na(trim(x)):-input(x).\na(x):-b(x).\nb(x):-a(x).\n",
+        "input(\"z\").\na(x):-input(x).\na(trim(x)):-b(x).\nb(x):-a(x).\n",
         ".decl input(x:string,y:string)\n.decl out(x:string)\ninput(\"z\",\"a\").\n"
         "out(x):-input(x,y).\nout(y):-out(x),input(x,y).\n",
         ".decl input(x:string)\n.decl out(x:string)\ninput(\"z\").\nout(\"seed\").\n"
@@ -834,7 +995,7 @@ run_refusals(void)
     }
     static const char *const refused_filters[] = {
         ".decl input(x:string)\n.decl a(x:string)\n.decl b(x:string)\ninput(\"z\").\n"
-        "a(x):-input(x), x != \"a\".\na(x):-b(x).\nb(x):-a(x).\n"
+        "a(x):-input(x).\na(x):-b(x), x != \"a\".\nb(x):-a(x).\n"
     };
     for (unsigned i = 0;
         i < sizeof(refused_filters) / sizeof(refused_filters[0]); i++) {
@@ -3978,6 +4139,9 @@ main(int argc, char **argv)
     }
     if (argc == 2 && !strcmp(argv[1], "filter")) {
         run_filter(); run_uuid_filter(); return 0;
+    }
+    if (argc == 2 && !strcmp(argv[1], "two-head-expression")) {
+        run_two_head_expression(); return 0;
     }
     if (argc == 2 && !strcmp(argv[1], "refusals")) {
         run_refusals(); return 0;

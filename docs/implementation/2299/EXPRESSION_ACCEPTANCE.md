@@ -3911,6 +3911,7 @@ session's C1 admission bit. It runs the joined STRING replacement and
 predicate fixture, including its strict refusal and stop/retry cases, and
 the SHA-256 and extension suffix fixtures with observers enabled and disabled.
 The existing signed row, callback and cleanup assertions run in this mode.
+
 ### Unary STRING expressions on recursive feedback
 
 A single declared unary STRING head may filter and map its own new rows when
@@ -3930,3 +3931,28 @@ Adding `"4"` produces calls `"1","2","4","3"` and one insertion for an
 observer. Both rule orders are covered. The separate TRIM fixture cancels
 or exhausts work within a feedback expression, verifies the old public
 head and retries; removing a seed then removes its derived row.
+
+## EDB expressions in two-head unary STRING recursion
+
+For two declared unary STRING pure-IDB heads, each preserved head records its
+own checked input FILTER and MAP slots. The input's AUTO selector uses the
+matching public EDB and named delta. The existing recursive plan rewrite adds
+the prior private head before terminal CONCAT/CONSOLIDATE, so skipping a
+static input in later rounds retains its earlier derived rows. After the
+first head completes, a separate 256-unit Original action binds that private
+candidate for the next head in plan order. It reads and copies the fixed
+three-field relation snapshot and advances one head. Both public heads are
+published together at the existing cutoff.
+
+`evaluation_recursive_string_two_head_expression` compares both named STRING
+heads and signed events with raw evaluation. One head uses an extension FILTER
+and TRIM, and the other uses a literal FILTER and TO_LOWER with its branches
+in the opposite order. Cold and unchanged STEPs cover missing, empty and
+one-row named deltas and both observer modes. The one-row delta exercises the
+callback twice on both paths. A dirty removal stops between the two private
+heads and leaves both published snapshots intact. On reset, a work-limited
+attempt resumes at the peer and preserves the first callback, while a
+cancelled attempt reruns the first head. Both retries reproduce the raw rows
+and single retraction per observed head. The single input FILTER with an
+identity-only feedback peer is also compared with raw; a FILTER or computed
+MAP on its feedback branch remains outside this qualification.
