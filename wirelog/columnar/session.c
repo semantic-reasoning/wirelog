@@ -433,6 +433,7 @@ typedef struct wl_columnar_session_observed_transaction {
     bool append_active;
     bool round_frontiers, frontier_started;
     bool string_projection;
+    uint8_t string_trim_map; /* Zero or the validated MAP slot (1 or 3). */
     wl_columnar_session_frontier_t frontier_source;
     uint32_t old_row, new_row, degree_depth;
     uint8_t degrees[COL_STACK_MAX];
@@ -10414,7 +10415,7 @@ wl_columnar_session_string_projection_shape(const wl_col_session_t *sess)
 /* One fixed-width projection operator, never a data-sized expression scan. */
 static bool
 wl_columnar_session_string_projection_op(const wl_plan_op_t *op,
-    uint32_t index, uint32_t count)
+    uint32_t index, uint32_t count, bool allow_trim)
 {
     if (!op || (count != 3 && count != 6) || index >= count) return false;
     if (index == count - 1) return op->op == WL_PLAN_OP_CONSOLIDATE;
@@ -10426,7 +10427,10 @@ wl_columnar_session_string_projection_op(const wl_plan_op_t *op,
         || op->map_expr_count != 1 || !op->map_exprs) return false;
     const wl_plan_expr_buffer_t *expr = &op->map_exprs[0];
     uint16_t length = 0;
-    if (!expr->data || expr->size != 7 || expr->data[0] != WL_PLAN_EXPR_VAR)
+    if (!expr->data || (expr->size != 7
+        && !(allow_trim && count == 6 && expr->size == 8
+        && expr->data[7] == WL_PLAN_EXPR_STR_FN_TRIM))
+        || expr->data[0] != WL_PLAN_EXPR_VAR)
         return false;
     memcpy(&length, expr->data + 1, sizeof(length));
     return length == 4 && memcmp(expr->data + 3, "col0", 4) == 0;
@@ -19773,10 +19777,13 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
                     expr->data[0] != WL_PLAN_EXPR_VAR)
                     return ENOTSUP;
                 memcpy(&actual, expr->data + 1, sizeof(actual));
-                if (length < 0 || (uint32_t)length != actual ||
-                    expr->size != (uint32_t)actual + 3
-                    || memcmp(expr->data + 3, expected,
-                    actual) != 0) return ENOTSUP;
+                if (length < 0 || (uint32_t)length != actual
+                    || (expr->size != (uint32_t)actual + 3
+                    && !(tx->string_projection && tx->head_count == 1
+                    && wl_columnar_session_string_projection_op(recursive_op,
+                    tx->op, source_count, true)))
+                    || memcmp(expr->data + 3, expected, actual) != 0)
+                    return ENOTSUP;
                 tx->column++; return 0;
             }
             tx->column = 0;
@@ -19832,9 +19839,17 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
             const wl_plan_op_t *op = tx->column ? &original->ops[tx->op]
                 : &body->ops[tx->op];
             if (!wl_columnar_session_string_projection_op(op, tx->op,
-                body->op_count))
+                body->op_count, tx->head_count == 1))
                 return ENOTSUP;
             tx->column++; return 0;
+        }
+        if (body->ops[tx->op].op == WL_PLAN_OP_MAP) {
+            uint32_t size = body->ops[tx->op].map_exprs[0].size;
+            if (size != original->ops[tx->op].map_exprs[0].size) return ENOTSUP;
+            if (size == 8) {
+                if (tx->string_trim_map) return ENOTSUP;
+                tx->string_trim_map = (uint8_t)tx->op;
+            }
         }
         if (body->ops[tx->op].op == WL_PLAN_OP_VARIABLE) {
             char a = body->ops[tx->op].relation_name[tx->byte];
@@ -19880,6 +19895,11 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
             if (tx->byte == SIZE_MAX) return EOVERFLOW;
             tx->byte++; return 0;
         }
+        /* A computed branch must read the declared input. Its sibling
+         * must be the identity feedback branch of the same recursive head. */
+        if (tx->string_trim_map
+            && ((tx->op + 1 == tx->string_trim_map)
+            != (tx->other < plan->edb_count))) return ENOTSUP;
         const col_rel_t *r = tx->other < plan->edb_count
             ? entry->relation : entry->public_relation;
         if ((tx->other < plan->edb_count || r)
