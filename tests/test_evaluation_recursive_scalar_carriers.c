@@ -52,6 +52,20 @@ increment(const wirelog_extension_value_t *args, uint32_t count,
     out->size = sizeof(int64_t); out->as.int64_value = args[0].as.int64_value+1;
     return 0;
 }
+static int
+predicate(const wirelog_extension_value_t *args, uint32_t count,
+    wirelog_extension_value_t *out, void *data)
+{
+    int rc = increment(args, count, out, data);
+    callback_t *cb = data;
+    cb->running->arguments[cb->running->calls-1] += 100;
+    if (!rc) {
+        out->type = WIRELOG_EXTENSION_VALUE_BOOL;
+        out->size = sizeof(bool);
+        out->as.bool_value = true;
+    }
+    return rc;
+}
 static void destroyed(void *data) {
     ((callback_t *)data)->destroyed++;
 }
@@ -144,7 +158,8 @@ compare_heads(result_t *raw, result_t *controlled, const char *name,
 }
 
 static void
-run(unsigned shape, unsigned computed, bool observed, bool snapshot)
+run(unsigned shape, unsigned computed, bool observed, bool snapshot,
+    bool filtered)
 {
     static const char *const schemas[] = {
         ".decl input(x:int64)\n.decl a(x:int64)\n.decl b(x:int64)\ninput(3).\n",
@@ -165,11 +180,12 @@ run(unsigned shape, unsigned computed, bool observed, bool snapshot)
     bool wide = shape == 1 || shape == 4;
     const char *seed_source = shape == 7 ? "b" : "input";
     char source[360];
-    snprintf(source, sizeof(source), "%sa(%s%s):-%s(%s).\n%s",
+    snprintf(source, sizeof(source), "%sa(%s%s):-%s(%s)%s.\n%s",
         schemas[shape == 8 ? 0 : shape],
         computed == 2 ? "@call(\"test.carrier\",x)" : computed ? "x+1" : "x",
         wide ? ",y" : "", seed_source,
-        wide ? "x,y" : "x", feedback[shape == 8 ? 0 : shape]);
+        wide ? "x,y" : "x", filtered ? ",x>0,@call(\"test.keep\",x)" : "",
+        feedback[shape == 8 ? 0 : shape]);
     if (shape == 8)
         snprintf(source, sizeof(source),
             ".decl input(x:int64)\n.decl a(x:int64)\n.decl b(x:int64)\n"
@@ -190,6 +206,12 @@ run(unsigned shape, unsigned computed, bool observed, bool snapshot)
         .invoke = increment, .destroy = destroyed, .user_data = &callback
     };
     CHECK(registry && !wirelog_extension_register(registry, &desc));
+    if (filtered){
+        desc.name = "test.keep";
+        desc.result_type = WIRELOG_EXTENSION_VALUE_BOOL;
+        desc.invoke = predicate;
+        CHECK(!wirelog_extension_register(registry, &desc));
+    }
     wirelog_extension_snapshot_t *extensions =
         wirelog_extension_snapshot_acquire(registry);
     CHECK(program && extensions && !wl_plan_from_program_with_snapshot(program,
@@ -218,6 +240,7 @@ run(unsigned shape, unsigned computed, bool observed, bool snapshot)
                 &runs[side]);
     }
     CHECK(!wirelog_extension_unregister(registry, "test.carrier"));
+    if (filtered)CHECK(!wirelog_extension_unregister(registry, "test.keep"));
     wirelog_extension_snapshot_release(extensions);
     for (unsigned phase = 0; phase < 6; phase++) {
         for (unsigned side = 0; side < 2; side++) {
@@ -294,7 +317,7 @@ run(unsigned shape, unsigned computed, bool observed, bool snapshot)
     CHECK(!wl_columnar_memory_reserved(wl_columnar_memory_governor_ref_get(
             governor)) && wl_columnar_memory_governor_ref_is_sole(governor));
     wl_columnar_memory_governor_ref_release(governor);
-    CHECK(callback.destroyed == 1 &&
+    CHECK(callback.destroyed == (filtered ? 2u : 1u) &&
         !wirelog_extension_registry_destroy(registry));
 }
 
@@ -341,7 +364,16 @@ int main(int argc, char **argv)
     if (argc == 2 && !strcmp(argv[1], "snapshot")) {
         for (unsigned s = 0; s < 9; s++)for (unsigned c =
                 (s == 3 || s == 5) ? 2:1;
-                c < 3; c++) run(s, c, false, true);
+                c < 3; c++) run(s, c, false, true, false);
+        return 0;
+    }
+    if (argc == 2 && !strcmp(argv[1], "filters")) {
+        const unsigned shapes[] = {0, 1, 2, 3, 7};
+        for (unsigned i = 0; i < sizeof(shapes)/sizeof(shapes[0]); i++)
+            for (unsigned c = shapes[i] == 3?2:0; c < 3; c++) {
+                run(shapes[i], c, true, false, true);
+                run(shapes[i], c, false, true, true);
+            }
         return 0;
     }
     CHECK(argc == 1);
@@ -349,6 +381,6 @@ int main(int argc, char **argv)
         for (unsigned key = 0; key < 2; key++)mismatched_join(original, key);
     for (unsigned s = 0; s < 9; s++)
         for (unsigned c = s == 3 || s == 5 ? 2 : s == 4 ? 1 : 0; c < 3; c++)
-            for (unsigned o = 0; o < 2; o++)run(s, c, o, false);
+            for (unsigned o = 0; o < 2; o++)run(s, c, o, false, false);
     return 0;
 }

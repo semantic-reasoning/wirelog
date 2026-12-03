@@ -4159,3 +4159,26 @@ or a missing input or head declaration. Raw serial succeeds on those cases.
 Nonrecursive mixed two-column projection and two-EDB STRING JOIN accept
 both forms on ordinary STEP and publish matching raw rows. These comparisons
 locate the recursive restriction at the host admission boundary.
+
+### Repeated recursive inputs and filtered scalar projections
+
+The scalar occurrence audit follows a VARIABLE or a qualified JOIN through
+adjacent FILTERs to its MAP. It compares the original and lowered predicates
+byte by byte and checks their variable references against the source schema.
+Each direct occurrence gets its own AUTO source selection. Ordinary STEP also
+uses this path for three or more projection arms sharing one declared EDB and
+one declared unary INT64 head.
+
+`evaluation_recursive_scalar_union` compares the serial and controlled
+callback argument order across two reads of the same EDB and a feedback read.
+It exercises both rule orders, first callback failure and retry, no-op,
+insertion, removal, and absent, empty and nonempty named input deltas. Its
+four-arm variant reads a declared INT64/STRING input and projects the string
+length into the INT64 head. Changes to one tape's predicate are rejected before
+the first callback.
+
+`evaluation_recursive_filtered_scalar_carriers` runs an effectful EDB predicate
+with identity and computed projections on two-head, two-column, recursive JOIN,
+multiple-input and prior-stratum source cases. For the covered STEP and fresh
+SNAPSHOT sessions the serial and controlled tests compare callback order,
+signed changes or snapshot rows, published rows and iteration counts.

@@ -332,6 +332,7 @@ typedef struct {
     const wirelog_column_type_t *declared_types;
     bool recursive, body_emitted, has_other_operators;
     uint8_t string_computed_arms, projection_variables;
+    uint32_t occurrence_map;
     uint32_t string_second_variable;
     uint32_t static_seed_slot; /* Authenticated EDB VARIABLE index plus one. */
     uint32_t delta_reads;
@@ -19618,7 +19619,8 @@ enum {
     WL_SESSION_MAP_INPUT_TYPE, WL_SESSION_MAP_PROJECTION,
     WL_SESSION_MAP_BASE_SKIP, WL_SESSION_MAP_JOIN_LEFT_KEY,
     WL_SESSION_MAP_JOIN_RIGHT_KEY, WL_SESSION_MAP_JOIN_RIGHT,
-    WL_SESSION_MAP_PRIOR_SCHEMA
+    WL_SESSION_MAP_PRIOR_SCHEMA, WL_SESSION_MAP_FIND_PROJECTION,
+    WL_SESSION_MAP_PREDICATES
 };
 
 /* Resolve the input schema and both tapes before the first child opens.
@@ -19667,27 +19669,50 @@ wl_columnar_session_recursive_map_audit(
                    WIRELOG_TYPE_INT64 ? 0 : ENOTSUP;
         tx->audit_op++; tx->column = 0; return 0;
     }
-    /* frontier_sources encodes IDBs as 1..head_count, EDBs above that.
-     * UINT32_MAX marks an unchecked occurrence during this forward scan. */
+    /* Marked MAPs must be reached from their own source on both tapes.
+     * A qualified source later receives its IDB or EDB selector. */
     if (tx->audit_op == WL_SESSION_MAP_NEXT_SOURCE) {
-        if (tx->ri + 1 >= body->op_count) {
+        if (tx->ri >= body->op_count) {
             tx->index++; tx->audit_op = tx->ri = 0; return 0;
         }
-        if (tx->frontier_sources[head->op_base + tx->ri] != UINT32_MAX
-            && !(tx->ri+1 < original->op_count &&
-            body->ops[tx->ri].op == WL_PLAN_OP_VARIABLE
-            && original->ops[tx->ri].op == WL_PLAN_OP_VARIABLE
-            && body->ops[tx->ri+1].op == WL_PLAN_OP_MAP
-            && original->ops[tx->ri+1].op == WL_PLAN_OP_MAP)) {
+        wl_plan_op_type_t kind = body->ops[tx->ri].op;
+        if (kind == WL_PLAN_OP_MAP &&
+            tx->frontier_sources[head->op_base + tx->ri] == UINT32_MAX)
+            return ENOTSUP;
+        if (tx->ri + 1 == body->op_count) {
             tx->ri++; return 0;
         }
-        tx->input_is_join_operand = false; tx->audit_op++; return 0;
+        wl_plan_op_type_t next = body->ops[tx->ri+1].op;
+        bool marked = tx->frontier_sources[head->op_base + tx->ri+1] ==
+            UINT32_MAX;
+        bool source = kind == WL_PLAN_OP_VARIABLE ||
+            (kind == WL_PLAN_OP_JOIN && (marked || next == WL_PLAN_OP_FILTER));
+        if (source && (next == WL_PLAN_OP_FILTER || next == WL_PLAN_OP_MAP)) {
+            if (tx->ri >= original->op_count ||
+                original->ops[tx->ri].op != kind)
+                return ENOTSUP;
+            head->occurrence_map = tx->ri + 1;
+            tx->input_is_join_operand = false;
+            tx->audit_op = WL_SESSION_MAP_FIND_PROJECTION;
+        } else {
+            tx->ri++;
+        }
+        return 0;
     }
-    uint32_t map = tx->ri+1;
+    uint32_t map = head->occurrence_map;
     if (map >= original->op_count || map >= body->op_count) return ENOTSUP;
-    const wl_plan_op_t *before = &original->ops[map-1],
-        *after = &body->ops[map-1];
-    const wl_plan_op_t *a = before + 1, *b = after + 1;
+    const wl_plan_op_t *before = &original->ops[tx->ri],
+        *after = &body->ops[tx->ri];
+    const wl_plan_op_t *a = &original->ops[map], *b = &body->ops[map];
+    if (tx->audit_op == WL_SESSION_MAP_FIND_PROJECTION) {
+        if (a->op != b->op) return ENOTSUP;
+        if (a->op == WL_PLAN_OP_FILTER) head->occurrence_map++;
+        else if (a->op == WL_PLAN_OP_MAP) tx->audit_op = WL_SESSION_MAP_SOURCE;
+        else {
+            tx->ri++; tx->audit_op = WL_SESSION_MAP_NEXT_SOURCE;
+        }
+        return 0;
+    }
     bool joined = before->op == WL_PLAN_OP_JOIN;
     const char *name_a =
         joined ? before->right_relation : before->relation_name;
@@ -19704,7 +19729,7 @@ wl_columnar_session_recursive_map_audit(
         !b->project_indices
         || !a->map_exprs || !b->map_exprs) return ENOTSUP;
     if (joined) {
-        if (map < 2 || before->project_count || after->project_count ||
+        if (!tx->ri || before->project_count || after->project_count ||
             before->key_count != after->key_count ||
             before->right_filter_expr.size
             || after->right_filter_expr.size || !before->key_count ||
@@ -19802,10 +19827,41 @@ wl_columnar_session_recursive_map_audit(
     uint32_t width = head->input_width;
     if (!width || !head->input_types) return ENOTSUP;
     if (tx->audit_op == WL_SESSION_MAP_INPUT_TYPE) {
-        if (tx->column < width)
-            return head->input_types[tx->column++] ==
-                   WIRELOG_TYPE_INT64 ? 0 : ENOTSUP;
-        tx->column = 0; tx->audit_op++; return 0;
+        if (tx->column < width) {
+            wirelog_column_type_t type = head->input_types[tx->column++];
+            return (joined ? type == WIRELOG_TYPE_INT64 :
+                   wl_columnar_session_observed_scalar_type(type)) ? 0 :
+                   ENOTSUP;
+        }
+        if (joined && width > UINT32_MAX - tx->heads[head->join_left].width)
+            return EOVERFLOW;
+        tx->column = 0; tx->op = tx->ri + 1;
+        tx->audit_op = WL_SESSION_MAP_PREDICATES;
+        return 0;
+    }
+    if (tx->audit_op == WL_SESSION_MAP_PREDICATES) {
+        if (tx->op == map) {
+            tx->op = 0; tx->audit_op = WL_SESSION_MAP_PROJECTION; return 0;
+        }
+        const wl_plan_op_t *x = &original->ops[tx->op], *y = &body->ops[tx->op];
+        if (x->op != WL_PLAN_OP_FILTER || y->op != WL_PLAN_OP_FILTER ||
+            x->materialized || y->materialized || x->opaque_data ||
+            y->opaque_data ||
+            !x->filter_expr.data || !y->filter_expr.data ||
+            x->filter_expr.size != y->filter_expr.size) return ENOTSUP;
+        if (tx->byte < x->filter_expr.size) {
+            if (x->filter_expr.data[tx->byte] !=
+                y->filter_expr.data[tx->byte]) return ENOTSUP;
+            tx->byte++; return 0;
+        }
+        int rc =
+            wl_columnar_expr_recursive_scalar_attempt_controlled(
+            &x->filter_expr,
+            joined ? NULL : head->input_types,
+            joined ? width+tx->heads[head->join_left].width : width,
+            WIRELOG_TYPE_INT64, true, true, control, id);
+        if (rc) return rc;
+        tx->op++; tx->byte = 0; return 0;
     }
     if (tx->audit_op == WL_SESSION_MAP_PROJECTION &&
         tx->column < a->project_count){
@@ -19823,17 +19879,19 @@ wl_columnar_session_recursive_map_audit(
         }
         uint32_t left = joined ? tx->heads[head->join_left].width : 0;
         if (left > UINT32_MAX-width) return EOVERFLOW;
-        int rc = wl_columnar_expr_recursive_scalar_attempt_controlled(x, NULL,
+        int rc = wl_columnar_expr_recursive_scalar_attempt_controlled(x,
+                joined ? NULL : head->input_types,
                 left+width,
                 WIRELOG_TYPE_INT64, true, false, control, id);
         if (rc) return rc;
         tx->byte = 0; tx->column++; return 0;
     }
+    tx->frontier_sources[head->op_base+map] = 0;
     if (joined || (head->seed_slot >= plan->edb_count &&
         tx->heads[head->seed_slot-plan->edb_count].stratum == head->stratum)) {
         /* Its left VARIABLE will bind the round frontier. The JOIN's
          * right-hand EDB retains its ordinary immutable input selector. */
-        tx->frontier_sources[head->op_base + map-1] = 0;
+        tx->frontier_sources[head->op_base + tx->ri] = 0;
         tx->ri++; tx->column = tx->other = tx->op = 0;
         tx->audit_op = WL_SESSION_MAP_NEXT_SOURCE; return 0;
     }
@@ -19879,11 +19937,12 @@ wl_columnar_session_recursive_map_audit(
         }
         tx->op++; tx->byte = 0; return 0;
     }
-    tx->frontier_sources[head->op_base+map-
-        1] = tx->input_is_join_operand ? 0 : head->seed_slot < plan->edb_count
+    tx->frontier_sources[head->op_base+
+        tx->ri] = tx->input_is_join_operand ? 0 : head->seed_slot <
+        plan->edb_count
         ? tx->head_count+head->seed_slot+1 : head->seed_slot - plan->edb_count +
         1;
-    tx->ops[head->op_base+map-1].delta_mode = WL_DELTA_AUTO;
+    tx->ops[head->op_base+tx->ri].delta_mode = WL_DELTA_AUTO;
     tx->ri++; tx->op = tx->other = tx->column = tx->degree_depth = 0;
     tx->audit_op = WL_SESSION_MAP_NEXT_SOURCE; tx->byte = 0; return 0;
 }
@@ -20336,9 +20395,13 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
                 int length = snprintf(expected, sizeof(expected), "col%u",
                         recursive_op->project_indices[tx->column]);
                 uint16_t actual = 0;
+                bool shared_union = head->projection_variables == 3 &&
+                    !head->has_other_operators
+                    && tx->head_count == 1 && plan->edb_count == 1 &&
+                    body->declared_width == 1;
                 bool scalar_context = body->declared_int64 && tx->op > 0
                     && (tx->head_count > 1 || body->declared_width > 1 ||
-                    plan->edb_count > 1
+                    plan->edb_count > 1 || shared_union
                     || (source->op_count &&
                     source->ops[source->op_count-1].op == WL_PLAN_OP_EXCHANGE))
                     && body->lineage == WL_PLAN_BODY_LINEAGE_LOWERED &&
@@ -20351,16 +20414,19 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
                     && sess->num_workers == 1 && !sess->coordinator;
                 if (expr->data && expr->size >= 3) memcpy(&actual,
                         expr->data + 1, sizeof(actual));
-                if (!expr->data || expr->size < 3 ||
+                if ((scalar_context &&
+                    source_ops[tx->op-1].op == WL_PLAN_OP_FILTER) ||
+                    !expr->data || expr->size < 3 ||
                     expr->data[0] != WL_PLAN_EXPR_VAR
                     || length < 0 || (uint32_t)length != actual
                     || expr->size != (uint32_t)actual + 3
                     || memcmp(expr->data + 3, expected, actual) != 0) {
                     if (!scalar_context ||
                         (source_ops[tx->op - 1].op != WL_PLAN_OP_VARIABLE &&
-                        source_ops[tx->op - 1].op != WL_PLAN_OP_JOIN))
+                        source_ops[tx->op - 1].op != WL_PLAN_OP_JOIN &&
+                        source_ops[tx->op - 1].op != WL_PLAN_OP_FILTER))
                         return ENOTSUP;
-                    tx->frontier_sources[head->op_base+tx->op-1] = UINT32_MAX;
+                    tx->frontier_sources[head->op_base+tx->op] = UINT32_MAX;
                     tx->scalar_strata |= 1u << tx->si;
                     tx->recursive_scalar_maps = true;
                     tx->optional_join_projection = false;
@@ -20378,7 +20444,7 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
                     && source->ops[4].op == WL_PLAN_OP_CONCAT &&
                     source->ops[5].op == WL_PLAN_OP_CONSOLIDATE
                     && source->ops[6].op == WL_PLAN_OP_EXCHANGE) {
-                    tx->frontier_sources[head->op_base+tx->op-1] = UINT32_MAX;
+                    tx->frontier_sources[head->op_base+tx->op] = UINT32_MAX;
                     tx->scalar_strata |= 1u << tx->si;
                     tx->recursive_scalar_maps = tx->optional_join_projection =
                         true;
@@ -20563,7 +20629,7 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
         rc = wl_columnar_session_recursive_map_audit(tx, plan, control,
                 step->operation_id);
         if (rc == ENOTSUP && tx->optional_join_projection) {
-            tx->frontier_sources[tx->heads[0].op_base] = 0;
+            tx->frontier_sources[tx->heads[0].op_base+1] = 0;
             tx->scalar_strata = 0;
             tx->recursive_scalar_maps = tx->optional_join_projection = false;
             tx->index = tx->op = tx->column = tx->other = tx->audit_op =

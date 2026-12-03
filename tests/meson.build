@@ -8261,6 +8261,14 @@ recursive_cursor_parity_exe = executable('test_recursive_cursor_parity',
 test('recursive_cursor_parity', recursive_cursor_parity_exe,
   args: files('data/recursive_cursor_baseline.txt'),
   suite: ['unit', 'tsan'], timeout: 120)
+recursive_scalar_union_exe = executable('test_evaluation_recursive_scalar_union',
+  files('test_evaluation_recursive_scalar_union.c'),
+  include_directories: [wirelog_inc, wirelog_src_inc],
+  c_args: ['-DWL_SESSION_TEST_HOOKS=1'],
+  dependencies: [nanoarrow_dep, threads_dep, xxhash_dep, mbedtls_dep, math_dep],
+  link_with: [testlib_prod])
+test('evaluation_recursive_scalar_union', recursive_scalar_union_exe,
+  suite: ['unit', 'tsan'], timeout: 120)
 recursive_filter_seed_exe = executable('test_evaluation_recursive_filter_seed',
   files('test_evaluation_recursive_filter_seed.c'),
   include_directories: [wirelog_inc, wirelog_src_inc],
@@ -8281,6 +8289,8 @@ recursive_scalar_carriers_exe = executable('test_evaluation_recursive_scalar_car
   dependencies: [nanoarrow_dep, threads_dep, xxhash_dep, mbedtls_dep, math_dep],
   link_with: [testlib_prod])
 test('evaluation_recursive_scalar_carriers', recursive_scalar_carriers_exe, suite: ['unit', 'tsan'], timeout: 120)
+test('evaluation_recursive_filtered_scalar_carriers', recursive_scalar_carriers_exe,
+  args: ['filters'], suite: ['unit', 'tsan'], timeout: 120)
 test('evaluation_recursive_scalar_carriers_snapshot', recursive_scalar_carriers_exe,
   args: ['snapshot'], suite: ['unit', 'tsan'], timeout: 120)
 test('evaluation_recursive_int64_map', recursive_filter_seed_exe,
