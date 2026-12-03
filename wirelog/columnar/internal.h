@@ -8857,6 +8857,7 @@ typedef struct wl_columnar_eval_private_bindings {
     const wl_columnar_eval_private_dynamic_binding_t *dynamic_entries;
     uint64_t generation;
     const wl_plan_op_t *static_seed_variable;
+    bool snapshot_insert;
     const wl_plan_op_t *declared_int64_union;
 
 } wl_columnar_eval_private_bindings_t;

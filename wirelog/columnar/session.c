@@ -441,7 +441,7 @@ typedef struct wl_columnar_session_observed_transaction {
     wl_columnar_session_retirement_progress_t round_progress;
     col_rel_t *append_delta;
     col_relation_snapshot_t append_snapshot;
-    bool append_active;
+    bool append_active, recursive_snapshot_insert, snapshot_insert_emitted;
     bool round_frontiers, frontier_started;
     bool string_projection, ordered_string_heads, string_frontiers,
         linear_int64_map, recursive_scalar_maps, scalar_round,
@@ -1756,6 +1756,8 @@ wl_columnar_session_recursive_capture_union(wl_col_session_t *sess,
     wl_columnar_session_observed_head_t *head = &tx->heads[tx->head];
     if (head->width != width) return NULL;
     head->body_emitted = emitted;
+    if (tx->recursive_snapshot_insert &&
+        emitted) tx->snapshot_insert_emitted = true;
     return tx->recursive_scalar_maps ? head->declared_types : &unary;
 }
 
@@ -2191,6 +2193,15 @@ wl_columnar_session_select_delta_source(wl_col_session_t *sess,
         if (head->op_base >= tx->op_count ||
             local >= tx->op_count - head->op_base
             || !tx->frontier_sources) return EINVAL;
+        if (tx->recursive_snapshot_insert && !tx->round
+            && head->static_seed_slot == local + 1) {
+            if (!tx->append_delta || !wl_columnar_relation_snapshot_equal(
+                    tx->append_snapshot,
+                    wl_columnar_relation_snapshot(
+                        tx->append_delta))) return EINVAL;
+            *out = tx->append_delta;
+            return 0;
+        }
         encoded = tx->frontier_sources[head->op_base + local];
         if (!encoded) return 0;
         if (tx->scalar_round &&
@@ -2217,10 +2228,11 @@ wl_columnar_session_select_delta_source(wl_col_session_t *sess,
         if (!tx->round && tx->ordered_string_heads) return 0;
         const wl_columnar_session_observed_head_t *source =
             &tx->heads[source_head];
-        col_rel_t *r = tx->round ? source->frontier : tx->scalar_round &&
+        bool delta_round = tx->round || tx->recursive_snapshot_insert;
+        col_rel_t *r = delta_round ? source->frontier : tx->scalar_round &&
             source_head < tx->head
             ? source->candidate : source->previous;
-        col_relation_snapshot_t snapshot = tx->round
+        col_relation_snapshot_t snapshot = delta_round
             ? source->frontier_snapshot
             : tx->entries[sess->plan->edb_count + source_head].snapshot;
         if (!r || !wl_columnar_relation_snapshot_equal(snapshot,
@@ -18362,6 +18374,7 @@ wl_columnar_session_observed_child(wl_col_session_t *sess,
         tx->bindings.dynamic_entries = tx->entries;
         tx->bindings.static_seed_variable = tx->round && head->static_seed_slot
             ? &head->plan.ops[head->static_seed_slot - 1] : NULL;
+        tx->bindings.snapshot_insert = tx->recursive_snapshot_insert;
         if (tx->recursive_scalar_maps) {
             tx->bindings.declared_int64_union =
                 tx->scalar_round ? head->union_op : NULL;
@@ -20300,8 +20313,6 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
                 && plan->edb_column_type_counts[0] ==
                 plan->edb_declared_width[0]
                 && plan->edb_column_types[0]
-                && !step->snapshot && !step->snapshot_owned &&
-                !step->snapshot_retry
                 && !sess->base.source_c1_admission && !sess->join_batch_bytes
                 && sess->num_workers == 1 && !sess->coordinator
                 && (source_count > 7 ||
@@ -20712,6 +20723,20 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
             }
             tx->index = tx->op = tx->other = 0; tx->byte = 0;
             col_rel_t *input = step->append_source;
+            /* SNAPSHOT evaluates an admitted insertion with the actual EDB
+             * suffix and the committed head. A full rebuild may replay
+             * callbacks on rows preceding that suffix. */
+            if (tx->linear_int64_map && step->snapshot && sess->has_evaluated
+                && !sess->pending_full_input_eval &&
+                !sess->last_removed_relation
+                && tx->entries[0].public_relation &&
+                tx->entries[1].public_relation
+                && sess->last_inserted_relation ==
+                tx->entries[0].public_relation->name) {
+                tx->recursive_snapshot_insert = true;
+                tx->phase = WL_SESSION_APPEND_COPY;
+                return 0;
+            }
             tx->append_active = !tx->string_projection &&
                 !tx->linear_int64_map && !tx->recursive_scalar_maps &&
                 step->append_proven &&
@@ -20902,15 +20927,21 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
         }
         return 0;
     }
-    case WL_SESSION_APPEND_COPY:
+    case WL_SESSION_APPEND_COPY: {
+        const col_rel_t *source = tx->recursive_snapshot_insert
+            ? tx->entries[0].public_relation : step->append_source;
+        uint32_t begin = tx->recursive_snapshot_insert
+            ? source->base_nrows : step->append_begin;
         rc = wl_columnar_relation_copy_rows_controlled("$append_delta",
-                step->append_source, step->append_begin,
-                step->append_source->nrows, sess->memory_governor,
+                source, begin, source->nrows, sess->memory_governor,
                 &tx->append_delta, control);
         if (rc) return rc;
         tx->append_snapshot =
             wl_columnar_relation_snapshot(tx->append_delta);
-        tx->phase = WL_SESSION_APPEND_PLAN; return 0;
+        tx->phase = tx->recursive_snapshot_insert ? WL_SESSION_OBSERVED_EVALUATE
+            : WL_SESSION_APPEND_PLAN;
+        return 0;
+    }
     case WL_SESSION_APPEND_PLAN: {
         if (tx->index == tx->head_count) {
             tx->index = 0; tx->phase = WL_SESSION_OBSERVED_EVALUATE;
@@ -20962,6 +20993,10 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
             return 0;
         }
         rc = wl_columnar_session_observed_child(sess, step);
+        if (rc > 0 && rc != EAGAIN && tx->recursive_snapshot_insert
+            && rc == tx->child_result &&
+            tx->closed_generation == tx->generation)
+            sess->pending_full_input_eval = true;
         if (rc) return rc;
         if (tx->child_active) return EAGAIN;
         wl_session_source_status_progress(&sess->base);
@@ -21132,6 +21167,25 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
         wl_columnar_session_observed_head_t *head = &tx->heads[i];
         if (tx->round) {
             head->previous = head->candidate; head->candidate = NULL;
+        } else if (tx->recursive_snapshot_insert) {
+            const col_rel_t *published = tx->entries[plan->edb_count+
+                    i].public_relation;
+            if (!head->frontier) {
+                const wirelog_column_type_t type = WIRELOG_TYPE_INT64;
+                rc =
+                    wl_columnar_relation_new_typed_one_operator_attempt_controlled
+                    (
+                    head->plan.name, 1, &type, sess->memory_governor,
+                    &head->frontier, control, step->operation_id);
+                if (rc) return rc;
+                head->frontier_snapshot =
+                    wl_columnar_relation_snapshot(head->frontier);
+                return 0;
+            }
+            rc = wl_columnar_relation_copy_rows_controlled(head->plan.name,
+                    published, 0, published->nrows, sess->memory_governor,
+                    &head->previous, control);
+            if (rc) return rc;
         } else {
             if (tx->string_projection || tx->linear_int64_map) {
                 const wirelog_column_type_t type = tx->string_projection
@@ -21272,7 +21326,9 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
          * appended suffix contains duplicates only. An empty body skips
          * append and leaves the head's previous stamp lane intact. */
         if ((tx->linear_int64_map || tx->scalar_round) && !tx->round_changed &&
-            !tx->heads[i].body_emitted) {
+            !tx->heads[i].body_emitted && (!tx->recursive_snapshot_insert ||
+            (!tx->snapshot_insert_emitted &&
+            tx->entries[slot].public_relation->timestamps))) {
 #ifdef WL_SESSION_TEST_HOOKS
             if (wl_columnar_session_test_candidate_stamp)
                 wl_columnar_session_test_candidate_stamp(r, true, 0);
@@ -21367,7 +21423,7 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
         }
         return 0;
     case WL_SESSION_OBSERVED_BASELINE:
-        if (!sess->delta_cb) {
+        if (!sess->delta_cb || (tx->linear_int64_map && step->snapshot)) {
             tx->index = 0; tx->phase = WL_SESSION_OBSERVED_REGISTRY;
             return 0;
         }
@@ -21544,7 +21600,8 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
         sess->pending_input_change = sess->pending_full_input_eval = false;
         sess->retraction_seeded = false;
         /* The serial cursor publishes the last sub-pass that added rows. */
-        if (tx->linear_int64_map || tx->recursive_scalar_maps)
+        if ((tx->linear_int64_map || tx->recursive_scalar_maps) &&
+            !tx->recursive_snapshot_insert)
             sess->total_iterations =
                 tx->recursive_scalar_maps ? tx->scalar_iterations : tx->round ?
                 tx->round - 1 : 0;

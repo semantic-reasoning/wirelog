@@ -636,6 +636,110 @@ recursive_replace_stop(bool limit)
     close_session(&context);
 }
 
+typedef struct {
+    unsigned mask, count;
+} snapshot_rows_t;
+
+static void
+snapshot_row(const char *name, const int64_t *row, uint32_t width, void *opaque)
+{
+    snapshot_rows_t *rows = opaque;
+    CHECK(!strcmp(name,
+        "out") && row && width == 1 && row[0] >= 0 && row[0] < 16);
+    unsigned bit = 1u << row[0];
+    CHECK(!(rows->mask & bit));
+    rows->mask |= bit;
+    rows->count++;
+}
+
+static int
+collect_snapshot(context_t *context, snapshot_rows_t *rows)
+{
+    *rows = (snapshot_rows_t){0};
+    for (unsigned i = 0; i < 100000; ++i) {
+        int rc = wl_session_snapshot(context->session, snapshot_row, rows);
+        if (rc != EAGAIN) return rc;
+    }
+    CHECK(false);
+    return EIO;
+}
+
+enum snapshot_case { INSERT_NEW, INSERT_DUPLICATE, INSERT_REJECTED,
+                     CALLBACK_ERROR, CANCEL_INSERT, LIMIT_INSERT };
+
+static void
+recursive_snapshot_history(bool controlled, bool observed,
+    enum snapshot_case mode)
+{
+    context_t context = {.map = true};
+    open_session(&context,
+        ".decl input(x:int64)\n.decl out(x:int64)\ninput(1).\n"
+        "out(@call(\"test.seed\",x)):-input(x),x<5.\n"
+        "out(x+1):-out(x),x<3.", controlled, observed);
+    wl_col_session_t *session = (wl_col_session_t *)context.session;
+    snapshot_rows_t rows;
+    CHECK(!collect_snapshot(&context,
+        &rows) && rows.mask == 14 && rows.count == 3
+        && context.calls == 1 && !context.events &&
+        session->total_iterations == 2);
+    CHECK(!collect_snapshot(&context,
+        &rows) && rows.mask == 14 && context.calls == 1);
+    col_rel_t *old = session_find_rel(session, "out");
+    CHECK(old && old->timestamps);
+    col_relation_snapshot_t snapshot = wl_columnar_relation_snapshot(old);
+    int64_t input = mode == INSERT_REJECTED ? 5 : mode ==
+        INSERT_DUPLICATE ? 2 : 4;
+    CHECK(!wl_session_insert(context.session, "input", &input, 1, 1));
+    bool stopped = mode == CANCEL_INSERT || mode == LIMIT_INSERT;
+    if (stopped || mode == CALLBACK_ERROR) {
+        if (stopped) {
+            CHECK(!wl_evaluation_control_configure(context.control,
+                UINT64_C(1000000000)));
+            visits = 0; exhaust = mode == LIMIT_INSERT;
+            wl_columnar_expr_test_checkpoint = stop_callback;
+        } else context.fail = true;
+        int expected = stopped ? (exhaust ? WL_EVALUATION_CONTROL_WORK_LIMIT :
+            WL_EVALUATION_CONTROL_CANCELLED) :
+            WL_COLUMNAR_EXPR_CALLBACK_FAILURE;
+        CHECK(collect_snapshot(&context,
+            &rows) == expected && !rows.count && !context.events);
+        CHECK(context.calls == (mode == CALLBACK_ERROR ? 2u : 1u));
+        if (controlled) CHECK(session_find_rel(session, "out") == old &&
+                wl_columnar_relation_snapshot_equal(snapshot,
+                wl_columnar_relation_snapshot(old)));
+        wl_columnar_expr_test_checkpoint = NULL;
+        context.fail = false;
+        if (stopped) {
+            CHECK(visits == 1 && !wl_evaluation_control_reset(context.control));
+            CHECK(!wl_evaluation_control_configure(context.control, 0));
+        }
+    }
+    bool full = !observed || mode == CALLBACK_ERROR;
+    unsigned mask = input == 4 ? 30u : 14u;
+    unsigned calls = (mode == CALLBACK_ERROR ? 2u : 1u) + full + (input != 5);
+    CHECK(!collect_snapshot(&context, &rows) && rows.mask == mask
+        && rows.count == (input == 4 ? 4u : 3u) && !context.events &&
+        context.calls == calls);
+    col_rel_t *out = session_find_rel(session, "out");
+    CHECK(out && out->nrows == rows.count &&
+        out->column_types[0] == WIRELOG_TYPE_INT64
+        && out->sorted_nrows == out->nrows && session->total_iterations ==
+        (unsigned)(full && mode == INSERT_DUPLICATE ? 1 : 2));
+    CHECK(!!out->timestamps == (full || mode == INSERT_REJECTED));
+    CHECK(!step(context.session) && context.calls == calls && !context.events);
+    CHECK(!wl_session_remove(context.session, "input", &input, 1, 1));
+    CHECK(!collect_snapshot(&context,
+        &rows) && rows.mask == 14 && rows.count == 3
+        && context.calls == calls+1 && !context.events);
+    int64_t one = 1;
+    CHECK(!wl_session_remove(context.session, "input", &one, 1, 1));
+    CHECK(!step(context.session) && context.calls == calls+1 &&
+        context.events == (observed ? 3u : 0u));
+    for (unsigned i = 1; i <= 3;
+        ++i) CHECK(context.changes[i] == (observed ? -1 : 0));
+    close_session(&context);
+}
+
 static void
 mixed_input_history(unsigned mode, bool controlled, bool observed)
 {
@@ -998,6 +1102,16 @@ int main(int argc, char **argv)
                     unary_arm_history(f != 0, r != 0, partial != 0);
         unary_filter_effects(false); unary_filter_effects(true);
         unary_unfiltered(); return 0;
+    }
+    if (argc == 2 && !strcmp(argv[1], "snapshot")) {
+        for (unsigned controlled = 0; controlled < 2; controlled++)
+            for (unsigned observed = 0; observed < 2; observed++)
+                for (unsigned mode = INSERT_NEW;
+                    mode <= (controlled ? LIMIT_INSERT : CALLBACK_ERROR);
+                    mode++)
+                    recursive_snapshot_history(controlled, observed,
+                        (enum snapshot_case)mode);
+        return 0;
     }
     if (argc == 2 && !strcmp(argv[1], "scalar-domains")) {
         for (unsigned mode = 0; mode < 3; mode++)

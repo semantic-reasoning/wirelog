@@ -2674,7 +2674,8 @@ wl_columnar_eval_plan_composed_source_select(
     }
     const wl_columnar_eval_private_bindings_t *bindings =
         record->private_bindings;
-    if ((!delta || !delta->nrows) && ((bindings && bindings->dynamic_entries
+    if ((!delta || !delta->nrows || (bindings && bindings->snapshot_insert)) &&
+        ((bindings && bindings->dynamic_entries
         && op == bindings->static_seed_variable &&
         full == bindings->dynamic_entries[0].public_relation)
         || empty_edb)) {
