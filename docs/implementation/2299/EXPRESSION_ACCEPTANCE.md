@@ -3956,3 +3956,17 @@ cancelled attempt reruns the first head. Both retries reproduce the raw rows
 and single retraction per observed head. The single input FILTER with an
 identity-only feedback peer is also compared with raw; a FILTER or computed
 MAP on its feedback branch remains outside this qualification.
+
+Both arms of this single-head shape can independently contain a sequence of
+FILTERs followed by a unary MAP with inferred STRING output. The body audit
+checks the original and lowered operators in order, records the second
+VARIABLE and identifies which arms compute expressions. Each VARIABLE still
+resolves to an authenticated AUTO occurrence. Its EDB or recursive source
+determines the rows received by that arm.
+
+A test registers distinct callbacks on the input and feedback arms and checks
+their ordered argument traces in both rule orders. With a named one-row EDB
+delta, the raw and controlled runs both revisit that delta on later rounds.
+Reversing the rules changes whether the EDB callback runs before the failing
+feedback callback on the second round. Both orders match the raw failure,
+retry and post-insertion trace, including observer events.

@@ -326,8 +326,9 @@ typedef struct {
     uint32_t op_base;
     uint32_t stratum, width;
     bool recursive;
-    uint8_t string_filter_slot, string_transform_map;
-    uint8_t static_seed_slot; /* Authenticated EDB VARIABLE index plus one. */
+    uint8_t string_computed_arms;
+    uint32_t string_second_variable;
+    uint32_t static_seed_slot; /* Authenticated EDB VARIABLE index plus one. */
     uint32_t delta_reads;
     uint64_t scalar_generation;
     bool scalar_classified, requires_scalar;
@@ -10440,20 +10441,26 @@ wl_columnar_session_string_identity_expr(const wl_plan_expr_buffer_t *expr)
 /* One fixed-width projection operator, never a data-sized expression scan. */
 static bool
 wl_columnar_session_string_projection_op(const wl_plan_op_t *op,
-    uint32_t index, uint32_t count, bool allow_transform)
+    const wl_plan_op_t *previous, uint32_t index, uint32_t count, bool second)
 {
-    if (!op || (count != 3 && count != 6) || index >= count) return false;
-    if (index == count - 1) return op->op == WL_PLAN_OP_CONSOLIDATE;
-    if (index == 0 || index == 2)
-        return op->op == WL_PLAN_OP_VARIABLE && op->relation_name;
-    if (index == 4) return op->op == WL_PLAN_OP_CONCAT;
+    if (!index) return op->op == WL_PLAN_OP_VARIABLE && op->relation_name;
+    if (index == count - 1)
+        return op->op == WL_PLAN_OP_CONSOLIDATE && (count == 3
+            ? previous->op == WL_PLAN_OP_MAP : previous->op ==
+               WL_PLAN_OP_CONCAT);
+    if (count > 3 && index == count - 2)
+        return second && op->op == WL_PLAN_OP_CONCAT &&
+               previous->op == WL_PLAN_OP_MAP;
+    if (previous->op == WL_PLAN_OP_MAP)
+        return !second && op->op == WL_PLAN_OP_VARIABLE && op->relation_name;
+    if (previous->op != WL_PLAN_OP_VARIABLE &&
+        previous->op != WL_PLAN_OP_FILTER)
+        return false;
+    if (op->op == WL_PLAN_OP_FILTER) return count > 3;
     if (op->op != WL_PLAN_OP_MAP || op->project_count != 1
         || !op->project_indices || op->project_indices[0] != 0
         || op->map_expr_count != 1 || !op->map_exprs) return false;
-    const wl_plan_expr_buffer_t *expr = &op->map_exprs[0];
-    return expr->data && expr->size
-           && ((allow_transform && count == 6)
-           || wl_columnar_session_string_identity_expr(expr));
+    return op->map_exprs[0].size && op->map_exprs[0].data;
 }
 
 /* Caller owns the private descriptor or holds its original reader. */
@@ -19862,9 +19869,6 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
             || original->op_count != body->op_count || !original->ops)
             return ENOTSUP;
         tx->op = tx->column = 0; tx->byte = 0;
-        if (body->op_count > 6)
-            head->string_filter_slot = body->ops[1].op ==
-                WL_PLAN_OP_FILTER ? 1 : 3;
         tx->phase = WL_SESSION_STRING_BODY; return 0;
     }
     case WL_SESSION_STRING_BODY: {
@@ -19876,12 +19880,22 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
             tx->index++; tx->other = tx->op = 0; tx->byte = 0;
             tx->phase = WL_SESSION_STRING_SCHEMA; return 0;
         }
-        if (head->string_filter_slot && tx->op >= head->string_filter_slot
-            && tx->op - head->string_filter_slot < body->op_count - 6) {
-            const wl_plan_op_t *op = &body->ops[tx->op];
-            const wl_plan_op_t *peer = &original->ops[tx->op];
-            if (op->op != WL_PLAN_OP_FILTER || peer->op != WL_PLAN_OP_FILTER
-                || !op->filter_expr.data || !peer->filter_expr.data
+        const wl_plan_op_t *op = &body->ops[tx->op];
+        const wl_plan_op_t *peer = &original->ops[tx->op];
+        if (op->op != peer->op) return ENOTSUP;
+        if (tx->column < 2) {
+            const wl_plan_op_t *tape = tx->column ? original->ops : body->ops;
+            const wl_plan_op_t *previous = tx->op ? &tape[tx->op - 1] : NULL;
+            if (!wl_columnar_session_string_projection_op(&tape[tx->op],
+                previous,
+                tx->op, body->op_count, head->string_second_variable != 0))
+                return ENOTSUP;
+            tx->column++; return 0;
+        }
+        uint8_t arm = head->string_second_variable ? 2 : 1;
+        if (op->op == WL_PLAN_OP_FILTER) {
+            if (!op->filter_expr.data ||
+                !peer->filter_expr.data
                 || op->filter_expr.size != peer->filter_expr.size)
                 return ENOTSUP;
             int order = 0;
@@ -19893,40 +19907,24 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
                 op->filter_expr.data, op->filter_expr.size, control,
                 step->operation_id);
             if (rc) return rc;
-            tx->op++; return 0;
-        }
-        if (tx->column < 2) {
-            const wl_plan_op_t *op = tx->column ? &original->ops[tx->op]
-                : &body->ops[tx->op];
-            uint32_t slot = tx->op;
-            uint32_t count = body->op_count;
-            if (head->string_filter_slot) {
-                if (slot > head->string_filter_slot) slot -= count - 6;
-                count = 6;
-            }
-            if (!wl_columnar_session_string_projection_op(op, slot, count,
-                !head->string_filter_slot || slot == head->string_filter_slot))
-                return ENOTSUP;
-            tx->column++; return 0;
+            head->string_computed_arms |= arm;
         }
         if (body->ops[tx->op].op == WL_PLAN_OP_MAP) {
             const wl_plan_expr_buffer_t *expr = &body->ops[tx->op].map_exprs[0];
-            const wl_plan_expr_buffer_t *peer =
-                &original->ops[tx->op].map_exprs[0];
-            if (expr->size != peer->size) return ENOTSUP;
+            const wl_plan_expr_buffer_t *peer_expr = &peer->map_exprs[0];
+            if (expr->size != peer_expr->size) return ENOTSUP;
             if (!wl_columnar_session_string_identity_expr(expr)
-                || !wl_columnar_session_string_identity_expr(peer)) {
-                if (head->string_transform_map) return ENOTSUP;
+                || !wl_columnar_session_string_identity_expr(peer_expr)) {
+                if (body->op_count < 6) return ENOTSUP;
                 int order = 0;
                 rc = wl_columnar_expr_bytes_compare_attempt_controlled(
-                    expr->data, peer->data, expr->size, &order, control,
+                    expr->data, peer_expr->data, expr->size, &order, control,
                     step->operation_id);
                 if (rc || order) return rc ? rc : ENOTSUP;
                 rc = wl_columnar_expr_recursive_string_map_attempt_controlled(
                     expr, control, step->operation_id);
                 if (rc) return rc;
-                head->string_transform_map = head->string_filter_slot
-                    ? head->string_filter_slot : (uint8_t)tx->op;
+                head->string_computed_arms |= arm;
             }
         }
         if (body->ops[tx->op].op == WL_PLAN_OP_VARIABLE) {
@@ -19937,6 +19935,7 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
                 if (tx->byte == SIZE_MAX) return EOVERFLOW;
                 tx->byte++; return 0;
             }
+            if (tx->op) head->string_second_variable = tx->op;
         }
         tx->op++; tx->column = 0; tx->byte = 0; return 0;
     }
@@ -19955,7 +19954,7 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
             tx->column = 1; return 0;
         }
         if (tx->op == head->plan.op_count) {
-            if ((head->string_transform_map || head->string_filter_slot)
+            if (head->string_computed_arms
                 && !head->static_seed_slot) return ENOTSUP;
             tx->index++; tx->op = tx->other = tx->column = 0; tx->byte = 0;
             return 0;
@@ -19977,14 +19976,12 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
         }
         /* A single head can apply the expression to input or feedback.
          * For two ordered heads, the computed branch must read the EDB. */
-        uint8_t computed_slot =
-            head->string_filter_slot ? head->string_filter_slot
-            : head->string_transform_map;
-        if (computed_slot) {
+        if (head->string_computed_arms) {
             bool input = tx->other < plan->edb_count;
-            if (tx->head_count == 2 && (tx->op + 1 == computed_slot) != input)
-                return ENOTSUP;
-            if (tx->op + 1 == computed_slot && !input)
+            uint8_t arm = tx->op == head->string_second_variable ? 2 : 1;
+            bool computed = (head->string_computed_arms & arm) != 0;
+            if (tx->head_count == 2 && computed != input) return ENOTSUP;
+            if (computed && !input)
                 tx->string_feedback = true;
             if (head->preserved_body->ops[tx->op].delta_mode != WL_DELTA_AUTO
                 || plan->strata[0].relations[tx->index].ops[tx->op].delta_mode
@@ -19993,7 +19990,7 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
                 if (head->static_seed_slot || !entry->public_relation ||
                     entry->relation != entry->public_relation)
                     return ENOTSUP;
-                head->static_seed_slot = (uint8_t)(tx->op + 1);
+                head->static_seed_slot = tx->op + 1;
                 tx->ordered_string_heads = tx->head_count == 2;
                 tx->ops[head->op_base + tx->op].delta_mode = WL_DELTA_AUTO;
             }
@@ -20055,7 +20052,7 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
         tx->byte = 0;
         if (matched && ++tx->op < 7) return 0;
         if (matched) {
-            head->static_seed_slot = (uint8_t)(seed + 1);
+            head->static_seed_slot = seed + 1;
             tx->ops[head->op_base + seed].delta_mode = WL_DELTA_AUTO;
         }
         tx->op = 0;
