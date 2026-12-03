@@ -332,7 +332,7 @@ typedef struct {
     const wl_plan_op_t *union_op;
     uint32_t seed_slot, join_left, ordinal, input_width;
     const wirelog_column_type_t *input_types;
-    bool inferred_input;
+    bool inferred_input, scalar_filter;
     const wirelog_column_type_t *declared_types;
     bool recursive, body_emitted, has_other_operators, reads_other_variable,
         fused_copies,
@@ -20729,6 +20729,18 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
             if (body && !wl_columnar_session_recursive_positive_op(
                     &source_ops[tx->op])) return ENOTSUP;
             const wl_plan_op_t *recursive_op = &source_ops[tx->op];
+            if (body && body->declared_int64 &&
+                recursive_op->op == WL_PLAN_OP_FILTER) {
+                bool scalar = false;
+                rc = wl_columnar_expr_requires_scalar_attempt_controlled(
+                    recursive_op->filter_expr.data,
+                    recursive_op->filter_expr.size, &scalar, control,
+                    step->operation_id);
+                if (rc) return rc;
+                head->scalar_filter |= scalar;
+            } else if (recursive_op->op != WL_PLAN_OP_MAP) {
+                head->scalar_filter = false;
+            }
             if (body && recursive_op->op == WL_PLAN_OP_MAP
                 && tx->column < recursive_op->map_expr_count
                 && body->declared_int64 && body->declared_width == 1
@@ -20799,7 +20811,7 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
                     && sess->num_workers == 1 && !sess->coordinator;
                 if (expr->data && expr->size >= 3) memcpy(&actual,
                         expr->data + 1, sizeof(actual));
-                if ((scalar_context &&
+                if ((scalar_context && head->scalar_filter &&
                     source_ops[tx->op-1].op == WL_PLAN_OP_FILTER) ||
                     !expr->data || expr->size < 3 ||
                     expr->data[0] != WL_PLAN_EXPR_VAR
