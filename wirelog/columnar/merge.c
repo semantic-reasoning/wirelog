@@ -5437,6 +5437,14 @@ wl_columnar_merge_concat_attempt_start_owned(const wl_plan_op_t *op,
     if (rc) goto done;
     const wirelog_column_type_t *types = left->types ? left->types
         : right->nrows ? right->types : NULL;
+    /* The session's synthetic previous-head union materializes the declared
+    * IDB schema even when an extension MAP reports UNKNOWN to inference. */
+    const wirelog_column_type_t declared_type = WIRELOG_TYPE_INT64;
+    const wl_columnar_eval_plan_numeric_attempt_t *record = owner;
+    if (left->width == 1 && record &&
+        wl_columnar_session_recursive_capture_union(
+            session, record->private_bindings, op, left->nrows != 0) && !types)
+        types = &declared_type;
     rc = wl_columnar_merge_concat_charge(control, id,
             WL_COLUMNAR_MERGE_CONCAT_WORK);
     if (rc) goto done;

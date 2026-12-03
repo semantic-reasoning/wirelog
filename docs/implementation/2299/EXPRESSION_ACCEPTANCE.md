@@ -3970,3 +3970,30 @@ delta, the raw and controlled runs both revisit that delta on later rounds.
 Reversing the rules changes whether the EDB callback runs before the failing
 feedback callback on the second round. Both orders match the raw failure,
 retry and post-insertion trace, including observer events.
+
+## Unary INT64 recursive scalar occurrences
+
+Ordinary single-worker STEP can evaluate two branches with one declared
+INT64 input and one declared unary INT64 head. Their lowered and original
+VARIABLE, optional FILTER, MAP, CONCAT and CONSOLIDATE operators must agree
+before the evaluator opens a child. The audit compares both expression
+tapes byte by byte and decodes each paid instruction. The evaluated subset
+includes INT64 arithmetic, terminal comparisons and a seed expression using
+`strlen(to_string(x))` or a terminal unary extension call. On later rounds
+the EDB follows its named AUTO selection and the recursive occurrence reads
+the new IDB rows. A synthetic full-head union accumulates prior rows and
+applies the declared type even when MAP inference reports an unknown type.
+At the final union, the body cardinality determines whether raw consolidation
+would retire the head timestamp lane by appending duplicate rows. An empty
+final body keeps the zero-filled lane on a nonempty head. Observer events copy the scalar values from
+the exact candidate or leased previous head. The published iteration count
+is the index of the last sub-pass that added rows, or zero for an empty run.
+
+The raw and controlled test histories use both rule orders, with and without
+a delta callback. They cover arithmetic feedback, repeated division-by-zero
+failure, an extension failure and retry, cancellation or work exhaustion
+before a leased invocation, and inserts and removals through an empty result.
+They check the callback count, signed changes per value, sorted cells, Arrow
+schema, timestamp contents, iteration count and final governor ownership.
+Different valid original and lowered MAP bytes, and an effectful feedback MAP,
+are refused before the callback runs.

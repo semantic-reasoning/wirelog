@@ -4459,9 +4459,91 @@ static void typed_one_cases(void) {
     }
 }
 
+static void
+unary_candidate_timestamps(void)
+{
+    const int64_t value = 17;
+    const uint32_t capacity = COL_REL_INIT_CAP;
+    const uint64_t bytes = capacity * sizeof(col_delta_timestamp_t);
+    /* Entry, allocation, 8-byte row-copy regions, and final publication. */
+    const uint64_t exact = 64 + 32 + ((bytes + 7) / 8) * 183 + 64;
+    for (unsigned run = 0; run < 4; run++) {
+        bool governed = run >= 2;
+        watched = governed ? governor() : NULL;
+        col_rel_t *r = NULL;
+        if (governed) {
+            CHECK(!wl_columnar_relation_new_auto_governed("out", 1, capacity,
+                false, watched, &r));
+        } else {
+            r = col_rel_new_auto("out", 1);
+        }
+        CHECK(r && r->capacity == capacity && !r->timestamps);
+        wl_mem_ledger_t ledger;
+        wl_mem_ledger_init(&ledger, 0);
+        if (governed) {
+            r->mem_ledger = &ledger;
+            col_rel_ledger_reconcile(r, 0);
+        }
+        CHECK(!col_rel_append_row(r, &value));
+        uint64_t original = governed ? reserved() : 0;
+        uint64_t initial_ledger = atomic_load_explicit(&ledger.current_bytes,
+                memory_order_relaxed);
+        wl_evaluation_control_t *c = control(run == 0 ? exact : run ==
+                1 ? exact - 1 : 0);
+        uint64_t id = wl_evaluation_control_active_attempt_id(c);
+        if (run ==
+            2) wl_columnar_relation_test_fail_next_governed_timestamp_alloc();
+        if (run == 3) {
+            wl_columnar_relation_test_work_checkpoint = checkpoint;
+            cancel_at = 183;
+        }
+        int rc =
+            wl_columnar_relation_stamp_unary_candidate_attempt_controlled(r, c,
+                id);
+        CHECK(rc ==
+            (run == 0 ? 0 : run == 1 ? WL_EVALUATION_CONTROL_WORK_LIMIT :
+            run == 2 ? ENOMEM : WL_EVALUATION_CONTROL_CANCELLED));
+        wl_columnar_relation_test_work_checkpoint = NULL;
+        CHECK(wl_evaluation_control_finish(c, &owner, rc > 0 ? rc : 0,
+            0) == rc);
+        if (rc) {
+            CHECK(!r->timestamps && !r->timestamp_capacity &&
+                !r->ledger_ts_bytes);
+            CHECK(!governed || reserved() == original);
+            CHECK(atomic_load_explicit(&ledger.current_bytes,
+                memory_order_relaxed) == initial_ledger);
+            retry(c, 0);
+            id = wl_evaluation_control_active_attempt_id(c);
+            CHECK(
+                !wl_columnar_relation_stamp_unary_candidate_attempt_controlled(
+                    r, c, id));
+            CHECK(!wl_evaluation_control_finish(c, &owner, 0, 0));
+        }
+        CHECK(r->timestamp_capacity == capacity && r->nrows == 1 &&
+            r->columns[0][0] == value);
+        for (uint32_t i = 0; i < capacity; i++) {
+            col_delta_timestamp_t *ts = &r->timestamps[i];
+            CHECK(!ts->iteration && !ts->stratum && !ts->worker &&
+                !ts->_reserved && !ts->multiplicity);
+        }
+        CHECK(!governed ||
+            (reserved() == original + bytes && r->ledger_ts_bytes == bytes
+            && atomic_load_explicit(&ledger.current_bytes,
+            memory_order_relaxed) == initial_ledger + bytes));
+        CHECK(!col_rel_destroy_checked(r));
+        CHECK(!governed ||
+            (!reserved() && !atomic_load_explicit(&ledger.current_bytes,
+            memory_order_relaxed)));
+        release(c);
+        if (watched) wl_columnar_memory_governor_ref_release(watched);
+        watched = NULL;
+    }
+}
+
 int
 main(void)
 {
+    unary_candidate_timestamps();
     wl_columnar_relation_test_work_checkpoint = checkpoint;
     wl_columnar_memory_governor_test_work_checkpoint = checkpoint;
     wl_columnar_relation_test_constructor_retired = physically_retired;

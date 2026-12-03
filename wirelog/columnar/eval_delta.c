@@ -1315,7 +1315,8 @@ wl_columnar_eval_delta_build_value_cmp(int64_t left, int64_t right)
 }
 
 static bool
-wl_columnar_eval_delta_build_schema(const col_rel_t *r)
+wl_columnar_eval_delta_build_schema(const wl_col_session_t *sess,
+    const col_rel_t *r)
 {
     return r && r->storage_owner == r && r->relation_identity
            && r->relation_identity != UINT64_MAX
@@ -1324,7 +1325,9 @@ wl_columnar_eval_delta_build_schema(const col_rel_t *r)
            && r->storage_owner_generation == r->storage_generation
            && r->nrows <= r->capacity
            && (!r->nrows || !r->ncols || r->columns)
-           && !r->timestamps && r->compound_kind == WIRELOG_COMPOUND_KIND_NONE
+           && (!r->timestamps ||
+           wl_columnar_session_recursive_observer_head(sess, r))
+           && r->compound_kind == WIRELOG_COMPOUND_KIND_NONE
            && !r->compound_count && !r->compound_arity_map
            && !r->compound_arity_len && !r->inline_physical_offset;
 }
@@ -1582,7 +1585,7 @@ wl_columnar_eval_delta_build_action(wl_col_session_t *sess,
         if ((!b->kind && !r && !virtual_head)
             || (!b->kind && r && b->allow_missing_head
             && wl_columnar_eval_delta_build_is_missing_head(b))
-            || (r && !wl_columnar_eval_delta_build_schema(r)))
+            || (r && !wl_columnar_eval_delta_build_schema(sess, r)))
             return ENOTSUP;
         if (r && b->schema_column < r->ncols) {
             uint32_t c = b->schema_column++;
@@ -1773,11 +1776,11 @@ wl_columnar_eval_delta_build_action(wl_col_session_t *sess,
         if ((!b->sources[0] && !(b->allow_missing_head
             && wl_columnar_eval_delta_build_is_missing_head(b)))
             || (b->sources[0]
-            && !wl_columnar_eval_delta_build_schema(b->sources[0]))
+            && !wl_columnar_eval_delta_build_schema(sess, b->sources[0]))
             || (b->sources[1]
-            && !wl_columnar_eval_delta_build_schema(b->sources[1]))
+            && !wl_columnar_eval_delta_build_schema(sess, b->sources[1]))
             || (b->sources[2]
-            && !wl_columnar_eval_delta_build_schema(b->sources[2])))
+            && !wl_columnar_eval_delta_build_schema(sess, b->sources[2])))
             return ENOTSUP;
         e = &o->entries[o->count];
         e->name = malloc(b->length + 1);
@@ -1818,7 +1821,7 @@ wl_columnar_eval_delta_build_action(wl_col_session_t *sess,
         if (!e || b->kind >= 3 || !b->sources[b->kind])
             return EINVAL;
         col_rel_t *r = b->sources[b->kind];
-        if (!wl_columnar_eval_delta_build_schema(r))
+        if (!wl_columnar_eval_delta_build_schema(sess, r))
             return ENOTSUP;
         /* COPY owns the actual source reader, including for an empty head.
          * This provenance excludes schemaful nullary and all row history. */
@@ -2699,7 +2702,7 @@ wl_columnar_eval_delta_observer_prepare_advance_action(wl_col_session_t *sess,
         if (stream_rc)
             return stream_rc;
         col_rel_t *rel = o->stream_relation;
-        if (!wl_columnar_eval_delta_build_schema(rel)
+        if (!wl_columnar_eval_delta_build_schema(sess, rel)
             || rel->ncols != 1
             || (rel->column_types && rel->column_types[0] != WIRELOG_TYPE_INT64)
             || rel->sorted_nrows != rel->nrows
@@ -2820,7 +2823,7 @@ wl_columnar_eval_delta_observer_prepare_advance_action(wl_col_session_t *sess,
                 if (rc) return rc;
                 p->reader_held = true;
             } else if (!p->preflight_captured) {
-                if (!wl_columnar_eval_delta_build_schema(p->relation))
+                if (!wl_columnar_eval_delta_build_schema(sess, p->relation))
                     return ENOTSUP;
                 if (p->relation->ncols != e->ncols) {
                     /* An empty bare baseline owns no cells whose stride
