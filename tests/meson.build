@@ -8399,6 +8399,8 @@ evaluation_recursive_string_exe = executable('test_evaluation_recursive_string',
   c_args: ['-DWL_SESSION_TEST_HOOKS=1'],
   dependencies: [nanoarrow_dep, threads_dep, xxhash_dep, mbedtls_dep, math_dep],
   link_with: [testlib_prod])
+test('evaluation_recursive_string_trim', evaluation_recursive_string_exe,
+  args: ['trim'], suite: ['unit', 'tsan'], timeout: 120)
 test('evaluation_recursive_string_rows', evaluation_recursive_string_exe,
   args: ['rows'], suite: ['unit', 'tsan'], timeout: 120)
 foreach heads : [1, 2]

@@ -256,6 +256,42 @@ run_rows(void)
         "STRING projection rows, typed empty heads, mutations and signed events passed");
 }
 
+static const char trim_program[] =
+    ".decl input(x:string)\n.decl out(x:string)\n"
+    "input(\" a \").\ninput(\"a\").\n"
+    "out(trim(x)):-input(x).\nout(x):-out(x).\n";
+
+static void
+run_trim_rows(void)
+{
+    for (unsigned observed = 0; observed <= 1; observed++) {
+        fixture_t f;
+        fixture_init_text(&f, trim_program, 1, observed != 0, 1);
+        int64_t normalized = wl_intern_get(f.plan->intern, "a");
+        int64_t padded = wl_intern_get(f.plan->intern, " a ");
+        CHECK(normalized >= 0 && padded >= 0 && normalized != padded);
+        CHECK(!wl_session_step(f.reference));
+        col_rel_t *raw = session_find_rel((wl_col_session_t *)f.reference,
+                "out");
+        CHECK(raw && raw->nrows == 1 && raw->columns[0][0] == normalized);
+        CHECK(!step(&f));
+        check_rows(&f, &normalized, 1);
+        check_events(&f, normalized, 1);
+        f.actual.count = f.expected.count = 0;
+        CHECK(!wl_session_remove(f.session, "input", &normalized, 1, 1)
+            && !wl_session_remove(f.reference, "input", &normalized, 1, 1));
+        CHECK(!step(&f) && !wl_session_step(f.reference));
+        check_rows(&f, &normalized, 1);
+        CHECK(!f.actual.count);
+        CHECK(!wl_session_remove(f.session, "input", &padded, 1, 1)
+            && !wl_session_remove(f.reference, "input", &padded, 1, 1));
+        CHECK(!step(&f) && !wl_session_step(f.reference));
+        check_rows(&f, NULL, 0);
+        check_events(&f, normalized, -1);
+        fixture_close(&f);
+    }
+}
+
 typedef struct {
     fixture_t *fixture;
     unsigned kind, outcome, target_round;
@@ -482,7 +518,9 @@ run_refusals(void)
         "input(\"z\",1).\nout(x,y):-input(x,y).\nout(x,y):-out(x,y).\n",
         ".decl input(x:string)\ninput(\"z\").\nout(x):-input(x).\nout(x):-out(x).\n",
         ".decl input(x:string)\n.decl out(x:string)\ninput(\"z\").\n"
-        "out(trim(x)):-input(x).\nout(x):-out(x).\n",
+        "out(x):-input(x).\nout(trim(x)):-out(x).\n",
+        ".decl input(x:string)\n.decl out(x:string)\ninput(\"z\").\n"
+        "out(to_upper(x)):-input(x).\nout(x):-out(x).\n",
         ".decl input(x:string,y:string)\n.decl out(x:string)\ninput(\"z\",\"a\").\n"
         "out(x):-input(x,y).\nout(y):-out(x),input(x,y).\n",
         ".decl input(x:string)\n.decl out(x:string)\ninput(\"z\").\nout(\"seed\").\n"
@@ -3574,6 +3612,9 @@ main(int argc, char **argv)
     }
     if (argc == 2 && !strcmp(argv[1], "failures")) {
         run_failures(); return 0;
+    }
+    if (argc == 2 && !strcmp(argv[1], "trim")) {
+        run_trim_rows(); return 0;
     }
     if (argc == 2 && !strcmp(argv[1], "rows")) {
         run_rows(); return 0;
