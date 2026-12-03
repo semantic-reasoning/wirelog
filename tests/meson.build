@@ -8293,12 +8293,18 @@ recursive_scalar_carriers_exe = executable('test_evaluation_recursive_scalar_car
   dependencies: [nanoarrow_dep, threads_dep, xxhash_dep, mbedtls_dep, math_dep],
   link_with: [testlib_prod])
 # The alternate compiler emits all rotated copies into one serial operator list.
-recursive_scalar_flat_exe = executable('test_evaluation_recursive_scalar_flat',
-  files('test_evaluation_recursive_scalar_carriers.c', '../wirelog/exec_plan_gen.c'),
+# Keep the alternate planner's sanitizer registration out of the full-LTO unit.
+flat_planner = static_library('testlib_flat_planner', '../wirelog/exec_plan_gen.c',
   include_directories: [wirelog_inc, wirelog_src_inc],
   c_args: testlib_prod_c_args + ['-DENABLE_K_FUSION=0'],
+  override_options: ['b_lto=false'],
+  dependencies: [nanoarrow_dep, threads_dep, xxhash_dep, mbedtls_dep, math_dep])
+recursive_scalar_flat_exe = executable('test_evaluation_recursive_scalar_flat',
+  files('test_evaluation_recursive_scalar_carriers.c'),
+  include_directories: [wirelog_inc, wirelog_src_inc],
+  c_args: testlib_prod_c_args + ['-DWL_TEST_FLAT_SCALAR_PLANNER=1'],
   dependencies: [nanoarrow_dep, threads_dep, xxhash_dep, mbedtls_dep, math_dep],
-  link_with: [testlib_prod])
+  link_with: [flat_planner, testlib_prod])
 test('evaluation_recursive_scalar_flat', recursive_scalar_flat_exe,
   args: ['nonlinear'], suite: ['unit', 'tsan'], timeout: 120)
 test('evaluation_recursive_scalar_flat_group', recursive_scalar_flat_exe,
