@@ -980,8 +980,6 @@ run_refusals(void)
         ".decl input(x:string,y:int64)\n.decl out(x:string,y:int64)\n"
         "input(\"z\",1).\nout(x,y):-input(x,y).\nout(x,y):-out(x,y).\n",
         ".decl input(x:string)\ninput(\"z\").\nout(x):-input(x).\nout(x):-out(x).\n",
-        ".decl input(x:string)\n.decl out(x:string)\ninput(\"z\").\n"
-        "out(trim(x)):-input(x).\nout(trim(x)):-out(x).\n",
         ".decl input(x:string)\n.decl a(x:string)\n.decl b(x:string)\n"
         "input(\"z\").\na(x):-input(x).\na(trim(x)):-b(x).\nb(x):-a(x).\n",
         ".decl input(x:string,y:string)\n.decl out(x:string)\ninput(\"z\",\"a\").\n"
@@ -1015,6 +1013,29 @@ run_refusals(void)
         CHECK(*last != saved);
         assert_refused(&f, false);
         *last = saved;
+        fixture_close(&f);
+    }
+    /* Qualify both arms and both tapes independently. */
+    for (unsigned which = 0; which < 8; which++) {
+        fixture_t f;
+        fixture_init_text(&f, ".decl input(x:string)\n.decl out(x:string)\n"
+            "input(\"z\").\nout(trim(x)):-input(x), x != \"a\".\n"
+            "out(trim(x)):-out(x), x != \"b\".\n", 1, true, 1);
+        const wl_plan_stratum_t *st = &f.plan->strata[0];
+        wl_plan_op_t *ops = (wl_plan_op_t *)((which & 1) ? st->bodies[0].ops :
+            st->relations[0].ops);
+        uint32_t arm = which & 2 ? 3 : 0;
+        CHECK(st->bodies[0].op_count == 8 && ops[arm].op == WL_PLAN_OP_VARIABLE
+            && ops[arm].delta_mode == WL_DELTA_AUTO &&
+            ops[arm + 2].op == WL_PLAN_OP_MAP
+            && ops[arm + 2].map_exprs[0].size == 8);
+        uint8_t *opcode = &ops[arm + 2].map_exprs[0].data[7];
+        CHECK(*opcode == WL_PLAN_EXPR_STR_FN_TRIM);
+        if (which & 4) *opcode = WL_PLAN_EXPR_STR_FN_TO_UPPER;
+        else ops[arm].delta_mode = WL_DELTA_FORCE_FULL;
+        assert_refused(&f, false);
+        ops[arm].delta_mode = WL_DELTA_AUTO;
+        *opcode = WL_PLAN_EXPR_STR_FN_TRIM;
         fixture_close(&f);
     }
     for (unsigned variant = 0; variant < 4; variant++) {
