@@ -4021,3 +4021,19 @@ scan in an INT64 recursive MAP. Both cancellation and exhausted work leave
 the same previously published empty head, snapshot and event stream. Retry
 publishes length seven once. A computed callback MAP after decimal conversion
 also verifies the callback invocation count on the admitted EDB rows.
+
+## Mixed input schema for a recursive INT64 head
+
+An EDB MAP can read any declared input column of the authenticated input,
+while the feedback MAP reads the unary INT64 head. The original and preserved
+projected indices must agree and fall within that occurrence's input width.
+The scalar decoder uses the EDB declaration when checking input references.
+The existing per-column session check independently validates the physical
+input relation before evaluation.
+
+The session tests cover STRING length in the second column of a mixed EDB,
+a FLOAT predicate and integer projection, and length from a unary STRING EDB.
+Both reference and controlled sessions start empty, accept two inputs,
+evaluate and re-evaluate the typed head, and remove the first input.
+With the observer enabled, the tests check each signed row value. The FLOAT
+predicate also exercises an input that produces no output.
