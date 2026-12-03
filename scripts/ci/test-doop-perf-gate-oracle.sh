@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Focused contract fixture for the DOOP W=8 gate's schema 2 oracle.
+# Focused contract fixture for the DOOP W=2 gate's schema 2 oracle.
 set -euo pipefail
 
 case "$(uname -s 2>/dev/null || printf unknown)" in
@@ -37,10 +37,11 @@ printf '%s\n' \
     '#!/usr/bin/env bash' \
     'set -euo pipefail' \
     'progress=' \
-    'while (($#)); do [[ "$1" == --repeat-progress ]] && progress=$2 && shift; shift; done' \
-    'for n in 1 2 3 4 5; do printf '\''repeat_start\tworkload=doop\trepetition=%s\trepeat=5\tworkers=8\n'\'' "$n" >> "$progress"; printf '\''repeat_complete\tworkload=doop\trepetition=%s\trepeat=5\tworkers=8\tstatus=OK\n'\'' "$n" >> "$progress"; done' \
-    'printf '\''DONE\tworkload=doop\trepeat=5\tworkers=8\tstatus=OK\n'\'' >> "$progress"' \
-    'printf '\''doop\tfixture\t35\t8\t5\t1\t1\t1\t1\t%s\t%s\tOK\n'\'' "${FAKE_TUPLES:?}" "${FAKE_ITERS:?}"' \
+    'workers=' \
+    'while (($#)); do case "$1" in --repeat-progress) progress=$2; shift ;; --workers) workers=$2; shift ;; esac; shift; done' \
+    'for n in 1 2 3 4 5; do printf '\''repeat_start\tworkload=doop\trepetition=%s\trepeat=5\tworkers=%s\n'\'' "$n" "$workers" >> "$progress"; printf '\''repeat_complete\tworkload=doop\trepetition=%s\trepeat=5\tworkers=%s\tstatus=OK\n'\'' "$n" "$workers" >> "$progress"; done' \
+    'printf '\''DONE\tworkload=doop\trepeat=5\tworkers=%s\tstatus=OK\n'\'' "$workers" >> "$progress"' \
+    'printf '\''doop\tfixture\t35\t%s\t5\t1\t1\t1\t1\t%s\t%s\tOK\n'\'' "${FAKE_RESULT_WORKERS:-$workers}" "${FAKE_TUPLES:?}" "${FAKE_ITERS:?}"' \
     > "$bench"
 chmod +x "$bench"
 printf 'performance\n' > "$governor"
@@ -97,7 +98,7 @@ expect_gate 'stale tuple and iteration sentinels are rejected' 1 \
     WIRELOG_PERF_REQUIRE=1 WL_DOOP_PERF_GATE_TARGET_MS=10 \
     FAKE_TUPLES=6276657 FAKE_ITERS=28
 expect_gate 'schema 2 tuple, iteration, and files manifest pass' 0 \
-    'doop_w8_gate OK: tuples=13828835 iterations=153' \
+    'doop_w2_gate OK: tuples=13828835 iterations=153 workers=2 repeat=5' \
     WIRELOG_PERF_REQUIRE=1 WL_DOOP_PERF_GATE_TARGET_MS=10 \
     FAKE_TUPLES=13828835 FAKE_ITERS=153
 printf 'schedutil\n' > "$governor"
@@ -109,6 +110,19 @@ expect_gate 'tagged runner still rejects median above target' 1 \
     'median 1 ms exceeds target 0 ms' \
     WIRELOG_PERF_REQUIRE=1 WIRELOG_DOOP_PERF_MODE=strict-tagged \
     WL_DOOP_PERF_GATE_TARGET_MS=0 FAKE_TUPLES=13828835 FAKE_ITERS=153
+expect_gate 'tagged runner without a target records advisory timing' 0 \
+    'target_ms=unconfigured timing=advisory mode=strict-tagged' \
+    WIRELOG_PERF_REQUIRE=1 WIRELOG_DOOP_PERF_MODE=strict-tagged \
+    FAKE_TUPLES=13828835 FAKE_ITERS=153
+expect_gate 'tagged runner without a target still enforces correctness' 1 \
+    'tuple count 6276657 != sentinel 13828835' \
+    WIRELOG_PERF_REQUIRE=1 WIRELOG_DOOP_PERF_MODE=strict-tagged \
+    FAKE_TUPLES=6276657 FAKE_ITERS=28
+expect_gate 'a result from another worker count is rejected' 1 \
+    'DOOP result reports workers=8 repeat=5, expected 2/5' \
+    WIRELOG_PERF_REQUIRE=1 WIRELOG_DOOP_PERF_MODE=strict-tagged \
+    WL_DOOP_PERF_GATE_TARGET_MS=10 FAKE_RESULT_WORKERS=8 \
+    FAKE_TUPLES=13828835 FAKE_ITERS=153
 expect_gate 'strict stable mode still requires performance governor' 1 \
     "cpufreq governor is 'schedutil'" \
     WIRELOG_PERF_REQUIRE=1 WIRELOG_DOOP_PERF_MODE=strict-stable \
@@ -119,10 +133,10 @@ expect_gate 'hosted required mode accepts correctness without a stable target' 0
     WIRELOG_PERF_REQUIRE=1 WIRELOG_DOOP_PERF_MODE=required-hosted \
     FAKE_TUPLES=13828835 FAKE_ITERS=153
 expect_gate 'missing target fails required mode' 1 \
-    'no calibrated 5-repetition W=8 target' \
+    'no calibrated 5-repetition W=2 target' \
     WIRELOG_PERF_REQUIRE=1 FAKE_TUPLES=13828835 FAKE_ITERS=153
 expect_gate 'missing target skips non-required mode' 77 \
-    'doop_w8_gate: SKIP: no calibrated 5-repetition W=8 target' \
+    'doop_w2_gate: SKIP: no calibrated 5-repetition W=2 target' \
     WIRELOG_PERF_REQUIRE=0 FAKE_TUPLES=13828835 FAKE_ITERS=153
 
 write_oracle ''

@@ -71,26 +71,32 @@ def validate(text: str, runner_text: str | None = None) -> None:
     assert "image inspect" in runner_text and "run --pull=never" in runner_text
     assert '--user "$(id -u):$(id -g)"' in runner_text
     assert "--cpuset-cpus" not in runner_text, \
-        "W=8 DOOP must retain the runner's full eligible CPU set"
+        "DOOP must retain the runner's full eligible CPU set"
     assert "bench/data/doop/download.sh" in runner_text
     assert "crdt_correctness_full cspa_correctness" in runner_text
     assert 'taskset -c "$affinity"' in runner_text, \
-        "DOOP must retain the full available affinity for W=8"
-    assert "doop_w8_gate" in runner_text and "--logbase doop-testlog" in runner_text, \
+        "DOOP must retain the full available affinity for W=2"
+    assert "doop_w2_gate" in runner_text and "--logbase doop-testlog" in runner_text, \
         "DOOP timing gate must remain registered and produce its isolated log"
     assert "check-doop-perf-gate-execution.sh" in runner_text
     assert runner_text.index("crdt_correctness_full cspa_correctness") \
         < runner_text.index('taskset -c "$affinity"')
     assert "set +e" in runner_text, \
-        "the W=8 DOOP gate must still run when correctness fails"
+        "the W=2 DOOP gate must still run when correctness fails"
     evidence = field(step(stable, "Capture DOOP execution evidence"), "run")
-    assert '"workers": 8' in evidence and '"repeat": 5' in evidence
+    assert '"workers": 2' in evidence and '"repeat": 5' in evidence
     assert '"governor": "%s"' in evidence, \
         "host evidence must retain the observed governor"
     assert '"mode": "strict-tagged"' in evidence, \
         "host evidence must report the governor-independent tagged mode"
-    assert '"timing": "enforced"' in evidence, \
-        "tagged mode must retain enforced timing evidence"
+    assert '"timing": "%s"' in evidence and "timing=" in evidence, \
+        "host evidence must report the timing status the gate printed"
+    assert '"target_ms": "%s"' in evidence and "target_ms=" in evidence, \
+        "host evidence must report the target the gate applied"
+    warn = step(stable, "Report an unconfigured DOOP timing target")
+    assert "vars.WL_DOOP_PERF_GATE_TARGET_MS == ''" in warn, \
+        "an unconfigured target must be visible on the run"
+    assert "::warning" in field(warn, "run")
     upload = field(step(stable, "Upload DOOP execution evidence"), "with")
     assert "perf-artifacts/doop" in upload
 
@@ -105,7 +111,7 @@ class PerfNightlyDoopWorkflowTests(unittest.TestCase):
 
     def test_doop_removal_fails(self):
         runner = RUNNER.read_text(encoding="utf-8").replace(
-            "doop_w8_gate", "", 1)
+            "doop_w2_gate", "", 1)
         with self.assertRaisesRegex(AssertionError, "timing gate"):
             validate(self.text, runner)
 

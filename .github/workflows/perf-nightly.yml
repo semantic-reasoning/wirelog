@@ -386,12 +386,16 @@ jobs:
           retention-days: 35
 
   # Authoritative DOOP execution for issue #1351. Correctness gates and DOOP
-  # timing run on the tagged perf runner. The calibrated
-  # threshold is enforced; the governor is captured as provenance only.
+  # timing run on the tagged perf runner at W=2; the runner does not support
+  # DOOP at W=8. A configured WL_DOOP_PERF_GATE_TARGET_MS is enforced; without
+  # one the timing is advisory. The governor is captured as provenance only.
   perf-stable:
     name: Perf wirelog-perf / correctness + DOOP
     if: github.repository == 'semantic-reasoning/wirelog' && github.ref == 'refs/heads/main' && !(github.event_name == 'workflow_dispatch' && inputs.strict_smoke)
     runs-on: [self-hosted, Linux, X64, perf]
+    # doop_w2_gate's Meson budget is ten hours; the default 360 minutes would
+    # cut a slow but correct run short.
+    timeout-minutes: 720
     concurrency:
       group: wirelog-perf-linux
       queue: max
@@ -406,6 +410,11 @@ jobs:
           taskset -pc $$
           nproc --all
           taskset -pc $$ | grep -Eq ':[[:space:]]*[0-9]'
+
+      - name: Report an unconfigured DOOP timing target
+        if: vars.WL_DOOP_PERF_GATE_TARGET_MS == ''
+        run: |
+          echo "::warning title=DOOP timing advisory::WL_DOOP_PERF_GATE_TARGET_MS is not set; doop_w2_gate checks correctness and records its W=2 median without a timing threshold."
 
       - name: Run correctness and DOOP gates in the local perf image
         env:
@@ -449,13 +458,20 @@ jobs:
               > perf-artifacts/doop/facts-manifest.sha256
           fi
           commit=$(git rev-parse HEAD)
+          # Report the timing status and target the gate printed, not the
+          # mode's intent: an unconfigured target leaves the timing advisory.
+          gate_line=$(grep -m1 'doop_w2_gate OK:' \
+            build-perf-error/meson-logs/doop-testlog.txt 2>/dev/null || true)
+          timing=$(sed -n 's/.* timing=\([a-z]*\).*/\1/p' <<<"$gate_line")
+          target_ms=$(sed -n 's/.* target_ms=\([^ ]*\).*/\1/p' <<<"$gate_line")
           affinity=$(taskset -pc $$ | sed 's/.*: //')
           governor=$(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor \
             2>/dev/null || echo unavailable)
-          printf '{\n  "commit": "%s",\n  "workflow": "%s",\n  "run_id": "%s",\n  "runner_os": "%s",\n  "runner_arch": "%s",\n  "runner_image": "%s",\n  "cpu_count": %s,\n  "affinity": "%s",\n  "governor": "%s",\n  "workers": 8,\n  "repeat": 5,\n  "mode": "strict-tagged",\n  "timing": "enforced"\n}\n' \
+          printf '{\n  "commit": "%s",\n  "workflow": "%s",\n  "run_id": "%s",\n  "runner_os": "%s",\n  "runner_arch": "%s",\n  "runner_image": "%s",\n  "cpu_count": %s,\n  "affinity": "%s",\n  "governor": "%s",\n  "workers": 2,\n  "repeat": 5,\n  "mode": "strict-tagged",\n  "timing": "%s",\n  "target_ms": "%s"\n}\n' \
             "$commit" "$GITHUB_WORKFLOW" "$GITHUB_RUN_ID" "$RUNNER_OS" \
             "$RUNNER_ARCH" "${ImageOS:-unknown}" "$(nproc --all)" \
-            "$affinity" "$governor" > perf-artifacts/doop/host.json
+            "$affinity" "$governor" "${timing:-not_run}" \
+            "${target_ms:-not_run}" > perf-artifacts/doop/host.json
           printf 'capture_completed=true\n' > perf-artifacts/doop/evidence-status.txt
 
       - name: Upload DOOP execution evidence

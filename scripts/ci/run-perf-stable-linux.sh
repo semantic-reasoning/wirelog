@@ -43,7 +43,7 @@ if [[ ${1:-} == --inside-image ]]; then
     taskset -c "$affinity" env WIRELOG_PERF_GATE=1 WIRELOG_PERF_REQUIRE=1 \
         WIRELOG_DOOP_PERF_MODE=strict-tagged \
         WL_DOOP_PERF_GATE_TARGET_MS="${WL_DOOP_PERF_GATE_TARGET_MS:-}" \
-        meson test -C build-perf-error doop_w8_gate --logbase doop-testlog \
+        meson test -C build-perf-error doop_w2_gate --logbase doop-testlog \
         --no-rebuild --print-errorlogs --num-processes 1 \
         > /artifacts/doop.stdout 2> /artifacts/doop.stderr
     doop_rc=$?
