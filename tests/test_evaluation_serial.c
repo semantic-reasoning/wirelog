@@ -6112,11 +6112,20 @@ test_controlled_recursive_transaction_refusals(void)
         col_rel_t *seed = session_find_rel((wl_col_session_t *)session, "seed");
         col_relation_snapshot_t before = wl_columnar_relation_snapshot(seed);
         int rc = observed_multi_step(session);
-        CHECK(rc == ENOTSUP || (shape == 3 && rc == EINVAL));
+        /* The unfiltered x+1 arm is legal and keeps producing new rows. */
+        if (shape == 2) CHECK(rc == WL_EVALUATION_CONTROL_WORK_LIMIT);
+        else CHECK(rc == ENOTSUP || (shape == 3 && rc == EINVAL));
         CHECK(!capture->count && wl_columnar_relation_snapshot_equal(before,
             wl_columnar_relation_snapshot(seed)));
         col_rel_t *a = session_find_rel((wl_col_session_t *)session, "a");
         CHECK(!a || (shape == 3 && !a->nrows));
+        if (shape == 2) {
+            CHECK(!wl_evaluation_control_reset(control));
+            CHECK(!wl_evaluation_control_configure(control, 0));
+            wl_columnar_session_test_iteration_limit = 2;
+            CHECK(observed_multi_step(session) == EOVERFLOW && !capture->count);
+            wl_columnar_session_test_iteration_limit = 0;
+        }
         wl_session_destroy(session); wl_evaluation_control_release(control);
         wl_plan_free(plan); wirelog_program_free(program); free(capture);
     }
