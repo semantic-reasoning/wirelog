@@ -8332,6 +8332,12 @@ test('evaluation_recursive_scalar_fusion_group', recursive_scalar_carriers_exe,
   args: ['fusion_group'], suite: ['unit', 'tsan'], timeout: 120)
 test('evaluation_recursive_scalar_flat_mixed', recursive_scalar_flat_exe,
   args: ['fusion_mixed'], suite: ['unit', 'tsan'], timeout: 120)
+test('evaluation_recursive_scalar_join_order', recursive_scalar_carriers_exe,
+  args: ['join-order'], suite: ['unit', 'tsan'], timeout: 120)
+test('evaluation_recursive_scalar_join_order_batch', recursive_scalar_carriers_exe,
+  args: ['join-order'], env: ['WIRELOG_JOIN_BATCH_BYTES=128'], suite: ['unit', 'tsan'], timeout: 120)
+test('evaluation_recursive_scalar_join_order_strict', recursive_scalar_carriers_exe,
+  args: ['join-order'], env: ['WIRELOG_JOIN_BATCH_BYTES=128', 'WIRELOG_JOIN_BATCH_STRICT=1'], suite: ['unit', 'tsan'], timeout: 120)
 test('evaluation_recursive_scalar_fusion_mixed', recursive_scalar_carriers_exe,
   args: ['fusion_mixed'], suite: ['unit', 'tsan'], timeout: 120)
 test('evaluation_recursive_scalar_fusion_mixed_batch', recursive_scalar_carriers_exe,

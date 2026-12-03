@@ -4412,3 +4412,9 @@ uses a callback in the recursive projection and the earlier-IDB fixture
 also compares identity iteration counts. Both compiler representations and
 the 128-byte JOIN setting compare against raw execution across inserts,
 removals and retry.
+
+The recursive JOIN order tests compare a unary left input and an interleaved
+right input with and without a right predicate. With 128-byte batches, the
+eligible JOIN and the filtered fallback invoke the MAP in their respective
+raw row orders. The tests compare the callback failure prefix, successful
+retry and the first strict-mode error across raw and controlled sessions.
