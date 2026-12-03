@@ -2664,8 +2664,9 @@ wl_columnar_eval_plan_composed_source_select(
         record->source_is_delta = true;
     }
     col_rel_t *append_delta = NULL;
-    int rc = wl_columnar_session_delta_source(record->session,
-            record->private_bindings, op, &append_delta);
+    bool empty_edb;
+    int rc = wl_columnar_session_select_delta_source(record->session,
+            record->private_bindings, op, full, &empty_edb, &append_delta);
     if (rc) {
         record->semantic_result = rc;
         record->phase = WL_COLUMNAR_EVAL_PLAN_NUMERIC_COMPOSE_RELEASE;
@@ -2673,10 +2674,10 @@ wl_columnar_eval_plan_composed_source_select(
     }
     const wl_columnar_eval_private_bindings_t *bindings =
         record->private_bindings;
-    if (bindings && bindings->dynamic_entries
-        && op == bindings->static_seed_variable
-        && full == bindings->dynamic_entries[0].public_relation
-        && (!delta || !delta->nrows)) {
+    if ((!delta || !delta->nrows) && ((bindings && bindings->dynamic_entries
+        && op == bindings->static_seed_variable &&
+        full == bindings->dynamic_entries[0].public_relation)
+        || empty_edb)) {
         /* Match raw $base_skip: FILTER and MAP still run on the empty
          * schema, without re-invoking a predicate on old EDB rows. */
         record->source_empty = true;

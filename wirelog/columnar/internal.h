@@ -4791,7 +4791,7 @@ col_rel_enable_timestamps(col_rel_t *rel);
 int
 col_rel_enable_timestamps_locked(col_rel_t *rel);
 /* Caller exclusively owns this unpublished candidate and its storage. */
-int wl_columnar_relation_stamp_unary_candidate_attempt_controlled(col_rel_t *r,
+int wl_columnar_relation_stamp_candidate_attempt_controlled(col_rel_t *r,
     wl_evaluation_control_t *control, uint64_t id);
 /* Promote arena-backed relation columns to private heap storage.  Admission
  * and copying are transactional; failure leaves the relation unchanged.
@@ -8861,10 +8861,12 @@ typedef struct wl_columnar_eval_private_bindings {
 
 } wl_columnar_eval_private_bindings_t;
 
-bool wl_columnar_session_recursive_capture_union(wl_col_session_t *,
-    const wl_columnar_eval_private_bindings_t *, const wl_plan_op_t *, bool);
+const wirelog_column_type_t *wl_columnar_session_recursive_capture_union(
+    wl_col_session_t *,
+    const wl_columnar_eval_private_bindings_t *, const wl_plan_op_t *, uint32_t,
+    bool);
 bool wl_columnar_session_recursive_observer_head(const wl_col_session_t *,
-    const col_rel_t *);
+    const col_rel_t *, uint32_t);
 bool wl_columnar_session_observed_bindings_authorized(
     const wl_col_session_t *, const wl_columnar_eval_private_bindings_t *);
 bool wl_columnar_session_observed_bindings_cleanup_authorized(
@@ -8876,6 +8878,9 @@ bool wl_columnar_eval_plan_scalar_selector_supported(const wl_plan_op_t *);
 /* Exact host-owned occurrence override for acyclic appends or qualified SCC
  * row frontiers. NULL means full evaluation; an empty delta remains a nonNULL
  * immutable source through child ACK and never a public full-source index key. */
+int wl_columnar_session_select_delta_source(wl_col_session_t *,
+    const wl_columnar_eval_private_bindings_t *, const wl_plan_op_t *,
+    const col_rel_t *, bool *, col_rel_t **);
 int wl_columnar_session_delta_source(wl_col_session_t *,
     const wl_columnar_eval_private_bindings_t *, const wl_plan_op_t *,
     col_rel_t **);

@@ -4498,7 +4498,7 @@ unary_candidate_timestamps(void)
             cancel_at = 183;
         }
         int rc =
-            wl_columnar_relation_stamp_unary_candidate_attempt_controlled(r, c,
+            wl_columnar_relation_stamp_candidate_attempt_controlled(r, c,
                 id);
         CHECK(rc ==
             (run == 0 ? 0 : run == 1 ? WL_EVALUATION_CONTROL_WORK_LIMIT :
@@ -4515,7 +4515,7 @@ unary_candidate_timestamps(void)
             retry(c, 0);
             id = wl_evaluation_control_active_attempt_id(c);
             CHECK(
-                !wl_columnar_relation_stamp_unary_candidate_attempt_controlled(
+                !wl_columnar_relation_stamp_candidate_attempt_controlled(
                     r, c, id));
             CHECK(!wl_evaluation_control_finish(c, &owner, 0, 0));
         }
