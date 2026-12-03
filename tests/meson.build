@@ -1960,7 +1960,7 @@ if host_machine.system() == 'linux' and sh.found()
        timeout: 120)
 endif
 
-# Issue #1161: the W=8 perf gate consumes the schema 2 downstream DOOP row
+# Issue #1161: the W=2 perf gate consumes the schema 2 downstream DOOP row
 # for tuple, iteration, and extracted-files manifest oracles.  This fixture
 # uses a fake 35-file dataset and benchmark, so it proves the contract without
 # downloading zxing or requiring a physical performance governor.
@@ -2814,7 +2814,7 @@ test('crdt_correctness_full', test_crdt_perf_gate_exe,
 
 # Issue #1351: keep the authoritative hosted DOOP evidence checker under test.
 # This deterministic fixture ensures that removing DOOP, allowing a SKIP, or
-# changing W=8/repeat=5 cannot silently restore a green required gate.
+# changing W=2/repeat=5 cannot silently restore a green required gate.
 if host_machine.system() == 'linux' and sh.found()
   test('check_doop_perf_gate_execution', sh,
        args: [meson.project_source_root() / 'scripts/ci/test-check-doop-perf-gate-execution.sh'],
@@ -2876,7 +2876,7 @@ test('cspa_correctness', test_cspa_correctness_exe,
        'WIRELOG_CSPA_DATA_DIR=' + meson.project_source_root() / 'bench/data/cspa',
      ])
 
-# DOOP W=8 perf gate (Issue #748).  The runner delegates execution to the
+# DOOP W=2 perf gate (Issue #748).  The runner delegates execution to the
 # already-built benchmark driver so its 35-file catalogue and rules remain a
 # single source of truth.  It is intentionally opt-in: the zxing fixture is
 # large and the gate is for a provisioned performance runner.
@@ -2892,10 +2892,12 @@ test('cspa_correctness', test_cspa_correctness_exe,
 # host, which is what keeps the Windows leg of perf-nightly.yml green when it
 # runs this suite with WIRELOG_PERF_GATE=1.
 if sh.found()
-  test('doop_w8_gate', sh,
+  # Five W=2 repetitions of the full zxing workload.  README records about
+  # 78 minutes for one W=1 run, so the budget allows ten hours.
+  test('doop_w2_gate', sh,
        args: [meson.project_source_root() / 'scripts/ci/run-doop-perf-gate.sh'],
        suite: 'perf',
-       timeout: 3600,
+       timeout: 36000,
        env: [
          'WIRELOG_DOOP_DATA_DIR=' + meson.project_source_root() / 'bench/data/doop',
          'WIRELOG_DOOP_BENCH_BIN=' + meson.project_build_root() / 'bench/bench_flowlog',

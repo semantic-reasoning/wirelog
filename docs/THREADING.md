@@ -1417,8 +1417,8 @@ above the floor and leaves room for the `ubuntu-24.04-arm` and
 that workflow is not exercised by PR CI.
 
 The ceiling is bounded above by the longest budget among tests that actually
-execute under TSan -- 1800 s for the stress soak tests; the 3600 s
-`doop_w8_gate` skips there. At 4 a single hung soak costs 7200 s, still
+execute under TSan -- 1800 s for the stress soak tests; the 36000 s
+`doop_w2_gate` skips there. At 4 a single hung soak costs 7200 s, still
 inside GitHub's 360-minute job limit, so a hang is always reported rather
 than truncated by the job cap. That bound is what keeps the multiplier from
 growing further.
