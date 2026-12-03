@@ -4326,3 +4326,14 @@ and three recursive heads, two-column peers, empty and populated deltas and
 an incompatible physical type. The matrix includes input changes, callback
 failure, full retry, and a failing first recursive stratum with another
 registered delta in a later recursive stratum.
+
+### Named input to nonlinear recursive copies
+
+`evaluation_recursive_scalar_named_fusion` installs a two-column `$d$a` on
+both the control-disabled and controlled sessions. The two recursive operands
+use the compiler's per-copy delta rotation. A cold evaluation reaches `(1,9)`
+from `(1,8)`, `(8,2)` and `(2,9)`. The 18 combinations compare STEP, SNAPSHOT
+with and without an observer, cold evaluation, insert/remove histories and
+callback failure followed by retry. They check the callback argument sequence,
+typed rows and stamps, the lifetime of the registered delta and the final
+memory reservation balance.
