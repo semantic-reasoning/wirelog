@@ -6830,6 +6830,8 @@ wl_columnar_session_plan_has_lftj(const wl_plan_t *plan)
     return false;
 }
 
+static bool wl_columnar_session_seed_shape_metadata(const wl_plan_t *plan);
+
 static int
 col_session_create_internal(const wl_plan_t *plan, uint32_t num_workers,
     const wl_session_options_t *options, wl_session_t **out)
@@ -7378,6 +7380,16 @@ col_session_create_internal(const wl_plan_t *plan, uint32_t num_workers,
     sess->base.source_c1_admission = options && options->evaluation_control
         && sess->num_workers == 1 && plan->stratum_count <= MAX_STRATA
         && (sess->join_batch_bytes || wl_columnar_session_plan_has_lftj(plan));
+    /* At immutable session setup, identify a unary seed tape that cannot
+     * request a JOIN batch. This hint only selects the general transaction.
+     * Its paid name matching and source leases still establish the binding. */
+    if (sess->base.source_c1_admission && sess->join_batch_bytes
+        && wl_columnar_session_seed_shape_metadata(plan)) {
+        const char *head = plan->strata[0].relations[0].name;
+        for (uint32_t i = 0; head && i < plan->edb_count; ++i)
+            if (plan->edb_relations[i] && !strcmp(head, plan->edb_relations[i]))
+                sess->join_batch_seed_candidate = true;
+    }
     for (uint32_t si = 0; si < plan->stratum_count && si < MAX_STRATA; si++) {
         sess->stratum_is_monotone[si] = plan->strata[si].is_monotone;
         if (plan->strata[si].is_recursive)
@@ -10582,6 +10594,9 @@ wl_columnar_session_preflight_general_first(void *payload)
 {
     wl_columnar_session_preflight_read_t *p = payload;
     const wl_plan_t *plan = p->plan;
+    if (p->session->join_batch_seed_candidate) {
+        p->done = p->shape = true; return 0;
+    }
     if (!p->session->delta_cb) {
         p->done = true; return 0;
     }
@@ -19526,8 +19541,8 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
         if (tx->si == plan->stratum_count) {
             if (tx->head_count >
                 UINT32_MAX - plan->edb_count) return EOVERFLOW;
-            if (!sess->base.source_c1_admission && !sess->join_batch_bytes
-                && tx->head_count == 1
+            if (((!sess->base.source_c1_admission && !sess->join_batch_bytes)
+                || sess->join_batch_seed_candidate) && tx->head_count == 1
                 && wl_columnar_session_seed_shape_metadata(plan)) {
                 tx->seed_route_started = true;
                 tx->phase = WL_SESSION_SEED_MATCH_PREPARE; return 0;

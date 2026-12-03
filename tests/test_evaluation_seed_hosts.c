@@ -379,7 +379,7 @@ static void positives(void) {
                 destroy(&f);
             }
 }
-static void stops_for(const char *source) {
+static void stops_for(const char *source, unsigned selected_phase) {
     /* Actual parent phases: before arena, failed Init, prepared actor,
      * real rule, after Take, closed actor, and reversible publication claims. */
     const unsigned phases[] = {64, 65, 66, 80,  83,  86,  88, 90,
@@ -388,7 +388,8 @@ static void stops_for(const char *source) {
         for (unsigned phase = 0; phase < sizeof(phases) / sizeof(*phases);
             ++phase)
             for (unsigned mode = 0; mode < 6; ++mode) {
-                if (mode >= 4 && phases[phase] > 66)
+                if ((selected_phase && phases[phase] != selected_phase)
+                    || (mode >= 4 && phases[phase] > 66))
                     continue;
                 fixture_t f = create(source, observed, true);
                 fixture_hook(&f, observed);
@@ -461,8 +462,8 @@ static void stops_for(const char *source) {
             }
 }
 static void stops(void) {
-    stops_for(numeric);
-    stops_for(declared_identity);
+    stops_for(numeric, 0);
+    stops_for(declared_identity, 0);
 }
 static void child_error(void) {
     const char *source =
@@ -974,6 +975,35 @@ static void snapshot_boundary(void) {
     snapshot_end(true);
     snapshot_end(false);
 }
+/* The public session reads its batch policy at creation, before facts load. */
+static void batch_seed(bool strict) {
+    for (unsigned seeded = 0; seeded <= 1; ++seeded) {
+        const char *source = seeded ? numeric :
+            ".decl other(x:int64)\n.decl input(x:int64)\n.decl out(y:int64)\n"
+            "input(1). other(7). out(strlen(to_string(x))):-input(x).";
+        fixture_t f = create(source, false, true);
+        fixture_hook(&f, false);
+        wl_col_session_t *sess = COL_SESSION(f.session);
+        CHECK(f.plan->edb_count == 2 && sess->base.source_c1_admission
+            && sess->join_batch_bytes == 128 &&
+            sess->join_batch_strict == strict
+            && sess->join_batch_seed_candidate == (seeded != 0));
+        CHECK(!wl_session_step(f.raw));
+        if (seeded) {
+            CHECK(!complete(&f));
+            equal(&f);
+            CHECK(!sess->join_batch_fallback_count
+                && !sess->controlled_materialized_batch_published_count);
+        }
+        destroy(&f);
+    }
+    positives();
+    /* Interrupt the seed arena reservation before the actor is allocated. */
+    stops_for(numeric, 83);
+    child_error();
+    committed_end();
+    snapshot_boundary();
+}
 static void unloaded(void) {
     const char *sources[] = {
         numeric, "input(1). out(7). out(strlen(to_string(x))):-input(x).",
@@ -1006,8 +1036,8 @@ static void unloaded(void) {
 }
 static void unloaded_stops(void) {
     load_facts = false;
-    stops_for(numeric);
-    stops_for(declared_identity);
+    stops_for(numeric, 0);
+    stops_for(declared_identity, 0);
     load_facts = true;
 }
 static void init_checkpoint(const wl_columnar_session_seed_t *actor,
@@ -2863,6 +2893,10 @@ int main(int argc, char **argv) {
                 public_frontier_selected(declared_identity, observed, 0, 1);
         unloaded_rows = 0;
         load_facts = true;
+    } else if (argc == 3 && !strcmp(argv[1], "batch-seed")) {
+        unsigned strict;
+        if (!selector_unsigned(argv[2], 1, &strict)) return 2;
+        batch_seed(strict != 0);
     } else if (argc == 2) {
         unsigned i = 0;
         while (i < sizeof(seed_families) / sizeof(*seed_families) &&

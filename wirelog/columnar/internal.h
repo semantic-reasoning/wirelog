@@ -3558,6 +3558,7 @@ typedef struct wl_col_session_t {
      * and last reason record every silent fallback for diagnostics. */
     uint64_t join_batch_bytes;
     bool join_batch_strict;
+    bool join_batch_seed_candidate;
     uint32_t join_batch_fallback_count;
     uint8_t join_batch_last_reason;
     /* Published, authorized controlled materializing fallback count. */
