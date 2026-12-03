@@ -3997,3 +3997,27 @@ They check the callback count, signed changes per value, sorted cells, Arrow
 schema, timestamp contents, iteration count and final governor ownership.
 Different valid original and lowered MAP bytes, and an effectful feedback MAP,
 are refused before the callback runs.
+
+## Recursive INT64 scalar expression audit
+
+The audited input occurrence validates each instruction with the bounded scalar
+decoder and reuses the interpreted MAP arity and result-type table. It checks
+column references against the supplied width and types before child evaluation.
+Callback execution, argument copies, checked errors, and optional library calls
+remain in the same FILTER and MAP evaluators as the ordinary session. The audit
+charges the existing byte region around each decoded instruction and performs
+no callback, library call, allocation, or intern mutation.
+
+The generated recursive fixtures cover integer hash/CRC, SHA-256, mixed HMAC,
+UUID4/UUID5, nested STRING transforms returning INT64 and an extension FILTER
+before a hash MAP. They evaluate an empty input, insert one row, check the
+typed head and signed event against raw execution, and remove the last input.
+When the provider is disabled, both implementations report the same MAP error,
+protect the unresolved insertion and reproduce the error on retry. The UUID4
+fixture checks the version bits independently in each session.
+
+A separate recovery case stops at offset three of the real string replacement
+scan in an INT64 recursive MAP. Both cancellation and exhausted work leave
+the same previously published empty head, snapshot and event stream. Retry
+publishes length seven once. A computed callback MAP after decimal conversion
+also verifies the callback invocation count on the admitted EDB rows.

@@ -8267,6 +8267,8 @@ recursive_filter_seed_exe = executable('test_evaluation_recursive_filter_seed',
   c_args: ['-DWL_SESSION_TEST_HOOKS=1'],
   dependencies: [nanoarrow_dep, threads_dep, xxhash_dep, mbedtls_dep, math_dep],
   link_with: [testlib_prod])
+test('evaluation_recursive_int64_scalar_domains', recursive_filter_seed_exe,
+  args: ['scalar-domains'], suite: ['unit', 'tsan'], timeout: 120)
 test('evaluation_recursive_int64_map', recursive_filter_seed_exe,
   args: ['map'], suite: ['unit', 'tsan'], timeout: 120)
 test('evaluation_recursive_filter_seed', recursive_filter_seed_exe,

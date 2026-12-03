@@ -19614,8 +19614,8 @@ wl_columnar_session_static_seed_audit(
                 tx->byte++; return 0;
             }
             if (tx->linear_int64_map) {
-                int rc = wl_columnar_expr_recursive_int64_attempt_controlled(x,
-                        seed,
+                int rc = wl_columnar_expr_recursive_scalar_attempt_controlled(x,
+                        NULL, 1, WIRELOG_TYPE_INT64, seed,
                         filter, control, id);
                 if (rc) return rc;
             }

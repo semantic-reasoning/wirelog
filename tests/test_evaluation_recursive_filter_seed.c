@@ -570,8 +570,157 @@ map_refusals(void)
     }
 }
 
+typedef struct {
+    int64_t value;
+    unsigned inserted, removed;
+} scalar_events_t;
+
+static void
+scalar_event(const char *name, const int64_t *row, uint32_t width, int diff,
+    void *opaque)
+{
+    scalar_events_t *events = opaque;
+    CHECK(!strcmp(name, "out") && row && width == 1);
+    if (diff == 1) {
+        CHECK(!events->inserted);
+        events->value = row[0];
+        events->inserted++;
+    } else {
+        CHECK(diff == -1 && events->inserted == 1 && events->value == row[0]);
+        events->removed++;
+    }
+}
+
+static void
+stop_replace_scan(wl_evaluation_control_t *control, unsigned phase,
+    uint64_t position, bool failed)
+{
+    if (phase != 172 || position != 3 || failed || visits++) return;
+    if (exhaust) CHECK(wl_evaluation_control_charge(control, UINT64_MAX) ==
+            WL_EVALUATION_CONTROL_WORK_LIMIT);
+    else wl_evaluation_control_request_cancel(control);
+}
+
+static void
+recursive_replace_stop(bool limit)
+{
+    const char *source = ".decl input(x:int64)\n.decl out(x:int64)\n"
+        "out(strlen(str_replace(to_string(x),\"3\",\"aa\"))):-input(x).\n"
+        "out(x):-out(x).";
+    context_t context = {0};
+    scalar_events_t events = {0};
+    open_session(&context, source, true, false);
+    wl_session_set_delta_cb(context.session, scalar_event, &events);
+    CHECK(!step(context.session));
+    wl_col_session_t *session = (wl_col_session_t *)context.session;
+    col_rel_t *before = session_find_rel(session, "out");
+    CHECK(before && !before->nrows);
+    col_relation_snapshot_t snapshot = wl_columnar_relation_snapshot(before);
+    int64_t value = 123456;
+    CHECK(!wl_session_insert(context.session, "input", &value, 1, 1));
+    CHECK(!wl_evaluation_control_configure(context.control,
+        UINT64_C(1000000000)));
+    visits = 0; exhaust = limit;
+    wl_columnar_expr_test_checkpoint = stop_replace_scan;
+    CHECK(step(context.session) == (limit ? WL_EVALUATION_CONTROL_WORK_LIMIT :
+        WL_EVALUATION_CONTROL_CANCELLED));
+    wl_columnar_expr_test_checkpoint = NULL;
+    CHECK(visits == 1 && !events.inserted && !events.removed &&
+        session_find_rel(session, "out") == before &&
+        wl_columnar_relation_snapshot_equal(snapshot,
+        wl_columnar_relation_snapshot(before)));
+    CHECK(!wl_evaluation_control_reset(context.control));
+    CHECK(!wl_evaluation_control_configure(context.control, 0));
+    CHECK(!step(context.session) && events.inserted == 1 && events.value == 7);
+    CHECK(!step(context.session) && !events.removed);
+    close_session(&context);
+}
+
+static void
+scalar_domains(void)
+{
+    static const struct {
+        const char *rule;
+        bool needs_crypto, random;
+        enum { NO_CALLBACK, FILTER_CALLBACK, MAP_CALLBACK } callback;
+    } programs[] = {
+        {"out(hash(x)):-input(x).", false, false, NO_CALLBACK},
+        {"out(crc32_ethernet(x)):-input(x).", false, false, NO_CALLBACK},
+        {"out(sha256(x)):-input(x).", true, false, NO_CALLBACK},
+        {"out(hmac_sha256(\"a\",x)):-input(x).", true, false, NO_CALLBACK},
+        {"out(uuid5(17,x)):-input(x).", true, false, NO_CALLBACK},
+        {"out(uuid4()):-input(x).", true, true, NO_CALLBACK},
+        {"out(strlen(str_replace(to_string(x),\"2\",\"bbb\"))):-input(x).",
+         false, false, NO_CALLBACK},
+        {"out(to_number(cat(\"1\",to_string(x)))):-input(x).", false, false,
+         NO_CALLBACK},
+        {"out(hash(x)):-input(x),@call(\"test.seed\",x).", false, false,
+         FILTER_CALLBACK},
+        {"out(@call(\"test.seed\",x)):-input(x),to_number(to_string(x))>0.",
+         false, false,
+         MAP_CALLBACK},
+    };
+    for (unsigned i = 0; i < sizeof(programs)/sizeof(programs[0]); ++i) {
+        char text[256];
+        snprintf(text, sizeof(text),
+            ".decl input(x:int64)\n.decl out(x:int64)\n%s\nout(x):-out(x).",
+            programs[i].rule);
+        int expected = 0;
+#ifndef WL_MBEDTLS_ENABLED
+        if (programs[i].needs_crypto) expected = ERANGE;
+#endif
+        scalar_events_t events[2] = {0};
+        for (unsigned controlled = 0; controlled < 2; ++controlled) {
+            scalar_events_t *seen = &events[controlled];
+            context_t context = {.map = programs[i].callback == MAP_CALLBACK};
+            open_session(&context, text, controlled != 0, false);
+            wl_session_set_delta_cb(context.session, scalar_event, seen);
+            CHECK(!step(context.session) && !seen->inserted);
+            const int64_t input = 2;
+            CHECK(!wl_session_insert(context.session, "input", &input, 1, 1));
+            CHECK(step(context.session) == expected);
+            CHECK(seen->inserted == (expected == 0));
+            if (!expected) {
+                col_rel_t *out =
+                    session_find_rel((wl_col_session_t *)context.session,
+                        "out");
+                CHECK(out && out->nrows == 1 && out->ncols == 1 &&
+                    out->column_types &&
+                    out->column_types[0] == WIRELOG_TYPE_INT64 &&
+                    out->columns[0][0] == seen->value);
+                if (programs[i].random) {
+                    uint8_t bytes[sizeof(seen->value)];
+                    memcpy(bytes, &seen->value, sizeof(bytes));
+                    CHECK((bytes[6] & 0xf0) == 0x40);
+                } else if (controlled) CHECK(seen->value == events[0].value);
+                CHECK(!step(context.session) && seen->inserted == 1 &&
+                    !seen->removed);
+            }
+            CHECK(context.calls ==
+                (unsigned)(programs[i].callback != NO_CALLBACK));
+            if (expected) {
+                int remove_rc = wl_session_remove(context.session, "input",
+                        &input, 1, 1);
+                CHECK(remove_rc == EBUSY);
+                CHECK(step(context.session) == expected && !seen->inserted &&
+                    !seen->removed);
+            } else {
+                CHECK(!wl_session_remove(context.session, "input", &input, 1,
+                    1));
+                CHECK(!step(context.session) &&
+                    seen->removed == seen->inserted);
+            }
+            close_session(&context);
+        }
+    }
+}
+
 int main(int argc, char **argv)
 {
+    if (argc == 2 && !strcmp(argv[1], "scalar-domains")) {
+        scalar_domains(); recursive_replace_stop(false);
+        recursive_replace_stop(true); return 0;
+    }
     if (argc == 2 && !strcmp(argv[1], "map")) {
         map_stamp_contention();
         map_refusals();
