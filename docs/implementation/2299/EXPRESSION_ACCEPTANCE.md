@@ -4388,3 +4388,19 @@ family. The inferred-source fixture reads the physical STRING both from a
 base VARIABLE and from a recursive JOIN's right operand. Each first rejects
 a FLOAT load in the second copy before publication and then retries with the
 compiler's original load.
+
+### Insertion drivers for composed and nonlinear JOINs
+
+On the first sub-pass of an observed insertion SNAPSHOT, the preserved rule
+body runs once for each occurrence that reads the changed relation. Each
+instance binds its own occurrence to the inserted suffix and the other reads
+to their full relations. An earlier stratum can supply the suffix as its newly
+derived rows. This preserves the ordering of duplicate reads and external
+calls. The ordinary recursive plan and its delta rotations resume on later
+sub-passes.
+
+`tdd_insert_manifest` compares the bounded count/emit cursor with the serial
+insertion manifest for repeated operands, several changed sources and an empty
+prefix. It checks cancellation, work exhaustion, insufficient capacity and
+retry. `evaluation_recursive_scalar_joined_arms` also exercises the same EDB
+twice in a joined recursive arm through public evaluation and mutation.
