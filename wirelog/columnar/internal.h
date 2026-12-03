@@ -10127,6 +10127,8 @@ int wl_columnar_session_native_cleanup_receipt_index(const wl_col_session_t *,
     const wl_columnar_eval_cleanup_receipt_key_t *, uint32_t *);
 int wl_columnar_session_filter_append_supported_attempt_controlled(
     const wl_plan_expr_buffer_t *, bool *, wl_evaluation_control_t *, uint64_t);
+int wl_columnar_expr_recursive_filter_attempt_controlled(const uint8_t *,
+    uint32_t, wl_evaluation_control_t *, uint64_t);
 int wl_columnar_expr_requires_scalar_attempt_controlled(const uint8_t *,
     uint32_t, bool *, wl_evaluation_control_t *, uint64_t);
 int wl_columnar_session_join_cleanup_register(wl_col_session_t *,
