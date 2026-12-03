@@ -6733,7 +6733,7 @@ wl_columnar_join_op_attempt_start_owned_initialize(const wl_plan_op_t *op,
         filtered_right) != COL_JOIN_BATCH_ELIGIBLE) {
         if (private_bindings) build_left =
                 private_bindings->regular_scalar_join;
-        else if (session->base.extension_snapshot) {
+        else {
             rc = wl_columnar_session_default_scalar_join_order(session, control,
                     id, &build_left);
             if (rc) goto done;

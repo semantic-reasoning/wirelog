@@ -17989,7 +17989,6 @@ wl_columnar_session_default_scalar_join_order(wl_col_session_t *sess,
     if (!step || !step->operation_active || step->operation_id != id ||
         control != sess->base.evaluation_control || step->general_observed ||
         step->recursive_route || step->successor_attempt ||
-        !sess->base.extension_snapshot ||
         !wl_columnar_session_nonrecursive_regular(sess, step))
         return 0;
     const wl_plan_relation_t *relation = NULL;
@@ -18572,7 +18571,7 @@ wl_columnar_session_observed_child(wl_col_session_t *sess,
         if (tx->generation == UINT64_MAX) return EOVERFLOW;
         if (!step->recursive_route &&
             ((!sess->base.source_c1_admission && !sess->join_batch_bytes) ||
-            (head->nonrecursive_join && sess->base.extension_snapshot))) {
+            head->nonrecursive_join)) {
             int classification = wl_columnar_session_head_scalar_classify(sess,
                     step, tx, head, tx->generation+1);
             if (classification) return classification;
