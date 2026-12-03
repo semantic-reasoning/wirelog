@@ -4498,3 +4498,11 @@ followed by retry. It includes an independent aggregate or pure recursive
 stratum. The 128-byte batch variant covers the same nonrecursive and
 aggregate cases. With the independent pure recursive stratum, even the
 identity control returns `ENOTSUP` on its first configured evaluation.
+
+The optimizer-generated SEMIJOIN prefilter reads its full right relation
+when it immediately precedes a JOIN with the same relation and single
+key pair, with no prefilter projection or right predicates. Only the
+following JOIN can drive that right-side insertion. The tests compare
+both input-side and right-side mutations and the full-evaluation fallback
+for ANTIJOIN. A different SEMIJOIN relation or key fails raw and controlled
+insertion-manifest qualification.

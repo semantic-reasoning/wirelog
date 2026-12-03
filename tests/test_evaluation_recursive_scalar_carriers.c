@@ -6,6 +6,7 @@
 #include "../wirelog/session_facts.h"
 #include "../wirelog/wirelog.h"
 #include "../wirelog/wirelog-extension.h"
+#include "../wirelog/wirelog-optimizer.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -753,6 +754,9 @@ nonrecursive_join_string_handles(bool filtered, bool observed)
 static void
 nonrecursive_insert_slices(unsigned family, bool observed)
 {
+    bool prefilter = family == 6;
+    bool negated = family == 7;
+    bool independent = family == 4 || family == 5;
     unsigned shape = family >= 4 ? 1 : family;
     const char *programs[] = {
         "a(@call(\"test.carrier\",x)):-input(x),x>0.",
@@ -765,12 +769,23 @@ nonrecursive_insert_slices(unsigned family, bool observed)
         ".decl input(x:int64)\n.decl edge(x:int64,y:int64)\n"
         ".decl extra(x:int64)\n.decl a(x:int64)\n%s"
         "input(1). input(2). edge(1,8). edge(2,9). edge(4,12). extra(10). %s %s",
-        (shape == 3 || family >= 4) ? ".decl b(x:int64)\n" : "",
+        prefilter ? ".decl link(y:int64,z:int64)\n" :
+        (shape == 3 || independent) ? ".decl b(x:int64)\n" : "",
+        prefilter ?
+        "link(8,8). link(9,9). link(12,12). a(@call(\"test.carrier\",z)):-input(x),edge(x,y),link(y,z)."
+        :
+        negated ? "a(@call(\"test.carrier\",x)):-input(x),!extra(x)." :
         programs[shape],
         family == 4?"b(count(x)):-extra(x).":family ==
         5?"b(x):-extra(x). b(x):-b(x).":"");
     wirelog_error_t error;
     wirelog_program_t *program = wirelog_parse_string(text, &error);
+    if (prefilter) {
+        wirelog_opt_config_t config = {0};
+        config.enable_semijoin = true; config.max_join_search_space = 1024;
+        CHECK(program && wirelog_optimize_with_config(program, &config,
+            &error));
+    }
     callback_t callback = {.identity = true};
     uint32_t arg = WIRELOG_EXTENSION_VALUE_INT64;
     wirelog_extension_registry_t *registry =
@@ -789,6 +804,16 @@ nonrecursive_insert_slices(unsigned family, bool observed)
     wl_plan_t *plan = NULL;
     CHECK(extensions && !wl_plan_from_program_with_snapshot(program, extensions,
         &plan));
+    if (prefilter || negated) {
+        const wl_plan_body_t *b = &plan->strata[0].bodies[0];
+        unsigned matches = 0;
+        for (uint32_t n = 0; n < b->op_count; n++) {
+            if (b->ops[n].op ==
+                (prefilter ? WL_PLAN_OP_SEMIJOIN :
+                WL_PLAN_OP_ANTIJOIN)) matches++;
+        }
+        CHECK(matches == 1);
+    }
     wl_evaluation_control_t *control = NULL;
     CHECK(!wl_evaluation_control_create(0, &control));
     result_t runs[2] = {0};
@@ -811,7 +836,12 @@ nonrecursive_insert_slices(unsigned family, bool observed)
                     1, 1));
             if (phase == 2)CHECK(!wl_session_insert(r->session, "edge", edge, 1,
                     2));
-            if (phase == 3)CHECK(!wl_session_insert(r->session, "extra",
+            if (phase == 3 && prefilter) {
+                int64_t link[] = {14, 14};
+                CHECK(!wl_session_insert(r->session, "link", link, 1, 2));
+            }
+            if (phase == 3 && !prefilter)CHECK(!wl_session_insert(r->session,
+                    "extra",
                     &unrelated, 1, 1));
             if (phase == 4)CHECK(!wl_session_insert(r->session, "input",
                     &matching, 1, 1));
@@ -839,10 +869,14 @@ nonrecursive_insert_slices(unsigned family, bool observed)
         CHECK(runs[0].snapshots == runs[1].snapshots &&
             !memcmp(runs[0].snapshot, runs[1].snapshot,
             sizeof(runs[0].snapshot)));
-        if (observed && shape == 1 && phase == 1)CHECK(!runs[0].calls);
+        if (observed && shape == 1 && phase == 1) {
+            if (negated) CHECK(runs[0].calls == 3);
+            else CHECK(!runs[0].calls);
+        }
+        if (observed && prefilter && phase == 3) CHECK(runs[0].calls == 1);
         if (observed && shape == 2 && phase == 2)CHECK(runs[0].calls == 2);
         compare_heads(runs, runs+1, "a", false);
-        if (shape == 3 || family >= 4)compare_heads(runs, runs+1, "b",
+        if (shape == 3 || independent)compare_heads(runs, runs+1, "b",
                 family == 5);
         CHECK(col_session_get_iteration_count(runs[0].session) ==
             col_session_get_iteration_count(runs[1].session));
@@ -1234,8 +1268,9 @@ int main(int argc, char **argv)
     if (argc == 2 && (!strcmp(argv[1],
         "nonrecursive-slices") || !strcmp(argv[1],
         "nonrecursive-slices-batch"))) {
-        unsigned count = !strcmp(argv[1], "nonrecursive-slices-batch") ? 5 : 6;
-        for (unsigned shape = 0; shape < count; shape++) {
+        bool batch = !strcmp(argv[1], "nonrecursive-slices-batch");
+        for (unsigned shape = 0; shape < 8; shape++) {
+            if (batch && shape == 5) continue;
             nonrecursive_insert_slices(shape, false);
             nonrecursive_insert_slices(shape, true);
         }
