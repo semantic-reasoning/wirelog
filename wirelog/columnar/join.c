@@ -6723,10 +6723,14 @@ wl_columnar_join_op_attempt_start_owned_initialize(const wl_plan_op_t *op,
     uint32_t *heads = NULL, *next = NULL;
     col_diff_arrangement_t *persistent = NULL;
     /* The regular serial one-key JOIN builds its unary side. The
-     * resulting physical probe order is visible to a downstream callback. */
+     * resulting physical probe order is visible to a downstream callback.
+     * A delta supplied in an insertion slot remains batch eligible. */
     bool build_left = keyed && private_bindings &&
-        private_bindings->regular_scalar_join
-        && op->key_count == 1 && left_meta.width == 1 && right_meta.width != 1;
+        private_bindings->regular_scalar_join &&
+        op->key_count == 1 && left_meta.width == 1 && right_meta.width != 1 &&
+        col_join_batch_eligibility(session, op->key_count,
+            used_delta && !private_bindings->snapshot_insert,
+            filtered_right) != COL_JOIN_BATCH_ELIGIBLE;
     const col_rel_t *build = build_left ? left : right;
     const col_rel_t *probe = build_left ? right : left;
     const uint32_t *build_keys = build_left ? left_keys : right_keys;

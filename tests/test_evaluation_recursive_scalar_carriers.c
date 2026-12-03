@@ -451,7 +451,8 @@ run(unsigned shape, unsigned computed, bool observed, bool snapshot,
                 CHECK(!wl_evaluation_control_reset(control) &&
                     !wl_evaluation_control_configure(control, 0));
             }
-            if (warm_error && phase == 2) {
+            if ((warm_error && phase == 2) || (nonlinear == 10 &&
+                computed == 2 && observed && snapshot && phase == 3)) {
                 wl_col_session_t *session = (wl_col_session_t *)r->session;
                 col_rel_t *old = session_find_rel(session, "a");
                 col_relation_snapshot_t saved =
@@ -543,6 +544,84 @@ mismatched_join(bool original, bool key)
     join->left_keys = saved; expr->data[expr->size-1] = WL_PLAN_EXPR_ARITH_ADD;
     wl_evaluation_control_release(control); wl_plan_free(plan);
     wirelog_program_free(program);
+}
+
+/* A filtered right side excludes the raw batched producer. Distinct probe
+ * and build orders distinguish that fallback from the eligible keyed JOIN. */
+static void
+fusion_join_order(bool filtered)
+{
+    const char *operand = filtered ? "edge(x,y,\"keep\")" : "edge(x,y,t)";
+    char source[400];
+    snprintf(source, sizeof(source),
+        ".decl input(x:int64)\n.decl a(x:int64)\n"
+        ".decl edge(x:int64,y:int64,t:string)\ninput(1). input(2). "
+        "edge(2,11,\"keep\"). edge(1,21,\"keep\"). "
+        "edge(2,12,\"keep\"). edge(1,22,\"keep\"). "
+        "a(@call(\"test.carrier\",y)):-input(x),%s. a(x):-a(x),a(x).", operand);
+    wirelog_error_t error;
+    wirelog_program_t *program = wirelog_parse_string(source, &error);
+    callback_t callback = {.identity = true};
+    uint32_t arg = WIRELOG_EXTENSION_VALUE_INT64;
+    wirelog_extension_registry_t *registry =
+        wirelog_extension_registry_create();
+    wirelog_extension_descriptor_t desc = {
+        .abi_version = WIRELOG_EXTENSION_ABI_VERSION, .size = sizeof(desc),
+        .name = "test.carrier", .arity = 1, .argument_types = &arg,
+        .result_type = arg, .invoke = increment, .destroy = destroyed,
+        .user_data = &callback
+    };
+    CHECK(program && registry && !wirelog_extension_register(registry, &desc));
+    wirelog_extension_snapshot_t *extensions =
+        wirelog_extension_snapshot_acquire(registry);
+    wl_plan_t *plan = NULL;
+    CHECK(extensions && !wl_plan_from_program_with_snapshot(program, extensions,
+        &plan));
+    wl_evaluation_control_t *control = NULL;
+    CHECK(!wl_evaluation_control_create(0, &control));
+    result_t runs[2] = {0};
+    for (unsigned side = 0; side < 2; side++) {
+        wl_session_options_t options; wl_session_options_init(&options);
+        options.evaluation_control = side ? control : NULL;
+        result_t *run = &runs[side]; callback.running = run;
+        CHECK(!wl_session_create_with_snapshot_options(wl_backend_columnar(),
+            plan, 1,
+            extensions, &options,
+            &run->session) && !wl_session_load_facts(run->session, program));
+        wl_session_set_delta_cb(run->session, observe, run);
+        const wl_col_session_t *col = COL_SESSION(run->session);
+        if (col->join_batch_bytes && col->join_batch_strict) {
+            CHECK(evaluate(run->session) == ENOTSUP && !run->calls &&
+                !run->count);
+            CHECK(evaluate(run->session) == ENOTSUP && !run->calls &&
+                !run->count);
+        } else {
+            const int64_t probe[] = {11, 21, 12, 22},
+                hashed[] = {22, 21, 12, 11};
+            const int64_t *first = filtered ||
+                !col->join_batch_bytes ? probe : hashed;
+            callback.fail = true; callback.fail_at = 3;
+            CHECK(evaluate(run->session) == WL_COLUMNAR_EXPR_CALLBACK_FAILURE &&
+                run->calls == 3 && !run->count &&
+                !memcmp(run->arguments, first, 3 * sizeof(*first)));
+            callback.fail = false; run->calls = 0;
+            CHECK(!evaluate(run->session) && run->calls == 16 &&
+                run->count == 4);
+            for (unsigned i = 0; i < run->calls; i++) {
+                bool regular = i < 8 && (filtered || !col->join_batch_bytes);
+                CHECK(run->arguments[i] == (regular ? probe : hashed)[i % 4]);
+            }
+        }
+    }
+    CHECK(!wirelog_extension_unregister(registry, "test.carrier"));
+    if (runs[0].count) compare_heads(runs, runs+1, "a", true);
+    for (unsigned side = 0; side < 2; side++)
+        CHECK(!wl_session_try_destroy(&runs[side].session));
+    wl_evaluation_control_release(control); wl_plan_free(plan);
+    wirelog_program_free(program);
+    wirelog_extension_snapshot_release(extensions);
+    CHECK(!wirelog_extension_registry_destroy(registry) &&
+        callback.destroyed == 1);
 }
 
 static void
@@ -883,6 +962,10 @@ fusion_implicit_lanes(bool invalid)
 
 int main(int argc, char **argv)
 {
+    if (argc == 2 && !strcmp(argv[1], "join-order")) {
+        fusion_join_order(false); fusion_join_order(true);
+        return 0;
+    }
     if (argc == 2 && !strcmp(argv[1], "named-fusion")) {
         for (unsigned mode = 0; mode < 3; mode++)
             for (unsigned history = 0; history < 3; history++)

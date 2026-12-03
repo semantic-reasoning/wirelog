@@ -18550,7 +18550,6 @@ wl_columnar_session_observed_child(wl_col_session_t *sess,
             ? &head->plan.ops[head->static_seed_slot - 1] : NULL;
         tx->bindings.snapshot_insert = tx->recursive_snapshot_insert;
         tx->bindings.regular_scalar_join = tx->scalar_round &&
-            !sess->join_batch_bytes &&
             (!tx->round || tx->recursive_snapshot_insert ||
             !sess->diff_enabled);
         if (tx->recursive_scalar_maps) {
