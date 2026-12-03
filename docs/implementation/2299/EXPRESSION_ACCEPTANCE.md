@@ -4488,7 +4488,8 @@ For nonrecursive evaluating SNAPSHOTs with a registered delta observer,
 the insertion path visits only strata reached by the changed EDB. A rule
 reads the inserted suffix once for each matching VARIABLE or JOIN operand,
 including a delta produced by an earlier stratum. The snapshot callback
-receives the final rows and the delta observer receives no signed events.
+receives the final rows. The controlled nonrecursive SNAPSHOT also sends
+its observer the committed signed changes, including removals.
 An affected aggregate takes the existing full-evaluation path.
 
 `evaluation_nonrecursive_insert_slices` compares the raw and controlled
