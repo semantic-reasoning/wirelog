@@ -10,7 +10,7 @@
  * that the general private-head transaction serves delivers observer events
  * (#2295) while the uncontrolled one fires none, so events are compared on
  * the STEP only. Each head of head_input_programs[] has both inline facts
- * and a rule; head_input() checks the qualified STEP and refusal boundaries. */
+ * and a rule; head_input() checks both STEP and evaluating SNAPSHOT. */
 #include "../wirelog/columnar/internal.h"
 #include "../wirelog/exec_plan_gen.h"
 #include "../wirelog/session.h"
@@ -380,12 +380,10 @@ head_input(unsigned which, bool snapshot, bool observed, bool loaded)
         wl_session_set_delta_cb(f.s, on_delta, &ev);
         wl_session_set_delta_cb(f.raw, on_delta, &raw_ev);
     }
-    bool supported = !snapshot;
-    int refusal = EINVAL;
     col_rel_t *old = session_find_rel(COL_SESSION(f.s), "out");
     col_relation_snapshot_t old_image = wl_columnar_relation_snapshot(old);
     col_rel_t *shadow = wl_columnar_session_seed_rows(COL_SESSION(f.s), "out");
-    if (supported && loaded && (which == 0 || (which == 1 && observed))) {
+    if (!snapshot && loaded && (which == 0 || (which == 1 && observed))) {
         CHECK(shadow && shadow->nrows == 1 && !shadow->base_nrows);
         cutoff_control = f.control;
         cutoff_session = f.s;
@@ -409,22 +407,12 @@ head_input(unsigned which, bool snapshot, bool observed, bool loaded)
         if (round == 1) {
             const int64_t row[] = {3};
             CHECK(!wl_session_insert(f.raw, "a", row, 1, 1));
-            if (supported)
-                CHECK(!wl_session_insert(f.s, "a", row, 1, 1));
+            CHECK(!wl_session_insert(f.s, "a", row, 1, 1));
         }
         ev.count = raw_ev.count = 0;
         capture_t img = {.head = "out"};
-        if (supported || !round) {
-            int rc = snapshot ? wl_session_snapshot(f.s, on_tuple, &img)
-                : step(f.s);
-            CHECK(rc == (supported ? 0 : refusal) && !img.count);
-            if (!supported) {
-                CHECK(!ev.count);
-                CHECK(session_find_rel(COL_SESSION(f.s), "out") == old);
-                CHECK(wl_columnar_relation_snapshot_equal(old_image,
-                    wl_columnar_relation_snapshot(old)));
-            }
-        }
+        CHECK(!(snapshot ? wl_session_snapshot(f.s, on_tuple, &img)
+            : step(f.s)));
         capture_t raw_img = {.head = "out"};
         CHECK(!(snapshot ? wl_session_snapshot(f.raw, on_tuple, &raw_img)
             : step(f.raw)));
@@ -435,32 +423,31 @@ head_input(unsigned which, bool snapshot, bool observed, bool loaded)
             if (loaded || rows[r] == 3)
                 on_delta("out", &rows[r], 1, 1, &expect);
         equal_capture(&got, &expect, "uncontrolled head");
-        if (supported) {
-            capture_t actual;
-            image(f.s, "out", &actual);
-            equal_capture(&actual, &expect, "controlled head");
-            col_rel_t *a = session_find_rel(COL_SESSION(f.s), "out");
-            col_rel_t *b = session_find_rel(COL_SESSION(f.raw), "out");
-            CHECK(a->ncols == b->ncols && a->schema_ok == b->schema_ok
-                && a->declared_ncols == b->declared_ncols);
-            CHECK(shadow == wl_columnar_session_seed_rows(COL_SESSION(f.s),
-                "out") && (!shadow || shadow->base_nrows == shadow->nrows));
-            capture_t events = {.head = "out"};
-            if (observed) {
-                if (!round && loaded)
-                    for (unsigned r = 0; r < 3; r++)
-                        on_delta("out", &first[r], 1, 1, &events);
-                else if (round == 1) {
-                    const int64_t row[] = {3};
-                    on_delta("out", row, 1, 1, &events);
-                }
+        if (snapshot) equal_capture(&img, &raw_img, "snapshot image");
+        capture_t actual;
+        image(f.s, "out", &actual);
+        equal_capture(&actual, &expect, "controlled head");
+        col_rel_t *a = session_find_rel(COL_SESSION(f.s), "out");
+        col_rel_t *b = session_find_rel(COL_SESSION(f.raw), "out");
+        CHECK(a->ncols == b->ncols && a->schema_ok == b->schema_ok
+            && a->declared_ncols == b->declared_ncols);
+        CHECK(shadow == wl_columnar_session_seed_rows(COL_SESSION(f.s),
+            "out") && (!shadow || shadow->base_nrows == shadow->nrows));
+        capture_t events = {.head = "out"};
+        if (observed) {
+            if (!round && loaded)
+                for (unsigned r = 0; r < 3; r++)
+                    on_delta("out", &first[r], 1, 1, &events);
+            else if (round == 1) {
+                const int64_t row[] = {3};
+                on_delta("out", row, 1, 1, &events);
             }
-            equal_capture(&ev, &events, "literal events");
-            equal_capture(&ev, &raw_ev, "head events");
         }
+        equal_capture(&ev, &events, "literal events");
+        if (!snapshot) equal_capture(&ev, &raw_ev, "head events");
     }
     /* Head writes still obey set difference when a seed overlaps a rule row. */
-    if (supported && loaded) {
+    if (!snapshot && loaded) {
         const op_t writes[] = {
             {OP_INSERT, "out", {9}, 1}, {OP_REMOVE, "out", {9}, 1},
             {OP_INSERT, "out", {2}, 1}, {OP_REMOVE, "out", {2}, 1},

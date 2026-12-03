@@ -2737,6 +2737,25 @@ actual admissions. No new data-sized loop, synchronous typed constructor or
 Source/Native permission is introduced. Complete containing observer/Source
 and carry proofs outside this ordinary intersection are not certified here.
 
+### Evaluating SNAPSHOT with a canonical inline seed
+
+The general transaction now selects the existing one-head seed composition
+during fresh and dirty evaluating SNAPSHOT. The head and its rule input pass
+the same declaration, name and reader checks as STEP. SNAPSHOT gathers its
+callback rows from the private registry containing the recomposed candidate.
+Reader release, publication of the new registry and seed shadow baseline,
+observer events and snapshot tuple delivery use the existing cutoff.
+
+The seed host suite compares an identity rule and a computed
+`strlen(to_string(x))` rule with raw snapshots, including the literal seed.
+It exercises a real seed-arena allocation failure on the first snapshot and
+cancellation while gathering a dirty candidate, then checks the saved error,
+prior head and retry. Ending the original attempt and starting a successor
+during gather preserves the old result. The same action in the first tuple
+callback completes delivery. Both histories keep the original report frozen
+and the successor at zero work. The facts source suite covers declared and
+inferred heads, loaded and unloaded seeds, observer on/off and stable reads.
+
 ### Matching typed staged delta prerequisite and retained sort tails (2026-11-18)
 
 The internal retained `begin_candidate` delta component now admits exactly
