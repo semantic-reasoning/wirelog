@@ -3831,3 +3831,27 @@ snapshot and empty event stream through cleanup. Reset and retry emit one
 insertion and the subsequent removal emits one retraction. The refusal
 fixtures cover predicates on feedback, differing original and lowered bytes,
 UUID4 and a two-head SCC.
+
+## Static EDB predicate in unary INT64 feedback
+
+A one-head unary INT64 plan with one EDB can combine an EDB FILTER and
+identity MAP with an identity feedback arm, in either order. On a later
+recursive round, raw execution supplies a schema-preserving empty EDB
+to the FILTER when the EDB has no new rows. Replaying the full input in
+the controlled session previously invoked a boolean extension twice for
+one accepted input. The transaction now audits the original and preserved
+operator layouts, variable names, predicate bytes and projections before
+passing the verified occurrence to the child. One Original action checks
+at most one variable-name or predicate byte. The VARIABLE uses its ordinary
+AUTO selector for a nonempty named delta. An absent or empty named delta
+selects the empty source only after the first round and only for the actual
+matched public EDB. The FILTER and MAP still execute with that source schema.
+
+The recursive filter seed test checks calls, result rows, observer events
+and callback lifetime across cold, unchanged and mutated STEPs, raw and
+controlled. Inputs include absent, empty and one-row named deltas, both
+rule orders, and a failing callback followed by a successful retry. It also
+stops the admission audit on an active Original with cancellation or work
+exhaustion and checks the old head before retry. This records the expression
+occurrences on this host. The recursive scheduler's timestamp, iteration
+and general computed MAP behavior have separate qualification obligations.

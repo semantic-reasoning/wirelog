@@ -8846,6 +8846,7 @@ typedef struct wl_columnar_eval_private_bindings {
         WL_COLUMNAR_EVAL_PRIVATE_BINDING_MAX];
     const wl_columnar_eval_private_dynamic_binding_t *dynamic_entries;
     uint64_t generation;
+    const wl_plan_op_t *static_seed_variable;
 
 } wl_columnar_eval_private_bindings_t;
 
