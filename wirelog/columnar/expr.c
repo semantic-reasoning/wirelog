@@ -4214,12 +4214,13 @@ wl_columnar_expr_map_interpreted_tag(uint8_t tag, uint32_t *arity,
  * compiler tapes. Check the actual input-column references and the single
  * scalar result without evaluating a row or acquiring a callback lease. */
 static int
-wl_columnar_expr_recursive_scalar_check(const wl_plan_expr_buffer_t *expr,
-    const wirelog_column_type_t *types, uint32_t width, uint32_t int64_prefix,
-    wl_columnar_expr_lane_type_fn column_type, const void *columns,
-    wirelog_column_type_t expected_type,
-    bool allow_effects, bool filter, wl_evaluation_control_t *control,
-    uint64_t id)
+wl_columnar_expr_recursive_scalar_audit(
+    const wl_plan_expr_buffer_t *expr, const wirelog_column_type_t *types,
+    uint32_t width, uint32_t int64_prefix,
+    wl_columnar_expr_lane_type_fn resolve,
+    const void *context, wirelog_column_type_t expected_type,
+    bool allow_effects,
+    bool filter, wl_evaluation_control_t *control, uint64_t id)
 {
     if (!expr || !expr->data || !expr->size) return ENOTSUP;
     uint32_t pos = 0, depth = 0;
@@ -4249,13 +4250,11 @@ wl_columnar_expr_recursive_scalar_check(const wl_plan_expr_buffer_t *expr,
         if (op == WL_PLAN_EXPR_VAR || op == WL_PLAN_EXPR_VAR_STRING
             || op == WL_PLAN_EXPR_VAR_FLOAT) {
             if (instruction.iarg >= width) return ENOTSUP;
-            result = types && instruction.iarg >= int64_prefix ?
-                types[instruction.iarg - int64_prefix] : WIRELOG_TYPE_INT64;
-            if (column_type) {
-                rc = column_type(columns, instruction.iarg, &result, control,
-                        id);
+            if (resolve) {
+                rc = resolve(context, instruction.iarg, &result, control, id);
                 if (rc) return rc;
-            }
+            } else result = types && instruction.iarg >= int64_prefix ?
+                    types[instruction.iarg - int64_prefix] : WIRELOG_TYPE_INT64;
             if ((op == WL_PLAN_EXPR_VAR_STRING && result != WIRELOG_TYPE_STRING)
                 || (op == WL_PLAN_EXPR_VAR_FLOAT &&
                 result != WIRELOG_TYPE_FLOAT))
@@ -4275,23 +4274,22 @@ wl_columnar_expr_recursive_scalar_attempt_controlled(
     bool allow_effects,
     bool filter, wl_evaluation_control_t *control, uint64_t id)
 {
-    return wl_columnar_expr_recursive_scalar_check(expr, types, width,
-               int64_prefix,
-               NULL, NULL, expected_type, allow_effects, filter, control, id);
+    return wl_columnar_expr_recursive_scalar_audit(expr, types, width,
+               int64_prefix, NULL, NULL,
+               expected_type, allow_effects, filter, control, id);
 }
 
 int
 wl_columnar_expr_recursive_resolved_attempt_controlled(
     const wl_plan_expr_buffer_t *expr, uint32_t width,
-    wl_columnar_expr_lane_type_fn column_type,
-    const void *columns, wirelog_column_type_t expected_type,
-    bool allow_effects,
-    bool filter, wl_evaluation_control_t *control, uint64_t id)
+    wl_columnar_expr_lane_type_fn resolve, const void *context,
+    wirelog_column_type_t expected_type, bool allow_effects, bool filter,
+    wl_evaluation_control_t *control, uint64_t id)
 {
-    if (!column_type) return EINVAL;
-    return wl_columnar_expr_recursive_scalar_check(expr, NULL, width, 0,
-               column_type, columns, expected_type, allow_effects, filter,
-               control, id);
+    if (!resolve) return EINVAL;
+    return wl_columnar_expr_recursive_scalar_audit(expr, NULL, width, 0,
+               resolve, context,
+               expected_type, allow_effects, filter, control, id);
 }
 
 /* ENTRY/PRE/INTERP/FINAL224 each cover expanded controller84,

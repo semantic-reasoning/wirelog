@@ -338,7 +338,10 @@ typedef struct {
         fused_copies,
         snapshot_insert_emitted;
     uint8_t string_computed_arms, projection_variables;
-    uint32_t occurrence_map, second_fusion_copy, join_begin, join_previous;
+    uint32_t occurrence_map, second_fusion_copy, fusion_capacity, join_begin,
+        join_previous;
+    const wl_plan_idb_schema_t *fusion_schema;
+    bool fusion_untyped;
     uint32_t string_second_variable;
     uint32_t static_seed_slot; /* Authenticated EDB VARIABLE index plus one. */
     uint32_t delta_reads;
@@ -468,6 +471,9 @@ typedef struct wl_columnar_session_observed_transaction {
         optional_join_projection, input_is_join_operand;
     uint32_t scalar_strata, scalar_iterations, pending_prior_strata;
     bool validating_prior_schema;
+    bool build_fusion_schemas, has_fused_copies, validating_fusion_types;
+    uint32_t fused_strata, pending_fusion_strata;
+    uint32_t fusion_head;
     wl_columnar_session_frontier_t frontier_source;
     uint32_t old_row, new_row, degree_depth;
     uint8_t degrees[COL_STACK_MAX];
@@ -2039,6 +2045,19 @@ wl_columnar_session_observed_body_batch_current(const wl_col_session_t *sess,
         return false;
     const wl_columnar_session_observed_head_t *head = &tx->heads[tx->head];
     const wl_plan_body_t *body = head->preserved_body;
+    /* The adjacent unary projection also runs as a private child of this
+     * fused SCC. Its checked body has no JOIN requiring batch transport. */
+    if (tx->round_frontiers && tx->scalar_round && head->recursive &&
+        head->stratum < MAX_STRATA && (tx->fused_strata &
+        (UINT32_C(1) << head->stratum)) && !head->preserved_fusion &&
+        body && body->declared_int64 && body->declared_width == head->width &&
+        body->op_count == 3 && body->ops &&
+        body->ops[0].op == WL_PLAN_OP_VARIABLE &&
+        body->ops[1].op == WL_PLAN_OP_MAP &&
+        body->ops[2].op == WL_PLAN_OP_CONSOLIDATE && head->union_op &&
+        plan == &head->plan && plan->ops == tx->ops + head->op_base &&
+        plan->op_count == 5)
+        return wl_columnar_session_observed_bindings_authorized(sess, bindings);
     return head->recursive && plan == &head->plan && plan->ops && body
            && body->declared_int64 && body->declared_width == head->width
            && ((!tx->round_frontiers && plan->op_count == body->op_count) ||
@@ -18926,11 +18945,10 @@ wl_columnar_session_delta_copy(const wl_plan_body_t *body,
 /* The compiler's serial copies rotate delta through the recursive reads.
  * Keep their embedded join projections and original FILTER/MAP order. */
 static bool
-wl_columnar_session_fused_group(const wl_plan_t *plan,
-    const wl_plan_relation_t *r, const wl_plan_body_t *body)
+wl_columnar_session_fused_group(const wl_plan_relation_t *r,
+    const wl_plan_body_t *body)
 {
-    return plan->stratum_count == 1 &&
-           plan->strata[0].relation_count == 1 && body &&
+    return body &&
            body->declared_int64 &&
            (wl_columnar_session_flat_copies(body, r) ||
            (body->equivalent_k >= 2 && r->op_count == 2 && r->ops &&
@@ -20095,7 +20113,8 @@ wl_columnar_session_recursive_map_audit(
     }
     wl_columnar_session_observed_head_t *head = &tx->heads[tx->index];
     const wl_plan_body_t *body = head->preserved_body;
-    if (!wl_columnar_session_scalar_stratum(tx, head->stratum)) {
+    if (head->fused_copies || !wl_columnar_session_scalar_stratum(tx,
+        head->stratum)){
         tx->index++; return 0;
     }
     const wl_plan_relation_t *original =
@@ -20380,6 +20399,90 @@ wl_columnar_session_recursive_map_audit(
     tx->audit_op = WL_SESSION_MAP_NEXT_SOURCE; tx->byte = 0; return 0;
 }
 
+typedef struct {
+    const wl_columnar_session_observed_transaction_t *tx;
+    const wl_plan_t *plan;
+    uint32_t begin, end;
+} wl_columnar_session_fused_schema_t;
+
+/* The stack top in a compiled K copy is left-deep. Trace a single output
+ * lane through embedded projections and concatenated JOIN inputs. A previous
+ * MAP or CONCAT already produced the checked head schema. */
+static int
+wl_columnar_session_fused_lane_type(const void *data, uint32_t lane,
+    wirelog_column_type_t *type, wl_evaluation_control_t *control, uint64_t id)
+{
+    const wl_columnar_session_fused_schema_t *schema = data;
+    const wl_columnar_session_observed_transaction_t *tx = schema->tx;
+    const wl_plan_t *plan = schema->plan;
+    const char *name = NULL;
+    for (uint32_t pos = schema->end; pos > schema->begin;) {
+        int rc = wl_evaluation_control_charge_attempt(control, id, 128);
+        if (rc)return rc;
+        const wl_plan_op_t *op = &tx->ops[--pos];
+        if (op->op == WL_PLAN_OP_FILTER)continue;
+        if (op->op == WL_PLAN_OP_MAP || op->op == WL_PLAN_OP_CONCAT) {
+            *type = WIRELOG_TYPE_INT64; return 0;
+        }
+        if (op->op == WL_PLAN_OP_VARIABLE) {
+            name = op->relation_name; break;
+        }
+        if (op->op != WL_PLAN_OP_JOIN)return ENOTSUP;
+        if (op->project_count) {
+            if (lane >= op->project_count ||
+                !op->project_indices) return ENOTSUP;
+            lane = op->project_indices[lane];
+        }
+        uint32_t left_width = tx->frontier_sources[pos];
+        if (lane < left_width)continue;
+        lane -= left_width; name = op->right_relation; break;
+    }
+    if (!name)return ENOTSUP;
+    for (uint32_t slot = 0; slot < tx->count; slot++) {
+        const char *candidate = tx->entries[slot].name;
+        if (!candidate)return ENOTSUP;
+        bool same = false;
+        for (size_t byte = 0;; byte++) {
+            int rc = wl_evaluation_control_charge_attempt(control, id, 64);
+            if (rc)return rc;
+            if (name[byte] != candidate[byte])break;
+            if (!name[byte]) {
+                same = true; break;
+            }
+            if (byte == SIZE_MAX)return EOVERFLOW;
+        }
+        if (!same)continue;
+        if (slot < plan->edb_count) {
+            if (lane >= plan->edb_column_type_counts[slot] ||
+                !plan->edb_column_types[slot]) return ENOTSUP;
+            *type = plan->edb_column_types[slot][lane];
+        }else {
+            const wl_columnar_session_observed_head_t *source = &tx->heads[slot-
+                    plan->edb_count];
+            const wl_plan_idb_schema_t *decl = source->fusion_schema;
+            if (!decl || lane >= decl->width) return ENOTSUP;
+            if (decl->declared) {
+                if (!decl->column_types) return ENOTSUP;
+                *type = decl->column_types[lane];
+            } else {
+                const wl_columnar_eval_private_dynamic_binding_t *entry =
+                    &tx->entries[slot];
+                const col_rel_t *r = entry->relation;
+                if (!tx->validating_fusion_types || !r ||
+                    r != source->candidate ||
+                    !r->schema_ok || r->ncols != decl->width ||
+                    !wl_columnar_relation_snapshot_equal(entry->snapshot,
+                    wl_columnar_relation_snapshot(r))) return ENOTSUP;
+                *type =
+                    r->column_types ? r->column_types[lane] :
+                    WIRELOG_TYPE_INT64;
+            }
+        }
+        return 0;
+    }
+    return ENOTSUP;
+}
+
 /* Each action checks one raw descriptor, name byte, key/lane, or already
  * metered scalar expression. Only trailing per-copy set consolidation moves
  * to the final union. Expressions execute in the original copy order. */
@@ -20388,31 +20491,96 @@ wl_columnar_session_fused_copies_build(
     wl_columnar_session_observed_transaction_t *tx,
     const wl_plan_t *plan, wl_evaluation_control_t *control, uint64_t id)
 {
-    wl_columnar_session_observed_head_t *head = tx->heads;
+    if (tx->validating_fusion_types &&
+        (tx->fusion_head == tx->head_count ||
+        tx->heads[tx->fusion_head].stratum != tx->heads[tx->head].stratum)) {
+        tx->pending_fusion_strata &= ~(UINT32_C(1) <<
+            tx->heads[tx->head].stratum);
+        tx->validating_fusion_types = false;
+        tx->fusion_head = 0;
+        tx->phase = WL_SESSION_OBSERVED_EVALUATE;
+        return 0;
+    }
+    if (tx->fusion_head == tx->head_count) {
+        tx->fusion_head = 0;
+        if (tx->build_fusion_schemas) tx->build_fusion_schemas = false;
+        else tx->phase = WL_SESSION_RECURSIVE_MAP_AUDIT;
+        return 0;
+    }
+    wl_columnar_session_observed_head_t *head = &tx->heads[tx->fusion_head];
+    if (tx->build_fusion_schemas) {
+        if (tx->other < plan->idb_schema_count) {
+            if (!plan->idb_schemas) return ENOTSUP;
+            const wl_plan_idb_schema_t *schema = &plan->idb_schemas[tx->other];
+            if (!schema->name || !head->plan.name) return ENOTSUP;
+            char c = head->plan.name[tx->byte];
+            if (c != schema->name[tx->byte]) {
+                tx->other++; tx->byte = 0; return 0;
+            }
+            if (c) {
+                if (tx->byte == SIZE_MAX) return EOVERFLOW;
+                tx->byte++; return 0;
+            }
+            head->fusion_schema = schema;
+        }
+        tx->byte = 0; tx->other = 0; tx->fusion_head++; return 0;
+    }
+    if (!head->fused_copies) {
+        tx->fusion_head++; return 0;
+    }
+    if (!head->fusion_schema || !head->fusion_schema->declared ||
+        !head->fusion_schema->column_types
+        || head->fusion_schema->width != head->width ||
+        head->stratum >= MAX_STRATA)
+        return ENOTSUP;
+    head->declared_types = head->fusion_schema->column_types;
+    wl_plan_op_t *ops = tx->ops + head->op_base;
     const wl_plan_body_t *body = head->preserved_body;
     if (tx->index == body->equivalent_k) {
-        if (tx->op >= tx->op_count-2) return EOVERFLOW;
-        tx->ops[tx->op++] = (wl_plan_op_t){.op = WL_PLAN_OP_CONSOLIDATE};
+        /* JOIN slots hold left widths during the audit. VARIABLE slots
+        * retain the earlier head's exported frontier for execution. */
+        if (tx->ri < tx->op) {
+            uint32_t pos = head->op_base + tx->ri++;
+            if (tx->ops[pos].op == WL_PLAN_OP_JOIN)
+                tx->frontier_sources[pos] = 0;
+            return 0;
+        }
+        tx->ri = 0;
+        if (tx->op >= head->fusion_capacity) return EOVERFLOW;
+        ops[tx->op++] = (wl_plan_op_t){.op = WL_PLAN_OP_CONSOLIDATE};
         head->plan.op_count = tx->op;
-        tx->recursive_scalar_maps = true; tx->scalar_strata = 1;
+        tx->recursive_scalar_maps = true;
+        tx->scalar_strata |= UINT32_C(1) << head->stratum;
+        tx->fused_strata |= UINT32_C(1) << head->stratum;
         tx->index = tx->op = tx->other = tx->audit_op = tx->column =
             tx->degree_depth = 0;
-        tx->phase = WL_SESSION_OBSERVED_NAMES; return 0;
+        tx->fusion_head++; return 0;
     }
-    if (!plan->idb_schemas || plan->idb_schema_count != 1 ||
-        !plan->idb_schemas[0].declared ||
-        plan->idb_schemas[0].width != head->width ||
-        !plan->idb_schemas[0].column_types) return ENOTSUP;
-    head->declared_types = plan->idb_schemas[0].column_types;
     uint32_t count = 0;
     const wl_plan_op_t *copy = wl_columnar_session_delta_copy(body,
             head->preserved_fusion, tx->index, &count);
     if (!copy || !count || tx->ri >= count) return ENOTSUP;
-    if (tx->op >= tx->op_count-2) return EOVERFLOW;
+    if (tx->op >= head->fusion_capacity) return EOVERFLOW;
     const wl_plan_op_t *op = &copy[tx->ri];
     if (op->opaque_data ||
         (op->materialized && op->op != WL_PLAN_OP_JOIN)) return ENOTSUP;
     uint32_t width = head->width;
+    wl_columnar_session_fused_schema_t schema = {tx, plan, head->op_base,
+                                                 head->op_base + tx->op};
+    if (tx->degree_depth && !head->fusion_untyped &&
+        head->input_types != head->declared_types &&
+        (op->op == WL_PLAN_OP_VARIABLE || op->op == WL_PLAN_OP_CONCAT ||
+        op->op == WL_PLAN_OP_CONSOLIDATE)) {
+        if (head->input_width != width)return ENOTSUP;
+        if (tx->column < width) {
+            wirelog_column_type_t type;
+            uint32_t lane = tx->column++;
+            int rc = wl_columnar_session_fused_lane_type(&schema, lane, &type,
+                    control, id);
+            if (rc)return rc;
+            return type == head->declared_types[lane] ? 0 : ENOTSUP;
+        }
+    }
     if (op->op == WL_PLAN_OP_VARIABLE || op->op == WL_PLAN_OP_JOIN) {
         bool join = op->op == WL_PLAN_OP_JOIN;
         const char *actual = join ? op->right_relation : op->relation_name;
@@ -20426,44 +20594,68 @@ wl_columnar_session_fused_copies_build(
             tx->byte++; return 0;
         }
         bool edb = tx->other < plan->edb_count;
+        const wl_columnar_session_observed_head_t *source_head = edb ? NULL :
+            &tx->heads[tx->other - plan->edb_count];
+        if (source_head &&
+            (!source_head->fusion_schema ||
+            source_head->stratum > head->stratum))
+            return ENOTSUP;
+        bool feedback = source_head && source_head->stratum == head->stratum;
         uint32_t source_width =
-            edb ? plan->edb_column_type_counts[tx->other] : width;
+            edb ? plan->edb_column_type_counts[tx->other] :
+            source_head->fusion_schema->width;
         const wirelog_column_type_t *types =
-            edb ? plan->edb_column_types[tx->other] : head->declared_types;
-        if (!source_width || !types ||
+            edb ? plan->edb_column_types[tx->other] :
+            source_head->fusion_schema->column_types;
+        bool inferred = source_head && !source_head->fusion_schema->declared;
+        bool deferred = inferred && !tx->validating_fusion_types;
+        if (inferred) {
+            if (feedback || source_width == WL_PLAN_WIDTH_UNDECLARED)
+                return ENOTSUP;
+            if (deferred) {
+                tx->pending_fusion_strata |= UINT32_C(1) << head->stratum;
+            } else {
+                const wl_columnar_eval_private_dynamic_binding_t *entry =
+                    &tx->entries[tx->other];
+                const col_rel_t *relation = entry->relation;
+                if (!relation || relation != source_head->candidate ||
+                    !relation->schema_ok || relation->ncols != source_width ||
+                    !wl_columnar_relation_snapshot_equal(entry->snapshot,
+                    wl_columnar_relation_snapshot(relation))) return ENOTSUP;
+                types = relation->column_types;
+            }
+        }
+        if (!source_width || (!inferred && !types) ||
             (edb && plan->edb_declared_width[tx->other] != source_width &&
             plan->edb_declared_width[tx->other] !=
             WL_PLAN_WIDTH_UNDECLARED)) return ENOTSUP;
         if (join) {
-            if (!tx->degree_depth || op->right_filter_expr.size ||
-                !op->key_count ||
-                !op->left_keys || !op->right_keys ||
+            if (!tx->degree_depth || !op->key_count || !op->left_keys ||
+                !op->right_keys ||
                 (op->project_count && !op->project_indices)) return ENOTSUP;
-            if (source_width > UINT32_MAX-head->input_width ||
-                op->project_count >
-                UINT32_MAX-(source_width+head->input_width)) return EOVERFLOW;
-            /* A joined scalar tape currently consumes a homogeneous integer
-             * width. Direct EDB branches retain their declared vector. */
-            if (tx->column < source_width) return types[tx->column++] ==
-                       WIRELOG_TYPE_INT64 ? 0 : ENOTSUP;
-            uint32_t lane = tx->column-source_width;
-            if (lane < head->input_width) {
-                tx->column++;
-                return !head->input_types ||
-                       head->input_types[lane] ==
-                       WIRELOG_TYPE_INT64 ? 0 : ENOTSUP;
+            if (source_width > UINT32_MAX-head->input_width)return EOVERFLOW;
+            if (tx->column < op->project_count) {
+                if (op->project_indices[tx->column++] >=
+                    head->input_width+source_width)
+                    return ENOTSUP;
+                return 0;
             }
-            lane -= head->input_width;
-            if (lane < op->project_count) {
-                tx->column++;
-                return op->project_indices[lane] <
-                       head->input_width+source_width ? 0 : ENOTSUP;
+            if (op->right_filter_expr.size && !deferred) {
+                int rc =
+                    wl_columnar_expr_recursive_scalar_attempt_controlled(
+                    &op->right_filter_expr,
+                    types, source_width, 0, WIRELOG_TYPE_INT64, true, true,
+                    control, id);
+                if (rc)return rc;
             }
+            tx->frontier_sources[head->op_base + tx->op] = head->input_width;
             head->input_width =
                 op->project_count ? op->project_count : head->input_width +
                 source_width;
             head->input_types = NULL;
+            head->fusion_untyped |= deferred;
         } else {
+            head->fusion_untyped = deferred;
             if (tx->degree_depth == COL_STACK_MAX ||
                 (tx->degree_depth &&
                 head->input_width != width)) return ENOTSUP;
@@ -20473,7 +20665,7 @@ wl_columnar_session_fused_copies_build(
         }
         if (!wl_columnar_eval_plan_scalar_selector_supported(
                 op)) return ENOTSUP;
-        if (!edb) {
+        if (feedback) {
             /* Each copy reads the delta at one distinct recursive position.
              * Inactive alternatives may have a leading FORCE_EMPTY. */
             if (tx->row >= body->equivalent_k ||
@@ -20484,49 +20676,74 @@ wl_columnar_session_fused_copies_build(
                 op->delta_mode != WL_DELTA_FORCE_EMPTY)) return ENOTSUP;
             tx->row++;
         } else if (op->delta_mode == WL_DELTA_FORCE_DELTA) return ENOTSUP;
+        if (source_head && !feedback && !join) {
+            uint32_t prior = tx->other - plan->edb_count;
+            tx->heads[prior].snapshot_export = true;
+            tx->frontier_sources[head->op_base + tx->op] = prior + 1;
+        }
         tx->other = 0;
     } else if (op->op == WL_PLAN_OP_MAP || op->op == WL_PLAN_OP_FILTER) {
         if (!tx->degree_depth) return ENOTSUP;
         bool filter = op->op == WL_PLAN_OP_FILTER;
         const wl_plan_expr_buffer_t *expr = &op->filter_expr;
         if (!filter) {
-            if (op->project_count != width || op->map_expr_count != width ||
-                !op->project_indices || !op->map_exprs) return ENOTSUP;
-            if (tx->column < width &&
-                op->project_indices[tx->column] >=
-                head->input_width) return ENOTSUP;
-            expr = tx->column < width ? &op->map_exprs[tx->column] : NULL;
+            if (op->project_count != width || op->map_expr_count > width ||
+                (op->map_expr_count && !op->map_exprs)) return ENOTSUP;
+            expr = tx->column <
+                op->map_expr_count ? &op->map_exprs[tx->column] : NULL;
+            if (tx->column < width) {
+                uint32_t input =
+                    op->project_indices ? op->project_indices[tx->column] :
+                    tx->column;
+                if (input >= head->input_width)return ENOTSUP;
+                if (!expr || !expr->size) {
+                    if (head->fusion_untyped) {
+                        tx->column++; return 0;
+                    }
+                    wirelog_column_type_t actual;
+                    int rc = wl_columnar_session_fused_lane_type(&schema, input,
+                            &actual, control, id);
+                    if (rc)return rc;
+                    if (actual !=
+                        head->declared_types[tx->column]) return ENOTSUP;
+                    tx->column++; return 0;
+                }
+            }
         }
         if (expr && (!filter || !tx->column)) {
-            int rc = wl_columnar_expr_recursive_scalar_attempt_controlled(expr,
-                    head->input_types, head->input_width, 0, WIRELOG_TYPE_INT64,
-                    true, filter, control, id);
+            int rc = head->fusion_untyped ? 0 :
+                wl_columnar_expr_recursive_resolved_attempt_controlled(expr,
+                    head->input_width, wl_columnar_session_fused_lane_type,
+                    &schema,
+                    WIRELOG_TYPE_INT64, true, filter, control, id);
             if (rc) return rc;
             tx->column++; return 0;
         }
         if (!filter) {
+            head->fusion_untyped = false;
             head->input_width = width; head->input_types = head->declared_types;
         }
     } else if (op->op == WL_PLAN_OP_CONCAT) {
         if (tx->degree_depth < 2 || head->input_width != width) return ENOTSUP;
         tx->degree_depth--;
+        head->fusion_untyped = false;
         head->input_types = head->declared_types;
     } else if (op->op == WL_PLAN_OP_CONSOLIDATE) {
         if (tx->degree_depth != 1 || head->input_width != width ||
             tx->row != body->equivalent_k || tx->ri < count-2) return ENOTSUP;
         if (++tx->ri == count) {
             if (tx->index)
-                tx->ops[tx->op++] = (wl_plan_op_t){.op = WL_PLAN_OP_CONCAT};
+                ops[tx->op++] = (wl_plan_op_t){.op = WL_PLAN_OP_CONCAT};
             tx->ri = tx->row = tx->degree_depth = 0;
             tx->index++;
             if (tx->index == 1) head->second_fusion_copy = tx->op;
         }
         return 0;
     } else return ENOTSUP;
-    tx->ops[tx->op] = *op;
+    ops[tx->op] = *op;
     /* The serial cache memoizes only the JOIN keyed by actual left/right
      * inputs; downstream expressions still run once per copy. */
-    tx->ops[tx->op++].materialized = false;
+    ops[tx->op++].materialized = false;
     tx->ri++; tx->column = 0; tx->byte = 0;
     return 0;
 }
@@ -20723,7 +20940,7 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
                     return ENOTSUP;
                 tx->string_projection = true;
             }
-            if (wl_columnar_session_fused_group(plan, r, body)) {
+            if (wl_columnar_session_fused_group(r, body)) {
                 /* Every compiler copy adds one final CONSOLIDATE. Projection
                  * folding may shorten it. Reserve the checked sum per copy. */
                 if (tx->column < body->equivalent_k) {
@@ -20908,7 +21125,8 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
                 tx->phase = WL_SESSION_RECURSIVE_STATIC_SEED;
                 tx->column = 0;
             }
-            if (head->fused_copies) {
+            if (tx->has_fused_copies) {
+                tx->build_fusion_schemas = true;
                 tx->phase = WL_SESSION_RECURSIVE_FUSED_COPIES;
                 tx->index = tx->ri = tx->column = tx->other = tx->audit_op = 0;
             } else if (tx->recursive_scalar_maps) {
@@ -20948,6 +21166,19 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
             /* Audit every rewritten slot separately from the preserved body. */
             if (body && tx->audit_op < source->op_count) {
                 const wl_plan_op_t *original = &source->ops[tx->audit_op];
+                if (tx->audit_op == 0 && wl_columnar_session_fused_group(source,
+                    body)){
+                    if (tx->column < body->equivalent_k) {
+                        uint32_t count = 0;
+                        if (!wl_columnar_session_delta_copy(body, original,
+                            tx->column++, &count)) return ENOTSUP;
+                        if (count >
+                            UINT32_MAX -
+                            head->fusion_capacity) return EOVERFLOW;
+                        head->fusion_capacity += count; return 0;
+                    }
+                    tx->column = 0;
+                }
                 /* A one-head SCC may consist entirely of feedback, with
                 * no EDB occurrence to authenticate as a static seed. */
                 if (tx->head_count == 1 && body->declared_int64 &&
@@ -21030,7 +21261,7 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
                 tx->linear_int64_map = true;
                 tx->column++; return 0;
             }
-            bool fused_context = wl_columnar_session_fused_group(plan, source,
+            bool fused_context = wl_columnar_session_fused_group(source,
                     body) &&
                 !sess->base.source_c1_admission &&
                 sess->num_workers == 1 && !sess->coordinator;
@@ -21047,7 +21278,7 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
                 source_ops[4].op == WL_PLAN_OP_MAP));
             if (binary_closure ||
                 (fused_context && recursive_op->op == WL_PLAN_OP_FILTER))
-                head->fused_copies = true;
+                tx->has_fused_copies = head->fused_copies = true;
             if (body && recursive_op->op == WL_PLAN_OP_MAP
                 && tx->column < recursive_op->map_expr_count) {
                 const wl_plan_expr_buffer_t *expr =
@@ -21087,7 +21318,8 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
                     || expr->size != (uint32_t)actual + 3
                     || memcmp(expr->data + 3, expected, actual) != 0) {
                     if (fused_context) {
-                        head->fused_copies = true; tx->column++; return 0;
+                        tx->has_fused_copies = head->fused_copies = true;
+                        tx->column++; return 0;
                     }
                     if (!scalar_context ||
                         (source_ops[tx->op - 1].op != WL_PLAN_OP_VARIABLE &&
@@ -21124,7 +21356,13 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
             tx->ops[tx->filled_ops +
                 tx->op].delta_mode = WL_DELTA_FORCE_FULL;
             if (++tx->op == source_count) {
-                tx->filled_ops += source_count + 2; tx->filled_heads++;
+                uint32_t capacity = head->fusion_capacity > source_count ?
+                    head->fusion_capacity : source_count;
+                if (tx->filled_ops > tx->op_count ||
+                    tx->op_count - tx->filled_ops < 2
+                    || capacity >
+                    tx->op_count - tx->filled_ops - 2) return EOVERFLOW;
+                tx->filled_ops += capacity + 2; tx->filled_heads++;
                 tx->op = tx->audit_op = 0; tx->ri++;
             }
             return 0;
@@ -21830,6 +22068,17 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
             tx->index = tx->head;
             tx->op = tx->column = tx->other = tx->ri = tx->audit_op = 0;
             tx->byte = 0; tx->phase = WL_SESSION_RECURSIVE_MAP_AUDIT;
+            return 0;
+        }
+        if (!tx->round_active && tx->heads[tx->head].stratum < MAX_STRATA &&
+            (tx->pending_fusion_strata & (UINT32_C(1) <<
+            tx->heads[tx->head].stratum))) {
+            tx->validating_fusion_types = true;
+            tx->fusion_head = tx->head;
+            tx->op = tx->index = tx->column = tx->other = tx->row = tx->ri =
+                tx->audit_op = tx->degree_depth = 0;
+            tx->byte = 0;
+            tx->phase = WL_SESSION_RECURSIVE_FUSED_COPIES;
             return 0;
         }
         if (tx->heads[tx->head].recursive && !tx->round_active) {

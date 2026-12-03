@@ -159,12 +159,41 @@ compare_heads(result_t *raw, result_t *controlled, const char *name,
             a->nrows*sizeof(*a->timestamps)));
 }
 
+static wl_plan_op_t *
+fusion_test_copy(wl_plan_t *plan, uint32_t stratum, uint32_t copy, uint32_t k,
+    uint32_t *count)
+{
+    const wl_plan_stratum_t *sp = &plan->strata[stratum];
+    const wl_plan_body_t *body = &sp->bodies[0];
+    const wl_plan_relation_t *rel = &sp->relations[0];
+#ifdef WL_TEST_FLAT_SCALAR_PLANNER
+    CHECK(rel->ops[0].op != WL_PLAN_OP_K_FUSION &&
+        body->lineage == WL_PLAN_BODY_LINEAGE_DELTA_COPIES);
+#endif
+    CHECK(body->equivalent_k == k && copy < k);
+    if (rel->ops[0].op == WL_PLAN_OP_K_FUSION) {
+        const wl_plan_op_k_fusion_t *group = rel->ops[0].opaque_data;
+        CHECK(group && group->k == k);
+        *count = group->k_op_counts[copy];
+        return group->k_ops[copy];
+    }
+    CHECK(body->expanded_ops == rel->ops && body->expanded_count > 1 &&
+        (body->expanded_count-1) % k == 0);
+    uint32_t stride = (body->expanded_count-1) / k;
+    CHECK(stride > 1 && rel->ops[(copy+1)*stride-1].op == WL_PLAN_OP_CONCAT);
+    *count = stride-1;
+    /* The fixtures temporarily mutate their owned plan and restore it before free. */
+    return (wl_plan_op_t *)rel->ops + copy*stride;
+}
+
 static void
 run(unsigned shape, unsigned computed, bool observed, bool snapshot,
     bool filtered)
 {
-    unsigned joined = shape >= 101 ? shape-100 : 0;
+    unsigned joined = shape >= 301 ? shape-300 : 0;
     if (joined) shape = 2;
+    unsigned cross = shape >= 100 ? shape - 99 : 0;
+    if (cross) shape = 13;
     bool warm_error = shape == 12;
     bool multiround = shape == 11 || warm_error;
     bool upstream_callback = shape == 9,
@@ -256,6 +285,35 @@ run(unsigned shape, unsigned computed, bool observed, bool snapshot,
                 ".decl link(s:string,z:int64)\ninput(3). edge(3,\"word\"). edge(4,\"word\"). "
                 "link(\"word\",7).\na(x):-input(x). a(strlen(s)+z):-a(x),edge(x,s),link(s,z).");
     }
+    if (cross) {
+        const char *carrier = computed ==
+            2 ? "@call(\"test.carrier\",y)" : computed == 1 ? "y+0" : "y";
+        const char *project = computed == 3 ? "@call(\"test.carrier\",z)" : "z";
+        const char *seed = cross == 3 || cross == 6 ? "b" : "input";
+        const char *left = cross == 1 || cross == 4 ? "b" : "a";
+        const char *peer = cross == 3 || cross == 4 ||
+            cross == 6 ? "input" : "a";
+        const char *second = cross == 4 ? "b(x,z):-a(x,y),b(y,z)." :
+            cross == 5 ? "b(x,z):-b(x,y),b(y,z)." : "";
+        snprintf(source, sizeof(source),
+            ".decl input(x:int64,y:int64)\n.decl a(x:int64,y:int64)\n"
+            "%sinput(3,1). input(1,4).\n"
+            "a(x,%s):-%s(x,y). b(x,y):-%s(x,y). a(x,%s):-%s(x,y),a(y,z). %s",
+            cross == 6 ? "" : ".decl b(x:int64,y:int64)\n", carrier, seed, peer,
+            project, left, second);
+    }
+    if (nonlinear >= 8) {
+        const char *rhs = nonlinear == 9 ? "extra(z,\"a\")" : nonlinear ==
+            10 ? "extra(z,t),extra(z,u)" : "extra(z,t)";
+        const char *computed_z = nonlinear == 9 ? "z+0" : nonlinear ==
+            10 ? "z+strlen(t)-strlen(u)" : "z+strlen(t)-1";
+        const char *y = computed == 2 ? "@call(\"test.carrier\",y)" : "y";
+        snprintf(source, sizeof(source),
+            ".decl input(x:int64,y:int64)\n.decl a(x:int64,y:int64)\n"
+            ".decl extra(x:int64,t:string)\nextra(4,\"a\"). extra(2,\"a\"). extra(7,\"b\").\n"
+            "input(3,1). input(1,4). input(2,5). input(5,7).\na(x,%s):-input(x,y).\n"
+            "a(x,%s):-a(x,y),a(y,z),%s.", y, computed_z, rhs);
+    }
     wirelog_error_t error;
     wirelog_program_t *program = wirelog_parse_string(source, &error);
     wl_plan_t *plan = NULL;
@@ -280,6 +338,22 @@ run(unsigned shape, unsigned computed, bool observed, bool snapshot,
         wirelog_extension_snapshot_acquire(registry);
     CHECK(program && extensions && !wl_plan_from_program_with_snapshot(program,
         extensions, &plan));
+    if (nonlinear >= 8) {
+        for (uint32_t k = 0; k < 2; k++) {
+            uint32_t count;
+            const wl_plan_op_t *ops = fusion_test_copy(plan, 0, k, 2, &count);
+            unsigned joins = 0, filters = 0;
+            for (uint32_t i = 0; i < count; i++) {
+                const wl_plan_op_t *op = &ops[i];
+                if (op->op == WL_PLAN_OP_JOIN && !strcmp(op->right_relation,
+                    "extra")){
+                    joins++; filters += !!op->right_filter_expr.size;
+                }
+            }
+            CHECK(filters == (nonlinear == 9 ? 1u : 0u));
+            CHECK(joins == (nonlinear == 10?2u:1u));
+        }
+    }
     wl_evaluation_control_t *control = NULL;
     CHECK(!wl_evaluation_control_create(0, &control));
     wl_columnar_memory_resolution_t resolution = {
@@ -401,6 +475,8 @@ run(unsigned shape, unsigned computed, bool observed, bool snapshot,
                 !memcmp(a->cells, b->cells, a->width*sizeof(int64_t)));
         }
         compare_heads(runs, runs+1, "a", shape != 8);
+        if (cross) compare_heads(runs, runs+1, "b",
+                cross == 1 || cross == 4 || cross == 5);
         if (!shape || shape == 7 || shape == 8) compare_heads(runs, runs+1, "b",
                 shape != 7);
         CHECK(col_session_get_iteration_count(runs[0].session) ==
@@ -456,6 +532,77 @@ mismatched_join(bool original, bool key)
 }
 
 static void
+inferred_fusion_type(bool right)
+{
+    const char *source = right ?
+        ".decl input(x:int64,t:string)\n.decl edge(x:int64,y:int64)\n.decl a(x:int64,y:int64)\n"
+        "input(4,\"q\"). edge(3,1). edge(1,4). b(x,t):-input(x,t)."
+        " a(x,y):-edge(x,y). a(x,z+strlen(t)-1):-a(x,y),a(y,z),b(z,t)." :
+        ".decl input(x:int64,t:string)\n.decl a(x:int64,y:int64)\n"
+        "input(3,\"a\"). input(1,\"abcd\").\nb(x,t):-input(x,t)."
+        " a(x,strlen(t)):-b(x,t). a(x,z):-a(x,y),a(y,z).";
+    wirelog_error_t error;
+    wirelog_program_t *program = wirelog_parse_string(source, &error);
+    wl_plan_t *plan = NULL;
+    CHECK(program && !wl_plan_from_program(program, &plan));
+    uint32_t count;
+    wl_plan_op_t *ops = fusion_test_copy(plan, 1, 1, 2, &count);
+    uint8_t *load = NULL;
+    for (uint32_t i = 0; i < count; i++) {
+        if (ops[i].op != WL_PLAN_OP_MAP || ops[i].map_expr_count < 2)
+            continue;
+        wl_plan_expr_buffer_t *expr = &ops[i].map_exprs[1];
+        if (!expr->size || expr->data[expr->size-1] !=
+            (right ? WL_PLAN_EXPR_ARITH_SUB :
+            WL_PLAN_EXPR_STR_FN_STRLEN)) continue;
+        /* The actual string operand is the input of strlen in both tapes. */
+        for (uint32_t pos = 0; pos < expr->size; ) {
+            uint8_t tag = expr->data[pos];
+            if (tag != WL_PLAN_EXPR_VAR &&
+                tag != WL_PLAN_EXPR_VAR_STRING) break;
+            uint16_t bytes;
+            CHECK(expr->size-pos >= 3);
+            memcpy(&bytes, expr->data+pos+1, sizeof(bytes));
+            CHECK(expr->size-pos-3 >= bytes);
+            uint32_t next = pos + 3 + bytes;
+            if (next < expr->size &&
+                expr->data[next] == WL_PLAN_EXPR_STR_FN_STRLEN) {
+                load = &expr->data[pos]; break;
+            }
+            pos = next;
+        }
+    }
+    CHECK(load);
+    const uint8_t original = *load;
+    wl_evaluation_control_t *control = NULL;
+    CHECK(!wl_evaluation_control_create(0, &control));
+    result_t runs[2] = {0};
+    for (unsigned side = 0; side < 2; side++) {
+        wl_session_options_t options; wl_session_options_init(&options);
+        options.evaluation_control = side ? control : NULL;
+        CHECK(!wl_session_create_with_options(wl_backend_columnar(), plan, 1,
+            &options, &runs[side].session) &&
+            !wl_session_load_facts(runs[side].session, program));
+        wl_session_set_delta_cb(runs[side].session, observe, &runs[side]);
+        if (side) {
+            *load = WL_PLAN_EXPR_VAR_FLOAT;
+            CHECK(evaluate(runs[side].session) == ENOTSUP &&
+                !runs[side].count &&
+                !session_find_rel(COL_SESSION(runs[side].session), "a") &&
+                !session_find_rel(COL_SESSION(runs[side].session), "b"));
+            *load = original;
+        }
+        CHECK(!evaluate(runs[side].session));
+    }
+    CHECK(runs[0].count && runs[1].count);
+    compare_heads(runs, runs+1, "a", true);
+    for (unsigned side = 0; side < 2; side++)
+        CHECK(!wl_session_try_destroy(&runs[side].session));
+    wl_evaluation_control_release(control); wl_plan_free(plan);
+    wirelog_program_free(program);
+}
+
+static void
 invalid_fusion_rotation(void)
 {
     const char *source =
@@ -466,26 +613,9 @@ invalid_fusion_rotation(void)
     wirelog_program_t *program = wirelog_parse_string(source, &error);
     wl_plan_t *plan = NULL;
     CHECK(program && !wl_plan_from_program(program, &plan));
-    const wl_plan_op_k_fusion_t *group =
-        plan->strata[0].relations[0].ops[0].opaque_data;
-#ifdef WL_TEST_FLAT_SCALAR_PLANNER
-    CHECK(!group &&
-        plan->strata[0].bodies[0].lineage == WL_PLAN_BODY_LINEAGE_DELTA_COPIES);
-#endif
-    wl_plan_op_t *ops;
-    if (group) {
-        CHECK(group->k == 3);
-        ops = group->k_ops[2];
-    } else {
-        const wl_plan_body_t *body = plan->strata[0].bodies;
-        CHECK(body->lineage == WL_PLAN_BODY_LINEAGE_DELTA_COPIES &&
-            body->expanded_ops == plan->strata[0].relations[0].ops &&
-            body->equivalent_k == 3 && (body->expanded_count-1) % 3 == 0);
-        uint32_t stride = (body->expanded_count-1) / 3;
-        CHECK(stride > 5 &&
-            body->expanded_ops[3*stride-1].op == WL_PLAN_OP_CONCAT);
-        ops = (wl_plan_op_t *)body->expanded_ops + 2*stride;
-    }
+    uint32_t count;
+    wl_plan_op_t *ops = fusion_test_copy(plan, 0, 2, 3, &count);
+    CHECK(count > 4);
     CHECK(ops[2].delta_mode == WL_DELTA_FORCE_FULL &&
         ops[4].delta_mode == WL_DELTA_FORCE_DELTA);
     ops[2].delta_mode = WL_DELTA_FORCE_DELTA;
@@ -674,6 +804,68 @@ named_head(unsigned heads, unsigned width, unsigned target, unsigned kind,
     CHECK(!wirelog_extension_registry_destroy(registry) &&
         callback.destroyed == 1);
 }
+static void
+fusion_implicit_lanes(bool invalid)
+{
+    const char *source =
+        ".decl input(x:int64,y:int64)\n.decl extra(x:int64,t:string)\n.decl a(x:int64,y:int64)\n"
+        "input(3,1). input(1,4). extra(4,\"q\").\n"
+        "a(x,y):-input(x,y). a(x,z+strlen(t)-1):-a(x,y),a(y,z),extra(z,t).";
+    wirelog_error_t error;
+    wirelog_program_t *program = wirelog_parse_string(source, &error);
+    wl_plan_t *plan = NULL;
+    CHECK(program && !wl_plan_from_program(program, &plan));
+    wl_plan_expr_buffer_t *saved[2]; uint8_t *bad = NULL, digit = 0;
+    for (uint32_t k = 0; k < 2; k++) {
+        uint32_t count;
+        wl_plan_op_t *ops = fusion_test_copy(plan, 0, k, 2, &count);
+        CHECK(count > 1);
+        CHECK(ops[1].op == WL_PLAN_OP_MAP && ops[1].map_expr_count == 2);
+        saved[k] = ops[1].map_exprs;
+        ops[1].map_exprs = NULL; ops[1].map_expr_count = 0;
+        if (k == 1 && invalid) {
+            for (uint32_t i = 2; i < count; i++) {
+                if (ops[i].op != WL_PLAN_OP_MAP)continue;
+                wl_plan_expr_buffer_t *expr = &ops[i].map_exprs[0];
+                CHECK(expr->size >= 7 && expr->data[0] == WL_PLAN_EXPR_VAR);
+                bad = expr->data;
+            }
+            CHECK(bad);
+            digit = *bad;
+            *bad = WL_PLAN_EXPR_VAR_STRING;
+        }
+    }
+    wl_evaluation_control_t *control = NULL;
+    CHECK(!wl_evaluation_control_create(0, &control));
+    result_t runs[2] = {0};
+    for (unsigned side = invalid?1:0; side < 2; side++) {
+        wl_session_options_t options; wl_session_options_init(&options);
+        options.evaluation_control = side?control:NULL;
+        CHECK(!wl_session_create_with_options(wl_backend_columnar(), plan, 1,
+            &options, &runs[side].session) &&
+            !wl_session_load_facts(runs[side].session, program));
+        wl_session_set_delta_cb(runs[side].session, observe, &runs[side]);
+        CHECK(evaluate(runs[side].session) == (invalid?ENOTSUP:0));
+    }
+    if (invalid) {
+        CHECK(!runs[1].count && !session_find_rel(COL_SESSION(runs[1].session),
+            "a"));
+        *bad = digit;
+    }else{
+        CHECK(runs[0].count == 3 && runs[1].count == 3);
+        compare_heads(runs, runs+1, "a", true);
+    }
+    for (unsigned side = invalid?1:0; side < 2;
+        side++) CHECK(!wl_session_try_destroy(&runs[side].session));
+    for (uint32_t k = 0; k < 2; k++) {
+        uint32_t count;
+        wl_plan_op_t *ops = fusion_test_copy(plan, 0, k, 2, &count);
+        ops[1].map_exprs = saved[k];
+        ops[1].map_expr_count = 2;
+    }
+    wl_evaluation_control_release(control); wl_plan_free(plan);
+    wirelog_program_free(program);
+}
 
 int main(int argc, char **argv)
 {
@@ -702,8 +894,8 @@ int main(int argc, char **argv)
         return 0;
     }
     if (argc == 2 && !strcmp(argv[1], "joined-arms")) {
-        for (unsigned s = 101; s < 106; s++)
-            for (unsigned c = 1; c < (s == 105?2:3); c++)
+        for (unsigned s = 301; s < 306; s++)
+            for (unsigned c = 1; c < (s == 305?2:3); c++)
                 for (unsigned mode = 0; mode < 4;
                     mode++) run(s, c, mode%2, mode >= 2, false);
         return 0;
@@ -727,6 +919,26 @@ int main(int argc, char **argv)
             }
         return 0;
     }
+    if ((argc == 2 || argc == 3) && !strcmp(argv[1], "k-cross")) {
+        const char *families[] = {"peer", "reader", "prior", "peers", "strata",
+                                  "inferred"};
+        bool found = false;
+        for (unsigned family = 0;
+            family < sizeof(families) / sizeof(families[0]); family++) {
+            if (argc == 3 && strcmp(argv[2], families[family])) continue;
+            found = true;
+            if (family == 5) {
+                inferred_fusion_type(false); inferred_fusion_type(true);
+            }
+            for (unsigned expression = 0; expression < 4; expression++)
+                for (unsigned observed = 0; observed < 2; observed++)
+                    for (unsigned snapshot = 0; snapshot < 2; snapshot++)
+                        run(100 + family, expression, observed != 0,
+                            snapshot != 0, false);
+        }
+        CHECK(found);
+        return 0;
+    }
     if (argc == 2 && !strcmp(argv[1], "nonlinear")){
         for (unsigned shape = 13; shape <= 15; shape++){
             for (unsigned expr = 0; expr <= 2; expr++){
@@ -746,6 +958,16 @@ int main(int argc, char **argv)
                 run(shape, expr, false, true, false);
                 run(shape, expr, true, true, false);
                 if (expr == 2) run(shape, expr, true, false, true);
+            }
+        return 0;
+    }
+    if (argc == 2 && !strcmp(argv[1], "fusion_mixed")) {
+        fusion_implicit_lanes(false); fusion_implicit_lanes(true);
+        for (unsigned shape = 20; shape <= 22; shape++)for (unsigned expr = 1;
+                expr <= 2; expr++) {
+                run(shape, expr, true, false, false);
+                run(shape, expr, false, true, false);
+                run(shape, expr, true, true, false);
             }
         return 0;
     }

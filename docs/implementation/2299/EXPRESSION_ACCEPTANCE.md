@@ -4365,3 +4365,26 @@ JOINs, an EDB JOIN feeding the seed, and a recursive right operand. The
 fixtures insert and remove inputs on ordinary STEP and on snapshots with and
 without a delta observer. A mixed intermediate STRING operand is read by a
 MAP after the second JOIN.
+
+The cross-head K fixtures compare a JOIN reading a peer in the same SCC, a
+later reader, declared and inferred earlier sources, two fused heads in one
+SCC, and successive fused strata. Each head executes its own serial copies.
+When an earlier source lacks declared types, the host repeats the K type
+audit against the completed private relation before entering the downstream
+SCC. The inferred-source test checks a physical STRING read and an invalid
+FLOAT load, followed by retry. Each family compares STEP and SNAPSHOT with
+and without an observer, also with 128-byte JOIN batches.
+
+For mixed EDB operands in serial K copies, the host resolves each used
+lane through the actual JOIN projections and checks FILTER and MAP reads
+against that operand's schema. `evaluation_recursive_scalar_fusion_mixed`
+compares a typed string load, a right-operand literal filter, and two mixed
+JOIN aliases against raw execution. It also exercises an implicit MAP and
+rejects a string load redirected to an integer lane. Its batch counterpart
+runs the same histories with a 128-byte JOIN setting.
+
+The flat-copy tests exercise the mixed JOIN combinations and each cross-head
+family. The inferred-source fixture reads the physical STRING both from a
+base VARIABLE and from a recursive JOIN's right operand. Each first rejects
+a FLOAT load in the second copy before publication and then retries with the
+compiler's original load.
