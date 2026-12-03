@@ -6732,8 +6732,11 @@ int wl_columnar_expr_replace_size_attempt_controlled(size_t, size_t, size_t,
  * temporary governed allocation keeps its own ENOSPC/admission dispositions.
  * No raw expression fallback. Disposal is mandatory/noncancellable. */
 typedef struct wl_columnar_expr_attempt_scalar wl_columnar_expr_attempt_scalar_t;
+/* For a joined occurrence the first int64_prefix columns are the INT64
+ * head and types describes the following input columns. */
 int wl_columnar_expr_recursive_scalar_attempt_controlled(
     const wl_plan_expr_buffer_t *, const wirelog_column_type_t *, uint32_t,
+    uint32_t,
     wirelog_column_type_t, bool, bool, wl_evaluation_control_t *, uint64_t);
 int wl_columnar_expr_compile_scalar_attempt_controlled(const uint8_t *,
     uint32_t,

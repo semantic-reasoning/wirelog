@@ -19656,7 +19656,8 @@ wl_columnar_session_recursive_map_audit(
             tx->byte = 0; tx->other++; return 0;
         }
         if (c) {
-            if (tx->byte == SIZE_MAX) return EOVERFLOW; tx->byte++; return 0;
+            if (tx->byte == SIZE_MAX) return EOVERFLOW;
+            tx->byte++; return 0;
         }
         if (!schema->declared || schema->width != head->width ||
             !schema->column_types) return ENOTSUP;
@@ -19750,7 +19751,8 @@ wl_columnar_session_recursive_map_audit(
                 tx->other++; tx->byte = 0; return 0;
             }
             if (c) {
-                if (tx->byte == SIZE_MAX) return EOVERFLOW; tx->byte++;
+                if (tx->byte == SIZE_MAX) return EOVERFLOW;
+                tx->byte++;
                 return 0;
             }
             if (tx->heads[tx->other].stratum != head->stratum
@@ -19773,7 +19775,8 @@ wl_columnar_session_recursive_map_audit(
                 after->right_keys)[tx->column];
             if (!l || !r || l[tx->byte] != r[tx->byte]) return ENOTSUP;
             if (l[tx->byte]) {
-                if (tx->byte == SIZE_MAX) return EOVERFLOW; tx->byte++;
+                if (tx->byte == SIZE_MAX) return EOVERFLOW;
+                tx->byte++;
                 return 0;
             }
             tx->byte = 0; tx->column++; return 0;
@@ -19789,14 +19792,16 @@ wl_columnar_session_recursive_map_audit(
             tx->other++; tx->byte = 0; return 0;
         }
         if (c) {
-            if (tx->byte == SIZE_MAX) return EOVERFLOW; tx->byte++; return 0;
+            if (tx->byte == SIZE_MAX) return EOVERFLOW;
+            tx->byte++; return 0;
         }
         head->seed_slot = tx->other; tx->byte = tx->other = 0;
         if (head->seed_slot < plan->edb_count) {
             uint32_t edb = head->seed_slot;
-            head->input_width = plan->edb_declared_width[edb];
+            head->input_width = plan->edb_column_type_counts[edb];
             head->input_types = plan->edb_column_types[edb];
-            if (plan->edb_column_type_counts[edb] !=
+            if (plan->edb_declared_width[edb] != WL_PLAN_WIDTH_UNDECLARED &&
+                plan->edb_declared_width[edb] !=
                 head->input_width) return ENOTSUP;
             tx->audit_op = WL_SESSION_MAP_INPUT_TYPE;
         } else {
@@ -19816,7 +19821,8 @@ wl_columnar_session_recursive_map_audit(
             tx->other++; tx->byte = 0; return 0;
         }
         if (a) {
-            if (tx->byte == SIZE_MAX) return EOVERFLOW; tx->byte++; return 0;
+            if (tx->byte == SIZE_MAX) return EOVERFLOW;
+            tx->byte++; return 0;
         }
         if (!schema->declared) return ENOTSUP;
         head->input_width = schema->width;
@@ -19829,8 +19835,7 @@ wl_columnar_session_recursive_map_audit(
     if (tx->audit_op == WL_SESSION_MAP_INPUT_TYPE) {
         if (tx->column < width) {
             wirelog_column_type_t type = head->input_types[tx->column++];
-            return (joined ? type == WIRELOG_TYPE_INT64 :
-                   wl_columnar_session_observed_scalar_type(type)) ? 0 :
+            return wl_columnar_session_observed_scalar_type(type) ? 0 :
                    ENOTSUP;
         }
         if (joined && width > UINT32_MAX - tx->heads[head->join_left].width)
@@ -19857,8 +19862,9 @@ wl_columnar_session_recursive_map_audit(
         int rc =
             wl_columnar_expr_recursive_scalar_attempt_controlled(
             &x->filter_expr,
-            joined ? NULL : head->input_types,
+            head->input_types,
             joined ? width+tx->heads[head->join_left].width : width,
+            joined ? tx->heads[head->join_left].width : 0,
             WIRELOG_TYPE_INT64, true, true, control, id);
         if (rc) return rc;
         tx->op++; tx->byte = 0; return 0;
@@ -19880,8 +19886,7 @@ wl_columnar_session_recursive_map_audit(
         uint32_t left = joined ? tx->heads[head->join_left].width : 0;
         if (left > UINT32_MAX-width) return EOVERFLOW;
         int rc = wl_columnar_expr_recursive_scalar_attempt_controlled(x,
-                joined ? NULL : head->input_types,
-                left+width,
+                head->input_types, left+width, left,
                 WIRELOG_TYPE_INT64, true, false, control, id);
         if (rc) return rc;
         tx->byte = 0; tx->column++; return 0;
@@ -19974,7 +19979,7 @@ wl_columnar_session_static_seed_audit(
         return ENOTSUP;
     bool second = tx->audit_op || (tx->op && a->op == WL_PLAN_OP_VARIABLE);
     bool seed = second == (tx->other != 0);
-    uint32_t width = seed ? plan->edb_declared_width[0] : head->width;
+    uint32_t width = seed ? plan->edb_column_type_counts[0] : head->width;
     if (tx->row < 2) {
         const wl_plan_op_t *tape = tx->row ? original->ops : body;
         if (!wl_columnar_session_unary_projection_op(&tape[tx->op],
@@ -20015,7 +20020,7 @@ wl_columnar_session_static_seed_audit(
             }
             if (tx->linear_int64_map) {
                 int rc = wl_columnar_expr_recursive_scalar_attempt_controlled(x,
-                        seed ? plan->edb_column_types[0] : NULL, width,
+                        seed ? plan->edb_column_types[0] : NULL, width, 0,
                         WIRELOG_TYPE_INT64, true, filter, control, id);
                 if (rc) return rc;
             }
@@ -20369,10 +20374,10 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
                 !head->has_other_operators
                 && source->op_count == source_count && plan->edb_count == 1
                 && plan->stratum_count == 1 && tx->head_count == 1
-                && plan->edb_declared_width[0] > 0
-                && plan->edb_declared_width[0] != WL_PLAN_WIDTH_UNDECLARED
-                && plan->edb_column_type_counts[0] ==
-                plan->edb_declared_width[0]
+                && plan->edb_column_type_counts[0] > 0
+                && (plan->edb_declared_width[0] == WL_PLAN_WIDTH_UNDECLARED
+                || plan->edb_declared_width[0] ==
+                plan->edb_column_type_counts[0])
                 && plan->edb_column_types[0]
                 && !sess->base.source_c1_admission && !sess->join_batch_bytes
                 && sess->num_workers == 1 && !sess->coordinator

@@ -4216,7 +4216,8 @@ wl_columnar_expr_map_interpreted_tag(uint8_t tag, uint32_t *arity,
 int
 wl_columnar_expr_recursive_scalar_attempt_controlled(
     const wl_plan_expr_buffer_t *expr, const wirelog_column_type_t *types,
-    uint32_t width, wirelog_column_type_t expected_type, bool allow_effects,
+    uint32_t width, uint32_t int64_prefix, wirelog_column_type_t expected_type,
+    bool allow_effects,
     bool filter, wl_evaluation_control_t *control, uint64_t id)
 {
     if (!expr || !expr->data || !expr->size) return ENOTSUP;
@@ -4247,7 +4248,8 @@ wl_columnar_expr_recursive_scalar_attempt_controlled(
         if (op == WL_PLAN_EXPR_VAR || op == WL_PLAN_EXPR_VAR_STRING
             || op == WL_PLAN_EXPR_VAR_FLOAT) {
             if (instruction.iarg >= width) return ENOTSUP;
-            result = types ? types[instruction.iarg] : WIRELOG_TYPE_INT64;
+            result = types && instruction.iarg >= int64_prefix ?
+                types[instruction.iarg - int64_prefix] : WIRELOG_TYPE_INT64;
             if ((op == WL_PLAN_EXPR_VAR_STRING && result != WIRELOG_TYPE_STRING)
                 || (op == WL_PLAN_EXPR_VAR_FLOAT &&
                 result != WIRELOG_TYPE_FLOAT))
