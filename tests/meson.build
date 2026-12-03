@@ -8297,6 +8297,10 @@ test('evaluation_recursive_filtered_scalar_carriers', recursive_scalar_carriers_
   args: ['filters'], suite: ['unit', 'tsan'], timeout: 120)
 test('evaluation_recursive_scalar_fusion', recursive_scalar_carriers_exe,
   args: ['nonlinear'], suite: ['unit', 'tsan'], timeout: 120)
+test('evaluation_recursive_scalar_fusion_group', recursive_scalar_carriers_exe,
+  args: ['fusion_group'], suite: ['unit', 'tsan'], timeout: 120)
+test('evaluation_recursive_scalar_fusion_group_batch', recursive_scalar_carriers_exe,
+  args: ['fusion_group'], env: ['WIRELOG_JOIN_BATCH_BYTES=128'], suite: ['unit', 'tsan'], timeout: 120)
 test('evaluation_recursive_scalar_fusion_batch', recursive_scalar_carriers_exe,
   args: ['nonlinear'], env: ['WIRELOG_JOIN_BATCH_BYTES=128'], suite: ['unit', 'tsan'], timeout: 120)
 test('evaluation_recursive_scalar_carriers_snapshot', recursive_scalar_carriers_exe,
