@@ -309,6 +309,117 @@ check_shape_b_reads(const wl_plan_t *plan)
     return why;
 }
 
+typedef struct {
+    const wl_plan_body_t *body;
+    const char *const *changed;
+    uint32_t count;
+} insert_sources_t;
+
+static uint32_t
+insert_driver(void *data, uint32_t pos)
+{
+    const insert_sources_t *s = data;
+    const wl_plan_op_t *op = &s->body->ops[pos];
+    const char *name = op->op == WL_PLAN_OP_VARIABLE
+        ? op->relation_name : op->right_relation;
+    for (uint32_t i = 0; i < s->count; ++i)
+        if (strcmp(name, s->changed[i]) == 0) return i + 1;
+    return 0;
+}
+
+static const char *
+check_metered_slices(const wl_plan_t *plan, const char *head,
+    const char *const *changed, uint32_t nchanged)
+{
+    uint32_t si, ri;
+    if (!find_relation(plan, head, &si, &ri)) return "missing head";
+    const wl_plan_stratum_t *sp = &plan->strata[si];
+    wl_columnar_eval_tdd_plan_manifest_t raw = {0};
+    if (wl_columnar_eval_tdd_plan_insert_bindings(sp, ri, changed, nchanged,
+        true, &raw)) return "raw insertion manifest failed";
+    insert_sources_t sources = { &sp->bodies[ri], changed, nchanged };
+    wl_plan_op_t output[128] = {0};
+    uint32_t drivers[128] = {0}, total = 0;
+    int owner;
+    const char *why = NULL;
+    for (unsigned pass = 0; pass < 5 && !why; ++pass) {
+        wl_evaluation_control_t *control = NULL;
+        if (wl_evaluation_control_create(pass == 2 ? 256 : 0, &control) ||
+            wl_evaluation_control_attach(control, &owner) ||
+            wl_evaluation_control_begin(control, &owner)) {
+            why = "control setup failed"; break;
+        }
+        uint64_t id = wl_evaluation_control_active_attempt_id(control);
+        wl_columnar_eval_insert_slices_t cursor = {0};
+        bool done = false;
+        int rc = 0;
+        uint32_t written = 0;
+        for (uint32_t turn = 0; !done && !rc && turn < 4096; ++turn) {
+            if (pass == 1 && written == 1)
+                wl_evaluation_control_request_cancel(control);
+            rc = wl_columnar_eval_insert_slices_advance(&cursor, sources.body,
+                    head, insert_driver, &sources, pass ? output : NULL,
+                    pass ? drivers : NULL, pass == 3 ? total - 1 : 128,
+                    &written, &done, control, id);
+        }
+        const int expected = pass == 1 ? WL_EVALUATION_CONTROL_CANCELLED :
+            pass == 2 ? WL_EVALUATION_CONTROL_WORK_LIMIT :
+            pass == 3 ? ENOBUFS : 0;
+        if (rc != expected || done != (expected == 0) ||
+            (pass == 1 && written != 1) || (pass == 2 && written) ||
+            (pass == 3 && written != total-1))
+            why = "incorrect slice stop or descriptor count";
+        if (pass == 0) total = written;
+        if (pass == 4 && written != total) why = "count/emit mismatch";
+        wl_evaluation_control_finish(control, &owner, rc, 0);
+        wl_evaluation_control_detach(control, &owner);
+        wl_evaluation_control_release(control);
+    }
+    uint32_t pos = 0;
+    for (uint32_t s = 0; s < raw.slice_count && !why; ++s) {
+        const wl_columnar_eval_tdd_plan_slice_t *slice = &raw.slices[s];
+        for (uint32_t i = slice->start; i < slice->start+slice->count; ++i) {
+            wl_plan_op_t expected = raw.owner_ops[i];
+            uint32_t driver = slice->driver == i ? insert_driver(&sources,
+                    i) : 0;
+            if (expected.op == WL_PLAN_OP_VARIABLE ||
+                expected.op == WL_PLAN_OP_JOIN) {
+                expected.delta_mode =
+                    driver ? WL_DELTA_FORCE_DELTA : WL_DELTA_FORCE_FULL;
+                expected.materialized = false;
+            }
+            if (pos >= total || drivers[pos] != driver ||
+                output[pos].op != expected.op ||
+                output[pos].delta_mode != expected.delta_mode ||
+                output[pos].materialized != expected.materialized ||
+                output[pos].relation_name != expected.relation_name ||
+                output[pos].right_relation != expected.right_relation ||
+                output[pos].map_exprs != expected.map_exprs ||
+                output[pos].filter_expr.data != expected.filter_expr.data ||
+                output[pos].project_indices != expected.project_indices) {
+                why = "emitted descriptor differs from raw slice"; break;
+            }
+            pos++;
+        }
+        if (s && !why && (pos >= total || drivers[pos] ||
+            output[pos++].op != WL_PLAN_OP_CONCAT)) why = "missing rule union";
+    }
+    if (!why && raw.slice_count == 0 &&
+        (pos >= total || output[pos].op != WL_PLAN_OP_VARIABLE ||
+        output[pos].delta_mode != WL_DELTA_FORCE_EMPTY || drivers[pos++] != 0))
+        why = "missing empty prefix";
+    if (!why &&
+        (total-pos != 3 || drivers[pos] || drivers[pos+1] || drivers[pos+2] ||
+        output[pos].op != WL_PLAN_OP_VARIABLE ||
+        strcmp(output[pos].relation_name, head) ||
+        output[pos].delta_mode != WL_DELTA_FORCE_FULL ||
+        output[pos+1].op != WL_PLAN_OP_CONCAT ||
+        output[pos+2].op != WL_PLAN_OP_CONSOLIDATE))
+        why = "incorrect prior-head capture";
+    wl_columnar_eval_tdd_plan_bindings_free(&raw);
+    return why;
+}
+
 static void
 test_shape_b(void)
 {
@@ -328,6 +439,11 @@ test_shape_b(void)
     /* Round 0: one instance per occurrence of e in the first rule. */
     CHECK(check_round(plan, "a", E, 1, true, 2, r0, 1));
     CHECK(check_shape_b_reads(plan));
+    const char *const both[] = {"e", "s"};
+    const char *const untouched[] = {"unused"};
+    CHECK(check_metered_slices(plan, "a", E, 1));
+    CHECK(check_metered_slices(plan, "a", both, 2));
+    CHECK(check_metered_slices(plan, "a", untouched, 1));
     CHECK(check_round(plan, "a", E, 1, false, 1, rn, 1));
     tests_passed++;
     printf(" ... PASS\n");
