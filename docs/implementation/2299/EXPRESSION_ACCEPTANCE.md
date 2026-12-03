@@ -4113,3 +4113,22 @@ byte on either compiler tape refuses the query. Recursive public rows, type
 and stamp columns, signed events, terminal iteration count and final governor
 balance are checked against the raw executor. Snapshot histories also compare
 every delivered tuple and extension argument after each input change.
+
+## Evaluating SNAPSHOT on a unary INT64 expression head
+
+A cold SNAPSHOT or a required full rebuild evaluates the audited recursive
+arms with a private head. A warm insertion into its declared input can use
+the suffix from the last committed row count. The first sub-pass binds this
+suffix to its input occurrence, an empty frontier to its feedback occurrence,
+and the previous full head to the final union. Subsequent sub-passes consume
+only newly derived rows. Both the suffix and private head copy use the
+existing charged relation copy. A child error on the insertion path records
+the same full-rebuild requirement as the ordinary insertion evaluator.
+
+SNAPSHOT delivers the prepared tuple batch at publication and suppresses the
+STEP delta callback. An incremental insertion keeps the prior iteration
+counter. If all its rows are rejected, it preserves the old timestamp lane.
+The regression compares new rows, duplicates, rejected input, callback error
+and full retry, and verifies the next STEP emits the signed removals. It
+also interrupts callback preparation using cancellation or a work denial
+and verifies that the previous published relation and snapshot are intact.
