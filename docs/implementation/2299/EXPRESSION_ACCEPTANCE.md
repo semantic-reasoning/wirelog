@@ -1,8 +1,51 @@
 # Bounded expression acceptance (#2299)
 
-Baseline: main `54f76fb7`. This ledger tracks O02/O03 and C01/C02. It is an
-inventory and implementation contract, not a statement that the issue is closed.
-PR #2344 is still open at this baseline; its JOIN host work must be preserved
+## Coverage at the head of PR #2459
+
+The finite inventory below accounts for all 84 plan expression tags. The
+scalar decoder admits 83. The remaining tag is legacy AVG, for which the
+raw expression interpreter has no evaluation case. The inventory and its
+negative self-test compare the table with the compiled/interpreted tags.
+The historical sections below name the base revisions of earlier increments.
+
+| Issue obligation | Evidence in the repository |
+| --- | --- |
+| Bound the engine's input-sized work | `evaluation_expression_bytes` and `evaluation_expression_intern` check the metered byte, hash, copy and interning operations, independent exact/one-short allowances and rollback. The domain sections below give the charges and the finite regions admitted under the 256-unit quantum. |
+| Preserve scalar values, errors and context | `evaluation_numeric{,_operators,_plan}` and `evaluation_expression_{strings,crypto,extensions,schema}` exercise generated FILTER/MAP, invalid input, errors, argument preparation, callback leases and output types. Crypto fixtures cover enabled and disabled providers. Synchronous provider calls, allocator bodies and callbacks retain the documented cooperation boundaries. |
+| Integrate ordinary operators and pipelines | `evaluation_expression_{hosts,reduce,configured_pipeline}` and `evaluation_empty_expression_sources` exercise joined predicates, existence probes, scalar aggregate inputs, empty inputs, strict policy, observer delivery and configured JOINs. |
+| Integrate evaluating sessions | The seed-host suite exercises STEP, SNAPSHOT, strict policy, configured batches and physical source mutations. Recursive session fixtures compare public typed rows, signed events, actual source occurrences, timestamps, callback arguments and subsequent operations against control-disabled runs. |
+| Preserve stop and retry behavior | Byte/decoder, string transformation and callback checkpoints stop actual work before publication. The recursive tests also exercise named deltas, removal, contention over a timestamp reservation, raised-limit retry and genuine child error. Assertions cover the old published image, event uniqueness and release of temporary resources. |
+
+In a recursive insertion the count/emit cursor charges 256 work units per
+advance in both passes. One advance examines one rule descriptor, selects
+one authenticated driver, or counts/emits one descriptor. A driver lookup
+uses the source slot bound before execution. The linear JOIN type lookup
+charges 32 units per visited operand and follows the compiler's projection
+indices. These are engine charges. Host-level work limits used to reach a
+particular callback are fixture allowances; the byte, hash and copy tests
+provide the independent primitive exact/one-short checks.
+
+The recursive cases use the compiler's embedded K groups and the flat serial
+expansion from `ENABLE_K_FUSION=0`. `evaluation_recursive_scalar_flat_group`
+and `evaluation_recursive_scalar_fusion_group` compare integer projections
+and callbacks over two, three and four recursive occurrences. The `prior_right`
+cases bind both occurrences of a changed upstream IDB. The `join_order` cases
+compare callback prefixes and final output when an individual JOIN uses the
+configured batch or falls back to ordinary serial evaluation.
+
+The issued Source/carry proof for the unary STRING projection STEP merged in
+PR #2447. Its original transport boundaries and action-by-action evidence
+are recorded in [STRING_SOURCE_CARRY.md](STRING_SOURCE_CARRY.md).
+The paired host tests in `evaluation_recursive_string_host_pairs` compare
+identity and TRIM under the same settings. For example, a mixed-width STRING
+recursive head and a fresh evaluating unary STRING SNAPSHOT reject the
+identity projection itself under control. General recursive admission and
+scheduling for these cases belong to #2302.
+
+## Historical baseline
+
+At the original planning baseline, main `54f76fb7`, this ledger tracked
+O02/O03 and C01/C02. PR #2344 was open at that point; its JOIN host work must be preserved
 when integrating scalar domains. #1819 and #1953 have merged. Existing numeric
 qualification remains in `docs/implementation/1821/SERIAL_COVERAGE.md` and
 `test_evaluation_numeric{,_operators,_plan}.c`; it is not reimplemented here.
