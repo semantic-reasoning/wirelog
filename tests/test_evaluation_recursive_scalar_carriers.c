@@ -88,6 +88,21 @@ extern void (*wl_columnar_expr_test_checkpoint)(wl_evaluation_control_t *,
     unsigned, uint64_t, bool);
 static bool exhaust, stopped;
 
+extern void (*wl_columnar_session_test_observed_transaction_checkpoint)(
+    wl_evaluation_control_t *, unsigned, uint32_t,
+    const wl_columnar_eval_private_bindings_t *);
+static unsigned stop_slice_phase;
+
+static void
+stop_slice(wl_evaluation_control_t *control, unsigned stage, uint32_t phase,
+    const wl_columnar_eval_private_bindings_t *bindings)
+{
+    if (stage == 58 && phase == stop_slice_phase && !stopped) {
+        stopped = true;
+        wl_evaluation_control_request_cancel(control);
+    }
+}
+
 static void
 stop_before_invoke(wl_evaluation_control_t *control, unsigned phase,
     uint64_t offset, bool failed)
@@ -428,6 +443,33 @@ run(unsigned shape, unsigned computed, bool observed, bool snapshot,
                     r->calls == callback.fail_at);
                 callback.fail = false;
             }
+            if (side && joined == 6 && snapshot && observed && phase == 3) {
+                wl_col_session_t *col = COL_SESSION(r->session);
+                col_rel_t *old = session_find_rel(col, "a");
+                col_relation_snapshot_t old_image =
+                    wl_columnar_relation_snapshot(old);
+                uint64_t held = wl_columnar_memory_reserved(
+                    wl_columnar_memory_governor_ref_get(governor));
+                /* The reservation exists in phase 2; phase 3 also owns the
+                 * physical descriptor tape with its committed credit. */
+                for (stop_slice_phase = 2; stop_slice_phase <= 3;
+                    stop_slice_phase++) {
+                    stopped = false;
+                    wl_columnar_session_test_observed_transaction_checkpoint =
+                        stop_slice;
+                    int rc = snapshot_evaluate(r);
+                    wl_columnar_session_test_observed_transaction_checkpoint =
+                        NULL;
+                    CHECK(stopped && rc == WL_EVALUATION_CONTROL_CANCELLED &&
+                        !r->count && !r->calls && !r->snapshots &&
+                        old == session_find_rel(col, "a") &&
+                        wl_columnar_relation_snapshot_equal(old_image,
+                        wl_columnar_relation_snapshot(old)) &&
+                        held >= wl_columnar_memory_reserved(
+                            wl_columnar_memory_governor_ref_get(governor)));
+                    CHECK(!wl_evaluation_control_reset(control));
+                }
+            }
             if (side && phase == 2 && computed == 2 &&
                 (!joined || runs[0].calls)){
                 wl_col_session_t *col = (wl_col_session_t *)r->session;
@@ -689,6 +731,42 @@ inferred_fusion_type(bool right)
     }
     CHECK(runs[0].count && runs[1].count);
     compare_heads(runs, runs+1, "a", true);
+    if (right) {
+        const wl_plan_body_t *body = &plan->strata[1].bodies[0];
+        wl_plan_expr_buffer_t *expr = NULL;
+        for (uint32_t i = 1; i < body->op_count; i++)
+            if (body->ops[i].op == WL_PLAN_OP_MAP &&
+                body->ops[i-1].op == WL_PLAN_OP_JOIN)
+                expr = &body->ops[i].map_exprs[1];
+        CHECK(expr && expr->size && expr->data[0] == WL_PLAN_EXPR_VAR);
+        uint8_t *saved = expr->data, *altered = malloc(expr->size);
+        CHECK(altered); memcpy(altered, saved, expr->size);
+        altered[0] = WL_PLAN_EXPR_VAR_STRING;
+        for (unsigned side = 0; side < 2; side++) {
+            result_t *r = &runs[side];
+            r->count = 0;
+            int64_t insert[2] = {1, wl_intern_get(plan->intern, "q")};
+            CHECK(!wl_session_insert(r->session, "input", insert, 1, 2));
+            if (side) {
+                col_rel_t *old = session_find_rel(COL_SESSION(r->session), "a");
+                col_relation_snapshot_t image =
+                    wl_columnar_relation_snapshot(old);
+                expr->data = altered;
+                CHECK(snapshot_evaluate(r) == ENOTSUP && !r->snapshots &&
+                    !r->count &&
+                    old == session_find_rel(COL_SESSION(r->session), "a") &&
+                    wl_columnar_relation_snapshot_equal(image,
+                    wl_columnar_relation_snapshot(old)));
+                expr->data = saved;
+            }
+            CHECK(!snapshot_evaluate(r) && !r->count);
+        }
+        CHECK(runs[0].snapshots == runs[1].snapshots &&
+            !memcmp(runs[0].snapshot, runs[1].snapshot,
+            sizeof(runs[0].snapshot)));
+        compare_heads(runs, runs+1, "a", true);
+        free(altered);
+    }
     for (unsigned side = 0; side < 2; side++)
         CHECK(!wl_session_try_destroy(&runs[side].session));
     wl_evaluation_control_release(control); wl_plan_free(plan);
