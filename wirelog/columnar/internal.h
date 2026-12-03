@@ -7417,6 +7417,19 @@ void wl_columnar_eval_tdd_plan_bindings_free(
  * ENOTSUP: no recorded bodies, or a body operator outside VARIABLE, JOIN,
  * SEMIJOIN (prefilter only), MAP, FILTER, CONCAT and CONSOLIDATE --
  * negation and aggregation among them.  Every failure leaves @out empty. */
+typedef uint32_t (*wl_columnar_eval_insert_driver_fn)(void *, uint32_t);
+typedef struct {
+    uint32_t phase, scan, start, end, driver, copy, selected, written, depth;
+    bool in_slice, emitted;
+} wl_columnar_eval_insert_slices_t;
+
+/* A zeroed cursor measures or emits the same immutable preserved rule
+ * slices. lookup returns a nonzero bound source slot for a live driver. */
+int wl_columnar_eval_insert_slices_advance(wl_columnar_eval_insert_slices_t *,
+    const wl_plan_body_t *, const char *, wl_columnar_eval_insert_driver_fn,
+    void *, wl_plan_op_t *, uint32_t *, uint32_t, uint32_t *, bool *,
+    wl_evaluation_control_t *, uint64_t);
+
 int wl_columnar_eval_tdd_plan_insert_bindings(const wl_plan_stratum_t *sp,
     uint32_t relation_index, const char *const *changed,
     uint32_t changed_count, bool round0,

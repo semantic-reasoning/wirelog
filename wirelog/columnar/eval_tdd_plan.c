@@ -667,6 +667,165 @@ wl_columnar_eval_tdd_plan_insert_slice(const wl_plan_stratum_t *sp,
     return 0;
 }
 
+enum {
+    WL_COLUMNAR_INSERT_SCAN, WL_COLUMNAR_INSERT_DRIVERS,
+    WL_COLUMNAR_INSERT_COPY, WL_COLUMNAR_INSERT_UNION, WL_COLUMNAR_INSERT_EMPTY,
+    WL_COLUMNAR_INSERT_PRIOR, WL_COLUMNAR_INSERT_CAPTURE,
+    WL_COLUMNAR_INSERT_CONSOLIDATE, WL_COLUMNAR_INSERT_DONE
+};
+
+static bool
+wl_columnar_eval_insert_boundary(wl_plan_op_type_t kind)
+{
+    return kind == WL_PLAN_OP_VARIABLE || kind == WL_PLAN_OP_CONCAT ||
+           kind == WL_PLAN_OP_CONSOLIDATE;
+}
+
+static int
+wl_columnar_eval_insert_descriptor(wl_columnar_eval_insert_slices_t *cursor,
+    const wl_plan_op_t *op, uint32_t selected, wl_plan_op_t *out,
+    uint32_t *drivers, uint32_t capacity)
+{
+    if (cursor->written == UINT32_MAX)return EOVERFLOW;
+    if (out) {
+        if (cursor->written >= capacity)return ENOBUFS;
+        out[cursor->written] = *op;
+        drivers[cursor->written] = selected;
+    }
+    cursor->written++;
+    return 0;
+}
+
+/* Same rule-major, driving-occurrence-major order as insert_slice. One
+ * advance scans one descriptor, selects one verified source, or installs one
+ * immutable descriptor. The independent count pass only measures each live
+ * slice. Empty sources are excluded by lookup before any child opens. */
+int
+wl_columnar_eval_insert_slices_advance(wl_columnar_eval_insert_slices_t *c,
+    const wl_plan_body_t *body, const char *head_name,
+    wl_columnar_eval_insert_driver_fn lookup, void *context,
+    wl_plan_op_t *out, uint32_t *drivers, uint32_t capacity, uint32_t *written,
+    bool *done, wl_evaluation_control_t *control, uint64_t id)
+{
+    if (!c || !body || !body->ops || !body->op_count || !head_name || !lookup ||
+        !written || !done || !!out != !!drivers)return EINVAL;
+    *done = false;
+    int rc = wl_evaluation_control_charge_attempt(control, id, 256);
+    if (rc)return rc;
+    switch (c->phase) {
+    case WL_COLUMNAR_INSERT_SCAN: {
+        bool end = c->scan == body->op_count;
+        const wl_plan_op_t *op = end?NULL:&body->ops[c->scan];
+        if (c->in_slice && (end || wl_columnar_eval_insert_boundary(op->op))) {
+            c->end = c->scan; c->driver = c->start; c->in_slice = false;
+            c->phase = WL_COLUMNAR_INSERT_DRIVERS;
+            break;
+        }
+        if (end) {
+            if (c->depth != 1)return EINVAL;
+            c->phase =
+                c->emitted?WL_COLUMNAR_INSERT_PRIOR:WL_COLUMNAR_INSERT_EMPTY;
+            break;
+        }
+        if (op->opaque_data)return ENOTSUP;
+        switch (op->op) {
+        case WL_PLAN_OP_VARIABLE:
+            if (!op->relation_name)return EINVAL;
+            c->start = c->scan; c->in_slice = true; c->depth++;
+            break;
+        case WL_PLAN_OP_JOIN:
+            if (!op->right_relation)return EINVAL;
+            if (!c->in_slice)return ENOTSUP;
+            break;
+        case WL_PLAN_OP_MAP:
+        case WL_PLAN_OP_FILTER:
+            if (!c->in_slice)return ENOTSUP;
+            break;
+        case WL_PLAN_OP_CONCAT:
+            if (c->depth < 2)return EINVAL;
+            c->depth--;
+            break;
+        case WL_PLAN_OP_CONSOLIDATE:
+            if (c->depth != 1)return EINVAL;
+            break;
+        default: return ENOTSUP;
+        }
+        c->scan++;
+        break;
+    }
+    case WL_COLUMNAR_INSERT_DRIVERS: {
+        if (c->driver == c->end) {
+            c->phase = WL_COLUMNAR_INSERT_SCAN;
+            break;
+        }
+        const wl_plan_op_t *op = &body->ops[c->driver];
+        uint32_t slot = (op->op == WL_PLAN_OP_VARIABLE ||
+            op->op == WL_PLAN_OP_JOIN)
+                      ? lookup(context, c->driver):0;
+        if (!slot) {
+            c->driver++; break;
+        }
+        if (!out) {
+            uint32_t n = c->end-c->start;
+            if (n > UINT32_MAX-c->written ||
+                (c->emitted && n == UINT32_MAX-c->written)) return EOVERFLOW;
+            c->written += n+(uint32_t)c->emitted;
+            c->emitted = true; c->driver++;
+            break;
+        }
+        c->copy = c->start; c->selected = slot;
+        c->phase = WL_COLUMNAR_INSERT_COPY;
+        break;
+    }
+    case WL_COLUMNAR_INSERT_COPY: {
+        wl_plan_op_t op = body->ops[c->copy];
+        bool driver = c->copy == c->driver;
+        if (op.op == WL_PLAN_OP_VARIABLE || op.op == WL_PLAN_OP_JOIN) {
+            op.delta_mode = driver?WL_DELTA_FORCE_DELTA:WL_DELTA_FORCE_FULL;
+            op.materialized = false;
+        }
+        rc = wl_columnar_eval_insert_descriptor(c, &op, driver?c->selected:0,
+                out, drivers, capacity);
+        if (rc)return rc;
+        if (++c->copy == c->end) {
+            c->driver++;
+            c->phase =
+                c->emitted?WL_COLUMNAR_INSERT_UNION:WL_COLUMNAR_INSERT_DRIVERS;
+            c->emitted = true;
+        }
+        break;
+    }
+    case WL_COLUMNAR_INSERT_UNION:
+    case WL_COLUMNAR_INSERT_EMPTY:
+    case WL_COLUMNAR_INSERT_PRIOR:
+    case WL_COLUMNAR_INSERT_CAPTURE:
+    case WL_COLUMNAR_INSERT_CONSOLIDATE: {
+        wl_plan_op_t op = {0};
+        if (c->phase == WL_COLUMNAR_INSERT_EMPTY ||
+            c->phase == WL_COLUMNAR_INSERT_PRIOR){
+            op.op = WL_PLAN_OP_VARIABLE; op.relation_name = head_name;
+            op.delta_mode = c->phase ==
+                WL_COLUMNAR_INSERT_EMPTY ? WL_DELTA_FORCE_EMPTY:
+                WL_DELTA_FORCE_FULL;
+        }else op.op = c->phase ==
+                WL_COLUMNAR_INSERT_CONSOLIDATE ? WL_PLAN_OP_CONSOLIDATE:
+                WL_PLAN_OP_CONCAT;
+        rc = wl_columnar_eval_insert_descriptor(c, &op, 0, out, drivers,
+                capacity);
+        if (rc)return rc;
+        c->phase = c->phase ==
+            WL_COLUMNAR_INSERT_UNION?WL_COLUMNAR_INSERT_DRIVERS:c->phase+1;
+        break;
+    }
+    case WL_COLUMNAR_INSERT_DONE:
+        *done = true;
+        break;
+    default: return EINVAL;
+    }
+    *written = c->written;
+    return 0;
+}
+
 /* Walk the body as a union of rule slices: each starts at a VARIABLE and
  * runs through JOIN, SEMIJOIN, MAP and FILTER operators; CONCAT and
  * CONSOLIDATE only close and combine them.  An operator after a CONCAT or
@@ -680,9 +839,8 @@ wl_columnar_eval_tdd_plan_insert_walk(const wl_plan_stratum_t *sp,
 {
     uint32_t depth = 0, ordinal = 0, start = UINT32_MAX;
     for (uint32_t i = 0; i <= op_count; i++) {
-        bool closes = i == op_count || ops[i].op == WL_PLAN_OP_VARIABLE
-            || ops[i].op == WL_PLAN_OP_CONCAT
-            || ops[i].op == WL_PLAN_OP_CONSOLIDATE;
+        bool closes = i == op_count ||
+            wl_columnar_eval_insert_boundary(ops[i].op);
         if (closes && start != UINT32_MAX) {
             int rc = wl_columnar_eval_tdd_plan_insert_slice(sp, ops, start, i,
                     ordinal++, changed, changed_count, round0, m);
