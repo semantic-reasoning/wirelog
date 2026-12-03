@@ -222,6 +222,21 @@ run(unsigned shape, unsigned computed, bool observed, bool snapshot,
             "input(3,1). input(1,4).\na(x,%s):-input(x,y)%s.\na(x,%s):-a(x,y),a(y,z).",
             seed, filtered ? ",@call(\"test.keep\",x)" : "", feedback_value);
     }
+    if (nonlinear >= 4) {
+        const char *third = nonlinear == 4 ? ",a(y,q),a(q,z)" : nonlinear ==
+            7 ? ",a(y,p),a(p,q),a(q,z)" : ",a(y,z)";
+        const char *base = nonlinear ==
+            5 ? ".decl extra(x:int64,y:int64)\nextra(2,6).\n" : "";
+        const char *extra = nonlinear ==
+            5 ? "a(x,y):-extra(x,y)." : nonlinear == 6 ? "a(x,y):-a(x,y)." : "";
+        const char *y = computed == 2 ? "@call(\"test.carrier\",y)" : "y+0";
+        const char *z = computed == 2 ? "@call(\"test.carrier\",z)" : "z+0";
+        snprintf(source, sizeof(source),
+            ".decl input(x:int64,y:int64)\n.decl a(x:int64,y:int64)\n%s"
+            "input(3,1). input(1,4). input(2,5). input(5,7).\n"
+            "a(x,%s):-input(x,y)%s.\na(x,%s):-a(x,y)%s. %s", base, y,
+            filtered ? ",@call(\"test.keep\",x)" : "", z, third, extra);
+    }
     wirelog_error_t error;
     wirelog_program_t *program = wirelog_parse_string(source, &error);
     wl_plan_t *plan = NULL;
@@ -409,6 +424,43 @@ mismatched_join(bool original, bool key)
     wirelog_program_free(program);
 }
 
+static void
+invalid_fusion_rotation(void)
+{
+    const char *source =
+        ".decl input(x:int64,y:int64)\n.decl a(x:int64,y:int64)\n"
+        "input(3,1). input(1,4).\na(x,y+0):-input(x,y)."
+        " a(x,z+0):-a(x,y),a(y,q),a(q,z).";
+    wirelog_error_t error;
+    wirelog_program_t *program = wirelog_parse_string(source, &error);
+    wl_plan_t *plan = NULL;
+    CHECK(program && !wl_plan_from_program(program, &plan));
+    const wl_plan_op_k_fusion_t *group =
+        plan->strata[0].relations[0].ops[0].opaque_data;
+    CHECK(group && group->k == 3);
+    wl_plan_op_t *ops = group->k_ops[2];
+    CHECK(ops[2].delta_mode == WL_DELTA_FORCE_FULL &&
+        ops[4].delta_mode == WL_DELTA_FORCE_DELTA);
+    ops[2].delta_mode = WL_DELTA_FORCE_DELTA;
+    ops[4].delta_mode = WL_DELTA_FORCE_FULL;
+    wl_evaluation_control_t *control = NULL;
+    CHECK(!wl_evaluation_control_create(0, &control));
+    wl_session_options_t options; wl_session_options_init(&options);
+    options.evaluation_control = control;
+    result_t run = {0};
+    CHECK(!wl_session_create_with_options(wl_backend_columnar(), plan, 1,
+        &options, &run.session) &&
+        !wl_session_load_facts(run.session, program));
+    wl_session_set_delta_cb(run.session, observe, &run);
+    CHECK(evaluate(run.session) == ENOTSUP && !run.count &&
+        !session_find_rel(COL_SESSION(run.session), "a"));
+    CHECK(!wl_session_try_destroy(&run.session));
+    ops[2].delta_mode = WL_DELTA_FORCE_FULL;
+    ops[4].delta_mode = WL_DELTA_FORCE_DELTA;
+    wl_evaluation_control_release(control); wl_plan_free(plan);
+    wirelog_program_free(program);
+}
+
 int main(int argc, char **argv)
 {
     if (argc == 2 && !strcmp(argv[1], "snapshot")) {
@@ -439,6 +491,17 @@ int main(int argc, char **argv)
                 if (expr)run(shape, expr, true, false, true);
             }
         }
+        return 0;
+    }
+    if (argc == 2 && !strcmp(argv[1], "fusion_group")){
+        invalid_fusion_rotation();
+        for (unsigned shape = 16; shape <= 19; shape++)for (unsigned expr = 1;
+                expr <= 2; expr++){
+                run(shape, expr, true, false, false);
+                run(shape, expr, false, true, false);
+                run(shape, expr, true, true, false);
+                if (expr == 2) run(shape, expr, true, false, true);
+            }
         return 0;
     }
     CHECK(argc == 1);

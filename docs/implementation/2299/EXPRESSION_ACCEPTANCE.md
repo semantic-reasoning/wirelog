@@ -4295,3 +4295,17 @@ succeeds on retry.
 Making this inferred producer itself recursive is a separate host boundary.
 With an integer input, both identity and computed consumers then returned
 `ENOTSUP` in controlled STEP while the serial forms completed.
+
+The same audit reads the compiler's recorded count for every serial copy.
+It verifies each copy's delta position against its own recursive source
+order before invoking any expression. Independent EDB and feedback arms can
+use different FILTERs and MAPs. The bounded host evaluates an intermediate
+materialized integer JOIN against the same left and right rows, then invokes
+the downstream expression in that copy's order.
+
+`evaluation_recursive_scalar_fusion_group` exercises three- and four-way
+recursive joins, additional EDB and IDB alternatives, and an intentionally
+swapped pair of delta modes. Its batch counterpart uses a 128-byte JOIN
+setting. The raw and controlled histories compare rows, signed changes,
+snapshot rows, ordered callbacks and iteration counts across inserts,
+removals, callback failure and pre-invocation work or cancellation stops.
