@@ -3911,3 +3911,22 @@ session's C1 admission bit. It runs the joined STRING replacement and
 predicate fixture, including its strict refusal and stop/retry cases, and
 the SHA-256 and extension suffix fixtures with observers enabled and disabled.
 The existing signed row, callback and cleanup assertions run in this mode.
+### Unary STRING expressions on recursive feedback
+
+A single declared unary STRING head may filter and map its own new rows when
+its other arm reads one declared unary STRING EDB through an identity MAP.
+Both compiler tapes must agree on the VARIABLE names, AUTO source modes and
+expression bytes. The first round starts from the typed empty head. Each
+subsequent round applies the feedback expression to the previous round's new
+rows, and a separate full-head CONCAT retains rows accumulated so far.
+The same private frontier and sorted difference used for linear recursion
+also preserve the STRING schema of the frontier.
+
+The callback fixture projects `str_replace(x,"2","3")` after a registered
+predicate on the feedback arm. With input `"1"` and `"2"`, the raw and
+controlled executors both stop on the first callback failure and retry with
+the argument sequence `"1","2","3"`. An unchanged STEP invokes no predicate.
+Adding `"4"` produces calls `"1","2","4","3"` and one insertion for an
+observer. Both rule orders are covered. The separate TRIM fixture cancels
+or exhausts work within a feedback expression, verifies the old public
+head and retries; removing a seed then removes its derived row.

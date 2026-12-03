@@ -422,6 +422,54 @@ run_string_map_recovery(const string_map_case_t *example)
     }
 }
 
+static void
+run_feedback_map(void)
+{
+    const char *program = ".decl input(x:string)\n.decl out(x:string)\n"
+        "input(\" a \").\nout(x):-input(x).\nout(trim(x)):-out(x).\n";
+    for (unsigned outcome = 0; outcome < 2; outcome++) {
+        fixture_t f; fixture_init_text(&f, program, 1, true, 1);
+        CHECK(!wl_session_step(f.reference) && !step(&f));
+        int64_t values[] = {wl_intern_get(f.plan->intern, " a "),
+                            wl_intern_get(f.plan->intern, "a"), -1, -1};
+        CHECK(values[0] >= 0 && values[1] > values[0]);
+        check_rows(&f, values, 2);
+        f.actual.count = f.expected.count = 0;
+        values[2] = wl_intern_put(f.plan->intern, "   b ");
+        CHECK(values[2] > values[1] && wl_intern_get(f.plan->intern, "b") < 0);
+        CHECK(!wl_session_insert(f.session, "input", &values[2], 1, 1)
+            && !wl_session_insert(f.reference, "input", &values[2], 1, 1));
+        col_rel_t *old = session_find_rel((wl_col_session_t *)f.session, "out");
+        col_relation_snapshot_t snapshot = wl_columnar_relation_snapshot(old);
+        CHECK(!wl_evaluation_control_configure(f.control,
+            UINT64_C(1000000000)));
+        stop_t stop = {.fixture = &f, .outcome = outcome, .kind = 152};
+        stopping = &stop;
+        wl_columnar_expr_test_checkpoint = string_map_checkpoint;
+        int rc = step(&f);
+        wl_columnar_expr_test_checkpoint = NULL; stopping = NULL;
+        CHECK(stop.hit && rc == (outcome ? WL_EVALUATION_CONTROL_WORK_LIMIT :
+            WL_EVALUATION_CONTROL_CANCELLED) && !f.actual.count
+            && old == session_find_rel((wl_col_session_t *)f.session, "out")
+            && wl_columnar_relation_snapshot_equal(snapshot,
+            wl_columnar_relation_snapshot(old)));
+        CHECK(!wl_evaluation_control_reset(f.control)
+            && !wl_evaluation_control_configure(f.control, 0));
+        CHECK(!step(&f) && !wl_session_step(f.reference));
+        values[3] = wl_intern_get(f.plan->intern, "b");
+        CHECK(values[3] > values[2]);
+        check_rows(&f, values, 4);
+        CHECK(f.actual.count == 2);
+        f.actual.count = f.expected.count = 0;
+        CHECK(!wl_session_remove(f.session, "input", &values[0], 1, 1)
+            && !wl_session_remove(f.reference, "input", &values[0], 1, 1));
+        CHECK(!step(&f) && !wl_session_step(f.reference));
+        check_rows(&f, values + 2, 2);
+        CHECK(f.actual.count == 2);
+        fixture_close(&f);
+    }
+}
+
 static unsigned uuid_dispatches;
 
 static void
@@ -772,8 +820,6 @@ run_refusals(void)
         "input(\"z\",1).\nout(x,y):-input(x,y).\nout(x,y):-out(x,y).\n",
         ".decl input(x:string)\ninput(\"z\").\nout(x):-input(x).\nout(x):-out(x).\n",
         ".decl input(x:string)\n.decl out(x:string)\ninput(\"z\").\n"
-        "out(x):-input(x).\nout(trim(x)):-out(x).\n",
-        ".decl input(x:string)\n.decl out(x:string)\ninput(\"z\").\n"
         "out(trim(x)):-input(x).\nout(trim(x)):-out(x).\n",
         ".decl input(x:string)\n.decl a(x:string)\n.decl b(x:string)\n"
         "input(\"z\").\na(trim(x)):-input(x).\na(x):-b(x).\nb(x):-a(x).\n",
@@ -787,8 +833,6 @@ run_refusals(void)
         assert_refused(&f, false); fixture_close(&f);
     }
     static const char *const refused_filters[] = {
-        ".decl input(x:string)\n.decl out(x:string)\ninput(\"z\").\n"
-        "out(x):-input(x).\nout(x):-out(x), x != \"a\".\n",
         ".decl input(x:string)\n.decl a(x:string)\n.decl b(x:string)\ninput(\"z\").\n"
         "a(x):-input(x), x != \"a\".\na(x):-b(x).\nb(x):-a(x).\n"
     };
@@ -3940,6 +3984,9 @@ main(int argc, char **argv)
     }
     if (argc == 2 && !strcmp(argv[1], "failures")) {
         run_failures(); return 0;
+    }
+    if (argc == 2 && !strcmp(argv[1], "feedback-map")) {
+        run_feedback_map(); return 0;
     }
     if (argc == 2 && !strcmp(argv[1], "nested-map")) {
         run_uuid_map();

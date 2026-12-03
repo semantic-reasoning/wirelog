@@ -4307,7 +4307,7 @@ wl_columnar_expr_scalar_map_schema_attempt_controlled(
                types, width, type, supported, control, id);
 }
 
-/* Only an authenticated EDB occurrence receives this known-width MAP.
+/* Only an authenticated unary STRING occurrence receives this known-width MAP.
  * Its inferred output must match the declared recursive head. */
 int
 wl_columnar_expr_recursive_string_map_attempt_controlled(

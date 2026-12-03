@@ -435,7 +435,8 @@ typedef struct wl_columnar_session_observed_transaction {
     bool round_frontiers, frontier_started;
     bool string_projection;
     const wl_plan_op_t *static_seed;
-    uint8_t string_filter_slot; /* Follows the EDB VARIABLE. */
+    uint8_t string_filter_slot; /* Follows the filtered VARIABLE. */
+    bool string_feedback;
     uint8_t string_transform_map; /* Zero or the validated MAP slot (1 or 3). */
     wl_columnar_session_frontier_t frontier_source;
     uint32_t old_row, new_row, degree_depth;
@@ -19943,6 +19944,8 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
     }
     case WL_SESSION_STRING_SOURCES: {
         if (tx->index == tx->head_count) {
+            if ((tx->string_transform_map || tx->string_filter_slot)
+                && !tx->static_seed) return ENOTSUP;
             tx->index = tx->op = tx->other = tx->column = 0; tx->byte = 0;
             tx->phase = WL_SESSION_OBSERVED_EVALUATE; return 0;
         }
@@ -19974,18 +19977,19 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
             if (tx->byte == SIZE_MAX) return EOVERFLOW;
             tx->byte++; return 0;
         }
-        /* A computed branch must read the declared input. Its sibling
-         * must be the identity feedback branch of the same recursive head. */
-        uint8_t input_slot = tx->string_filter_slot ? tx->string_filter_slot
+        /* The computed branch may consume the EDB or the recursive head.
+         * Authenticate both VARIABLEs before binding its per-round source. */
+        uint8_t computed_slot = tx->string_filter_slot ? tx->string_filter_slot
             : tx->string_transform_map;
-        if (input_slot) {
+        if (computed_slot) {
             bool input = tx->other < plan->edb_count;
-            if ((tx->op + 1 == input_slot) != input
-                || head->preserved_body->ops[tx->op].delta_mode != WL_DELTA_AUTO
+            if (tx->op + 1 == computed_slot && !input)
+                tx->string_feedback = true;
+            if (head->preserved_body->ops[tx->op].delta_mode != WL_DELTA_AUTO
                 || plan->strata[0].relations[tx->index].ops[tx->op].delta_mode
                 != WL_DELTA_AUTO) return ENOTSUP;
             if (input) {
-                if (!entry->public_relation ||
+                if (tx->static_seed || !entry->public_relation ||
                     entry->relation != entry->public_relation)
                     return ENOTSUP;
                 tx->static_seed = op;
@@ -20423,7 +20427,10 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
             tx->round_begin = tx->head; tx->round_end = tx->head;
             tx->round_index = tx->head; tx->round = 0;
             tx->round_active = true;
-            tx->round_frontiers = sess->diff_enabled && !tx->string_projection;
+            /* A computed feedback arm evaluates only new IDB rows. The
+             * frontier plan retains prior rows via its final full-head union. */
+            tx->round_frontiers = tx->string_feedback
+                || (sess->diff_enabled && !tx->string_projection);
             tx->phase = WL_SESSION_RECURSIVE_RANGE;
             return 0;
         }

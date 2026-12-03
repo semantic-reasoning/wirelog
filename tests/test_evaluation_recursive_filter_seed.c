@@ -18,6 +18,7 @@ typedef struct {
     wl_session_t *session;
     unsigned calls, destroyed, events;
     bool fail, strings;
+    char seen[128];
 } context_t;
 
 static int
@@ -35,7 +36,9 @@ predicate(const wirelog_extension_value_t *args, uint32_t count,
     if (context->strings) {
         CHECK(args[0].as.string_value.length == 1);
         char value = *(const char *)args[0].as.string_value.data;
-        CHECK(value >= '1' && value <= '3');
+        CHECK(value >= '1' && value <= '4');
+        CHECK(context->calls < sizeof(context->seen));
+        context->seen[context->calls] = value;
     }
     context->calls++;
     if (context->fail) return -1;
@@ -190,8 +193,100 @@ history(bool controlled, bool observed, unsigned delta_mode, bool failure,
         !wirelog_extension_registry_destroy(registry));
 }
 
-int main(void)
+static void
+feedback_history(bool controlled, bool reversed, bool observed, bool partial)
 {
+    context_t context = {.strings = true};
+    wirelog_extension_registry_t *registry =
+        wirelog_extension_registry_create();
+    uint32_t type = WIRELOG_EXTENSION_VALUE_STRING;
+    wirelog_extension_descriptor_t desc = {
+        .abi_version = WIRELOG_EXTENSION_ABI_VERSION, .size = sizeof(desc),
+        .name = "test.seed", .arity = 1, .argument_types = &type,
+        .result_type = WIRELOG_EXTENSION_VALUE_BOOL, .invoke = predicate,
+        .destroy = destroy, .user_data = &context
+    };
+    CHECK(registry && !wirelog_extension_register(registry, &desc));
+    wirelog_extension_snapshot_t *snapshot =
+        wirelog_extension_snapshot_acquire(registry);
+    const char *edb = "out(x):-input(x).\n";
+    const char *idb =
+        "out(str_replace(x,\"2\",\"3\")):-out(x),@call(\"test.seed\",x).\n";
+    char source[256];
+    snprintf(source, sizeof(source),
+        ".decl input(x:string)\n.decl out(x:string)\n"
+        "input(\"1\").\ninput(\"2\").\n%s%s", reversed ? idb : edb,
+        reversed ? edb : idb);
+    wirelog_error_t error;
+    wirelog_program_t *program = wirelog_parse_string(source, &error);
+    wl_plan_t *plan = NULL;
+    CHECK(program && snapshot && !wl_plan_from_program_with_snapshot(program,
+        snapshot, &plan));
+    wl_session_options_t options; wl_session_options_init(&options);
+    wl_evaluation_control_t *control = NULL;
+    if (controlled) CHECK(!wl_evaluation_control_create(0, &control));
+    options.evaluation_control = control;
+    CHECK(!wl_session_create_with_snapshot_options(wl_backend_columnar(), plan,
+        1, snapshot, &options, &context.session));
+    CHECK(!wl_session_load_facts(context.session, program));
+    CHECK(!wirelog_extension_unregister(registry, "test.seed"));
+    if (partial) {
+        wl_col_session_t *col = (wl_col_session_t *)context.session;
+        col_rel_t *delta = col_rel_new_like("$d$input",
+                session_find_rel(col, "input"));
+        int64_t second = wl_intern_get(plan->intern, "2");
+        bool denied = false;
+        CHECK(delta && second >= 0 && !col_rel_append_rows_atomic(delta,
+            &second, 1, 1, &denied));
+        CHECK(!session_add_rel(col, delta));
+    }
+    if (observed) wl_session_set_delta_cb(context.session, event, &context);
+    context.fail = true;
+    CHECK(step(context.session) == WL_COLUMNAR_EXPR_CALLBACK_FAILURE
+        && !strcmp(context.seen, partial ? "2" : "1") && !context.events);
+    context.fail = false;
+    CHECK(!step(context.session));
+    const char *cold = partial ? "223" : "1123";
+    CHECK(!strcmp(context.seen, cold));
+    col_rel_t *out = session_find_rel((wl_col_session_t *)context.session,
+            "out");
+    unsigned rows = partial ? 2 : 3;
+    CHECK(out && out->ncols == 1 && out->nrows == rows && out->column_types
+        && out->column_types[0] == WIRELOG_TYPE_STRING
+        && context.events == (observed ? rows : 0u));
+    for (unsigned i = 0; i < rows; i++) {
+        char expected[2] = {(char)((partial ? '2' : '1') + i), 0};
+        CHECK(out->columns[0][i] == wl_intern_get(plan->intern, expected));
+    }
+    context.events = 0;
+    CHECK(!step(context.session) && !strcmp(context.seen,
+        cold) && !context.events);
+    int64_t fresh = wl_intern_put(plan->intern, "4");
+    CHECK(!wl_session_insert(context.session, "input", &fresh, 1, 1));
+    CHECK(!step(context.session));
+    CHECK(!strcmp(context.seen, partial ? "22323" : "11231243"));
+    out = session_find_rel((wl_col_session_t *)context.session, "out");
+    CHECK(out && out->nrows == (partial ? 2u : 4u)
+        && (partial || out->columns[0][3] == fresh)
+        && context.events == (observed && !partial ? 1u : 0u));
+    CHECK(!wl_session_try_destroy(&context.session));
+    if (control) wl_evaluation_control_release(control);
+    wirelog_extension_snapshot_release(snapshot);
+    wl_plan_free(plan); wirelog_program_free(program);
+    CHECK(context.destroyed == 1 &&
+        !wirelog_extension_registry_destroy(registry));
+}
+
+int main(int argc, char **argv)
+{
+    if (argc == 2 && !strcmp(argv[1], "feedback")) {
+        for (unsigned c = 0; c < 2; c++)
+            for (unsigned r = 0; r < 2; r++)
+                for (unsigned o = 0; o < 2; o++)
+                    for (unsigned partial = 0; partial < 2; partial++)
+                        feedback_history(c, r, o, partial);
+        return 0;
+    }
     for (unsigned c = 0; c < 2; c++)
         for (unsigned o = 0; o < 2; o++)
             for (unsigned d = 0; d < 3; d++)
