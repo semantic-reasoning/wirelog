@@ -691,6 +691,65 @@ fusion_join_order(bool filtered, bool recursive, bool observed, bool diff)
         callback.destroyed == 1);
 }
 
+/* Distinct compiled plans give each side a fresh intern table. Sharing one
+ * table would let the first caller assign all the IDs before the other JOIN. */
+static void
+nonrecursive_join_string_handles(bool filtered, bool observed)
+{
+    const char *operand = filtered ? "edge(x,s,\"keep\")" : "edge(x,s,t)";
+    char source[400];
+    snprintf(source, sizeof(source),
+        ".decl input(x:int64)\n.decl a(s:string)\n"
+        ".decl edge(x:int64,s:string,t:string)\ninput(1). input(2). "
+        "edge(2,\"box\",\"keep\"). edge(1,\"ape\",\"keep\"). "
+        "edge(2,\"cat\",\"keep\"). edge(1,\"dog\",\"keep\"). "
+        "edge(4,\"elm\",\"keep\"). edge(3,\"fir\",\"keep\"). "
+        "edge(4,\"gum\",\"keep\"). edge(3,\"oak\",\"keep\"). "
+        "a(to_upper(s)):-input(x),%s.", operand);
+    const char *names[] = {"BOX", "APE", "CAT", "DOG", "ELM", "FIR", "GUM",
+                           "OAK"};
+    wl_evaluation_control_t *control = NULL;
+    CHECK(!wl_evaluation_control_create(0, &control));
+    int64_t expected[2][8];
+    int results[2] = {0};
+    for (unsigned side = 0; side < 2; ++side) {
+        wirelog_error_t err;
+        wirelog_program_t *program = wirelog_parse_string(source, &err);
+        wl_plan_t *plan = NULL;
+        CHECK(program && !wl_plan_from_program(program, &plan));
+        wl_session_options_t options; wl_session_options_init(&options);
+        options.evaluation_control = side ? control : NULL;
+        result_t run = {0};
+        CHECK(!wl_session_create_with_options(wl_backend_columnar(), plan, 1,
+            &options, &run.session) && !wl_session_load_facts(run.session,
+            program));
+        if (observed) wl_session_set_delta_cb(run.session, observe, &run);
+        for (unsigned phase = 0; phase < 2; ++phase) {
+            if (phase) {
+                const int64_t new_keys[] = {3, 4};
+                CHECK(!wl_session_insert(run.session, "input", new_keys, 2, 1));
+            }
+            int rc = evaluate(run.session);
+            if (!side) results[phase] = rc;
+            CHECK(rc == results[phase]);
+            if (rc) {
+                CHECK(rc == ENOTSUP &&
+                    COL_SESSION(run.session)->join_batch_strict);
+                break;
+            }
+            for (unsigned i = 0; i < 8; ++i) {
+                int64_t handle = wl_intern_get(plan->intern, names[i]);
+                CHECK((handle >= 0) == (phase || i < 4));
+                if (!side) expected[phase][i] = handle;
+                else CHECK(handle == expected[phase][i]);
+            }
+        }
+        CHECK(!wl_session_try_destroy(&run.session));
+        wl_plan_free(plan); wirelog_program_free(program);
+    }
+    wl_evaluation_control_release(control);
+}
+
 static void
 inferred_fusion_type(bool right)
 {
@@ -1068,6 +1127,8 @@ int main(int argc, char **argv)
     if (argc == 2 && !strcmp(argv[1], "join-order")) {
         for (unsigned f = 0; f < 2; f++) {
             fusion_join_order(f, true, true, true);
+            nonrecursive_join_string_handles(f, false);
+            nonrecursive_join_string_handles(f, true);
             for (unsigned observer = 0; observer < 2; observer++)
                 for (unsigned diff = 0; diff < 2; diff++)
                     fusion_join_order(f, false, observer, diff);

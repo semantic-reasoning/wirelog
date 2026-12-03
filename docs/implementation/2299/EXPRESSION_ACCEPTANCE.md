@@ -4475,3 +4475,10 @@ comparison covers the default and observed hosts with differential
 evaluation enabled or disabled. It checks the callback sequence and first
 error on both the initial evaluation and a subsequent insertion, signed
 removal events, and the eligible and filtered batch modes.
+
+A nonrecursive JOIN followed by `to_upper` can assign different STRING
+handles when its rows reach MAP in a different order. The JOIN order tests
+build separate plans and intern tables without an extension registry,
+compare the four initial handles, then insert two keys and compare all eight
+handles in plain and observed STEP. They cover the eligible and filtered
+JOINs with and without configured batching.
