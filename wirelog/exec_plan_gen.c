@@ -2591,6 +2591,12 @@ rewrite_join_project_fusion(wl_plan_t *plan)
                         return -1;
                 }
             }
+#else
+            if (stratum->bodies && stratum->bodies[r].lineage ==
+                WL_PLAN_BODY_LINEAGE_DELTA_COPIES) {
+                stratum->bodies[r].expanded_ops = rel->ops;
+                stratum->bodies[r].expanded_count = rel->op_count;
+            }
 #endif
         }
     }
@@ -3432,7 +3438,10 @@ rewrite_multiway_delta(wl_plan_t *plan)
                             body->equivalent_k = k;
                         }
 #else
-                        (void)equivalent;
+                        if (equivalent) {
+                            body->lineage = WL_PLAN_BODY_LINEAGE_DELTA_COPIES;
+                            body->equivalent_k = k;
+                        }
 #endif
                     }
                     for (uint32_t o = 0; o < rel->op_count; o++)
@@ -4110,6 +4119,9 @@ rewrite_insert_exchanges(wl_plan_t *plan)
             new_ops[rel->op_count].opaque_data = meta;
             rel->ops = new_ops;
             rel->op_count++;
+            if (st->bodies && st->bodies[r].lineage ==
+                WL_PLAN_BODY_LINEAGE_DELTA_COPIES)
+                st->bodies[r].expanded_ops = new_ops;
         }
         if (idb_operand)
             exchange_settle_edb_partitions(st, idb_operand, idb_join_keys,

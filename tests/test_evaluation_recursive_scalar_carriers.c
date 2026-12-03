@@ -438,8 +438,20 @@ invalid_fusion_rotation(void)
     CHECK(program && !wl_plan_from_program(program, &plan));
     const wl_plan_op_k_fusion_t *group =
         plan->strata[0].relations[0].ops[0].opaque_data;
-    CHECK(group && group->k == 3);
-    wl_plan_op_t *ops = group->k_ops[2];
+    wl_plan_op_t *ops;
+    if (group) {
+        CHECK(group->k == 3);
+        ops = group->k_ops[2];
+    } else {
+        const wl_plan_body_t *body = plan->strata[0].bodies;
+        CHECK(body->lineage == WL_PLAN_BODY_LINEAGE_DELTA_COPIES &&
+            body->expanded_ops == plan->strata[0].relations[0].ops &&
+            body->equivalent_k == 3 && (body->expanded_count-1) % 3 == 0);
+        uint32_t stride = (body->expanded_count-1) / 3;
+        CHECK(stride > 5 &&
+            body->expanded_ops[3*stride-1].op == WL_PLAN_OP_CONCAT);
+        ops = (wl_plan_op_t *)body->expanded_ops + 2*stride;
+    }
     CHECK(ops[2].delta_mode == WL_DELTA_FORCE_FULL &&
         ops[4].delta_mode == WL_DELTA_FORCE_DELTA);
     ops[2].delta_mode = WL_DELTA_FORCE_DELTA;

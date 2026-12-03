@@ -627,7 +627,8 @@ typedef enum {
     WL_PLAN_BODY_LINEAGE_NONE = 0,
     WL_PLAN_BODY_LINEAGE_LOWERED,
     WL_PLAN_BODY_LINEAGE_OTHER_REWRITE,
-    WL_PLAN_BODY_LINEAGE_K_FUSION_EQUIVALENT
+    WL_PLAN_BODY_LINEAGE_K_FUSION_EQUIVALENT,
+    WL_PLAN_BODY_LINEAGE_DELTA_COPIES
 } wl_plan_body_lineage_t;
 
 typedef struct {
@@ -643,6 +644,9 @@ typedef struct {
     wl_plan_body_lineage_t lineage;
     const void *equivalent_k_fusion_opaque;
     uint32_t equivalent_k;
+    /* Flat serial expansion, borrowed after JOIN projection folding. */
+    const wl_plan_op_t *expanded_ops;
+    uint32_t expanded_count;
 } wl_plan_body_t;
 
 /**

@@ -2004,6 +2004,8 @@ static bool col_session_controlled_step_authorize_insert(
     const wl_session_t *session, const char *relation, uint32_t num_rows,
     uint32_t num_cols);
 
+static bool wl_columnar_session_flat_copies(const wl_plan_body_t *,
+    const wl_plan_relation_t *);
 static bool wl_columnar_session_preserved_k_fusion(const wl_plan_body_t *,
     const wl_plan_op_t *);
 
@@ -2033,10 +2035,12 @@ wl_columnar_session_observed_body_batch_current(const wl_col_session_t *sess,
            && ((!tx->round_frontiers && plan->op_count == body->op_count) ||
            (tx->round_frontiers && tx->scalar_round && head->fused_copies &&
            head->union_op && plan->ops == tx->ops+head->op_base))
-           && head->preserved_fusion
-           && head->preserved_fusion->op == WL_PLAN_OP_K_FUSION
+           && ((head->fused_copies && wl_columnar_session_flat_copies(body,
+           &sess->plan->strata[head->stratum].relations[head->ordinal])) ||
+           (head->preserved_fusion &&
+           head->preserved_fusion->op == WL_PLAN_OP_K_FUSION
            && wl_columnar_session_preserved_k_fusion(body,
-               head->preserved_fusion)
+           head->preserved_fusion)))
            && wl_columnar_session_observed_bindings_authorized(sess, bindings);
 }
 
@@ -18831,6 +18835,41 @@ wl_columnar_session_preserved_k_fusion(const wl_plan_body_t *body,
            fusion->k_op_counts;
 }
 
+/* A serial expansion contains equally sized copies, a CONCAT delimiter after
+ * each copy and one final CONSOLIDATE. Projection folding is identical in
+ * each copy. The optional exchange lies outside the recorded expansion. */
+static bool
+wl_columnar_session_flat_copies(const wl_plan_body_t *body,
+    const wl_plan_relation_t *r)
+{
+    if (!body || body->lineage != WL_PLAN_BODY_LINEAGE_DELTA_COPIES ||
+        body->equivalent_k < 2 || !r->ops || r->ops != body->expanded_ops ||
+        body->expanded_count < 2 || r->op_count < body->expanded_count)
+        return false;
+    uint32_t n = body->expanded_count;
+    return (r->op_count == n || (r->op_count - n == 1 &&
+           r->ops[n].op == WL_PLAN_OP_EXCHANGE)) &&
+           r->ops[n-1].op == WL_PLAN_OP_CONSOLIDATE &&
+           (n-1) % body->equivalent_k == 0 &&
+           (n-1) / body->equivalent_k > 1;
+}
+
+static const wl_plan_op_t *
+wl_columnar_session_delta_copy(const wl_plan_body_t *body,
+    const wl_plan_op_t *fusion, uint32_t ordinal, uint32_t *count)
+{
+    if (ordinal >= body->equivalent_k) return NULL;
+    if (body->lineage == WL_PLAN_BODY_LINEAGE_DELTA_COPIES) {
+        uint32_t stride = (body->expanded_count-1) / body->equivalent_k;
+        const wl_plan_op_t *copy = body->expanded_ops + ordinal * stride;
+        *count = stride - 1;
+        return copy[*count].op == WL_PLAN_OP_CONCAT ? copy : NULL;
+    }
+    const wl_plan_op_k_fusion_t *group = fusion->opaque_data;
+    *count = group->k_op_counts[ordinal];
+    return group->k_ops[ordinal];
+}
+
 /* The compiler's serial copies rotate delta through the recursive reads.
  * Keep their embedded join projections and original FILTER/MAP order. */
 static bool
@@ -18840,10 +18879,11 @@ wl_columnar_session_fused_group(const wl_plan_t *plan,
     return plan->stratum_count == 1 &&
            plan->strata[0].relation_count == 1 && body &&
            body->declared_int64 &&
-           body->equivalent_k >= 2 && r->op_count == 2 && r->ops &&
+           (wl_columnar_session_flat_copies(body, r) ||
+           (body->equivalent_k >= 2 && r->op_count == 2 && r->ops &&
            r->ops[0].op == WL_PLAN_OP_K_FUSION &&
            r->ops[1].op == WL_PLAN_OP_EXCHANGE &&
-           wl_columnar_session_preserved_k_fusion(body, &r->ops[0]);
+           wl_columnar_session_preserved_k_fusion(body, &r->ops[0])));
 }
 
 static int
@@ -20095,8 +20135,8 @@ wl_columnar_session_fused_copies_build(
     const wl_plan_t *plan, wl_evaluation_control_t *control, uint64_t id)
 {
     wl_columnar_session_observed_head_t *head = tx->heads;
-    const wl_plan_op_k_fusion_t *group = head->preserved_fusion->opaque_data;
-    if (tx->index == group->k) {
+    const wl_plan_body_t *body = head->preserved_body;
+    if (tx->index == body->equivalent_k) {
         if (tx->op >= tx->op_count-2) return EOVERFLOW;
         tx->ops[tx->op++] = (wl_plan_op_t){.op = WL_PLAN_OP_CONSOLIDATE};
         head->plan.op_count = tx->op;
@@ -20110,10 +20150,12 @@ wl_columnar_session_fused_copies_build(
         plan->idb_schemas[0].width != head->width ||
         !plan->idb_schemas[0].column_types) return ENOTSUP;
     head->declared_types = plan->idb_schemas[0].column_types;
-    uint32_t count = group->k_op_counts[tx->index];
-    if (!group->k_ops[tx->index] || !count || tx->ri >= count) return ENOTSUP;
+    uint32_t count = 0;
+    const wl_plan_op_t *copy = wl_columnar_session_delta_copy(body,
+            head->preserved_fusion, tx->index, &count);
+    if (!copy || !count || tx->ri >= count) return ENOTSUP;
     if (tx->op >= tx->op_count-2) return EOVERFLOW;
-    const wl_plan_op_t *op = &group->k_ops[tx->index][tx->ri];
+    const wl_plan_op_t *op = &copy[tx->ri];
     if (op->opaque_data ||
         (op->materialized && op->op != WL_PLAN_OP_JOIN)) return ENOTSUP;
     uint32_t width = head->width;
@@ -20180,7 +20222,7 @@ wl_columnar_session_fused_copies_build(
         if (!edb) {
             /* Each copy reads the delta at one distinct recursive position.
              * Inactive alternatives may have a leading FORCE_EMPTY. */
-            if (tx->row >= group->k ||
+            if (tx->row >= body->equivalent_k ||
                 (op->delta_mode == WL_DELTA_FORCE_DELTA) !=
                 (tx->row == tx->index) ||
                 (op->delta_mode != WL_DELTA_FORCE_DELTA &&
@@ -20217,7 +20259,7 @@ wl_columnar_session_fused_copies_build(
         head->input_types = head->declared_types;
     } else if (op->op == WL_PLAN_OP_CONSOLIDATE) {
         if (tx->degree_depth != 1 || head->input_width != width ||
-            tx->row != group->k || tx->ri < count-2) return ENOTSUP;
+            tx->row != body->equivalent_k || tx->ri < count-2) return ENOTSUP;
         if (++tx->ri == count) {
             if (tx->index)
                 tx->ops[tx->op++] = (wl_plan_op_t){.op = WL_PLAN_OP_CONCAT};
@@ -20421,11 +20463,13 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
                 tx->string_projection = true;
             }
             if (wl_columnar_session_fused_group(plan, r, body)) {
-                const wl_plan_op_k_fusion_t *k = r->ops[0].opaque_data;
                 /* Every compiler copy adds one final CONSOLIDATE. Projection
                  * folding may shorten it. Reserve the checked sum per copy. */
-                if (tx->column < k->k) {
-                    uint32_t n = k->k_op_counts[tx->column++];
+                if (tx->column < body->equivalent_k) {
+                    uint32_t n = 0;
+                    if (!wl_columnar_session_delta_copy(body, r->ops,
+                        tx->column++, &n))
+                        return ENOTSUP;
                     if (!n || n > UINT32_MAX-tx->other)return EOVERFLOW;
                     tx->other += n;
                     tx->ri--; return 0;

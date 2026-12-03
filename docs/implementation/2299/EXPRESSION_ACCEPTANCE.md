@@ -4337,3 +4337,14 @@ with and without an observer, cold evaluation, insert/remove histories and
 callback failure followed by retry. They check the callback argument sequence,
 typed rows and stamps, the lifetime of the registered delta and the final
 memory reservation balance.
+
+### Flat serial delta copies
+
+With `ENABLE_K_FUSION=0` the compiler emits consecutive rotated rule copies
+in one operator array. It records the address and length after JOIN projection
+folding and updates the borrowed address when adding the exchange. The session
+checks the final consolidation, per-copy delimiters, operands and actual delta
+rotation before executing the bounded scalar child. The ordinary and alternate
+compiler tests compare two-, three- and four-occurrence histories, callback
+order, insert/remove, cancellation and retry. Swapping two rotation markers in
+either representation must fail before publication.
