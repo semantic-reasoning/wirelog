@@ -3761,15 +3761,15 @@ The qualification covers the observed public CLEANUP classes and internal
 completion events on ordinary unary STRING STEP. Other schedules, Source
 and carry proofs, and additional host products remain open under #2299.
 
-## Unary STRING recursion with TRIM on the input branch
+## Unary STRING recursion with TRIM or TO_UPPER on the input branch
 
 Ordinary single-worker STEP accepts a one-head unary STRING SCC whose two
-branches project the sole declared STRING EDB through `trim(col0)` and feed
+branches project the sole declared STRING EDB through `trim(col0)` or `to_upper(col0)` and feed
 the same IDB back through an identity MAP. Both lowered and original MAPs
 must encode the same single column and operation. The STRING body audit checks
-the fixed seven-byte identity or eight-byte TRIM expression. The existing
+the fixed seven-byte identity or eight-byte scalar expression, including its final opcode. The existing
 bytewise VARIABLE lookup identifies which branch reads the EDB before any
-child runs. Evaluation uses the existing controlled scalar TRIM primitive and
+child runs. Evaluation uses the existing controlled scalar primitives and
 full-round recursive transaction.
 
 The generated session test compares typed rows and signed events with raw
@@ -3783,3 +3783,8 @@ normalized value once and an unchanged STEP emits no event. Final disposal
 checks the fixture's governor balance. The refusal suite exercises original
 and lowered MAP disagreement, a computed feedback branch and a two-head
 computed plan. The primitive TRIM work tariff is recorded in unit 6b above.
+
+The corresponding TO_UPPER fixture preserves spaces, collapses mixed ASCII case
+variants, and tests cancellation and exhaustion before the fourth output byte
+is stored (phase 147). A same-length TRIM/TO_UPPER disagreement between the
+original and lowered MAP is refused before child execution.

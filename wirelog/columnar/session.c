@@ -433,7 +433,7 @@ typedef struct wl_columnar_session_observed_transaction {
     bool append_active;
     bool round_frontiers, frontier_started;
     bool string_projection;
-    uint8_t string_trim_map; /* Zero or the validated MAP slot (1 or 3). */
+    uint8_t string_transform_map; /* Zero or the validated MAP slot (1 or 3). */
     wl_columnar_session_frontier_t frontier_source;
     uint32_t old_row, new_row, degree_depth;
     uint8_t degrees[COL_STACK_MAX];
@@ -10415,7 +10415,7 @@ wl_columnar_session_string_projection_shape(const wl_col_session_t *sess)
 /* One fixed-width projection operator, never a data-sized expression scan. */
 static bool
 wl_columnar_session_string_projection_op(const wl_plan_op_t *op,
-    uint32_t index, uint32_t count, bool allow_trim)
+    uint32_t index, uint32_t count, bool allow_transform)
 {
     if (!op || (count != 3 && count != 6) || index >= count) return false;
     if (index == count - 1) return op->op == WL_PLAN_OP_CONSOLIDATE;
@@ -10428,8 +10428,9 @@ wl_columnar_session_string_projection_op(const wl_plan_op_t *op,
     const wl_plan_expr_buffer_t *expr = &op->map_exprs[0];
     uint16_t length = 0;
     if (!expr->data || (expr->size != 7
-        && !(allow_trim && count == 6 && expr->size == 8
-        && expr->data[7] == WL_PLAN_EXPR_STR_FN_TRIM))
+        && !(allow_transform && count == 6 && expr->size == 8
+        && (expr->data[7] == WL_PLAN_EXPR_STR_FN_TRIM
+        || expr->data[7] == WL_PLAN_EXPR_STR_FN_TO_UPPER)))
         || expr->data[0] != WL_PLAN_EXPR_VAR)
         return false;
     memcpy(&length, expr->data + 1, sizeof(length));
@@ -19847,8 +19848,11 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
             uint32_t size = body->ops[tx->op].map_exprs[0].size;
             if (size != original->ops[tx->op].map_exprs[0].size) return ENOTSUP;
             if (size == 8) {
-                if (tx->string_trim_map) return ENOTSUP;
-                tx->string_trim_map = (uint8_t)tx->op;
+                if (tx->string_transform_map ||
+                    body->ops[tx->op].map_exprs[0].data[7]
+                    != original->ops[tx->op].map_exprs[0].data[7]) return
+                        ENOTSUP;
+                tx->string_transform_map = (uint8_t)tx->op;
             }
         }
         if (body->ops[tx->op].op == WL_PLAN_OP_VARIABLE) {
@@ -19897,8 +19901,8 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
         }
         /* A computed branch must read the declared input. Its sibling
          * must be the identity feedback branch of the same recursive head. */
-        if (tx->string_trim_map
-            && ((tx->op + 1 == tx->string_trim_map)
+        if (tx->string_transform_map
+            && ((tx->op + 1 == tx->string_transform_map)
             != (tx->other < plan->edb_count))) return ENOTSUP;
         const col_rel_t *r = tx->other < plan->edb_count
             ? entry->relation : entry->public_relation;
