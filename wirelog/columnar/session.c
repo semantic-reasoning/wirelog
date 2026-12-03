@@ -347,8 +347,8 @@ typedef struct {
     uint32_t static_seed_slot; /* Authenticated EDB VARIABLE index plus one. */
     uint32_t delta_reads;
     uint64_t scalar_generation;
-    bool scalar_classified, requires_scalar, snapshot_export, named_delta,
-        serial_stamped, snapshot_slices;
+    bool scalar_classified, requires_scalar, nonrecursive_join, snapshot_export,
+        named_delta, serial_stamped, snapshot_slices;
 } wl_columnar_session_observed_head_t;
 
 typedef struct {
@@ -17913,27 +17913,11 @@ wl_columnar_session_head_scalar_region(wl_evaluation_control_t *control,
 }
 
 static int
-wl_columnar_session_head_scalar_classify(wl_col_session_t *sess,
-    wl_columnar_controlled_step_t *step,
-    wl_columnar_session_observed_transaction_t *tx,
-    wl_columnar_session_observed_head_t *head, uint64_t generation)
+wl_columnar_session_plan_requires_scalar(const wl_plan_relation_t *plan,
+    wl_evaluation_control_t *control, uint64_t id, bool *result)
 {
-    wl_evaluation_control_t *control = sess->base.evaluation_control;
-    uint64_t id = step->operation_id;
-    int rc = wl_columnar_session_head_scalar_region(control, id, 560, 0);
-    if (rc) return rc;
-    if (step != sess->controlled_step || !step->operation_active ||
-        !step->general_observed || !step->transaction_initialized ||
-        step->transaction != tx || tx->committed || tx->child_active ||
-        tx->phase != WL_SESSION_OBSERVED_EVALUATE || !tx->heads ||
-        tx->head >= tx->head_count || head != &tx->heads[tx->head] ||
-        tx->generation == UINT64_MAX || generation != tx->generation+1)
-        return EINVAL;
-    /* A new child generation cannot reuse a previous round's description. */
-    head->scalar_classified = false; head->requires_scalar = false;
-    head->scalar_generation = 0;
     bool scalar = false;
-    const wl_plan_relation_t *plan = &head->plan;
+    int rc;
     if (!plan->ops && plan->op_count) return EINVAL;
     for (uint32_t i = 0; !scalar && i < plan->op_count; ++i) {
         rc = wl_columnar_session_head_scalar_region(control, id, 561, i);
@@ -17979,6 +17963,65 @@ wl_columnar_session_head_scalar_classify(wl_col_session_t *sess,
         }
     }
     rc = wl_columnar_session_head_scalar_region(control, id, 564, 0);
+    if (rc) return rc;
+    *result = scalar;
+    return 0;
+}
+
+static bool
+wl_columnar_session_nonrecursive_regular(const wl_col_session_t *sess,
+    const wl_columnar_controlled_step_t *step)
+{
+    /* Single-input observer insertions run differential operators. A plain
+     * STEP, a SNAPSHOT or a retraction evaluates the ordinary serial JOIN. */
+    return !sess->diff_enabled || !sess->delta_cb || step->snapshot_owned ||
+           step->snapshot || step->snapshot_retry ||
+           sess->pending_full_input_eval ||
+           !sess->last_inserted_relation || sess->last_removed_relation;
+}
+
+int
+wl_columnar_session_default_scalar_join_order(wl_col_session_t *sess,
+    wl_evaluation_control_t *control, uint64_t id, bool *regular)
+{
+    *regular = false;
+    wl_columnar_controlled_step_t *step = sess->controlled_step;
+    if (!step || !step->operation_active || step->operation_id != id ||
+        control != sess->base.evaluation_control || step->general_observed ||
+        step->recursive_route || step->successor_attempt ||
+        !sess->base.extension_snapshot ||
+        !wl_columnar_session_nonrecursive_regular(sess, step))
+        return 0;
+    const wl_plan_relation_t *relation = NULL;
+    int rc = col_controlled_step_current_relation(sess, step, &relation);
+    if (rc || !relation) return rc ? rc : EINVAL;
+    return wl_columnar_session_plan_requires_scalar(relation, control, id,
+               regular);
+}
+
+static int
+wl_columnar_session_head_scalar_classify(wl_col_session_t *sess,
+    wl_columnar_controlled_step_t *step,
+    wl_columnar_session_observed_transaction_t *tx,
+    wl_columnar_session_observed_head_t *head, uint64_t generation)
+{
+    wl_evaluation_control_t *control = sess->base.evaluation_control;
+    uint64_t id = step->operation_id;
+    int rc = wl_columnar_session_head_scalar_region(control, id, 560, 0);
+    if (rc) return rc;
+    if (step != sess->controlled_step || !step->operation_active ||
+        !step->general_observed || !step->transaction_initialized ||
+        step->transaction != tx || tx->committed || tx->child_active ||
+        tx->phase != WL_SESSION_OBSERVED_EVALUATE || !tx->heads ||
+        tx->head >= tx->head_count || head != &tx->heads[tx->head] ||
+        tx->generation == UINT64_MAX || generation != tx->generation+1)
+        return EINVAL;
+    /* A new child generation cannot reuse a previous round's description. */
+    head->scalar_classified = false; head->requires_scalar = false;
+    head->scalar_generation = 0;
+    bool scalar = false;
+    rc = wl_columnar_session_plan_requires_scalar(&head->plan, control, id,
+            &scalar);
     if (rc) return rc;
     head->scalar_generation = generation; head->requires_scalar = scalar;
     head->scalar_classified = true;
@@ -18527,8 +18570,9 @@ wl_columnar_session_observed_child(wl_col_session_t *sess,
     wl_columnar_session_observed_head_t *head = &tx->heads[tx->head];
     if (!tx->child_active) {
         if (tx->generation == UINT64_MAX) return EOVERFLOW;
-        if (!step->recursive_route && !sess->base.source_c1_admission &&
-            !sess->join_batch_bytes) {
+        if (!step->recursive_route &&
+            ((!sess->base.source_c1_admission && !sess->join_batch_bytes) ||
+            (head->nonrecursive_join && sess->base.extension_snapshot))) {
             int classification = wl_columnar_session_head_scalar_classify(sess,
                     step, tx, head, tx->generation+1);
             if (classification) return classification;
@@ -18559,6 +18603,9 @@ wl_columnar_session_observed_child(wl_col_session_t *sess,
         tx->bindings.regular_scalar_join = tx->scalar_round &&
             (!tx->round || tx->recursive_snapshot_insert ||
             !sess->diff_enabled);
+        if (head->nonrecursive_join && head->requires_scalar)
+            tx->bindings.regular_scalar_join =
+                wl_columnar_session_nonrecursive_regular(sess, step);
         if (tx->recursive_scalar_maps) {
             tx->bindings.declared_int64_union =
                 tx->scalar_round ? head->union_op : NULL;
@@ -21499,6 +21546,8 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
             if (body && !wl_columnar_session_recursive_positive_op(
                     &source_ops[tx->op])) return ENOTSUP;
             const wl_plan_op_t *recursive_op = &source_ops[tx->op];
+            if (!body && recursive_op->op == WL_PLAN_OP_JOIN)
+                head->nonrecursive_join = true;
             if (body && body->declared_int64 &&
                 recursive_op->op == WL_PLAN_OP_FILTER) {
                 bool scalar = false;

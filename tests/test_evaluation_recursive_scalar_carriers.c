@@ -591,7 +591,7 @@ mismatched_join(bool original, bool key)
 /* A filtered right side excludes the raw batched producer. Distinct probe
  * and build orders distinguish that fallback from the eligible keyed JOIN. */
 static void
-fusion_join_order(bool filtered)
+fusion_join_order(bool filtered, bool recursive, bool observed, bool diff)
 {
     const char *operand = filtered ? "edge(x,y,\"keep\")" : "edge(x,y,t)";
     char source[400];
@@ -600,7 +600,8 @@ fusion_join_order(bool filtered)
         ".decl edge(x:int64,y:int64,t:string)\ninput(1). input(2). "
         "edge(2,11,\"keep\"). edge(1,21,\"keep\"). "
         "edge(2,12,\"keep\"). edge(1,22,\"keep\"). "
-        "a(@call(\"test.carrier\",y)):-input(x),%s. a(x):-a(x),a(x).", operand);
+        "a(@call(\"test.carrier\",y)):-input(x),%s. %s", operand,
+        recursive ? "a(x):-a(x),a(x)." : "");
     wirelog_error_t error;
     wirelog_program_t *program = wirelog_parse_string(source, &error);
     callback_t callback = {.identity = true};
@@ -630,8 +631,9 @@ fusion_join_order(bool filtered)
             plan, 1,
             extensions, &options,
             &run->session) && !wl_session_load_facts(run->session, program));
-        wl_session_set_delta_cb(run->session, observe, run);
-        const wl_col_session_t *col = COL_SESSION(run->session);
+        if (observed) wl_session_set_delta_cb(run->session, observe, run);
+        wl_col_session_t *col = COL_SESSION(run->session);
+        col->diff_enabled = diff;
         if (col->join_batch_bytes && col->join_batch_strict) {
             CHECK(evaluate(run->session) == ENOTSUP && !run->calls &&
                 !run->count);
@@ -647,16 +649,39 @@ fusion_join_order(bool filtered)
                 run->calls == 3 && !run->count &&
                 !memcmp(run->arguments, first, 3 * sizeof(*first)));
             callback.fail = false; run->calls = 0;
-            CHECK(!evaluate(run->session) && run->calls == 16 &&
-                run->count == 4);
+            CHECK(!evaluate(run->session) &&
+                run->calls == (recursive ? 16u : 4u) &&
+                run->count == (observed ? 4u : 0u));
             for (unsigned i = 0; i < run->calls; i++) {
                 bool regular = i < 8 && (filtered || !col->join_batch_bytes);
                 CHECK(run->arguments[i] == (regular ? probe : hashed)[i % 4]);
             }
+            if (!recursive) {
+                int64_t extra = 3, one = 1;
+                CHECK(!wl_session_insert(run->session, "input", &extra, 1, 1));
+                run->calls = run->count = 0;
+                const int64_t *insertion = observed && diff ? hashed : first;
+                callback.fail = true; callback.fail_at = 2;
+                CHECK(evaluate(run->session) ==
+                    WL_COLUMNAR_EXPR_CALLBACK_FAILURE &&
+                    run->calls == 2 && !run->count &&
+                    !memcmp(run->arguments, insertion, 2 * sizeof(*insertion)));
+                callback.fail = false; run->calls = 0;
+                CHECK(!evaluate(run->session) && run->calls == 4 &&
+                    !run->count &&
+                    !memcmp(run->arguments, insertion, sizeof(probe)));
+                CHECK(!wl_session_remove(run->session, "input", &one, 1, 1));
+                run->calls = run->count = 0;
+                bool regular = filtered || !col->join_batch_bytes;
+                CHECK(!evaluate(run->session) && run->calls == 2 &&
+                    run->count == (observed ? 2u : 0u) &&
+                    run->arguments[0] == (regular ? 11 : 12) &&
+                    run->arguments[1] == (regular ? 12 : 11));
+            }
         }
     }
     CHECK(!wirelog_extension_unregister(registry, "test.carrier"));
-    if (runs[0].count) compare_heads(runs, runs+1, "a", true);
+    if (runs[0].calls) compare_heads(runs, runs+1, "a", recursive);
     for (unsigned side = 0; side < 2; side++)
         CHECK(!wl_session_try_destroy(&runs[side].session));
     wl_evaluation_control_release(control); wl_plan_free(plan);
@@ -1041,7 +1066,12 @@ fusion_implicit_lanes(bool invalid)
 int main(int argc, char **argv)
 {
     if (argc == 2 && !strcmp(argv[1], "join-order")) {
-        fusion_join_order(false); fusion_join_order(true);
+        for (unsigned f = 0; f < 2; f++) {
+            fusion_join_order(f, true, true, true);
+            for (unsigned observer = 0; observer < 2; observer++)
+                for (unsigned diff = 0; diff < 2; diff++)
+                    fusion_join_order(f, false, observer, diff);
+        }
         return 0;
     }
     if (argc == 2 && !strcmp(argv[1], "named-fusion")) {
