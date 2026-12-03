@@ -8299,6 +8299,8 @@ test('evaluation_recursive_filter_seed', recursive_filter_seed_exe,
   suite: ['unit', 'tsan'], timeout: 120)
 test('evaluation_recursive_string_dual_arm', recursive_filter_seed_exe,
   args: ['dual'], suite: ['unit', 'tsan'], timeout: 120)
+test('evaluation_recursive_int64_named_snapshot', recursive_filter_seed_exe,
+  args: ['numeric-named-snapshot'], suite: ['unit', 'tsan'], timeout: 120)
 test('evaluation_recursive_int64_named_head', recursive_filter_seed_exe,
   args: ['numeric-named'], suite: ['unit', 'tsan'], timeout: 120)
 test('evaluation_recursive_string_named_peer', recursive_filter_seed_exe,

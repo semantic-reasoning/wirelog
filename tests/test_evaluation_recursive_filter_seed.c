@@ -1160,20 +1160,8 @@ unary_unfiltered(void)
 }
 
 static void
-numeric_named_head(bool controlled, unsigned kind, bool failure, unsigned rule)
+add_named_numeric_delta(wl_col_session_t *col, unsigned kind)
 {
-    static const char *const rules[] = {
-        "out(@call(\"test.seed\",x)):-input(x). out(x):-out(x).",
-        "out(x):-input(x). out(@call(\"test.seed\",x)):-out(x).",
-        "out(x):-input(x),@call(\"test.seed\",x). out(x):-out(x)."
-    };
-    char source[256];
-    snprintf(source, sizeof(source),
-        ".decl input(x:int64)\n.decl out(x:int64)\n"
-        "input(1). input(2).\n%s", rules[rule]);
-    context_t context = {.map = rule != 2, .trace_ints = true};
-    open_session(&context, source, controlled, true);
-    wl_col_session_t *col = COL_SESSION(context.session);
     if (kind) {
         col_rel_t *delta = col_rel_new_like("$d$out",
                 session_find_rel(col, "input"));
@@ -1188,6 +1176,24 @@ numeric_named_head(bool controlled, unsigned kind, bool failure, unsigned rule)
                 &denied));
         CHECK(!session_add_rel(col, delta));
     }
+}
+
+static void
+numeric_named_head(bool controlled, unsigned kind, bool failure, unsigned rule)
+{
+    static const char *const rules[] = {
+        "out(@call(\"test.seed\",x)):-input(x). out(x):-out(x).",
+        "out(x):-input(x). out(@call(\"test.seed\",x)):-out(x).",
+        "out(x):-input(x),@call(\"test.seed\",x). out(x):-out(x)."
+    };
+    char source[256];
+    snprintf(source, sizeof(source),
+        ".decl input(x:int64)\n.decl out(x:int64)\n"
+        "input(1). input(2).\n%s", rules[rule]);
+    context_t context = {.map = rule != 2, .trace_ints = true};
+    open_session(&context, source, controlled, true);
+    wl_col_session_t *col = COL_SESSION(context.session);
+    add_named_numeric_delta(col, kind);
     if (kind == 4) {
         CHECK(step(context.session) == ENOTSUP && !context.calls &&
             !context.events
@@ -1221,6 +1227,52 @@ numeric_named_head(bool controlled, unsigned kind, bool failure, unsigned rule)
         "$d$out"));
     out = session_find_rel(col, "out");
     CHECK(out && out->nrows == 1 && out->columns[0][0] == 1);
+    close_session(&context);
+}
+
+static void
+numeric_named_snapshot(bool controlled, bool observed, bool insertion,
+    unsigned kind,
+    bool failure, bool feedback)
+{
+    const char *source = feedback
+        ? ".decl input(x:int64)\n.decl out(x:int64)\ninput(1). input(2).\n"
+        "out(x):-input(x). out(@call(\"test.seed\",x)):-out(x)."
+        : ".decl input(x:int64)\n.decl out(x:int64)\ninput(1). input(2).\n"
+        "out(@call(\"test.seed\",x)):-input(x). out(x):-out(x).";
+    context_t context = {.map = true, .trace_ints = true};
+    open_session(&context, source, controlled, observed);
+    wl_col_session_t *col = COL_SESSION(context.session);
+    snapshot_rows_t rows;
+    if (insertion) {
+        CHECK(!collect_snapshot(&context, &rows) && rows.mask == 6
+            && !strcmp(context.seen, "12"));
+        context.calls = 0;
+        memset(context.seen, 0, sizeof(context.seen));
+        int64_t four = 4;
+        CHECK(!wl_session_insert(context.session, "input", &four, 1, 1));
+    }
+    add_named_numeric_delta(col, kind);
+    col_rel_t *prior = session_find_rel(col, "$d$out");
+    bool suffix = observed && insertion;
+    if (failure) {
+        context.fail = true;
+        CHECK(collect_snapshot(&context,
+            &rows) == WL_COLUMNAR_EXPR_CALLBACK_FAILURE
+            && !rows.count && !strcmp(context.seen, suffix ? "4" : "1")
+            && session_find_rel(col, "$d$out") == (suffix ? prior : NULL));
+        context.fail = false;
+    }
+    const char *trace = failure ? (suffix ? "4124" : insertion ? "1124" : "112")
+        : (suffix ? "4" : insertion ? "124" : "12");
+    col_rel_t *retained = suffix && !failure ? prior : NULL;
+    unsigned mask = insertion ? 22 : 6;
+    CHECK(!collect_snapshot(&context,
+        &rows) && rows.mask == mask && !strcmp(context.seen, trace)
+        && session_find_rel(col, "$d$out") == retained && !context.events);
+    CHECK(!collect_snapshot(&context,
+        &rows) && rows.mask == mask && !strcmp(context.seen, trace)
+        && session_find_rel(col, "$d$out") == retained && !context.events);
     close_session(&context);
 }
 
@@ -1262,6 +1314,19 @@ int main(int argc, char **argv)
                 for (unsigned o = 0; o < 2; o++)
                     for (unsigned r = 0; r < 2; r++)
                         map_history(kind, c, o, r);
+        return 0;
+    }
+    if (argc == 2 && !strcmp(argv[1], "numeric-named-snapshot")) {
+        for (unsigned c = 0; c < 2; c++)
+            for (unsigned observed = 0; observed < 2; observed++)
+                for (unsigned insert = 0; insert < 2; insert++)
+                    for (unsigned kind = 0; kind < 4; kind++)
+                        for (unsigned fail = 0; fail < 2; fail++)
+                            for (unsigned feedback = 0; feedback < 2;
+                                feedback++)
+                                numeric_named_snapshot(c != 0, observed != 0,
+                                    insert != 0,
+                                    kind, fail != 0, feedback != 0);
         return 0;
     }
     if (argc == 2 && !strcmp(argv[1], "numeric-named")) {
