@@ -286,6 +286,7 @@ typedef enum {
     WL_SESSION_STRING_SCHEMA = 128,
     WL_SESSION_STRING_BODY,
     WL_SESSION_STRING_SOURCES,
+    WL_SESSION_RECURSIVE_STATIC_SEED,
 } wl_columnar_session_observed_phase_t;
 
 typedef enum {
@@ -433,6 +434,7 @@ typedef struct wl_columnar_session_observed_transaction {
     bool append_active;
     bool round_frontiers, frontier_started;
     bool string_projection;
+    const wl_plan_op_t *static_seed;
     uint8_t string_filter_slot; /* Follows the EDB VARIABLE. */
     uint8_t string_transform_map; /* Zero or the validated MAP slot (1 or 3). */
     wl_columnar_session_frontier_t frontier_source;
@@ -19510,7 +19512,9 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
         wl_session_source_status_complete(&sess->base, step->operation_id);
         rc = wl_evaluation_control_charge_attempt(control, step->operation_id,
                 (tx->phase == WL_SESSION_OBSERVED_PLAN ||
-                tx->phase == WL_SESSION_OBSERVED_SCHEMA) ? 256 : tx->phase ==
+                tx->phase == WL_SESSION_OBSERVED_SCHEMA ||
+                tx->phase ==
+                WL_SESSION_RECURSIVE_STATIC_SEED) ? 256 : tx->phase ==
                 WL_SESSION_OBSERVED_ALLOCATE ||
                 tx->phase == WL_SESSION_OBSERVED_ZERO ? 64 :
                 tx->phase == WL_SESSION_RECURSIVE_DIFFERENCE ||
@@ -19711,6 +19715,17 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
             tx->byte = 0;
             tx->phase = tx->string_projection ? WL_SESSION_STRING_SCHEMA
                 : WL_SESSION_OBSERVED_NAMES;
+            const wl_columnar_session_observed_head_t *head = tx->heads;
+            if (plan->edb_count == 1 && plan->stratum_count == 1
+                && tx->head_count == 1 && head->recursive && head->width == 1
+                && head->preserved_body && head->preserved_body->declared_int64
+                && head->preserved_body->lineage == WL_PLAN_BODY_LINEAGE_LOWERED
+                && head->preserved_body->op_count == 7
+                && plan->strata[0].relations[0].op_count == 7
+                && plan->strata[0].relations[0].ops
+                && (head->preserved_body->ops[1].op == WL_PLAN_OP_FILTER
+                || head->preserved_body->ops[3].op == WL_PLAN_OP_FILTER))
+                tx->phase = WL_SESSION_RECURSIVE_STATIC_SEED;
             return 0;
         }
         if (tx->ri == plan->strata[tx->si].relation_count) {
@@ -19941,6 +19956,63 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
             && !wl_columnar_session_string_projection_relation(
                 r)) return ENOTSUP;
         tx->op++; tx->other = 0; tx->byte = 0; return 0;
+    }
+    case WL_SESSION_RECURSIVE_STATIC_SEED: {
+        /* Only the two branches VARIABLE/FILTER/identity MAP and
+         * VARIABLE/identity MAP. Audit both immutable tapes and the
+         * resolved names before enabling the occurrence override. */
+        const wl_columnar_session_observed_head_t *head = tx->heads;
+        const wl_plan_op_t *body = head->preserved_body->ops;
+        const wl_plan_op_t *original = plan->strata[0].relations[0].ops;
+        bool seed_first = body[1].op == WL_PLAN_OP_FILTER;
+        const uint32_t seed = seed_first ? 0 : 2;
+        const uint32_t feedback = seed_first ? 3 : 0;
+        const wl_plan_op_t *a = &body[tx->op], *b = &original[tx->op];
+        bool matched = a->op == b->op && a->delta_mode == b->delta_mode
+            && !a->opaque_data && !b->opaque_data && !a->materialized
+            && !b->materialized;
+        if (matched && (tx->op == seed || tx->op == feedback)) {
+            const char *name = tx->op == seed ? tx->entries[0].name
+                : head->plan.name;
+            matched = a->op == WL_PLAN_OP_VARIABLE && a->relation_name
+                && b->relation_name && a->delta_mode == WL_DELTA_AUTO
+                && a->relation_name[tx->byte] == name[tx->byte]
+                && b->relation_name[tx->byte] == name[tx->byte];
+            if (matched && name[tx->byte]) {
+                if (tx->byte == SIZE_MAX) return EOVERFLOW;
+                tx->byte++; return 0;
+            }
+        } else if (matched && tx->op == seed + 1) {
+            matched = a->op == WL_PLAN_OP_FILTER && a->filter_expr.data
+                && b->filter_expr.data
+                && a->filter_expr.size == b->filter_expr.size;
+            if (matched && tx->byte < a->filter_expr.size) {
+                matched = a->filter_expr.data[tx->byte]
+                    == b->filter_expr.data[tx->byte];
+                if (matched) {
+                    tx->byte++; return 0;
+                }
+            }
+        } else if (matched && tx->op < 5) {
+            matched = a->op == WL_PLAN_OP_MAP && a->project_count == 1
+                && b->project_count == 1 && a->project_indices
+                && b->project_indices && !a->project_indices[0]
+                && !b->project_indices[0]
+                && wl_columnar_session_observer_identity_map(a)
+                && wl_columnar_session_observer_identity_map(b);
+        } else if (matched) {
+            matched = a->op == (tx->op == 5 ? WL_PLAN_OP_CONCAT
+                : WL_PLAN_OP_CONSOLIDATE);
+        }
+        tx->byte = 0;
+        if (matched && ++tx->op < 7) return 0;
+        if (matched) {
+            tx->static_seed = &head->plan.ops[seed];
+            tx->ops[head->op_base + seed].delta_mode = WL_DELTA_AUTO;
+        }
+        tx->op = 0;
+        tx->phase = WL_SESSION_OBSERVED_NAMES;
+        return 0;
     }
     case WL_SESSION_OBSERVED_NAMES:     /* Validate names and detect collisions, byte by byte. */
         if (tx->index == tx->count) {
@@ -20453,6 +20525,8 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
         wl_columnar_session_observed_head_t *head = &tx->heads[i];
         if (tx->round) {
             head->previous = head->candidate; head->candidate = NULL;
+            if (tx->static_seed)
+                tx->bindings.static_seed_variable = tx->static_seed;
         } else {
             if (tx->string_projection) {
                 const wirelog_column_type_t type = WIRELOG_TYPE_STRING;

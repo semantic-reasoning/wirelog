@@ -8256,6 +8256,14 @@ recursive_cursor_parity_exe = executable('test_recursive_cursor_parity',
 test('recursive_cursor_parity', recursive_cursor_parity_exe,
   args: files('data/recursive_cursor_baseline.txt'),
   suite: ['unit', 'tsan'], timeout: 120)
+recursive_filter_seed_exe = executable('test_evaluation_recursive_filter_seed',
+  files('test_evaluation_recursive_filter_seed.c'),
+  include_directories: [wirelog_inc, wirelog_src_inc],
+  c_args: ['-DWL_SESSION_TEST_HOOKS=1'],
+  dependencies: [nanoarrow_dep, threads_dep, xxhash_dep, mbedtls_dep, math_dep],
+  link_with: [testlib_prod])
+test('evaluation_recursive_filter_seed', recursive_filter_seed_exe,
+  suite: ['unit', 'tsan'], timeout: 120)
 test('evaluation_join_forward_refusals', test_evaluation_expression_extensions_exe,
      args: ['join-forward'], suite: ['unit', 'tsan'], timeout: 120)
 

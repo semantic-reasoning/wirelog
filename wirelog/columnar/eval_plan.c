@@ -2671,6 +2671,16 @@ wl_columnar_eval_plan_composed_source_select(
         record->phase = WL_COLUMNAR_EVAL_PLAN_NUMERIC_COMPOSE_RELEASE;
         return;
     }
+    const wl_columnar_eval_private_bindings_t *bindings =
+        record->private_bindings;
+    if (bindings && bindings->dynamic_entries
+        && op == bindings->static_seed_variable
+        && full == bindings->dynamic_entries[0].public_relation
+        && (!delta || !delta->nrows)) {
+        /* Match raw $base_skip: FILTER and MAP still run on the empty
+         * schema, without re-invoking a predicate on old EDB rows. */
+        record->source_empty = true;
+    }
     if (append_delta) {
         record->source_selected = append_delta;
         record->source_is_delta = true;
