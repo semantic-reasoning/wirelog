@@ -8307,6 +8307,8 @@ test('evaluation_recursive_scalar_named_fusion', recursive_scalar_carriers_exe,
   args: ['named-fusion'], suite: ['unit', 'tsan'], timeout: 120)
 test('evaluation_recursive_scalar_named_heads', recursive_scalar_carriers_exe,
   args: ['named-heads'], suite: ['unit','tsan'], timeout: 120)
+test('evaluation_recursive_scalar_joined_arms', recursive_scalar_carriers_exe,
+  args: ['joined-arms'], suite: ['unit', 'tsan'], timeout: 120)
 test('evaluation_recursive_scalar_carriers', recursive_scalar_carriers_exe, suite: ['unit', 'tsan'], timeout: 120)
 test('evaluation_recursive_filtered_scalar_carriers', recursive_scalar_carriers_exe,
   args: ['filters'], suite: ['unit', 'tsan'], timeout: 120)

@@ -26,7 +26,7 @@ typedef struct {
     event_t events[32];
     uint32_t calls;
     int64_t arguments[256];
-    uint64_t snapshot[6][2][32];
+    uint64_t snapshot[7][2][32];
     unsigned snapshots;
 } result_t;
 
@@ -105,7 +105,7 @@ snapshot_row(const char *name, const int64_t *row, uint32_t width, void *opaque)
     result_t *r = opaque;
     unsigned relation = !strcmp(name, "a") ? 0 : !strcmp(name, "b") ? 1 :
         !strcmp(name, "input") ? 2 : !strcmp(name, "edge") ? 3 : !strcmp(name,
-            "c") ? 5 : 4;
+            "c") ? 5 : !strcmp(name, "link") ? 6 : 4;
     CHECK(relation != 4 || !strcmp(name, "extra"));
     CHECK(width > 0 && width <= 2 && row && row[0] >= 0 && row[0] < 32);
     CHECK(width == 1 || (row[1] >= 0 && row[1] < 64));
@@ -163,6 +163,8 @@ static void
 run(unsigned shape, unsigned computed, bool observed, bool snapshot,
     bool filtered)
 {
+    unsigned joined = shape >= 101 ? shape-100 : 0;
+    if (joined) shape = 2;
     bool warm_error = shape == 12;
     bool multiround = shape == 11 || warm_error;
     bool upstream_callback = shape == 9,
@@ -238,6 +240,22 @@ run(unsigned shape, unsigned computed, bool observed, bool snapshot,
             "a(x,%s):-input(x,y)%s.\na(x,%s):-a(x,y)%s. %s", base, y,
             filtered ? ",@call(\"test.keep\",x)" : "", z, third, extra);
     }
+    if (joined) {
+        const char *schema =
+            ".decl input(x:int64)\n.decl a(x:int64)\n.decl edge(x:int64,y:int64)\n"
+            ".decl link(x:int64,y:int64)\ninput(3). edge(3,5). edge(4,5). link(5,7).\n";
+        const char *source_rule = joined == 1 ||
+            joined == 4 ? "a(x),edge(x,y),link(y,z)" :
+            joined == 2 ? "input(x),edge(x,z)" : "edge(x,z),a(x)";
+        const char *terminal = computed ==
+            2 ? "@call(\"test.carrier\",z)" : computed ? "z+0" : "z";
+        snprintf(source, sizeof(source), "%sa(x):-%s(x). a(%s):-%s.", schema,
+            joined == 2?"a":"input", terminal, source_rule);
+        if (joined == 5)snprintf(source, sizeof(source),
+                ".decl input(x:int64)\n.decl a(x:int64)\n.decl edge(x:int64,s:string)\n"
+                ".decl link(s:string,z:int64)\ninput(3). edge(3,\"word\"). edge(4,\"word\"). "
+                "link(\"word\",7).\na(x):-input(x). a(strlen(s)+z):-a(x),edge(x,s),link(s,z).");
+    }
     wirelog_error_t error;
     wirelog_program_t *program = wirelog_parse_string(source, &error);
     wl_plan_t *plan = NULL;
@@ -297,7 +315,18 @@ run(unsigned shape, unsigned computed, bool observed, bool snapshot,
             uint32_t width = wide ? 2 : 1;
             if (phase == 2) CHECK(!wl_session_insert(r->session, "input", next,
                     1, width));
-            if (phase == 3 &&
+            if (phase == 3 && joined) {
+                if (joined == 4) {
+                    int64_t link[2] = {5, 11};
+                    CHECK(!wl_session_insert(r->session, "link", link, 1, 2));
+                } else if (joined == 5) {
+                    int64_t link[2] = {wl_intern_get(plan->intern, "word"), 11};
+                    CHECK(!wl_session_insert(r->session, "link", link, 1, 2));
+                } else {
+                    int64_t right[2] = {3, 5+3};
+                    CHECK(!wl_session_insert(r->session, "edge", right, 1, 2));
+                }
+            } else if (phase == 3 &&
                 (shape == 2 || shape == 4 ||
                 shape == 6)) CHECK(!wl_session_insert(r->session, "edge", edge,
                     1, 2));
@@ -314,7 +343,8 @@ run(unsigned shape, unsigned computed, bool observed, bool snapshot,
                     r->calls == callback.fail_at);
                 callback.fail = false;
             }
-            if (side && phase == 2 && computed == 2) {
+            if (side && phase == 2 && computed == 2 &&
+                (!joined || runs[0].calls)){
                 wl_col_session_t *col = (wl_col_session_t *)r->session;
                 col_rel_t *previous = session_find_rel(col, "a");
                 col_relation_snapshot_t saved =
@@ -665,6 +695,13 @@ int main(int argc, char **argv)
             named_head(2, 2, 0, 3, m, 0, false, false);
             named_head(4, 1, 0, 2, m, 0, true, false);
         }
+        return 0;
+    }
+    if (argc == 2 && !strcmp(argv[1], "joined-arms")) {
+        for (unsigned s = 101; s < 106; s++)
+            for (unsigned c = 1; c < (s == 105?2:3); c++)
+                for (unsigned mode = 0; mode < 4;
+                    mode++) run(s, c, mode%2, mode >= 2, false);
         return 0;
     }
     if (argc == 2 && !strcmp(argv[1], "snapshot")) {

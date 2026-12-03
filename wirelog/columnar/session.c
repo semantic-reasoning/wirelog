@@ -330,7 +330,7 @@ typedef struct {
     uint32_t op_base;
     uint32_t stratum, width;
     const wl_plan_op_t *union_op;
-    uint32_t seed_slot, join_left, ordinal, input_width;
+    uint32_t seed_slot, ordinal, input_width;
     const wirelog_column_type_t *input_types;
     bool inferred_input, scalar_filter;
     const wirelog_column_type_t *declared_types;
@@ -338,7 +338,7 @@ typedef struct {
         fused_copies,
         snapshot_insert_emitted;
     uint8_t string_computed_arms, projection_variables;
-    uint32_t occurrence_map, second_fusion_copy;
+    uint32_t occurrence_map, second_fusion_copy, join_begin, join_previous;
     uint32_t string_second_variable;
     uint32_t static_seed_slot; /* Authenticated EDB VARIABLE index plus one. */
     uint32_t delta_reads;
@@ -393,6 +393,13 @@ typedef struct {
     bool snapshot_report_valid;
 } wl_columnar_session_frontier_t;
 
+/* Layout and driver of one actual VARIABLE/JOIN in an authenticated arm.
+ * All indices local to a head use one-based encoding when zero is absent. */
+typedef struct {
+    uint32_t first, previous, slot, schema, prefix, width, output;
+    uint32_t insert_driver, feedback_driver;
+} wl_columnar_session_join_atom_t;
+
 typedef struct wl_columnar_session_observed_transaction {
     wl_columnar_arrangement_diff_attempt_t differential;
     wl_columnar_eval_private_bindings_t bindings;
@@ -415,6 +422,8 @@ typedef struct wl_columnar_session_observed_transaction {
     wl_columnar_session_observed_original_t *originals;
     wl_plan_op_t *ops;
     uint32_t *frontier_sources;
+    wl_columnar_session_join_atom_t *join_atoms;
+    bool has_join_atoms;
     col_rel_t **image;
     col_rel_t **old_registry;
     wl_columnar_memory_reservation_t metadata_credit, image_credit;
@@ -2222,6 +2231,45 @@ wl_columnar_session_select_delta_source(wl_col_session_t *sess,
             return 0;
         }
         encoded = tx->frontier_sources[head->op_base + local];
+        const wl_columnar_session_join_atom_t *atom = tx->join_atoms ?
+            &tx->join_atoms[head->op_base+local] : NULL;
+        if (tx->recursive_snapshot_insert && atom && atom->first) {
+            const wl_columnar_session_join_atom_t *branch =
+                &tx->join_atoms[head->op_base+atom->first-1];
+            uint32_t driver =
+                tx->round ? branch->feedback_driver : branch->insert_driver;
+            if (!driver && local+1 == atom->first && empty_edb) {
+                *empty_edb = true; return 0;
+            }
+            uint32_t slot = atom->slot-1;
+            if (slot >= tx->count) return EINVAL;
+            const wl_columnar_eval_private_dynamic_binding_t *input =
+                &tx->entries[slot];
+            if (driver != local+1) {
+                if (!input->relation ||
+                    !wl_columnar_relation_snapshot_equal(input->snapshot,
+                    wl_columnar_relation_snapshot(
+                        input->relation))) return EINVAL;
+                *out = input->relation;
+            } else if (!tx->round && slot < sess->plan->edb_count) {
+                if (!tx->append_delta ||
+                    !wl_columnar_relation_snapshot_equal(tx->append_snapshot,
+                    wl_columnar_relation_snapshot(
+                        tx->append_delta))) return EINVAL;
+                *out = tx->append_delta;
+            } else {
+                if (slot < sess->plan->edb_count) return EINVAL;
+                const wl_columnar_session_observed_head_t *source =
+                    &tx->heads[slot-sess->plan->edb_count];
+                if (!source->frontier ||
+                    !wl_columnar_relation_snapshot_equal(
+                        source->frontier_snapshot,
+                        wl_columnar_relation_snapshot(
+                            source->frontier))) return EINVAL;
+                *out = source->frontier;
+            }
+            return 0;
+        }
         if (!encoded) return 0;
         if (tx->recursive_snapshot_insert && !head->recursive) {
             if (local || encoded > tx->count) return EINVAL;
@@ -12442,7 +12490,8 @@ wl_columnar_session_test_pending_source_bytes(const wl_col_session_t *sess,
         (sizeof(*tx->heads) + sizeof(*tx->overrides)) +
         (uint64_t)tx->old_count * sizeof(*tx->originals) +
         (uint64_t)tx->op_count *
-        (sizeof(*tx->ops) + sizeof(*tx->frontier_sources));
+        (sizeof(*tx->ops) + sizeof(*tx->frontier_sources) +
+        (tx->has_join_atoms ? sizeof(*tx->join_atoms) : 0));
     if (metadata->bytes != expected ||
         image->bytes !=
         (uint64_t)tx->image_cap * sizeof(*tx->image)) return EINVAL;
@@ -18448,6 +18497,10 @@ wl_columnar_session_observed_child(wl_col_session_t *sess,
         tx->bindings.static_seed_variable = tx->round && head->static_seed_slot
             ? &head->plan.ops[head->static_seed_slot - 1] : NULL;
         tx->bindings.snapshot_insert = tx->recursive_snapshot_insert;
+        tx->bindings.regular_scalar_join = tx->scalar_round &&
+            !sess->join_batch_bytes &&
+            (!tx->round || tx->recursive_snapshot_insert ||
+            !sess->diff_enabled);
         if (tx->recursive_scalar_maps) {
             tx->bindings.declared_int64_union =
                 tx->scalar_round ? head->union_op : NULL;
@@ -19738,17 +19791,288 @@ enum {
     WL_SESSION_MAP_HEAD_SCHEMA, WL_SESSION_MAP_HEAD_TYPE,
     WL_SESSION_MAP_NEXT_SOURCE, WL_SESSION_MAP_SOURCE,
     WL_SESSION_MAP_INPUT_TYPE, WL_SESSION_MAP_PROJECTION,
-    WL_SESSION_MAP_BASE_SKIP, WL_SESSION_MAP_JOIN_LEFT_KEY,
-    WL_SESSION_MAP_JOIN_RIGHT_KEY, WL_SESSION_MAP_JOIN_RIGHT,
+    WL_SESSION_MAP_BASE_SKIP,
     WL_SESSION_MAP_PRIOR_SCHEMA, WL_SESSION_MAP_FIND_PROJECTION,
-    WL_SESSION_MAP_PREDICATES
+    WL_SESSION_MAP_PREDICATES, WL_SESSION_MAP_JOIN_BEGIN,
+    WL_SESSION_MAP_JOIN_ATOM,
+    WL_SESSION_MAP_JOIN_NAME, WL_SESSION_MAP_JOIN_SCHEMA,
+    WL_SESSION_MAP_JOIN_KEYS,
+    WL_SESSION_MAP_JOIN_PROJECT, WL_SESSION_MAP_JOIN_EXPR
 };
 
 /* A deferred MAP has already matched both tapes. An inferred input's
  * physical column types become available when its producer finishes. */
 #define WL_SESSION_MAP_AWAITS_PRIOR (UINT32_MAX - UINT32_C(1))
 
-/* Verify both tapes before opening a child of this recursive stratum.
+typedef struct {
+    const wl_columnar_session_observed_transaction_t *tx;
+    const wl_plan_t *plan;
+    const wl_columnar_session_observed_head_t *head;
+    uint32_t last;
+} wl_columnar_session_join_columns_t;
+
+static const wirelog_column_type_t *
+wl_columnar_session_join_atom_types(
+    const wl_columnar_session_observed_transaction_t *tx,
+    const wl_plan_t *plan, const wl_columnar_session_join_atom_t *atom)
+{
+    if (atom->slot <=
+        plan->edb_count) return plan->edb_column_types[atom->slot-1];
+    const wl_plan_idb_schema_t *schema = &plan->idb_schemas[atom->schema];
+    return schema->declared ? schema->column_types : tx->entries[atom->slot-
+               1].relation->column_types;
+}
+
+static int
+wl_columnar_session_join_column_type(const void *data, uint32_t lane,
+    wirelog_column_type_t *type, wl_evaluation_control_t *control, uint64_t id)
+{
+    const wl_columnar_session_join_columns_t *columns = data;
+    const wl_columnar_session_observed_head_t *head = columns->head;
+    uint32_t index = columns->last;
+    while (index) {
+        int rc = wl_evaluation_control_charge_attempt(control, id, 32);
+        if (rc) return rc;
+        const wl_columnar_session_join_atom_t *atom =
+            &columns->tx->join_atoms[head->op_base+index-1];
+        const wl_plan_op_t *op = &head->preserved_body->ops[index-1];
+        if (!atom->slot || lane >= atom->output) return ENOTSUP;
+        if (op->op == WL_PLAN_OP_JOIN && op->project_count)
+            lane = op->project_indices[lane];
+        if (lane >= atom->prefix) {
+            lane -= atom->prefix;
+            if (lane >= atom->width) return ENOTSUP;
+            const wirelog_column_type_t *types =
+                wl_columnar_session_join_atom_types(
+                columns->tx, columns->plan, atom);
+            *type = types ? types[lane] : WIRELOG_TYPE_INT64;
+            return wl_columnar_session_observed_scalar_type(*type) ? 0 :
+                   ENOTSUP;
+        }
+        if (atom->previous >= index) return EINVAL;
+        index = atom->previous;
+    }
+    return ENOTSUP;
+}
+
+/* Audit the original and preserved driving VARIABLE, all JOIN operands, and
+ * their physical projections before authorizing the terminal scalar MAP. */
+static int
+wl_columnar_session_join_arm_audit(
+    wl_columnar_session_observed_transaction_t *tx,
+    const wl_plan_t *plan, wl_evaluation_control_t *control, uint64_t id)
+{
+    wl_columnar_session_observed_head_t *head = &tx->heads[tx->index];
+    const wl_plan_body_t *body = head->preserved_body;
+    const wl_plan_relation_t *orig =
+        &plan->strata[head->stratum].relations[head->ordinal];
+    uint32_t i = tx->op;
+    if (i >= orig->op_count || i > head->occurrence_map || i >= body->op_count)
+        return ENOTSUP;
+    const wl_plan_op_t *a = &orig->ops[i], *b = &body->ops[i];
+    if (a->op != b->op || a->opaque_data || b->opaque_data ||
+        a->materialized || b->materialized) return ENOTSUP;
+    wl_columnar_session_join_atom_t *atom = &tx->join_atoms[head->op_base+i];
+    bool join = a->op == WL_PLAN_OP_JOIN;
+    const char *name = join ? a->right_relation : a->relation_name;
+    const char *other = join ? b->right_relation : b->relation_name;
+    switch (tx->audit_op) {
+    case WL_SESSION_MAP_JOIN_BEGIN:
+        if (a->op == WL_PLAN_OP_VARIABLE) {
+            head->inferred_input = false;
+            head->join_begin = i+1; head->join_previous = 0;
+            tx->audit_op = WL_SESSION_MAP_JOIN_ATOM; return 0;
+        }
+        if (!i || (!join && a->op != WL_PLAN_OP_FILTER)) return ENOTSUP;
+        tx->op--; return 0;
+    case WL_SESSION_MAP_JOIN_ATOM:
+        if (a->op == WL_PLAN_OP_FILTER || i == head->occurrence_map) {
+            if (!head->join_previous || (a->op != WL_PLAN_OP_FILTER &&
+                a->op != WL_PLAN_OP_MAP)) return ENOTSUP;
+            tx->audit_op = WL_SESSION_MAP_JOIN_EXPR; return 0;
+        }
+        if ((!join && (a->op != WL_PLAN_OP_VARIABLE || i+1 != head->join_begin))
+            || (join && !head->join_previous)
+            || a->delta_mode != b->delta_mode ||
+            a->delta_mode != WL_DELTA_AUTO ||
+            a->key_count != b->key_count ||
+            a->project_count != b->project_count ||
+            a->right_filter_expr.size != b->right_filter_expr.size ||
+            (a->right_filter_expr.size &&
+            (!a->right_filter_expr.data || !b->right_filter_expr.data))
+            || (join && (!a->key_count || !a->left_keys || !a->right_keys ||
+            !b->left_keys || !b->right_keys)) ||
+            (a->project_count &&
+            (!join || !a->project_indices || !b->project_indices)))
+            return ENOTSUP;
+        atom->first = head->join_begin; atom->previous = head->join_previous;
+        atom->prefix = head->join_previous ? tx->join_atoms[head->op_base+
+                head->join_previous-1].output : 0;
+        tx->audit_op = WL_SESSION_MAP_JOIN_NAME; return 0;
+    case WL_SESSION_MAP_JOIN_NAME: {
+        if (!name || !other || tx->other >= tx->count) return ENOTSUP;
+        char c = name[tx->byte];
+        if (c != other[tx->byte]) return ENOTSUP;
+        if (c != tx->entries[tx->other].name[tx->byte]) {
+            tx->other++; tx->byte = 0; return 0;
+        }
+        if (c) {
+            if (tx->byte == SIZE_MAX) return EOVERFLOW;
+            tx->byte++; return 0;
+        }
+        uint32_t slot = tx->other;
+        atom->slot = slot+1; tx->byte = tx->other = 0;
+        if (slot < plan->edb_count) {
+            atom->width = plan->edb_column_type_counts[slot];
+            if (!plan->edb_column_types[slot] ||
+                (plan->edb_declared_width[slot] != WL_PLAN_WIDTH_UNDECLARED &&
+                atom->width != plan->edb_declared_width[slot])) return ENOTSUP;
+            tx->audit_op = WL_SESSION_MAP_JOIN_KEYS;
+        } else {
+            if (tx->heads[slot-plan->edb_count].stratum >
+                head->stratum) return ENOTSUP;
+            tx->audit_op = WL_SESSION_MAP_JOIN_SCHEMA;
+        }
+        return 0;
+    }
+    case WL_SESSION_MAP_JOIN_SCHEMA: {
+        if (tx->other >= plan->idb_schema_count) return ENOTSUP;
+        const wl_plan_idb_schema_t *schema = &plan->idb_schemas[tx->other];
+        if (!schema->name) return ENOTSUP;
+        char c = name[tx->byte];
+        if (c != schema->name[tx->byte]) {
+            tx->other++; tx->byte = 0; return 0;
+        }
+        if (c) {
+            if (tx->byte == SIZE_MAX) return EOVERFLOW;
+            tx->byte++; return 0;
+        }
+        atom->width = schema->width; atom->schema = tx->other;
+        const wl_columnar_session_observed_head_t *source =
+            &tx->heads[atom->slot-plan->edb_count-1];
+        if (!schema->declared) {
+            if (source->stratum >= head->stratum || !schema->width ||
+                schema->width == WL_PLAN_WIDTH_UNDECLARED)return ENOTSUP;
+            head->inferred_input = true;
+            if (tx->validating_prior_schema) {
+                const wl_columnar_eval_private_dynamic_binding_t *entry =
+                    &tx->entries[atom->slot-1];
+                const col_rel_t *actual = entry->relation;
+                if (!actual || actual != source->candidate ||
+                    actual->ncols != atom->width || !actual->schema_ok ||
+                    !wl_columnar_relation_snapshot_equal(entry->snapshot,
+                    wl_columnar_relation_snapshot(actual))) return ENOTSUP;
+            } else tx->pending_prior_strata |= UINT32_C(1)<<head->stratum;
+        } else if (!schema->column_types) return ENOTSUP;
+        if (source->stratum <
+            head->stratum) tx->heads[atom->slot-plan->edb_count-
+                1].snapshot_export = true;
+        tx->byte = tx->other = 0; tx->audit_op = WL_SESSION_MAP_JOIN_KEYS;
+        return 0;
+    }
+    case WL_SESSION_MAP_JOIN_KEYS:
+        if (tx->column < a->key_count) {
+            const char *l =
+                (tx->other ? a->right_keys : a->left_keys)[tx->column];
+            const char *r =
+                (tx->other ? b->right_keys : b->left_keys)[tx->column];
+            if (!l || !r || l[tx->byte] != r[tx->byte]) return ENOTSUP;
+            if (l[tx->byte]) {
+                if (tx->byte == SIZE_MAX) return EOVERFLOW;
+                tx->byte++; return 0;
+            }
+            tx->byte = 0;
+            if (++tx->other == 2) {
+                tx->other = 0; tx->column++;
+            }
+            return 0;
+        }
+        if (a->right_filter_expr.size) {
+            int order = 0;
+            int rc =
+                wl_columnar_expr_bytes_compare_attempt_controlled(
+                a->right_filter_expr.data,
+                b->right_filter_expr.data, a->right_filter_expr.size,
+                &order, control, id);
+            if (rc || order) return rc ? rc : ENOTSUP;
+            bool deferred = atom->slot > plan->edb_count &&
+                !plan->idb_schemas[atom->schema].declared &&
+                !tx->validating_prior_schema;
+            if (!deferred) {
+                const wirelog_column_type_t *types =
+                    wl_columnar_session_join_atom_types(tx, plan, atom);
+                rc =
+                    wl_columnar_expr_recursive_scalar_attempt_controlled(
+                    &a->right_filter_expr,
+                    types, atom->width, 0, WIRELOG_TYPE_INT64, true, true,
+                    control, id);
+                if (rc) return rc;
+            }
+        }
+        tx->column = 0; tx->audit_op = WL_SESSION_MAP_JOIN_PROJECT; return 0;
+    case WL_SESSION_MAP_JOIN_PROJECT:
+        if (!atom->width ||
+            atom->width > UINT32_MAX-atom->prefix) return ENOTSUP;
+        if (tx->column < a->project_count) {
+            uint32_t c = tx->column++;
+            return a->project_indices[c] == b->project_indices[c] &&
+                   a->project_indices[c] <
+                   atom->width+atom->prefix ? 0 : ENOTSUP;
+        }
+        atom->output = a->project_count ? a->project_count : atom->width+
+            atom->prefix;
+        head->join_previous = i+1; tx->op++; tx->column = 0;
+        tx->audit_op = WL_SESSION_MAP_JOIN_ATOM;
+        return 0;
+    case WL_SESSION_MAP_JOIN_EXPR: {
+        bool deferred = head->inferred_input && !tx->validating_prior_schema;
+        bool filter = a->op == WL_PLAN_OP_FILTER;
+        const wl_plan_expr_buffer_t *x = &a->filter_expr, *y = &b->filter_expr;
+        uint32_t width = tx->join_atoms[head->op_base+head->join_previous-
+                1].output;
+        if (!filter) {
+            if (a->project_count != head->width ||
+                b->project_count != head->width ||
+                a->map_expr_count != head->width ||
+                b->map_expr_count != head->width ||
+                !a->map_exprs || !b->map_exprs || !a->project_indices ||
+                !b->project_indices)
+                return ENOTSUP;
+            if (tx->column == head->width) {
+                tx->frontier_sources[head->op_base+
+                    i] = deferred ? WL_SESSION_MAP_AWAITS_PRIOR : 0;
+                tx->ri = i+1; tx->op = tx->other = tx->column = 0;
+                tx->audit_op = WL_SESSION_MAP_NEXT_SOURCE;
+                return 0;
+            }
+            uint32_t c = tx->column;
+            if (a->project_indices[c] != b->project_indices[c] ||
+                a->project_indices[c] >= width) return ENOTSUP;
+            x = &a->map_exprs[c]; y = &b->map_exprs[c];
+        }
+        if (!x->data || !y->data || !x->size ||
+            x->size != y->size) return ENOTSUP;
+        int order = 0;
+        int rc = wl_columnar_expr_bytes_compare_attempt_controlled(x->data,
+                y->data, x->size, &order, control, id);
+        if (rc || order) return rc ? rc : ENOTSUP;
+        wl_columnar_session_join_columns_t columns = {tx, plan, head,
+                                                      head->join_previous};
+        if (!deferred) rc =
+                wl_columnar_expr_recursive_resolved_attempt_controlled(x, width,
+                    wl_columnar_session_join_column_type,
+                    &columns, WIRELOG_TYPE_INT64, true, filter, control, id);
+        if (rc) return rc;
+        if (filter) {
+            tx->op++; tx->audit_op = WL_SESSION_MAP_JOIN_ATOM;
+        }else tx->column++;
+        return 0;
+    }
+    default: return EINVAL;
+    }
+}
+
+/* Resolve the input schema and both tapes before the first child opens.
  * The original SELECT and JOIN stack positions determine which static inputs
  * may be skipped on subsequent sub-passes. */
 static int
@@ -19835,6 +20159,8 @@ wl_columnar_session_recursive_map_audit(
         }
         return 0;
     }
+    if (tx->audit_op >= WL_SESSION_MAP_JOIN_BEGIN)
+        return wl_columnar_session_join_arm_audit(tx, plan, control, id);
     uint32_t map = head->occurrence_map;
     if (map >= original->op_count || map >= body->op_count) return ENOTSUP;
     const wl_plan_op_t *before = &original->ops[tx->ri],
@@ -19843,17 +20169,17 @@ wl_columnar_session_recursive_map_audit(
     if (tx->audit_op == WL_SESSION_MAP_FIND_PROJECTION) {
         if (a->op != b->op) return ENOTSUP;
         if (a->op == WL_PLAN_OP_FILTER) head->occurrence_map++;
-        else if (a->op == WL_PLAN_OP_MAP) tx->audit_op = WL_SESSION_MAP_SOURCE;
+        else if (a->op == WL_PLAN_OP_MAP && before->op == WL_PLAN_OP_JOIN) {
+            tx->op = tx->ri; tx->audit_op = WL_SESSION_MAP_JOIN_BEGIN;
+        } else if (a->op ==
+            WL_PLAN_OP_MAP) tx->audit_op = WL_SESSION_MAP_SOURCE;
         else {
             tx->ri++; tx->audit_op = WL_SESSION_MAP_NEXT_SOURCE;
         }
         return 0;
     }
-    bool joined = before->op == WL_PLAN_OP_JOIN;
-    const char *name_a =
-        joined ? before->right_relation : before->relation_name;
-    const char *name_b = joined ? after->right_relation : after->relation_name;
-    if (!name_a || !name_b || (before->op != WL_PLAN_OP_VARIABLE && !joined)
+    const char *name_a = before->relation_name, *name_b = after->relation_name;
+    if (!name_a || !name_b || before->op != WL_PLAN_OP_VARIABLE
         || before->op != after->op || before->delta_mode != WL_DELTA_AUTO
         || after->delta_mode != WL_DELTA_AUTO || before->opaque_data ||
         after->opaque_data
@@ -19864,72 +20190,7 @@ wl_columnar_session_recursive_map_audit(
         || b->map_expr_count != head->width || !a->project_indices ||
         !b->project_indices
         || !a->map_exprs || !b->map_exprs) return ENOTSUP;
-    if (joined) {
-        if (!tx->ri || before->project_count || after->project_count ||
-            before->key_count != after->key_count ||
-            before->right_filter_expr.size != after->right_filter_expr.size ||
-            (before->right_filter_expr.size &&
-            (!before->right_filter_expr.data ||
-            !after->right_filter_expr.data)) || !before->key_count ||
-            !before->left_keys || !before->right_keys || !after->left_keys ||
-            !after->right_keys)
-            return ENOTSUP;
-        if (tx->audit_op == WL_SESSION_MAP_SOURCE) {
-            const wl_plan_op_t *x = before-1, *y = after-1;
-            if (x->op != WL_PLAN_OP_VARIABLE || y->op != WL_PLAN_OP_VARIABLE
-                || !x->relation_name || !y->relation_name ||
-                x->delta_mode != WL_DELTA_AUTO
-                || y->delta_mode != WL_DELTA_AUTO || x->materialized ||
-                y->materialized
-                || tx->other == tx->head_count) return ENOTSUP;
-            char c = x->relation_name[tx->byte];
-            if (c != y->relation_name[tx->byte]) return ENOTSUP;
-            if (c != tx->heads[tx->other].plan.name[tx->byte]) {
-                tx->other++; tx->byte = 0; return 0;
-            }
-            if (c) {
-                if (tx->byte == SIZE_MAX) return EOVERFLOW;
-                tx->byte++;
-                return 0;
-            }
-            if (tx->heads[tx->other].stratum != head->stratum
-                || !tx->heads[tx->other].width ||
-                !tx->heads[tx->other].preserved_body->declared_int64) return
-                    ENOTSUP;
-            head->join_left = tx->other; tx->other = 0; tx->byte = 0;
-            tx->audit_op = WL_SESSION_MAP_JOIN_LEFT_KEY; return 0;
-        }
-        if (tx->audit_op == WL_SESSION_MAP_JOIN_LEFT_KEY ||
-            tx->audit_op == WL_SESSION_MAP_JOIN_RIGHT_KEY){
-            if (tx->column == before->key_count) {
-                if (tx->audit_op == WL_SESSION_MAP_JOIN_RIGHT_KEY &&
-                    before->right_filter_expr.size) {
-                    int order;
-                    int rc = wl_columnar_expr_bytes_compare_attempt_controlled(
-                        before->right_filter_expr.data,
-                        after->right_filter_expr.data,
-                        before->right_filter_expr.size, &order, control, id);
-                    if (rc || order) return rc ? rc : ENOTSUP;
-                }
-                tx->column = 0; tx->audit_op++; return 0;
-            }
-            const char *l = (tx->audit_op ==
-                WL_SESSION_MAP_JOIN_LEFT_KEY ? before->left_keys :
-                before->right_keys)[tx->column];
-            const char *r = (tx->audit_op ==
-                WL_SESSION_MAP_JOIN_LEFT_KEY ? after->left_keys :
-                after->right_keys)[tx->column];
-            if (!l || !r || l[tx->byte] != r[tx->byte]) return ENOTSUP;
-            if (l[tx->byte]) {
-                if (tx->byte == SIZE_MAX) return EOVERFLOW;
-                tx->byte++;
-                return 0;
-            }
-            tx->byte = 0; tx->column++; return 0;
-        }
-    }
-    if (tx->audit_op == WL_SESSION_MAP_SOURCE ||
-        tx->audit_op == WL_SESSION_MAP_JOIN_RIGHT){
+    if (tx->audit_op == WL_SESSION_MAP_SOURCE) {
         if (tx->other == tx->count) return ENOTSUP;
         const char *name = tx->entries[tx->other].name;
         char c = name_a[tx->byte];
@@ -20007,8 +20268,6 @@ wl_columnar_session_recursive_map_audit(
             return wl_columnar_session_observed_scalar_type(type) ? 0 :
                    ENOTSUP;
         }
-        if (joined && width > UINT32_MAX - tx->heads[head->join_left].width)
-            return EOVERFLOW;
         tx->column = 0; tx->op = tx->ri + 1;
         tx->audit_op = WL_SESSION_MAP_PREDICATES;
         return 0;
@@ -20032,8 +20291,7 @@ wl_columnar_session_recursive_map_audit(
             wl_columnar_expr_recursive_scalar_attempt_controlled(
             &x->filter_expr,
             head->input_types,
-            joined ? width+tx->heads[head->join_left].width : width,
-            joined ? tx->heads[head->join_left].width : 0,
+            width, 0,
             WIRELOG_TYPE_INT64, true, true, control, id);
         if (rc) return rc;
         tx->op++; tx->byte = 0; return 0;
@@ -20041,9 +20299,7 @@ wl_columnar_session_recursive_map_audit(
     if (tx->audit_op == WL_SESSION_MAP_PROJECTION &&
         tx->column < a->project_count){
         uint32_t c = tx->column, slot = a->project_indices[c];
-        if (slot != b->project_indices[c] || (joined ? (uint64_t)slot >=
-            (uint64_t)width + tx->heads[head->join_left].width : slot >=
-            width)) return ENOTSUP;
+        if (slot != b->project_indices[c] || slot >= width) return ENOTSUP;
         const wl_plan_expr_buffer_t *x = &a->map_exprs[c],
             *y = &b->map_exprs[c];
         if (!x->data || !y->data || !x->size ||
@@ -20052,20 +20308,18 @@ wl_columnar_session_recursive_map_audit(
             if (x->data[tx->byte] != y->data[tx->byte]) return ENOTSUP;
             tx->byte++; return 0;
         }
-        uint32_t left = joined ? tx->heads[head->join_left].width : 0;
-        if (left > UINT32_MAX-width) return EOVERFLOW;
         int rc =
             deferred ? 0 :
             wl_columnar_expr_recursive_scalar_attempt_controlled(x,
-                head->input_types, left+width, left,
+                head->input_types, width, 0,
                 WIRELOG_TYPE_INT64, true, false, control, id);
         if (rc) return rc;
         tx->byte = 0; tx->column++; return 0;
     }
     tx->frontier_sources[head->op_base+
         map] = deferred ? WL_SESSION_MAP_AWAITS_PRIOR : 0;
-    if (joined || (head->seed_slot >= plan->edb_count &&
-        tx->heads[head->seed_slot-plan->edb_count].stratum == head->stratum)) {
+    if (head->seed_slot >= plan->edb_count &&
+        tx->heads[head->seed_slot-plan->edb_count].stratum == head->stratum) {
         /* Its left VARIABLE will bind the round frontier. The JOIN's
          * right-hand EDB retains its ordinary immutable input selector. */
         tx->frontier_sources[head->op_base + tx->ri] = 0;
@@ -20449,14 +20703,21 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
             tx->si++; tx->ri = 0; return 0;
         } else {
             const wl_plan_relation_t *r =
-                &plan->strata[tx->si].relations[tx->ri++];
+                &plan->strata[tx->si].relations[tx->ri];
             const wl_plan_body_t *body = count_stratum->is_recursive
-                ? &count_stratum->bodies[tx->ri - 1] : NULL;
+                ? &count_stratum->bodies[tx->ri] : NULL;
             const wl_plan_op_t *ops = body ? body->ops : r->ops;
             uint32_t count = body ? body->op_count : r->op_count;
             if (!r->name || !ops || !count
                 || ops[count - 1].op != WL_PLAN_OP_CONSOLIDATE
                 || (body && !body->declared_width)) return ENOTSUP;
+            if (!tx->has_join_atoms && body && body->declared_int64 &&
+                body->lineage == WL_PLAN_BODY_LINEAGE_LOWERED && count >= 4 &&
+                tx->op < count) {
+                tx->has_join_atoms = ops[tx->op++].op == WL_PLAN_OP_JOIN;
+                return 0;
+            }
+            tx->ri++; tx->op = 0;
             if (body && !body->declared_int64) {
                 if (!wl_columnar_session_string_projection_shape(sess))
                     return ENOTSUP;
@@ -20490,7 +20751,8 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
             (sizeof(*tx->heads) + sizeof(*tx->overrides))
             + (uint64_t)tx->old_count * sizeof(*tx->originals)
             + (uint64_t)tx->op_count *
-            (sizeof(*tx->ops) + sizeof(*tx->frontier_sources));
+            (sizeof(*tx->ops) + sizeof(*tx->frontier_sources) +
+            (tx->has_join_atoms ? sizeof(*tx->join_atoms) : 0));
         uint64_t image_bytes = (uint64_t)tx->image_cap * sizeof(*tx->image);
         if (bytes > SIZE_MAX || image_bytes > SIZE_MAX) return EOVERFLOW;
         switch (tx->allocation) {
@@ -20554,8 +20816,13 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
             }
 #endif
             tx->frontier_sources = malloc((size_t)tx->op_count *
-                    sizeof(*tx->frontier_sources));
+                    (sizeof(*tx->frontier_sources) +
+                    (tx->has_join_atoms ? sizeof(*tx->join_atoms) : 0)));
             if (!tx->frontier_sources) return ENOMEM;
+            if (tx->has_join_atoms)
+                tx->join_atoms =
+                    (wl_columnar_session_join_atom_t *)(tx->frontier_sources+
+                    tx->op_count);
             break;
         default: tx->phase = WL_SESSION_OBSERVED_ZERO; return 0;
         }
@@ -20585,7 +20852,8 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
             bytes = (size_t)tx->op_count * sizeof(*tx->ops); break;
         case 5: data = (unsigned char *)tx->frontier_sources;
             bytes = (size_t)tx->op_count *
-                sizeof(*tx->frontier_sources); break;
+                (sizeof(*tx->frontier_sources) +
+                (tx->has_join_atoms ? sizeof(*tx->join_atoms) : 0)); break;
         default: tx->arrays_ready = true;
             tx->phase = WL_SESSION_OBSERVED_PLAN; return 0;
         }
@@ -21700,7 +21968,25 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
             tx->ops[head->op_base+tx->op].delta_mode = WL_DELTA_FORCE_EMPTY;
         }
         uint32_t source = tx->frontier_sources[head->op_base + tx->op];
-        if (tx->recursive_snapshot_insert && tx->scalar_round &&
+        wl_columnar_session_join_atom_t *atom = tx->join_atoms ?
+            &tx->join_atoms[head->op_base+tx->op] : NULL;
+        if (tx->recursive_snapshot_insert && atom && atom->first) {
+            wl_columnar_session_join_atom_t *branch =
+                &tx->join_atoms[head->op_base+atom->first-1];
+            uint32_t slot = atom->slot-1;
+            if (slot == tx->snapshot_input-1 || (slot >= plan->edb_count &&
+                slot-plan->edb_count < tx->round_begin)) {
+                if (branch->insert_driver &&
+                    branch->insert_driver != tx->op+1) return ENOTSUP;
+                branch->insert_driver = tx->op+1;
+            }
+            if (slot >= plan->edb_count+tx->round_begin &&
+                slot < plan->edb_count+tx->round_end) {
+                if (branch->feedback_driver &&
+                    branch->feedback_driver != tx->op+1) return ENOTSUP;
+                branch->feedback_driver = tx->op+1;
+            }
+        } else if (tx->recursive_snapshot_insert && tx->scalar_round &&
             !head->fused_copies &&
             op->op == WL_PLAN_OP_JOIN) {
             uint32_t left = tx->op ? tx->frontier_sources[head->op_base+tx->op-
