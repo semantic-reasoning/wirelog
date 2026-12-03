@@ -1074,6 +1074,101 @@ snapshot_count(const char *name, const int64_t *row, uint32_t width,
     (*(unsigned *)opaque)++;
 }
 
+typedef struct {
+    const char *decls, *rules;
+    unsigned heads;
+} string_host_case_t;
+
+static int
+string_host_result(const string_host_case_t *example, bool expression,
+    bool snapshot, bool batch, unsigned workers)
+{
+    char program[512];
+    char rules[256];
+    snprintf(rules, sizeof(rules), example->rules,
+        expression ? "trim(x)" : "x");
+    snprintf(program, sizeof(program), "%s%s", example->decls, rules);
+    CHECK(!environment("WIRELOG_JOIN_BATCH_BYTES", batch ? "128" : ""));
+    fixture_t f;
+    fixture_init_text(&f, program, example->heads, false, workers);
+    if (f.plan->strata[0].is_recursive)
+        CHECK(!f.session->source_c1_admission);
+    unsigned reference = 0, actual = 0;
+    int raw = snapshot ? wl_session_snapshot(f.reference, snapshot_count,
+            &reference)
+        : wl_session_step(f.reference);
+    CHECK(!raw);
+    int rc = EAGAIN;
+    for (unsigned turn = 0; turn < 100000 && rc == EAGAIN; turn++)
+        rc = snapshot ? wl_session_snapshot(f.session, snapshot_count, &actual)
+            : wl_session_step(f.session);
+    CHECK(!rc || rc == ENOTSUP);
+    if (!rc) {
+        col_rel_t *a = session_find_rel(COL_SESSION(f.session), "a");
+        col_rel_t *b = session_find_rel(COL_SESSION(f.reference), "a");
+        CHECK(actual == reference && a && b && a->nrows && a->nrows == b->nrows
+            && a->ncols == b->ncols);
+        for (uint32_t i = 0; i < a->ncols; ++i)
+            CHECK(!memcmp(a->columns[i], b->columns[i],
+                a->nrows * sizeof(int64_t)));
+    } else CHECK(!actual);
+    fixture_close(&f);
+    CHECK(!environment("WIRELOG_JOIN_BATCH_BYTES", ""));
+    return rc;
+}
+
+static void
+run_string_host_pairs(void)
+{
+    static const string_host_case_t cases[] = {
+        {".decl input(x:string)\n.decl a(x:string)\ninput(\" z \").\n",
+         "a(%s):-input(x). a(x):-a(x).", 1},
+        {
+            ".decl input(x:string)\n.decl a(x:string)\n.decl b(x:string)\ninput(\" z \").\n",
+            "a(%s):-input(x). a(x):-b(x). b(x):-a(x).", 2
+        },
+        {
+            ".decl input(x:string,y:string)\n.decl a(x:string)\ninput(\" z \",\"q\").\n",
+            "a(%s):-input(x,_). a(x):-a(x).", 1
+        },
+        {".decl input(x:string,y:int64)\n.decl a(x:string)\ninput(\" z \",3).\n",
+         "a(%s):-input(x,_). a(x):-a(x).", 1},
+        {
+            ".decl input(x:string,y:string)\n.decl a(x:string,y:string)\ninput(\" z \",\"q\").\n",
+            "a(%s,y):-input(x,y). a(x,y):-a(x,y).", 1
+        },
+        {".decl input(x:string)\n.decl other(x:string)\n.decl a(x:string)\n"
+         "input(\" z \"). other(\"w\").\n",
+         "a(%s):-input(x). a(x):-other(x). a(x):-a(x).", 1},
+        {".decl input(x:string)\n.decl a(x:string)\n.decl b(x:string)\n"
+         ".decl c(x:string)\ninput(\" z \").\n",
+         "a(%s):-input(x). a(x):-b(x). b(x):-c(x). c(x):-a(x).", 3},
+        {".decl input(x:string)\n.decl a(x:string)\ninput(\" z \"). a(\"w\").\n",
+         "a(%s):-input(x). a(x):-a(x).", 1},
+        {".decl input(x:string)\ninput(\" z \").\n",
+         "a(%s):-input(x). a(x):-a(x).", 1},
+        {".decl a(x:string)\ninput(\" z \").\n", "a(%s):-input(x). a(x):-a(x).",
+         1},
+        {
+            ".decl input(x:string,y:int64)\n.decl a(x:string,y:int64)\ninput(\" z \",3).\n",
+            "a(%s,y):-input(x,y).", 1
+        },
+        {".decl input(x:string)\n.decl other(x:string)\n.decl a(x:string)\n"
+         "input(\" z \"). other(\" z \").\n", "a(%s):-input(x),other(x).", 1}
+    };
+    for (unsigned i = 0; i < sizeof(cases) / sizeof(*cases); i++) {
+        for (unsigned mode = 0; mode < (i < 2 ? 5u : 1u); mode++) {
+            bool snapshot = mode == 1 || mode == 3;
+            bool batch = mode == 2 || mode == 3;
+            unsigned workers = mode == 4 ? 2 : 1;
+            int identity = string_host_result(&cases[i], false, snapshot, batch,
+                    workers);
+            CHECK(string_host_result(&cases[i], true, snapshot, batch,
+                workers) == identity);
+        }
+    }
+}
+
 static void
 assert_refused(fixture_t *f, bool snapshot)
 {
@@ -4275,6 +4370,9 @@ main(int argc, char **argv)
     }
     if (argc == 2 && !strcmp(argv[1], "filter")) {
         run_filter(); run_uuid_filter(); return 0;
+    }
+    if (argc == 2 && !strcmp(argv[1], "host-pairs")) {
+        run_string_host_pairs(); return 0;
     }
     if (argc == 2 && !strcmp(argv[1], "two-head-feedback")) {
         for (unsigned order = 0; order < 2; order++)

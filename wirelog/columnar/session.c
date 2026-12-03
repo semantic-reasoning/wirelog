@@ -10569,12 +10569,14 @@ wl_columnar_session_unary_projection_op(const wl_plan_op_t *op,
 
 /* Caller owns the private descriptor or holds its original reader. */
 static bool
-wl_columnar_session_string_projection_relation(const col_rel_t *r)
+wl_columnar_session_unary_projection_relation(const col_rel_t *r,
+    wirelog_column_type_t type)
 {
     return r && r->storage_owner == r && !r->col_shared && !r->pool_owned
            && !r->arena_owned && !col_rel_storage_alias_borrow_count(r)
-           && r->ncols == 1 && r->schema_ok && r->column_types
-           && r->column_types[0] == WIRELOG_TYPE_STRING && !r->timestamps
+           && r->ncols == 1 && r->schema_ok && !r->timestamps
+           && (r->column_types ? r->column_types[0] == type : type ==
+           WIRELOG_TYPE_INT64)
            && !r->has_graph_column
            && r->compound_kind == WIRELOG_COMPOUND_KIND_NONE
            && !r->compound_arity_len
@@ -20504,7 +20506,8 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
             const col_rel_t *public_head = tx->entries[plan->edb_count +
                     tx->index].public_relation;
             if (public_head &&
-                !wl_columnar_session_string_projection_relation(public_head))
+                !wl_columnar_session_unary_projection_relation(public_head,
+                WIRELOG_TYPE_STRING))
                 return ENOTSUP;
             tx->column = 1; return 0;
         }
@@ -20552,8 +20555,8 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
         const col_rel_t *r = tx->other < plan->edb_count
             ? entry->relation : entry->public_relation;
         if ((tx->other < plan->edb_count || r)
-            && !wl_columnar_session_string_projection_relation(
-                r)) return ENOTSUP;
+            && !wl_columnar_session_unary_projection_relation(
+                r, WIRELOG_TYPE_STRING)) return ENOTSUP;
         tx->op++; tx->other = 0; tx->byte = 0; return 0;
     }
     case WL_SESSION_RECURSIVE_MAP_AUDIT:
@@ -20625,7 +20628,18 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
             uint32_t limit = tx->op == 1 ? plan->edb_count :
                 tx->seed_selected && tx->op >= 2 ? 1 : tx->count;
             if (tx->other == limit) {
-                if (tx->op == (tx->ordered_string_heads ? 4u : 3u)) {
+                /* The immutable unary INT64 seed audit has completed before
+                 * registry lookup. Only ordinary recursive STEP owns these
+                 * named head descriptors. */
+                bool unary_seed = tx->head_count == 1 &&
+                    tx->heads[0].static_seed_slot
+                    && !step->snapshot && !step->snapshot_owned &&
+                    !step->snapshot_retry
+                    && !sess->base.source_c1_admission &&
+                    !sess->join_batch_bytes;
+                bool named_delta = (tx->string_projection || unary_seed)
+                    && !strncmp(r->name, "$d$", 3);
+                if (tx->op == (named_delta ? 4u : 3u)) {
                     original->preserve = true;
                     original->snapshot = wl_columnar_relation_snapshot(r);
                     tx->index++; tx->other = tx->op = 0; tx->byte = 0;
@@ -20665,7 +20679,9 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
                 tx->recursive_scalar_maps) && tx->op == 3
                 && tx->other >= plan->edb_count) return ENOTSUP;
             if (tx->op == 4) {
-                if (!wl_columnar_session_string_projection_relation(r)
+                if (!wl_columnar_session_unary_projection_relation(r,
+                    tx->string_projection ? WIRELOG_TYPE_STRING :
+                    WIRELOG_TYPE_INT64)
                     || sess->source_leases || sess->arr_count ||
                     sess->darr_count
                     || sess->diff_arr_count || sess->diff_txn_count ||
@@ -20675,7 +20691,10 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
                     return ENOTSUP;
                 /* Even an identity feedback arm can add a row present
                  * only in the first sub-pass's real named IDB delta. */
-                tx->string_frontiers = true;
+                if (tx->head_count == 2) {
+                    tx->ordered_string_heads = true;
+                    tx->string_frontiers = true;
+                }
                 original->named_peer = true;
             }
             if (!tx->op && tx->other < plan->edb_count) {
@@ -21236,8 +21255,10 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
             return EINVAL;
         if (tx->column < head->width && tx->row == 0) {
             if (tx->string_projection) {
-                if (!wl_columnar_session_string_projection_relation(a)
-                    || !wl_columnar_session_string_projection_relation(b))
+                if (!wl_columnar_session_unary_projection_relation(a,
+                    WIRELOG_TYPE_STRING)
+                    || !wl_columnar_session_unary_projection_relation(b,
+                    WIRELOG_TYPE_STRING))
                     return ENOTSUP;
             } else if ((b->column_types &&
                 b->column_types[tx->column] != WIRELOG_TYPE_INT64)

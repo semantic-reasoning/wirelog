@@ -4132,3 +4132,30 @@ The regression compares new rows, duplicates, rejected input, callback error
 and full retry, and verifies the next STEP emits the signed removals. It
 also interrupts callback preparation using cancellation or a work denial
 and verifies that the previous published relation and snapshot are intact.
+
+## Named IDB retirement and STRING host controls
+
+Ordinary STEP consumes eligible pre-existing named head deltas on one-head
+recursive STRING and seed-audited unary INT64 projections. Both types use the
+same indexed original-descriptor retirement on success and child failure.
+A one-head first sub-pass starts with an empty head. Raw AUTO ignores even a
+foreign named row at that point and removes the descriptor after the sub-pass.
+The STRING and INT64 regressions check that removal after the first callback
+error, the callback arguments on retry, and the rows after another mutation.
+The INT64 test checks two positive changes and a later negative change and
+rejects an explicitly STRING named head before executing a callback.
+Unstamped INT64 storage may use the backend's implicit integer type vector.
+STRING requires its explicit STRING type. The existing named-source storage
+ownership and access-gate checks still apply.
+
+`evaluation_recursive_string_host_pairs` changes an identity projection into
+TRIM while preserving the rest of each program. Both run on ordinary one-
+and two-head unary recursive STEP. Fresh evaluating SNAPSHOT, configured
+batch STEP and SNAPSHOT, and two configured workers reject both forms on
+these recursive programs. Session creation leaves C1 admission disabled for
+each recursive case. The width/count controls also reject both forms with a
+wider or mixed input, wider head, two used EDBs, three heads, a seeded head,
+or a missing input or head declaration. Raw serial succeeds on those cases.
+Nonrecursive mixed two-column projection and two-EDB STRING JOIN accept
+both forms on ordinary STEP and publish matching raw rows. These comparisons
+locate the recursive restriction at the host admission boundary.

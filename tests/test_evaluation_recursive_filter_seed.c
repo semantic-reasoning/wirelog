@@ -861,16 +861,30 @@ scalar_domains(void)
 /* The second head reads the first head in the same sub-pass. A registered
  * round-zero delta can change the callback trace even when final rows agree. */
 static void
-named_peer_delta(bool controlled, unsigned kind, bool failure,
-    bool input_filter)
+named_peer_delta(bool controlled, unsigned kind, bool failure, unsigned heads,
+    unsigned filter)
 {
-    const char *declarations = ".decl input(x:string)\n.decl a(x:string)\n"
-        ".decl b(x:string)\ninput(\"1\"). input(\"2\").\n";
+    const char *rules = NULL;
+    if (heads == 1) {
+        const char *const single[] = {
+            "a(x):-input(x). a(x):-a(x).",
+            "a(x):-input(x),@call(\"test.peer\",x). a(x):-a(x).",
+            "a(x):-input(x). a(x):-a(x),@call(\"test.peer\",x)."
+        };
+        rules = single[filter];
+    } else {
+        const char *const paired[] = {
+            "a(x):-input(x). a(x):-b(x). b(x):-a(x).",
+            "a(x):-input(x),@call(\"test.peer\",x). a(x):-b(x). b(x):-a(x).",
+            "a(x):-input(x). a(x):-b(x). b(x):-a(x),@call(\"test.peer\",x)."
+        };
+        rules = paired[filter];
+    }
     char source[320];
-    snprintf(source, sizeof(source), "%s%s", declarations,
-        input_filter ?
-        "a(x):-input(x),@call(\"test.peer\",x). a(x):-b(x). b(x):-a(x)."
-        : "a(x):-input(x). a(x):-b(x). b(x):-a(x),@call(\"test.peer\",x).");
+    snprintf(source, sizeof(source),
+        ".decl input(x:string)\n.decl a(x:string)\n"
+        "%sinput(\"1\"). input(\"2\").\n%s",
+        heads == 2 ? ".decl b(x:string)\n" : "", rules);
     context_t context = {.strings = true};
     uint32_t type = WIRELOG_EXTENSION_VALUE_STRING;
     wirelog_extension_descriptor_t desc = {
@@ -889,9 +903,9 @@ named_peer_delta(bool controlled, unsigned kind, bool failure,
     wl_plan_t *plan = NULL;
     CHECK(program && snapshot && !wl_plan_from_program_with_snapshot(program,
         snapshot, &plan));
-    CHECK(plan->stratum_count == 1 && plan->strata[0].relation_count == 2
+    CHECK(plan->stratum_count == 1 && plan->strata[0].relation_count == heads
         && !strcmp(plan->strata[0].relations[0].name, "a")
-        && !strcmp(plan->strata[0].relations[1].name, "b"));
+        && (heads == 1 || !strcmp(plan->strata[0].relations[1].name, "b")));
     wl_session_options_t options; wl_session_options_init(&options);
     wl_evaluation_control_t *control = NULL;
     if (controlled) CHECK(!wl_evaluation_control_create(0, &control));
@@ -915,12 +929,13 @@ named_peer_delta(bool controlled, unsigned kind, bool failure,
                 &values[kind - 1], 1, 1, &denied));
         CHECK(!session_add_rel(col, delta));
     }
+    bool reads_peer = heads == 2 && filter == 2;
     if (failure) {
         const char *const failed[] = {"1", "1", "2", "3"};
         context.fail = true;
         CHECK(step(context.session) == WL_COLUMNAR_EXPR_CALLBACK_FAILURE
             && !strcmp(context.seen,
-            input_filter ? "1" : failed[kind]) && !session_find_rel(col,
+            reads_peer ? failed[kind] : "1") && !session_find_rel(col,
             "$d$a"));
         context.fail = false;
     }
@@ -929,29 +944,30 @@ named_peer_delta(bool controlled, unsigned kind, bool failure,
         {"11212", "11212", "21212", "31212"}
     };
     const char *cold_trace =
-        input_filter ? (failure ? "112" : "12") : cold[failure][kind];
+        !filter ? "" : reads_peer ? cold[failure][kind] :
+        (failure ? "112" : "12");
     CHECK(!step(context.session) && !strcmp(context.seen, cold_trace)
         && !session_find_rel(col, "$d$a"));
-    for (unsigned h = 0; h < 2; h++) {
+    for (unsigned h = 0; h < heads; h++) {
         col_rel_t *out = session_find_rel(col,
                 plan->strata[0].relations[h].name);
         CHECK(out && out->ncols == 1 && out->column_types
             && out->column_types[0] == WIRELOG_TYPE_STRING
-            && out->nrows == (kind == 3 && !failure ? 3u : 2u));
+            && out->nrows == (heads == 2 && kind == 3 && !failure ? 3u : 2u));
         for (uint32_t row = 0; row < out->nrows;
             row++) CHECK(out->columns[0][row] == values[row]);
     }
     CHECK(!step(context.session) && !strcmp(context.seen, cold_trace));
     /* A new input re-evaluates the program after the named IDB delta was
-    * consumed. Its former nonmember is absent from both new closures. */
+     * consumed. Its former nonmember is absent from the new closures. */
     int64_t next = wl_intern_put(plan->intern, "4");
     unsigned before = context.calls;
     CHECK(next > values[2] && !wl_session_insert(context.session, "input",
         &next, 1, 1));
     CHECK(!step(context.session) && !strcmp(context.seen + before,
-        input_filter ? "124" : "124124")
+        !filter ? "" : reads_peer ? "124124" : "124")
         && !session_find_rel(col, "$d$a"));
-    for (unsigned h = 0; h < 2; h++) {
+    for (unsigned h = 0; h < heads; h++) {
         col_rel_t *out = session_find_rel(col,
                 plan->strata[0].relations[h].name);
         CHECK(out && out->nrows == 3 && out->columns[0][0] == values[0]
@@ -1093,6 +1109,71 @@ unary_unfiltered(void)
     close_session(&loop);
 }
 
+static void
+numeric_named_head(bool controlled, unsigned kind, bool failure, unsigned rule)
+{
+    static const char *const rules[] = {
+        "out(@call(\"test.seed\",x)):-input(x). out(x):-out(x).",
+        "out(x):-input(x). out(@call(\"test.seed\",x)):-out(x).",
+        "out(x):-input(x),@call(\"test.seed\",x). out(x):-out(x)."
+    };
+    char source[256];
+    snprintf(source, sizeof(source),
+        ".decl input(x:int64)\n.decl out(x:int64)\n"
+        "input(1). input(2).\n%s", rules[rule]);
+    context_t context = {.map = rule != 2, .trace_ints = true};
+    open_session(&context, source, controlled, true);
+    wl_col_session_t *col = COL_SESSION(context.session);
+    if (kind) {
+        col_rel_t *delta = col_rel_new_like("$d$out",
+                session_find_rel(col, "input"));
+        CHECK(delta);
+        if (kind == 4) {
+            wirelog_column_type_t type = WIRELOG_TYPE_STRING;
+            CHECK(!col_rel_set_column_types(delta, &type, 1));
+        }
+        int64_t value = kind == 2 ? 2 : 3;
+        bool denied = false;
+        if (kind >= 2) CHECK(!col_rel_append_rows_atomic(delta, &value, 1, 1,
+                &denied));
+        CHECK(!session_add_rel(col, delta));
+    }
+    if (kind == 4) {
+        CHECK(step(context.session) == ENOTSUP && !context.calls &&
+            !context.events
+            && session_find_rel(col, "$d$out"));
+        close_session(&context); return;
+    }
+    if (failure) {
+        context.fail = true;
+        CHECK(step(context.session) == WL_COLUMNAR_EXPR_CALLBACK_FAILURE
+            && !strcmp(context.seen,
+            "1") && !context.events && !session_find_rel(col, "$d$out"));
+        context.fail = false;
+    }
+    const char *cold = failure ? "112" : "12";
+    CHECK(!step(context.session) && !strcmp(context.seen, cold)
+        && !session_find_rel(col, "$d$out"));
+    col_rel_t *out = session_find_rel(col, "out");
+    CHECK(out && out->ncols == 1 && out->nrows == 2 && out->columns[0][0] == 1
+        && out->columns[0][1] == 2 && context.events == 2
+        && context.changes[1] == 1 && context.changes[2] == 1 &&
+        !context.changes[3]);
+    context.events = 0;
+    CHECK(!step(context.session) && !strcmp(context.seen,
+        cold) && !context.events);
+    int64_t two = 2;
+    CHECK(!wl_session_remove(context.session, "input", &two, 1, 1));
+    unsigned before = context.calls;
+    CHECK(!step(context.session) && !strcmp(context.seen + before, "1")
+        && context.events == 1 && context.changes[1] == 1
+        && !context.changes[2] && !context.changes[3] && !session_find_rel(col,
+        "$d$out"));
+    out = session_find_rel(col, "out");
+    CHECK(out && out->nrows == 1 && out->columns[0][0] == 1);
+    close_session(&context);
+}
+
 int main(int argc, char **argv)
 {
     if (argc == 2 && !strcmp(argv[1], "unary-arms")) {
@@ -1131,12 +1212,23 @@ int main(int argc, char **argv)
                         map_history(kind, c, o, r);
         return 0;
     }
+    if (argc == 2 && !strcmp(argv[1], "numeric-named")) {
+        for (unsigned c = 0; c < 2; c++)
+            for (unsigned rule = 0; rule < 3; rule++)
+                for (unsigned kind = 0; kind < 4; kind++)
+                    for (unsigned failure = 0; failure < 2; failure++)
+                        numeric_named_head(c != 0, kind, failure != 0, rule);
+        numeric_named_head(true, 4, false, 0);
+        return 0;
+    }
     if (argc == 2 && !strcmp(argv[1], "named-peer")) {
         for (unsigned c = 0; c < 2; c++)
             for (unsigned kind = 0; kind < 4; kind++)
-                for (unsigned failure = 0; failure < 2; failure++)
-                    for (unsigned edb = 0; edb < 2; edb++)
-                        named_peer_delta(c != 0, kind, failure != 0, edb != 0);
+                for (unsigned heads = 1; heads <= 2; heads++)
+                    for (unsigned filter = 0; filter < 3; filter++)
+                        for (unsigned fail = 0; fail <= (filter != 0); fail++)
+                            named_peer_delta(c != 0, kind, fail != 0, heads,
+                                filter);
         return 0;
     }
     if (argc == 2 && (!strcmp(argv[1], "feedback") || !strcmp(argv[1],
