@@ -4309,3 +4309,20 @@ swapped pair of delta modes. Its batch counterpart uses a 128-byte JOIN
 setting. The raw and controlled histories compare rows, signed changes,
 snapshot rows, ordered callbacks and iteration counts across inserts,
 removals, callback failure and pre-invocation work or cancellation stops.
+
+### Registered deltas on declared recursive INT64 heads
+
+On a full serial pass, each authenticated recursive head uses its registered
+named delta at the original VARIABLE or JOIN occurrence. The descriptor's
+physical width and each lane must match the head. The existing serial
+selector decides whether that delta is smaller than the full relation.
+Incremental snapshot insertions retain named descriptors and evaluate their
+own changed-input manifest. A failed ordinary step consumes the named heads
+in reached strata. The full snapshot cleanup also clears future named heads.
+
+`evaluation_recursive_scalar_named_heads` compares the raw traces, head
+contents, stamp and schema metadata, and retained descriptors for one, two
+and three recursive heads, two-column peers, empty and populated deltas and
+an incompatible physical type. The matrix includes input changes, callback
+failure, full retry, and a failing first recursive stratum with another
+registered delta in a later recursive stratum.
