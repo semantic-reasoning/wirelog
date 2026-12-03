@@ -25,14 +25,14 @@ typedef struct {
     uint32_t count;
     event_t events[32];
     uint32_t calls;
-    int64_t arguments[32];
+    int64_t arguments[256];
     uint64_t snapshot[5][2][32];
     unsigned snapshots;
 } result_t;
 
 typedef struct {
     result_t *running;
-    bool fail;
+    bool fail, identity;
     uint32_t fail_at, destroyed;
 } callback_t;
 
@@ -45,11 +45,12 @@ increment(const wirelog_extension_value_t *args, uint32_t count,
     wl_col_session_t *s = (wl_col_session_t *)r->session;
     CHECK(count == 1 && args[0].type == WIRELOG_EXTENSION_VALUE_INT64
         && s->callback_session_key == s && s->callback_active_workers == 1
-        && !s->callback_parallel_execution && r->calls < 32);
+        && !s->callback_parallel_execution && r->calls < 256);
     r->arguments[r->calls++] = args[0].as.int64_value;
     if (cb->fail && (!cb->fail_at || cb->fail_at == r->calls)) return -1;
     out->type = WIRELOG_EXTENSION_VALUE_INT64;
-    out->size = sizeof(int64_t); out->as.int64_value = args[0].as.int64_value+1;
+    out->size = sizeof(int64_t);
+    out->as.int64_value = args[0].as.int64_value+(cb->identity ? 0 : 1);
     return 0;
 }
 static int
@@ -183,6 +184,8 @@ run(unsigned shape, unsigned computed, bool observed, bool snapshot,
         "a(x,z):-a(x,y),edge(y,z).", "a(x):-a(x),input(x).",
         "a(y+0):-a(x),edge(x,y).", "a(x):-a(x)."
     };
+    unsigned nonlinear = shape >= 13 ? shape-12 : 0;
+    if (nonlinear)shape = 1;
     bool wide = shape == 1 || shape == 4;
     const char *seed_source = shape == 7 ? "b" : "input";
     char source[360];
@@ -209,10 +212,20 @@ run(unsigned shape, unsigned computed, bool observed, bool snapshot,
             ".decl input(x:int64)\n.decl a(x:int64)\n"
             ".decl b(x:int64)\ninput(3).\n%s\n%s", first, later);
     }
+    if (nonlinear){
+        const char *seed = nonlinear == 2 ? "y" : computed ==
+            2 ? "@call(\"test.carrier\",y)" : computed ? "y+0" : "y";
+        const char *feedback_value = nonlinear == 1 ? "z" : computed ==
+            2 ? "@call(\"test.carrier\",z)" : computed ? "z+0" : "z";
+        snprintf(source, sizeof(source),
+            ".decl input(x:int64,y:int64)\n.decl a(x:int64,y:int64)\n"
+            "input(3,1). input(1,4).\na(x,%s):-input(x,y)%s.\na(x,%s):-a(x,y),a(y,z).",
+            seed, filtered ? ",@call(\"test.keep\",x)" : "", feedback_value);
+    }
     wirelog_error_t error;
     wirelog_program_t *program = wirelog_parse_string(source, &error);
     wl_plan_t *plan = NULL;
-    callback_t callback = {0};
+    callback_t callback = {.identity = nonlinear != 0};
     wirelog_extension_registry_t *registry =
         wirelog_extension_registry_create();
     uint32_t arg = WIRELOG_EXTENSION_VALUE_INT64;
@@ -278,9 +291,11 @@ run(unsigned shape, unsigned computed, bool observed, bool snapshot,
                     1, width));
             if (!phase && computed == 2) {
                 callback.fail = true;
+                callback.fail_at = nonlinear == 1 ? 3 : 1;
                 CHECK((snapshot ? snapshot_evaluate(r) :
                     evaluate(r->session)) == WL_COLUMNAR_EXPR_CALLBACK_FAILURE
-                    && !r->count && !r->snapshots && r->calls == 1);
+                    && !r->count && !r->snapshots &&
+                    r->calls == callback.fail_at);
                 callback.fail = false;
             }
             if (side && phase == 2 && computed == 2) {
@@ -413,6 +428,17 @@ int main(int argc, char **argv)
                 run(shapes[i], c, false, true, true);
                 run(shapes[i], c, true, true, true);
             }
+        return 0;
+    }
+    if (argc == 2 && !strcmp(argv[1], "nonlinear")){
+        for (unsigned shape = 13; shape <= 15; shape++){
+            for (unsigned expr = 0; expr <= 2; expr++){
+                run(shape, expr, true, false, false);
+                run(shape, expr, false, true, false);
+                run(shape, expr, true, true, false);
+                if (expr)run(shape, expr, true, false, true);
+            }
+        }
         return 0;
     }
     CHECK(argc == 1);
