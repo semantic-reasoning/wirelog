@@ -4507,3 +4507,11 @@ following JOIN can drive that right-side insertion. The tests compare
 both input-side and right-side mutations and the full-evaluation fallback
 for ANTIJOIN. A different SEMIJOIN relation or key fails raw and controlled
 insertion-manifest qualification.
+
+On a warm unary insertion, the engine appends the retained head through
+a generated CONCAT after the selected MAP or FILTER. The cleanup path
+checks the installed slice, head and terminal operator before registering
+the owner. `evaluation_map_recovery_terminal` interrupts both extension
+forms before invocation and during that CONCAT. It checks the original
+error, unchanged public generation, zero work on the ended successor,
+signed notifications and the callback count after retry.

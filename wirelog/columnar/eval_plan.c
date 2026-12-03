@@ -4524,9 +4524,11 @@ wl_columnar_eval_plan_registered_cleanup_admit(
         || n->phase == WL_COLUMNAR_EVAL_PLAN_NUMERIC_COMPOSE_LFTJ_BEGIN
         || n->phase == WL_COLUMNAR_EVAL_PLAN_NUMERIC_COMPOSE_LFTJ_CHILD
         || n->phase == WL_COLUMNAR_EVAL_PLAN_NUMERIC_COMPOSE_JOIN_BATCH
-        || n->phase == WL_COLUMNAR_EVAL_PLAN_NUMERIC_COMPOSE_CONCAT_CHILD
+        || ((n->phase == WL_COLUMNAR_EVAL_PLAN_NUMERIC_COMPOSE_CONCAT_CHILD
         || n->phase == WL_COLUMNAR_EVAL_PLAN_NUMERIC_COMPOSE_CONCAT_ACK
-        || n->phase == WL_COLUMNAR_EVAL_PLAN_NUMERIC_COMPOSE_CONCAT_ADVANCE))
+        || n->phase == WL_COLUMNAR_EVAL_PLAN_NUMERIC_COMPOSE_CONCAT_ADVANCE)
+        && (n->plan->op_count < 3 || n->cursor != n->plan->op_count-2
+        || n->plan->ops[n->cursor].op != WL_PLAN_OP_CONCAT))))
         return EINVAL;
     rc = wl_columnar_eval_stack_numeric_owner(n->frame, n);
     if (rc) return rc;

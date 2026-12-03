@@ -2,6 +2,7 @@
 #include "../wirelog/columnar/internal.h"
 #include "../wirelog/exec_plan_gen.h"
 #include "../wirelog/wirelog.h"
+#include "../wirelog/wirelog-extension.h"
 #include "../wirelog/session.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -469,6 +470,96 @@ static void native_rebind(void) {
                 && !complete(f.session) && f.events == 4);
             destroy(&f);
         }
+}
+/* A real inserted row runs one unary callback. The retained row is read
+ * only by the generated trailing union, including after a public retry. */
+static unsigned warm_calls;
+static int warm_callback(const wirelog_extension_value_t *args, uint32_t count,
+    wirelog_extension_value_t *out, void *user_data) {
+    CHECK(count == 1 && args[0].type == WIRELOG_EXTENSION_VALUE_STRING);
+    warm_calls++;
+    if (*(const bool *)user_data) {
+        out->type = WIRELOG_EXTENSION_VALUE_BOOL;
+        out->size = sizeof(uint8_t);
+        out->as.bool_value = true;
+    } else {
+        bool first = args[0].as.string_value.length == 6;
+        out->type = WIRELOG_EXTENSION_VALUE_INT64;
+        out->size = sizeof(int64_t);
+        out->as.int64_value = first ? 12 : -3;
+    }
+    return 0;
+}
+static void warm_slice_rebind(bool filter, bool at_union) {
+    fixture_t f = {0};
+    wirelog_error_t error;
+    f.program = wirelog_parse_string(filter ?
+            ".decl input(x:string)\n.decl out(x:string,n:int64)\n"
+            "out(x,to_number(x)):-input(x),@call(\"test.warm\",x)." :
+            ".decl input(x:string)\n.decl out(x:string,n:int64)\n"
+            "out(x,@call(\"test.warm\",x)):-input(x).", &error);
+    wirelog_extension_registry_t *registry =
+        wirelog_extension_registry_create();
+    uint32_t arg = WIRELOG_EXTENSION_VALUE_STRING;
+    wirelog_extension_descriptor_t desc = {
+        .abi_version = WIRELOG_EXTENSION_ABI_VERSION, .size = sizeof(desc),
+        .name = "test.warm", .arity = 1, .argument_types = &arg,
+        .result_type =
+            filter ? WIRELOG_EXTENSION_VALUE_BOOL :
+            WIRELOG_EXTENSION_VALUE_INT64,
+        .invoke = warm_callback, .user_data = &filter
+    };
+    CHECK(f.program); CHECK(registry);
+    CHECK(!wirelog_extension_register(registry, &desc));
+    wirelog_extension_snapshot_t *extensions =
+        wirelog_extension_snapshot_acquire(registry);
+    CHECK(extensions && !wl_plan_from_program_with_snapshot(f.program,
+        extensions, &f.plan));
+    CHECK(!wl_evaluation_control_create(0, &f.control));
+    wl_session_options_t options;
+    wl_session_options_init(&options);
+    options.evaluation_control = f.control;
+    CHECK(!wl_session_create_with_snapshot_options(wl_backend_columnar(),
+        f.plan, 1,
+        extensions, &options, &f.session));
+    wl_session_set_delta_cb(f.session, capture, &f);
+    warm_calls = 0;
+    insert(&f, "12tail");
+    CHECK(!complete(f.session) && f.events == 1 && warm_calls == 1);
+    col_rel_t *committed = session_find_rel(COL_SESSION(f.session), "out");
+    col_relation_snapshot_t saved = wl_columnar_relation_snapshot(committed);
+    insert(&f, " -3 ");
+    active = &f; ended = false; start_successor = true; successor = 0;
+    expect_filter = filter && !at_union;
+    target_domain = at_union ? 3 : 0; target_phase = at_union ? 22 : 512;
+    accounting_error = false; finance_hits = finance_refusals = 0;
+    wl_columnar_session_test_metadata_limit = finance_limit;
+    wl_columnar_expr_test_checkpoint = at_union ? NULL : rebind;
+    wl_columnar_merge_test_concat_checkpoint = at_union ? other_rebind : NULL;
+    int rc = wl_session_snapshot(f.session, snapshot, &f);
+    wl_columnar_merge_test_concat_checkpoint = NULL;
+    wl_columnar_expr_test_checkpoint = NULL;
+    wl_columnar_session_test_metadata_limit = NULL;
+    CHECK(rc == EINVAL && ended && finance_hits && f.events == 1 &&
+        !f.snapshot_count);
+    CHECK(warm_calls == 1u + at_union);
+    CHECK(committed == session_find_rel(COL_SESSION(f.session), "out") &&
+        wl_columnar_relation_snapshot_equal(saved,
+        wl_columnar_relation_snapshot(committed)));
+    uint64_t spent = 1;
+    CHECK(successor && !wl_evaluation_control_test_active_consumed(f.control,
+        successor, &spent) && !spent);
+    CHECK(!wl_evaluation_control_finish_attempt(f.control,
+        f.session->operation_admission, successor, 0, 0).protocol);
+    CHECK(!wl_evaluation_control_reset(f.control) &&
+        !wl_session_snapshot(f.session, snapshot, &f));
+    CHECK(f.snapshot_seen[0] && f.snapshot_seen[1]);
+    CHECK(f.snapshot_count == 2 && f.events == 2 &&
+        warm_calls == 2u + at_union);
+    destroy(&f);
+    wirelog_extension_snapshot_release(extensions);
+    CHECK(!wirelog_extension_unregister(registry, "test.warm"));
+    CHECK(!wirelog_extension_registry_destroy(registry));
 }
 static void indexed_delta(const char *name, const int64_t *row, uint32_t width,
     int32_t diff, void *arg) {
@@ -1539,6 +1630,9 @@ int main(int argc, char **argv) {
     if (argc == 2 && !strcmp(argv[1], "unary-forward")) {
         unary_forward_refusals(); return 0;
     }
+    for (unsigned filter = 0; filter < 2; filter++)
+        for (unsigned at_union = 0; at_union < 2;
+            at_union++) warm_slice_rebind(filter, at_union);
     terminal(); native_rebind(); registration_denials(); indexed_history();
     indexed_lookup(); grant_boundaries(); ack_denials(); acked_source_denials();
     gateway_sources(); unary_source_tails(); mixed_owners();
