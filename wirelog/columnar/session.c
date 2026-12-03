@@ -21406,8 +21406,11 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
                 source_ops[2].op == WL_PLAN_OP_MAP &&
                 source_ops[3].op == WL_PLAN_OP_VARIABLE &&
                 source_ops[4].op == WL_PLAN_OP_MAP));
+            /* A downstream pure K group must use the same rotated copies
+             * to retain raw iteration counts on an earlier-head insertion. */
             if (binary_closure ||
-                (fused_context && recursive_op->op == WL_PLAN_OP_FILTER))
+                (fused_context && (recursive_op->op == WL_PLAN_OP_FILTER ||
+                (tx->si && recursive_op->op == WL_PLAN_OP_JOIN))))
                 tx->has_fused_copies = head->fused_copies = true;
             if (body && recursive_op->op == WL_PLAN_OP_MAP
                 && tx->column < recursive_op->map_expr_count) {
