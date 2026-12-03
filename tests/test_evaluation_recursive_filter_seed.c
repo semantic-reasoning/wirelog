@@ -863,6 +863,20 @@ recursive_join_right_predicate(bool string_key, bool controlled,
             !context.calls);
         free(predicate->data); predicate->data = original;
     }
+    if (controlled && !string_key && !mismatch) {
+        const wl_plan_op_t *lower = s->bodies[0].ops;
+        const wl_plan_op_t *upper = s->relations[0].ops;
+        uint32_t k = 0;
+        while (k < s->bodies[0].op_count && lower[k].op != WL_PLAN_OP_JOIN)k++;
+        CHECK(k < s->bodies[0].op_count && upper[k].op == WL_PLAN_OP_JOIN);
+        uint8_t *x = upper[k].right_filter_expr.data,
+            *y = lower[k].right_filter_expr.data;
+        CHECK(x && y && x[0] == WL_PLAN_EXPR_VAR && y[0] == WL_PLAN_EXPR_VAR);
+        x[0] = y[0] = WL_PLAN_EXPR_VAR_STRING;
+        CHECK(step(context.session) == ENOTSUP && !context.calls &&
+            !context.events);
+        x[0] = y[0] = WL_PLAN_EXPR_VAR;
+    }
     CHECK(!step(context.session));
     col_rel_t *out = session_find_rel(COL_SESSION(context.session), "out");
     CHECK(out && out->nrows == 2 && out->columns[0][0] == 1 &&

@@ -6722,8 +6722,21 @@ wl_columnar_join_op_attempt_start_owned_initialize(const wl_plan_op_t *op,
     uint32_t buckets = 1;
     uint32_t *heads = NULL, *next = NULL;
     col_diff_arrangement_t *persistent = NULL;
+    /* The regular serial one-key JOIN builds its unary side. The
+     * resulting physical probe order is visible to a downstream callback. */
+    bool build_left = keyed && private_bindings &&
+        private_bindings->regular_scalar_join
+        && op->key_count == 1 && left_meta.width == 1 && right_meta.width != 1;
+    const col_rel_t *build = build_left ? left : right;
+    const col_rel_t *probe = build_left ? right : left;
+    const uint32_t *build_keys = build_left ? left_keys : right_keys;
+    const uint32_t *probe_keys = build_left ? right_keys : left_keys;
+    uint32_t build_count = build_left ? left_meta.nrows : selected_rows;
+    uint32_t build_rows = build_left ? left_meta.nrows : right_meta.nrows;
+    uint32_t probe_count = build_left ? selected_rows : left_meta.nrows;
     bool build_persistent = false;
-    if (keyed && session->diff_enabled && !used_delta && !filtered_right &&
+    if (keyed && !build_left && session->diff_enabled && !used_delta &&
+        !filtered_right &&
         private_bindings) {
         rc = wl_columnar_join_attempt_charge(control, id,
                 WL_COLUMNAR_JOIN_ATTEMPT_WORK);
@@ -6765,10 +6778,10 @@ wl_columnar_join_op_attempt_start_owned_initialize(const wl_plan_op_t *op,
         rc = wl_columnar_join_attempt_charge(control, id,
                 WL_COLUMNAR_JOIN_ATTEMPT_WORK);
         if (rc) goto done;
-        if (selected_rows > UINT32_MAX / 2u) {
+        if (build_count > UINT32_MAX / 2u) {
             rc = ENOMEM; goto done;
         }
-        uint32_t target = selected_rows * 2u;
+        uint32_t target = build_count * 2u;
         rc = wl_columnar_join_attempt_tail(control, id, 26, target);
         if (rc) goto done;
         while (buckets < target) {
@@ -6789,7 +6802,7 @@ wl_columnar_join_op_attempt_start_owned_initialize(const wl_plan_op_t *op,
         if (rc) goto done;
         uint64_t slots = 0, hash_bytes = 0;
         bool hash_sized = wl_columnar_memory_size_add(buckets,
-                right_meta.nrows, &slots)
+                build_rows, &slots)
             && wl_columnar_memory_size_mul(slots, sizeof(uint32_t), &hash_bytes)
             && hash_bytes <= SIZE_MAX;
         rc = wl_columnar_join_attempt_tail(control, id, 26, hash_bytes);
@@ -6814,14 +6827,14 @@ wl_columnar_join_op_attempt_start_owned_initialize(const wl_plan_op_t *op,
             rc = wl_columnar_join_attempt_tail(control, id, 26, slot);
             if (rc) goto done;
         }
-        for (uint32_t selected = 0; selected < selected_rows; ++selected) {
+        for (uint32_t selected = 0; selected < build_count; ++selected) {
             rc = wl_columnar_join_attempt_charge(control, id,
                     WL_COLUMNAR_JOIN_ATTEMPT_WORK);
             if (rc) goto done;
-            uint32_t row = filtered_right
+            uint32_t row = !build_left && filtered_right
                 ? (uint32_t)ctx->values[selected] : selected;
             uint32_t hash = 0;
-            rc = wl_columnar_join_attempt_hash(right, row, right_keys,
+            rc = wl_columnar_join_attempt_hash(build, row, build_keys,
                     op->key_count, &hash, control, id);
             rc = wl_columnar_join_attempt_return(control, id, rc);
             if (rc) goto done;
@@ -6834,14 +6847,16 @@ wl_columnar_join_op_attempt_start_owned_initialize(const wl_plan_op_t *op,
             if (rc) goto done;
         }
     }
-    for (uint32_t lr = 0; lr < left_meta.nrows; ++lr) {
+    for (uint32_t p = 0; p < probe_count; ++p) {
+        uint32_t probe_row = build_left &&
+            filtered_right ? (uint32_t)ctx->values[p] : p;
         rc = wl_columnar_join_attempt_charge(control, id,
                 WL_COLUMNAR_JOIN_ATTEMPT_WORK);
         if (rc) goto done;
         uint32_t first = 0;
         if (keyed) {
             uint32_t hash = 0;
-            rc = wl_columnar_join_attempt_hash(left, lr, left_keys,
+            rc = wl_columnar_join_attempt_hash(probe, probe_row, probe_keys,
                     op->key_count, &hash, control, id);
             rc = wl_columnar_join_attempt_return(control, id, rc);
             if (rc) goto done;
@@ -6855,26 +6870,29 @@ wl_columnar_join_op_attempt_start_owned_initialize(const wl_plan_op_t *op,
                 }
                 first = first ? first - 1u : UINT32_MAX;
             }
-            rc = wl_columnar_join_attempt_tail(control, id, 29, lr);
+            rc = wl_columnar_join_attempt_tail(control, id, 29, probe_row);
             if (rc) goto done;
         }
-        for (uint32_t selected = 0, rr = first;
-            keyed ? rr < right_meta.nrows : selected < selected_rows;
-            rr = keyed ? persistent ? next[rr] ? next[rr] - 1u : UINT32_MAX
-                : next[rr] : rr + 1u, ++selected) {
+        for (uint32_t selected = 0, build_row = first;
+            keyed ? build_row < build_rows : selected < selected_rows;
+            build_row = keyed ? persistent ? next[build_row] ? next[build_row] -
+            1u : UINT32_MAX
+                : next[build_row] : build_row + 1u, ++selected) {
             rc = wl_columnar_join_attempt_charge(control, id,
                     WL_COLUMNAR_JOIN_ATTEMPT_CELL_WORK);
             if (rc) goto done;
             if (persistent &&
-                (selected >= right_meta.nrows || next[rr] > rr)) {
+                (selected >= build_rows || next[build_row] > build_row)) {
                 rc = EINVAL; goto done;
             }
             if (persistent) {
-                rc = wl_columnar_join_attempt_tail(control, id, 48, rr);
+                rc = wl_columnar_join_attempt_tail(control, id, 48, build_row);
                 if (rc) goto done;
             }
-            if (!keyed) rr = filtered_right
+            if (!keyed) build_row = filtered_right
                 ? (uint32_t)ctx->values[selected] : selected;
+            uint32_t lr = build_left ? build_row : probe_row;
+            uint32_t rr = build_left ? probe_row : build_row;
             ctx->row = lr;
             rc = wl_columnar_join_attempt_tail(control, id, 17,
                     (uint64_t)lr * right_meta.nrows + rr);

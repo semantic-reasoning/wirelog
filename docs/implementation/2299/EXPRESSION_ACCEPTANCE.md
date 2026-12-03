@@ -4348,3 +4348,20 @@ rotation before executing the bounded scalar child. The ordinary and alternate
 compiler tests compare two-, three- and four-occurrence histories, callback
 order, insert/remove, cancellation and retry. Swapping two rotation markers in
 either representation must fail before publication.
+
+### Linear recursive JOIN arms with computed outputs
+
+The scalar audit follows the full arm from its initial VARIABLE across every
+JOIN, preserving the physical column order and embedded projection indices.
+Both compiler tapes must agree on source names, keys, right-side predicates,
+project indices and scalar expressions. The terminal expression resolves each
+variable using the actual contributing source and column. A unary left input
+and wider right input preserve the ordinary serial JOIN's probe order on the
+first sub-pass; differential sub-passes use the right-side index.
+
+`evaluation_recursive_scalar_joined_arms` compares raw and controlled rows,
+callback arguments, signed changes and snapshot metadata for two successive
+JOINs, an EDB JOIN feeding the seed, and a recursive right operand. The
+fixtures insert and remove inputs on ordinary STEP and on snapshots with and
+without a delta observer. A mixed intermediate STRING operand is read by a
+MAP after the second JOIN.

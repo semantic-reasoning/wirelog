@@ -6734,6 +6734,12 @@ int wl_columnar_expr_replace_size_attempt_controlled(size_t, size_t, size_t,
 typedef struct wl_columnar_expr_attempt_scalar wl_columnar_expr_attempt_scalar_t;
 /* For a joined occurrence the first int64_prefix columns are the INT64
  * head and types describes the following input columns. */
+typedef int (*wl_columnar_expr_lane_type_fn)(const void *, uint32_t,
+    wirelog_column_type_t *, wl_evaluation_control_t *, uint64_t);
+int wl_columnar_expr_recursive_resolved_attempt_controlled(
+    const wl_plan_expr_buffer_t *, uint32_t, wl_columnar_expr_lane_type_fn,
+    const void *, wirelog_column_type_t, bool, bool, wl_evaluation_control_t *,
+    uint64_t);
 int wl_columnar_expr_recursive_scalar_attempt_controlled(
     const wl_plan_expr_buffer_t *, const wirelog_column_type_t *, uint32_t,
     uint32_t,
@@ -8860,7 +8866,7 @@ typedef struct wl_columnar_eval_private_bindings {
     const wl_columnar_eval_private_dynamic_binding_t *dynamic_entries;
     uint64_t generation;
     const wl_plan_op_t *static_seed_variable;
-    bool snapshot_insert;
+    bool snapshot_insert, regular_scalar_join;
     const wl_plan_op_t *declared_int64_union;
 
 } wl_columnar_eval_private_bindings_t;
