@@ -8308,6 +8308,12 @@ foreach family : [
   test('evaluation_seed_hosts_' + family, seed_hosts_exe,
     args: [family], suite: ['unit', 'tsan', 'evaluation_seed_hosts'], timeout: 120)
 endforeach
+foreach strict : [0, 1]
+  test('evaluation_seed_hosts_batch_' + strict.to_string(), seed_hosts_exe,
+    args: ['batch-seed', strict.to_string()],
+    env: ['WIRELOG_JOIN_BATCH_BYTES=128', 'WIRELOG_JOIN_BATCH_STRICT=' + strict.to_string()],
+    suite: ['unit', 'tsan', 'evaluation_seed_hosts'], timeout: 120)
+endforeach
 test('evaluation_seed_hosts_inactive_destructor', seed_hosts_exe,
   args: ['inactive-destructor'], suite: ['unit', 'tsan', 'evaluation_seed_hosts'], timeout: 120)
 foreach observed : range(2)

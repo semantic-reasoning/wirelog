@@ -2756,6 +2756,24 @@ callback completes delivery. Both histories keep the original report frozen
 and the successor at zero work. The facts source suite covers declared and
 inferred heads, loaded and unloaded seeds, observer on/off and stable reads.
 
+### Canonical seeded expressions with JOIN batching configured
+
+For a controlled serial session with a configured JOIN batch size, setup
+records whether the immutable plan has the one-head seed shape and its head
+is also one of the two EDB names. Only VARIABLE, optional FILTER, MAP and
+CONSOLIDATE can occur on this route. The existing SOURCE-funded general
+preflight action reads the hint. The active transaction checks the tape
+again, compares each name byte under its Original attempt and obtains the
+real seed source before composing the rule result. There is no JOIN operator
+to request a batch, record a fallback or consume a materialization allowance.
+
+Strict and non-strict session fixtures configure a 128-byte batch through the
+public session configuration. They cover fresh/dirty evaluating snapshots,
+ordinary STEP with FILTER and computed MAP, empty and typed rows, semantic
+failure and seeded precommit cancellation, exhaustion and Original replacement.
+The observer and snapshot callbacks retain the established publication cutoff
+and the existing native/Original recovery tests compare with raw execution.
+
 ### Matching typed staged delta prerequisite and retained sort tails (2026-11-18)
 
 The internal retained `begin_candidate` delta component now admits exactly
