@@ -256,20 +256,35 @@ run_rows(void)
         "STRING projection rows, typed empty heads, mutations and signed events passed");
 }
 
-static const char trim_program[] =
+typedef struct {
+    const char *program;
+    const char *input, *normalized, *fresh, *fresh_result;
+    unsigned stop_phase;
+} string_map_case_t;
+
+static const string_map_case_t trim_case = {
     ".decl input(x:string)\n.decl out(x:string)\n"
     "input(\" a \").\ninput(\"a\").\n"
-    "out(trim(x)):-input(x).\nout(x):-out(x).\n";
+    "out(trim(x)):-input(x).\nout(x):-out(x).\n",
+    " a ", "a", "    b ", "b", 152
+};
+
+static const string_map_case_t upper_case = {
+    ".decl input(x:string)\n.decl out(x:string)\n"
+    "input(\" a \").\ninput(\" A \").\n"
+    "out(to_upper(x)):-input(x).\nout(x):-out(x).\n",
+    " a ", " A ", "aBc de", "ABC DE", 147
+};
 
 static void
-run_trim_rows(void)
+run_string_map_rows(const string_map_case_t *example)
 {
     for (unsigned observed = 0; observed <= 1; observed++) {
         fixture_t f;
-        fixture_init_text(&f, trim_program, 1, observed != 0, 1);
-        int64_t normalized = wl_intern_get(f.plan->intern, "a");
-        int64_t padded = wl_intern_get(f.plan->intern, " a ");
-        CHECK(normalized >= 0 && padded >= 0 && normalized != padded);
+        fixture_init_text(&f, example->program, 1, observed != 0, 1);
+        int64_t normalized = wl_intern_get(f.plan->intern, example->normalized);
+        int64_t input = wl_intern_get(f.plan->intern, example->input);
+        CHECK(normalized >= 0 && input >= 0 && normalized != input);
         CHECK(!wl_session_step(f.reference));
         col_rel_t *raw = session_find_rel((wl_col_session_t *)f.reference,
                 "out");
@@ -283,8 +298,8 @@ run_trim_rows(void)
         CHECK(!step(&f) && !wl_session_step(f.reference));
         check_rows(&f, &normalized, 1);
         CHECK(!f.actual.count);
-        CHECK(!wl_session_remove(f.session, "input", &padded, 1, 1)
-            && !wl_session_remove(f.reference, "input", &padded, 1, 1));
+        CHECK(!wl_session_remove(f.session, "input", &input, 1, 1)
+            && !wl_session_remove(f.reference, "input", &input, 1, 1));
         CHECK(!step(&f) && !wl_session_step(f.reference));
         check_rows(&f, NULL, 0);
         check_events(&f, normalized, -1);
@@ -328,35 +343,38 @@ inject(stop_t *s)
 }
 
 static void
-trim_checkpoint(wl_evaluation_control_t *control, unsigned phase,
+string_map_checkpoint(wl_evaluation_control_t *control, unsigned phase,
     uint64_t progress, bool failed)
 {
-    if (!stopping || stopping->hit || phase != 152 || progress != 3) return;
+    if (!stopping || stopping->hit || phase != stopping->kind ||
+        progress != 3) return;
     CHECK(!failed && control);
     inject(stopping);
 }
 
 static void
-run_trim_recovery(void)
+run_string_map_recovery(const string_map_case_t *example)
 {
     for (unsigned outcome = 0; outcome < 2; outcome++) {
         fixture_t f;
-        fixture_init_text(&f, trim_program, 1, true, 1);
+        fixture_init_text(&f, example->program, 1, true, 1);
         CHECK(!step(&f) && !wl_session_step(f.reference));
-        int64_t initial = wl_intern_get(f.plan->intern, "a");
+        int64_t initial = wl_intern_get(f.plan->intern, example->normalized);
         check_rows(&f, &initial, 1);
         f.actual.count = f.expected.count = 0;
-        int64_t fresh = wl_intern_put(f.plan->intern, "    b ");
-        CHECK(fresh >= 0 && wl_intern_get(f.plan->intern, "b") < 0);
+        int64_t fresh = wl_intern_put(f.plan->intern, example->fresh);
+        CHECK(fresh >= 0 && wl_intern_get(f.plan->intern,
+            example->fresh_result) < 0);
         CHECK(!wl_session_insert(f.session, "input", &fresh, 1, 1)
             && !wl_session_insert(f.reference, "input", &fresh, 1, 1));
         col_rel_t *old = session_find_rel((wl_col_session_t *)f.session, "out");
         col_relation_snapshot_t snapshot = wl_columnar_relation_snapshot(old);
         CHECK(!wl_evaluation_control_configure(f.control,
             UINT64_C(1000000000)));
-        stop_t stop = {.fixture = &f, .outcome = outcome};
+        stop_t stop = {.fixture = &f, .outcome = outcome,
+                       .kind = example->stop_phase};
         stopping = &stop;
-        wl_columnar_expr_test_checkpoint = trim_checkpoint;
+        wl_columnar_expr_test_checkpoint = string_map_checkpoint;
         int rc = EAGAIN;
         for (unsigned i = 0; rc == EAGAIN && i < 1000000; i++) {
             rc = wl_session_step(f.session);
@@ -376,7 +394,9 @@ run_trim_recovery(void)
         CHECK(!wl_evaluation_control_reset(f.control)
             && !wl_evaluation_control_configure(f.control, 0));
         CHECK(!step(&f) && !wl_session_step(f.reference));
-        int64_t values[] = {initial, wl_intern_get(f.plan->intern, "b")};
+        int64_t values[] = {initial,
+                            wl_intern_get(f.plan->intern,
+                                example->fresh_result)};
         CHECK(values[1] > initial);
         check_rows(&f, values, 2);
         check_events(&f, values[1], 1);
@@ -581,7 +601,7 @@ run_refusals(void)
         ".decl input(x:string)\n.decl out(x:string)\ninput(\"z\").\n"
         "out(x):-input(x).\nout(trim(x)):-out(x).\n",
         ".decl input(x:string)\n.decl out(x:string)\ninput(\"z\").\n"
-        "out(to_upper(x)):-input(x).\nout(x):-out(x).\n",
+        "out(to_lower(x)):-input(x).\nout(x):-out(x).\n",
         ".decl input(x:string)\n.decl out(x:string)\ninput(\"z\").\n"
         "out(trim(x)):-input(x).\nout(trim(x)):-out(x).\n",
         ".decl input(x:string)\n.decl a(x:string)\n.decl b(x:string)\n"
@@ -596,17 +616,19 @@ run_refusals(void)
         assert_refused(&f, false); fixture_close(&f);
     }
     /* Each tape is legal in isolation. The computed MAP must agree. */
-    for (unsigned original = 0; original <= 1; original++) {
+    for (unsigned variant = 0; variant < 4; variant++) {
         fixture_t f;
-        fixture_init_text(&f, trim_program, 1, true, 1);
+        fixture_init_text(&f, trim_case.program, 1, true, 1);
         const wl_plan_stratum_t *stratum = &f.plan->strata[0];
-        const wl_plan_op_t *ops = original ? stratum->relations[0].ops
+        const wl_plan_op_t *ops = (variant & 1u) ? stratum->relations[0].ops
             : stratum->bodies[0].ops;
         wl_plan_expr_buffer_t *expr = &ops[1].map_exprs[0];
         CHECK(expr->size == 8 && expr->data[7] == WL_PLAN_EXPR_STR_FN_TRIM);
-        expr->size = 7;
+        if (variant < 2) expr->size = 7;
+        else expr->data[7] = WL_PLAN_EXPR_STR_FN_TO_UPPER;
         assert_refused(&f, false);
         expr->size = 8;
+        expr->data[7] = WL_PLAN_EXPR_STR_FN_TRIM;
         fixture_close(&f);
     }
     for (unsigned mode = 0; mode < 10; mode++) {
@@ -3692,11 +3714,16 @@ main(int argc, char **argv)
     if (argc == 2 && !strcmp(argv[1], "failures")) {
         run_failures(); return 0;
     }
+    if (argc == 2 && !strcmp(argv[1], "upper")) {
+        run_string_map_rows(&upper_case);
+        run_string_map_recovery(&upper_case);
+        return 0;
+    }
     if (argc == 2 && !strcmp(argv[1], "trim")) {
-        run_trim_rows(); return 0;
+        run_string_map_rows(&trim_case); return 0;
     }
     if (argc == 2 && !strcmp(argv[1], "trim-recovery")) {
-        run_trim_recovery(); return 0;
+        run_string_map_recovery(&trim_case); return 0;
     }
     if (argc == 2 && !strcmp(argv[1], "rows")) {
         run_rows(); return 0;
