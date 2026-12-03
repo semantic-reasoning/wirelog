@@ -4182,3 +4182,17 @@ with identity and computed projections on two-head, two-column, recursive JOIN,
 multiple-input and prior-stratum source cases. For the covered STEP and fresh
 SNAPSHOT sessions the serial and controlled tests compare callback order,
 signed changes or snapshot rows, published rows and iteration counts.
+
+## Recursive scalar inputs with inferred EDB or mixed JOIN lanes
+
+For an undeclared EDB, the expression tape refers to the lane count and types
+inferred by the compiler. The session keeps the undeclared physical-width
+sentinel for source loading and mutation. For a recursive INT64 head joined to
+a mixed EDB, column references below the left width refer to the head. The
+remaining references index the EDB types from zero. The audit checks this
+without allocating a concatenated type vector.
+
+The session regressions insert and remove a row from an inferred numeric EDB,
+an inferred INT64/STRING EDB and a declared mixed JOIN input. They check the
+typed, sorted output values and the signed changes. The JOIN reads a FLOAT
+in its predicate and computes STRING length from another right-hand column.

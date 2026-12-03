@@ -780,6 +780,56 @@ mixed_input_history(unsigned mode, bool controlled, bool observed)
 }
 
 static void
+recursive_input_types(unsigned mode, bool controlled, bool observed)
+{
+    static const char *const programs[] = {
+        ".decl out(x:int64)\ninput(2).\n"
+        "out(x+1):-input(x). out(x):-out(x).",
+        ".decl out(x:int64)\ninput(7,\"abc\").\n"
+        "out(strlen(s)):-input(x,s). out(x):-out(x).",
+        ".decl input(x:int64)\n.decl edge(k:int64,v:int64,s:string,f:float)\n"
+        ".decl out(x:int64)\ninput(1). edge(1,9,\"abc\",1.0).\n"
+        "out(x):-input(x). out(strlen(s)):-out(x),edge(x,y,s,f),f>0.0."
+    };
+    context_t context = {0};
+    open_session(&context, programs[mode], controlled, observed);
+    if (mode <
+        2) CHECK(context.plan->edb_declared_width[0] ==
+            WL_PLAN_WIDTH_UNDECLARED);
+    wl_col_session_t *session = (wl_col_session_t *)context.session;
+    const char *source = mode == 2 ? "edge" : "input";
+    const uint32_t width = mode == 2 ? 4 : mode+1;
+    int64_t row[] = {mode == 2 ? 3 : 4, 0, 0, 0};
+    const double positive = 2.0;
+    if (mode) {
+        row[mode == 2 ? 2 : 1] = wl_intern_put(context.plan->intern, "abcde");
+        CHECK(row[mode == 2 ? 2 : 1] >= 0);
+    }
+    memcpy(&row[3], &positive, sizeof(positive));
+    for (unsigned i = 0; i < 4; ++i) {
+        if (i == 1) CHECK(!wl_session_insert(context.session, source, row, 1,
+                width));
+        if (i == 3) CHECK(!wl_session_remove(context.session, source, row, 1,
+                width));
+        CHECK(!step(context.session));
+        col_rel_t *out = session_find_rel(session, "out");
+        uint32_t expected = 1u + (mode == 2) + (i == 1 || i == 2);
+        CHECK(out && out->ncols == 1 && out->nrows == expected &&
+            out->column_types
+            && out->column_types[0] == WIRELOG_TYPE_INT64);
+        if (mode == 2) CHECK(out->columns[0][0] == 1);
+        CHECK(out->columns[0][mode == 2] == 3);
+        if (i == 1 || i == 2) CHECK(out->columns[0][expected-1] == 5);
+        CHECK(context.changes[1] == (observed && mode == 2) &&
+            context.changes[3] == observed
+            && context.changes[5] == (observed && (i == 1 || i == 2)));
+        CHECK(context.events == (observed ? (i == 0 ? expected : i != 2) : 0));
+        context.events = 0;
+    }
+    close_session(&context);
+}
+
+static void
 scalar_domains(void)
 {
     static const struct {
@@ -1197,8 +1247,10 @@ int main(int argc, char **argv)
     if (argc == 2 && !strcmp(argv[1], "scalar-domains")) {
         for (unsigned mode = 0; mode < 3; mode++)
             for (unsigned controlled = 0; controlled < 2; controlled++)
-                for (unsigned observed = 0; observed < 2; observed++)
+                for (unsigned observed = 0; observed < 2; observed++){
                     mixed_input_history(mode, controlled != 0, observed != 0);
+                    recursive_input_types(mode, controlled != 0, observed != 0);
+                }
         scalar_domains(); recursive_replace_stop(false);
         recursive_replace_stop(true); return 0;
     }
