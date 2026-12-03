@@ -8293,6 +8293,10 @@ recursive_scalar_carriers_exe = executable('test_evaluation_recursive_scalar_car
 test('evaluation_recursive_scalar_carriers', recursive_scalar_carriers_exe, suite: ['unit', 'tsan'], timeout: 120)
 test('evaluation_recursive_filtered_scalar_carriers', recursive_scalar_carriers_exe,
   args: ['filters'], suite: ['unit', 'tsan'], timeout: 120)
+test('evaluation_recursive_scalar_fusion', recursive_scalar_carriers_exe,
+  args: ['nonlinear'], suite: ['unit', 'tsan'], timeout: 120)
+test('evaluation_recursive_scalar_fusion_batch', recursive_scalar_carriers_exe,
+  args: ['nonlinear'], env: ['WIRELOG_JOIN_BATCH_BYTES=128'], suite: ['unit', 'tsan'], timeout: 120)
 test('evaluation_recursive_scalar_carriers_snapshot', recursive_scalar_carriers_exe,
   args: ['snapshot'], suite: ['unit', 'tsan'], timeout: 120)
 test('evaluation_recursive_int64_map', recursive_filter_seed_exe,

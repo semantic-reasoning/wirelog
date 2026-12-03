@@ -4256,3 +4256,18 @@ sets of JOIN keys have been checked. The JOIN uses its usual predicate
 decoder and execution context. The regression exercises numeric and STRING
 literals, accepted and rejected edges, signed insertions/removals, and an
 independently altered predicate on either tape.
+
+### Serial nonlinear closure with two delta rotations
+
+The recursive INT64 host reads the compiler's two K-fusion copies for the
+one-input transitive-closure rule. It preserves the order of both copies and
+their FORCE_DELTA/FORCE_FULL reads of the recursive head. Their final set
+consolidation and union precede publication. Fresh evaluation may run the
+seed expression twice in each sub-pass. On an incremental SNAPSHOT only the
+first copy reads the new EDB suffix.
+
+`evaluation_recursive_scalar_fusion` and its batch counterpart compare the
+generated identity, arithmetic and extension projections in the EDB and
+recursive JOIN arms. They cover configured and unconfigured SNAPSHOT, STEP,
+a callback error in the second copy, pre-invocation stops, mutation and
+removal, and the raw callbacks, rows, stamps and iteration counts.
