@@ -18972,7 +18972,8 @@ wl_columnar_session_delta_copy(const wl_plan_body_t *body,
     if (ordinal >= body->equivalent_k) return NULL;
     if (body->lineage == WL_PLAN_BODY_LINEAGE_DELTA_COPIES) {
         uint32_t stride = (body->expanded_count-1) / body->equivalent_k;
-        const wl_plan_op_t *copy = body->expanded_ops + ordinal * stride;
+        const wl_plan_op_t *copy = body->expanded_ops + (size_t)ordinal *
+            stride;
         *count = stride - 1;
         return copy[*count].op == WL_PLAN_OP_CONCAT ? copy : NULL;
     }
