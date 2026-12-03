@@ -140,6 +140,15 @@ if [[ ${1:-} == --inside-image ]]; then
         trace_test_rc=1
     fi
     mkdir -p "$artifact_mount/portfolio"
+    # readme-full runs DOOP, and the checkout does not keep its dataset.  A
+    # failed download is recorded here and fails the portfolio's DOOP row.
+    doop_download_rc=not_run
+    case "${PORTFOLIO_TIER:-readme-full}" in
+        readme-full|full)
+            bench/data/doop/download.sh > "$artifact_mount/doop-download.log" 2>&1
+            doop_download_rc=$?
+            ;;
+    esac
     if (( trace_build_rc == 0 )); then
         mkdir -p /workspace/perf-artifacts/portfolio
         python scripts/perf/run-flowlog-portfolio.py \
@@ -154,8 +163,9 @@ if [[ ${1:-} == --inside-image ]]; then
         portfolio_rc=1
     fi
     set -e
-    printf 'scope=full\ntrace_setup=%s\ntrace_build=%s\ntrace_test=%s\nportfolio=%s\n' \
-        "$trace_setup_rc" "$trace_build_rc" "$trace_test_rc" "$portfolio_rc" \
+    printf 'scope=full\ntrace_setup=%s\ntrace_build=%s\ntrace_test=%s\ndoop_download=%s\nportfolio=%s\n' \
+        "$trace_setup_rc" "$trace_build_rc" "$trace_test_rc" \
+        "$doop_download_rc" "$portfolio_rc" \
         > "$artifact_mount/legacy-coverage-status.txt"
     if (( qualification_rc == 0 && telemetry_rc == 0 && test_rc == 0 \
           && trace_setup_rc == 0 && trace_build_rc == 0 \
