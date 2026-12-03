@@ -7422,8 +7422,12 @@ void wl_columnar_eval_tdd_plan_bindings_free(
 typedef uint32_t (*wl_columnar_eval_insert_driver_fn)(void *, uint32_t);
 typedef struct {
     uint32_t phase, scan, start, end, driver, copy, selected, written, depth;
+    uint32_t prefilter_field;
+    size_t prefilter_byte;
     bool in_slice, emitted;
 } wl_columnar_eval_insert_slices_t;
+bool wl_columnar_eval_insert_prefilter_advance(const wl_plan_op_t *, uint32_t,
+    uint32_t *, size_t *, bool *);
 
 /* A zeroed cursor measures or emits the same immutable preserved rule
  * slices. lookup returns a nonzero bound source slot for a live driver. */

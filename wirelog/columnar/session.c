@@ -22162,7 +22162,19 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
                 if (head->recursive) head->snapshot_ordinary_round = true;
                 eligible = eligible && b && b->ops && b->op_count;
                 if (eligible && tx->op < b->op_count) {
-                    const wl_plan_op_t *native = &b->ops[tx->op++];
+                    const wl_plan_op_t *native = &b->ops[tx->op];
+                    if (!native->opaque_data &&
+                        native->op == WL_PLAN_OP_SEMIJOIN) {
+                        bool prefilter;
+                        if (!wl_columnar_eval_insert_prefilter_advance(native,
+                            b->op_count-tx->op, &tx->other, &tx->byte,
+                            &prefilter)) return 0;
+                        tx->other = 0; tx->byte = 0;
+                        if (prefilter) {
+                            tx->op++; return 0;
+                        }
+                    }
+                    tx->op++;
                     if (!native->opaque_data &&
                         (native->op == WL_PLAN_OP_VARIABLE ||
                         native->op == WL_PLAN_OP_JOIN ||

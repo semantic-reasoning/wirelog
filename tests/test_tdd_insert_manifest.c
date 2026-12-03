@@ -383,7 +383,8 @@ check_metered_slices(const wl_plan_t *plan, const char *head,
             uint32_t driver = slice->driver == i ? insert_driver(&sources,
                     i) : 0;
             if (expected.op == WL_PLAN_OP_VARIABLE ||
-                expected.op == WL_PLAN_OP_JOIN) {
+                expected.op == WL_PLAN_OP_JOIN ||
+                expected.op == WL_PLAN_OP_SEMIJOIN) {
                 expected.delta_mode =
                     driver ? WL_DELTA_FORCE_DELTA : WL_DELTA_FORCE_FULL;
                 expected.materialized = false;
@@ -536,6 +537,8 @@ test_cspa(void)
     CHECK(check_round(plan, "valueFlow", assign, 1, false, 3, vfn, 2));
     CHECK(check_round(plan, "memoryAlias", assign, 1, true, 2, ma0, 1));
     CHECK(check_round(plan, "memoryAlias", assign, 1, false, 1, man, 1));
+    const char *const dereference[] = {"dereference"};
+    CHECK(check_metered_slices(plan, "memoryAlias", dereference, 1));
     /* valueAlias reads no assign: round 0 has nothing to drive. */
     CHECK(check_round(plan, "valueAlias", assign, 1, true, 0, NULL, 0));
     CHECK(check_round(plan, "valueAlias", assign, 1, false, 5, van, 2));
@@ -599,6 +602,28 @@ expect_body_refused(const wl_plan_op_t *ops, uint32_t op_count)
     }
     if (m.slices || m.reads || m.slice_count || m.read_count)
         return "a refused call left a partial manifest";
+    wl_evaluation_control_t *control = NULL;
+    int owner;
+    if (wl_evaluation_control_create(0, &control) ||
+        wl_evaluation_control_attach(control, &owner) ||
+        wl_evaluation_control_begin(control,
+        &owner)) return "control setup failed";
+    wl_columnar_eval_insert_slices_t cursor = {0};
+    insert_sources_t sources = { &body, E, 1 };
+    uint32_t written = 0;
+    bool done = false;
+    uint64_t id = wl_evaluation_control_active_attempt_id(control);
+    rc = 0;
+    for (unsigned n = 0; !rc && !done && n < 256; n++) {
+        rc = wl_columnar_eval_insert_slices_advance(&cursor, &body, "h",
+                insert_driver, &sources, NULL, NULL, 0, &written, &done,
+                control, id);
+    }
+    wl_evaluation_control_finish(control, &owner, rc, 0);
+    wl_evaluation_control_detach(control, &owner);
+    wl_evaluation_control_release(control);
+    if (rc != ENOTSUP ||
+        done) return "bounded insertion accepted an unsupported body";
     return NULL;
 }
 
@@ -638,11 +663,17 @@ test_refused_bodies(void)
         { .op = WL_PLAN_OP_VARIABLE, .relation_name = "f" },
         { .op = WL_PLAN_OP_MAP },
     };
+    wl_plan_op_t wrong_key[4];
+    memcpy(wrong_key, lone_semijoin, sizeof(wrong_key));
+    wrong_key[2].right_relation = "e";
+    const char *const other_key[] = {"xx"};
+    wrong_key[2].right_keys = other_key;
     const char *why;
 
     BEGIN("bodies it cannot split into bindable rules are refused");
     if ((why = expect_body_refused(after_union, 5)) != NULL
         || (why = expect_body_refused(lone_semijoin, 4)) != NULL
+        || (why = expect_body_refused(wrong_key, 4)) != NULL
         || (why = expect_body_refused(with_opaque, 2)) != NULL) {
         FAIL(why);
         return;

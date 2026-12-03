@@ -179,17 +179,50 @@ wl_columnar_eval_tdd_plan_source(const wl_plan_op_t *op,
  * keyed JOIN is recognized. Other recursive SEMIJOIN shapes stay unsupported.
  * Its registry lookup reads FULL even when the following JOIN drives DELTA. */
 static bool
+wl_columnar_eval_insert_prefilter_shape(const wl_plan_op_t *op, uint32_t count)
+{
+    return count >= 2 && op[1].op == WL_PLAN_OP_JOIN &&
+           op->key_count == 1 && op[1].key_count == 1 &&
+           !op->project_count && !op->right_filter_expr.size &&
+           !op[1].right_filter_expr.size;
+}
+
+static bool
 wl_columnar_eval_tdd_plan_prefilter(const wl_plan_op_t *ops,
     uint32_t i, uint32_t end)
 {
     const wl_plan_op_t *op = &ops[i];
-    return i + 1 < end && ops[i + 1].op == WL_PLAN_OP_JOIN
-           && op->key_count == 1 && op->project_count == 0
-           && op->right_filter_expr.size == 0
-           && ops[i + 1].right_filter_expr.size == 0
-           && wl_columnar_eval_tdd_plan_string_equal(op->right_relation,
-               ops[i + 1].right_relation)
-           && wl_columnar_eval_tdd_plan_keys_equal(op, &ops[i + 1]);
+    return wl_columnar_eval_insert_prefilter_shape(op, end-i) &&
+           wl_columnar_eval_tdd_plan_string_equal(op->right_relation,
+               op[1].right_relation) &&
+           wl_columnar_eval_tdd_plan_keys_equal(op, &op[1]);
+}
+
+/* The caller pays for one comparison before each advance. Verify the
+ * relation and both key names of the sole raw prefilter shape. */
+bool
+wl_columnar_eval_insert_prefilter_advance(const wl_plan_op_t *op,
+    uint32_t count, uint32_t *field, size_t *byte, bool *eligible)
+{
+    *eligible = false;
+    if (!wl_columnar_eval_insert_prefilter_shape(op, count)) return true;
+    const char *a, *b;
+    if (!*field) {
+        a = op->right_relation; b = op[1].right_relation;
+    } else {
+        const char *const *first = *field == 1 ? op->left_keys : op->right_keys;
+        const char *const *next = *field ==
+            1 ? op[1].left_keys : op[1].right_keys;
+        if (!first || !next) return true;
+        a = first[0]; b = next[0];
+    }
+    if (!a || !b || a[*byte] != b[*byte]) return true;
+    if (a[*byte]) {
+        ++*byte; return false;
+    }
+    *byte = 0;
+    if (++*field < 3) return false;
+    *field = 0; *eligible = true; return true;
 }
 
 static int
@@ -733,6 +766,14 @@ wl_columnar_eval_insert_slices_advance(wl_columnar_eval_insert_slices_t *c,
             if (!op->relation_name)return EINVAL;
             c->start = c->scan; c->in_slice = true; c->depth++;
             break;
+        case WL_PLAN_OP_SEMIJOIN: {
+            bool eligible;
+            if (!wl_columnar_eval_insert_prefilter_advance(op,
+                body->op_count-c->scan,
+                &c->prefilter_field, &c->prefilter_byte, &eligible)) return 0;
+            if (!eligible) return ENOTSUP;
+        }
+        /* fall through */
         case WL_PLAN_OP_JOIN:
             if (!op->right_relation)return EINVAL;
             if (!c->in_slice)return ENOTSUP;
@@ -780,7 +821,8 @@ wl_columnar_eval_insert_slices_advance(wl_columnar_eval_insert_slices_t *c,
     case WL_COLUMNAR_INSERT_COPY: {
         wl_plan_op_t op = body->ops[c->copy];
         bool driver = c->copy == c->driver;
-        if (op.op == WL_PLAN_OP_VARIABLE || op.op == WL_PLAN_OP_JOIN) {
+        if (op.op == WL_PLAN_OP_VARIABLE || op.op == WL_PLAN_OP_JOIN ||
+            op.op == WL_PLAN_OP_SEMIJOIN) {
             op.delta_mode = driver?WL_DELTA_FORCE_DELTA:WL_DELTA_FORCE_FULL;
             op.materialized = false;
         }
