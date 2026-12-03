@@ -332,6 +332,7 @@ typedef struct {
     const wl_plan_op_t *union_op;
     uint32_t seed_slot, join_left, ordinal, input_width;
     const wirelog_column_type_t *input_types;
+    bool inferred_input;
     const wirelog_column_type_t *declared_types;
     bool recursive, body_emitted, has_other_operators, reads_other_variable,
         fused_copies,
@@ -454,7 +455,8 @@ typedef struct wl_columnar_session_observed_transaction {
     bool string_projection, ordered_string_heads, string_frontiers,
         linear_int64_map, recursive_scalar_maps, scalar_round,
         optional_join_projection, input_is_join_operand;
-    uint32_t scalar_strata, scalar_iterations;
+    uint32_t scalar_strata, scalar_iterations, pending_prior_strata;
+    bool validating_prior_schema;
     wl_columnar_session_frontier_t frontier_source;
     uint32_t old_row, new_row, degree_depth;
     uint8_t degrees[COL_STACK_MAX];
@@ -19700,7 +19702,11 @@ enum {
     WL_SESSION_MAP_PREDICATES
 };
 
-/* Resolve the input schema and both tapes before the first child opens.
+/* A deferred MAP has already matched both tapes. An inferred input's
+ * physical column types become available when its producer finishes. */
+#define WL_SESSION_MAP_AWAITS_PRIOR (UINT32_MAX - UINT32_C(1))
+
+/* Verify both tapes before opening a child of this recursive stratum.
  * The original SELECT and JOIN stack positions determine which static inputs
  * may be skipped on subsequent sub-passes. */
 static int
@@ -19708,10 +19714,18 @@ wl_columnar_session_recursive_map_audit(
     wl_columnar_session_observed_transaction_t *tx,
     const wl_plan_t *plan, wl_evaluation_control_t *control, uint64_t id)
 {
-    if (tx->index == tx->head_count) {
+    if (tx->index == tx->head_count || (tx->validating_prior_schema
+        && tx->heads[tx->index].stratum != tx->heads[tx->head].stratum)) {
         tx->op = tx->column = tx->other = tx->index = tx->audit_op =
             WL_SESSION_MAP_HEAD_SCHEMA;
-        tx->byte = 0; tx->phase = WL_SESSION_OBSERVED_NAMES; return 0;
+        tx->byte = 0;
+        if (tx->validating_prior_schema) {
+            tx->pending_prior_strata &= ~(UINT32_C(1) <<
+                tx->heads[tx->head].stratum);
+            tx->validating_prior_schema = false;
+            tx->phase = WL_SESSION_OBSERVED_EVALUATE;
+        } else tx->phase = WL_SESSION_OBSERVED_NAMES;
+        return 0;
     }
     wl_columnar_session_observed_head_t *head = &tx->heads[tx->index];
     const wl_plan_body_t *body = head->preserved_body;
@@ -19761,8 +19775,10 @@ wl_columnar_session_recursive_map_audit(
             tx->ri++; return 0;
         }
         wl_plan_op_type_t next = body->ops[tx->ri+1].op;
-        bool marked = tx->frontier_sources[head->op_base + tx->ri+1] ==
-            UINT32_MAX;
+        uint32_t mark = tx->frontier_sources[head->op_base + tx->ri+1];
+        bool marked = mark == UINT32_MAX ||
+            (tx->validating_prior_schema &&
+            mark == WL_SESSION_MAP_AWAITS_PRIOR);
         bool source = kind == WL_PLAN_OP_VARIABLE ||
             (kind == WL_PLAN_OP_JOIN && (marked || next == WL_PLAN_OP_FILTER));
         if (source && (next == WL_PLAN_OP_FILTER || next == WL_PLAN_OP_MAP)) {
@@ -19884,6 +19900,7 @@ wl_columnar_session_recursive_map_audit(
             tx->byte++; return 0;
         }
         head->seed_slot = tx->other; tx->byte = tx->other = 0;
+        head->inferred_input = false;
         if (head->seed_slot < plan->edb_count) {
             uint32_t edb = head->seed_slot;
             head->input_width = plan->edb_column_type_counts[edb];
@@ -19912,17 +19929,39 @@ wl_columnar_session_recursive_map_audit(
             if (tx->byte == SIZE_MAX) return EOVERFLOW;
             tx->byte++; return 0;
         }
-        if (!schema->declared) return ENOTSUP;
         head->input_width = schema->width;
         head->input_types = schema->column_types;
+        if (!schema->declared) {
+            uint32_t producer = head->seed_slot - plan->edb_count;
+            if (tx->heads[producer].stratum >= head->stratum || !schema->width
+                || schema->width == WL_PLAN_WIDTH_UNDECLARED) return ENOTSUP;
+            head->inferred_input = true;
+            if (tx->validating_prior_schema) {
+                const wl_columnar_eval_private_dynamic_binding_t *entry =
+                    &tx->entries[head->seed_slot];
+                const col_rel_t *actual = entry->relation;
+                if (!actual || actual != tx->heads[producer].candidate ||
+                    !actual->schema_ok
+                    || actual->ncols != schema->width ||
+                    !wl_columnar_relation_snapshot_equal(
+                        entry->snapshot,
+                        wl_columnar_relation_snapshot(actual))) return ENOTSUP;
+                head->input_types = actual->column_types;
+            } else tx->pending_prior_strata |= UINT32_C(1) << head->stratum;
+        }
         tx->audit_op = WL_SESSION_MAP_INPUT_TYPE; tx->other = tx->byte = 0;
         return 0;
     }
     uint32_t width = head->input_width;
-    if (!width || !head->input_types) return ENOTSUP;
+    bool deferred = head->inferred_input && !tx->validating_prior_schema;
+    if (!width || (!head->input_types && !head->inferred_input)) return ENOTSUP;
     if (tx->audit_op == WL_SESSION_MAP_INPUT_TYPE) {
         if (tx->column < width) {
-            wirelog_column_type_t type = head->input_types[tx->column++];
+            uint32_t lane = tx->column++;
+            if (deferred) return 0;
+            wirelog_column_type_t type =
+                head->input_types ? head->input_types[lane] :
+                WIRELOG_TYPE_INT64;
             return wl_columnar_session_observed_scalar_type(type) ? 0 :
                    ENOTSUP;
         }
@@ -19947,7 +19986,7 @@ wl_columnar_session_recursive_map_audit(
                 y->filter_expr.data[tx->byte]) return ENOTSUP;
             tx->byte++; return 0;
         }
-        int rc =
+        int rc = deferred ? 0 :
             wl_columnar_expr_recursive_scalar_attempt_controlled(
             &x->filter_expr,
             head->input_types,
@@ -19973,13 +20012,16 @@ wl_columnar_session_recursive_map_audit(
         }
         uint32_t left = joined ? tx->heads[head->join_left].width : 0;
         if (left > UINT32_MAX-width) return EOVERFLOW;
-        int rc = wl_columnar_expr_recursive_scalar_attempt_controlled(x,
+        int rc =
+            deferred ? 0 :
+            wl_columnar_expr_recursive_scalar_attempt_controlled(x,
                 head->input_types, left+width, left,
                 WIRELOG_TYPE_INT64, true, false, control, id);
         if (rc) return rc;
         tx->byte = 0; tx->column++; return 0;
     }
-    tx->frontier_sources[head->op_base+map] = 0;
+    tx->frontier_sources[head->op_base+
+        map] = deferred ? WL_SESSION_MAP_AWAITS_PRIOR : 0;
     if (joined || (head->seed_slot >= plan->edb_count &&
         tx->heads[head->seed_slot-plan->edb_count].stratum == head->stratum)) {
         /* Its left VARIABLE will bind the round frontier. The JOIN's
@@ -20881,9 +20923,10 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
     case WL_SESSION_RECURSIVE_MAP_AUDIT:
         rc = wl_columnar_session_recursive_map_audit(tx, plan, control,
                 step->operation_id);
-        if (rc == ENOTSUP && tx->optional_join_projection) {
+        if (rc == ENOTSUP && tx->optional_join_projection &&
+            !tx->validating_prior_schema) {
             tx->frontier_sources[tx->heads[0].op_base+1] = 0;
-            tx->scalar_strata = 0;
+            tx->scalar_strata = tx->pending_prior_strata = 0;
             tx->recursive_scalar_maps = tx->optional_join_projection = false;
             tx->index = tx->op = tx->column = tx->other = tx->audit_op =
                 tx->degree_depth = 0;
@@ -21390,6 +21433,15 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
                 tx->recursive_snapshot_insert ?
                 WL_SESSION_SNAPSHOT_EXPORT_RELEASE
                 : WL_SESSION_OBSERVED_BASELINE; return 0;
+        }
+        if (!tx->round_active && tx->heads[tx->head].stratum < MAX_STRATA &&
+            (tx->pending_prior_strata & (UINT32_C(1) <<
+            tx->heads[tx->head].stratum))) {
+            tx->validating_prior_schema = true;
+            tx->index = tx->head;
+            tx->op = tx->column = tx->other = tx->ri = tx->audit_op = 0;
+            tx->byte = 0; tx->phase = WL_SESSION_RECURSIVE_MAP_AUDIT;
+            return 0;
         }
         if (tx->heads[tx->head].recursive && !tx->round_active) {
             tx->round_begin = tx->head; tx->round_end = tx->head;

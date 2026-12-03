@@ -1332,8 +1332,169 @@ numeric_named_snapshot(bool controlled, bool observed, bool insertion,
     close_session(&context);
 }
 
+static void
+prior_delta(const char *name, const int64_t *row, uint32_t width, int sign,
+    void *data)
+{
+    if (!strcmp(name, "out")) event(name, row, width, sign, data);
+    else CHECK(!strcmp(name, "pre"));
+}
+
+static void
+inferred_prior(unsigned lane, bool observed)
+{
+    const char *programs[] = {
+        ".decl input(x:int64)\n.decl out(x:int64)\ninput(1).\n"
+        "pre(x):-input(x). out(x+1):-pre(x). out(@call(\"test.seed\",x)):-out(x).",
+        ".decl input(x:string)\n.decl out(x:int64)\ninput(\"abc\").\n"
+        "pre(x):-input(x). out(strlen(x)):-pre(x). out(@call(\"test.seed\",x)):-out(x).",
+        ".decl input(k:int64,x:float)\n.decl out(x:int64)\ninput(1,1.5).\n"
+        "pre(k,x):-input(k,x). out(k+1):-pre(k,x). out(@call(\"test.seed\",x)):-out(x)."
+    };
+    context_t ctx[2] = {{.map = true, .trace_ints = true},
+                        {.map = true, .trace_ints = true}};
+    uint32_t width = lane == 2 ? 2 : 1;
+    int64_t old_value = lane == 1 ? 3 : 2;
+    for (unsigned side = 0; side < 2; side++) {
+        open_session(&ctx[side], programs[lane], side != 0, false);
+        if (observed) wl_session_set_delta_cb(ctx[side].session, prior_delta,
+                &ctx[side]);
+        const wl_plan_idb_schema_t *prior = NULL;
+        for (uint32_t i = 0; i < ctx[side].plan->idb_schema_count; i++)
+            if (!strcmp(ctx[side].plan->idb_schemas[i].name, "pre"))
+                prior = &ctx[side].plan->idb_schemas[i];
+        CHECK(prior && !prior->declared && prior->width == width &&
+            !prior->column_types);
+        CHECK(!step(ctx[side].session) && ctx[side].calls == 1
+            && ctx[side].changes[old_value] == (int)observed);
+        wl_col_session_t *s = COL_SESSION(ctx[side].session);
+        col_rel_t *pre = session_find_rel(s, "pre"),
+            *out = session_find_rel(s, "out");
+        CHECK(pre && pre->ncols == width && pre->column_types &&
+            pre->column_types[width-1]
+            == (lane == 2 ? WIRELOG_TYPE_FLOAT : lane ==
+            1 ? WIRELOG_TYPE_STRING : WIRELOG_TYPE_INT64));
+        CHECK(out && out->nrows == 1 && out->columns[0][0] == old_value);
+        col_relation_snapshot_t before = wl_columnar_relation_snapshot(out);
+        int64_t row[] = {lane == 1 ? wl_intern_put(ctx[side].plan->intern,
+                             "abcde") : 4, 0};
+        if (lane == 2) {
+            double value = -2.5;
+            memcpy(&row[1], &value, sizeof(value));
+        }
+        CHECK(!wl_session_insert(ctx[side].session, "input", row, 1, width));
+        ctx[side].events = 0;
+        if (side) {
+            visits = 0; exhaust = false;
+            CHECK(!wl_evaluation_control_configure(ctx[side].control,
+                UINT64_C(1000000000)));
+            wl_columnar_expr_test_checkpoint = stop_callback;
+            CHECK(step(ctx[side].session) == WL_EVALUATION_CONTROL_CANCELLED
+                && visits && ctx[side].calls == 1 && !ctx[side].events);
+            wl_columnar_expr_test_checkpoint = NULL;
+            CHECK(!wl_evaluation_control_reset(ctx[side].control)
+                && !wl_evaluation_control_configure(ctx[side].control, 0));
+        }
+        ctx[side].fail = true;
+        CHECK(step(ctx[side].session) == WL_COLUMNAR_EXPR_CALLBACK_FAILURE &&
+            !ctx[side].events);
+        if (side) CHECK(out == session_find_rel(s, "out") &&
+                wl_columnar_relation_snapshot_equal(before,
+                wl_columnar_relation_snapshot(out)));
+        ctx[side].fail = false;
+        CHECK(!step(ctx[side].session));
+        out = session_find_rel(s, "out");
+        CHECK(out && out->nrows == 2 && out->columns[0][0] == old_value
+            && out->columns[0][1] == 5 &&
+            ctx[side].changes[5] == (int)observed);
+        CHECK(!wl_session_remove(ctx[side].session, "input", row, 1, width)
+            && !step(ctx[side].session));
+        out = session_find_rel(s, "out");
+        CHECK(out && out->nrows == 1 && out->columns[0][0] == old_value &&
+            !ctx[side].changes[5]);
+    }
+    CHECK(!strcmp(ctx[0].seen, ctx[1].seen));
+    close_session(&ctx[0]); close_session(&ctx[1]);
+}
+
+static void
+reject_prior_lane(bool strings)
+{
+    const char *source = strings ?
+        ".decl input(x:string)\n.decl out(x:int64)\ninput(\"abc\").\n"
+        "pre(x):-input(x). out(strlen(x)):-pre(x). out(x):-out(x)." :
+        ".decl input(k:int64,x:float)\n.decl out(x:int64)\ninput(1,1.5).\n"
+        "pre(k,x):-input(k,x). out(x+1):-pre(k,x). out(x):-out(x).";
+    context_t ctx = {0};
+    open_session(&ctx, source, true, false);
+    const wl_plan_stratum_t *stratum = &ctx.plan->strata[1];
+    const wl_plan_body_t *body = &stratum->bodies[0];
+    const wl_plan_relation_t *head = &stratum->relations[0];
+    CHECK(body->op_count == head->op_count &&
+        body->ops[0].op == WL_PLAN_OP_VARIABLE
+        && !strcmp(body->ops[0].relation_name, "pre"));
+    const wl_plan_expr_buffer_t *original = &head->ops[1].map_exprs[0];
+    const wl_plan_expr_buffer_t *lowered = &body->ops[1].map_exprs[0];
+    uint8_t saved = original->data[0];
+    CHECK(saved == lowered->data[0] &&
+        (saved == WL_PLAN_EXPR_VAR || saved == WL_PLAN_EXPR_VAR_STRING
+        || saved == WL_PLAN_EXPR_VAR_FLOAT));
+    original->data[0] = lowered->data[0] =
+        strings ? WL_PLAN_EXPR_VAR_FLOAT : WL_PLAN_EXPR_VAR_STRING;
+    CHECK(step(ctx.session) == ENOTSUP);
+    wl_col_session_t *s = COL_SESSION(ctx.session);
+    col_rel_t *pre = session_find_rel(s, "pre"),
+        *out = session_find_rel(s, "out");
+    CHECK((!pre || !pre->nrows) && (!out || !out->nrows));
+    /* With the actual materialized lane, these same two tapes validate. */
+    original->data[0] = lowered->data[0] =
+        strings ? WL_PLAN_EXPR_VAR_STRING : WL_PLAN_EXPR_VAR_FLOAT;
+    CHECK(!step(ctx.session));
+    out = session_find_rel(s, "out");
+    CHECK(out && out->nrows == 1);
+    original->data[0] = lowered->data[0] = saved;
+    close_session(&ctx);
+}
+
+static void
+inferred_prior_join(bool controlled)
+{
+    const char *source = ".decl input(x:int64)\n.decl edge(k:int64,s:string)\n"
+        ".decl out(x:int64)\ninput(1). edge(1,\"abc\").\n"
+        "pre(k,s):-edge(k,s). out(x):-input(x). out(strlen(s)):-out(x),pre(x,s).";
+    context_t ctx = {0};
+    open_session(&ctx, source, controlled, false);
+    wl_col_session_t *col = COL_SESSION(ctx.session);
+    for (unsigned turn = 0; turn < 3; turn++) {
+        int64_t edge[] = {3, wl_intern_put(ctx.plan->intern, "abcde")};
+        if (turn == 1) CHECK(!wl_session_insert(ctx.session, "edge", edge, 1,
+                2));
+        if (turn == 2) CHECK(!wl_session_remove(ctx.session, "edge", edge, 1,
+                2));
+        CHECK(!step(ctx.session));
+        col_rel_t *pre = session_find_rel(col, "pre");
+        col_rel_t *out = session_find_rel(col, "out");
+        CHECK(pre && pre->ncols == 2 && pre->column_types &&
+            pre->column_types[0] == WIRELOG_TYPE_INT64
+            && pre->column_types[1] == WIRELOG_TYPE_STRING);
+        CHECK(out && out->nrows == (turn == 1 ? 3u : 2u) &&
+            out->columns[0][0] == 1
+            && out->columns[0][1] == 3 &&
+            (turn != 1 || out->columns[0][2] == 5));
+    }
+    close_session(&ctx);
+}
+
 int main(int argc, char **argv)
 {
+    if (argc == 2 && !strcmp(argv[1], "inferred-prior")) {
+        for (unsigned lane = 0; lane < 3; lane++)
+            for (unsigned observed = 0; observed < 2; observed++)
+                inferred_prior(lane, observed != 0);
+        reject_prior_lane(false); reject_prior_lane(true);
+        inferred_prior_join(false); inferred_prior_join(true);
+        return 0;
+    }
     if (argc == 2 && !strcmp(argv[1], "unary-arms")) {
         for (unsigned f = 0; f < 2;
             f++) for (unsigned r = 0; r < 2; r++) for (unsigned partial = 0;

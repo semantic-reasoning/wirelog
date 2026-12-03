@@ -4271,3 +4271,27 @@ generated identity, arithmetic and extension projections in the EDB and
 recursive JOIN arms. They cover configured and unconfigured SNAPSHOT, STEP,
 a callback error in the second copy, pre-invocation stops, mutation and
 removal, and the raw callbacks, rows, stamps and iteration counts.
+
+## Recursive MAP and FILTER over an inferred prior IDB
+
+An inferred IDB entry records its width without a declared column-type
+vector. The first recursive audit compares both static operator tapes,
+projection indices, and expression bytes. When that IDB belongs to a
+strictly earlier stratum, the consumer completes its type audit after the
+producer finishes and before the first child of the consuming stratum runs.
+The actual descriptor must be the producer's private candidate with the
+captured relation snapshot, a valid schema, and the inferred width. The
+validator then checks the materialized physical lanes, including the right
+input of a JOIN. Other occurrences still use their own resolved schemas.
+
+`evaluation_recursive_inferred_prior` compares INT64, STRING and mixed
+INT64/FLOAT producers against raw STEP, including inserts, retractions,
+callback failure, and a cancellation before invocation. A mixed INT64/STRING
+prior is also exercised as a JOIN right input. A direct typed-tape test
+replaces the variable opcode on both copies: a STRING lane rejects a FLOAT
+load and a FLOAT lane rejects a STRING load before either private result
+publishes. Replacing those loads with the matching physical tags then
+succeeds on retry.
+Making this inferred producer itself recursive is a separate host boundary.
+With an integer input, both identity and computed consumers then returned
+`ENOTSUP` in controlled STEP while the serial forms completed.
