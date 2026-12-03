@@ -328,6 +328,67 @@ inject(stop_t *s)
 }
 
 static void
+trim_checkpoint(wl_evaluation_control_t *control, unsigned phase,
+    uint64_t progress, bool failed)
+{
+    if (!stopping || stopping->hit || phase != 152 || progress != 3) return;
+    CHECK(!failed && control);
+    inject(stopping);
+}
+
+static void
+run_trim_recovery(void)
+{
+    for (unsigned outcome = 0; outcome < 2; outcome++) {
+        fixture_t f;
+        fixture_init_text(&f, trim_program, 1, true, 1);
+        CHECK(!step(&f) && !wl_session_step(f.reference));
+        int64_t initial = wl_intern_get(f.plan->intern, "a");
+        check_rows(&f, &initial, 1);
+        f.actual.count = f.expected.count = 0;
+        int64_t fresh = wl_intern_put(f.plan->intern, "    b ");
+        CHECK(fresh >= 0 && wl_intern_get(f.plan->intern, "b") < 0);
+        CHECK(!wl_session_insert(f.session, "input", &fresh, 1, 1)
+            && !wl_session_insert(f.reference, "input", &fresh, 1, 1));
+        col_rel_t *old = session_find_rel((wl_col_session_t *)f.session, "out");
+        col_relation_snapshot_t snapshot = wl_columnar_relation_snapshot(old);
+        CHECK(!wl_evaluation_control_configure(f.control,
+            UINT64_C(1000000000)));
+        stop_t stop = {.fixture = &f, .outcome = outcome};
+        stopping = &stop;
+        wl_columnar_expr_test_checkpoint = trim_checkpoint;
+        int rc = EAGAIN;
+        for (unsigned i = 0; rc == EAGAIN && i < 1000000; i++) {
+            rc = wl_session_step(f.session);
+            CHECK(!f.actual.count
+                && old == session_find_rel((wl_col_session_t *)f.session, "out")
+                && wl_columnar_relation_snapshot_equal(snapshot,
+                wl_columnar_relation_snapshot(old))
+                && old->nrows == 1 && old->columns[0][0] == initial);
+        }
+        wl_columnar_expr_test_checkpoint = NULL;
+        stopping = NULL;
+        CHECK(stop.hit && rc == (outcome ? WL_EVALUATION_CONTROL_WORK_LIMIT :
+            WL_EVALUATION_CONTROL_CANCELLED));
+        wl_evaluation_control_report_t report;
+        CHECK(!wl_evaluation_control_report(f.control,
+            &report) && report.result == rc);
+        CHECK(!wl_evaluation_control_reset(f.control)
+            && !wl_evaluation_control_configure(f.control, 0));
+        CHECK(!step(&f) && !wl_session_step(f.reference));
+        int64_t values[] = {initial, wl_intern_get(f.plan->intern, "b")};
+        CHECK(values[1] > initial);
+        check_rows(&f, values, 2);
+        check_events(&f, values[1], 1);
+        f.actual.count = f.expected.count = 0;
+        CHECK(!step(&f) && !wl_session_step(f.reference));
+        check_rows(&f, values, 2);
+        CHECK(!f.actual.count);
+        fixture_close(&f);
+    }
+}
+
+static void
 iteration(wl_evaluation_control_t *control, uint32_t round, bool changed)
 {
     (void)changed;
@@ -521,6 +582,10 @@ run_refusals(void)
         "out(x):-input(x).\nout(trim(x)):-out(x).\n",
         ".decl input(x:string)\n.decl out(x:string)\ninput(\"z\").\n"
         "out(to_upper(x)):-input(x).\nout(x):-out(x).\n",
+        ".decl input(x:string)\n.decl out(x:string)\ninput(\"z\").\n"
+        "out(trim(x)):-input(x).\nout(trim(x)):-out(x).\n",
+        ".decl input(x:string)\n.decl a(x:string)\n.decl b(x:string)\n"
+        "input(\"z\").\na(trim(x)):-input(x).\na(x):-b(x).\nb(x):-a(x).\n",
         ".decl input(x:string,y:string)\n.decl out(x:string)\ninput(\"z\",\"a\").\n"
         "out(x):-input(x,y).\nout(y):-out(x),input(x,y).\n",
         ".decl input(x:string)\n.decl out(x:string)\ninput(\"z\").\nout(\"seed\").\n"
@@ -529,6 +594,20 @@ run_refusals(void)
     for (unsigned i = 0; i < sizeof(rejected) / sizeof(rejected[0]); i++) {
         fixture_t f; fixture_init_text(&f, rejected[i], 1, false, 1);
         assert_refused(&f, false); fixture_close(&f);
+    }
+    /* Each tape is legal in isolation. The computed MAP must agree. */
+    for (unsigned original = 0; original <= 1; original++) {
+        fixture_t f;
+        fixture_init_text(&f, trim_program, 1, true, 1);
+        const wl_plan_stratum_t *stratum = &f.plan->strata[0];
+        const wl_plan_op_t *ops = original ? stratum->relations[0].ops
+            : stratum->bodies[0].ops;
+        wl_plan_expr_buffer_t *expr = &ops[1].map_exprs[0];
+        CHECK(expr->size == 8 && expr->data[7] == WL_PLAN_EXPR_STR_FN_TRIM);
+        expr->size = 7;
+        assert_refused(&f, false);
+        expr->size = 8;
+        fixture_close(&f);
     }
     for (unsigned mode = 0; mode < 10; mode++) {
         fixture_t f;
@@ -3615,6 +3694,9 @@ main(int argc, char **argv)
     }
     if (argc == 2 && !strcmp(argv[1], "trim")) {
         run_trim_rows(); return 0;
+    }
+    if (argc == 2 && !strcmp(argv[1], "trim-recovery")) {
+        run_trim_recovery(); return 0;
     }
     if (argc == 2 && !strcmp(argv[1], "rows")) {
         run_rows(); return 0;

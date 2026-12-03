@@ -3760,3 +3760,26 @@ POST_FINISH_TX cases.
 The qualification covers the observed public CLEANUP classes and internal
 completion events on ordinary unary STRING STEP. Other schedules, Source
 and carry proofs, and additional host products remain open under #2299.
+
+## Unary STRING recursion with TRIM on the input branch
+
+Ordinary single-worker STEP accepts a one-head unary STRING SCC whose two
+branches project the sole declared STRING EDB through `trim(col0)` and feed
+the same IDB back through an identity MAP. Both lowered and original MAPs
+must encode the same single column and operation. The STRING body audit checks
+the fixed seven-byte identity or eight-byte TRIM expression. The existing
+bytewise VARIABLE lookup identifies which branch reads the EDB before any
+child runs. Evaluation uses the existing controlled scalar TRIM primitive and
+full-round recursive transaction.
+
+The generated session test compares typed rows and signed events with raw
+execution, with the observer enabled and disabled. Two inputs normalize to
+one output. Removing the first contributor keeps the output and removing the
+last retracts it. With a published head in place, the recovery test requests
+cancellation or exhausts the active Original at the fourth leading-byte TRIM
+checkpoint of a fresh padded value. Each drain call preserves the old head,
+snapshot, rows and empty event stream. After reset, the retry publishes the
+normalized value once and an unchanged STEP emits no event. Final disposal
+checks the fixture's governor balance. The refusal suite exercises original
+and lowered MAP disagreement, a computed feedback branch and a two-head
+computed plan. The primitive TRIM work tariff is recorded in unit 6b above.
