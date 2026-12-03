@@ -33,6 +33,13 @@ cases bind both occurrences of a changed upstream IDB. The `join_order` cases
 compare callback prefixes and final output when an individual JOIN uses the
 configured batch or falls back to ordinary serial evaluation.
 
+The joined-arm regression cancels after reserving insertion-plan memory and
+again after committing that memory to its physical allocation. Both stops
+preserve the previous public head and produce no events. The reset retry
+matches the serial session, and destroying the session balances the governor.
+The inferred-prior nonlinear tests also change the preserved MAP after cold
+evaluation and check refusal before publication, restoration and retry.
+
 The issued Source/carry proof for the unary STRING projection STEP merged in
 PR #2447. Its original transport boundaries and action-by-action evidence
 are recorded in [STRING_SOURCE_CARRY.md](STRING_SOURCE_CARRY.md).
@@ -73,9 +80,10 @@ not all recursive/pipeline/library contexts. `unit5-sessions` records the
 read-only function evidence in unit5a below. `existing-numeric`
 means the current attempt decoder admits it; it does not certify every host
 context. `empty-only` means the decoder admits it only for raw-compatible empty
-setup, not ordinary evaluation. `open` identifies raw-supported work still
-needing bounded implementation/integration. `legacy-rejected` is not a coverage
-gap to cure by adding language semantics. The inventory guard compares these
+setup. In the numeric decoder column, `open` records the historical gap in
+that decoder. The scalar decoder column and the linked host evidence record
+how each such opcode is handled. `legacy-rejected` preserves the raw AVG
+outcome. The inventory guard compares these
 rows with source, so adding or broadening a decoder tag requires revisiting the
 ledger explicitly.
 
