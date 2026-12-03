@@ -343,7 +343,8 @@ typedef struct {
     uint32_t static_seed_slot; /* Authenticated EDB VARIABLE index plus one. */
     uint32_t delta_reads;
     uint64_t scalar_generation;
-    bool scalar_classified, requires_scalar, snapshot_export;
+    bool scalar_classified, requires_scalar, snapshot_export, named_delta,
+        serial_stamped;
 } wl_columnar_session_observed_head_t;
 
 typedef struct {
@@ -354,6 +355,7 @@ typedef struct {
     wl_columnar_session_retirement_progress_t retirement_progress;
     bool retire, preserve, retirement_done;
     bool named_peer, detached_peer;
+    uint32_t named_head;
 } wl_columnar_session_observed_original_t;
 
 typedef enum {
@@ -2286,6 +2288,7 @@ wl_columnar_session_select_delta_source(wl_col_session_t *sess,
         if (!tx->round && tx->ordered_string_heads) return 0;
         const wl_columnar_session_observed_head_t *source =
             &tx->heads[source_head];
+        if (!tx->round && !head->fused_copies && source->named_delta) return 0;
         bool delta_round = tx->round || tx->recursive_snapshot_insert;
         if (tx->recursive_snapshot_insert && !tx->round && tx->scalar_round &&
             local+1 < head->plan.op_count &&
@@ -21022,14 +21025,11 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
             sess->nrels != tx->old_count) return EINVAL;
         if (tx->index == tx->old_count) {
             tx->index = tx->other = tx->op = 0;
-            tx->recursive_snapshot_insert = tx->linear_int64_map &&
-                step->snapshot && sess->has_evaluated
-                && !sess->pending_full_input_eval &&
-                !sess->last_removed_relation
-                && tx->entries[0].public_relation &&
-                tx->entries[1].public_relation
-                && sess->last_inserted_relation ==
-                tx->entries[0].public_relation->name;
+            tx->recursive_snapshot_insert = (tx->linear_int64_map ||
+                tx->recursive_scalar_maps)
+                && step->snapshot && sess->has_evaluated &&
+                !sess->pending_full_input_eval
+                && !sess->last_removed_relation && tx->snapshot_input;
             tx->originals_started = true;
             tx->phase = WL_SESSION_OBSERVED_LEASES; return 0;
         } else {
@@ -21053,7 +21053,8 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
                     !step->snapshot_retry))
                     && !sess->base.source_c1_admission &&
                     !sess->join_batch_bytes;
-                bool named_delta = (tx->string_projection || unary_seed)
+                bool named_delta = (tx->string_projection || unary_seed ||
+                    tx->recursive_scalar_maps)
                     && !strncmp(r->name, "$d$", 3);
                 if (tx->op == (named_delta ? 4u : 3u)) {
                     original->preserve = true;
@@ -21094,11 +21095,23 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
             if ((tx->string_projection || tx->linear_int64_map ||
                 tx->recursive_scalar_maps) && tx->op == 3
                 && tx->other >= plan->edb_count) return ENOTSUP;
-            if (tx->op == 4) original->named_peer = true;
+            if (tx->op == 4) {
+                uint32_t i = tx->other-plan->edb_count;
+                if (tx->recursive_scalar_maps &&
+                    !wl_columnar_session_scalar_stratum(tx,
+                    tx->heads[i].stratum)){
+                    original->preserve = true;
+                    original->snapshot = wl_columnar_relation_snapshot(r);
+                    tx->index++; tx->other = tx->op = 0; tx->byte = 0; return 0;
+                }
+                original->named_peer = true; original->named_head = i;
+            }
             if (!tx->op && tx->other < plan->edb_count) {
                 if (tx->entries[tx->other].relation) return EINVAL;
                 tx->entries[tx->other].relation = r;
                 tx->entries[tx->other].public_relation = r;
+                if (sess->last_inserted_relation ==
+                    r->name) tx->snapshot_input = tx->other+1;
             } else {
                 original->retire = true;
                 if (!tx->op) {
@@ -21132,10 +21145,15 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
                 original->named_peer = original->retire = false;
                 original->preserve = true;
             } else if (original->named_peer) {
-                if (!wl_columnar_session_unary_projection_relation(
-                        original->relation,
-                        tx->string_projection ? WIRELOG_TYPE_STRING :
-                        WIRELOG_TYPE_INT64)
+                wl_columnar_session_observed_head_t *head =
+                    &tx->heads[original->named_head];
+                const col_rel_t *r = original->relation;
+                if (r->storage_owner != r || r->col_shared || r->pool_owned ||
+                    r->arena_owned || col_rel_storage_alias_borrow_count(r) ||
+                    r->ncols != head->width || !r->schema_ok || r->timestamps ||
+                    r->has_graph_column ||
+                    r->compound_kind != WIRELOG_COMPOUND_KIND_NONE ||
+                    r->compound_arity_len || (r->nrows && !r->columns)
                     || sess->source_leases || sess->arr_count ||
                     sess->darr_count
                     || sess->diff_arr_count || sess->diff_txn_count ||
@@ -21143,12 +21161,22 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
                     || sess->filt_arr_count || sess->filt_cache_count ||
                     sess->mat_cache.count)
                     return ENOTSUP;
-                /* Even an identity feedback arm can add a row present
-                 * only in the first sub-pass's real named IDB delta. */
-                if (tx->head_count == 2) {
+                if (tx->column < r->ncols) {
+                    uint32_t c = tx->column++;
+                    wirelog_column_type_t expected = tx->string_projection
+                        ? WIRELOG_TYPE_STRING : WIRELOG_TYPE_INT64;
+                    if ((r->column_types ? r->column_types[c] != expected
+                        : expected != WIRELOG_TYPE_INT64) ||
+                        (r->nrows && !r->columns[c]))
+                        return ENOTSUP;
+                    return 0;
+                }
+                tx->column = 0;
+                if (tx->string_projection && tx->head_count == 2) {
                     tx->ordered_string_heads = true;
                     tx->string_frontiers = true;
                 }
+                head->named_delta = true;
             }
         }
         tx->index++; return 0;
@@ -21167,12 +21195,7 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
             /* SNAPSHOT evaluates an admitted insertion with the actual EDB
              * suffix and the committed head. A full rebuild may replay
              * callbacks on rows preceding that suffix. */
-            if ((tx->linear_int64_map || tx->recursive_scalar_maps)
-                && step->snapshot && sess->has_evaluated
-                && !sess->pending_full_input_eval &&
-                !sess->last_removed_relation
-                && tx->snapshot_input) {
-                tx->recursive_snapshot_insert = true;
+            if (tx->recursive_snapshot_insert) {
                 tx->phase = WL_SESSION_SNAPSHOT_PROJECTION;
                 return 0;
             }
@@ -21209,10 +21232,6 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
             if (!r ||
                 (!undeclared && (plan->edb_column_type_counts[i] != width
                 || (width && !plan->edb_column_types[i])))) return ENOTSUP;
-            if (tx->entries[i].public_relation &&
-                sess->last_inserted_relation ==
-                tx->entries[i].public_relation->name)
-                tx->snapshot_input = i+1;
             if (!undeclared && tx->op < width) {
                 wirelog_column_type_t type =
                     plan->edb_column_types[i][tx->op];
@@ -21604,6 +21623,13 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
                 ? tx->head_count+input+1 : tx->other + 1;
             if (tx->ordered_string_heads && op->op == WL_PLAN_OP_VARIABLE)
                 tx->ops[head->op_base + tx->op].delta_mode = WL_DELTA_AUTO;
+            else if (!head->fused_copies && !snapshot_input &&
+                tx->heads[tx->other].named_delta
+                && (op->op == WL_PLAN_OP_VARIABLE || op->op == WL_PLAN_OP_JOIN)
+                && tx->op < head->preserved_body->op_count)
+                tx->ops[head->op_base + tx->op].delta_mode =
+                    head->preserved_body->ops[tx->op].delta_mode;
+
 #ifdef WL_SESSION_TEST_HOOKS
             if (wl_columnar_session_test_observed_transaction_checkpoint)
                 wl_columnar_session_test_observed_transaction_checkpoint(
@@ -21930,10 +21956,15 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
         /* Raw incremental consolidation retires timestamps when its final
          * appended suffix contains duplicates only. An empty body skips
          * append and leaves the head's previous stamp lane intact. */
+        wl_columnar_session_observed_head_t *head = &tx->heads[i];
+        if ((tx->linear_int64_map || tx->scalar_round) && head->body_emitted
+            && head->next_frontier) head->serial_stamped =
+                head->next_frontier->nrows > 0;
         if ((tx->linear_int64_map || tx->scalar_round) && !tx->round_changed &&
-            !tx->heads[i].body_emitted && (!tx->recursive_snapshot_insert ||
-            (!tx->heads[i].snapshot_insert_emitted &&
-            tx->entries[slot].public_relation->timestamps))) {
+            (tx->recursive_snapshot_insert ? !head->snapshot_insert_emitted &&
+            tx->entries[slot].public_relation->timestamps :
+            head->serial_stamped)) {
+
 #ifdef WL_SESSION_TEST_HOOKS
             if (wl_columnar_session_test_candidate_stamp)
                 wl_columnar_session_test_candidate_stamp(r, true, 0);
@@ -29725,8 +29756,9 @@ wl_columnar_session_consume_peer_delta(wl_col_session_t *sess,
 {
     wl_columnar_session_observed_transaction_t *tx = step->transaction;
     if (!original->named_peer || original->detached_peer || tx->committed
-        || !tx->round_active || !tx->generation ||
-        tx->phase != WL_SESSION_OBSERVED_EVALUATE
+        || !tx->generation || (!step->snapshot && original->named_head >=
+        (tx->round_active ? tx->round_end : tx->head))
+        || tx->phase != WL_SESSION_OBSERVED_EVALUATE
         || step->primary_result <= 0 || tx->child_result != step->primary_result
         || tx->closed_generation != tx->generation || !original->relation
         || sess->rels != tx->old_registry

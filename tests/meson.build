@@ -8292,6 +8292,8 @@ recursive_scalar_carriers_exe = executable('test_evaluation_recursive_scalar_car
   c_args: ['-DWL_SESSION_TEST_HOOKS=1'],
   dependencies: [nanoarrow_dep, threads_dep, xxhash_dep, mbedtls_dep, math_dep],
   link_with: [testlib_prod])
+test('evaluation_recursive_scalar_named_heads', recursive_scalar_carriers_exe,
+  args: ['named-heads'], suite: ['unit','tsan'], timeout: 120)
 test('evaluation_recursive_scalar_carriers', recursive_scalar_carriers_exe, suite: ['unit', 'tsan'], timeout: 120)
 test('evaluation_recursive_filtered_scalar_carriers', recursive_scalar_carriers_exe,
   args: ['filters'], suite: ['unit', 'tsan'], timeout: 120)

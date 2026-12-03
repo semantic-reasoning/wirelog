@@ -26,7 +26,7 @@ typedef struct {
     event_t events[32];
     uint32_t calls;
     int64_t arguments[256];
-    uint64_t snapshot[5][2][32];
+    uint64_t snapshot[6][2][32];
     unsigned snapshots;
 } result_t;
 
@@ -104,7 +104,8 @@ snapshot_row(const char *name, const int64_t *row, uint32_t width, void *opaque)
 {
     result_t *r = opaque;
     unsigned relation = !strcmp(name, "a") ? 0 : !strcmp(name, "b") ? 1 :
-        !strcmp(name, "input") ? 2 : !strcmp(name, "edge") ? 3 : 4;
+        !strcmp(name, "input") ? 2 : !strcmp(name, "edge") ? 3 : !strcmp(name,
+            "c") ? 5 : 4;
     CHECK(relation != 4 || !strcmp(name, "extra"));
     CHECK(width > 0 && width <= 2 && row && row[0] >= 0 && row[0] < 32);
     CHECK(width == 1 || (row[1] >= 0 && row[1] < 64));
@@ -461,8 +462,175 @@ invalid_fusion_rotation(void)
     wirelog_program_free(program);
 }
 
+/* Raw serial AUTO can consume a registered first-round peer delta after a
+ * previous head has populated the full relation in the same sub-pass. */
+static void
+named_head(unsigned heads, unsigned width, unsigned target, unsigned kind,
+    unsigned mode, unsigned history, bool failure)
+{
+    const char *vars = width == 2 ? "x,y" : "x",
+        *cols = width == 2 ? "x:int64,y:int64" : "x:int64";
+    const char *peer = heads == 1 ? "a" : heads == 2 ? "b" : "c";
+    char declarations[160] = "", source[560];
+    for (unsigned i = 0; i < heads; ++i) {
+        size_t used = strlen(declarations);
+        snprintf(declarations+used, sizeof(declarations)-used, ".decl %c(%s)\n",
+            'a'+i, cols);
+    }
+    int used = snprintf(source, sizeof(source),
+            ".decl input(%s)\n%sinput(%s). input(%s).\n"
+            "a(%s):-input(%s).\na(%s):-%s(%s)%s.\n", cols, declarations,
+            width == 2 ? "1,8" : "1", width == 2 ? "2,9" : "2",
+            width == 2 ? "x+0,y" : "x+0", vars, vars, peer, vars,
+            heads == 1 ? ",@call(\"test.named\",x)" : "");
+    if (heads > 1)
+        used += snprintf(source+used, sizeof(source)-used,
+                "b(%s):-a(%s),@call(\"test.named\",x).\n", vars, vars);
+    if (heads == 3)
+        snprintf(source+used, sizeof(source)-used, "c(%s):-b(%s).", vars, vars);
+    bool strata = heads == 4;
+    if (strata) {
+        heads = 2;
+        snprintf(source, sizeof(source),
+            ".decl input(x:int64)\n.decl a(x:int64)\n.decl b(x:int64)\n"
+            "input(1). input(2).\na(x+0):-input(x). a(x):-a(x),@call(\"test.named\",x).\n"
+            "b(x+0):-a(x). b(x):-b(x),@call(\"test.named\",x).");
+    }
+    callback_t callback = {0}; wirelog_error_t error;
+    wirelog_program_t *program = wirelog_parse_string(source, &error);
+    wirelog_extension_registry_t *registry =
+        wirelog_extension_registry_create();
+    uint32_t arg = WIRELOG_EXTENSION_VALUE_INT64;
+    wirelog_extension_descriptor_t desc = {
+        .abi_version = WIRELOG_EXTENSION_ABI_VERSION, .size = sizeof(desc),
+        .name = "test.named", .arity = 1, .argument_types = &arg,
+        .result_type = WIRELOG_EXTENSION_VALUE_BOOL, .invoke = predicate,
+        .destroy = destroyed, .user_data = &callback
+    };
+    CHECK(program && registry && !wirelog_extension_register(registry, &desc));
+    wirelog_extension_snapshot_t *extensions =
+        wirelog_extension_snapshot_acquire(registry);
+    wl_plan_t *plan = NULL; wl_evaluation_control_t *control = NULL;
+    CHECK(extensions && !wl_plan_from_program_with_snapshot(program, extensions,
+        &plan)
+        && !wl_evaluation_control_create(0, &control));
+    wl_columnar_memory_resolution_t resolution = {
+        .budget_bytes = WL_COLUMNAR_MEMORY_MIN_BUDGET,
+        .usable_bytes = WL_COLUMNAR_MEMORY_MIN_BUDGET,
+        .mode = WL_COLUMNAR_MEMORY_MODE_ENFORCING
+    };
+    wl_columnar_memory_governor_ref_t *governor =
+        wl_columnar_memory_governor_ref_create(&resolution);
+    CHECK(governor);
+    result_t runs[2] = {0}; bool retained[2] = {false};
+    for (unsigned side = 0; side < 2; side++) {
+        result_t *r = runs+side; callback.running = r;
+        wl_session_options_t options; wl_session_options_init(&options);
+        if (side) {
+            options.evaluation_control = control;
+            options.memory_governor = governor;
+        }
+        CHECK(!wl_session_create_with_snapshot_options(wl_backend_columnar(),
+            plan, 1,
+            extensions, &options,
+            &r->session) && !wl_session_load_facts(r->session, program));
+        if (mode == 2) wl_session_set_delta_cb(r->session, observe, r);
+        if (history) {
+            CHECK(!(mode ? snapshot_evaluate(r) : evaluate(r->session)));
+            r->calls = r->count = r->snapshots = 0;
+            memset(r->snapshot, 0, sizeof(r->snapshot));
+            const int64_t next[2] = {4, 10}, first[2] = {1, 8};
+            CHECK(!(history == 1 ? wl_session_insert(r->session, "input", next,
+                1, width)
+                : wl_session_remove(r->session, "input", first, 1, width)));
+        }
+        wl_col_session_t *col = (wl_col_session_t *)r->session;
+        char delta_name[] = "$d$a"; delta_name[3] += target;
+        col_rel_t *delta = col_rel_new_like(delta_name,
+                session_find_rel(col, "input"));
+        int64_t value[2] = {kind == 1 ? 2 : 3, kind == 1 ? 9 : 11};
+        bool denied = false;
+        CHECK(delta && (!kind || !col_rel_append_rows_atomic(delta, value, 1,
+            width, &denied))
+            && !session_add_rel(col, delta));
+        if (strata) {
+            col_rel_t *later = col_rel_new_like("$d$b",
+                    session_find_rel(col, "input"));
+            CHECK(later && !session_add_rel(col, later));
+        }
+        if (kind == 3) {
+            CHECK(width == 2);
+            wirelog_column_type_t wrong[2] = { WIRELOG_TYPE_INT64,
+                                               WIRELOG_TYPE_STRING };
+            wirelog_column_type_t *saved = delta->column_types;
+            delta->column_types = wrong;
+            if (side) CHECK((mode ? snapshot_evaluate(r) :
+                    evaluate(r->session)) == ENOTSUP &&
+                    !r->calls && !r->count && !r->snapshots &&
+                    session_find_rel(col, delta_name) == delta);
+            delta->column_types = saved;
+        }
+        if (failure) {
+            callback.fail = true;
+            CHECK((mode ? snapshot_evaluate(r) : evaluate(r->session)) ==
+                WL_COLUMNAR_EXPR_CALLBACK_FAILURE && !r->count &&
+                !r->snapshots);
+            CHECK(!!session_find_rel(col,
+                delta_name) == (mode == 2 && history == 1));
+            if (strata) CHECK(!!session_find_rel(col, "$d$b") == !mode);
+            callback.fail = false;
+        }
+        CHECK(!(mode ? snapshot_evaluate(r) : evaluate(r->session)));
+        if (strata) CHECK(!session_find_rel(col, "$d$b"));
+        retained[side] = session_find_rel(col, delta_name) == delta;
+        CHECK(retained[side] == (mode == 2 && history == 1 && !failure));
+    }
+    CHECK(runs[0].calls == runs[1].calls && !memcmp(runs[0].arguments,
+        runs[1].arguments,
+        runs[0].calls*sizeof(int64_t)));
+    CHECK(!runs[0].count && !runs[1].count &&
+        runs[0].snapshots == runs[1].snapshots
+        && !memcmp(runs[0].snapshot, runs[1].snapshot,
+        sizeof(runs[0].snapshot)));
+    for (unsigned i = 0; i < heads; i++) {
+        char name[] = "a"; name[0] += i;
+        compare_heads(runs, runs+1, name, true);
+    }
+    CHECK(col_session_get_iteration_count(runs[0].session) ==
+        col_session_get_iteration_count(runs[1].session));
+    for (unsigned side = 0; side < 2;
+        side++) CHECK(!wl_session_try_destroy(&runs[side].session));
+    wl_evaluation_control_release(control); wl_plan_free(plan);
+    wirelog_program_free(program);
+    CHECK(!wirelog_extension_unregister(registry, "test.named"));
+    wirelog_extension_snapshot_release(extensions);
+    CHECK(!wl_columnar_memory_reserved(wl_columnar_memory_governor_ref_get(
+            governor)) &&
+        wl_columnar_memory_governor_ref_is_sole(governor));
+    wl_columnar_memory_governor_ref_release(governor);
+    CHECK(!wirelog_extension_registry_destroy(registry) &&
+        callback.destroyed == 1);
+}
+
 int main(int argc, char **argv)
 {
+    if (argc == 2 && !strcmp(argv[1], "named-heads")) {
+        for (unsigned m = 0; m < 3; ++m)for (unsigned f = 0; f < 2; ++f)
+                for (unsigned k = 0; k < 3;
+                    ++k) named_head(2, 1, 0, k, m, 0, f);
+        for (unsigned m = 0; m < 3; ++m)for (unsigned h = 1; h <= 3; ++h)
+                for (unsigned i = 0; i < h;
+                    ++i) named_head(h, 2, i, 2, m, 0, false);
+        for (unsigned m = 0; m < 3; ++m)for (unsigned hist = 1; hist < 3;
+                ++hist)
+                for (unsigned f = 0; f < 2;
+                    ++f) named_head(2, 1, 0, 2, m, hist, f);
+        for (unsigned m = 0; m < 3; ++m) {
+            named_head(2, 2, 0, 3, m, 0, false);
+            named_head(4, 1, 0, 2, m, 0, true);
+        }
+        return 0;
+    }
     if (argc == 2 && !strcmp(argv[1], "snapshot")) {
         for (unsigned s = 0; s < 9; s++)for (unsigned c =
                 (s == 3 || s == 5) ? 2:1;
