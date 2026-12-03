@@ -4037,3 +4037,25 @@ Both reference and controlled sessions start empty, accept two inputs,
 evaluate and re-evaluate the typed head, and remove the first input.
 With the observer enabled, the tests check each signed row value. The FLOAT
 predicate also exercises an input that produces no output.
+
+## Computed feedback in two-head unary STRING recursion
+
+On ordinary STEP, a unary STRING FILTER or MAP can read either peer in the
+two-head pure-IDB projection SCC. In the first sub-pass, AUTO uses the
+linked full relation or an eligible registered named delta. In subsequent
+sub-passes each IDB occurrence reads that source's preceding frontier. Each
+head retains its previous rows while the current sub-pass derives new ones.
+
+`evaluation_recursive_string_two_head_feedback` compares both head orders,
+typed rows, signed deltas, and exact extension arguments against raw serial
+STEP. It exercises absent, empty, and proper-subset EDB deltas, deletion,
+no-op, cancellation, work exhaustion, and retry. With an input-first head
+the cold callback sees `0120123`. Reversing the head order produces `0123`.
+`evaluation_recursive_string_named_peer` covers absent, empty, in-set, and
+out-of-set named IDB deltas, their consumption after a child error or a
+successful evaluation, and the effects of a subsequent input insertion.
+The incoming named IDB cases use unstamped, self-owned unary STRING storage
+with no source leases or dependent caches. The error-side removal requires
+idle descriptor and storage gates after the transaction reader is released.
+Both input-only and peer-side predicates are covered, including a foreign
+named row read by an identity feedback arm.

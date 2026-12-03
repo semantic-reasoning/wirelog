@@ -754,6 +754,112 @@ scalar_domains(void)
     }
 }
 
+/* The second head reads the first head in the same sub-pass. A registered
+ * round-zero delta can change the callback trace even when final rows agree. */
+static void
+named_peer_delta(bool controlled, unsigned kind, bool failure,
+    bool input_filter)
+{
+    const char *declarations = ".decl input(x:string)\n.decl a(x:string)\n"
+        ".decl b(x:string)\ninput(\"1\"). input(\"2\").\n";
+    char source[320];
+    snprintf(source, sizeof(source), "%s%s", declarations,
+        input_filter ?
+        "a(x):-input(x),@call(\"test.peer\",x). a(x):-b(x). b(x):-a(x)."
+        : "a(x):-input(x). a(x):-b(x). b(x):-a(x),@call(\"test.peer\",x).");
+    context_t context = {.strings = true};
+    uint32_t type = WIRELOG_EXTENSION_VALUE_STRING;
+    wirelog_extension_descriptor_t desc = {
+        .abi_version = WIRELOG_EXTENSION_ABI_VERSION, .size = sizeof(desc),
+        .name = "test.peer", .arity = 1, .argument_types = &type,
+        .result_type = WIRELOG_EXTENSION_VALUE_BOOL, .invoke = predicate,
+        .destroy = destroy, .user_data = &context
+    };
+    wirelog_extension_registry_t *registry =
+        wirelog_extension_registry_create();
+    CHECK(registry && !wirelog_extension_register(registry, &desc));
+    wirelog_extension_snapshot_t *snapshot =
+        wirelog_extension_snapshot_acquire(registry);
+    wirelog_error_t error;
+    wirelog_program_t *program = wirelog_parse_string(source, &error);
+    wl_plan_t *plan = NULL;
+    CHECK(program && snapshot && !wl_plan_from_program_with_snapshot(program,
+        snapshot, &plan));
+    CHECK(plan->stratum_count == 1 && plan->strata[0].relation_count == 2
+        && !strcmp(plan->strata[0].relations[0].name, "a")
+        && !strcmp(plan->strata[0].relations[1].name, "b"));
+    wl_session_options_t options; wl_session_options_init(&options);
+    wl_evaluation_control_t *control = NULL;
+    if (controlled) CHECK(!wl_evaluation_control_create(0, &control));
+    options.evaluation_control = control;
+    CHECK(!wl_session_create_with_snapshot_options(wl_backend_columnar(), plan,
+        1, snapshot, &options, &context.session));
+    CHECK(!wl_session_load_facts(context.session, program));
+    CHECK(!wirelog_extension_unregister(registry, "test.peer"));
+    wirelog_extension_snapshot_release(snapshot);
+    wl_col_session_t *col = COL_SESSION(context.session);
+    int64_t values[] = {wl_intern_get(plan->intern, "1"),
+                        wl_intern_get(plan->intern, "2"),
+                        wl_intern_put(plan->intern, "3")};
+    CHECK(values[0] >= 0 && values[1] > values[0] && values[2] > values[1]);
+    if (kind) {
+        col_rel_t *delta = col_rel_new_like("$d$a",
+                session_find_rel(col, "input"));
+        bool denied = false;
+        CHECK(delta);
+        if (kind >= 2) CHECK(!col_rel_append_rows_atomic(delta,
+                &values[kind - 1], 1, 1, &denied));
+        CHECK(!session_add_rel(col, delta));
+    }
+    if (failure) {
+        const char *const failed[] = {"1", "1", "2", "3"};
+        context.fail = true;
+        CHECK(step(context.session) == WL_COLUMNAR_EXPR_CALLBACK_FAILURE
+            && !strcmp(context.seen,
+            input_filter ? "1" : failed[kind]) && !session_find_rel(col,
+            "$d$a"));
+        context.fail = false;
+    }
+    static const char *const cold[2][4] = {
+        {"1212", "1212", "212", "3123"},
+        {"11212", "11212", "21212", "31212"}
+    };
+    const char *cold_trace =
+        input_filter ? (failure ? "112" : "12") : cold[failure][kind];
+    CHECK(!step(context.session) && !strcmp(context.seen, cold_trace)
+        && !session_find_rel(col, "$d$a"));
+    for (unsigned h = 0; h < 2; h++) {
+        col_rel_t *out = session_find_rel(col,
+                plan->strata[0].relations[h].name);
+        CHECK(out && out->ncols == 1 && out->column_types
+            && out->column_types[0] == WIRELOG_TYPE_STRING
+            && out->nrows == (kind == 3 && !failure ? 3u : 2u));
+        for (uint32_t row = 0; row < out->nrows;
+            row++) CHECK(out->columns[0][row] == values[row]);
+    }
+    CHECK(!step(context.session) && !strcmp(context.seen, cold_trace));
+    /* A new input re-evaluates the program after the named IDB delta was
+    * consumed. Its former nonmember is absent from both new closures. */
+    int64_t next = wl_intern_put(plan->intern, "4");
+    unsigned before = context.calls;
+    CHECK(next > values[2] && !wl_session_insert(context.session, "input",
+        &next, 1, 1));
+    CHECK(!step(context.session) && !strcmp(context.seen + before,
+        input_filter ? "124" : "124124")
+        && !session_find_rel(col, "$d$a"));
+    for (unsigned h = 0; h < 2; h++) {
+        col_rel_t *out = session_find_rel(col,
+                plan->strata[0].relations[h].name);
+        CHECK(out && out->nrows == 3 && out->columns[0][0] == values[0]
+            && out->columns[0][1] == values[1] && out->columns[0][2] == next);
+    }
+    CHECK(!wl_session_try_destroy(&context.session));
+    if (control) wl_evaluation_control_release(control);
+    wl_plan_free(plan); wirelog_program_free(program);
+    CHECK(context.destroyed == 1 &&
+        !wirelog_extension_registry_destroy(registry));
+}
+
 int main(int argc, char **argv)
 {
     if (argc == 2 && !strcmp(argv[1], "scalar-domains")) {
@@ -772,6 +878,14 @@ int main(int argc, char **argv)
                 for (unsigned o = 0; o < 2; o++)
                     for (unsigned r = 0; r < 2; r++)
                         map_history(kind, c, o, r);
+        return 0;
+    }
+    if (argc == 2 && !strcmp(argv[1], "named-peer")) {
+        for (unsigned c = 0; c < 2; c++)
+            for (unsigned kind = 0; kind < 4; kind++)
+                for (unsigned failure = 0; failure < 2; failure++)
+                    for (unsigned edb = 0; edb < 2; edb++)
+                        named_peer_delta(c != 0, kind, failure != 0, edb != 0);
         return 0;
     }
     if (argc == 2 && (!strcmp(argv[1], "feedback") || !strcmp(argv[1],

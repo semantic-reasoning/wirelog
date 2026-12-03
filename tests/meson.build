@@ -8275,6 +8275,8 @@ test('evaluation_recursive_filter_seed', recursive_filter_seed_exe,
   suite: ['unit', 'tsan'], timeout: 120)
 test('evaluation_recursive_string_dual_arm', recursive_filter_seed_exe,
   args: ['dual'], suite: ['unit', 'tsan'], timeout: 120)
+test('evaluation_recursive_string_named_peer', recursive_filter_seed_exe,
+  args: ['named-peer'], suite: ['unit', 'tsan'], timeout: 120)
 test('evaluation_recursive_string_feedback_callback', recursive_filter_seed_exe,
   args: ['feedback'], suite: ['unit', 'tsan'], timeout: 120)
 test('evaluation_join_forward_refusals', test_evaluation_expression_extensions_exe,
@@ -8436,6 +8438,8 @@ test('evaluation_recursive_string_filter', evaluation_recursive_string_exe,
   args: ['filter'], suite: ['unit', 'tsan'], timeout: 120)
 test('evaluation_recursive_string_feedback_map', evaluation_recursive_string_exe,
   args: ['feedback-map'], suite: ['unit', 'tsan'], timeout: 120)
+test('evaluation_recursive_string_two_head_feedback', evaluation_recursive_string_exe,
+  args: ['two-head-feedback'], suite: ['unit', 'tsan'], timeout: 120)
 test('evaluation_recursive_string_two_head_expression', evaluation_recursive_string_exe,
   args: ['two-head-expression'], suite: ['unit', 'tsan'], timeout: 120)
 test('evaluation_recursive_string_nested_map', evaluation_recursive_string_exe,

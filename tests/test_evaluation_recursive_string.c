@@ -932,6 +932,130 @@ run_two_head_expression(void)
     fixture_close(&f);
 }
 
+typedef struct {
+    char rows[32];
+    unsigned count;
+} peer_history_t;
+
+static int
+peer_predicate(const wirelog_extension_value_t *args, uint32_t count,
+    wirelog_extension_value_t *result, void *opaque)
+{
+    peer_history_t *history = opaque;
+    CHECK(count == 1 && args[0].type == WIRELOG_EXTENSION_VALUE_STRING
+        && args[0].as.string_value.length == 1
+        && history->count + 1 < sizeof(history->rows));
+    char x = args[0].as.string_value.data[0];
+    history->rows[history->count++] = x;
+    history->rows[history->count] = '\0';
+    result->type = WIRELOG_EXTENSION_VALUE_BOOL;
+    result->size = 1;
+    result->as.bool_value = x != '0';
+    return 0;
+}
+
+static void
+check_peer_rows(fixture_t *f, const char *name, const char *values)
+{
+    col_rel_t *result = session_find_rel(COL_SESSION(f->session), name);
+    col_rel_t *raw = session_find_rel(COL_SESSION(f->reference), name);
+    CHECK(result && raw && result->ncols == 1 && raw->ncols == 1
+        && result->schema_ok && raw->schema_ok && result->column_types
+        && raw->column_types && result->column_types[0] == WIRELOG_TYPE_STRING
+        && raw->column_types[0] == WIRELOG_TYPE_STRING
+        && result->nrows == strlen(values) && raw->nrows == result->nrows);
+    for (uint32_t i = 0; i < result->nrows; i++) {
+        char value[2] = {values[i], '\0'};
+        int64_t id = wl_intern_get(f->plan->intern, value);
+        CHECK(id >= 0 && result->columns[0][i] == id &&
+            raw->columns[0][i] == id);
+    }
+}
+
+static void
+peer_step(fixture_t *f, peer_history_t *history, const char *occurrences,
+    const char *a, const char *b)
+{
+    *history = (peer_history_t){0};
+    CHECK(!wl_session_step(f->reference) && !strcmp(history->rows,
+        occurrences));
+    *history = (peer_history_t){0};
+    CHECK(!step(f) && !strcmp(history->rows, occurrences));
+    check_peer_rows(f, "a", a);
+    check_peer_rows(f, "b", b);
+    CHECK(f->expected.count == f->actual.count);
+    qsort(f->expected.events, f->expected.count, sizeof(event_t), event_order);
+    qsort(f->actual.events, f->actual.count, sizeof(event_t), event_order);
+    CHECK(!memcmp(f->expected.events, f->actual.events,
+        f->actual.count * sizeof(event_t)));
+    f->actual.count = f->expected.count = 0;
+}
+
+static void
+run_peer_feedback(bool input_first, bool observed, unsigned delta_mode)
+{
+    const char *forward = "a(x):-input(x). a(x):-b(x), x!=\"missing\".\n"
+        "b(str_replace(x,\"2\",\"3\")):-a(x),@call(\"test.peer\",x).\n";
+    const char *backward =
+        "a(str_replace(x,\"2\",\"3\")):-b(x),@call(\"test.peer\",x).\n"
+        "b(x):-input(x). b(x):-a(x).\n";
+    char program[500];
+    snprintf(program, sizeof(program),
+        ".decl input(x:string)\n.decl a(x:string)\n.decl b(x:string)\n"
+        "input(\"0\"). input(\"1\"). input(\"2\").\n%s",
+        input_first ? forward : backward);
+    peer_history_t history = {0};
+    uint32_t type = WIRELOG_EXTENSION_VALUE_STRING;
+    wirelog_extension_descriptor_t descriptor = {
+        .abi_version = WIRELOG_EXTENSION_ABI_VERSION,
+        .size = sizeof(descriptor),
+        .name = "test.peer", .arity = 1, .argument_types = &type,
+        .result_type = WIRELOG_EXTENSION_VALUE_BOOL,
+        .invoke = peer_predicate, .user_data = &history
+    };
+    wirelog_extension_registry_t *registry =
+        wirelog_extension_registry_create();
+    CHECK(registry && !wirelog_extension_register(registry, &descriptor));
+    wirelog_extension_snapshot_t *snapshot =
+        wirelog_extension_snapshot_acquire(registry);
+    fixture_t f;
+    fixture_init_with_snapshot(&f, program, 2, observed, 1, snapshot);
+    CHECK(!wirelog_extension_unregister(registry, "test.peer"));
+    wirelog_extension_snapshot_release(snapshot);
+    int64_t two = wl_intern_get(f.plan->intern, "2");
+    CHECK(two >= 0);
+    if (delta_mode) {
+        wl_session_t *sessions[] = {f.reference, f.session};
+        for (unsigned i = 0; i < 2; i++) {
+            wl_col_session_t *s = COL_SESSION(sessions[i]);
+            col_rel_t *d = col_rel_new_like("$d$input",
+                    session_find_rel(s, "input"));
+            CHECK(d);
+            bool denied = false;
+            if (delta_mode == 2)
+                CHECK(!col_rel_append_rows_atomic(d, &two, 1, 1, &denied));
+            CHECK(!session_add_rel(s, d));
+        }
+    }
+    const char *base = delta_mode == 2 ? "23" : "0123";
+    const char *peer = delta_mode == 2 ? "3" : "13";
+    const char *cold = delta_mode == 2 ? (input_first ? "223" : "23")
+        : (input_first ? "0120123" : "0123");
+    peer_step(&f, &history, cold, input_first ? base : peer,
+        input_first ? peer : base);
+    peer_step(&f, &history, "", input_first ? base : peer,
+        input_first ? peer : base);
+    if (delta_mode != 2) {
+        CHECK(!wl_session_remove(f.reference, "input", &two, 1, 1)
+            && !wl_session_remove(f.session, "input", &two, 1, 1));
+        stop_linked_head(&f, delta_mode);
+        peer_step(&f, &history, input_first ? "0101" : "01",
+            input_first ? "01" : "1", input_first ? "1" : "01");
+    }
+    fixture_close(&f);
+    CHECK(!wirelog_extension_registry_destroy(registry));
+}
+
 static unsigned refused_children;
 static void
 refusal_checkpoint(wl_evaluation_control_t *control, unsigned phase,
@@ -981,7 +1105,7 @@ run_refusals(void)
         "input(\"z\",1).\nout(x,y):-input(x,y).\nout(x,y):-out(x,y).\n",
         ".decl input(x:string)\ninput(\"z\").\nout(x):-input(x).\nout(x):-out(x).\n",
         ".decl input(x:string)\n.decl a(x:string)\n.decl b(x:string)\n"
-        "input(\"z\").\na(x):-input(x).\na(trim(x)):-b(x).\nb(x):-a(x).\n",
+        ".decl c(x:string)\ninput(\"z\").\na(x):-input(x).\na(trim(x)):-b(x).\nb(x):-c(x).\nc(x):-a(x).\n",
         ".decl input(x:string,y:string)\n.decl out(x:string)\ninput(\"z\",\"a\").\n"
         "out(x):-input(x,y).\nout(y):-out(x),input(x,y).\n",
         ".decl input(x:string)\n.decl out(x:string)\ninput(\"z\").\nout(\"seed\").\n"
@@ -989,15 +1113,6 @@ run_refusals(void)
     };
     for (unsigned i = 0; i < sizeof(rejected) / sizeof(rejected[0]); i++) {
         fixture_t f; fixture_init_text(&f, rejected[i], 1, false, 1);
-        assert_refused(&f, false); fixture_close(&f);
-    }
-    static const char *const refused_filters[] = {
-        ".decl input(x:string)\n.decl a(x:string)\n.decl b(x:string)\ninput(\"z\").\n"
-        "a(x):-input(x).\na(x):-b(x), x != \"a\".\nb(x):-a(x).\n"
-    };
-    for (unsigned i = 0;
-        i < sizeof(refused_filters) / sizeof(refused_filters[0]); i++) {
-        fixture_t f; fixture_init_text(&f, refused_filters[i], 1, false, 1);
         assert_refused(&f, false); fixture_close(&f);
     }
     {
@@ -4160,6 +4275,13 @@ main(int argc, char **argv)
     }
     if (argc == 2 && !strcmp(argv[1], "filter")) {
         run_filter(); run_uuid_filter(); return 0;
+    }
+    if (argc == 2 && !strcmp(argv[1], "two-head-feedback")) {
+        for (unsigned order = 0; order < 2; order++)
+            for (unsigned observer = 0; observer < 2; observer++)
+                for (unsigned delta = 0; delta < 3; delta++)
+                    run_peer_feedback(order != 0, observer != 0, delta);
+        return 0;
     }
     if (argc == 2 && !strcmp(argv[1], "two-head-expression")) {
         run_two_head_expression(); return 0;
