@@ -22027,7 +22027,8 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
                 !sess->pending_full_input_eval
                 && !sess->last_removed_relation && tx->snapshot_input;
             tx->originals_started = true;
-            if (tx->nonrecursive_slice_scalar && step->snapshot &&
+            if (!tx->seed_selected && tx->nonrecursive_slice_scalar &&
+                step->snapshot &&
                 sess->has_evaluated &&
                 !sess->pending_full_input_eval &&
                 !sess->last_removed_relation && tx->snapshot_input){
@@ -23257,8 +23258,7 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
         return 0;
     case WL_SESSION_OBSERVED_BASELINE:
         if (!sess->delta_cb ||
-            ((tx->linear_int64_map || tx->recursive_scalar_maps ||
-            tx->nonrecursive_slice_scalar) &&
+            ((tx->linear_int64_map || tx->recursive_scalar_maps) &&
             step->snapshot)) {
             tx->index = 0; tx->phase = WL_SESSION_OBSERVED_REGISTRY;
             return 0;
@@ -23281,10 +23281,14 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
         tx->index = 0; tx->phase = WL_SESSION_OBSERVED_EVENTS; return 0;
     case WL_SESSION_OBSERVED_EVENTS:
         if (tx->index < tx->head_count) {
+            const wl_columnar_session_observed_head_t *head =
+                &tx->heads[tx->index];
+            col_rel_t *output = head->candidate;
+            if (tx->scope_slices && !col_affected_mask_contains(tx->scope_mask,
+                head->stratum))
+                output = tx->entries[plan->edb_count+tx->index].public_relation;
             tx->overrides[tx->index] = (wl_columnar_eval_delta_binding_t){
-                tx->heads[tx->index].plan.name,
-                tx->heads[tx->index].candidate,
-                tx->heads[tx->index].candidate->ncols
+                head->plan.name, output, output->ncols
             };
             tx->index++; return 0;
         }

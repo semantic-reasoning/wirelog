@@ -826,6 +826,7 @@ nonrecursive_insert_slices(unsigned family, bool observed)
         if (observed)wl_session_set_delta_cb(runs[side].session, observe,
                 &runs[side]);
     }
+    bool previous[2][32] = {0};
     for (unsigned phase = 0; phase < 7; phase++) {
         for (unsigned side = 0; side < 2; side++) {
             result_t *r = &runs[side]; callback.running = r;
@@ -862,7 +863,29 @@ nonrecursive_insert_slices(unsigned family, bool observed)
                 callback.fail = false;
             }
             int rc = snapshot_evaluate(r);
-            CHECK(!rc && !r->count);
+            CHECK(!rc);
+            if (!side || !observed) CHECK(!r->count);
+        }
+        /* Raw SNAPSHOT only delivers its final image. Controlled SNAPSHOT
+         * also notifies the observer of the committed changes to each head. */
+        if (observed) {
+            int changes[2][32] = {0};
+            for (unsigned i = 0; i < runs[1].count; i++) {
+                const event_t *event = &runs[1].events[i];
+                CHECK(event->width == 1 && event->cells[0] >= 0 &&
+                    event->cells[0] < 32);
+                unsigned head = event->head == 'a' ? 0 : 1;
+                CHECK(!changes[head][event->cells[0]]);
+                changes[head][event->cells[0]] = event->sign;
+            }
+            for (unsigned head = 0; head < 2; head++) {
+                for (unsigned value = 0; value < 32; value++) {
+                    bool present = runs[0].snapshot[head][0][value] != 0;
+                    CHECK(changes[head][value] ==
+                        (int)present-previous[head][value]);
+                    previous[head][value] = present;
+                }
+            }
         }
         CHECK(runs[0].calls == runs[1].calls && !memcmp(runs[0].arguments,
             runs[1].arguments, runs[0].calls*sizeof(int64_t)));
