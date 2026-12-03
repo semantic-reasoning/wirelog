@@ -8269,6 +8269,8 @@ recursive_filter_seed_exe = executable('test_evaluation_recursive_filter_seed',
   link_with: [testlib_prod])
 test('evaluation_recursive_filter_seed', recursive_filter_seed_exe,
   suite: ['unit', 'tsan'], timeout: 120)
+test('evaluation_recursive_string_feedback_callback', recursive_filter_seed_exe,
+  args: ['feedback'], suite: ['unit', 'tsan'], timeout: 120)
 test('evaluation_join_forward_refusals', test_evaluation_expression_extensions_exe,
      args: ['join-forward'], suite: ['unit', 'tsan'], timeout: 120)
 
@@ -8426,6 +8428,8 @@ test('evaluation_recursive_string_trim_recovery', evaluation_recursive_string_ex
   args: ['trim-recovery'], suite: ['unit', 'tsan'], timeout: 120)
 test('evaluation_recursive_string_filter', evaluation_recursive_string_exe,
   args: ['filter'], suite: ['unit', 'tsan'], timeout: 120)
+test('evaluation_recursive_string_feedback_map', evaluation_recursive_string_exe,
+  args: ['feedback-map'], suite: ['unit', 'tsan'], timeout: 120)
 test('evaluation_recursive_string_nested_map', evaluation_recursive_string_exe,
   args: ['nested-map'], suite: ['unit', 'tsan'], timeout: 120)
 test('evaluation_recursive_string_rows', evaluation_recursive_string_exe,
