@@ -8279,6 +8279,8 @@ test('evaluation_recursive_int64_unary_arms', recursive_filter_seed_exe,
   args: ['unary-arms'], suite: ['unit', 'tsan'], timeout: 120)
 test('evaluation_recursive_int64_snapshot', recursive_filter_seed_exe,
   args: ['snapshot'], suite: ['unit', 'tsan'], timeout: 120)
+test('evaluation_recursive_join_right_predicate', recursive_filter_seed_exe,
+  args: ['join-right'], suite: ['unit', 'tsan'], timeout: 120)
 test('evaluation_recursive_int64_scalar_domains', recursive_filter_seed_exe,
   args: ['scalar-domains'], suite: ['unit', 'tsan'], timeout: 120)
 

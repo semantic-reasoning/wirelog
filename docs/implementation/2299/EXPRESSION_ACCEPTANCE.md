@@ -4248,3 +4248,11 @@ two-column heads, mutual heads, multiple inputs, changed JOIN operands,
 and projections before and after the recursive stratum. The tests also check
 zero delta events, pre-invocation stops, and a downstream callback error
 followed by a full retry.
+
+A recursive JOIN with a computed MAP can retain its compiler-generated
+right-side selection. Its original and lowered predicates have the same
+length and their bytes are compared under the current attempt, after both
+sets of JOIN keys have been checked. The JOIN uses its usual predicate
+decoder and execution context. The regression exercises numeric and STRING
+literals, accepted and rejected edges, signed insertions/removals, and an
+independently altered predicate on either tape.
