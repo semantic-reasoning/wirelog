@@ -280,6 +280,11 @@ run(unsigned shape, unsigned computed, bool observed, bool snapshot,
             2 ? "@call(\"test.carrier\",z)" : computed ? "z+0" : "z";
         snprintf(source, sizeof(source), "%sa(x):-%s(x). a(%s):-%s.", schema,
             joined == 2?"a":"input", terminal, source_rule);
+        if (joined == 6)
+            snprintf(source, sizeof(source),
+                ".decl input(x:int64)\n.decl a(x:int64)\n.decl edge(x:int64,y:int64)\n"
+                "input(3). edge(3,5). edge(4,5). edge(5,7).\n"
+                "a(x):-input(x). a(%s):-a(x),edge(x,y),edge(y,z).", terminal);
         if (joined == 5)snprintf(source, sizeof(source),
                 ".decl input(x:int64)\n.decl a(x:int64)\n.decl edge(x:int64,s:string)\n"
                 ".decl link(s:string,z:int64)\ninput(3). edge(3,\"word\"). edge(4,\"word\"). "
@@ -397,7 +402,7 @@ run(unsigned shape, unsigned computed, bool observed, bool snapshot,
                     int64_t link[2] = {wl_intern_get(plan->intern, "word"), 11};
                     CHECK(!wl_session_insert(r->session, "link", link, 1, 2));
                 } else {
-                    int64_t right[2] = {3, 5+3};
+                    int64_t right[2] = {3, joined == 6 ? 3 : 8};
                     CHECK(!wl_session_insert(r->session, "edge", right, 1, 2));
                 }
             } else if (phase == 3 &&
@@ -894,7 +899,7 @@ int main(int argc, char **argv)
         return 0;
     }
     if (argc == 2 && !strcmp(argv[1], "joined-arms")) {
-        for (unsigned s = 301; s < 306; s++)
+        for (unsigned s = 301; s < 307; s++)
             for (unsigned c = 1; c < (s == 305?2:3); c++)
                 for (unsigned mode = 0; mode < 4;
                     mode++) run(s, c, mode%2, mode >= 2, false);
