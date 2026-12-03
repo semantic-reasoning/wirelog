@@ -3793,6 +3793,60 @@ wl_columnar_expr_recursive_filter_attempt_controlled(const uint8_t *bytes,
     return wl_columnar_expr_attempt_charge(control, id, 0);
 }
 
+/* One declared INT64 column. The descriptor check has no callbacks or
+ * storage side effects. Byte traversal and each decoded instruction pay
+ * Original before the next instruction is read. */
+int
+wl_columnar_expr_recursive_int64_attempt_controlled(
+    const wl_plan_expr_buffer_t *expr, bool seed, bool filter,
+    wl_evaluation_control_t *control, uint64_t id)
+{
+    if (!expr || !expr->data || !expr->size) return ENOTSUP;
+    uint32_t pos = 0, depth = 0;
+    bool string_top = false;
+    while (pos < expr->size) {
+        int rc = wl_columnar_expr_byte_region(control, id);
+        if (rc) return rc;
+        expr_instr_t in;
+        rc = wl_columnar_expr_scalar_decode(expr->data, expr->size, &pos,
+                &in, control, id);
+        if (rc) return rc;
+        rc = wl_columnar_expr_byte_region(control, id);
+        if (rc) return rc;
+        switch ((wl_plan_expr_tag_t)in.op) {
+        case WL_PLAN_EXPR_VAR:
+        case WL_PLAN_EXPR_CONST_INT:
+            if ((in.op == WL_PLAN_EXPR_VAR && in.iarg != 0) || string_top
+                || depth == WL_PLAN_EXPR_STACK_MAX) return ENOTSUP;
+            depth++; break;
+        case WL_PLAN_EXPR_STR_FN_TO_STRING:
+            if (!seed || !depth || string_top) return ENOTSUP;
+            string_top = true; break;
+        case WL_PLAN_EXPR_STR_FN_STRLEN:
+            if (!string_top) return ENOTSUP;
+            string_top = false; break;
+        case WL_PLAN_EXPR_EXTENSION_CALL:
+        case WL_PLAN_EXPR_EXTENSION_CALL_ABI:
+            if (!seed || filter || pos != expr->size || depth != 1
+                || string_top || in.iarg == UINT32_MAX
+                || ((uint64_t)in.larg >> 16) != 1) return ENOTSUP;
+            break;
+        case WL_PLAN_EXPR_CMP_EQ: case WL_PLAN_EXPR_CMP_NEQ:
+        case WL_PLAN_EXPR_CMP_LT: case WL_PLAN_EXPR_CMP_LTE:
+        case WL_PLAN_EXPR_CMP_GT: case WL_PLAN_EXPR_CMP_GTE:
+            if (!filter || pos != expr->size) return ENOTSUP;
+        /* fall through */
+        case WL_PLAN_EXPR_ARITH_ADD: case WL_PLAN_EXPR_ARITH_SUB:
+        case WL_PLAN_EXPR_ARITH_MUL: case WL_PLAN_EXPR_ARITH_DIV:
+        case WL_PLAN_EXPR_ARITH_MOD:
+            if (depth < 2 || string_top) return ENOTSUP;
+            depth--; break;
+        default: return ENOTSUP;
+        }
+    }
+    return depth == 1 && !string_top ? 0 : ENOTSUP;
+}
+
 /* Read-only route classification. Both decoder grammars remain authoritative;
  * no payload byte is searched as a tag and no instruction is evaluated.
  * ENTRY/FINAL224 and PRE/POST224 surround each existing paid child decoder.

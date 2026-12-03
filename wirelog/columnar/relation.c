@@ -89,7 +89,7 @@ wl_columnar_radix_admission_test_hook_t
 #define WL_RELATION_TIMESTAMP_TEST_THREAD_LOCAL _Thread_local
 #endif
 static WL_RELATION_TIMESTAMP_TEST_THREAD_LOCAL bool
-    wl_columnar_relation_fail_next_governed_timestamp_alloc;
+wl_columnar_relation_fail_next_governed_timestamp_alloc;
 #undef WL_RELATION_TIMESTAMP_TEST_THREAD_LOCAL
 
 void
@@ -179,7 +179,7 @@ wl_columnar_relation_test_rollback_cleanup_was_ordered(void)
 #define WL_RELATION_TEST_THREAD_LOCAL _Thread_local
 #endif
 static WL_RELATION_TEST_THREAD_LOCAL bool
-    wl_columnar_relation_fail_governed_copy_payload_alloc;
+wl_columnar_relation_fail_governed_copy_payload_alloc;
 #undef WL_RELATION_TEST_THREAD_LOCAL
 static bool wl_columnar_relation_fail_mutable_image_overflow;
 void (*wl_columnar_relation_test_after_governed_copy_admission)(
@@ -21374,6 +21374,120 @@ wl_columnar_relation_row_bytes_operator(unsigned char *to,
             return rc;
     }
     return 0;
+}
+
+/* The converged unary candidate is still exclusively owned by the session
+* transaction. Serial consolidation enables a zero-filled public timestamp
+* lane when it accepts rows. Its delta timestamps are separate storage. */
+int
+wl_columnar_relation_stamp_unary_candidate_attempt_controlled(col_rel_t *r,
+    wl_evaluation_control_t *control, uint64_t id)
+{
+    int rc = wl_evaluation_control_charge_attempt(control, id, 64);
+    if (rc) return rc;
+    if (!r || r->ncols != 1 || r->storage_owner != r || r->arena_owned
+        || r->pool_owned || r->col_shared ||
+        col_rel_storage_alias_borrow_count(r)
+        || r->nrows > r->capacity ||
+        r->ledger_ts_bytes
+        || !col_rel_timestamp_shape_valid(r) || r->timestamps)
+        return EINVAL;
+    if (!r->nrows) return 0;
+    uint64_t bytes = (uint64_t)r->capacity * sizeof(*r->timestamps);
+    if (bytes > SIZE_MAX || bytes > UINT64_MAX - r->retained_reserved_bytes)
+        return EOVERFLOW;
+
+    bool growth = false;
+    wl_columnar_memory_governor_growth_commit_prepared_t prepared = { 0 };
+    wl_columnar_mem_ledger_publication_transfer_prepared_t ledger = { 0 };
+    col_delta_timestamp_t *stamps = NULL;
+    if (r->memory_governor) {
+        wl_columnar_memory_admission_status_t status;
+        rc = wl_columnar_memory_governor_begin_growth_attempt_controlled(
+            &r->retained_reservation, bytes, &status, control, id);
+        if (rc) return rc;
+        rc = wl_columnar_relation_row_admission(r, status);
+        if (rc) return rc;
+        growth = true;
+    }
+    rc = wl_evaluation_control_charge_attempt(control, id, 32);
+    if (rc) goto fail;
+#ifdef WL_SESSION_TEST_HOOKS
+    bool fail_alloc = r->memory_governor &&
+        wl_columnar_relation_fail_next_governed_timestamp_alloc;
+    if (fail_alloc) wl_columnar_relation_fail_next_governed_timestamp_alloc =
+            false;
+    if (!fail_alloc)
+#endif
+    stamps = wl_columnar_relation_row_malloc((size_t)bytes);
+    if (!stamps) {
+        rc = ENOMEM;
+        goto fail;
+    }
+    /* The row copier admits and checks the saved attempt after each eight bytes. */
+    rc = wl_columnar_relation_row_bytes_operator((unsigned char *)stamps, NULL,
+            (size_t)bytes, control, id);
+    if (rc) goto fail;
+    if (growth) {
+        bool ready;
+        rc =
+            wl_columnar_memory_governor_growth_commit_prepare_attempt_controlled
+            (
+            &r->retained_reservation,
+            wl_columnar_memory_governor_ref_get(r->memory_governor), r,
+            &prepared, &ready, control, id);
+        if (!rc && !ready) rc = EINVAL;
+        if (rc) goto fail;
+    }
+    if (r->mem_ledger) {
+        wl_columnar_mem_ledger_publication_transfer_request_t request = {
+            .ledger = r->mem_ledger, .event = {
+                .subsystem = WL_MEM_SUBSYS_TIMESTAMP,
+                .kind = WL_COLUMNAR_MEM_LEDGER_PUBLICATION_ALLOC, .bytes = bytes
+            }
+        };
+        rc = wl_columnar_mem_ledger_publication_transfer_prepare_controlled(
+            &ledger, &request, 1, control, id);
+        if (rc) goto fail;
+    }
+    rc = wl_evaluation_control_charge_attempt(control, id, 64);
+    if (rc) goto fail;
+    if (r->mem_ledger) {
+        rc = wl_columnar_mem_ledger_publication_transfer_acquire_pair(&ledger);
+        if (rc) goto fail;
+    }
+    if (growth) {
+        if (wl_columnar_memory_governor_growth_commit_finish(&prepared))
+            abort();
+        r->retained_reserved_bytes += bytes;
+    }
+    r->timestamps = stamps;
+    r->timestamp_capacity = r->capacity;
+    wl_columnar_relation_touch_storage(r);
+    if (r->mem_ledger) {
+        wl_columnar_mem_ledger_publication_transfer_apply_prepared_nofail(
+            &ledger);
+        r->ledger_ts_bytes = bytes;
+        wl_columnar_mem_ledger_publication_transfer_release_prepared_nofail(
+            &ledger);
+        if (wl_columnar_mem_ledger_publication_transfer_ack(&ledger)) abort();
+    }
+    return 0;
+
+fail:
+    if (ledger.identity) {
+        if (wl_columnar_mem_ledger_publication_transfer_cancel(
+                &ledger)) abort();
+        if (wl_columnar_mem_ledger_publication_transfer_ack(&ledger)) abort();
+    }
+    if (prepared.phase == WL_COLUMNAR_MEMORY_GOVERNOR_GROWTH_COMMIT_READY
+        || prepared.phase == WL_COLUMNAR_MEMORY_GOVERNOR_GROWTH_COMMIT_CLAIMED)
+        if (wl_columnar_memory_governor_growth_commit_cancel(
+                &prepared)) abort();
+    free(stamps);
+    if (growth && !wl_columnar_memory_rollback_growth(&r->retained_reservation))
+        abort();
+    return rc;
 }
 
 static int

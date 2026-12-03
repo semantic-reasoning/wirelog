@@ -17,8 +17,14 @@
 typedef struct {
     wl_session_t *session;
     unsigned calls, destroyed, events;
-    bool fail, fail_base, strings;
+    bool fail, fail_base, strings, map, observed, stamp;
     char seen[128];
+    wl_columnar_memory_governor_ref_t *governor;
+    int changes[16];
+    wirelog_program_t *program;
+    wl_plan_t *plan;
+    wirelog_extension_registry_t *registry;
+    wl_evaluation_control_t *control;
 } context_t;
 
 static int
@@ -42,8 +48,14 @@ record_predicate(const wirelog_extension_value_t *args, uint32_t count,
     }
     context->calls++;
     if (input ? context->fail_base : context->fail) return -1;
-    result->type = WIRELOG_EXTENSION_VALUE_BOOL;
-    result->size = 1; result->as.bool_value = 1;
+    if (context->map) {
+        result->type = WIRELOG_EXTENSION_VALUE_INT64;
+        result->size = sizeof(int64_t);
+        result->as.int64_value = args[0].as.int64_value;
+    } else {
+        result->type = WIRELOG_EXTENSION_VALUE_BOOL;
+        result->size = 1; result->as.bool_value = 1;
+    }
     return 0;
 }
 
@@ -71,8 +83,10 @@ static void
 event(const char *name, const int64_t *row, uint32_t width, int diff,
     void *opaque)
 {
-    CHECK(strcmp(name, "out") == 0 && width == 1 && row && diff == 1);
-    ((context_t *)opaque)->events++;
+    context_t *context = opaque;
+    CHECK(strcmp(name, "out") == 0 && width == 1 && row
+        && row[0] >= 0 && row[0] < 16 && (diff == 1 || diff == -1));
+    context->changes[row[0]] += diff; context->events++;
 }
 
 static int
@@ -103,6 +117,82 @@ stop_scan(wl_evaluation_control_t *control, unsigned phase, uint32_t index,
     } else wl_evaluation_control_request_cancel(control);
 }
 
+extern void (*wl_columnar_expr_test_checkpoint)(wl_evaluation_control_t *,
+    unsigned, uint64_t, bool);
+static void
+stop_callback(wl_evaluation_control_t *control, unsigned phase, uint64_t index,
+    bool failed)
+{
+    if (phase != 512 || failed || visits++) return;
+    if (exhaust) CHECK(wl_evaluation_control_charge(control, UINT64_MAX) ==
+            WL_EVALUATION_CONTROL_WORK_LIMIT);
+    else wl_evaluation_control_request_cancel(control);
+}
+
+static void
+open_session(context_t *context, const char *source, bool controlled,
+    bool observed)
+{
+    context->observed = observed;
+    context->registry =
+        wirelog_extension_registry_create();
+    uint32_t type =
+        context->strings ? WIRELOG_EXTENSION_VALUE_STRING :
+        WIRELOG_EXTENSION_VALUE_INT64;
+    wirelog_extension_descriptor_t desc = {
+        .abi_version = WIRELOG_EXTENSION_ABI_VERSION, .size = sizeof(desc),
+        .name = "test.seed", .arity = 1, .argument_types = &type,
+        .result_type =
+            context->map ? WIRELOG_EXTENSION_VALUE_INT64 :
+            WIRELOG_EXTENSION_VALUE_BOOL, .invoke = predicate,
+        .destroy = destroy, .user_data = context
+    };
+    CHECK(context->registry && !wirelog_extension_register(context->registry,
+        &desc));
+    wirelog_extension_snapshot_t *snapshot =
+        wirelog_extension_snapshot_acquire(context->registry);
+    wirelog_error_t error;
+    context->program = wirelog_parse_string(source, &error);
+    CHECK(context->program && snapshot &&
+        !wl_plan_from_program_with_snapshot(context->program,
+        snapshot, &context->plan));
+    wl_session_options_t options; wl_session_options_init(&options);
+    if (controlled) CHECK(!wl_evaluation_control_create(0, &context->control));
+    if (controlled && context->map) {
+        wl_columnar_memory_resolution_t resolution = {
+            .budget_bytes = WL_COLUMNAR_MEMORY_MIN_BUDGET,
+            .usable_bytes = WL_COLUMNAR_MEMORY_MIN_BUDGET,
+            .mode = WL_COLUMNAR_MEMORY_MODE_ENFORCING
+        };
+        context->governor = wl_columnar_memory_governor_ref_create(&resolution);
+        CHECK(context->governor);
+        options.memory_governor = context->governor;
+    }
+    options.evaluation_control = context->control;
+    CHECK(!wl_session_create_with_snapshot_options(wl_backend_columnar(),
+        context->plan, 1, snapshot, &options, &context->session));
+    CHECK(!wl_session_load_facts(context->session, context->program));
+    CHECK(!wirelog_extension_unregister(context->registry, "test.seed"));
+    wirelog_extension_snapshot_release(snapshot);
+    if (observed) wl_session_set_delta_cb(context->session, event, context);
+}
+
+static void
+close_session(context_t *context)
+{
+    CHECK(!wl_session_try_destroy(&context->session));
+    if (context->control) wl_evaluation_control_release(context->control);
+    wl_plan_free(context->plan); wirelog_program_free(context->program);
+    if (context->governor) {
+        CHECK(!wl_columnar_memory_reserved(wl_columnar_memory_governor_ref_get(
+                context->governor))
+            && wl_columnar_memory_governor_ref_is_sole(context->governor));
+        wl_columnar_memory_governor_ref_release(context->governor);
+    }
+    CHECK(context->destroyed == 1 &&
+        !wirelog_extension_registry_destroy(context->registry));
+}
+
 static void
 history(bool controlled, bool observed, unsigned delta_mode, bool failure,
     bool reversed, bool strings)
@@ -117,34 +207,9 @@ history(bool controlled, bool observed, unsigned delta_mode, bool failure,
     snprintf(source, sizeof(source), "%s%s%s", facts,
         reversed ? feedback : seed, reversed ? seed : feedback);
     context_t context = {.fail = failure, .strings = strings};
-    wirelog_extension_registry_t *registry =
-        wirelog_extension_registry_create();
-    uint32_t type =
-        strings ? WIRELOG_EXTENSION_VALUE_STRING :
-        WIRELOG_EXTENSION_VALUE_INT64;
-    wirelog_extension_descriptor_t desc = {
-        .abi_version = WIRELOG_EXTENSION_ABI_VERSION, .size = sizeof(desc),
-        .name = "test.seed", .arity = 1, .argument_types = &type,
-        .result_type = WIRELOG_EXTENSION_VALUE_BOOL, .invoke = predicate,
-        .destroy = destroy, .user_data = &context
-    };
-    CHECK(registry && !wirelog_extension_register(registry, &desc));
-    wirelog_extension_snapshot_t *snapshot =
-        wirelog_extension_snapshot_acquire(registry);
-    wirelog_error_t error;
-    wirelog_program_t *program = wirelog_parse_string(source, &error);
-    wl_plan_t *plan = NULL;
-    CHECK(program && snapshot && !wl_plan_from_program_with_snapshot(program,
-        snapshot, &plan));
-    wl_session_options_t options; wl_session_options_init(&options);
-    wl_evaluation_control_t *control = NULL;
-    if (controlled) CHECK(!wl_evaluation_control_create(0, &control));
-    options.evaluation_control = control;
-    CHECK(!wl_session_create_with_snapshot_options(wl_backend_columnar(),
-        plan, 1, snapshot, &options, &context.session));
-    CHECK(!wl_session_load_facts(context.session, program));
-    CHECK(!wirelog_extension_unregister(registry, "test.seed"));
-    wirelog_extension_snapshot_release(snapshot);
+    open_session(&context, source, controlled, observed);
+    wl_evaluation_control_t *control = context.control;
+    wl_plan_t *plan = context.plan;
     wl_col_session_t *col = (wl_col_session_t *)context.session;
     int64_t first = strings ? wl_intern_get(plan->intern, "1") : 1;
     int64_t second = strings ? wl_intern_get(plan->intern, "2") : 2;
@@ -159,7 +224,6 @@ history(bool controlled, bool observed, unsigned delta_mode, bool failure,
         }
         CHECK(!session_add_rel(col, delta));
     }
-    if (observed) wl_session_set_delta_cb(context.session, event, &context);
     if (failure) {
         CHECK(step(context.session) == WL_COLUMNAR_EXPR_CALLBACK_FAILURE);
         CHECK(context.calls == 1 && !context.events && !context.destroyed);
@@ -200,11 +264,7 @@ history(bool controlled, bool observed, unsigned delta_mode, bool failure,
     CHECK(out && out->nrows == (delta_mode == 2 ? 1u : 3u)
         && out->columns[0][out->nrows-1] == (delta_mode == 2 ? first : next));
     CHECK(context.events == (observed && delta_mode != 2 ? 1u : 0u));
-    CHECK(!wl_session_try_destroy(&context.session));
-    if (control) wl_evaluation_control_release(control);
-    wl_plan_free(plan); wirelog_program_free(program);
-    CHECK(context.destroyed == 1 &&
-        !wirelog_extension_registry_destroy(registry));
+    close_session(&context);
 }
 
 static void
@@ -325,8 +385,203 @@ feedback_history(bool controlled, bool reversed, bool observed, bool partial,
         !wirelog_extension_registry_destroy(registry));
 }
 
+static void
+map_image(context_t *context, unsigned rows, unsigned expected_events)
+{
+    col_rel_t *out = session_find_rel((wl_col_session_t *)context->session,
+            "out");
+    unsigned count = 0;
+    CHECK(out && out->column_types && out->column_types[0] == WIRELOG_TYPE_INT64
+        && !!out->timestamps == (context->stamp && rows));
+    CHECK(out && out->ncols == 1 && out->schema_ok && !out->declared_ncols
+        && out->schema.n_children == 1
+        && strcmp(out->schema.children[0]->format, "l") == 0
+        && context->events == expected_events);
+    for (unsigned i = 0; i < 16; i++) {
+        bool present = (rows & (1u << i)) != 0;
+        CHECK(context->changes[i] == (context->observed && present));
+        if (present) {
+            const col_delta_timestamp_t *stamp =
+                out->timestamps ? out->timestamps + count : NULL;
+            if (stamp) CHECK(!stamp->iteration && !stamp->stratum &&
+                    !stamp->worker &&
+                    !stamp->_reserved && !stamp->multiplicity);
+            CHECK(count < out->nrows && out->columns[0][count] == i);
+            count++;
+        }
+    }
+    CHECK(count == out->nrows && out->sorted_nrows == count);
+    context->events = 0;
+}
+
+static void
+map_history(unsigned kind, bool controlled, bool observed, bool reversed)
+{
+    static const char *const seed[] = {
+        "out(strlen(to_string(x))+1):-input(x).",
+        "out(10/x):-input(x).", "out(@call(\"test.seed\",x)):-input(x)."
+    };
+    static const char *const feedback[] = {
+        "out(x+1):-out(x),x<5.", "out(x):-out(x).",
+        "out(x+1):-out(x),x<4."
+    };
+    int64_t input = kind == 0 ? 123 : kind == 1 ? 0 : kind == 3 ? 2 : 1;
+    unsigned program = kind == 3 ? 1 : kind;
+    char source[384];
+    snprintf(source, sizeof(source),
+        ".decl input(x:int64)\n.decl out(x:int64)\n"
+        "input(%d).\n%s\n%s\n", (int)input,
+        reversed ? feedback[program] : seed[program],
+        reversed ? seed[program] : feedback[program]);
+    context_t context = {.fail = kind == 2, .map = true, .stamp = kind != 3};
+    open_session(&context, source, controlled, observed);
+    if (kind == 1) {
+        CHECK(step(context.session) == ERANGE && !context.events);
+        CHECK(step(context.session) == ERANGE && !context.events);
+        close_session(&context);
+        return;
+    } else if (kind == 2) {
+        CHECK(step(context.session) == WL_COLUMNAR_EXPR_CALLBACK_FAILURE
+            && context.calls == 1 && !context.events);
+        context.fail = false;
+    }
+    CHECK(!step(context.session));
+    unsigned mask = kind == 0 ? 48u : kind == 3 ? 32u : 30u;
+    map_image(&context, mask,
+        observed ? (kind == 0 ? 2u : kind == 3 ? 1u : 4u) : 0);
+    CHECK(context.calls == (kind == 2 ? 2u : 0)
+        && col_session_get_iteration_count(context.session) ==
+        (kind == 2 ? 3u : kind == 3 ? 0 : 1u));
+    CHECK(!step(context.session));
+    map_image(&context, mask, 0);
+    if (kind == 2) {
+        CHECK(context.calls == 2);
+        int64_t nine = 9;
+        CHECK(!wl_session_insert(context.session, "input", &nine, 1, 1));
+        if (controlled) {
+            wl_col_session_t *col = (wl_col_session_t *)context.session;
+            col_rel_t *old = session_find_rel(col, "out");
+            col_relation_snapshot_t before = wl_columnar_relation_snapshot(old);
+            visits = 0; exhaust = reversed;
+            CHECK(!wl_evaluation_control_configure(context.control,
+                UINT64_C(1000000000)));
+            wl_columnar_expr_test_checkpoint = stop_callback;
+            int rc = step(context.session);
+            wl_columnar_expr_test_checkpoint = NULL;
+            CHECK(visits && rc == (exhaust ? WL_EVALUATION_CONTROL_WORK_LIMIT :
+                WL_EVALUATION_CONTROL_CANCELLED) && context.calls == 2
+                && session_find_rel(col, "out") == old
+                && wl_columnar_relation_snapshot_equal(before,
+                wl_columnar_relation_snapshot(old)));
+            map_image(&context, mask, 0);
+            CHECK(!wl_evaluation_control_reset(context.control)
+                && !wl_evaluation_control_configure(context.control, 0));
+        }
+        CHECK(!step(context.session) && context.calls == 4);
+        map_image(&context, mask | (1u << 9), observed);
+        CHECK(col_session_get_iteration_count(context.session) == 3);
+        CHECK(!wl_session_remove(context.session, "input", &input, 1, 1)
+            && !step(context.session) && context.calls == 5);
+        map_image(&context, 1u << 9, observed ? 4 : 0);
+        CHECK(!col_session_get_iteration_count(context.session));
+        CHECK(!wl_session_remove(context.session, "input", &nine, 1, 1)
+            && !step(context.session) && context.calls == 5);
+        map_image(&context, 0, observed);
+        for (unsigned i = 0; i < 16; i++) CHECK(!context.changes[i]);
+    }
+    close_session(&context);
+}
+
+static unsigned stamp_attempt;
+static col_rel_t *stamp_candidate;
+static wl_mem_ledger_t stamp_ledger;
+static bool attached_ledger;
+
+static void
+contend_stamp(col_rel_t *candidate, bool before, int rc)
+{
+    if (before) {
+        CHECK(!candidate->timestamps);
+        if (++stamp_attempt == 1) {
+            stamp_candidate = candidate;
+            attached_ledger = !candidate->mem_ledger;
+            if (attached_ledger) {
+                wl_mem_ledger_init(&stamp_ledger, 0);
+                candidate->mem_ledger = &stamp_ledger;
+                col_rel_ledger_reconcile(candidate, 0);
+            }
+            CHECK(!atomic_exchange_explicit(&candidate->mem_ledger->writer_gate,
+                1,
+                memory_order_acq_rel));
+        } else CHECK(stamp_attempt == 2 && stamp_candidate == candidate);
+    } else if (stamp_attempt == 1) {
+        CHECK(rc == EAGAIN && !candidate->timestamps);
+        CHECK(atomic_exchange_explicit(&candidate->mem_ledger->writer_gate, 0,
+            memory_order_acq_rel) == 1);
+        if (attached_ledger) {
+            col_rel_ledger_release(candidate);
+            candidate->mem_ledger = NULL;
+            CHECK(!atomic_load_explicit(&stamp_ledger.current_bytes,
+                memory_order_relaxed));
+        }
+    } else CHECK(!rc && candidate->timestamps);
+}
+
+static void
+map_stamp_contention(void)
+{
+    context_t context = {.map = true, .stamp = true};
+    open_session(&context, ".decl input(x:int64)\n.decl out(x:int64)\n"
+        "input(1).\nout(@call(\"test.seed\",x)):-input(x).\nout(x+1):-out(x),x<3.",
+        true, true);
+    wl_columnar_session_test_candidate_stamp = contend_stamp;
+    CHECK(!step(context.session));
+    wl_columnar_session_test_candidate_stamp = NULL;
+    CHECK(stamp_attempt == 2 && context.calls == 1);
+    map_image(&context, 14, 3);
+    CHECK(!step(context.session) && !context.events && context.calls == 1);
+    close_session(&context);
+}
+
+static void
+map_refusals(void)
+{
+    context_t effect = {.map = true};
+    open_session(&effect, ".decl input(x:int64)\n.decl out(x:int64)\n"
+        "input(1).\nout(x+1):-input(x).\nout(@call(\"test.seed\",x)):-out(x).",
+        true, true);
+    CHECK(step(effect.session) == ENOTSUP && !effect.events && !effect.calls);
+    close_session(&effect);
+    for (unsigned original = 0; original < 2; original++) {
+        context_t context = {.map = true};
+        open_session(&context, ".decl input(x:int64)\n.decl out(x:int64)\n"
+            "input(1).\nout(x+1):-input(x).\nout(x):-out(x).", true, true);
+        const wl_plan_stratum_t *stratum = context.plan->strata;
+        const wl_plan_op_t *ops = original ? stratum->relations[0].ops :
+            stratum->bodies[0].ops;
+        wl_plan_expr_buffer_t *expr = ops[1].map_exprs;
+        CHECK(expr && expr->size &&
+            expr->data[expr->size-1] == WL_PLAN_EXPR_ARITH_ADD);
+        expr->data[expr->size-1] = WL_PLAN_EXPR_ARITH_SUB;
+        CHECK(step(context.session) == ENOTSUP && !context.events &&
+            !context.calls);
+        expr->data[expr->size-1] = WL_PLAN_EXPR_ARITH_ADD;
+        close_session(&context);
+    }
+}
+
 int main(int argc, char **argv)
 {
+    if (argc == 2 && !strcmp(argv[1], "map")) {
+        map_stamp_contention();
+        map_refusals();
+        for (unsigned kind = 0; kind < 4; kind++)
+            for (unsigned c = 0; c < 2; c++)
+                for (unsigned o = 0; o < 2; o++)
+                    for (unsigned r = 0; r < 2; r++)
+                        map_history(kind, c, o, r);
+        return 0;
+    }
     if (argc == 2 && (!strcmp(argv[1], "feedback") || !strcmp(argv[1],
         "dual"))) {
         for (unsigned c = 0; c < 2; c++)

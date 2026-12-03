@@ -1383,6 +1383,7 @@ int wl_columnar_relation_test_commit_replacement_locked(col_rel_t *dst,
 #endif
 
 #ifdef WL_SESSION_TEST_HOOKS
+extern void (*wl_columnar_session_test_candidate_stamp)(col_rel_t *, bool, int);
 void wl_columnar_relation_test_fail_next_governed_timestamp_alloc(void);
 bool wl_columnar_relation_test_governed_timestamp_alloc_pending(void);
 typedef enum {
@@ -4789,6 +4790,9 @@ col_rel_enable_timestamps(col_rel_t *rel);
 * retain ENOMEM+pending (budget), EOVERFLOW, or EINVAL provenance. */
 int
 col_rel_enable_timestamps_locked(col_rel_t *rel);
+/* Caller exclusively owns this unpublished candidate and its storage. */
+int wl_columnar_relation_stamp_unary_candidate_attempt_controlled(col_rel_t *r,
+    wl_evaluation_control_t *control, uint64_t id);
 /* Promote arena-backed relation columns to private heap storage.  Admission
  * and copying are transactional; failure leaves the relation unchanged.
  * Caller owns the private/self-owned relation exclusively; this helper
@@ -6728,6 +6732,9 @@ int wl_columnar_expr_replace_size_attempt_controlled(size_t, size_t, size_t,
  * temporary governed allocation keeps its own ENOSPC/admission dispositions.
  * No raw expression fallback. Disposal is mandatory/noncancellable. */
 typedef struct wl_columnar_expr_attempt_scalar wl_columnar_expr_attempt_scalar_t;
+int wl_columnar_expr_recursive_int64_attempt_controlled(
+    const wl_plan_expr_buffer_t *, bool, bool, wl_evaluation_control_t *,
+    uint64_t);
 int wl_columnar_expr_compile_scalar_attempt_controlled(const uint8_t *,
     uint32_t,
     wl_columnar_memory_governor_ref_t *, wl_columnar_expr_attempt_scalar_t **,
@@ -8850,9 +8857,14 @@ typedef struct wl_columnar_eval_private_bindings {
     const wl_columnar_eval_private_dynamic_binding_t *dynamic_entries;
     uint64_t generation;
     const wl_plan_op_t *static_seed_variable;
+    const wl_plan_op_t *declared_int64_union;
 
 } wl_columnar_eval_private_bindings_t;
 
+bool wl_columnar_session_recursive_capture_union(wl_col_session_t *,
+    const wl_columnar_eval_private_bindings_t *, const wl_plan_op_t *, bool);
+bool wl_columnar_session_recursive_observer_head(const wl_col_session_t *,
+    const col_rel_t *);
 bool wl_columnar_session_observed_bindings_authorized(
     const wl_col_session_t *, const wl_columnar_eval_private_bindings_t *);
 bool wl_columnar_session_observed_bindings_cleanup_authorized(
