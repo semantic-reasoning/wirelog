@@ -19,6 +19,7 @@ typedef struct {
     unsigned calls, destroyed, events;
     bool fail, fail_base, strings, map, observed, stamp;
     char seen[128];
+    bool trace_ints;
     wl_columnar_memory_governor_ref_t *governor;
     int changes[16];
     wirelog_program_t *program;
@@ -45,6 +46,11 @@ record_predicate(const wirelog_extension_value_t *args, uint32_t count,
         CHECK(context->calls < sizeof(context->seen));
         context->seen[context->calls] = input ? (char)('A' + value -
             '1') : value;
+    }
+    if (context->trace_ints) {
+        CHECK(context->calls < sizeof(context->seen) - 1
+            && args[0].as.int64_value >= 0 && args[0].as.int64_value <= 9);
+        context->seen[context->calls] = (char)('0' + args[0].as.int64_value);
     }
     context->calls++;
     if (input ? context->fail_base : context->fail) return -1;
@@ -546,12 +552,6 @@ map_stamp_contention(void)
 static void
 map_refusals(void)
 {
-    context_t effect = {.map = true};
-    open_session(&effect, ".decl input(x:int64)\n.decl out(x:int64)\n"
-        "input(1).\nout(x+1):-input(x).\nout(@call(\"test.seed\",x)):-out(x).",
-        true, true);
-    CHECK(step(effect.session) == ENOTSUP && !effect.events && !effect.calls);
-    close_session(&effect);
     for (unsigned original = 0; original < 2; original++) {
         context_t context = {.map = true};
         open_session(&context, ".decl input(x:int64)\n.decl out(x:int64)\n"
@@ -860,8 +860,145 @@ named_peer_delta(bool controlled, unsigned kind, bool failure,
         !wirelog_extension_registry_destroy(registry));
 }
 
+static void
+compare_unary_arms(context_t *raw, context_t *controlled, const char *trace,
+    unsigned values, unsigned events)
+{
+    CHECK(!step(raw->session) && !step(controlled->session));
+    CHECK(!strcmp(raw->seen, trace) && !strcmp(controlled->seen, trace));
+    col_rel_t *out = session_find_rel(COL_SESSION(raw->session), "out");
+    CHECK(out);
+    raw->stamp = controlled->stamp = out->timestamps != NULL;
+    map_image(raw, values, events);
+    map_image(controlled, values, events);
+    CHECK(col_session_get_iteration_count(raw->session) ==
+        col_session_get_iteration_count(controlled->session));
+}
+
+static void
+unary_arm_history(bool filtered, bool reversed, bool partial)
+{
+    const char *seed = "out(x+1):-input(x),x>0,x<4.\n";
+    const char *peer = filtered
+        ? "out(@call(\"test.seed\",x)):-out(x),x<3.\n"
+        : "out(@call(\"test.seed\",x)):-out(x).\n";
+    char source[256];
+    snprintf(source, sizeof(source),
+        ".decl input(x:int64)\n.decl out(x:int64)\n"
+        "input(0). input(1). input(2).\n%s%s", reversed ? peer : seed,
+        reversed ? seed : peer);
+    context_t pair[2] = {{.map = true, .trace_ints = true},
+                         {.map = true, .trace_ints = true}};
+    for (unsigned c = 0; c < 2; c++) {
+        open_session(&pair[c], source, c != 0, true);
+        if (partial) {
+            wl_col_session_t *session = COL_SESSION(pair[c].session);
+            col_rel_t *delta = col_rel_new_like("$d$input",
+                    session_find_rel(session, "input"));
+            int64_t one = 1;
+            bool denied = false;
+            CHECK(delta && !col_rel_append_rows_atomic(delta, &one, 1, 1,
+                &denied) && !session_add_rel(session, delta));
+        }
+        pair[c].fail = true;
+        CHECK(step(pair[c].session) == WL_COLUMNAR_EXPR_CALLBACK_FAILURE
+            && !strcmp(pair[c].seen, "2") && !pair[c].events);
+        pair[c].fail = false;
+    }
+    compare_unary_arms(&pair[0], &pair[1], filtered || partial ? "22" : "223",
+        partial ? 4 : 12, partial ? 1 : 2);
+    compare_unary_arms(&pair[0], &pair[1], filtered || partial ? "22" : "223",
+        partial ? 4 : 12, 0);
+    int64_t three = 3, one = 1;
+    for (unsigned c = 0; c < 2;
+        c++) CHECK(!wl_session_insert(pair[c].session, "input", &three, 1, 1));
+    compare_unary_arms(&pair[0], &pair[1],
+        filtered || partial ? "222" : "223234", partial ? 4 : 28,
+        partial ? 0 : 1);
+    for (unsigned c = 0; c < 2;
+        c++) CHECK(!wl_session_remove(pair[c].session, "input", &one, 1, 1));
+    compare_unary_arms(&pair[0], &pair[1],
+        partial ? "2222" : filtered ? "222" : "22323434", partial ? 4 : 24,
+        partial ? 0 : 1);
+    for (unsigned c = 0; c < 2; c++)close_session(&pair[c]);
+}
+
+static void
+unary_filter_effects(bool feedback_filter)
+{
+    const char *edb = feedback_filter
+        ? "out(x):-input(x),@call(\"test.seed\",x).\n"
+        : "out(x):-input(x),@call(\"test.seed\",x),x!=3.\n";
+    const char *peer = feedback_filter
+        ? "out(x):-out(x),@call(\"test.seed\",x).\n" : "out(x):-out(x).\n";
+    char source[256];
+    snprintf(source, sizeof(source),
+        ".decl input(x:int64)\n.decl out(x:int64)\n"
+        "input(1). input(2).\n%s%s", edb, peer);
+    context_t pair[2] = {{.trace_ints = true}, {.trace_ints = true}};
+    for (unsigned c = 0; c < 2;
+        c++) open_session(&pair[c], source, c != 0, true);
+    compare_unary_arms(&pair[0], &pair[1], feedback_filter ? "1212" : "12", 6,
+        2);
+    compare_unary_arms(&pair[0], &pair[1], feedback_filter ? "1212" : "12", 6,
+        0);
+    for (unsigned c = 0; c < 2; c++)close_session(&pair[c]);
+}
+
+static void
+unary_round_stop(wl_evaluation_control_t *control, uint32_t round, bool changed)
+{
+    if (round == 3 && changed) {
+        visits++;
+        CHECK(wl_evaluation_control_charge(control,
+            UINT64_MAX) == WL_EVALUATION_CONTROL_WORK_LIMIT);
+    }
+}
+
+static void
+unary_unfiltered(void)
+{
+    context_t pair[2] = {{0}, {0}};
+    for (unsigned c = 0; c < 2;
+        c++) open_session(&pair[c], ".decl input(x:int64)\n.decl out(x:int64)\n"
+            "input(2).\nout(x):-input(x). out(12/x):-out(x).", c != 0, true);
+    compare_unary_arms(&pair[0], &pair[1], "", 68, 2);
+    for (unsigned c = 0; c < 2; c++)close_session(&pair[c]);
+
+    context_t loop = {0};
+    open_session(&loop, ".decl input(x:int64)\n.decl out(x:int64)\n"
+        "out(x):-input(x). out(x+1):-out(x).", true, true);
+    CHECK(!step(loop.session));
+    col_rel_t *old = session_find_rel(COL_SESSION(loop.session), "out");
+    CHECK(old && !old->nrows);
+    int64_t one = 1;
+    CHECK(!wl_session_insert(loop.session, "input", &one, 1, 1));
+    CHECK(!wl_evaluation_control_configure(loop.control, UINT64_C(1000000000)));
+    visits = 0;
+    wl_columnar_session_test_iteration_checkpoint = unary_round_stop;
+    CHECK(step(loop.session) == WL_EVALUATION_CONTROL_WORK_LIMIT);
+    wl_columnar_session_test_iteration_checkpoint = NULL;
+    CHECK(visits == 1 && !loop.events &&
+        old == session_find_rel(COL_SESSION(loop.session),
+        "out") && !old->nrows);
+    CHECK(!wl_evaluation_control_reset(loop.control) &&
+        !wl_evaluation_control_configure(loop.control, 0));
+    wl_columnar_eval_serial_test_iteration_limit = 1;
+    CHECK(step(loop.session) == EOVERFLOW && !loop.events);
+    wl_columnar_eval_serial_test_iteration_limit = 0;
+    close_session(&loop);
+}
+
 int main(int argc, char **argv)
 {
+    if (argc == 2 && !strcmp(argv[1], "unary-arms")) {
+        for (unsigned f = 0; f < 2;
+            f++) for (unsigned r = 0; r < 2; r++) for (unsigned partial = 0;
+                    partial < 2; partial++)
+                    unary_arm_history(f != 0, r != 0, partial != 0);
+        unary_filter_effects(false); unary_filter_effects(true);
+        unary_unfiltered(); return 0;
+    }
     if (argc == 2 && !strcmp(argv[1], "scalar-domains")) {
         for (unsigned mode = 0; mode < 3; mode++)
             for (unsigned controlled = 0; controlled < 2; controlled++)
