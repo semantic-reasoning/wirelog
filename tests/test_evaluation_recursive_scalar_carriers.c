@@ -751,6 +751,113 @@ nonrecursive_join_string_handles(bool filtered, bool observed)
 }
 
 static void
+nonrecursive_insert_slices(unsigned family, bool observed)
+{
+    unsigned shape = family >= 4 ? 1 : family;
+    const char *programs[] = {
+        "a(@call(\"test.carrier\",x)):-input(x),x>0.",
+        "a(@call(\"test.carrier\",y)):-input(x),edge(x,y).",
+        "a(@call(\"test.carrier\",y)):-edge(x,y),edge(x,y).",
+        "b(@call(\"test.carrier\",y)):-input(x),edge(x,y). a(@call(\"test.carrier\",z)):-b(z)."
+    };
+    char text[512];
+    snprintf(text, sizeof(text),
+        ".decl input(x:int64)\n.decl edge(x:int64,y:int64)\n"
+        ".decl extra(x:int64)\n.decl a(x:int64)\n%s"
+        "input(1). input(2). edge(1,8). edge(2,9). edge(4,12). extra(10). %s %s",
+        (shape == 3 || family >= 4) ? ".decl b(x:int64)\n" : "",
+        programs[shape],
+        family == 4?"b(count(x)):-extra(x).":family ==
+        5?"b(x):-extra(x). b(x):-b(x).":"");
+    wirelog_error_t error;
+    wirelog_program_t *program = wirelog_parse_string(text, &error);
+    callback_t callback = {.identity = true};
+    uint32_t arg = WIRELOG_EXTENSION_VALUE_INT64;
+    wirelog_extension_registry_t *registry =
+        wirelog_extension_registry_create();
+    wirelog_extension_descriptor_t descriptor = {
+        .abi_version = WIRELOG_EXTENSION_ABI_VERSION,
+        .size = sizeof(descriptor),
+        .name = "test.carrier", .arity = 1, .argument_types = &arg,
+        .result_type = arg,
+        .invoke = increment, .destroy = destroyed, .user_data = &callback
+    };
+    CHECK(program && registry && !wirelog_extension_register(registry,
+        &descriptor));
+    wirelog_extension_snapshot_t *extensions =
+        wirelog_extension_snapshot_acquire(registry);
+    wl_plan_t *plan = NULL;
+    CHECK(extensions && !wl_plan_from_program_with_snapshot(program, extensions,
+        &plan));
+    wl_evaluation_control_t *control = NULL;
+    CHECK(!wl_evaluation_control_create(0, &control));
+    result_t runs[2] = {0};
+    for (unsigned side = 0; side < 2; side++) {
+        wl_session_options_t options; wl_session_options_init(&options);
+        options.evaluation_control = side?control:NULL;
+        CHECK(!wl_session_create_with_snapshot_options(wl_backend_columnar(),
+            plan, 1, extensions, &options, &runs[side].session)
+            && !wl_session_load_facts(runs[side].session, program));
+        if (observed)wl_session_set_delta_cb(runs[side].session, observe,
+                &runs[side]);
+    }
+    for (unsigned phase = 0; phase < 7; phase++) {
+        for (unsigned side = 0; side < 2; side++) {
+            result_t *r = &runs[side]; callback.running = r;
+            r->snapshots = r->calls = r->count = 0;
+            memset(r->snapshot, 0, sizeof(r->snapshot));
+            int64_t input = 3, edge[] = {3, 14}, unrelated = 11, matching = 4;
+            if (phase == 1)CHECK(!wl_session_insert(r->session, "input", &input,
+                    1, 1));
+            if (phase == 2)CHECK(!wl_session_insert(r->session, "edge", edge, 1,
+                    2));
+            if (phase == 3)CHECK(!wl_session_insert(r->session, "extra",
+                    &unrelated, 1, 1));
+            if (phase == 4)CHECK(!wl_session_insert(r->session, "input",
+                    &matching, 1, 1));
+            if (phase == 5)CHECK(!wl_session_remove(r->session, "input", &input,
+                    1, 1));
+            if (phase == 4 && shape != 2) {
+                col_rel_t *old = session_find_rel(COL_SESSION(r->session), "a");
+                col_relation_snapshot_t saved =
+                    wl_columnar_relation_snapshot(old);
+                callback.fail = true; callback.fail_at = 1;
+                int rc = snapshot_evaluate(r);
+                CHECK(rc == WL_COLUMNAR_EXPR_CALLBACK_FAILURE &&
+                    r->calls == 1 && !r->count && !r->snapshots);
+                if (side)CHECK(old == session_find_rel(COL_SESSION(r->session),
+                        "a") &&
+                        wl_columnar_relation_snapshot_equal(saved,
+                        wl_columnar_relation_snapshot(old)));
+                callback.fail = false;
+            }
+            int rc = snapshot_evaluate(r);
+            CHECK(!rc && !r->count);
+        }
+        CHECK(runs[0].calls == runs[1].calls && !memcmp(runs[0].arguments,
+            runs[1].arguments, runs[0].calls*sizeof(int64_t)));
+        CHECK(runs[0].snapshots == runs[1].snapshots &&
+            !memcmp(runs[0].snapshot, runs[1].snapshot,
+            sizeof(runs[0].snapshot)));
+        if (observed && shape == 1 && phase == 1)CHECK(!runs[0].calls);
+        if (observed && shape == 2 && phase == 2)CHECK(runs[0].calls == 2);
+        compare_heads(runs, runs+1, "a", false);
+        if (shape == 3 || family >= 4)compare_heads(runs, runs+1, "b",
+                family == 5);
+        CHECK(col_session_get_iteration_count(runs[0].session) ==
+            col_session_get_iteration_count(runs[1].session));
+    }
+    CHECK(!wirelog_extension_unregister(registry, "test.carrier"));
+    for (unsigned side = 0; side < 2;
+        side++) CHECK(!wl_session_try_destroy(&runs[side].session));
+    wl_evaluation_control_release(control); wl_plan_free(plan);
+    wirelog_program_free(program);
+    wirelog_extension_snapshot_release(extensions);
+    CHECK(!wirelog_extension_registry_destroy(registry) &&
+        callback.destroyed == 1);
+}
+
+static void
 inferred_fusion_type(bool right)
 {
     const char *source = right ?
@@ -1124,6 +1231,16 @@ fusion_implicit_lanes(bool invalid)
 
 int main(int argc, char **argv)
 {
+    if (argc == 2 && (!strcmp(argv[1],
+        "nonrecursive-slices") || !strcmp(argv[1],
+        "nonrecursive-slices-batch"))) {
+        unsigned count = !strcmp(argv[1], "nonrecursive-slices-batch") ? 5 : 6;
+        for (unsigned shape = 0; shape < count; shape++) {
+            nonrecursive_insert_slices(shape, false);
+            nonrecursive_insert_slices(shape, true);
+        }
+        return 0;
+    }
     if (argc == 2 && !strcmp(argv[1], "join-order")) {
         for (unsigned f = 0; f < 2; f++) {
             fusion_join_order(f, true, true, true);
