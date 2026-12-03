@@ -4404,3 +4404,11 @@ insertion manifest for repeated operands, several changed sources and an empty
 prefix. It checks cancellation, work exhaustion, insufficient capacity and
 retry. `evaluation_recursive_scalar_joined_arms` also exercises the same EDB
 twice in a joined recursive arm through public evaluation and mutation.
+
+The configured insertion snapshot checks a mixed EDB changing on the right
+of one JOIN, two occurrences of that EDB in the same rule, and an earlier
+IDB used both as a base VARIABLE and a right JOIN input. The mixed fixture
+uses a callback in the recursive projection and the earlier-IDB fixture
+also compares identity iteration counts. Both compiler representations and
+the 128-byte JOIN setting compare against raw execution across inserts,
+removals and retry.

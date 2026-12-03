@@ -294,18 +294,19 @@ run(unsigned shape, unsigned computed, bool observed, bool snapshot,
         const char *carrier = computed ==
             2 ? "@call(\"test.carrier\",y)" : computed == 1 ? "y+0" : "y";
         const char *project = computed == 3 ? "@call(\"test.carrier\",z)" : "z";
-        const char *seed = cross == 3 || cross == 6 ? "b" : "input";
+        const char *seed = cross == 3 || cross == 6 ||
+            cross == 7 ? "b" : "input";
         const char *left = cross == 1 || cross == 4 ? "b" : "a";
         const char *peer = cross == 3 || cross == 4 ||
-            cross == 6 ? "input" : "a";
+            cross == 6 || cross == 7 ? "input" : "a";
         const char *second = cross == 4 ? "b(x,z):-a(x,y),b(y,z)." :
             cross == 5 ? "b(x,z):-b(x,y),b(y,z)." : "";
         snprintf(source, sizeof(source),
             ".decl input(x:int64,y:int64)\n.decl a(x:int64,y:int64)\n"
             "%sinput(3,1). input(1,4).\n"
-            "a(x,%s):-%s(x,y). b(x,y):-%s(x,y). a(x,%s):-%s(x,y),a(y,z). %s",
+            "a(x,%s):-%s(x,y). b(x,y):-%s(x,y). a(x,%s):-%s(x,y),a(y,z)%s. %s",
             cross == 6 ? "" : ".decl b(x:int64,y:int64)\n", carrier, seed, peer,
-            project, left, second);
+            project, left, cross == 7 ? ",b(z,q)" : "", second);
     }
     if (nonlinear >= 8) {
         const char *rhs = nonlinear == 9 ? "extra(z,\"a\")" : nonlinear ==
@@ -313,11 +314,12 @@ run(unsigned shape, unsigned computed, bool observed, bool snapshot,
         const char *computed_z = nonlinear == 9 ? "z+0" : nonlinear ==
             10 ? "z+strlen(t)-strlen(u)" : "z+strlen(t)-1";
         const char *y = computed == 2 ? "@call(\"test.carrier\",y)" : "y";
+        const char *x = computed == 2 ? "@call(\"test.carrier\",x)" : "x";
         snprintf(source, sizeof(source),
             ".decl input(x:int64,y:int64)\n.decl a(x:int64,y:int64)\n"
             ".decl extra(x:int64,t:string)\nextra(4,\"a\"). extra(2,\"a\"). extra(7,\"b\").\n"
             "input(3,1). input(1,4). input(2,5). input(5,7).\na(x,%s):-input(x,y).\n"
-            "a(x,%s):-a(x,y),a(y,z),%s.", y, computed_z, rhs);
+            "a(%s,%s):-a(x,y),a(y,z),%s.", y, x, computed_z, rhs);
     }
     wirelog_error_t error;
     wirelog_program_t *program = wirelog_parse_string(source, &error);
@@ -409,6 +411,10 @@ run(unsigned shape, unsigned computed, bool observed, bool snapshot,
                 (shape == 2 || shape == 4 ||
                 shape == 6)) CHECK(!wl_session_insert(r->session, "edge", edge,
                     1, 2));
+            if (phase == 3 && nonlinear >= 8) {
+                int64_t extra[2] = {5, wl_intern_get(plan->intern, "a")};
+                CHECK(!wl_session_insert(r->session, "extra", extra, 1, 2));
+            }
             if (phase == 4) CHECK(!wl_session_remove(r->session, "input", first,
                     1, width));
             if (phase == 5) CHECK(!wl_session_remove(r->session, "input", next,
@@ -471,6 +477,9 @@ run(unsigned shape, unsigned computed, bool observed, bool snapshot,
             !memcmp(runs[0].snapshot, runs[1].snapshot,
             sizeof(runs[0].snapshot)));
         CHECK(runs[0].count == runs[1].count && runs[0].calls == runs[1].calls);
+        if (phase == 3 && nonlinear >= 8 && computed == 2 && snapshot &&
+            observed)
+            CHECK(runs[0].calls > 0);
         CHECK(!memcmp(runs[0].arguments, runs[1].arguments,
             runs[0].calls*sizeof(int64_t)));
         for (uint32_t i = 0; i < runs[0].count; i++) {
@@ -926,7 +935,7 @@ int main(int argc, char **argv)
     }
     if ((argc == 2 || argc == 3) && !strcmp(argv[1], "k-cross")) {
         const char *families[] = {"peer", "reader", "prior", "peers", "strata",
-                                  "inferred"};
+                                  "inferred", "prior_right"};
         bool found = false;
         for (unsigned family = 0;
             family < sizeof(families) / sizeof(families[0]); family++) {
