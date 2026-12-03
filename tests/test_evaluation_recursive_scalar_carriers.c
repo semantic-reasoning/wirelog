@@ -466,7 +466,7 @@ invalid_fusion_rotation(void)
  * previous head has populated the full relation in the same sub-pass. */
 static void
 named_head(unsigned heads, unsigned width, unsigned target, unsigned kind,
-    unsigned mode, unsigned history, bool failure)
+    unsigned mode, unsigned history, bool failure, bool nonlinear)
 {
     const char *vars = width == 2 ? "x,y" : "x",
         *cols = width == 2 ? "x:int64,y:int64" : "x:int64";
@@ -495,6 +495,13 @@ named_head(unsigned heads, unsigned width, unsigned target, unsigned kind,
             ".decl input(x:int64)\n.decl a(x:int64)\n.decl b(x:int64)\n"
             "input(1). input(2).\na(x+0):-input(x). a(x):-a(x),@call(\"test.named\",x).\n"
             "b(x+0):-a(x). b(x):-b(x),@call(\"test.named\",x).");
+    }
+    if (nonlinear) {
+        snprintf(source, sizeof(source),
+            ".decl input(x:int64,y:int64)\n.decl a(x:int64,y:int64)\n"
+            "input(1,8). input(2,9). input(8,2).\n"
+            "a(x+0,y):-input(x,y),@call(\"test.named\",x). "
+            "a(x,z):-a(x,y),a(y,z).");
     }
     callback_t callback = {0}; wirelog_error_t error;
     wirelog_program_t *program = wirelog_parse_string(source, &error);
@@ -548,7 +555,8 @@ named_head(unsigned heads, unsigned width, unsigned target, unsigned kind,
         char delta_name[] = "$d$a"; delta_name[3] += target;
         col_rel_t *delta = col_rel_new_like(delta_name,
                 session_find_rel(col, "input"));
-        int64_t value[2] = {kind == 1 ? 2 : 3, kind == 1 ? 9 : 11};
+        int64_t value[2] = {kind == 1 ? 2 : 3,
+                            kind == 1 ? 9 : nonlinear ? 1 : 11};
         bool denied = false;
         CHECK(delta && (!kind || !col_rel_append_rows_atomic(delta, value, 1,
             width, &denied))
@@ -582,6 +590,15 @@ named_head(unsigned heads, unsigned width, unsigned target, unsigned kind,
         }
         CHECK(!(mode ? snapshot_evaluate(r) : evaluate(r->session)));
         if (strata) CHECK(!session_find_rel(col, "$d$b"));
+        if (nonlinear && !history) {
+            col_rel_t *a = session_find_rel(col, "a");
+            bool transitive = false;
+            CHECK(a && a->ncols == 2 && r->calls > 0);
+            for (uint32_t i = 0; i < a->nrows; i++)
+                if (a->columns[0][i] == 1 && a->columns[1][i] == 9)
+                    transitive = true;
+            CHECK(transitive);
+        }
         retained[side] = session_find_rel(col, delta_name) == delta;
         CHECK(retained[side] == (mode == 2 && history == 1 && !failure));
     }
@@ -614,20 +631,27 @@ named_head(unsigned heads, unsigned width, unsigned target, unsigned kind,
 
 int main(int argc, char **argv)
 {
+    if (argc == 2 && !strcmp(argv[1], "named-fusion")) {
+        for (unsigned mode = 0; mode < 3; mode++)
+            for (unsigned history = 0; history < 3; history++)
+                for (unsigned failure = 0; failure < 2; failure++)
+                    named_head(1, 2, 0, 2, mode, history, failure != 0, true);
+        return 0;
+    }
     if (argc == 2 && !strcmp(argv[1], "named-heads")) {
         for (unsigned m = 0; m < 3; ++m)for (unsigned f = 0; f < 2; ++f)
                 for (unsigned k = 0; k < 3;
-                    ++k) named_head(2, 1, 0, k, m, 0, f);
+                    ++k) named_head(2, 1, 0, k, m, 0, f, false);
         for (unsigned m = 0; m < 3; ++m)for (unsigned h = 1; h <= 3; ++h)
                 for (unsigned i = 0; i < h;
-                    ++i) named_head(h, 2, i, 2, m, 0, false);
+                    ++i) named_head(h, 2, i, 2, m, 0, false, false);
         for (unsigned m = 0; m < 3; ++m)for (unsigned hist = 1; hist < 3;
                 ++hist)
                 for (unsigned f = 0; f < 2;
-                    ++f) named_head(2, 1, 0, 2, m, hist, f);
+                    ++f) named_head(2, 1, 0, 2, m, hist, f, false);
         for (unsigned m = 0; m < 3; ++m) {
-            named_head(2, 2, 0, 3, m, 0, false);
-            named_head(4, 1, 0, 2, m, 0, true);
+            named_head(2, 2, 0, 3, m, 0, false, false);
+            named_head(4, 1, 0, 2, m, 0, true, false);
         }
         return 0;
     }
