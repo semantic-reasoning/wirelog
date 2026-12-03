@@ -8421,6 +8421,8 @@ test('evaluation_recursive_string_trim_recovery', evaluation_recursive_string_ex
   args: ['trim-recovery'], suite: ['unit', 'tsan'], timeout: 120)
 test('evaluation_recursive_string_filter', evaluation_recursive_string_exe,
   args: ['filter'], suite: ['unit', 'tsan'], timeout: 120)
+test('evaluation_recursive_string_nested_map', evaluation_recursive_string_exe,
+  args: ['nested-map'], suite: ['unit', 'tsan'], timeout: 120)
 test('evaluation_recursive_string_rows', evaluation_recursive_string_exe,
   args: ['rows'], suite: ['unit', 'tsan'], timeout: 120)
 foreach heads : [1, 2]

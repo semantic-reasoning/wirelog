@@ -6749,6 +6749,8 @@ int wl_columnar_expr_scalar_map_schema_attempt_controlled(
     const wl_columnar_expr_attempt_scalar_t *, const wirelog_column_type_t *,
     uint32_t, wirelog_column_type_t *, bool *, wl_evaluation_control_t *,
     uint64_t);
+int wl_columnar_expr_recursive_string_map_attempt_controlled(
+    const wl_plan_expr_buffer_t *, wl_evaluation_control_t *, uint64_t);
 void wl_columnar_expr_attempt_scalar_free(wl_columnar_expr_attempt_scalar_t *);
 #ifdef WL_SESSION_TEST_HOOKS
 size_t wl_columnar_expr_test_scalar_owner_size(void);

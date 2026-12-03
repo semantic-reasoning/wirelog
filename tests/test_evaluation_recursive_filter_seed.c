@@ -17,7 +17,7 @@
 typedef struct {
     wl_session_t *session;
     unsigned calls, destroyed, events;
-    bool fail;
+    bool fail, strings;
 } context_t;
 
 static int
@@ -26,11 +26,17 @@ predicate(const wirelog_extension_value_t *args, uint32_t count,
 {
     context_t *context = opaque;
     wl_col_session_t *session = (wl_col_session_t *)context->session;
-    CHECK(count == 1 && args[0].type == WIRELOG_EXTENSION_VALUE_INT64
+    CHECK(count == 1 && args[0].type == (context->strings
+        ? WIRELOG_EXTENSION_VALUE_STRING : WIRELOG_EXTENSION_VALUE_INT64)
         && session->callback_configured_workers == 1
         && session->callback_active_workers == 1
         && !session->callback_parallel_execution
         && session->callback_session_key == session);
+    if (context->strings) {
+        CHECK(args[0].as.string_value.length == 1);
+        char value = *(const char *)args[0].as.string_value.data;
+        CHECK(value >= '1' && value <= '3');
+    }
     context->calls++;
     if (context->fail) return -1;
     result->type = WIRELOG_EXTENSION_VALUE_BOOL;
@@ -82,19 +88,23 @@ stop_scan(wl_evaluation_control_t *control, unsigned phase, uint32_t index,
 
 static void
 history(bool controlled, bool observed, unsigned delta_mode, bool failure,
-    bool reversed)
+    bool reversed, bool strings)
 {
     const char *facts = ".decl input(x:int64)\n.decl out(x:int64)\n"
         "input(1).\ninput(2).\n";
+    if (strings) facts = ".decl input(x:string)\n.decl out(x:string)\n"
+            "input(\"1\").\ninput(\"2\").\n";
     const char *seed = "out(x):-input(x),@call(\"test.seed\",x).\n";
     const char *feedback = "out(x):-out(x).\n";
     char source[256];
     snprintf(source, sizeof(source), "%s%s%s", facts,
         reversed ? feedback : seed, reversed ? seed : feedback);
-    context_t context = {.fail = failure};
+    context_t context = {.fail = failure, .strings = strings};
     wirelog_extension_registry_t *registry =
         wirelog_extension_registry_create();
-    uint32_t type = WIRELOG_EXTENSION_VALUE_INT64;
+    uint32_t type =
+        strings ? WIRELOG_EXTENSION_VALUE_STRING :
+        WIRELOG_EXTENSION_VALUE_INT64;
     wirelog_extension_descriptor_t desc = {
         .abi_version = WIRELOG_EXTENSION_ABI_VERSION, .size = sizeof(desc),
         .name = "test.seed", .arity = 1, .argument_types = &type,
@@ -119,12 +129,15 @@ history(bool controlled, bool observed, unsigned delta_mode, bool failure,
     CHECK(!wirelog_extension_unregister(registry, "test.seed"));
     wirelog_extension_snapshot_release(snapshot);
     wl_col_session_t *col = (wl_col_session_t *)context.session;
+    int64_t first = strings ? wl_intern_get(plan->intern, "1") : 1;
+    int64_t second = strings ? wl_intern_get(plan->intern, "2") : 2;
+    CHECK(first >= 0 && second > first);
     if (delta_mode) {
         col_rel_t *full = session_find_rel(col, "input");
         col_rel_t *delta = col_rel_new_like("$d$input", full);
         CHECK(delta);
         if (delta_mode == 2) {
-            int64_t one = 1; bool denied = false;
+            int64_t one = first; bool denied = false;
             CHECK(!col_rel_append_rows_atomic(delta, &one, 1, 1, &denied));
         }
         CHECK(!session_add_rel(col, delta));
@@ -140,15 +153,15 @@ history(bool controlled, bool observed, unsigned delta_mode, bool failure,
     CHECK(!step(context.session) && context.calls == expected_calls);
     col_rel_t *out = session_find_rel(col, "out");
     CHECK(out && out->nrows == expected_rows && out->ncols == 1
-        && out->columns[0][0] == 1
-        && (expected_rows == 1 || out->columns[0][1] == 2));
+        && out->columns[0][0] == first
+        && (expected_rows == 1 || out->columns[0][1] == second));
     CHECK(context.events == (observed ? expected_rows : 0));
     context.events = 0;
     CHECK(!step(context.session) && context.calls == expected_calls
         && !context.events);
-    int64_t next = 3;
+    int64_t next = strings ? wl_intern_put(plan->intern, "3") : 3;
     CHECK(!wl_session_insert(context.session, "input", &next, 1, 1));
-    if (controlled && delta_mode == 0) {
+    if (controlled && !strings && delta_mode == 0) {
         col_relation_snapshot_t before = wl_columnar_relation_snapshot(out);
         CHECK(!wl_evaluation_control_configure(control, UINT64_C(1000000000)));
         visits = 0; exhaust = failure;
@@ -168,7 +181,7 @@ history(bool controlled, bool observed, unsigned delta_mode, bool failure,
     CHECK(context.calls == expected_calls + (delta_mode == 2 ? 2 : 3));
     out = session_find_rel(col, "out");
     CHECK(out && out->nrows == (delta_mode == 2 ? 1u : 3u)
-        && out->columns[0][out->nrows-1] == (delta_mode == 2 ? 1 : 3));
+        && out->columns[0][out->nrows-1] == (delta_mode == 2 ? first : next));
     CHECK(context.events == (observed && delta_mode != 2 ? 1u : 0u));
     CHECK(!wl_session_try_destroy(&context.session));
     if (control) wl_evaluation_control_release(control);
@@ -184,6 +197,7 @@ int main(void)
             for (unsigned d = 0; d < 3; d++)
                 for (unsigned f = 0; f < 2; f++)
                     for (unsigned r = 0; r < 2; r++)
-                        history(c, o, d, f, r);
+                        for (unsigned strings = 0; strings < 2; strings++)
+                            history(c, o, d, f, r, strings);
     return 0;
 }

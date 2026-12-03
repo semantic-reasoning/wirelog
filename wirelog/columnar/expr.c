@@ -3769,10 +3769,9 @@ wl_columnar_expr_scalar_decode(const uint8_t *bytes, uint32_t size,
     return wl_columnar_expr_attempt_charge(control, id, 0);
 }
 
-/* The input branch can be visited again on each full recursive round. Admit
- * deterministic row predicates without callbacks, random values or computed
- * intern results. The regular scalar decoder walks real instruction boundaries
- * so arbitrary literal bytes never select an opcode. */
+/* Check the compiled predicate at instruction boundaries before the audited
+ * VARIABLE supplies raw's round-specific EDB rows. The scalar evaluator owns
+ * all effectful calls and their arguments at actual FILTER execution. */
 int
 wl_columnar_expr_recursive_filter_attempt_controlled(const uint8_t *bytes,
     uint32_t size, wl_evaluation_control_t *control, uint64_t id)
@@ -3786,28 +3785,10 @@ wl_columnar_expr_recursive_filter_attempt_controlled(const uint8_t *bytes,
         if (rc) return rc;
         rc = wl_columnar_expr_byte_region(control, id);
         if (rc) return rc;
-        switch ((wl_plan_expr_tag_t)instruction.op) {
-        case WL_PLAN_EXPR_VAR: case WL_PLAN_EXPR_VAR_STRING:
-            if (instruction.iarg) return ENOTSUP;
-            break;
-        case WL_PLAN_EXPR_CONST_STR: case WL_PLAN_EXPR_CONST_INT:
-        case WL_PLAN_EXPR_BOOL:
-        case WL_PLAN_EXPR_ARITH_ADD: case WL_PLAN_EXPR_ARITH_SUB:
-        case WL_PLAN_EXPR_ARITH_MUL: case WL_PLAN_EXPR_ARITH_DIV:
-        case WL_PLAN_EXPR_ARITH_MOD:
-        case WL_PLAN_EXPR_STR_FN_STRLEN: case WL_PLAN_EXPR_STR_FN_CONTAINS:
-        case WL_PLAN_EXPR_STR_FN_STR_PREFIX: case WL_PLAN_EXPR_STR_FN_STR_SUFFIX
-            :
-        case WL_PLAN_EXPR_STR_FN_STR_ORD: case WL_PLAN_EXPR_STR_FN_TO_NUMBER:
-        case WL_PLAN_EXPR_CMP_STR_EQ: case WL_PLAN_EXPR_CMP_STR_NEQ:
-        case WL_PLAN_EXPR_CMP_STR_LT: case WL_PLAN_EXPR_CMP_STR_GT:
-        case WL_PLAN_EXPR_CMP_STR_LTE: case WL_PLAN_EXPR_CMP_STR_GTE:
-        case WL_PLAN_EXPR_CMP_EQ: case WL_PLAN_EXPR_CMP_NEQ:
-        case WL_PLAN_EXPR_CMP_LT: case WL_PLAN_EXPR_CMP_GT:
-        case WL_PLAN_EXPR_CMP_LTE: case WL_PLAN_EXPR_CMP_GTE:
-            break;
-        default: return ENOTSUP;
-        }
+        if (instruction.op == WL_PLAN_EXPR_VAR_FLOAT
+            || ((instruction.op == WL_PLAN_EXPR_VAR
+            || instruction.op == WL_PLAN_EXPR_VAR_STRING) && instruction.iarg))
+            return ENOTSUP;
     }
     return wl_columnar_expr_attempt_charge(control, id, 0);
 }
@@ -4235,36 +4216,39 @@ wl_columnar_expr_map_interpreted_tag(uint8_t tag, uint32_t *arity,
  * Decoder byte/digit regions are separate. The same-signature MAP caller
  * retains incoming166<=192 and FINAL caller handoff146<=224.
  * No allocation, lookup, evaluation or callback occurs during inference. */
-int
-wl_columnar_expr_scalar_map_schema_attempt_controlled(
-    const wl_columnar_expr_attempt_scalar_t *owner,
+static int
+wl_columnar_expr_map_schema_bytes(
+    const uint8_t *bytes, uint32_t size, bool recursive,
     const wirelog_column_type_t *types, uint32_t width,
     wirelog_column_type_t *type, bool *supported,
     wl_evaluation_control_t *control, uint64_t id)
 {
-    if (!owner || !type || !supported) return EINVAL;
+    if ((!bytes && size) || !type || !supported) return EINVAL;
     int rc = wl_columnar_expr_scalar_region(control, id, 610, 0);
     if (rc) return rc;
     uint32_t pos = 0, raw_depth = 0, depth = 0, count = 0;
     bool raw = true, interpreted = true, raw_known = true;
     wirelog_column_type_t raw_type = WIRELOG_TYPE_INT64;
     wirelog_column_type_t result = WIRELOG_TYPE_INT64;
-    while (pos < owner->size) {
+    while (pos < size) {
         rc = wl_columnar_expr_scalar_region(control, id, 611, pos);
         if (rc) return rc;
-        uint8_t tag = owner->bytes[pos];
+        uint8_t tag = bytes[pos];
         uint32_t arity = 0;
         if (raw && !wl_columnar_expr_map_raw_tag(tag)) raw = false;
         if (interpreted && !wl_columnar_expr_map_interpreted_tag(tag,
             &arity, &result)) interpreted = false;
         if (!raw && !interpreted) break;
         expr_instr_t instruction;
-        rc = wl_columnar_expr_scalar_decode(owner->bytes, owner->size, &pos,
+        rc = wl_columnar_expr_scalar_decode(bytes, size, &pos,
                 &instruction, control, id);
         if (rc == ENOTSUP) {
             raw = false; interpreted = false; break;
         }
         if (rc) return rc;
+        if (recursive && (tag == WL_PLAN_EXPR_VAR_FLOAT
+            || ((tag == WL_PLAN_EXPR_VAR || tag == WL_PLAN_EXPR_VAR_STRING)
+            && instruction.iarg >= width))) return ENOTSUP;
         if (raw) {
             rc = wl_columnar_expr_scalar_region(control, id, 614, pos);
             if (rc) return rc;
@@ -4303,12 +4287,40 @@ wl_columnar_expr_scalar_map_schema_attempt_controlled(
     }
     rc = wl_columnar_expr_scalar_region(control, id, 613, pos);
     if (rc) return rc;
-    bool known = pos == owner->size && raw && count && raw_known;
+    bool known = pos == size && raw && count && raw_known;
     if (known) result = raw_type;
-    else known = pos == owner->size && interpreted && depth == 1;
+    else known = pos == size && interpreted && depth == 1;
     if (known) *type = result;
     *supported = known;
     return 0;
+}
+
+int
+wl_columnar_expr_scalar_map_schema_attempt_controlled(
+    const wl_columnar_expr_attempt_scalar_t *owner,
+    const wirelog_column_type_t *types, uint32_t width,
+    wirelog_column_type_t *type, bool *supported,
+    wl_evaluation_control_t *control, uint64_t id)
+{
+    if (!owner) return EINVAL;
+    return wl_columnar_expr_map_schema_bytes(owner->bytes, owner->size, false,
+               types, width, type, supported, control, id);
+}
+
+/* Only an authenticated EDB occurrence receives this known-width MAP.
+ * Its inferred output must match the declared recursive head. */
+int
+wl_columnar_expr_recursive_string_map_attempt_controlled(
+    const wl_plan_expr_buffer_t *expr, wl_evaluation_control_t *control,
+    uint64_t id)
+{
+    const wirelog_column_type_t input = WIRELOG_TYPE_STRING;
+    wirelog_column_type_t output;
+    bool known;
+    int rc = wl_columnar_expr_map_schema_bytes(expr->data, expr->size, true,
+            &input, 1, &output, &known, control, id);
+    if (rc) return rc;
+    return known && output == WIRELOG_TYPE_STRING ? 0 : ENOTSUP;
 }
 
 /* Raw put failures collapse to allocation failure. Positive controller
