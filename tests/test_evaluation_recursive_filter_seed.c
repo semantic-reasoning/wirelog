@@ -830,6 +830,62 @@ recursive_input_types(unsigned mode, bool controlled, bool observed)
 }
 
 static void
+recursive_join_right_predicate(bool string_key, bool controlled,
+    unsigned mismatch)
+{
+    const char *numeric =
+        ".decl input(x:int64)\n.decl edge(k:int64,y:int64,t:int64)\n"
+        ".decl out(x:int64)\ninput(1). edge(1,2,7). edge(1,3,8).\n"
+        "out(x):-input(x). out(y+0):-out(x),edge(x,y,7).";
+    const char *string =
+        ".decl input(x:int64)\n.decl edge(k:int64,y:int64,t:string)\n"
+        ".decl out(x:int64)\ninput(1). edge(1,2,\"yes\"). edge(1,3,\"no\").\n"
+        "out(x):-input(x). out(y+0):-out(x),edge(x,y,\"yes\").";
+    context_t context = {0};
+    open_session(&context, string_key ? string : numeric, controlled, true);
+    const wl_plan_stratum_t *s = &context.plan->strata[0];
+    wl_plan_op_t *ops = (wl_plan_op_t *)(mismatch ==
+        2 ? s->bodies[0].ops : s->relations[0].ops);
+    uint32_t count = mismatch ==
+        2 ? s->bodies[0].op_count : s->relations[0].op_count;
+    uint32_t j = 0;
+    while (j < count && ops[j].op != WL_PLAN_OP_JOIN) j++;
+    CHECK(j < count && ops[j].right_filter_expr.size &&
+        ops[j].right_filter_expr.data);
+    if (mismatch) {
+        wl_plan_expr_buffer_t *predicate = &ops[j].right_filter_expr;
+        uint8_t *original = predicate->data;
+        predicate->data = malloc(predicate->size);
+        CHECK(predicate->data);
+        memcpy(predicate->data, original, predicate->size);
+        predicate->data[predicate->size-1] ^= 1;
+        CHECK(step(context.session) == ENOTSUP && !context.events &&
+            !context.calls);
+        free(predicate->data); predicate->data = original;
+    }
+    CHECK(!step(context.session));
+    col_rel_t *out = session_find_rel(COL_SESSION(context.session), "out");
+    CHECK(out && out->nrows == 2 && out->columns[0][0] == 1 &&
+        out->columns[0][1] == 2
+        && context.events == 2 && context.changes[1] == 1 &&
+        context.changes[2] == 1);
+    int64_t edge[3] = {2, 4,
+                       string_key ? wl_intern_get(context.plan->intern,
+                           "yes") : 7};
+    CHECK(!wl_session_insert(context.session, "edge", edge, 1,
+        3) && !step(context.session));
+    out = session_find_rel(COL_SESSION(context.session), "out");
+    CHECK(out && out->nrows == 3 && out->columns[0][2] == 4
+        && context.events == 3 && context.changes[4] == 1);
+    CHECK(!wl_session_remove(context.session, "edge", edge, 1,
+        3) && !step(context.session));
+    out = session_find_rel(COL_SESSION(context.session), "out");
+    CHECK(out && out->nrows == 2 && context.events == 4 &&
+        !context.changes[3] && !context.changes[4]);
+    close_session(&context);
+}
+
+static void
 scalar_domains(void)
 {
     static const struct {
@@ -1294,6 +1350,14 @@ int main(int argc, char **argv)
                     mode++)
                     recursive_snapshot_history(controlled, observed,
                         (enum snapshot_case)mode);
+        return 0;
+    }
+    if (argc == 2 && !strcmp(argv[1], "join-right")) {
+        for (unsigned string_key = 0; string_key < 2; ++string_key) {
+            recursive_join_right_predicate(string_key != 0, false, 0);
+            for (unsigned mismatch = 0; mismatch < 3; ++mismatch)
+                recursive_join_right_predicate(string_key != 0, true, mismatch);
+        }
         return 0;
     }
     if (argc == 2 && !strcmp(argv[1], "scalar-domains")) {

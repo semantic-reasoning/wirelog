@@ -19790,8 +19790,10 @@ wl_columnar_session_recursive_map_audit(
     if (joined) {
         if (!tx->ri || before->project_count || after->project_count ||
             before->key_count != after->key_count ||
-            before->right_filter_expr.size
-            || after->right_filter_expr.size || !before->key_count ||
+            before->right_filter_expr.size != after->right_filter_expr.size ||
+            (before->right_filter_expr.size &&
+            (!before->right_filter_expr.data ||
+            !after->right_filter_expr.data)) || !before->key_count ||
             !before->left_keys || !before->right_keys || !after->left_keys ||
             !after->right_keys)
             return ENOTSUP;
@@ -19823,6 +19825,15 @@ wl_columnar_session_recursive_map_audit(
         if (tx->audit_op == WL_SESSION_MAP_JOIN_LEFT_KEY ||
             tx->audit_op == WL_SESSION_MAP_JOIN_RIGHT_KEY){
             if (tx->column == before->key_count) {
+                if (tx->audit_op == WL_SESSION_MAP_JOIN_RIGHT_KEY &&
+                    before->right_filter_expr.size) {
+                    int order;
+                    int rc = wl_columnar_expr_bytes_compare_attempt_controlled(
+                        before->right_filter_expr.data,
+                        after->right_filter_expr.data,
+                        before->right_filter_expr.size, &order, control, id);
+                    if (rc || order) return rc ? rc : ENOTSUP;
+                }
                 tx->column = 0; tx->audit_op++; return 0;
             }
             const char *l = (tx->audit_op ==
