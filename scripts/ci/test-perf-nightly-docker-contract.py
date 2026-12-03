@@ -218,6 +218,17 @@ class PerfNightlyDockerContract(unittest.TestCase):
         self.assertIn("build-perf-nightly-trace --suite perf", RUNNER)
         self.assertIn("run-flowlog-portfolio.py", RUNNER)
 
+    def test_portfolio_fetches_the_doop_dataset_it_runs(self):
+        # readme-full runs DOOP, and the checkout does not keep the dataset.
+        download = "bench/data/doop/download.sh"
+        self.assertIn(download, RUNNER)
+        self.assertLess(RUNNER.index(download),
+                        RUNNER.index("run-flowlog-portfolio.py"),
+                        "the DOOP dataset must be fetched before the portfolio")
+        self.assertIn("doop-download.log", RUNNER)
+        self.assertIn("doop_download=", RUNNER,
+                      "the download outcome must be recorded with coverage")
+
 
 if __name__ == "__main__":
     unittest.main()
