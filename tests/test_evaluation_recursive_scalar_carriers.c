@@ -33,7 +33,7 @@ typedef struct {
 typedef struct {
     result_t *running;
     bool fail;
-    uint32_t destroyed;
+    uint32_t fail_at, destroyed;
 } callback_t;
 
 static int
@@ -47,7 +47,7 @@ increment(const wirelog_extension_value_t *args, uint32_t count,
         && s->callback_session_key == s && s->callback_active_workers == 1
         && !s->callback_parallel_execution && r->calls < 32);
     r->arguments[r->calls++] = args[0].as.int64_value;
-    if (cb->fail) return -1;
+    if (cb->fail && (!cb->fail_at || cb->fail_at == r->calls)) return -1;
     out->type = WIRELOG_EXTENSION_VALUE_INT64;
     out->size = sizeof(int64_t); out->as.int64_value = args[0].as.int64_value+1;
     return 0;
@@ -161,6 +161,12 @@ static void
 run(unsigned shape, unsigned computed, bool observed, bool snapshot,
     bool filtered)
 {
+    bool warm_error = shape == 12;
+    bool multiround = shape == 11 || warm_error;
+    bool upstream_callback = shape == 9,
+        downstream_callback = shape == 10 || multiround;
+    if (upstream_callback) shape = 7;
+    if (downstream_callback) shape = 8;
     static const char *const schemas[] = {
         ".decl input(x:int64)\n.decl a(x:int64)\n.decl b(x:int64)\ninput(3).\n",
         ".decl input(x:int64,y:int64)\n.decl a(x:int64,y:int64)\ninput(3,1).\n",
@@ -192,6 +198,17 @@ run(unsigned shape, unsigned computed, bool observed, bool snapshot,
             "input(3).\nb(%s):-input(x).\nb(x):-b(x).\na(x):-b(x).",
             computed ==
             2 ? "@call(\"test.carrier\",x)" : computed ? "x+1" : "x");
+    if (upstream_callback || downstream_callback) {
+        const char *later = "a(@call(\"test.carrier\",x)):-b(x).";
+        const char *first = upstream_callback
+            ? "b(@call(\"test.carrier\",x)):-input(x).\na(x):-a(x)."
+            : "b(@call(\"test.carrier\",x)):-input(x).\nb(x):-b(x).";
+        if (multiround) first =
+                "b(@call(\"test.carrier\",x)):-input(x).\nb(x%4):-b(x).";
+        snprintf(source, sizeof(source),
+            ".decl input(x:int64)\n.decl a(x:int64)\n"
+            ".decl b(x:int64)\ninput(3).\n%s\n%s", first, later);
+    }
     wirelog_error_t error;
     wirelog_program_t *program = wirelog_parse_string(source, &error);
     wl_plan_t *plan = NULL;
@@ -288,10 +305,28 @@ run(unsigned shape, unsigned computed, bool observed, bool snapshot,
                 CHECK(!wl_evaluation_control_reset(control) &&
                     !wl_evaluation_control_configure(control, 0));
             }
+            if (warm_error && phase == 2) {
+                wl_col_session_t *session = (wl_col_session_t *)r->session;
+                col_rel_t *old = session_find_rel(session, "a");
+                col_relation_snapshot_t saved =
+                    wl_columnar_relation_snapshot(old);
+                callback.fail = true; callback.fail_at = 2;
+                CHECK(snapshot_evaluate(r) ==
+                    WL_COLUMNAR_EXPR_CALLBACK_FAILURE);
+                CHECK(r->calls == 2 && !r->count && !r->snapshots &&
+                    session->pending_full_input_eval);
+                if (side) CHECK(session_find_rel(session, "a") == old &&
+                        wl_columnar_relation_snapshot_equal(saved,
+                        wl_columnar_relation_snapshot(old)));
+                callback.fail = false; callback.fail_at = 0;
+            }
             int rc = snapshot ? snapshot_evaluate(r) : evaluate(r->session);
             CHECK(!rc);
         }
-        if (snapshot && phase == 0) CHECK(runs[0].snapshots);
+        if (snapshot) {
+            CHECK(!runs[0].count && !runs[1].count);
+            if (!phase) CHECK(runs[0].snapshots);
+        }
         CHECK(runs[0].snapshots == runs[1].snapshots &&
             !memcmp(runs[0].snapshot, runs[1].snapshot,
             sizeof(runs[0].snapshot)));
@@ -364,7 +399,10 @@ int main(int argc, char **argv)
     if (argc == 2 && !strcmp(argv[1], "snapshot")) {
         for (unsigned s = 0; s < 9; s++)for (unsigned c =
                 (s == 3 || s == 5) ? 2:1;
-                c < 3; c++) run(s, c, false, true, false);
+                c < 3; c++) {
+                run(s, c, false, true, false); run(s, c, true, true, false);
+            }
+        for (unsigned s = 9; s <= 12; ++s) run(s, 2, true, true, false);
         return 0;
     }
     if (argc == 2 && !strcmp(argv[1], "filters")) {
@@ -373,6 +411,7 @@ int main(int argc, char **argv)
             for (unsigned c = shapes[i] == 3?2:0; c < 3; c++) {
                 run(shapes[i], c, true, false, true);
                 run(shapes[i], c, false, true, true);
+                run(shapes[i], c, true, true, true);
             }
         return 0;
     }

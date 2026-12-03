@@ -4226,3 +4226,25 @@ both arm orders. It compares the raw empty result and callback counts with
 and without an observer, repeats STEP and mutates the unrelated input.
 The INT64 control also accepts a program with no EDB. The one-input
 requirement continues to apply to the ordinary recursive STRING host.
+
+### Observed evaluating SNAPSHOT across recursive scalar carriers
+
+The carrier compares each read with the changed relation in an incremental
+insertion. Direct EDB branches read the inserted suffix on the first round.
+A recursive JOIN driven by a change to its right input reads the committed
+left head and that suffix. Later rounds read the newly derived left frontier
+and the full right input. Each head retains its own raw timestamp decision.
+
+Direct projections in surrounding strata receive the newly derived rows from
+their source. A recursive source exports its rows in sub-pass order. A
+downstream extension can observe that order when the new seed is larger than
+a subsequently derived value. Each head retains its previous rows until the
+session publishes the entire result.
+
+`evaluation_recursive_scalar_carriers_snapshot` compares raw and controlled
+snapshot rows, extension arguments, declared types, sort and timestamp
+metadata, and the public iteration counter. The matrix covers one- and
+two-column heads, mutual heads, multiple inputs, changed JOIN operands,
+and projections before and after the recursive stratum. The tests also check
+zero delta events, pre-invocation stops, and a downstream callback error
+followed by a full retry.
