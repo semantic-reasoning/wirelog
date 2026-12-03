@@ -637,6 +637,45 @@ recursive_replace_stop(bool limit)
 }
 
 static void
+mixed_input_history(unsigned mode, bool controlled, bool observed)
+{
+    static const char *const programs[] = {
+        ".decl input(k:int64,y:string)\n.decl out(x:int64)\n"
+        "out(strlen(y)):-input(k,y).\nout(x):-out(x).",
+        ".decl input(k:int64,y:float)\n.decl out(x:int64)\n"
+        "out(k+1):-input(k,y),y>0.0.\nout(x):-out(x).",
+        ".decl input(y:string)\n.decl out(x:int64)\n"
+        "out(strlen(y)):-input(y).\nout(x):-out(x)."
+    };
+    context_t context = {0};
+    open_session(&context, programs[mode], controlled, observed);
+    CHECK(!step(context.session));
+    map_image(&context, 0, 0);
+    int64_t first[2] = {2, 0}, second[2] = {1, 0};
+    uint32_t width = mode == 2 ? 1 : 2;
+    if (mode == 1) {
+        double accept = 0.25, reject = -0.5;
+        memcpy(&first[1], &accept, sizeof(accept));
+        memcpy(&second[1], &reject, sizeof(reject));
+    } else {
+        first[width-1] = wl_intern_put(context.plan->intern, "abc");
+        second[width-1] = wl_intern_put(context.plan->intern, "x");
+        CHECK(first[width-1] >= 0 && second[width-1] >= 0);
+    }
+    CHECK(!wl_session_insert(context.session, "input", first, 1, width));
+    CHECK(!wl_session_insert(context.session, "input", second, 1, width));
+    CHECK(!step(context.session));
+    unsigned mask = mode == 1 ? 8u : 10u;
+    map_image(&context, mask, observed ? (mode == 1 ? 1u : 2u) : 0);
+    CHECK(!step(context.session));
+    map_image(&context, mask, 0);
+    CHECK(!wl_session_remove(context.session, "input", first, 1, width));
+    CHECK(!step(context.session));
+    map_image(&context, mode == 1 ? 0u : 2u, observed ? 1 : 0);
+    close_session(&context);
+}
+
+static void
 scalar_domains(void)
 {
     static const struct {
@@ -718,6 +757,10 @@ scalar_domains(void)
 int main(int argc, char **argv)
 {
     if (argc == 2 && !strcmp(argv[1], "scalar-domains")) {
+        for (unsigned mode = 0; mode < 3; mode++)
+            for (unsigned controlled = 0; controlled < 2; controlled++)
+                for (unsigned observed = 0; observed < 2; observed++)
+                    mixed_input_history(mode, controlled != 0, observed != 0);
         scalar_domains(); recursive_replace_stop(false);
         recursive_replace_stop(true); return 0;
     }

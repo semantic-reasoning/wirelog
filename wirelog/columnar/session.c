@@ -19565,6 +19565,7 @@ wl_columnar_session_static_seed_audit(
         tx->column = 1; tx->byte = 0; return 0;
     }
     bool seed = (tx->op < second) == (tx->other == 0);
+    uint32_t width = seed ? plan->edb_declared_width[0] : head->width;
     const wl_plan_op_t *a = &body[tx->op], *b = &original->ops[tx->op];
     if (a->op != b->op || a->delta_mode != b->delta_mode ||
         a->opaque_data || b->opaque_data || a->materialized || b->materialized)
@@ -19598,8 +19599,9 @@ wl_columnar_session_static_seed_audit(
             } else {
                 if (a->op != WL_PLAN_OP_MAP || a->project_count != 1
                     || b->project_count != 1 || !a->project_indices
-                    || !b->project_indices || a->project_indices[0]
-                    || b->project_indices[0] || a->map_expr_count != 1
+                    || !b->project_indices || a->project_indices[0] >= width
+                    || a->project_indices[0] != b->project_indices[0]
+                    || a->map_expr_count != 1
                     || b->map_expr_count != 1 || !a->map_exprs || !b->map_exprs)
                     return ENOTSUP;
                 if (!seed &&
@@ -19615,7 +19617,8 @@ wl_columnar_session_static_seed_audit(
             }
             if (tx->linear_int64_map) {
                 int rc = wl_columnar_expr_recursive_scalar_attempt_controlled(x,
-                        NULL, 1, WIRELOG_TYPE_INT64, seed,
+                        seed ? plan->edb_column_types[0] : NULL, width,
+                        WIRELOG_TYPE_INT64, seed,
                         filter, control, id);
                 if (rc) return rc;
             }
@@ -19951,10 +19954,11 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
                 && (source_count == 6 || source_count == 7)
                 && source->op_count == source_count && plan->edb_count == 1
                 && plan->stratum_count == 1 && tx->head_count == 1
-                && plan->edb_declared_width[0] == 1
-                && plan->edb_column_type_counts[0] == 1
+                && plan->edb_declared_width[0] > 0
+                && plan->edb_declared_width[0] != WL_PLAN_WIDTH_UNDECLARED
+                && plan->edb_column_type_counts[0] ==
+                plan->edb_declared_width[0]
                 && plan->edb_column_types[0]
-                && plan->edb_column_types[0][0] == WIRELOG_TYPE_INT64
                 && !step->snapshot && !step->snapshot_owned &&
                 !step->snapshot_retry
                 && !sess->base.source_c1_admission && !sess->join_batch_bytes
