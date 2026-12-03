@@ -433,6 +433,7 @@ typedef struct wl_columnar_session_observed_transaction {
     bool append_active;
     bool round_frontiers, frontier_started;
     bool string_projection;
+    uint8_t string_filter_slot; /* Follows the EDB VARIABLE. */
     uint8_t string_transform_map; /* Zero or the validated MAP slot (1 or 3). */
     wl_columnar_session_frontier_t frontier_source;
     uint32_t old_row, new_row, degree_depth;
@@ -19821,10 +19822,14 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
             || schema->column_types[0] != WIRELOG_TYPE_STRING || !body
             || body->declared_width != 1 || body->declared_int64
             || body->lineage != WL_PLAN_BODY_LINEAGE_LOWERED
-            || (body->op_count != 3 && body->op_count != 6)
+            || (body->op_count != 3 && body->op_count != 6
+            && !(tx->head_count == 1 && body->op_count > 6))
             || original->op_count != body->op_count || !original->ops)
             return ENOTSUP;
         tx->op = tx->column = 0; tx->byte = 0;
+        if (body->op_count > 6)
+            tx->string_filter_slot = body->ops[1].op ==
+                WL_PLAN_OP_FILTER ? 1 : 3;
         tx->phase = WL_SESSION_STRING_BODY; return 0;
     }
     case WL_SESSION_STRING_BODY: {
@@ -19836,11 +19841,36 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
             tx->index++; tx->other = tx->op = 0; tx->byte = 0;
             tx->phase = WL_SESSION_STRING_SCHEMA; return 0;
         }
+        if (tx->string_filter_slot && tx->op >= tx->string_filter_slot
+            && tx->op - tx->string_filter_slot < body->op_count - 6) {
+            const wl_plan_op_t *op = &body->ops[tx->op];
+            const wl_plan_op_t *peer = &original->ops[tx->op];
+            if (op->op != WL_PLAN_OP_FILTER || peer->op != WL_PLAN_OP_FILTER
+                || !op->filter_expr.data || !peer->filter_expr.data
+                || op->filter_expr.size != peer->filter_expr.size)
+                return ENOTSUP;
+            int order = 0;
+            rc = wl_columnar_expr_bytes_compare_attempt_controlled(
+                op->filter_expr.data, peer->filter_expr.data,
+                op->filter_expr.size, &order, control, step->operation_id);
+            if (rc || order) return rc ? rc : ENOTSUP;
+            rc = wl_columnar_expr_recursive_filter_attempt_controlled(
+                op->filter_expr.data, op->filter_expr.size, control,
+                step->operation_id);
+            if (rc) return rc;
+            tx->op++; return 0;
+        }
         if (tx->column < 2) {
             const wl_plan_op_t *op = tx->column ? &original->ops[tx->op]
                 : &body->ops[tx->op];
-            if (!wl_columnar_session_string_projection_op(op, tx->op,
-                body->op_count, tx->head_count == 1))
+            uint32_t slot = tx->op;
+            uint32_t count = body->op_count;
+            if (tx->string_filter_slot) {
+                if (slot > tx->string_filter_slot) slot -= count - 6;
+                count = 6;
+            }
+            if (!wl_columnar_session_string_projection_op(op, slot, count,
+                !tx->string_filter_slot && tx->head_count == 1))
                 return ENOTSUP;
             tx->column++; return 0;
         }
@@ -19901,6 +19931,9 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
         }
         /* A computed branch must read the declared input. Its sibling
          * must be the identity feedback branch of the same recursive head. */
+        if (tx->string_filter_slot
+            && ((tx->op + 1 == tx->string_filter_slot)
+            != (tx->other < plan->edb_count))) return ENOTSUP;
         if (tx->string_transform_map
             && ((tx->op + 1 == tx->string_transform_map)
             != (tx->other < plan->edb_count))) return ENOTSUP;

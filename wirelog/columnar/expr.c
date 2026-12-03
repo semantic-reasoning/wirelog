@@ -3769,6 +3769,49 @@ wl_columnar_expr_scalar_decode(const uint8_t *bytes, uint32_t size,
     return wl_columnar_expr_attempt_charge(control, id, 0);
 }
 
+/* The input branch can be visited again on each full recursive round. Admit
+ * deterministic row predicates without callbacks, random values or computed
+ * intern results. The regular scalar decoder walks real instruction boundaries
+ * so arbitrary literal bytes never select an opcode. */
+int
+wl_columnar_expr_recursive_filter_attempt_controlled(const uint8_t *bytes,
+    uint32_t size, wl_evaluation_control_t *control, uint64_t id)
+{
+    if (!bytes || !size) return ENOTSUP;
+    uint32_t pos = 0;
+    while (pos < size) {
+        expr_instr_t instruction;
+        int rc = wl_columnar_expr_scalar_decode(bytes, size, &pos,
+                &instruction, control, id);
+        if (rc) return rc;
+        rc = wl_columnar_expr_byte_region(control, id);
+        if (rc) return rc;
+        switch ((wl_plan_expr_tag_t)instruction.op) {
+        case WL_PLAN_EXPR_VAR: case WL_PLAN_EXPR_VAR_STRING:
+            if (instruction.iarg) return ENOTSUP;
+            break;
+        case WL_PLAN_EXPR_CONST_STR: case WL_PLAN_EXPR_CONST_INT:
+        case WL_PLAN_EXPR_BOOL:
+        case WL_PLAN_EXPR_ARITH_ADD: case WL_PLAN_EXPR_ARITH_SUB:
+        case WL_PLAN_EXPR_ARITH_MUL: case WL_PLAN_EXPR_ARITH_DIV:
+        case WL_PLAN_EXPR_ARITH_MOD:
+        case WL_PLAN_EXPR_STR_FN_STRLEN: case WL_PLAN_EXPR_STR_FN_CONTAINS:
+        case WL_PLAN_EXPR_STR_FN_STR_PREFIX: case WL_PLAN_EXPR_STR_FN_STR_SUFFIX
+            :
+        case WL_PLAN_EXPR_STR_FN_STR_ORD: case WL_PLAN_EXPR_STR_FN_TO_NUMBER:
+        case WL_PLAN_EXPR_CMP_STR_EQ: case WL_PLAN_EXPR_CMP_STR_NEQ:
+        case WL_PLAN_EXPR_CMP_STR_LT: case WL_PLAN_EXPR_CMP_STR_GT:
+        case WL_PLAN_EXPR_CMP_STR_LTE: case WL_PLAN_EXPR_CMP_STR_GTE:
+        case WL_PLAN_EXPR_CMP_EQ: case WL_PLAN_EXPR_CMP_NEQ:
+        case WL_PLAN_EXPR_CMP_LT: case WL_PLAN_EXPR_CMP_GT:
+        case WL_PLAN_EXPR_CMP_LTE: case WL_PLAN_EXPR_CMP_GTE:
+            break;
+        default: return ENOTSUP;
+        }
+    }
+    return wl_columnar_expr_attempt_charge(control, id, 0);
+}
+
 /* Read-only route classification. Both decoder grammars remain authoritative;
  * no payload byte is searched as a tag and no instruction is evaluated.
  * ENTRY/FINAL224 and PRE/POST224 surround each existing paid child decoder.

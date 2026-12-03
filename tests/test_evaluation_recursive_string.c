@@ -409,6 +409,91 @@ run_string_map_recovery(const string_map_case_t *example)
 }
 
 static void
+filter_checkpoint(wl_evaluation_control_t *control, unsigned phase,
+    uint64_t progress, bool failed)
+{
+    if (phase == 97 && progress == 3 && stopping && !stopping->hit) {
+        CHECK(!failed && control);
+        inject(stopping);
+    }
+}
+
+static void
+run_filter(void)
+{
+    static const char *const programs[] = {
+        ".decl input(x:string)\n.decl out(x:string)\n"
+        "input(\"0\").\ninput(\"1\").\n"
+        "out(x):-out(x).\nout(x):-input(x), x = \"1\".\n",
+        ".decl input(x:string)\n.decl out(x:string)\n"
+        "input(\"0\").\ninput(\"1\").\n"
+        "out(x):-input(x), to_number(x) > 0.\nout(x):-out(x).\n"
+    };
+    for (unsigned mode = 0; mode < 4; mode++) {
+        bool decimal = mode >= 2;
+        fixture_t f;
+        fixture_init_text(&f, programs[decimal], 1, mode != 0, 1);
+        CHECK(!wl_session_step(f.reference) && !step(&f));
+        int64_t one = wl_intern_get(f.plan->intern, "1");
+        check_rows(&f, &one, 1);
+        check_events(&f, one, 1);
+        f.actual.count = f.expected.count = 0;
+
+        if (decimal) {
+            int64_t fresh = wl_intern_put(f.plan->intern, "0002");
+            CHECK(fresh > one && !wl_session_insert(f.session, "input", &fresh,
+                1, 1)
+                && !wl_session_insert(f.reference, "input", &fresh, 1, 1));
+            col_rel_t *old = session_find_rel((wl_col_session_t *)f.session,
+                    "out");
+            col_relation_snapshot_t snapshot =
+                wl_columnar_relation_snapshot(old);
+            CHECK(!wl_evaluation_control_configure(f.control,
+                UINT64_C(1000000000)));
+            stop_t stop = {.fixture = &f, .outcome = mode - 2};
+            stopping = &stop;
+            wl_columnar_expr_test_checkpoint = filter_checkpoint;
+            int rc = EAGAIN;
+            for (unsigned i = 0; i < 1000000 && rc == EAGAIN; i++) {
+                rc = wl_session_step(f.session);
+                CHECK(!f.actual.count &&
+                    old == session_find_rel((wl_col_session_t *)f.session,
+                    "out")
+                    && wl_columnar_relation_snapshot_equal(snapshot,
+                    wl_columnar_relation_snapshot(old))
+                    && old->nrows == 1 && old->columns[0][0] == one);
+            }
+            wl_columnar_expr_test_checkpoint = NULL; stopping = NULL;
+            CHECK(stop.hit &&
+                rc ==
+                (stop.outcome ? WL_EVALUATION_CONTROL_WORK_LIMIT :
+                WL_EVALUATION_CONTROL_CANCELLED));
+            wl_evaluation_control_report_t report;
+            CHECK(!wl_evaluation_control_report(f.control,
+                &report) && report.result == rc);
+            CHECK(!wl_evaluation_control_reset(f.control) &&
+                !wl_evaluation_control_configure(f.control, 0));
+            CHECK(!step(&f) && !wl_session_step(f.reference));
+            int64_t values[] = {one, fresh};
+            check_rows(&f, values, 2);
+            check_events(&f, fresh, 1);
+            f.actual.count = f.expected.count = 0;
+            CHECK(!wl_session_remove(f.session, "input", &fresh, 1, 1)
+                && !wl_session_remove(f.reference, "input", &fresh, 1, 1));
+            CHECK(!step(&f) && !wl_session_step(f.reference));
+            check_rows(&f, &one, 1);
+            check_events(&f, fresh, -1);
+            f.actual.count = f.expected.count = 0;
+        }
+        CHECK(!wl_session_remove(f.session, "input", &one, 1, 1)
+            && !wl_session_remove(f.reference, "input", &one, 1, 1));
+        CHECK(!step(&f) && !wl_session_step(f.reference));
+        check_rows(&f, NULL, 0); check_events(&f, one, -1);
+        fixture_close(&f);
+    }
+}
+
+static void
 iteration(wl_evaluation_control_t *control, uint32_t round, bool changed)
 {
     (void)changed;
@@ -614,6 +699,34 @@ run_refusals(void)
     for (unsigned i = 0; i < sizeof(rejected) / sizeof(rejected[0]); i++) {
         fixture_t f; fixture_init_text(&f, rejected[i], 1, false, 1);
         assert_refused(&f, false); fixture_close(&f);
+    }
+    static const char *const refused_filters[] = {
+        ".decl input(x:string)\n.decl out(x:string)\ninput(\"z\").\n"
+        "out(x):-input(x).\nout(x):-out(x), x != \"a\".\n",
+        ".decl input(x:string)\n.decl out(x:string)\ninput(\"z\").\n"
+        "out(x):-input(x), uuid4() > 0.\nout(x):-out(x).\n",
+        ".decl input(x:string)\n.decl a(x:string)\n.decl b(x:string)\ninput(\"z\").\n"
+        "a(x):-input(x), x != \"a\".\na(x):-b(x).\nb(x):-a(x).\n"
+    };
+    for (unsigned i = 0;
+        i < sizeof(refused_filters) / sizeof(refused_filters[0]); i++) {
+        fixture_t f; fixture_init_text(&f, refused_filters[i], 1, false, 1);
+        assert_refused(&f, false); fixture_close(&f);
+    }
+    {
+        fixture_t f;
+        fixture_init_text(&f,
+            ".decl input(x:string)\n.decl out(x:string)\ninput(\"z\").\n"
+            "out(x):-input(x), x != \"a\".\nout(x):-out(x).\n", 1, false, 1);
+        const wl_plan_op_t *op = &f.plan->strata[0].relations[0].ops[1];
+        CHECK(op->op == WL_PLAN_OP_FILTER && op->filter_expr.size > 0);
+        uint8_t *last = &op->filter_expr.data[op->filter_expr.size - 1];
+        uint8_t saved = *last;
+        *last = WL_PLAN_EXPR_CMP_STR_EQ;
+        CHECK(*last != saved);
+        assert_refused(&f, false);
+        *last = saved;
+        fixture_close(&f);
     }
     /* Each tape is legal in isolation. The computed MAP must agree. */
     for (unsigned variant = 0; variant < 4; variant++) {
@@ -3707,6 +3820,9 @@ main(int argc, char **argv)
         unsigned shards = (unsigned)strtoul(argv[6], NULL, 10);
         CHECK(family <= 4 && heads >= 1 && heads <= 2 && observed <= 1);
         run_lifecycle(family, heads, observed != 0, shard, shards); return 0;
+    }
+    if (argc == 2 && !strcmp(argv[1], "filter")) {
+        run_filter(); return 0;
     }
     if (argc == 2 && !strcmp(argv[1], "refusals")) {
         run_refusals(); return 0;

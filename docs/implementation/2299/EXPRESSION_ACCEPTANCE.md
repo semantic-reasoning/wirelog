@@ -3788,3 +3788,27 @@ The corresponding TO_UPPER fixture preserves spaces, collapses mixed ASCII case
 variants, and tests cancellation and exhaustion before the fourth output byte
 is stored (phase 147). A same-length TRIM/TO_UPPER disagreement between the
 original and lowered MAP is refused before child execution.
+
+## Recursive unary STRING FILTER on the EDB branch
+
+The ordinary one-head unary STRING STEP can filter the declared input before
+its identity MAP and concatenate the result with identity feedback. The
+compiler emits two adjacent FILTERs for the tested equality literal and one
+for the decimal predicate. Either branch order is supported. The body audit
+compares each pair of original and lowered predicate buffers using the existing
+charged byte comparison. The scalar decoder then walks instruction boundaries.
+It admits column zero, literals, integer arithmetic and comparisons, STRING
+comparisons, length, ordinal, prefix, suffix, containment and checked decimal
+conversion. The check pays the existing 224-unit byte region after each
+decoded instruction. The existing bytewise VARIABLE lookup authenticates the
+EDB branch before child execution. Each FILTER uses its ordinary controlled
+predicate evaluator and the feedback branch retains its identity MAP.
+
+The equality fixture checks accepted/rejected input and signed deletion
+against raw execution with observers off and on. The decimal fixture stops
+during the fourth input byte of a fresh value on a later STEP. Both
+cancellation and work-limit exhaustion preserve the prior public head, rows,
+snapshot and empty event stream through cleanup. Reset and retry emit one
+insertion and the subsequent removal emits one retraction. The refusal
+fixtures cover predicates on feedback, differing original and lowered bytes,
+UUID4 and a two-head SCC.
