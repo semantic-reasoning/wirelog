@@ -8470,6 +8470,8 @@ test('evaluation_recursive_string_host_pairs', evaluation_recursive_string_exe,
   args: ['host-pairs'], suite: ['unit', 'tsan'], timeout: 120)
 test('evaluation_recursive_string_two_head_feedback', evaluation_recursive_string_exe,
   args: ['two-head-feedback'], suite: ['unit', 'tsan'], timeout: 120)
+test('evaluation_recursive_self_only_projection', evaluation_recursive_string_exe,
+  args: ['self-only'], suite: ['unit', 'tsan'], timeout: 120)
 test('evaluation_recursive_string_two_head_expression', evaluation_recursive_string_exe,
   args: ['two-head-expression'], suite: ['unit', 'tsan'], timeout: 120)
 test('evaluation_recursive_string_nested_map', evaluation_recursive_string_exe,
