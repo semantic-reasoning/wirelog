@@ -4208,3 +4208,21 @@ compares raw and controlled cold and insertion evaluation for absent, empty,
 in-set and foreign named rows, both callback arms, observed and unobserved
 sessions, and first-error retry. It checks the callback arguments, snapshot
 row mask, original descriptor identity, no-op repeat and delta callback count.
+
+## Recursive projections that only read their own head
+
+An ordinary pure-IDB unary SCC can contain only feedback occurrences. An
+unrelated declared EDB may have facts, but no arm of the recursive body
+reads them. In this case a computed STRING or INT64 projection publishes
+an empty typed head on first STEP and leaves it empty after input mutation.
+Both compiler tapes still pass their type and occurrence checks. For INT64
+the original VARIABLE names distinguish a self-only body from the two-arm
+static-seed route. The existing scalar audit then resolves each operand
+against the IDB's declared schema.
+
+`evaluation_recursive_self_only_projection` covers MAP, FILTER, and
+FILTER followed by computed MAP, with one or two feedback occurrences and
+both arm orders. It compares the raw empty result and callback counts with
+and without an observer, repeats STEP and mutates the unrelated input.
+The INT64 control also accepts a program with no EDB. The one-input
+requirement continues to apply to the ordinary recursive STRING host.

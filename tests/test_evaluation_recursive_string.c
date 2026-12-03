@@ -1056,6 +1056,49 @@ run_peer_feedback(bool input_first, bool observed, unsigned delta_mode)
     CHECK(!wirelog_extension_registry_destroy(registry));
 }
 
+/* The declared input may have facts without participating in this SCC. */
+static void
+self_only_projection(bool strings, bool input, unsigned body, bool observed)
+{
+    const char *type = strings ? "string" : "int64";
+    const char *operand = strings ? "to_upper(x)" : "x+0";
+    const char *predicate = strings ? "x != \"skip\"" : "x != 9";
+    char arms[240];
+    if (body == 0) snprintf(arms, sizeof(arms), "out(%s):-out(x).", operand);
+    else if (body == 1) snprintf(arms, sizeof(arms), "out(x):-out(x),%s.",
+            predicate);
+    else if (body == 2) snprintf(arms, sizeof(arms),
+            "out(%s):-out(x),%s. out(x):-out(x).", operand, predicate);
+    else snprintf(arms, sizeof(arms), "out(x):-out(x). out(%s):-out(x),%s.",
+            operand, predicate);
+    char source[430];
+    snprintf(source, sizeof(source), ".decl out(x:%s)\n%s%s", type,
+        !input ? "" : strings ? ".decl input(x:string)\ninput(\"z\").\n" :
+        ".decl input(x:int64)\ninput(1).\n", arms);
+    fixture_t f; fixture_init_text(&f, source, 1, observed, 1);
+    CHECK(f.plan->edb_count == (input ? 1u : 0u) && f.plan->stratum_count == 1
+        && f.plan->strata[0].is_recursive &&
+        f.plan->strata[0].relation_count == 1);
+    for (unsigned turn = 0; turn < (input ? 3u : 2u); turn++) {
+        if (turn == 2) {
+            int64_t value = strings ? wl_intern_put(f.plan->intern, "new") : 2;
+            CHECK(!wl_session_insert(f.reference, "input", &value, 1, 1) &&
+                !wl_session_insert(f.session, "input", &value, 1, 1));
+        }
+        CHECK(!wl_session_step(f.reference) && !step(&f));
+        col_rel_t *raw = session_find_rel(COL_SESSION(f.reference), "out");
+        col_rel_t *controlled = session_find_rel(COL_SESSION(f.session), "out");
+        CHECK(raw && controlled && !raw->nrows && !controlled->nrows &&
+            raw->ncols == 1
+            && controlled->ncols == 1 && !f.actual.count && !f.expected.count);
+        if (strings) CHECK(controlled->column_types &&
+                controlled->column_types[0] == WIRELOG_TYPE_STRING);
+        else CHECK(!controlled->column_types ||
+                controlled->column_types[0] == WIRELOG_TYPE_INT64);
+    }
+    fixture_close(&f);
+}
+
 static unsigned refused_children;
 static void
 refusal_checkpoint(wl_evaluation_control_t *control, unsigned phase,
@@ -4379,6 +4422,15 @@ main(int argc, char **argv)
             for (unsigned observer = 0; observer < 2; observer++)
                 for (unsigned delta = 0; delta < 3; delta++)
                     run_peer_feedback(order != 0, observer != 0, delta);
+        return 0;
+    }
+    if (argc == 2 && !strcmp(argv[1], "self-only")) {
+        for (unsigned strings = 0; strings < 2; strings++)
+            for (unsigned input = strings; input < 2; input++)
+                for (unsigned observed = 0; observed < 2; observed++)
+                    for (unsigned body = 0; body < 4; body++)
+                        self_only_projection(strings != 0, input != 0, body,
+                            observed != 0);
         return 0;
     }
     if (argc == 2 && !strcmp(argv[1], "two-head-expression")) {

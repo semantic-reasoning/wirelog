@@ -330,7 +330,7 @@ typedef struct {
     uint32_t seed_slot, join_left, ordinal, input_width;
     const wirelog_column_type_t *input_types;
     const wirelog_column_type_t *declared_types;
-    bool recursive, body_emitted, has_other_operators;
+    bool recursive, body_emitted, has_other_operators, reads_other_variable;
     uint8_t string_computed_arms, projection_variables;
     uint32_t occurrence_map;
     uint32_t string_second_variable;
@@ -20334,7 +20334,25 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
             }
             /* Audit every rewritten slot separately from the preserved body. */
             if (body && tx->audit_op < source->op_count) {
-                const wl_plan_op_t *original = &source->ops[tx->audit_op++];
+                const wl_plan_op_t *original = &source->ops[tx->audit_op];
+                /* A one-head SCC may consist entirely of feedback, with
+                * no EDB occurrence to authenticate as a static seed. */
+                if (tx->head_count == 1 && body->declared_int64 &&
+                    body->declared_width == 1
+                    && !head->reads_other_variable &&
+                    original->op == WL_PLAN_OP_VARIABLE){
+                    if (!source->name ||
+                        !original->relation_name) return ENOTSUP;
+                    char name = source->name[tx->byte];
+                    if (name == original->relation_name[tx->byte] && name) {
+                        if (tx->byte == SIZE_MAX) return EOVERFLOW;
+                        tx->byte++; return 0;
+                    }
+                    head->reads_other_variable = name !=
+                        original->relation_name[tx->byte];
+                    tx->byte = 0;
+                }
+                tx->audit_op++;
                 switch (original->op) {
                 case WL_PLAN_OP_VARIABLE:
                     if (head->projection_variables <
@@ -20371,6 +20389,7 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
                 && body->declared_int64 && body->declared_width == 1
                 && body->lineage == WL_PLAN_BODY_LINEAGE_LOWERED
                 && source_count >= 6 && head->projection_variables == 2 &&
+                head->reads_other_variable &&
                 !head->has_other_operators
                 && source->op_count == source_count && plan->edb_count == 1
                 && plan->stratum_count == 1 && tx->head_count == 1
@@ -20392,8 +20411,7 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
                     &recursive_op->map_exprs[tx->column];
                 /* STRING_BODY authenticates both expression tapes and the
                  * result type before executing either branch. */
-                if (tx->string_projection &&
-                    (source_count >= 6 || tx->head_count == 2)) {
+                if (tx->string_projection) {
                     tx->column++; return 0;
                 }
                 char expected[32];
@@ -20405,7 +20423,9 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
                     && tx->head_count == 1 && plan->edb_count == 1 &&
                     body->declared_width == 1;
                 bool scalar_context = body->declared_int64 && tx->op > 0
-                    && (tx->head_count > 1 || body->declared_width > 1 ||
+                    && ((!head->reads_other_variable &&
+                    head->projection_variables && !head->has_other_operators) ||
+                    tx->head_count > 1 || body->declared_width > 1 ||
                     plan->edb_count > 1 || shared_union
                     || (source->op_count &&
                     source->ops[source->op_count-1].op == WL_PLAN_OP_EXCHANGE))
@@ -20543,7 +20563,6 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
             if (expr->size != peer_expr->size) return ENOTSUP;
             if (!wl_columnar_session_string_identity_expr(expr)
                 || !wl_columnar_session_string_identity_expr(peer_expr)) {
-                if (body->op_count < 6 && tx->head_count == 1) return ENOTSUP;
                 int order = 0;
                 rc = wl_columnar_expr_bytes_compare_attempt_controlled(
                     expr->data, peer_expr->data, expr->size, &order, control,
@@ -20583,8 +20602,6 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
             tx->column = 1; return 0;
         }
         if (tx->op == head->plan.op_count) {
-            if (head->string_computed_arms && tx->head_count == 1
-                && !head->static_seed_slot) return ENOTSUP;
             tx->index++; tx->op = tx->other = tx->column = 0; tx->byte = 0;
             return 0;
         }
