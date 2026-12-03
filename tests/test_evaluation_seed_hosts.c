@@ -844,40 +844,135 @@ extern bool wl_columnar_session_test_fail_seed_arena_allocation;
 static void committed_end(void) {
     committed_end_for(numeric, 2);
 }
+extern void (*wl_columnar_session_test_snapshot_checkpoint)(
+    wl_evaluation_control_t *, unsigned, size_t);
+
 static void snapshot_tuple(const char *relation, const int64_t *row,
     uint32_t width, void *context) {
-    (void)relation; (void)row; (void)width;
-    ++*(unsigned *)context;
+    unsigned *mask = context;
+    CHECK(!strcmp(relation, "out") && width == 1 && row[0] >= 0 && row[0] < 16);
+    unsigned bit = 1u << (unsigned)row[0];
+    CHECK(!(*mask & bit));
+    *mask |= bit;
 }
-static void snapshot_boundary_for(const char *source) {
+
+static void snapshot_stop(wl_evaluation_control_t *control, unsigned phase,
+    size_t index) {
+    /* Stop after the first row is gathered from the recomposed candidate. */
+    if (phase != 2 || index != 0) return;
+    CHECK(active && active->control == control && !active->injected);
+    if (active->mode == 2)
+        end_original(active, true);
+    else {
+        active->injected = true;
+        wl_evaluation_control_request_cancel(control);
+    }
+}
+
+static void snapshot_boundary_for(const char *source, unsigned next_value) {
     for (unsigned observed = 0; observed < 2; ++observed) {
         fixture_t f = create(source, observed, true);
         fixture_hook(&f, observed);
-        unsigned tuples = 0;
+        unsigned expected = 0, actual = 0;
+        unsigned first = (1u << 7) | (1u << 1);
+        CHECK(!wl_session_snapshot(f.raw, snapshot_tuple, &expected));
+        CHECK(expected == first);
+        col_rel_t *old = session_find_rel(COL_SESSION(f.session), "out");
+        col_relation_snapshot_t old_image = wl_columnar_relation_snapshot(old);
         wl_columnar_session_test_fail_seed_arena_allocation = true;
-        /* Main's general transaction rejects the duplicate EDB/head name.
-        * Snapshot must not enter the ordinary seed actor/birth issuer. */
-        CHECK(wl_session_snapshot(f.session, snapshot_tuple,
-            &tuples) == EINVAL);
-        CHECK(!tuples && !f.events
-            && wl_columnar_session_test_fail_seed_arena_allocation);
-        wl_columnar_session_test_fail_seed_arena_allocation = false;
-        uint64_t v[32]; wl_evaluation_control_t *seed = NULL;
-        int viewed = wl_columnar_session_test_seed_host_view(
-            COL_SESSION(f.session), v, &seed);
-        CHECK(!viewed || viewed == ENOENT);
-        CHECK(!seed);
-        if (!viewed) CHECK(!v[1] && !v[3] && !v[11] && !v[28]);
-        destroy(&f);
-        f = create(source, observed, true);
-        fixture_hook(&f, observed);
-        CHECK(!complete(&f) && !wl_session_step(f.raw)); equal(&f);
+        int rc = wl_session_snapshot(f.session, snapshot_tuple, &actual);
+        CHECK(rc == ENOMEM &&
+            !wl_columnar_session_test_fail_seed_arena_allocation
+            && !actual && !f.events);
+        CHECK(session_find_rel(COL_SESSION(f.session), "out") == old
+            && wl_columnar_relation_snapshot_equal(old_image,
+            wl_columnar_relation_snapshot(old)));
+        wl_evaluation_control_report_t report;
+        CHECK(!wl_evaluation_control_report(f.control, &report)
+            && report.result == ENOMEM && !report.cleanup_status);
+        CHECK(!wl_evaluation_control_reset(f.control));
+        CHECK(!wl_session_snapshot(f.session, snapshot_tuple, &actual));
+        CHECK(actual == expected && f.events == 2 * observed);
+        equal(&f);
+
+        int64_t value = 12;
+        CHECK(!wl_session_insert(f.raw, "input", &value, 1, 1)
+            && !wl_session_insert(f.session, "input", &value, 1, 1));
+        expected = actual = 0;
+        CHECK(!wl_session_snapshot(f.raw, snapshot_tuple, &expected));
+        CHECK(expected == (first | (1u << next_value)));
+        old = session_find_rel(COL_SESSION(f.session), "out");
+        old_image = wl_columnar_relation_snapshot(old);
+        wl_columnar_session_test_snapshot_checkpoint = snapshot_stop;
+        rc = wl_session_snapshot(f.session, snapshot_tuple, &actual);
+        wl_columnar_session_test_snapshot_checkpoint = NULL;
+        CHECK(rc == WL_EVALUATION_CONTROL_CANCELLED && f.injected && !actual
+            && f.events == 2 * observed);
+        CHECK(session_find_rel(COL_SESSION(f.session), "out") == old
+            && wl_columnar_relation_snapshot_equal(old_image,
+            wl_columnar_relation_snapshot(old)));
+        CHECK(!wl_evaluation_control_report(f.control, &report)
+            && report.result == rc && !report.cleanup_status);
+        CHECK(!wl_evaluation_control_reset(f.control));
+        CHECK(!wl_session_snapshot(f.session, snapshot_tuple, &actual)
+            && actual == expected && f.events == 3 * observed);
+        equal(&f);
+        actual = 0;
+        CHECK(!wl_session_snapshot(f.session, snapshot_tuple, &actual)
+            && actual == expected && f.events == 3 * observed);
         destroy(&f);
     }
 }
+static void snapshot_end_on_tuple(const char *relation, const int64_t *row,
+    uint32_t width, void *context) {
+    snapshot_tuple(relation, row, width, context);
+    if (!active->injected) end_original(active, true);
+}
+
+static void snapshot_end(bool before_commit) {
+    fixture_t f = create(numeric, true, true);
+    fixture_hook(&f, true);
+    unsigned actual = 0, expected = 0;
+    CHECK(!wl_session_snapshot(f.raw, snapshot_tuple, &expected));
+    CHECK(expected == ((1u << 1) | (1u << 7)));
+    col_rel_t *old = session_find_rel(COL_SESSION(f.session), "out");
+    col_relation_snapshot_t old_image = wl_columnar_relation_snapshot(old);
+    f.mode = 2;
+    if (before_commit) wl_columnar_session_test_snapshot_checkpoint =
+            snapshot_stop;
+    int rc = wl_session_snapshot(f.session,
+            before_commit ? snapshot_tuple : snapshot_end_on_tuple, &actual);
+    wl_columnar_session_test_snapshot_checkpoint = NULL;
+    CHECK(f.injected && f.successor);
+    if (before_commit) {
+        CHECK(rc == EINVAL && !actual && !f.events);
+        CHECK(session_find_rel(COL_SESSION(f.session), "out") == old
+            && wl_columnar_relation_snapshot_equal(old_image,
+            wl_columnar_relation_snapshot(old)));
+    } else {
+        CHECK(!rc && actual == expected && f.events == 2);
+        equal(&f);
+    }
+    wl_evaluation_control_report_t report;
+    CHECK(!wl_evaluation_control_report(f.control, &report)
+        && report_equal(&f.frozen, &report));
+    wl_evaluation_control_attempt_finish_result_t end =
+        wl_evaluation_control_finish_attempt(f.control,
+            f.session->operation_admission, f.successor, 0, 0);
+    CHECK(!end.protocol && end.report_valid && !end.report.consumed
+        && !end.report.result);
+    CHECK(!wl_evaluation_control_reset(f.control));
+    actual = 0;
+    CHECK(!wl_session_snapshot(f.session, snapshot_tuple, &actual)
+        && actual == expected && f.events == 2);
+    equal(&f);
+    destroy(&f);
+}
 static void snapshot_boundary(void) {
-    snapshot_boundary_for(numeric);
-    snapshot_boundary_for(declared_identity);
+    snapshot_boundary_for(numeric, 2);
+    snapshot_boundary_for(declared_identity, 12);
+    snapshot_end(true);
+    snapshot_end(false);
 }
 static void unloaded(void) {
     const char *sources[] = {

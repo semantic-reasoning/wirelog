@@ -19523,8 +19523,6 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
             if (tx->head_count >
                 UINT32_MAX - plan->edb_count) return EOVERFLOW;
             if (!sess->base.source_c1_admission && !sess->join_batch_bytes
-                && !step->snapshot_owned && !step->snapshot &&
-                !step->snapshot_retry
                 && tx->head_count == 1
                 && wl_columnar_session_seed_shape_metadata(plan)) {
                 tx->seed_route_started = true;
