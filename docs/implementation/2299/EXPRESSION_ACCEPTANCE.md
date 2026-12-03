@@ -4196,3 +4196,15 @@ The session regressions insert and remove a row from an inferred numeric EDB,
 an inferred INT64/STRING EDB and a declared mixed JOIN input. They check the
 typed, sorted output values and the signed changes. The JOIN reads a FLOAT
 in its predicate and computes STRING length from another right-hand column.
+
+## Named IDB lifetime during unary INT64 SNAPSHOT
+
+A full evaluating SNAPSHOT consumes the original named head delta after
+success or a child error, just as serial STEP does. An observed insertion
+that evaluates only the input suffix ignores the named IDB and preserves
+its original descriptor. A callback error on that suffix also preserves
+it. The ensuing full retry consumes it. The named-snapshot regression
+compares raw and controlled cold and insertion evaluation for absent, empty,
+in-set and foreign named rows, both callback arms, observed and unobserved
+sessions, and first-error retry. It checks the callback arguments, snapshot
+row mask, original descriptor identity, no-op repeat and delta callback count.

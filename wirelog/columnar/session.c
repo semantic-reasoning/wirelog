@@ -20685,6 +20685,14 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
             sess->nrels != tx->old_count) return EINVAL;
         if (tx->index == tx->old_count) {
             tx->index = tx->other = tx->op = 0;
+            tx->recursive_snapshot_insert = tx->linear_int64_map &&
+                step->snapshot && sess->has_evaluated
+                && !sess->pending_full_input_eval &&
+                !sess->last_removed_relation
+                && tx->entries[0].public_relation &&
+                tx->entries[1].public_relation
+                && sess->last_inserted_relation ==
+                tx->entries[0].public_relation->name;
             tx->originals_started = true;
             tx->phase = WL_SESSION_OBSERVED_LEASES; return 0;
         } else {
@@ -20700,12 +20708,12 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
                 tx->seed_selected && tx->op >= 2 ? 1 : tx->count;
             if (tx->other == limit) {
                 /* The immutable unary INT64 seed audit has completed before
-                 * registry lookup. Only ordinary recursive STEP owns these
-                 * named head descriptors. */
+                 * registry lookup. A full snapshot also consumes them. */
                 bool unary_seed = tx->head_count == 1 &&
                     tx->heads[0].static_seed_slot
-                    && !step->snapshot && !step->snapshot_owned &&
-                    !step->snapshot_retry
+                    && (tx->linear_int64_map ||
+                    (!step->snapshot && !step->snapshot_owned &&
+                    !step->snapshot_retry))
                     && !sess->base.source_c1_admission &&
                     !sess->join_batch_bytes;
                 bool named_delta = (tx->string_projection || unary_seed)
@@ -20749,25 +20757,7 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
             if ((tx->string_projection || tx->linear_int64_map ||
                 tx->recursive_scalar_maps) && tx->op == 3
                 && tx->other >= plan->edb_count) return ENOTSUP;
-            if (tx->op == 4) {
-                if (!wl_columnar_session_unary_projection_relation(r,
-                    tx->string_projection ? WIRELOG_TYPE_STRING :
-                    WIRELOG_TYPE_INT64)
-                    || sess->source_leases || sess->arr_count ||
-                    sess->darr_count
-                    || sess->diff_arr_count || sess->diff_txn_count ||
-                    sess->sarr_count
-                    || sess->filt_arr_count || sess->filt_cache_count ||
-                    sess->mat_cache.count)
-                    return ENOTSUP;
-                /* Even an identity feedback arm can add a row present
-                 * only in the first sub-pass's real named IDB delta. */
-                if (tx->head_count == 2) {
-                    tx->ordered_string_heads = true;
-                    tx->string_frontiers = true;
-                }
-                original->named_peer = true;
-            }
+            if (tx->op == 4) original->named_peer = true;
             if (!tx->op && tx->other < plan->edb_count) {
                 if (tx->entries[tx->other].relation) return EINVAL;
                 tx->entries[tx->other].relation = r;
@@ -20799,6 +20789,30 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
             if (!wl_columnar_relation_snapshot_equal(original->snapshot,
                 wl_columnar_relation_snapshot(
                     original->relation))) return EINVAL;
+            if (original->named_peer && tx->recursive_snapshot_insert) {
+                /* Raw insertion SNAPSHOT uses its private suffix and keeps
+                 * an existing named IDB even if the child fails. */
+                original->named_peer = original->retire = false;
+                original->preserve = true;
+            } else if (original->named_peer) {
+                if (!wl_columnar_session_unary_projection_relation(
+                        original->relation,
+                        tx->string_projection ? WIRELOG_TYPE_STRING :
+                        WIRELOG_TYPE_INT64)
+                    || sess->source_leases || sess->arr_count ||
+                    sess->darr_count
+                    || sess->diff_arr_count || sess->diff_txn_count ||
+                    sess->sarr_count
+                    || sess->filt_arr_count || sess->filt_cache_count ||
+                    sess->mat_cache.count)
+                    return ENOTSUP;
+                /* Even an identity feedback arm can add a row present
+                 * only in the first sub-pass's real named IDB delta. */
+                if (tx->head_count == 2) {
+                    tx->ordered_string_heads = true;
+                    tx->string_frontiers = true;
+                }
+            }
         }
         tx->index++; return 0;
     case WL_SESSION_OBSERVED_SCHEMA:     /* Declared scalar input schemas and private empty input owners. */
@@ -20816,14 +20830,7 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
             /* SNAPSHOT evaluates an admitted insertion with the actual EDB
              * suffix and the committed head. A full rebuild may replay
              * callbacks on rows preceding that suffix. */
-            if (tx->linear_int64_map && step->snapshot && sess->has_evaluated
-                && !sess->pending_full_input_eval &&
-                !sess->last_removed_relation
-                && tx->entries[0].public_relation &&
-                tx->entries[1].public_relation
-                && sess->last_inserted_relation ==
-                tx->entries[0].public_relation->name) {
-                tx->recursive_snapshot_insert = true;
+            if (tx->recursive_snapshot_insert) {
                 tx->phase = WL_SESSION_APPEND_COPY;
                 return 0;
             }
