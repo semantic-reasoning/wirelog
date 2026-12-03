@@ -276,6 +276,20 @@ static const string_map_case_t upper_case = {
     " a ", " A ", "aBc de", "ABC DE", 147
 };
 
+static const string_map_case_t nested_case = {
+    ".decl input(x:string)\n.decl out(x:string)\n"
+    "input(\" A \").\ninput(\"a\").\n"
+    "out(x):-out(x).\nout(trim(to_lower(x))):-input(x), x != \"skip\".\n",
+    " A ", "a", " bCd! ", "bcd!", 147
+};
+
+static const string_map_case_t replace_case = {
+    ".decl input(x:string)\n.decl out(x:string)\n"
+    "input(\"a-a\").\ninput(\"aa\").\n"
+    "out(str_replace(x,\"-\",\"\")):-input(x).\nout(x):-out(x).\n",
+    "a-a", "aa", NULL, NULL, 0
+};
+
 static void
 run_string_map_rows(const string_map_case_t *example)
 {
@@ -406,6 +420,80 @@ run_string_map_recovery(const string_map_case_t *example)
         CHECK(!f.actual.count);
         fixture_close(&f);
     }
+}
+
+static unsigned uuid_dispatches;
+
+static void
+uuid_checkpoint(wl_evaluation_control_t *control, unsigned phase,
+    uint64_t progress, bool failed)
+{
+    (void)control; (void)failed;
+    if (phase == 340 && progress == WL_PLAN_EXPR_ARITH_UUID4) uuid_dispatches++;
+}
+
+static void
+run_uuid_filter(void)
+{
+    fixture_t f;
+    fixture_init_text(&f, ".decl input(x:string)\n.decl out(x:string)\n"
+        "out(x):-input(x), strlen(to_string(uuid4())) > 0.\nout(x):-out(x).\n",
+        1, true, 1);
+    CHECK(!wl_session_step(f.reference) && !step(&f));
+    check_rows(&f, NULL, 0);
+    int64_t x = wl_intern_put(f.plan->intern, "x");
+    CHECK(x >= 0 && !wl_session_insert(f.session, "input", &x, 1, 1)
+        && !wl_session_insert(f.reference, "input", &x, 1, 1));
+    CHECK(!wl_session_step(f.reference));
+    uuid_dispatches = 0;
+    wl_columnar_expr_test_checkpoint = uuid_checkpoint;
+    CHECK(!step(&f));
+    wl_columnar_expr_test_checkpoint = NULL;
+    CHECK(uuid_dispatches == 1);
+#ifdef WL_MBEDTLS_ENABLED
+    check_rows(&f, &x, 1); check_events(&f, x, 1);
+#else
+    check_rows(&f, NULL, 0); CHECK(!f.actual.count);
+#endif
+    fixture_close(&f);
+}
+
+static void
+run_uuid_map(void)
+{
+    fixture_t f;
+    fixture_init_text(&f, ".decl input(x:string)\n.decl out(x:string)\n"
+        "input(\"x\").\nout(to_string(uuid4())):-input(x).\nout(x):-out(x).\n",
+        1, true, 1);
+    int raw = wl_session_step(f.reference);
+    uuid_dispatches = 0;
+    wl_columnar_expr_test_checkpoint = uuid_checkpoint;
+    int controlled = step(&f);
+    wl_columnar_expr_test_checkpoint = NULL;
+    CHECK(controlled == raw && uuid_dispatches == 1);
+#ifdef WL_MBEDTLS_ENABLED
+    CHECK(!controlled && f.expected.count == 1 && f.actual.count == 1);
+    wl_session_t *sessions[] = {f.session, f.reference};
+    for (unsigned i = 0; i < 2; i++) {
+        col_rel_t *out = session_find_rel((wl_col_session_t *)sessions[i],
+                "out");
+        CHECK(out && out->nrows == 1 && out->ncols == 1 && out->column_types
+            && out->column_types[0] == WIRELOG_TYPE_STRING);
+        const char *decimal = wl_intern_reverse(f.plan->intern,
+                out->columns[0][0]);
+        CHECK(decimal && *decimal);
+        char *end;
+        int64_t value = strtoll(decimal, &end, 10);
+        uint8_t bytes[sizeof(value)];
+        memcpy(bytes, &value, sizeof(bytes));
+        CHECK(!*end && (bytes[6] & 0xf0) == 0x40);
+    }
+    CHECK(!step(&f) && !wl_session_step(f.reference) && f.actual.count == 1
+        && f.expected.count == 1);
+#else
+    CHECK(controlled == ERANGE && !f.expected.count && !f.actual.count);
+#endif
+    fixture_close(&f);
 }
 
 static void
@@ -686,8 +774,6 @@ run_refusals(void)
         ".decl input(x:string)\n.decl out(x:string)\ninput(\"z\").\n"
         "out(x):-input(x).\nout(trim(x)):-out(x).\n",
         ".decl input(x:string)\n.decl out(x:string)\ninput(\"z\").\n"
-        "out(to_lower(x)):-input(x).\nout(x):-out(x).\n",
-        ".decl input(x:string)\n.decl out(x:string)\ninput(\"z\").\n"
         "out(trim(x)):-input(x).\nout(trim(x)):-out(x).\n",
         ".decl input(x:string)\n.decl a(x:string)\n.decl b(x:string)\n"
         "input(\"z\").\na(trim(x)):-input(x).\na(x):-b(x).\nb(x):-a(x).\n",
@@ -703,8 +789,6 @@ run_refusals(void)
     static const char *const refused_filters[] = {
         ".decl input(x:string)\n.decl out(x:string)\ninput(\"z\").\n"
         "out(x):-input(x).\nout(x):-out(x), x != \"a\".\n",
-        ".decl input(x:string)\n.decl out(x:string)\ninput(\"z\").\n"
-        "out(x):-input(x), uuid4() > 0.\nout(x):-out(x).\n",
         ".decl input(x:string)\n.decl a(x:string)\n.decl b(x:string)\ninput(\"z\").\n"
         "a(x):-input(x), x != \"a\".\na(x):-b(x).\nb(x):-a(x).\n"
     };
@@ -726,6 +810,33 @@ run_refusals(void)
         CHECK(*last != saved);
         assert_refused(&f, false);
         *last = saved;
+        fixture_close(&f);
+    }
+    for (unsigned variant = 0; variant < 4; variant++) {
+        fixture_t f;
+        fixture_init_text(&f, trim_case.program, 1, true, 1);
+        const wl_plan_stratum_t *st = &f.plan->strata[0];
+        wl_plan_op_t *ops = (wl_plan_op_t *)((variant & 1)
+            ? st->bodies[0].ops : st->relations[0].ops);
+        wl_plan_op_t *source = &ops[(variant & 2) ? 2 : 0];
+        CHECK(source->op == WL_PLAN_OP_VARIABLE &&
+            source->delta_mode == WL_DELTA_AUTO);
+        source->delta_mode = WL_DELTA_FORCE_FULL;
+        assert_refused(&f, false);
+        source->delta_mode = WL_DELTA_AUTO;
+        fixture_close(&f);
+    }
+    /* Identical bounded MAPs on both tapes still require STRING output. */
+    {
+        fixture_t f;
+        fixture_init_text(&f, trim_case.program, 1, true, 1);
+        const wl_plan_stratum_t *st = &f.plan->strata[0];
+        uint8_t *body = st->bodies[0].ops[1].map_exprs[0].data;
+        uint8_t *original = st->relations[0].ops[1].map_exprs[0].data;
+        CHECK(body[7] == WL_PLAN_EXPR_STR_FN_TRIM && original[7] == body[7]);
+        body[7] = original[7] = WL_PLAN_EXPR_STR_FN_STRLEN;
+        assert_refused(&f, false);
+        body[7] = original[7] = WL_PLAN_EXPR_STR_FN_TRIM;
         fixture_close(&f);
     }
     /* Each tape is legal in isolation. The computed MAP must agree. */
@@ -3822,13 +3933,20 @@ main(int argc, char **argv)
         run_lifecycle(family, heads, observed != 0, shard, shards); return 0;
     }
     if (argc == 2 && !strcmp(argv[1], "filter")) {
-        run_filter(); return 0;
+        run_filter(); run_uuid_filter(); return 0;
     }
     if (argc == 2 && !strcmp(argv[1], "refusals")) {
         run_refusals(); return 0;
     }
     if (argc == 2 && !strcmp(argv[1], "failures")) {
         run_failures(); return 0;
+    }
+    if (argc == 2 && !strcmp(argv[1], "nested-map")) {
+        run_uuid_map();
+        run_string_map_rows(&replace_case);
+        run_string_map_rows(&nested_case);
+        run_string_map_recovery(&nested_case);
+        return 0;
     }
     if (argc == 2 && !strcmp(argv[1], "upper")) {
         run_string_map_rows(&upper_case);

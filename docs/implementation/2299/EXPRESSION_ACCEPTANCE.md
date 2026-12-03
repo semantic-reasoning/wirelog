@@ -3873,3 +3873,31 @@ stops the admission audit on an active Original with cancellation or work
 exhaustion and checks the old head before retry. This records the expression
 occurrences on this host. The recursive scheduler's timestamp, iteration
 and general computed MAP behavior have separate qualification obligations.
+
+## Scalar MAP schemas and predicate occurrences on the STRING input branch
+
+For a one-head, one-input unary STRING feedback plan the EDB branch may
+carry adjacent FILTERs followed by a computed MAP. The preserved and original
+programs must agree byte for byte. The existing metered whole-expression MAP
+schema inference checks the borrowed program against one STRING column before
+any child runs. Only a known STRING result fits this declared head. The
+identity feedback arm continues to use the previous round's private head.
+
+Both VARIABLE instructions must use AUTO on both tapes. Once the bytewise
+lookup identifies the actual public EDB, the transaction records its exact
+variable occurrence for the existing recursive source selector. This also
+applies when only the input MAP computes a value. FILTER uses the scalar
+decoder at instruction boundaries and evaluates callbacks and UUID4 with the
+same EDB occurrences as raw execution in the tested plans.
+
+The replace fixture exercises two literal operands. The opposite branch order
+computes a nested lower/trim MAP after a predicate. Both compare signed
+deletions and normalized rows with raw; cancellation or exhaustion in the
+nested transformation keeps the old publication and retry emits one insertion.
+The callback fixture checks STRING arguments and invocation counts with
+absent, empty and single-row named deltas, including failure and retry. In
+enabled builds an ordinary UUID4 predicate accepts a newly inserted row,
+and the UUID4-to-STRING MAP publishes one decimal representation with the
+version bits set. Each dispatch count is one. Disabled builds reject the
+predicate row and the MAP returns ERANGE, matching raw. Differing AUTO modes
+on either tape and a MAP whose known result is INT64 are refused.

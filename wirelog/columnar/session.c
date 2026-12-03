@@ -10427,6 +10427,16 @@ wl_columnar_session_string_projection_shape(const wl_col_session_t *sess)
     return true;
 }
 
+static bool
+wl_columnar_session_string_identity_expr(const wl_plan_expr_buffer_t *expr)
+{
+    uint16_t length;
+    if (!expr->data || expr->size != 7 || expr->data[0] != WL_PLAN_EXPR_VAR)
+        return false;
+    memcpy(&length, expr->data + 1, sizeof(length));
+    return length == 4 && memcmp(expr->data + 3, "col0", 4) == 0;
+}
+
 /* One fixed-width projection operator, never a data-sized expression scan. */
 static bool
 wl_columnar_session_string_projection_op(const wl_plan_op_t *op,
@@ -10441,15 +10451,9 @@ wl_columnar_session_string_projection_op(const wl_plan_op_t *op,
         || !op->project_indices || op->project_indices[0] != 0
         || op->map_expr_count != 1 || !op->map_exprs) return false;
     const wl_plan_expr_buffer_t *expr = &op->map_exprs[0];
-    uint16_t length = 0;
-    if (!expr->data || (expr->size != 7
-        && !(allow_transform && count == 6 && expr->size == 8
-        && (expr->data[7] == WL_PLAN_EXPR_STR_FN_TRIM
-        || expr->data[7] == WL_PLAN_EXPR_STR_FN_TO_UPPER)))
-        || expr->data[0] != WL_PLAN_EXPR_VAR)
-        return false;
-    memcpy(&length, expr->data + 1, sizeof(length));
-    return length == 4 && memcmp(expr->data + 3, "col0", 4) == 0;
+    return expr->data && expr->size
+           && ((allow_transform && count == 6)
+           || wl_columnar_session_string_identity_expr(expr));
 }
 
 /* Caller owns the private descriptor or holds its original reader. */
@@ -19799,6 +19803,12 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
                 && tx->column < recursive_op->map_expr_count) {
                 const wl_plan_expr_buffer_t *expr =
                     &recursive_op->map_exprs[tx->column];
+                /* STRING_BODY authenticates both expression tapes and the
+                 * result type before executing either branch. */
+                if (tx->string_projection && tx->head_count == 1
+                    && source_count >= 6) {
+                    tx->column++; return 0;
+                }
                 char expected[32];
                 int length = snprintf(expected, sizeof(expected), "col%u",
                         recursive_op->project_indices[tx->column]);
@@ -19808,10 +19818,7 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
                     return ENOTSUP;
                 memcpy(&actual, expr->data + 1, sizeof(actual));
                 if (length < 0 || (uint32_t)length != actual
-                    || (expr->size != (uint32_t)actual + 3
-                    && !(tx->string_projection && tx->head_count == 1
-                    && wl_columnar_session_string_projection_op(recursive_op,
-                    tx->op, source_count, true)))
+                    || expr->size != (uint32_t)actual + 3
                     || memcmp(expr->data + 3, expected, actual) != 0)
                     return ENOTSUP;
                 tx->column++; return 0;
@@ -19898,19 +19905,29 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
                 count = 6;
             }
             if (!wl_columnar_session_string_projection_op(op, slot, count,
-                !tx->string_filter_slot && tx->head_count == 1))
+                tx->head_count == 1 && (!tx->string_filter_slot
+                || slot == tx->string_filter_slot)))
                 return ENOTSUP;
             tx->column++; return 0;
         }
         if (body->ops[tx->op].op == WL_PLAN_OP_MAP) {
-            uint32_t size = body->ops[tx->op].map_exprs[0].size;
-            if (size != original->ops[tx->op].map_exprs[0].size) return ENOTSUP;
-            if (size == 8) {
-                if (tx->string_transform_map ||
-                    body->ops[tx->op].map_exprs[0].data[7]
-                    != original->ops[tx->op].map_exprs[0].data[7]) return
-                        ENOTSUP;
-                tx->string_transform_map = (uint8_t)tx->op;
+            const wl_plan_expr_buffer_t *expr = &body->ops[tx->op].map_exprs[0];
+            const wl_plan_expr_buffer_t *peer =
+                &original->ops[tx->op].map_exprs[0];
+            if (expr->size != peer->size) return ENOTSUP;
+            if (!wl_columnar_session_string_identity_expr(expr)
+                || !wl_columnar_session_string_identity_expr(peer)) {
+                if (tx->string_transform_map) return ENOTSUP;
+                int order = 0;
+                rc = wl_columnar_expr_bytes_compare_attempt_controlled(
+                    expr->data, peer->data, expr->size, &order, control,
+                    step->operation_id);
+                if (rc || order) return rc ? rc : ENOTSUP;
+                rc = wl_columnar_expr_recursive_string_map_attempt_controlled(
+                    expr, control, step->operation_id);
+                if (rc) return rc;
+                tx->string_transform_map = tx->string_filter_slot
+                    ? tx->string_filter_slot : (uint8_t)tx->op;
             }
         }
         if (body->ops[tx->op].op == WL_PLAN_OP_VARIABLE) {
@@ -19959,12 +19976,22 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
         }
         /* A computed branch must read the declared input. Its sibling
          * must be the identity feedback branch of the same recursive head. */
-        if (tx->string_filter_slot
-            && ((tx->op + 1 == tx->string_filter_slot)
-            != (tx->other < plan->edb_count))) return ENOTSUP;
-        if (tx->string_transform_map
-            && ((tx->op + 1 == tx->string_transform_map)
-            != (tx->other < plan->edb_count))) return ENOTSUP;
+        uint8_t input_slot = tx->string_filter_slot ? tx->string_filter_slot
+            : tx->string_transform_map;
+        if (input_slot) {
+            bool input = tx->other < plan->edb_count;
+            if ((tx->op + 1 == input_slot) != input
+                || head->preserved_body->ops[tx->op].delta_mode != WL_DELTA_AUTO
+                || plan->strata[0].relations[tx->index].ops[tx->op].delta_mode
+                != WL_DELTA_AUTO) return ENOTSUP;
+            if (input) {
+                if (!entry->public_relation ||
+                    entry->relation != entry->public_relation)
+                    return ENOTSUP;
+                tx->static_seed = op;
+                tx->ops[head->op_base + tx->op].delta_mode = WL_DELTA_AUTO;
+            }
+        }
         const col_rel_t *r = tx->other < plan->edb_count
             ? entry->relation : entry->public_relation;
         if ((tx->other < plan->edb_count || r)
