@@ -4469,3 +4469,9 @@ right input with and without a right predicate. With 128-byte batches, the
 eligible JOIN and the filtered fallback invoke the MAP in their respective
 raw row orders. The tests compare the callback failure prefix, successful
 retry and the first strict-mode error across raw and controlled sessions.
+
+The same scalar JOIN runs in the nonrecursive public STEP pipeline. The
+comparison covers the default and observed hosts with differential
+evaluation enabled or disabled. It checks the callback sequence and first
+error on both the initial evaluation and a subsequent insertion, signed
+removal events, and the eligible and filtered batch modes.

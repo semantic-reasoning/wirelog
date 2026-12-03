@@ -3193,6 +3193,8 @@ extern void (*wl_columnar_session_test_observer_parent_free)(
 #endif
 
 struct wl_columnar_eval_private_bindings;
+int wl_columnar_session_default_scalar_join_order(struct wl_col_session_t *,
+    wl_evaluation_control_t *, uint64_t, bool *);
 bool wl_columnar_session_controlled_batch_authorized(
     const struct wl_col_session_t *, const wl_evaluation_control_t *,
     uint64_t, uint64_t, const wl_plan_relation_t *,
