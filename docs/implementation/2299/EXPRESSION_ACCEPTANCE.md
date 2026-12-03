@@ -6,7 +6,8 @@ The finite inventory below accounts for all 84 plan expression tags. The
 scalar decoder admits 83. The remaining tag is legacy AVG, for which the
 raw expression interpreter has no evaluation case. The inventory and its
 negative self-test compare the table with the compiled/interpreted tags.
-The historical sections below name the base revisions of earlier increments.
+Each historical entry describes coverage and open work at the revision it
+tested. The table below gives the current coverage for #2299.
 
 | Issue obligation | Evidence in the repository |
 | --- | --- |
@@ -4482,3 +4483,18 @@ build separate plans and intern tables without an extension registry,
 compare the four initial handles, then insert two keys and compare all eight
 handles in plain and observed STEP. They cover the eligible and filtered
 JOINs with and without configured batching.
+
+For nonrecursive evaluating SNAPSHOTs with a registered delta observer,
+the insertion path visits only strata reached by the changed EDB. A rule
+reads the inserted suffix once for each matching VARIABLE or JOIN operand,
+including a delta produced by an earlier stratum. The snapshot callback
+receives the final rows and the delta observer receives no signed events.
+An affected aggregate takes the existing full-evaluation path.
+
+`evaluation_nonrecursive_insert_slices` compares the raw and controlled
+callback arguments, rows and iteration counts across matching and
+unmatched inserts, an unrelated mutation, removal and a failed callback
+followed by retry. It includes an independent aggregate or pure recursive
+stratum. The 128-byte batch variant covers the same nonrecursive and
+aggregate cases. With the independent pure recursive stratum, even the
+identity control returns `ENOTSUP` on its first configured evaluation.
