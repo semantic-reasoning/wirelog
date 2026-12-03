@@ -404,13 +404,20 @@ typedef struct {
     uint32_t feedback_driver, snapshot_slot;
 } wl_columnar_session_join_atom_t;
 
+typedef enum {
+    WL_COLUMNAR_SESSION_SLICE_COUNT, WL_COLUMNAR_SESSION_SLICE_RESERVE,
+    WL_COLUMNAR_SESSION_SLICE_ALLOCATE, WL_COLUMNAR_SESSION_SLICE_RESET,
+    WL_COLUMNAR_SESSION_SLICE_EMIT, WL_COLUMNAR_SESSION_SLICE_SCHEMA
+} wl_columnar_session_slice_phase_t;
+
 typedef struct {
     wl_columnar_eval_insert_slices_t cursor;
     wl_columnar_memory_reservation_t credit;
     wl_plan_op_t *ops;
     uint32_t *drivers;
     const wl_plan_op_t *ordinary, *ordinary_union;
-    uint32_t phase, count, capacity, ordinary_count;
+    wl_columnar_session_slice_phase_t phase;
+    uint32_t count, capacity, ordinary_count, type_op, type_lane, type_source;
     uint64_t bytes;
     bool admitted;
 } wl_columnar_session_snapshot_slices_t;
@@ -19886,7 +19893,13 @@ wl_columnar_session_join_column_type(const void *data, uint32_t lane,
         const wl_columnar_session_join_atom_t *atom =
             &columns->tx->join_atoms[head->op_base+index-1];
         const wl_plan_op_t *op = &head->preserved_body->ops[index-1];
-        if (!atom->slot || lane >= atom->output) return ENOTSUP;
+        if (lane >= atom->output) return ENOTSUP;
+        if (op->op == WL_PLAN_OP_MAP && head->fused_copies &&
+            columns->tx->snapshot_slices.phase ==
+            WL_COLUMNAR_SESSION_SLICE_SCHEMA){
+            *type = WIRELOG_TYPE_INT64; return 0;
+        }
+        if (!atom->slot) return ENOTSUP;
         if (op->op == WL_PLAN_OP_JOIN && op->project_count)
             lane = op->project_indices[lane];
         if (lane >= atom->prefix) {
@@ -20884,6 +20897,8 @@ wl_columnar_session_snapshot_driver(void *data, uint32_t op)
 static int
 wl_columnar_session_slice_release(wl_columnar_session_snapshot_slices_t *slice)
 {
+    free(slice->ops); slice->ops = NULL; slice->drivers = NULL;
+    slice->capacity = 0;
     if (slice->admitted) {
         wl_columnar_memory_release_try_status_t status =
             wl_columnar_memory_release_try(&slice->credit);
@@ -20891,8 +20906,126 @@ wl_columnar_session_slice_release(wl_columnar_session_snapshot_slices_t *slice)
         if (status != WL_COLUMNAR_MEMORY_RELEASE_TRY_OK)return EINVAL;
         slice->admitted = false;
     }
-    free(slice->ops); slice->ops = NULL; slice->drivers = NULL;
-    slice->capacity = 0;
+    return 0;
+}
+
+/* Insert execution reads the preserved tape, whereas the regular nonlinear
+ * pass reads optimized copies. Revalidate its physical JOIN lanes after the
+ * earlier stratum, including the actual materialized type of an inferred IDB. */
+static int
+wl_columnar_session_snapshot_body_types(
+    wl_columnar_session_observed_transaction_t *tx,
+    const wl_plan_t *plan, wl_evaluation_control_t *control, uint64_t id)
+{
+    wl_columnar_session_observed_head_t *head = &tx->heads[tx->head];
+    wl_columnar_session_snapshot_slices_t *slice = &tx->snapshot_slices;
+    const wl_plan_body_t *body = head->preserved_body;
+    if (slice->type_op == body->op_count) {
+        slice->phase = WL_COLUMNAR_SESSION_SLICE_COUNT;
+        return 0;
+    }
+    uint32_t i = slice->type_op;
+    const wl_plan_op_t *op = &body->ops[i];
+    wl_columnar_session_join_atom_t *atoms = tx->join_atoms+head->op_base;
+    wl_columnar_session_join_columns_t columns = {tx, plan, head,
+                                                  slice->type_source};
+    uint32_t input = columns.last ? atoms[columns.last-1].output : 0;
+    if (columns.last &&
+        (op->op == WL_PLAN_OP_VARIABLE || op->op == WL_PLAN_OP_CONCAT ||
+        op->op == WL_PLAN_OP_CONSOLIDATE)) {
+        if (input != head->width) return ENOTSUP;
+        if (slice->type_lane < input) {
+            wirelog_column_type_t type;
+            int rc = wl_columnar_session_join_column_type(&columns,
+                    slice->type_lane,
+                    &type, control, id);
+            if (rc || type != WIRELOG_TYPE_INT64)return rc ? rc : ENOTSUP;
+            slice->type_lane++; return 0;
+        }
+        slice->type_lane = slice->type_source = 0; return 0;
+    }
+    if (op->op == WL_PLAN_OP_VARIABLE || op->op == WL_PLAN_OP_JOIN) {
+        wl_columnar_session_join_atom_t *a = &atoms[i];
+        uint32_t slot = a->snapshot_slot;
+        if (!slot || slot > tx->count)return ENOTSUP;
+        a->slot = slot;
+        if (slot <= plan->edb_count) {
+            a->width = plan->edb_column_type_counts[slot-1];
+            if (!plan->edb_column_types[slot-1]) return ENOTSUP;
+        } else {
+            const wl_columnar_session_observed_head_t *from = &tx->heads[slot-
+                    plan->edb_count-1];
+            const wl_plan_idb_schema_t *schema = from->fusion_schema;
+            if (!schema || from->stratum > head->stratum)return ENOTSUP;
+            a->width = schema->width;
+            a->schema = (uint32_t)(schema-plan->idb_schemas);
+            if (!schema->declared) {
+                const wl_columnar_eval_private_dynamic_binding_t *entry =
+                    &tx->entries[slot-1];
+                const col_rel_t *actual = entry->relation;
+                if (!actual || from->stratum == head->stratum ||
+                    from->candidate != actual ||
+                    !actual->schema_ok || actual->ncols != a->width ||
+                    !wl_columnar_relation_snapshot_equal(entry->snapshot,
+                    wl_columnar_relation_snapshot(actual)))
+                    return ENOTSUP;
+            } else if (!schema->column_types) return ENOTSUP;
+        }
+        if (!a->width || a->width > UINT32_MAX-input)return ENOTSUP;
+        if (op->op == WL_PLAN_OP_JOIN) {
+            if (!input || !op->key_count || !op->left_keys || !op->right_keys ||
+                (op->project_count && !op->project_indices)) return ENOTSUP;
+            if (slice->type_lane < op->project_count)
+                return op->project_indices[slice->type_lane++] <
+                       input+a->width ? 0 : ENOTSUP;
+            if (op->right_filter_expr.size) {
+                int rc =
+                    wl_columnar_expr_recursive_scalar_attempt_controlled(
+                    &op->right_filter_expr,
+                    wl_columnar_session_join_atom_types(tx, plan, a),
+                    a->width, 0, WIRELOG_TYPE_INT64,
+                    true, true, control, id);
+                if (rc) return rc;
+            }
+        }
+        a->prefix = input; a->previous = columns.last;
+        a->output = op->project_count ? op->project_count : input+a->width;
+        slice->type_source = i+1;
+    } else if (op->op == WL_PLAN_OP_MAP || op->op == WL_PLAN_OP_FILTER) {
+        if (!input) return ENOTSUP;
+        bool filter = op->op == WL_PLAN_OP_FILTER;
+        const wl_plan_expr_buffer_t *expr = &op->filter_expr;
+        if (!filter) {
+            if (op->project_count != head->width ||
+                op->map_expr_count > head->width ||
+                (op->map_expr_count && !op->map_exprs)) return ENOTSUP;
+            uint32_t c = slice->type_lane;
+            if (c == head->width) {
+                atoms[i].output = head->width; slice->type_source = i+1;
+                slice->type_lane = 0; slice->type_op++; return 0;
+            }
+            uint32_t index = op->project_indices?op->project_indices[c]:c;
+            if (index >= input)return ENOTSUP;
+            expr = c < op->map_expr_count ? &op->map_exprs[c] : NULL;
+            if (!expr || !expr->size) {
+                wirelog_column_type_t type;
+                int rc = wl_columnar_session_join_column_type(&columns, index,
+                        &type, control, id);
+                if (rc || type != WIRELOG_TYPE_INT64)return rc ? rc : ENOTSUP;
+                slice->type_lane++; return 0;
+            }
+        }
+        int rc = wl_columnar_expr_recursive_resolved_attempt_controlled(expr,
+                input,
+                wl_columnar_session_join_column_type, &columns,
+                WIRELOG_TYPE_INT64, true, filter, control, id);
+        if (rc) return rc;
+        if (!filter) {
+            slice->type_lane++; return 0;
+        }
+    } else if (op->op != WL_PLAN_OP_CONCAT &&
+        op->op != WL_PLAN_OP_CONSOLIDATE) return ENOTSUP;
+    slice->type_op++; slice->type_lane = 0;
     return 0;
 }
 
@@ -20909,7 +21042,10 @@ wl_columnar_session_slice_prepare(wl_col_session_t *sess,
     wl_evaluation_control_t *control = sess->base.evaluation_control;
     bool done = false; int rc;
     switch (slice->phase) {
-    case 0:
+    case WL_COLUMNAR_SESSION_SLICE_SCHEMA: return
+            wl_columnar_session_snapshot_body_types(tx, sess->plan, control,
+                step->operation_id);
+    case WL_COLUMNAR_SESSION_SLICE_COUNT:
         rc = wl_columnar_eval_insert_slices_advance(&slice->cursor,
                 head->preserved_body,
                 head->plan.name, wl_columnar_session_snapshot_driver, tx, NULL,
@@ -20917,8 +21053,10 @@ wl_columnar_session_slice_prepare(wl_col_session_t *sess,
                 &slice->count, &done, control, step->operation_id);
         if (rc || !done) return rc;
         if (slice->count < 3)return EINVAL;
-        slice->phase = slice->capacity >= slice->count ? 3 : 1; return 0;
-    case 1:
+        slice->phase = slice->capacity >=
+            slice->count ? WL_COLUMNAR_SESSION_SLICE_RESET :
+            WL_COLUMNAR_SESSION_SLICE_RESERVE; return 0;
+    case WL_COLUMNAR_SESSION_SLICE_RESERVE:
         rc = wl_columnar_session_slice_release(slice);
         if (rc) return rc;
         wl_columnar_memory_reservation_init(&slice->credit);
@@ -20929,19 +21067,19 @@ wl_columnar_session_slice_prepare(wl_col_session_t *sess,
                 &slice->credit, step->operation_id);
         if (rc) return rc;
         slice->admitted = sess->memory_governor != NULL;
-        slice->phase = 2; return 0;
-    case 2:
+        slice->phase = WL_COLUMNAR_SESSION_SLICE_ALLOCATE; return 0;
+    case WL_COLUMNAR_SESSION_SLICE_ALLOCATE:
         slice->ops = malloc((size_t)slice->bytes);
         if (!slice->ops) return ENOMEM;
         if (slice->admitted && !wl_columnar_memory_commit(&slice->credit,
             slice->ops)) return EINVAL;
         slice->capacity = slice->count;
         slice->drivers = (uint32_t *)(slice->ops+slice->capacity);
-        slice->phase = 3; return 0;
-    case 3:
+        slice->phase = WL_COLUMNAR_SESSION_SLICE_RESET; return 0;
+    case WL_COLUMNAR_SESSION_SLICE_RESET:
         slice->cursor = (wl_columnar_eval_insert_slices_t){0};
-        slice->phase = 4; return 0;
-    case 4: {
+        slice->phase = WL_COLUMNAR_SESSION_SLICE_EMIT; return 0;
+    case WL_COLUMNAR_SESSION_SLICE_EMIT: {
         uint32_t wrote = 0;
         rc = wl_columnar_eval_insert_slices_advance(&slice->cursor,
                 head->preserved_body,
@@ -20973,7 +21111,9 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
     if (wl_columnar_session_test_observed_transaction_checkpoint)
         wl_columnar_session_test_observed_transaction_checkpoint(control,
             tx->phase,
-            tx->phase == WL_SESSION_OBSERVED_EVALUATE ? tx->head : tx->index,
+            tx->phase == WL_SESSION_OBSERVED_EVALUATE ? tx->head :
+            tx->phase ==
+            WL_SESSION_SNAPSHOT_SLICES ? tx->snapshot_slices.phase : tx->index,
             tx->child_active ? &tx->bindings : NULL);
     if (wl_columnar_session_test_observed_transaction_checkpoint
         && tx->round_active && tx->phase == WL_SESSION_OBSERVED_EVALUATE
@@ -21008,7 +21148,8 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
                 tx->phase ==
                 WL_SESSION_RECURSIVE_MAP_AUDIT ||
                 tx->phase ==
-                WL_SESSION_RECURSIVE_FUSED_COPIES) ? 256 : tx->phase ==
+                WL_SESSION_RECURSIVE_FUSED_COPIES ||
+                tx->phase == WL_SESSION_SNAPSHOT_SLICES) ? 256 : tx->phase ==
                 WL_SESSION_OBSERVED_ALLOCATE ||
                 tx->phase == WL_SESSION_OBSERVED_ZERO ? 64 :
                 tx->phase == WL_SESSION_RECURSIVE_DIFFERENCE ||
@@ -22256,7 +22397,12 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
         if (tx->recursive_snapshot_insert && !tx->round && tx->scalar_round &&
             tx->heads[tx->head].snapshot_slices &&
             !tx->snapshot_slices.ordinary) {
-            tx->snapshot_slices.phase = 0;
+            tx->snapshot_slices.phase =
+                tx->heads[tx->head].fused_copies ?
+                WL_COLUMNAR_SESSION_SLICE_SCHEMA :
+                WL_COLUMNAR_SESSION_SLICE_COUNT;
+            tx->snapshot_slices.type_op = tx->snapshot_slices.type_lane =
+                tx->snapshot_slices.type_source = 0;
             tx->snapshot_slices.cursor = (wl_columnar_eval_insert_slices_t){0};
             tx->phase = WL_SESSION_SNAPSHOT_SLICES; return 0;
         }
