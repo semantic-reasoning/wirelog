@@ -8066,6 +8066,11 @@ expression_strings_exe = executable('test_evaluation_expression_strings',
 test('evaluation_expression_strings', expression_strings_exe,
   suite: ['unit', 'tsan'], timeout: 120,
 )
+test('evaluation_expression_configured_pipeline', expression_strings_exe,
+  args: ['configured-pipeline'],
+  env: ['WIRELOG_JOIN_BATCH_BYTES=128', 'WIRELOG_JOIN_BATCH_STRICT=0'],
+  suite: ['unit', 'tsan'], timeout: 120,
+)
 map_recovery_exe = executable('test_evaluation_map_recovery',
   files('test_evaluation_map_recovery.c'),
   c_args: ['-DWL_SESSION_TEST_HOOKS=1'],

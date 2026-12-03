@@ -3901,3 +3901,13 @@ and the UUID4-to-STRING MAP publishes one decimal representation with the
 version bits set. Each dispatch count is one. Disabled builds reject the
 predicate row and the MAP returns ERANGE, matching raw. Differing AUTO modes
 on either tape and a MAP whose known result is INT64 are refused.
+
+## Configured JOIN pipeline expression hosts
+
+The `evaluation_expression_configured_pipeline` registration creates both
+reference and controlled sessions with `WIRELOG_JOIN_BATCH_BYTES=128`.
+Before executing a query it checks the configuration and the controlled
+session's C1 admission bit. It runs the joined STRING replacement and
+predicate fixture, including its strict refusal and stop/retry cases, and
+the SHA-256 and extension suffix fixtures with observers enabled and disabled.
+The existing signed row, callback and cleanup assertions run in this mode.

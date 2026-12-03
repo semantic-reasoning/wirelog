@@ -3205,6 +3205,17 @@ static void joined_contents(fixture_t *f, unsigned count) {
             !strcmp(y, i?"ba":"zz")); seen[i] = true;
     }
 }
+static bool configured_pipeline;
+
+static void joined_batch(wl_session_t *session, bool controlled) {
+    if (configured_pipeline) {
+        CHECK(COL_SESSION(session)->join_batch_bytes == 128);
+        CHECK(session->source_c1_admission == controlled);
+    } else {
+        COL_SESSION(session)->join_batch_bytes = 128;
+    }
+}
+
 static void joined_strings(void) {
     const char *source =
         ".decl a(k:int64,x:string)\n.decl b(k:int64,n:int64)\n"
@@ -3213,7 +3224,7 @@ static void joined_strings(void) {
     for (unsigned full = 0; full < 2; ++full)
         for (unsigned mode = 0; mode < 6; ++mode) {
             fixture_t f = create(source, false);
-            COL_SESSION(f.session)->join_batch_bytes = 128;
+            joined_batch(f.session, true);
             if (full) for (uint32_t st = 0; st < f.plan->stratum_count; ++st)
                     for (uint32_t r = 0; r < f.plan->strata[st].relation_count;
                         ++r) {
@@ -3249,7 +3260,7 @@ static void joined_strings(void) {
                 wl_session_t *raw = NULL;
                 CHECK(!wl_session_create(wl_backend_columnar(), f.plan, 1,
                     &raw));
-                COL_SESSION(raw)->join_batch_bytes = 128;
+                joined_batch(raw, false);
                 COL_SESSION(raw)->join_batch_strict = true;
                 for (unsigned i = 0; i < 3; ++i) {
                     int64_t row[] = {1,
@@ -3545,8 +3556,8 @@ static void joined_library_case(unsigned domain, unsigned observed,
     wl_session_t *raw = NULL;
     CHECK(!wl_session_create_with_snapshot_options(wl_backend_columnar(),
         f.plan, 1, snapshot, &options, &raw));
-    COL_SESSION(f.session)->join_batch_bytes = 128;
-    COL_SESSION(raw)->join_batch_bytes = 128;
+    joined_batch(f.session, true);
+    joined_batch(raw, false);
     pipe_fixture = &f; pipe_registry = registry;
     pipe_exchange = pipe_ack = pipe_events = pipe_unknown = pipe_forward = 0;
     pipe_pos = pipe_neg = 0;
@@ -3737,7 +3748,16 @@ static void joined_libraries(void) {
 #endif
 }
 
-int main(void) {
+int main(int argc, char **argv) {
+    if (argc == 2 && !strcmp(argv[1], "configured-pipeline")) {
+        configured_pipeline = true;
+        joined_strings();
+        for (unsigned domain = 0; domain < 2; ++domain)
+            for (unsigned observed = 0; observed < 2; ++observed)
+                joined_library_case(domain, observed, 0, 0);
+        return 0;
+    }
+    CHECK(argc == 1);
     joined_libraries();
     joined_strings();
     replace_sizes(); replace_parity(); replace_resources(); replace_budget();
