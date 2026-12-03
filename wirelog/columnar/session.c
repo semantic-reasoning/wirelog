@@ -325,8 +325,8 @@ typedef struct {
     col_relation_snapshot_t frontier_snapshot;
     uint32_t op_base;
     uint32_t stratum, width;
-    bool recursive, body_emitted;
-    uint8_t string_computed_arms;
+    bool recursive, body_emitted, has_other_operators;
+    uint8_t string_computed_arms, projection_variables;
     uint32_t string_second_variable;
     uint32_t static_seed_slot; /* Authenticated EDB VARIABLE index plus one. */
     uint32_t delta_reads;
@@ -10484,8 +10484,9 @@ wl_columnar_session_string_identity_expr(const wl_plan_expr_buffer_t *expr)
 
 /* One fixed-width projection operator, never a data-sized expression scan. */
 static bool
-wl_columnar_session_string_projection_op(const wl_plan_op_t *op,
-    const wl_plan_op_t *previous, uint32_t index, uint32_t count, bool second)
+wl_columnar_session_unary_projection_op(const wl_plan_op_t *op,
+    const wl_plan_op_t *previous, uint32_t index, uint32_t count, bool second,
+    uint32_t width, bool implicit_map)
 {
     if (!index) return op->op == WL_PLAN_OP_VARIABLE && op->relation_name;
     if (index == count - 1)
@@ -10500,9 +10501,11 @@ wl_columnar_session_string_projection_op(const wl_plan_op_t *op,
         return false;
     if (op->op == WL_PLAN_OP_FILTER) return count > 3;
     if (op->op != WL_PLAN_OP_MAP || op->project_count != 1
-        || !op->project_indices || op->project_indices[0] != 0
-        || op->map_expr_count != 1 || !op->map_exprs) return false;
-    return op->map_exprs[0].size && op->map_exprs[0].data;
+        || !op->project_indices ||
+        op->project_indices[0] >= width) return false;
+    if (implicit_map && !op->map_expr_count) return true;
+    if (op->map_expr_count != 1 || !op->map_exprs) return false;
+    return op->map_exprs[0].size ? op->map_exprs[0].data != NULL : implicit_map;
 }
 
 /* Caller owns the private descriptor or holds its original reader. */
@@ -19546,72 +19549,62 @@ wl_columnar_session_static_seed_audit(
     wl_columnar_session_observed_transaction_t *tx,
     const wl_plan_t *plan, wl_evaluation_control_t *control, uint64_t id)
 {
-    const wl_columnar_session_observed_head_t *head = tx->heads;
+    wl_columnar_session_observed_head_t *head = tx->heads;
     const wl_plan_op_t *body = head->preserved_body->ops;
     const wl_plan_relation_t *original = &plan->strata[0].relations[0];
     const uint32_t count = original->op_count;
-    bool first_filtered = count == 7 && body[1].op == WL_PLAN_OP_FILTER;
-    uint32_t second = first_filtered ? 3 : 2;
-    if (!tx->linear_int64_map) {
-        tx->other = first_filtered ? 0 : second;
-    } else if (!tx->column) {
+    const wl_plan_op_t *a = &body[tx->op], *b = &original->ops[tx->op];
+    if (!tx->column) {
         if (body[0].op != WL_PLAN_OP_VARIABLE || !body[0].relation_name)
             return ENOTSUP;
-        char a = body[0].relation_name[tx->byte];
-        char b = tx->entries[0].name[tx->byte];
-        if (a == b && a) {
+        char first = body[0].relation_name[tx->byte];
+        char input = tx->entries[0].name[tx->byte];
+        if (first == input && first) {
             if (tx->byte == SIZE_MAX) return EOVERFLOW;
             tx->byte++; return 0;
         }
-        tx->other = a == b ? 0 : second;
+        tx->other = first != input; /* EDB is in arm zero or one. */
         tx->column = 1; tx->byte = 0; return 0;
     }
-    bool seed = (tx->op < second) == (tx->other == 0);
-    uint32_t width = seed ? plan->edb_declared_width[0] : head->width;
-    const wl_plan_op_t *a = &body[tx->op], *b = &original->ops[tx->op];
     if (a->op != b->op || a->delta_mode != b->delta_mode ||
         a->opaque_data || b->opaque_data || a->materialized || b->materialized)
         return ENOTSUP;
-    if (!tx->op || tx->op == second) {
-        const char *expected = seed ? tx->entries[0].name : head->plan.name;
-        if (a->op != WL_PLAN_OP_VARIABLE || !a->relation_name
-            || !b->relation_name || a->delta_mode != WL_DELTA_AUTO
-            || a->relation_name[tx->byte] != expected[tx->byte]
-            || b->relation_name[tx->byte] != expected[tx->byte])
+    bool second = tx->audit_op || (tx->op && a->op == WL_PLAN_OP_VARIABLE);
+    bool seed = second == (tx->other != 0);
+    uint32_t width = seed ? plan->edb_declared_width[0] : head->width;
+    if (tx->row < 2) {
+        const wl_plan_op_t *tape = tx->row ? original->ops : body;
+        if (!wl_columnar_session_unary_projection_op(&tape[tx->op],
+            tx->op ? &tape[tx->op - 1] : NULL, tx->op, count, tx->audit_op != 0,
+            width, !tx->linear_int64_map))
             return ENOTSUP;
+        tx->row++; return 0;
+    }
+
+    if (a->op == WL_PLAN_OP_VARIABLE) {
+        const char *expected = seed ? tx->entries[0].name : head->plan.name;
+        if (a->delta_mode != WL_DELTA_AUTO ||
+            a->relation_name[tx->byte] != expected[tx->byte] ||
+            b->relation_name[tx->byte] != expected[tx->byte]) return ENOTSUP;
         if (expected[tx->byte]) {
             if (tx->byte == SIZE_MAX) return EOVERFLOW;
             tx->byte++; return 0;
         }
-    } else if (tx->op < count - 2) {
-        bool filter = count == 7 && tx->op == (first_filtered ? 1u : 3u);
-        const wl_plan_expr_buffer_t *x, *y;
-        if (!filter && !tx->linear_int64_map) {
-            if (a->op != WL_PLAN_OP_MAP || a->project_count != 1
-                || b->project_count != 1 || !a->project_indices
-                || !b->project_indices || a->project_indices[0]
-                || b->project_indices[0]
-                || !wl_columnar_session_observer_identity_map(a)
-                || !wl_columnar_session_observer_identity_map(b))
-                return ENOTSUP;
-        } else {
-            if (filter) {
-                if (a->op != WL_PLAN_OP_FILTER) return ENOTSUP;
-                x = &a->filter_expr; y = &b->filter_expr;
-            } else {
-                if (a->op != WL_PLAN_OP_MAP || a->project_count != 1
-                    || b->project_count != 1 || !a->project_indices
-                    || !b->project_indices || a->project_indices[0] >= width
-                    || a->project_indices[0] != b->project_indices[0]
-                    || a->map_expr_count != 1
-                    || b->map_expr_count != 1 || !a->map_exprs || !b->map_exprs)
-                    return ENOTSUP;
-                if (!seed &&
-                    !(count == 7 && (tx->op < second) == first_filtered)
-                    && !wl_columnar_session_observer_identity_map(a))
-                    return ENOTSUP;
-                x = a->map_exprs; y = b->map_exprs;
-            }
+        if (second) tx->audit_op = tx->op;
+        if (seed) head->static_seed_slot = tx->op + 1;
+    } else if (a->op == WL_PLAN_OP_FILTER || a->op == WL_PLAN_OP_MAP) {
+        bool filter = a->op == WL_PLAN_OP_FILTER;
+        if (!filter &&
+            a->project_indices[0] != b->project_indices[0]) return ENOTSUP;
+        if (!tx->linear_int64_map && !seed && filter) return ENOTSUP;
+        if (!tx->linear_int64_map && !filter &&
+            (!wl_columnar_session_observer_identity_map(a) ||
+            !wl_columnar_session_observer_identity_map(b))) return ENOTSUP;
+        if (filter || tx->linear_int64_map) {
+            const wl_plan_expr_buffer_t *x =
+                filter ? &a->filter_expr : a->map_exprs;
+            const wl_plan_expr_buffer_t *y =
+                filter ? &b->filter_expr : b->map_exprs;
             if (!x->data || !y->data || x->size != y->size) return ENOTSUP;
             if (tx->byte < x->size) {
                 if (x->data[tx->byte] != y->data[tx->byte]) return ENOTSUP;
@@ -19620,18 +19613,17 @@ wl_columnar_session_static_seed_audit(
             if (tx->linear_int64_map) {
                 int rc = wl_columnar_expr_recursive_scalar_attempt_controlled(x,
                         seed ? plan->edb_column_types[0] : NULL, width,
-                        WIRELOG_TYPE_INT64, seed,
-                        filter, control, id);
+                        WIRELOG_TYPE_INT64, true, filter, control, id);
                 if (rc) return rc;
             }
         }
-    } else if (a->op != (tx->op == count - 2 ? WL_PLAN_OP_CONCAT
-            : WL_PLAN_OP_CONSOLIDATE)) return ENOTSUP;
-    tx->byte = 0;
+    }
+    tx->byte = tx->row = 0;
     if (++tx->op < count) return 0;
-    tx->heads[0].static_seed_slot = tx->other + 1;
-    tx->ops[head->op_base + tx->other].delta_mode = WL_DELTA_AUTO;
-    tx->op = tx->other = tx->column = 0;
+    if (!tx->audit_op || !head->static_seed_slot) return ENOTSUP;
+    tx->ops[head->op_base + head->static_seed_slot -
+        1].delta_mode = WL_DELTA_AUTO;
+    tx->op = tx->other = tx->column = tx->audit_op = 0;
     tx->phase = WL_SESSION_OBSERVED_NAMES;
     return 0;
 }
@@ -19878,6 +19870,7 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
         if (tx->si == plan->stratum_count) {
             tx->index = tx->other = tx->op = 0;
             tx->byte = 0;
+            tx->row = tx->audit_op = 0;
             tx->phase = tx->string_projection ? WL_SESSION_STRING_SCHEMA
                 : WL_SESSION_OBSERVED_NAMES;
             const wl_columnar_session_observed_head_t *head = tx->heads;
@@ -19928,6 +19921,16 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
             /* Audit every rewritten slot separately from the preserved body. */
             if (body && tx->audit_op < source->op_count) {
                 const wl_plan_op_t *original = &source->ops[tx->audit_op++];
+                switch (original->op) {
+                case WL_PLAN_OP_VARIABLE:
+                    if (head->projection_variables <
+                        3) head->projection_variables++;
+                    break;
+                case WL_PLAN_OP_FILTER: case WL_PLAN_OP_MAP:
+                case WL_PLAN_OP_CONCAT: case WL_PLAN_OP_CONSOLIDATE:
+                    break;
+                default: head->has_other_operators = true; break;
+                }
                 if ((original->op == WL_PLAN_OP_K_FUSION
                     && !wl_columnar_session_preserved_k_fusion(body, original))
                     || original->op == WL_PLAN_OP_LFTJ)
@@ -19953,7 +19956,8 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
                 && tx->column < recursive_op->map_expr_count
                 && body->declared_int64 && body->declared_width == 1
                 && body->lineage == WL_PLAN_BODY_LINEAGE_LOWERED
-                && (source_count == 6 || source_count == 7)
+                && source_count >= 6 && head->projection_variables == 2 &&
+                !head->has_other_operators
                 && source->op_count == source_count && plan->edb_count == 1
                 && plan->stratum_count == 1 && tx->head_count == 1
                 && plan->edb_declared_width[0] > 0
@@ -19965,7 +19969,8 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
                 !step->snapshot_retry
                 && !sess->base.source_c1_admission && !sess->join_batch_bytes
                 && sess->num_workers == 1 && !sess->coordinator
-                && !wl_columnar_session_observer_identity_map(recursive_op)) {
+                && (source_count > 7 ||
+                !wl_columnar_session_observer_identity_map(recursive_op))) {
                 tx->linear_int64_map = true;
                 tx->column++; return 0;
             }
@@ -20050,9 +20055,10 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
         if (tx->column < 2) {
             const wl_plan_op_t *tape = tx->column ? original->ops : body->ops;
             const wl_plan_op_t *previous = tx->op ? &tape[tx->op - 1] : NULL;
-            if (!wl_columnar_session_string_projection_op(&tape[tx->op],
+            if (!wl_columnar_session_unary_projection_op(&tape[tx->op],
                 previous,
-                tx->op, body->op_count, head->string_second_variable != 0))
+                tx->op, body->op_count, head->string_second_variable != 0, 1,
+                false))
                 return ENOTSUP;
             tx->column++; return 0;
         }
@@ -20169,6 +20175,7 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
         rc = wl_columnar_session_static_seed_audit(tx, plan, control,
                 step->operation_id);
         if (rc == ENOTSUP && !tx->linear_int64_map) {
+            tx->heads[0].static_seed_slot = 0; tx->row = tx->audit_op = 0;
             tx->op = tx->other = tx->column = 0; tx->byte = 0;
             tx->phase = WL_SESSION_OBSERVED_NAMES;
             return 0;

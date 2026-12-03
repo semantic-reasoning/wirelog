@@ -4059,3 +4059,27 @@ with no source leases or dependent caches. The error-side removal requires
 idle descriptor and storage gates after the transaction reader is released.
 Both input-only and peer-side predicates are covered, including a foreign
 named row read by an identity feedback arm.
+
+### Both expression arms of a unary INT64 recursive head
+
+The ordinary single-head adapter accepts a declared input and two projection
+arms with their own FILTER sequences and scalar MAPs. It checks the original
+and lowered operator order, AUTO source names, projection indices and scalar
+bytes. Input column types come from the EDB declaration. The feedback arm
+validates expressions against the unary INT64 head and reads the actual
+new-row frontier. A separate full-head union preserves accumulated rows.
+The fixed seven-operator filter-only route also accepts its existing implicit
+identity projections.
+
+The unary-arm test compares both rule orders, with and without a feedback
+FILTER and with a real smaller named EDB delta. It checks callback arguments
+after an initial failure, retry, no-op, insertion and removal, and compares
+governed rows, timestamps, signed events and iteration counts with serial
+execution. An unfiltered division recurrence reaches a two-row fixed point.
+An unfiltered increment recurrence exhausts its work allowance on the third
+growing round without publishing, then retries to the iteration cap.
+
+Pure identity MAPs also use the two-arm source selection when two or more
+FILTERs are present. With two seed inputs, a callback among two EDB FILTERs
+runs twice. A callback on each arm runs four times. The raw and controlled
+tests assert the ordered arguments as well as the resulting two rows.
