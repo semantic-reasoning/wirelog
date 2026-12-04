@@ -3578,7 +3578,8 @@ foreach caller : ['cold', 'plain', 'observed', 'snapshot']
          suite: ['eval-control'])
   endforeach
   foreach site : ['first', 'status', 'ack', 'roll-first', 'roll-status', 'roll-ack',
-                  'birth-first', 'birth-status', 'birth-ack', 'birth-work-first', 'birth-work-status', 'birth-work-ack']
+                  'birth-first', 'birth-status', 'birth-ack', 'birth-work-first', 'birth-work-status', 'birth-work-ack',
+                  'ended-first', 'ended-status', 'ended-ack']
     test('evaluation_join_parent_stop_' + caller + '_' + site,
          test_evaluation_join_cache_exe, args: ['ordinary-exhaust', caller, 'parent-' + site],
          suite: ['eval-control'])
@@ -7384,7 +7385,9 @@ foreach width : ['one', 'two']
          suite: ['unit', 'tsan', 'evaluation_join_hosts'], timeout: 120)
   endforeach
   foreach site : ['first', 'roll-first', 'status', 'roll-status', 'late-status',
-                   'ack', 'roll-ack', 'late-ack', 'inner-roll-status']
+                   'ack', 'roll-ack', 'late-ack', 'inner-roll-status',
+                   'ended-first', 'ended-status', 'late-ended-status',
+                   'ended-ack', 'late-ended-ack', 'inner-ended-status']
     test('evaluation_recursive_join_parent_' + width + '_' + site,
          test_evaluation_serial_exe,
          args: ['--recursive-join-finance', width, 'parent-' + site],
