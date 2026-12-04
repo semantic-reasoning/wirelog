@@ -151,7 +151,7 @@ typedef struct wl_session_source_scope {
     wl_session_admission_t *admission;
     wl_evaluation_control_source_lane_t lane;
     struct wl_session_source_scope *previous;
-    bool metadata_step, body_return;
+    bool metadata_step, body_return, body_ack;
     enum {
         WL_SESSION_SOURCE_METADATA_NONE,
         WL_SESSION_SOURCE_METADATA_REQUEST,
@@ -249,6 +249,7 @@ wl_session_source_scope_initialize(wl_session_source_scope_t *scope,
     scope->previous = wl_session_source_scope;
     scope->metadata_step = metadata_step;
     scope->body_return = false;
+    scope->body_ack = false;
     scope->metadata_mode = WL_SESSION_SOURCE_METADATA_NONE;
     scope->issued_bound = false;
     scope->snapshot_observation = NULL;
@@ -427,6 +428,11 @@ void
 wl_session_source_status_progress(const wl_session_t *session)
 {
     const wl_session_source_scope_t *scope = wl_session_source_scope;
+    if (scope && scope->body_return && !scope->metadata_step &&
+        scope->session == session) {
+        (void)wl_session_source_snapshot_body_progress(session);
+        return;
+    }
     if (scope && scope->session == session && scope->admission
         && scope->metadata_step
         && scope->lane == WL_EVALUATION_CONTROL_SOURCE_OPERATION)
@@ -525,6 +531,7 @@ wl_session_source_body_resume_checkpoint(wl_session_source_scope_t *scope)
     if (scope->bank_context.identity) wl_session_gate_fatal();
     scope->observation_open = false;
     scope->body_return = false;
+    scope->body_ack = false;
     scope->observation_stop = rc;
 }
 
@@ -2000,7 +2007,8 @@ void (*wl_session_test_body_return_observed)(const wl_session_t *, bool,
 * A refusal observing the enclosing operation belongs to that owner on
 * the next entry. It must never replay an already consumed receipt. */
 void
-wl_session_source_body_return(wl_session_t *session, uint64_t id)
+wl_session_source_body_return(wl_session_t *session, uint64_t id,
+    bool receipt_consumed)
 {
     wl_session_source_scope_t *scope = wl_session_source_scope;
     if (!wl_session_source_operation_scope_owned(session) || !id ||
@@ -2008,8 +2016,45 @@ wl_session_source_body_return(wl_session_t *session, uint64_t id)
         scope->observation_state != WL_SESSION_READY_REFUSAL_NONE) return;
     if (!wl_session_source_classifier_checkpoint(session, id)) {
         scope->body_return = true;
+        scope->body_ack = receipt_consumed;
         WL_SESSION_BODY_RETURN_WITNESS(scope, 0);
     }
+}
+
+/* The synchronous driver owns the complete lifetime of this registered
+ * snapshot record. Rebegin changes its saved ID and ends this handoff.
+ * A later K3 activation can establish its own positive handoff. */
+int
+wl_session_source_snapshot_body_progress(const wl_session_t *session)
+{
+    wl_session_source_scope_t *scope = wl_session_source_scope;
+    if (!scope || !scope->body_return || scope->metadata_step ||
+        scope->session != session ||
+        scope->metadata_mode != WL_SESSION_SOURCE_METADATA_NONE) return 0;
+    const wl_session_source_snapshot_observation_t *binding =
+        scope->snapshot_observation;
+    if (!binding || binding->scope != scope || binding->identity != binding ||
+        !binding->record || binding->record->control != binding->control ||
+        !binding->record->active || binding->record->id !=
+        scope->classifier_snapshot_id) return 0;
+    int rc = wl_evaluation_control_observe_attempt(binding->control,
+            scope->classifier_snapshot_id);
+    if (!rc) WL_SESSION_BODY_RETURN_WITNESS(scope, 5);
+    return rc;
+}
+
+/* A detached K3 receipt can outlive its child's financial controller.
+ * Only the selected plain public STEP owns this generic bank observation. */
+int
+wl_session_source_body_ack_stop(wl_session_t *session)
+{
+    wl_session_source_scope_t *scope = wl_session_source_scope;
+    if (!wl_session_source_operation_scope_owned(session) ||
+        !scope->metadata_step ||
+        scope->metadata_mode != WL_SESSION_SOURCE_METADATA_NONE ||
+        scope->observation_state != WL_SESSION_READY_REFUSAL_NONE) return 0;
+    int rc = wl_session_source_classifier_tick(session);
+    return rc && scope->observation_stop == rc ? rc : 0;
 }
 
 int
@@ -4599,7 +4644,10 @@ wl_session_operation_end_step(wl_session_t *session,
     if (admission->source_status_attempt)
         wl_session_source_status_observe(session, admission);
     if (body_scope) {
-        if (continuation_pending && admission->body_parked.subject &&
+        /* A consumed receipt releases the Native lender. The admitted
+         * parent still owns one outgoing observation until its next STEP. */
+        if (continuation_pending && (admission->body_parked.subject ||
+            body_scope->body_ack) &&
             !session->source_financial_head && !admission->closing &&
             !admission->parked_subject &&
             !admission->source_ticket.kind && body_scope->observation_open &&
@@ -4611,6 +4659,8 @@ wl_session_operation_end_step(wl_session_t *session,
             if (!moved) {
                 body_scope->observation_open = false;
                 WL_SESSION_BODY_RETURN_WITNESS(body_scope, 3);
+                if (body_scope->body_ack)
+                    WL_SESSION_BODY_RETURN_WITNESS(body_scope, 4);
             } else if (!body_scope->bank_context.identity) {
                 body_scope->observation_open = false;
                 body_scope->observation_stop = moved;
@@ -6445,6 +6495,7 @@ wl_session_step_run(wl_session_t *session, wl_session_source_scope_t *scope,
         if (status_capture)
             wl_session_source_status_transport(session, scope->admission,
                 WL_SESSION_SOURCE_STATUS_BEFORE_RELEASE);
+        if (body_capture && rc != EAGAIN) scope->body_ack = false;
         wl_session_operation_end_step(session, state, pending,
             body_capture ? scope : NULL);
     } else {

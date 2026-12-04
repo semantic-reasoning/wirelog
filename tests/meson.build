@@ -8897,7 +8897,7 @@ test_evaluation_materialized_selectors_exe = executable(
   dependencies: [nanoarrow_dep, threads_dep, xxhash_dep, mbedtls_dep, math_dep],
   link_with: [testlib_prod],
 )
-foreach selector_case : ['hash', 'cache', 'natural', 'root', 'root-recovery', 'root-recovery-work', 'root-recovery-loan', 'root-sticky', 'root-sticky-cancel', 'root-sticky-ended', 'root-sticky-successor', 'native-race-step', 'native-race-snapshot', 'native-race-cancel-step', 'native-race-cancel-snapshot', 'native-race-tail-step', 'native-race-tail-snapshot', 'native-initial-step', 'native-initial-snapshot', 'native-initial-alloc-step', 'native-initial-mutex-snapshot', 'live-alloc-step-advance', 'live-mutex-snapshot-ack', 'original-pin-step', 'original-pin-snapshot']
+foreach selector_case : ['hash', 'cache', 'natural', 'root', 'root-recovery', 'root-recovery-work', 'root-recovery-loan', 'root-sticky', 'root-sticky-cancel', 'root-sticky-ended', 'root-sticky-successor', 'request-copy-step', 'request-copy-snapshot', 'request-rebegin-step', 'request-rebegin-snapshot', 'native-race-step', 'native-race-snapshot', 'native-race-cancel-step', 'native-race-cancel-snapshot', 'native-race-tail-step', 'native-race-tail-snapshot', 'native-initial-step', 'native-initial-snapshot', 'native-initial-alloc-step', 'native-initial-mutex-snapshot', 'live-alloc-step-advance', 'live-mutex-snapshot-ack', 'original-pin-step', 'original-pin-snapshot', 'root-ack-stop-out', 'root-ack-stop-in', 'root-ack-stop-roll']
   test('evaluation_materialized_selectors_' + selector_case,
        test_evaluation_materialized_selectors_exe, args: [selector_case],
        suite: ['unit', 'tsan', 'evaluation_join_hosts'], timeout: 120)

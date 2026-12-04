@@ -253,7 +253,10 @@ typedef struct {
 wl_session_source_body_parked_t *wl_session_source_body_parked(
     const wl_session_t *);
 int wl_session_source_classifier_handoff(wl_session_t *);
-void wl_session_source_body_return(wl_session_t *, uint64_t);
+int wl_session_source_body_ack_stop(wl_session_t *);
+int wl_session_source_snapshot_body_progress(const wl_session_t *);
+void wl_session_source_body_return(wl_session_t *, uint64_t,
+    bool receipt_consumed);
 int wl_session_source_classifier_checkpoint(wl_session_t *, uint64_t);
 bool wl_session_source_classifier_stopped(wl_session_t *, uint64_t, int);
 
@@ -264,6 +267,15 @@ typedef struct {
     uint64_t id, limit, charged;
     bool attached, active, preserved_body;
 } wl_session_source_finance_t;
+
+static inline int
+wl_session_source_finance_body_observe(
+    const wl_session_source_finance_t *source)
+{
+    return source && source->preserved_body ?
+           wl_evaluation_control_observe_attempt(source->control,
+               source->id) : 0;
+}
 
 /* Lexical Snapshot observation owner; never copied or exposed to Native work.
  * Bind only the actual outer record, and unbind before its physical release. */

@@ -1497,14 +1497,6 @@ wl_columnar_eval_serial_source_cut(wl_session_source_finance_t *source,
     return source ? wl_session_source_finance_charge(source, work) : 0;
 }
 
-static int
-wl_columnar_eval_serial_body_source_zero(wl_session_source_finance_t *source)
-{
-    return source && source->preserved_body ?
-           wl_evaluation_control_observe_attempt(source->control,
-               source->id) : 0;
-}
-
 /* The captured Source and the Native grant have separate limits and
  * cancellation bits. Never hold either control's lock while sampling the other. */
 static int
@@ -1515,17 +1507,17 @@ wl_columnar_eval_serial_body_fund(
     if (!source || !source->preserved_body)
         return wl_columnar_eval_serial_framed_fund(request->funding,
                    request->funding_id, request->operation);
-    int observed = wl_columnar_eval_serial_body_source_zero(source);
+    int observed = wl_session_source_finance_body_observe(source);
     if (observed) return observed;
     wl_evaluation_control_t *funding = request->funding;
     uint64_t id = request->funding_id;
     if (!funding || funding == request->operation || !id ||
         wl_evaluation_control_active_attempt_id(funding) != id) return EINVAL;
-    observed = wl_columnar_eval_serial_body_source_zero(source);
+    observed = wl_session_source_finance_body_observe(source);
     if (observed) return observed;
     int charged = wl_evaluation_control_charge_attempt(funding, id,
             WL_COLUMNAR_EVAL_SERIAL_FRAMED_HOST_WORK);
-    observed = wl_columnar_eval_serial_body_source_zero(source);
+    observed = wl_session_source_finance_body_observe(source);
     return charged ? charged : observed;
 }
 
@@ -1561,8 +1553,11 @@ wl_columnar_eval_serial_framed_relation_internal(const wl_plan_relation_t *rp,
     }
     /* Check the request before reading its reply pointer, and the reply
      * before its ordinary reset can touch any live protected owner. */
-    if (request && !wl_columnar_eval_stack_host_geometry(sess, request))
-        return EINVAL;
+    if (request) {
+        source_rc = wl_columnar_eval_stack_host_geometry_observed(sess, request,
+                source);
+        if (source_rc) return source_rc;
+    }
     source_rc = wl_columnar_eval_serial_source_cut(source, 56);
     if (source_rc) return source_rc;
     if (request && request->reply) {
@@ -1578,6 +1573,8 @@ wl_columnar_eval_serial_framed_relation_internal(const wl_plan_relation_t *rp,
         request->reply->status.ready = request->reply->status.retained =
             request->reply->status.committed = false;
     }
+    source_rc = wl_session_source_finance_body_observe(source);
+    if (source_rc) return source_rc;
     if (!rp || !sess) return EINVAL;
     if (sess->base.evaluation_control) {
         if (!request) return ENOTSUP;
@@ -1600,10 +1597,8 @@ wl_columnar_eval_serial_framed_relation_internal(const wl_plan_relation_t *rp,
             && request->action !=
             WL_COLUMNAR_EVAL_SERIAL_FRAMED_NATIVE_CLEANUP))
             return EINVAL;
-        if (!active_entry) {
-            source_rc = wl_columnar_eval_serial_body_source_zero(source);
-            if (source_rc) return source_rc;
-        }
+        source_rc = wl_session_source_finance_body_observe(source);
+        if (source_rc) return source_rc;
         if (recursive) return ENOTSUP;
         int protocol = 0;
         if (sess->cleanup_active) {
@@ -1612,8 +1607,8 @@ wl_columnar_eval_serial_framed_relation_internal(const wl_plan_relation_t *rp,
             wl_columnar_eval_serial_framed_view_t view;
             source_rc = wl_columnar_eval_serial_source_cut(source, 176);
             if (source_rc) return source_rc;
-            protocol = wl_columnar_eval_stack_framed_inspect(frame, sess,
-                    &view);
+            protocol = wl_columnar_eval_stack_framed_inspect_observed(frame,
+                    sess, &view, source);
             if (protocol) return protocol;
             if (view.plan != rp || view.session != sess
                 || view.control != request->operation
@@ -1625,6 +1620,8 @@ wl_columnar_eval_serial_framed_relation_internal(const wl_plan_relation_t *rp,
                 || view.capture_only != request->capture_only
                 || view.capture_out != (const void *)request->capture_out)
                 return EINVAL;
+            source_rc = wl_session_source_finance_body_observe(source);
+            if (source_rc) return source_rc;
             source_rc = wl_columnar_eval_serial_source_cut(source, 40);
             if (source_rc) return source_rc;
             if (request->action == WL_COLUMNAR_EVAL_SERIAL_FRAMED_ABORT
@@ -1902,7 +1899,7 @@ wl_columnar_eval_serial_framed_relation_internal(const wl_plan_relation_t *rp,
         if (wl_evaluation_control_active_attempt_id(request->operation)
             != request->operation_id) return EINVAL;
         reply->kind = WL_COLUMNAR_EVAL_SERIAL_FRAMED_REPLY_BOOTSTRAP_RECEIPT;
-        source_rc = wl_columnar_eval_serial_body_source_zero(source);
+        source_rc = wl_session_source_finance_body_observe(source);
         if (source_rc) return source_rc;
         if (sess->current_iteration
             || sess->retraction_seeded || sess->retraction_right_pass
@@ -1913,7 +1910,7 @@ wl_columnar_eval_serial_framed_relation_internal(const wl_plan_relation_t *rp,
             || sess->join_output_shared_count
             || sess->coordinator || sess->num_workers > 1)
             return ENOTSUP;
-        source_rc = wl_columnar_eval_serial_body_source_zero(source);
+        source_rc = wl_session_source_finance_body_observe(source);
         if (source_rc) return source_rc;
         if (!rp->name || !rp->ops || !rp->op_count) return EINVAL;
         if (request->capture_only && (!request->private_bindings
@@ -1927,7 +1924,7 @@ wl_columnar_eval_serial_framed_relation_internal(const wl_plan_relation_t *rp,
             request->operation, request->operation_id,
             request->operation_identity, rp, request->private_bindings)
             )) return ENOTSUP;
-        source_rc = wl_columnar_eval_serial_body_source_zero(source);
+        source_rc = wl_session_source_finance_body_observe(source);
         if (source_rc) return source_rc;
         source_rc = wl_columnar_eval_serial_source_body(source);
         if (source_rc) return source_rc;

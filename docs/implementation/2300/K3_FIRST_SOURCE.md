@@ -54,11 +54,34 @@ bounded incoming residual even on the second or later identity loss.
 
 An ineligible child or denied observation earns only its actually executed
 work. An action that never reaches BOOT emits no 248. This first-entry
-argument supplies neither the four-profile scalar-distance upper for every
-constituent nor the post-FINISH, STATUS, receipt or publication carry
-certificate. The ordinary plan and binding predicates keep their original
-tests. Their financially observed equivalents share those predicates and
-check the selected public owner between the independently bounded groups.
+argument is independent of the scalar distance between successful observations.
+
+## Classifier observation distance
+
+Each selected Original debit runs between two actual private cancellation
+RMWs in `wl_session_source_classifier_charge`. The fast sample checks the
+lexical owner, looks up the private control, compares its active generation
+with the saved id and samples cancellation. On cancellation the ordinary
+locked observer latches the result. The public Original runs under its own
+mutex between these samples. The scalar accounting convention is defined in
+[the Source carry worksheet](../2299/STRING_SOURCE_CARRY.md).
+
+| Successful private RMW to next private RMW | C11/pthread | Windows mutex, C atomics | Windows mutex, MSVC atomics | C11 mutex, MSVC atomics |
+| --- | ---: | ---: | ---: | ---: |
+| Return from first sample, bind result and take successful branch | 18 | 18 | 18 | 18 |
+| Complete accepted Original charge, including both mutex wrappers | 145 | 135 | 148 | 160 |
+| Enter next private sample, check generation and reach its cancellation RMW | 50 | 50 | 55 | 55 |
+| **Total** | **213** | **203** | **221** | **233** |
+
+The portable Original bound includes 8 for invocation and binding, 8 for
+the two-input guard, up to 21 for each mutex wrapper, 17 for the
+active/matching-id branch and locked-kernel call, 64 through the accepted
+kernel and its return, and 6 for binding and returning. Windows and MSVC
+use their corresponding mutex and interlocked fronts. Separately, each pair
+performs at least eight scalar actions outside the Original kernel in the
+two exact-owner checks, control reads, saved-generation comparisons and
+cancellation fronts. These provide a disjoint lower of 256 on the first
+eligible 32-pair history. A partial classifier earns only its completed work.
 
 ## Public checks
 

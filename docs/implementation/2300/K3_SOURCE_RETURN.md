@@ -1,4 +1,4 @@
-# Default K3 STEP return and reentry
+# Default K3 return and reentry
 
 This worksheet covers the successful return from a retained Native child to
 the next public STEP. It starts with the actual generic OPERATION observer,
@@ -81,9 +81,20 @@ Windows mutex path.
 These lower assignments use existing ownership and admission work. They
 exclude the new fast samples, additional zero checkpoints, compiler traversal,
 Original, Native charges and allocator interiors. From incoming 256 this puts
-the next 105 at most at 252. If the private controller had to be physically
-released, a future fresh 248 admission requires its own constructor proof.
-A refused charge did not consume or fund its successor.
+the next 105 at most at 252. If the private controller was released, the public STEP handoff may
+still physically transfer the same generic observation out and back in.
+Count only 101 of the ordinary admission work above, excluding the private
+resumption. Each actual generic move additionally performs at least 80
+scalar actions in the common successful path. Of these, 20 are the two
+endpoint, distinctness, context, thread and lane checks, 18 the BANK lock,
+state and holder lookup, 18 the checked generic class and active ownership,
+and 24 the actual destination initialization, lane publication, revocation
+of the source context and BANK unlock. On both transfers the destination
+was initially empty. These are real ownership changes and exclude any zero
+checkpoint credited by the private constructor. The two moves and 101
+admission actions supply at least 261 before a fresh accepted 248 when no
+intervening charge was accepted. A refused charge did not consume or fund
+its successor.
 
 ## Exercised boundaries
 
@@ -94,8 +105,71 @@ destruction while the live context is parked. The public long-name K3
 fixtures run through STEP and SNAPSHOT, observe the actual moves and verify
 their Original, rows, retraction history and Native custody.
 
-The tables above do not assert a scalar upper for all rejected/foreign
-paths, general backend siblings, SNAPSHOT return, final ACK with no
-continuation, or a new BOOT after private-owner refusal. Those require the
-corresponding issuer, actual outstanding promises and specific callback
-sequence. No successful OPERATION RMW is counted after a sticky refusal.
+## Synchronous SNAPSHOT
+
+Evaluating SNAPSHOT retains a private outer controller whose limit is 240.
+The lexical binding verifies the actual record, owner, allocation identity,
+active generation, attachment and zero balance before exposing it to Core.
+A successful K3 return saves that generation. The driver samples the same
+generation before and after the nested controlled step. The ordinary
+controlled dispatcher and the Native host's status checkpoints sample it
+also. The payment is zero. An unbound record, another role, or a rebegin
+does not select this handoff. The synchronous driver retains its own
+callback payload throughout this interval.
+
+For the ordinary loop with no separately registered cleanup producer, use
+the following scalar caps. The inner column shows work outside the two
+observation calls. The four totals use the same profile order as above.
+
+| SNAPSHOT interval | Intervening driver work | C11/pthread | Windows mutex | Windows/MSVC | C11/MSVC |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Loop-head private zero to predispatch saved-generation zero | 53 | 247 | 237 | 246 | 256 |
+| Predispatch saved-generation zero to first controlled-step saved-generation zero | 54 | 224 | 214 | 223 | 233 |
+| Saved-generation zero after the controlled step to the next loop-head private zero | 53 | 183 | 173 | 182 | 192 |
+
+The zero charged by the loop head performs the actual generation check and
+the two unsigned checks even with work zero. Allow 76/71/74/79 for its
+post-sample return. The direct saved-generation observation's successful
+core/caller suffix is bounded by 52/47/50/55. Its entry, lexical binding
+checks, private mutex and actual RMW front fit 118/113/119/124. The
+loop-head charge's entry is bounded by 78/73/79/84. The 53-unit driver
+allowance includes the real session-step lookup, false constructor-stop
+branch, unselected financier dispatch, and source-enabled branch. The
+54-unit allowance is for the unregistered-cleanup selection, controlled
+call, reset check, and entry into its first saved-generation observation.
+When cleanup has its own registered financier or a constructor owns an
+error, that producer's own checks and charges apply.
+
+## Final receipt and negative reentry
+
+The physical ACK compares the immutable receipt identity and the actual
+Native reply. SNAPSHOT may consume that physical ACK without a STEP
+journal. Both routes revoke the child's private financier exactly once.
+On a pending public STEP the generic observation can cross once even
+though the child financier is gone. The mark selecting this transfer is
+local to the STEP which consumed that receipt. A terminal public return
+settles its observation locally. An application may inspect a WORK_LIMIT
+result without calling STEP a second time.
+
+The issued transaction remembers a physical K3 ACK until another child
+starts. A cancelled generic observation can therefore classify an existing
+unpublished, uncommitted discard after the child and receipt have already
+been cleared. The public dispatcher authenticates the saved transaction
+and Original origin before giving this specific discard to the separately
+provisioned mandatory Source. The Native ACK is never dispatched again.
+The original WORK_LIMIT or CANCEL, an ended generation, and an unrelated
+live successor retain their recorded results. The post-ACK fixtures cut
+the outgoing generic observation, its first resumed observation, and the
+same resumed observation after Original turnover. They check the frozen
+BANK report, exact Original report, unpublished rows, repeated snapshot
+and subsequent removal, and zero consumption on the live successor.
+The transacted child's saved boolean fits its existing packed flag block.
+
+A sticky financial refusal consumes zero additional work on that stopped
+Source. Its slow BANK settlement is separate from the positive interval
+table. If the containing operation proceeds under mandatory funding, the
+positive 224 is issued by the admission-owned reserve and belongs exclusively
+to that generation. These loop bounds describe the selected ordinary
+SNAPSHOT and public STEP. The interval between a sticky public BANK's last
+observation and the first observation on the separate mandatory reserve
+requires its own transfer bound.
