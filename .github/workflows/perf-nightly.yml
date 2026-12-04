@@ -359,7 +359,7 @@ jobs:
         shell: bash
         run: |
           mkdir -p perf-artifacts/skip-rate
-          python scripts/perf/summarize-flowlog-portfolio-history.py \
+          python3 scripts/perf/summarize-flowlog-portfolio-history.py \
             --root perf-artifacts/history \
             --window-days 30 \
             --json-out perf-artifacts/skip-rate/skip-rate.json \

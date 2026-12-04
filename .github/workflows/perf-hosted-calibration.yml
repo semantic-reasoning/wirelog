@@ -315,7 +315,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "$HOME/.tmp"
-          TMPDIR="$HOME/.tmp" python scripts/perf/hosted_perf_calibration.py aggregate \
+          TMPDIR="$HOME/.tmp" python3 scripts/perf/hosted_perf_calibration.py aggregate \
             --identity "$GITHUB_WORKSPACE/evidence/expected-identity.json" \
             --current-identity "$GITHUB_WORKSPACE/evidence/current-identity.json" \
             --evidence "$GITHUB_WORKSPACE/evidence/downloaded" \
