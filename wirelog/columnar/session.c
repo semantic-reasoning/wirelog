@@ -11923,6 +11923,9 @@ wl_columnar_session_k3_reserve_begin(wl_evaluation_control_t *grant,
         if (!rc) *id = wl_evaluation_control_active_attempt_id(grant);
     } else if (!rc) {
         wl_evaluation_control_attempt_begin_result_t begun =
+            source ? wl_evaluation_control_native_reserve_rebegin(
+            grant, owner, wl_evaluation_control_identity(grant),
+            report.attempt_id, limit, source->control, source->id) :
             wl_evaluation_control_private_financier_rebegin(
             grant, owner, wl_evaluation_control_identity(grant),
             report.attempt_id, limit);
@@ -14274,6 +14277,43 @@ wl_columnar_session_body_financier_resume(wl_col_session_t *sess,
     return 0;
 }
 
+/* A pre-existing doomed frame may outlive its cancelled ordinary Source.
+ * The recovery subject starts in its own stable, privately attached Core
+ * slot and funds this same lexical body without acquiring another identity. */
+static int
+wl_columnar_session_k3_recovery_body_begin(wl_col_session_t *sess,
+    wl_session_source_finance_t *source)
+{
+    wl_session_source_body_parked_t *spare =
+        wl_session_source_k3_recovery_body(&sess->base);
+    if (!spare || !spare->control) return EBUSY;
+    int rc = wl_columnar_session_k3_frame_cut(sess);
+    if (rc) return rc;
+    wl_evaluation_control_t *control = spare->control;
+    if (spare->id) {
+        rc = wl_evaluation_control_private_financier_parked_owned(control,
+                (const void *)&spare->control, spare->identity, spare->id);
+        if (rc) return rc;
+        rc = wl_evaluation_control_reset(control);
+        if (rc) return rc;
+    }
+    rc = wl_evaluation_control_transfer(control, (const void *)&spare->control,
+            source);
+    if (rc) return rc;
+    source->control = control; source->limit = 672; source->attached = true;
+    rc = wl_session_source_finance_rebegin(source);
+    if (rc) {
+        if (wl_evaluation_control_transfer(control, source,
+            (const void *)&spare->control))
+            abort();
+        *source = (wl_session_source_finance_t){0};
+        return rc;
+    }
+    spare->control = NULL;
+    source->recovery_body = true;
+    return 0;
+}
+
 static int
 wl_columnar_session_body_financier_park(
     wl_session_source_body_parked_t *parked_source,
@@ -14416,8 +14456,16 @@ wl_columnar_session_k3_prebirth_result(wl_col_session_t *sess,
 }
 
 static int
-wl_columnar_session_body_source_predispatch(wl_session_source_finance_t *source)
+wl_columnar_session_body_source_predispatch(wl_col_session_t *sess,
+    wl_session_source_finance_t *source)
 {
+    if (source->recovery_body) {
+        int rc = wl_columnar_session_body_observe(source);
+        if (!rc) return 0;
+        if (wl_session_source_k3_recovery_store(&sess->base, source,
+            rc)) abort();
+        return EAGAIN;
+    }
     wl_evaluation_control_lexical_finance_result_t checked =
         wl_evaluation_control_lexical_finance_predispatch_owned(source->control,
             source, sizeof(*source), source->id, source->limit);
@@ -14428,11 +14476,15 @@ wl_columnar_session_body_source_predispatch(wl_session_source_finance_t *source)
 }
 
 static bool
-wl_columnar_session_body_source_refused(wl_session_source_finance_t *source,
+wl_columnar_session_body_source_refused(wl_col_session_t *sess,
+    wl_session_source_finance_t *source,
     int returned)
 {
     if (!source->active || (returned != WL_EVALUATION_CONTROL_CANCELLED &&
         returned != WL_EVALUATION_CONTROL_WORK_LIMIT)) return false;
+    if (source->recovery_body)
+        return !wl_session_source_k3_recovery_store(&sess->base, source,
+                   returned);
     wl_evaluation_control_lexical_finance_result_t checked =
         wl_evaluation_control_lexical_finance_predispatch_refused(
         source->control,
@@ -14567,14 +14619,17 @@ col_controlled_step_host_action(wl_col_session_t *sess,
                    true);
     if (resumed_body && !wl_columnar_session_body_tick(sess,
         cuts)) return financial;
-    int rc = resumed_body &&
-        parked_source->control ? wl_columnar_session_body_financier_resume(sess,
-            parked_source, &source) :
-        string_pair ? wl_session_source_finance_start_early(&sess->base,
-            &source,
-            &policy, limit, &owner, step->operation_id)
-        : wl_session_source_finance_start(&sess->base, &source, &policy,
-            limit);
+    int rc;
+    if (resumed_body && parked_source->control)
+        rc = wl_columnar_session_body_financier_resume(sess, parked_source,
+                &source);
+    else if (resumed_body && wl_columnar_session_k3_frame_failure(sess))
+        rc = wl_columnar_session_k3_recovery_body_begin(sess, &source);
+    else if (string_pair)
+        rc = wl_session_source_finance_start_early(&sess->base, &source,
+                &policy, limit, &owner, step->operation_id);
+    else rc = wl_session_source_finance_start(&sess->base, &source, &policy,
+                limit);
     if (rc) {
         (void)wl_session_source_footer(&sess->base);
         if (first_plain_body &&
@@ -14611,7 +14666,8 @@ col_controlled_step_host_action(wl_col_session_t *sess,
                 tx->generation);
 #endif
         step->reply.kind = WL_COLUMNAR_EVAL_SERIAL_FRAMED_REPLY_REJECTED;
-        int refused = wl_columnar_session_body_source_predispatch(&source);
+        int refused = wl_columnar_session_body_source_predispatch(sess,
+                &source);
         if (refused) return refused;
     }
 #ifdef WL_SESSION_TEST_HOOKS
@@ -14620,17 +14676,22 @@ col_controlled_step_host_action(wl_col_session_t *sess,
             tx->generation);
 #endif
     if (resumed_body && wl_columnar_session_k3_capture_ended(sess, step)) {
-        int closed = wl_session_source_finance_dispose(&source);
+        int closed = source.recovery_body ?
+            wl_session_source_k3_recovery_store(&sess->base, &source, 0) :
+            wl_session_source_finance_dispose(&source);
         return closed ? closed : EAGAIN;
     }
     if (resumed_body) {
-        int refused = wl_columnar_session_body_source_predispatch(&source);
+        int refused = wl_columnar_session_body_source_predispatch(sess,
+                &source);
         if (refused) return refused;
     }
     if (resumed_body && action == WL_COLUMNAR_EVAL_SERIAL_FRAMED_RECEIPT_ACK) {
         int fatal = wl_columnar_session_k3_frame_observe(sess, step, action);
         if (fatal) {
-            int closed = wl_session_source_finance_dispose(&source);
+            int closed = source.recovery_body ?
+                wl_session_source_k3_recovery_store(&sess->base, &source, 0) :
+                wl_session_source_finance_dispose(&source);
             return closed ? closed : fatal;
         }
     }
@@ -14641,7 +14702,7 @@ col_controlled_step_host_action(wl_col_session_t *sess,
             (first_plain_body || resumed_body) ? &entered_gateway : NULL);
     if ((first_plain_body || resumed_body) && !entered_gateway &&
         ((!source.control && protocol == EAGAIN) ||
-        wl_columnar_session_body_source_refused(&source, protocol))) {
+        wl_columnar_session_body_source_refused(sess, &source, protocol))) {
         if (first_plain_body) step->reply.kind =
                 WL_COLUMNAR_EVAL_SERIAL_FRAMED_REPLY_REJECTED;
         return EAGAIN;
@@ -14705,7 +14766,7 @@ col_controlled_step_host_action(wl_col_session_t *sess,
              * private stop owns only this priced Source, never the earlier
              * physical frame or its saved Native grant. */
             if ((first_plain_body || resumed_body) &&
-                wl_columnar_session_body_source_refused(&source, rc)) {
+                wl_columnar_session_body_source_refused(sess, &source, rc)) {
                 if (first_plain_body)
                     step->reply.kind =
                         WL_COLUMNAR_EVAL_SERIAL_FRAMED_REPLY_REJECTED;
@@ -14724,15 +14785,20 @@ col_controlled_step_host_action(wl_col_session_t *sess,
         tx->receipt_key.receipt_id &&
         wl_columnar_session_unary_cleanup_key_equal(&tx->receipt_key,
             &step->reply.cleanup_receipt_key);
-    if ((first_plain_body || resumed_body) && entered_gateway &&
-        !source.control) {
-        wl_session_source_k3_return_end(&sess->base, &source);
-        if (resumed_body && (consumed_receipt || tx->receipt_acknowledged)) {
+    if (((first_plain_body || resumed_body) && entered_gateway &&
+        !source.control) || source.recovery_body) {
+        if (!source.control)
+            wl_session_source_k3_return_end(&sess->base, &source);
+        else if (wl_session_source_k3_recovery_store(&sess->base, &source, 0))
+            abort();
+        bool acknowledged = resumed_body &&
+            (consumed_receipt || tx->receipt_acknowledged);
+        if (acknowledged) {
             *parked_source = (wl_session_source_body_parked_t){0};
             step->transaction->k3_ack_returned = !step->snapshot_owned;
         }
         wl_session_source_body_return(&sess->base, step->operation_id,
-            resumed_body && (consumed_receipt || tx->receipt_acknowledged));
+            acknowledged);
         return protocol;
     }
     if ((first_plain_body || resumed_body) && parked_source->subject == tx &&

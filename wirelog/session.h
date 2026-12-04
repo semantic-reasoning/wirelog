@@ -252,6 +252,8 @@ typedef struct {
 } wl_session_source_body_parked_t;
 wl_session_source_body_parked_t *wl_session_source_body_parked(
     const wl_session_t *);
+wl_session_source_body_parked_t *wl_session_source_k3_recovery_body(
+    const wl_session_t *);
 int wl_session_source_classifier_handoff(wl_session_t *);
 int wl_session_source_body_ack_stop(wl_session_t *);
 int wl_session_source_snapshot_body_progress(const wl_session_t *);
@@ -265,8 +267,10 @@ bool wl_session_source_classifier_stopped(wl_session_t *, uint64_t, int);
 typedef struct {
     wl_evaluation_control_t *control;
     uint64_t id, limit, charged;
-    bool attached, active, preserved_body;
+    bool attached, active, preserved_body, recovery_body;
 } wl_session_source_finance_t;
+int wl_session_source_k3_recovery_store(wl_session_t *,
+    wl_session_source_finance_t *, int);
 
 static inline int
 wl_session_source_finance_body_observe(

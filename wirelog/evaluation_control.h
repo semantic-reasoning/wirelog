@@ -243,6 +243,12 @@ wl_evaluation_control_lexical_finance_predispatch_owned(
 
 /* A pre-gateway payment failed on this exact private generation. Seal its
  * real accepted extent and pre-existing stop while any extra ref survives. */
+/* A mandatory private allocation returns to its stable owner even on a
+ * sticky stop. Its exclusive prior pair must be reestablished before reuse. */
+wl_evaluation_control_lexical_finance_result_t
+wl_evaluation_control_lexical_finance_return_reserve(
+    wl_evaluation_control_t *, const void *owner, size_t bytes, uint64_t id,
+    uint64_t limit, uint64_t charged, int stop, const void *reserve_owner);
 wl_evaluation_control_lexical_finance_result_t
 wl_evaluation_control_lexical_finance_predispatch_refused(
     wl_evaluation_control_t *,
@@ -1064,6 +1070,9 @@ enum {
     WL_EVALUATION_CONTROL_TEST_SOURCE_COMPLETED_ACK_COMMIT,
     WL_EVALUATION_CONTROL_TEST_SOURCE_MAIN_REBEGIN_CLASSIFIER,
 };
+extern bool wl_evaluation_control_test_k3_reserve_cancel;
+extern wl_evaluation_control_t *wl_evaluation_control_test_k3_reserve_witness;
+extern uint64_t wl_evaluation_control_test_k3_reserve_witness_id;
 extern unsigned wl_evaluation_control_test_source_metadata_cancel_at;
 /* Separate producer:1 first0,2 before10,3 after10,4 poll,5 final0. */
 enum {
@@ -1246,6 +1255,12 @@ wl_evaluation_control_attempt_begin_result_t
 wl_evaluation_control_private_financier_rebegin(wl_evaluation_control_t *,
     const void *owner, uint64_t allocation_identity, uint64_t completed_id,
     uint64_t positive_limit);
+/* Reopen the retained K3 Native under exact ownership. Its synchronous
+ * caller holds the distinct body generation until the checked return. */
+wl_evaluation_control_attempt_begin_result_t
+wl_evaluation_control_native_reserve_rebegin(wl_evaluation_control_t *,
+    const void *owner, uint64_t allocation_identity, uint64_t completed_id,
+    uint64_t positive_limit, wl_evaluation_control_t *body, uint64_t body_id);
 wl_evaluation_control_attempt_begin_result_t
 wl_evaluation_control_private_financier_rebegin_observed(
     wl_evaluation_control_t *,

@@ -3654,7 +3654,7 @@ test('evaluation_materialized_body_inline_right_observed_batch_delivery',
      args: ['batch-delivery', 'right', 'observed'],
      suite: ['unit', 'tsan', 'evaluation_join_hosts'], timeout: 120)
 
-foreach suffix : ['ended', 'successor', 'clamped', 'create', 'create-native-first', 'create-native-second', 'create-native-metadata', 'bank-settle-before', 'bank-settle-after', 'bank-finish-before', 'bank-finish-after', 'bank-ack-before', 'bank-ack-after']
+foreach suffix : ['ended', 'successor', 'clamped', 'create', 'create-native-first', 'create-native-second', 'create-native-metadata', 'create-recovery-body', 'bank-settle-before', 'bank-settle-after', 'bank-finish-before', 'bank-finish-after', 'bank-ack-before', 'bank-ack-after']
   test('evaluation_materialized_body_observed_batch-finance-exhaust-' + suffix,
        test_evaluation_materialized_body_exe,
        args: ['batch-finance-exhaust-' + suffix, 'left', 'observed'],
@@ -8897,7 +8897,7 @@ test_evaluation_materialized_selectors_exe = executable(
   dependencies: [nanoarrow_dep, threads_dep, xxhash_dep, mbedtls_dep, math_dep],
   link_with: [testlib_prod],
 )
-foreach selector_case : ['hash', 'cache', 'natural', 'root', 'root-recovery', 'root-recovery-work', 'root-recovery-loan', 'root-sticky', 'root-sticky-cancel', 'root-sticky-ended', 'root-sticky-successor', 'request-copy-step', 'request-copy-snapshot', 'request-rebegin-step', 'request-rebegin-snapshot', 'native-race-step', 'native-race-snapshot', 'native-race-cancel-step', 'native-race-cancel-snapshot', 'native-race-tail-step', 'native-race-tail-snapshot', 'native-initial-step', 'native-initial-snapshot', 'native-initial-alloc-step', 'native-initial-mutex-snapshot', 'live-alloc-step-advance', 'live-mutex-snapshot-ack', 'original-pin-step', 'original-pin-snapshot', 'root-ack-stop-out', 'root-ack-stop-in', 'root-ack-stop-roll']
+foreach selector_case : ['hash', 'cache', 'natural', 'root', 'root-recovery', 'root-recovery-work', 'root-recovery-loan', 'root-sticky', 'root-sticky-cancel', 'root-sticky-ended', 'root-sticky-successor', 'request-copy-step', 'request-copy-snapshot', 'request-rebegin-step', 'request-rebegin-snapshot', 'native-race-step', 'native-race-snapshot', 'native-race-cancel-step', 'native-race-cancel-snapshot', 'native-race-tail-step', 'native-race-tail-snapshot', 'native-initial-step', 'native-initial-snapshot', 'native-initial-alloc-step', 'native-initial-mutex-snapshot', 'live-alloc-step-advance', 'live-mutex-snapshot-ack', 'original-pin-step', 'original-pin-snapshot', 'root-ack-stop-out', 'root-ack-stop-in', 'root-ack-stop-roll', 'live-alloc-reserve-step-status', 'live-alloc-reserve-snapshot-status', 'live-ids-reserve-step-status', 'live-ids-reserve-snapshot-status', 'live-ids-reserve-tail-cancel-step-status', 'live-ids-reserve-tail-work-snapshot-status']
   test('evaluation_materialized_selectors_' + selector_case,
        test_evaluation_materialized_selectors_exe, args: [selector_case],
        suite: ['unit', 'tsan', 'evaluation_join_hosts'], timeout: 120)

@@ -718,6 +718,8 @@ static void race_repeated_native(wl_col_session_t *sess,
     }
 }
 static unsigned live_mode, live_seen, live_action;
+static unsigned recovery_stops;
+static uint64_t recovery_identity, recovery_id;
 static bool live_roll;
 static uint64_t successor_id;
 static wl_evaluation_control_report_t saved_report;
@@ -750,10 +752,69 @@ static void check_native_grant(const wl_col_session_t *sess,
     }
 }
 
+extern void (*wl_session_test_k3_recovery_seal)(bool);
+static wl_evaluation_control_t *final_recovery;
+static uint64_t final_recovery_id;
+static int final_stop;
+static bool final_report;
+static void final_recovery_seal(bool completed)
+{
+    if (!completed) {
+        if (final_stop == WL_EVALUATION_CONTROL_CANCELLED)
+            wl_evaluation_control_request_cancel(final_recovery);
+        uint64_t work = final_stop == WL_EVALUATION_CONTROL_WORK_LIMIT ?
+            UINT64_MAX : 0;
+        CHECK(wl_evaluation_control_charge_attempt(final_recovery,
+            final_recovery_id, work) == final_stop);
+        return;
+    }
+    wl_evaluation_control_report_t report;
+    CHECK(!wl_evaluation_control_active_attempt_id(final_recovery) &&
+        !wl_evaluation_control_report(final_recovery, &report) &&
+        report.attempt_id == final_recovery_id && report.limit == 672 &&
+        report.consumed == 248 && report.result == final_stop &&
+        (int)report.stop_reason == final_stop && !report.execution_status &&
+        !report.cleanup_status);
+    wl_evaluation_control_release(final_recovery);
+    final_recovery = NULL;
+    final_report = true;
+    wl_session_test_k3_recovery_seal = NULL;
+}
+static void retain_final_recovery(const wl_col_session_t *sess,
+    const wl_session_source_finance_t *source)
+{
+    (void)sess;
+    if (!source->recovery_body) return;
+    CHECK(source->charged == 72 &&
+        !wl_evaluation_control_retain_try(source->control));
+    final_recovery = source->control; final_recovery_id = source->id;
+    wl_session_test_k3_recovery_seal = final_recovery_seal;
+    wl_columnar_session_test_source_tail = NULL;
+}
+
 static void fail_live_host(wl_col_session_t *sess,
     const wl_session_source_finance_t *source, unsigned action,
     uint64_t generation)
 {
+    if (source && source->recovery_body &&
+        wl_evaluation_control_test_k3_reserve_witness) {
+        CHECK(source->control != wl_evaluation_control_test_k3_reserve_witness);
+        uint64_t identity = wl_evaluation_control_identity(source->control);
+        if (!recovery_stops) {
+            recovery_identity = identity; recovery_id = source->id;
+            wl_evaluation_control_request_cancel(source->control);
+            ++recovery_stops;
+        } else if (recovery_stops == 1) {
+            wl_evaluation_control_report_t report;
+            CHECK(identity == recovery_identity && source->id > recovery_id &&
+                !wl_evaluation_control_report(source->control, &report) &&
+                report.attempt_id == recovery_id && !report.consumed &&
+                report.result == WL_EVALUATION_CONTROL_CANCELLED);
+            ++recovery_stops;
+            if (final_stop) wl_columnar_session_test_source_tail =
+                    retain_final_recovery;
+        }
+    }
     if (!live_armed || action != live_action ||
         (action != WL_COLUMNAR_EVAL_SERIAL_FRAMED_RECEIPT_ACK &&
         !sess->cleanup_active)) return;
@@ -1340,6 +1401,12 @@ int main(int argc, char **argv) {
                 "mutex") ? 2 : 0;
         natural(300, 3, true, strstr(argv[1], "step") != NULL);
     }else if (strstr(argv[1], "live-") == argv[1]) {
+        bool reserve_stop = strstr(argv[1], "reserve") != NULL;
+        if (strstr(argv[1],
+            "tail-cancel")) final_stop = WL_EVALUATION_CONTROL_CANCELLED;
+        if (strstr(argv[1],
+            "tail-work")) final_stop = WL_EVALUATION_CONTROL_WORK_LIMIT;
+        if (reserve_stop) wl_evaluation_control_test_k3_reserve_cancel = true;
         native_alloc_failure = strstr(argv[1], "alloc") ? 1 : strstr(argv[1],
                 "mutex") ? 2 : 0;
         live_mode = native_alloc_failure || strstr(argv[1], "ids") ? 1 : 2;
@@ -1350,6 +1417,24 @@ int main(int argc, char **argv) {
                 "advance") ? WL_COLUMNAR_EVAL_SERIAL_FRAMED_ADVANCE :
             WL_COLUMNAR_EVAL_SERIAL_FRAMED_STATUS;
         natural(300, 3, true, strstr(argv[1], "step") != NULL);
+        if (reserve_stop) {
+            wl_evaluation_control_t *witness =
+                wl_evaluation_control_test_k3_reserve_witness;
+            wl_evaluation_control_report_t report;
+            CHECK(!final_stop || (final_report && !final_recovery &&
+                !wl_session_test_k3_recovery_seal));
+            CHECK(recovery_stops == 2 &&
+                !wl_evaluation_control_test_k3_reserve_cancel && witness &&
+                !wl_evaluation_control_active_attempt_id(witness) &&
+                !wl_evaluation_control_report(witness, &report) &&
+                report.attempt_id ==
+                wl_evaluation_control_test_k3_reserve_witness_id &&
+                report.consumed == 105 &&
+                report.result == WL_EVALUATION_CONTROL_CANCELLED &&
+                !report.execution_status && !report.cleanup_status);
+            wl_evaluation_control_release(witness);
+            wl_evaluation_control_test_k3_reserve_witness = NULL;
+        }
     }else if (!strncmp(argv[1], "root-recovery", 13)) {
         keep_return = !strcmp(argv[1], "root-recovery-loan");
         if (!strcmp(argv[1],
