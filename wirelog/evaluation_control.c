@@ -6609,6 +6609,16 @@ wl_evaluation_control_private_source_begin_observed(
  * generation is parked. Only asynchronous cancellation can change the result.
  * The slow path records that stop under the normal control mutex. */
 int
+wl_evaluation_control_owned_proof_sample(wl_evaluation_control_t *control,
+    const void *owner, uint64_t id)
+{
+    if (!control || !owner || !id || control->owner != owner ||
+        wl_evaluation_control_active_attempt_id(control) != id) return EINVAL;
+    if (!WL_EVALUATION_CONTROL_SAMPLE_CANCEL(control)) return 0;
+    return wl_evaluation_control_observe_attempt(control, id);
+}
+
+int
 wl_evaluation_control_private_source_sample(wl_evaluation_control_t **slot,
     uint64_t id)
 {
@@ -6618,6 +6628,32 @@ wl_evaluation_control_private_source_sample(wl_evaluation_control_t **slot,
         wl_evaluation_control_active_attempt_id(control) != id) return EINVAL;
     if (!WL_EVALUATION_CONTROL_SAMPLE_CANCEL(control)) return 0;
     return wl_evaluation_control_observe_attempt(control, id);
+}
+
+/* Core has authenticated the two exclusively attached, synchronous private
+ * generations. No charge, release, handoff or callback can reconfigure
+ * either during the proof. Only their independent cancellation words can
+ * change. Keep each saved id for the authoritative locked negative. */
+int
+wl_evaluation_control_join_proof_sample(wl_evaluation_control_t **slot,
+    uint64_t id,
+    const wl_evaluation_control_source_status_attempt_t *body)
+{
+    if (!slot || !body || !id || !body->id) return EINVAL;
+    wl_evaluation_control_t *mandatory = *slot, *lexical = body->control;
+    if (!mandatory || !lexical || mandatory == lexical ||
+        mandatory->owner != (const void *)slot ||
+        lexical->owner != body->owner ||
+        wl_evaluation_control_active_attempt_id(mandatory) != id ||
+        wl_evaluation_control_active_attempt_id(lexical) !=
+        body->id) return EINVAL;
+    bool private_stop = WL_EVALUATION_CONTROL_SAMPLE_CANCEL(lexical);
+    bool mandatory_stop = WL_EVALUATION_CONTROL_SAMPLE_CANCEL(mandatory);
+    if (private_stop) return wl_evaluation_control_observe_attempt(lexical,
+                   body->id);
+    if (mandatory_stop) return wl_evaluation_control_observe_attempt(mandatory,
+                   id);
+    return 0;
 }
 
 wl_evaluation_control_attempt_begin_result_t
