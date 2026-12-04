@@ -2802,21 +2802,15 @@ wl_columnar_session_cold_positional(char *const *names, uint32_t ncols)
     return true;
 }
 
-/* A cold input read by a controlled JOIN keeps no INLINE compound column,
- * whose layout the scan's output does not carry, and positional names. */
+/* A cold input read by a controlled JOIN keeps positional column names. An
+ * INLINE compound column reaches the JOIN as its physical lanes, which the
+ * plan's ops address: the scan's output and the cold right copy carry no
+ * compound layout, and, in the cases tried, the parser admits no variable
+ * over a whole compound column, so no key, later op or head reads one. */
 static bool
 wl_columnar_session_cold_layout(const wl_col_session_t *sess,
     const char *name)
 {
-    const wl_plan_t *plan = sess->plan;
-    for (uint32_t i = 0; plan->edb_schemas && i < plan->edb_count; i++) {
-        const wl_plan_edb_schema_t *schema = &plan->edb_schemas[i];
-        if (!plan->edb_relations || !plan->edb_relations[i] ||
-            strcmp(plan->edb_relations[i], name) != 0) continue;
-        for (uint32_t c = 0; schema->columns && c < schema->column_count; c++)
-            if (schema->columns[c].compound_kind ==
-                WIRELOG_COMPOUND_KIND_INLINE) return false;
-    }
     for (uint32_t i = 0; i < sess->nrels; i++)
         if (sess->rels[i] && !strcmp(sess->rels[i]->name, name) &&
             !wl_columnar_session_cold_positional(sess->rels[i]->col_names,
@@ -2884,8 +2878,8 @@ wl_columnar_session_cold_pair_rule(const wl_col_session_t *sess,
  * against them as the uncontrolled route resolves them against the source,
  * whose names must then be positional too. Every JOIN of the rule has one
  * key or more, and the uncontrolled audits bound which later JOINs it may
- * hold. An INLINE compound source, whose layout the scan's output does not
- * carry, stays refused. A REDUCE may follow only as the rule's next to last
+ * hold. An INLINE compound source passes as its physical lanes, as the cold
+ * layout check above says. A REDUCE may follow only as the rule's next to last
  * op, where the uncontrolled cold JOIN aggregate admits it, with an operand
  * type the controlled REDUCE accepts. A rule in which an op after the prefix
  * names another cold input as its right input is judged by the cold pair
@@ -3070,7 +3064,7 @@ wl_columnar_session_cold_self_rule(const wl_col_session_t *sess,
  * input, under the cold pair rule above; a REDUCE may then follow the first. A
  * head that is also an EDB is refused here, while the source is still
  * resident: a resident controlled STEP refuses that program as well, in the
- * cases tried, and it is the shape that selects the seed route of the general
+ * cases tried, and only such a head can select the seed route of the general
  * observed transaction. Other programs that a controlled STEP routes to the
  * general observed transaction pass, as its composed child scans the cold
  * inputs; after a seal the session refuses inserts and removals, so no

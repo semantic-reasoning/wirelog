@@ -7803,6 +7803,17 @@ test('evaluation_cold_third_right_two_sources',
      suite: ['unit', 'tsan'], timeout: 600)
 test('evaluation_cold_general_step_sources', test_evaluation_cold_sources_exe,
      args: ['general_step'], suite: ['unit', 'tsan'], timeout: 600)
+# A cold input with an INLINE compound column read by a JOIN, admitted
+# (#2301). The sanitizer leg applies no timeout multiplier, so these sweeps
+# have a limit of 600 seconds; each is split in two, its second part named
+# with "_tail", so that each part takes about half the time of the whole.
+foreach inline_part : ['inline', 'inline_tail', 'inline_both',
+                       'inline_both_tail', 'inline_both_last',
+                       'inline_both_last_tail']
+  test('evaluation_cold_' + inline_part + '_sources',
+       test_evaluation_cold_sources_exe, args: [inline_part],
+       suite: ['unit', 'tsan'], timeout: 600)
+endforeach
 
 test('evaluation_cold_evaluating_sources', test_evaluation_cold_sources_exe,
      args: ['evaluating'], suite: ['unit', 'tsan'], timeout: 300)

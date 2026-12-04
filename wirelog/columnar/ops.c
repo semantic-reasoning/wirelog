@@ -753,7 +753,6 @@ wl_columnar_cold_scan_resolve(wl_columnar_cold_scan_attempt_t *a)
     }
     a->decode_op = 0;
     bool join_end = a->plan->ops[a->end].op == WL_PLAN_OP_JOIN;
-    uint32_t logical = 0;
     /* A right input is read whole: no MAP, no FILTER, the source's columns
      * in their order, which the TYPES lanes over its own prefix keep. */
     if (a->right) memset(&a->decoded, 0, sizeof(a->decoded));
@@ -762,13 +761,10 @@ wl_columnar_cold_scan_resolve(wl_columnar_cold_scan_attempt_t *a)
         a->cold->ncols, wl_columnar_session_cold_types(a->cold), a->end,
         &a->decoded)) || (!a->decoded.map && !reduce_end && !join_end))
         return wl_columnar_cold_scan_fail(a, ENOTSUP);
-    /* The output carries no compound layout; seal and load refuse an INLINE
-     * source before a JOIN, and this keeps that refusal at the read. */
-    if (join_end && !a->decoded.map &&
-        wl_columnar_session_cold_inline_schema(a->cold, &logical) && logical)
-        return wl_columnar_cold_scan_fail(a, ENOTSUP);
     /* Without a MAP, which only a REDUCE or a JOIN admits, the output holds
-     * the source's columns. */
+     * the source's columns: for an INLINE compound source, its physical
+     * lanes, with no compound layout applied, which the JOIN's keys and the
+     * ops after it address (#2301). */
     a->width = a->decoded.map ? a->decoded.map->project_count : a->cold->ncols;
     uint64_t bytes, predicate_bytes;
     if (!a->width ||
