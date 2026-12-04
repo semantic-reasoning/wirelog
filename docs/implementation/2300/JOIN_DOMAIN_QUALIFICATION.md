@@ -1707,3 +1707,30 @@ above.
 
 The accounting and platform status for #2371 is tracked in the
 [closure matrix](CLOSURE_MATRIX.md).
+
+### Funding on the generated serial recursive JOIN
+
+The per-operation plan audit records when a lowered recursive rule or an
+expanded DELTA_COPIES body actually contains a JOIN. The session census
+provisions its failure reserves, including materialized JOINs. At dispatch
+the captured child must still own the current plan, head and Original. The
+compiler-preserved K-fusion route retains its distinct classifier and
+private generation.
+
+On the generated linear path fixture every one of the 30,740 frame calls
+with a JOIN previously reached the gateway without a private financer.
+After the change the same 30,740 calls have a funded Source. The three
+unfunded calls on this fixture have no JOIN operation. STEP and evaluating
+SNAPSHOT each refuse a real private allocation on append. Both retain the
+prior six-row path and three-row auxiliary head, deliver no partial rows
+and complete the same pending input on retry. Each successful phase checks
+the active private control and its paid balance. Public outputs have 6, 10
+and 4 paths across initial evaluation, append and removal. The STEP checks
+each signed callback, and SNAPSHOT checks all rows of both heads.
+
+On the four-operand flat compiler build, 58,892 positive-path calls with
+three JOINs previously bypassed a private Source. The expanded snapshot
+fixture also interrupts append and removal, and its 74,222 calls with three
+JOINs all have an actual private Source. The matching STEP fixture verifies
+signed delivery and a quiet repeat. Both assert the flat compiler descriptor,
+positive private charges and zero K-fusion classifier entries.

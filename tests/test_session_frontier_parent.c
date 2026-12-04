@@ -29,6 +29,37 @@ static bool armed, fired;
 static uint64_t successor;
 static wl_evaluation_control_report_t frozen;
 
+extern void (*wl_columnar_session_test_ordinary_join_source_begin)(
+    const wl_col_session_t *, bool);
+extern void (*wl_columnar_session_test_source_tail)(const wl_col_session_t *,
+    const wl_session_source_finance_t *);
+static unsigned recursive_births, recursive_tails;
+static bool refuse_recursive_birth;
+
+static void
+recursive_join_begin(const wl_col_session_t *session, bool captured)
+{
+    CHECK(&session->base == controlled && captured);
+    ++recursive_births;
+    if (refuse_recursive_birth) {
+        CHECK(!wl_evaluation_control_test_finance_birth_fail);
+        wl_evaluation_control_test_finance_birth_fail = 1;
+        refuse_recursive_birth = false;
+    }
+}
+
+static void
+recursive_join_tail(const wl_col_session_t *session,
+    const wl_session_source_finance_t *source)
+{
+    if (&session->base != controlled || !source->ordinary_join) return;
+    uint64_t paid = 0;
+    CHECK(source->active && source->control != original && source->id &&
+        source->charged && !wl_evaluation_control_test_active_consumed(
+            source->control, source->id, &paid) && paid == source->charged);
+    ++recursive_tails;
+}
+
 static bool
 ended_mode(void)
 {
@@ -90,6 +121,26 @@ finish(wl_session_t *session)
         if (rc != EAGAIN)return rc;
     }
     CHECK(false); return EIO;
+}
+
+static void
+snapshot_tuple(const char *name, const int64_t *row, uint32_t width,
+    void *context)
+{
+    if (!strcmp(name, "plain") || !strcmp(name, "path"))
+        capture(name, row, width, 1, context);
+}
+
+static int
+evaluate(bool snapshot, events_t *image)
+{
+    if (!snapshot) return finish(controlled);
+    int rc;
+    do {
+        rc = wl_session_snapshot(controlled, snapshot_tuple, image);
+        if (rc == EAGAIN) CHECK(!memcmp(image, &(events_t){0}, sizeof(*image)));
+    } while (rc == EAGAIN);
+    return rc;
 }
 
 static void
@@ -203,7 +254,9 @@ round_observer(const wl_col_session_t *sess, uint32_t round,
 int
 main(int argc, char **argv)
 {
-    CHECK(argc == 2);
+    bool snapshot = argc == 3 && !strcmp(argv[2], "snapshot-finance");
+    bool finance = snapshot || (argc == 3 && !strcmp(argv[2], "join-finance"));
+    CHECK(argc == 2 || (finance && !strcmp(argv[1], "plain")));
     const char *modes[] = {"plain", "cancel", "work", "ended", "successor",
                            "funding-before", "funding-after", "ended-zero",
                            "error-ended"};
@@ -236,7 +289,7 @@ main(int argc, char **argv)
     CHECK(!wl_session_create_with_options(wl_backend_columnar(), plan, 1,
         &options, &raw));
     events_t actual = {0}, expected = {0};
-    wl_session_set_delta_cb(controlled, capture, &actual);
+    if (!snapshot) wl_session_set_delta_cb(controlled, capture, &actual);
     wl_session_set_delta_cb(raw, capture, &expected);
     const int64_t input[] = {1, 2, 2, 3, 3, 4};
     CHECK(!wl_session_insert(controlled, "edge", input, 3, 2)
@@ -252,7 +305,32 @@ main(int argc, char **argv)
         armed = stage == 1 && mode; unsigned before = end_actions;
         wl_columnar_relation_test_scalar_end_checkpoint = end_checkpoint;
         wl_columnar_session_test_frontier_build_checkpoint = build_checkpoint;
-        int rc = finish(controlled);
+        unsigned tails_before = recursive_tails;
+        if (finance) {
+            CHECK(controlled->source_ordinary_join_candidate);
+            wl_columnar_session_test_ordinary_join_source_begin =
+                recursive_join_begin;
+            wl_columnar_session_test_source_tail = recursive_join_tail;
+            refuse_recursive_birth = stage == 1;
+        }
+        events_t image = {0};
+        int rc = evaluate(snapshot, &image);
+        if (finance && stage == 1) {
+            wl_evaluation_control_report_t report;
+            CHECK(!memcmp(&image, &(events_t){0}, sizeof(image)));
+            CHECK(!refuse_recursive_birth && rc == ENOMEM &&
+                !wl_evaluation_control_report(original, &report) &&
+                report.result == ENOMEM && !report.cleanup_status &&
+                !report.stop_reason &&
+                !wl_evaluation_control_active_attempt_id(original));
+            CHECK(!memcmp(&actual, &(events_t){0}, sizeof(actual)));
+            content(controlled, "path", path[0], path_count[0]);
+            content(controlled, "plain", edge[0], edge_count[0]);
+            CHECK(!wl_evaluation_control_reset(original));
+            observed_rounds = 0;
+            rc = evaluate(snapshot, &image);
+        }
+        if (finance) CHECK(recursive_births && recursive_tails > tails_before);
         if (armed && (mode < 5 || ended_mode())) {
             if (!fired || rc != stop_result())
                 fprintf(stderr,
@@ -298,11 +376,18 @@ main(int argc, char **argv)
         content(controlled, "path", path[stage], path_count[stage]);
         content(raw, "path", path[stage], path_count[stage]);
         content(controlled, "plain", edge[stage], edge_count[stage]);
-        events_match(&actual, 0, stage ? path[stage-1] : NULL,
-            stage ? path_count[stage-1] : 0, path[stage], path_count[stage]);
-        events_match(&actual, 1, stage ? edge[stage-1] : NULL,
-            stage ? edge_count[stage-1] : 0, edge[stage], edge_count[stage]);
-        CHECK(!memcmp(&actual, &expected, sizeof(actual)));
+        if (snapshot) {
+            events_match(&image, 0, NULL, 0, path[stage], path_count[stage]);
+            events_match(&image, 1, NULL, 0, edge[stage], edge_count[stage]);
+        } else {
+            events_match(&actual, 0, stage ? path[stage-1] : NULL,
+                stage ? path_count[stage-1] : 0, path[stage],
+                path_count[stage]);
+            events_match(&actual, 1, stage ? edge[stage-1] : NULL,
+                stage ? edge_count[stage-1] : 0, edge[stage],
+                edge_count[stage]);
+            CHECK(!memcmp(&actual, &expected, sizeof(actual)));
+        }
         memset(&actual, 0, sizeof(actual));
         memset(&expected, 0, sizeof(expected));
         CHECK(!finish(controlled) && !memcmp(&actual, &(events_t){0},
@@ -314,6 +399,8 @@ main(int argc, char **argv)
                 (int64_t[]){2, 3}, 1, 2)
                 && !wl_session_remove(raw, "edge", (int64_t[]){2, 3}, 1, 2));
     }
+    wl_columnar_session_test_ordinary_join_source_begin = NULL;
+    wl_columnar_session_test_source_tail = NULL;
     CHECK(!wl_session_try_destroy(&controlled) &&
         !wl_session_try_destroy(&raw));
     wl_evaluation_control_release(original); wl_plan_free(plan);
