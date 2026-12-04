@@ -31,6 +31,7 @@ GitHub environment variable -- so its selftest cannot leak into a real job.
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 import json
 import re
 import subprocess
@@ -127,13 +128,22 @@ def cmd_plan(args: argparse.Namespace) -> None:
         raise NotProven("meson --slice no longer selects full[K-1::N]; the "
                         "coverage proof does not hold for this Meson")
     out = Path(args.out)
-    out.mkdir(parents=True, exist_ok=True)
-    write_lines(out / "full.txt", full)
-    write_lines(out / "slice.txt", assigned)
     manifest = {"shard": args.shard, "count": args.count, "sha": args.sha,
                 "run_attempt": args.run_attempt,
                 "meson_version": version[0] if version else "",
                 "full_tests": len(full), "slice_tests": len(assigned)}
+    if args.compiler:
+        info = Path(args.builddir) / "meson-info" / "intro-compilers.json"
+        try:
+            configured = json.loads(info.read_text(encoding="utf-8"))["host"]["c"]["id"]
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            raise NotProven(f"cannot identify configured C compiler: {exc}") from exc
+        if configured != args.compiler:
+            raise NotProven(f"configured compiler {configured!r} != {args.compiler!r}")
+        manifest.update(compiler=configured, run_id=args.run_id)
+    out.mkdir(parents=True, exist_ok=True)
+    write_lines(out / "full.txt", full)
+    write_lines(out / "slice.txt", assigned)
     (out / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n",
                                        encoding="utf-8")
     print(f"check-test-shards: shard {args.shard}/{args.count}: "
@@ -173,6 +183,8 @@ def cmd_aggregate(args: argparse.Namespace) -> None:
     if args.count < 1:
         raise NotProven(f"invalid shard count {args.count}")
     dirs = sorted(p.parent for p in root.glob("*/manifest.json"))
+    if args.compiler and any(p.is_dir() and p not in dirs for p in root.glob("*")):
+        raise NotProven("shard evidence directory has no manifest")
     loaded = [load_shard(d) for d in dirs]
     indices = sorted(s["shard"] for s in loaded)
     if indices != list(range(1, args.count + 1)):
@@ -191,6 +203,12 @@ def cmd_aggregate(args: argparse.Namespace) -> None:
             raise NotProven(f"{label}: manifest count {manifest.get('count')} != {args.count}")
         if manifest.get("sha") != args.sha:
             raise NotProven(f"{label}: manifest sha {manifest.get('sha')} != {args.sha}")
+        if args.compiler:
+            if manifest.get("compiler") != args.compiler or manifest.get("run_id") != args.run_id:
+                raise NotProven(f"{label}: wrong compiler or workflow run")
+            attempt = str(manifest.get("run_attempt", ""))
+            if not attempt.isdecimal() or not 1 <= int(attempt) <= int(args.run_attempt):
+                raise NotProven(f"{label}: invalid workflow run attempt {attempt!r}")
         if s["full"] != full:
             raise NotProven(f"{label}: full test list differs from shard 1")
         if s["slice"] != full[s["shard"] - 1::args.count]:
@@ -206,9 +224,15 @@ def cmd_aggregate(args: argparse.Namespace) -> None:
     if len(union) != len(set(union)) or sorted(union) != sorted(full):
         raise NotProven("slices are not a disjoint cover of the full test list")
 
-    lines = [f"Linux Clang shards: {len(full)} tests in {args.count} shards, "
-             "each executed exactly once.", "",
-             "| shard | assigned | executed | summed test s | elapsed s |",
+    if args.compiler:
+        results = Counter(r["result"] for s in loaded for r in s["results"])
+        title = (f"TSan ({args.compiler}) shards: {len(full)} scheduled tests in {args.count} shards, "
+                 f"{results['OK']} OK, {results['SKIP']} SKIP, {results['EXPECTEDFAIL']} EXPECTEDFAIL.")
+        column = "recorded"
+    else:
+        title = f"Linux Clang shards: {len(full)} tests in {args.count} shards, each executed exactly once."
+        column = "executed"
+    lines = [title, "", f"| shard | assigned | {column} | summed test s | elapsed s |",
              "| --- | --- | --- | --- | --- |"]
     for s in loaded:
         rows = s["results"]
@@ -245,9 +269,20 @@ def main(argv: list[str]) -> int:
     aggregate.add_argument("--count", type=int, required=True)
     aggregate.add_argument("--sha", required=True)
     aggregate.add_argument("--summary")
+    aggregate.add_argument("--run-attempt", default="")
+    for command in (plan, aggregate):
+        command.add_argument("--compiler", choices=("gcc", "clang"),
+                             help="require evidence for this runtime TSan compiler")
+        command.add_argument("--run-id", help="workflow run that produced the evidence")
     aggregate.add_argument("root")
     args = parser.parse_args(argv)
     try:
+        if args.command in ("plan", "aggregate"):
+            if bool(args.compiler) != bool(args.run_id):
+                raise NotProven("--compiler and --run-id must be supplied together")
+            if args.compiler and (not args.run_id.isdecimal() or not args.run_attempt.isdecimal()
+                                  or int(args.run_id) < 1 or int(args.run_attempt) < 1):
+                raise NotProven("TSan requires a positive workflow run ID and attempt")
         {"plan": cmd_plan, "verify": cmd_verify,
          "aggregate": cmd_aggregate}[args.command](args)
     except NotProven as exc:
