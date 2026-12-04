@@ -1055,7 +1055,11 @@ either requests cancellation or exhausts the work limit, alternating by case,
 batch route and mode. That call must return CANCELLED or WORK_LIMIT with no
 tuples or events and the published head unchanged. After the limit is
 configured again and the control reset, the retried call must match the
-reference. A mutant oracle for the SEMIJOIN mirror fails the plain
+reference.
+
+Each case gives its sessions one enforcing memory governor. After the
+sessions, including stopped attempts, and the plan are freed, the governor
+must hold no reservation. A mutant oracle for the SEMIJOIN mirror fails the plain
 session. A mutant that ignores the right predicate in the controlled probe
 fails only the controlled session.
 
