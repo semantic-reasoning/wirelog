@@ -3654,8 +3654,15 @@ test('evaluation_materialized_body_inline_right_observed_batch_delivery',
      args: ['batch-delivery', 'right', 'observed'],
      suite: ['unit', 'tsan', 'evaluation_join_hosts'], timeout: 120)
 
+foreach suffix : ['ended', 'successor', 'clamped', 'create', 'bank-settle-before', 'bank-settle-after', 'bank-finish-before', 'bank-finish-after', 'bank-ack-before', 'bank-ack-after']
+  test('evaluation_materialized_body_observed_batch-finance-exhaust-' + suffix,
+       test_evaluation_materialized_body_exe,
+       args: ['batch-finance-exhaust-' + suffix, 'left', 'observed'],
+       suite: ['unit', 'tsan', 'evaluation_join_hosts'], timeout: 120)
+endforeach
+
 foreach body_birth_route : ['observed', 'snapshot']
-  foreach body_birth_fault : ['batch-finance-alloc', 'batch-finance-mutex', 'batch-finance-overflow', 'batch-finance-race', 'batch-seal', 'batch-seal-borrow']
+  foreach body_birth_fault : ['batch-finance-alloc', 'batch-finance-mutex', 'batch-finance-overflow', 'batch-finance-race', 'batch-finance-exhaust', 'batch-seal', 'batch-seal-borrow']
     test('evaluation_materialized_body_' + body_birth_route + '_' + body_birth_fault,
          test_evaluation_materialized_body_exe,
          args: [body_birth_fault, 'left', body_birth_route],
