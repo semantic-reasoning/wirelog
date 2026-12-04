@@ -22,6 +22,8 @@
 #include <string.h>
 
 #ifdef WL_SESSION_TEST_HOOKS
+void (*wl_columnar_eval_plan_test_join_advanced)(
+    const wl_columnar_eval_plan_numeric_attempt_t *, uint32_t, uint32_t);
 void (*wl_columnar_eval_plan_test_after_terminal_exchange)(
     wl_evaluation_control_t *, uint64_t);
 #endif
@@ -3325,6 +3327,12 @@ wl_columnar_eval_plan_composed_unary_advance(
 {
     if (record->join_host || record->join_host_admitted
         || record->join_host_governor) return EBUSY;
+#ifdef WL_SESSION_TEST_HOOKS
+    bool completed_join = record->join_host_terminal &&
+        record->child_status.committed
+        && !record->semantic_result;
+    uint32_t original_cursor = record->cursor;
+#endif
     record->join_host_declined = false;
     record->join_host_terminal = record->join_host_committed = false;
     record->join_host_busy = false;
@@ -3340,6 +3348,11 @@ wl_columnar_eval_plan_composed_unary_advance(
         ++record->cursor == record->end
         ? WL_COLUMNAR_EVAL_PLAN_NUMERIC_COMPOSE_RELEASE
         : WL_COLUMNAR_EVAL_PLAN_NUMERIC_COMPOSE_READY;
+#ifdef WL_SESSION_TEST_HOOKS
+    if (completed_join && wl_columnar_eval_plan_test_join_advanced)
+        wl_columnar_eval_plan_test_join_advanced(record, original_cursor,
+            consumed);
+#endif
     return 0;
 }
 

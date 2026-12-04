@@ -8905,6 +8905,8 @@ typedef struct {
     bool retained;
 } wl_columnar_eval_plan_numeric_status_t;
 #ifdef WL_SESSION_TEST_HOOKS
+extern void (*wl_columnar_eval_plan_test_join_advanced)(
+    const wl_columnar_eval_plan_numeric_attempt_t *, uint32_t, uint32_t);
 extern void (*wl_columnar_eval_plan_test_after_terminal_exchange)(
     wl_evaluation_control_t *, uint64_t);
 #endif
@@ -10461,6 +10463,8 @@ extern void (*wl_columnar_session_test_filter_append_checkpoint)(
     wl_evaluation_control_t *, unsigned, bool);
 extern void (*wl_columnar_session_test_head_scalar_checkpoint)(
     wl_evaluation_control_t *, unsigned, uint32_t);
+extern void (*wl_columnar_session_test_frontier_round)(const wl_col_session_t *,
+    uint32_t, const col_rel_t *, const col_rel_t *, const col_rel_t *);
 extern void (*wl_columnar_session_test_frontier_build_checkpoint)(
     wl_col_session_t *, bool, int);
 extern void (*wl_columnar_session_test_join_birth_checkpoint)(
