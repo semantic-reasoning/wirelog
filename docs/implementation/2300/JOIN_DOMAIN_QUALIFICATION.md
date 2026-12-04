@@ -1640,3 +1640,31 @@ after the last step and requires all ten pairs on 7–11 exactly once. The
 same oracle passes with the snapshots omitted. Both sequences run at one,
 two and four requested workers, with a parallel-width assertion for the
 multiworker final step and a one-row minimum per worker.
+
+## Streaming capacity, typed reuse and K3 publication
+
+The following cases run on the integrated implementation at `738bc733`.
+Each case uses its own expected values and checks the owner that actually
+receives the result.
+
+| Consumer | Reproduction and asserted outcome |
+| --- | --- |
+| Streaming sink GROW, X.P | A compiled 257-column JOIN produces 78 distinct rows. The public fixture compares every lane and exercises doubled capacity, exact capacity, one byte short, table allocation failure, partial lane allocation and precommit failure. The sink retires one physical resource per funded action and holds overlap credit until retirement. |
+| Governed replacement grid, X.V | A five-column timestamped 4-to-9 replacement tests one-short and exact retirement grants of 191 and 192. Rolling the original control to a new generation at validation, governor claim or the commit cutoff leaves capacity 4, source stamps unchanged and successor consumption zero. |
+| Materialized ordinary and differential result caches, F05/F05a | A composite FLOAT/STRING key produces five physical rows. Cold and warm results preserve lane types and bag multiplicity. Both signed zeros match, interned text distinguishes keys, and input timestamps retain their signed multiplicities. Mutating a stack copy preserves the cached image. Mutating the source at the same row count forces a new miss and then a warm hit. |
+| Observed K3 publication, X.R | A configured insertion produces three signed callbacks over two heads. Cancelling in the first callback delivers all three once. The next dirty removal observes cancellation with no callbacks, retains the previous heads, then delivers its exact signed changes after reset. |
+| Configured K3 child birth and FINISH, S.FIN | Allocation and mutex failures at the first private financier reach public STEP and SNAPSHOT as ENOMEM before dispatch. On successful birth the final 176-unit payment precedes an owner-, generation-, limit- and consumption-checked FINISH. A surviving reference reads the frozen report and observes late cancellation on its next attempt. |
+
+The public GROW cases are registered as `evaluation_join_hosts_growth-*`.
+The timestamped boundary is in `evaluation_work`. Cache assertions run in
+`memory_admission_join`. Public publication, birth and FINISH run in
+`evaluation_materialized_body` through the generated preserved K3 body.
+
+Unconfigured numeric K3 still needs its caller accounting certificate.
+In separate diagnostic runs on the same code, ordinary non-C1 STEP selected
+no outer STEP Source observation at the child host. Its OPERATION BANK
+footer succeeded. Evaluating SNAPSHOT reached its bound outer financier
+there. The certificate must identify which owner funds each reached
+ADVANCE, STATUS and receipt acknowledgement, how much work remains owed
+through public return and the successor, and the maximum observation
+distance on each supported actor profile.

@@ -878,6 +878,13 @@ and final heads. Remaining #2371 coverage includes signed pipeline/frontier
 behavior, representation/predicate combinations and containing lifecycle
 and whole-path accounting.
 
+The JOIN evidence through `738bc733` includes incremental streaming capacity
+retirement, original-attempt rollover, typed cold and warm result copies,
+postcommit signed K3 delivery, and configured K3 financier birth and FINISH.
+The unconfigured K3 caller's Source and Native accounting across public
+return remains open under #2371 and #2370. The tests and their coverage
+boundaries are recorded in the [JOIN qualification inventory](JOIN_DOMAIN_QUALIFICATION.md#streaming-capacity-typed-reuse-and-k3-publication).
+
 ### Sparse keyed SEMIJOIN and ANTIJOIN right predicates (#2372)
 
 `evaluation_join_probes_filtered-sparse` drives the compiler-emitted keyed
