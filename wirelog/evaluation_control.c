@@ -6905,9 +6905,9 @@ wl_evaluation_control_private_financier_rebegin_from_unpaid(
 }
 
 int
-wl_evaluation_control_private_financier_parked_owned(
+wl_evaluation_control_private_financier_parked_limit(
     wl_evaluation_control_t *control, const void *owner,
-    uint64_t allocation_identity, uint64_t completed_id)
+    uint64_t allocation_identity, uint64_t completed_id, uint64_t *next_limit)
 {
     if (!control || !owner || !allocation_identity || !completed_id)
         return EINVAL;
@@ -6923,10 +6923,20 @@ wl_evaluation_control_private_financier_parked_owned(
     if (control->attempt_id != completed_id
         || control->completed.attempt_id != completed_id
         || !control->configured_limit || !control->attempt_limit) goto done;
+    if (next_limit) *next_limit = control->configured_limit;
     rc = 0;
 done:
     wl_mutex_unlock(&control->mutex);
     return rc;
+}
+
+int
+wl_evaluation_control_private_financier_parked_owned(
+    wl_evaluation_control_t *control, const void *owner,
+    uint64_t allocation_identity, uint64_t completed_id)
+{
+    return wl_evaluation_control_private_financier_parked_limit(control, owner,
+               allocation_identity, completed_id, NULL);
 }
 
 static int

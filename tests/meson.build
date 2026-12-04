@@ -3664,6 +3664,13 @@ foreach body_inline_side : ['left', 'middle', 'right']
   endforeach
 endforeach
 
+foreach cut : ['cancel', 'work']
+  test('evaluation_materialized_body_configured_source_' + cut, test_evaluation_materialized_body_exe,
+       args: ['batch-source-' + cut, 'middle', 'plain'],
+       env: ['WIRELOG_JOIN_BATCH_BYTES=', 'WIRELOG_JOIN_BATCH_STRICT=', 'WIRELOG_JOIN_OUTPUT_LIMIT='],
+       suite: ['unit', 'tsan', 'evaluation_join_hosts'], timeout: 120)
+endforeach
+
 test('evaluation_materialized_body_inline_right_observed_batch_delivery',
      test_evaluation_materialized_body_exe,
      args: ['batch-delivery', 'right', 'observed'],

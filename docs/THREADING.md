@@ -2962,8 +2962,8 @@ attempt counter; it does not inherit the sealed BANK class's rearm exception.
 | `evaluation_control.c:wl_evaluation_control_private_financier_rebegin_mode` | `control->active_attempt_id` | `atomic_load_explicit` | acquire | Require no actual active publication before renewing the exact owned completed financial generation |
 | `evaluation_control.c:wl_evaluation_control_private_financier_rebegin_mode#2` | `control->references` | `atomic_load_explicit` | acquire | Require the actual private creation and attachment pair before any configure or cancellation reset |
 | `evaluation_control.c:wl_evaluation_control_private_financier_rebegin_mode#3` | `control->cancelled` | `atomic_exchange_explicit` | relaxed | Clear sticky cancellation only after the exact owned inactive generation and private lifetime have been proved |
-| `evaluation_control.c:wl_evaluation_control_private_financier_parked_owned` | `control->active_attempt_id` | `atomic_load_explicit` | acquire | Read-only proof that the exact owned completed financial generation has no active publication before callback-free adoption |
-| `evaluation_control.c:wl_evaluation_control_private_financier_parked_owned#2` | `control->references` | `atomic_load_explicit` | acquire | Require the actual creation and attachment pair without retaining, renewing or changing financial state |
+| `evaluation_control.c:wl_evaluation_control_private_financier_parked_limit` | `control->active_attempt_id` | `atomic_load_explicit` | acquire | Read-only proof that the exact owned completed financial generation has no active publication before callback-free adoption |
+| `evaluation_control.c:wl_evaluation_control_private_financier_parked_limit#2` | `control->references` | `atomic_load_explicit` | acquire | Require the actual creation and attachment pair without retaining, renewing or changing financial state |
 
 ### Financial completion publication
 
