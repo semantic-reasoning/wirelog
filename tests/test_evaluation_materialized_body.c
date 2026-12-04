@@ -61,6 +61,9 @@ extern void (*wl_columnar_session_test_before_body_finance)(
     wl_evaluation_control_t *);
 static unsigned birth_fault;
 static uint64_t birth_attempt;
+static events_t *delivery_stop;
+static uint64_t delivery_attempt;
+static unsigned delivery_count;
 
 static void
 fail_body_birth(wl_evaluation_control_t *control)
@@ -147,6 +150,16 @@ capture(const char *name, const int64_t *row, uint32_t width, int32_t sign,
     CHECK(!strcmp(name, relation ? "plain" : "path"));
     CHECK(!events->calls[relation][row[0]][row[1]]++);
     events->diff[relation][row[0]][row[1]] += sign;
+    if (events == delivery_stop) {
+        if (!delivery_count++) {
+            CHECK(selected_body && inline_positive_acks);
+            delivery_attempt = wl_evaluation_control_active_attempt_id(
+                controlled_session->evaluation_control);
+            CHECK(delivery_attempt);
+            wl_evaluation_control_request_cancel(
+                controlled_session->evaluation_control);
+        }
+    }
 }
 
 static void
@@ -492,6 +505,7 @@ main(int argc, char **argv)
     CHECK(argc == 2 || argc == 4);
     birth_fault = !strcmp(argv[1], "batch-finance-alloc") ? 1 :
         !strcmp(argv[1], "batch-finance-mutex") ? 2 : 0;
+    bool stop_delivery = !strcmp(argv[1], "batch-delivery");
     if (argc == 4) {
         inline_position = !strcmp(argv[2], "left") ? 1 : !strcmp(argv[2],
                 "middle") ? 2 : 3;
@@ -499,7 +513,8 @@ main(int argc, char **argv)
         output_route = !strcmp(argv[3], "observed") ? 0 : !strcmp(argv[3],
                 "plain") ? 1 : 2;
         CHECK(output_route != 2 || !strcmp(argv[3], "snapshot"));
-        CHECK(birth_fault || !strcmp(argv[1], "plain") || !strcmp(argv[1],
+        CHECK(stop_delivery || birth_fault || !strcmp(argv[1],
+            "plain") || !strcmp(argv[1],
             "batch")
             || !strcmp(argv[1], "strict") || !strcmp(argv[1], "limit-denied")
             || !strcmp(argv[1], "batch-cancel") || !strcmp(argv[1],
@@ -529,7 +544,8 @@ main(int argc, char **argv)
     cancel_body = interrupt_kind != 0;
     bool batch = strcmp(argv[1], "plain") != 0;
     CHECK(!batch || !strcmp(argv[1], "batch") || strict || limited || denied
-        || cancel_body || memory_mode || allocation_mode || birth_fault);
+        || cancel_body || memory_mode || allocation_mode || birth_fault ||
+        stop_delivery);
     int expected = strict ? ENOTSUP : denied ? EOVERFLOW : 0;
     environment("WIRELOG_JOIN_BATCH_BYTES", batch ? "256" : NULL);
     environment("WIRELOG_JOIN_BATCH_STRICT", strict ? "1" : NULL);
@@ -648,7 +664,31 @@ main(int argc, char **argv)
         bool fail_birth = birth_fault && stage == 1;
         if (fail_birth) wl_columnar_session_test_before_body_finance =
                 fail_body_birth;
+        if (stop_delivery && stage == 1) delivery_stop = &events[0];
+        if (stop_delivery && stage == 2) {
+            CHECK(finish(sessions[0]) == WL_EVALUATION_CONTROL_CANCELLED);
+            wl_evaluation_control_report_t report;
+            CHECK(!wl_evaluation_control_report(control, &report) &&
+                report.attempt_id > delivery_attempt &&
+                report.result == WL_EVALUATION_CONTROL_CANCELLED &&
+                !report.cleanup_status);
+            const events_t none = {0};
+            CHECK(!memcmp(&events[0], &none, sizeof(none)));
+            content(sessions[0], "path", path[1], path_count[1]);
+            content(sessions[0], "plain", edge[1], edge_count[1]);
+            CHECK(COL_SESSION(sessions[0])->pending_input_change);
+            CHECK(!wl_evaluation_control_reset(control));
+            reset_witnesses();
+        }
         int rc = finish(sessions[0]);
+        if (delivery_stop) {
+            wl_evaluation_control_report_t report;
+            CHECK(!rc && delivery_count == 3 &&
+                !wl_evaluation_control_report(control, &report) &&
+                report.attempt_id == delivery_attempt && !report.result &&
+                report.stop_reason == WL_EVALUATION_CONTROL_NONE);
+            delivery_stop = NULL;
+        }
         if (inline_position && rc) {
             CHECK(session_find_rel(COL_SESSION(sessions[0]), "path") == old_path
                 && session_find_rel(COL_SESSION(sessions[0]),
