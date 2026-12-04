@@ -719,7 +719,7 @@ domains(void)
 }
 
 static void
-recovery(void)
+recovery(unsigned first_work, unsigned last_work)
 {
     static const wl_columnar_filter_stage_t stages[] = {
         WL_COLUMNAR_FILTER_STAGE_BATCH, WL_COLUMNAR_FILTER_STAGE_SOURCE,
@@ -729,7 +729,7 @@ recovery(void)
     };
     unsigned schema_begin = 14 + 2 * (sizeof(stages) / sizeof(*stages));
     for (unsigned point = 0; point < schema_begin + 4; ++point)
-        for (unsigned work = 0; work < 2; ++work) {
+        for (unsigned work = first_work; work <= last_work; ++work) {
             fixture_t f; init(&f, point >= schema_begin ? 5 : 0, true, 2);
             observe(&f);
             target = point <
@@ -760,7 +760,7 @@ recovery(void)
                 (f.kind == 5 ? 0 : 32));
             destroy(&f);
         }
-    for (unsigned work = 0; work < 2; ++work) {
+    for (unsigned work = first_work; work <= last_work; ++work) {
         fixture_t f;
         init(&f, 0, true, 1);
         observe(&f);
@@ -2294,7 +2294,7 @@ int
 main(int argc, char **argv)
 {
     if (argc == 1) {
-        domains(); recovery(); failures(); funding();
+        domains(); recovery(0, 1); failures(); funding();
         return 0;
     }
     if (argc != 2) return 2;
@@ -2311,7 +2311,9 @@ main(int argc, char **argv)
     else if (!strcmp(argv[1], "growth-precommit")) growth_domain(UINT32_MAX, 0);
     else if (!strcmp(argv[1], "growth-table")) growth_domain(1, 0);
     else if (!strcmp(argv[1], "domains-capacity")) capacity_domains();
-    else if (!strcmp(argv[1], "recovery")) recovery();
+    else if (!strcmp(argv[1], "recovery")) recovery(0, 1);
+    else if (!strcmp(argv[1], "recovery-cancel")) recovery(0, 0);
+    else if (!strcmp(argv[1], "recovery-work")) recovery(1, 1);
     else if (!strcmp(argv[1], "failures")) failures();
     else if (!strcmp(argv[1], "funding")) funding();
     else if (!strcmp(argv[1], "sink-end")) funding_sink_end();

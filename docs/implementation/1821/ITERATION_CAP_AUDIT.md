@@ -57,6 +57,10 @@ the scope itself. `facade_iteration_cap` drives each facade (`wirelog_evaluate`
 at its one worker, the others at one and two), `cli_iteration_cap` the CLI.
 Checked teardown releases session/control storage; the explicitly program-owned
 intern-table reservation is detached separately and governor credit reaches0.
+With ThreadSanitizer or Linux x86-64 GCC ASan/UBSan,
+`evaluation_iteration_cap` runs the calibrated bounds
+and raw paths. `evaluation_iteration_cap_stops` runs all fixed-limit stop and
+retry histories. Running the executable without arguments exercises both.
 
 The test-only override/checkpoint is absent from production builds. The inventory
 is an iteration-cap disposition audit, not a claim that raw weighted dispatch,

@@ -1411,10 +1411,24 @@ int main(int argc, char **argv)
         }
         return 0;
     }
-    if (argc == 2 && !strcmp(argv[1], "fusion_group")){
-        invalid_fusion_rotation();
-        for (unsigned shape = 16; shape <= 19; shape++)for (unsigned expr = 1;
-                expr <= 2; expr++){
+    if (argc >= 2 && !strcmp(argv[1], "fusion_group")) {
+        unsigned first = 16, last = 19;
+        unsigned first_expr = 1, last_expr = 2;
+        if (argc != 2) {
+            if (!strcmp(argv[2], "16-17")) last = 17;
+            else if (!strcmp(argv[2], "18")) first = last = 18;
+            else if (!strcmp(argv[2], "19")) first = last = 19;
+            else return 2;
+            if (argc > 3) {
+                if (argc != 4 || first != 19) return 2;
+                if (!strcmp(argv[3], "1")) last_expr = 1;
+                else if (!strcmp(argv[3], "2")) first_expr = 2;
+                else return 2;
+            }
+        }
+        if (first == 16) invalid_fusion_rotation();
+        for (unsigned shape = first; shape <= last; ++shape)
+            for (unsigned expr = first_expr; expr <= last_expr; expr++) {
                 run(shape, expr, true, false, false);
                 run(shape, expr, false, true, false);
                 run(shape, expr, true, true, false);
@@ -1422,10 +1436,20 @@ int main(int argc, char **argv)
             }
         return 0;
     }
-    if (argc == 2 && !strcmp(argv[1], "fusion_mixed")) {
-        fusion_implicit_lanes(false); fusion_implicit_lanes(true);
-        for (unsigned shape = 20; shape <= 22; shape++)for (unsigned expr = 1;
-                expr <= 2; expr++) {
+    if (argc >= 2 && !strcmp(argv[1], "fusion_mixed")) {
+        unsigned first = 20, last = 22;
+        if (argc != 2) {
+            if (argc != 3) return 2;
+            if (!strcmp(argv[2], "20-21")) last = 21;
+            else if (!strcmp(argv[2], "22")) first = 22;
+            else return 2;
+        }
+        if (first == 20) {
+            fusion_implicit_lanes(false);
+            fusion_implicit_lanes(true);
+        }
+        for (unsigned shape = first; shape <= last; shape++)
+            for (unsigned expr = 1; expr <= 2; expr++) {
                 run(shape, expr, true, false, false);
                 run(shape, expr, false, true, false);
                 run(shape, expr, true, true, false);
