@@ -21044,7 +21044,8 @@ wl_columnar_session_fused_copies_build(
          * and binds it outside the SCC before any reader opens. Neither adds
          * columns or a delta rotation. */
         if (!tx->degree_depth ||
-            (op->op == WL_PLAN_OP_ANTIJOIN && op->project_count))
+            (op->op == WL_PLAN_OP_ANTIJOIN && (op->project_count ||
+            !(tx->recursive_anti_strata & (UINT64_C(1) << head->stratum)))))
             return ENOTSUP;
     } else if (op->op == WL_PLAN_OP_CONCAT) {
         if (tx->degree_depth < 2 || head->input_width != width) return ENOTSUP;
