@@ -1007,6 +1007,10 @@ struct wl_columnar_controlled_step {
     const wl_plan_t *default_preflight_plan;
     uint32_t default_preflight_stratum;
     uint32_t default_preflight_relation;
+    /* Direct hosted relation currently indexed by the paid preflight. */
+    const wl_plan_relation_t *finance_relation;
+    const wl_plan_op_t *finance_ops;
+    uint32_t finance_cursor, finance_extent, finance_join_slot;
     uint32_t default_preflight_op;
     uint32_t default_preflight_registry_slot;
     uint32_t default_preflight_name_byte;
@@ -11688,6 +11692,13 @@ col_controlled_step_default_preflight_action(wl_col_session_t *sess,
             != (step->recursive_route ? WL_PLAN_OP_EXCHANGE
                                       : WL_PLAN_OP_CONSOLIDATE))
             return ENOTSUP;
+        if (step->default_preflight_stratum == step->stratum_index &&
+            step->default_preflight_relation == step->relation_index) {
+            step->finance_relation = relation;
+            step->finance_ops = relation->ops;
+            step->finance_extent = relation->op_count;
+            step->finance_cursor = step->finance_join_slot = 0;
+        }
         step->default_preflight_op = 0;
         step->default_preflight_phase =
             COL_CONTROLLED_DEFAULT_PREFLIGHT_OPERATOR;
@@ -11714,6 +11725,12 @@ col_controlled_step_default_preflight_action(wl_col_session_t *sess,
             if ((op->op == WL_PLAN_OP_VARIABLE || op->op == WL_PLAN_OP_JOIN)
                 && !wl_columnar_eval_plan_scalar_selector_supported(op))
                 return ENOTSUP;
+        }
+        if (relation == step->finance_relation) {
+            step->finance_cursor = step->default_preflight_op + 1;
+            if (!step->finance_join_slot &&
+                relation->ops[step->default_preflight_op].op == WL_PLAN_OP_JOIN)
+                step->finance_join_slot = step->finance_cursor;
         }
         step->default_preflight_op++;
         return 0;
@@ -14519,6 +14536,64 @@ wl_columnar_session_k3_frame_observe(wl_col_session_t *sess,
     return financial;
 }
 
+/* The captured plan was audited one operation at a time. A direct head
+ * uses the same per-relation proof made by default preflight. */
+#ifdef WL_SESSION_TEST_HOOKS
+void (*wl_columnar_session_test_ordinary_join_source_begin)(
+    const wl_col_session_t *, bool);
+#endif
+static bool
+wl_columnar_session_ordinary_join_finance_selected(const wl_col_session_t *sess,
+    const wl_columnar_controlled_step_t *step,
+    const wl_plan_relation_t *relation,
+    bool observed_child)
+{
+    if (!relation || !step->operation_active || step->recursive_route ||
+        !wl_session_source_operation_scope_owned(&sess->base)) return false;
+    if (!observed_child)
+        return step->finance_relation == relation &&
+               step->finance_ops == relation->ops &&
+               step->finance_extent == relation->op_count &&
+               step->finance_join_slot &&
+               step->finance_join_slot <= relation->op_count &&
+               relation->ops[step->finance_join_slot - 1].op == WL_PLAN_OP_JOIN;
+    const wl_columnar_session_observed_transaction_t *tx = step->transaction;
+    if (!step->general_observed || !step->transaction_initialized || !tx ||
+        step->transaction_initialized_bytes != sizeof(*tx) ||
+        !tx->child_active || !tx->heads ||
+        tx->head >= tx->head_count) return false;
+    const wl_columnar_session_observed_head_t *head = &tx->heads[tx->head];
+    return &head->plan == relation && !head->recursive &&
+           head->nonrecursive_join;
+}
+
+/* A later direct head or a newly built successor may differ from the one
+ * indexed by the initial preflight. Each actual opcode is charged once at
+ * the same preflight price. The cursor survives a public yield. */
+static int
+wl_columnar_session_direct_join_finance_index(wl_col_session_t *sess,
+    wl_columnar_controlled_step_t *step, const wl_plan_relation_t *relation)
+{
+    if (step->recursive_route || step->general_observed) return 0;
+    if (step->finance_relation != relation ||
+        step->finance_ops != relation->ops ||
+        step->finance_extent != relation->op_count) {
+        step->finance_relation = relation;
+        step->finance_ops = relation->ops;
+        step->finance_extent = relation->op_count;
+        step->finance_cursor = step->finance_join_slot = 0;
+    }
+    if (step->finance_join_slot ||
+        step->finance_cursor >= relation->op_count) return 0;
+    int rc = wl_evaluation_control_charge_attempt(sess->base.evaluation_control,
+            step->operation_id, 1);
+    if (rc) return rc;
+    if (relation->ops[step->finance_cursor++].op == WL_PLAN_OP_JOIN)
+        step->finance_join_slot = step->finance_cursor;
+    return step->finance_join_slot || step->finance_cursor == relation->op_count
+        ? 0 : EAGAIN;
+}
+
 static int
 col_controlled_step_host_action(wl_col_session_t *sess,
     wl_columnar_controlled_step_t *step, const wl_plan_relation_t *relation,
@@ -14580,9 +14655,11 @@ col_controlled_step_host_action(wl_col_session_t *sess,
         wl_columnar_session_observed_body_batch_current_checked(
         sess, step, relation, &tx->bindings, cuts);
     if (financial) return financial;
+    bool ordinary_join = wl_columnar_session_ordinary_join_finance_selected(
+        sess, step, relation, observed_child);
     if ((!sess->join_batch_bytes && !sess->base.source_c1_admission
         && !step->unary_cleanup.registered && !scalar_head &&
-        !first_plain_body && !resumed_body)
+        !first_plain_body && !resumed_body && !ordinary_join)
         || step->recursive_route)
         return col_controlled_step_host_action_financed(sess, step, relation,
                    action, NULL, false, NULL);
@@ -14617,6 +14694,11 @@ col_controlled_step_host_action(wl_col_session_t *sess,
                    true);
     if (resumed_body && !wl_columnar_session_body_tick(sess,
         cuts)) return financial;
+#ifdef WL_SESSION_TEST_HOOKS
+    if (ordinary_join && wl_columnar_session_test_ordinary_join_source_begin)
+        wl_columnar_session_test_ordinary_join_source_begin(sess,
+            observed_child);
+#endif
     int rc;
     if (resumed_body && parked_source->control)
         rc = wl_columnar_session_body_financier_resume(sess, parked_source,
@@ -14630,6 +14712,17 @@ col_controlled_step_host_action(wl_col_session_t *sess,
                 limit);
     if (rc) {
         (void)wl_session_source_footer(&sess->base);
+        if (ordinary_join && (rc == ENOMEM || rc == EOVERFLOW) &&
+            action == WL_COLUMNAR_EVAL_SERIAL_FRAMED_ADVANCE &&
+            !sess->cleanup_active &&
+            !sess->cleanup_pending && !step->previous_valid &&
+            !step->previous_funding &&
+            !step->terminal_receipt_ack && !step->join_cleanup.kind &&
+            !step->unary_cleanup.registered && (!observed_child ||
+            (!tx->receipt_pending && !tx->receipt_ack))) {
+            step->reply.kind = WL_COLUMNAR_EVAL_SERIAL_FRAMED_REPLY_REJECTED;
+            return rc;
+        }
         if (first_plain_body &&
             (rc == WL_EVALUATION_CONTROL_CANCELLED ||
             rc == WL_EVALUATION_CONTROL_WORK_LIMIT) &&
@@ -36028,6 +36121,10 @@ col_controlled_step_drive(wl_col_session_t *sess,
             int rc = col_controlled_step_finish(sess, step, 0);
             return rc;
         }
+        int indexed = wl_columnar_session_direct_join_finance_index(sess, step,
+                relation);
+        if (indexed == EAGAIN) return EAGAIN;
+        if (indexed) return col_controlled_step_finish(sess, step, indexed);
         step->relation_active = true;
         for (;;) {
             /* A receipt whose cleanup is still pending is retried until its

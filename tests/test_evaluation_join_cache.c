@@ -1984,9 +1984,41 @@ wl_test_join_cache_pin_guards(fixture_t *f, const registry_t *before,
         CHECK(!wl_evaluation_control_reset(p->control)); watch(f, 0, true);
     }
 }
+extern void (*wl_columnar_session_test_ordinary_join_source_begin)(
+    const wl_col_session_t *, bool);
+extern void (*wl_columnar_session_test_source_tail)(const wl_col_session_t *,
+    const wl_session_source_finance_t *);
+static const wl_session_t *financed_session;
+static unsigned finance_births[2], paid_tails, refused_birth;
+static void observe_join_birth(const wl_col_session_t *sess, bool captured)
+{
+    if (&sess->base != financed_session) return;
+    ++finance_births[captured];
+    if (refused_birth) {
+        CHECK(!sess->cleanup_active &&
+            !wl_evaluation_control_test_finance_birth_fail);
+        wl_evaluation_control_test_finance_birth_fail = refused_birth;
+        refused_birth = 0;
+    }
+}
+static void observe_join_tail(const wl_col_session_t *sess,
+    const wl_session_source_finance_t *source)
+{
+    if (&sess->base != financed_session) return;
+    uint64_t consumed = 0;
+    CHECK(source && source->active &&
+        source->control != sess->base.evaluation_control &&
+        source->id && source->charged &&
+        !wl_evaluation_control_test_active_consumed(
+            source->control, source->id,
+            &consumed) && consumed == source->charged);
+    ++paid_tails;
+}
+
 int main(int argc, char **argv) {
     CHECK(argc == 3 || argc == 4);
     fixture_t f = {0};
+    bool finance_case = argc == 4 && !strcmp(argv[3], "finance-birth");
     f.compound = !strcmp(argv[1], "inline");
     CHECK(f.compound || !strcmp(argv[1], "scalar"));
     f.route = !strcmp(argv[2], "observed") ? 0
@@ -2058,7 +2090,8 @@ int main(int argc, char **argv) {
                 f.cycle = true; f.cycle_fault = i / 2 + 1;
                 f.work_stop = (i % 2) != 0;
             }
-        CHECK(f.stop_site || f.cap || f.resource || f.pin_mode || f.cycle ||
+        CHECK(finance_case || f.stop_site || f.cap || f.resource ||
+            f.pin_mode || f.cycle ||
             f.index_allocation);
     }
     const char *env[] = {"WIRELOG_DIFF_ENABLED", "WIRELOG_JOIN_BATCH_BYTES",
@@ -2155,6 +2188,26 @@ int main(int argc, char **argv) {
         for (unsigned p = 0; p < 3; ++p) {
             registry_t before = registry(&f.profiles[p]);
             watch(&f, p, p < 2);
+            if (finance_case && p == (f.route == 1 ? 1u : 0u) && !f.stage) {
+                financed_session = f.profiles[p].session;
+                wl_columnar_session_test_ordinary_join_source_begin =
+                    observe_join_birth;
+                wl_columnar_session_test_source_tail = observe_join_tail;
+                for (unsigned fault = 1; fault <= 2; ++fault) {
+                    refused_birth = fault;
+                    CHECK(finish(&f,
+                        &f.profiles[p]) == ENOMEM && !refused_birth &&
+                        !wl_evaluation_control_test_finance_birth_fail &&
+                        !paid_tails);
+                    wl_evaluation_control_report_t report;
+                    CHECK(!wl_evaluation_control_report(f.profiles[p].control,
+                        &report) &&
+                        report.result == ENOMEM &&
+                        report.execution_status == ENOMEM &&
+                        !report.cleanup_status);
+                    check_delivery(&f, &f.profiles[p], &old, &old);
+                }
+            }
             if (!p && f.pin_mode && f.stage == 1) {
                 check_pin(&f);
                 if (!f.compound && !f.route && !f.stop_site)
@@ -2255,6 +2308,16 @@ int main(int argc, char **argv) {
     CHECK(!f.index_allocation ||
         (f.stopped && f.injected_allocations == (f.later_denial?0u:1u)));
     CHECK(!wl_columnar_arrangement_test_diff_fail_allocation);
+    if (finance_case) {
+        fprintf(stderr,
+            "ordinary JOIN %s private receipts: direct %u captured %u paid %u\n",
+            argv[2], finance_births[0], finance_births[1], paid_tails);
+        CHECK(paid_tails && (finance_births[0] || finance_births[1]) &&
+            (f.route == 1 || !finance_births[0]));
+        wl_columnar_session_test_ordinary_join_source_begin = NULL;
+        wl_columnar_session_test_source_tail = NULL;
+        financed_session = NULL;
+    }
     CHECK(!f.pin.active);
     CHECK(wl_columnar_join_test_attempt_fail_allocation == -1);
     for (unsigned p = 0; p < 3; ++p) {
