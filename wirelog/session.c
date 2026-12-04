@@ -2490,7 +2490,7 @@ wl_session_source_finance_finish(wl_session_source_finance_t *record)
         return EINVAL;
     /* Sample after the record proof. The FINISH below also freezes a
      * stopped generation, including its original reason and consumed work. */
-    if (record->preserved_body)
+    if (record->observed_host)
         (void)wl_evaluation_control_observe_attempt(record->control,
             record->id);
     wl_evaluation_control_lexical_finance_finish_result_t finished =
@@ -2507,6 +2507,10 @@ wl_session_source_finance_finish(wl_session_source_finance_t *record)
         || finished.report.result != finished.result
         || finished.report.execution_status ||
         finished.report.cleanup_status) abort();
+    if (record->ordinary_join)
+        record->ordinary_stop = finished.result ==
+            WL_EVALUATION_CONTROL_CANCELLED
+            || finished.result == WL_EVALUATION_CONTROL_WORK_LIMIT;
     return finished.result;
 }
 
@@ -2649,7 +2653,8 @@ wl_session_source_k3_recovery_store(wl_session_t *session,
 static WL_SESSION_THREAD_LOCAL struct {
     const wl_session_source_scope_t *scope;
     const wl_session_source_finance_t *record;
-} wl_session_source_k3_refused;
+    bool ordinary;
+} wl_session_source_join_refused;
 #ifdef WL_SESSION_TEST_HOOKS
 void (*wl_session_test_k3_return_receipt)(const wl_session_t *, uint64_t,
     const wl_evaluation_control_report_t *);
@@ -2658,7 +2663,7 @@ void (*wl_session_test_k3_return_receipt)(const wl_session_t *, uint64_t,
  * subject is attached at admission construction, cannot be exposed to Native
  * and consumes no new process identity on either STEP or SNAPSHOT. */
 static int
-wl_session_source_k3_return_paid(wl_session_t *session,
+wl_session_source_join_return_paid(wl_session_t *session,
     wl_session_source_finance_t *record, int refusal, uint64_t work)
 {
     wl_session_source_scope_t *scope = wl_session_source_scope;
@@ -2715,39 +2720,44 @@ wl_session_source_k3_return_paid(wl_session_t *session,
 }
 
 int
-wl_session_source_k3_return_refusal(wl_session_t *session,
+wl_session_source_join_return_refusal(wl_session_t *session,
     wl_session_source_finance_t *record, int refusal)
 {
     if (!record || !refusal ||
-        wl_session_source_k3_refused.record) return EINVAL;
-    int rc = wl_session_source_k3_return_paid(session, record, refusal, 224);
+        wl_session_source_join_refused.record) return EINVAL;
+    bool ordinary = record->ordinary_join;
+    int rc = wl_session_source_join_return_paid(session, record, refusal, 224);
     if (!rc) {
-        wl_session_source_k3_refused.scope = wl_session_source_scope;
-        wl_session_source_k3_refused.record = record;
+        wl_session_source_join_refused.scope = wl_session_source_scope;
+        wl_session_source_join_refused.record = record;
+        wl_session_source_join_refused.ordinary = ordinary;
     }
     return rc;
 }
 
 int
-wl_session_source_k3_return_work(wl_session_t *session,
+wl_session_source_join_return_work(wl_session_t *session,
     const wl_session_source_finance_t *record, uint64_t work)
 {
     if (!record ||
-        wl_session_source_k3_refused.scope != wl_session_source_scope ||
-        wl_session_source_k3_refused.record != record || record->control ||
-        (work != 48 && work != 72 && work != 96 && work != 157)) return EINVAL;
-    return wl_session_source_k3_return_paid(session, NULL, 0, work);
+        wl_session_source_join_refused.scope != wl_session_source_scope ||
+        wl_session_source_join_refused.record != record || record->control ||
+        (work != 48 && work != 72 && work != 96 && work != 157 &&
+        !(wl_session_source_join_refused.ordinary &&
+        (work == 80 || work == 81 || work == 176)))) return EINVAL;
+    return wl_session_source_join_return_paid(session, NULL, 0, work);
 }
 
 void
-wl_session_source_k3_return_end(wl_session_t *session,
+wl_session_source_join_return_end(wl_session_t *session,
     const wl_session_source_finance_t *record)
 {
-    if (!record || wl_session_source_k3_refused.record != record ||
-        wl_session_source_k3_refused.scope != wl_session_source_scope ||
+    if (!record || wl_session_source_join_refused.record != record ||
+        wl_session_source_join_refused.scope != wl_session_source_scope ||
         !wl_session_source_operation_scope_owned(session)) abort();
-    wl_session_source_k3_refused.record = NULL;
-    wl_session_source_k3_refused.scope = NULL;
+    wl_session_source_join_refused.ordinary = false;
+    wl_session_source_join_refused.record = NULL;
+    wl_session_source_join_refused.scope = NULL;
 }
 
 static bool
@@ -6154,7 +6164,8 @@ wl_session_create_with_snapshot_options(const wl_compute_backend_t *backend,
         /* Ensure the backend pointer is correctly bound */
         (*out)->backend = backend;
         if (control && backend->session_k3_failure_metadata &&
-            (*out)->source_k3_failure_candidate) {
+            ((*out)->source_k3_failure_candidate ||
+            (*out)->source_ordinary_join_candidate)) {
             wl_evaluation_control_t **slots[] = {
                 &admission->k3_failure_source,
                 &admission->k3_recovery_body.control,

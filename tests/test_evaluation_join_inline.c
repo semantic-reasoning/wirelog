@@ -30,6 +30,103 @@ typedef struct {
     capture_t events;
 } fixture_t;
 static fixture_t *active;
+extern void (*wl_columnar_session_test_request_cut)(
+    const wl_session_source_finance_t *, bool);
+extern void (*wl_columnar_eval_serial_test_source_finish)(
+    const wl_session_source_finance_t *);
+extern void (*wl_columnar_session_test_source_tail)(const wl_col_session_t *,
+    const wl_session_source_finance_t *);
+extern void (*wl_columnar_session_test_framed_grant_finished)(
+    const wl_col_session_t *,
+    wl_columnar_eval_serial_framed_host_action_t, wl_evaluation_control_t *,
+    int);
+extern void (*wl_session_test_k3_return_receipt)(const wl_session_t *, uint64_t,
+    const wl_evaluation_control_report_t *);
+static unsigned finance_refusals, finance_native_calls, return_payments;
+static uint64_t mandatory_identity, stopped_id[2], stopped_sum[2];
+static wl_evaluation_control_t *stopped_finance[2];
+static const wl_session_source_finance_t *finance_record;
+
+static void
+ordinary_request(const wl_session_source_finance_t *source, bool rebound)
+{
+    CHECK(active && source->ordinary_join && !source->preserved_body &&
+        source->observed_host && source->control != active->control &&
+        source->active && source->id &&
+        wl_evaluation_control_active_attempt_id(source->control) == source->id);
+    finance_record = source;
+    if ((finance_refusals == 0 && !rebound) ||
+        (finance_refusals == 1 && rebound)) {
+        CHECK(source->charged == (rebound ? 0u : 345u));
+        ++finance_refusals;
+        wl_evaluation_control_request_cancel(source->control);
+    }
+}
+
+static void
+ordinary_late_cancel(const wl_col_session_t *sess,
+    wl_columnar_eval_serial_framed_host_action_t action,
+    wl_evaluation_control_t *native, int protocol)
+{
+    (void)action;
+    if (finance_refusals != 3 || !finance_native_calls || protocol ||
+        !finance_record ||
+        !finance_record->active || finance_record->charged != 157) return;
+    CHECK(active && &sess->base == active->s &&
+        !wl_evaluation_control_active_attempt_id(native) &&
+        finance_record->control != native &&
+        finance_record->control != active->control);
+    stopped_finance[0] = finance_record->control;
+    CHECK(!wl_evaluation_control_retain(stopped_finance[0]));
+    stopped_id[0] = finance_record->id;
+    stopped_sum[0] = finance_record->charged;
+    ++finance_refusals;
+    wl_evaluation_control_request_cancel(stopped_finance[0]);
+}
+
+static void
+ordinary_late_work(const wl_col_session_t *sess,
+    const wl_session_source_finance_t *source)
+{
+    if (finance_refusals != 4 || !source->ordinary_join ||
+        source->charged != 72) return;
+    CHECK(active && &sess->base == active->s && source->active &&
+        source->control != active->control);
+    stopped_finance[1] = source->control;
+    CHECK(!wl_evaluation_control_retain(stopped_finance[1]));
+    stopped_id[1] = source->id; stopped_sum[1] = source->charged;
+    ++finance_refusals;
+    CHECK(wl_evaluation_control_charge_attempt(source->control, source->id,
+        UINT64_MAX)
+        == WL_EVALUATION_CONTROL_WORK_LIMIT);
+}
+
+static void
+ordinary_return_receipt(const wl_session_t *sess, uint64_t identity,
+    const wl_evaluation_control_report_t *report)
+{
+    const uint64_t amounts[] = {224, 80, 72, 176, 224, 176};
+    CHECK(active && sess == active->s && return_payments < 6 &&
+        report->limit == 256 && report->attempt_id &&
+        !report->stop_reason && !report->result &&
+        !report->execution_status && !report->cleanup_status &&
+        report->consumed == amounts[return_payments++] &&
+        identity != wl_evaluation_control_identity(active->control) &&
+        identity != wl_evaluation_control_identity(stopped_finance[0]));
+    if (!mandatory_identity) mandatory_identity = identity;
+    CHECK(identity == mandatory_identity);
+}
+static void
+ordinary_finish(const wl_session_source_finance_t *source)
+{
+    CHECK(source == finance_record && source->ordinary_join && source->active &&
+        source->control != active->control);
+    if (finance_refusals == 2 && source->charged == 672) {
+        ++finance_refusals;
+        wl_evaluation_control_request_cancel(source->control);
+    }
+}
+
 static bool configured, streamed, stream_strict, pressure, cap_policy;
 static unsigned cap_limit;
 enum {
@@ -444,6 +541,11 @@ static void
 stream_event(wl_evaluation_control_t *control, unsigned event,
     uint64_t generation, uint32_t extent, uint64_t work)
 {
+    if (wl_columnar_session_test_request_cut && finance_record) {
+        CHECK(!finance_record->active && !finance_record->id &&
+            finance_record->control != control);
+        ++finance_native_calls;
+    }
     stream_transition(control, event, generation, extent, work);
     CHECK(active && control == active->control);
     uint64_t id = wl_evaluation_control_active_attempt_id(control);
@@ -625,6 +727,18 @@ run(unsigned kind, unsigned route, unsigned fault)
         CHECK(wl_columnar_join_pipeline_preflight(p, ji, COL_SESSION(f.s),
             &tail)
             == WL_COLUMNAR_JOIN_PIPELINE_ELIGIBLE && tail > ji);
+        if (!fault && !pressure && !cap_policy && !stream_strict && kind == 2) {
+            finance_refusals = finance_native_calls = return_payments = 0;
+            mandatory_identity = 0;
+            stopped_finance[0] = stopped_finance[1] = NULL;
+            wl_columnar_session_test_framed_grant_finished =
+                ordinary_late_cancel;
+            wl_columnar_session_test_source_tail = ordinary_late_work;
+            wl_session_test_k3_return_receipt = ordinary_return_receipt;
+            finance_record = NULL;
+            wl_columnar_session_test_request_cut = ordinary_request;
+            wl_columnar_eval_serial_test_source_finish = ordinary_finish;
+        }
         wl_columnar_join_batch_test_prepare_checkpoint = stream_prepare;
         wl_columnar_join_pipeline_test_numeric_checkpoint = stream_event;
         wl_columnar_join_batch_test_control_checkpoint = stream_write;
@@ -776,6 +890,32 @@ run(unsigned kind, unsigned route, unsigned fault)
             (configured ? !filter_rows : filter_rows && joined_rejected));
     wl_columnar_join_batch_test_prepare_checkpoint = NULL;
     wl_columnar_join_pipeline_test_first_error = NULL;
+    if (wl_columnar_session_test_request_cut) {
+        CHECK(finance_refusals == 5 && finance_native_calls &&
+            return_payments == 6);
+        for (unsigned i = 0; i < 2; ++i) {
+            wl_evaluation_control_report_t report;
+            int stop =
+                i ? WL_EVALUATION_CONTROL_WORK_LIMIT :
+                WL_EVALUATION_CONTROL_CANCELLED;
+            CHECK(stopped_finance[i] &&
+                !wl_evaluation_control_active_attempt_id(stopped_finance[i]) &&
+                !wl_evaluation_control_report(stopped_finance[i], &report) &&
+                report.attempt_id == stopped_id[i] &&
+                report.consumed == stopped_sum[i] &&
+                (int)report.stop_reason == stop && report.result == stop &&
+                !report.execution_status && !report.cleanup_status &&
+                wl_evaluation_control_identity(stopped_finance[i]) !=
+                mandatory_identity);
+            wl_evaluation_control_release(stopped_finance[i]);
+        }
+        wl_columnar_session_test_framed_grant_finished = NULL;
+        wl_columnar_session_test_source_tail = NULL;
+        wl_session_test_k3_return_receipt = NULL;
+        wl_columnar_session_test_request_cut = NULL;
+        wl_columnar_eval_serial_test_source_finish = NULL;
+        finance_record = NULL;
+    }
     wl_columnar_join_pipeline_test_numeric_checkpoint = NULL;
     wl_columnar_join_batch_test_control_checkpoint = NULL;
     wl_columnar_filter_test_attempt_checkpoint = NULL;

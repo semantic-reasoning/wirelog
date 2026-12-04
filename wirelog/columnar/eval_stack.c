@@ -3635,7 +3635,7 @@ wl_columnar_eval_stack_cleanup_receipt_host_internal(
     wl_columnar_eval_cleanup_receipt_t *receipt = NULL;
     int lookup_protocol = 0;
     if (!source_rc) {
-        if (source && source->preserved_body) {
+        if (source && source->observed_host) {
             source_rc = wl_columnar_eval_stack_body_receipt_find(session, key,
                     source, &receipt);
             if (source_rc) return source_rc;
@@ -4923,7 +4923,7 @@ wl_columnar_eval_stack_host_geometry_observed(const wl_col_session_t *session,
     const wl_columnar_eval_serial_framed_host_request_t *request,
     const wl_session_source_finance_t *source)
 {
-    if (!source || !source->preserved_body)
+    if (!source || !source->observed_host)
         return wl_columnar_eval_stack_host_geometry(session,
                    request) ? 0 : EINVAL;
     int rc = wl_session_source_finance_body_observe(source);
@@ -5008,7 +5008,7 @@ wl_columnar_eval_stack_framed_inspect_observed(
         || frame->session != session) return EINVAL;
     int rc = wl_session_source_finance_body_observe(source);
     if (rc) return rc;
-    if (source && source->preserved_body) {
+    if (source && source->observed_host) {
         rc = wl_columnar_eval_stack_body_range(frame, out, sizeof(*out),
                 source);
         if (rc) return rc;

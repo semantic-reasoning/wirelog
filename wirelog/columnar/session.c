@@ -3882,12 +3882,14 @@ session_rels_release(wl_columnar_memory_reservation_t *reservation)
 
 static int
 session_ops_count_controlled_diff_join_candidates(const wl_plan_op_t *ops,
-    uint32_t count, uint64_t *candidates)
+    uint32_t count, uint64_t *candidates, bool *ordinary)
 {
     if (!candidates)
         return EINVAL;
     for (uint32_t i = 0; ops && i < count; i++) {
         const wl_plan_op_t *op = &ops[i];
+        if (ordinary && op->op == WL_PLAN_OP_JOIN && !op->materialized)
+            *ordinary = true;
         if (op->op == WL_PLAN_OP_JOIN && op->right_relation
             && !op->materialized && op->key_count == 1
             && op->left_keys && op->left_keys[0]
@@ -3902,7 +3904,7 @@ session_ops_count_controlled_diff_join_candidates(const wl_plan_op_t *ops,
 
 static int
 session_plan_controlled_diff_join_capacity(const wl_plan_t *plan,
-    uint32_t *capacity)
+    uint32_t *capacity, bool *ordinary)
 {
     uint64_t candidates = 0;
     int rc;
@@ -3917,7 +3919,8 @@ session_plan_controlled_diff_join_capacity(const wl_plan_t *plan,
             && r < stratum->relation_count; r++) {
             const wl_plan_relation_t *relation = &stratum->relations[r];
             rc = session_ops_count_controlled_diff_join_candidates(
-                relation->ops, relation->op_count, &candidates);
+                relation->ops, relation->op_count, &candidates,
+                stratum->is_recursive ? NULL : ordinary);
             if (rc != 0)
                 return rc;
         }
@@ -3925,7 +3928,7 @@ session_plan_controlled_diff_join_capacity(const wl_plan_t *plan,
             && r < stratum->relation_count; r++) {
             const wl_plan_body_t *body = &stratum->bodies[r];
             rc = session_ops_count_controlled_diff_join_candidates(
-                body->ops, body->op_count, &candidates);
+                body->ops, body->op_count, &candidates, NULL);
             if (rc != 0)
                 return rc;
         }
@@ -3947,7 +3950,7 @@ session_diff_arr_registry_init(wl_col_session_t *sess)
     if (!sess || sess->diff_arr_entries || sess->diff_arr_cap != 0)
         return EINVAL;
     int rc = session_plan_controlled_diff_join_capacity(sess->plan,
-            &capacity);
+            &capacity, &sess->base.source_ordinary_join_candidate);
     if (rc != 0 || capacity == 0)
         return rc;
     if (!wl_columnar_memory_size_mul(capacity,
@@ -7871,6 +7874,9 @@ col_session_create_internal(const wl_plan_t *plan, uint32_t num_workers,
      * Conservative default (all false from calloc) is already set,
      * so only copy if strata exist. */
     /* Use the effective worker width after the memory/environment clamp. */
+    sess->base.source_ordinary_join_candidate =
+        sess->base.source_ordinary_join_candidate
+        && options && options->evaluation_control && sess->num_workers == 1;
     sess->base.source_k3_failure_candidate = options &&
         options->evaluation_control
         && sess->num_workers == 1 &&
@@ -8498,6 +8504,7 @@ col_worker_session_create(wl_col_session_t *coordinator,
     out_worker->base.owns_operation_admission = false;
     out_worker->base.source_c1_admission = false;
     out_worker->base.source_k3_failure_candidate = false;
+    out_worker->base.source_ordinary_join_candidate = false;
     out_worker->k3_emergency_grants[0] = NULL;
     out_worker->k3_emergency_grants[1] = NULL;
     out_worker->k3_emergency_grants[2] = NULL;
@@ -13691,11 +13698,12 @@ static void wl_columnar_session_join_birth_clear(
 static void
 wl_columnar_session_body_source_return_phase(wl_col_session_t *sess,
     wl_session_source_finance_t *source, uint64_t work, bool rotate,
-    bool selected)
+    bool selected, bool ordinary)
 {
     if (!source->control) {
         if (!selected ||
-            (!rotate && work && wl_session_source_k3_return_work(&sess->base,
+            ((!rotate || ordinary) && work &&
+            wl_session_source_join_return_work(&sess->base,
             source, work)))
             abort();
         return;
@@ -13706,12 +13714,12 @@ wl_columnar_session_body_source_return_phase(wl_col_session_t *sess,
         source->active) rc = wl_session_source_finance_finish(source);
     if (!rc && rotate) rc = wl_session_source_finance_rebegin(source);
     if (!rc) return;
-    if (!selected || wl_session_source_k3_return_refusal(&sess->base, source,
+    if (!selected || wl_session_source_join_return_refusal(&sess->base, source,
         rc))
         abort();
     /* The refused positive never funded the following real region. */
-    if (!rotate && price_refused &&
-        wl_session_source_k3_return_work(&sess->base, source, work)) abort();
+    if ((!rotate || ordinary) && price_refused &&
+        wl_session_source_join_return_work(&sess->base, source, work)) abort();
 }
 
 /* Finish the attempted Native journal without losing an independent private
@@ -13829,7 +13837,7 @@ col_controlled_step_host_action_financed(wl_col_session_t *sess,
             : WL_COLUMNAR_EVAL_SERIAL_FRAMED_RECEIPT_RETRY;
     }
     const wl_session_source_finance_t *body =
-        source && source->preserved_body ? source : NULL;
+        source && source->observed_host ? source : NULL;
     bool observed_ack = action == WL_COLUMNAR_EVAL_SERIAL_FRAMED_RECEIPT_ACK
         && !step->join_cleanup.kind && !step->unary_cleanup.registered
         && wl_columnar_session_observed_parent_proof(sess, step, false,
@@ -13873,6 +13881,7 @@ col_controlled_step_host_action_financed(wl_col_session_t *sess,
      * dispatch. Keep the live private generation observable during the copy. */
     source_rc = wl_columnar_session_body_observe(body);
     if (source_rc) goto request_refused;
+    wl_columnar_eval_serial_framed_host_reply_t ordinary_reply;
     wl_columnar_eval_serial_framed_host_request_t request;
     request.funding = grant;
     request.funding_id = grant_id;
@@ -13927,6 +13936,10 @@ col_controlled_step_host_action_financed(wl_col_session_t *sess,
     request.previous_funding = step->previous_funding;
     request.previous_funding_id = step->previous_funding_id;
     request.reply = &step->reply;
+    if (source && source->ordinary_join) {
+        ordinary_reply = step->reply;
+        request.reply = &ordinary_reply;
+    }
     source_rc = wl_columnar_session_body_observe(body);
     if (source_rc) goto request_refused;
     /* An already born frame keeps its descriptive mode after Original END.
@@ -13966,12 +13979,16 @@ col_controlled_step_host_action_financed(wl_col_session_t *sess,
          * independent gateway phase. BODY and pending grants stay intact. */
         int ended = wl_session_source_finance_finish(source);
         if (ended) {
+            if (source->ordinary_join && source->ordinary_stop) {
+                source_rc = ended;
+                goto request_refused;
+            }
             if (!entered_gateway ||
-                wl_session_source_k3_return_refusal(&sess->base, source,
+                wl_session_source_join_return_refusal(&sess->base, source,
                 ended)) abort();
             (void)wl_evaluation_control_finish(grant, step, 0, 0);
             col_controlled_step_grant_release(step, &grant);
-            wl_session_source_k3_return_end(&sess->base, source);
+            wl_session_source_join_return_end(&sess->base, source);
             return EAGAIN;
         }
         if (wl_session_source_finance_rebegin(source)) abort();
@@ -13984,15 +14001,30 @@ col_controlled_step_host_action_financed(wl_col_session_t *sess,
     }
     /* A gateway admission can refuse before resetting reusable reply storage.
     * Such a refusal must not republish the preceding body's pending tuple. */
-    step->reply.kind = WL_COLUMNAR_EVAL_SERIAL_FRAMED_REPLY_REJECTED;
-    memset(&step->reply.cleanup_receipt_key, 0,
-        sizeof(step->reply.cleanup_receipt_key));
+    request.reply->kind = WL_COLUMNAR_EVAL_SERIAL_FRAMED_REPLY_REJECTED;
+    memset(&request.reply->cleanup_receipt_key, 0,
+        sizeof(request.reply->cleanup_receipt_key));
     if (entered_gateway) *entered_gateway = true;
     int protocol = source
         ? wl_columnar_eval_serial_framed_relation_source(relation, sess, false,
             &request, source)
         : wl_columnar_eval_serial_framed_relation(relation, sess, false,
             &request);
+    bool ordinary_return = source && source->ordinary_join;
+    if (ordinary_return) {
+        /* A rejected financial gate never executed the requested Native action.
+         * Its speculative reply cannot replace the preceding owned tuple. */
+        if ((protocol == WL_EVALUATION_CONTROL_CANCELLED ||
+            protocol == WL_EVALUATION_CONTROL_WORK_LIMIT) &&
+            (source->ordinary_stop || (source->active &&
+            wl_evaluation_control_observe_attempt(source->control, source->id)
+            == protocol))) {
+            source_rc = protocol;
+            goto request_refused;
+        }
+        step->reply = ordinary_reply;
+        request.reply = &step->reply;
+    }
     bool first_bootstrap = !source
         && action == WL_COLUMNAR_EVAL_SERIAL_FRAMED_ADVANCE
         && step->reply.kind == WL_COLUMNAR_EVAL_SERIAL_FRAMED_REPLY_MORE
@@ -14059,10 +14091,11 @@ col_controlled_step_host_action_financed(wl_col_session_t *sess,
          * actual checked settlement also precedes the independent LATE phase. */
         wl_columnar_session_body_source_return_phase(sess, source,
             source->active ? 81 : 0,
-            true, entered_gateway != NULL);
+            true, entered_gateway != NULL || ordinary_return, ordinary_return);
     }
     if (source) wl_columnar_session_body_source_return_phase(sess, source,
-            sess->cleanup_active ? 157 : 48, false, entered_gateway != NULL);
+            sess->cleanup_active ? 157 : 48, false,
+            entered_gateway != NULL || ordinary_return, ordinary_return);
     int birth_rc = col_controlled_step_join_birth_register(sess, step, relation,
             &request, source && source->control ? source : NULL);
     if (birth_rc && !protocol) protocol = birth_rc;
@@ -14115,11 +14148,11 @@ col_controlled_step_host_action_financed(wl_col_session_t *sess,
          * registration path. Retire this real financial generation before
          * admitting the independent tuple/return tail. */
         wl_columnar_session_body_source_return_phase(sess, source, 80, true,
-            entered_gateway != NULL);
+            entered_gateway != NULL || ordinary_return, ordinary_return);
         bool unary_tail = step->unary_cleanup.registered;
         wl_columnar_session_body_source_return_phase(sess, source,
             unary_tail ? 96 : 72,
-            false, entered_gateway != NULL);
+            false, entered_gateway != NULL || ordinary_return, ordinary_return);
     } else if (observed_tail) abort();
 #ifdef WL_SESSION_TEST_HOOKS
     if (source && source->control && wl_columnar_session_test_source_tail)
@@ -14787,10 +14820,24 @@ col_controlled_step_host_action(wl_col_session_t *sess,
         }
     }
     source.preserved_body = first_plain_body || resumed_body;
+    bool ordinary_host = ordinary_join && !string_pair &&
+        !first_configured_body &&
+        !source.preserved_body;
+    source.ordinary_join = ordinary_host;
+    source.observed_host = source.preserved_body || source.ordinary_join;
     bool entered_gateway = false;
     int protocol = col_controlled_step_host_action_financed(sess, step,
             relation, action, &source, string_pair,
             (first_plain_body || resumed_body) ? &entered_gateway : NULL);
+    if (ordinary_host && (protocol == WL_EVALUATION_CONTROL_CANCELLED ||
+        protocol == WL_EVALUATION_CONTROL_WORK_LIMIT)) {
+        if (!source.active && source.ordinary_stop) {
+            if (wl_session_source_finance_dispose(&source)) abort();
+            return EAGAIN;
+        }
+        if (wl_columnar_session_body_source_refused(sess, &source, protocol))
+            return EAGAIN;
+    }
     if ((first_plain_body || resumed_body) && !entered_gateway &&
         ((!source.control && protocol == EAGAIN) ||
         wl_columnar_session_body_source_refused(sess, &source, protocol))) {
@@ -14839,10 +14886,31 @@ col_controlled_step_host_action(wl_col_session_t *sess,
     if (first_configured_body && wl_columnar_session_test_body_finance_seal)
         wl_columnar_session_test_body_finance_seal(&source, NULL);
 #endif
+    if (ordinary_host) {
+        if (source.control) {
+            int tail = wl_session_source_finance_charge(&source, 176);
+            if (tail && wl_session_source_join_return_refusal(&sess->base,
+                &source, tail)) abort();
+        }
+        if (!source.control) {
+            if (wl_session_source_join_return_work(&sess->base, &source,
+                176)) abort();
+            wl_session_source_join_return_end(&sess->base, &source);
+            return protocol;
+        }
+        int ended = wl_session_source_finance_finish(&source);
+        if (ended) {
+            if (wl_session_source_join_return_refusal(&sess->base, &source,
+                ended)) abort();
+            wl_session_source_join_return_end(&sess->base, &source);
+        } else if (wl_session_source_finance_dispose(&source)) abort();
+        return protocol;
+    }
     if ((first_plain_body || resumed_body) && entered_gateway) {
         if (source.control) {
             int rc = wl_session_source_finance_charge(&source, 176);
-            if (rc && wl_session_source_k3_return_refusal(&sess->base, &source,
+            if (rc && wl_session_source_join_return_refusal(&sess->base,
+                &source,
                 rc)) abort();
         }
     } else {
@@ -14879,7 +14947,7 @@ col_controlled_step_host_action(wl_col_session_t *sess,
     if (((first_plain_body || resumed_body) && entered_gateway &&
         !source.control) || source.recovery_body) {
         if (!source.control)
-            wl_session_source_k3_return_end(&sess->base, &source);
+            wl_session_source_join_return_end(&sess->base, &source);
         else if (wl_session_source_k3_recovery_store(&sess->base, &source, 0))
             abort();
         bool acknowledged = resumed_body &&
