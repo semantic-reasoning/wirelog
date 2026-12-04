@@ -2022,14 +2022,50 @@ extern void (*wl_session_test_k3_failure_receipt)(unsigned, uint64_t,
     const wl_evaluation_control_report_t *);
 extern bool wl_evaluation_control_test_join_parent_cancel;
 extern bool wl_session_test_join_birth_cancel;
-static bool parent_case, parent_birth, parent_prior_work;
+extern void (*wl_session_test_join_parent_observed)(const wl_session_t *, bool,
+    unsigned);
+static bool parent_case, parent_birth, parent_prior_work, parent_tail,
+    tail_armed;
 static bool parent_roll, parent_ended;
 static uint64_t successor;
 static bool financial_native, actual_observed;
 static unsigned exhaustion_phase, exhaustion_hits, recovery_calls, paid_checks,
-    native_grants;
+    native_grants, outgoing_cuts, returned_ack_proofs;
 static uint64_t saved_original;
 static unsigned parent_rearms;
+static wl_evaluation_control_report_t outgoing_native;
+static wl_columnar_eval_cleanup_receipt_key_t outgoing_key;
+
+static void stop_or_rebegin_original(const wl_session_t *session)
+{
+    if (parent_prior_work)
+        CHECK(wl_evaluation_control_charge_attempt(session->evaluation_control,
+            saved_original, UINT64_MAX) == WL_EVALUATION_CONTROL_WORK_LIMIT);
+    if (parent_roll || parent_ended)
+        CHECK(wl_evaluation_control_finish(session->evaluation_control,
+            session->operation_admission, 7, 0) == 7);
+    if (parent_roll) {
+        CHECK(!wl_evaluation_control_begin(session->evaluation_control,
+            session->operation_admission));
+        successor =
+            wl_evaluation_control_active_attempt_id(
+            session->evaluation_control);
+        CHECK(successor && successor != saved_original);
+    }
+}
+
+static void tail_observe(const wl_session_t *session, bool step, unsigned cut)
+{
+    (void)step;
+    if (cut == 6 && tail_armed) {
+        CHECK(outgoing_native.attempt_id && !outgoing_cuts);
+        ++outgoing_cuts;
+        stop_or_rebegin_original(session);
+        tail_armed = false;
+        wl_session_test_join_parent_observed = NULL;
+        wl_evaluation_control_test_join_parent_cancel = true;
+    }
+}
 static void verify_financial_check(unsigned check, uint64_t identity,
     const wl_evaluation_control_report_t *report)
 {
@@ -2040,6 +2076,7 @@ static void verify_financial_check(unsigned check, uint64_t identity,
         !report->cleanup_status &&
         !report->execution_status && report->limit == 256 &&
         report->consumed == 224);
+    if (check == WL_SESSION_JOIN_FAILURE_RETURNED_ACK) ++returned_ack_proofs;
     if (rearmed) ++parent_rearms;
     else ++paid_checks;
 }
@@ -2047,8 +2084,32 @@ static void verify_recovery_grant(const wl_col_session_t *sess,
     wl_columnar_eval_serial_framed_host_action_t action,
     wl_evaluation_control_t *grant, int native_result)
 {
-    (void)action;
-    (void)native_result;
+    if (parent_tail && exhaustion_hits && !tail_armed &&
+        wl_session_test_join_parent_observed == tail_observe) {
+        bool match = exhaustion_phase == 0 ? action ==
+            WL_COLUMNAR_EVAL_SERIAL_FRAMED_ADVANCE && sess->cleanup_active :
+            exhaustion_phase == 1 ? action ==
+            WL_COLUMNAR_EVAL_SERIAL_FRAMED_STATUS :
+            exhaustion_phase == 2 ? action ==
+            WL_COLUMNAR_EVAL_SERIAL_FRAMED_RECEIPT_ACK :
+            action == WL_COLUMNAR_EVAL_SERIAL_FRAMED_ADVANCE &&
+            !sess->cleanup_active;
+        if (match) {
+            CHECK(!native_result && grant != sess->base.evaluation_control &&
+                !wl_evaluation_control_active_attempt_id(grant) &&
+                !wl_evaluation_control_report(grant, &outgoing_native) &&
+                outgoing_native.attempt_id && !outgoing_native.result &&
+                outgoing_native.consumed);
+            if (exhaustion_phase == 2) {
+                wl_columnar_eval_cleanup_receipt_t slot;
+                CHECK(outgoing_key.receipt_id &&
+                    wl_columnar_eval_stack_cleanup_receipt_read(
+                        (wl_col_session_t *)sess, &outgoing_key,
+                        &slot) == ENOENT);
+            }
+            tail_armed = true;
+        }
+    }
     if (grant != sess->k3_emergency_grants[0] &&
         grant != sess->k3_emergency_grants[1]) return;
     wl_evaluation_control_report_t report;
@@ -2075,7 +2136,9 @@ static void start_finance_exhaustion(const wl_col_session_t *sess,
         action == WL_COLUMNAR_EVAL_SERIAL_FRAMED_ADVANCE :
         exhaustion_phase == 1 ? sess->cleanup_active &&
         action == WL_COLUMNAR_EVAL_SERIAL_FRAMED_STATUS :
-        action == WL_COLUMNAR_EVAL_SERIAL_FRAMED_RECEIPT_ACK;
+        exhaustion_phase == 2 ? action ==
+        WL_COLUMNAR_EVAL_SERIAL_FRAMED_RECEIPT_ACK :
+        action == WL_COLUMNAR_EVAL_SERIAL_FRAMED_ADVANCE;
     if (!selected) return;
     if (exhaustion_hits) {
         CHECK(++recovery_calls < 3000);
@@ -2086,25 +2149,23 @@ static void start_finance_exhaustion(const wl_col_session_t *sess,
         wl_evaluation_control_active_attempt_id(sess->base.evaluation_control);
     CHECK(saved_original);
     if (parent_case) {
-        if (parent_prior_work)
-            CHECK(wl_evaluation_control_charge_attempt(
-                    sess->base.evaluation_control,
-                    saved_original,
-                    UINT64_MAX) == WL_EVALUATION_CONTROL_WORK_LIMIT);
-        if (parent_roll || parent_ended) {
-            CHECK(wl_evaluation_control_finish(sess->base.evaluation_control,
-                sess->base.operation_admission, 7, 0) == 7);
-        }
-        if (parent_roll) {
-            CHECK(!wl_evaluation_control_begin(sess->base.evaluation_control,
-                sess->base.operation_admission));
-            successor =
-                wl_evaluation_control_active_attempt_id(
-                sess->base.evaluation_control);
-            CHECK(successor && successor != saved_original);
+        if (!parent_tail) stop_or_rebegin_original(&sess->base);
+        if (parent_tail && exhaustion_phase == 2) {
+            unsigned found = 0;
+            for (unsigned i = 0; i < WL_COLUMNAR_EVAL_STACK_CLEANUP_MAX_FRAMES;
+                ++i)
+                if (sess->cleanup_receipts[i].state ==
+                    WL_COLUMNAR_EVAL_CLEANUP_RECEIPT_FREED &&
+                    sess->cleanup_receipts[i].key.operation_attempt_id ==
+                    saved_original) {
+                    outgoing_key = sess->cleanup_receipts[i].key;
+                    ++found;
+                }
+            CHECK(found == 1);
         }
         ++exhaustion_hits;
-        if (parent_birth) wl_session_test_join_birth_cancel = true;
+        if (parent_tail) wl_session_test_join_parent_observed = tail_observe;
+        else if (parent_birth) wl_session_test_join_birth_cancel = true;
         else wl_evaluation_control_test_join_parent_cancel = true;
         return;
     }
@@ -2146,6 +2207,8 @@ static void ordinary_exhaustion(const char *route, const char *phase)
 {
     parent_case = !strncmp(phase, "parent-", 7);
     if (parent_case) phase += 7;
+    parent_tail = !strncmp(phase, "out-", 4);
+    if (parent_tail) phase += 4;
     parent_birth = !strncmp(phase, "birth-", 6);
     if (parent_birth) phase += 6;
     parent_prior_work = !strncmp(phase, "work-", 5);
@@ -2156,10 +2219,11 @@ static void ordinary_exhaustion(const char *route, const char *phase)
     if (parent_ended) phase += 6;
     financial_native = !strncmp(phase, "native-", 7);
     if (financial_native) phase += 7;
-    CHECK(!strcmp(phase, "first") || !strcmp(phase, "status") || !strcmp(phase,
+    CHECK((parent_tail && !strcmp(phase, "terminal")) || !strcmp(phase,
+        "first") || !strcmp(phase, "status") || !strcmp(phase,
         "ack"));
     exhaustion_phase = !strcmp(phase, "first") ? 0 : !strcmp(phase,
-            "status") ? 1 : 2;
+            "status") ? 1 : !strcmp(phase, "ack") ? 2 : 3;
     wirelog_error_t error;
     wirelog_program_t *program = wirelog_parse_string(
         ".decl left(x:int64,z:int64)\n.decl right(x:int64,y:int64)\n"
@@ -2211,6 +2275,8 @@ static void ordinary_exhaustion(const char *route, const char *phase)
         wl_evaluation_control_report_t original;
         int expected = parent_prior_work ? WL_EVALUATION_CONTROL_WORK_LIMIT :
             WL_EVALUATION_CONTROL_CANCELLED;
+        if (parent_tail) CHECK(outgoing_cuts == 1 && !tail_armed &&
+                returned_ack_proofs == (exhaustion_phase == 2));
         CHECK(exhaustion_hits == 1 && paid_checks && rc == expected &&
             !wl_evaluation_control_report(options.evaluation_control,
             &original));
@@ -2245,7 +2311,7 @@ static void ordinary_exhaustion(const char *route, const char *phase)
                 options.evaluation_control));
     }
     out = session_find_rel(COL_SESSION(profile.session), "first");
-    unsigned expected_rows = cold ? (exhaustion_phase == 2 ? 2u : 0u) : 1u;
+    unsigned expected_rows = cold ? (exhaustion_phase >= 2 ? 2u : 0u) : 1u;
     CHECK(expected_rows ? out && out->nrows == expected_rows : !out ||
         !out->nrows);
     bool seen[VALUES] = {0};
@@ -2257,6 +2323,11 @@ static void ordinary_exhaustion(const char *route, const char *phase)
     CHECK(seen[3] == (expected_rows > 0) && seen[4] == (expected_rows == 2));
     wl_col_session_t *session = COL_SESSION(profile.session);
     CHECK(!session->cleanup_active && !session->cleanup_pending);
+    if (parent_tail) {
+        for (unsigned i = 0; i < WL_COLUMNAR_EVAL_STACK_CLEANUP_MAX_FRAMES; ++i)
+            CHECK(session->cleanup_receipts[i].state ==
+                WL_COLUMNAR_EVAL_CLEANUP_RECEIPT_FREE);
+    }
     col_rel_t *right = session_find_rel(session, "right");
     CHECK(right && right->nrows == 2 && col_rel_get(right, 0,
         1) == 3 && col_rel_get(right, 1, 1) == 4);

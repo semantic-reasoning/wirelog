@@ -211,3 +211,78 @@ and generation stay with their actual owner. An unentered, rejected lexical
 descriptor settles and releases exactly its still-owned generation. The
 named-fusion fixture checks the resumed capacity against the prior frozen
 report and exercises the 2048 route under allocation leak detection.
+
+## Parent refusal after a physical Native result
+
+An outgoing classifier retains its first refusal until the private child has
+finished and detached. The initial ADVANCE or live STATUS leaves a real frame.
+A terminal ADVANCE can already have published a FREED or TRANSFERRED receipt,
+although the outer STEP or SNAPSHOT has not recorded the returned key yet.
+A successful ACK has already removed its slot and returned the TERMINAL tuple.
+These are separate custody states on the same synchronous return.
+
+A stopped terminal return uses the preattached mandatory 256 account. The
+admitted operation pays 224 and passes its actual slot and saved generation
+to the physical proof. Each unconsumed-receipt group visits at most four
+slots, with an actual cancellation sample before each slot. It compares all
+five key fields against the physical slot. A successful ACK authenticates
+the outer issuer's saved key, the returned key and the absence of frame and
+previous funding. An observed STEP also checks its indexed FREE slot, saved
+ACK key, session generation and both receipt counters. A SNAPSHOT confirms
+the still-pending synchronous ACK, and a direct or recursive STEP validates
+its own pending key. The original Native protocol and reply remain available
+to their established caller. A returned ACK is consumed exactly once.
+
+The mandatory owner also samples across the old Original generation check,
+its locked first-result capture or frozen report read, and the final custody
+stores. It marks the registered cleanup route and retains the physical
+outcome separately from the outer financial stop. An ended Original's
+successor receives zero work. A failed live STATUS is recovered by the
+existing frame proof. The selected STEP freezes the distinct stopped
+OPERATION and rearms it after physical settlement.
+
+The following ceilings are per adjacent cancellation observation of that
+same mandatory account. These are source-operation upper bounds on the
+successful custody check. Early predicate failure returns to the subsequent
+sample in the caller. A single-slot iteration never crosses into its
+successor before the next sample.
+
+| Interval | C11/pthread | Windows mutex | Windows/MSVC | C11/MSVC |
+| --- | ---: | ---: | ---: | ---: |
+| Positive 224 through entry into the mandatory proof | 182 | 177 | 188 | 193 |
+| Captured allocation/child, actor/epoch, compiler selector, or saved-key portion | 239 | 239 | 251 | 251 |
+| One receipt slot, including checked group and element index | 227 | 227 | 239 | 239 |
+| Observed STEP indexed ACK proof | 217 | 217 | 229 | 229 |
+| Saved Original id, locked capture or frozen report | 236 | 226 | 242 | 252 |
+| Fixed custody stores, callback return or final checked FINISH sample | 204 | 199 | 210 | 215 |
+
+The read-only rows allow 12 for the preceding sample return, up to
+75/75/83/83 for the following private slot, owner, generation and actual
+cancellation RMW, and up to 152/152/156/156 for the heaviest predicate.
+The captured allocation and child guards end before the registered
+actor/epoch check begins. The selected compiler predicate traverses no
+ops or plans. The ACK and slot rows reserve at most 130/130/134/134
+between those sample fronts for the five-field comparisons. The grouped
+slot scan adds at most ten units after its existing sample. Checking the
+unsigned group against the eight groups costs up to six. Forming the
+index costs up to four more. A group below eight and an offset below four
+bound the index at 31 for either receipt range. The two-subject version
+allows another four, giving 231/231/243/243 per slot. The
+Original row allows 12 for the previous return, 30 for call/selection,
+72/62/70/80 for both mutex fronts, 47 for the locked owner, id, stop or
+report payload, and 75/75/83/83 for the next saved-id sample. The final
+report checks the actual private cancellation word again inside the mutex
+before marking the paid generation inactive.
+
+For a first STEP payment after a stopped OPERATION, the previously
+established negative handoff has a disjoint lower of 249. Across two
+returned receipt-group payments count at least 70 for two checked private
+samples in the first group, 51 for its checked FINISH, 58 for the next
+BEGIN, 30 for its zero-kernel suffix and 52 for accepting the next positive
+charge. This gives 261 without counting the receipt scan or an application
+or Native debit. Public fixtures stop at a positive Native FINISH, verify
+the disappeared physical ACK key, check the unique paid ACK disposition,
+and compare exact rows and callback multiplicity through retry, removal,
+a quiet repeat and destruction. They include mixed prior WORK and Original
+rollover, on cold STEP, warm STEP, observed STEP and evaluating SNAPSHOT.
+The one- and two-JOIN recursive fixtures exercise the same returned tuples.

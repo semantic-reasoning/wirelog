@@ -2208,6 +2208,7 @@ wl_session_source_join_parent_begin(wl_session_t *session, uint64_t id,
     int rc = wl_session_source_classifier_begin_mode(session, id, owner, true,
             from);
     if (rc) owner->scope = NULL;
+    owner->refusal = rc;
     if (!rc &&
         owner->scope) WL_SESSION_JOIN_PARENT_WITNESS(wl_session_source_scope,
             6);
@@ -2231,6 +2232,7 @@ wl_session_source_join_parent_sample(wl_session_source_classifier_t *owner,
     if (wl_session_source_classifier != owner ||
         owner->scope != wl_session_source_scope) return EINVAL;
     int rc = wl_session_source_classifier_sample(owner);
+    if (rc) owner->refusal = rc;
     if (!rc) WL_SESSION_JOIN_PARENT_WITNESS(wl_session_source_scope,
             last ? 8 : 7);
     if (rc || last) {
@@ -2349,16 +2351,18 @@ wl_session_source_join_parent_refused(wl_session_t *session)
         scope->admission->ordinary_parent_rearm = true;
 }
 
-void
+int
 wl_session_source_join_parent_return(wl_session_source_classifier_t *owner)
 {
-    if (!owner->scope || wl_session_source_join_parent_sample(owner, true))
-        return;
+    if (!owner->scope) return owner->refusal;
+    int rc = wl_session_source_join_parent_sample(owner, true);
+    if (rc) return rc;
     wl_session_source_scope_t *scope = wl_session_source_scope;
     scope->body_return = true;
     scope->ordinary_return = true;
     scope->body_ack = false;
     WL_SESSION_JOIN_PARENT_WITNESS(scope, 0);
+    return 0;
 }
 
 /* Only a selected final return borrows this outer generation while the
@@ -2575,7 +2579,8 @@ void (*wl_session_test_k3_failure_receipt)(unsigned, uint64_t,
  * fixed financial observer for the captured failed child can enter here. */
 static int
 wl_session_source_failure_paid(wl_session_t *session,
-    wl_session_admission_t *admission, unsigned action)
+    wl_session_admission_t *admission, unsigned action,
+    wl_session_source_join_return_proof_fn proof, void *payload)
 {
     wl_evaluation_control_t **owner = &admission->k3_failure_source;
     wl_evaluation_control_t *source = *owner;
@@ -2592,11 +2597,17 @@ wl_session_source_failure_paid(wl_session_t *session,
         rc =
             wl_evaluation_control_source_rearm_join_parent(
             admission->source_bank, owner, id);
-    else if (!paid) rc = session->backend->session_k3_failure_metadata(session,
+    else if (!paid && proof) {
+        rc = wl_evaluation_control_private_source_sample(owner, id);
+        if (!rc) rc = proof(payload, action, owner, id);
+        int sampled = wl_evaluation_control_private_source_sample(owner, id);
+        if (!rc) rc = sampled;
+    } else if (!paid) rc =
+            session->backend->session_k3_failure_metadata(session,
                 action);
     wl_evaluation_control_report_t report;
     int finished;
-    if (action == WL_SESSION_JOIN_FAILURE_PARENT_REARM) {
+    if (proof || action == WL_SESSION_JOIN_FAILURE_PARENT_REARM) {
         finished = wl_evaluation_control_private_source_finish_report(owner, id,
                 &report);
     } else {
@@ -2627,6 +2638,18 @@ wl_session_source_failure_paid(wl_session_t *session,
 }
 
 int
+wl_session_source_join_return_proof(wl_session_t *session, unsigned action,
+    wl_session_source_join_return_proof_fn proof, void *payload)
+{
+    if (!proof || !wl_session_source_operation_scope_owned(session) ||
+        action < WL_SESSION_JOIN_FAILURE_RETURNED_ACK ||
+        action > WL_SESSION_JOIN_FAILURE_LAST_RETURNED_RECEIPT) return EINVAL;
+    return wl_session_source_failure_paid(session,
+               wl_session_source_scope->admission,
+               action, proof, payload);
+}
+
+int
 wl_session_source_k3_failure_metadata(wl_session_t *session, unsigned action)
 {
     wl_session_source_scope_t *scope = wl_session_source_scope;
@@ -2635,6 +2658,8 @@ wl_session_source_k3_failure_metadata(wl_session_t *session, unsigned action)
         (action == WL_SESSION_K3_FAILURE_FINISH ||
         action == WL_SESSION_K3_FAILURE_ACK))
         || !session->backend->session_k3_failure_metadata ||
+        (action >= WL_SESSION_JOIN_FAILURE_RETURNED_ACK &&
+        action <= WL_SESSION_JOIN_FAILURE_LAST_RETURNED_RECEIPT) ||
         action < WL_SESSION_K3_FAILURE_SETTLE ||
         action > WL_SESSION_JOIN_FAILURE_LAST_RECEIPT)
         return EINVAL;
@@ -2642,7 +2667,8 @@ wl_session_source_k3_failure_metadata(wl_session_t *session, unsigned action)
     if (wl_session_test_before_k3_failure_metadata)
         wl_session_test_before_k3_failure_metadata(session, action);
 #endif
-    return wl_session_source_failure_paid(session, scope->admission, action);
+    return wl_session_source_failure_paid(session, scope->admission, action,
+               NULL, NULL);
 }
 
 int
@@ -5346,7 +5372,8 @@ wl_session_operation_end_step(wl_session_t *session,
         !admission->active_operations && !admission->source_ticket.kind &&
         !admission->parked_subject && !admission->completed_owner.selected) {
         if (wl_session_source_failure_paid(session, admission,
-            WL_SESSION_JOIN_FAILURE_PARENT_REARM)) wl_session_gate_fatal();
+            WL_SESSION_JOIN_FAILURE_PARENT_REARM, NULL,
+            NULL)) wl_session_gate_fatal();
         admission->ordinary_parent_rearm = false;
     }
     wl_session_checked_unlock(admission);
