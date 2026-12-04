@@ -153,11 +153,9 @@ for t, (label, rw, atom, test), neg, rhs_mode, proj in nonrec_axes():
         t, source, 'o', 1 if proj else 2, ops, expected)
     if neg and not proj and rhs_mode != 'dup':
         # The fixture turns this ANTIJOIN into an explicit-IR SEMIJOIN.
-        semi = [{(x,) if proj else (x, y) for x, y in L if test(x, y, R)}
-                for L, R in states]
-        add('xsemi/%s/%s/%s/%s' % (t, label, rhs_mode,
-                                   'proj' if proj else 'full'),
-            t, source, 'o', 1 if proj else 2, ops, semi, ir_semi=True)
+        semi = [{(x, y) for x, y in L if test(x, y, R)} for L, R in states]
+        add('xsemi/%s/%s/%s' % (t, label, rhs_mode), t, source, 'o', 2,
+            ops, semi, ir_semi=True)
 
 # Optimizer-generated SIP SEMIJOINs ahead of a JOIN in three-atom bodies.
 MIDDLE = [(2, 3), (3, 5), (4, 3), (5, 9)]

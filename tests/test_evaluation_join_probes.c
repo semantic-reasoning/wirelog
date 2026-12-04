@@ -3571,7 +3571,7 @@ static void
 matrix_history(const join_probe_matrix_case_t *c, const wl_plan_t *plan,
     wl_evaluation_control_t *control,
     wl_columnar_memory_governor_ref_t *governor, bool controlled,
-    bool snapshot, bool probe, unsigned cancel_after)
+    bool snapshot, bool batch, bool probe, unsigned cancel_after)
 {
     wl_session_options_t options;
     wl_session_options_init(&options);
@@ -3580,6 +3580,9 @@ matrix_history(const join_probe_matrix_case_t *c, const wl_plan_t *plan,
     wl_session_t *session = NULL;
     CHECK(!wl_session_create_with_options(wl_backend_columnar(), plan, 1,
         &options, &session));
+    /* The batch leg must have taken the constructor's configured route. */
+    CHECK(!batch || COL_SESSION(session)->join_batch_bytes == 256);
+    uint64_t reserved_peak = 0;
     matrix_observer_t *observer = calloc(1, sizeof(*observer));
     CHECK(observer);
     observer->head = c->head; observer->width = c->width;
@@ -3630,12 +3633,15 @@ matrix_history(const join_probe_matrix_case_t *c, const wl_plan_t *plan,
                     controlled ? "controlled" : "plain",
                     snapshot ? "SNAPSHOT" : "STEP", same, events);
             CHECK(same && events);
+            uint64_t reserved = wl_columnar_memory_reserved(
+                wl_columnar_memory_governor_ref_get(governor));
+            if (reserved > reserved_peak) reserved_peak = reserved;
             prior = expected;
         }
         op += length;
         while (*op == ' ') op++;
     }
-    CHECK(!*steps);
+    CHECK(!*steps && reserved_peak);
     if (controlled) {
         if (probe && (!matrix_probe_visits || cancel_after))
             fprintf(stderr, "%s: probe visits %u, cancellation %s\n", c->id,
@@ -3693,7 +3699,7 @@ matrix_shard(unsigned shard, unsigned shards)
                 for (unsigned controlled = 0; controlled < 2; controlled++) {
                     matrix_cancel_work = ((i + batch + snapshot) & 1) != 0;
                     matrix_history(c, plan, control, governor, controlled != 0,
-                        snapshot != 0, probe,
+                        snapshot != 0, batch != 0, probe,
                         controlled && probe ? 1 + (i + snapshot) % 3 : 0);
                 }
             if (batch) join_batch_env_restore(saved);
