@@ -901,3 +901,11 @@ Deterministic stops reach right filtering, hash build and candidate visits.
 The fixtures retain the first cancellation, work limit, ENOSPC or ENOMEM
 before publication, retry and release both input readers and reservations.
 They cover the standalone operator with JOIN batching configured or disabled.
+
+`evaluation_join_probes_inline-anti-pipeline` exercises a generated ANTIJOIN
+consuming the configured batch producer. The fixture checks the live stream
+generation during a real candidate probe, with the held INLINE RHS and its
+third physical lane as the key. It cancels and exhausts work while that stage
+owns its input, retries without publishing partial rows, and verifies the
+signed addition when the blocking key is removed. The shared governor
+returns to zero after both sessions, the plan and the program are destroyed.

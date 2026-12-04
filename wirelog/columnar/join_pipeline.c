@@ -2168,8 +2168,9 @@ wl_columnar_join_host_forward(wl_columnar_join_host_t *h)
     case WL_COLUMNAR_JOIN_HOST_STAGE_RIGHT_HOLD: {
         wl_columnar_join_host_stage_t *stage =
             &h->stages[h->stage_cursor - r->cursor - 1u];
-        rc = wl_columnar_relation_scalar_source_begin_attempt_controlled(
-            &stage->source, stage->right, false);
+        rc = wl_columnar_relation_scalar_source_admit_attempt_controlled(
+            &stage->source, stage->right, false,
+            WL_COLUMNAR_RELATION_SOURCE_ADMIT_INLINE);
         if (!rc) {
             stage->snapshot = wl_columnar_relation_snapshot(stage->right);
             h->phase = WL_COLUMNAR_JOIN_HOST_STAGE_LEFT_INIT;
