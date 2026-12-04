@@ -1157,6 +1157,10 @@ test('ci_pr_build_timeout_contract', py3,
      args: [meson.project_source_root() / 'scripts/ci/test-ci-pr-build-timeouts.py'],
      suite: 'abi')
 
+test('ci_k3_msvc_c11_toolset', py3,
+     args: [meson.project_source_root() / 'scripts/ci/test-k3-msvc-toolset.py'],
+     suite: 'abi')
+
 # Every pull_request-triggered workflow cancels the runs a newer push to the
 # same PR supersedes, without ever cancelling push/dispatch runs.
 test('ci_pr_concurrency_contract', py3,
