@@ -474,6 +474,10 @@ int wl_evaluation_control_source_classifier_normal(wl_evaluation_control_t *,
     const void *record, size_t record_bytes, uint64_t identity,
     uint64_t id, uint64_t limit, uint64_t charged, const void *observer);
 int wl_evaluation_control_source_classifier_sample(const void *observer);
+int wl_evaluation_control_source_rearm_join_parent(
+    wl_evaluation_control_source_bank_t *, wl_evaluation_control_t **,
+    uint64_t);
+
 void wl_evaluation_control_source_classifier_drop(const void *observer);
 int wl_evaluation_control_source_observation_tick(
     wl_evaluation_control_source_context_t *);
@@ -1318,6 +1322,9 @@ int wl_evaluation_control_private_financier_parked_owned(
  * Output storage is trusted internal caller-owned writable memory, disjoint
  * from the control allocation and all validated owner/id/phase fields. It is
  * written only on success; foreign generations leave it unchanged. */
+int wl_evaluation_control_private_source_finish_report(wl_evaluation_control_t *
+    *,
+    uint64_t, wl_evaluation_control_report_t *);
 int wl_evaluation_control_financier_finish_commit(wl_evaluation_control_t *,
     const void *owner, uint64_t expected_id);
 int wl_evaluation_control_financier_report_owned(wl_evaluation_control_t *,

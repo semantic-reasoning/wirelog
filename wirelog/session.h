@@ -276,6 +276,7 @@ typedef struct {
     bool observed_host, ordinary_join, ordinary_stop, ordinary_finish_busy;
     bool ordinary_native_refused;
 } wl_session_source_finance_t;
+void wl_session_source_join_parent_refused(wl_session_t *);
 int wl_session_source_join_parent_begin(wl_session_t *, uint64_t,
     wl_session_source_classifier_t *, const wl_session_source_finance_t *);
 
@@ -735,7 +736,8 @@ enum {
     WL_SESSION_JOIN_FAILURE_FRAME,
     WL_SESSION_JOIN_FAILURE_PARENT_FRAME,
     WL_SESSION_JOIN_FAILURE_RECEIPT,
-    WL_SESSION_JOIN_FAILURE_LAST_RECEIPT = WL_SESSION_JOIN_FAILURE_RECEIPT + 7
+    WL_SESSION_JOIN_FAILURE_LAST_RECEIPT = WL_SESSION_JOIN_FAILURE_RECEIPT + 7,
+    WL_SESSION_JOIN_FAILURE_PARENT_REARM,
 };
 int wl_session_source_k3_failure_metadata(wl_session_t *, unsigned);
 int wl_session_source_footer(wl_session_t *);

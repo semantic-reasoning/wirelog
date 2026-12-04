@@ -2029,16 +2029,19 @@ static bool financial_native, actual_observed;
 static unsigned exhaustion_phase, exhaustion_hits, recovery_calls, paid_checks,
     native_grants;
 static uint64_t saved_original;
+static unsigned parent_rearms;
 static void verify_financial_check(unsigned check, uint64_t identity,
     const wl_evaluation_control_report_t *report)
 {
-    if (check < WL_SESSION_JOIN_FAILURE_NEW ||
-        check > WL_SESSION_JOIN_FAILURE_LAST_RECEIPT) return;
+    bool rearmed = check == WL_SESSION_JOIN_FAILURE_PARENT_REARM;
+    if (!rearmed && (check < WL_SESSION_JOIN_FAILURE_NEW ||
+        check > WL_SESSION_JOIN_FAILURE_LAST_RECEIPT)) return;
     CHECK(identity && report->attempt_id && !report->result &&
         !report->cleanup_status &&
         !report->execution_status && report->limit == 256 &&
         report->consumed == 224);
-    ++paid_checks;
+    if (rearmed) ++parent_rearms;
+    else ++paid_checks;
 }
 static void verify_recovery_grant(const wl_col_session_t *sess,
     wl_columnar_eval_serial_framed_host_action_t action,
@@ -2105,6 +2108,37 @@ static void start_finance_exhaustion(const wl_col_session_t *sess,
     }
     if (native) exhaust_private_namespace();
     else wl_session_test_source_birth_entered = exhaust_private_namespace;
+}
+/* Reuse the session after the stopped public call. Check every row and
+ * callback for this rule before consuming the next signed input. */
+static void
+ordinary_parent_image(fixture_t *descriptor, profile_t *profile,
+    bool has_first, int first_sign, int second_sign)
+{
+    CHECK(!finish(descriptor, profile));
+    col_rel_t *out = session_find_rel(COL_SESSION(profile->session), "first");
+    image_t image = {0}, expected = {0};
+    expected.rows[0][1][3] = has_first;
+    expected.rows[0][1][4] = true;
+    CHECK(out && out->ncols == 2 && out->nrows == 1u + has_first);
+    for (uint32_t row = 0; row < out->nrows; ++row) {
+        int64_t y = col_rel_get(out, row, 1);
+        CHECK(col_rel_get(out, row, 0) == 1 && (y == 3 || y == 4)
+            && !image.rows[0][1][y]);
+        image.rows[0][1][y] = true;
+    }
+    CHECK(!memcmp(&image, &expected, sizeof(image)));
+    if (descriptor->route == 2)
+        CHECK(!memcmp(&profile->tuples, &expected, sizeof(expected)));
+    events_t events = {0};
+    if (!descriptor->route) {
+        events.diff[0][1][3] = first_sign;
+        events.calls[0][1][3] = first_sign != 0;
+        events.diff[0][1][4] = second_sign;
+        events.calls[0][1][4] = second_sign != 0;
+    }
+    CHECK(!memcmp(&profile->events, &events, sizeof(events)));
+    memset(&profile->events, 0, sizeof(profile->events));
 }
 static void ordinary_exhaustion(const char *route, const char *phase)
 {
@@ -2187,10 +2221,6 @@ static void ordinary_exhaustion(const char *route, const char *phase)
             CHECK(!wl_evaluation_control_finish(options.evaluation_control,
                 profile.session->operation_admission, 0, 0));
         }
-        wl_evaluation_control_report_t bank;
-        if (!snapshot && !parent_birth)
-            CHECK(!wl_session_test_source_unstarted_reset_cancel(
-                    profile.session, &bank));
         CHECK(!wl_session_test_join_birth_cancel);
     } else {
         CHECK(exhaustion_hits == 1 && rc == EOVERFLOW && paid_checks &&
@@ -2232,6 +2262,24 @@ static void ordinary_exhaustion(const char *route, const char *phase)
     wl_session_test_k3_failure_receipt = NULL;
     wl_columnar_session_test_framed_grant_finished = NULL;
     wl_columnar_session_test_ordinary_finance_entry = NULL;
+    if (parent_case) {
+        CHECK(parent_rearms == (!snapshot && !parent_birth ? 1u : 0u));
+        if (!snapshot && !parent_birth) {
+            wl_evaluation_control_report_t frozen;
+            CHECK(!wl_session_test_source_completed_ack_report(profile.session,
+                &frozen, false));
+            CHECK(frozen.attempt_id &&
+                frozen.result == WL_EVALUATION_CONTROL_CANCELLED
+                && frozen.stop_reason == WL_EVALUATION_CONTROL_CANCELLED);
+        }
+        CHECK(!wl_evaluation_control_reset(options.evaluation_control));
+        ordinary_parent_image(&descriptor, &profile, true, 0, 1);
+        ordinary_parent_image(&descriptor, &profile, true, 0, 0);
+        CHECK(!wl_session_remove(profile.session, "right", first, 1, 2));
+        ordinary_parent_image(&descriptor, &profile, false, -1, 0);
+        ordinary_parent_image(&descriptor, &profile, false, 0, 0);
+        writers(&profile);
+    }
     CHECK(!wl_session_try_destroy(&profile.session));
     wl_evaluation_control_release(options.evaluation_control);
     wl_plan_free(plan); wirelog_program_free(program);
