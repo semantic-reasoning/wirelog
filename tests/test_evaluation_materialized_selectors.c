@@ -192,7 +192,7 @@ static void natural(size_t length, unsigned k, bool controlled, bool observed) {
             CHECK(!wl_session_remove(session, "edge", row, 1, 2));
         }
         image_t image = {.name = name}; int rc; unsigned calls = 0;
-        if (controlled && k == 4 && (phase == 1 || phase == 3)) {
+        if (controlled && (phase == 1 || phase == 3)) {
             interrupt_cancel = phase == 3;
             interrupted = false;
             wl_columnar_join_test_attempt_checkpoint = interrupt_join;
@@ -407,7 +407,7 @@ int main(int argc, char **argv) {
         for (unsigned i = 0; i < 4; ++i) natural(lengths[i], 3, false, false);
         natural(300, 4, false, false); natural(300, 3, true, false);
         natural(300, 4, true, false);
-        natural(300, 4, true, true);
+        natural(300, 4, true, true); natural(300, 3, true, true);
     } else CHECK(false);
     return 0;
 }
