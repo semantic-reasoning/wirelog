@@ -972,10 +972,11 @@ handoffs preserve each enabling operator change's own X-row obligations.
 
 ## Ordinary INLINE JOIN admission increment (#2371)
 
-`wl_columnar_join_attempt_source` selects INLINE admission only for ordinary
-JOIN and calls the existing `scalar_source_admit_owned` protocol. Its four
-call sites are two ordinary sources and two SEMI/ANTI sources; probe flags
-remain zero. The scalar-source reader validates the INLINE arity map in
+`wl_columnar_join_attempt_source` calls the existing
+`scalar_source_admit_owned` protocol for both ordinary JOIN operands and
+both SEMI/ANTI operands. Ordinary JOIN admits INLINE on either side. The
+standalone existence probe admits it on the right, where it reads the
+physical keys and predicate lanes. The scalar-source reader validates the INLINE arity map in
 charged chunks of at most eight logical entries while holding its original
 descriptor and storage-owner readers. It snapshots physical width/names/types;
 JOIN key lookup, hash/probe/gather, private output and retained END remain the

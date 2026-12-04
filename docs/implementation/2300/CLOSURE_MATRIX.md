@@ -886,3 +886,18 @@ retry produce the original result, and destroying the sessions releases all
 reservations. The pre-fix code requested 1,284 bytes for the same hash.
 The RHS selection vector still scales with physical row count. The paid
 candidate step covers one ordinal-to-physical lookup before key comparison.
+
+### INLINE right operands of keyed existence probes (#2372)
+
+`evaluation_join_probes_filtered-inline-right` evaluates generated ANTIJOIN
+and explicit-IR SEMIJOIN with a declared INLINE (STRING, FLOAT) pair followed
+by an INT64 key. It covers both a predicate on the first physical lane and
+an unfiltered right input. The emitted key is the third physical lane. The
+test checks the held right descriptor during the filtered probe, includes a
+rejected duplicate, and compares literal results and signed insert/remove
+events against control-disabled sessions.
+
+Deterministic stops reach right filtering, hash build and candidate visits.
+The fixtures retain the first cancellation, work limit, ENOSPC or ENOMEM
+before publication, retry and release both input readers and reservations.
+They cover the standalone operator with JOIN batching configured or disabled.
