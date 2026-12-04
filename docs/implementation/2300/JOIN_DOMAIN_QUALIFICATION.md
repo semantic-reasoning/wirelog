@@ -1668,3 +1668,42 @@ there. The certificate must identify which owner funds each reached
 ADVANCE, STATUS and receipt acknowledgement, how much work remains owed
 through public return and the successor, and the maximum observation
 distance on each supported actor profile.
+
+## Signed JOIN publication through batches and recursive rounds
+
+The streamed INLINE cases in `test_evaluation_join_inline.c` observe one
+generated JOIN under each public caller. The fixture runs with INLINE on the
+left, right or both sides. The two-sided case has a FLOAT key and STRING and
+FLOAT physical lanes. Both policy modes run the same histories.
+
+| Actual stage | Assertion on the successful public call |
+| --- | --- |
+| Both left rows present, RHS empty | With INLINE on the RHS, the producer reaches DONE and exchanges the zero-generation terminal schema. The child consumes that schema, restores its frame and commits a zero-extent output. With INLINE only on the left, the empty JOIN advances one plan operation and produces no batches. |
+| Initial RHS, insertion and removal | Each nonzero generation passes exchange, consumer execution and restore before its sink ACK. The next generation can start only after that ACK. The cumulative output extent is monotone, including a batch that adds no output. |
+| Operator completion | The final producer work ordinal is positive. The committed JOIN advances its parent cursor over the consumed plan operations after releasing the host, governor and credit. On the observed route, the public callback history is still empty at this boundary. |
+| Public completion | The completed Original report matches the attempt observed inside the JOIN. It records positive work and successful execution and cleanup. The fixture compares the public image and signed insert/remove events with its independent row reference and checks a quiet repeated call. |
+
+The `session_frontier_parent_plain` fixture compiles the recursive rule
+`path(x,z) :- path(x,y), edge(y,z)`. For each round it inspects the previous
+relation, the candidate and the new frontier immediately after the actual set
+difference. Their independent reference is the set of reachable pairs with
+distance at most the previous bound, at most the new bound, and exactly the
+new distance, respectively. Each required pair occurs once. These scalar
+frontiers carry two INT64 columns and no timestamp lane.
+
+| Public input change | Nonempty frontier sizes in order | Terminal frontier | Published path rows |
+| --- | --- | --- | --- |
+| Insert 1→2, 2→3 and 3→4 | 3, 2, 1 | Empty in round 3 | 6 |
+| Insert 4→5 | 4, 3, 2, 1 | Empty in round 4 | 10 |
+| Remove 2→3 | 3, 1 | Empty in round 2 | 4 |
+
+Deletion rebuilds positive recursive frontiers on the remaining edges.
+Observed STEP publishes the signed difference from the prior image and checks
+both the recursive and nonrecursive heads. The failure variations interrupt
+the real frontier source END, preserve the prior heads and retry pending input.
+The nonlinear K3/K4 materialized selector cases exercise a separate execution
+path. Their independent signed-history and selector assertions are recorded
+above.
+
+The accounting and platform status for #2371 is tracked in the
+[closure matrix](CLOSURE_MATRIX.md).

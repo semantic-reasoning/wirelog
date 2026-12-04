@@ -342,11 +342,109 @@ stream_prepare(const wl_columnar_join_batch_prepare_t *a)
             && a->right->column_types[0] == WIRELOG_TYPE_FLOAT
             && a->right->column_types[1] == WIRELOG_TYPE_STRING);
 }
+/* A generation names a batch within one Original. Validate it on both
+ * sides of consume/ACK and through retirement of the actual JOIN host. */
+typedef struct {
+    uint64_t attempt, generation;
+    uint32_t extent;
+    bool exchanged, consumed, restored, before_ack;
+    bool producer_done, committed, advanced, schema_only;
+} stream_history_t;
+static stream_history_t *stage_stream;
+
+static void
+stream_transition(wl_evaluation_control_t *control, unsigned event,
+    uint64_t generation, uint32_t extent, uint64_t work)
+{
+    stream_history_t *s = stage_stream;
+    if (!s) return;
+    uint64_t id = wl_evaluation_control_active_attempt_id(control);
+    CHECK(id && (!s->attempt || s->attempt == id));
+    s->attempt = id;
+    uint64_t next = s->schema_only ? 0 : s->generation + 1;
+    switch (event) {
+    case WL_COLUMNAR_JOIN_PIPELINE_TEST_EXCHANGED:
+        CHECK(generation == next && !s->exchanged && work
+            && s->producer_done == s->schema_only);
+        s->exchanged = true;
+        break;
+    case WL_COLUMNAR_JOIN_PIPELINE_TEST_CONSUMER:
+        CHECK(s->exchanged && !s->restored && generation == next);
+        s->consumed = true;
+        break;
+    case WL_COLUMNAR_JOIN_PIPELINE_TEST_RESTORED:
+        CHECK(s->consumed && !s->restored && generation == next);
+        s->restored = true;
+        break;
+    case WL_COLUMNAR_JOIN_PIPELINE_TEST_BEFORE_ACK:
+        CHECK(!s->schema_only && s->restored && !s->before_ack &&
+            generation == next);
+        s->before_ack = true;
+        break;
+    case WL_COLUMNAR_JOIN_PIPELINE_TEST_AFTER_ACK:
+        CHECK(s->before_ack && generation == ++s->generation
+            && work && extent >= s->extent);
+        s->extent = extent;
+        s->exchanged = s->consumed = s->restored = s->before_ack = false;
+        break;
+    case WL_COLUMNAR_JOIN_PIPELINE_TEST_PRODUCER_DONE:
+        CHECK(!s->exchanged && (s->schema_only || s->generation)
+            && !s->producer_done && work);
+        s->producer_done = true;
+        break;
+    case WL_COLUMNAR_JOIN_PIPELINE_TEST_AFTER_COMMIT:
+        CHECK(s->producer_done && !s->committed && extent == s->extent
+            && (!s->schema_only || s->restored));
+        s->committed = true;
+        break;
+    }
+}
+
+static void
+stream_advanced(const wl_columnar_eval_plan_numeric_attempt_t *record,
+    uint32_t first, uint32_t consumed)
+{
+    stream_history_t *s = stage_stream;
+    if (!s) return;
+    CHECK(!s->advanced && record->control == active->control &&
+        record->attempt_id == s->attempt && record->cursor == first + consumed
+        && record->plan->ops[first].op == WL_PLAN_OP_JOIN
+        && !record->join_host && !record->join_host_admitted
+        && !record->join_host_governor && !active->events.count);
+    if (s->schema_only && active->kind == 0)
+        CHECK(consumed == 1 && !s->committed && !s->producer_done
+            && !s->exchanged && !s->generation && !s->extent);
+    else CHECK(consumed > 1 && s->committed);
+    s->advanced = true;
+}
+
+static int
+evaluate_stage(fixture_t *f, capture_t *image, bool schema_only)
+{
+    if (!streamed) return evaluate(f, f->s, image);
+    stream_history_t history = {.schema_only = schema_only};
+    stage_stream = &history;
+    wl_columnar_eval_plan_test_join_advanced = stream_advanced;
+    int rc = evaluate(f, f->s, image);
+    stage_stream = NULL;
+    wl_columnar_eval_plan_test_join_advanced = NULL;
+    CHECK(!rc && history.advanced && (schema_only ?
+        !history.generation && !history.extent : history.generation &&
+        history.extent));
+    wl_evaluation_control_report_t report;
+    CHECK(!wl_evaluation_control_report(f->control, &report) &&
+        report.attempt_id == history.attempt && report.consumed &&
+        !report.result && !report.execution_status && !report.cleanup_status &&
+        !report.stop_reason &&
+        !wl_evaluation_control_active_attempt_id(f->control));
+    return rc;
+}
+
 static void
 stream_event(wl_evaluation_control_t *control, unsigned event,
     uint64_t generation, uint32_t extent, uint64_t work)
 {
-    (void)extent; (void)work;
+    stream_transition(control, event, generation, extent, work);
     CHECK(active && control == active->control);
     uint64_t id = wl_evaluation_control_active_attempt_id(control);
     CHECK(id);
@@ -537,7 +635,8 @@ run(unsigned kind, unsigned route, unsigned fault)
         insert_left(&f, sessions[i], 1, 1); insert_left(&f, sessions[i], 2, 2);
         if (!streamed) insert_left(&f, sessions[i], 1, 1); /* Duplicate control. */
         capture_t empty = {0};
-        CHECK(!evaluate(&f, sessions[i], &empty) && !empty.count);
+        CHECK(!(i ? evaluate(&f, sessions[i], &empty) : evaluate_stage(&f,
+            &empty, true)) && !empty.count);
     }
     capture_t old = {0};
     for (unsigned stage = 0; stage < 3; ++stage) {
@@ -642,7 +741,7 @@ run(unsigned kind, unsigned route, unsigned fault)
         }
         unsigned produced_before = stream_produced, acked_before = stream_acked,
             rejected_before = stream_rejected, kept_before = stream_kept;
-        int controlled_rc = evaluate(&f, f.s, &snap);
+        int controlled_rc = evaluate_stage(&f, &snap, false);
         int raw_rc = evaluate(&f, f.raw, &raw_snap);
         if (controlled_rc || raw_rc) fprintf(stderr,
                 "kind=%u route=%u fault=%u stage=%u controlled=%d raw=%d\n",
