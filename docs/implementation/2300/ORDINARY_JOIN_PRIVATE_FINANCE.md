@@ -124,3 +124,109 @@ its own attempt, exact consumed amount, finite limit, zero execution and
 cleanup status, stable allocation identity and separation from the stopped
 private and the Original. The tests retain seven stopped private generations through
 the successful public retry and check each original reason afterwards.
+
+## Registered prepared JOIN after Original turnover
+
+The public STEP can own an ended or replaced Original while a previously
+captured two-JOIN child still owns its frame. The native-error driver
+authenticates the saved plan, transaction generation, control, bindings,
+thread and unpaid receipt before entering CHILD. It calls the framed host
+with forward dispatch disabled. The ordinary financial selector recognizes
+this saved captured head. The error driver retains the original cause,
+including provisional results resolved by the actual child. The successor
+never supplies funds for this cleanup.
+
+The negative parent pays its separate Native metadata 2304. Each held-frame
+activation has its own finite private Source and a distinct physical Native
+grant. The constructor accepts 105, 100 and 140. At the physical grant's 384
+debit the private total is 560 on the mutable frame or 528 on an automatic
+prepared frame. The saved private generation is observed before validating
+the Native generation, before its real 384 debit, and after that debit. These
+distances use the four-profile funding bounds in [frame accounting](K3_FRAME_ACCOUNTING.md).
+The first private BODY then accepts 112 or 104 respectively, and finishes at
+672 or 632. The same private allocation begins a new generation for the
+saved owner's proof.
+
+The mutable frame attempts the registered JOIN proof at 96. Its initial
+root guard rejects an unrelated registry. The observed registration pays
+128, checks the frame and its exact physical receipt, then pays 96 before
+checking the full requested key. This generation finishes at 320. The
+automatic prepared frame rejects the unrelated registry by frame address
+before that first 96, so the 128 and 96 finish at 224. The automatic path
+copies its checked request and invokes its existing owner. The mutable path
+checks the previous grant and PENDING status before private FINISH. Only
+a successful FINISH can change the physical cleanup or provisional-error
+flags or call the Native action.
+
+A zero in this owner proof verifies the active record and samples its saved
+control and generation. It adds no work. Positive prices retain the strict
+positive-only finance API. The parent proof separates transaction header,
+binding storage and identity. The native registration separates operation
+and thread validity, saved attempt and control, child extent, exact head and
+binding tuple. The frame inspector samples through its copied fields. A
+separate sample follows the slot/pin group before either five-field key
+test. Receipt search samples each physical slot and the exact match before
+storing the index. The final mutable reauthentication is bracketed by
+private samples.
+
+Using the scalar convention and provider order of the shared frame sheet,
+the new successful private intervals have these upper bounds. The neutral
+endpoint allowance is 120, 110, 111 and 121 respectively. The interior
+allowance counts the direct call, guards, scalar loads, addresses,
+comparisons, short circuits, stores and return. Positive-to-neutral uses
+the shared 150/140/141/151 endpoints.
+
+| Private interval | Interior scalar allowance | Portable C | Windows C | Windows MSVC | Portable MSVC |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Registered 128 to first parent/header sample | 84 | 234 | 224 | 225 | 235 |
+| One parent, registered control/generation, or saved-head/bindings group | 116 | 236 | 226 | 227 | 237 |
+| Inspector return to session/plan/Original/capture-slot validation | 126 | 246 | 236 | 237 | 247 |
+| Capture sample across current and saved five-field keys | 112 | 232 | 222 | 223 | 233 |
+| Each slot check, match, saved-index write or fixed frame reauthentication | 128 | 248 | 238 | 239 | 249 |
+| Final 96 through key/previous validation or staged automatic request to FINISH entry | 102 | 252 | 242 | 243 | 253 |
+
+The header bound allows 16 for call, arguments and return, 42 for at most
+nine control/flag field tests, and 26 for result dispatch and the private
+wrapper. The two child-binding bounds allow 20 for entry and return, up to
+80 for address construction and field comparands, and 16 or 26 for
+short-circuit branches and path selection. The two five-field key comparisons
+use at most 80 for component addressing and comparisons and 32 for calls,
+arguments, branches and binding the result. Frame inspection and fixed
+reauthentication use the existing range and saved-thread bounds in the
+shared worksheet. The final 100 includes up to 78 scalar field evaluations
+and stores for the automatic request or 72 for key and pending comparisons,
+plus 22 for call, branch and local result handling. A sticky refusal ends the
+current successful interval without accepting another positive debit.
+
+Starting with the public upper of 256 after 105, the disjoint floor of 135
+between private positive stores gives these residuals. FINISH and REBEGIN
+remain in the same calculation. Each cell's independent physical Native
+funding and the returning 157/80/72/176 retain their normal owners.
+
+| Frame | Private residuals after constructor, gateway, registered proof and live return |
+| --- | --- |
+| Mutable | 221, 226, 211, 132, 56, 176, 81, 112, 112, 96, 128, 96, 157, 102, 72, 176 |
+| Automatic prepared | 221, 226, 211, 132, 56, 176, 81, 80, 104, 128, 96, 157, 102, 72, 176 |
+
+A controller allocation failure before registration retries its first
+unstarted parent factory. A repeated failure uses the separately attached
+metadata grant to authenticate and register the original error. Once
+registered, exhausting identities before parent metadata, private BODY or
+physical Native birth can use the same protected negative admission and the
+two existing paid frame grants. No new Original report is required to
+recover an earlier saved JOIN. The third capacity belongs to parent
+metadata, which can coexist with a pending prior Native and the next Native
+grant. A capacity of 2303 refuses its 2304 debit and consumes zero.
+
+The registered public test `evaluation_join_prepared_auto_domains` verifies
+CANCEL at private 345, WORK at fresh private zero, and CANCEL at final
+owner-proof FINISH. Its retried actual frame retains its cleanup flags,
+cause, plan, bindings, previous physical phase and receipt. The stopped
+private reports identify their independent generations and exact consumption.
+Additional tests in that same binary saturate the process-wide identity
+space before registration, after registration, before the private constructor
+and before the physical Native constructor. The exact original public cause,
+idle result, freed frame, zero source/receipt debt and unchanged successor
+are checked while the process remains saturated. The fixture restores the
+test process counter only after old ownership has finished, then validates
+the subsequent positive public JOIN and literal rows.

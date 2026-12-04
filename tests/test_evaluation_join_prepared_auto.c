@@ -317,6 +317,7 @@ static uint64_t bound_successor;
 static uint64_t bound_metadata_limit;
 static unsigned bound_metadata_reports, bound_metadata_factories;
 static uint64_t bound_metadata_consumed;
+static uint64_t bound_restore_identity, bound_reserved_generation;
 static bool bound_factory_reentry;
 static bool bound_factory_turned_over;
 static unsigned bound_factory_reentries;
@@ -404,10 +405,42 @@ bound_metadata_capacity(const wl_col_session_t *session,
     return bound_metadata_limit ? bound_metadata_limit : limit;
 }
 
+static void
+bound_exhaust_identities(void)
+{
+    wl_evaluation_control_t *probe = NULL;
+    CHECK(!bound_restore_identity && !wl_evaluation_control_create(0, &probe));
+    bound_restore_identity = wl_evaluation_control_identity(probe) + 1;
+    wl_evaluation_control_release(probe);
+    CHECK(!wl_evaluation_control_test_seed_next_identity(UINT64_MAX));
+}
+
+extern void (*wl_columnar_session_test_ordinary_finance_entry)(
+    const wl_col_session_t *, unsigned, bool, bool);
+
+static void
+bound_before_private_birth(const wl_col_session_t *session, unsigned action,
+    bool forward_child, bool born)
+{
+    if (action != WL_COLUMNAR_EVAL_SERIAL_FRAMED_NATIVE_CLEANUP) return;
+    CHECK(!born && !forward_child && session->cleanup_active &&
+        wl_columnar_session_test_native_error_phase(session) ==
+        WL_COLUMNAR_SESSION_NATIVE_ERROR_CHILD);
+    wl_columnar_session_test_ordinary_finance_entry = NULL;
+    bound_exhaust_identities();
+}
+
 static uint64_t
 bound_failure_limit(const wl_col_session_t *session,
     wl_columnar_eval_serial_framed_host_action_t action, uint64_t limit)
 {
+    if (bound_turnover_mode == 4 && bound_failure_mode == 2 &&
+        !bound_receipt_probe && !bound_earlier_head &&
+        !bound_restore_identity &&
+        action == WL_COLUMNAR_EVAL_SERIAL_FRAMED_NATIVE_CLEANUP &&
+        wl_columnar_session_test_native_error_phase(session) ==
+        WL_COLUMNAR_SESSION_NATIVE_ERROR_CHILD)
+        bound_exhaust_identities();
     if (bound_receipt_probe
         && action == WL_COLUMNAR_EVAL_SERIAL_FRAMED_RECEIPT_ACK) {
         const wl_columnar_eval_cleanup_receipt_t *receipt =
@@ -593,8 +626,18 @@ bound_metadata_report(const wl_col_session_t *session,
 {
     (void)session; (void)protocol;
     CHECK(purpose == WL_COLUMNAR_SESSION_METADATA_NATIVE_ERROR
-        && report.attempt_id == 1 && !report.execution_status
+        && (bound_restore_identity || report.attempt_id == 1) &&
+        !report.execution_status
         && !report.cleanup_status);
+    if (bound_restore_identity) {
+        wl_evaluation_control_report_t actual;
+        if (!wl_evaluation_control_report(session->k3_emergency_grants[2],
+            &actual)){
+            CHECK(actual.attempt_id == report.attempt_id &&
+                report.attempt_id > bound_reserved_generation);
+            bound_reserved_generation = report.attempt_id;
+        } else CHECK(report.attempt_id == 1);
+    }
     CHECK(report.limit == (bound_metadata_limit ? bound_metadata_limit : 2304));
     if (event == WL_COLUMNAR_SESSION_METADATA_SETUP_REFUSED) {
         CHECK(report.result == WL_EVALUATION_CONTROL_WORK_LIMIT
@@ -703,12 +746,173 @@ bound_metadata_refusal(wl_session_t *session, bool factory)
     CHECK(columnar->delta_cb == callback && columnar->delta_data == userdata);
 }
 
+extern void (*wl_columnar_session_test_request_cut)(
+    const wl_session_source_finance_t *, bool);
+extern void (*wl_columnar_eval_serial_test_body_native)(
+    const wl_columnar_eval_serial_framed_host_request_t *,
+    const wl_session_source_finance_t *);
+extern void (*wl_columnar_eval_serial_test_source_finish)(
+    const wl_session_source_finance_t *);
+static wl_col_session_t *bound_cleanup_session;
+static const wl_session_source_finance_t *bound_cleanup_body;
+static wl_evaluation_control_t *bound_proof_stop;
+static uint64_t bound_proof_id;
+static bool bound_old_native, bound_old_observed, bound_old_abort;
+static int bound_old_cause;
+static wl_columnar_eval_stack_cleanup_frame_t *bound_old_frame;
+static uint64_t bound_gateway_generation;
+static bool bound_gateway_paid, bound_cleanup_prepared;
+
+static void
+bound_cleanup_gateway(
+    const wl_columnar_eval_serial_framed_host_request_t *request,
+    const wl_session_source_finance_t *body)
+{
+    if (request->action != WL_COLUMNAR_EVAL_SERIAL_FRAMED_NATIVE_CLEANUP ||
+        bound_gateway_paid) return;
+    CHECK(request->capture_only && request->private_bindings &&
+        request->capture_out &&
+        request->operation_id == bound_receipt_original &&
+        request->funding_id &&
+        body->ordinary_join && body->observed_host && body->active &&
+        body->control != request->funding &&
+        body->control != request->operation &&
+        request->funding != request->operation &&
+        wl_evaluation_control_active_attempt_id(request->funding) ==
+        request->funding_id &&
+        wl_evaluation_control_active_attempt_id(body->control) == body->id);
+    wl_columnar_eval_serial_framed_attempt_t *ctx = NULL;
+    CHECK(!wl_columnar_eval_stack_framed_context(
+            bound_cleanup_session->cleanup_active,
+            bound_cleanup_session, &ctx));
+    if (!bound_proof_stop) {
+        bound_old_frame = ctx->frame;
+        bound_old_native = ctx->native_cleanup;
+        bound_old_observed = ctx->observed_native_cleanup;
+        bound_old_abort = ctx->abort_requested;
+        bound_old_cause = ctx->primary_result;
+    } else {
+        wl_evaluation_control_report_t stopped;
+        CHECK(ctx->frame == bound_old_frame &&
+            ctx->native_cleanup == bound_old_native &&
+            ctx->observed_native_cleanup == bound_old_observed &&
+            ctx->abort_requested == bound_old_abort &&
+            ctx->primary_result == bound_old_cause &&
+            !wl_evaluation_control_report(bound_proof_stop, &stopped) &&
+            stopped.attempt_id == bound_proof_id && stopped.limit == 672 &&
+            stopped.consumed == (bound_cleanup_prepared ? 224u : 320u) &&
+            stopped.result == WL_EVALUATION_CONTROL_CANCELLED &&
+            !stopped.execution_status && !stopped.cleanup_status);
+    }
+    CHECK(body->charged == 528 || body->charged == 560);
+    bound_cleanup_prepared = body->charged == 528;
+    bound_gateway_generation = body->id;
+    bound_cleanup_body = body;
+}
+
+static void
+bound_cleanup_gateway_finish(const wl_session_source_finance_t *body)
+{
+    if (!bound_cleanup_body || body != bound_cleanup_body ||
+        bound_gateway_paid) return;
+    CHECK(body->active && body->id != bound_gateway_generation &&
+        body->limit == 672 &&
+        body->charged == (bound_cleanup_prepared ? 224u : 320u));
+    if (!bound_proof_stop) {
+        bound_proof_stop = body->control; bound_proof_id = body->id;
+        CHECK(!wl_evaluation_control_retain(bound_proof_stop));
+        wl_evaluation_control_request_cancel(body->control);
+        return;
+    }
+    wl_evaluation_control_release(bound_proof_stop);
+    bound_proof_stop = NULL;
+    bound_gateway_paid = true;
+    bound_cleanup_body = NULL;
+}
+
+static wl_evaluation_control_t *bound_cleanup_private;
+static uint64_t bound_cleanup_id, bound_cleanup_work;
+static unsigned bound_cleanup_refusals;
+
+static void
+bound_cleanup_request(const wl_session_source_finance_t *body, bool rebound)
+{
+    if (rebound != (bound_cleanup_refusals == 1) ||
+        bound_cleanup_refusals >= 2 || bound_cleanup_private) return;
+    CHECK(bound_cleanup_session->cleanup_active && body->ordinary_join &&
+        !body->preserved_body && body->observed_host && body->active &&
+        body->limit == 672 && body->charged == (rebound ? 0u : 345u) &&
+        body->control != bound_cleanup_session->base.evaluation_control &&
+        body->id == wl_evaluation_control_active_attempt_id(body->control));
+    bound_cleanup_private = body->control;
+    CHECK(!wl_evaluation_control_retain(bound_cleanup_private));
+    bound_cleanup_id = body->id;
+    bound_cleanup_work = body->charged;
+    if (rebound)
+        CHECK(wl_evaluation_control_charge_attempt(body->control, body->id,
+            UINT64_MAX) == WL_EVALUATION_CONTROL_WORK_LIMIT);
+    else wl_evaluation_control_request_cancel(body->control);
+}
+
+static void
+bound_cleanup_source_refusals(wl_session_t *session)
+{
+    wl_col_session_t *columnar = (wl_col_session_t *)session;
+    wl_columnar_eval_stack_cleanup_frame_t *frame = columnar->cleanup_active;
+    wl_columnar_eval_serial_framed_view_t before, after;
+    wl_columnar_eval_cleanup_receipt_t receipt, mirror;
+    CHECK(frame && !wl_columnar_eval_stack_framed_inspect(frame, columnar,
+        &before) && before.capture_only && before.plan);
+    const wl_plan_relation_t *plan = before.plan;
+    CHECK(plan->op_count == 4 && plan->ops[1].op == WL_PLAN_OP_JOIN &&
+        plan->ops[2].op == WL_PLAN_OP_JOIN &&
+        !wl_columnar_eval_stack_cleanup_receipt_read(columnar,
+        &before.cleanup_receipt_key, &receipt));
+    uint64_t bytes = columnar->cleanup_reserved_bytes;
+    bound_cleanup_session = columnar;
+    wl_columnar_session_test_request_cut = bound_cleanup_request;
+    for (bound_cleanup_refusals = 0; bound_cleanup_refusals < 2;
+        ++bound_cleanup_refusals) {
+        CHECK(wl_session_step(session) == EAGAIN && bound_cleanup_private &&
+            columnar->cleanup_active == frame &&
+            columnar->cleanup_reserved_bytes == bytes &&
+            wl_columnar_session_test_native_error_phase(columnar) ==
+            WL_COLUMNAR_SESSION_NATIVE_ERROR_CHILD &&
+            !wl_columnar_eval_stack_framed_inspect(frame, columnar, &after) &&
+            before.status.phase == after.status.phase &&
+            before.status.execution_result == after.status.execution_result &&
+            before.attempt_id == after.attempt_id &&
+            before.plan == after.plan &&
+            before.private_bindings == after.private_bindings &&
+            before.capture_out == after.capture_out &&
+            !memcmp(&before.cleanup_receipt_key, &after.cleanup_receipt_key,
+            sizeof(before.cleanup_receipt_key)) &&
+            !wl_columnar_eval_stack_cleanup_receipt_read(columnar,
+            &before.cleanup_receipt_key, &mirror) &&
+            !memcmp(&receipt, &mirror, sizeof(receipt)));
+        wl_evaluation_control_report_t report;
+        int cause = bound_cleanup_refusals ? WL_EVALUATION_CONTROL_WORK_LIMIT :
+            WL_EVALUATION_CONTROL_CANCELLED;
+        CHECK(!wl_evaluation_control_report(bound_cleanup_private, &report) &&
+            report.attempt_id == bound_cleanup_id && report.limit == 672 &&
+            report.consumed == bound_cleanup_work && report.result == cause &&
+            (int)report.stop_reason == cause &&
+            !report.execution_status && !report.cleanup_status);
+        wl_evaluation_control_release(bound_cleanup_private);
+        bound_cleanup_private = NULL;
+        bound_check_original(session);
+    }
+    wl_columnar_session_test_request_cut = NULL;
+    bound_cleanup_session = NULL;
+}
+
 static int
 bound_ended_drive(wl_session_t *session)
 {
     wl_col_session_t *columnar = (wl_col_session_t *)session;
     bool first = false, registered = false, frame_freed = false, final = false;
-    bool disposing = false;
+    bool disposing = false, exhausted_before_registration = false;
+    bool first_factory_refused = false;
     for (unsigned turns = 0; turns < 100000; ++turns) {
         if (bound_turned_over) {
             wl_columnar_session_native_error_phase_t phase =
@@ -718,11 +922,33 @@ bound_ended_drive(wl_session_t *session)
                 bound_foreign_refusal(session);
                 bound_metadata_refusal(session, true);
                 bound_metadata_refusal(session, false);
+                if (bound_turnover_mode == 3 && bound_failure_mode == 3 &&
+                    !bound_receipt_probe && !bound_earlier_head) {
+                    bound_exhaust_identities();
+                    exhausted_before_registration = true;
+                }
                 first = true;
             } else if (!registered &&
                 phase == WL_COLUMNAR_SESSION_NATIVE_ERROR_CHILD) {
                 bound_foreign_refusal(session);
                 bound_metadata_refusal(session, false);
+                if (bound_turnover_mode == 4 && !bound_failure_mode &&
+                    !bound_earlier_head && !bound_receipt_probe) {
+                    bound_cleanup_source_refusals(session);
+                    bound_cleanup_session = columnar;
+                    bound_gateway_paid = false;
+                    wl_columnar_eval_serial_test_body_native =
+                        bound_cleanup_gateway;
+                    wl_columnar_eval_serial_test_source_finish =
+                        bound_cleanup_gateway_finish;
+                }
+                if (bound_turnover_mode == 4 && !bound_receipt_probe &&
+                    !bound_earlier_head) {
+                    if (bound_failure_mode == 3) bound_exhaust_identities();
+                    if (bound_failure_mode == 1)
+                        wl_columnar_session_test_ordinary_finance_entry =
+                            bound_before_private_birth;
+                }
                 registered = true;
             }
             if (!frame_freed && phase == WL_COLUMNAR_SESSION_NATIVE_ERROR_CHILD
@@ -760,7 +986,14 @@ bound_ended_drive(wl_session_t *session)
         bound_metadata_limit = 0;
         if (metadata) {
             if (terminal) CHECK(bound_metadata_reports == reports);
-            else if (bound_metadata_factories != factories) {
+            else if (exhausted_before_registration && !first_factory_refused &&
+                bound_metadata_factories == factories + 1 &&
+                bound_metadata_reports == reports) {
+                CHECK(rc == EAGAIN &&
+                    wl_columnar_session_test_native_error_phase(columnar) ==
+                    WL_COLUMNAR_SESSION_NATIVE_ERROR_INERT);
+                first_factory_refused = true;
+            }else if (bound_metadata_factories != factories) {
                 CHECK(bound_metadata_factories == factories + 1
                     && bound_metadata_reports == reports + 1
                     && bound_metadata_consumed == 2304);
@@ -818,6 +1051,23 @@ bound_ended_drive(wl_session_t *session)
                 && session->backend->session_controlled_step_state(session)
                 == WL_CONTROLLED_STEP_IDLE);
             bound_check_original(session);
+            if (wl_columnar_eval_serial_test_body_native ==
+                bound_cleanup_gateway) {
+                CHECK(bound_gateway_paid && !bound_proof_stop);
+                bound_cleanup_session = NULL;
+                wl_columnar_eval_serial_test_body_native = NULL;
+                wl_columnar_eval_serial_test_source_finish = NULL;
+            }
+            CHECK(!exhausted_before_registration || first_factory_refused);
+            if (bound_restore_identity) {
+                wl_evaluation_control_t *probe = NULL;
+                CHECK(bound_reserved_generation > 1 &&
+                    wl_evaluation_control_create(0,
+                    &probe) == EOVERFLOW && !probe &&
+                    !wl_evaluation_control_test_seed_next_identity(
+                        bound_restore_identity));
+                bound_restore_identity = bound_reserved_generation = 0;
+            }
             return rc;
         }
     }

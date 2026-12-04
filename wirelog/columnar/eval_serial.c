@@ -1697,6 +1697,9 @@ wl_columnar_eval_serial_framed_relation_internal(const wl_plan_relation_t *rp,
                         source_rc = wl_session_source_finance_finish(source);
                         if (source_rc) return source_rc;
                         if (wl_session_source_finance_rebegin(source)) abort();
+                        source_rc =
+                            wl_session_source_finance_body_observe(source);
+                        if (source_rc) return source_rc;
                     }
                     int cause = 0;
                     protocol =
@@ -1704,6 +1707,8 @@ wl_columnar_eval_serial_framed_relation_internal(const wl_plan_relation_t *rp,
                             frame, source ? source->control : request->funding,
                             source ? source->id : request->funding_id, source,
                             &cause);
+                    source_rc = wl_session_source_finance_body_observe(source);
+                    if (source_rc) return source_rc;
                     bool observed_native = false;
                     if (protocol) {
                         wl_columnar_session_observed_cleanup_result_t observed =
@@ -1760,14 +1765,17 @@ wl_columnar_eval_serial_framed_relation_internal(const wl_plan_relation_t *rp,
             source_rc = wl_columnar_eval_serial_source_cut(source, 112);
             if (source_rc) return source_rc;
             reply->cleanup_receipt_key = ctx->cleanup_receipt_key;
+            int cause = 0;
+            bool provisional = false, observed_native = false;
             if (request->action ==
                 WL_COLUMNAR_EVAL_SERIAL_FRAMED_NATIVE_CLEANUP){
                 if (source) {
                     source_rc = wl_session_source_finance_finish(source);
                     if (source_rc) return source_rc;
                     if (wl_session_source_finance_rebegin(source)) abort();
+                    source_rc = wl_session_source_finance_body_observe(source);
+                    if (source_rc) return source_rc;
                 }
-                int cause = 0;
                 protocol = ctx->unary_native_cleanup
                     ? wl_columnar_session_unary_cleanup_prove(ctx,
                         source ? source->control : request->funding,
@@ -1777,7 +1785,8 @@ wl_columnar_eval_serial_framed_relation_internal(const wl_plan_relation_t *rp,
                         source ? source->control : request->funding,
                         source ? source->id : request->funding_id, source,
                         &cause);
-                bool provisional = false;
+                source_rc = wl_session_source_finance_body_observe(source);
+                if (source_rc) return source_rc;
                 if (protocol && !ctx->unary_native_cleanup) {
                     wl_columnar_session_observed_cleanup_result_t observed =
                         wl_columnar_session_observed_cleanup_prove(ctx,
@@ -1786,7 +1795,7 @@ wl_columnar_eval_serial_framed_relation_internal(const wl_plan_relation_t *rp,
                     protocol = observed.protocol;
                     cause = observed.cause;
                     provisional = observed.provisional;
-                    if (!protocol) ctx->observed_native_cleanup = true;
+                    observed_native = !protocol;
                 }
                 if (protocol) return protocol;
                 source_rc = wl_columnar_eval_serial_source_cut(source, 96);
@@ -1794,22 +1803,27 @@ wl_columnar_eval_serial_framed_relation_internal(const wl_plan_relation_t *rp,
                 if (!cause || !wl_columnar_eval_serial_framed_key_equal(
                         &request->receipt_key,
                         &ctx->cleanup_receipt_key)) return EINVAL;
+            }
+            bool pending = ctx->phase == WL_COLUMNAR_EVAL_SERIAL_FRAMED_PENDING;
+            if (pending && (!request->previous_valid ||
+                request->previous_kind !=
+                WL_COLUMNAR_EVAL_SERIAL_FRAMED_REPLY_MORE ||
+                request->previous_funding != ctx->pending_funding ||
+                request->previous_funding_id != ctx->pending_funding_id))
+                return EINVAL;
+            reply->kind = WL_COLUMNAR_EVAL_SERIAL_FRAMED_REPLY_MORE;
+            source_rc = wl_columnar_eval_serial_source_body(source);
+            if (source_rc) return source_rc;
+            /* Finishing the private proof precedes every physical cleanup
+             * flag, including when the incoming Original has already ended. */
+            if (cause) {
+                if (observed_native) ctx->observed_native_cleanup = true;
                 ctx->native_cleanup = true;
                 ctx->abort_requested = false;
-                if (!ctx->primary_result && (!provisional
-                    || ctx->phase != WL_COLUMNAR_EVAL_SERIAL_FRAMED_PENDING))
+                if (!ctx->primary_result && (!provisional || !pending))
                     ctx->primary_result = cause;
             }
-            if (ctx->phase == WL_COLUMNAR_EVAL_SERIAL_FRAMED_PENDING) {
-                if (!request->previous_valid
-                    || request->previous_kind !=
-                    WL_COLUMNAR_EVAL_SERIAL_FRAMED_REPLY_MORE
-                    || request->previous_funding != ctx->pending_funding
-                    || request->previous_funding_id != ctx->pending_funding_id)
-                    return EINVAL;
-                reply->kind = WL_COLUMNAR_EVAL_SERIAL_FRAMED_REPLY_MORE;
-                source_rc = wl_columnar_eval_serial_source_body(source);
-                if (source_rc) return source_rc;
+            if (pending) {
                 protocol =
                     wl_columnar_eval_serial_framed_consume_result_internal(ctx,
                         request->previous_protocol, request->funding,
@@ -1831,9 +1845,6 @@ wl_columnar_eval_serial_framed_relation_internal(const wl_plan_relation_t *rp,
                 }
                 return protocol;
             }
-            reply->kind = WL_COLUMNAR_EVAL_SERIAL_FRAMED_REPLY_MORE;
-            source_rc = wl_columnar_eval_serial_source_body(source);
-            if (source_rc) return source_rc;
             if (ctx->native_cleanup &&
                 ctx->phase != WL_COLUMNAR_EVAL_SERIAL_FRAMED_DONE)
                 return wl_columnar_eval_serial_framed_join_cleanup_step(ctx,
