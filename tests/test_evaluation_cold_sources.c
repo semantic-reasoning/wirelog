@@ -220,8 +220,7 @@
  * insert into the right input returns ENOTSUP.
  *
  * Refusals: seal and begin return WL_COLUMNAR_SPILL_UNSUPPORTED under control,
- * and WL_COLUMNAR_SPILL_OK uncontrolled, for a JOIN over a source with an
- * INLINE compound column and a COUNT over one, a cold right input read by a
+ * and WL_COLUMNAR_SPILL_OK uncontrolled, for a cold right input read by a
  * second JOIN, a cold right input read again by a later JOIN, after an
  * equality FILTER over the resident input and with no prefix, a head that is
  * also an EDB, with a projection and with a COUNT, and a constant or an
@@ -333,14 +332,13 @@
  * from an edited plan is refused under control while the uncontrolled STEP
  * returns ENOTSUP; and of the input of the self-JOIN and a cold input of a
  * later JOIN, both are admitted under control in either order, and two copies
- * are scanned. Refused under control only: the self-JOIN over a source with an
- * INLINE compound column, with a JOIN and with a COUNT, and with a constant or
- * an arithmetic head column after a later JOIN of the copy, with no prefix,
- * after a JOIN of it or of a resident input, whose MAP lane, not a plain
- * column, the suffix audit refuses; refused by both sessions: a SUM after it,
- * a constant in the copy's input, a comparison that the planner emits after
- * the JOIN, and an assignment between the atoms, which it emits as a FILTER
- * and a MAP after the JOIN.
+ * are scanned. Refused under control only: the self-JOIN with a constant or an
+ * arithmetic head column after a later JOIN of the copy, with no prefix, after
+ * a JOIN of it or of a resident input, whose MAP lane, not a plain column, the
+ * suffix audit refuses; refused by both sessions: a SUM after it, a constant
+ * in the copy's input, a comparison that the planner emits after the JOIN, and
+ * an assignment between the atoms, which it emits as a FILTER and a MAP after
+ * the JOIN.
  *
  * Both, run with the argument "both": the rule's first input and the right
  * input of its first JOIN may be two different cold inputs, sealed or loaded
@@ -384,7 +382,7 @@
  * no column, as when the first input is loaded next, which is then admitted; a
  * constant or an arithmetic head column after a later JOIN of the copy, with
  * no prefix, the first input sealed first, whose MAP lane, not a plain column,
- * the suffix audit refuses; and an INLINE compound column in either input.
+ * the suffix audit refuses.
  *
  * Turns, run with the arguments "turns" and "turns_last", one per seal order:
  * over two cold inputs whose JOINs read them in turns, stops at every
@@ -474,6 +472,26 @@
  * controlled STEP of that program with the input resident returns ENOTSUP
  * while the uncontrolled one completes.
  *
+ * Inline, run with the arguments "inline", "inline_both" and
+ * "inline_both_last", each also with the suffix "_tail": a cold input with an
+ * INLINE compound column `pair/2`, which the session holds as three physical
+ * lanes with the int64 before it, read by a JOIN as the rule's first input,
+ * alone, before a COUNT or a MIN and after a FILTER on a lane; as a right
+ * input, alone, before a COUNT and on two keys over both lanes; by a
+ * self-JOIN, alone and before a COUNT; and with two cold inputs, the INLINE
+ * one the right input, the first input or both, and with the first input read
+ * again beside it. Each is sealed and loaded, over two cold inputs in either
+ * order and with the first input sealed or loaded, and compared with the
+ * uncontrolled session. A cancellation and a work-limit stop at every cold
+ * scan checkpoint on both routes, at every JOIN checkpoint and, before a
+ * COUNT, at every REDUCE checkpoint return the stop's code with no head row
+ * and every reservation unchanged, and after a reset the STEP gives the
+ * uncontrolled heads. An allocation the JOIN of a cold right copy cannot make,
+ * a cancellation inside a spill read and a read fault in the scan of the first
+ * input and in that of the copy, and the governor denials behave as for an
+ * input with no compound column; the full STEP consumes the same work on both
+ * routes; and an evaluating SNAPSHOT is swept as in the evaluating runs.
+ *
  * Not checked here: more than one worker; a MAP whose lanes, or a REDUCE whose
  * group keys and operand, exceed one quantum of resolution lanes; a work-limit
  * stop requested between public calls, which the control does not accept while
@@ -510,7 +528,10 @@
  * output beside the copy, a park between the two scans, a MAP that the planner
  * emits between JOINs of the copy, an aggregate after a later JOIN and a FLOAT
  * or unsigned key; and, for the programs above, stops inside an evaluating
- * SNAPSHOT of them and a third cold input. */
+ * SNAPSHOT of them and a third cold input; and, for an INLINE compound column,
+ * a nested compound or a STRING lane inside one, which the declarations tried
+ * do not construct, an allocation failure inside the JOIN of a cold first
+ * input, and a cold input whose column names are not positional. */
 #include "../wirelog/columnar/internal.h"
 #include "../wirelog/exec_plan_gen.h"
 #include "../wirelog/session.h"
@@ -1055,6 +1076,8 @@ typedef struct {
                       * two inputs as their right inputs in turns, and the
                       * copies scanned, one at each change of input, number
                       * this many. */
+    bool inl; /* A cold input has an INLINE compound column; only the runs
+               * whose arguments begin with "inline" take the case. */
 } qcase_t;
 
 /* A self case or a both case: the rule's first input is cold, and the
@@ -1281,6 +1304,12 @@ wide_program(int filters)
         "out(y,x) :- c(x,y), x > 1.\n"
 
 #define THREE ".decl c(x:int64,y:int64,z:int64)\n.decl out(z:int64,x:int64)\n"
+
+#define INLINE_JOIN ".decl c(i:int64,p:pair/2 inline)\n" \
+        ".decl r(x:int64,z:int64)\n.decl out(i:int64,z:int64)\n"
+#define RIGHT_INLINE ".decl a(x:int64,y:int64)\n" \
+        ".decl c(y:int64,p:pair/2 inline)\n"
+#define SELF_INLINE ".decl c(i:int64,p:pair/2 inline)\n"
 
 static qcase_t qcases[] = {
     {"projection", PROJECTION, "c", 2, 20, "VFMC", 0, "out", NULL},
@@ -1975,6 +2004,78 @@ static qcase_t qcases[] = {
      "out(x,w) :- a(x,y), c(y,z), a(z,u), c(u,w).\n", "c", 2, 8, "VJJJC",
      0, "out", NULL, "a", 2, 13, 0, true, .twice = true, .both = true,
      .copies = 3},
+    /* A cold input with an INLINE compound column `pair/2`, three physical
+     * lanes with the int64 before it, read by a JOIN: as the rule's first
+     * input, with a FILTER on a lane before the JOIN, as a right input, on
+     * two keys over both lanes, by a self-JOIN, and with two cold inputs,
+     * either or both of them INLINE, one read again beside the other. */
+    {"inline_join", INLINE_JOIN "out(i,z) :- c(i,pair(x,y)), r(x,z).\n",
+     "c", 3, 20, "VJC", 0, "out", NULL, "r", 2, 20, .inl = true},
+    {"inline_join_few", INLINE_JOIN "out(i,z) :- c(i,pair(x,y)), r(x,z).\n",
+     "c", 3, 6, "VJC", 0, "out", NULL, "r", 2, 13, .inl = true},
+    {"inline_join_count", INLINE_JOIN
+     "out(i,count(z)) :- c(i,pair(x,y)), r(x,z).\n", "c", 3, 20, "VJRC", 0,
+     "out", NULL, "r", 2, 20, .inl = true},
+    {"inline_join_count_few", INLINE_JOIN
+     "out(i,count(z)) :- c(i,pair(x,y)), r(x,z).\n", "c", 3, 6, "VJRC", 0,
+     "out", NULL, "r", 2, 13, .inl = true},
+    {"inline_join_min", INLINE_JOIN
+     "out(i,min(z)) :- c(i,pair(x,y)), r(x,z).\n", "c", 3, 20, "VJRC", 0,
+     "out", NULL, "r", 2, 20, .inl = true},
+    {"inline_filter_join", INLINE_JOIN
+     "out(i,z) :- c(i,pair(1,y)), r(y,z).\n", "c", 3, 30, "VFJC", 0, "out",
+     NULL, "r", 2, 20, .inl = true},
+    {"inline_filter_join_few", INLINE_JOIN
+     "out(i,z) :- c(i,pair(1,y)), r(y,z).\n", "c", 3, 10, "VFJC", 0, "out",
+     NULL, "r", 2, 13, .inl = true},
+    {"right_inline", RIGHT_INLINE ".decl out(x:int64,u:int64)\n"
+     "out(x,u) :- a(x,y), c(y,pair(u,v)).\n", "c", 3, 20, "VJC", 0, "out",
+     NULL, "a", 2, 20, 0, true, .inl = true},
+    {"right_inline_few", RIGHT_INLINE ".decl out(x:int64,u:int64)\n"
+     "out(x,u) :- a(x,y), c(y,pair(u,v)).\n", "c", 3, 6, "VJC", 0, "out",
+     NULL, "a", 2, 13, 0, true, .inl = true},
+    {"right_inline_count", RIGHT_INLINE ".decl out(x:int64,n:int64)\n"
+     "out(x,count(u)) :- a(x,y), c(y,pair(u,v)).\n", "c", 3, 20, "VJRC", 0,
+     "out", NULL, "a", 2, 20, 0, true, .inl = true},
+    {"right_inline_composite", ".decl a(x:int64,u:int64,v:int64)\n"
+     ".decl c(y:int64,p:pair/2 inline)\n.decl out(x:int64,y:int64)\n"
+     "out(x,y) :- a(x,u,v), c(y,pair(u,v)).\n", "c", 3, 20, "VJC", 0, "out",
+     NULL, "a", 3, 20, 0, true, .inl = true},
+    {"self_inline", SELF_INLINE ".decl out(i:int64,j:int64)\n"
+     "out(i,j) :- c(i,pair(x,y)), c(x,pair(j,k)).\n", "c", 3, 20, "VJC", 0,
+     "out", NULL, NULL, 0, 0, 0, false, .self = 1, .inl = true},
+    {"self_inline_few", SELF_INLINE ".decl out(i:int64,j:int64)\n"
+     "out(i,j) :- c(i,pair(x,y)), c(x,pair(j,k)).\n", "c", 3, 8, "VJC", 0,
+     "out", NULL, NULL, 0, 0, 0, false, .self = 1, .inl = true},
+    {"self_inline_count", SELF_INLINE ".decl out(i:int64,n:int64)\n"
+     "out(i,count(j)) :- c(i,pair(x,y)), c(x,pair(j,k)).\n", "c", 3, 20,
+     "VJRC", 0, "out", NULL, NULL, 0, 0, 0, false, .self = 1, .inl = true},
+    {"both_inline_right", RIGHT_INLINE ".decl out(x:int64,j:int64)\n"
+     "out(x,j) :- a(x,y), c(y,pair(j,k)).\n", "c", 3, 20, "VJC", 0, "out",
+     NULL, "a", 2, 20, 0, true, .both = true, .inl = true},
+    {"both_inline_right_few", RIGHT_INLINE ".decl out(x:int64,j:int64)\n"
+     "out(x,j) :- a(x,y), c(y,pair(j,k)).\n", "c", 3, 6, "VJC", 0, "out",
+     NULL, "a", 2, 8, 0, true, .both = true, .inl = true},
+    {"both_inline_left", ".decl a(i:int64,p:pair/2 inline)\n"
+     ".decl c(x:int64,z:int64)\n.decl out(i:int64,z:int64)\n"
+     "out(i,z) :- a(i,pair(x,y)), c(x,z).\n", "c", 2, 20, "VJC", 0, "out",
+     NULL, "a", 3, 20, 0, true, .both = true, .inl = true},
+    {"both_inline_both", ".decl a(i:int64,p:pair/2 inline)\n"
+     ".decl c(x:int64,q:pair/2 inline)\n.decl out(i:int64,u:int64)\n"
+     "out(i,u) :- a(i,pair(x,y)), c(x,pair(u,v)).\n", "c", 3, 20, "VJC", 0,
+     "out", NULL, "a", 3, 20, 0, true, .both = true, .inl = true},
+    {"both_inline_both_few", ".decl a(i:int64,p:pair/2 inline)\n"
+     ".decl c(x:int64,q:pair/2 inline)\n.decl out(i:int64,u:int64)\n"
+     "out(i,u) :- a(i,pair(x,y)), c(x,pair(u,v)).\n", "c", 3, 6, "VJC", 0,
+     "out", NULL, "a", 3, 8, 0, true, .both = true, .inl = true},
+    {"rebind_inline", RIGHT_INLINE ".decl out(x:int64,u:int64)\n"
+     "out(x,u) :- a(x,y), c(y,pair(z,w)), a(z,u).\n", "c", 3, 20, "VJJC", 0,
+     "out", NULL, "a", 2, 20, 0, true, .both = true, .copies = 2,
+     .inl = true},
+    {"rebind_inline_few", RIGHT_INLINE ".decl out(x:int64,u:int64)\n"
+     "out(x,u) :- a(x,y), c(y,pair(z,w)), a(z,u).\n", "c", 3, 8, "VJJC", 0,
+     "out", NULL, "a", 2, 13, 0, true, .both = true, .copies = 2,
+     .inl = true},
 };
 
 #define NQCASES (sizeof(qcases) / sizeof(qcases[0]))
@@ -3733,23 +3834,10 @@ static const refusal_t refusals[] = {
     {"right_after_filter", ".decl a(x:int64,y:int64)\n"
      ".decl c(y:int64,z:int64)\n.decl out(x:int64,z:int64)\n"
      "out(x,z) :- a(x,y), y = 3, c(y,z).\n", "c", 2, true},
-    {"right_inline", ".decl a(x:int64,y:int64)\n"
-     ".decl c(y:int64,p:pair/2 inline)\n.decl out(x:int64,u:int64)\n"
-     "out(x,u) :- a(x,y), c(y,pair(u,v)).\n", "c", 3},
-    {"right_inline_count", ".decl a(x:int64,y:int64)\n"
-     ".decl c(y:int64,p:pair/2 inline)\n.decl out(x:int64,n:int64)\n"
-     "out(x,count(u)) :- a(x,y), c(y,pair(u,v)).\n", "c", 3},
-    /* A self-JOIN of the cold input, refused under control only: over a
-     * source with an INLINE compound column, with a JOIN and with a COUNT,
-     * and with a constant or arithmetic head column after a later JOIN of
-     * the copy, with no prefix, whose MAP lane, not a plain column, the
-     * suffix audit refuses. */
-    {"self_inline", ".decl c(i:int64,p:pair/2 inline)\n"
-     ".decl out(i:int64,j:int64)\n"
-     "out(i,j) :- c(i,pair(x,y)), c(x,pair(j,k)).\n", "c", 3},
-    {"self_inline_count", ".decl c(i:int64,p:pair/2 inline)\n"
-     ".decl out(i:int64,n:int64)\n"
-     "out(i,count(j)) :- c(i,pair(x,y)), c(x,pair(j,k)).\n", "c", 3},
+    /* A self-JOIN of the cold input, refused under control only: with a
+     * constant or arithmetic head column after a later JOIN of the copy,
+     * with no prefix, whose MAP lane, not a plain column, the suffix audit
+     * refuses. */
     {"self_const_head_twice", ".decl c(x:int64,y:int64)\n"
      ".decl out(x:int64,k:int64)\n"
      "out(x,5) :- c(x,y), c(y,z), c(z,u).\n", "c", 2, false, "VJJMC",
@@ -3873,12 +3961,6 @@ static const refusal_t refusals[] = {
     {"join_sum", ".decl c(x:int64,y:int64)\n.decl r(y:int64,z:int64)\n"
      ".decl out(x:int64,n:int64)\nout(x,sum(z)) :- c(x,y), r(y,z).\n",
      "c", 2, true},
-    {"inline_join_count", ".decl c(i:int64,p:pair/2 inline)\n"
-     ".decl r(x:int64,z:int64)\n.decl out(i:int64,n:int64)\n"
-     "out(i,count(z)) :- c(i,pair(x,y)), r(x,z).\n", "c", 3},
-    {"inline_join", ".decl c(i:int64,p:pair/2 inline)\n"
-     ".decl r(x:int64,z:int64)\n.decl out(i:int64,z:int64)\n"
-     "out(i,z) :- c(i,pair(x,y)), r(x,z).\n", "c", 3},
     {"head_is_edb_count", ".decl c(x:int64,y:int64)\n"
      ".decl d(x:int64,n:int64)\nd(9,9).\nd(x,count(y)) :- c(x,y).\n", "c",
      2},
@@ -3887,22 +3969,13 @@ static const refusal_t refusals[] = {
     /* Two cold inputs, refused under control only, the input named here
      * sealed second: a constant or an arithmetic head column after a later
      * JOIN of the second, with no prefix, whose MAP lane, not a plain
-     * column, the suffix audit refuses; and an INLINE compound column in
-     * either input. */
+     * column, the suffix audit refuses. */
     {"both_const_head_twice", BOTH2 ".decl out(x:int64,k:int64)\n"
      "out(x,5) :- a(x,y), c(y,z), c(z,u).\n", "c", 2, false, "VJJMC",
      1, "a", 2},
     {"both_arith_head_twice", BOTH2 ".decl out(x:int64,k:int64)\n"
      "out(x,u+1) :- a(x,y), c(y,z), c(z,u).\n", "c", 2, false,
      "VJJMC", 1, "a", 2},
-    {"both_inline_right", ".decl a(x:int64,y:int64)\n"
-     ".decl c(y:int64,p:pair/2 inline)\n.decl out(x:int64,j:int64)\n"
-     "out(x,j) :- a(x,y), c(y,pair(j,k)).\n", "c", 3, false, NULL, 0,
-     "a", 2},
-    {"both_inline_left", ".decl a(i:int64,p:pair/2 inline)\n"
-     ".decl c(x:int64,z:int64)\n.decl out(i:int64,z:int64)\n"
-     "out(i,z) :- a(i,pair(x,y)), c(x,z).\n", "a", 3, false, NULL, 0,
-     "c", 2},
 };
 
 #define NREFUSALS (sizeof(refusals) / sizeof(refusals[0]))
@@ -4190,8 +4263,8 @@ static void
 right_cases(void)
 {
     for (size_t i = 0; i < NQCASES; i++) {
-        if (!qcases[i].cold_right || qcases[i].twice || qcases[i].both)
-            continue;
+        if (!qcases[i].cold_right || qcases[i].twice || qcases[i].both ||
+            qcases[i].inl) continue;
         run_qcase(&qcases[i], VIA_SEAL);
         run_qcase(&qcases[i], VIA_LOAD);
     }
@@ -4335,7 +4408,7 @@ static void
 twice_cases(void)
 {
     for (size_t i = 0; i < NQCASES; i++) {
-        if (!qcases[i].twice || qcases[i].both) continue;
+        if (!qcases[i].twice || qcases[i].both || qcases[i].inl) continue;
         run_qcase(&qcases[i], VIA_SEAL);
         run_qcase(&qcases[i], VIA_LOAD);
     }
@@ -4392,7 +4465,7 @@ static void
 self_cases(void)
 {
     for (size_t i = 0; i < NQCASES; i++) {
-        if (!qcases[i].self) continue;
+        if (!qcases[i].self || qcases[i].inl) continue;
         run_qcase(&qcases[i], VIA_SEAL);
         run_qcase(&qcases[i], VIA_LOAD);
     }
@@ -4490,7 +4563,7 @@ static void
 both_cases(void)
 {
     for (size_t i = 0; i < NQCASES; i++)
-        if (qcases[i].both) run_both(&qcases[i]);
+        if (qcases[i].both && !qcases[i].inl) run_both(&qcases[i]);
     /* Over the skewed rows of a, the second key rejects rows that the
      * first alone pairs: with c resident, two keys give fewer rows than
      * the first key alone. */
@@ -5497,6 +5570,155 @@ general_step_cases(void)
     wl_columnar_session_test_observed_transaction_checkpoint = NULL;
 }
 
+/* ---- INLINE compound inputs ---------------------------------------------- */
+
+/* A cold input with an INLINE compound column read by a JOIN (#2301), run with
+ * the arguments "inline", "inline_both" and "inline_both_last", each split in
+ * two by a second run with the suffix "_tail" so that each run takes about
+ * half the time of the whole. The "inline" runs take the cases over one cold
+ * input; the others take those over two, with the first input sealed or loaded
+ * first in the "inline_both" runs and last in the "inline_both_last" runs. The
+ * first part compares the cases with the uncontrolled session, over two inputs
+ * only in "inline_both", which takes both orders; stops at every checkpoint of
+ * the scans with each mode on both routes, at every JOIN checkpoint and every
+ * REDUCE checkpoint after the JOIN; cancels and faults spill reads in the scan
+ * of the first input and in that of the copy; and runs the denials, over two
+ * cold inputs all but the last case's denial with its inputs loaded. The tail
+ * runs that denial, the work of the full STEP on both routes and the
+ * evaluating SNAPSHOT's sweep. */
+static void
+inline_exact(const char *name, bool both, int order)
+{
+    if (both) both_order(!order, VIA_SEAL);
+    uint64_t sealed = exact_case(find_qcase(name), VIA_SEAL);
+    if (both) both_order(!order, order ? VIA_SEAL : VIA_LOAD);
+    uint64_t loaded = exact_case(find_qcase(name), VIA_LOAD);
+    if (sealed != loaded)
+        fprintf(stderr, "exact %s: sealed %llu loaded %llu\n", name,
+            (unsigned long long)sealed, (unsigned long long)loaded);
+    CHECK(sealed == loaded);
+}
+
+static void
+inline_cases(const char *run)
+{
+    size_t len = strlen(run);
+    bool tail = len >= 5 && !strcmp(run + len - 5, "_tail");
+    bool last = !strncmp(run, "_both_last", 10);
+    bool two = !strncmp(run, "_both", 5);
+    CHECK(len == (size_t)(tail ? 5 : 0) + (two ? 5 : 0) + (last ? 5 : 0));
+    for (size_t i = 0; i < NQCASES && !tail; i++) {
+        if (!qcases[i].inl || qcases[i].both != two) continue;
+        if (two) {
+            if (!last) run_both(&qcases[i]);
+            continue;
+        }
+        run_qcase(&qcases[i], VIA_SEAL);
+        run_qcase(&qcases[i], VIA_LOAD);
+    }
+    wl_columnar_session_test_observed_transaction_checkpoint = tx_checkpoint;
+    if (!two && !tail) {
+        static const char *const few[] = {
+            "inline_join_few", "inline_filter_join_few", "right_inline_few",
+            "self_inline_few"
+        };
+        for (size_t i = 0; i < sizeof(few) / sizeof(few[0]); i++) {
+            for (int mode = 1; mode <= 2; mode++) {
+                stop_case(find_qcase(few[i]), VIA_SEAL, mode, 0);
+                stop_case(find_qcase(few[i]), VIA_LOAD, mode, 0);
+            }
+            stop_case(find_qcase(few[i]), VIA_SEAL, 2, 2);
+            stop_case(find_qcase(few[i]), VIA_LOAD, 1, 2);
+        }
+        stop_case(find_qcase("inline_join_count_few"), VIA_SEAL, 1, 1);
+        stop_case(find_qcase("inline_join_count_few"), VIA_LOAD, 2, 1);
+        join_fault_case(find_qcase("right_inline"));
+        join_fault_case(find_qcase("self_inline"));
+        read_cancel_case(find_qcase("inline_join"));
+        read_fault_case(find_qcase("inline_join"));
+        read_cancel_case(find_qcase("self_inline"));
+        read_fault_case(find_qcase("self_inline"));
+        read_cancel_case(find_qcase("right_inline"));
+        read_fault_case(find_qcase("right_inline"));
+        read_cancel_right_case(find_qcase("self_inline"));
+        read_fault_right_case(find_qcase("self_inline"));
+        static const char *const denied[] = {
+            "inline_join", "inline_filter_join", "right_inline",
+            "self_inline", "inline_join_count"
+        };
+        for (size_t i = 0; i < sizeof(denied) / sizeof(denied[0]); i++) {
+            denial_case(find_qcase(denied[i]), VIA_SEAL);
+            denial_case(find_qcase(denied[i]), VIA_LOAD);
+        }
+    }
+    if (!two && tail) {
+        static const char *const exact[] = {
+            "inline_join", "inline_join_count", "right_inline", "self_inline"
+        };
+        for (size_t i = 0; i < sizeof(exact) / sizeof(exact[0]); i++)
+            inline_exact(exact[i], false, 0);
+        static const char *const ev[] = {
+            "inline_join_few", "right_inline_few", "self_inline_few"
+        };
+        for (size_t i = 0; i < sizeof(ev) / sizeof(ev[0]); i++) {
+            evaluating_case(find_qcase(ev[i]), VIA_SEAL, 1, true);
+            evaluating_case(find_qcase(ev[i]), VIA_LOAD, 7, false);
+        }
+    }
+    for (int order = last; two && order < 1 + last; order++) {
+        static const char *const reads[] = {
+            "both_inline_right", "both_inline_left", "both_inline_both",
+            "rebind_inline"
+        };
+        static const char *const few[] = {
+            "both_inline_right_few", "rebind_inline_few"
+        };
+        for (size_t i = 0; !tail && i < sizeof(few) / sizeof(few[0]); i++) {
+            both_order(!order, VIA_SEAL);
+            for (int mode = 1; mode <= 2; mode++) {
+                stop_case(find_qcase(few[i]), VIA_SEAL, mode, 0);
+                stop_case(find_qcase(few[i]), VIA_LOAD, mode, 0);
+            }
+            stop_case(find_qcase(few[i]), VIA_SEAL, 2, 2);
+            both_order(!order, VIA_LOAD);
+            stop_case(find_qcase(few[i]), VIA_LOAD, 1, 2);
+        }
+        if (!tail) {
+            both_order(!order, VIA_SEAL);
+            join_fault_case(find_qcase("both_inline_right"));
+            join_fault_case(find_qcase("rebind_inline"));
+            both_order(!order, VIA_LOAD);
+            for (size_t i = 0; i < sizeof(reads) / sizeof(reads[0]); i++) {
+                read_cancel_case(find_qcase(reads[i]));
+                read_fault_case(find_qcase(reads[i]));
+                read_cancel_right_case(find_qcase(reads[i]));
+                read_fault_right_case(find_qcase(reads[i]));
+            }
+        }
+        /* The first part runs every denial but the loaded one of the last
+         * case, which the tail runs. */
+        both_order(!order, VIA_SEAL);
+        for (size_t i = 0; i < sizeof(reads) / sizeof(reads[0]); i++) {
+            bool late = i + 1 == sizeof(reads) / sizeof(reads[0]);
+            if (!tail) denial_case(find_qcase(reads[i]), VIA_SEAL);
+            both_order(!order, VIA_LOAD);
+            if (tail == late) denial_case(find_qcase(reads[i]), VIA_LOAD);
+            both_order(!order, VIA_SEAL);
+        }
+        if (!tail) continue;
+        inline_exact("both_inline_both", true, order);
+        inline_exact("rebind_inline", true, order);
+        both_order(!order, VIA_SEAL);
+        evaluating_case(find_qcase("both_inline_both_few"), VIA_SEAL, 1,
+            true);
+        evaluating_case(find_qcase("rebind_inline_few"), VIA_SEAL, 1, true);
+        both_order(!order, VIA_LOAD);
+        evaluating_case(find_qcase("rebind_inline_few"), VIA_LOAD, 7, false);
+    }
+    both_order(true, VIA_SEAL);
+    wl_columnar_session_test_observed_transaction_checkpoint = NULL;
+}
+
 int
 main(int argc, char **argv)
 {
@@ -5551,6 +5773,12 @@ main(int argc, char **argv)
         printf("evaluation_cold_sources %s: ok\n", argv[1]);
         return 0;
     }
+    if (argc > 1 && !strncmp(argv[1], "inline", 6)) {
+        inline_cases(argv[1] + 6);
+        wl_columnar_join_test_attempt_checkpoint = NULL;
+        printf("evaluation_cold_sources %s: ok\n", argv[1]);
+        return 0;
+    }
     if (argc > 1 && !strcmp(argv[1], "general_step")) {
         general_step_cases();
         wl_columnar_join_test_attempt_checkpoint = NULL;
@@ -5576,7 +5804,8 @@ main(int argc, char **argv)
         return 0;
     }
     for (size_t i = 0; i < NQCASES; i++) {
-        if (qcases[i].cold_right || qcases[i].self) continue;
+        if (qcases[i].cold_right || qcases[i].self || qcases[i].inl)
+            continue;
         run_qcase(&qcases[i], VIA_SEAL);
         run_qcase(&qcases[i], VIA_LOAD);
     }
