@@ -3080,24 +3080,32 @@ wl_columnar_eval_stack_cleanup_receipt_find_frame_attempt(
 
 /* Fixed lookup is valid only after the real birth scan and owning bind.
  * Index is a location, never permission; every actual key field still matches. */
-int
-wl_columnar_eval_stack_cleanup_receipt_index_key_for_frame(
+static int
+wl_columnar_eval_stack_receipt_index_key(
     wl_columnar_eval_stack_cleanup_frame_t *frame, uint32_t index,
-    wl_columnar_eval_cleanup_receipt_key_t *out)
+    wl_columnar_eval_cleanup_receipt_key_t *out,
+    wl_session_source_finance_t *source)
 {
     if (!frame || !frame->identity || !frame->session || !out
         || index >= WL_COLUMNAR_EVAL_STACK_CLEANUP_MAX_FRAMES
-        || !frame->cleanup_receipt_id || !frame->cleanup_receipt_plan_epoch
-        || wl_columnar_eval_stack_prepared_pending(frame) ||
+        || !frame->cleanup_receipt_id ||
+        !frame->cleanup_receipt_plan_epoch) return EINVAL;
+    if (source) wl_session_source_join_return_observe(&frame->session->base,
+            source);
+    if (wl_columnar_eval_stack_prepared_pending(frame) ||
         frame->stream_dispatch) return EINVAL;
+    if (source) wl_session_source_join_return_observe(&frame->session->base,
+            source);
     const wl_columnar_eval_cleanup_receipt_t *receipt =
         &frame->session->cleanup_receipts[index];
     if (receipt->state == WL_COLUMNAR_EVAL_CLEANUP_RECEIPT_FREE
         || receipt->key.receipt_id != frame->cleanup_receipt_id
         || receipt->key.plan_epoch != frame->cleanup_receipt_plan_epoch
         || receipt->key.session_generation !=
-        frame->session->cleanup_receipt_session_generation
-        || frame->framed.identity != &frame->framed
+        frame->session->cleanup_receipt_session_generation) return EINVAL;
+    if (source) wl_session_source_join_return_observe(&frame->session->base,
+            source);
+    if (frame->framed.identity != &frame->framed
         || frame->framed.frame != frame ||
         frame->framed.session != frame->session
         || receipt->key.operation_attempt_id != frame->framed.attempt_id
@@ -3105,6 +3113,27 @@ wl_columnar_eval_stack_cleanup_receipt_index_key_for_frame(
         return EINVAL;
     *out = receipt->key;
     return 0;
+}
+
+int
+wl_columnar_eval_stack_cleanup_receipt_index_key_for_frame(
+    wl_columnar_eval_stack_cleanup_frame_t *frame, uint32_t index,
+    wl_columnar_eval_cleanup_receipt_key_t *out)
+{
+    return wl_columnar_eval_stack_receipt_index_key(frame, index, out, NULL);
+}
+
+/* The receipted frame's allocator saved this real slot before publication.
+ * Validate the present header and slot even when no lookup index was bound. */
+int
+wl_columnar_eval_stack_cleanup_receipt_frame_birth_key(
+    wl_columnar_eval_stack_cleanup_frame_t *frame,
+    wl_columnar_eval_cleanup_receipt_key_t *out,
+    wl_session_source_finance_t *source)
+{
+    if (!frame || !frame->cleanup_receipt_index_key.receipt_id) return ENOENT;
+    return wl_columnar_eval_stack_receipt_index_key(frame,
+               frame->cleanup_receipt_index, out, source);
 }
 
 int
@@ -3528,8 +3557,13 @@ wl_columnar_eval_stack_body_receipt_find(wl_col_session_t *session,
     if (key->session_generation != session->cleanup_receipt_session_generation)
         return 0;
     uint32_t index = 0;
-    int indexed = wl_columnar_session_native_cleanup_receipt_index(session, key,
+    int indexed = source->ordinary_join
+        ? wl_columnar_session_native_cleanup_receipt_index_observed(session,
+            key, &index, source)
+        : wl_columnar_session_native_cleanup_receipt_index(session, key,
             &index);
+    if (indexed == WL_EVALUATION_CONTROL_CANCELLED ||
+        indexed == WL_EVALUATION_CONTROL_WORK_LIMIT) return indexed;
     rc = wl_evaluation_control_observe_attempt(source->control, source->id);
     if (rc) return rc;
     if (!indexed) {

@@ -269,7 +269,8 @@ typedef struct {
     wl_evaluation_control_t *control;
     uint64_t id, limit, charged;
     bool attached, active, preserved_body, recovery_body;
-    bool observed_host, ordinary_join, ordinary_stop;
+    bool observed_host, ordinary_join, ordinary_stop, ordinary_finish_busy;
+    bool ordinary_native_refused;
 } wl_session_source_finance_t;
 int wl_session_source_k3_recovery_store(wl_session_t *,
     wl_session_source_finance_t *, int);
@@ -516,6 +517,8 @@ int wl_session_source_finance_dispose(wl_session_source_finance_t *);
 int wl_session_source_join_return_refusal(wl_session_t *,
     wl_session_source_finance_t *,
     int refusal);
+void wl_session_source_join_return_observe(wl_session_t *,
+    wl_session_source_finance_t *);
 int wl_session_source_join_return_work(wl_session_t *,
     const wl_session_source_finance_t *, uint64_t work);
 void wl_session_source_join_return_end(wl_session_t *,

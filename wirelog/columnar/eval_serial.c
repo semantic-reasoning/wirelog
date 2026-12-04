@@ -160,8 +160,12 @@ wl_columnar_eval_serial_framed_attempt_begin_internal(
         (capture_out && *capture_out)) return EINVAL;
     if (wl_columnar_eval_stack_frame_mutation_blocked(frame)) return EBUSY;
     bool ordinary_capture = capture_only && private_bindings->dynamic_entries;
-    if (ordinary_capture && !wl_columnar_session_observed_bindings_authorized(
-            session, private_bindings)) return EINVAL;
+    int rc = 0;
+    if (ordinary_capture) {
+        rc = wl_columnar_session_observed_bindings_financed(session,
+                private_bindings, funding, funding_id);
+        if (rc) return rc == ENOTSUP ? EINVAL : rc;
+    }
     if (capture_only && !ordinary_capture
         ? !wl_columnar_eval_plan_numeric_recursive_path_supported(plan)
         : plan->ops[plan->op_count-1].op != WL_PLAN_OP_CONSOLIDATE)
@@ -170,7 +174,7 @@ wl_columnar_eval_serial_framed_attempt_begin_internal(
     uint32_t child_end = capture_only && !ordinary_capture
         ? plan->op_count - 1 : plan->op_count;
     wl_columnar_eval_serial_framed_attempt_t *ctx = NULL;
-    int rc = wl_columnar_eval_stack_framed_context(frame, session, &ctx);
+    rc = wl_columnar_eval_stack_framed_context(frame, session, &ctx);
     if (rc) return rc;
     uint32_t receipt_index = 0;
     bool indexed = ordinary_capture && !controlled_materialized_batch_fallback;
@@ -183,11 +187,13 @@ wl_columnar_eval_serial_framed_attempt_begin_internal(
     if (ctx->cleanup_receipt_key.operation_attempt_id != id
         || ctx->cleanup_receipt_key.operation_id != operation_identity)
         return EINVAL;
-    if (controlled_materialized_batch_fallback
-        && (!session->join_batch_bytes
-        || !wl_columnar_session_controlled_batch_authorized(session, control,
-        id, operation_identity, plan, private_bindings)
-        )) return ENOTSUP;
+    if (controlled_materialized_batch_fallback) {
+        if (!session->join_batch_bytes) return ENOTSUP;
+        rc = wl_columnar_session_controlled_batch_authorize(session, control,
+                id, operation_identity, plan, private_bindings, funding,
+                funding_id);
+        if (rc) return rc;
+    }
     rc = wl_columnar_eval_stack_framed_fresh(frame, ctx);
     if (rc) return rc;
     rc = wl_columnar_eval_serial_framed_fund(funding, funding_id, control);
@@ -1499,6 +1505,11 @@ wl_columnar_eval_serial_source_cut(wl_session_source_finance_t *source,
 
 /* The captured Source and the Native grant have separate limits and
  * cancellation bits. Never hold either control's lock while sampling the other. */
+#ifdef WL_SESSION_TEST_HOOKS
+void (*wl_columnar_eval_serial_test_body_native)(
+    const wl_columnar_eval_serial_framed_host_request_t *,
+    const wl_session_source_finance_t *);
+#endif
 static int
 wl_columnar_eval_serial_body_fund(
     const wl_columnar_eval_serial_framed_host_request_t *request,
@@ -1515,9 +1526,15 @@ wl_columnar_eval_serial_body_fund(
         wl_evaluation_control_active_attempt_id(funding) != id) return EINVAL;
     observed = wl_session_source_finance_body_observe(source);
     if (observed) return observed;
+#ifdef WL_SESSION_TEST_HOOKS
+    if (source->ordinary_join && wl_columnar_eval_serial_test_body_native)
+        wl_columnar_eval_serial_test_body_native(request, source);
+#endif
     int charged = wl_evaluation_control_charge_attempt(funding, id,
             WL_COLUMNAR_EVAL_SERIAL_FRAMED_HOST_WORK);
     observed = wl_session_source_finance_body_observe(source);
+    if (charged &&
+        source->ordinary_join) source->ordinary_native_refused = true;
     return charged ? charged : observed;
 }
 
@@ -1930,12 +1947,16 @@ wl_columnar_eval_serial_framed_relation_internal(const wl_plan_relation_t *rp,
             ? !wl_columnar_eval_plan_numeric_recursive_path_supported(rp)
             : rp->ops[rp->op_count - 1].op != WL_PLAN_OP_CONSOLIDATE)
             return ENOTSUP;
-        if (request->controlled_materialized_batch_fallback
-            && (!sess->join_batch_bytes
-            || !wl_columnar_session_controlled_batch_authorized(sess,
-            request->operation, request->operation_id,
-            request->operation_identity, rp, request->private_bindings)
-            )) return ENOTSUP;
+        if (request->controlled_materialized_batch_fallback) {
+            if (!sess->join_batch_bytes) return ENOTSUP;
+            const wl_session_source_finance_t *body =
+                source && source->ordinary_join ? source : NULL;
+            source_rc = wl_columnar_session_controlled_batch_authorize(sess,
+                    request->operation, request->operation_id,
+                    request->operation_identity, rp, request->private_bindings,
+                    body ? body->control : NULL, body ? body->id : 0);
+            if (source_rc) return source_rc;
+        }
         source_rc = wl_session_source_finance_body_observe(source);
         if (source_rc) return source_rc;
         source_rc = wl_columnar_eval_serial_source_body(source);
