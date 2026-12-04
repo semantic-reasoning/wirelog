@@ -301,3 +301,87 @@ and compare exact rows and callback multiplicity through retry, removal,
 a quiet repeat and destruction. They include mixed prior WORK and Original
 rollover, on cold STEP, warm STEP, observed STEP and evaluating SNAPSHOT.
 The one- and two-JOIN recursive fixtures exercise the same returned tuples.
+
+The outgoing positive first ADVANCE and live STATUS also retain their own
+224 generation through the saved Original check and custody stores.
+The physical frame proof samples the private slot immediately before and
+after authenticating the current stack header, framed identity, pin, phase
+and actor. It compares the plan, session, Original, operation and binding
+identities, then copies the five-field receipt key. A separate private sample
+precedes checking or installing that key on the saved issuer. These portions
+fit the captured predicate row above. The longest frame-authentication
+portion allows 12 for the preceding return, 15 for its call and current
+frame selection, 37 for the active-frame header, 56 for framed owner, pin
+and actor, 20 through the result and next sample call, and 75/75/83/83
+through the actual private RMW, giving 215/215/223/223. The public fixtures
+verify the same 224-consumed controller and id before and after recording the
+stop, compare its frozen report and the frame's original physical key, and
+then drive the existing Native recovery to completion.
+
+## Incoming physical refusal and the live Native constructor caller
+
+The same mandatory packet authenticates an incoming empty head, live frame
+or unconsumed receipt group before it stamps the matching Original and
+records its actual disposition. A refused lexical constructor still has no
+physical Native. A refused Native constructor still has its enclosing
+lexical Source. The latter stays attached and active until its original
+caller returns. A control refusal, an allocation errno and a previously
+ended Original retain their existing precedence and cleanup states.
+
+For a Native constructor failure, the callback receives the checked
+mandatory slot/id and a separate lexical control/record/id. Each paired
+observation checks both owners and active ids and performs a cancellation
+RMW on each distinct allocation. A negative gets its authoritative result
+from the affected generation. No work is charged to the lexical Source
+during proof. The caller performs its locked check around the complete
+handoff. Inside Core, the lexical owner is checked around mandatory BEGIN,
+the prepayment mandatory observation, the accepted 224, and final report.
+An enclosing refusal before payment closes the mandatory generation with
+zero consumed. A refusal during proof preserves the accepted 224 and
+prevents the not-yet-authorized Original write.
+
+| Interval on a constructor with both private controls | C11/pthread | Windows mutex | Windows/MSVC | C11/MSVC |
+| --- | ---: | ---: | ---: | ---: |
+| Lexical RMW around mandatory BEGIN and its initial zero | 239 | 229 | 240 | 250 |
+| Lexical RMW across mandatory finite payment, or its checked FINISH/report | 242 | 232 | 244 | 254 |
+| Either subject across the captured child, compiler selector, exact key or frame owner | 243 | 243 | 255 | 255 |
+| Either subject across the guarded Original errno or completed-report read | 240 | 230 | 244 | 254 |
+| Either subject across the fixed incoming disposition stores/return | 211 | 211 | 223 | 223 |
+
+The paired call has one entry. Its two fronts allow 7 for caller arguments,
+10 for null/id gates, 5 for pointer binds, 14 for matching the two owners,
+18/22 for the two active-generation reads and 12/16 for the two
+cancellation-word RMWs. Including one unit for converting the slot address to its opaque owner type
+gives 67/75 on C/MSVC atomics, inside the
+previous 75/83 entry envelope. Measured from the lexical RMW, include the
+following mandatory RMW on the outgoing side and omit that RMW from the
+incoming side. The table conservatively adds four to the earlier predicate
+envelope for the two result branches. The longer original-result load and
+priority branch belongs to a parent financial stop. Positive constructor
+errno passes a null first-result output and skips that branch. The
+reserved-control BEGIN and FINISH mutually exclude their own mutex only.
+Their complete fixed kernels, including the successful zero, report copies,
+publication and both lock fronts, fit 152/142/145/155 between the lexical
+sample fronts. With a 12-unit previous return and a 75/75/83/83 next
+entry the longest such interval is 239/229/240/250. Add up to four for
+binding/skipping a report result in the finalization interval.
+
+A fresh mandatory 224 also has a lower bound independent of the prior
+phase, including evaluating SNAPSHOT. Assign at least 50 executed units
+to the two authenticated scope bounds, the admitted session's control and
+lane checks, selecting its reserved slot and checking it against Original,
+and the unused zero-only receipt lookup. The fresh checked BEGIN contributes
+58 for owner/generation setup and 30 for its zero-kernel suffix. The
+distinct saved-id check after BEGIN contributes 35 and the accepted finite
+store contributes 52. The total is at least 225. An adopted mandatory
+generation retains its preceding stopped-OPERATION handoff lower of 249.
+Each amount excludes Native, Original, reservation capacity and OS work.
+
+The permanent-failure fixtures bind one actual mandatory owner, id and
+charged 224 before and after original capture, then match the immutable
+report. The Native-constructor histories also confirm its distinct live
+lexical account. Twelve process-isolated public cases cancel that lexical
+account between physical authentication and the Original write. The first
+mandatory report retains 224 while Original remains healthy. The next
+actual constructor failure records EOVERFLOW on the same application
+attempt, and all held resources return to baseline.

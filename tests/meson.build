@@ -3572,7 +3572,8 @@ test_evaluation_join_cache_exe = executable(
 )
 # Each process exhausts the real global identity counter permanently.
 foreach caller : ['cold', 'plain', 'observed', 'snapshot']
-  foreach site : ['first', 'status', 'ack', 'native-first', 'native-status', 'native-ack']
+  foreach site : ['first', 'status', 'ack', 'native-first', 'native-status', 'native-ack',
+                  'proof-cancel-native-first', 'proof-cancel-native-status', 'proof-cancel-native-ack']
     test('evaluation_join_permanent_' + caller + '_' + site,
          test_evaluation_join_cache_exe, args: ['ordinary-exhaust', caller, site],
          suite: ['eval-control'])

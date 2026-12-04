@@ -2574,13 +2574,24 @@ void (*wl_session_test_k3_failure_receipt)(unsigned, uint64_t,
     const wl_evaluation_control_report_t *);
 #endif
 
+/* The ordinary caller has completed its preceding locked observation and
+ * cannot charge, finish or transfer the lexical owner during this proof. */
+int
+wl_session_source_join_failure_body_sample(
+    const wl_session_source_finance_t *body)
+{
+    if (!body) return 0;
+    if (!body->active || !body->attached || !body->ordinary_join) return EINVAL;
+    return wl_evaluation_control_owned_proof_sample(body->control, body,
+               body->id);
+}
+
 /* The independent Core subject was attached before the session escaped.
  * Its controller is never exposed to Native or to user callbacks. Only the
  * fixed financial observer for the captured failed child can enter here. */
 static int
 wl_session_source_failure_paid(wl_session_t *session,
-    wl_session_admission_t *admission, unsigned action,
-    wl_session_source_join_return_proof_fn proof, void *payload)
+    wl_session_admission_t *admission, unsigned action)
 {
     wl_evaluation_control_t **owner = &admission->k3_failure_source;
     wl_evaluation_control_t *source = *owner;
@@ -2597,17 +2608,11 @@ wl_session_source_failure_paid(wl_session_t *session,
         rc =
             wl_evaluation_control_source_rearm_join_parent(
             admission->source_bank, owner, id);
-    else if (!paid && proof) {
-        rc = wl_evaluation_control_private_source_sample(owner, id);
-        if (!rc) rc = proof(payload, action, owner, id);
-        int sampled = wl_evaluation_control_private_source_sample(owner, id);
-        if (!rc) rc = sampled;
-    } else if (!paid) rc =
-            session->backend->session_k3_failure_metadata(session,
+    else if (!paid) rc = session->backend->session_k3_failure_metadata(session,
                 action);
     wl_evaluation_control_report_t report;
     int finished;
-    if (proof || action == WL_SESSION_JOIN_FAILURE_PARENT_REARM) {
+    if (action == WL_SESSION_JOIN_FAILURE_PARENT_REARM) {
         finished = wl_evaluation_control_private_source_finish_report(owner, id,
                 &report);
     } else {
@@ -2638,15 +2643,75 @@ wl_session_source_failure_paid(wl_session_t *session,
 }
 
 int
-wl_session_source_join_return_proof(wl_session_t *session, unsigned action,
-    wl_session_source_join_return_proof_fn proof, void *payload)
+wl_session_source_join_failure_proof(wl_session_t *session, unsigned action,
+    wl_session_source_join_return_proof_fn proof, void *payload,
+    const wl_session_source_finance_t *body)
 {
     if (!proof || !wl_session_source_operation_scope_owned(session) ||
-        action < WL_SESSION_JOIN_FAILURE_RETURNED_ACK ||
-        action > WL_SESSION_JOIN_FAILURE_LAST_RETURNED_RECEIPT) return EINVAL;
-    return wl_session_source_failure_paid(session,
-               wl_session_source_scope->admission,
-               action, proof, payload);
+        action < WL_SESSION_JOIN_FAILURE_NEW ||
+        action > WL_SESSION_JOIN_FAILURE_LAST_RECEIPT) return EINVAL;
+#ifdef WL_SESSION_TEST_HOOKS
+    if (wl_session_test_before_k3_failure_metadata)
+        wl_session_test_before_k3_failure_metadata(session, action);
+#endif
+    wl_session_admission_t *admission = wl_session_source_scope->admission;
+    wl_evaluation_control_t **owner = &admission->k3_failure_source;
+    wl_evaluation_control_t *mandatory = *owner;
+    if (!mandatory || mandatory == session->evaluation_control) return EINVAL;
+    int rc = body ? wl_session_source_join_failure_body_sample(body) : 0;
+    if (rc) return rc;
+    uint64_t id = wl_session_source_ack_take(admission);
+    if (!id) {
+        wl_evaluation_control_attempt_begin_result_t begun =
+            wl_evaluation_control_private_source_begin_observed(mandatory,
+                (const void *)owner);
+        if (begun.protocol) return begun.protocol;
+        id = begun.attempt_id;
+    }
+    /* Retain the exact mandatory generation over BEGIN/adoption. When the
+     * Native constructor failed, its distinct lexical Source is also live. */
+    int body_stop = body ? wl_session_source_join_failure_body_sample(body) : 0;
+    int paid = wl_evaluation_control_private_source_sample(owner, id);
+    if (body &&
+        !body_stop) body_stop =
+            wl_session_source_join_failure_body_sample(body);
+    if (!paid && !body_stop)
+        paid = wl_evaluation_control_charge_attempt(mandatory, id, 224);
+    if (!body_stop && !paid) {
+        wl_evaluation_control_source_status_attempt_t enclosing = {0};
+        if (body) enclosing =
+                (wl_evaluation_control_source_status_attempt_t){body->control,
+                                                                body, body->id};
+        rc = body ? wl_evaluation_control_join_proof_sample(owner, id,
+                &enclosing) :
+            wl_evaluation_control_private_source_sample(owner, id);
+        if (!rc) rc = proof(payload, action, owner, id);
+        int after = body ? wl_evaluation_control_join_proof_sample(owner, id,
+                &enclosing) :
+            wl_evaluation_control_private_source_sample(owner, id);
+        if (!rc) rc = after;
+    }
+    wl_evaluation_control_report_t report;
+    if (wl_evaluation_control_private_source_finish_report(owner, id,
+        &report) ||
+        report.attempt_id != id || report.result != paid ||
+        report.limit != 256 ||
+        report.consumed != (paid || body_stop ? 0u : 224u) ||
+        report.execution_status ||
+        report.cleanup_status) wl_session_gate_fatal();
+#ifdef WL_SESSION_TEST_HOOKS
+    if (!body_stop && wl_session_test_k3_failure_receipt)
+        wl_session_test_k3_failure_receipt(action,
+            wl_evaluation_control_identity(mandatory), &report);
+#endif
+    if (body) {
+        int after = wl_session_source_join_failure_body_sample(body);
+        if (!body_stop) body_stop = after;
+    }
+    if (admission->body_ack.stopped)
+        wl_session_source_ack_begin(admission, admission->body_ack.stopped);
+    return body_stop ? body_stop : paid ? paid : rc;
+
 }
 
 int
@@ -2658,17 +2723,14 @@ wl_session_source_k3_failure_metadata(wl_session_t *session, unsigned action)
         (action == WL_SESSION_K3_FAILURE_FINISH ||
         action == WL_SESSION_K3_FAILURE_ACK))
         || !session->backend->session_k3_failure_metadata ||
-        (action >= WL_SESSION_JOIN_FAILURE_RETURNED_ACK &&
-        action <= WL_SESSION_JOIN_FAILURE_LAST_RETURNED_RECEIPT) ||
         action < WL_SESSION_K3_FAILURE_SETTLE ||
-        action > WL_SESSION_JOIN_FAILURE_LAST_RECEIPT)
+        action >= WL_SESSION_JOIN_FAILURE_NEW)
         return EINVAL;
 #ifdef WL_SESSION_TEST_HOOKS
     if (wl_session_test_before_k3_failure_metadata)
         wl_session_test_before_k3_failure_metadata(session, action);
 #endif
-    return wl_session_source_failure_paid(session, scope->admission, action,
-               NULL, NULL);
+    return wl_session_source_failure_paid(session, scope->admission, action);
 }
 
 int
@@ -5372,8 +5434,7 @@ wl_session_operation_end_step(wl_session_t *session,
         !admission->active_operations && !admission->source_ticket.kind &&
         !admission->parked_subject && !admission->completed_owner.selected) {
         if (wl_session_source_failure_paid(session, admission,
-            WL_SESSION_JOIN_FAILURE_PARENT_REARM, NULL,
-            NULL)) wl_session_gate_fatal();
+            WL_SESSION_JOIN_FAILURE_PARENT_REARM)) wl_session_gate_fatal();
         admission->ordinary_parent_rearm = false;
     }
     wl_session_checked_unlock(admission);

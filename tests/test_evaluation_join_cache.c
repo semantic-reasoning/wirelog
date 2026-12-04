@@ -2036,6 +2036,84 @@ static unsigned parent_rearms;
 static wl_evaluation_control_report_t outgoing_native;
 static wl_columnar_eval_cleanup_receipt_key_t outgoing_key;
 
+extern void (*wl_columnar_session_test_join_return_frame)(
+    const wl_col_session_t *,
+    const wl_columnar_eval_cleanup_receipt_key_t *, wl_evaluation_control_t *,
+    uint64_t, bool);
+static unsigned frame_proofs;
+static uint64_t frame_proof_source, frame_proof_id;
+
+static void verify_live_frame_proof(const wl_col_session_t *sess,
+    const wl_columnar_eval_cleanup_receipt_key_t *key,
+    wl_evaluation_control_t *mandatory,
+    uint64_t id, bool recorded)
+{
+    uint64_t consumed = 0;
+    CHECK(outgoing_cuts == 1 && sess->cleanup_active &&
+        !sess->cleanup_pending &&
+        key->receipt_id && key->receipt_id == outgoing_key.receipt_id &&
+        key->plan_epoch == outgoing_key.plan_epoch &&
+        key->session_generation == outgoing_key.session_generation &&
+        key->operation_id == outgoing_key.operation_id &&
+        key->operation_attempt_id == saved_original &&
+        mandatory != sess->base.evaluation_control && id &&
+        !wl_evaluation_control_test_active_consumed(mandatory, id,
+        &consumed) && consumed == 224);
+    if (!recorded) {
+        CHECK(!frame_proofs);
+        frame_proof_source = wl_evaluation_control_identity(mandatory);
+        frame_proof_id = id;
+    } else CHECK(frame_proofs == 1 &&
+            frame_proof_source == wl_evaluation_control_identity(mandatory) &&
+            frame_proof_id == id);
+    ++frame_proofs;
+}
+
+extern void (*wl_columnar_session_test_join_failure_proof)(
+    const wl_col_session_t *, unsigned,
+    wl_evaluation_control_t *, uint64_t, const wl_session_source_finance_t *,
+    bool);
+static unsigned open_proof, stored_proofs, frozen_proofs;
+static bool cancel_proof_body, cancelled_proof_body, denied_proof;
+static wl_evaluation_control_t *saved_proof_original;
+static uint64_t mandatory_identity, mandatory_id;
+
+static void verify_ordinary_proof(const wl_col_session_t *sess, unsigned check,
+    wl_evaluation_control_t *mandatory, uint64_t id,
+    const wl_session_source_finance_t *body,
+    bool stored)
+{
+    uint64_t consumed = 0;
+    CHECK(mandatory != sess->base.evaluation_control && id && exhaustion_hits &&
+        !wl_evaluation_control_test_active_consumed(mandatory, id,
+        &consumed) && consumed == 224);
+    if (!cancelled_proof_body) CHECK((body != NULL) == financial_native);
+    if (body) CHECK(body->control != mandatory &&
+            body->control != sess->base.evaluation_control &&
+            body->active && body->attached && body->id && body->ordinary_join &&
+            !wl_evaluation_control_test_active_consumed(body->control, body->id,
+            &consumed) && consumed == body->charged);
+    if (!stored) {
+        CHECK(!open_proof);
+        open_proof = check;
+        mandatory_identity = wl_evaluation_control_identity(mandatory);
+        mandatory_id = id;
+        if (cancel_proof_body && !cancelled_proof_body) {
+            CHECK(body &&
+                !wl_evaluation_control_observe_attempt(
+                    sess->base.evaluation_control, saved_original));
+            saved_proof_original = sess->base.evaluation_control;
+            wl_evaluation_control_request_cancel(body->control);
+            cancelled_proof_body = denied_proof = true;
+        }
+    } else {
+        CHECK(open_proof == check &&
+            mandatory_identity == wl_evaluation_control_identity(mandatory) &&
+            mandatory_id == id);
+        ++stored_proofs;
+    }
+}
+
 static void stop_or_rebegin_original(const wl_session_t *session)
 {
     if (parent_prior_work)
@@ -2076,6 +2154,23 @@ static void verify_financial_check(unsigned check, uint64_t identity,
         !report->cleanup_status &&
         !report->execution_status && report->limit == 256 &&
         report->consumed == 224);
+    if (open_proof) {
+        CHECK(open_proof == check && identity == mandatory_identity &&
+            mandatory_id == report->attempt_id);
+        if (denied_proof) {
+            CHECK(stored_proofs == frozen_proofs &&
+                !wl_evaluation_control_observe_attempt(saved_proof_original,
+                saved_original));
+            denied_proof = false;
+        } else {
+            CHECK(stored_proofs == frozen_proofs + 1);
+            ++frozen_proofs;
+        }
+        open_proof = 0;
+    }
+    if (check == WL_SESSION_JOIN_FAILURE_RETURNED_FRAME && parent_tail)
+        CHECK(frame_proofs == 2 && frame_proof_source == identity &&
+            frame_proof_id == report->attempt_id);
     if (check == WL_SESSION_JOIN_FAILURE_RETURNED_ACK) ++returned_ack_proofs;
     if (rearmed) ++parent_rearms;
     else ++paid_checks;
@@ -2100,7 +2195,12 @@ static void verify_recovery_grant(const wl_col_session_t *sess,
                 !wl_evaluation_control_report(grant, &outgoing_native) &&
                 outgoing_native.attempt_id && !outgoing_native.result &&
                 outgoing_native.consumed);
-            if (exhaustion_phase == 2) {
+            if (exhaustion_phase < 2) {
+                wl_columnar_eval_serial_framed_view_t frame;
+                CHECK(!wl_columnar_eval_stack_framed_inspect(
+                        sess->cleanup_active, sess, &frame));
+                outgoing_key = frame.cleanup_receipt_key;
+            } else if (exhaustion_phase == 2) {
                 wl_columnar_eval_cleanup_receipt_t slot;
                 CHECK(outgoing_key.receipt_id &&
                     wl_columnar_eval_stack_cleanup_receipt_read(
@@ -2217,6 +2317,8 @@ static void ordinary_exhaustion(const char *route, const char *phase)
     if (parent_roll) phase += 5;
     parent_ended = !strncmp(phase, "ended-", 6);
     if (parent_ended) phase += 6;
+    cancel_proof_body = !strncmp(phase, "proof-cancel-", 13);
+    if (cancel_proof_body) phase += 13;
     financial_native = !strncmp(phase, "native-", 7);
     if (financial_native) phase += 7;
     CHECK((parent_tail && !strcmp(phase, "terminal")) || !strcmp(phase,
@@ -2262,6 +2364,9 @@ static void ordinary_exhaustion(const char *route, const char *phase)
     CHECK(!wl_session_insert(profile.session, "right", second, 1, 2));
     wl_columnar_session_test_ordinary_finance_entry = start_finance_exhaustion;
     wl_session_test_k3_failure_receipt = verify_financial_check;
+    wl_columnar_session_test_join_failure_proof = verify_ordinary_proof;
+    if (parent_tail && exhaustion_phase < 2)
+        wl_columnar_session_test_join_return_frame = verify_live_frame_proof;
     wl_columnar_session_test_framed_grant_finished = verify_recovery_grant;
     unsigned calls = 0;
     int rc;
@@ -2276,7 +2381,8 @@ static void ordinary_exhaustion(const char *route, const char *phase)
         int expected = parent_prior_work ? WL_EVALUATION_CONTROL_WORK_LIMIT :
             WL_EVALUATION_CONTROL_CANCELLED;
         if (parent_tail) CHECK(outgoing_cuts == 1 && !tail_armed &&
-                returned_ack_proofs == (exhaustion_phase == 2));
+                returned_ack_proofs == (exhaustion_phase == 2) &&
+                frame_proofs == (exhaustion_phase < 2 ? 2u : 0u));
         CHECK(exhaustion_hits == 1 && paid_checks && rc == expected &&
             !wl_evaluation_control_report(options.evaluation_control,
             &original));
@@ -2337,7 +2443,11 @@ static void ordinary_exhaustion(const char *route, const char *phase)
     CHECK(!memcmp(&profile.events, &no_events, sizeof(no_events)) &&
         !memcmp(&profile.tuples, &no_tuples, sizeof(no_tuples)));
     writers(&profile);
+    CHECK(stored_proofs && stored_proofs == frozen_proofs && !open_proof &&
+        cancelled_proof_body == cancel_proof_body && !denied_proof);
+    wl_columnar_session_test_join_failure_proof = NULL;
     wl_session_test_k3_failure_receipt = NULL;
+    wl_columnar_session_test_join_return_frame = NULL;
     wl_columnar_session_test_framed_grant_finished = NULL;
     wl_columnar_session_test_ordinary_finance_entry = NULL;
     if (parent_case) {

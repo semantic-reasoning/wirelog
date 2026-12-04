@@ -12495,14 +12495,17 @@ wl_columnar_session_recursive_parent_stopped(
 typedef struct {
     wl_evaluation_control_t **slot;
     uint64_t id;
+    const wl_evaluation_control_source_status_attempt_t *body;
 } wl_columnar_session_return_source_t;
 
 static int
 wl_columnar_session_return_sample(
     const wl_columnar_session_return_source_t *source)
 {
-    return source ? wl_evaluation_control_private_source_sample(source->slot,
-               source->id) : 0;
+    return source->body ? wl_evaluation_control_join_proof_sample(source->slot,
+               source->id, source->body) :
+           wl_evaluation_control_private_source_sample(source->slot,
+               source->id);
 }
 
 static int
@@ -12551,6 +12554,15 @@ wl_columnar_session_ordinary_original_failure(wl_col_session_t *sess,
     return 0;
 }
 
+typedef struct {
+    wl_col_session_t *sess;
+    wl_columnar_controlled_step_t *step;
+    int stopped, disposition;
+    const wl_session_source_finance_t *body;
+} wl_columnar_session_returned_failure_t;
+static int wl_columnar_session_returned_failure(void *, unsigned,
+    wl_evaluation_control_t **, uint64_t);
+
 /* The independent metadata owner authenticates the saved head and each
  * four-slot receipt group. The Native gateway proves its frame again. */
 static int
@@ -12576,51 +12588,17 @@ wl_columnar_session_ordinary_birth_failure(wl_col_session_t *sess,
     if (check == WL_SESSION_JOIN_FAILURE_NEW &&
         action != WL_COLUMNAR_EVAL_SERIAL_FRAMED_ADVANCE) return EAGAIN;
     unsigned last = ack ? WL_SESSION_JOIN_FAILURE_LAST_RECEIPT : check;
+    wl_columnar_session_returned_failure_t failure = {sess, step, cause, EAGAIN,
+                                                      source};
     for (; check <= last; ++check) {
         int sampled = wl_columnar_session_body_observe(source);
         if (sampled) return sampled;
-        int proof = wl_session_source_k3_failure_metadata(&sess->base, check);
+        int proof = wl_session_source_join_failure_proof(&sess->base, check,
+                wl_columnar_session_returned_failure, &failure, source);
         sampled = wl_columnar_session_body_observe(source);
         if (sampled) return sampled;
         if (ack && proof == ENOENT) continue;
-        if (proof) return proof;
-        int physical_cause = cause;
-        bool ended = false;
-        int rc = wl_columnar_session_ordinary_original_failure(sess, step,
-                parent_stop,
-                &cause, &physical_cause, &ended, NULL);
-        if (rc) return rc;
-        if (parent_stop) step->ordinary_parent_stop = cause;
-        if (step->general_observed && (!step->snapshot_owned || parent_stop))
-            step->observed_origin.k3_failure = parent_stop ?
-                WL_COLUMNAR_SESSION_K3_FAILURE_SOURCE_STOPPED :
-                WL_COLUMNAR_SESSION_K3_FAILURE_BIRTH_REJECTED;
-        if (parent_stop && !step->general_observed)
-            step->finance_failure_attempt = step->operation_id;
-        if (parent_stop && step->recursive_route) {
-            col_controlled_recursive_step_t *r = step->recursive;
-            if (!r || r->committed) return EBUSY;
-            r->primary_result = cause;
-            r->phase = COL_CONTROLLED_RECURSIVE_ABORT;
-        }
-        if (check == WL_SESSION_JOIN_FAILURE_NEW) {
-            step->reply.kind = WL_COLUMNAR_EVAL_SERIAL_FRAMED_REPLY_REJECTED;
-            if (parent_stop && step->general_observed) {
-                step->transaction->closed_generation =
-                    step->transaction->generation;
-                step->transaction->child_active = false;
-                step->primary_result = cause;
-                step->transaction_discard = true;
-                return EAGAIN;
-            }
-            return cause;
-        }
-        if (parent_stop && ended && step->general_observed)
-            step->k3_ended_native = true;
-        if (step->general_observed) step->transaction->k3_native.cause =
-                physical_cause;
-        else step->finance_failure_attempt = step->operation_id;
-        return EAGAIN;
+        return proof ? proof : failure.disposition;
     }
     return EBUSY;
 }
@@ -15233,11 +15211,29 @@ wl_columnar_session_ordinary_parent_failure(wl_col_session_t *sess,
 static int wl_columnar_session_ordinary_failure_proof(wl_col_session_t *,
     wl_columnar_controlled_step_t *, unsigned,
     const wl_columnar_session_return_source_t *);
-typedef struct {
-    wl_col_session_t *sess;
-    wl_columnar_controlled_step_t *step;
-    int stopped;
-} wl_columnar_session_returned_failure_t;
+
+#ifdef WL_SESSION_TEST_HOOKS
+void (*wl_columnar_session_test_join_failure_proof)(const wl_col_session_t *,
+    unsigned,
+    wl_evaluation_control_t *, uint64_t, const wl_session_source_finance_t *,
+    bool);
+void (*wl_columnar_session_test_join_return_frame)(const wl_col_session_t *,
+    const wl_columnar_eval_cleanup_receipt_key_t *, wl_evaluation_control_t *,
+    uint64_t, bool);
+static void wl_columnar_session_return_frame_witness(
+    wl_columnar_session_returned_failure_t *failure,
+    wl_evaluation_control_t **owner, uint64_t id, bool recorded)
+{
+    wl_columnar_controlled_step_t *step = failure->step;
+    const wl_columnar_eval_cleanup_receipt_key_t *key = step->general_observed ?
+        &step->transaction->receipt_key : step->recursive_route ?
+        &step->recursive->receipt_key :
+        &step->terminal_receipt_key;
+    if (wl_columnar_session_test_join_return_frame)
+        wl_columnar_session_test_join_return_frame(failure->sess, key, *owner,
+            id, recorded);
+}
+#endif
 
 static int
 wl_columnar_session_returned_failure(void *payload, unsigned check,
@@ -15245,30 +15241,93 @@ wl_columnar_session_returned_failure(void *payload, unsigned check,
 {
     wl_columnar_session_returned_failure_t *failure = payload;
     wl_columnar_controlled_step_t *step = failure->step;
-    wl_columnar_session_return_source_t source = {owner, id};
+    wl_evaluation_control_source_status_attempt_t enclosing = {0};
+    if (failure->body) enclosing =
+            (wl_evaluation_control_source_status_attempt_t){
+            failure->body->control, failure->body, failure->body->id
+        };
+    wl_columnar_session_return_source_t source = {owner, id,
+                                                  failure->body ? &enclosing :
+                                                  NULL};
     int rc = wl_columnar_session_ordinary_failure_proof(failure->sess, step,
             check, &source);
     int sampled = wl_columnar_session_return_sample(&source);
     if (rc || sampled) return rc ? rc : sampled;
+    bool held = check == WL_SESSION_JOIN_FAILURE_RETURNED_FRAME;
+#ifdef WL_SESSION_TEST_HOOKS
+    if (wl_columnar_session_test_join_failure_proof)
+        wl_columnar_session_test_join_failure_proof(failure->sess, check,
+            *owner, id, failure->body, false);
+    if (held) wl_columnar_session_return_frame_witness(failure, owner, id,
+            false);
+#endif
     bool ended = false;
     int stopped = failure->stopped, physical_cause = stopped;
+    bool parent_stop = stopped == WL_EVALUATION_CONTROL_CANCELLED ||
+        stopped == WL_EVALUATION_CONTROL_WORK_LIMIT;
     rc = wl_columnar_session_ordinary_original_failure(failure->sess, step,
-            true,
+            parent_stop,
             &stopped, &physical_cause, &ended, &source);
     sampled = wl_columnar_session_return_sample(&source);
     if (rc || sampled) return rc ? rc : sampled;
-    step->ordinary_parent_stop = stopped;
-    if (step->general_observed) {
-        step->observed_origin.k3_failure =
-            WL_COLUMNAR_SESSION_K3_FAILURE_SOURCE_STOPPED;
-        if (!step->transaction->child_result) step->transaction->child_result =
-                stopped;
-        step->transaction->k3_native.cause = physical_cause;
-        if (ended) step->k3_ended_native = true;
+    bool outgoing = check >= WL_SESSION_JOIN_FAILURE_RETURNED_FRAME &&
+        check <= WL_SESSION_JOIN_FAILURE_LAST_RETURNED_RECEIPT;
+    if (!outgoing) {
+        if (parent_stop) step->ordinary_parent_stop = stopped;
+        if (step->general_observed && (!step->snapshot_owned || parent_stop))
+            step->observed_origin.k3_failure = parent_stop ?
+                WL_COLUMNAR_SESSION_K3_FAILURE_SOURCE_STOPPED :
+                WL_COLUMNAR_SESSION_K3_FAILURE_BIRTH_REJECTED;
+        if (parent_stop && !step->general_observed)
+            step->finance_failure_attempt = step->operation_id;
+        if (parent_stop && step->recursive_route) {
+            col_controlled_recursive_step_t *r = step->recursive;
+            if (!r || r->committed) return EBUSY;
+            r->primary_result = stopped;
+            r->phase = COL_CONTROLLED_RECURSIVE_ABORT;
+        }
+        if (check == WL_SESSION_JOIN_FAILURE_NEW) {
+            step->reply.kind = WL_COLUMNAR_EVAL_SERIAL_FRAMED_REPLY_REJECTED;
+            if (parent_stop && step->general_observed) {
+                step->transaction->closed_generation =
+                    step->transaction->generation;
+                step->transaction->child_active = false;
+                step->primary_result = stopped;
+                step->transaction_discard = true;
+            } else failure->disposition = stopped;
+        } else {
+            if (parent_stop && ended && step->general_observed)
+                step->k3_ended_native = true;
+            if (step->general_observed) step->transaction->k3_native.cause =
+                    physical_cause;
+            else step->finance_failure_attempt = step->operation_id;
+        }
     } else {
-        step->finance_failure_attempt = step->operation_id;
-        if (step->recursive_route) step->recursive->primary_result = stopped;
+        step->ordinary_parent_stop = stopped;
+        if (step->general_observed) {
+            step->observed_origin.k3_failure =
+                WL_COLUMNAR_SESSION_K3_FAILURE_SOURCE_STOPPED;
+            if (!held &&
+                !step->transaction->child_result) step->transaction->
+                child_result = stopped;
+            step->transaction->k3_native.cause = physical_cause;
+            if (ended) step->k3_ended_native = true;
+        } else {
+            step->finance_failure_attempt = step->operation_id;
+            if (step->recursive_route) {
+                step->recursive->primary_result = stopped;
+                if (held) step->recursive->phase =
+                        COL_CONTROLLED_RECURSIVE_ABORT;
+            }
+        }
     }
+#ifdef WL_SESSION_TEST_HOOKS
+    if (wl_columnar_session_test_join_failure_proof)
+        wl_columnar_session_test_join_failure_proof(failure->sess, check,
+            *owner, id, failure->body, true);
+    if (held) wl_columnar_session_return_frame_witness(failure, owner, id,
+            true);
+#endif
     return 0;
 }
 
@@ -15287,21 +15346,28 @@ wl_columnar_session_ordinary_parent_outcome(wl_col_session_t *sess,
         WL_COLUMNAR_EVAL_SERIAL_FRAMED_REPLY_TERMINAL ||
         step->reply.kind ==
         WL_COLUMNAR_EVAL_SERIAL_FRAMED_REPLY_TERMINAL_CLEANUP_PENDING;
-    if (completed && !protocol && terminal &&
-        step->reply.cleanup_receipt_key.receipt_id){
+    bool held = sess->cleanup_active &&
+        (action == WL_COLUMNAR_EVAL_SERIAL_FRAMED_ADVANCE ||
+        action == WL_COLUMNAR_EVAL_SERIAL_FRAMED_STATUS);
+    if (completed &&
+        (held ||
+        (!protocol && terminal && step->reply.cleanup_receipt_key.receipt_id))){
         wl_session_source_join_parent_refused(&sess->base);
-        unsigned first = ack ? WL_SESSION_JOIN_FAILURE_RETURNED_ACK :
+        unsigned first = held ? WL_SESSION_JOIN_FAILURE_RETURNED_FRAME :
+            ack ? WL_SESSION_JOIN_FAILURE_RETURNED_ACK :
             WL_SESSION_JOIN_FAILURE_RETURNED_RECEIPT;
-        unsigned last =
+        unsigned last = held ||
             ack ? first : WL_SESSION_JOIN_FAILURE_LAST_RETURNED_RECEIPT;
-        wl_columnar_session_returned_failure_t failure = {sess, step, stopped};
+        wl_columnar_session_returned_failure_t failure = {sess, step, stopped,
+                                                          0, NULL};
         int rc = ENOENT;
         for (unsigned check = first; check <= last && rc == ENOENT; ++check)
-            rc = wl_session_source_join_return_proof(&sess->base, check,
-                    wl_columnar_session_returned_failure, &failure);
-        /* The caller still consumes the one successful Native response. */
+            rc = wl_session_source_join_failure_proof(&sess->base, check,
+                    wl_columnar_session_returned_failure, &failure, NULL);
+        /* A held Native must finish under its recovery owner. A terminal
+         * Native reply must still be consumed by its existing caller. */
         if (rc) return rc;
-        return protocol;
+        return held ? EAGAIN : protocol;
     }
     return wl_columnar_session_ordinary_parent_failure(sess, step, action,
                stopped);
@@ -32165,12 +32231,18 @@ wl_columnar_session_ordinary_failure_proof(wl_col_session_t *sess,
         return 0;
     }
     if (check == WL_SESSION_JOIN_FAILURE_FRAME ||
-        check == WL_SESSION_JOIN_FAILURE_PARENT_FRAME) {
+        check == WL_SESSION_JOIN_FAILURE_PARENT_FRAME ||
+        check == WL_SESSION_JOIN_FAILURE_RETURNED_FRAME){
         wl_columnar_eval_cleanup_receipt_key_t key;
-        bool parent = check == WL_SESSION_JOIN_FAILURE_PARENT_FRAME;
-        if (!wl_columnar_eval_stack_join_financial_owner(sess, plan, bindings,
-            step->operation_id, step->operation_identity, parent ? &key : NULL))
-            return EBUSY;
+        bool parent = check != WL_SESSION_JOIN_FAILURE_FRAME;
+        int rc = wl_columnar_eval_stack_join_financial_owner(sess, plan,
+                bindings,
+                step->operation_id, step->operation_identity,
+                parent ? &key : NULL,
+                source->slot, source->id, source->body);
+        if (rc) return rc;
+        sampled = wl_columnar_session_return_sample(source);
+        if (sampled) return sampled;
         if (!parent) return 0;
         /* The paid frame proof is still open. Copy only the actual key;
          * a later Native cleanup authenticates the whole physical owner. */
@@ -32234,10 +32306,7 @@ wl_columnar_session_k3_failure_metadata(wl_session_t *session, unsigned action)
 {
     wl_col_session_t *sess = COL_SESSION(session);
     wl_columnar_controlled_step_t *step = sess->controlled_step;
-    if (action >= WL_SESSION_JOIN_FAILURE_NEW &&
-        action <= WL_SESSION_JOIN_FAILURE_LAST_RECEIPT)
-        return wl_columnar_session_ordinary_failure_proof(sess, step, action,
-                   NULL);
+
     if (action == WL_SESSION_K3_FAILURE_CAPTURE_ENDED)
         return wl_columnar_session_k3_capture_ended_paid(sess,
                    step) ? 0 : EINVAL;
