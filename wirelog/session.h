@@ -227,6 +227,27 @@ wl_session_source_metadata_immediate(wl_session_t *,
 extern void (*wl_session_test_source_birth_entered)(void);
 #endif
 
+/* Synchronous public-owner observation while describing an authenticated K3
+ * child. The frame belongs to its caller and never enters an evaluator grant. */
+enum { WL_SESSION_SOURCE_CLASSIFIER_CALLS = 32 };
+typedef struct {
+    wl_session_t *session;
+    const void *scope;
+    wl_evaluation_control_t *original;
+    uint64_t attempt_id;
+    unsigned completed;
+    bool step;
+} wl_session_source_classifier_t;
+
+int wl_session_source_classifier_begin(wl_session_t *, uint64_t,
+    wl_session_source_classifier_t *);
+int wl_session_source_classifier_charge(wl_evaluation_control_t *, uint64_t,
+    uint64_t);
+int wl_session_source_classifier_end(wl_session_source_classifier_t *, bool);
+int wl_session_source_classifier_tick(const wl_session_t *);
+int wl_session_source_classifier_checkpoint(wl_session_t *, uint64_t);
+bool wl_session_source_classifier_stopped(wl_session_t *, uint64_t, int);
+
 /* Lexical SOURCE financial record. Zero-init at its final address, never copy,
 * retain in a session/frame/receipt, or use as a BODY funding/native permit. */
 typedef struct {
@@ -463,6 +484,15 @@ int wl_session_source_finance_retire_active_owned(
     wl_session_source_finance_t *);
 int wl_session_source_finance_rebegin(wl_session_source_finance_t *);
 int wl_session_source_finance_dispose(wl_session_source_finance_t *);
+/* The preallocated K3 emergency subject pays the actual first-host private
+ * settlement or a fixed remaining host region after a genuine denial. */
+int wl_session_source_k3_return_refusal(wl_session_t *,
+    wl_session_source_finance_t *,
+    int refusal);
+int wl_session_source_k3_return_work(wl_session_t *,
+    const wl_session_source_finance_t *, uint64_t work);
+void wl_session_source_k3_return_end(wl_session_t *,
+    const wl_session_source_finance_t *);
 int wl_session_source_finance_start_checked(wl_session_t *,
     wl_session_source_finance_t *,
     const wl_evaluation_control_source_phase_policy_t *, uint64_t,

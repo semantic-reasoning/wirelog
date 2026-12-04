@@ -2206,13 +2206,17 @@ early_close_refusal_cases(void)
 
 typedef struct {
     wl_evaluation_control_source_context_t *context;
-    int poll, end;
+    int poll, end, tick, classifier;
+    const void *observer;
 } observation_peer_t;
 
 static void *
 observation_foreign(void *payload)
 {
     observation_peer_t *peer = payload;
+    peer->classifier =
+        wl_evaluation_control_source_classifier_sample(peer->observer);
+    peer->tick = wl_evaluation_control_source_observation_tick(peer->context);
     peer->poll = wl_evaluation_control_source_observation_poll(peer->context);
     peer->end = wl_evaluation_control_source_observation_end(peer->context);
     return NULL;
@@ -2224,7 +2228,31 @@ scoped_observation(wl_evaluation_control_source_bank_t *bank,
 {
     wl_evaluation_control_report_t before, after;
     CHECK(!wl_evaluation_control_report(original, &before));
-    for (unsigned stop = 0; stop <= 5; ++stop) {
+    int record = 0, observer = 0;
+    wl_evaluation_control_lexical_finance_birth_result_t private =
+        wl_evaluation_control_private_financier_birth_try(64, &record);
+    CHECK(!private.protocol && private.control);
+    CHECK(wl_evaluation_control_source_classifier_normal(private.control,
+        &record,
+        sizeof(record), private.identity, private.id + 1, 64, 0,
+        &observer) == EINVAL);
+    CHECK(!wl_evaluation_control_source_classifier_normal(private.control,
+        &record,
+        sizeof(record), private.identity, private.id, 64, 0, &observer));
+    CHECK(!wl_evaluation_control_source_classifier_sample(&observer));
+    wl_evaluation_control_request_cancel(private.control);
+    CHECK(wl_evaluation_control_source_classifier_sample(&observer) ==
+        WL_EVALUATION_CONTROL_CANCELLED);
+    wl_evaluation_control_source_classifier_drop(&observer);
+    CHECK(wl_evaluation_control_source_classifier_sample(&observer) == EINVAL);
+    wl_evaluation_control_lexical_finance_result_t closed =
+        wl_evaluation_control_lexical_finance_predispatch_owned(private.control,
+            &record,
+            sizeof(record), private.id, 64);
+    CHECK(!closed.protocol && closed.closed &&
+        closed.result == WL_EVALUATION_CONTROL_CANCELLED);
+
+    for (unsigned stop = 0; stop <= 6; ++stop) {
         wl_evaluation_control_source_context_t context;
         unsigned char untouched[sizeof(context)];
         memset(&context, 0x5a, sizeof(context));
@@ -2243,7 +2271,9 @@ scoped_observation(wl_evaluation_control_source_bank_t *bank,
             wl_evaluation_control_source_context_t copy = context, busy;
             memset(&busy, 0x5a, sizeof(busy));
             copy.identity = &copy;
-            CHECK(wl_evaluation_control_source_observation_poll(&copy) == EINVAL
+            CHECK(wl_evaluation_control_source_observation_tick(&copy) ==
+                EINVAL &&
+                wl_evaluation_control_source_observation_poll(&copy) == EINVAL
                 && wl_evaluation_control_source_observation_end(&copy) == EINVAL
                 && context.identity == &context);
             CHECK(wl_evaluation_control_source_observation_open(bank, &busy)
@@ -2266,25 +2296,50 @@ scoped_observation(wl_evaluation_control_source_bank_t *bank,
                     &context, NULL, NULL, NULL,
                     &bound) == EBUSY && !bound.settled
                 && context.identity == &context);
-            observation_peer_t peer = {&context, 0, 0};
+            int observer, other;
+            CHECK(wl_evaluation_control_source_classifier_bank(&copy,
+                &observer) == EINVAL);
+            CHECK(!wl_evaluation_control_source_classifier_bank(&context,
+                &observer));
+            CHECK(wl_evaluation_control_source_classifier_bank(&context,
+                &other) == EBUSY);
+            CHECK(!wl_evaluation_control_source_classifier_sample(&observer));
+            CHECK(wl_evaluation_control_source_classifier_sample(&other) ==
+                EINVAL);
+            observation_peer_t peer = {.context = &context,
+                                       .observer = &observer};
             wl_thread_t thread;
             CHECK(!wl_thread_create(&thread, observation_foreign, &peer)
                 && !wl_thread_join(&thread) && peer.poll == EBUSY &&
-                peer.end == EBUSY
+                peer.end == EBUSY && peer.tick == EBUSY &&
+                peer.classifier == EINVAL
                 && context.identity == &context);
             if (!stop) {
                 for (unsigned poll = 0; poll < 4096; ++poll)
-                    CHECK(!wl_evaluation_control_source_observation_poll(
+                    CHECK(!wl_evaluation_control_source_observation_tick(
+                            &context) &&
+                        !wl_evaluation_control_source_observation_poll(
                             &context));
                 CHECK(!wl_evaluation_control_source_observation_end(&context));
             } else {
-                wl_evaluation_control_test_source_observation_cancel_at = stop;
-                int result = stop == 4
+                wl_evaluation_control_test_source_observation_cancel_at =
+                    stop == 6 ? 4 : stop;
+                int result = stop ==
+                    6 ?
+                    wl_evaluation_control_source_observation_tick(&context) :
+                    stop == 4
                     ? wl_evaluation_control_source_observation_poll(&context)
                     : wl_evaluation_control_source_observation_end(&context);
                 CHECK(result == WL_EVALUATION_CONTROL_CANCELLED);
             }
-            CHECK(!context.identity
+            CHECK(wl_evaluation_control_source_classifier_sample(&observer) ==
+                EINVAL);
+            wl_evaluation_control_source_classifier_drop(&observer);
+            CHECK(wl_evaluation_control_source_classifier_sample(&observer) ==
+                EINVAL);
+            CHECK(!context.identity &&
+                wl_evaluation_control_source_observation_tick(&context) ==
+                EINVAL
                 && wl_evaluation_control_source_observation_poll(&context) ==
                 EINVAL
                 && wl_evaluation_control_source_observation_end(&context) ==
@@ -2413,9 +2468,12 @@ retained_observation(void)
                     &context, &result) == EINVAL
                     && !memcmp(unchanged, &result,
                     sizeof(result)) && context.identity == &context);
+                CHECK(wl_evaluation_control_source_observation_tick(&context) ==
+                    EINVAL &&
+                    context.identity == &context);
                 CHECK(wl_evaluation_control_source_observation_poll(&copy) ==
                     EINVAL);
-                observation_peer_t peer = {&context, 0, 0};
+                observation_peer_t peer = {.context = &context};
                 wl_thread_t thread;
                 CHECK(!wl_thread_create(&thread, observation_foreign, &peer)
                     && !wl_thread_join(&thread)
