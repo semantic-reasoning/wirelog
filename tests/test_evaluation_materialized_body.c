@@ -65,6 +65,66 @@ static events_t *delivery_stop;
 static uint64_t delivery_attempt;
 static unsigned delivery_count;
 
+extern void (*wl_columnar_session_test_body_finance_seal)(
+    const wl_session_source_finance_t *,
+    const wl_evaluation_control_report_t *);
+static uint64_t seal_id, seal_limit, seal_before;
+static unsigned seal_events;
+static bool seal_borrow;
+static wl_evaluation_control_t *seal_control;
+
+static void
+observe_body_seal(const wl_session_source_finance_t *source,
+    const wl_evaluation_control_report_t *report)
+{
+    if (source && !seal_events) {
+        CHECK(source->active && source->attached && source->control &&
+            source->control != controlled_session->evaluation_control);
+        seal_id = source->id;
+        seal_limit = source->limit;
+        seal_before = source->charged;
+        CHECK(seal_id && seal_limit - seal_before >= 176);
+    } else if (source && seal_events == 1) {
+        CHECK(!report && source->id == seal_id &&
+            source->charged == seal_before + 176);
+        /* A late financial cancellation must not change an already committed
+        * payment. It must not cancel the distinct public Original either. */
+        if (seal_borrow) {
+            seal_control = source->control;
+            CHECK(!wl_evaluation_control_retain(seal_control));
+        }
+        wl_evaluation_control_request_cancel(source->control);
+    } else {
+        CHECK(!source && report && seal_events == 2 &&
+            report->attempt_id == seal_id &&
+            report->limit == seal_limit &&
+            report->consumed == seal_before + 176 &&
+            !report->result && !report->execution_status &&
+            !report->cleanup_status &&
+            report->stop_reason == WL_EVALUATION_CONTROL_NONE);
+        if (seal_control) {
+            wl_evaluation_control_report_t frozen;
+            CHECK(!wl_evaluation_control_report(seal_control, &frozen) &&
+                !wl_evaluation_control_active_attempt_id(seal_control) &&
+                frozen.attempt_id == seal_id &&
+                frozen.consumed == report->consumed &&
+                !frozen.result);
+            CHECK(!wl_evaluation_control_attach(seal_control, &seal_control) &&
+                !wl_evaluation_control_begin(seal_control, &seal_control));
+            CHECK(wl_evaluation_control_charge(seal_control, 1) ==
+                WL_EVALUATION_CONTROL_CANCELLED);
+            CHECK(wl_evaluation_control_finish(seal_control, &seal_control, 0,
+                0) ==
+                WL_EVALUATION_CONTROL_CANCELLED);
+            CHECK(!wl_evaluation_control_detach(seal_control, &seal_control));
+            wl_evaluation_control_release(seal_control);
+            seal_control = NULL;
+        }
+        wl_columnar_session_test_body_finance_seal = NULL;
+    }
+    ++seal_events;
+}
+
 static void
 fail_body_birth(wl_evaluation_control_t *control)
 {
@@ -505,6 +565,8 @@ main(int argc, char **argv)
     CHECK(argc == 2 || argc == 4);
     birth_fault = !strcmp(argv[1], "batch-finance-alloc") ? 1 :
         !strcmp(argv[1], "batch-finance-mutex") ? 2 : 0;
+    seal_borrow = !strcmp(argv[1], "batch-seal-borrow");
+    bool seal_body = seal_borrow || !strcmp(argv[1], "batch-seal");
     bool stop_delivery = !strcmp(argv[1], "batch-delivery");
     if (argc == 4) {
         inline_position = !strcmp(argv[2], "left") ? 1 : !strcmp(argv[2],
@@ -513,7 +575,7 @@ main(int argc, char **argv)
         output_route = !strcmp(argv[3], "observed") ? 0 : !strcmp(argv[3],
                 "plain") ? 1 : 2;
         CHECK(output_route != 2 || !strcmp(argv[3], "snapshot"));
-        CHECK(stop_delivery || birth_fault || !strcmp(argv[1],
+        CHECK(seal_body || stop_delivery || birth_fault || !strcmp(argv[1],
             "plain") || !strcmp(argv[1],
             "batch")
             || !strcmp(argv[1], "strict") || !strcmp(argv[1], "limit-denied")
@@ -545,7 +607,7 @@ main(int argc, char **argv)
     bool batch = strcmp(argv[1], "plain") != 0;
     CHECK(!batch || !strcmp(argv[1], "batch") || strict || limited || denied
         || cancel_body || memory_mode || allocation_mode || birth_fault ||
-        stop_delivery);
+        stop_delivery || seal_body);
     int expected = strict ? ENOTSUP : denied ? EOVERFLOW : 0;
     environment("WIRELOG_JOIN_BATCH_BYTES", batch ? "256" : NULL);
     environment("WIRELOG_JOIN_BATCH_STRICT", strict ? "1" : NULL);
@@ -664,6 +726,9 @@ main(int argc, char **argv)
         bool fail_birth = birth_fault && stage == 1;
         if (fail_birth) wl_columnar_session_test_before_body_finance =
                 fail_body_birth;
+        if (seal_body &&
+            stage ==
+            1) wl_columnar_session_test_body_finance_seal = observe_body_seal;
         if (stop_delivery && stage == 1) delivery_stop = &events[0];
         if (stop_delivery && stage == 2) {
             CHECK(finish(sessions[0]) == WL_EVALUATION_CONTROL_CANCELLED);
@@ -681,6 +746,7 @@ main(int argc, char **argv)
             reset_witnesses();
         }
         int rc = finish(sessions[0]);
+        if (seal_body && stage == 1) CHECK(seal_events == 3 && !seal_control);
         if (delivery_stop) {
             wl_evaluation_control_report_t report;
             CHECK(!rc && delivery_count == 3 &&
