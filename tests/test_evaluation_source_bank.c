@@ -2227,7 +2227,8 @@ parked_observation(wl_evaluation_control_source_bank_t *unrelated)
         wl_evaluation_control_source_bank_t *bank = NULL;
         wl_evaluation_control_source_context_t original = {0}, slot = {0},
             resumed = {0};
-        CHECK(!wl_evaluation_control_source_bank_create_parked(&bank, &slot));
+        CHECK(!wl_evaluation_control_source_bank_create_parked(&bank, &slot,
+            NULL));
         CHECK(wl_evaluation_control_source_observation_tick_parked(bank,
             &slot) == EINVAL);
         CHECK(wl_evaluation_control_source_observation_open(bank,

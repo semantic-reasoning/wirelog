@@ -26,9 +26,9 @@ atomic implementations. The quantum is 256.
 | Previous real OPERATION RMW to next real OPERATION RMW | C11/pthread | Windows mutex | Windows/MSVC | C11/MSVC |
 | --- | ---: | ---: | ---: | ---: |
 | Successful outbound move into the admission slot to its last fast checkpoint | 216 | 211 | 220 | 225 |
-| Last fast checkpoint in outgoing STEP to first fast checkpoint in next STEP | 234 | 224 | 230 | 240 |
-| First fast checkpoint to inbound move into the new automatic scope | 218 | 213 | 219 | 224 |
-| Inbound move to the canonical sample before releasing admission | 234 | 224 | 234 | 244 |
+| Last fast checkpoint in outgoing STEP to first fast checkpoint in next STEP | 245 | 235 | 241 | 251 |
+| First fast checkpoint to inbound move into the new automatic scope | 221 | 216 | 222 | 227 |
+| Inbound move to the canonical sample before releasing admission | 240 | 230 | 240 | 250 |
 | Canonical sample before release to the ordinary STEP runner entry sample | 244 | 229 | 238 | 253 |
 | Runner entry to predispatch sample | 213 | 203 | 212 | 222 |
 
@@ -41,7 +41,7 @@ The central row has these component caps, in table order.
 | Runner return and public TLS scope consistency check | 12 | 12 | 12 | 12 |
 | Fresh public controlled STEP and backend-shape selection, including begin call | 34 | 34 | 34 | 34 |
 | Admission lookup, presence test, real mutex lock and success | 34 | 29 | 29 | 34 |
-| Closing, active, exclusive and real parked-continuation guards, two arguments and call | 41 | 41 | 41 | 41 |
+| Closing, active, exclusive, fallback and real parked-continuation guards, two arguments and call | 52 | 52 | 52 | 52 |
 | Matched immutable BANK slot, actual actor, saved active ID and private RMW front | 78 | 78 | 84 | 84 |
 
 The outbound move success suffix, including genuine destination stores and
@@ -165,11 +165,72 @@ BANK report, exact Original report, unpublished rows, repeated snapshot
 and subsequent removal, and zero consumption on the live successor.
 The transacted child's saved boolean fits its existing packed flag block.
 
-A sticky financial refusal consumes zero additional work on that stopped
-Source. Its slow BANK settlement is separate from the positive interval
-table. If the containing operation proceeds under mandatory funding, the
-positive 224 is issued by the admission-owned reserve and belongs exclusively
-to that generation. These loop bounds describe the selected ordinary
-SNAPSHOT and public STEP. The interval between a sticky public BANK's last
-observation and the first observation on the separate mandatory reserve
-requires its own transfer bound.
+## Transfer from a stopped public ACK owner
+
+A genuine final ACK arms the live generic OPERATION observation. Only the
+closed physical child of the uncommitted STEP can select this transfer.
+The admission constructed a separate Normal controller with limit 256 and
+attached it to its permanent owner slot. When the generic BANK observes a
+stop, it begins the Normal generation under the private mutex before freezing
+the seven-field BANK report. It observes the new generation before and after
+freezing the report. The BANK never waits for a Native lock. The Normal
+controller's charge and FINISH routines release its mutex before invoking a
+backend or reentering the BANK.
+
+The saved generation only performs zero observations until a matching actor
+takes it for the first positive 224. Its slot, actor, active generation and
+actual cancellation RMW are checked when leaving and reentering STEP. A
+foreign STEP returns EBUSY. A terminal zero-only generation finishes with
+a zero-consumed report. No additional control allocation, process identity,
+Native ACK, Original charge or result publication is required.
+
+| Negative handoff interval between actual cancellation RMWs | C11/pthread | Windows mutex | Windows/MSVC | C11/MSVC |
+| --- | ---: | ---: | ---: | ---: |
+| Refusing hot parked sample to authoritative locked generic sample | 155 | 150 | 158 | 163 |
+| Authoritative generic sample to reserve's checked BEGIN zero | 227 | 222 | 231 | 236 |
+| BEGIN zero to the reserve sample preceding the BANK report | 175 | 170 | 178 | 183 |
+| Reserve sample across the BANK report to the following reserve sample | 185 | 185 | 194 | 194 |
+| Final outgoing reserve sample to first matching public reentry sample | 216 | 206 | 214 | 224 |
+
+The first row allows 35 through the slow dispatch and 120/115/123/128
+through the generic mutex, exact context/lane checks and zero. The second
+allows 80 through the sticky store, checked generic settlement and the
+private BEGIN call. The remaining 147/142/151/156 covers its real mutex,
+owner and inactive/overflow checks, fresh limit, consumed/stop/accounting
+fields, generation publication and the zero-charge kernel's RMW. The third
+row permits 38 for the finite kernel tail, 39/34/38/43 for BEGIN's result
+and unlock, 25 for the two saved receipt fields and 73/73/77/77 for the
+private slot/attempt sample. The fourth allows 9 for its preceding sample
+return and 103/103/108/108 to freeze the report, publish inactive, clear
+four lane members, revoke the parked id where applicable and select the
+next sample. The public-return row allows 12 for the preceding sample
+return, the checked unlock (26/21/21/26), public return and lookup (46),
+the next admission lock (34/29/29/34), 23 for the actor/continuation
+selection and at most 75/75/83/83 for the incoming real private sample.
+These bounds cover the successful transfer to the independently admitted
+reserve, including a stopped OPERATION. A denied private BEGIN supplies
+neither a zero nor a positive payment.
+
+For a first mandatory 224 with no intervening positive, disjoint lower
+assignments are 58 for the successful private BEGIN owner/attempt work,
+30 for its zero kernel after the cancellation RMW, 39 for the previous
+BANK report and lane revocation, 35 for each of the two new-generation
+samples around that report, and 52 through the later accepted finite
+charge store. This gives at least 249 before that payment. For two
+successive mandatory 224 actions, take at least 51 for the previous
+generation's checked FINISH, 44 for its physical report read and receipt
+validation, 58 for the next BEGIN owner/attempt work, 30 for its zero
+kernel suffix and 52 for the newly accepted finite store. This gives 235.
+The counts exclude Original and Native work, the interior of all atomics
+and OS calls, and obligations of intervening financial owners.
+
+The early public fixture stops immediately after the final receipt while
+Original is still healthy. It reaches a previously published MAIN offer.
+The dispatcher validates binding, actor, actual offer, and unissued status,
+sampling the reserve between each check. It retracts only that description
+and lets the selected MAIN owner finish its old account before discarding
+the uncommitted transaction. The other fixtures stop the outgoing generic
+observer, the resumed observer, and the resumed observer after Original
+turnover. Each checks that every observed reserve generation either paid
+224 once or closed once at zero, along with rows, callback history, pending
+input, successor balance and retry.
