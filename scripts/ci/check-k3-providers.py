@@ -17,6 +17,15 @@ SELECTORS = [
     "native-race-step", "native-race-snapshot", "native-initial-step", "native-initial-snapshot",
     "native-initial-alloc-step", "native-initial-mutex-snapshot",
     "live-alloc-step-advance", "live-mutex-snapshot-ack",
+    "root-ack-stop-out", "root-ack-stop-in", "root-ack-stop-roll",
+    "request-copy-step", "request-copy-snapshot", "request-rebegin-step", "request-rebegin-snapshot",
+    "live-alloc-reserve-step-status", "live-alloc-reserve-snapshot-status",
+    "live-ids-reserve-step-status", "live-ids-reserve-snapshot-status",
+    "live-ids-reserve-tail-cancel-step-status", "live-ids-reserve-tail-work-snapshot-status",
+    "fusion-root-1-step", "fusion-root-2-snapshot", "fusion-root-4-step", "fusion-root-4-snapshot",
+    "fusion-root-4-raw", "fusion-root-4-parallel", "fusion-root-4-flat",
+    "fusion-root-5-step", "fusion-root-6-snapshot", "live-ids-fusion4-reserve-step-status",
+    "live-ids-fusion4-reserve-snapshot-status",
 ] + [
     f"live-{fault}-{route}-{action}"
     for fault in ("ids", "stop", "ids-roll", "stop-roll")
@@ -28,6 +37,10 @@ TESTS = [f"evaluation_materialized_selectors_{mode}" for mode in SELECTORS] + [
     "evaluation_join_inline_streamed_snapshot_kind2_strict1",
     "session_frontier_parent_plain",
     "evaluation_source_fresh_birth_exhaustion",
+    "evaluation_join_acceptance_running-growth", "evaluation_join_hosts_funding",
+    "evaluation_join_cache_scalar_plain", "evaluation_join_cache_scalar_observed",
+    "evaluation_join_cache_scalar_snapshot",
+    "evaluation_materialized_body_observed_batch-finance-exhaust-create-recovery-body",
     "evaluation_materialized_body_observed_batch-finance-exhaust-create",
     "evaluation_materialized_body_observed_batch-finance-exhaust-create-native-first",
     "evaluation_materialized_body_observed_batch-finance-exhaust-create-native-second",
@@ -109,7 +122,7 @@ def main():
     gcc = shutil.which("gcc")
     if not gcc:
         raise SystemExit("Missing native Windows MinGW GCC")
-    triple = subprocess.check_output([gcc, "-dumpmachine"], text=True).strip()
+    triple = subprocess.check_output([gcc, "-dumpmachine"], encoding="utf-8").strip()
     if not triple.startswith("x86_64-") or "mingw32" not in triple:
         raise SystemExit(f"{gcc}: expected native x64 MinGW GCC, got {triple}")
     env = dict(os.environ, CC="gcc", CXX="g++")
