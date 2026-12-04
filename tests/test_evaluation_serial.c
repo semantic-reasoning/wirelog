@@ -3674,6 +3674,135 @@ test_controlled_recursive_step_after_public_edge_append(void)
     wirelog_program_free(program);
 }
 
+extern void (*wl_columnar_session_test_ordinary_finance_entry)(
+    const wl_col_session_t *, unsigned, bool, bool);
+extern void (*wl_columnar_session_test_source_tail)(const wl_col_session_t *,
+    const wl_session_source_finance_t *);
+static bool recursive_finance_fired, recursive_finance_native,
+    recursive_finance_alloc;
+static unsigned recursive_finance_action, recursive_finance_paid;
+static uint64_t recursive_finance_original;
+
+static void
+recursive_finance_cut(const wl_col_session_t *sess, unsigned action,
+    bool observed, bool native)
+{
+    if (recursive_finance_fired || observed ||
+        native != recursive_finance_native ||
+        action != recursive_finance_action) return;
+    if (action == WL_COLUMNAR_EVAL_SERIAL_FRAMED_ADVANCE &&
+        sess->cleanup_active)
+        return;
+    recursive_finance_original = wl_evaluation_control_active_attempt_id(
+        sess->base.evaluation_control);
+    CHECK(recursive_finance_original &&
+        sess->base.source_ordinary_join_candidate);
+    if (recursive_finance_alloc) wl_evaluation_control_test_finance_birth_fail =
+            1;
+    else {
+        CHECK(!wl_evaluation_control_test_seed_next_identity(UINT64_MAX - 1));
+        wl_evaluation_control_t *last = NULL;
+        CHECK(!wl_evaluation_control_create(1, &last) &&
+            wl_evaluation_control_identity(last) == UINT64_MAX - 1);
+        wl_evaluation_control_release(last);
+    }
+    recursive_finance_fired = true;
+}
+
+static void
+recursive_finance_tail(const wl_col_session_t *sess,
+    const wl_session_source_finance_t *source)
+{
+    if (!source->ordinary_join) return;
+    uint64_t used = 0;
+    CHECK(source->active && source->control != sess->base.evaluation_control &&
+        !wl_evaluation_control_test_active_consumed(source->control, source->id,
+        &used) &&
+        used && used == source->charged);
+    ++recursive_finance_paid;
+}
+
+static void
+recursive_finance_content(wl_session_t *session, unsigned end, bool two)
+{
+    col_rel_t *path = session_find_rel(COL_SESSION(session), "path");
+    bool seen[6][6] = {{false}};
+    CHECK(path && path->ncols == 2);
+    for (uint32_t row = 0; row < path->nrows; ++row) {
+        int64_t a = col_rel_get(path, row, 0), b = col_rel_get(path, row, 1);
+        CHECK(a > 0 && b > a && b <= end && !seen[a][b]);
+        seen[a][b] = true;
+    }
+    for (unsigned a = 1; a < end; ++a)
+        for (unsigned b = a + 1; b <= end; ++b)
+            CHECK(seen[a][b] == (!two || (b - a) % 2 == 1));
+}
+
+static void
+test_recursive_finance(const char *site, bool two)
+{
+    const int64_t edges[] = {1, 2, 2, 3, 3, 4};
+    wl_plan_t *plan = NULL;
+    wirelog_program_t *program = NULL;
+    wl_evaluation_control_t *control = NULL;
+    wl_session_t *session = two ?
+        controlled_recursive_two_join_session(edges, 3, &plan, &program,
+            &control) :
+        controlled_recursive_session(edges, 3, &plan, &program, &control);
+    wl_columnar_memory_governor_ref_t *budget =
+        COL_SESSION(session)->memory_governor;
+    CHECK(budget);
+    wl_columnar_memory_governor_ref_retain(budget);
+    wl_columnar_session_test_source_tail = recursive_finance_tail;
+    CHECK(!controlled_recursive_run(session,
+        control) && recursive_finance_paid);
+    recursive_finance_content(session, 4, two);
+    CHECK(!wl_session_insert(session, "edge", (int64_t[]){4, 5}, 1, 2));
+    recursive_finance_alloc = !strcmp(site, "alloc");
+    recursive_finance_native = !strncmp(site, "native-", 7);
+    recursive_finance_action = strstr(site,
+            "ack") ? WL_COLUMNAR_EVAL_SERIAL_FRAMED_RECEIPT_ACK :
+        strstr(site,
+            "status") ? WL_COLUMNAR_EVAL_SERIAL_FRAMED_STATUS :
+        WL_COLUMNAR_EVAL_SERIAL_FRAMED_ADVANCE;
+    wl_columnar_session_test_ordinary_finance_entry = recursive_finance_cut;
+    int expected = recursive_finance_alloc ? ENOMEM : EOVERFLOW;
+    int rc;
+    unsigned turns = 0;
+    do {
+        rc = wl_session_step(session);
+        CHECK(++turns < 30000);
+    } while (rc == EAGAIN);
+    wl_evaluation_control_report_t report;
+    CHECK(recursive_finance_fired && rc == expected &&
+        !wl_evaluation_control_report(control, &report) &&
+        report.attempt_id == recursive_finance_original &&
+        report.result == expected &&
+        report.execution_status == expected && !report.cleanup_status &&
+        !report.stop_reason &&
+        !wl_evaluation_control_active_attempt_id(control));
+    recursive_finance_content(session, 4, two);
+    col_rel_t *edge = session_find_rel(COL_SESSION(session), "edge");
+    wl_columnar_source_access_writer_t writer = {0};
+    CHECK(edge && edge->nrows == 4 && !col_rel_source_writer_acquire(edge,
+        &writer) &&
+        !wl_columnar_source_access_writer_release(&writer));
+    wl_columnar_session_test_ordinary_finance_entry = NULL;
+    if (recursive_finance_alloc) {
+        CHECK(!wl_evaluation_control_reset(control) &&
+            !controlled_recursive_run(session, control));
+        recursive_finance_content(session, 5, two);
+    }
+    wl_columnar_session_test_source_tail = NULL;
+    CHECK(!wl_session_try_destroy(&session));
+    wl_evaluation_control_release(control);
+    wl_plan_free(plan);
+    wirelog_program_free(program);
+    CHECK(!wl_columnar_memory_reserved(wl_columnar_memory_governor_ref_get(
+            budget)));
+    wl_columnar_memory_governor_ref_release(budget);
+}
+
 static void
 test_controlled_recursive_successor_work_boundaries(void)
 {
@@ -21918,6 +22047,10 @@ main(int argc, char **argv)
         return 0;
     }
     test_controlled_recursive_watchdog_policy();
+    if (argc == 4 && !strcmp(argv[1], "--recursive-join-finance")) {
+        test_recursive_finance(argv[3], !strcmp(argv[2], "two"));
+        return 0;
+    }
     if (argc == 2 && !strcmp(argv[1], "--recursive-single-join-work")) {
         controlled_recursive_watchdog_report = true;
         test_controlled_recursive_step_publication_and_stops(); return 0;
