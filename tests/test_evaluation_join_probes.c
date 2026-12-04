@@ -3315,7 +3315,8 @@ typedef struct {
 } matrix_observer_t;
 
 static unsigned matrix_probe_visits, matrix_cancel_at;
-static bool matrix_cancel_fired;
+static bool matrix_cancel_fired, matrix_cancel_work;
+enum { MATRIX_WORK_LIMIT = 1u << 30 };
 
 static void
 matrix_probe_checkpoint(wl_evaluation_control_t *control, unsigned phase,
@@ -3334,7 +3335,10 @@ matrix_probe_checkpoint(wl_evaluation_control_t *control, unsigned phase,
         ctx->join_operation->op != WL_PLAN_OP_ANTIJOIN)) return;
     if (++matrix_probe_visits == matrix_cancel_at) {
         matrix_cancel_at = 0; matrix_cancel_fired = true;
-        wl_evaluation_control_request_cancel(control);
+        if (matrix_cancel_work)
+            CHECK(wl_evaluation_control_charge(control, UINT64_MAX) ==
+                WL_EVALUATION_CONTROL_WORK_LIMIT);
+        else wl_evaluation_control_request_cancel(control);
     }
 }
 
@@ -3521,9 +3525,10 @@ matrix_apply(wl_session_t *session, const wl_plan_t *plan, const char *type,
         : !wl_session_remove(session, name, values, count / width, width));
 }
 
-/* A controlled history cancels once at the given probe checkpoint of the
- * first evaluation that reaches it. The published head, the callbacks and
- * the next evaluation after reset must be unaffected. */
+/* A controlled history stops once at the given probe checkpoint of the
+ * first evaluation that reaches it, by cancellation or by exhausting the work
+ * limit. The published head and the callbacks must be unaffected, and the
+ * evaluation must succeed after the limit is configured again and reset. */
 static int
 matrix_evaluate(wl_session_t *session, const join_probe_matrix_case_t *c,
     wl_evaluation_control_t *control, bool snapshot,
@@ -3545,14 +3550,17 @@ matrix_evaluate(wl_session_t *session, const join_probe_matrix_case_t *c,
         : finish(session);
     matrix_cancel_at = 0;
     if (!matrix_cancel_fired) return rc;
-    if (rc != WL_EVALUATION_CONTROL_CANCELLED)
-        fprintf(stderr, "%s: cancelled evaluation rc %d\n", c->id, rc);
-    CHECK(rc == WL_EVALUATION_CONTROL_CANCELLED && !observer->event_count &&
+    int stop = matrix_cancel_work ? WL_EVALUATION_CONTROL_WORK_LIMIT
+        : WL_EVALUATION_CONTROL_CANCELLED;
+    if (rc != stop)
+        fprintf(stderr, "%s: stopped evaluation rc %d\n", c->id, rc);
+    CHECK(rc == stop && !observer->event_count &&
         !observer->tuples.count &&
         published == session_find_rel(COL_SESSION(session), c->head) &&
         (!published || wl_columnar_relation_snapshot_equal(before,
         wl_columnar_relation_snapshot(published))));
-    CHECK(!wl_evaluation_control_reset(control));
+    CHECK(!wl_evaluation_control_configure(control, MATRIX_WORK_LIMIT) &&
+        !wl_evaluation_control_reset(control));
     *cancel_after = 0;
     observer->event_count = 0; observer->tuples.count = 0;
     return snapshot ? wl_session_snapshot(session, matrix_tuple, observer)
@@ -3666,14 +3674,16 @@ matrix_shard(unsigned shard, unsigned shards)
             && strncmp(c->id, "natsemi/", 8)));
         witnessed += probe;
         wl_evaluation_control_t *control = NULL;
-        CHECK(!wl_evaluation_control_create(0, &control));
+        CHECK(!wl_evaluation_control_create(MATRIX_WORK_LIMIT, &control));
         for (unsigned batch = 0; batch < (c->batch ? 2u : 1u); batch++) {
             char *saved = batch ? join_batch_env_select() : NULL;
             for (unsigned snapshot = 0; snapshot < 2; snapshot++)
-                for (unsigned controlled = 0; controlled < 2; controlled++)
+                for (unsigned controlled = 0; controlled < 2; controlled++) {
+                    matrix_cancel_work = ((i + batch + snapshot) & 1) != 0;
                     matrix_history(c, plan, control, controlled != 0,
                         snapshot != 0, probe,
                         controlled && probe ? 1 + (i + snapshot) % 3 : 0);
+                }
             if (batch) join_batch_env_restore(saved);
         }
         wl_evaluation_control_release(control);
