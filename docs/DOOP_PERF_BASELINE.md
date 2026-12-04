@@ -7,7 +7,9 @@ The scheduled `perf-nightly` workflow has two different responsibilities:
   `W=2` and `repeat=5`, and fails for missing data, an oracle or manifest
   mismatch, incorrect tuple/iteration sentinels, an incomplete result, or a
   non-zero benchmark exit. The gate ran at `W=8` until December 2026; the
-  tagged runner does not support DOOP at `W=8`.
+  tagged runner does not support DOOP at `W=8`. It needs the `perf` matrix:
+  the CRDT/CSPA perf suite shares the runner and has it first, and DOOP
+  still runs when that suite fails.
 * The tagged dedicated runner uses `WIRELOG_DOOP_PERF_MODE=strict-tagged`.
   The cpufreq governor is recorded as host provenance but is not a gate
   requirement.

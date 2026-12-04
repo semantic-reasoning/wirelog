@@ -57,6 +57,11 @@ def validate(text: str, runner_text: str | None = None) -> None:
     assert "github.repository == 'semantic-reasoning/wirelog'" in stable
     assert "github.ref == 'refs/heads/main'" in stable
     assert "group: wirelog-perf-linux" in stable
+    assert re.search(r"^    needs: perf$", stable, re.MULTILINE), \
+        "DOOP must queue behind the perf suite, which needs a quiet host"
+    cond = re.search(r"^    if: (.+)$", stable, re.MULTILINE)
+    assert cond and cond[1].startswith("${{ !cancelled() && "), \
+        "DOOP must still run when the perf suite fails"
     assert "queue: max" in stable and "cancel-in-progress: false" in stable
 
     host = field(step(stable, "Verify perf runner capacity"), "run")
@@ -120,6 +125,20 @@ class PerfNightlyDoopWorkflowTests(unittest.TestCase):
             'taskset -c "$affinity"', 'taskset -c 0', 1)
         with self.assertRaisesRegex(AssertionError, "full available affinity"):
             validate(self.text, runner)
+
+    def test_doop_ahead_of_the_perf_suite_fails(self):
+        anchor = "correctness + DOOP\n    needs: perf\n"
+        self.assertEqual(self.text.count(anchor), 1)
+        mutated = self.text.replace(anchor, "correctness + DOOP\n", 1)
+        self.assertNotEqual(mutated, self.text)
+        with self.assertRaisesRegex(AssertionError, "queue behind"):
+            validate(mutated)
+
+    def test_doop_skipped_after_a_suite_failure_fails(self):
+        mutated = self.text.replace("${{ !cancelled() && ", "${{ ", 1)
+        self.assertNotEqual(mutated, self.text)
+        with self.assertRaisesRegex(AssertionError, "still run"):
+            validate(mutated)
 
     def test_doop_always_run_guard_fails_when_removed(self):
         mutated = self.text.replace(

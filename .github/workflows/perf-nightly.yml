@@ -389,9 +389,16 @@ jobs:
   # timing run on the tagged perf runner at W=2; the runner does not support
   # DOOP at W=8. A configured WL_DOOP_PERF_GATE_TARGET_MS is enforced; without
   # one the timing is advisory. The governor is captured as provenance only.
+  #
+  # Both jobs share the wirelog-perf-linux group, and the W=2 DOOP gate holds
+  # the runner for hours. In run 47269655399 DOOP took the runner first, the
+  # perf suite started 3.5 hours later on a host whose load average was about
+  # 20 instead of about 2, and crdt_perf_gate timed out. `needs: perf` runs the
+  # suite first; `!cancelled()` still runs DOOP when the suite fails.
   perf-stable:
     name: Perf wirelog-perf / correctness + DOOP
-    if: github.repository == 'semantic-reasoning/wirelog' && github.ref == 'refs/heads/main' && !(github.event_name == 'workflow_dispatch' && inputs.strict_smoke)
+    needs: perf
+    if: ${{ !cancelled() && github.repository == 'semantic-reasoning/wirelog' && github.ref == 'refs/heads/main' && !(github.event_name == 'workflow_dispatch' && inputs.strict_smoke) }}
     runs-on: [self-hosted, Linux, X64, perf]
     # doop_w2_gate's Meson budget is ten hours; the default 360 minutes would
     # cut a slow but correct run short.
