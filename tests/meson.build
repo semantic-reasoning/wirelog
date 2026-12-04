@@ -7940,7 +7940,7 @@ foreach join_probe_case : [
   'allocations0', 'allocations1', 'allocations2', 'schema-final-denial',
   'first-semi', 'first-anti', 'funding', 'filtered-numeric', 'filtered-scalar', 'filtered-sparse', 'recursive-prefilter',
   'natural-semi', 'natural-semi-batch', 'filtered-inline-right', 'inline-left',
-  'inline-anti-pipeline', 'reset-envelope',
+  'inline-anti-pipeline', 'recursive-anti', 'reset-envelope',
 ]
   test('evaluation_join_probes_' + join_probe_case,
        test_evaluation_join_probes_exe, args: [join_probe_case],

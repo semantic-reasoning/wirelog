@@ -2640,6 +2640,230 @@ inline_left_probe(bool semi, bool both, unsigned presence)
     wl_columnar_memory_governor_ref_release(governor);
 }
 
+static const char *recursive_anti_rhs;
+static unsigned recursive_anti_visits;
+static bool recursive_anti_cancel;
+
+static void
+recursive_anti_checkpoint(wl_evaluation_control_t *control, unsigned phase,
+    uint64_t progress)
+{
+    (void)progress;
+    if (phase != 17) return;
+    wl_col_session_t *session = COL_SESSION(active_session);
+    wl_columnar_eval_serial_framed_attempt_t *frame = NULL;
+    wl_columnar_filter_context_t *ctx = NULL;
+    if (!session->cleanup_active ||
+        wl_columnar_eval_stack_framed_context(session->cleanup_active, session,
+        &frame) ||
+        wl_columnar_eval_stack_filter_context_owned(frame->child.frame, &ctx,
+        &frame->child) || !ctx->join_operation ||
+        ctx->join_operation->op != WL_PLAN_OP_ANTIJOIN) return;
+    CHECK(ctx->control == control &&
+        !strcmp(ctx->join_operation->right_relation, recursive_anti_rhs) &&
+        ctx->join_operation->delta_mode == WL_DELTA_FORCE_FULL &&
+        ctx->join_right.phase == WL_COLUMNAR_RELATION_SCALAR_SOURCE_HELD);
+    recursive_anti_visits++;
+    if (recursive_anti_cancel) {
+        recursive_anti_cancel = false;
+        wl_evaluation_control_request_cancel(control);
+    }
+}
+
+static void
+recursive_anti_delta(const char *name, const int64_t *row, uint32_t width,
+    int32_t delta, void *data)
+{
+    if (!strcmp(name, "a")) recursive_prefilter_delta(name, row, width, delta,
+            data);
+}
+
+static void
+recursive_anti_tuple(const char *name, const int64_t *row, uint32_t width,
+    void *data)
+{
+    if (!strcmp(name, "a")) recursive_prefilter_tuple(name, row, width, data);
+}
+
+static int
+recursive_anti_evaluate(wl_session_t *session, bool snapshot,
+    recursive_prefilter_results_t *result)
+{
+    return snapshot ? wl_session_snapshot(session, recursive_anti_tuple, result)
+                    : finish(session);
+}
+
+static wl_plan_op_t *
+recursive_anti_first(const wl_plan_op_t *ops, uint32_t count)
+{
+    for (uint32_t i = 0; i < count; ++i)
+        if (ops[i].op == WL_PLAN_OP_ANTIJOIN) return (wl_plan_op_t *)&ops[i];
+    return NULL;
+}
+
+static void
+recursive_anti_history(bool prior_head, bool snapshot, bool computed)
+{
+    char source[850];
+    recursive_anti_rhs = prior_head ? "b" : "ban";
+    snprintf(source, sizeof(source),
+        ".decl seed(x:int64)\n.decl edge(x:int64,y:int64)\n"
+        ".decl ban(x:int64)\n.decl a(x:int64)\n%s\n"
+        "a(x):-seed(x). a(%s):-a(x),edge(x,y),!%s(y).",
+        prior_head ? ".decl b(x:int64)\nb(x):-ban(x)." : "",
+        computed ? "y+0" : "y",
+        recursive_anti_rhs);
+    wirelog_error_t error;
+    wirelog_program_t *program = wirelog_parse_string(source, &error);
+    wl_plan_t *plan = NULL;
+    CHECK(program && wirelog_optimize(program, &error) &&
+        !wl_plan_from_program(program, &plan));
+    const wl_plan_stratum_t *stratum = &plan->strata[prior_head ? 1 : 0];
+    CHECK(stratum->is_recursive && !stratum->is_monotone &&
+        stratum->relation_count == 1);
+    const wl_plan_relation_t *relation = &stratum->relations[0];
+    const wl_plan_body_t *body = &stratum->bodies[0];
+    wl_plan_op_t *emitted = recursive_anti_first(relation->ops,
+            relation->op_count);
+    wl_plan_op_t *preserved = recursive_anti_first(body->ops, body->op_count);
+    CHECK(emitted && preserved && !strcmp(emitted->right_relation,
+        recursive_anti_rhs)
+        && !strcmp(preserved->right_relation, recursive_anti_rhs));
+    wl_evaluation_control_t *control = NULL;
+    CHECK(!wl_evaluation_control_create(0, &control));
+    const int64_t seed = 1, three = 3, two = 2;
+    const int64_t edges[] = {1, 2, 2, 3, 3, 4};
+    const unsigned expected[] = {6, 2, 2, 30};
+    for (unsigned controlled = 0; controlled < 2; ++controlled) {
+        wl_session_options_t options;
+        wl_session_options_init(&options);
+        options.evaluation_control = controlled ? control : NULL;
+        wl_session_t *session = NULL;
+        CHECK(!wl_session_create_with_options(wl_backend_columnar(), plan, 1,
+            &options, &session) &&
+            !wl_session_insert(session, "seed", &seed, 1, 1) &&
+            !wl_session_insert(session, "edge", edges, 3, 2) &&
+            !wl_session_insert(session, "ban", &three, 1, 1));
+        recursive_prefilter_results_t result = {0};
+        wl_session_set_delta_cb(session, recursive_anti_delta, &result);
+        if (controlled) {
+            active_session = session; recursive_anti_visits = 0;
+            wl_columnar_join_test_attempt_checkpoint =
+                recursive_anti_checkpoint;
+            const char *emitted_rhs = emitted->right_relation;
+            const char *preserved_rhs = preserved->right_relation;
+            const char *const invalid[] = {"a", "unknown"};
+            for (unsigned i = 0; i < sizeof(invalid) / sizeof(invalid[0]);
+                i++){
+                emitted->right_relation = preserved->right_relation =
+                    invalid[i];
+                CHECK(recursive_anti_evaluate(session, snapshot,
+                    &result) == ENOTSUP &&
+                    !result.positive && !result.negative && !result.tuples &&
+                    !recursive_anti_visits &&
+                    !session_find_rel(COL_SESSION(session), "a"));
+                CHECK(!wl_evaluation_control_reset(control));
+            }
+            emitted->right_relation = emitted_rhs;
+            preserved->right_relation = preserved_rhs;
+        }
+        for (unsigned phase = 0, prior = 0; phase < 4; phase++) {
+            result = (recursive_prefilter_results_t){0};
+            if (phase == 1) CHECK(!wl_session_insert(session, "ban", &two, 1,
+                    1));
+            if (phase == 2) CHECK(!wl_session_remove(session, "ban", &three, 1,
+                    1));
+            if (phase == 3) CHECK(!wl_session_remove(session, "ban", &two, 1,
+                    1));
+            if (controlled && phase == 1) {
+                const col_rel_t *published =
+                    session_find_rel(COL_SESSION(session), "a");
+                CHECK(published);
+                col_relation_snapshot_t before =
+                    wl_columnar_relation_snapshot(published);
+                recursive_anti_cancel = true;
+                CHECK(recursive_anti_evaluate(session, snapshot, &result) ==
+                    WL_EVALUATION_CONTROL_CANCELLED && !recursive_anti_cancel &&
+                    !result.positive && !result.negative && !result.tuples &&
+                    published == session_find_rel(COL_SESSION(session), "a") &&
+                    wl_columnar_relation_snapshot_equal(before,
+                    wl_columnar_relation_snapshot(published)));
+                CHECK(!wl_evaluation_control_reset(control));
+            }
+            CHECK(!recursive_anti_evaluate(session, snapshot, &result));
+            const col_rel_t *head = session_find_rel(COL_SESSION(session), "a");
+            CHECK(head);
+            for (uint32_t r = 0; r < head->nrows; r++) {
+                unsigned bit = recursive_prefilter_row("a",
+                        &head->columns[0][r], 1);
+                CHECK(!(result.rows & bit)); result.rows |= bit;
+            }
+            CHECK(result.rows == expected[phase] &&
+                result.tuples == (snapshot ? expected[phase] : 0));
+            bool events = !snapshot || (controlled && !computed);
+            CHECK(result.positive == (events ? expected[phase] & ~prior : 0) &&
+                result.negative == (events ? prior & ~expected[phase] : 0));
+            prior = expected[phase];
+        }
+        if (controlled) {
+            CHECK(recursive_anti_visits);
+            wl_columnar_join_test_attempt_checkpoint = NULL;
+            active_session = NULL;
+        }
+        CHECK(!wl_session_try_destroy(&session));
+    }
+    wl_evaluation_control_release(control);
+    wl_plan_free(plan); wirelog_program_free(program);
+}
+
+static void
+recursive_anti_many_strata(void)
+{
+    char source[8192] =
+        ".decl seed(x:int64)\n.decl edge(x:int64,y:int64)\n"
+        ".decl ban(x:int64)\n.decl a(x:int64)\n"
+        "a(x):-seed(x). a(y):-a(x),edge(x,y),!ban(y).\n"
+        ".decl tail0(x:int64)\ntail0(x):-a(x).\n";
+    size_t length = strlen(source);
+    for (unsigned i = 1; i < 65; i++) {
+        int n = snprintf(source + length, sizeof(source) - length,
+                ".decl tail%u(x:int64)\ntail%u(x):-tail%u(x).\n",
+                i, i, i - 1);
+        CHECK(n > 0 && (size_t)n < sizeof(source) - length);
+        length += (size_t)n;
+    }
+    wirelog_error_t error;
+    wirelog_program_t *program = wirelog_parse_string(source, &error);
+    wl_plan_t *plan = NULL;
+    CHECK(program && !wl_plan_from_program(program, &plan) &&
+        plan->stratum_count > 64 && plan->strata[0].is_recursive &&
+        !plan->strata[64].is_recursive);
+    wl_evaluation_control_t *control = NULL;
+    CHECK(!wl_evaluation_control_create(0, &control));
+    wl_session_options_t options;
+    wl_session_options_init(&options);
+    options.evaluation_control = control;
+    wl_session_t *session = NULL;
+    const int64_t seed = 1, ban = 3, edges[] = {1, 2, 2, 3};
+    CHECK(!wl_session_create_with_options(wl_backend_columnar(), plan, 1,
+        &options, &session) &&
+        !wl_session_insert(session, "seed", &seed, 1, 1) &&
+        !wl_session_insert(session, "edge", edges, 2, 2) &&
+        !wl_session_insert(session, "ban", &ban, 1, 1));
+    recursive_prefilter_results_t result = {0};
+    CHECK(!recursive_anti_evaluate(session, true,
+        &result) && result.tuples == 6);
+    const col_rel_t *terminal = session_find_rel(COL_SESSION(session),
+            "tail64");
+    CHECK(terminal && terminal->nrows == 2 && terminal->ncols == 1);
+    unsigned bits = 0;
+    for (uint32_t r = 0; r < terminal->nrows; r++)
+        bits |= recursive_prefilter_row("a", &terminal->columns[0][r], 1);
+    CHECK(bits == 6 && !wl_session_try_destroy(&session));
+    wl_evaluation_control_release(control);
+    wl_plan_free(plan); wirelog_program_free(program);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -2703,6 +2927,15 @@ main(int argc, char **argv)
             recursive_prefilter_history(false, snapshot != 0, true);
             recursive_prefilter_history(true, snapshot != 0, true);
         }
+        return 0;
+    }
+    if (argc == 2 && !strcmp(argv[1], "recursive-anti")) {
+        for (unsigned prior = 0; prior < 2; prior++)
+            for (unsigned snapshot = 0; snapshot < 2; snapshot++)
+                for (unsigned computed = 0; computed < 2; computed++)
+                    recursive_anti_history(prior != 0, snapshot != 0,
+                        computed != 0);
+        recursive_anti_many_strata();
         return 0;
     }
     if (argc == 2 && !strcmp(argv[1], "filtered-numeric")) {
