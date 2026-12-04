@@ -61,6 +61,57 @@ extern void (*wl_columnar_session_test_before_body_finance)(
     wl_evaluation_control_t *, const wl_columnar_eval_private_bindings_t *);
 static unsigned birth_fault;
 static uint64_t birth_attempt;
+static bool finish_seen;
+static unsigned sticky_cut, paid_roles;
+static uint64_t paid_subject_id, paid_attempt;
+static bool sticky_after, sticky_fired;
+extern void (*wl_session_test_before_k3_failure_metadata)(wl_session_t *,
+    unsigned);
+
+extern void (*wl_session_test_k3_failure_receipt)(unsigned, uint64_t,
+    const wl_evaluation_control_report_t *);
+static void
+check_failure_receipt(unsigned action, uint64_t identity,
+    const wl_evaluation_control_report_t *report)
+{
+    CHECK(identity &&
+        identity !=
+        wl_evaluation_control_identity(controlled_session->evaluation_control));
+    if (!paid_subject_id) paid_subject_id = identity;
+    CHECK(paid_subject_id == identity && report->attempt_id > paid_attempt &&
+        report->limit == 256 && report->consumed == 224 && !report->result &&
+        !report->cleanup_status && !report->execution_status &&
+        !report->stop_reason);
+    paid_attempt = report->attempt_id;
+    CHECK(action <= WL_SESSION_K3_FAILURE_ACK);
+    paid_roles |= 1u << action;
+}
+
+static int
+count_operation_metadata(void *payload)
+{
+    ++*(unsigned *)payload;
+    return 0;
+}
+
+static void
+stop_operation_bank(wl_session_t *session, unsigned action)
+{
+    if (action != sticky_cut) return;
+    wl_session_test_before_k3_failure_metadata = NULL;
+    if (sticky_after)
+        wl_evaluation_control_test_source_lexical_cancel_after_action = true;
+    else wl_evaluation_control_test_source_lexical_cancel_before_action = true;
+    unsigned calls = 0;
+    wl_evaluation_control_source_phase_result_t result =
+        wl_session_source_operator_close_metadata(session,
+            count_operation_metadata, &calls);
+    CHECK(result.financial_result == WL_EVALUATION_CONTROL_CANCELLED &&
+        result.action_called == sticky_after &&
+        calls == (unsigned)sticky_after && !result.action_result);
+    sticky_fired = true;
+}
+
 static events_t *delivery_stop;
 static uint64_t delivery_attempt;
 static unsigned delivery_count;
@@ -139,6 +190,30 @@ compete_for_identity(void)
 }
 
 static void
+exhausted_original_finish(wl_col_session_t *session, unsigned phase,
+    bool after, int financial, bool called)
+{
+    if (after || phase != WL_COLUMNAR_SESSION_CONSTRUCTOR_FINISH) return;
+    CHECK(!finish_seen && !financial && !called &&
+        &session->base == controlled_session);
+    finish_seen = true;
+    wl_columnar_session_test_constructor_error_phase = NULL;
+    if (birth_fault == 5) return;
+    wl_evaluation_control_t *control = controlled_session->evaluation_control;
+    CHECK(wl_evaluation_control_active_attempt_id(control) == birth_attempt);
+    CHECK(wl_evaluation_control_finish(control,
+        controlled_session->operation_admission,
+        7, 0) == 7);
+    CHECK(!wl_evaluation_control_report(control, &frozen_report));
+    if (birth_fault == 7) {
+        CHECK(!wl_evaluation_control_begin(control,
+            controlled_session->operation_admission));
+        successor_id = wl_evaluation_control_active_attempt_id(control);
+        CHECK(successor_id > birth_attempt);
+    }
+}
+
+static void
 fail_body_birth(wl_evaluation_control_t *control,
     const wl_columnar_eval_private_bindings_t *bindings)
 {
@@ -163,7 +238,19 @@ fail_body_birth(wl_evaluation_control_t *control,
         wl_evaluation_control_test_finance_birth_attempt_id = UINT64_MAX;
     else if (birth_fault == 4)
         wl_evaluation_control_test_finance_birth_claim = compete_for_identity;
-    else wl_evaluation_control_test_finance_birth_fail = birth_fault;
+    else if (birth_fault >= 5) {
+        if (sticky_cut) {
+            wl_session_test_before_k3_failure_metadata = stop_operation_bank;
+            wl_session_test_k3_failure_receipt = check_failure_receipt;
+        }
+        if (!output_route) wl_columnar_session_test_constructor_error_phase =
+                exhausted_original_finish;
+        CHECK(!wl_evaluation_control_test_seed_next_identity(UINT64_MAX - 1));
+        wl_evaluation_control_t *last = NULL;
+        CHECK(!wl_evaluation_control_create(1, &last));
+        CHECK(last && wl_evaluation_control_identity(last) == UINT64_MAX - 1);
+        wl_evaluation_control_release(last);
+    } else wl_evaluation_control_test_finance_birth_fail = birth_fault;
     if (birth_fault != 4) wl_columnar_session_test_before_body_finance = NULL;
 }
 
@@ -595,10 +682,24 @@ int
 main(int argc, char **argv)
 {
     CHECK(argc == 2 || argc == 4);
+    if (strstr(argv[1], "batch-finance-exhaust-bank-") == argv[1]) {
+        const char *suffix = argv[1] + strlen("batch-finance-exhaust-bank-");
+        sticky_cut = strstr(suffix, "settle") ? WL_SESSION_K3_FAILURE_SETTLE :
+            strstr(suffix,
+                "finish") ? WL_SESSION_K3_FAILURE_FINISH :
+            WL_SESSION_K3_FAILURE_ACK;
+        sticky_after = strstr(suffix, "after") != NULL;
+    }
+    bool clamped = !strcmp(argv[1], "batch-finance-exhaust-clamped");
+    bool no_reserve = !strcmp(argv[1], "batch-finance-exhaust-create");
     birth_fault = !strcmp(argv[1], "batch-finance-alloc") ? 1 :
         !strcmp(argv[1], "batch-finance-mutex") ? 2 :
         !strcmp(argv[1], "batch-finance-overflow") ? 3 :
-        !strcmp(argv[1], "batch-finance-race") ? 4 : 0;
+        !strcmp(argv[1], "batch-finance-race") ? 4 :
+        sticky_cut ? 7 : (clamped || !strcmp(argv[1],
+        "batch-finance-exhaust")) ? 5 :
+        !strcmp(argv[1], "batch-finance-exhaust-ended") ? 6 :
+        !strcmp(argv[1], "batch-finance-exhaust-successor") ? 7 : 0;
     seal_borrow = !strcmp(argv[1], "batch-seal-borrow");
     bool seal_body = seal_borrow || !strcmp(argv[1], "batch-seal");
     bool stop_delivery = !strcmp(argv[1], "batch-delivery");
@@ -609,7 +710,8 @@ main(int argc, char **argv)
         output_route = !strcmp(argv[3], "observed") ? 0 : !strcmp(argv[3],
                 "plain") ? 1 : 2;
         CHECK(output_route != 2 || !strcmp(argv[3], "snapshot"));
-        CHECK(seal_body || stop_delivery || birth_fault || !strcmp(argv[1],
+        CHECK(no_reserve || seal_body || stop_delivery || birth_fault ||
+            !strcmp(argv[1],
             "plain") || !strcmp(argv[1],
             "batch")
             || !strcmp(argv[1], "strict") || !strcmp(argv[1], "limit-denied")
@@ -639,7 +741,8 @@ main(int argc, char **argv)
         : !strcmp(argv[1], "batch-error-ended") ? 5 : 0;
     cancel_body = interrupt_kind != 0;
     bool batch = strcmp(argv[1], "plain") != 0;
-    CHECK(!batch || !strcmp(argv[1], "batch") || strict || limited || denied
+    CHECK(no_reserve || !batch || !strcmp(argv[1],
+        "batch") || strict || limited || denied
         || cancel_body || memory_mode || allocation_mode || birth_fault ||
         stop_delivery || seal_body);
     int expected = strict ? ENOTSUP : denied ? EOVERFLOW : 0;
@@ -702,8 +805,29 @@ main(int argc, char **argv)
     wl_session_options_t options; wl_session_options_init(&options);
     options.memory_governor = governor; options.evaluation_control = control;
     wl_session_t *sessions[2] = {NULL, NULL};
-    CHECK(!wl_session_create_with_options(wl_backend_columnar(), plan, 1,
+    if (no_reserve) {
+        /* Both ordinary BANK controllers can be constructed, but the
+         * independent K3 settlement subject cannot acquire a new identity. */
+        CHECK(!wl_evaluation_control_test_seed_next_identity(UINT64_MAX - 2));
+        CHECK(wl_session_create_with_options(wl_backend_columnar(), plan, 1,
+            &options, &sessions[0]) == EOVERFLOW && !sessions[0]);
+        CHECK(!wl_evaluation_control_attach(control, &control));
+        CHECK(!wl_evaluation_control_detach(control, &control));
+        wl_evaluation_control_release(control); wl_plan_free(plan);
+        wirelog_program_free(program);
+        CHECK(!wl_columnar_memory_reserved(wl_columnar_memory_governor_ref_get(
+                governor)));
+        wl_columnar_memory_governor_ref_release(governor);
+        return 0;
+    }
+    if (clamped) environment("WIRELOG_MAX_WORKERS", "1");
+    CHECK(!wl_session_create_with_options(wl_backend_columnar(), plan,
+        clamped ? 2 : 1,
         &options, &sessions[0]));
+    if (clamped) {
+        CHECK(COL_SESSION(sessions[0])->num_workers == 1);
+        environment("WIRELOG_MAX_WORKERS", NULL);
+    }
     controlled_session = sessions[0];
     options.evaluation_control = NULL;
     CHECK(!wl_session_create_with_options(wl_backend_columnar(), plan, 1,
@@ -810,7 +934,7 @@ main(int argc, char **argv)
             CHECK(!memcmp(&events[0], &empty, sizeof(empty)));
             wl_evaluation_control_report_t report;
             CHECK(!wl_evaluation_control_report(control,
-                &report) && report.result == rc
+                &report) && report.result == (birth_fault >= 6 ? 7 : rc)
                 && report.consumed && !report.cleanup_status);
             wl_columnar_source_access_writer_t writer = {0};
             int writer_result = col_rel_source_writer_acquire(input, &writer);
@@ -886,7 +1010,8 @@ main(int argc, char **argv)
                 selected_body);
         }
         if (fail_birth && birth_fault != 4) {
-            int birth_error = birth_fault == 3 ? EOVERFLOW : ENOMEM;
+            int birth_error = birth_fault == 3 ||
+                birth_fault >= 5 ? EOVERFLOW : ENOMEM;
             wl_evaluation_control_report_t report;
             if (rc != birth_error || !birth_attempt) fprintf(stderr,
                     "body finance fault %u, attempt %llu, public result %d\n",
@@ -895,9 +1020,49 @@ main(int argc, char **argv)
                 !wl_evaluation_control_test_finance_birth_fail);
             CHECK(!wl_evaluation_control_report(control, &report)
                 && report.attempt_id == birth_attempt &&
-                report.result == birth_error
+                report.result == (birth_fault >= 6 ? 7 : birth_error)
                 && !report.cleanup_status &&
                 !COL_SESSION(sessions[0])->memory_budget_denied);
+            if (birth_fault >= 5) {
+                CHECK(finish_seen == !output_route);
+                CHECK(sticky_fired == (sticky_cut != 0));
+                if (sticky_cut) {
+                    CHECK(paid_roles == ((1u << WL_SESSION_K3_FAILURE_SETTLE) |
+                        (1u << WL_SESSION_K3_FAILURE_FINISH) | (1u <<
+                        WL_SESSION_K3_FAILURE_ACK)));
+                    wl_session_test_k3_failure_receipt = NULL;
+                }
+                if (birth_fault >= 6) {
+                    CHECK(report.attempt_id == frozen_report.attempt_id &&
+                        report.limit == frozen_report.limit &&
+                        report.consumed == frozen_report.consumed &&
+                        report.stop_reason == frozen_report.stop_reason &&
+                        report.execution_status ==
+                        frozen_report.execution_status &&
+                        report.cleanup_status == frozen_report.cleanup_status &&
+                        report.result == frozen_report.result);
+                }
+                if (successor_id) {
+                    uint64_t used = UINT64_MAX;
+                    CHECK(!wl_evaluation_control_test_active_consumed(control,
+                        successor_id, &used) && !used);
+                    CHECK(!wl_evaluation_control_finish(control,
+                        sessions[0]->operation_admission, 0, 0));
+                }
+                const events_t none = {0};
+                CHECK(report.execution_status ==
+                    (birth_fault >= 6 ? 7 : EOVERFLOW) &&
+                    !wl_evaluation_control_active_attempt_id(control) &&
+                    !memcmp(&events[0], &none, sizeof(none)) &&
+                    COL_SESSION(sessions[0])->pending_input_change &&
+                    wl_columnar_relation_snapshot_equal(input_snapshot,
+                    wl_columnar_relation_snapshot(input)));
+                content(sessions[0], "path", path[stage-1],
+                    path_count[stage-1]);
+                content(sessions[0], "plain", edge[stage-1],
+                    edge_count[stage-1]);
+                break; /* Destroy under permanent exhaustion below. */
+            }
             CHECK(!wl_evaluation_control_reset(control));
             reset_witnesses(); rc = finish(sessions[0]);
         }
@@ -1072,6 +1237,10 @@ main(int argc, char **argv)
     CHECK(!wl_columnar_memory_reserved(wl_columnar_memory_governor_ref_get(
             governor)));
     wl_columnar_memory_governor_ref_release(governor);
+    if (birth_fault >= 5) {
+        puts("K3 permanent identity exhaustion and teardown passed");
+        return 0;
+    }
     puts(expected ? "materialized preserved body: exact policy refusal passed"
         : inline_position ?
         "preserved K3 INLINE body: literal 7/9/5 history passed"

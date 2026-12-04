@@ -777,6 +777,12 @@ typedef struct {
     bool actor_valid, called, begin_failure, executing;
 } wl_columnar_session_main_action_t;
 
+enum {
+    WL_COLUMNAR_SESSION_K3_FAILURE_NONE,
+    WL_COLUMNAR_SESSION_K3_FAILURE_BIRTH_REJECTED,
+    WL_COLUMNAR_SESSION_K3_FAILURE_ORIGINAL_CLASSIFIED
+};
+
 typedef struct {
     const void *identity;
     wl_columnar_session_observed_transaction_t *transaction;
@@ -806,6 +812,7 @@ typedef struct {
     int disposal_result;
     wl_columnar_session_producer_disposition_t disposal_kind;
     bool disposal_registered, bootstrap_finance_pending;
+    uint8_t k3_failure;
     uint64_t bootstrap_finance_operation_id;
     int bootstrap_finance_result;
     /* Exclusive earlier-parent use of the same real retained MAIN financier.
@@ -7118,6 +7125,23 @@ wl_columnar_session_plan_has_lftj(const wl_plan_t *plan)
     return false;
 }
 
+static bool
+wl_columnar_session_has_k3_body(const wl_plan_t *plan)
+{
+    if (!plan || !plan->strata) return false;
+    for (uint32_t s = 0; s < plan->stratum_count; ++s) {
+        const wl_plan_stratum_t *stratum = &plan->strata[s];
+        if (!stratum->is_recursive || !stratum->bodies) continue;
+        for (uint32_t r = 0; r < stratum->relation_count; ++r) {
+            const wl_plan_body_t *body = &stratum->bodies[r];
+            if (body->lineage == WL_PLAN_BODY_LINEAGE_K_FUSION_EQUIVALENT
+                && body->equivalent_k == 3 && body->equivalent_k_fusion_opaque)
+                return true;
+        }
+    }
+    return false;
+}
+
 static bool wl_columnar_session_seed_shape_metadata(const wl_plan_t *plan);
 
 static int
@@ -7665,6 +7689,10 @@ col_session_create_internal(const wl_plan_t *plan, uint32_t num_workers,
      * Copy monotone property from each stratum in the plan.
      * Conservative default (all false from calloc) is already set,
      * so only copy if strata exist. */
+    /* Use the effective worker width after the memory/environment clamp. */
+    sess->base.source_k3_failure_candidate = options &&
+        options->evaluation_control
+        && sess->num_workers == 1 && wl_columnar_session_has_k3_body(plan);
     sess->base.source_c1_admission = options && options->evaluation_control
         && sess->num_workers == 1 && plan->stratum_count <= MAX_STRATA
         && (sess->join_batch_bytes || wl_columnar_session_plan_has_lftj(plan));
@@ -13521,6 +13549,13 @@ col_controlled_step_host_action(wl_col_session_t *sess,
             /* No framed gateway ran. Its previous reply cannot describe
              * this failed activation. CAS contention retries the same child.
              * Permanent constructor errors discard it before publication. */
+            if (rc == EOVERFLOW && !step->snapshot_owned &&
+                wl_columnar_session_observed_origin_current(sess, step) &&
+                step->observed_origin.attempt_id == step->operation_id &&
+                wl_evaluation_control_active_attempt_id(
+                    sess->base.evaluation_control) == step->operation_id)
+                step->observed_origin.k3_failure =
+                    WL_COLUMNAR_SESSION_K3_FAILURE_BIRTH_REJECTED;
             step->reply.kind = WL_COLUMNAR_EVAL_SERIAL_FRAMED_REPLY_REJECTED;
             return rc;
         }
@@ -29502,6 +29537,7 @@ wl_columnar_session_terminal_ack_fields(wl_columnar_controlled_step_t *step)
 {
     wl_columnar_session_observed_origin_t *o = &step->observed_origin;
     wl_columnar_session_observed_observer_t *j = &step->observed_observer;
+    o->k3_failure = WL_COLUMNAR_SESSION_K3_FAILURE_NONE;
     o->identity = NULL; o->terminal_phase = 0;
     o->terminal_session = NULL; o->terminal_thread_valid = false;
     o->thread_valid = false; o->disposal_registered = false;
@@ -29718,13 +29754,112 @@ wl_columnar_session_seed_quiet(const wl_columnar_controlled_step_t *step)
            && wl_columnar_session_seed_resources_quiet(step);
 }
 
+/* The initial failing host authenticated the child's plan and Original.
+ * After TX_FREE only this origin and its actual terminal financier remain. */
+static bool
+wl_columnar_session_k3_failure_current(wl_col_session_t *sess,
+    wl_columnar_controlled_step_t *step)
+{
+    if (!step || sess->controlled_step != step) return false;
+    wl_columnar_session_observed_origin_t *o = &step->observed_origin;
+    return o->k3_failure && !step->snapshot_owned && !step->published
+           && !step->failed_retry_paid && !step->failed_retry_ready &&
+           !o->disposal_registered
+           && !step->transaction && !o->transaction &&
+           !step->constructor_error.phase
+           && o->disposal_kind == WL_COLUMNAR_SESSION_PRODUCER_NONE
+           && o->terminal_route == WL_COLUMNAR_SESSION_TERMINAL_NORMAL
+           && !o->terminal_semantic_done && o->terminal_result == EOVERFLOW
+           && o->terminal_session == sess && o->identity == o
+           && o->control == sess->base.evaluation_control
+           && o->control_identity == wl_evaluation_control_identity(o->control)
+           && o->terminal_operation_identity == step->operation_identity
+           && o->operation_identity == step->operation_identity
+           && step->operation_active && o->attempt_id == step->operation_id
+           && o->terminal_operation_id == step->operation_id
+           && wl_columnar_session_terminal_thread(o);
+}
+
+static int
+wl_columnar_session_k3_failure_metadata(wl_session_t *session, unsigned action)
+{
+    wl_col_session_t *sess = COL_SESSION(session);
+    wl_columnar_controlled_step_t *step = sess->controlled_step;
+    if (!wl_columnar_session_k3_failure_current(sess, step)) return EINVAL;
+    wl_columnar_session_observed_origin_t *o = &step->observed_origin;
+    wl_columnar_session_financier_t *f = &o->terminal_funding;
+    if (action == WL_SESSION_K3_FAILURE_SETTLE) {
+        if (!o->terminal_busy || f->owner != step || f->metadata.scheduled ||
+            f->metadata.ready || f->outer_source.ready ||
+            f->snapshot_financial_stop ||
+            f->recipe.session != session) return EBUSY;
+        if (f->control && (f->control == o->control || !f->id ||
+            f->allocation_identity !=
+            wl_evaluation_control_identity(f->control)))
+            return EINVAL;
+        int rc;
+        switch (f->phase) {
+        case WL_COLUMNAR_SESSION_FINANCE_CLOSE_FINISH:
+            rc = wl_columnar_session_financier_action_finish(f);
+            break;
+        case WL_COLUMNAR_SESSION_FINANCE_CLOSE_REPORT:
+            rc = wl_columnar_session_financier_action_report(f);
+            break;
+        case WL_COLUMNAR_SESSION_FINANCE_CLOSE_DETACH:
+            rc = wl_columnar_session_financier_action_detach(f);
+            break;
+        case WL_COLUMNAR_SESSION_FINANCE_CLOSE_RELEASE:
+            rc = wl_columnar_session_financier_action_release(f);
+            break;
+        case WL_COLUMNAR_SESSION_FINANCE_CLOSE_CONSUME:
+            rc = wl_columnar_session_financier_action_consume(f);
+            break;
+        default:
+            return EINVAL;
+        }
+        if (rc) return rc;
+        return f->phase ==
+               WL_COLUMNAR_SESSION_FINANCE_CLOSE_OBSERVED ? 0 : EAGAIN;
+    }
+    if (!wl_columnar_session_terminal_ack_envelope(step) ||
+        !wl_columnar_session_observed_origin_forget_ready(step)) return EBUSY;
+    if (action == WL_SESSION_K3_FAILURE_FINISH &&
+        o->k3_failure == WL_COLUMNAR_SESSION_K3_FAILURE_BIRTH_REJECTED) {
+#ifdef WL_SESSION_TEST_HOOKS
+        if (wl_columnar_session_test_constructor_error_phase)
+            wl_columnar_session_test_constructor_error_phase(sess,
+                WL_COLUMNAR_SESSION_CONSTRUCTOR_FINISH, false, 0, false);
+#endif
+        int finished = wl_evaluation_control_construction_error_finish_commit(
+            o->control, sess->base.operation_admission, o->attempt_id,
+            EOVERFLOW);
+        if (finished <= 0) return finished ? -finished : EINVAL;
+        o->k3_failure = WL_COLUMNAR_SESSION_K3_FAILURE_ORIGINAL_CLASSIFIED;
+        return 0;
+    }
+    if (action != WL_SESSION_K3_FAILURE_ACK ||
+        o->k3_failure != WL_COLUMNAR_SESSION_K3_FAILURE_ORIGINAL_CLASSIFIED)
+        return EINVAL;
+    wl_columnar_session_step_reset_metadata(step);
+    step->operation_active = false; step->operation_id = 0;
+    step->relation_active = false; step->primary_result = 0;
+    step->transaction_discard = false;
+    step->transaction_initialized = false;
+    step->transaction_initialized_bytes = 0;
+    step->refused = true;
+    wl_columnar_session_terminal_ack_fields(step);
+    return EOVERFLOW;
+}
+
 static int
 wl_columnar_session_terminal_finance_continue(wl_col_session_t *sess,
     wl_columnar_controlled_step_t *step)
 {
     wl_columnar_session_observed_origin_t *o = &step->observed_origin;
     if (o->terminal_busy) return EBUSY;
-    int observed = wl_session_source_ready_progress(&sess->base);
+    bool mandatory = wl_columnar_session_k3_failure_current(sess, step);
+    int observed =
+        mandatory ? 0 : wl_session_source_ready_progress(&sess->base);
     if (observed) return observed;
     int rc;
     o->terminal_busy = true;
@@ -29732,7 +29867,9 @@ wl_columnar_session_terminal_finance_continue(wl_col_session_t *sess,
     if (f->phase && f->phase != WL_COLUMNAR_SESSION_FINANCE_REBEGIN) {
         if (o->terminal_phase == WL_COLUMNAR_SESSION_TERMINAL_HANDOFF)
             f->retained = false;
-        rc = wl_columnar_session_financier_settle(sess, f);
+        rc = mandatory ? wl_session_source_k3_failure_metadata(&sess->base,
+                WL_SESSION_K3_FAILURE_SETTLE) :
+            wl_columnar_session_financier_settle(sess, f);
         if (f->metadata.scheduled) return EAGAIN;
         if (rc && rc != EAGAIN) {
             o->terminal_busy = false; return rc;
@@ -29772,7 +29909,7 @@ wl_columnar_session_terminal_finance_continue(wl_col_session_t *sess,
                 }
             }
         }
-        if (rc == EAGAIN)
+        if (rc == EAGAIN && !mandatory)
             (void)wl_columnar_session_metadata_defer(sess, step, &f->recipe,
                 &o->terminal_thread, &o->terminal_busy,
                 o->terminal_route ==
@@ -29870,7 +30007,8 @@ wl_columnar_session_terminal_drive_proved(wl_col_session_t *sess,
     o->terminal_protocol = rc;
     if (f->control) (void)wl_evaluation_control_charge_attempt(f->control,
             f->id, 0);
-    if (f->phase && f->phase != WL_COLUMNAR_SESSION_FINANCE_REBEGIN)
+    if (!wl_columnar_session_k3_failure_current(sess, step) && f->phase &&
+        f->phase != WL_COLUMNAR_SESSION_FINANCE_REBEGIN)
         (void)wl_columnar_session_metadata_defer(sess, step, &f->recipe,
             &o->terminal_thread, &o->terminal_busy,
             o->terminal_route == WL_COLUMNAR_SESSION_TERMINAL_BEGIN_FAILURE ?
@@ -30066,6 +30204,16 @@ wl_columnar_session_terminal_dispatch(wl_col_session_t *sess,
         if (out.protocol == EAGAIN &&
             o->terminal_route == WL_COLUMNAR_SESSION_TERMINAL_BEGIN_FAILURE)
             out.protocol = WL_EVALUATION_CONTROL_WORK_LIMIT;
+        return out;
+    }
+    if (wl_columnar_session_k3_failure_current(sess, step)) {
+        if (o->k3_failure == WL_COLUMNAR_SESSION_K3_FAILURE_BIRTH_REJECTED) {
+            out.protocol = wl_session_source_k3_failure_metadata(&sess->base,
+                    WL_SESSION_K3_FAILURE_FINISH);
+            if (out.protocol) return out;
+        }
+        out.protocol = wl_session_source_k3_failure_metadata(&sess->base,
+                WL_SESSION_K3_FAILURE_ACK);
         return out;
     }
     if (o->terminal_semantic_done) {
@@ -31182,6 +31330,7 @@ wl_columnar_session_observed_drive(wl_col_session_t *sess,
         }
         origin->terminal_action = 0;
         origin->bootstrap_finance_pending = false;
+        origin->k3_failure = WL_COLUMNAR_SESSION_K3_FAILURE_NONE;
         origin->disposal_registered = false;
         origin->disposal_kind = WL_COLUMNAR_SESSION_PRODUCER_NONE;
 #ifdef WL_SESSION_TEST_HOOKS
@@ -38884,6 +39033,7 @@ static const wl_compute_backend_t col_backend = {
         col_session_controlled_completion_commit,
     .session_controlled_completed_source_end =
         col_session_controlled_completed_source_end,
+    .session_k3_failure_metadata = wl_columnar_session_k3_failure_metadata,
     .session_controlled_financial_offer =
         col_session_controlled_financial_offer,
     .session_source_metadata_canonical_resolver =
