@@ -31,7 +31,7 @@ join_checkpoint(wl_evaluation_control_t *control, unsigned phase,
 {
     (void)control; (void)progress;
     if (phase == 44) ++filter_rows;
-    if (phase == 50) ++intrinsic_checks;
+    if (phase == WL_COLUMNAR_JOIN_TEST_INTRINSIC) ++intrinsic_checks;
 }
 
 static void
