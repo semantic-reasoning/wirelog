@@ -721,6 +721,7 @@ main(int argc, char **argv)
     }
     bool clamped = !strcmp(argv[1], "batch-finance-exhaust-clamped");
     unsigned remaining_ids = !strcmp(argv[1],
+            "batch-finance-exhaust-create-recovery-body") ? 6 : !strcmp(argv[1],
             "batch-finance-exhaust-create") ? 5 :
         !strcmp(argv[1], "batch-finance-exhaust-create-native-metadata") ? 4 :
         !strcmp(argv[1], "batch-finance-exhaust-create-native-first") ? 2 :
@@ -841,7 +842,7 @@ main(int argc, char **argv)
     wl_session_t *sessions[2] = {NULL, NULL};
     if (no_reserve) {
         /* Per-session identities are born in order: the two BANK lanes,
-         * the two Native emergency grants, then the financial reserve. */
+         * three Native emergency grants, then the return and body reserves. */
         CHECK(!wl_evaluation_control_test_seed_next_identity(UINT64_MAX -
             remaining_ids));
         CHECK(wl_session_create_with_options(wl_backend_columnar(), plan, 1,
