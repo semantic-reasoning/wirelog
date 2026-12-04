@@ -2497,8 +2497,11 @@ wl_session_source_finance_finish(wl_session_source_finance_t *record)
         wl_evaluation_control_lexical_finance_finish_owned(record->control,
             record, sizeof(*record), record->id, record->limit,
             record->charged);
-    if (!finished.finished) return finished.protocol ? finished.protocol :
-               EINVAL;
+    if (!finished.finished) {
+        if (record->ordinary_join && finished.protocol == EBUSY)
+            record->ordinary_finish_busy = true;
+        return finished.protocol ? finished.protocol : EINVAL;
+    }
     uint64_t id = record->id;
     record->active = false; record->id = 0;
     if (finished.protocol || finished.report.attempt_id != id
@@ -2735,6 +2738,16 @@ wl_session_source_join_return_refusal(wl_session_t *session,
     return rc;
 }
 
+void
+wl_session_source_join_return_observe(wl_session_t *session,
+    wl_session_source_finance_t *record)
+{
+    if (!record || !record->active) return;
+    int rc = wl_evaluation_control_observe_attempt(record->control, record->id);
+    if (rc && wl_session_source_join_return_refusal(session, record,
+        rc)) abort();
+}
+
 int
 wl_session_source_join_return_work(wl_session_t *session,
     const wl_session_source_finance_t *record, uint64_t work)
@@ -2744,7 +2757,8 @@ wl_session_source_join_return_work(wl_session_t *session,
         wl_session_source_join_refused.record != record || record->control ||
         (work != 48 && work != 72 && work != 96 && work != 157 &&
         !(wl_session_source_join_refused.ordinary &&
-        (work == 80 || work == 81 || work == 176)))) return EINVAL;
+        (work == 80 || work == 81 || work == 126 || work == 170 ||
+        work == 176 || work == 192)))) return EINVAL;
     return wl_session_source_join_return_paid(session, NULL, 0, work);
 }
 
