@@ -1,8 +1,12 @@
 # JOIN domain qualification for #2371
 
-This is an evidence inventory for ordinary and materialized JOIN. It records
-what the implementation bundle actually exercises; it does not close #2371,
-#2300 or any lifecycle/accounting sibling. The earlier unconfigured INLINE increment started from main
+The [JOIN acceptance matrix](CLOSURE_MATRIX.md#join-acceptance-in-pr-2461)
+maps all six #2371 requirements to their consumers and evidence. The sections
+below preserve the results and open questions at each named revision. Later
+sections cover the configured, streamed, prepared and recursive routes. The
+matrix and the provider results on the submitted revision govern closure.
+
+The earlier unconfigured INLINE increment started from main
 `3bdf3c458bc85b91345f10d900c3fc0d94de7eea`, including merged #2377 and the
 latest #2301 source changes. That increment changed ordinary JOIN source admission through
 an existing bounded adapter; no price, quantum, public ABI or layout changes.
@@ -83,7 +87,7 @@ returned ENOTSUP. An intermediate stage-accounting change returned ENOSPC.
 Checking the known materializing successor before allocating execution storage
 restores ENOTSUP. A missing first probe can still decline the pipeline.
 
-## Current ordinary/cache local completion in PR #2413
+## Ordinary/cache local completion in PR #2413
 
 The complete17-item [ordinary/cache inventory](ORDINARY_JOIN_CACHE_ACCEPTANCE.md)
 is COMPLETE-local. It is the current authority for ordinary nonmaterialized
@@ -1123,7 +1127,7 @@ whole recursive qualification. The finite helper invalid/overflow tests retain
 source storage, and existing managed growth/batch-denial tests verify the precise
 errno and caller denial transfer. Other ordinary inventory items remain pending.
 
-## Reused evidence and remaining acceptance
+## Evidence and remaining acceptance at PR #2413
 
 | Obligation | Current evidence and local state | Still outstanding for complete #2371 acceptance |
 |---|---|---|

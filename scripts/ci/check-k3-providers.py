@@ -54,6 +54,37 @@ TESTS = [f"evaluation_materialized_selectors_{mode}" for mode in SELECTORS] + [
     f"evaluation_join_permanent_{route}_{site}"
     for route in ("cold", "plain", "observed", "snapshot")
     for site in ("first", "status", "ack", "native-first", "native-status", "native-ack")
+] + [
+    f"evaluation_join_parent_stop_{route}_{site}"
+    for route in ("cold", "plain", "observed", "snapshot")
+    for site in (
+        "first", "status", "ack", "roll-first", "roll-status", "roll-ack",
+        "birth-first", "birth-status", "birth-ack",
+        "birth-work-first", "birth-work-status", "birth-work-ack",
+        "ended-first", "ended-status", "ended-ack",
+        "out-first", "out-status", "out-terminal", "out-ack", "out-roll-ack", "out-work-ack",
+        "out-roll-status", "out-work-status", "out-roll-terminal", "out-work-terminal",
+    )
+] + [
+    f"evaluation_recursive_join_finance_{width}_{site}"
+    for width in ("one", "two")
+    for site in ("alloc", "status", "ack", "native-status", "native-ack")
+] + [
+    f"evaluation_recursive_join_parent_{width}_{site}"
+    for width in ("one", "two")
+    for site in (
+        "first", "roll-first", "status", "roll-status", "late-status", "ack",
+        "roll-ack", "late-ack", "inner-roll-status", "ended-first", "ended-status",
+        "late-ended-status", "ended-ack", "late-ended-ack", "inner-ended-status",
+        "out-first", "out-status", "out-terminal", "out-ack", "out-roll-ack", "out-roll-terminal",
+    )
+] + [
+    "evaluation_join_prepared_auto_domains",
+    "evaluation_materialized_body_configured_source_cancel",
+    "evaluation_materialized_body_configured_source_work",
+    "evaluation_materialized_body_inline_middle_plain_strict",
+    "evaluation_join_scalar_recovery",
+    "evaluation_recursive_scalar_named_fusion",
 ]
 
 
@@ -65,12 +96,23 @@ def provider(builddir):
 
     compiler = read("compilers")["host"]["c"]["id"]
     system = read("machines")["host"]["system"]
-    library = next(target for target in read("targets") if target["name"] == "testlib_prod")
-    sources = {Path(source).name for group in library["target_sources"]
-               if group.get("language") == "c" for source in group["sources"]}
-    threads = sources & {"thread_c11.c", "thread_posix.c", "thread_msvc.c"}
+    targets = read("targets")
+
+    def compiled_sources(name):
+        library = next(target for target in targets if target["name"] == name)
+        return {Path(source).name for group in library["target_sources"]
+                if group.get("language") == "c" for source in group["sources"]}
+
+    sources = compiled_sources("testlib_prod")
+    mutex_sources = {"thread_c11.c", "thread_posix.c", "thread_msvc.c"}
+    threads = sources & mutex_sources
     if len(threads) != 1 or "evaluation_control.c" not in sources:
         raise SystemExit(f"{builddir}: ambiguous test library providers {sorted(threads)}")
+    # Prepared and recursive fixtures extract the same mutex object. Their
+    # private archive recompiles the control implementation with memory hooks.
+    hooked = compiled_sources("testlib_prod_memory_hooks")
+    if "evaluation_control.c" not in hooked or hooked & mutex_sources:
+        raise SystemExit(f"{builddir}: unexpected memory-hook providers {sorted(hooked)}")
     return system, compiler, threads.pop()
 
 

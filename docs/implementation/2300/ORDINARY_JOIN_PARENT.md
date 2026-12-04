@@ -135,8 +135,8 @@ calls. The parent-stop fixture cuts the first constructor, live STATUS and
 receipt ACK, and checks unpublished rows, retained changes, finance receipts,
 closed writers and checked destruction. Its `birth-work` histories first
 latch an actual WORK_LIMIT on Original before cancelling the independent
-constructor source. A whole-operation acceptance requires the actual first
-Original outcome, cleanup and writer recovery on those histories as well.
+constructor source. The public and recursive fixtures verify the first
+Original outcome, cleanup, writer availability and subsequent input retry.
 
 ## Settled STEP cancellation and public retry
 
@@ -157,6 +157,21 @@ before locking the OPERATION, before the cancellation exchange and again after
 both locks are released. The two nested observations use its cancellation word
 without taking its mutex. The checked FINISH and receipt use the existing
 mandatory 224 sequence in [the public return worksheet](K3_SOURCE_RETURN.md).
+
+The last private zero occurs under the FINISH mutex after validating the
+owner and active generation. The same critical section freezes and returns
+the seven-field report. The upper bounds from that zero through the public
+return use the largest wrapper cost across the four supported profiles.
+
+| Operations after the final private sample | Maximum |
+| --- | ---: |
+| Zero-work kernel checks, remaining-capacity check, store and return | 36 |
+| Freeze and copy the report and publish the inactive generation | 88 |
+| Release the private mutex and return the FINISH result | 26 |
+| Verify the returned report and disposition | 49 |
+| Clear the pending rearm, unlock admission, verify the lexical scope and return from STEP | 47 |
+| **Maximum through public return** | **246** |
+
 
 An evaluating SNAPSHOT that completed Native cleanup after Original ended
 used to report IDLE despite its saved snapshot-retry flag. Returning the
