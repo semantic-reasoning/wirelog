@@ -1227,39 +1227,37 @@ fill_filtered_rel(const uint8_t *buf, uint32_t bsz, col_rel_t *rel,
         wl_columnar_expr_compiled_free(ce);
         return batch_rc;
     }
+    wl_columnar_expr_context_t ctx = {
+        .intern = intern, .configured_worker_count = 1, .active_worker_count = 1
+    };
     for (uint32_t r = 0; r < rel->nrows; r++) {
         col_rel_row_copy_out(rel, r, row_buf);
-        int pass;
+        int64_t value = 0;
+        int err;
         if (ce) {
-            int64_t val = 0;
-            pass = (wl_columnar_expr_eval_compiled(ce, row_buf, rel->ncols,
-                &val) == 0)
-                       ? (val != 0 ? 1 : 0)
-                       : 0; /* fail-closed: reject row on eval error */
+            err = wl_columnar_expr_eval_compiled(ce, row_buf, rel->ncols,
+                    &value);
         } else {
-            int64_t val = 0;
-            int err = wl_columnar_expr_eval_run(buf, bsz, row_buf, rel->ncols,
-                    &val,
-                    intern);
-            pass = (err == 0) ? (val != 0 ? 1 : 0) : 0; /* fail-closed */
-        }
-        if (pass) {
-            int rc = wl_columnar_filter_append_selected(&batch, out, rel, r,
-                    row_buf, sess);
-            if (rc != 0) {
-                (void)col_rel_append_batch_end(&batch, false);
-                col_row_buf_release(&rb);
-                wl_columnar_filter_scratch_release(&scratch);
-                wl_columnar_expr_compiled_free(ce);
-                return rc;
+            wl_columnar_expr_status_t status;
+            err = wl_columnar_expr_eval_run_ctx(buf, bsz, row_buf, rel->ncols,
+                    &value, &ctx, &status);
+            if (status == WL_COLUMNAR_EXPR_ALLOCATION_FAILURE) {
+                batch_rc = ENOMEM;
+                break;
             }
         }
+        if (!err && value) {
+            batch_rc = wl_columnar_filter_append_selected(&batch, out, rel, r,
+                    row_buf, sess);
+            if (batch_rc != 0)
+                break;
+        }
     }
-    batch_rc = col_rel_append_batch_end(&batch, true);
+    int end_rc = col_rel_append_batch_end(&batch, batch_rc == 0);
     col_row_buf_release(&rb);
     wl_columnar_filter_scratch_release(&scratch);
     wl_columnar_expr_compiled_free(ce);
-    return batch_rc;
+    return batch_rc != 0 ? batch_rc : end_rc;
 }
 
 /**

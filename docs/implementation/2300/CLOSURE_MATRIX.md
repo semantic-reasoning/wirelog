@@ -35,6 +35,15 @@ full ASan/UBSan and current focused/replay/ABI checks. The linked inventory
 records exact counts and the unchanged benchmark Git-fixture watchdog limits;
 neither an interrupted1693 run nor unavailable hosted results count as passed.
 
+The interpreted RHS filter now aborts a partial fill when a string allocation
+fails. `join_right_filter_cleanup` verifies ordinary and differential JOINs on
+a first cache fill, a stale rebuild and an owned delta, followed by a full retry
+and warm reuse where applicable. On Linux the same suite faults a compiler-
+generated string-literal JOIN during a public snapshot and checks retry,
+repeat and removal. It also checks that a wide numeric RHS returns all scratch
+credit after two consecutive compile denials. These cases cover the F05/F05a
+failure and recovery paths; containing work and platform evidence remain open.
+
 The subsequent [K-fusion schema/governed-merge increment](JOIN_DOMAIN_QUALIFICATION.md#k-fusion-empty-schema-and-governed-merge-increment)
 adds owned compiler target binding, checked schema-preserving inactive output,
 parent-governed final/pairwise merge results, precise serial/merge error causes
