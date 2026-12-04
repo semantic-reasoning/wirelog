@@ -27,6 +27,9 @@
  */
 
 #include "../wirelog/columnar/internal.h"
+#include "../wirelog/exec_plan_gen.h"
+#include "../wirelog/session.h"
+#include "../wirelog/wirelog.h"
 #include "../wirelog/columnar/columnar_nanoarrow.h"
 
 #include <assert.h>
@@ -866,6 +869,204 @@ done:
     if (ok) PASS(); else FAIL("wide filter compile denial or retry");
 }
 
+#ifdef WL_TEST_ALLOC_WRAP
+typedef struct {
+    unsigned mask, count;
+} filter_snapshot_t;
+
+static void
+capture_filter_snapshot(const char *name, const int64_t *row, uint32_t width,
+    void *data)
+{
+    filter_snapshot_t *image = data;
+    if (strcmp(name, "out")) return;
+    ++image->count;
+    if (width == 1 && row[0] >= 1 && row[0] <= 3)
+        image->mask |= 1u << (unsigned)row[0];
+}
+
+/* A literal in a right atom becomes an RHS predicate on the compiler's JOIN.
+ * Its interpreted CONST_STR needs a temporary copy even for a known intern. */
+static void
+test_generated_string_filter_retry(void)
+{
+    TEST(
+        "generated literal RHS reports allocation failure and retries snapshot");
+    char literal[314], text[2048];
+    memset(literal, 's', sizeof(literal) - 1);
+    literal[sizeof(literal) - 1] = 0;
+    snprintf(text, sizeof(text),
+        ".decl left(k:int64)\n.decl right(k:int64,s:symbol)\n"
+        ".decl out(k:int64)\nout(k):-left(k),right(k,\"%s\").\n", literal);
+    wirelog_error_t error;
+    wirelog_program_t *program = wirelog_parse_string(text, &error);
+    wl_plan_t *plan = NULL;
+    wl_session_t *session = NULL;
+    bool ok = program && !wl_plan_from_program(program, &plan);
+    if (!ok) goto done;
+    unsigned joins = 0;
+    for (uint32_t s = 0; s < plan->stratum_count; s++) {
+        const wl_plan_stratum_t *st = &plan->strata[s];
+        for (uint32_t r = 0; r < st->relation_count; r++) {
+            const wl_plan_relation_t *rel = &st->relations[r];
+            for (uint32_t o = 0; o < rel->op_count; o++) {
+                const wl_plan_op_t *op = &rel->ops[o];
+                if (op->op == WL_PLAN_OP_JOIN && !strcmp(op->right_relation,
+                    "right")
+                    && op->right_filter_expr.size >= sizeof(literal)) ++joins;
+            }
+        }
+    }
+    if (!(ok = joins == 1 && !wl_session_create(wl_backend_columnar(), plan, 1,
+        &session))) goto done;
+    wl_col_session_t *s = COL_SESSION(session);
+    int64_t match = wl_intern_put(s->intern, literal);
+    int64_t other = wl_intern_put(s->intern, "other");
+    int64_t rows[] = {1, match, 2, other, 3, match};
+    if (!(ok = match >= 0 && other >= 0 &&
+        !wl_session_insert(session, "left", (int64_t[]){1, 2, 3}, 3, 1) &&
+        !wl_session_insert(session, "right", rows, 3, 2))) goto done;
+    filter_snapshot_t image = {0};
+    fail_malloc_hits = 0;
+    fail_malloc_bytes = sizeof(literal);
+    int rc = wl_session_snapshot(session, capture_filter_snapshot, &image);
+    fail_malloc_bytes = 0;
+    if (!(ok = rc == ENOMEM && fail_malloc_hits == 1 && !image.count &&
+        !s->filt_cache_active_pins)) goto done;
+    for (unsigned pass = 0; pass < 2; ++pass) {
+        image = (filter_snapshot_t){0};
+        if (!(ok = !wl_session_snapshot(session, capture_filter_snapshot,
+            &image)
+            && image.count == 2 &&
+            image.mask == ((1u << 1) | (1u << 3)))) goto done;
+    }
+    if (!(ok = !wl_session_remove(session, "right", rows, 1, 2))) goto done;
+    image = (filter_snapshot_t){0};
+    ok = !wl_session_snapshot(session, capture_filter_snapshot, &image) &&
+        image.count == 1 && image.mask == (1u << 3);
+done:
+    if (session) wl_session_destroy(session);
+    if (plan) wl_plan_free(plan);
+    if (program) wirelog_program_free(program);
+    if (ok) PASS(); else FAIL("generated RHS failure or future snapshot");
+}
+#endif
+
+typedef enum {
+    FILTER_MISS, FILTER_REBUILD, FILTER_OWNED_DELTA
+} filter_destination_t;
+
+static void
+test_join_string_filter_retry(op_fn_t run, filter_destination_t destination)
+{
+    const char *route = run ==
+        wl_columnar_join_op ? "ordinary" : "differential";
+    const char *where = destination == FILTER_MISS ? "cache miss" :
+        destination == FILTER_REBUILD ? "cache rebuild" : "owned delta";
+    char title[96];
+    snprintf(title, sizeof(title),
+        "%s JOIN retries a refused string predicate on %s",
+        route, where);
+    TEST(title);
+    /* strlen(cat(col1, "!")) == 2. Only "a!" exists before the failure.
+     * "a" passes before "b!" needs a new intern entry; "zz" is rejected. */
+    uint8_t predicate[] = {
+        WL_PLAN_EXPR_VAR_STRING, 4, 0, 'c', 'o', 'l', '1',
+        WL_PLAN_EXPR_CONST_STR, 1, 0, '!', WL_PLAN_EXPR_STR_FN_CAT,
+        WL_PLAN_EXPR_STR_FN_STRLEN,
+        WL_PLAN_EXPR_CONST_INT, 2, 0, 0, 0, 0, 0, 0, 0, WL_PLAN_EXPR_CMP_EQ
+    };
+    wl_col_session_t *s = make_mock_session();
+    wl_intern_t *intern = wl_intern_create();
+    wl_columnar_memory_governor_ref_t *ref = right_filter_governor(1u << 20);
+    col_rel_t *left = make_left(false);
+    eval_stack_t stack;
+    eval_stack_init(&stack);
+    bool owned = destination == FILTER_OWNED_DELTA;
+    bool rebuild = destination == FILTER_REBUILD;
+    bool ok = s && ref && intern && left;
+    if (!ok) goto done;
+    s->intern = intern;
+    int64_t a = wl_intern_put(intern, "a"), b = wl_intern_put(intern, "b");
+    int64_t zz = wl_intern_put(intern, "zz");
+    if (!(ok = a >= 0 && b >= 0 && zz >= 0 && wl_intern_put(intern, "!") >= 0
+        && wl_intern_put(intern, "a!") >= 0 &&
+        !wl_intern_attach_memory_governor(intern, ref))) goto done;
+    const char *columns[] = {"k", "s"};
+    wirelog_column_type_t types[] = {WIRELOG_TYPE_INT64, WIRELOG_TYPE_STRING};
+    col_rel_t *right = NULL;
+    for (unsigned i = 0; i < (owned ? 2u : 1u); ++i) {
+        right = make_rel(i ? "$d$right" : "right", 2, columns);
+        if (!(ok = right && !session_add_rel(s, right))) {
+            col_rel_destroy(right);
+            goto done;
+        }
+        if (!(ok = !col_rel_set_column_types(right, types, 2))) goto done;
+    }
+    wl_plan_op_t op;
+    init_op(&op, WL_PLAN_OP_JOIN);
+    op.materialized = true;
+    op.right_filter_expr = (wl_plan_expr_buffer_t){predicate,
+                                                   sizeof(predicate)};
+    op.delta_mode = owned ? WL_DELTA_FORCE_DELTA : WL_DELTA_FORCE_FULL;
+    if (!(ok = !col_rel_append_row(right, (int64_t[]){0, a}))) goto done;
+    if (rebuild) {
+        if (!(ok = !eval_stack_push(&stack, left, false) && !run(&op, &stack, s)
+            && stack.top == 1 && stack.items[0].rel->nrows == 1 &&
+            s->mat_cache.count == 1 && s->filt_cache_count == 1 &&
+            !eval_stack_drain(&stack))) goto done;
+    }
+    if (!(ok = !col_rel_append_row(right, (int64_t[]){1, b}) &&
+        !col_rel_append_row(right, (int64_t[]){2, zz}))) goto done;
+    wl_columnar_memory_governor_t *g = wl_columnar_memory_governor_ref_get(ref);
+    uint64_t baseline = wl_columnar_memory_reserved(g);
+    atomic_store_explicit(&g->usable_bytes, baseline, memory_order_release);
+    if (!(ok = !eval_stack_push(&stack, left, false))) goto done;
+    int rc = run(&op, &stack, s);
+    if (!(ok = rc == ENOMEM && !stack.top && !s->memory_budget_denied &&
+        wl_columnar_memory_denials(g) == 1 &&
+        wl_columnar_memory_reserved(g) == baseline &&
+        wl_intern_get(intern, "b!") < 0 && !s->filt_cache_active_pins &&
+        !s->mat_cache.active_pins && s->mat_cache.count == (unsigned)rebuild &&
+        s->filt_cache_count == (unsigned)rebuild &&
+        (!rebuild || !s->filt_cache[0].filtered))) goto done;
+
+    atomic_store_explicit(&g->usable_bytes, 1u << 20, memory_order_release);
+    for (unsigned pass = 0; pass < 2; ++pass) {
+        uint64_t hits = s->mat_cache.hits;
+        if (!(ok = !eval_stack_push(&stack, left, false) && !run(&op, &stack, s)
+            && stack.top == 1 && stack.items[0].owned &&
+            s->mat_cache.hits == hits + (!owned && pass == 1) &&
+            s->filt_cache_count == (unsigned)!owned &&
+            !s->filt_cache_active_pins && !s->mat_cache.active_pins &&
+            (!owned || !s->mat_cache.count))) goto done;
+        col_rel_t *out = stack.items[0].rel;
+        unsigned seen = 0;
+        if (!(ok = out->nrows == 2 && out->ncols == 4)) goto done;
+        for (unsigned r = 0; r < 2; ++r) {
+            int64_t k = col_rel_get(out, r, 0);
+            if (!(ok = (k == 0 || k == 1) && col_rel_get(out, r, 1) == 10+k &&
+                col_rel_get(out, r, 2) == k && col_rel_get(out, r,
+                3) == (k ? b : a)))
+                goto done;
+            seen |= 1u << (unsigned)k;
+        }
+        if (!(ok = seen == 3 && !eval_stack_drain(&stack))) goto done;
+    }
+done:
+    (void)eval_stack_drain(&stack);
+    col_rel_destroy(left);
+    if (s) destroy_mock_session(s);
+    wl_intern_free(intern);
+    if (ref) {
+        ok =
+            !wl_columnar_memory_reserved(wl_columnar_memory_governor_ref_get(
+                    ref)) && ok;
+        wl_columnar_memory_governor_ref_release(ref);
+    }
+    if (ok) PASS(); else FAIL("string RHS refusal, retry or cache reuse");
+}
+
 static bool
 exact_join_rows(const col_rel_t *out, bool filtered, bool semi)
 {
@@ -1548,6 +1749,15 @@ main(void)
         test_missing_right_entry(wl_columnar_semijoin_op, WL_PLAN_OP_SEMIJOIN,
             owned != 0);
     }
+    for (unsigned dest = FILTER_MISS; dest <= FILTER_OWNED_DELTA; ++dest) {
+        test_join_string_filter_retry(wl_columnar_join_op,
+            (filter_destination_t)dest);
+        test_join_string_filter_retry(wl_columnar_join_diff_op,
+            (filter_destination_t)dest);
+    }
+#ifdef WL_TEST_ALLOC_WRAP
+    test_generated_string_filter_retry();
+#endif
     test_wide_filter_compile_denial();
     test_managed_filter_cache();
     test_filter_cache_admission_and_growth();
