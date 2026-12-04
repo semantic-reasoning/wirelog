@@ -1188,6 +1188,13 @@ static unsigned filtered_phase, filtered_fault, filtered_rows,
     filtered_build_rows, filtered_probe_rows;
 static bool filtered_fired, filtered_scalar_mode;
 static unsigned filtered_scalar_owners;
+static bool filtered_sparse, filtered_hash, filtered_hash_capped;
+static uint64_t filtered_hash_bytes;
+enum {
+    FILTERED_HASH_EXACT = 9,
+    FILTERED_HASH_SHORT,
+    FILTERED_COMPACT_HASH_BYTES = 24,
+};
 static wl_columnar_memory_governor_ref_t *filtered_governor;
 static wl_columnar_memory_reservation_t filtered_peer;
 
@@ -1195,7 +1202,6 @@ static void
 filtered_checkpoint(wl_evaluation_control_t *control, unsigned phase,
     uint64_t progress)
 {
-    (void)progress;
     CHECK(control == active);
     if (phase == 44) {
         ++filtered_rows;
@@ -1213,11 +1219,37 @@ filtered_checkpoint(wl_evaluation_control_t *control, unsigned phase,
             ++filtered_scalar_owners;
         }
     }
-    /* Main keeps physical row chains:28 inserts selected right rows;
-     * 17 visits a real candidate during membership probing. */
-    if (phase == 28) ++filtered_build_rows;
-    if (phase == 17) ++filtered_probe_rows;
-    if (!filtered_fault || filtered_fired || phase != filtered_phase) return;
+    if (filtered_sparse && phase == 26) filtered_hash = true;
+    if (filtered_sparse && filtered_hash && phase == 10) {
+        wl_columnar_memory_governor_t *governor =
+            wl_columnar_memory_governor_ref_get(filtered_governor);
+        uint64_t available = (UINT64_C(128) << 20)
+            - wl_columnar_memory_reserved(governor);
+        filtered_hash = false;
+        filtered_hash_bytes = progress;
+        if (filtered_fault) {
+            uint64_t allowance = FILTERED_COMPACT_HASH_BYTES
+                - (filtered_fault == FILTERED_HASH_SHORT);
+            CHECK(available > allowance && !filtered_hash_capped);
+            CHECK(wl_columnar_memory_reserve(governor, available - allowance,
+                &filtered_peer));
+            filtered_hash_capped = true;
+        }
+    }
+    if (phase == 28) {
+        ++filtered_build_rows;
+        if (filtered_sparse) CHECK(progress == 3 || progress == 64);
+        if (filtered_hash_capped) {
+            CHECK(wl_columnar_memory_rollback(&filtered_peer));
+            filtered_hash_capped = false;
+        }
+    }
+    if (phase == 17) {
+        ++filtered_probe_rows;
+        if (filtered_sparse) CHECK(progress % 65 == 3 || progress % 65 == 64);
+    }
+    if (filtered_sparse || !filtered_fault || filtered_fired
+        || phase != filtered_phase) return;
     filtered_fired = true;
     if (filtered_fault == 7) {
         wl_columnar_memory_governor_t *governor =
@@ -1235,8 +1267,17 @@ filtered_checkpoint(wl_evaluation_control_t *control, unsigned phase,
 
 typedef struct {
     unsigned events, mask;
-    bool semi;
+    bool semi, sparse;
 } filtered_events_t;
+
+static unsigned
+filtered_bit(int64_t key, bool sparse)
+{
+    if (key == 64) return 1;
+    if (key == (sparse ? 16 : 17)) return 2;
+    if (key == (sparse ? 96 : 99)) return 4;
+    return 0;
+}
 
 static void
 filtered_capture(const char *name, const int64_t *row, uint32_t columns,
@@ -1245,7 +1286,7 @@ filtered_capture(const char *name, const int64_t *row, uint32_t columns,
     if (strcmp(name, "output")) return;
     filtered_events_t *events = payload;
     CHECK(columns == 1 && diff == 1);
-    unsigned bit = row[0] == 64 ? 1 : row[0] == 17 ? 2 : row[0] == 99 ? 4 : 0;
+    unsigned bit = filtered_bit(row[0], events->sparse);
     CHECK(bit && !(events->mask & bit)
         && (events->semi ? bit != 4 : bit == 4));
     events->mask |= bit;
@@ -1253,11 +1294,12 @@ filtered_capture(const char *name, const int64_t *row, uint32_t columns,
 }
 
 static void
-filtered_generated_probes(unsigned domain)
+filtered_generated_probes(unsigned domain, bool sparse)
 {
     for (unsigned semi = 0; semi < 2; ++semi)
         for (unsigned batched = 0; batched < 2; ++batched)
-            for (unsigned fault = 0; fault < 9; ++fault) {
+            for (unsigned fault = sparse ? FILTERED_HASH_EXACT : 0;
+                fault <= (sparse ? FILTERED_HASH_SHORT : 8); ++fault) {
                 wirelog_error_t error;
                 const char *source = domain ?
                     ".decl left(k:int64)\n.decl right(k:int64,v:symbol)\n"
@@ -1319,14 +1361,16 @@ filtered_generated_probes(unsigned domain)
                     &options, &sessions[0]));
                 CHECK(!wl_session_create(wl_backend_columnar(), plan, 1,
                     &sessions[1]));
-                const int64_t left[] = {64, 17, 99};
+                /* For the sparse case, keys 64, 16 and 96 collide in the
+                 * four-bucket table. Only the first two have matching rows. */
+                const int64_t left[] = {64, sparse ? 16 : 17, sparse ? 96 : 99};
                 int64_t right[130];
                 for (unsigned r = 0; r < 65; ++r) {
                     right[2*r] = 1000 + r; right[2*r+1] = 8;
                 }
                 right[0] = 64; /* Rejected duplicate cannot create membership. */
                 right[2*3] = 64; right[2*3+1] = 7;
-                right[2*64] = 17; right[2*64+1] = 7;
+                right[2*64] = left[1]; right[2*64+1] = 7;
                 if (domain) {
                     /* Real strings inserted after plan construction. */
                     int64_t yes = wl_intern_put(plan->intern, "chosen");
@@ -1336,7 +1380,8 @@ filtered_generated_probes(unsigned domain)
                         right[2*r+1] = r == 3 || r == 64 ? yes : no;
                 }
                 for (unsigned i = 0; i < 2; ++i) {
-                    filtered_events_t events = {.semi = semi != 0};
+                    filtered_events_t events = {.semi = semi != 0,
+                                                .sparse = sparse};
                     CHECK(!wl_session_insert(sessions[i], "left", left, 3, 1)
                         && !wl_session_insert(sessions[i], "right", right, 65,
                         2));
@@ -1349,6 +1394,8 @@ filtered_generated_probes(unsigned domain)
                         filtered_scalar_mode = domain != 0;
                         filtered_scalar_owners = 0;
                         filtered_fault = fault; filtered_fired = false;
+                        filtered_sparse = sparse; filtered_hash = false;
+                        filtered_hash_capped = false; filtered_hash_bytes = 0;
                         wl_columnar_memory_reservation_init(&filtered_peer);
                         filtered_rows = filtered_build_rows =
                             filtered_probe_rows = 0;
@@ -1358,7 +1405,30 @@ filtered_generated_probes(unsigned domain)
                             filtered_checkpoint;
                     }
                     int rc = finish(sessions[i]);
-                    if (!i && fault) {
+                    if (!i && sparse && fault == FILTERED_HASH_EXACT && rc)
+                        fprintf(stderr,
+                            "sparse hash requested %llu bytes, rc=%d\n",
+                            (unsigned long long)filtered_hash_bytes, rc);
+                    if (!i && sparse && fault == FILTERED_HASH_SHORT) {
+                        CHECK(filtered_hash_capped && filtered_hash_bytes ==
+                            FILTERED_COMPACT_HASH_BYTES && rc == ENOSPC
+                            && wl_session_budget_denied(sessions[i]) &&
+                            !events.events
+                            && !session_find_rel(col, "output"));
+                        wl_evaluation_control_report_t report;
+                        CHECK(!wl_evaluation_control_report(control, &report)
+                            && report.result == ENOSPC && report.consumed
+                            && !wl_evaluation_control_active_attempt_id(
+                                control));
+                        CHECK(wl_columnar_memory_rollback(&filtered_peer));
+                        CHECK(!wl_evaluation_control_reset(control));
+                        filtered_fault = 0;
+                        filtered_hash_capped = filtered_hash = false;
+                        filtered_scalar_owners = filtered_rows = 0;
+                        filtered_build_rows = filtered_probe_rows = 0;
+                        rc = finish(sessions[i]);
+                    }
+                    if (!i && !sparse && fault) {
                         CHECK(filtered_fired && !events.events && !events.mask
                             && !session_find_rel(col, "output"));
                         CHECK(rc == (fault == 8 ? ENOMEM : fault == 7 ? ENOSPC
@@ -1390,6 +1460,10 @@ filtered_generated_probes(unsigned domain)
                         CHECK(filtered_rows == 65 && filtered_build_rows == 2
                             && filtered_probe_rows >= 2
                             && filtered_scalar_owners == (domain ? 65u : 0u));
+                        if (sparse) CHECK(filtered_hash_bytes ==
+                                FILTERED_COMPACT_HASH_BYTES
+                                && !filtered_hash_capped &&
+                                filtered_probe_rows == 5);
                         wl_columnar_join_test_attempt_checkpoint = NULL;
                         active = NULL; active_session = NULL;
                     }
@@ -1398,9 +1472,7 @@ filtered_generated_probes(unsigned domain)
                         out->nrows == events.events);
                     unsigned mask = 0;
                     for (uint32_t r = 0; r < out->nrows; ++r)
-                        mask |= out->columns[0][r] ==
-                            64 ? 1 : out->columns[0][r] ==
-                            17 ? 2 : out->columns[0][r] == 99 ? 4 : 0;
+                        mask |= filtered_bit(out->columns[0][r], sparse);
                     CHECK(mask == events.mask && !col->cleanup_active
                         && !col->cleanup_pending &&
                         !col->cleanup_reserved_bytes);
@@ -1991,10 +2063,13 @@ main(int argc, char **argv)
         natural_generated_semi(true); return 0;
     }
     if (argc == 2 && !strcmp(argv[1], "filtered-numeric")) {
-        filtered_generated_probes(0); return 0;
+        filtered_generated_probes(0, false); return 0;
     }
     if (argc == 2 && !strcmp(argv[1], "filtered-scalar")) {
-        filtered_generated_probes(1); return 0;
+        filtered_generated_probes(1, false); return 0;
+    }
+    if (argc == 2 && !strcmp(argv[1], "filtered-sparse")) {
+        filtered_generated_probes(1, true); return 0;
     }
     static const probe_case_t cases[] = {
         {"keys", PROBE_KEYS, 0},

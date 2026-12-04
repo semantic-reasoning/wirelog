@@ -7938,7 +7938,7 @@ foreach join_probe_case : [
   'schema0', 'schema1',
   'events0', 'events1', 'events2', 'events3', 'events4',
   'allocations0', 'allocations1', 'allocations2', 'schema-final-denial',
-  'first-semi', 'first-anti', 'funding', 'filtered-numeric', 'filtered-scalar',
+  'first-semi', 'first-anti', 'funding', 'filtered-numeric', 'filtered-scalar', 'filtered-sparse',
   'natural-semi', 'natural-semi-batch', 'reset-envelope',
 ]
   test('evaluation_join_probes_' + join_probe_case,
