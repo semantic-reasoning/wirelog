@@ -1474,6 +1474,125 @@ metadata_nested_retry(setup_fixture_t *s)
     CHECK(!wl_columnar_eval_stack_cleanup_receipt_ack(session, &key));
 }
 
+static const wl_columnar_relation_scalar_source_t *ending_sink;
+static bool sink_footer_stopped;
+
+static void
+stop_sink_footer(const wl_columnar_relation_scalar_source_t *source,
+    wl_evaluation_control_t *funding, uint64_t id, unsigned event)
+{
+    if (source != ending_sink || event != 1 || source->end_cursor != 3)
+        return;
+    CHECK(!sink_footer_stopped &&
+        id == wl_evaluation_control_active_attempt_id(funding));
+    sink_footer_stopped = true;
+    wl_evaluation_control_request_cancel(funding);
+}
+
+static wl_columnar_relation_mutation_single_t *refused_sink_writer;
+
+static int
+fail_sink_writer(wl_columnar_relation_mutation_single_t *writer, unsigned slot)
+{
+    CHECK(writer == refused_sink_writer && slot == 1);
+    refused_sink_writer = NULL;
+    return EIO;
+}
+
+static void
+sink_release_failure(void)
+{
+    setup_fixture_t s;
+    setup_begin(&s);
+    for (unsigned turn = 0;; ++turn) {
+        CHECK(turn < 100000);
+        const wl_columnar_relation_scalar_source_t *source = NULL;
+        const wl_columnar_relation_private_batch_drain_t *writer = NULL;
+        if (s.record.phase == WL_COLUMNAR_EVAL_PLAN_NUMERIC_COMPOSE_JOIN_BATCH
+            && s.record.join_host)
+            wl_columnar_join_pipeline_test_end_view(&s.record, &source,
+                &writer);
+        if (writer &&
+            writer->phase == WL_COLUMNAR_RELATION_PRIVATE_BATCH_OWNER) {
+            refused_sink_writer = &writer->batch->raw.single;
+            wl_columnar_relation_test_single_release = fail_sink_writer;
+            CHECK(!setup_turn_raw(&s, 0));
+            wl_columnar_relation_test_single_release = NULL;
+            CHECK(!refused_sink_writer && writer->release_error == EIO &&
+                writer->phase == WL_COLUMNAR_RELATION_PRIVATE_BATCH_OWNER &&
+                writer->batch->raw.single.set.owners_acquired);
+            break;
+        }
+        CHECK(!setup_turn_raw(&s, 0));
+    }
+    setup_close_result(&s, EIO);
+}
+
+static void
+funding_sink_end(void)
+{
+    setup_fixture_t s;
+    setup_begin(&s);
+    bool writer_short = false;
+    bool source_short = false;
+    for (unsigned turn = 0; !sink_footer_stopped; ++turn) {
+        CHECK(turn < 100000);
+        const wl_columnar_relation_scalar_source_t *source = NULL;
+        const wl_columnar_relation_private_batch_drain_t *writer = NULL;
+        if (s.record.phase == WL_COLUMNAR_EVAL_PLAN_NUMERIC_COMPOSE_JOIN_BATCH
+            && s.record.join_host)
+            wl_columnar_join_pipeline_test_end_view(&s.record, &source,
+                &writer);
+        if (!writer_short && writer &&
+            writer->phase == WL_COLUMNAR_RELATION_PRIVATE_BATCH_OWNER) {
+            uint64_t fee;
+            CHECK(!wl_columnar_join_pipeline_numeric_funding_work(&s.record,
+                &fee));
+            uint64_t before = WL_COLUMNAR_EVAL_PLAN_NUMERIC_HOST_WORK + 256u +
+                fee;
+            CHECK(setup_turn_raw(&s,
+                before + 191) == WL_EVALUATION_CONTROL_WORK_LIMIT
+                && s.consumed == before &&
+                writer->phase == WL_COLUMNAR_RELATION_PRIVATE_BATCH_OWNER);
+            setup_consume(&s);
+            CHECK(!setup_turn_raw(&s,
+                before + 192) && s.consumed == before + 192
+                && writer->phase ==
+                WL_COLUMNAR_RELATION_PRIVATE_BATCH_DESCRIPTOR);
+            writer_short = true;
+        } else if (source &&
+            source->phase == WL_COLUMNAR_RELATION_SCALAR_SOURCE_ENDING
+            && source->end_cursor == 2) {
+            uint64_t fee;
+            CHECK(!wl_columnar_join_pipeline_numeric_funding_work(&s.record,
+                &fee));
+            uint64_t before = WL_COLUMNAR_EVAL_PLAN_NUMERIC_HOST_WORK + 256u +
+                fee;
+            for (unsigned i = 0; i < 2; ++i) {
+                CHECK(setup_turn_raw(&s,
+                    before + 127) == WL_EVALUATION_CONTROL_WORK_LIMIT
+                    && s.consumed == before && source->end_cursor == 2);
+                setup_consume(&s);
+            }
+            source_short = true;
+            ending_sink = source;
+            wl_columnar_relation_test_scalar_end_checkpoint = stop_sink_footer;
+            CHECK(setup_turn_raw(&s,
+                before + 128) == WL_EVALUATION_CONTROL_CANCELLED
+                && s.consumed == before + 128 && source->end_cursor == 3
+                && !source->columns && !source->first_result);
+            wl_columnar_relation_test_scalar_end_checkpoint = NULL;
+            ending_sink = NULL;
+            setup_consume(&s);
+            CHECK(!setup_turn_raw(&s, before + 128) && source->end_cursor == 4);
+        } else CHECK(!setup_turn_raw(&s, 0));
+    }
+    CHECK(writer_short && source_short);
+    setup_close_result(&s, 0);
+    sink_footer_stopped = false;
+    sink_release_failure();
+}
+
 static void
 funding_metadata(void)
 {
@@ -2047,6 +2166,7 @@ main(int argc, char **argv)
     else if (!strcmp(argv[1], "recovery")) recovery();
     else if (!strcmp(argv[1], "failures")) failures();
     else if (!strcmp(argv[1], "funding")) funding();
+    else if (!strcmp(argv[1], "sink-end")) funding_sink_end();
     else {
         static const struct { const char *name; unsigned kind; } cases[] = {
             {"domains-kind0", 0}, {"domains-kind2", 2},

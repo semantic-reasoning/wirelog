@@ -1613,6 +1613,22 @@ wl_columnar_join_pipeline_sink_authorized(const void *owner,
 }
 
 #ifdef WL_SESSION_TEST_HOOKS
+void
+wl_columnar_join_pipeline_test_end_view(
+    const wl_columnar_eval_plan_numeric_attempt_t *r,
+    const wl_columnar_relation_scalar_source_t **source,
+    const wl_columnar_relation_private_batch_drain_t **writer)
+{
+    const wl_columnar_join_host_t *h = wl_columnar_join_host_valid(r, r->frame);
+    *source = NULL;
+    *writer = NULL;
+    if (!h) return;
+    if (h->phase == WL_COLUMNAR_JOIN_HOST_SOURCE_END && h->source_initialized)
+        *source = &h->source;
+    if (h->phase == WL_COLUMNAR_JOIN_HOST_WRITER_END && h->writer_initialized)
+        *writer = &h->writer_drain;
+}
+
 int
 wl_columnar_join_pipeline_test_stream_view(const void *owner,
     const col_rel_t **input, uint64_t *generation, bool *schema,
@@ -1901,6 +1917,68 @@ wl_columnar_join_host_strict_cache(wl_columnar_join_host_t *h)
     default: return EINVAL;
     }
     return 0;
+}
+
+/* Keep the source and its initialized marker together until the final
+ * funded observation succeeds. On a refused footer END may already have
+ * advanced its reader cursor or reached DRAINED. Re-entry observes that
+ * state without repeating a physical release. */
+static int
+wl_columnar_join_host_source_end(wl_columnar_relation_scalar_source_t *source,
+    bool *initialized, int result, wl_evaluation_control_t *funding,
+    uint64_t id)
+{
+    bool done = false;
+    int rc = wl_columnar_relation_scalar_source_end_step(source, result,
+            funding, id, &done);
+    if (!rc && done) *initialized = false;
+    return rc;
+}
+
+static int
+wl_columnar_join_host_writer_end(wl_columnar_join_host_t *h,
+    wl_evaluation_control_t *funding, uint64_t id)
+{
+    int rc = wl_evaluation_control_charge_attempt(funding, id, 192);
+    if (rc) return rc;
+    bool done = false;
+    rc = wl_columnar_relation_private_batch_drain_step_funded(&h->writer_drain,
+            &h->writer, h->result, &done, funding, id);
+    if (!rc && done) h->writer_initialized = false;
+    return rc;
+}
+
+static int
+wl_columnar_join_host_forward_end(wl_columnar_join_host_t *h,
+    wl_evaluation_control_t *funding, uint64_t id)
+{
+    if (h->phase == WL_COLUMNAR_JOIN_HOST_WRITER_END) {
+        int rc = wl_columnar_join_host_writer_end(h, funding, id);
+        if (!rc && h->writer_drain.release_error) {
+            wl_columnar_join_host_fail(h, h->writer_drain.release_error);
+            return 0;
+        }
+        if (!rc && !h->writer_initialized)
+            h->phase = WL_COLUMNAR_JOIN_HOST_SOURCE_END;
+        return rc;
+    }
+    if (h->phase == WL_COLUMNAR_JOIN_HOST_SELECTION_END) {
+        if (h->left_initialized)
+            return wl_columnar_join_host_source_end(&h->left_source,
+                       &h->left_initialized, 0, funding, id);
+        if (h->right_initialized)
+            return wl_columnar_join_host_source_end(&h->right_source,
+                       &h->right_initialized, 0, funding, id);
+        h->phase = h->streaming ? WL_COLUMNAR_JOIN_HOST_PRODUCE
+            : WL_COLUMNAR_JOIN_HOST_OUTPUT;
+        return 0;
+    }
+    int rc = wl_columnar_join_host_source_end(&h->source,
+            &h->source_initialized,
+            0, funding, id);
+    if (!rc && !h->source_initialized) h->phase = h->schema_exchange
+        ? WL_COLUMNAR_JOIN_HOST_TRANSFORM_RETIRE : WL_COLUMNAR_JOIN_HOST_ACK;
+    return rc;
 }
 
 static int
@@ -2342,22 +2420,6 @@ wl_columnar_join_host_forward(wl_columnar_join_host_t *h)
         }
         return rc;
     }
-    case WL_COLUMNAR_JOIN_HOST_SELECTION_END:
-        if (h->left_initialized) {
-            (void)wl_columnar_relation_scalar_source_end(&h->left_source, 0);
-            if (h->left_source.phase !=
-                WL_COLUMNAR_RELATION_SCALAR_SOURCE_DRAINED)
-                return EBUSY;
-            h->left_initialized = false;
-        } else if (h->right_initialized) {
-            (void)wl_columnar_relation_scalar_source_end(&h->right_source, 0);
-            if (h->right_source.phase !=
-                WL_COLUMNAR_RELATION_SCALAR_SOURCE_DRAINED)
-                return EBUSY;
-            h->right_initialized = false;
-        } else h->phase = h->streaming ? WL_COLUMNAR_JOIN_HOST_PRODUCE
-            : WL_COLUMNAR_JOIN_HOST_OUTPUT;
-        return 0;
     case WL_COLUMNAR_JOIN_HOST_OUTPUT:
         rc =
             wl_columnar_relation_new_typed_codes_stamped_operator_attempt_controlled
@@ -2549,21 +2611,6 @@ wl_columnar_join_host_forward(wl_columnar_join_host_t *h)
             ++h->row; h->column = 0; h->phase = WL_COLUMNAR_JOIN_HOST_GATHER;
         }
         return rc;
-    case WL_COLUMNAR_JOIN_HOST_WRITER_END:
-        rc = wl_columnar_relation_append_batch_end_controlled(&h->writer, 0);
-        if (h->writer.phase == WL_COLUMNAR_RELATION_BATCH_ENDED
-            && !h->writer.raw.active) h->writer_initialized = false;
-        if (!rc) h->phase = WL_COLUMNAR_JOIN_HOST_SOURCE_END;
-        return rc;
-    case WL_COLUMNAR_JOIN_HOST_SOURCE_END:
-        rc = wl_columnar_relation_scalar_source_end(&h->source, 0);
-        if (h->source.phase !=
-            WL_COLUMNAR_RELATION_SCALAR_SOURCE_DRAINED) return EBUSY;
-        h->source_initialized = false;
-        if (!rc) h->phase = h->schema_exchange
-            ? WL_COLUMNAR_JOIN_HOST_TRANSFORM_RETIRE :
-                WL_COLUMNAR_JOIN_HOST_ACK;
-        return rc;
     case WL_COLUMNAR_JOIN_HOST_FINAL_UNARY:
         r->join_host_tail_count = h->tail_end - r->cursor;
         rc = wl_columnar_eval_stack_unary_begin_attempt_owned(r->frame,
@@ -2734,9 +2781,8 @@ wl_columnar_join_host_cleanup(wl_columnar_join_host_t *h,
         if (h->shape_initialized) {
             rc = wl_columnar_join_host_fund(funding, id);
             if (rc) return rc;
-            (void)wl_columnar_relation_scalar_source_end(&h->shape_source, 0);
-            h->shape_initialized = false;
-            return 0;
+            return wl_columnar_join_host_source_end(&h->shape_source,
+                       &h->shape_initialized, 0, funding, id);
         }
         if (!h->shape_attempt.drained) {
             bool done = false;
@@ -2769,8 +2815,8 @@ wl_columnar_join_host_cleanup(wl_columnar_join_host_t *h,
         if (h->shape_initialized) {
             rc = wl_columnar_join_host_fund(funding, id);
             if (rc) return rc;
-            (void)wl_columnar_relation_scalar_source_end(&h->shape_source, 0);
-            h->shape_initialized = false; return 0;
+            return wl_columnar_join_host_source_end(&h->shape_source,
+                       &h->shape_initialized, 0, funding, id);
         }
         if (h->shape_current) {
             rc = wl_evaluation_control_charge_attempt(funding, id, 128);
@@ -2799,10 +2845,8 @@ wl_columnar_join_host_cleanup(wl_columnar_join_host_t *h,
     if (h->shape_initialized) {
         rc = wl_columnar_join_host_fund(funding, id);
         if (rc) return rc;
-        (void)wl_columnar_relation_scalar_source_end(&h->shape_source,
-            h->result);
-        h->shape_initialized = false;
-        return 0;
+        return wl_columnar_join_host_source_end(&h->shape_source,
+                   &h->shape_initialized, h->result, funding, id);
     }
     if (h->shape_attempt.identity && !h->shape_attempt.drained) {
         bool done = false;
@@ -2825,27 +2869,20 @@ wl_columnar_join_host_cleanup(wl_columnar_join_host_t *h,
         return wl_columnar_join_host_shape_retire(h, funding, id, &done);
     }
     if (h->writer_initialized) {
-        rc = wl_evaluation_control_charge_attempt(funding, id, 192);
-        if (rc) return rc;
-        bool done = false;
-        rc = wl_columnar_relation_private_batch_drain_step(&h->writer_drain,
-                &h->writer, h->result, &done);
-        if (!rc && done) h->writer_initialized = false;
-        return rc;
+        rc = wl_columnar_join_host_writer_end(h, funding, id);
+        return rc ? rc : h->writer_drain.release_error;
     }
     if (h->source_initialized || h->left_initialized || h->right_initialized) {
         rc = wl_columnar_join_host_fund(funding, id);
         if (rc) return rc;
-        wl_columnar_relation_scalar_source_t *source = h->source_initialized
-            ? &h->source : h->left_initialized ? &h->left_source :
-            &h->right_source;
-        (void)wl_columnar_relation_scalar_source_end(source, h->result);
-        if (source->phase !=
-            WL_COLUMNAR_RELATION_SCALAR_SOURCE_DRAINED) return EBUSY;
-        if (source == &h->source) h->source_initialized = false;
-        else if (source == &h->left_source) h->left_initialized = false;
-        else h->right_initialized = false;
-        return 0;
+        if (h->source_initialized)
+            return wl_columnar_join_host_source_end(&h->source,
+                       &h->source_initialized, h->result, funding, id);
+        if (h->left_initialized)
+            return wl_columnar_join_host_source_end(&h->left_source,
+                       &h->left_initialized, h->result, funding, id);
+        return wl_columnar_join_host_source_end(&h->right_source,
+                   &h->right_initialized, h->result, funding, id);
     }
     if (h->phase == WL_COLUMNAR_JOIN_HOST_TRANSFORM_RETIRE) {
         bool done = false;
@@ -2869,9 +2906,8 @@ wl_columnar_join_host_cleanup(wl_columnar_join_host_t *h,
         rc = wl_columnar_join_host_fund(funding, id);
         if (rc) return rc;
         if (stage->initialized) {
-            (void)wl_columnar_relation_scalar_source_end(&stage->source,
-                h->result);
-            stage->initialized = false;
+            return wl_columnar_join_host_source_end(&stage->source,
+                       &stage->initialized, h->result, funding, id);
         } else if (stage->keys) {
             free(stage->keys); stage->keys = NULL;
         } else if (stage->admitted) {
@@ -3139,6 +3175,13 @@ wl_columnar_join_pipeline_numeric_step_body(
                     wl_columnar_join_pipeline_host_ack(h, funding, funding_id);
                 if (result.funding_refused) return result.protocol;
                 rc = result.protocol;
+            } else if (h->phase == WL_COLUMNAR_JOIN_HOST_WRITER_END ||
+                h->phase == WL_COLUMNAR_JOIN_HOST_SELECTION_END ||
+                h->phase == WL_COLUMNAR_JOIN_HOST_SOURCE_END) {
+                rc = wl_columnar_join_host_forward_end(h, funding, funding_id);
+                if (rc && wl_evaluation_control_charge_attempt(funding,
+                    funding_id, 0))
+                    return rc;
             } else rc = wl_columnar_join_host_forward(h);
             if (consumer && h->consumer_pending) return rc;
         }
