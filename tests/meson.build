@@ -7932,6 +7932,23 @@ test('managed_merge_staged_ack', test_managed_merge_staged_ack_exe,
      suite: ['unit', 'tsan'], timeout: 60)
 
 # #2297: changing prefix schemas, actual FULL probes and excluded stages.
+# Issue #2370: measurement-only observation-interval meter. Built and
+# registered only with -Dwirelog_observation_meter=true (Linux). The report
+# lands next to the test binary; tests/observation_meter_report.py
+# symbolizes it.
+if get_option('wirelog_observation_meter')
+  test_observation_meter_exe = executable(
+    'test_observation_meter', files('test_observation_meter.c'),
+    include_directories: [wirelog_inc, wirelog_src_inc],
+    dependencies: [nanoarrow_dep, threads_dep, xxhash_dep, mbedtls_dep, math_dep],
+    link_with: [testlib_prod],
+  )
+  test('observation_meter_c1', test_observation_meter_exe,
+       env: ['WL_OBSERVATION_METER_OUT='
+             + meson.current_build_dir() / 'observation_meter_c1.txt'],
+       suite: ['observation_meter'], timeout: 600)
+endif
+
 # #2372: SEMIJOIN/ANTIJOIN differential matrix with a reference oracle.
 join_probe_matrix_h = custom_target('join_probe_matrix_cases',
   output: 'join_probe_matrix_cases.h',

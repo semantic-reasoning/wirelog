@@ -228,7 +228,7 @@ These exist so struct fields can be declared portably; the audit in
 
 Every `atomic_*` call site in `wirelog/` production sources. Counted
 mechanically by `scripts/ci/check-threading-doc.sh`; row count must
-match the script's count (currently **619**).
+match the script's count (currently **620**).
 
 Format: `file:function[#N]` | field | operation | order | justification.
 
@@ -667,7 +667,7 @@ concurrent alias removals cannot underflow the count.
 | `session.c:session_pool_rel_promote#3` | `src->storage_alias_borrows` | `atomic_store_explicit` | relaxed | Leave the closed pool tombstone with no child aliases |
 
 112 + 21 + 37 = **170 atomic call sites** in the summarized groups; the full
-symbol-anchored inventory below covers 619 sites.
+symbol-anchored inventory below covers 620 sites.
 
 The `#N` suffix counts all atomic sites in a symbol, regardless of operation;
 the first site remains unsuffixed. `scripts/ci/check-threading-doc.sh` uses
@@ -1812,7 +1812,7 @@ DONE. If a stop leaves the receipt holding a claim, its caller preserves that
 receipt and resumes with a fresh live maintenance attempt; it cannot abandon or
 reinitialize the receipt/token while the claim remains held.
 
-The complete current atomic-source inventory contains 619 call sites.
+The complete current atomic-source inventory contains 620 call sites.
 
 ### Caller-attempt-bound single mutation admission
 
@@ -3080,6 +3080,7 @@ checks in the zero-only conversion; the closed invariant is not Native authority
 | `evaluation_control.c:wl_evaluation_control_source_financial_progress_owned#2` | `control->active_attempt_id` | `atomic_load_explicit` | acquire | Prove the actual saved generation is active1 during frozen BUILD or inactive0 during published readback and ACK; MSVC uses the exact-width Interlocked compare-exchange |
 | `evaluation_control.c:wl_evaluation_control_test_source_retained_rejection` | `control->active_attempt_id` | `atomic_exchange_explicit` | release | Externally serialized named test fixture changes only a required runtime guard to prove current-generation refusal; it exports no control and never changes invariant-owned extent/context/report fields |
 | `evaluation_control.c:wl_evaluation_control_test_source_retained_rejection#2` | `control->active_attempt_id` | `atomic_exchange_explicit` | release | Restore the actual pre-fixture generation after the real observer refusal, before exposing the BANK to another operation |
+| `evaluation_control.c:wl_observation_meter_ready` | `wl_observation_meter_claimed` | `atomic_compare_exchange_strong` | seq_cst | Measurement-only interval meter (#2370), compiled only with `-Dwirelog_observation_meter=true`: the first recording thread claims the counter and report table; every other thread skips recording |
 
 
 ### Inactive finite managed-merge acknowledgement

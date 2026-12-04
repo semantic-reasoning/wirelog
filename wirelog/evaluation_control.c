@@ -4,9 +4,13 @@
  * Copyright (C) CleverPlant
  * Licensed under LGPL-3.0
  */
+#if defined(WL_OBSERVATION_METER) && !defined(_GNU_SOURCE)
+#define _GNU_SOURCE /* syscall() for perf_event_open */
+#endif
 #include "evaluation_control.h"
 #include "columnar/mem_ledger.h"
 #include "thread.h"
+#include "util/observation_meter.h"
 
 #include <errno.h>
 #include <stddef.h>
@@ -51,9 +55,18 @@ _Static_assert(sizeof(wl_atomic_u64) == 8 && _Alignof(wl_atomic_u64) >= 8
     && offsetof(wl_evaluation_control_t, active_attempt_id) % 8 == 0
     && offsetof(wl_evaluation_control_t, cancelled) % 8 == 0,
     "Evaluation control RMWs require aligned uint64 fields");
+#ifdef WL_OBSERVATION_METER
+static _Thread_local int wl_observation_meter_in_charge;
+#define WL_EVALUATION_CONTROL_METER_SAMPLE() \
+        (wl_observation_meter_in_charge ? (void)0 \
+        : WL_OBSERVATION_METER_MARK_INNER())
+#else
+#define WL_EVALUATION_CONTROL_METER_SAMPLE() ((void)0)
+#endif
 #define WL_EVALUATION_CONTROL_SAMPLE_CANCEL(control) \
+        (WL_EVALUATION_CONTROL_METER_SAMPLE(), \
         atomic_fetch_add_explicit(&(control)->cancelled, 0, \
-            memory_order_relaxed)
+        memory_order_relaxed))
 #define WL_EVALUATION_CONTROL_PUBLISH_ACTIVE(control) \
         ((void)atomic_exchange_explicit(&(control)->active_attempt_id, \
         (control)->attempt_id, memory_order_release))
@@ -366,6 +379,10 @@ wl_evaluation_control_charge_locked(wl_evaluation_control_t *control,
     uint64_t work)
 {
     int rc = 0;
+#ifdef WL_OBSERVATION_METER
+    WL_OBSERVATION_METER_MARK_INNER();
+    wl_observation_meter_in_charge = 1;
+#endif
     if (!control->active) {
         rc = EINVAL;
     } else if (control->accounting_error) {
@@ -385,6 +402,9 @@ wl_evaluation_control_charge_locked(wl_evaluation_control_t *control,
     } else {
         control->consumed += work;
     }
+#ifdef WL_OBSERVATION_METER
+    wl_observation_meter_in_charge = 0;
+#endif
     return rc;
 }
 
@@ -392,6 +412,7 @@ int
 wl_evaluation_control_charge(wl_evaluation_control_t *control,
     uint64_t work)
 {
+    WL_OBSERVATION_METER_MARK();
     if (!control)
         return EINVAL;
     wl_mutex_lock(&control->mutex);
@@ -404,6 +425,7 @@ int
 wl_evaluation_control_charge_attempt(wl_evaluation_control_t *control,
     uint64_t expected_attempt_id, uint64_t work)
 {
+    WL_OBSERVATION_METER_MARK();
     if (!control || !expected_attempt_id)
         return EINVAL;
     wl_mutex_lock(&control->mutex);
@@ -420,6 +442,7 @@ int
 wl_evaluation_control_observe_attempt(wl_evaluation_control_t *control,
     uint64_t expected_attempt_id)
 {
+    WL_OBSERVATION_METER_MARK();
     if (!control || !expected_attempt_id) return EINVAL;
     wl_mutex_lock(&control->mutex);
     int rc = EINVAL;
@@ -6379,3 +6402,149 @@ wl_evaluation_control_construction_error_finish_commit(
     wl_mutex_unlock(&control->mutex);
     return WL_EVALUATION_CONTROL_ATTEMPT_FINISH_OWN_FINISHED;
 }
+
+#ifdef WL_OBSERVATION_METER
+/* Measurement-only interval meter (#2370); see util/observation_meter.h.
+ * Linux perf_event_open counts user-space instructions of the first thread
+ * that records an observation; other threads are ignored. */
+#include <linux/perf_event.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+
+#define WL_OBSERVATION_METER_SLOTS 262144u
+
+typedef struct {
+    const void *from, *to;
+    uint64_t max, count, sum;
+} wl_observation_meter_slot_t;
+
+static wl_observation_meter_slot_t *wl_observation_meter_table;
+static atomic_int wl_observation_meter_claimed;
+static _Thread_local int wl_observation_meter_role; /* 0 new, 1 owner, 2 skip */
+static int wl_observation_meter_fd = -1;
+static const void *wl_observation_meter_prev;
+static uint64_t wl_observation_meter_prev_count, wl_observation_meter_overhead;
+static int wl_observation_meter_public_pending;
+
+static uint64_t
+wl_observation_meter_read(void)
+{
+    uint64_t value = 0;
+    if (read(wl_observation_meter_fd, &value, sizeof(value))
+        != (ssize_t)sizeof(value)) return 0;
+    return value;
+}
+
+static void
+wl_observation_meter_dump(void)
+{
+    const char *path = getenv("WL_OBSERVATION_METER_OUT");
+    FILE *out = path ? fopen(path, "w") : NULL;
+    if (!out) return;
+    fprintf(out, "# overhead %llu\n# anchor %p\n",
+        (unsigned long long)wl_observation_meter_overhead,
+        (void *)(uintptr_t)wl_observation_meter_mark);
+    for (unsigned i = 0; i < WL_OBSERVATION_METER_SLOTS; i++) {
+        const wl_observation_meter_slot_t *s = &wl_observation_meter_table[i];
+        if (s->count)
+            fprintf(out, "%p %p %llu %llu %llu\n", s->from, s->to,
+                (unsigned long long)s->max, (unsigned long long)s->count,
+                (unsigned long long)s->sum);
+    }
+    fclose(out);
+}
+
+static bool
+wl_observation_meter_ready(void)
+{
+    if (wl_observation_meter_role == 0) {
+        int expected = 0;
+        wl_observation_meter_role = 2;
+        if (!getenv("WL_OBSERVATION_METER_OUT")
+            || !atomic_compare_exchange_strong(&wl_observation_meter_claimed,
+            &expected, 1)) return false;
+        struct perf_event_attr attr;
+        memset(&attr, 0, sizeof(attr));
+        attr.type = PERF_TYPE_HARDWARE;
+        attr.size = sizeof(attr);
+        attr.config = PERF_COUNT_HW_INSTRUCTIONS;
+        attr.exclude_kernel = 1;
+        attr.exclude_hv = 1;
+        wl_observation_meter_fd = (int)syscall(SYS_perf_event_open, &attr, 0,
+                -1, -1, 0);
+        wl_observation_meter_table = calloc(WL_OBSERVATION_METER_SLOTS,
+                sizeof(*wl_observation_meter_table));
+        if (wl_observation_meter_fd < 0 || !wl_observation_meter_table) {
+            fprintf(stderr, "observation meter unavailable\n");
+            return false;
+        }
+        uint64_t first = wl_observation_meter_read();
+        (void)wl_observation_meter_read();
+        wl_observation_meter_overhead = (wl_observation_meter_read() - first)
+            / 2;
+        atexit(wl_observation_meter_dump);
+        wl_observation_meter_role = 1;
+    }
+    return wl_observation_meter_role == 1;
+}
+
+static void
+wl_observation_meter_record(const void *site, bool inner)
+{
+    if (!wl_observation_meter_ready()) return;
+    uint64_t now = wl_observation_meter_read();
+    if (inner && wl_observation_meter_public_pending) {
+        /* The locked sample of a public charge: the same observation. */
+        wl_observation_meter_public_pending = 0;
+        wl_observation_meter_prev_count = wl_observation_meter_read();
+        return;
+    }
+    wl_observation_meter_public_pending = !inner;
+    if (wl_observation_meter_prev) {
+        uint64_t spent = now - wl_observation_meter_prev_count;
+        spent = spent > wl_observation_meter_overhead
+            ? spent - wl_observation_meter_overhead : 0;
+        uintptr_t hash = ((uintptr_t)wl_observation_meter_prev * 31u)
+            ^ (uintptr_t)site;
+        unsigned i = (unsigned)((hash ^ (hash >> 17))
+            % WL_OBSERVATION_METER_SLOTS);
+        for (unsigned probes = 0; wl_observation_meter_table[i].count
+            && (wl_observation_meter_table[i].from != wl_observation_meter_prev
+            || wl_observation_meter_table[i].to != site); probes++) {
+            if (probes == WL_OBSERVATION_METER_SLOTS) abort();
+            i = (i + 1) % WL_OBSERVATION_METER_SLOTS;
+        }
+        wl_observation_meter_slot_t *s = &wl_observation_meter_table[i];
+        s->from = wl_observation_meter_prev;
+        s->to = site;
+        s->count++;
+        s->sum += spent;
+        if (spent > s->max) s->max = spent;
+    }
+    wl_observation_meter_prev = site;
+    wl_observation_meter_prev_count = wl_observation_meter_read();
+}
+
+__attribute__((noinline)) void
+wl_observation_meter_mark(const void *site)
+{
+    wl_observation_meter_record(site, false);
+}
+
+__attribute__((noinline)) void
+wl_observation_meter_mark_inner(const void *site)
+{
+    wl_observation_meter_record(site, true);
+}
+
+void
+wl_observation_meter_reset(void)
+{
+    if (wl_observation_meter_role == 1) {
+        wl_observation_meter_prev = NULL;
+        wl_observation_meter_public_pending = 0;
+    }
+}
+#endif /* WL_OBSERVATION_METER */
