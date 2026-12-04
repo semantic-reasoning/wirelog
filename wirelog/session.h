@@ -245,6 +245,15 @@ int wl_session_source_classifier_charge(wl_evaluation_control_t *, uint64_t,
     uint64_t);
 int wl_session_source_classifier_end(wl_session_source_classifier_t *, bool);
 int wl_session_source_classifier_tick(const wl_session_t *);
+typedef struct {
+    wl_evaluation_control_t *control;
+    const void *subject;
+    uint64_t identity, id, generation, original_id;
+} wl_session_source_body_parked_t;
+wl_session_source_body_parked_t *wl_session_source_body_parked(
+    const wl_session_t *);
+int wl_session_source_classifier_handoff(wl_session_t *);
+void wl_session_source_body_return(wl_session_t *, uint64_t);
 int wl_session_source_classifier_checkpoint(wl_session_t *, uint64_t);
 bool wl_session_source_classifier_stopped(wl_session_t *, uint64_t, int);
 
@@ -253,7 +262,7 @@ bool wl_session_source_classifier_stopped(wl_session_t *, uint64_t, int);
 typedef struct {
     wl_evaluation_control_t *control;
     uint64_t id, limit, charged;
-    bool attached, active;
+    bool attached, active, preserved_body;
 } wl_session_source_finance_t;
 
 /* Lexical Snapshot observation owner; never copied or exposed to Native work.
@@ -682,7 +691,9 @@ bool wl_session_source_close_scope_owned(const wl_session_t *session);
 enum {
     WL_SESSION_K3_FAILURE_SETTLE = 1,
     WL_SESSION_K3_FAILURE_FINISH,
-    WL_SESSION_K3_FAILURE_ACK
+    WL_SESSION_K3_FAILURE_ACK,
+    WL_SESSION_K3_FAILURE_FRAME_OBSERVE,
+    WL_SESSION_K3_FAILURE_CAPTURE_ENDED
 };
 int wl_session_source_k3_failure_metadata(wl_session_t *, unsigned);
 int wl_session_source_footer(wl_session_t *);

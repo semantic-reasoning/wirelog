@@ -3518,6 +3518,55 @@ wl_columnar_eval_stack_cleanup_receipt_free_target(
 }
 
 static int
+wl_columnar_eval_stack_body_receipt_find(wl_col_session_t *session,
+    const wl_columnar_eval_cleanup_receipt_key_t *key,
+    const wl_session_source_finance_t *source,
+    wl_columnar_eval_cleanup_receipt_t **out)
+{
+    int rc = wl_evaluation_control_observe_attempt(source->control, source->id);
+    if (rc) return rc;
+    if (key->session_generation != session->cleanup_receipt_session_generation)
+        return 0;
+    uint32_t index = 0;
+    int indexed = wl_columnar_session_native_cleanup_receipt_index(session, key,
+            &index);
+    rc = wl_evaluation_control_observe_attempt(source->control, source->id);
+    if (rc) return rc;
+    if (!indexed) {
+        *out = &session->cleanup_receipts[index];
+        return 0;
+    }
+    if (indexed != ENOENT) return 0;
+    for (uint32_t i = 0; i < WL_COLUMNAR_EVAL_STACK_CLEANUP_MAX_FRAMES; ++i) {
+        wl_columnar_eval_cleanup_receipt_t *slot =
+            &session->cleanup_receipts[i];
+        rc = wl_evaluation_control_observe_attempt(source->control, source->id);
+        if (rc) return rc;
+        if (slot->state != WL_COLUMNAR_EVAL_CLEANUP_RECEIPT_FREE
+            && wl_columnar_eval_cleanup_receipt_key_equal(key, &slot->key)) {
+            *out = slot;
+            break;
+        }
+    }
+    return wl_evaluation_control_observe_attempt(source->control, source->id);
+}
+
+int
+wl_columnar_eval_stack_body_receipt_state(wl_col_session_t *session,
+    const wl_columnar_eval_cleanup_receipt_key_t *key,
+    const wl_session_source_finance_t *source,
+    wl_columnar_eval_cleanup_receipt_state_t *state)
+{
+    wl_columnar_eval_cleanup_receipt_t *slot = NULL;
+    int rc = wl_columnar_eval_stack_body_receipt_find(session, key, source,
+            &slot);
+    if (rc) return rc;
+    if (!slot) return ENOENT;
+    *state = slot->state;
+    return 0;
+}
+
+static int
 wl_columnar_eval_stack_cleanup_receipt_host_internal(
     const wl_plan_relation_t *rp,
     wl_col_session_t *session, bool recursive,
@@ -3582,7 +3631,11 @@ wl_columnar_eval_stack_cleanup_receipt_host_internal(
     wl_columnar_eval_cleanup_receipt_t *receipt = NULL;
     int lookup_protocol = 0;
     if (!source_rc) {
-        receipt = wl_columnar_eval_cleanup_receipt_find(session, key);
+        if (source && source->preserved_body) {
+            source_rc = wl_columnar_eval_stack_body_receipt_find(session, key,
+                    source, &receipt);
+            if (source_rc) return source_rc;
+        } else receipt = wl_columnar_eval_cleanup_receipt_find(session, key);
         if (!receipt) lookup_protocol = ENOENT;
         else if (!request->funding || request->funding == request->operation
             || !request->funding_id
