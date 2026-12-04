@@ -1,7 +1,8 @@
-# Default K3 first public child
+# First public child of a compiler-preserved recursive JOIN
 
 A controlled, unconfigured observed STEP or evaluating SNAPSHOT can now fund
-the first ADVANCE of the compiler's preserved three-input materialized JOIN.
+the first ADVANCE of a compiler-preserved recursive JOIN. The established
+three-input case and other accepted arities share the same financial owner.
 The producer is the actual admitted OPERATION scope. STEP opens its exclusive
 observation context. SNAPSHOT borrows its already bound outer Source record.
 Both retain their own saved generation while the classifier visits plan
@@ -110,3 +111,14 @@ finance construction. Each independently publishes CANCELLED on the saved
 Original, with no execution or cleanup status, preserves prior rows and input,
 and releases the input writer. The fixture resets its deliberately stopped
 test BANK between cases and verifies subsequent insert and remove histories.
+
+
+## Compiler-selected arity
+
+The public constructor provisions custody for a controlled, effectively single-worker session with a declared integer recursive body and the actual plan-owned K_FUSION descriptor. The descriptor must identify the exact preserved replacement, contain its operation/count tables, and agree with the compiler's recorded arity of at least two. An ordinary supplied arity or a matching pointer by itself cannot authorize the host. Startup independently verifies the actual current head, bound plan, completed classifier, public actor, saved Original and child generation. Global identity exhaustion then follows the same paid live-frame and pre-ACK receipt paths as for three inputs.
+
+Shape authentication reads the constant descriptor header, two pointers, and the saved scalar arity. Larger arities change the number of actual classifier or operator iterations, each with its own checks and payments. The first Source still requires 32 completed Original calls. The Native capacity calculation uses the actual uint32 operation count and 64-bit checked range. It issues neither extra money nor one variable-priced action. Removing the arity literal leaves the two distinct physical reserve slots, current Native funding id and receipt keys unchanged.
+
+The generated chain tests verify the actual fusion and the independent expected relation. For k≥2, a reachable forward interval of length d derived using k recursive reads satisfies (d−1) mod (k−1) = 0. A removed edge excludes every interval crossing that edge. The fixtures compare every returned pair and each signed incremental change, including repeats. The two-input descriptor has no materialization hint in this program; four, five and six inputs contain actual materialization hints. Default public runs observe financed ADVANCE, STATUS and ACK. The four-input tests also combine true permanent Native identity exhaustion with a retained stopped ordinary body and a later independently stopped recovery body in STEP and Snapshot.
+
+The one-input recursive rule has no fusion descriptor. A separate compiled generator emits genuine unchanged DELTA_COPIES; its session preserves output without the fusion reserve. Raw four-input execution retains its worker-clone route. The controlled parallel selector verifies that no fusion reserve is provisioned, including the current public ENOTSUP before initial publication.
