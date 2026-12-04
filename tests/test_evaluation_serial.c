@@ -3843,7 +3843,10 @@ test_recursive_finance(const char *site, bool two)
                 session->operation_admission, 0, 0));
         } else CHECK(!wl_evaluation_control_active_attempt_id(control));
         wl_evaluation_control_report_t bank;
-        CHECK(!wl_session_test_source_unstarted_reset_cancel(session, &bank));
+        CHECK(!wl_session_test_source_completed_ack_report(session, &bank,
+            false)
+            && bank.attempt_id &&
+            bank.result == WL_EVALUATION_CONTROL_CANCELLED);
         wl_columnar_session_test_framed_grant_finished = NULL;
     } else {
         CHECK(recursive_finance_fired && rc == expected &&
@@ -3861,7 +3864,7 @@ test_recursive_finance(const char *site, bool two)
         &writer) &&
         !wl_columnar_source_access_writer_release(&writer));
     wl_columnar_session_test_ordinary_finance_entry = NULL;
-    if (recursive_finance_alloc) {
+    if (recursive_finance_alloc || recursive_parent) {
         CHECK(!wl_evaluation_control_reset(control) &&
             !controlled_recursive_run(session, control));
         recursive_finance_content(session, 5, two);

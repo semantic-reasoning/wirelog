@@ -136,3 +136,31 @@ closed writers and checked destruction. Its `birth-work` histories first
 latch an actual WORK_LIMIT on Original before cancelling the independent
 constructor source. A whole-operation acceptance requires the actual first
 Original outcome, cleanup and writer recovery on those histories as well.
+
+## Settled STEP cancellation and public retry
+
+A cancelled private OPERATION remains sticky after physical cleanup. Clearing
+only the caller's evaluation control previously left the next cold STEP in
+EAGAIN. An observed or plain warm STEP could return the old stop again.
+The physical refusal marks its admission only when the current STEP actually
+observed cancellation on its OPERATION. After the last physical receipt, Core
+holds the admission lock and verifies quiescence, with no remaining offer or
+completion owner. A separate admission reserve pays 224 of 256 for this
+disposition. It checks the private BANK lane, immutable report and generation
+before clearing the cancellation bit. A retained report still contains the
+original stop. Snapshot's independently replaced 240 does not enter this STEP
+disposition.
+
+The reserve observes its own saved generation before taking the BANK lock,
+before locking the OPERATION, before the cancellation exchange and again after
+both locks are released. The two nested observations use its cancellation word
+without taking its mutex. The checked FINISH and receipt use the existing
+mandatory 224 sequence in [the public return worksheet](K3_SOURCE_RETURN.md).
+
+An evaluating SNAPSHOT that completed Native cleanup after Original ended
+used to report IDLE despite its saved snapshot-retry flag. Returning the
+registered snapshot disposition allows the next public SNAPSHOT to evaluate
+its pending rows. The public STEP and SNAPSHOT fixtures reset Original, repeat
+the same input, remove one RHS row and repeat again. They check every visible
+row, each signed callback on the observed route, a quiet repeat, source
+writers and a zero governor balance at destruction.
