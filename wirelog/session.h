@@ -269,6 +269,7 @@ typedef struct {
     wl_evaluation_control_t *control;
     uint64_t id, limit, charged;
     bool attached, active, preserved_body, recovery_body;
+    bool observed_host, ordinary_join, ordinary_stop;
 } wl_session_source_finance_t;
 int wl_session_source_k3_recovery_store(wl_session_t *,
     wl_session_source_finance_t *, int);
@@ -277,7 +278,7 @@ static inline int
 wl_session_source_finance_body_observe(
     const wl_session_source_finance_t *source)
 {
-    return source && source->preserved_body ?
+    return source && source->observed_host ?
            wl_evaluation_control_observe_attempt(source->control,
                source->id) : 0;
 }
@@ -430,7 +431,7 @@ struct wl_session {
     bool owns_evaluation_control;
     /* Selects SOURCE finance only; actual eligibility is always rechecked. */
     bool source_c1_admission;
-    bool source_k3_failure_candidate;
+    bool source_k3_failure_candidate, source_ordinary_join_candidate;
     /* The backend publishes its canonical offer slot for the pending STEP.
      * An empty recipe denotes a binding or result receipt. This pointer
      * grants neither action nor Native permission. */
@@ -512,12 +513,12 @@ int wl_session_source_finance_rebegin(wl_session_source_finance_t *);
 int wl_session_source_finance_dispose(wl_session_source_finance_t *);
 /* The preallocated K3 emergency subject pays the actual first-host private
  * settlement or a fixed remaining host region after a genuine denial. */
-int wl_session_source_k3_return_refusal(wl_session_t *,
+int wl_session_source_join_return_refusal(wl_session_t *,
     wl_session_source_finance_t *,
     int refusal);
-int wl_session_source_k3_return_work(wl_session_t *,
+int wl_session_source_join_return_work(wl_session_t *,
     const wl_session_source_finance_t *, uint64_t work);
-void wl_session_source_k3_return_end(wl_session_t *,
+void wl_session_source_join_return_end(wl_session_t *,
     const wl_session_source_finance_t *);
 int wl_session_source_finance_start_checked(wl_session_t *,
     wl_session_source_finance_t *,

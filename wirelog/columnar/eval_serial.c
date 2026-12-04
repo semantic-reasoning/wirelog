@@ -1504,7 +1504,7 @@ wl_columnar_eval_serial_body_fund(
     const wl_columnar_eval_serial_framed_host_request_t *request,
     wl_session_source_finance_t *source)
 {
-    if (!source || !source->preserved_body)
+    if (!source || !source->observed_host)
         return wl_columnar_eval_serial_framed_fund(request->funding,
                    request->funding_id, request->operation);
     int observed = wl_session_source_finance_body_observe(source);
@@ -1521,9 +1521,19 @@ wl_columnar_eval_serial_body_fund(
     return charged ? charged : observed;
 }
 
+#ifdef WL_SESSION_TEST_HOOKS
+void (*wl_columnar_eval_serial_test_source_finish)(
+    const wl_session_source_finance_t *);
+#endif
+
 static int
 wl_columnar_eval_serial_source_body(wl_session_source_finance_t *source)
 {
+#ifdef WL_SESSION_TEST_HOOKS
+    if (source && source->ordinary_join &&
+        wl_columnar_eval_serial_test_source_finish)
+        wl_columnar_eval_serial_test_source_finish(source);
+#endif
     return source &&
            source->active ? wl_session_source_finance_finish(source) : 0;
 }
@@ -1667,7 +1677,8 @@ wl_columnar_eval_serial_framed_relation_internal(const wl_plan_relation_t *rp,
                         source_rc = wl_session_source_finance_charge(source,
                                 104);
                         if (source_rc) return source_rc;
-                        if (wl_session_source_finance_finish(source)) abort();
+                        source_rc = wl_session_source_finance_finish(source);
+                        if (source_rc) return source_rc;
                         if (wl_session_source_finance_rebegin(source)) abort();
                     }
                     int cause = 0;
@@ -1716,7 +1727,7 @@ wl_columnar_eval_serial_framed_relation_internal(const wl_plan_relation_t *rp,
             if (source_rc) return source_rc;
             wl_columnar_eval_serial_framed_attempt_t *ctx = NULL;
             protocol = wl_columnar_eval_stack_framed_context(frame, sess, &ctx);
-            if (source && source->preserved_body) {
+            if (source && source->observed_host) {
                 /* The frame getter authenticates its own view. Observe the
                  * caller's saved Source before walking the owner pins. */
                 source_rc =
@@ -1735,7 +1746,8 @@ wl_columnar_eval_serial_framed_relation_internal(const wl_plan_relation_t *rp,
             if (request->action ==
                 WL_COLUMNAR_EVAL_SERIAL_FRAMED_NATIVE_CLEANUP){
                 if (source) {
-                    if (wl_session_source_finance_finish(source)) abort();
+                    source_rc = wl_session_source_finance_finish(source);
+                    if (source_rc) return source_rc;
                     if (wl_session_source_finance_rebegin(source)) abort();
                 }
                 int cause = 0;
