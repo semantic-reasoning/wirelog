@@ -3569,12 +3569,14 @@ matrix_evaluate(wl_session_t *session, const join_probe_matrix_case_t *c,
 
 static void
 matrix_history(const join_probe_matrix_case_t *c, const wl_plan_t *plan,
-    wl_evaluation_control_t *control, bool controlled, bool snapshot,
-    bool probe, unsigned cancel_after)
+    wl_evaluation_control_t *control,
+    wl_columnar_memory_governor_ref_t *governor, bool controlled,
+    bool snapshot, bool probe, unsigned cancel_after)
 {
     wl_session_options_t options;
     wl_session_options_init(&options);
     options.evaluation_control = controlled ? control : NULL;
+    options.memory_governor = governor;
     wl_session_t *session = NULL;
     CHECK(!wl_session_create_with_options(wl_backend_columnar(), plan, 1,
         &options, &session));
@@ -3675,12 +3677,22 @@ matrix_shard(unsigned shard, unsigned shards)
         witnessed += probe;
         wl_evaluation_control_t *control = NULL;
         CHECK(!wl_evaluation_control_create(MATRIX_WORK_LIMIT, &control));
+        /* One enforcing governor for the case. Once its sessions, including
+         * stopped attempts, and the plan are gone, nothing stays reserved. */
+        wl_columnar_memory_resolution_t resolution = {
+            .budget_bytes = UINT64_C(512) << 20,
+                .usable_bytes = UINT64_C(512) << 20,
+                .mode = WL_COLUMNAR_MEMORY_MODE_ENFORCING
+        };
+        wl_columnar_memory_governor_ref_t *governor =
+            wl_columnar_memory_governor_ref_create(&resolution);
+        CHECK(governor);
         for (unsigned batch = 0; batch < (c->batch ? 2u : 1u); batch++) {
             char *saved = batch ? join_batch_env_select() : NULL;
             for (unsigned snapshot = 0; snapshot < 2; snapshot++)
                 for (unsigned controlled = 0; controlled < 2; controlled++) {
                     matrix_cancel_work = ((i + batch + snapshot) & 1) != 0;
-                    matrix_history(c, plan, control, controlled != 0,
+                    matrix_history(c, plan, control, governor, controlled != 0,
                         snapshot != 0, probe,
                         controlled && probe ? 1 + (i + snapshot) % 3 : 0);
                 }
@@ -3688,6 +3700,13 @@ matrix_shard(unsigned shard, unsigned shards)
         }
         wl_evaluation_control_release(control);
         wl_plan_free(plan); wirelog_program_free(program);
+        uint64_t remaining = wl_columnar_memory_reserved(
+            wl_columnar_memory_governor_ref_get(governor));
+        if (remaining)
+            fprintf(stderr, "%s: %llu bytes still reserved\n", c->id,
+                (unsigned long long)remaining);
+        CHECK(!remaining);
+        wl_columnar_memory_governor_ref_release(governor);
         ran++;
     }
     CHECK(ran && witnessed);
