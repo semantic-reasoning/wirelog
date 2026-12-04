@@ -8330,6 +8330,10 @@ test('evaluation_join_probes_recursive-prefilter-flat', recursive_probe_flat_exe
   args: ['recursive-prefilter'],
   suite: ['unit', 'tsan', 'evaluation_join_hosts', 'evaluation_join_probes'],
   timeout: 60)
+test('evaluation_join_probes_recursive-anti-flat', recursive_probe_flat_exe,
+  args: ['recursive-anti'],
+  suite: ['unit', 'tsan', 'evaluation_join_hosts', 'evaluation_join_probes'],
+  timeout: 60)
 recursive_scalar_flat_exe = executable('test_evaluation_recursive_scalar_flat',
   files('test_evaluation_recursive_scalar_carriers.c'),
   include_directories: [wirelog_inc, wirelog_src_inc],

@@ -2855,6 +2855,178 @@ recursive_anti_history(bool prior_head, bool snapshot, bool computed)
     wl_plan_free(plan); wirelog_program_free(program);
 }
 
+/* Collect the ANTIJOINs of every emitted delta copy: the K_FUSION group of
+ * the default planner or the unrolled copies of the flat planner. */
+static unsigned
+recursive_anti_copies(wl_plan_relation_t *tape, wl_plan_op_t **out,
+    unsigned capacity)
+{
+    unsigned found = 0;
+    if (tape->ops[0].op == WL_PLAN_OP_K_FUSION) {
+        wl_plan_op_k_fusion_t *fusion = tape->ops[0].opaque_data;
+        CHECK(fusion && fusion->k >= 2);
+        for (uint32_t k = 0; k < fusion->k; k++)
+            for (uint32_t i = 0; i < fusion->k_op_counts[k]; i++)
+                if (fusion->k_ops[k][i].op == WL_PLAN_OP_ANTIJOIN) {
+                    CHECK(found < capacity);
+                    out[found++] = &fusion->k_ops[k][i];
+                }
+        return found;
+    }
+    for (uint32_t i = 0; i < tape->op_count; i++)
+        if (tape->ops[i].op == WL_PLAN_OP_ANTIJOIN) {
+            CHECK(found < capacity);
+            out[found++] = (wl_plan_op_t *)&tape->ops[i];
+        }
+    return found;
+}
+
+static void
+recursive_anti_refused(wl_session_t *session, wl_evaluation_control_t *control,
+    bool snapshot)
+{
+    recursive_prefilter_results_t result = {0};
+    CHECK(recursive_anti_evaluate(session, snapshot, &result) == ENOTSUP &&
+        !result.positive && !result.negative && !result.tuples &&
+        !recursive_anti_visits &&
+        !session_find_rel(COL_SESSION(session), "a"));
+    CHECK(!wl_evaluation_control_reset(control));
+}
+
+/* Nonlinear recursion: every delta copy carries the same fixed-RHS
+ * ANTIJOIN. The controlled host executes the authenticated copies. */
+static void
+recursive_anti_fused(bool snapshot, bool computed)
+{
+    char source[600];
+    recursive_anti_rhs = "ban";
+    snprintf(source, sizeof(source),
+        ".decl seed(x:int64)\n.decl edge(x:int64,y:int64)\n"
+        ".decl link(x:int64,y:int64)\n.decl ban(x:int64)\n"
+        ".decl a(x:int64)\n"
+        "a(x):-seed(x). a(%s):-a(x),edge(x,y),a(y),link(y,z),!ban(z).",
+        computed ? "z+0" : "z");
+    wirelog_error_t error;
+    wirelog_program_t *program = wirelog_parse_string(source, &error);
+    wl_plan_t *plan = NULL;
+    CHECK(program && wirelog_optimize(program, &error) &&
+        !wl_plan_from_program(program, &plan));
+    const wl_plan_stratum_t *stratum = &plan->strata[0];
+    CHECK(plan->stratum_count == 1 && stratum->is_recursive &&
+        !stratum->is_monotone && stratum->relation_count == 1);
+    wl_plan_relation_t *tape = (wl_plan_relation_t *)&stratum->relations[0];
+    const wl_plan_body_t *body = &stratum->bodies[0];
+    wl_plan_op_t *preserved = recursive_anti_first(body->ops, body->op_count);
+    wl_plan_op_t *copies[8];
+    unsigned copy_count = recursive_anti_copies(tape, copies, 8);
+    CHECK(preserved && !strcmp(preserved->right_relation, "ban") &&
+        body->equivalent_k >= 2 && copy_count == body->equivalent_k);
+    for (unsigned i = 0; i < copy_count; i++)
+        CHECK(!strcmp(copies[i]->right_relation, "ban"));
+    wl_evaluation_control_t *control = NULL;
+    CHECK(!wl_evaluation_control_create(0, &control));
+    const int64_t seed[] = {1, 2}, three = 3, four = 4;
+    const int64_t edge[] = {1, 2, 2, 3, 3, 4};
+    const int64_t link[] = {2, 3, 3, 4, 4, 4};
+    const unsigned expected[] = {6, 14, 30, 6};
+    for (unsigned controlled = 0; controlled < 2; ++controlled) {
+        wl_session_options_t options;
+        wl_session_options_init(&options);
+        options.evaluation_control = controlled ? control : NULL;
+        wl_session_t *session = NULL;
+        CHECK(!wl_session_create_with_options(wl_backend_columnar(), plan, 1,
+            &options, &session) &&
+            !wl_session_insert(session, "seed", seed, 2, 1) &&
+            !wl_session_insert(session, "edge", edge, 3, 2) &&
+            !wl_session_insert(session, "link", link, 3, 2) &&
+            !wl_session_insert(session, "ban", &three, 1, 1));
+        recursive_prefilter_results_t result = {0};
+        wl_session_set_delta_cb(session, recursive_anti_delta, &result);
+        if (controlled) {
+            active_session = session; recursive_anti_visits = 0;
+            wl_columnar_join_test_attempt_checkpoint =
+                recursive_anti_checkpoint;
+            /* Same-SCC and unknown right inputs, consistent in every tape.
+             * The plan owns the original names; restore those pointers. */
+            const char *owned = preserved->right_relation;
+            const char *owned_copies[8];
+            for (unsigned c = 0; c < copy_count; c++)
+                owned_copies[c] = copies[c]->right_relation;
+            const char *const invalid[] = {"a", "unknown"};
+            for (unsigned i = 0; i < 2; i++) {
+                preserved->right_relation = invalid[i];
+                for (unsigned c = 0; c < copy_count; c++)
+                    copies[c]->right_relation = invalid[i];
+                recursive_anti_refused(session, control, snapshot);
+            }
+            preserved->right_relation = owned;
+            for (unsigned c = 0; c < copy_count; c++)
+                copies[c]->right_relation = owned_copies[c];
+            /* One later copy disagrees with the preserved body. */
+            wl_plan_op_t *last = copies[copy_count - 1];
+            last->right_relation = "seed";
+            recursive_anti_refused(session, control, snapshot);
+            last->right_relation = owned_copies[copy_count - 1];
+            const char *const *keys = last->right_keys;
+            const char *const wrong[] = {"col99"};
+            last->right_keys = wrong;
+            recursive_anti_refused(session, control, snapshot);
+            last->right_keys = keys;
+            /* A copy that lost its negative changes the pairing count. */
+            last->op = WL_PLAN_OP_SEMIJOIN;
+            recursive_anti_refused(session, control, snapshot);
+            last->op = WL_PLAN_OP_ANTIJOIN;
+        }
+        for (unsigned phase = 0, prior = 0; phase < 4; phase++) {
+            result = (recursive_prefilter_results_t){0};
+            if (phase == 1)
+                CHECK(!wl_session_remove(session, "ban", &three, 1, 1) &&
+                    !wl_session_insert(session, "ban", &four, 1, 1));
+            if (phase == 2)
+                CHECK(!wl_session_remove(session, "ban", &four, 1, 1));
+            if (phase == 3)
+                CHECK(!wl_session_insert(session, "ban", &three, 1, 1));
+            if (controlled && phase == 1) {
+                const col_rel_t *published =
+                    session_find_rel(COL_SESSION(session), "a");
+                CHECK(published);
+                col_relation_snapshot_t before =
+                    wl_columnar_relation_snapshot(published);
+                recursive_anti_cancel = true;
+                CHECK(recursive_anti_evaluate(session, snapshot, &result) ==
+                    WL_EVALUATION_CONTROL_CANCELLED && !recursive_anti_cancel &&
+                    !result.positive && !result.negative && !result.tuples &&
+                    published == session_find_rel(COL_SESSION(session), "a") &&
+                    wl_columnar_relation_snapshot_equal(before,
+                    wl_columnar_relation_snapshot(published)));
+                CHECK(!wl_evaluation_control_reset(control));
+            }
+            CHECK(!recursive_anti_evaluate(session, snapshot, &result));
+            const col_rel_t *head = session_find_rel(COL_SESSION(session), "a");
+            CHECK(head);
+            for (uint32_t r = 0; r < head->nrows; r++) {
+                unsigned bit = recursive_prefilter_row("a",
+                        &head->columns[0][r], 1);
+                CHECK(!(result.rows & bit)); result.rows |= bit;
+            }
+            CHECK(result.rows == expected[phase] &&
+                result.tuples == (snapshot ? expected[phase] : 0));
+            bool events = !snapshot || (controlled && !computed);
+            CHECK(result.positive == (events ? expected[phase] & ~prior : 0) &&
+                result.negative == (events ? prior & ~expected[phase] : 0));
+            prior = expected[phase];
+        }
+        if (controlled) {
+            CHECK(recursive_anti_visits);
+            wl_columnar_join_test_attempt_checkpoint = NULL;
+            active_session = NULL;
+        }
+        CHECK(!wl_session_try_destroy(&session));
+    }
+    wl_evaluation_control_release(control);
+    wl_plan_free(plan); wirelog_program_free(program);
+}
+
 static void
 recursive_anti_many_strata(void)
 {
@@ -3195,6 +3367,9 @@ main(int argc, char **argv)
                 for (unsigned computed = 0; computed < 2; computed++)
                     recursive_anti_history(prior != 0, snapshot != 0,
                         computed != 0);
+        for (unsigned snapshot = 0; snapshot < 2; snapshot++)
+            for (unsigned computed = 0; computed < 2; computed++)
+                recursive_anti_fused(snapshot != 0, computed != 0);
         recursive_anti_many_strata();
         return 0;
     }

@@ -470,7 +470,7 @@ typedef struct wl_columnar_session_observed_transaction {
     uint32_t si, ri, index, other, op, head, filled_heads, filled_ops;
     uint32_t prefilter_copy, prefilter_scan, prefilter_skip;
     uint64_t recursive_anti_strata;
-    uint32_t anti_key;
+    uint32_t anti_key, anti_copy;
     size_t byte;
     wl_columnar_session_observed_phase_t phase;
     unsigned allocation, init_array;
@@ -18781,6 +18781,11 @@ wl_columnar_session_anti_position(wl_plan_op_type_t op)
            op == WL_PLAN_OP_CONCAT || op == WL_PLAN_OP_CONSOLIDATE;
 }
 
+static bool wl_columnar_session_fused_group(const wl_plan_relation_t *,
+    const wl_plan_body_t *);
+static const wl_plan_op_t *wl_columnar_session_delta_copy(
+    const wl_plan_body_t *, const wl_plan_op_t *, uint32_t, uint32_t *);
+
 enum {
     WL_SESSION_ANTI_NAME,
     WL_SESSION_ANTI_LEFT_KEY,
@@ -18791,7 +18796,10 @@ enum {
 
 /* Authenticate one byte or one structural transition per observed action.
  * The duplicate-checked registry is complete, but no physical reader has
- * started. A negative read must be strictly outside its own SCC. */
+ * started. A negative read must be strictly outside its own SCC. A K-fused
+ * head repeats the check against every delta copy, pairing the ANTIJOINs of
+ * the preserved body and the copy in order; FUSED_COPIES has already
+ * authenticated the remaining operators of each copy. */
 static int
 wl_columnar_session_recursive_anti_bind(
     wl_columnar_session_observed_transaction_t *tx, const wl_plan_t *plan)
@@ -18810,21 +18818,33 @@ wl_columnar_session_recursive_anti_bind(
     const wl_plan_body_t *body = head->preserved_body;
     const wl_plan_relation_t *emitted =
         &plan->strata[head->stratum].relations[head->ordinal];
+    bool fused = wl_columnar_session_fused_group(emitted, body);
+    uint32_t emitted_count = emitted->op_count;
+    const wl_plan_op_t *emitted_ops = emitted->ops;
+    if (fused) {
+        emitted_ops = wl_columnar_session_delta_copy(body, &emitted->ops[0],
+                tx->anti_copy, &emitted_count);
+        if (!emitted_ops) return ENOTSUP;
+    }
     const wl_plan_op_t *a = tx->op < body->op_count ? &body->ops[tx->op] : NULL;
-    const wl_plan_op_t *b = tx->audit_op < emitted->op_count ?
-        &emitted->ops[tx->audit_op] : NULL;
-    if (a && !wl_columnar_session_anti_position(a->op)) {
+    const wl_plan_op_t *b = tx->audit_op < emitted_count ?
+        &emitted_ops[tx->audit_op] : NULL;
+    if (a && (fused ? a->op != WL_PLAN_OP_ANTIJOIN :
+        !wl_columnar_session_anti_position(a->op))) {
         tx->op++;
         return 0;
     }
-    if (b && !wl_columnar_session_anti_position(b->op)) {
+    if (b && (fused ? b->op != WL_PLAN_OP_ANTIJOIN :
+        !wl_columnar_session_anti_position(b->op))) {
         if (b->op == WL_PLAN_OP_K_FUSION) return ENOTSUP;
         tx->audit_op++;
         return 0;
     }
     if (!a || !b) {
         if (a || b) return ENOTSUP;
-        tx->index++; tx->op = tx->audit_op = 0;
+        tx->op = tx->audit_op = 0;
+        if (fused && ++tx->anti_copy < body->equivalent_k) return 0;
+        tx->index++; tx->anti_copy = 0;
         return 0;
     }
     if (a->op != b->op) return ENOTSUP;
@@ -20711,7 +20731,9 @@ wl_columnar_session_fused_lane_type(const void *data, uint32_t lane,
         int rc = wl_evaluation_control_charge_attempt(control, id, 128);
         if (rc)return rc;
         const wl_plan_op_t *op = &tx->ops[--pos];
-        if (op->op == WL_PLAN_OP_FILTER || op->op == WL_PLAN_OP_SEMIJOIN)
+        /* Existence probes without a projection keep the left lanes. */
+        if (op->op == WL_PLAN_OP_FILTER || op->op == WL_PLAN_OP_SEMIJOIN ||
+            (op->op == WL_PLAN_OP_ANTIJOIN && !op->project_count))
             continue;
         if (op->op == WL_PLAN_OP_MAP || op->op == WL_PLAN_OP_CONCAT) {
             *type = WIRELOG_TYPE_INT64; return 0;
@@ -21015,10 +21037,15 @@ wl_columnar_session_fused_copies_build(
             head->fusion_untyped = false;
             head->input_width = width; head->input_types = head->declared_types;
         }
-    } else if (op->op == WL_PLAN_OP_SEMIJOIN) {
+    } else if (op->op == WL_PLAN_OP_SEMIJOIN ||
+        op->op == WL_PLAN_OP_ANTIJOIN) {
         /* PLAN matched this copy's redundant FULL prefilter against the
-         * preserved body. It adds neither columns nor a delta rotation. */
-        if (!tx->degree_depth) return ENOTSUP;
+         * preserved body; ANTI_BIND pairs each negative read with the body
+         * and binds it outside the SCC before any reader opens. Neither adds
+         * columns or a delta rotation. */
+        if (!tx->degree_depth ||
+            (op->op == WL_PLAN_OP_ANTIJOIN && op->project_count))
+            return ENOTSUP;
     } else if (op->op == WL_PLAN_OP_CONCAT) {
         if (tx->degree_depth < 2 || head->input_width != width) return ENOTSUP;
         tx->degree_depth--;
@@ -21037,6 +21064,9 @@ wl_columnar_session_fused_copies_build(
         return 0;
     } else return ENOTSUP;
     ops[tx->op] = *op;
+    /* A negative read is complete in every copy, as in the serial tape. */
+    if (op->op == WL_PLAN_OP_ANTIJOIN)
+        ops[tx->op].delta_mode = WL_DELTA_FORCE_FULL;
     /* The serial cache memoizes only the JOIN keyed by actual left/right
      * inputs; downstream expressions still run once per copy. */
     ops[tx->op++].materialized = false;
@@ -22279,7 +22309,7 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
         if (tx->index == tx->count) {
             tx->index = tx->other = 0;
             if (tx->recursive_anti_strata) {
-                tx->op = tx->column = tx->audit_op = 0;
+                tx->op = tx->column = tx->audit_op = tx->anti_copy = 0;
                 tx->phase = WL_SESSION_RECURSIVE_ANTI_BIND;
             } else tx->phase = WL_SESSION_OBSERVED_LOOKUP;
             return 0;

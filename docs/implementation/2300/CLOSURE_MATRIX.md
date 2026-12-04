@@ -959,8 +959,35 @@ checks literal snapshots and signed STEP events for adding a block, removing
 an unrelated block, and removing the original block. It also rejects an
 unknown or same-SCC RHS before opening a probe, and checks warm cancellation
 and retry without changing the published head during the cancelled call.
-This fixture covers preserved serial recursive bodies. It does not classify
-the K-rotated negative or wider typed recursive hosts.
+This fixture covers preserved serial recursive bodies. The K-fused form is
+described in the next section; wider typed recursive hosts are not
+classified.
+
+### ANTIJOIN in K-fused recursive bodies (#2372)
+
+A nonlinear recursive body is emitted as delta copies: a `K_FUSION` group
+from the default planner, or unrolled copies from the flat planner. Every
+copy repeats the body's fixed-right ANTIJOIN. Before any reader opens,
+`ANTI_BIND` pairs the ANTIJOINs of the preserved body with those of each
+copy in order. Every pair must agree on the right relation, keys and right
+predicate. The right relation must be an EDB or a head of an earlier
+stratum, and each copy must hold the same number of ANTIJOINs. The other
+operators of each copy are authenticated by `FUSED_COPIES`.
+
+When the host executes the copies directly, as it does for a computed head,
+each copied ANTIJOIN is a FULL read, as in the serial tape. A
+non-projecting ANTIJOIN keeps the left lanes during the copy's lane typing.
+
+`evaluation_join_probes_recursive-anti` and its flat-planner variant
+`evaluation_join_probes_recursive-anti-flat` run
+`a(z):-a(x),edge(x,y),a(y),link(y,z),!ban(z)` with plain and computed heads,
+in STEP and SNAPSHOT modes. They check literal contents and signed events
+while blocking rows are removed, added and restored. They also check warm
+cancellation and retry with the published head unchanged. A consistent
+same-SCC or unknown right input is refused before a probe opens, and so is
+a last copy whose right relation or keys disagree with the body or that no
+longer holds the negative. Two mutants fail these fixtures on both planners:
+one keeps the copy's AUTO delta mode, and one audits only the first copy.
 
 ### Funded retirement of private existence-probe batches (#2372)
 
