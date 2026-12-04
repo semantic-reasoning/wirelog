@@ -385,3 +385,41 @@ account between physical authentication and the Original write. The first
 mandatory report retains 224 while Original remains healthy. The next
 actual constructor failure records EOVERFLOW on the same application
 attempt, and all held resources return to baseline.
+
+## Direct plan indexing before a later relation starts
+
+On a direct public STEP the next relation can differ from the one selected
+by preflight. The plan index examines one authenticated opcode, with its
+existing Original tariff of one. It samples the bound OPERATION before and
+after that debit and immediately after storing the cursor and possible JOIN
+slot. A parent failure during binding or at any of those samples enters the
+same mandatory 224 escrow. The checker authenticates the current nonrecursive
+STEP, stratum and relation, exact plan/op array and extent, cursor (including
+zero and the terminal extent), and the last actual JOIN opcode if recorded.
+It verifies the absence of frame, previous funding and pending receipt.
+It then reads or stamps the old Original under its mutex and marks the direct
+attempt before the mandatory report closes. The cursor does not invent a
+Native frame. A previously completed head retains its physical output.
+
+The positive classifier-to-classifier interval retains its 213/203/221/233
+baseline across the actual one-unit Original debit. For explicit parent
+sampling allow up to 18 additional units for the current TLS and scope
+match, returning the stopped generation's result, and branching on that
+result. This gives 231/221/239/251 across the four providers. The final
+scan reads one opcode and stores at most two cursor values between adjacent
+samples. On a negative the saved mandatory owner samples between the
+direct-route guard, plan/extent/cursor match and empty physical-custody
+check. Each part needs at most 98 scalar units for its fixed field accesses,
+comparisons, final array element and result; including a 12-unit previous
+return and 75/75/83/83 next-sample front gives 185/185/193/193. The
+locked old Original uses the preceding custody worksheet. The selected
+public OPERATION is independently rearmed after rollback.
+
+The public double-JOIN and copy-head history inserts two result rows before
+its first STEP. It cancels at genuine pre-BIND, after binding, at a partial
+opcode, on the found JOIN and after the last opcode of a non-JOIN. Additional
+cases preserve prior WORK and an already finished Original with a healthy
+successor. Each requires a frozen 224 direct-index proof, checks all three
+heads against literal rows before and after retry, removes one input,
+checks a quiet repeat, and verifies both source writers and zero governor
+balance.

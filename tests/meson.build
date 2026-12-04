@@ -3570,6 +3570,10 @@ test_evaluation_join_cache_exe = executable(
   link_with: [testlib_prod],
   install: false,
 )
+foreach site : ['begin', 'entry', 'op', 'join', 'extent', 'work-op', 'roll-join']
+  test('evaluation_join_parent_index_' + site, test_evaluation_join_cache_exe,
+       args: ['ordinary-index', site], suite: ['eval-control'])
+endforeach
 # Each process exhausts the real global identity counter permanently.
 foreach caller : ['cold', 'plain', 'observed', 'snapshot']
   foreach site : ['first', 'status', 'ack', 'native-first', 'native-status', 'native-ack',
