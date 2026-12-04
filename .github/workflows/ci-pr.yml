@@ -48,6 +48,7 @@ jobs:
     runs-on: ubuntu-26.04
     outputs:
       build-required: ${{ steps.scope.outputs.build-required }}
+      k3-providers: ${{ steps.scope.outputs.k3-providers }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -63,12 +64,23 @@ jobs:
           if ! changed_files="$(git diff --name-only "${BASE_SHA}...${HEAD_SHA}")"; then
             echo "Unable to determine the PR diff; running the full build as a safe fallback."
             echo "build-required=true" >> "$GITHUB_OUTPUT"
+            echo "k3-providers=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           printf '%s\n' "$changed_files"
 
           build_required=false
+          k3=false
           while IFS= read -r path; do
+            case "$path" in
+              wirelog/thread*.[ch]|wirelog/evaluation_control.[ch]|wirelog/session.[ch]|wirelog/backend.h|\
+              wirelog/columnar/*join*.[ch]|wirelog/columnar/frontier*.[ch]|wirelog/columnar/eval_plan.[ch]|wirelog/columnar/eval_serial.[ch]|wirelog/columnar/eval_stack.[ch]|\
+              wirelog/columnar/session.[ch]|wirelog/columnar/internal.h|wirelog/columnar/expr.[ch]|wirelog/columnar/mem_ledger.[ch]|wirelog/columnar/memory_governor.[ch]|wirelog/columnar/inline.c|wirelog/columnar/cache.c|\
+              tests/test_evaluation_materialized_*.c|tests/test_evaluation_source_bank.c|tests/test_evaluation_join_inline.c|tests/test_session_frontier_parent.c|\
+              meson.build|wirelog/meson.build|tests/meson.build|meson_options.txt|scripts/ci/check-k3-providers.py|.github/workflows/ci-pr.yml)
+                k3=true
+                ;;
+            esac
             case "$path" in
               *.md|*.markdown|*.rst)
                 continue
@@ -78,6 +90,7 @@ jobs:
                 ;;
             esac
           done <<< "$changed_files"
+          echo "k3-providers=$k3" >> "$GITHUB_OUTPUT"
 
           if [ "$build_required" = true ]; then
             echo "Build-triggering source or build-definition changes detected."
@@ -195,6 +208,16 @@ jobs:
 
       - name: Test
         run: meson test -C builddir --print-errorlogs
+
+      - uses: astral-sh/setup-uv@bec219d24cd3e171d82865faccec33120bb574f4 # v10.1.0
+        if: needs.build-scope.outputs.k3-providers == 'true'
+        with:
+          version: 0.12.13
+          enable-cache: false
+
+      - name: Verify K3 portable provider results
+        if: needs.build-scope.outputs.k3-providers == 'true'
+        run: uv run --isolated --no-project python scripts/ci/check-k3-providers.py linux builddir
 
       # =======================================================================
       # Issue #1100: clang-tidy ratchet CI gate
@@ -460,6 +483,8 @@ jobs:
       - name: Test (Windows / MSVC)
         if: runner.os == 'Windows'
         shell: pwsh
+        env:
+          K3_PROVIDERS: ${{ needs.build-scope.outputs.k3-providers }}
         run: |
           $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
           $vsInstallDir = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
@@ -476,7 +501,16 @@ jobs:
           Get-Command cl.exe
           $env:CC = 'cl'
           $env:CXX = 'cl'
+          if ($env:K3_PROVIDERS -eq 'true' -and $env:VCToolsRedistDir) {
+            $threadsDll = Get-ChildItem "$env:VCToolsRedistDir/x64/Microsoft.VC*.CRT/vcruntime140_threads.dll" -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($threadsDll) { $env:PATH = "$($threadsDll.DirectoryName);$env:PATH" }
+          }
           meson test -C builddir --print-errorlogs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ($env:K3_PROVIDERS -eq 'true') {
+            python scripts/ci/check-k3-providers.py windows builddir
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
 
       # Issue #1487: a shell gate that drifts from 3s to 110s still passes its
       # timeout (a hang detector, not a drift detector). Post-suite, this step
