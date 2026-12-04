@@ -6346,12 +6346,7 @@ wl_columnar_join_op_attempt_start_owned_initialize(const wl_plan_op_t *op,
     /* Refused first admission has no live context or resource ownership. */
     rc = wl_columnar_join_attempt_charge(control, id,
             WL_COLUMNAR_JOIN_ATTEMPT_WORK);
-    if (rc) {
-        status->progress = WL_COLUMNAR_FILTER_PROGRESS_DONE;
-        status->execution_result = rc; status->semantic_result = rc;
-        status->cleanup_result = 0; status->committed = false;
-        return 0;
-    }
+    if (rc) goto unstarted;
     ctx->program = NULL; ctx->output = NULL; ctx->private_output = NULL;
     ctx->governor = NULL; ctx->values = ctx->inline_values;
     ctx->source_initialized = false; ctx->batch_initialized = false;
@@ -6359,6 +6354,8 @@ wl_columnar_join_op_attempt_start_owned_initialize(const wl_plan_op_t *op,
     ctx->join_metadata_busy = false;
     ctx->join_disposition = WL_COLUMNAR_JOIN_DISPOSITION_REPLACE;
     ctx->join_operation = NULL;
+    rc = wl_evaluation_control_observe_attempt(control, id);
+    if (rc) goto unstarted;
     ctx->join_input_snapshot = (col_relation_snapshot_t){0};
     ctx->drain_initialized = false; ctx->heap = false; ctx->admitted = false;
     ctx->credit_committed = false; ctx->ref_held = false;
@@ -6366,10 +6363,10 @@ wl_columnar_join_op_attempt_start_owned_initialize(const wl_plan_op_t *op,
     ctx->row = 0; ctx->width = 0; ctx->nrows = 0;
     ctx->execution_result = 0; ctx->cleanup_result = 0;
     ctx->semantic_result = 0;
+    rc = wl_evaluation_control_observe_attempt(control, id);
+    if (rc) goto unstarted;
     ctx->control = NULL; ctx->pin_owned = false; ctx->thread_valid = false;
-    ctx->busy = false; ctx->frame = frame; ctx->session = session;
-    ctx->attempt_id = id; ctx->join_right_initialized = false;
-    ctx->source_bare = false; ctx->join_right_bare = false;
+    ctx->busy = false; ctx->join_right_initialized = false;
 
     ctx->source_empty_reader.identity = NULL;
     ctx->source_empty_reader.phase = WL_COLUMNAR_RELATION_EMPTY_SOURCE_INERT;
@@ -6377,15 +6374,43 @@ wl_columnar_join_op_attempt_start_owned_initialize(const wl_plan_op_t *op,
     ctx->join_empty_reader.phase = WL_COLUMNAR_RELATION_EMPTY_SOURCE_INERT;
     ctx->join_retirement_cursor = 0; ctx->join_result_is_delta = false;
     ctx->join_decision_pending = false;
+    rc = wl_evaluation_control_observe_attempt(control, id);
+    if (rc) goto unstarted;
     for (unsigned i = 0; i < WL_COLUMNAR_JOIN_SCRATCH_COUNT; ++i) {
         wl_columnar_join_scratch_t *scratch = &ctx->join_scratch[i];
         scratch->initialized = false; scratch->allocated = false;
         scratch->admitted = false; scratch->committed = false;
         scratch->ref_held = false; scratch->physical = NULL;
         scratch->governor = NULL;
+#ifdef WL_SESSION_TEST_HOOKS
+        if (wl_columnar_join_test_attempt_checkpoint)
+            wl_columnar_join_test_attempt_checkpoint(control,
+                WL_COLUMNAR_JOIN_TEST_SCRATCH_INITIALIZED, i);
+#endif
+        rc = wl_evaluation_control_observe_attempt(control, id);
+        if (rc) goto unstarted;
     }
-    rc = wl_evaluation_control_retain(control);
+    /* The owning frame still pins control. A competing retain owns its own
+     * reference. Observe the saved Original between individual CAS attempts. */
+    do {
+        rc = wl_evaluation_control_retain_try(control);
+        if (rc != EAGAIN) break;
+        rc = wl_evaluation_control_observe_attempt(control, id);
+        if (rc) goto unstarted;
+        /* Each retry consumes real work on this generation. A bounded
+         * Original must also terminate under sustained healthy contention. */
+        rc = wl_evaluation_control_charge_attempt(control, id, 1);
+        if (rc) goto unstarted;
+        rc = wl_evaluation_control_observe_attempt(control, id);
+        if (rc) goto unstarted;
+    } while (true);
     if (rc) return rc;
+    rc = wl_evaluation_control_observe_attempt(control, id);
+    if (rc) {
+        wl_evaluation_control_release_nonfinal(control);
+        goto unstarted;
+    }
+    ctx->frame = frame; ctx->session = session; ctx->attempt_id = id;
     ctx->control = control; ctx->pin_owned = true; ctx->identity = ctx;
 #if defined(WL_HAVE_C11_THREADS)
     ctx->owner_thread = thrd_current();
@@ -6398,9 +6423,13 @@ wl_columnar_join_op_attempt_start_owned_initialize(const wl_plan_op_t *op,
     ctx->join_initialized = true; ctx->join_decision_pending = true;
     ctx->join_operation = op;
     ctx->stage = WL_COLUMNAR_FILTER_STAGE_RUNNING;
+    rc = wl_evaluation_control_observe_attempt(control, id);
+    if (rc) goto done;
     bool controlled_batch_fallback =
         wl_columnar_eval_plan_numeric_batch_fallback_authorized(owner, frame,
             session, control, id);
+    rc = wl_evaluation_control_observe_attempt(control, id);
+    if (rc) goto done;
     bool supported = op->op == WL_PLAN_OP_JOIN
         && !op->materialized
         && (!op->project_count || op->project_indices)
@@ -6411,6 +6440,8 @@ wl_columnar_join_op_attempt_start_owned_initialize(const wl_plan_op_t *op,
         && (!session->join_batch_bytes || controlled_batch_fallback)
         && !session->join_output_shared_count
         && !session->coordinator && session->num_workers <= 1;
+    rc = wl_evaluation_control_observe_attempt(control, id);
+    if (rc) goto done;
     rc = wl_columnar_join_attempt_tail(control, id, 1, 0);
     if (rc > 0 || supported) {
         if (rc) goto done;
@@ -6632,7 +6663,8 @@ wl_columnar_join_op_attempt_start_owned_initialize(const wl_plan_op_t *op,
         if (rc) goto done;
 #ifdef WL_SESSION_TEST_HOOKS
         if (wl_columnar_join_test_attempt_checkpoint)
-            wl_columnar_join_test_attempt_checkpoint(control, 50, intrinsic);
+            wl_columnar_join_test_attempt_checkpoint(control,
+                WL_COLUMNAR_JOIN_TEST_INTRINSIC, intrinsic);
 #endif
         rc = wl_evaluation_control_charge_attempt(control, id, 0);
         if (rc) goto done;
@@ -6969,6 +7001,11 @@ done:
     ctx->stage = WL_COLUMNAR_FILTER_STAGE_JOIN_BATCH;
     ctx->busy = false;
     wl_columnar_join_attempt_status(ctx, status);
+    return 0;
+unstarted:
+    status->progress = WL_COLUMNAR_FILTER_PROGRESS_DONE;
+    status->execution_result = rc; status->semantic_result = rc;
+    status->cleanup_result = 0; status->committed = false;
     return 0;
 }
 
