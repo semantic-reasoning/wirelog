@@ -7325,11 +7325,17 @@ test_evaluation_observer_resources_exe = executable(
   c_args: ['-DWL_SESSION_TEST_HOOKS=1', '-DWL_COLUMNAR_MEMORY_TEST_HOOKS=1'],
   link_with: [testlib_prod_memory_hooks],
 )
-# The complete retirement/refusal matrix took 128-168 s under ASan on the
-# passing legs of PR run 43579525238 and 717 s of 720 s on the gcc TSan leg,
-# and timed out at 180 s (ASan clang) and 720 s (TSan clang) in that run.
+# Partition the independent histories; the complete matrix exceeded 2400 s
+# under GCC ThreadSanitizer. Running the executable without an argument still
+# exercises every history in its original order.
 test('evaluation_observer_resources', test_evaluation_observer_resources_exe,
-     suite: ['unit', 'tsan'], timeout: 600)
+     args: ['retirement'], suite: ['unit', 'tsan'], timeout: 600)
+foreach group : ['producer_retired', 'producer_successor',
+                 'producer_default_retired', 'producer_default_successor',
+                 'producer_ended', 'producer_retry']
+  test('evaluation_observer_resources_' + group, test_evaluation_observer_resources_exe,
+       args: [group], suite: ['unit', 'tsan'], timeout: 600)
+endforeach
 
 test('evaluation_join_prepared_auto_domains', test_evaluation_join_prepared_auto_exe,
      env: ['WIRELOG_JOIN_BATCH_BYTES=', 'WIRELOG_JOIN_BATCH_STRICT='],
