@@ -3570,6 +3570,14 @@ test_evaluation_join_cache_exe = executable(
   link_with: [testlib_prod],
   install: false,
 )
+# Each process exhausts the real global identity counter permanently.
+foreach caller : ['cold', 'plain', 'observed', 'snapshot']
+  foreach site : ['first', 'status', 'ack', 'native-first', 'native-status', 'native-ack']
+    test('evaluation_join_permanent_' + caller + '_' + site,
+         test_evaluation_join_cache_exe, args: ['ordinary-exhaust', caller, site],
+         suite: ['eval-control'])
+  endforeach
+endforeach
 foreach cache_representation : ['scalar', 'inline']
   foreach cache_route : ['observed', 'plain', 'snapshot']
     test('evaluation_join_cache_' + cache_representation + '_' + cache_route,
@@ -8886,12 +8894,12 @@ test_evaluation_materialized_flat_selector_exe = executable(
   dependencies: [nanoarrow_dep, threads_dep, xxhash_dep, mbedtls_dep, math_dep],
   link_with: [flat_planner, testlib_prod],
 )
-foreach flat_case : ['fusion-root-4-flat', 'fusion-root-4-flat-step']
+foreach flat_case : ['fusion-root-4-flat', 'fusion-root-4-flat-step', 'fusion-root-4-flat-ids-ack-step', 'fusion-root-4-flat-ids-native-status-snapshot']
   test('evaluation_materialized_selectors_' + flat_case,
        test_evaluation_materialized_flat_selector_exe, args: [flat_case],
        suite: ['unit', 'tsan', 'evaluation_join_hosts'], timeout: 120)
 endforeach
-foreach selector_case : ['hash', 'cache', 'natural', 'root', 'root-recovery', 'root-recovery-work', 'root-recovery-loan', 'root-sticky', 'root-sticky-cancel', 'root-sticky-ended', 'root-sticky-successor', 'request-copy-step', 'request-copy-snapshot', 'request-rebegin-step', 'request-rebegin-snapshot', 'native-race-step', 'native-race-snapshot', 'native-race-cancel-step', 'native-race-cancel-snapshot', 'native-race-tail-step', 'native-race-tail-snapshot', 'native-initial-step', 'native-initial-snapshot', 'native-initial-alloc-step', 'native-initial-mutex-snapshot', 'live-alloc-step-advance', 'live-mutex-snapshot-ack', 'original-pin-step', 'original-pin-snapshot', 'root-ack-stop-out', 'root-ack-stop-in', 'root-ack-stop-roll', 'live-alloc-reserve-step-status', 'live-alloc-reserve-snapshot-status', 'live-ids-reserve-step-status', 'live-ids-reserve-snapshot-status', 'live-ids-reserve-tail-cancel-step-status', 'live-ids-reserve-tail-work-snapshot-status', 'fusion-root-1-step', 'fusion-root-2-snapshot', 'fusion-root-4-step', 'fusion-root-4-snapshot', 'fusion-root-4-raw', 'fusion-root-4-parallel', 'fusion-root-5-step', 'fusion-root-6-snapshot', 'live-ids-fusion4-reserve-step-status', 'live-ids-fusion4-reserve-snapshot-status', 'root-ack-stop-early']
+foreach selector_case : ['hash', 'cache', 'natural', 'root', 'root-recovery', 'root-recovery-work', 'root-recovery-loan', 'root-sticky', 'root-sticky-cancel', 'root-sticky-ended', 'root-sticky-successor', 'request-copy-step', 'request-copy-snapshot', 'request-rebegin-step', 'request-rebegin-snapshot', 'native-race-step', 'native-race-snapshot', 'native-race-cancel-step', 'native-race-cancel-snapshot', 'native-race-tail-step', 'native-race-tail-snapshot', 'native-initial-step', 'native-initial-snapshot', 'native-initial-alloc-step', 'native-initial-mutex-snapshot', 'live-alloc-step-advance', 'live-mutex-snapshot-ack', 'original-pin-step', 'original-pin-snapshot', 'root-ack-stop-out', 'root-ack-stop-in', 'root-ack-stop-roll', 'live-alloc-reserve-step-status', 'live-alloc-reserve-snapshot-status', 'live-ids-reserve-step-status', 'live-ids-reserve-snapshot-status', 'live-ids-reserve-tail-cancel-step-status', 'live-ids-reserve-tail-work-snapshot-status', 'fusion-root-1-step', 'fusion-root-1-ids-status-step', 'fusion-root-1-ids-native-ack-snapshot', 'fusion-root-2-snapshot', 'fusion-root-4-step', 'fusion-root-4-snapshot', 'fusion-root-4-raw', 'fusion-root-4-parallel', 'fusion-root-5-step', 'fusion-root-6-snapshot', 'live-ids-fusion4-reserve-step-status', 'live-ids-fusion4-reserve-snapshot-status', 'root-ack-stop-early']
   test('evaluation_materialized_selectors_' + selector_case,
        test_evaluation_materialized_selectors_exe, args: [selector_case],
        suite: ['unit', 'tsan', 'evaluation_join_hosts'], timeout: 120)

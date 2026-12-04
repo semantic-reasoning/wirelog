@@ -835,6 +835,46 @@ static void retain_final_recovery(const wl_col_session_t *sess,
     wl_columnar_session_test_source_tail = NULL;
 }
 
+static void exhaust_id_namespace(void)
+{
+    CHECK(!wl_evaluation_control_test_seed_next_identity(UINT64_MAX-1));
+    wl_evaluation_control_t *last = NULL;
+    CHECK(!wl_evaluation_control_create(1,
+        &last) && wl_evaluation_control_identity(last) == UINT64_MAX-1);
+    wl_evaluation_control_release(last);
+}
+
+extern void (*wl_columnar_session_test_ordinary_finance_entry)(
+    const wl_col_session_t *, unsigned, bool, bool);
+static bool serial_ids, stop_native_birth;
+static unsigned serial_proofs;
+
+static void serial_paid(unsigned check, uint64_t identity,
+    const wl_evaluation_control_report_t *report)
+{
+    if (check < WL_SESSION_JOIN_FAILURE_NEW ||
+        check > WL_SESSION_JOIN_FAILURE_LAST_RECEIPT) return;
+    CHECK(identity && report->attempt_id && report->limit == 256 &&
+        report->consumed == 224 && !report->stop_reason && !report->result);
+    ++serial_proofs;
+}
+
+static void stop_serial_birth(const wl_col_session_t *sess, unsigned action,
+    bool captured, bool native)
+{
+    if (!live_armed || action != live_action ||
+        native != stop_native_birth) return;
+    CHECK(captured && sess->base.source_ordinary_join_candidate &&
+        (sess->cleanup_active ||
+        action == WL_COLUMNAR_EVAL_SERIAL_FRAMED_RECEIPT_ACK));
+    wl_columnar_session_test_source_tail = NULL;
+    wl_columnar_session_test_framed_grant_finished = check_native_grant;
+    wl_session_test_k3_failure_receipt = serial_paid;
+    live_armed = false;
+    ++live_seen;
+    exhaust_id_namespace();
+}
+
 static void fail_live_host(wl_col_session_t *sess,
     const wl_session_source_finance_t *source, unsigned action,
     uint64_t generation)
@@ -871,11 +911,7 @@ static void fail_live_host(wl_col_session_t *sess,
     if (native_alloc_failure) {
         wl_evaluation_control_test_finance_birth_fail = native_alloc_failure;
     } else if (live_mode == 1) {
-        CHECK(!wl_evaluation_control_test_seed_next_identity(UINT64_MAX-1));
-        wl_evaluation_control_t *last = NULL;
-        CHECK(!wl_evaluation_control_create(1,
-            &last) && wl_evaluation_control_identity(last) == UINT64_MAX-1);
-        wl_evaluation_control_release(last);
+        exhaust_id_namespace();
     } else {
         wl_evaluation_control_test_source_lexical_cancel_before_action = true;
         unsigned calls = 0;
@@ -1070,7 +1106,11 @@ static void natural(size_t length, unsigned k, bool controlled, bool observed) {
             CHECK(!wl_evaluation_control_reset(control));
         }
         if (live_mode && phase == 1) {
-            if (exhaust_first) wl_columnar_session_test_plain_body_finance =
+            if (serial_ids)
+                wl_columnar_session_test_ordinary_finance_entry =
+                    stop_serial_birth;
+            else if (exhaust_first) wl_columnar_session_test_plain_body_finance
+                    =
                     race_first_native;
             else wl_columnar_session_test_body_financier_resumed =
                     fail_live_host;
@@ -1093,6 +1133,13 @@ static void natural(size_t length, unsigned k, bool controlled, bool observed) {
             wl_evaluation_control_report_t report;
             CHECK(!wl_evaluation_control_report(control, &report) &&
                 report.result == expected && !report.cleanup_status);
+            if (serial_ids) {
+                CHECK(serial_proofs && paid_serial_tails &&
+                    report.execution_status == EOVERFLOW &&
+                    !wl_evaluation_control_active_attempt_id(control));
+                wl_columnar_session_test_ordinary_finance_entry = NULL;
+                wl_session_test_k3_failure_receipt = NULL;
+            }
             if (live_roll) CHECK(report.attempt_id == saved_report.attempt_id);
             if (expected > 0) CHECK(!report.stop_reason &&
                     report.execution_status == expected);
@@ -1479,6 +1526,14 @@ int main(int argc, char **argv) {
         check_root = true;
         parallel_fusion = strstr(argv[1], "parallel") != NULL;
         expect_flat = strstr(argv[1], "flat") != NULL;
+        serial_ids = strstr(argv[1], "ids") != NULL;
+        if (serial_ids) {
+            live_mode = 1;
+            stop_native_birth = strstr(argv[1], "native") != NULL;
+            live_action = strstr(argv[1],
+                    "ack") ? WL_COLUMNAR_EVAL_SERIAL_FRAMED_RECEIPT_ACK :
+                WL_COLUMNAR_EVAL_SERIAL_FRAMED_STATUS;
+        }
         natural(300, k, !strstr(argv[1], "raw"),
             strstr(argv[1], "step") != NULL);
     }else if (!strncmp(argv[1], "original-pin-", 13)) {

@@ -2015,8 +2015,178 @@ static void observe_join_tail(const wl_col_session_t *sess,
     ++paid_tails;
 }
 
+extern void (*wl_columnar_session_test_ordinary_finance_entry)(
+    const wl_col_session_t *, unsigned, bool, bool);
+extern void (*wl_session_test_source_birth_entered)(void);
+extern void (*wl_session_test_k3_failure_receipt)(unsigned, uint64_t,
+    const wl_evaluation_control_report_t *);
+static bool financial_native, actual_observed;
+static unsigned exhaustion_phase, exhaustion_hits, recovery_calls, paid_checks,
+    native_grants;
+static uint64_t saved_original;
+static void verify_financial_check(unsigned check, uint64_t identity,
+    const wl_evaluation_control_report_t *report)
+{
+    if (check < WL_SESSION_JOIN_FAILURE_NEW ||
+        check > WL_SESSION_JOIN_FAILURE_LAST_RECEIPT) return;
+    CHECK(identity && report->attempt_id && !report->result &&
+        !report->cleanup_status &&
+        !report->execution_status && report->limit == 256 &&
+        report->consumed == 224);
+    ++paid_checks;
+}
+static void verify_recovery_grant(const wl_col_session_t *sess,
+    wl_columnar_eval_serial_framed_host_action_t action,
+    wl_evaluation_control_t *grant, int native_result)
+{
+    (void)action;
+    (void)native_result;
+    if (grant != sess->k3_emergency_grants[0] &&
+        grant != sess->k3_emergency_grants[1]) return;
+    wl_evaluation_control_report_t report;
+    CHECK(exhaustion_hits && !wl_evaluation_control_report(grant, &report) &&
+        report.attempt_id && grant != sess->base.evaluation_control);
+    ++native_grants;
+}
+static void exhaust_private_namespace(void)
+{
+    wl_session_test_source_birth_entered = NULL;
+    CHECK(!wl_evaluation_control_test_seed_next_identity(UINT64_MAX-1));
+    wl_evaluation_control_t *peer = NULL;
+    CHECK(!wl_evaluation_control_create(1, &peer) &&
+        wl_evaluation_control_identity(peer) == UINT64_MAX-1);
+    wl_evaluation_control_release(peer);
+    ++exhaustion_hits;
+}
+static void start_finance_exhaustion(const wl_col_session_t *sess,
+    unsigned action,
+    bool child, bool native)
+{
+    if (native != financial_native) return;
+    bool selected = exhaustion_phase == 0 ? !sess->cleanup_active &&
+        action == WL_COLUMNAR_EVAL_SERIAL_FRAMED_ADVANCE :
+        exhaustion_phase == 1 ? sess->cleanup_active &&
+        action == WL_COLUMNAR_EVAL_SERIAL_FRAMED_STATUS :
+        action == WL_COLUMNAR_EVAL_SERIAL_FRAMED_RECEIPT_ACK;
+    if (!selected) return;
+    if (exhaustion_hits) {
+        CHECK(++recovery_calls < 3000);
+        return;
+    }
+    actual_observed = child;
+    saved_original =
+        wl_evaluation_control_active_attempt_id(sess->base.evaluation_control);
+    CHECK(saved_original);
+    if (native) exhaust_private_namespace();
+    else wl_session_test_source_birth_entered = exhaust_private_namespace;
+}
+static void ordinary_exhaustion(const char *route, const char *phase)
+{
+    financial_native = !strncmp(phase, "native-", 7);
+    if (financial_native) phase += 7;
+    CHECK(!strcmp(phase, "first") || !strcmp(phase, "status") || !strcmp(phase,
+        "ack"));
+    exhaustion_phase = !strcmp(phase, "first") ? 0 : !strcmp(phase,
+            "status") ? 1 : 2;
+    wirelog_error_t error;
+    wirelog_program_t *program = wirelog_parse_string(
+        ".decl left(x:int64,z:int64)\n.decl right(x:int64,y:int64)\n"
+        ".decl first(x:int64,y:int64)\nfirst(x,y):-left(x,z),right(x,y).\n",
+        &error);
+    CHECK(program);
+    wl_plan_t *plan = NULL;
+    CHECK(!wl_plan_from_program(program, &plan));
+    wl_session_options_t options; wl_session_options_init(&options);
+    wl_columnar_memory_resolution_t resolution = {.budget_bytes = 1u<<26,
+                                                  .usable_bytes = 1u<<26,
+                                                  .mode =
+                                                      WL_COLUMNAR_MEMORY_MODE_ENFORCING};
+    options.memory_governor =
+        wl_columnar_memory_governor_ref_create(&resolution);
+    CHECK(options.memory_governor);
+    CHECK(!wl_evaluation_control_create(UINT64_C(1000000000),
+        &options.evaluation_control));
+    profile_t profile = {0};
+    CHECK(!wl_session_create_with_options(wl_backend_columnar(), plan, 1,
+        &options, &profile.session));
+    bool observed = !strcmp(route, "observed"),
+        snapshot = !strcmp(route, "snapshot");
+    if (observed) wl_session_set_delta_cb(profile.session, capture,
+            &profile.events);
+    int64_t left[] = {1, 2}, first[] = {1, 3}, second[] = {1, 4};
+    CHECK(!wl_session_insert(profile.session, "left", left, 1, 2));
+    CHECK(!wl_session_insert(profile.session, "right", first, 1, 2));
+    fixture_t descriptor = {.route = snapshot?2u:observed?0u:1u};
+    bool cold = !strcmp(route, "cold");
+    if (!cold) CHECK(!finish(&descriptor, &profile));
+    col_rel_t *out = session_find_rel(COL_SESSION(profile.session), "first");
+    CHECK(cold ? (!out || !out->nrows) : out && out->nrows == 1);
+    memset(&profile.events, 0, sizeof(profile.events));
+    memset(&profile.tuples, 0, sizeof(profile.tuples));
+    CHECK(!wl_session_insert(profile.session, "right", second, 1, 2));
+    wl_columnar_session_test_ordinary_finance_entry = start_finance_exhaustion;
+    wl_session_test_k3_failure_receipt = verify_financial_check;
+    wl_columnar_session_test_framed_grant_finished = verify_recovery_grant;
+    unsigned calls = 0;
+    int rc;
+    do {
+        rc = snapshot? wl_session_snapshot(profile.session, snapshot_tuple,
+                &profile.tuples):
+            wl_session_step(profile.session);
+        ++calls; CHECK(calls < (exhaustion_hits ? 30000u : 200000u));
+    } while (rc == EAGAIN);
+    CHECK(exhaustion_hits == 1 && rc == EOVERFLOW && paid_checks &&
+        actual_observed == !cold &&
+        (exhaustion_phase ? native_grants > 0 : !native_grants));
+    wl_evaluation_control_t *extra = NULL;
+    CHECK(wl_evaluation_control_create(1, &extra) == EOVERFLOW && !extra);
+    wl_evaluation_control_report_t report;
+    CHECK(!wl_evaluation_control_report(options.evaluation_control, &report) &&
+        report.attempt_id == saved_original && report.result == EOVERFLOW &&
+        report.execution_status == EOVERFLOW &&
+        !report.cleanup_status &&
+        !wl_evaluation_control_active_attempt_id(options.evaluation_control));
+    out = session_find_rel(COL_SESSION(profile.session), "first");
+    unsigned expected_rows = cold ? (exhaustion_phase == 2 ? 2u : 0u) : 1u;
+    CHECK(expected_rows ? out && out->nrows == expected_rows : !out ||
+        !out->nrows);
+    bool seen[VALUES] = {0};
+    for (uint32_t i = 0; i < expected_rows; ++i) {
+        int64_t y = col_rel_get(out, i, 1);
+        CHECK(col_rel_get(out, i, 0) == 1 && (y == 3 || y == 4) && !seen[y]);
+        seen[y] = true;
+    }
+    CHECK(seen[3] == (expected_rows > 0) && seen[4] == (expected_rows == 2));
+    wl_col_session_t *session = COL_SESSION(profile.session);
+    CHECK(!session->cleanup_active && !session->cleanup_pending);
+    col_rel_t *right = session_find_rel(session, "right");
+    CHECK(right && right->nrows == 2 && col_rel_get(right, 0,
+        1) == 3 && col_rel_get(right, 1, 1) == 4);
+    if (!cold) CHECK(session->pending_input_change);
+    events_t no_events = {0};
+    image_t no_tuples = {0};
+    CHECK(!memcmp(&profile.events, &no_events, sizeof(no_events)) &&
+        !memcmp(&profile.tuples, &no_tuples, sizeof(no_tuples)));
+    writers(&profile);
+    wl_session_test_k3_failure_receipt = NULL;
+    wl_columnar_session_test_framed_grant_finished = NULL;
+    wl_columnar_session_test_ordinary_finance_entry = NULL;
+    CHECK(!wl_session_try_destroy(&profile.session));
+    wl_evaluation_control_release(options.evaluation_control);
+    wl_plan_free(plan); wirelog_program_free(program);
+    CHECK(!wl_columnar_memory_reserved(wl_columnar_memory_governor_ref_get(
+            options.memory_governor)));
+    wl_columnar_memory_governor_ref_release(options.memory_governor);
+    printf(
+        "ordinary %s %s %s, calls %u, priced proofs %u, reserved Native grants %u\n",
+        route, financial_native ? "Native" : "Source", phase, calls,
+        paid_checks, native_grants);
+}
 int main(int argc, char **argv) {
     CHECK(argc == 3 || argc == 4);
+    if (argc == 4 && !strcmp(argv[1], "ordinary-exhaust")) {
+        ordinary_exhaustion(argv[2], argv[3]); return 0;
+    }
     fixture_t f = {0};
     bool finance_case = argc == 4 && !strcmp(argv[3], "finance-birth");
     f.compound = !strcmp(argv[1], "inline");

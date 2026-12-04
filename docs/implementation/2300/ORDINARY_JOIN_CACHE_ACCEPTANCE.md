@@ -545,3 +545,41 @@ on the actual active control and generation. The direct public
 `evaluation_join_acceptance_running-growth` case separately fails the first
 ordinary financier with an unpublished 65-row result and completes all rows
 and columns on retry.
+
+## Permanent financial constructor failure
+
+The evaluation_join_permanent tests consume the last process-wide evaluation
+control identity in a separate process for each trial. Both the private Source
+and the subsequent Native constructor can encounter the exhausted namespace.
+The 24 trials cover the initial direct STEP, the plain STEP successor, the
+observed successor, and Snapshot. Each caller fails at first ADVANCE, a STATUS
+with an authenticated live frame, and an ACK with an actual FREED receipt.
+
+Eligible sessions attach two independent Native grants before the first
+evaluation begins. Only a genuine positive constructor failure in the selected
+host can activate their use. The saved Original receives the first error. An
+independent admission Source pays 224 of 256 units to check the current child
+and either its frame or at most four actual receipt slots. A further four-slot
+check has its own receipt. The check compares the receipt's session, plan and
+operation identities. An empty predispatch returns the constructor error
+without issuing a Native grant. For a held child, the regular Native gateway
+authenticates and consumes the existing frame or receipt under a grant owned
+by its STEP. A previous Native grant and the new grant occupy different slots.
+A direct STEP returns each attachment to its session slot when the physical
+grant is released. A captured child returns its slots through transaction
+retirement.
+
+The public report identifies the saved Original and records the positive
+execution error and zero cleanup error. Each precommit trial checks the old
+public rows, retained inputs and silent callbacks. On the cold direct ACK the
+frame had already committed both rows, which remain published after the error.
+Each process verifies writer acquisition, checked destruction, a still-exhausted
+identity namespace, and zero governor reservations after plan release.
+
+On the compiled linear recursive JOIN and the four-input flat DELTA_COPIES
+plan, four public regressions exhaust the process-wide ID namespace after a
+real STATUS or while the physical ACK is pending. Each checks a mandatory
+224-unit proof on the reserve and a completed Native grant from a stable
+session slot. STEP and evaluating SNAPSHOT report EOVERFLOW with the prior
+public output intact, keep the pending insertion, release the input writer
+gate and return the governor to zero at checked destruction.
