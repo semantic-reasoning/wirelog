@@ -77,7 +77,11 @@ input baseline. Its retry produced the four expected rows.
 route. It observes an empty filtered batch followed by a nonempty one, cancels
 after an ACK or exhausts work at producer completion, checks the unpublished
 head and retries with the peer reservation still held. The retry acknowledges
-64 input batches and publishes the 28 qualifying pairs. These checks cover
+64 input batches and publishes the 28 qualifying pairs. With ThreadSanitizer
+or Linux x86-64 GCC ASan/UBSan,
+`evaluation_join_hosts_recovery` runs all cancellation histories and
+`evaluation_join_hosts_recovery_work` runs the work-limit histories.
+The executable's `recovery` argument exercises both in order. These checks cover
 the reached pipeline boundaries. Signed frontier composition, shared lifecycle
 and whole-path Native/Source/carry accounting remain open for #2371.
 
@@ -86,6 +90,14 @@ SEMIJOIN followed by REDUCE. With 4096 bytes left, the prior output-owner fix
 returned ENOTSUP. An intermediate stage-accounting change returned ENOSPC.
 Checking the known materializing successor before allocating execution storage
 restores ENOTSUP. A missing first probe can still decline the pipeline.
+
+For an evaluating SNAPSHOT that reads the same cold RHS in two JOINs,
+`evaluation_cold_evaluating_twice_sources` runs the sealed scan and JOIN
+checkpoint stops under ThreadSanitizer or Linux x86-64 GCC ASan/UBSan. Its companion
+`evaluation_cold_evaluating_twice_session_sources` runs the full ordered
+publication sweep, allocation faults and memory denials for both sealed and
+loaded inputs. The `evaluating_twice` argument runs all of these histories.
+Each group compares the retried public result with its uncontrolled session.
 
 ## Ordinary/cache local completion in PR #2413
 

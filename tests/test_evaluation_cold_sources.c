@@ -4462,7 +4462,7 @@ twice_cases(void)
 }
 
 static void
-self_cases(void)
+self_stops_and_faults(void)
 {
     for (size_t i = 0; i < NQCASES; i++) {
         if (!qcases[i].self || qcases[i].inl) continue;
@@ -4508,6 +4508,11 @@ self_cases(void)
     read_cancel_right_case(find_qcase("self_twice"));
     read_fault_right_case(find_qcase("self"));
     read_fault_right_case(find_qcase("self_twice"));
+}
+
+static void
+self_denials_and_parity(void)
+{
     denial_case(find_qcase("self"), VIA_SEAL);
     denial_case(find_qcase("self"), VIA_LOAD);
     denial_case(find_qcase("self_filter"), VIA_SEAL);
@@ -4955,7 +4960,8 @@ evaluating_stop(const qcase_t *c, via_t via, ev_stop_t kind, uint64_t at,
  * or every `stride`th; both snapshot allocations; and a denial with room
  * growing by 256 bytes until the SNAPSHOT succeeds. */
 static void
-evaluating_case(const qcase_t *c, via_t via, uint64_t stride, bool children)
+evaluating_case(const qcase_t *c, via_t via, uint64_t stride, bool children,
+    bool session_stops)
 {
     set_where(c, via, "evaluating");
     fixture_t f;
@@ -4983,6 +4989,10 @@ evaluating_case(const qcase_t *c, via_t via, uint64_t stride, bool children)
                 CHECK(evaluating_stop(c, via, (ev_stop_t)kind, at, mode,
                     &want, &delivered) && !delivered);
             }
+    if (!session_stops) {
+        tx_bound = 0;
+        return;
+    }
     /* Stops after the publication deliver the rows; none comes before a
      * stop that delivers none. */
     uint64_t before = 0, after = 0;
@@ -5014,7 +5024,7 @@ evaluating_case(const qcase_t *c, via_t via, uint64_t stride, bool children)
  * checkpoint of the cold scan, the REDUCE or the JOIN. Over two cold inputs
  * the first is sealed or loaded with the other, before it or after it. */
 static void
-evaluating_cases(const char *run)
+evaluating_cases(const char *run, int argc, const char *part)
 {
     static const struct {
         const char *run, *name;
@@ -5032,6 +5042,20 @@ evaluating_cases(const char *run)
         {"_alternate", "both_alternate_few", 1, 1, 0},
         {"_alternate_last", "both_alternate_few", 1, 0, 1}
     };
+    bool children_only = !strcmp(run, "_twice_children")
+        || !strcmp(run, "_alternate_children");
+    bool session_only = !strcmp(run, "_twice_session")
+        || !strcmp(run, "_alternate_session");
+    if (children_only || session_only) {
+        CHECK(argc == 2);
+        run = !strncmp(run, "_twice_", 7) ? "_twice" : "_alternate";
+    }
+    if (part) {
+        CHECK(argc == 3 && (!strcmp(run, "_count") || !strcmp(run, "_self")));
+        children_only = !strcmp(part, "children");
+        session_only = !strcmp(part, "session");
+        CHECK(children_only || session_only);
+    }
     size_t ran = 0;
     wl_columnar_session_test_observed_transaction_checkpoint = tx_checkpoint;
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
@@ -5040,8 +5064,10 @@ evaluating_cases(const char *run)
         for (int v = 0; v < 2; v++) {
             via_t via = v ? VIA_LOAD : VIA_SEAL;
             if (cases[i].vias && cases[i].vias != v + 1) continue;
+            if (children_only && via == VIA_LOAD) continue;
             if (cases[i].order >= 0) both_order(cases[i].order, via);
-            evaluating_case(c, via, v ? 7 : cases[i].stride, !v);
+            evaluating_case(c, via, v ? 7 : cases[i].stride,
+                via == VIA_SEAL && !session_only, !children_only);
         }
         both_order(true, VIA_SEAL);
         ran++;
@@ -5470,32 +5496,30 @@ prog_reads(const prog_t *p, bool swap)
     }
 }
 
-/* One program over both routes and, with two cold inputs, both orders. */
+/* One route of a program, in both orders when there are two cold inputs. */
 static void
-prog_case(const prog_t *p)
+prog_case(const prog_t *p, via_t via)
 {
-    for (int v = 0; v < 2; v++)
-        for (int o = 0; o < (p->cold2 ? 2 : 1); o++) {
-            via_t via = v ? VIA_LOAD : VIA_SEAL;
-            bool swap = o != 0;
-            prog_parity(p, via, swap, false);
-            prog_parity(p, via, swap, true);
-            for (int mode = 1; mode <= 2; mode++) {
-                prog_stops(p, via, swap, EV_SCAN, mode,
-                    p->scan_stride ? p->scan_stride : 1, false);
-                if (p->join_stride)
-                    prog_stops(p, via, swap, EV_JOIN, mode, p->join_stride,
-                        false);
-            }
-            prog_denials(p, via, swap);
-            if (via == VIA_LOAD) prog_reads(p, swap);
+    for (int o = 0; o < (p->cold2 ? 2 : 1); o++) {
+        bool swap = o != 0;
+        prog_parity(p, via, swap, false);
+        prog_parity(p, via, swap, true);
+        for (int mode = 1; mode <= 2; mode++) {
+            prog_stops(p, via, swap, EV_SCAN, mode,
+                p->scan_stride ? p->scan_stride : 1, false);
+            if (p->join_stride)
+                prog_stops(p, via, swap, EV_JOIN, mode, p->join_stride,
+                    false);
         }
+        prog_denials(p, via, swap);
+        if (via == VIA_LOAD) prog_reads(p, swap);
+    }
 }
 
 /* Arguments "third<run>": a third input, and a registry larger than three
  * relations, one run per group of programs. */
 static void
-third_cases(const char *run)
+third_cases(const char *run, const char *part)
 {
     static const struct {
         const char *run, *name;
@@ -5512,7 +5536,13 @@ third_cases(const char *run)
     wl_columnar_session_test_observed_transaction_checkpoint = tx_checkpoint;
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
         if (strcmp(cases[i].run, run)) continue;
-        prog_case(find_prog(cases[i].name));
+        const prog_t *p = find_prog(cases[i].name);
+        if (part) {
+            CHECK(!strcmp(run, "_self") || !strcmp(run, "_both_mid"));
+            CHECK(!strcmp(part, "sealed") || !strcmp(part, "loaded"));
+        }
+        if (!part || !strcmp(part, "sealed")) prog_case(p, VIA_SEAL);
+        if (!part || !strcmp(part, "loaded")) prog_case(p, VIA_LOAD);
         ran++;
     }
     CHECK(ran > 0);
@@ -5600,8 +5630,11 @@ inline_exact(const char *name, bool both, int order)
 }
 
 static void
-inline_cases(const char *run)
+inline_cases(const char *run, const char *part)
 {
+    bool both_shape = !part || !strcmp(part, "both");
+    bool rebind_shape = !part || !strcmp(part, "rebind");
+    if (part) CHECK(!strcmp(run, "_both_tail") && (both_shape || rebind_shape));
     size_t len = strlen(run);
     bool tail = len >= 5 && !strcmp(run + len - 5, "_tail");
     bool last = !strncmp(run, "_both_last", 10);
@@ -5661,8 +5694,8 @@ inline_cases(const char *run)
             "inline_join_few", "right_inline_few", "self_inline_few"
         };
         for (size_t i = 0; i < sizeof(ev) / sizeof(ev[0]); i++) {
-            evaluating_case(find_qcase(ev[i]), VIA_SEAL, 1, true);
-            evaluating_case(find_qcase(ev[i]), VIA_LOAD, 7, false);
+            evaluating_case(find_qcase(ev[i]), VIA_SEAL, 1, true, true);
+            evaluating_case(find_qcase(ev[i]), VIA_LOAD, 7, false, true);
         }
     }
     for (int order = last; two && order < 1 + last; order++) {
@@ -5702,18 +5735,24 @@ inline_cases(const char *run)
             bool late = i + 1 == sizeof(reads) / sizeof(reads[0]);
             if (!tail) denial_case(find_qcase(reads[i]), VIA_SEAL);
             both_order(!order, VIA_LOAD);
-            if (tail == late) denial_case(find_qcase(reads[i]), VIA_LOAD);
+            if (tail == late && rebind_shape)
+                denial_case(find_qcase(reads[i]), VIA_LOAD);
             both_order(!order, VIA_SEAL);
         }
         if (!tail) continue;
-        inline_exact("both_inline_both", true, order);
-        inline_exact("rebind_inline", true, order);
+        if (both_shape) inline_exact("both_inline_both", true, order);
+        if (rebind_shape) inline_exact("rebind_inline", true, order);
         both_order(!order, VIA_SEAL);
-        evaluating_case(find_qcase("both_inline_both_few"), VIA_SEAL, 1,
-            true);
-        evaluating_case(find_qcase("rebind_inline_few"), VIA_SEAL, 1, true);
-        both_order(!order, VIA_LOAD);
-        evaluating_case(find_qcase("rebind_inline_few"), VIA_LOAD, 7, false);
+        if (both_shape)
+            evaluating_case(find_qcase("both_inline_both_few"), VIA_SEAL, 1,
+                true, true);
+        if (rebind_shape) {
+            evaluating_case(find_qcase("rebind_inline_few"), VIA_SEAL, 1,
+                true, true);
+            both_order(!order, VIA_LOAD);
+            evaluating_case(find_qcase("rebind_inline_few"), VIA_LOAD, 7,
+                false, true);
+        }
     }
     both_order(true, VIA_SEAL);
     wl_columnar_session_test_observed_transaction_checkpoint = NULL;
@@ -5750,7 +5789,10 @@ main(int argc, char **argv)
         return 0;
     }
     if (argc > 1 && !strcmp(argv[1], "self")) {
-        self_cases();
+        CHECK(argc == 2 || (argc == 3 && (!strcmp(argv[2], "stops")
+            || !strcmp(argv[2], "denials"))));
+        if (argc == 2 || !strcmp(argv[2], "stops")) self_stops_and_faults();
+        if (argc == 2 || !strcmp(argv[2], "denials")) self_denials_and_parity();
         wl_columnar_join_test_attempt_checkpoint = NULL;
         printf("evaluation_cold_sources self: ok\n");
         return 0;
@@ -5762,19 +5804,21 @@ main(int argc, char **argv)
         return 0;
     }
     if (argc > 1 && !strncmp(argv[1], "evaluating", 10)) {
-        evaluating_cases(argv[1] + 10);
+        evaluating_cases(argv[1] + 10, argc, argc > 2 ? argv[2] : NULL);
         wl_columnar_join_test_attempt_checkpoint = NULL;
         printf("evaluation_cold_sources %s: ok\n", argv[1]);
         return 0;
     }
     if (argc > 1 && !strncmp(argv[1], "third", 5)) {
-        third_cases(argv[1] + 5);
+        CHECK(argc <= 3);
+        third_cases(argv[1] + 5, argc == 3 ? argv[2] : NULL);
         wl_columnar_join_test_attempt_checkpoint = NULL;
         printf("evaluation_cold_sources %s: ok\n", argv[1]);
         return 0;
     }
     if (argc > 1 && !strncmp(argv[1], "inline", 6)) {
-        inline_cases(argv[1] + 6);
+        CHECK(argc <= 3);
+        inline_cases(argv[1] + 6, argc == 3 ? argv[2] : NULL);
         wl_columnar_join_test_attempt_checkpoint = NULL;
         printf("evaluation_cold_sources %s: ok\n", argv[1]);
         return 0;
