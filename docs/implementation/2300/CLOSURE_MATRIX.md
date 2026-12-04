@@ -910,6 +910,19 @@ owns its input, retries without publishing partial rows, and verifies the
 signed addition when the blocking key is removed. The shared governor
 returns to zero after both sessions, the plan and the program are destroyed.
 
+### INLINE left operands of keyed existence probes (#2372)
+
+`evaluation_join_probes_inline-left` uses compiled ANTIJOIN and explicit-IR
+SEMIJOIN with INLINE (STRING, FLOAT) on the left and either a scalar or INLINE
+right input. It checks absent, present-empty and matched input against literal
+result rows. The absent case uses the direct controlled route and checks the
+original left descriptor is reused. The other cases check the descriptor seen
+by the following projection. ANTIJOIN copies the INLINE shape with independent
+arity storage, while SEMIJOIN emits a scalar projection. The ANTIJOIN keep-all
+case crosses the private writer's initial capacity and verifies each output.
+Matched histories check exact signed left insertions and removals, cancellation
+before the first publication, retry, and the final zero governor balance.
+
 ### Redundant SEMIJOIN in recursive bodies (#2372)
 
 The recursive session audit compares the optimizer's unprojected keyed
