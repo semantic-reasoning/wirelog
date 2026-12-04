@@ -942,3 +942,22 @@ The negative tests change the emitted and preserved keys independently,
 including a pair that agrees within only one tape. A cancelled warm probe
 retains the published generation and succeeds on the same input after reset.
 The flat-planner variant exercises the unrolled nonlinear copies.
+
+### Fixed right ANTIJOIN in recursive bodies (#2372)
+
+The private recursive transaction admits nonaggregate INT64 heads whose
+preserved and emitted tapes agree on the negative occurrence, physical keys
+and predicate bytes. After validating unique registry names and before opening
+readers, it binds the right input to an EDB or a head of a strictly earlier
+stratum. Changed inputs reaching the negative stratum select a bounded full
+round. The negative occurrence is a complete read, outside the frontier
+driver set.
+
+`evaluation_join_probes_recursive-anti` exercises complete reads of both an
+EDB and an earlier IDB, with ordinary or computed INT64 projections. It
+checks literal snapshots and signed STEP events for adding a block, removing
+an unrelated block, and removing the original block. It also rejects an
+unknown or same-SCC RHS before opening a probe, and checks warm cancellation
+and retry without changing the published head during the cancelled call.
+This fixture covers preserved serial recursive bodies. It does not classify
+the K-rotated negative or wider typed recursive hosts.

@@ -296,6 +296,7 @@ typedef enum {
     WL_SESSION_RECURSIVE_STATIC_SEED,
     WL_SESSION_STRING_LINK_HEAD,
     WL_SESSION_RECURSIVE_MAP_AUDIT, WL_SESSION_RECURSIVE_FUSED_COPIES,
+    WL_SESSION_RECURSIVE_ANTI_BIND,
 } wl_columnar_session_observed_phase_t;
 
 typedef enum {
@@ -468,6 +469,8 @@ typedef struct wl_columnar_session_observed_transaction {
     uint32_t head_count, op_count, count, old_count;
     uint32_t si, ri, index, other, op, head, filled_heads, filled_ops;
     uint32_t prefilter_copy, prefilter_scan, prefilter_skip;
+    uint64_t recursive_anti_strata;
+    uint32_t anti_key;
     size_t byte;
     wl_columnar_session_observed_phase_t phase;
     unsigned allocation, init_array;
@@ -18768,6 +18771,135 @@ wl_columnar_session_prefilter_same_key_advance(const wl_plan_op_t *a,
     return true;
 }
 
+/* Ignore width-only annotations when pairing the retained and emitted
+ * operators. Keep CONCAT boundaries and every source read in the ordering. */
+static bool
+wl_columnar_session_anti_position(wl_plan_op_type_t op)
+{
+    return op == WL_PLAN_OP_VARIABLE || op == WL_PLAN_OP_JOIN ||
+           op == WL_PLAN_OP_SEMIJOIN || op == WL_PLAN_OP_ANTIJOIN ||
+           op == WL_PLAN_OP_CONCAT || op == WL_PLAN_OP_CONSOLIDATE;
+}
+
+enum {
+    WL_SESSION_ANTI_NAME,
+    WL_SESSION_ANTI_LEFT_KEY,
+    WL_SESSION_ANTI_RIGHT_KEY,
+    WL_SESSION_ANTI_FILTER,
+    WL_SESSION_ANTI_REGISTRY,
+};
+
+/* Authenticate one byte or one structural transition per observed action.
+ * The duplicate-checked registry is complete, but no physical reader has
+ * started. A negative read must be strictly outside its own SCC. */
+static int
+wl_columnar_session_recursive_anti_bind(
+    wl_columnar_session_observed_transaction_t *tx, const wl_plan_t *plan)
+{
+    if (tx->index == tx->head_count) {
+        tx->index = tx->other = 0;
+        tx->phase = WL_SESSION_OBSERVED_LOOKUP;
+        return 0;
+    }
+    const wl_columnar_session_observed_head_t *head = &tx->heads[tx->index];
+    if (head->stratum >= MAX_STRATA ||
+        !(tx->recursive_anti_strata & (UINT64_C(1) << head->stratum))) {
+        tx->index++;
+        return 0;
+    }
+    const wl_plan_body_t *body = head->preserved_body;
+    const wl_plan_relation_t *emitted =
+        &plan->strata[head->stratum].relations[head->ordinal];
+    const wl_plan_op_t *a = tx->op < body->op_count ? &body->ops[tx->op] : NULL;
+    const wl_plan_op_t *b = tx->audit_op < emitted->op_count ?
+        &emitted->ops[tx->audit_op] : NULL;
+    if (a && !wl_columnar_session_anti_position(a->op)) {
+        tx->op++;
+        return 0;
+    }
+    if (b && !wl_columnar_session_anti_position(b->op)) {
+        if (b->op == WL_PLAN_OP_K_FUSION) return ENOTSUP;
+        tx->audit_op++;
+        return 0;
+    }
+    if (!a || !b) {
+        if (a || b) return ENOTSUP;
+        tx->index++; tx->op = tx->audit_op = 0;
+        return 0;
+    }
+    if (a->op != b->op) return ENOTSUP;
+    if (a->op != WL_PLAN_OP_ANTIJOIN) {
+        tx->op++; tx->audit_op++;
+        return 0;
+    }
+    const char *left, *right;
+    switch (tx->column) {
+    case WL_SESSION_ANTI_NAME:
+        if (!a->right_relation || !b->right_relation ||
+            a->materialized || b->materialized || a->opaque_data ||
+            b->opaque_data || a->project_count || b->project_count ||
+            (a->delta_mode != WL_DELTA_AUTO &&
+            a->delta_mode != WL_DELTA_FORCE_FULL) ||
+            (b->delta_mode != WL_DELTA_AUTO &&
+            b->delta_mode != WL_DELTA_FORCE_FULL) ||
+            a->key_count != b->key_count ||
+            (a->key_count && (!a->left_keys || !a->right_keys ||
+            !b->left_keys || !b->right_keys)) ||
+            a->right_filter_expr.size != b->right_filter_expr.size ||
+            (a->right_filter_expr.size && (!a->right_filter_expr.data ||
+            !b->right_filter_expr.data))) return ENOTSUP;
+        left = a->right_relation; right = b->right_relation;
+        break;
+    case WL_SESSION_ANTI_LEFT_KEY: case WL_SESSION_ANTI_RIGHT_KEY:
+        if (tx->anti_key == a->key_count) {
+            tx->column = WL_SESSION_ANTI_FILTER;
+            return 0;
+        }
+        left = tx->column ==
+            WL_SESSION_ANTI_LEFT_KEY ? a->left_keys[tx->anti_key] :
+            a->right_keys[tx->anti_key];
+        right = tx->column ==
+            WL_SESSION_ANTI_LEFT_KEY ? b->left_keys[tx->anti_key] :
+            b->right_keys[tx->anti_key];
+        break;
+    case WL_SESSION_ANTI_FILTER:
+        if (tx->byte < a->right_filter_expr.size) {
+            if (a->right_filter_expr.data[tx->byte] !=
+                b->right_filter_expr.data[tx->byte]) return ENOTSUP;
+            tx->byte++;
+            return 0;
+        }
+        tx->column = WL_SESSION_ANTI_REGISTRY; tx->byte = 0;
+        return 0;
+    case WL_SESSION_ANTI_REGISTRY:
+        if (tx->other == tx->count) return ENOTSUP;
+        left = a->right_relation; right = tx->entries[tx->other].name;
+        if (left[tx->byte] != right[tx->byte]) {
+            tx->other++; tx->byte = 0;
+            return 0;
+        }
+        break;
+    default: return EINVAL;
+    }
+    if (!left || !right || left[tx->byte] != right[tx->byte]) return ENOTSUP;
+    if (left[tx->byte]) {
+        if (tx->byte == SIZE_MAX) return EOVERFLOW;
+        tx->byte++;
+        return 0;
+    }
+    tx->byte = 0;
+    if (tx->column == WL_SESSION_ANTI_REGISTRY) {
+        if (tx->other >= plan->edb_count &&
+            tx->heads[tx->other - plan->edb_count].stratum >= head->stratum)
+            return ENOTSUP;
+        tx->op++; tx->audit_op++;
+        tx->column = tx->other = tx->anti_key = 0;
+    } else if (tx->column == WL_SESSION_ANTI_RIGHT_KEY) {
+        tx->anti_key++; tx->column = WL_SESSION_ANTI_LEFT_KEY;
+    } else tx->column++;
+    return 0;
+}
+
 static int
 wl_columnar_session_recursive_retire(wl_columnar_controlled_step_t *step,
     wl_columnar_session_observed_transaction_t *tx, col_rel_t **owner,
@@ -20052,12 +20184,12 @@ wl_columnar_session_join_arm_audit(
         }
         if (!i ||
             (!join && a->op != WL_PLAN_OP_FILTER &&
-            a->op != WL_PLAN_OP_SEMIJOIN)) return ENOTSUP;
+            a->op != WL_PLAN_OP_SEMIJOIN &&
+            a->op != WL_PLAN_OP_ANTIJOIN)) return ENOTSUP;
         tx->op--; return 0;
     case WL_SESSION_MAP_JOIN_ATOM:
-        /* The recursive plan audit authenticated this as a nonprojecting
-         * prefilter. The current left layout still comes from the earlier atom. */
-        if (a->op == WL_PLAN_OP_SEMIJOIN) {
+        /* Admitted existence probes preserve the current left layout. */
+        if (a->op == WL_PLAN_OP_SEMIJOIN || a->op == WL_PLAN_OP_ANTIJOIN) {
             tx->op++; return 0;
         }
         if (a->op == WL_PLAN_OP_FILTER || i == head->occurrence_map) {
@@ -20321,7 +20453,8 @@ wl_columnar_session_recursive_map_audit(
             (tx->validating_prior_schema &&
             mark == WL_SESSION_MAP_AWAITS_PRIOR);
         bool source = kind == WL_PLAN_OP_VARIABLE ||
-            (kind == WL_PLAN_OP_JOIN && (marked || next == WL_PLAN_OP_FILTER));
+            (kind == WL_PLAN_OP_JOIN && (marked || next == WL_PLAN_OP_FILTER))
+            || (kind == WL_PLAN_OP_ANTIJOIN && marked);
         if (source && (next == WL_PLAN_OP_FILTER || next == WL_PLAN_OP_MAP)) {
             if (tx->ri >= original->op_count ||
                 original->ops[tx->ri].op != kind)
@@ -20344,7 +20477,9 @@ wl_columnar_session_recursive_map_audit(
     if (tx->audit_op == WL_SESSION_MAP_FIND_PROJECTION) {
         if (a->op != b->op) return ENOTSUP;
         if (a->op == WL_PLAN_OP_FILTER) head->occurrence_map++;
-        else if (a->op == WL_PLAN_OP_MAP && before->op == WL_PLAN_OP_JOIN) {
+        else if (a->op == WL_PLAN_OP_MAP &&
+            (before->op == WL_PLAN_OP_JOIN ||
+            before->op == WL_PLAN_OP_ANTIJOIN)) {
             tx->op = tx->ri; tx->audit_op = WL_SESSION_MAP_JOIN_BEGIN;
         } else if (a->op ==
             WL_PLAN_OP_MAP) tx->audit_op = WL_SESSION_MAP_SOURCE;
@@ -21345,6 +21480,7 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
                 (tx->phase == WL_SESSION_OBSERVED_PLAN ||
                 tx->phase == WL_SESSION_OBSERVED_SCHEMA ||
                 tx->phase == WL_SESSION_RECURSIVE_STATIC_SEED ||
+                tx->phase == WL_SESSION_RECURSIVE_ANTI_BIND ||
                 tx->phase == WL_SESSION_STRING_LINK_HEAD ||
                 tx->phase ==
                 WL_SESSION_RECURSIVE_MAP_AUDIT ||
@@ -21381,13 +21517,13 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
         }
         if (!plan->strata) return ENOTSUP;
         const wl_plan_stratum_t *count_stratum = &plan->strata[tx->si];
-        if (count_stratum->is_recursive && (!count_stratum->is_monotone
-            || count_stratum->has_aggregate ||
+        if (count_stratum->is_recursive && (count_stratum->has_aggregate ||
+            (!count_stratum->is_monotone && tx->si >= MAX_STRATA) ||
             !count_stratum->bodies)) return ENOTSUP;
         if (plan->strata[tx->si].relation_count &&
             !plan->strata[tx->si].relations)
             return EINVAL;
-        if (tx->ri == plan->strata[tx->si].relation_count) {
+        if (tx->ri == count_stratum->relation_count) {
             tx->si++; tx->ri = 0; return 0;
         } else {
             const wl_plan_relation_t *r =
@@ -21621,6 +21757,10 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
             return 0;
         }
         if (tx->ri == plan->strata[tx->si].relation_count) {
+            const wl_plan_stratum_t *stratum = &plan->strata[tx->si];
+            if (stratum->is_recursive && !stratum->is_monotone &&
+                !col_affected_mask_contains(tx->recursive_anti_strata, tx->si))
+                return ENOTSUP;
             tx->si++; tx->ri = 0; return 0;
         } else {
             const wl_plan_relation_t *source =
@@ -21656,6 +21796,8 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
             /* Audit every rewritten slot separately from the preserved body. */
             if (body && tx->audit_op < source->op_count) {
                 const wl_plan_op_t *original = &source->ops[tx->audit_op];
+                if (original->op == WL_PLAN_OP_ANTIJOIN && stratum->is_monotone)
+                    return ENOTSUP;
                 if (tx->audit_op == 0 && wl_columnar_session_fused_group(source,
                     body)){
                     if (tx->column < body->equivalent_k) {
@@ -21788,6 +21930,10 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
                 }
                 head->prefilter_next++; head->prefilter_count++;
                 tx->column = 0;
+            } else if (body && recursive_op->op == WL_PLAN_OP_ANTIJOIN) {
+                if (stratum->is_monotone || !body->declared_int64)
+                    return ENOTSUP;
+                tx->recursive_anti_strata |= UINT64_C(1) << tx->si;
             } else if (body &&
                 !wl_columnar_session_recursive_positive_op(recursive_op))
                 return ENOTSUP;
@@ -21892,7 +22038,8 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
                     if (!scalar_context ||
                         (source_ops[tx->op - 1].op != WL_PLAN_OP_VARIABLE &&
                         source_ops[tx->op - 1].op != WL_PLAN_OP_JOIN &&
-                        source_ops[tx->op - 1].op != WL_PLAN_OP_FILTER))
+                        source_ops[tx->op - 1].op != WL_PLAN_OP_FILTER &&
+                        source_ops[tx->op - 1].op != WL_PLAN_OP_ANTIJOIN))
                         return ENOTSUP;
                     tx->frontier_sources[head->op_base+tx->op] = UINT32_MAX;
                     tx->scalar_strata |= 1u << tx->si;
@@ -22131,7 +22278,10 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
     case WL_SESSION_OBSERVED_NAMES:     /* Validate names and detect collisions, byte by byte. */
         if (tx->index == tx->count) {
             tx->index = tx->other = 0;
-            tx->phase = WL_SESSION_OBSERVED_LOOKUP;
+            if (tx->recursive_anti_strata) {
+                tx->op = tx->column = tx->audit_op = 0;
+                tx->phase = WL_SESSION_RECURSIVE_ANTI_BIND;
+            } else tx->phase = WL_SESSION_OBSERVED_LOOKUP;
             return 0;
         }
         if (tx->other == tx->index) {
@@ -22155,6 +22305,8 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
             if (tx->byte == SIZE_MAX) return EOVERFLOW;
             tx->byte++; return 0;
         }
+    case WL_SESSION_RECURSIVE_ANTI_BIND:
+        return wl_columnar_session_recursive_anti_bind(tx, plan);
     case WL_SESSION_OBSERVED_LOOKUP:     /* Match original slots to public bindings or consumed $r$ inputs. */
         if (sess->rels != tx->old_registry ||
             sess->nrels != tx->old_count) return EINVAL;
@@ -22166,8 +22318,11 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
                 !sess->pending_full_input_eval
                 && !sess->last_removed_relation && tx->snapshot_input;
             tx->originals_started = true;
-            if (!tx->seed_selected && tx->nonrecursive_slice_scalar &&
-                step->snapshot &&
+            bool negative_scope =
+                tx->recursive_anti_strata && tx->recursive_snapshot_insert;
+            if (!tx->seed_selected &&
+                (tx->nonrecursive_slice_scalar || negative_scope)
+                && step->snapshot &&
                 sess->has_evaluated &&
                 !sess->pending_full_input_eval &&
                 !sess->last_removed_relation && tx->snapshot_input){
@@ -22278,7 +22433,13 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
         if (rc || !done) return rc;
         tx->index = tx->op = tx->other = tx->audit_op = tx->column = 0;
         tx->row = tx->byte = 0;
-        tx->phase = WL_SESSION_SNAPSHOT_ADMIT;
+        if (tx->scope_mask & tx->recursive_anti_strata) {
+            tx->recursive_snapshot_insert = false;
+            tx->phase = WL_SESSION_OBSERVED_LEASES;
+        } else {
+            tx->phase = tx->nonrecursive_slice_scalar ?
+                WL_SESSION_SNAPSHOT_ADMIT : WL_SESSION_OBSERVED_LEASES;
+        }
         return 0;
     }
     case WL_SESSION_SNAPSHOT_ADMIT: {
