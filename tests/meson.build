@@ -7946,7 +7946,7 @@ foreach join_probe_case : [
   'schema0', 'schema1',
   'events0', 'events1', 'events2', 'events3', 'events4',
   'allocations0', 'allocations1', 'allocations2', 'schema-final-denial',
-  'first-semi', 'first-anti', 'funding', 'filtered-numeric', 'filtered-scalar', 'filtered-sparse',
+  'first-semi', 'first-anti', 'funding', 'filtered-numeric', 'filtered-scalar', 'filtered-sparse', 'recursive-prefilter',
   'natural-semi', 'natural-semi-batch', 'filtered-inline-right', 'inline-anti-pipeline', 'reset-envelope',
 ]
   test('evaluation_join_probes_' + join_probe_case,
@@ -8326,6 +8326,16 @@ flat_planner = static_library('testlib_flat_planner', '../wirelog/exec_plan_gen.
   c_args: testlib_prod_c_args + ['-DENABLE_K_FUSION=0'],
   override_options: ['b_lto=false'],
   dependencies: [nanoarrow_dep, threads_dep, xxhash_dep, mbedtls_dep, math_dep])
+recursive_probe_flat_exe = executable('test_evaluation_join_probes_flat',
+  files('test_evaluation_join_probes.c'),
+  include_directories: [wirelog_inc, wirelog_src_inc],
+  c_args: ['-DWL_SESSION_TEST_HOOKS=1'],
+  dependencies: [nanoarrow_dep, threads_dep, xxhash_dep, mbedtls_dep, math_dep],
+  link_with: [flat_planner, testlib_prod])
+test('evaluation_join_probes_recursive-prefilter-flat', recursive_probe_flat_exe,
+  args: ['recursive-prefilter'],
+  suite: ['unit', 'tsan', 'evaluation_join_hosts', 'evaluation_join_probes'],
+  timeout: 60)
 recursive_scalar_flat_exe = executable('test_evaluation_recursive_scalar_flat',
   files('test_evaluation_recursive_scalar_carriers.c'),
   include_directories: [wirelog_inc, wirelog_src_inc],

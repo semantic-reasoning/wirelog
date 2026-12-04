@@ -909,3 +909,23 @@ third physical lane as the key. It cancels and exhausts work while that stage
 owns its input, retries without publishing partial rows, and verifies the
 signed addition when the blocking key is removed. The shared governor
 returns to zero after both sessions, the plan and the program are destroyed.
+
+### Redundant SEMIJOIN in recursive bodies (#2372)
+
+The recursive session audit compares the optimizer's unprojected keyed
+SEMIJOIN with its following JOIN on the emitted and preserved bodies.
+It compares their relation and key names one paid byte at a time. The probe
+reads the complete input, including when the following JOIN reads its
+insertion suffix. Only VARIABLE and JOIN contribute recursive drivers.
+Before a preserved prefilter, the compiler folds pure JOIN projections
+into the JOIN as it does in the emitted plan. This gives the scalar MAP
+audit the correct physical lanes without changing the selected operator.
+
+`evaluation_join_probes_recursive-prefilter` reaches the generated physical
+probe on repeated EDB input and on an existing SCC head. It compares literal
+heads, SNAPSHOT rows and signed STEP updates across insertion, an unmatched
+mutation and removal. The computed MAP exercises the same projected input, including in the rotated copies.
+The negative tests change the emitted and preserved keys independently,
+including a pair that agrees within only one tape. A cancelled warm probe
+retains the published generation and succeeds on the same input after reset.
+The flat-planner variant exercises the unrolled nonlinear copies.

@@ -2537,7 +2537,8 @@ compose_join_projection(wl_plan_op_t *join, const wl_plan_op_t *map)
 }
 
 static int
-rewrite_join_project_fusion_ops(wl_plan_op_t *ops, uint32_t *op_count)
+rewrite_join_project_fusion_ops(wl_plan_op_t *ops, uint32_t *op_count,
+    bool prefilter_only)
 {
     if (!ops || !op_count)
         return 0;
@@ -2546,7 +2547,9 @@ rewrite_join_project_fusion_ops(wl_plan_op_t *ops, uint32_t *op_count)
     while (i + 1 < *op_count) {
         wl_plan_op_t *join = &ops[i];
         wl_plan_op_t *map = &ops[i + 1];
-        if (join->op != WL_PLAN_OP_JOIN || !map_op_is_pure_projection(map)) {
+        if (join->op != WL_PLAN_OP_JOIN || !map_op_is_pure_projection(map)
+            || (prefilter_only && (*op_count-i < 3
+            || ops[i+2].op != WL_PLAN_OP_SEMIJOIN))) {
             i++;
             continue;
         }
@@ -2577,8 +2580,17 @@ rewrite_join_project_fusion(wl_plan_t *plan)
         for (uint32_t r = 0; r < stratum->relation_count; r++) {
             wl_plan_relation_t *rel = &relations[r];
             wl_plan_op_t *ops = (wl_plan_op_t *)rel->ops;
-            if (rewrite_join_project_fusion_ops(ops, &rel->op_count) != 0)
+            if (rewrite_join_project_fusion_ops(ops, &rel->op_count,
+                false) != 0)
                 return -1;
+            /* Use the same physical left columns under the preserved
+             * prefilter and its folded emitted counterpart. */
+            if (stratum->is_recursive && stratum->bodies) {
+                wl_plan_body_t *body = &stratum->bodies[r];
+                if (rewrite_join_project_fusion_ops((wl_plan_op_t *)body->ops,
+                    &body->op_count, true) != 0)
+                    return -1;
+            }
 #if ENABLE_K_FUSION
             for (uint32_t i = 0; i < rel->op_count; i++) {
                 if (ops[i].op != WL_PLAN_OP_K_FUSION || !ops[i].opaque_data)
@@ -2587,7 +2599,7 @@ rewrite_join_project_fusion(wl_plan_t *plan)
                     = (wl_plan_op_k_fusion_t *)ops[i].opaque_data;
                 for (uint32_t d = 0; d < meta->k; d++) {
                     if (rewrite_join_project_fusion_ops(meta->k_ops[d],
-                        &meta->k_op_counts[d]) != 0)
+                        &meta->k_op_counts[d], false) != 0)
                         return -1;
                 }
             }

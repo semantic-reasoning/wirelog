@@ -343,7 +343,8 @@ typedef struct {
         fused_copies,
         snapshot_insert_emitted;
     uint8_t string_computed_arms, projection_variables;
-    uint32_t occurrence_map, second_fusion_copy, fusion_capacity, join_begin,
+    uint32_t occurrence_map, second_fusion_copy, fusion_capacity,
+        prefilter_next, prefilter_count, emitted_prefilters, join_begin,
         join_previous;
     const wl_plan_idb_schema_t *fusion_schema;
     bool fusion_untyped;
@@ -466,6 +467,7 @@ typedef struct wl_columnar_session_observed_transaction {
     uint64_t generation, closed_generation;
     uint32_t head_count, op_count, count, old_count;
     uint32_t si, ri, index, other, op, head, filled_heads, filled_ops;
+    uint32_t prefilter_copy, prefilter_scan, prefilter_skip;
     size_t byte;
     wl_columnar_session_observed_phase_t phase;
     unsigned allocation, init_array;
@@ -18735,6 +18737,37 @@ wl_columnar_session_recursive_positive_op(const wl_plan_op_t *op)
     }
 }
 
+static bool
+wl_columnar_session_prefilter_advance(const wl_plan_op_t *op, uint32_t count,
+    uint32_t *field, size_t *byte, bool *eligible)
+{
+    *eligible = false;
+    if (count < 2 || op->op != WL_PLAN_OP_SEMIJOIN || op->opaque_data
+        || op->materialized || op->delta_mode == WL_DELTA_FORCE_DELTA
+        || op[1].opaque_data || op[1].materialized) return true;
+    return wl_columnar_eval_insert_prefilter_advance(op, count, field, byte,
+               eligible);
+}
+
+static bool
+wl_columnar_session_prefilter_same_key_advance(const wl_plan_op_t *a,
+    const wl_plan_op_t *b, uint32_t *field, size_t *byte, bool *matches)
+{
+    const char *left = *field == 0 ? a->right_relation
+        : *field == 1 ? a->left_keys[0] : a->right_keys[0];
+    const char *right = *field == 0 ? b->right_relation
+        : *field == 1 ? b->left_keys[0] : b->right_keys[0];
+    *matches = false;
+    if (left[*byte] != right[*byte]) return true;
+    if (left[*byte]) {
+        ++*byte; return false;
+    }
+    *byte = 0;
+    if (++*field < 3) return false;
+    *field = 0; *matches = true;
+    return true;
+}
+
 static int
 wl_columnar_session_recursive_retire(wl_columnar_controlled_step_t *step,
     wl_columnar_session_observed_transaction_t *tx, col_rel_t **owner,
@@ -20017,9 +20050,16 @@ wl_columnar_session_join_arm_audit(
             head->join_begin = i+1; head->join_previous = 0;
             tx->audit_op = WL_SESSION_MAP_JOIN_ATOM; return 0;
         }
-        if (!i || (!join && a->op != WL_PLAN_OP_FILTER)) return ENOTSUP;
+        if (!i ||
+            (!join && a->op != WL_PLAN_OP_FILTER &&
+            a->op != WL_PLAN_OP_SEMIJOIN)) return ENOTSUP;
         tx->op--; return 0;
     case WL_SESSION_MAP_JOIN_ATOM:
+        /* The recursive plan audit authenticated this as a nonprojecting
+         * prefilter. The current left layout still comes from the earlier atom. */
+        if (a->op == WL_PLAN_OP_SEMIJOIN) {
+            tx->op++; return 0;
+        }
         if (a->op == WL_PLAN_OP_FILTER || i == head->occurrence_map) {
             if (!head->join_previous || (a->op != WL_PLAN_OP_FILTER &&
                 a->op != WL_PLAN_OP_MAP)) return ENOTSUP;
@@ -20536,7 +20576,8 @@ wl_columnar_session_fused_lane_type(const void *data, uint32_t lane,
         int rc = wl_evaluation_control_charge_attempt(control, id, 128);
         if (rc)return rc;
         const wl_plan_op_t *op = &tx->ops[--pos];
-        if (op->op == WL_PLAN_OP_FILTER)continue;
+        if (op->op == WL_PLAN_OP_FILTER || op->op == WL_PLAN_OP_SEMIJOIN)
+            continue;
         if (op->op == WL_PLAN_OP_MAP || op->op == WL_PLAN_OP_CONCAT) {
             *type = WIRELOG_TYPE_INT64; return 0;
         }
@@ -20839,6 +20880,10 @@ wl_columnar_session_fused_copies_build(
             head->fusion_untyped = false;
             head->input_width = width; head->input_types = head->declared_types;
         }
+    } else if (op->op == WL_PLAN_OP_SEMIJOIN) {
+        /* PLAN matched this copy's redundant FULL prefilter against the
+         * preserved body. It adds neither columns nor a delta rotation. */
+        if (!tx->degree_depth) return ENOTSUP;
     } else if (op->op == WL_PLAN_OP_CONCAT) {
         if (tx->degree_depth < 2 || head->input_width != width) return ENOTSUP;
         tx->degree_depth--;
@@ -21179,7 +21224,8 @@ wl_columnar_session_snapshot_body_types(
             slice->type_lane++; return 0;
         }
     } else if (op->op != WL_PLAN_OP_CONCAT &&
-        op->op != WL_PLAN_OP_CONSOLIDATE) return ENOTSUP;
+        op->op != WL_PLAN_OP_CONSOLIDATE && op->op != WL_PLAN_OP_SEMIJOIN)
+        return ENOTSUP;
     slice->type_op++; slice->type_lane = 0;
     return 0;
 }
@@ -21614,8 +21660,22 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
                     body)){
                     if (tx->column < body->equivalent_k) {
                         uint32_t count = 0;
-                        if (!wl_columnar_session_delta_copy(body, original,
-                            tx->column++, &count)) return ENOTSUP;
+                        const wl_plan_op_t *copy =
+                            wl_columnar_session_delta_copy(
+                            body, original, tx->column, &count);
+                        if (!copy) return ENOTSUP;
+                        if (tx->prefilter_scan < count) {
+                            if (copy[tx->prefilter_scan++].op ==
+                                WL_PLAN_OP_SEMIJOIN)
+                                tx->prefilter_skip++;
+                            return 0;
+                        }
+                        if (tx->column &&
+                            tx->prefilter_skip != head->emitted_prefilters)
+                            return ENOTSUP;
+                        head->emitted_prefilters = tx->prefilter_skip;
+                        tx->prefilter_scan = tx->prefilter_skip = 0;
+                        tx->column++;
                         if (count >
                             UINT32_MAX -
                             head->fusion_capacity) return EOVERFLOW;
@@ -21639,6 +21699,15 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
                     head->reads_other_variable = name !=
                         original->relation_name[tx->byte];
                     tx->byte = 0;
+                }
+                if (original->op == WL_PLAN_OP_SEMIJOIN) {
+                    bool eligible;
+                    if (!wl_columnar_session_prefilter_advance(original,
+                        source->op_count-tx->audit_op, &tx->other, &tx->byte,
+                        &eligible)) return 0;
+                    if (!eligible) return ENOTSUP;
+                    if (!wl_columnar_session_fused_group(source, body))
+                        head->emitted_prefilters++;
                 }
                 tx->audit_op++;
                 switch (original->op) {
@@ -21669,9 +21738,59 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
             }
             if (!col_controlled_step_controlled_op(
                     &source_ops[tx->op])) return ENOTSUP;
-            if (body && !wl_columnar_session_recursive_positive_op(
-                    &source_ops[tx->op])) return ENOTSUP;
             const wl_plan_op_t *recursive_op = &source_ops[tx->op];
+            if (body && recursive_op->op == WL_PLAN_OP_SEMIJOIN) {
+                bool eligible,
+                    fused = wl_columnar_session_fused_group(source, body);
+                if (!tx->column) {
+                    if (!wl_columnar_session_prefilter_advance(recursive_op,
+                        source_count-tx->op, &tx->other, &tx->byte, &eligible))
+                        return 0;
+                    if (!eligible) return ENOTSUP;
+                    tx->prefilter_copy = tx->prefilter_scan = 0;
+                    tx->prefilter_skip = head->prefilter_count;
+                    tx->column = 1; return 0;
+                }
+                uint32_t count = source->op_count;
+                const wl_plan_op_t *tape = source->ops;
+                if (fused) {
+                    tape = wl_columnar_session_delta_copy(body, &source->ops[0],
+                            tx->prefilter_copy, &count);
+                }
+                uint32_t cursor =
+                    fused ? tx->prefilter_scan : head->prefilter_next;
+                if (!tape || cursor >= count) return ENOTSUP;
+                const wl_plan_op_t *peer = &tape[cursor];
+                if (tx->column == 1) {
+                    if (peer->op != WL_PLAN_OP_SEMIJOIN
+                        || (fused && tx->prefilter_skip)) {
+                        if (fused) {
+                            if (peer->op == WL_PLAN_OP_SEMIJOIN)
+                                tx->prefilter_skip--;
+                            tx->prefilter_scan++;
+                        } else head->prefilter_next++;
+                        return 0;
+                    }
+                    if (!wl_columnar_session_prefilter_advance(peer,
+                        count-cursor, &tx->other, &tx->byte, &eligible))
+                        return 0;
+                    if (!eligible) return ENOTSUP;
+                    tx->column = 2; return 0;
+                }
+                if (!wl_columnar_session_prefilter_same_key_advance(
+                        recursive_op, peer, &tx->other, &tx->byte, &eligible))
+                    return 0;
+                if (!eligible) return ENOTSUP;
+                if (fused && ++tx->prefilter_copy < body->equivalent_k) {
+                    tx->prefilter_scan = 0;
+                    tx->prefilter_skip = head->prefilter_count;
+                    tx->column = 1; return 0;
+                }
+                head->prefilter_next++; head->prefilter_count++;
+                tx->column = 0;
+            } else if (body &&
+                !wl_columnar_session_recursive_positive_op(recursive_op))
+                return ENOTSUP;
             if (!body && recursive_op->op == WL_PLAN_OP_JOIN)
                 head->nonrecursive_join = true;
             if (body && body->declared_int64 &&
@@ -21805,6 +21924,8 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
             tx->ops[tx->filled_ops +
                 tx->op].delta_mode = WL_DELTA_FORCE_FULL;
             if (++tx->op == source_count) {
+                if (body && head->emitted_prefilters != head->prefilter_count)
+                    return ENOTSUP;
                 uint32_t capacity = head->fusion_capacity > source_count ?
                     head->fusion_capacity : source_count;
                 if (head->insert_body && capacity < head->insert_body->op_count)
@@ -21815,6 +21936,7 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
                     tx->op_count - tx->filled_ops - 2) return EOVERFLOW;
                 tx->filled_ops += capacity + 2; tx->filled_heads++;
                 tx->op = tx->audit_op = 0; tx->ri++;
+                tx->prefilter_scan = tx->prefilter_skip = 0;
             }
             return 0;
         }
