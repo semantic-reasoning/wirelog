@@ -811,6 +811,61 @@ right_filter_governor(uint64_t bytes)
     return wl_columnar_memory_governor_ref_create(&resolution);
 }
 
+/* At the measured limit the compiled expression fits on its own. A wide
+ * output and its row scratch leave too little room to compile it. */
+static void
+test_wide_filter_compile_denial(void)
+{
+    TEST("wide RHS refunds row scratch after predicate compilation denial");
+    wl_col_session_t *sess = make_mock_session();
+    wl_columnar_memory_governor_ref_t *ref = right_filter_governor(1u << 22);
+    col_rel_t *source = make_rel("wide", COL_STACK_MAX + 1u, NULL);
+    col_rel_t *out = NULL;
+    int64_t row[COL_STACK_MAX + 1u] = {0};
+    row[1] = 201;
+    uint8_t code[4098] = {WL_PLAN_EXPR_BOOL, 1};
+    memset(code + 2, WL_PLAN_EXPR_ARITH_BNOT, sizeof(code) - 2);
+    wl_plan_expr_buffer_t expr = {code, sizeof(code)};
+    wl_plan_expr_buffer_t simple = {filter_bytes, sizeof(filter_bytes)};
+    int rc = 0;
+    bool ok = sess && ref && source && !col_rel_append_row(source, row);
+    if (!ok) goto done;
+    wl_columnar_memory_governor_t *g = wl_columnar_memory_governor_ref_get(ref);
+    wl_columnar_expr_compiled_t *compiled = wl_columnar_expr_compile_governed(
+        code, sizeof(code), NULL, ref, sess, &rc);
+    uint64_t limit = wl_columnar_memory_reserved(g);
+    wl_columnar_expr_compiled_free(compiled);
+    if (!(ok = !rc && limit && !wl_columnar_memory_reserved(g))) goto done;
+    atomic_store_explicit(&g->usable_bytes, limit, memory_order_release);
+    rc = wl_columnar_filter_apply_right_filter_governed_checked(&simple,
+            source, NULL, NULL, ref, sess, &out);
+    if (!(ok = !rc && out && out->nrows == 1)) goto done;
+    col_rel_destroy(out);
+    out = NULL;
+    for (unsigned attempt = 0; attempt < 2; attempt++) {
+        rc = wl_columnar_filter_apply_right_filter_governed_checked(&expr,
+                source, NULL, NULL, ref, sess, &out);
+        if (!(ok = rc == ENOSPC && sess->memory_budget_denied && !out &&
+            !wl_columnar_memory_reserved(g))) goto done;
+        sess->memory_budget_denied = false;
+    }
+    atomic_store_explicit(&g->usable_bytes, 1u << 22, memory_order_release);
+    rc = wl_columnar_filter_apply_right_filter_governed_checked(&expr,
+            source, NULL, NULL, ref, sess, &out);
+    ok = !rc && out && out->nrows == 1 && out->ncols == COL_STACK_MAX + 1u
+        && col_rel_get(out, 0, 1) == 201 && !sess->memory_budget_denied;
+done:
+    col_rel_destroy(out);
+    col_rel_destroy(source);
+    if (sess) destroy_mock_session(sess);
+    if (ref) {
+        ok = !wl_columnar_memory_reserved(
+            wl_columnar_memory_governor_ref_get(ref)) && ok;
+        wl_columnar_memory_governor_ref_release(ref);
+    }
+    if (ok) PASS(); else FAIL("wide filter compile denial or retry");
+}
+
 static bool
 exact_join_rows(const col_rel_t *out, bool filtered, bool semi)
 {
@@ -1493,6 +1548,7 @@ main(void)
         test_missing_right_entry(wl_columnar_semijoin_op, WL_PLAN_OP_SEMIJOIN,
             owned != 0);
     }
+    test_wide_filter_compile_denial();
     test_managed_filter_cache();
     test_filter_cache_admission_and_growth();
     test_join_cached_filter_admission();
