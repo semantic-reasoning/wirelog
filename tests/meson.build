@@ -3649,6 +3649,11 @@ foreach body_inline_side : ['left', 'middle', 'right']
   endforeach
 endforeach
 
+test('evaluation_materialized_body_inline_right_observed_batch_delivery',
+     test_evaluation_materialized_body_exe,
+     args: ['batch-delivery', 'right', 'observed'],
+     suite: ['unit', 'tsan', 'evaluation_join_hosts'], timeout: 120)
+
 foreach body_birth_route : ['observed', 'snapshot']
   foreach body_birth_fault : ['batch-finance-alloc', 'batch-finance-mutex']
     test('evaluation_materialized_body_' + body_birth_route + '_' + body_birth_fault,
