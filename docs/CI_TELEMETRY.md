@@ -1473,3 +1473,21 @@ merge first parent differs from event base SHA; refresh/retrigger this PR"
 (event base add4983c, merge built on `main` 08d82566), so no shard ran and
 the collecting job failed at "Require every shard to succeed".  The branch
 was then rebased, giving run 45539317908's head.
+
+## Runtime TSan PR checks
+
+GCC uses six positional slices of its default Meson list and up to four
+concurrent tests per slice. Clang uses three slices with the same four-process
+limit. Each compiler check verifies the workflow run, tested SHA, compiler
+and full catalog, including skips and expected failures.
+A rerun of a failed shard can use successful sibling results from the same
+workflow run and SHA.
+
+In the first two-slice run, one GCC shard finished in 237.6 test minutes.
+The other reported twelve individual timeouts and reached the 300-minute
+step deadline with 136 registrations outstanding. Applying its measured
+throughput to the catalog projects roughly 230–268 minutes for three GCC
+slices. The GCC test step has 330 minutes and its job has 360. The Clang
+step and job budgets are 300 and 330 minutes. The per-test allowances are
+documented in the [TSan timeout policy](THREADING.md#tsan-test-timeout-policy-1728).
+[Measured run](https://github.com/semantic-reasoning/wirelog/actions/runs/47396933919) · [Original shard and collector changes](https://github.com/semantic-reasoning/wirelog/commit/b09964e14333f76e39f232896be1760e4467a275)
