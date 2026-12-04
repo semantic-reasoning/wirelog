@@ -961,3 +961,21 @@ unknown or same-SCC RHS before opening a probe, and checks warm cancellation
 and retry without changing the published head during the cancelled call.
 This fixture covers preserved serial recursive bodies. It does not classify
 the K-rotated negative or wider typed recursive hosts.
+
+### Funded retirement of private existence-probe batches (#2372)
+
+A composed nonstream SEMIJOIN or ANTIJOIN that stops with its private batch
+still initialized now reports a pending Source END. The END action uses a
+financier distinct from Original and retires the batch through the existing
+funded private-batch drain. The context must name the current plan operator,
+carry a pending join decision and own an initialized drain.
+
+`evaluation_join_probes_funded-probe` runs a compiled ANTIJOIN and an
+explicit-IR SEMIJOIN. It checks the exact owner-release charge of 961,
+a grant one unit short that stops with the owner still acquired, a refused
+owner release that is retried with a new financier, and a cancellation
+after the owner release that leaves only the descriptor. Each case ends with
+one successful owner release and one descriptor release, and the signed
+events of the run and of a later removal match literal expected counts. A
+mutation that disables the route fails the exact-charge check. Streamed
+C1 probe stages are not covered by this fixture.

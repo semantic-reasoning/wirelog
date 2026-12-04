@@ -2864,6 +2864,193 @@ recursive_anti_many_strata(void)
     wl_plan_free(plan); wirelog_program_free(program);
 }
 
+static const wl_columnar_filter_context_t *batch_probe_context;
+static wl_evaluation_control_t *batch_probe_funding;
+static uint64_t batch_probe_refused_identity;
+static unsigned batch_probe_fault, batch_probe_owners, batch_probe_descriptors;
+static unsigned batch_probe_refusals;
+static const wl_columnar_filter_context_t *batch_probe_selected;
+static uint64_t batch_probe_limit;
+enum { PROBE_BATCH_NATIVE_OWNER_EXACT = 961 };
+
+static uint64_t
+batch_probe_grant_limit(const wl_col_session_t *session,
+    wl_columnar_eval_serial_framed_host_action_t action, uint64_t proposed)
+{
+    batch_probe_selected = NULL;
+    if (action != WL_COLUMNAR_EVAL_SERIAL_FRAMED_ADVANCE ||
+        !session->cleanup_active) return proposed;
+    wl_columnar_eval_serial_framed_attempt_t *frame = NULL;
+    wl_columnar_filter_context_t *ctx = NULL;
+    if (wl_columnar_eval_stack_framed_context(session->cleanup_active,
+        (wl_col_session_t *)session, &frame) ||
+        frame->phase != WL_COLUMNAR_EVAL_SERIAL_FRAMED_CHILD ||
+        frame->child.phase !=
+        WL_COLUMNAR_EVAL_PLAN_NUMERIC_COMPOSE_UNARY_CHILD ||
+        wl_columnar_eval_stack_filter_context_owned(frame->child.frame, &ctx,
+        &frame->child) || ctx->stage != WL_COLUMNAR_FILTER_STAGE_JOIN_BATCH ||
+        ctx->batch_drain.phase != WL_COLUMNAR_RELATION_PRIVATE_BATCH_OWNER ||
+        !ctx->join_operation ||
+        (ctx->join_operation->op != WL_PLAN_OP_SEMIJOIN &&
+        ctx->join_operation->op != WL_PLAN_OP_ANTIJOIN)) return proposed;
+    batch_probe_selected = ctx;
+    batch_probe_limit = PROBE_BATCH_NATIVE_OWNER_EXACT -
+        (batch_probe_fault == 3 && !batch_probe_refusals);
+    return batch_probe_limit;
+}
+
+static void
+batch_probe_paid(const wl_columnar_filter_context_t *ctx,
+    wl_evaluation_control_t *funding, uint64_t attempt_id)
+{
+    if (ctx->batch_drain.phase != WL_COLUMNAR_RELATION_PRIVATE_BATCH_OWNER &&
+        ctx->batch_drain.phase != WL_COLUMNAR_RELATION_PRIVATE_BATCH_DESCRIPTOR)
+        return;
+    CHECK(ctx->stage == WL_COLUMNAR_FILTER_STAGE_JOIN_BATCH &&
+        ctx->join_operation && ctx->join_decision_pending &&
+        (ctx->join_operation->op == WL_PLAN_OP_SEMIJOIN ||
+        ctx->join_operation->op == WL_PLAN_OP_ANTIJOIN) &&
+        wl_evaluation_control_active_attempt_id(funding) == attempt_id &&
+        wl_evaluation_control_identity(funding) !=
+        wl_evaluation_control_identity(ctx->control));
+    if (batch_probe_refused_identity)
+        CHECK(wl_evaluation_control_identity(funding) !=
+            batch_probe_refused_identity);
+    batch_probe_context = ctx;
+    batch_probe_funding = funding;
+}
+
+static int
+batch_probe_release(wl_columnar_relation_mutation_single_t *single,
+    unsigned slot)
+{
+    if (!batch_probe_context ||
+        single != &batch_probe_context->batch.raw.single)
+        return 0;
+    CHECK(batch_probe_funding && single->set.descriptors_acquired == 1);
+    if (!slot) {
+        CHECK(!single->set.owners_acquired);
+        batch_probe_descriptors++;
+        return 0;
+    }
+    CHECK(single->set.owners_acquired == 1);
+    batch_probe_owners++;
+    if (batch_probe_owners != 1 || !batch_probe_fault ||
+        batch_probe_fault == 3) return 0;
+    batch_probe_refused_identity =
+        wl_evaluation_control_identity(batch_probe_funding);
+    if (batch_probe_fault == 1) return EAGAIN;
+    wl_evaluation_control_request_cancel(batch_probe_funding);
+    return 0;
+}
+
+static void
+batch_probe_grant_receipt(const wl_col_session_t *session,
+    wl_columnar_eval_serial_framed_host_action_t action,
+    wl_evaluation_control_t *funding, int protocol)
+{
+    (void)session;
+    wl_evaluation_control_report_t report;
+    if (batch_probe_selected) {
+        CHECK(action == WL_COLUMNAR_EVAL_SERIAL_FRAMED_ADVANCE &&
+            !wl_evaluation_control_report(funding, &report) &&
+            report.limit == batch_probe_limit);
+        if (batch_probe_limit < PROBE_BATCH_NATIVE_OWNER_EXACT) {
+            CHECK(!batch_probe_funding &&
+                protocol == WL_EVALUATION_CONTROL_WORK_LIMIT &&
+                report.consumed == PROBE_BATCH_NATIVE_OWNER_EXACT - 192 &&
+                batch_probe_selected->batch_drain.phase ==
+                WL_COLUMNAR_RELATION_PRIVATE_BATCH_OWNER &&
+                batch_probe_selected->batch.raw.single.set.owners_acquired ==
+                1);
+            batch_probe_refused_identity =
+                wl_evaluation_control_identity(funding);
+            batch_probe_refusals++;
+        } else CHECK(report.consumed == PROBE_BATCH_NATIVE_OWNER_EXACT);
+        batch_probe_selected = NULL;
+    }
+    if (funding != batch_probe_funding) return;
+    CHECK(action == WL_COLUMNAR_EVAL_SERIAL_FRAMED_ADVANCE ||
+        action == WL_COLUMNAR_EVAL_SERIAL_FRAMED_NATIVE_CLEANUP);
+    CHECK(!wl_evaluation_control_report(funding, &report) &&
+        !wl_evaluation_control_active_attempt_id(funding) &&
+        report.consumed >= 192);
+    if (wl_evaluation_control_identity(funding) ==
+        batch_probe_refused_identity) {
+        const wl_columnar_relation_mutation_set_t *set =
+            &batch_probe_context->batch.raw.single.set;
+        CHECK(batch_probe_context->batch_initialized &&
+            set->descriptors_acquired == 1);
+        if (batch_probe_fault == 1)
+            CHECK(!protocol && set->owners_acquired == 1 &&
+                batch_probe_context->batch_drain.phase ==
+                WL_COLUMNAR_RELATION_PRIVATE_BATCH_OWNER);
+        else
+            CHECK(protocol == WL_EVALUATION_CONTROL_CANCELLED &&
+                !set->owners_acquired &&
+                batch_probe_context->batch_drain.phase ==
+                WL_COLUMNAR_RELATION_PRIVATE_BATCH_DESCRIPTOR);
+        batch_probe_refusals++;
+    }
+    batch_probe_context = NULL; batch_probe_funding = NULL;
+}
+
+static void
+funded_probe_history(bool semi, unsigned fault)
+{
+    const char *source = ".decl left(k:int64)\n.decl ban(k:int64)\n"
+        ".decl a(k:int64)\na(k):-left(k),!ban(k).";
+    wirelog_error_t error;
+    wirelog_program_t *program = wirelog_parse_string(source, &error);
+    CHECK(program);
+    if (semi) {
+        wirelog_ir_node_t *probe =
+            filtered_probe_anti(program->rules[0].ir_root);
+        CHECK(probe);
+        probe->type = WIRELOG_IR_SEMIJOIN;
+        CHECK(!wl_ir_program_rebuild_relation_irs(program));
+    }
+    wl_plan_t *plan = NULL;
+    CHECK(!wl_plan_from_program(program, &plan));
+    wl_evaluation_control_t *control = NULL;
+    CHECK(!wl_evaluation_control_create(0, &control));
+    wl_session_options_t options;
+    wl_session_options_init(&options);
+    options.evaluation_control = control;
+    wl_session_t *session = NULL;
+    CHECK(!wl_session_create_with_options(wl_backend_columnar(), plan, 1,
+        &options, &session));
+    CHECK(!session->source_c1_admission);
+    const int64_t rows[] = {1, 2};
+    CHECK(!wl_session_insert(session, "left", rows, 2, 1) &&
+        !wl_session_insert(session, "ban", rows, 1, 1));
+    recursive_prefilter_results_t result = {0};
+    wl_session_set_delta_cb(session, recursive_prefilter_delta, &result);
+    batch_probe_fault = fault;
+    batch_probe_owners = batch_probe_descriptors = batch_probe_refusals = 0;
+    batch_probe_refused_identity = 0;
+    wl_columnar_filter_test_batch_end_funding = batch_probe_paid;
+    wl_columnar_relation_test_single_release = batch_probe_release;
+    wl_columnar_session_test_framed_grant_limit = batch_probe_grant_limit;
+    wl_columnar_session_test_framed_grant_finished = batch_probe_grant_receipt;
+    CHECK(!finish(session));
+    CHECK(batch_probe_owners == (fault == 1 ? 2 : 1) &&
+        batch_probe_descriptors == 1 &&
+        batch_probe_refusals == (fault ? 1 : 0) &&
+        result.positive == (semi ? 2 : 4) && !result.negative);
+    wl_columnar_session_test_framed_grant_finished = NULL;
+    wl_columnar_session_test_framed_grant_limit = NULL;
+    wl_columnar_relation_test_single_release = NULL;
+    wl_columnar_filter_test_batch_end_funding = NULL;
+    result = (recursive_prefilter_results_t){0};
+    CHECK(!wl_session_remove(session, "ban", rows, 1, 1) && !finish(session));
+    CHECK(result.positive == (semi ? 0 : 2) &&
+        result.negative == (semi ? 2 : 0));
+    CHECK(!wl_session_try_destroy(&session));
+    wl_evaluation_control_release(control);
+    wl_plan_free(plan); wirelog_program_free(program);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -2913,6 +3100,12 @@ main(int argc, char **argv)
             for (unsigned both = 0; both < 2; both++)
                 for (unsigned presence = 0; presence < 3; presence++)
                     inline_left_probe(semi != 0, both != 0, presence);
+        return 0;
+    }
+    if (argc == 2 && !strcmp(argv[1], "funded-probe")) {
+        for (unsigned semi = 0; semi < 2; semi++)
+            for (unsigned fault = 0; fault < 4;
+                fault++) funded_probe_history(semi != 0, fault);
         return 0;
     }
     if (argc == 2 && !strcmp(argv[1], "inline-anti-pipeline")) {

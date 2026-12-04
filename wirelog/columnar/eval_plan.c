@@ -1764,9 +1764,9 @@ wl_columnar_eval_plan_source_end(wl_columnar_eval_plan_numeric_attempt_t *r,
     return rc == EAGAIN ? 0 : rc;
 }
 
-/* Only these authenticated non-stream END actions replace HOST384 with
- * dispatch1 plus the actual reader END charges. Receipt consumption remains
- * a separate HOST384 action. */
+/* Authenticated nonstream END and probe batch retirement use dispatch1
+ * plus the selected action's own charge. Receipt consumption remains a
+ * separate HOST384 action. */
 static int
 wl_columnar_eval_plan_source_end_fund(wl_evaluation_control_t *funding,
     uint64_t id, const wl_evaluation_control_t *control)
