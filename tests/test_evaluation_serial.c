@@ -5082,14 +5082,16 @@ test_controlled_recursive_frontiers(void)
 }
 
 static void
-frontier_stop_cases(bool financial)
+frontier_stop_cases(bool financial, unsigned first_outcome,
+    unsigned end_outcome)
 {
     const unsigned phases[] = {42, 41, 40, 29, 30, 31, 32, 33, 34, 35, 36, 39,
                                21, 22, 23, 8, 14};
     for (unsigned point = 0; point < sizeof(phases)/sizeof(phases[0]);
         ++point){
         if (financial && phases[point] != 22 && phases[point] != 23) continue;
-        for (unsigned outcome = 0; outcome < 2; ++outcome) {
+        for (unsigned outcome = first_outcome; outcome < end_outcome;
+            ++outcome){
             wirelog_error_t error;
             char *source = frontier_source(3);
             wirelog_program_t *program = wirelog_parse_string(source, &error);
@@ -5263,7 +5265,7 @@ frontier_stop_cases(bool financial)
 static void
 test_controlled_recursive_frontier_stops(void)
 {
-    frontier_stop_cases(false);
+    frontier_stop_cases(false, 0, 2);
 }
 
 /* The managed-merge acknowledgement MAIN recipient. Every MERGE_ACK action
@@ -5741,7 +5743,7 @@ test_controlled_recursive_merge_ack_abort_refusal(void)
 static void
 test_controlled_recursive_frontier_main_stops(void)
 {
-    frontier_stop_cases(true);
+    frontier_stop_cases(true, 0, 2);
 }
 
 static void
@@ -22131,8 +22133,14 @@ main(int argc, char **argv)
     if (argc == 2 && !strcmp(argv[1], "--recursive-transaction-stops")) {
         test_controlled_recursive_transaction_stops(); return 0;
     }
-    if (argc == 2 && !strcmp(argv[1], "--frontier-original-stops")) {
-        test_controlled_recursive_frontier_stops(); return 0;
+    if (argc >= 2 && !strcmp(argv[1], "--frontier-original-stops")) {
+        if (argc == 2) test_controlled_recursive_frontier_stops();
+        else if (argc == 3 && !strcmp(argv[2], "cancel"))
+            frontier_stop_cases(false, 0, 1);
+        else if (argc == 3 && !strcmp(argv[2], "work"))
+            frontier_stop_cases(false, 1, 2);
+        else return 2;
+        return 0;
     }
     if (argc == 2 && !strcmp(argv[1], "--frontier-main-stops")) {
         test_controlled_recursive_frontier_main_stops(); return 0;
@@ -22212,7 +22220,9 @@ main(int argc, char **argv)
         test_completion_backend_contract();
         return 0;
     }
-    if (argc != 1) return 2;
+    /* Meson registers the three recursive stop matrices independently. */
+    bool registered = argc == 2 && !strcmp(argv[1], "--registered");
+    if (argc != 1 && !registered) return 2;
 
     test_program_append_bounds();
     /* Issue #2262: session.c reads WIRELOG_JOIN_BATCH_BYTES and _STRICT when
@@ -22252,12 +22262,14 @@ main(int argc, char **argv)
     test_controlled_session_step_resume();
     test_controlled_recursive_transaction();
     test_controlled_recursive_frontiers();
-    test_controlled_recursive_frontier_stops();
-    test_controlled_recursive_frontier_main_stops();
+    if (!registered) {
+        test_controlled_recursive_frontier_stops();
+        test_controlled_recursive_frontier_main_stops();
+    }
     test_controlled_recursive_union_heads();
     test_recursive_union_workers();
     test_controlled_recursive_transaction_successors();
-    test_controlled_recursive_transaction_stops();
+    if (!registered) test_controlled_recursive_transaction_stops();
     test_controlled_recursive_transaction_shapes();
     test_controlled_recursive_transaction_refusals();
     test_controlled_recursive_transaction_nonlinear_view();

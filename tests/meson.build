@@ -7339,6 +7339,7 @@ test('evaluation_join_prepared_auto_domains', test_evaluation_join_prepared_auto
 # 361 s on the gcc TSan leg of PR run 43579525238 (275 s in run 43565866587),
 # timing out at 120 s (ASan clang) and 480 s (TSan clang) on a slow runner.
 test('evaluation_serial', test_evaluation_serial_exe,
+     args: ['--registered'],
      suite: ['unit', 'tsan'], timeout: 300)
 test('evaluation_observer_error_metadata', test_evaluation_serial_exe,
      args: ['--observer-error-metadata'],
@@ -7356,8 +7357,13 @@ test('evaluation_prepared_close_validation', test_evaluation_serial_exe,
      args: ['--staging-native-recovery'],
      env: ['WIRELOG_JOIN_BATCH_BYTES=', 'WIRELOG_JOIN_BATCH_STRICT='],
      suite: ['unit', 'tsan'], timeout: 60)
+# Each process exercises all 17 frontier phases for one stop reason.
 test('evaluation_frontier_original_stops', test_evaluation_serial_exe,
-     args: ['--frontier-original-stops'],
+     args: ['--frontier-original-stops', 'cancel'],
+     env: ['WIRELOG_JOIN_BATCH_BYTES=', 'WIRELOG_JOIN_BATCH_STRICT='],
+     suite: ['unit', 'tsan'], timeout: 120)
+test('evaluation_frontier_original_work_stops', test_evaluation_serial_exe,
+     args: ['--frontier-original-stops', 'work'],
      env: ['WIRELOG_JOIN_BATCH_BYTES=', 'WIRELOG_JOIN_BATCH_STRICT='],
      suite: ['unit', 'tsan'], timeout: 120)
 test('evaluation_frontier_main_stops', test_evaluation_serial_exe,
@@ -7431,9 +7437,10 @@ test('evaluation_completion_backend_contract', test_evaluation_serial_exe,
      args: ['--completion-contract'],
      suite: ['unit', 'tsan'], timeout: 120)
 # #2262: the fixtures must not inherit the bounded join knob.
-# Runs the whole grown evaluation_serial suite: 117 s of 120 s on the ASan
+# The earlier full aggregate took 117 s of 120 s on the ASan
 # clang leg of PR run 43579525238 and timed out at 480 s on clang TSan.
 test('evaluation_serial_join_batch_env', test_evaluation_serial_exe,
+     args: ['--registered'],
      env: ['WIRELOG_JOIN_BATCH_BYTES=224'],
      suite: ['unit'], timeout: 300)
 
