@@ -123,6 +123,285 @@ static void change(const char *name, const int64_t *row, uint32_t width,
     h->changes[row[0]][row[1]] = diff;
     ++h->count;
 }
+extern void (*wl_session_test_source_classifier_observed)(const wl_session_t *,
+    bool, unsigned);
+extern void (*wl_columnar_session_test_plain_body_finance)(
+    const wl_col_session_t *,
+    const wl_session_source_finance_t *, uint64_t);
+extern void (*wl_columnar_session_test_before_body_finance)(
+    wl_evaluation_control_t *,
+    const wl_columnar_eval_private_bindings_t *);
+static bool check_root, root_step, sticky_case, arm_sticky, bound_sticky;
+static unsigned roots, complete_classifiers, competing_claims;
+static uint64_t root_attempt, root_generation;
+static const wl_plan_relation_t *root_plan;
+static int root_fault;
+static unsigned private_denials;
+static bool native_refused, partial_refused;
+static wl_evaluation_control_t *partial_subject;
+extern uint64_t (*wl_columnar_session_test_framed_grant_limit)(
+    const wl_col_session_t *,
+    wl_columnar_eval_serial_framed_host_action_t, uint64_t);
+static wl_session_t *root_session;
+static bool check_recovery, borrowed_mid, keep_return;
+static int return_reason = WL_EVALUATION_CONTROL_CANCELLED;
+static unsigned late_cuts, late_verified;
+static uint64_t mandatory_identity, mandatory_id;
+static unsigned mandatory_count;
+extern void (*wl_session_test_k3_return_receipt)(const wl_session_t *, uint64_t,
+    const wl_evaluation_control_report_t *);
+static void
+mandatory_receipt(const wl_session_t *session, uint64_t identity,
+    const wl_evaluation_control_report_t *report)
+{
+    const unsigned amounts[] = {224, 224, 72, 224};
+    CHECK(session == root_session &&
+        (!mandatory_identity || identity == mandatory_identity) &&
+        report->attempt_id > mandatory_id && mandatory_count < 4 &&
+        report->consumed == amounts[mandatory_count++] &&
+        report->limit == 256 &&
+        !report->result && !report->execution_status &&
+        !report->cleanup_status);
+    mandatory_identity = identity;
+    mandatory_id = report->attempt_id;
+}
+static const wl_session_source_finance_t *late_record;
+static wl_evaluation_control_t *late_subject;
+static uint64_t late_id, late_extent;
+extern void (*wl_columnar_session_test_source_tail)(const wl_col_session_t *,
+    const wl_session_source_finance_t *);
+
+static void
+stop_return(const wl_col_session_t *session,
+    const wl_session_source_finance_t *record)
+{
+    CHECK(&session->base == root_session && session->cleanup_active && record &&
+        record->active &&
+        record->charged == late_extent &&
+        wl_evaluation_control_active_attempt_id(record->control) == record->id);
+    CHECK(!wl_evaluation_control_retain(record->control));
+    late_id = record->id;
+    late_subject = record->control;
+    if (!keep_return) {
+        if (return_reason == WL_EVALUATION_CONTROL_WORK_LIMIT)
+            CHECK(wl_evaluation_control_charge_attempt(late_subject, late_id,
+                UINT64_MAX) == return_reason);
+        else wl_evaluation_control_request_cancel(late_subject);
+    }
+    wl_columnar_session_test_source_tail = NULL;
+}
+
+static void
+stop_grant_return(const wl_col_session_t *session,
+    wl_columnar_eval_serial_framed_host_action_t action,
+    wl_evaluation_control_t *grant, int result)
+{
+    CHECK(action == WL_COLUMNAR_EVAL_SERIAL_FRAMED_ADVANCE && !result &&
+        grant != late_record->control);
+    wl_columnar_session_test_framed_grant_finished = NULL;
+    stop_return(session, late_record);
+}
+
+static void
+verify_return(void)
+{
+    if (!late_subject) return;
+    wl_evaluation_control_report_t report;
+    CHECK(!wl_evaluation_control_active_attempt_id(late_subject) &&
+        !wl_evaluation_control_report(late_subject,
+        &report) && report.attempt_id == late_id &&
+        report.limit == 672 &&
+        report.consumed ==
+        (keep_return ? (late_extent == 157 ? 237u : 248u) : late_extent) &&
+        report.result == (keep_return ? 0 : return_reason) &&
+        !report.execution_status &&
+        !report.cleanup_status && (int)report.stop_reason == report.result);
+    wl_evaluation_control_release(late_subject);
+    late_subject = NULL;
+    ++late_verified;
+}
+
+static uint64_t stop_partial(const wl_col_session_t *session,
+    wl_columnar_eval_serial_framed_host_action_t action, uint64_t limit)
+{
+    (void)session;
+    (void)action;
+    uint64_t consumed = 0;
+    CHECK(!wl_evaluation_control_test_active_consumed(partial_subject,
+        wl_evaluation_control_active_attempt_id(partial_subject),
+        &consumed) && consumed == 105);
+    CHECK(!wl_evaluation_control_retain(partial_subject));
+    if (!borrowed_mid) wl_evaluation_control_request_cancel(partial_subject);
+    wl_columnar_session_test_framed_grant_limit = NULL;
+    return limit;
+}
+extern int wl_columnar_session_test_fail_framed_funding_before_stop;
+static uint64_t refused_id;
+static wl_evaluation_control_t *refused_private;
+
+static void root_classified(const wl_session_t *session, bool step,
+    unsigned calls)
+{
+    CHECK(session == root_session &&
+        calls <= WL_SESSION_SOURCE_CLASSIFIER_CALLS);
+    if (calls == WL_SESSION_SOURCE_CLASSIFIER_CALLS) {
+        CHECK(step == root_step);
+        if (arm_sticky && !bound_sticky) {
+            CHECK(step &&
+                !wl_evaluation_control_test_source_observation_cancel_at);
+            arm_sticky = false;
+            wl_evaluation_control_test_source_observation_cancel_at = 4;
+        }
+        ++complete_classifiers;
+    }
+}
+
+static void root_claim(void)
+{
+    wl_evaluation_control_test_finance_birth_claim = NULL;
+    wl_evaluation_control_t *peer = NULL;
+    CHECK(!wl_evaluation_control_create(1, &peer) && peer);
+    wl_evaluation_control_release(peer);
+    ++competing_claims;
+}
+
+static void before_root(wl_evaluation_control_t *original,
+    const wl_columnar_eval_private_bindings_t *bindings)
+{
+    CHECK(original == root_session->evaluation_control && bindings);
+    if (root_fault) {
+        CHECK(bindings->generation && bindings->attempt_id ==
+            wl_evaluation_control_active_attempt_id(original));
+        if (root_fault == EOVERFLOW)
+            wl_evaluation_control_test_finance_birth_attempt_id = UINT64_MAX;
+        else wl_evaluation_control_test_finance_birth_fail = 1;
+        wl_columnar_session_test_before_body_finance = NULL;
+        return;
+    }
+    if (!competing_claims) {
+        root_attempt = bindings->attempt_id;
+        root_plan = bindings->plan;
+        root_generation = bindings->generation;
+    }
+    CHECK(root_attempt && root_generation && root_plan &&
+        bindings->attempt_id == root_attempt && bindings->plan == root_plan &&
+        bindings->generation == root_generation &&
+        wl_evaluation_control_active_attempt_id(original) == root_attempt);
+    if (competing_claims == 2)
+        wl_columnar_session_test_before_body_finance = NULL;
+    else wl_evaluation_control_test_finance_birth_claim = root_claim;
+}
+
+static unsigned bound_overlap;
+static uint64_t old_original, successor_original;
+static void stop_bound_root(wl_evaluation_control_t *original,
+    const wl_columnar_eval_private_bindings_t *bindings)
+{
+    CHECK(arm_sticky && bound_sticky &&
+        original == root_session->evaluation_control &&
+        bindings && bindings->generation && bindings->attempt_id ==
+        wl_evaluation_control_active_attempt_id(original));
+    old_original = bindings->attempt_id;
+    if (bound_overlap == 1) wl_evaluation_control_request_cancel(original);
+    if (bound_overlap >= 2) {
+        CHECK(wl_evaluation_control_finish(original,
+            root_session->operation_admission, 7, 0) == 7);
+        if (bound_overlap == 3) {
+            CHECK(!wl_evaluation_control_begin(original,
+                root_session->operation_admission));
+            successor_original =
+                wl_evaluation_control_active_attempt_id(original);
+            CHECK(successor_original != old_original);
+        }
+    }
+    arm_sticky = false;
+    wl_evaluation_control_test_source_observation_cancel_at = 4;
+    wl_columnar_session_test_before_body_finance = NULL;
+}
+
+static void root_financed(const wl_col_session_t *session,
+    const wl_session_source_finance_t *source, uint64_t generation)
+{
+    CHECK(&session->base == root_session && complete_classifiers > roots &&
+        source && source->control &&
+        source->control != root_session->evaluation_control
+        && source->limit == 672 && !source->charged && source->attached &&
+        source->active && source->id &&
+        wl_evaluation_control_active_attempt_id(source->control) == source->id);
+    if (!roots)
+        CHECK(competing_claims == 2 && generation == root_generation &&
+            wl_evaluation_control_active_attempt_id(
+                root_session->evaluation_control)
+            == root_attempt);
+    if (refused_private) {
+        wl_evaluation_control_report_t report;
+        int expected = private_denials == 1 ? WL_EVALUATION_CONTROL_CANCELLED :
+            private_denials == 2 ? WL_EVALUATION_CONTROL_WORK_LIMIT : 0;
+        CHECK(!wl_evaluation_control_report(refused_private, &report) &&
+            report.attempt_id == refused_id && report.limit == 672 &&
+            !report.consumed && report.result == expected &&
+            (int)report.stop_reason == expected && !report.execution_status &&
+            !report.cleanup_status &&
+            !wl_evaluation_control_active_attempt_id(refused_private));
+        wl_evaluation_control_release(refused_private);
+        refused_private = NULL;
+    }
+    if (private_denials < 3) {
+        CHECK(!wl_evaluation_control_retain(source->control));
+        refused_private = source->control;
+        refused_id = source->id;
+        ++private_denials;
+        if (private_denials == 1)
+            wl_evaluation_control_request_cancel(refused_private);
+        else if (private_denials == 2)
+            CHECK(wl_evaluation_control_charge_attempt(refused_private,
+                refused_id, UINT64_MAX)
+                == WL_EVALUATION_CONTROL_WORK_LIMIT);
+        return;
+    }
+    if (!partial_refused) {
+        partial_refused = true;
+        partial_subject = source->control;
+        wl_columnar_session_test_framed_grant_limit = stop_partial;
+        return;
+    }
+    if (partial_subject) {
+        wl_evaluation_control_report_t report;
+        CHECK(!wl_evaluation_control_active_attempt_id(partial_subject) &&
+            !wl_evaluation_control_report(partial_subject, &report) &&
+            report.result ==
+            (borrowed_mid ? 0 : WL_EVALUATION_CONTROL_CANCELLED) &&
+            report.consumed == (borrowed_mid ? 345u : 105u) &&
+            !report.cleanup_status && !report.execution_status);
+        wl_evaluation_control_release(partial_subject);
+        partial_subject = NULL;
+    }
+    if (check_recovery && !borrowed_mid) {
+        borrowed_mid = true;
+        partial_subject = source->control;
+        wl_columnar_session_test_framed_grant_limit = stop_partial;
+        return;
+    }
+    if (!native_refused) {
+        native_refused = true;
+        wl_columnar_session_test_fail_framed_funding_before_stop = 1;
+        return;
+    }
+    CHECK(!wl_columnar_session_test_fail_framed_funding_before_stop);
+    verify_return();
+    if (check_recovery && late_cuts < 2) {
+        late_record = source;
+        if (late_cuts++ == 0) {
+            late_extent = 157;
+            wl_columnar_session_test_framed_grant_finished = stop_grant_return;
+        } else {
+            late_extent = 72;
+            wl_columnar_session_test_source_tail = stop_return;
+        }
+    }
+    ++roots;
+}
+
 static void natural(size_t length, unsigned k, bool controlled, bool observed) {
     char name[301], text[8192]; name_fill(name, length);
     size_t used = 0;
@@ -173,6 +452,21 @@ static void natural(size_t length, unsigned k, bool controlled, bool observed) {
     unsigned workers = k == 4 && !controlled ? 4 : 1;
     CHECK(!wl_session_create_with_options(wl_backend_columnar(), plan, workers,
         &options, &session));
+    if (check_root) {
+        roots = complete_classifiers = competing_claims = private_denials = 0;
+        native_refused = partial_refused = borrowed_mid = false;
+        late_cuts = late_verified = mandatory_count = 0;
+        mandatory_identity = mandatory_id = 0;
+        if (check_recovery) wl_session_test_k3_return_receipt =
+                mandatory_receipt;
+        root_attempt = root_generation = 0;
+        root_plan = NULL;
+        root_step = observed;
+        root_session = session;
+        wl_session_test_source_classifier_observed = root_classified;
+        wl_columnar_session_test_plain_body_finance = root_financed;
+        wl_columnar_session_test_before_body_finance = before_root;
+    }
     unsigned edges = k == 3 ? 6 : 12; int64_t rows[24];
     for (unsigned i = 0; i < edges; ++i) {
         rows[2*i] = i; rows[2*i+1] = i+1;
@@ -192,6 +486,94 @@ static void natural(size_t length, unsigned k, bool controlled, bool observed) {
             CHECK(!wl_session_remove(session, "edge", row, 1, 2));
         }
         image_t image = {.name = name}; int rc; unsigned calls = 0;
+        if (sticky_case && (phase == 1 || phase == 3)) {
+            arm_sticky = true;
+            bound_sticky = phase == 3;
+            if (bound_sticky) wl_columnar_session_test_before_body_finance =
+                    stop_bound_root;
+            unsigned before = roots;
+            do {
+                rc = wl_session_step(session);
+                CHECK(++calls < 100000 && !image.count && !history.count);
+            } while (rc == EAGAIN);
+            wl_evaluation_control_report_t report, bank;
+            CHECK(!arm_sticky &&
+                !wl_evaluation_control_test_source_observation_cancel_at &&
+                roots == before && COL_SESSION(session)->pending_input_change);
+            CHECK(!wl_evaluation_control_report(control, &report));
+            CHECK(rc == WL_EVALUATION_CONTROL_CANCELLED &&
+                !report.cleanup_status);
+            if (bound_sticky && bound_overlap >= 2) {
+                CHECK(report.attempt_id == old_original && report.result == 7 &&
+                    report.execution_status == 7 && !report.stop_reason);
+                CHECK(wl_evaluation_control_active_attempt_id(control) ==
+                    successor_original);
+                if (successor_original) {
+                    uint64_t consumed = 1;
+                    CHECK(!wl_evaluation_control_test_active_consumed(control,
+                        successor_original, &consumed) && !consumed);
+                    CHECK(!wl_evaluation_control_finish(control,
+                        session->operation_admission, 0, 0));
+                }
+            } else CHECK(report.result == rc && (int)report.stop_reason == rc &&
+                    !report.execution_status &&
+                    !wl_evaluation_control_active_attempt_id(control));
+            const col_rel_t *prior = session_find_rel(COL_SESSION(session),
+                    name);
+            CHECK(prior && prior->ncols == 2);
+            image_t committed = {.name = name};
+            for (uint32_t r = 0; r < prior->nrows; ++r) {
+                int64_t row[] = {col_rel_get(prior, r, 0),
+                                 col_rel_get(prior, r, 1)};
+                capture(name, row, 2, &committed);
+            }
+            for (unsigned x = 0; x < 16; ++x)
+                for (unsigned y = 0; y < 16; ++y)
+                    CHECK(committed.seen[x][y] == (unsigned)previous[x][y]);
+            col_rel_t *input = session_find_rel(COL_SESSION(session), "edge");
+            wl_columnar_source_access_writer_t writer = {0};
+            CHECK(input && !col_rel_source_writer_acquire(input, &writer) &&
+                !wl_columnar_source_access_writer_release(&writer));
+            CHECK(!wl_session_test_source_unstarted_reset_cancel(session,
+                &bank) &&
+                bank.stop_reason == WL_EVALUATION_CONTROL_CANCELLED);
+            CHECK(!wl_evaluation_control_reset(control));
+        }
+        if (check_root && controlled && k == 3 && (phase == 1 || phase == 3)) {
+            root_fault = phase == 1 ? ENOMEM : EOVERFLOW;
+            wl_columnar_session_test_before_body_finance = before_root;
+            unsigned before = roots;
+            do {
+                rc = observed ? wl_session_step(session) :
+                    wl_session_snapshot(session, capture, &image);
+                CHECK(++calls < 1000000 && !image.count && !history.count);
+            } while (rc == EAGAIN);
+            CHECK(!wl_columnar_session_test_before_body_finance &&
+                rc == root_fault &&
+                roots == before && COL_SESSION(session)->pending_input_change);
+            wl_evaluation_control_report_t report;
+            CHECK(!wl_evaluation_control_report(control, &report) &&
+                report.result == root_fault && !report.stop_reason &&
+                report.execution_status == root_fault &&
+                !report.cleanup_status);
+            col_rel_t *prior = session_find_rel(COL_SESSION(session), name);
+            CHECK(prior && prior->ncols == 2);
+            image_t committed = {.name = name};
+            for (uint32_t r = 0; r < prior->nrows; ++r) {
+                int64_t pair[] = {col_rel_get(prior, r, 0),
+                                  col_rel_get(prior, r, 1)};
+                capture(name, pair, 2, &committed);
+            }
+            for (unsigned a = 0; a < 16; ++a)
+                for (unsigned b = 0; b < 16; ++b)
+                    CHECK(committed.seen[a][b] == (unsigned)previous[a][b]);
+            col_rel_t *input = session_find_rel(COL_SESSION(session), "edge");
+            wl_columnar_source_access_writer_t writer = {0};
+            CHECK(input && !col_rel_source_writer_acquire(input, &writer));
+            CHECK(!wl_columnar_source_access_writer_release(&writer));
+            CHECK(!wl_evaluation_control_reset(control));
+            root_fault = 0;
+        }
         if (controlled && (phase == 1 || phase == 3)) {
             interrupt_cancel = phase == 3;
             interrupted = false;
@@ -258,8 +640,24 @@ static void natural(size_t length, unsigned k, bool controlled, bool observed) {
     printf(
         "natural name%zu K%u controlled%u observed%u: initial/append/repeat/remove/repeat, clones=%u\n",
         length, k, controlled, observed, clones);
+    if (check_root) {
+        if (controlled && k == 3) {
+            CHECK(roots && complete_classifiers >= roots &&
+                competing_claims == 2);
+        } else CHECK(!roots && !complete_classifiers && !competing_claims);
+        wl_session_test_source_classifier_observed = NULL;
+        wl_columnar_session_test_plain_body_finance = NULL;
+        wl_columnar_session_test_before_body_finance = NULL;
+        root_session = NULL;
+    }
     wl_session_destroy(session);
     if (control) wl_evaluation_control_release(control);
+    if (check_recovery) {
+        verify_return();
+        wl_session_test_k3_return_receipt = NULL;
+        CHECK(borrowed_mid && late_cuts == 2 && late_verified == 2 &&
+            mandatory_count == (keep_return ? 3u : 4u));
+    }
     wl_plan_free(plan); wirelog_program_free(program);
     CHECK(!wl_columnar_memory_reserved(wl_columnar_memory_governor_ref_get(
             ref)));
@@ -402,6 +800,30 @@ int main(int argc, char **argv) {
     if (!strcmp(argv[1], "hash")) hash_lookup();
     else if (!strcmp(argv[1], "cache")) {
         cache_consumer(false); cache_consumer(true);
+    }else if (!strncmp(argv[1], "root-sticky", 11)) {
+        bound_overlap = !strcmp(argv[1], "root-sticky-cancel") ? 1 :
+            !strcmp(argv[1], "root-sticky-ended") ? 2 :
+            !strcmp(argv[1], "root-sticky-successor") ? 3 : 0;
+        CHECK(bound_overlap || !strcmp(argv[1], "root-sticky"));
+        check_root = sticky_case = true;
+        natural(300, 3, true, true);
+    }else if (!strncmp(argv[1], "root-recovery", 13)) {
+        keep_return = !strcmp(argv[1], "root-recovery-loan");
+        if (!strcmp(argv[1],
+            "root-recovery-work")) return_reason =
+                WL_EVALUATION_CONTROL_WORK_LIMIT;
+        CHECK(!strcmp(argv[1],
+            "root-recovery") || keep_return ||
+            return_reason == WL_EVALUATION_CONTROL_WORK_LIMIT);
+        check_root = check_recovery = true;
+        natural(300, 3, true, true);
+        natural(300, 3, true, false);
+    }else if (!strcmp(argv[1], "root")) {
+        check_root = true;
+        natural(300, 3, true, true);
+        natural(300, 3, true, false);
+        natural(300, 4, true, true);
+        natural(300, 3, false, false);
     }else if (!strcmp(argv[1], "natural")) {
         const size_t lengths[] = {4, 252, 253, 300};
         for (unsigned i = 0; i < 4; ++i) natural(lengths[i], 3, false, false);

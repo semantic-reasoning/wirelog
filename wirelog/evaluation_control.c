@@ -788,27 +788,41 @@ refused:
     return out;
 }
 
-wl_evaluation_control_lexical_finance_result_t
-wl_evaluation_control_lexical_finance_seal_paid(
+static wl_evaluation_control_lexical_finance_result_t
+wl_evaluation_control_lexical_finance_seal(
     wl_evaluation_control_t *control,
     const void *owner, size_t owner_bytes, uint64_t id, uint64_t limit,
-    uint64_t charged)
+    uint64_t charged, bool predispatch, int partial_stop)
 {
     wl_evaluation_control_lexical_finance_result_t out = {.protocol = EINVAL};
     uintptr_t c = (uintptr_t)control, o = (uintptr_t)owner;
-    if (!control || !owner || !owner_bytes || !id || !charged || charged > limit
+    if (!control || !owner || !owner_bytes || !id ||
+        (predispatch ? charged != 0 : !partial_stop && charged == 0) ||
+        charged > limit
         || sizeof(*control) > UINTPTR_MAX - c || owner_bytes > UINTPTR_MAX - o
         || (c < o + owner_bytes && o < c + sizeof(*control))) return out;
     if (wl_mutex_lock(&control->mutex)) {
         out.protocol = EIO;
         return out;
     }
+    uint64_t refs = atomic_load_explicit(&control->references,
+            memory_order_relaxed);
     if (!control->source_bank_class && control->owner == owner &&
         control->active && control->attempt_id == id &&
         wl_evaluation_control_active_attempt_id(control) == id &&
         control->configured_limit == limit && control->attempt_limit == limit &&
         control->consumed == charged && !control->accounting_error &&
-        atomic_load_explicit(&control->references, memory_order_relaxed) >= 2) {
+        (!partial_stop || (int)control->stop == partial_stop) &&
+        refs >= 2) {
+        if (predispatch) {
+            out.checkpoint_result = wl_evaluation_control_charge_locked(control,
+                    0);
+            if (!out.checkpoint_result && refs == 2) {
+                out.protocol = 0;
+                if (wl_mutex_unlock(&control->mutex)) abort();
+                return out;
+            }
+        }
         /* FINISH observes the recorded stop. A newly requested cancellation
          * belongs to the next attempt if another reference survives. */
         out.result = (int)control->stop;
@@ -831,6 +845,41 @@ wl_evaluation_control_lexical_finance_seal_paid(
         wl_evaluation_control_release(control);
     }
     return out;
+}
+
+wl_evaluation_control_lexical_finance_result_t
+wl_evaluation_control_lexical_finance_seal_paid(
+    wl_evaluation_control_t *control,
+    const void *owner, size_t owner_bytes, uint64_t id, uint64_t limit,
+    uint64_t charged)
+{
+    return wl_evaluation_control_lexical_finance_seal(control, owner,
+               owner_bytes,
+               id, limit, charged, false, 0);
+}
+
+wl_evaluation_control_lexical_finance_result_t
+wl_evaluation_control_lexical_finance_predispatch_owned(
+    wl_evaluation_control_t *control, const void *owner, size_t owner_bytes,
+    uint64_t id, uint64_t limit)
+{
+    return wl_evaluation_control_lexical_finance_seal(control, owner,
+               owner_bytes,
+               id, limit, 0, true, 0);
+}
+
+wl_evaluation_control_lexical_finance_result_t
+wl_evaluation_control_lexical_finance_predispatch_refused(
+    wl_evaluation_control_t *control,
+    const void *owner, size_t owner_bytes, uint64_t id, uint64_t limit,
+    uint64_t charged, int stop)
+{
+    if (!wl_evaluation_control_is_stop(stop))
+        return (wl_evaluation_control_lexical_finance_result_t){.protocol =
+                                                                    EINVAL};
+    return wl_evaluation_control_lexical_finance_seal(control, owner,
+               owner_bytes,
+               id, limit, charged, false, stop);
 }
 
 #ifdef WL_SESSION_TEST_HOOKS
@@ -1078,6 +1127,13 @@ enum { WL_EVALUATION_CONTROL_SOURCE_LANES = 2 };
 /* Identity cookie only, never a TLS BANK/context/control issuer. */
 static WL_EVALUATION_CONTROL_SOURCE_THREAD_LOCAL unsigned char
     wl_evaluation_control_source_thread_cookie;
+/* Read-only, zero-priced observation while the authentic automatic
+ * classifier is running. This entry cannot issue a BANK, grant or payment. */
+static WL_EVALUATION_CONTROL_SOURCE_THREAD_LOCAL struct {
+    const void *owner;
+    wl_evaluation_control_t *control;
+    uint64_t id;
+} wl_evaluation_control_classifier_observation;
 /* Enforced sealed-callback precondition: no nested BANK of any lane. */
 static WL_EVALUATION_CONTROL_SOURCE_THREAD_LOCAL bool
     wl_evaluation_control_locked_metadata_action;
@@ -1906,6 +1962,8 @@ wl_evaluation_control_source_observation_settle_locked(
     wl_evaluation_control_source_context_t *context)
 {
     wl_evaluation_control_t *control = lane->control;
+    if (wl_evaluation_control_classifier_observation.control == control)
+        wl_evaluation_control_classifier_observation.control = NULL;
     control->completed = (wl_evaluation_control_report_t){
         .attempt_id = 1, .limit = WL_EVALUATION_CONTROL_SOURCE_PHASE_CAPACITY,
         .consumed = lane->charged_total, .stop_reason = control->stop,
@@ -2762,6 +2820,107 @@ wl_evaluation_control_source_observation_continue(
     }
     wl_evaluation_control_source_bank_unlock(bank);
     return rc;
+}
+
+static int
+wl_evaluation_control_source_observation_tick_bound(
+    wl_evaluation_control_source_context_t *context, const void *observer)
+{
+    if (!context || context->identity != context || !context->bank ||
+        context->lane != WL_EVALUATION_CONTROL_SOURCE_OPERATION) return EINVAL;
+    if (context->thread_cookie !=
+        &wl_evaluation_control_source_thread_cookie) return EBUSY;
+    wl_evaluation_control_source_bank_t *bank = context->bank;
+    int rc = wl_evaluation_control_source_bank_lock(bank);
+    if (rc) return rc;
+    wl_evaluation_control_source_lane_state_t *lane =
+        &bank->lanes[WL_EVALUATION_CONTROL_SOURCE_OPERATION];
+    /* The creator checked the real class, exclusive reference pair and saved
+     * id before publishing this slot. While this exact generic context is
+     * published, the BANK excludes rearm, payments, replace and release. */
+    if (lane->retained_state != WL_EVALUATION_CONTROL_SOURCE_QUIESCENT ||
+        lane->context != context || lane->observation !=
+        WL_EVALUATION_CONTROL_SOURCE_OBSERVATION_GENERIC) {
+        wl_evaluation_control_source_bank_unlock(bank);
+        return EINVAL;
+    }
+#ifdef WL_SESSION_TEST_HOOKS
+    wl_evaluation_control_source_observation_test_cancel(lane, 4);
+#endif
+    rc = wl_evaluation_control_source_observation_zero_locked(lane);
+    if (rc) wl_evaluation_control_source_observation_settle_locked(lane,
+            context);
+    if (!rc && observer) {
+        wl_evaluation_control_classifier_observation.control = lane->control;
+        wl_evaluation_control_classifier_observation.id = lane->id;
+        wl_evaluation_control_classifier_observation.owner = observer;
+    }
+    wl_evaluation_control_source_bank_unlock(bank);
+    return rc;
+}
+
+int
+wl_evaluation_control_source_observation_tick(
+    wl_evaluation_control_source_context_t *context)
+{
+    return wl_evaluation_control_source_observation_tick_bound(context, NULL);
+}
+
+int
+wl_evaluation_control_source_classifier_bank(
+    wl_evaluation_control_source_context_t *context,
+    const void *observer)
+{
+    if (!observer ||
+        wl_evaluation_control_classifier_observation.owner) return EBUSY;
+    return wl_evaluation_control_source_observation_tick_bound(context,
+               observer);
+}
+
+int
+wl_evaluation_control_source_classifier_normal(wl_evaluation_control_t *control,
+    const void *record, size_t record_bytes, uint64_t identity, uint64_t id,
+    uint64_t limit, uint64_t charged, const void *observer)
+{
+    if (!observer ||
+        wl_evaluation_control_classifier_observation.owner) return EBUSY;
+    wl_evaluation_control_lexical_finance_checkpoint_result_t checked =
+        wl_evaluation_control_lexical_finance_checkpoint_owned(control, record,
+            record_bytes, identity, id, limit, charged);
+    if (checked.protocol || !checked.checked || checked.checkpoint_result)
+        return checked.protocol ? checked.protocol : checked.checked ?
+               checked.checkpoint_result : EINVAL;
+    wl_evaluation_control_classifier_observation.control = control;
+    wl_evaluation_control_classifier_observation.id = id;
+    wl_evaluation_control_classifier_observation.owner = observer;
+    return 0;
+}
+
+int
+wl_evaluation_control_source_classifier_sample(const void *observer)
+{
+    if (!observer ||
+        wl_evaluation_control_classifier_observation.owner != observer)
+        return EINVAL;
+    wl_evaluation_control_t *control =
+        wl_evaluation_control_classifier_observation.control;
+    if (!control || wl_evaluation_control_active_attempt_id(control) !=
+        wl_evaluation_control_classifier_observation.id) return EINVAL;
+    /* OPERATION holds its exclusive registered generic slot. SNAPSHOT holds its
+    * attested pair. Neither owner pays, releases or hands off this subject
+    * during classification. Only cancellation can change from another actor. */
+    return WL_EVALUATION_CONTROL_SAMPLE_CANCEL(control) ?
+           WL_EVALUATION_CONTROL_CANCELLED : 0;
+}
+
+void
+wl_evaluation_control_source_classifier_drop(const void *observer)
+{
+    if (!observer ||
+        wl_evaluation_control_classifier_observation.owner != observer) abort();
+    wl_evaluation_control_classifier_observation.owner = NULL;
+    wl_evaluation_control_classifier_observation.control = NULL;
+    wl_evaluation_control_classifier_observation.id = 0;
 }
 
 int
