@@ -355,7 +355,9 @@ typedef struct {
     uint32_t static_seed_slot; /* Authenticated EDB VARIABLE index plus one. */
     uint32_t delta_reads;
     uint64_t scalar_generation;
-    bool scalar_classified, requires_scalar, nonrecursive_join, snapshot_export,
+    bool scalar_classified, requires_scalar, nonrecursive_join,
+        serial_body_join,
+        snapshot_export,
         named_delta, serial_stamped, snapshot_slices, snapshot_ordinary_round;
 } wl_columnar_session_observed_head_t;
 
@@ -3880,6 +3882,13 @@ session_rels_release(wl_columnar_memory_reservation_t *reservation)
         abort();
 }
 
+static bool
+wl_columnar_session_serial_join_body(const wl_plan_body_t *body)
+{
+    return body && (body->lineage == WL_PLAN_BODY_LINEAGE_LOWERED ||
+           body->lineage == WL_PLAN_BODY_LINEAGE_DELTA_COPIES);
+}
+
 static int
 session_ops_count_controlled_diff_join_candidates(const wl_plan_op_t *ops,
     uint32_t count, uint64_t *candidates, bool *ordinary)
@@ -3888,7 +3897,7 @@ session_ops_count_controlled_diff_join_candidates(const wl_plan_op_t *ops,
         return EINVAL;
     for (uint32_t i = 0; ops && i < count; i++) {
         const wl_plan_op_t *op = &ops[i];
-        if (ordinary && op->op == WL_PLAN_OP_JOIN && !op->materialized)
+        if (ordinary && op->op == WL_PLAN_OP_JOIN)
             *ordinary = true;
         if (op->op == WL_PLAN_OP_JOIN && op->right_relation
             && !op->materialized && op->key_count == 1
@@ -3928,7 +3937,8 @@ session_plan_controlled_diff_join_capacity(const wl_plan_t *plan,
             && r < stratum->relation_count; r++) {
             const wl_plan_body_t *body = &stratum->bodies[r];
             rc = session_ops_count_controlled_diff_join_candidates(
-                body->ops, body->op_count, &candidates, NULL);
+                body->ops, body->op_count, &candidates,
+                wl_columnar_session_serial_join_body(body) ? ordinary : NULL);
             if (rc != 0)
                 return rc;
         }
@@ -14596,8 +14606,10 @@ wl_columnar_session_ordinary_join_finance_selected(const wl_col_session_t *sess,
         !tx->child_active || !tx->heads ||
         tx->head >= tx->head_count) return false;
     const wl_columnar_session_observed_head_t *head = &tx->heads[tx->head];
-    return &head->plan == relation && !head->recursive &&
-           head->nonrecursive_join;
+    return &head->plan == relation && tx->child_head == tx->head &&
+           ((!head->recursive && head->nonrecursive_join) ||
+           (head->recursive && head->serial_body_join &&
+           wl_columnar_session_serial_join_body(head->preserved_body)));
 }
 
 /* A later direct head or a newly built successor may differ from the one
@@ -23486,8 +23498,11 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
             } else if (body &&
                 !wl_columnar_session_recursive_positive_op(recursive_op))
                 return ENOTSUP;
-            if (!body && recursive_op->op == WL_PLAN_OP_JOIN)
-                head->nonrecursive_join = true;
+            if (recursive_op->op == WL_PLAN_OP_JOIN) {
+                if (!body) head->nonrecursive_join = true;
+                else if (wl_columnar_session_serial_join_body(body))
+                    head->serial_body_join = true;
+            }
             if (body && body->declared_int64 &&
                 recursive_op->op == WL_PLAN_OP_FILTER) {
                 bool scalar = false;

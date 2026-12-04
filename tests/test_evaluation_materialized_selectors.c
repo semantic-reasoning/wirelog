@@ -896,6 +896,18 @@ static void fail_live_host(wl_col_session_t *sess,
     }
 }
 static bool parallel_fusion, expect_flat;
+static unsigned paid_serial_tails;
+
+static void observe_serial_tail(const wl_col_session_t *session,
+    const wl_session_source_finance_t *source)
+{
+    uint64_t consumed = 0;
+    CHECK(source && source->ordinary_join && source->active && source->id &&
+        source->control != session->base.evaluation_control &&
+        !wl_evaluation_control_test_active_consumed(source->control, source->id,
+        &consumed) && consumed && consumed == source->charged);
+    ++paid_serial_tails;
+}
 static void natural(size_t length, unsigned k, bool controlled, bool observed) {
     char name[301], text[8192]; name_fill(name, length);
     size_t used = 0;
@@ -956,7 +968,13 @@ static void natural(size_t length, unsigned k, bool controlled, bool observed) {
     bool selected = controlled && workers == 1 && found;
     wl_session_source_body_parked_t *recovery =
         wl_session_source_k3_recovery_body(session);
-    CHECK((recovery && recovery->control) == selected);
+    bool funded_serial = (flat || k == 1) && controlled && workers == 1;
+    CHECK(session->source_k3_failure_candidate == selected);
+    CHECK((recovery && recovery->control) == (selected || funded_serial));
+    if (funded_serial) {
+        CHECK(session->source_ordinary_join_candidate);
+        wl_columnar_session_test_source_tail = observe_serial_tail;
+    }
     if (check_root) {
         roots = complete_classifiers = competing_claims = private_denials = 0;
 
@@ -1148,7 +1166,8 @@ static void natural(size_t length, unsigned k, bool controlled, bool observed) {
             CHECK(!wl_evaluation_control_reset(control));
             root_fault = 0;
         }
-        if (selected && k >= 3 && (phase == 1 || phase == 3)) {
+        if ((selected || funded_serial) && k >= 3 &&
+            (phase == 1 || phase == 3)) {
             if (stop_ack && phase == 3) arm_ack_stop = true;
             interrupt_cancel = phase == 3;
             interrupted = false;
@@ -1264,6 +1283,10 @@ static void natural(size_t length, unsigned k, bool controlled, bool observed) {
         wl_columnar_session_test_plain_body_finance = NULL;
         wl_columnar_session_test_before_body_finance = NULL;
         root_session = NULL;
+    }
+    if (funded_serial) {
+        CHECK(paid_serial_tails);
+        wl_columnar_session_test_source_tail = NULL;
     }
     wl_session_destroy(session);
     if (control) wl_evaluation_control_release(control);
