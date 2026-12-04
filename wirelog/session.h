@@ -383,6 +383,7 @@ struct wl_session {
     bool owns_evaluation_control;
     /* Selects SOURCE finance only; actual eligibility is always rechecked. */
     bool source_c1_admission;
+    bool source_k3_failure_candidate;
     /* The backend publishes its canonical offer slot for the pending STEP.
      * An empty recipe denotes a binding or result receipt. This pointer
      * grants neither action nor Native permission. */
@@ -648,6 +649,12 @@ bool wl_session_completed_postcall_pending(const wl_session_t *);
 /* Broader financial CLOSE placement, including the legacy destructor; it
  * confers neither a checked claim nor a foreign Native ownership transfer. */
 bool wl_session_source_close_scope_owned(const wl_session_t *session);
+enum {
+    WL_SESSION_K3_FAILURE_SETTLE = 1,
+    WL_SESSION_K3_FAILURE_FINISH,
+    WL_SESSION_K3_FAILURE_ACK
+};
+int wl_session_source_k3_failure_metadata(wl_session_t *, unsigned);
 int wl_session_source_footer(wl_session_t *);
 /* Actual admitted SOURCE scope only. Read callbacks do at most 40 scalar
  * actions and never perform Native work; errors have no direct-read fallback. */

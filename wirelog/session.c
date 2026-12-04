@@ -105,6 +105,8 @@ struct wl_session_admission {
     const void *close_owner;
     wl_session_exclusive_attempt_t *exclusive_attempt;
     wl_evaluation_control_source_bank_t *source_bank;
+    /* Separate Normal Source, privately attached to its stable Core slot. */
+    wl_evaluation_control_t *k3_failure_source;
     wl_evaluation_control_source_context_t parked_ready;
     uint64_t source_status_attempt;
     wl_backend_financial_actor_t source_status_actor;
@@ -1879,6 +1881,56 @@ wl_session_source_footer(wl_session_t *session)
         wl_session_source_footer_noop, NULL).financial_result;
 }
 
+#ifdef WL_SESSION_TEST_HOOKS
+void (*wl_session_test_before_k3_failure_metadata)(wl_session_t *, unsigned);
+void (*wl_session_test_k3_failure_receipt)(unsigned, uint64_t,
+    const wl_evaluation_control_report_t *);
+#endif
+
+/* The independent Core subject was attached before the session escaped.
+ * Its controller is never exposed to Native or to user callbacks. Only the
+ * fixed financial observer for the captured failed child can enter here. */
+int
+wl_session_source_k3_failure_metadata(wl_session_t *session, unsigned action)
+{
+    wl_session_source_scope_t *scope = wl_session_source_scope;
+    if (!wl_session_source_operation_scope_owned(session) ||
+        !scope->metadata_step
+        || !session->backend->session_k3_failure_metadata ||
+        action < WL_SESSION_K3_FAILURE_SETTLE ||
+        action > WL_SESSION_K3_FAILURE_ACK)
+        return EINVAL;
+#ifdef WL_SESSION_TEST_HOOKS
+    if (wl_session_test_before_k3_failure_metadata)
+        wl_session_test_before_k3_failure_metadata(session, action);
+#endif
+    wl_evaluation_control_t **owner = &scope->admission->k3_failure_source;
+    wl_evaluation_control_t *source = *owner;
+    if (!source || source == session->evaluation_control) return EINVAL;
+    int rc = wl_evaluation_control_begin(source, owner);
+    if (rc) return rc;
+    uint64_t id = wl_evaluation_control_active_attempt_id(source);
+    int paid = wl_evaluation_control_charge_attempt(source, id, 224);
+    if (!paid) rc = session->backend->session_k3_failure_metadata(session,
+                action);
+    int finished = wl_evaluation_control_financier_finish_commit(source, owner,
+            id);
+    if (finished) wl_session_gate_fatal();
+    wl_evaluation_control_report_t report;
+    if (wl_evaluation_control_financier_report_owned(source, owner, id, &report)
+        || report.attempt_id != id || report.result != paid
+        || report.limit != 256 || report.consumed != (paid ? 0u : 224u)
+        || report.execution_status ||
+        report.cleanup_status) wl_session_gate_fatal();
+#ifdef WL_SESSION_TEST_HOOKS
+    if (wl_session_test_k3_failure_receipt)
+        wl_session_test_k3_failure_receipt(action,
+            wl_evaluation_control_identity(source), &report);
+#endif
+    if (paid) return paid;
+    return rc ? rc : report.result;
+}
+
 int
 wl_session_source_admission_read(wl_session_t *session,
     wl_evaluation_control_source_action_fn action, void *payload)
@@ -2920,12 +2972,48 @@ wl_session_admission_create(void)
     return admission;
 }
 
+/* Mandatory settlement is complete before checked CLOSE. Its original
+ * stable slot owns the sole created and attached references, including
+ * constructor rollback. The real CLOSE lane admits the detach and final
+ * release before the ordinary two-lane BANK retirement. */
+static int
+wl_session_release_k3_failure_source(void *payload)
+{
+    wl_evaluation_control_t **slot = (wl_evaluation_control_t **)payload;
+    wl_evaluation_control_t *source = *slot;
+    int rc = wl_evaluation_control_detach(source, (const void *)slot);
+    if (rc) return rc;
+    *slot = NULL;
+    wl_evaluation_control_release(source);
+    return 0;
+}
+
+static int
+wl_session_admission_retire_sources(wl_session_admission_t *admission)
+{
+    if (admission->k3_failure_source) {
+        static const wl_evaluation_control_source_phase_policy_t policy = {
+            208, 224, 160
+        };
+        wl_evaluation_control_source_phase_result_t result =
+            wl_evaluation_control_source_bank_run_lexical(
+            admission->source_bank,
+            WL_EVALUATION_CONTROL_SOURCE_CLOSE, &policy,
+            wl_session_release_k3_failure_source,
+            &admission->k3_failure_source);
+        if (result.financial_result) return result.financial_result;
+        if (!result.action_called) return EINVAL;
+        if (result.action_result) return result.action_result;
+    }
+    return wl_evaluation_control_source_bank_destroy(&admission->source_bank);
+}
+
 /* Committed teardown owns no remaining financial issuer. */
 static void
 wl_session_admission_free(wl_session_admission_t *admission)
 {
     if (!admission) return;
-    if (admission->source_bank ||
+    if (admission->source_bank || admission->k3_failure_source ||
         admission->source_ticket.kind) wl_session_gate_fatal();
     wl_cond_destroy(&admission->idle);
     wl_mutex_destroy(&admission->mutex);
@@ -2939,7 +3027,7 @@ wl_session_admission_destroy(wl_session_admission_t *admission)
 {
     if (!admission) return;
     if (admission->source_ticket.kind) wl_session_gate_fatal();
-    if (wl_evaluation_control_source_bank_destroy(&admission->source_bank))
+    if (wl_session_admission_retire_sources(admission))
         wl_session_gate_fatal();
     wl_session_admission_free(admission);
 }
@@ -5291,6 +5379,8 @@ wl_session_create_with_snapshot_options(const wl_compute_backend_t *backend,
         && !backend->session_create_with_options)
         return ENOTSUP;
 
+    if (backend->session_k3_failure_metadata &&
+        !backend->session_destroy) return EINVAL;
     if ((backend->session_controlled_step_observe != NULL)
         != (backend->session_controlled_completion_commit != NULL))
         return EINVAL;
@@ -5330,6 +5420,26 @@ wl_session_create_with_snapshot_options(const wl_compute_backend_t *backend,
     if (rc == 0 && *out) {
         /* Ensure the backend pointer is correctly bound */
         (*out)->backend = backend;
+        if (control && backend->session_k3_failure_metadata &&
+            (*out)->source_k3_failure_candidate) {
+            wl_evaluation_control_t *reserve = NULL;
+            rc = wl_evaluation_control_create(256, &reserve);
+            if (!rc) {
+                rc = wl_evaluation_control_attach(reserve,
+                        &admission->k3_failure_source);
+                if (rc) wl_evaluation_control_release(reserve);
+                else admission->k3_failure_source = reserve;
+            }
+            if (rc) {
+                /* The fresh backend has no public operations or Core ownership. */
+                backend->session_destroy(*out);
+                if (wl_evaluation_control_detach(control, admission))
+                    wl_session_gate_fatal();
+                wl_session_admission_destroy(admission);
+                *out = NULL;
+                return rc;
+            }
+        }
         (*out)->input_sealed = false;
         (*out)->operation_admission = admission;
         (*out)->owns_operation_admission = true;
@@ -5422,8 +5532,7 @@ wl_session_destroy_claimed(wl_session_t *session,
         rc = backend->session_destroy_prepare(session);
         if (checked) wl_session_checked_close_scope = previous_checked;
         if (scoped) wl_session_source_scope = scope.previous;
-        if (!rc) rc = wl_evaluation_control_source_bank_destroy(
-                &admission->source_bank);
+        if (!rc) rc = wl_session_admission_retire_sources(admission);
         if (!rc && control) {
 #ifdef WL_SESSION_TEST_HOOKS
             if (wl_session_test_before_destroy_seal)
@@ -5463,7 +5572,7 @@ wl_session_destroy_claimed(wl_session_t *session,
     /* Session may already be freed. Only captured owners remain below. */
     if (!prepared) {
         if (scoped) wl_session_source_scope = scope.previous;
-        if (wl_evaluation_control_source_bank_destroy(&admission->source_bank))
+        if (wl_session_admission_retire_sources(admission))
             wl_session_gate_fatal();
         if (control && wl_evaluation_control_transfer(control, admission,
             &commit_owner)) wl_session_gate_fatal();
