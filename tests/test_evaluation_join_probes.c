@@ -10,6 +10,7 @@
 #include "../wirelog/wirelog.h"
 #include "../wirelog/wirelog-optimizer.h"
 #include "../wirelog/wirelog-internal.h"
+#include "join_probe_matrix_cases.h"
 #include <errno.h>
 #include <limits.h>
 #include <stdio.h>
@@ -3293,6 +3294,352 @@ join_batch_env_restore(char *saved)
     free(saved);
 }
 
+/* Differential SEMIJOIN/ANTIJOIN matrix (#2372). The expected head contents
+ * come from the reference evaluator in tests/gen_join_probe_matrix.py. Both
+ * sessions must reproduce them after every evaluation, and a controlled run
+ * whose plan contains an existence probe must reach a probe checkpoint. */
+#define MATRIX_MAX_ROWS 64
+#define MATRIX_MAX_EVENTS 256
+
+typedef struct {
+    int64_t rows[MATRIX_MAX_ROWS][3];
+    unsigned count;
+} matrix_set_t;
+
+typedef struct {
+    const char *head;
+    unsigned width;
+    matrix_set_t tuples;
+    int64_t events[MATRIX_MAX_EVENTS][4];
+    unsigned event_count;
+} matrix_observer_t;
+
+static unsigned matrix_probe_visits;
+
+static void
+matrix_probe_checkpoint(wl_evaluation_control_t *control, unsigned phase,
+    uint64_t progress)
+{
+    (void)phase; (void)progress;
+    wl_col_session_t *session = COL_SESSION(active_session);
+    wl_columnar_eval_serial_framed_attempt_t *frame = NULL;
+    wl_columnar_filter_context_t *ctx = NULL;
+    if (!session->cleanup_active ||
+        wl_columnar_eval_stack_framed_context(session->cleanup_active, session,
+        &frame) ||
+        wl_columnar_eval_stack_filter_context_owned(frame->child.frame, &ctx,
+        &frame->child) || !ctx->join_operation || ctx->control != control ||
+        (ctx->join_operation->op != WL_PLAN_OP_SEMIJOIN &&
+        ctx->join_operation->op != WL_PLAN_OP_ANTIJOIN)) return;
+    matrix_probe_visits++;
+}
+
+static bool
+matrix_plan_has_probe(const wl_plan_t *plan)
+{
+    for (uint32_t s = 0; s < plan->stratum_count; s++)
+        for (uint32_t r = 0; r < plan->strata[s].relation_count; r++) {
+            const wl_plan_relation_t *rel = &plan->strata[s].relations[r];
+            for (uint32_t i = 0; i < rel->op_count; i++) {
+                const wl_plan_op_t *op = &rel->ops[i];
+                if (op->op == WL_PLAN_OP_SEMIJOIN ||
+                    op->op == WL_PLAN_OP_ANTIJOIN) return true;
+                if (op->op != WL_PLAN_OP_K_FUSION) continue;
+                const wl_plan_op_k_fusion_t *fusion = op->opaque_data;
+                for (uint32_t k = 0; fusion && k < fusion->k; k++)
+                    for (uint32_t j = 0; j < fusion->k_op_counts[k]; j++)
+                        if (fusion->k_ops[k][j].op == WL_PLAN_OP_SEMIJOIN ||
+                            fusion->k_ops[k][j].op == WL_PLAN_OP_ANTIJOIN)
+                            return true;
+            }
+        }
+    return false;
+}
+
+static int64_t
+matrix_physical(const wl_plan_t *plan, const char *type, int64_t value)
+{
+    if (!strcmp(type, "string")) {
+        char text[32];
+        snprintf(text, sizeof(text), "s%lld", (long long)value);
+        int64_t id = wl_intern_put(plan->intern, text);
+        CHECK(id >= 0);
+        return id;
+    }
+    if (!strcmp(type, "float")) {
+        double real = (double)value;
+        int64_t bits;
+        memcpy(&bits, &real, sizeof(bits));
+        return bits;
+    }
+    return value;
+}
+
+static int
+matrix_row_compare(const void *a, const void *b)
+{
+    const int64_t *x = a, *y = b;
+    for (unsigned i = 0; i < 3; i++)
+        if (x[i] != y[i]) return x[i] < y[i] ? -1 : 1;
+    return 0;
+}
+
+static void
+matrix_set_add(matrix_set_t *set, const int64_t *row, unsigned width)
+{
+    CHECK(set->count < MATRIX_MAX_ROWS && width <= 3);
+    int64_t *slot = set->rows[set->count++];
+    slot[0] = slot[1] = slot[2] = 0;
+    memcpy(slot, row, width * sizeof(*row));
+}
+
+static void
+matrix_set_sort(matrix_set_t *set)
+{
+    qsort(set->rows, set->count, sizeof(set->rows[0]), matrix_row_compare);
+    for (unsigned i = 1; i < set->count; i++)
+        CHECK(matrix_row_compare(set->rows[i - 1], set->rows[i]) != 0);
+}
+
+static bool
+matrix_set_contains(const matrix_set_t *set, const int64_t *row)
+{
+    return bsearch(row, set->rows, set->count, sizeof(set->rows[0]),
+               matrix_row_compare) != NULL;
+}
+
+static bool
+matrix_set_equal(const matrix_set_t *a, const matrix_set_t *b)
+{
+    if (a->count != b->count) return false;
+    for (unsigned i = 0; i < a->count; i++)
+        if (matrix_row_compare(a->rows[i], b->rows[i])) return false;
+    return true;
+}
+
+/* Parse one '|'-separated step of "v,v;v,v" into physical rows. */
+static const char *
+matrix_parse_step(const char *text, const wl_plan_t *plan, const char *type,
+    unsigned width, matrix_set_t *set)
+{
+    set->count = 0;
+    while (*text && *text != '|') {
+        int64_t row[3] = {0};
+        for (unsigned c = 0; c < width; c++) {
+            char *end = NULL;
+            row[c] = matrix_physical(plan, type, strtoll(text, &end, 10));
+            CHECK(end != text);
+            text = end;
+            if (*text == ',') text++;
+        }
+        matrix_set_add(set, row, width);
+        if (*text == ';') text++;
+    }
+    matrix_set_sort(set);
+    return *text == '|' ? text + 1 : text;
+}
+
+static void
+matrix_delta(const char *name, const int64_t *row, uint32_t width,
+    int32_t delta, void *context)
+{
+    matrix_observer_t *observer = context;
+    if (strcmp(name, observer->head)) return;
+    CHECK(width == observer->width && (delta == 1 || delta == -1) &&
+        observer->event_count < MATRIX_MAX_EVENTS);
+    int64_t *slot = observer->events[observer->event_count++];
+    slot[0] = slot[1] = slot[2] = 0;
+    memcpy(slot, row, width * sizeof(*row));
+    slot[3] = delta;
+}
+
+static void
+matrix_tuple(const char *name, const int64_t *row, uint32_t width,
+    void *context)
+{
+    matrix_observer_t *observer = context;
+    if (strcmp(name, observer->head)) return;
+    CHECK(width == observer->width);
+    matrix_set_add(&observer->tuples, row, width);
+}
+
+/* Each added row once with +1, each removed row once with -1. */
+static bool
+matrix_events_exact(const matrix_observer_t *observer,
+    const matrix_set_t *prior, const matrix_set_t *now)
+{
+    unsigned expected = 0;
+    for (unsigned i = 0; i < now->count; i++)
+        expected += !matrix_set_contains(prior, now->rows[i]);
+    for (unsigned i = 0; i < prior->count; i++)
+        expected += !matrix_set_contains(now, prior->rows[i]);
+    if (observer->event_count != expected) return false;
+    for (unsigned i = 0; i < observer->event_count; i++) {
+        const int64_t *event = observer->events[i];
+        const matrix_set_t *member = event[3] > 0 ? now : prior;
+        const matrix_set_t *other = event[3] > 0 ? prior : now;
+        if (!matrix_set_contains(member, event) ||
+            matrix_set_contains(other, event)) return false;
+        for (unsigned j = 0; j < i; j++)
+            if (!matrix_row_compare(observer->events[j], event) &&
+                observer->events[j][3] == event[3]) return false;
+    }
+    return true;
+}
+
+static void
+matrix_apply(wl_session_t *session, const wl_plan_t *plan, const char *type,
+    const char *token, size_t length)
+{
+    char name[16];
+    unsigned width = 0;
+    const char *colon = memchr(token + 1, ':', length - 1);
+    CHECK(colon && (size_t)(colon - token - 1) < sizeof(name));
+    memcpy(name, token + 1, (size_t)(colon - token - 1));
+    name[colon - token - 1] = '\0';
+    const char *cursor = colon + 1;
+    char *end = NULL;
+    width = (unsigned)strtoul(cursor, &end, 10);
+    CHECK(width && width <= 3 && *end == ':');
+    cursor = end + 1;
+    int64_t values[48];
+    unsigned count = 0;
+    while (cursor < token + length) {
+        CHECK(count < 48);
+        values[count++] = matrix_physical(plan, type,
+                strtoll(cursor, &end, 10));
+        CHECK(end != cursor);
+        cursor = *end == ',' ? end + 1 : end;
+    }
+    CHECK(count && count % width == 0);
+    CHECK(token[0] == '+'
+        ? !wl_session_insert(session, name, values, count / width, width)
+        : !wl_session_remove(session, name, values, count / width, width));
+}
+
+static void
+matrix_history(const join_probe_matrix_case_t *c, const wl_plan_t *plan,
+    wl_evaluation_control_t *control, bool controlled, bool snapshot,
+    bool probe)
+{
+    wl_session_options_t options;
+    wl_session_options_init(&options);
+    options.evaluation_control = controlled ? control : NULL;
+    wl_session_t *session = NULL;
+    CHECK(!wl_session_create_with_options(wl_backend_columnar(), plan, 1,
+        &options, &session));
+    matrix_observer_t *observer = calloc(1, sizeof(*observer));
+    CHECK(observer);
+    observer->head = c->head; observer->width = c->width;
+    wl_session_set_delta_cb(session, matrix_delta, observer);
+    matrix_set_t prior = {0}, expected, actual;
+    const char *steps = c->expected;
+    if (controlled) {
+        active_session = session; matrix_probe_visits = 0;
+        wl_columnar_join_test_attempt_checkpoint = matrix_probe_checkpoint;
+    }
+    for (const char *op = c->ops; *op;) {
+        size_t length = strcspn(op, " ");
+        if (op[0] != '!') {
+            matrix_apply(session, plan, c->type, op, length);
+        } else {
+            observer->event_count = 0; observer->tuples.count = 0;
+            int rc = snapshot ? wl_session_snapshot(session, matrix_tuple,
+                    observer) : finish(session);
+            if (rc)
+                fprintf(stderr, "%s: %s %s rc %d\n", c->id,
+                    controlled ? "controlled" : "plain",
+                    snapshot ? "SNAPSHOT" : "STEP", rc);
+            CHECK(!rc);
+            CHECK(*steps);
+            steps = matrix_parse_step(steps, plan, c->type, c->width,
+                    &expected);
+            actual.count = 0;
+            const col_rel_t *head = session_find_rel(COL_SESSION(session),
+                    c->head);
+            for (uint32_t r = 0; head && r < head->nrows; r++) {
+                int64_t row[3] = {0};
+                CHECK(head->ncols == c->width);
+                for (unsigned k = 0; k < c->width; k++)
+                    row[k] = head->columns[k][r];
+                matrix_set_add(&actual, row, c->width);
+            }
+            matrix_set_sort(&actual);
+            bool same = matrix_set_equal(&actual, &expected);
+            if (snapshot) {
+                matrix_set_sort(&observer->tuples);
+                same = same && matrix_set_equal(&observer->tuples, &expected);
+            }
+            /* STEP delivers the exact signed difference. SNAPSHOT returns
+             * the tuples and may also deliver that same difference. */
+            bool events = (snapshot && !observer->event_count) ||
+                matrix_events_exact(observer, &prior, &expected);
+            if (!same || !events)
+                fprintf(stderr, "%s: %s %s contents %d events %d\n", c->id,
+                    controlled ? "controlled" : "plain",
+                    snapshot ? "SNAPSHOT" : "STEP", same, events);
+            CHECK(same && events);
+            prior = expected;
+        }
+        op += length;
+        while (*op == ' ') op++;
+    }
+    CHECK(!*steps);
+    if (controlled) {
+        if (probe && !matrix_probe_visits)
+            fprintf(stderr, "%s: no probe witness\n", c->id);
+        CHECK(!probe || matrix_probe_visits);
+        wl_columnar_join_test_attempt_checkpoint = NULL;
+        active_session = NULL;
+    }
+    free(observer);
+    CHECK(!wl_session_try_destroy(&session));
+}
+
+static void
+matrix_shard(unsigned shard, unsigned shards)
+{
+    unsigned count = sizeof(join_probe_matrix_cases) /
+        sizeof(join_probe_matrix_cases[0]);
+    unsigned ran = 0, witnessed = 0;
+    for (unsigned i = shard; i < count; i += shards) {
+        const join_probe_matrix_case_t *c = &join_probe_matrix_cases[i];
+        wirelog_error_t error;
+        wirelog_program_t *program = wirelog_parse_string(c->source, &error);
+        wl_plan_t *plan = NULL;
+        CHECK(program && wirelog_optimize(program, &error));
+        if (c->ir_semi) {
+            CHECK(program->rule_count == 1);
+            wirelog_ir_node_t *node =
+                filtered_probe_anti(program->rules[0].ir_root);
+            CHECK(node);
+            node->type = WIRELOG_IR_SEMIJOIN;
+            CHECK(!wl_ir_program_rebuild_relation_irs(program));
+        }
+        CHECK(!wl_plan_from_program(program, &plan));
+        bool probe = matrix_plan_has_probe(plan);
+        /* Negations and the families named for SEMIJOIN must compile to an
+         * existence probe; positive nonrecursive atoms may be JOINs. */
+        CHECK(probe || (!strstr(c->id, "/anti") && strncmp(c->id, "xsemi/", 6)
+            && strncmp(c->id, "natsemi/", 8)));
+        witnessed += probe;
+        wl_evaluation_control_t *control = NULL;
+        CHECK(!wl_evaluation_control_create(0, &control));
+        for (unsigned batch = 0; batch < (c->batch ? 2u : 1u); batch++) {
+            char *saved = batch ? join_batch_env_select() : NULL;
+            for (unsigned snapshot = 0; snapshot < 2; snapshot++)
+                for (unsigned controlled = 0; controlled < 2; controlled++)
+                    matrix_history(c, plan, control, controlled != 0,
+                        snapshot != 0, probe);
+            if (batch) join_batch_env_restore(saved);
+        }
+        wl_evaluation_control_release(control);
+        wl_plan_free(plan); wirelog_program_free(program);
+        ran++;
+    }
+    CHECK(ran && witnessed);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -3331,6 +3678,12 @@ main(int argc, char **argv)
             for (unsigned fault = 0; fault < 4;
                 fault++) funded_probe_history(semi != 0, fault);
         return 0;
+    }
+    if (argc == 2 && !strncmp(argv[1], "matrix", 6) && argv[1][6]) {
+        char *end = NULL;
+        unsigned long shard = strtoul(argv[1] + 6, &end, 10);
+        CHECK(!*end && shard < 16);
+        matrix_shard((unsigned)shard, 16); return 0;
     }
     if (argc == 2 && !strcmp(argv[1], "natural-semi-c1")) {
         char *saved = join_batch_env_select();
