@@ -58,7 +58,7 @@ static wl_columnar_memory_reservation_t memory_peer;
 static uint64_t memory_denials_before;
 
 extern void (*wl_columnar_session_test_before_body_finance)(
-    wl_evaluation_control_t *);
+    wl_evaluation_control_t *, const wl_columnar_eval_private_bindings_t *);
 static unsigned birth_fault;
 static uint64_t birth_attempt;
 static events_t *delivery_stop;
@@ -125,14 +125,46 @@ observe_body_seal(const wl_session_source_finance_t *source,
     ++seal_events;
 }
 
+static unsigned competing_claims;
+static uint64_t claimed_generation;
+static const wl_plan_relation_t *claimed_plan;
 static void
-fail_body_birth(wl_evaluation_control_t *control)
+compete_for_identity(void)
 {
+    wl_evaluation_control_test_finance_birth_claim = NULL;
+    wl_evaluation_control_t *peer = NULL;
+    CHECK(!wl_evaluation_control_create(1, &peer) && peer);
+    wl_evaluation_control_release(peer);
+    ++competing_claims;
+}
+
+static void
+fail_body_birth(wl_evaluation_control_t *control,
+    const wl_columnar_eval_private_bindings_t *bindings)
+{
+    if (birth_fault == 4 && competing_claims) {
+        CHECK(bindings->generation == claimed_generation &&
+            bindings->plan == claimed_plan &&
+            bindings->attempt_id == birth_attempt &&
+            wl_evaluation_control_active_attempt_id(control) == birth_attempt);
+        if (competing_claims == 2) {
+            wl_columnar_session_test_before_body_finance = NULL;
+            return;
+        }
+        wl_evaluation_control_test_finance_birth_claim = compete_for_identity;
+        return;
+    }
     CHECK(!birth_attempt && !wl_evaluation_control_test_finance_birth_fail);
     birth_attempt = wl_evaluation_control_active_attempt_id(control);
-    CHECK(birth_attempt);
-    wl_evaluation_control_test_finance_birth_fail = birth_fault;
-    wl_columnar_session_test_before_body_finance = NULL;
+    CHECK(birth_attempt && bindings && bindings->attempt_id == birth_attempt);
+    claimed_generation = bindings->generation;
+    claimed_plan = bindings->plan;
+    if (birth_fault == 3)
+        wl_evaluation_control_test_finance_birth_attempt_id = UINT64_MAX;
+    else if (birth_fault == 4)
+        wl_evaluation_control_test_finance_birth_claim = compete_for_identity;
+    else wl_evaluation_control_test_finance_birth_fail = birth_fault;
+    if (birth_fault != 4) wl_columnar_session_test_before_body_finance = NULL;
 }
 
 static void
@@ -564,7 +596,9 @@ main(int argc, char **argv)
 {
     CHECK(argc == 2 || argc == 4);
     birth_fault = !strcmp(argv[1], "batch-finance-alloc") ? 1 :
-        !strcmp(argv[1], "batch-finance-mutex") ? 2 : 0;
+        !strcmp(argv[1], "batch-finance-mutex") ? 2 :
+        !strcmp(argv[1], "batch-finance-overflow") ? 3 :
+        !strcmp(argv[1], "batch-finance-race") ? 4 : 0;
     seal_borrow = !strcmp(argv[1], "batch-seal-borrow");
     bool seal_body = seal_borrow || !strcmp(argv[1], "batch-seal");
     bool stop_delivery = !strcmp(argv[1], "batch-delivery");
@@ -844,15 +878,24 @@ main(int argc, char **argv)
             CHECK(!wl_evaluation_control_reset(control));
             reset_witnesses(); watch(true); rc = finish(sessions[0]);
         }
-        if (fail_birth) {
+        if (fail_birth && birth_fault == 4) {
+            CHECK(competing_claims == 2 &&
+                !wl_columnar_session_test_before_body_finance &&
+                birth_attempt && !rc &&
+                !wl_evaluation_control_test_finance_birth_claim &&
+                selected_body);
+        }
+        if (fail_birth && birth_fault != 4) {
+            int birth_error = birth_fault == 3 ? EOVERFLOW : ENOMEM;
             wl_evaluation_control_report_t report;
-            if (rc != ENOMEM || !birth_attempt) fprintf(stderr,
+            if (rc != birth_error || !birth_attempt) fprintf(stderr,
                     "body finance fault %u, attempt %llu, public result %d\n",
                     birth_fault, (unsigned long long)birth_attempt, rc);
-            CHECK(rc == ENOMEM && birth_attempt &&
+            CHECK(rc == birth_error && birth_attempt &&
                 !wl_evaluation_control_test_finance_birth_fail);
             CHECK(!wl_evaluation_control_report(control, &report)
-                && report.attempt_id == birth_attempt && report.result == ENOMEM
+                && report.attempt_id == birth_attempt &&
+                report.result == birth_error
                 && !report.cleanup_status &&
                 !COL_SESSION(sessions[0])->memory_budget_denied);
             CHECK(!wl_evaluation_control_reset(control));
