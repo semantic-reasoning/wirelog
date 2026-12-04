@@ -3199,6 +3199,11 @@ bool wl_columnar_session_controlled_batch_authorized(
     const struct wl_col_session_t *, const wl_evaluation_control_t *,
     uint64_t, uint64_t, const wl_plan_relation_t *,
     const struct wl_columnar_eval_private_bindings *);
+int wl_columnar_session_controlled_batch_authorize(
+    const struct wl_col_session_t *, const wl_evaluation_control_t *,
+    uint64_t, uint64_t, const wl_plan_relation_t *,
+    const struct wl_columnar_eval_private_bindings *,
+    wl_evaluation_control_t *, uint64_t);
 typedef struct wl_columnar_tdd_owner_lifetime {
     uint32_t worker_count;
     uint32_t relation_count;
@@ -8962,6 +8967,10 @@ const wirelog_column_type_t *wl_columnar_session_recursive_capture_union(
     bool);
 bool wl_columnar_session_recursive_observer_head(const wl_col_session_t *,
     const col_rel_t *, uint32_t);
+int wl_columnar_session_observed_bindings_financed(
+    const struct wl_col_session_t *,
+    const struct wl_columnar_eval_private_bindings *,
+    wl_evaluation_control_t *, uint64_t);
 bool wl_columnar_session_observed_bindings_authorized(
     const wl_col_session_t *, const wl_columnar_eval_private_bindings_t *);
 bool wl_columnar_session_observed_bindings_cleanup_authorized(
@@ -10246,9 +10255,15 @@ int wl_columnar_eval_stack_cleanup_receipt_frame_birth_index_bind(
     wl_columnar_eval_stack_cleanup_frame_t *,
     const wl_columnar_eval_cleanup_receipt_key_t *);
 
+int wl_columnar_eval_stack_cleanup_receipt_frame_birth_key(
+    wl_columnar_eval_stack_cleanup_frame_t *,
+    wl_columnar_eval_cleanup_receipt_key_t *, wl_session_source_finance_t *);
 int wl_columnar_eval_stack_cleanup_receipt_index_key_for_frame(
     wl_columnar_eval_stack_cleanup_frame_t *, uint32_t,
     wl_columnar_eval_cleanup_receipt_key_t *);
+int wl_columnar_session_native_cleanup_receipt_index_observed(
+    const wl_col_session_t *, const wl_columnar_eval_cleanup_receipt_key_t *,
+    uint32_t *, const wl_session_source_finance_t *);
 int wl_columnar_session_native_cleanup_receipt_index(const wl_col_session_t *,
     const wl_columnar_eval_cleanup_receipt_key_t *, uint32_t *);
 int wl_columnar_session_filter_append_supported_attempt_controlled(
