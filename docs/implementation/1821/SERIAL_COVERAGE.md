@@ -3387,17 +3387,19 @@ refusal was not reached.
 ### Cold JOINs in controlled single-worker sessions (#2301)
 
 A controlled STEP now also reads a cold input through a JOIN: VARIABLE over the
-cold input, a direct MAP/FILTER prefix, which may be empty, then a JOIN with
-one key whose right input is not a cold binding, the operators after it, and
-the rule's final CONSOLIDATE. In this unit every JOIN of the rule has one key,
-which the last section relaxes for the JOIN that reads the cold input, and no
-REDUCE follows. The rule must pass the uncontrolled cold JOIN's own audit:
+cold input, a direct MAP/FILTER prefix, which may be empty, then a JOIN with one
+key whose right input is not a cold binding, the operators after it, and the
+rule's final CONSOLIDATE. In this unit every JOIN of the rule has one key, which
+the last section relaxes for the JOIN that reads the cold input, and no REDUCE
+follows. The rule must pass the uncontrolled cold JOIN's own audit:
 `wl_columnar_join_cold_scan_prefix` after a nonempty prefix and
 `wl_columnar_join_cold_prefix` when the JOIN follows the VARIABLE.
 `wl_columnar_session_cold_join_rule` checks this at seal and begin, subject to
-the program refusals of the earlier units, and also refuses a source with an
-INLINE compound column, whose layout the scan's output does not carry, and a
-source whose column names are not the positional `col<N>` ones.
+the program refusals of the earlier units, and also refused a source with an
+INLINE compound column, whose layout the scan's output does not carry, which "A
+cold input with an INLINE compound column read by a JOIN in controlled
+single-worker sessions (#2301)" admits, and refuses a source whose column names
+are not the positional `col<N>` ones.
 
 No new operator runs the JOIN. The cold scan attempt reads the input and leaves
 the prefix's rows in the frame's result slot; without a MAP they keep the
@@ -3551,14 +3553,15 @@ rule's second op a JOIN whose right input is the cold one, the operators after
 it, and the rule's final CONSOLIDATE, with every JOIN of the rule on one key,
 which the last section relaxes for that JOIN, and, in this unit, no REDUCE in
 the rule; the next section admits one. The rule must pass
-`wl_columnar_join_cold_prefix`, the audit of the uncontrolled cold JOIN for
-this shape, which admits only JOIN and MAP after the VARIABLE.
+`wl_columnar_join_cold_prefix`, the audit of the uncontrolled cold JOIN for this
+shape, which admits only JOIN and MAP after the VARIABLE.
 `wl_columnar_session_cold_right_rule` checks this at seal and begin, subject to
 the program refusals of the earlier units, and refuses, as the cold JOIN rule
-does, a source with an INLINE compound column and a source whose column names
-are not positional. A self-JOIN stays refused, and so does a rule with two cold
-inputs: whichever is sealed or loaded first is admitted, and the other is then
-refused under control.
+does, a source whose column names are not positional, and refused one with an
+INLINE compound column, which "A cold input with an INLINE compound column read
+by a JOIN in controlled single-worker sessions (#2301)" admits. A self-JOIN
+stays refused, and so does a rule with two cold inputs: whichever is sealed or
+loaded first is admitted, and the other is then refused under control.
 
 No new operator runs the JOIN. When the composed numeric attempt reaches the
 JOIN with its left input on the stack, it runs the cold scan attempt in a mode
@@ -3858,25 +3861,26 @@ were not run for a rule with a later JOIN of two keys.
 
 A controlled STEP now also reads a cold input as the right input of the rule's
 first JOIN when a MAP/FILTER prefix over the resident left input comes before
-that JOIN: a VARIABLE over another input, resident or declared and not cold,
-its prefix, the JOIN whose right input is the cold one, the operators after it
-and the rule's final CONSOLIDATE, with every JOIN of the rule on one key or
-more. Without a REDUCE the rule must pass `wl_columnar_join_cold_scan_prefix`,
-the uncontrolled route's audit for a JOIN after a nonempty prefix, which
-through `wl_columnar_join_cold_suffix` checks the prefix against the left
-input's schema with `wl_columnar_eval_plan_cold_scan_decode` and the ops after
-it, including the type of every key of a JOIN whose right input is resident or
-cold. A REDUCE may follow only as the rule's next to last op, and the rule must
-then instead pass `wl_columnar_join_aggregate_decode`, with this JOIN as the
-first JOIN after the prefix and an operand type the controlled REDUCE accepts.
-The JOIN at the rule's second op, with no prefix, keeps the rules of the
-earlier sections. `wl_columnar_session_cold_right_rule` checks this at seal and
-begin and keeps its other refusals: a self-JOIN, a cold left input, a source
-with an INLINE compound column and a source whose column names are not
-positional. The cold input may appear in no other op of the rule, so a later
-JOIN that reads it again is refused under control, and so was a cold right
-input of any JOIN other than the first one after the prefix, which the next
-section admits with no REDUCE and within the registry bound.
+that JOIN: a VARIABLE over another input, resident or declared and not cold, its
+prefix, the JOIN whose right input is the cold one, the operators after it and
+the rule's final CONSOLIDATE, with every JOIN of the rule on one key or more.
+Without a REDUCE the rule must pass `wl_columnar_join_cold_scan_prefix`, the
+uncontrolled route's audit for a JOIN after a nonempty prefix, which through
+`wl_columnar_join_cold_suffix` checks the prefix against the left input's schema
+with `wl_columnar_eval_plan_cold_scan_decode` and the ops after it, including
+the type of every key of a JOIN whose right input is resident or cold. A REDUCE
+may follow only as the rule's next to last op, and the rule must then instead
+pass `wl_columnar_join_aggregate_decode`, with this JOIN as the first JOIN after
+the prefix and an operand type the controlled REDUCE accepts. The JOIN at the
+rule's second op, with no prefix, keeps the rules of the earlier sections.
+`wl_columnar_session_cold_right_rule` checks this at seal and begin and keeps
+its other refusals: a self-JOIN, a cold left input, a source with an INLINE
+compound column, which "A cold input with an INLINE compound column read by a
+JOIN in controlled single-worker sessions (#2301)" admits, and a source whose
+column names are not positional. The cold input may appear in no other op of the
+rule, so a later JOIN that reads it again is refused under control, and so was a
+cold right input of any JOIN other than the first one after the prefix, which
+the next section admits with no REDUCE and within the registry bound.
 
 No new operator runs the rule. The composed numeric attempt runs the prefix as
 the controlled FILTER and MAP attempts over the resident input, as it does for
@@ -4222,8 +4226,8 @@ after a prefix, through the raw JOIN of a cold right input at a JOIN of the
 input after a prefix or after the rule's first JOIN, and through the raw cold
 JOIN aggregate when a REDUCE follows the JOIN.
 
-`wl_columnar_session_cold_controlled_plan`, which sent every rule with a JOIN
-of the cold right input to `wl_columnar_session_cold_right_rule`, where a cold
+`wl_columnar_session_cold_controlled_plan`, which sent every rule with a JOIN of
+the cold right input to `wl_columnar_session_cold_right_rule`, where a cold
 first input is refused, now sends a rule whose first input is the cold input to
 the new `wl_columnar_session_cold_self_rule`. It runs the audits that the cold
 JOIN rule runs over a cold first input: with a REDUCE, which may follow only as
@@ -4237,21 +4241,23 @@ later JOIN of the input the rule must also pass
 `wl_columnar_join_cold_later_suffix`. That audit also refuses a MAP with a lane
 that is not a plain column, such as a constant or an arithmetic expression,
 which the uncontrolled prefix audit admits: such a head column after a later
-JOIN of the copy, with no prefix, is refused under control only, while after
-the rule's single JOIN, with no prefix, it is admitted. The same refusal holds,
+JOIN of the copy, with no prefix, is refused under control only, while after the
+rule's single JOIN, with no prefix, it is admitted. The same refusal holds,
 unchanged by this unit and not named in the sections above, for such a head
 column after a later JOIN of a cold right input over a resident first input
 (`right_second_const_head`, `right_second_arith_head`). A JOIN of another cold
 input in the rule is refused, in either seal order (with the self-JOIN of the
 first input; the next section admits two cold inputs of a rule that does not
-read its first input again); `wl_columnar_session_cold_layout` still refuses a
-source with an INLINE compound column; and the registry bound, which counted
-every relation that the session registered at its creation, refused a third
-input in such a rule (`self_third_input`), which "A third input, a larger
-registry and the seed shape under control (#2301)" admits. Refused by both
-sessions in the cases tried: a SUM after the JOIN, a constant in the copy's
-input, a comparison that the planner emits after the JOIN, and an assignment
-between the atoms, which it emits as a FILTER and a MAP after the JOIN.
+read its first input again); `wl_columnar_session_cold_layout` still refused a
+source with an INLINE compound column, which "A cold input with an INLINE
+compound column read by a JOIN in controlled single-worker sessions (#2301)"
+admits; and the registry bound, which counted every relation that the session
+registered at its creation, refused a third input in such a rule
+(`self_third_input`), which "A third input, a larger registry and the seed shape
+under control (#2301)" admits. Refused by both sessions in the cases tried: a
+SUM after the JOIN, a constant in the copy's input, a comparison that the
+planner emits after the JOIN, and an assignment between the atoms, which it
+emits as a FILTER and a MAP after the JOIN.
 
 The composed attempt's cold scan of the VARIABLE installs the prefix's rows on
 the stack, as for any cold first input. At a JOIN whose right input is cold the
@@ -4934,14 +4940,106 @@ at a time, and under a local build with the CI TSan configuration 136 to 394
 seconds, against limits of 600 and 2400 seconds; the sanitizer leg applies no
 multiplier.
 
-Open after this unit: a single scan for both sides with no prefix; an aggregate
-after a later JOIN, which both sessions refuse; a head that is also an EDB,
-which a resident controlled STEP refuses too; and more than one worker. Limits:
-the amounts held after a work-limit stop of the observed transaction are
-compared with a resident fixture as a set, not checkpoint by checkpoint; the
-drive's remaining refusal is not told apart from its absence; stops inside an
-evaluating SNAPSHOT of these programs are not run; the scans with two cold
-inputs are stopped at every second checkpoint and the JOINs other than those
-beside a second rule at every third; and a third cold input, a filtered JOIN
-whose right input is a resident input other than the rule's first, and the seed
-route of the observed transaction over a cold input are not constructed.
+Open after this unit: a single scan for both sides with no prefix, which "A cold
+input with an INLINE compound column read by a JOIN in controlled single-worker
+sessions (#2301)" closes as an optimisation; an aggregate after a later JOIN,
+which both sessions refuse; a head that is also an EDB, which a resident
+controlled STEP refuses too; and more than one worker. Limits: the amounts held
+after a work-limit stop of the observed transaction are compared with a resident
+fixture as a set, not checkpoint by checkpoint; the drive's remaining refusal is
+not told apart from its absence; stops inside an evaluating SNAPSHOT of these
+programs are not run; the scans with two cold inputs are stopped at every second
+checkpoint and the JOINs other than those beside a second rule at every third;
+and a third cold input, a filtered JOIN whose right input is a resident input
+other than the rule's first, and the seed route of the observed transaction over
+a cold input are not constructed.
+
+### A cold input with an INLINE compound column read by a JOIN in controlled single-worker sessions (#2301)
+
+Under control, seal and load refused a cold input whose declaration has an
+INLINE compound column when a JOIN of the rule reads it: as the rule's first
+input before a JOIN, as a cold right input, in a self-JOIN, and as either of two
+cold inputs of one rule. `wl_columnar_session_cold_layout`, which the cold JOIN,
+right, self and pair rules call, refused it at the seal, and the controlled cold
+scan refused it again at its decode when the scan ended at a JOIN with no MAP.
+The uncontrolled session admits these programs. "A source with an INLINE
+compound column before a JOIN" was listed open from "Cold JOINs in controlled
+single-worker sessions (#2301)" to "Cold right inputs of a later JOIN in
+controlled single-worker sessions (#2301)", and by reference in the two sections
+after it, and was then left out of the Open lists from "A cold input read as the
+rule's first input and again as a right input in controlled single-worker
+sessions (#2301)" on, though not admitted; those sections still named the
+refusal in their text. This section admits it.
+
+Both checks are removed; `wl_columnar_session_cold_layout` keeps its check of
+positional column names. The scan's output and the cold right copy hold the
+source's physical lanes, three for an int64 column beside a `pair/2` column,
+with no compound layout applied, as for a source with no compound column, and
+the JOIN's keys and the ops after it address those lanes. The uncontrolled raw
+scan applies the layout and the controlled one does not. In the code read, the
+readers of a relation's compound kind, arity map, INLINE offset or compound
+count that the controlled route reaches check the compound kind first and take
+the plain path for a relation with none, and the others lie on routes that a
+cold input excludes under control (join batching, the TDD and payload paths); in
+the cases tried, the parser refuses a variable over a whole compound column, as
+in `c(i,P), d(j,P)` with the same functor or another, `c(i,P), c(j,P)` and an
+INLINE column used as an int64 key, so no JOIN key, later op or head receives a
+whole compound, and in a probe both sessions refuse at the seal a pattern of one
+functor over a column declared with another. No change is made to `eval_plan.c`
+or `eval_stack.c`. The comment of `wl_columnar_session_cold_controlled_plan` now
+says that only a head that is also an EDB can select the seed route, where it
+said that such a head is the shape that selects it.
+
+The new runs `inline`, `inline_both` and `inline_both_last` of
+`test_evaluation_cold_sources`, each split in two by a second run with the
+suffix `_tail` so that each run takes about half the time of the whole, compare
+with the uncontrolled session, sealed and loaded, a cold input with a `pair/2`
+INLINE column read by a JOIN as the rule's first input, alone, before a COUNT or
+a MIN and after a FILTER on a lane; as a right input, alone, before a COUNT and
+on two keys over both lanes; by a self-JOIN, alone and before a COUNT; and, over
+two cold inputs in either order, with the INLINE input on the right, on the left
+or both, and with the first input read again beside it, so that the attempt
+rebinds its cold right slot from the INLINE copy. Each case pins its op order. A
+cancellation and a work-limit stop at every cold scan checkpoint on both routes,
+at every JOIN checkpoint and, before a COUNT, at every REDUCE checkpoint return
+the stop's code with no head row and every reservation unchanged, and after a
+reset the STEP gives the uncontrolled heads. An allocation the JOIN of a cold
+right copy cannot make, a cancellation inside a spill read and a read fault in
+the scan of the first input and in that of the copy, and the governor denials
+behave as for an input with no compound column; the full STEP consumes the same
+work on both routes; and an evaluating SNAPSHOT of three cases over one cold
+input and of two over two is swept as in the evaluating runs. The eight refusal
+rows of the earlier units for these shapes are removed. In a sandbox copy, with
+the unmodified build passing in its seven runs, the tests fail when the refusal
+in `wl_columnar_session_cold_layout` is restored, when the scan's decode refusal
+is restored, for every scan, for the copy only and for the first input only, and
+when the scan's output width is taken from the logical columns; they pass when
+the check of positional names is deleted, as no case reaches it. Under a local
+debugoptimized ASan and UBSan build with `MALLOC_PERTURB_` set, the six new runs
+took 79 to 133 seconds under meson test, two at a time, and under a local build
+with the CI TSan configuration 251 to 391 seconds, against limits of 600 and
+2400 seconds; the sanitizer leg applies no multiplier.
+
+"A single scan for both sides with no prefix", open since "A cold input read as
+the rule's first input and again as a right input in controlled single-worker
+sessions (#2301)", is closed as an optimisation that the issue's contract lets a
+bounded alternative replace: "A qualified bounded alternative may replace an
+optimization only while preserving supported values, full/delta/empty selectors,
+weights/timestamps where applicable, aggregate/deletion effects,
+strict/output/memory policies, errors, publication, retry and future calls." The
+controlled STEP scans the input twice, once as the first input and once as the
+copy, each scan under the stop contract, and in the cases tried of the self,
+both and turns runs it gives the uncontrolled heads, returns every reservation
+when stopped and retries to them; the second scan adds its own work and
+reservations, and the least free memory at which a STEP succeeds is not checked.
+
+Open after this unit: an aggregate after a later JOIN, which both sessions
+refuse; a head that is also an EDB, which a resident controlled STEP refuses
+too; and more than one worker. Limits: a nested compound and a STRING lane
+inside an INLINE column are not constructed from the declarations tried; the
+check of positional names is reached by no case, as the declared and generated
+EDB names are positional; an INLINE first input with a MAP before its JOIN,
+which no program tried plans, is not constructed; an allocation failure inside
+the JOIN of a cold first input is not run, as for a source with no compound
+column; and the least free memory at which a STEP over an INLINE input succeeds
+is not checked.
