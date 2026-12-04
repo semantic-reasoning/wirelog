@@ -4145,6 +4145,7 @@ wl_columnar_eval_stack_concat_context_owned(
     if (rc) return rc;
     if (!out || !wl_columnar_eval_stack_unary_frame_valid(frame)
         || frame->session->cleanup_active != frame) return EINVAL;
+    if (frame->row_debt || frame->filter.busy) return EBUSY;
     *out = &frame->concat;
     return 0;
 }
@@ -4563,6 +4564,27 @@ wl_columnar_eval_stack_copy_ranges_disjoint(const void *a, size_t a_size,
                           : second - first >= a_size;
 }
 
+/* Only the running nonstream JOIN uses the allocation's private capsule.
+ * Borrowed quiet-row components continue to own their separate storage. */
+wl_columnar_relation_row_debt_t *
+wl_columnar_eval_stack_join_row_storage(
+    wl_columnar_eval_stack_cleanup_frame_t *frame)
+{
+    if (!frame || frame->identity != frame || frame->stream_host ||
+        !frame->numeric_plan_owner || frame->concat.identity ||
+        frame->concat.phase) return NULL;
+    return &frame->concat.join_row;
+}
+
+wl_columnar_relation_row_debt_t *
+wl_columnar_eval_stack_join_row_pending(
+    wl_columnar_eval_stack_cleanup_frame_t *frame)
+{
+    if (!frame || !frame->row_debt) return NULL;
+    return frame->row_debt == wl_columnar_eval_stack_join_row_storage(frame)
+        ? frame->row_debt : NULL;
+}
+
 /* These new ROW siblings do not alter the legacy context getter or the tight
  * scalar-retirement BIND contour. A returned context is not writer authority. */
 int
@@ -4592,13 +4614,23 @@ wl_columnar_eval_stack_row_debt_bind_owned(
         frame->stream_host) return EINVAL;
     const wl_columnar_eval_plan_numeric_attempt_t *record = owner;
     wl_columnar_filter_context_t *ctx = &frame->filter;
+    bool running = debt == wl_columnar_eval_stack_join_row_storage(frame);
+    if (running &&
+        (!ctx->busy || ctx->stage != WL_COLUMNAR_FILTER_STAGE_RUNNING ||
+        !ctx->join_initialized || !ctx->join_operation ||
+        ctx->join_operation->op != WL_PLAN_OP_JOIN ||
+        !record->plan || record->cursor >= record->end ||
+        record->cursor >= record->plan->op_count ||
+        ctx->join_operation !=
+        &record->plan->ops[record->cursor])) return EINVAL;
     if (debt->identity != debt || !wl_columnar_relation_row_debt_thread(debt)
         || debt->phase != WL_COLUMNAR_RELATION_ROW_DEBT_IDLE
         || ctx->identity != ctx || ctx->frame != frame
         || ctx->session != frame->session || ctx->session != record->session
         || ctx->session->cleanup_active != frame || !ctx->pin_owned
-        || ctx->busy || (ctx->stage != WL_COLUMNAR_FILTER_STAGE_BATCH
-        && ctx->stage != WL_COLUMNAR_FILTER_STAGE_JOIN_BATCH)
+        || (!running &&
+        (ctx->busy || (ctx->stage != WL_COLUMNAR_FILTER_STAGE_BATCH
+        && ctx->stage != WL_COLUMNAR_FILTER_STAGE_JOIN_BATCH)))
         || ctx->control != record->control
         || ctx->attempt_id != record->attempt_id) return EINVAL;
     col_rel_t *target = ctx->output;
@@ -4639,7 +4671,9 @@ wl_columnar_eval_stack_row_debt_unbind_owned(
         || frame->row_debt != debt || frame->numeric_plan_owner != owner
         || debt->identity != debt || debt->frame != frame
         || debt->numeric_owner != owner || debt->context != &frame->filter
-        || !frame->filter.busy ||
+        || (!frame->filter.busy &&
+        !(debt == wl_columnar_eval_stack_join_row_pending(frame) &&
+        frame->filter.stage == WL_COLUMNAR_FILTER_STAGE_JOIN_BATCH)) ||
         debt->phase != WL_COLUMNAR_RELATION_ROW_DEBT_UNBIND
         || debt->row_ready || debt->refund_ready || debt->downsize_ready
         || debt->image_columns || debt->image_timestamps
@@ -4656,7 +4690,7 @@ wl_columnar_eval_stack_row_debt_unbind_owned(
     debt->batch_nonce = 0;
     debt->capture_ready = false; debt->intent_valid = false;
     debt->phase = WL_COLUMNAR_RELATION_ROW_DEBT_DONE;
-    ctx->busy = false;
+    ctx->busy = ctx->stage == WL_COLUMNAR_FILTER_STAGE_RUNNING;
     return 0;
 }
 
@@ -4697,6 +4731,9 @@ wl_columnar_eval_stack_row_debt_geometry_owned(
         for (unsigned j = i; j < i + 2 && j < sizeof(pairs)/sizeof(pairs[0]);
             ++j) {
             unsigned a = pairs[j][0], b = pairs[j][1];
+            if (a == 0 && b == 3 &&
+                debt == wl_columnar_eval_stack_join_row_storage(frame))
+                continue;
             if (lengths[a] && lengths[b]
                 && !wl_columnar_eval_stack_copy_ranges_disjoint(objects[a],
                 lengths[a], objects[b], lengths[b])) return EINVAL;
