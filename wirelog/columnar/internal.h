@@ -8022,33 +8022,8 @@ typedef struct {
 
 #define WL_COLUMNAR_JOIN_SCRATCH_COUNT 3u
 
-/* Dedicated two-input CONCAT continuation. Original storage never moves;
- * A binary transaction owns candidate/retired entries and the control pin. */
-typedef struct wl_columnar_merge_concat_context {
-    struct wl_columnar_merge_concat_context *identity;
-    wl_columnar_eval_stack_cleanup_frame_t *frame;
-    wl_col_session_t *session;
-    wl_evaluation_control_t *control;
-    uint64_t attempt_id;
-    const void *numeric_owner;
-    unsigned phase;
-    int execution_result, cleanup_result;
-    col_rel_t *private_output; /* Borrow only; erased before binary disposal. */
-    bool committed, busy;
-#if defined(WL_HAVE_C11_THREADS)
-    thrd_t owner_thread;
-#elif defined(_WIN32) || defined(_WIN64)
-    DWORD owner_thread;
-#else
-    pthread_t owner_thread;
-#endif
-    bool thread_valid;
-    bool source_initialized[2], batch_initialized;
-    wl_columnar_relation_scalar_source_t sources[2];
-    wl_columnar_relation_append_batch_t batch;
-    wl_columnar_relation_private_batch_drain_t drain;
-    wl_columnar_join_scratch_t scratch;
-} wl_columnar_merge_concat_context_t;
+typedef struct wl_columnar_merge_concat_context
+    wl_columnar_merge_concat_context_t;
 
 int wl_columnar_eval_stack_concat_context_owned(
     wl_columnar_eval_stack_cleanup_frame_t *,
@@ -8266,8 +8241,59 @@ typedef struct wl_columnar_relation_row_debt {
     wl_columnar_memory_downsize_attempt_t downsize;
 } wl_columnar_relation_row_debt_t;
 
+/* Dedicated two-input CONCAT continuation. Original storage never moves;
+ * A binary transaction owns candidate/retired entries and the control pin. */
+struct wl_columnar_merge_concat_context {
+    struct wl_columnar_merge_concat_context *identity;
+    wl_columnar_eval_stack_cleanup_frame_t *frame;
+    wl_col_session_t *session;
+    wl_evaluation_control_t *control;
+    uint64_t attempt_id;
+    const void *numeric_owner;
+    unsigned phase;
+    int execution_result, cleanup_result;
+    col_rel_t *private_output; /* Borrow only; erased before binary disposal. */
+    bool committed, busy;
+#if defined(WL_HAVE_C11_THREADS)
+    thrd_t owner_thread;
+#elif defined(_WIN32) || defined(_WIN64)
+    DWORD owner_thread;
+#else
+    pthread_t owner_thread;
+#endif
+    bool thread_valid;
+    bool source_initialized[2], batch_initialized;
+    /* Only one numeric child owns this frame at a time. Keep the CONCAT
+     * identity, phase and resource tags outside the overlaid storage so
+     * checking whether a new child may enter never reads inactive data. */
+    union {
+        struct {
+            wl_columnar_relation_scalar_source_t sources[2];
+            wl_columnar_relation_append_batch_t batch;
+            wl_columnar_relation_private_batch_drain_t drain;
+            wl_columnar_join_scratch_t scratch;
+        };
+        wl_columnar_relation_row_debt_t join_row;
+    };
+};
+
+/* The row continuation must fit the already admitted CONCAT payload on
+ * each ABI, including MSVC. */
+typedef char wl_columnar_join_row_fits_concat[
+        sizeof(wl_columnar_relation_row_debt_t) <=
+        2 * sizeof(wl_columnar_relation_scalar_source_t) +
+        sizeof(wl_columnar_relation_append_batch_t) +
+        sizeof(wl_columnar_relation_private_batch_drain_t) +
+        sizeof(wl_columnar_join_scratch_t) ? 1 : -1];
+
 void wl_columnar_relation_row_debt_init(wl_columnar_relation_row_debt_t *);
 int wl_columnar_relation_row_debt_reset(wl_columnar_relation_row_debt_t *);
+wl_columnar_relation_row_debt_t *wl_columnar_eval_stack_join_row_storage(
+    wl_columnar_eval_stack_cleanup_frame_t *);
+wl_columnar_relation_row_debt_t *wl_columnar_eval_stack_join_row_pending(
+    wl_columnar_eval_stack_cleanup_frame_t *);
+int wl_columnar_filter_join_row_append(wl_columnar_eval_stack_cleanup_frame_t *,
+    const void *, const int64_t *);
 int wl_columnar_filter_row_component_append_owned(
     wl_columnar_eval_stack_cleanup_frame_t *, const void *,
     wl_columnar_relation_row_debt_t *, const int64_t *,
@@ -9086,6 +9112,7 @@ typedef enum {
     WL_COLUMNAR_FILTER_SOURCE_END_SCALAR_LEFT,
     WL_COLUMNAR_FILTER_SOURCE_END_SCALAR_RIGHT,
     WL_COLUMNAR_FILTER_SOURCE_END_PROBE_BATCH,
+    WL_COLUMNAR_FILTER_SOURCE_END_JOIN_ROW
 } wl_columnar_filter_source_end_kind_t;
 int wl_columnar_filter_source_end_pending_owned(
     wl_columnar_eval_stack_cleanup_frame_t *, const void *,

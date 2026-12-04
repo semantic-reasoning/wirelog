@@ -3968,13 +3968,15 @@ wl_columnar_filter_source_end_context(
     rc = wl_evaluation_control_charge_attempt(funding, id, 0);
     if (rc) return rc;
     *kind = WL_COLUMNAR_FILTER_SOURCE_END_NONE;
+    bool batch = ctx->stage == WL_COLUMNAR_FILTER_STAGE_JOIN_BATCH;
+    bool row = batch && wl_columnar_eval_stack_join_row_pending(frame);
     bool right = ctx->stage == WL_COLUMNAR_FILTER_STAGE_JOIN_RIGHT_SOURCE;
-    bool probe_batch = r->composed_mode && ctx->batch_initialized &&
-        ctx->stage == WL_COLUMNAR_FILTER_STAGE_JOIN_BATCH &&
+    bool probe_batch = batch && !row && r->composed_mode &&
+        ctx->batch_initialized &&
         ctx->join_operation &&
         (ctx->join_operation->op == WL_PLAN_OP_SEMIJOIN ||
         ctx->join_operation->op == WL_PLAN_OP_ANTIJOIN);
-    if (!probe_batch && !(right ? ctx->join_right_initialized
+    if (!row && !probe_batch && !(right ? ctx->join_right_initialized
         : ctx->stage == WL_COLUMNAR_FILTER_STAGE_SOURCE &&
         ctx->source_initialized))
         return 0;
@@ -4002,6 +4004,12 @@ wl_columnar_filter_source_end_context(
         && op->op != WL_PLAN_OP_JOIN && op->op != WL_PLAN_OP_SEMIJOIN
         && op->op != WL_PLAN_OP_ANTIJOIN && op->op != WL_PLAN_OP_REDUCE
         && op->op != WL_PLAN_OP_CONSOLIDATE) return EINVAL;
+    if (row) {
+        if (!ctx->join_decision_pending || ctx->join_operation != op ||
+            op->op != WL_PLAN_OP_JOIN) return EINVAL;
+        *kind = WL_COLUMNAR_FILTER_SOURCE_END_JOIN_ROW;
+        return 0;
+    }
     if (right) {
         if (!ctx->join_decision_pending || ctx->join_operation != op
             || (op->op != WL_PLAN_OP_JOIN && op->op != WL_PLAN_OP_SEMIJOIN
@@ -4077,6 +4085,15 @@ wl_columnar_filter_source_end_step_owned(
     if (kind == WL_COLUMNAR_FILTER_SOURCE_END_PROBE_BATCH)
         return wl_columnar_filter_batch_end_step_owned_funded(frame, status,
                    owner, funding, id);
+    if (kind == WL_COLUMNAR_FILTER_SOURCE_END_JOIN_ROW) {
+        wl_columnar_relation_row_debt_status_t row_status;
+        rc = wl_columnar_filter_row_debt_step_owned(frame, owner,
+                wl_columnar_eval_stack_join_row_pending(frame), funding, id,
+                &row_status);
+        if (!rc) wl_columnar_filter_attempt_status(ctx, status,
+                WL_COLUMNAR_FILTER_PROGRESS_YIELD);
+        return rc;
+    }
     if (kind == WL_COLUMNAR_FILTER_SOURCE_END_EMPTY_LEFT
         || kind == WL_COLUMNAR_FILTER_SOURCE_END_EMPTY_RIGHT) {
         wl_columnar_relation_empty_source_t *source =
@@ -4263,6 +4280,7 @@ wl_columnar_filter_batch_end_step_owned_funded(
     if (rc) return rc;
     rc = wl_evaluation_control_charge_attempt(funding, id, 0);
     if (rc) return rc;
+    if (wl_columnar_eval_stack_join_row_pending(frame)) return EBUSY;
     if (ctx->stage != WL_COLUMNAR_FILTER_STAGE_BATCH
         && ctx->stage != WL_COLUMNAR_FILTER_STAGE_JOIN_BATCH) return EBUSY;
     if (!ctx->pin_owned || record->session != ctx->session
@@ -4350,11 +4368,16 @@ wl_columnar_filter_row_debt_live(
     if (rc) return rc;
     const wl_columnar_filter_context_t *ctx = *out;
     const wl_columnar_eval_plan_numeric_attempt_t *record = owner;
+    bool running = d == wl_columnar_eval_stack_join_row_pending(frame);
+    bool valid_stage = running
+        ? ((ctx->stage == WL_COLUMNAR_FILTER_STAGE_RUNNING && ctx->busy) ||
+        (ctx->stage == WL_COLUMNAR_FILTER_STAGE_JOIN_BATCH && !ctx->busy))
+        : (ctx->busy && (ctx->stage == WL_COLUMNAR_FILTER_STAGE_BATCH ||
+        ctx->stage == WL_COLUMNAR_FILTER_STAGE_JOIN_BATCH));
     if (ctx->identity != ctx || ctx->frame != frame || !ctx->session
         || ctx->session->cleanup_active != frame
-        || !wl_columnar_filter_attempt_thread(ctx) || !ctx->busy
-        || !ctx->pin_owned || (ctx->stage != WL_COLUMNAR_FILTER_STAGE_BATCH
-        && ctx->stage != WL_COLUMNAR_FILTER_STAGE_JOIN_BATCH)
+        || !wl_columnar_filter_attempt_thread(ctx) || !valid_stage
+        || !ctx->pin_owned
         || record->session != ctx->session || record->control != ctx->control
         || record->attempt_id != ctx->attempt_id) return EINVAL;
     return 0;
@@ -4369,7 +4392,11 @@ wl_columnar_filter_row_debt_tuple_fields(
     if (d->frame != frame || d->numeric_owner != owner || d->context != ctx
         || d->phase <= WL_COLUMNAR_RELATION_ROW_DEBT_IDLE
         || d->phase >= WL_COLUMNAR_RELATION_ROW_DEBT_DONE
-        || d->origin_stage != ctx->stage || d->target != ctx->output
+        || (d->origin_stage != ctx->stage &&
+        !(d == wl_columnar_eval_stack_join_row_pending(frame) &&
+        d->origin_stage == WL_COLUMNAR_FILTER_STAGE_RUNNING &&
+        ctx->stage == WL_COLUMNAR_FILTER_STAGE_JOIN_BATCH)) ||
+        d->target != ctx->output
         || d->target != ctx->private_output || !d->target
         || d->original_control != ctx->control
         || d->original_id != ctx->attempt_id) return EINVAL;
@@ -4498,8 +4525,8 @@ wl_columnar_filter_row_debt_forward_drain(wl_columnar_relation_row_debt_t *d,
     }
 }
 
-int
-wl_columnar_filter_row_component_append_owned(
+static int
+wl_columnar_filter_row_append(
     wl_columnar_eval_stack_cleanup_frame_t *frame, const void *owner,
     wl_columnar_relation_row_debt_t *d, const int64_t *values,
     wl_columnar_relation_row_debt_status_t *status)
@@ -4509,10 +4536,18 @@ wl_columnar_filter_row_component_append_owned(
     int rc = wl_columnar_eval_stack_filter_context_nonstream_owned(frame, &ctx,
             owner);
     if (rc) return rc;
-    rc = wl_columnar_filter_attempt_context_valid(frame, ctx);
-    if (rc) return rc;
+    bool running = d == wl_columnar_eval_stack_join_row_storage(frame);
+    if (running) {
+        if (!ctx->busy || ctx->identity != ctx || ctx->frame != frame ||
+            !wl_columnar_filter_attempt_thread(ctx) ||
+            ctx->stage != WL_COLUMNAR_FILTER_STAGE_RUNNING) return EINVAL;
+    } else {
+        rc = wl_columnar_filter_attempt_context_valid(frame, ctx);
+        if (rc) return rc;
+    }
     const wl_columnar_eval_plan_numeric_attempt_t *record = owner;
-    if (!ctx->pin_owned || (ctx->stage != WL_COLUMNAR_FILTER_STAGE_BATCH
+    if (!ctx->pin_owned ||
+        (!running && ctx->stage != WL_COLUMNAR_FILTER_STAGE_BATCH
         && ctx->stage != WL_COLUMNAR_FILTER_STAGE_JOIN_BATCH)
         || ctx->session != record->session || ctx->control != record->control
         || ctx->attempt_id != record->attempt_id || !ctx->batch_initialized
@@ -4562,6 +4597,30 @@ wl_columnar_filter_row_component_append_owned(
         WL_COLUMNAR_FILTER_ROW_DEBT_TEST_FORWARD);
     (void)wl_columnar_relation_row_debt_append_private(d, values);
     return wl_columnar_filter_row_debt_forward_drain(d, status);
+}
+
+int
+wl_columnar_filter_row_component_append_owned(
+    wl_columnar_eval_stack_cleanup_frame_t *frame, const void *owner,
+    wl_columnar_relation_row_debt_t *d, const int64_t *values,
+    wl_columnar_relation_row_debt_status_t *status)
+{
+    if (d == wl_columnar_eval_stack_join_row_storage(frame)) return EINVAL;
+    return wl_columnar_filter_row_append(frame, owner, d, values, status);
+}
+
+int
+wl_columnar_filter_join_row_append(
+    wl_columnar_eval_stack_cleanup_frame_t *frame,
+    const void *owner, const int64_t *values)
+{
+    wl_columnar_relation_row_debt_t *d =
+        wl_columnar_eval_stack_join_row_storage(frame);
+    if (!d || wl_columnar_eval_stack_join_row_pending(frame)) return EBUSY;
+    wl_columnar_relation_row_debt_init(d);
+    wl_columnar_relation_row_debt_status_t status;
+    int rc = wl_columnar_filter_row_append(frame, owner, d, values, &status);
+    return rc ? rc : status.execution_result;
 }
 
 int
@@ -4792,6 +4851,9 @@ wl_columnar_filter_op_attempt_step_owned(
         ctx->stage = WL_COLUMNAR_FILTER_STAGE_BATCH;
         break;
     case WL_COLUMNAR_FILTER_STAGE_JOIN_BATCH:
+        if (wl_columnar_eval_stack_join_row_pending(frame)) {
+            rc = EBUSY; goto protocol_error;
+        }
         if (ctx->batch_initialized) {
             if (!ctx->drain_initialized
                 || ctx->batch_drain.identity != &ctx->batch_drain) {
