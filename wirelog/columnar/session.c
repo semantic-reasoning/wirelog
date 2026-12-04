@@ -12420,9 +12420,23 @@ wl_columnar_session_k3_capture_ended(wl_col_session_t *sess,
                WL_SESSION_K3_FAILURE_CAPTURE_ENDED);
 }
 
-/* Only a failed, selected ordinary constructor can enter. The independent
- * metadata owner prices the saved head and each group of four receipt slots.
- * The Native gateway still authenticates the actual frame or ACK separately. */
+/* Only the matching uncommitted recursive issuer owns this cleanup. */
+static bool
+wl_columnar_session_recursive_parent_stopped(
+    const wl_columnar_controlled_step_t *step)
+{
+    const col_controlled_recursive_step_t *r = step->recursive;
+    return step->ordinary_parent_stop && step->operation_active &&
+           step->finance_failure_attempt == step->operation_id &&
+           step->operation_id && step->recursive_route &&
+           !step->general_observed &&
+           !step->transaction && r && r->identity == (uintptr_t)r &&
+           r->operation_id == step->operation_id && !r->committed &&
+           r->primary_result == step->ordinary_parent_stop;
+}
+
+/* The independent metadata owner authenticates the saved head and each
+ * four-slot receipt group. The Native gateway proves its frame again. */
 static int
 wl_columnar_session_ordinary_birth_failure(wl_col_session_t *sess,
     wl_columnar_controlled_step_t *step,
@@ -12436,7 +12450,9 @@ wl_columnar_session_ordinary_birth_failure(wl_col_session_t *sess,
     bool ack = action == WL_COLUMNAR_EVAL_SERIAL_FRAMED_RECEIPT_ACK ||
         action == WL_COLUMNAR_EVAL_SERIAL_FRAMED_RECEIPT_RETRY;
     unsigned check = ack ? WL_SESSION_JOIN_FAILURE_RECEIPT :
-        sess->cleanup_active ? WL_SESSION_JOIN_FAILURE_FRAME :
+        sess->cleanup_active ?
+        (parent_stop ? WL_SESSION_JOIN_FAILURE_PARENT_FRAME :
+        WL_SESSION_JOIN_FAILURE_FRAME) :
         WL_SESSION_JOIN_FAILURE_NEW;
     if (check == WL_SESSION_JOIN_FAILURE_NEW &&
         action != WL_COLUMNAR_EVAL_SERIAL_FRAMED_ADVANCE) return EAGAIN;
@@ -12489,6 +12505,12 @@ wl_columnar_session_ordinary_birth_failure(wl_col_session_t *sess,
                 WL_COLUMNAR_SESSION_K3_FAILURE_BIRTH_REJECTED;
         if (parent_stop && !step->general_observed)
             step->finance_failure_attempt = step->operation_id;
+        if (parent_stop && step->recursive_route) {
+            col_controlled_recursive_step_t *r = step->recursive;
+            if (!r || r->committed) return EBUSY;
+            r->primary_result = cause;
+            r->phase = COL_CONTROLLED_RECURSIVE_ABORT;
+        }
         if (check == WL_SESSION_JOIN_FAILURE_NEW) {
             step->reply.kind = WL_COLUMNAR_EVAL_SERIAL_FRAMED_REPLY_REJECTED;
             if (parent_stop && step->general_observed) {
@@ -12500,15 +12522,6 @@ wl_columnar_session_ordinary_birth_failure(wl_col_session_t *sess,
                 return EAGAIN;
             }
             return cause;
-        }
-        if (parent_stop && sess->cleanup_active) {
-            wl_columnar_eval_cleanup_receipt_key_t *key =
-                !step->general_observed ?
-                &step->terminal_receipt_key : step->snapshot_owned ?
-                &step->transaction->receipt_key : NULL;
-            if (key && !key->receipt_id &&
-                !wl_columnar_session_financial_frame_key(sess, step,
-                key)) return EINVAL;
         }
         if (parent_stop && current != step->operation_id &&
             step->general_observed)
@@ -12839,7 +12852,7 @@ wl_columnar_session_join_cleanup_prove(
 {
     if (ctx && ctx->session && ctx->session->controlled_step &&
         ctx->session->controlled_step->ordinary_parent_stop &&
-        !ctx->capture_only && !ctx->private_bindings && cause) {
+        cause) {
         wl_col_session_t *sess = ctx->session;
         wl_columnar_controlled_step_t *step = sess->controlled_step;
         if (funding == ctx->control || !funding || !id ||
@@ -12848,20 +12861,29 @@ wl_columnar_session_join_cleanup_prove(
         int rc = wl_columnar_session_join_cleanup_proof_charge(funding, id,
                 source, 96);
         if (rc) return rc;
-        if (step->operation_active && step->relation_active &&
-            step->operation_id &&
+        bool recursive = wl_columnar_session_recursive_parent_stopped(step);
+        const col_controlled_recursive_step_t *r =
+            recursive ? step->recursive : NULL;
+        const wl_columnar_eval_cleanup_receipt_key_t *saved = recursive ?
+            &r->receipt_key : &step->terminal_receipt_key;
+        bool owner = recursive ? r->plan == sess->plan &&
+            r->relation == ctx->plan &&
+            r->body_active && ctx->private_bindings == &r->body_bindings &&
+            ctx->capture_only && ctx->capture_out == &r->body_result :
+            !ctx->capture_only && !ctx->private_bindings &&
+            step->relation_active &&
+            !step->recursive_route && step->finance_relation == ctx->plan &&
+            wl_evaluation_control_active_attempt_id(ctx->control) !=
+            ctx->attempt_id;
+        if (owner && step->operation_active && step->operation_id &&
             step->finance_failure_attempt == step->operation_id &&
-            !step->general_observed && !step->recursive_route &&
-            !step->transaction &&
-            step->finance_relation == ctx->plan &&
-            ctx->attempt_id == step->operation_id &&
+            !step->general_observed &&
+            !step->transaction && ctx->attempt_id == step->operation_id &&
             ctx->operation_identity == step->operation_identity &&
             ctx->control == sess->base.evaluation_control &&
             ctx->frame == sess->cleanup_active &&
-            wl_evaluation_control_active_attempt_id(ctx->control) !=
-            ctx->attempt_id &&
-            wl_columnar_session_join_cleanup_key_equal(
-                &step->terminal_receipt_key, &ctx->cleanup_receipt_key)) {
+            wl_columnar_session_join_cleanup_key_equal(saved,
+            &ctx->cleanup_receipt_key)){
             rc = wl_columnar_session_join_cleanup_proof_charge(funding, id,
                     source, 80);
             if (rc) return rc;
@@ -14289,7 +14311,9 @@ col_controlled_step_host_action_financed(wl_col_session_t *sess,
             ? recursive->receipt_key
             : (step->ordinary_parent_stop && !step->general_observed &&
         action == WL_COLUMNAR_EVAL_SERIAL_FRAMED_NATIVE_CLEANUP)
-            ? step->terminal_receipt_key : step->terminal_receipt_ack
+            ? (step->recursive_route &&
+        recursive ? recursive->receipt_key : step->terminal_receipt_key) :
+        step->terminal_receipt_ack
         && (action == WL_COLUMNAR_EVAL_SERIAL_FRAMED_RECEIPT_ACK
         || action == WL_COLUMNAR_EVAL_SERIAL_FRAMED_RECEIPT_RETRY)
             ? step->terminal_receipt_key
@@ -14816,10 +14840,30 @@ static bool
 wl_columnar_session_k3_live_failure(const wl_col_session_t *sess,
     const wl_columnar_controlled_step_t *step)
 {
+    if (step && wl_columnar_session_recursive_parent_stopped(step) &&
+        !step->recursive->body_active && !step->recursive->receipt_pending &&
+        !sess->cleanup_active && !sess->cleanup_pending &&
+        !step->previous_valid &&
+        !step->previous_funding) {
+        col_controlled_recursive_step_t *r = step->recursive;
+        const wl_columnar_session_main_action_t *j = &step->main_action;
+        if (j->identity == j && j->step == step && j->session == sess &&
+            j->original == sess->base.evaluation_control &&
+            j->operation_id == step->operation_id &&
+            j->operation_identity == step->operation_identity &&
+            wl_columnar_session_main_actor(j) &&
+            ((j->target == r &&
+            (j->recipient == WL_COLUMNAR_SESSION_MAIN_EDGE ||
+            j->recipient == WL_COLUMNAR_SESSION_MAIN_MANAGED ||
+            j->recipient == WL_COLUMNAR_SESSION_MAIN_BUILD ||
+            j->recipient == WL_COLUMNAR_SESSION_MAIN_MERGE ||
+            j->recipient == WL_COLUMNAR_SESSION_MAIN_MERGE_ACK)) ||
+            (j->recipient == WL_COLUMNAR_SESSION_MAIN_SCALAR &&
+            j->target == &r->scalar_progress))) return true;
+    }
     if (step && step->operation_id &&
         step->finance_failure_attempt == step->operation_id &&
-        step->operation_active && !step->transaction &&
-        !step->recursive_route &&
+        step->operation_active && !step->transaction && !step->recursive &&
         !step->general_observed && !step->snapshot_owned &&
         !step->relation_active &&
         !sess->cleanup_active && !sess->cleanup_pending &&
@@ -18760,7 +18804,10 @@ col_controlled_recursive_abort_body(wl_col_session_t *sess,
     }
     if (!recursive->body_active) return 0;
     int protocol = col_controlled_step_host_action(sess, step,
-            recursive->relation, false, WL_COLUMNAR_EVAL_SERIAL_FRAMED_ABORT);
+            recursive->relation, false,
+            wl_columnar_session_recursive_parent_stopped(step) ?
+            WL_COLUMNAR_EVAL_SERIAL_FRAMED_NATIVE_CLEANUP :
+            WL_COLUMNAR_EVAL_SERIAL_FRAMED_ABORT);
     if (protocol == EAGAIN) return EAGAIN;
     if (step->reply.kind ==
         WL_COLUMNAR_EVAL_SERIAL_FRAMED_REPLY_TERMINAL_CLEANUP_PENDING) {
@@ -18794,6 +18841,7 @@ col_controlled_recursive_abort_body(wl_col_session_t *sess,
     if (step->reply.kind == WL_COLUMNAR_EVAL_SERIAL_FRAMED_REPLY_MORE
         || step->reply.kind ==
         WL_COLUMNAR_EVAL_SERIAL_FRAMED_REPLY_BOOTSTRAP_RECEIPT) {
+        if (wl_columnar_session_recursive_parent_stopped(step)) return EAGAIN;
         int status_rc = col_controlled_step_host_action(sess, step,
                 recursive->relation, false,
                 WL_COLUMNAR_EVAL_SERIAL_FRAMED_STATUS);
@@ -31850,9 +31898,31 @@ wl_columnar_session_ordinary_failure_proof(wl_col_session_t *sess,
         return EBUSY;
     if (!wl_columnar_session_ordinary_join_finance_selected(sess, step, plan,
         step->general_observed)) return EBUSY;
-    if (check == WL_SESSION_JOIN_FAILURE_FRAME)
-        return wl_columnar_eval_stack_join_financial_owner(sess, plan, bindings,
-                   step->operation_id, step->operation_identity) ? 0 : EBUSY;
+    if (check == WL_SESSION_JOIN_FAILURE_FRAME ||
+        check == WL_SESSION_JOIN_FAILURE_PARENT_FRAME) {
+        wl_columnar_eval_cleanup_receipt_key_t key;
+        bool parent = check == WL_SESSION_JOIN_FAILURE_PARENT_FRAME;
+        if (!wl_columnar_eval_stack_join_financial_owner(sess, plan, bindings,
+            step->operation_id, step->operation_identity, parent ? &key : NULL))
+            return EBUSY;
+        if (!parent) return 0;
+        /* The paid frame proof is still open. Copy only the actual key;
+         * a later Native cleanup authenticates the whole physical owner. */
+        if (!key.receipt_id || !key.plan_epoch ||
+            key.session_generation !=
+            sess->cleanup_receipt_session_generation ||
+            key.operation_attempt_id != step->operation_id ||
+            key.operation_id != step->operation_identity) return EINVAL;
+        wl_columnar_eval_cleanup_receipt_key_t *saved = step->general_observed ?
+            &tx->receipt_key : step->recursive_route ?
+            &step->recursive->receipt_key :
+            &step->terminal_receipt_key;
+        if (saved->receipt_id &&
+            !wl_columnar_session_join_cleanup_key_equal(saved,
+            &key)) return EINVAL;
+        *saved = key;
+        return 0;
+    }
     const col_controlled_recursive_step_t *r =
         step->recursive_route ? step->recursive : NULL;
     bool receipt = r ? r->receipt_pending :
@@ -36420,6 +36490,8 @@ col_controlled_step_drive(wl_col_session_t *sess,
                 step);
         return proof ? proof : wl_columnar_session_observed_drive(sess, step);
     }
+    if (wl_columnar_session_recursive_parent_stopped(step))
+        return col_controlled_step_recursive_drive(sess, step, teardown);
     if (step->recursive &&
         (wl_columnar_session_recursive_scalar_pending(step, step->recursive)
         || (step->recursive->scalar_original_ended
