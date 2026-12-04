@@ -1286,6 +1286,23 @@ fusion_implicit_lanes(bool invalid)
     wirelog_program_free(program);
 }
 
+extern void (*wl_columnar_session_test_body_financier_resumed)(
+    wl_col_session_t *,
+    const wl_session_source_finance_t *, unsigned, uint64_t);
+static unsigned scalar_body_resumes;
+static void check_scalar_body_limit(wl_col_session_t *session,
+    const wl_session_source_finance_t *source, unsigned action,
+    uint64_t generation)
+{
+    (void)action;
+    CHECK(session && generation && source->active && source->control);
+    if (source->id == 1) return;
+    wl_evaluation_control_report_t previous;
+    CHECK(!wl_evaluation_control_report(source->control, &previous));
+    CHECK(previous.attempt_id && previous.limit == source->limit);
+    if (previous.limit == 2048) ++scalar_body_resumes;
+}
+
 int main(int argc, char **argv)
 {
     if (argc == 2 && (!strcmp(argv[1],
@@ -1311,10 +1328,13 @@ int main(int argc, char **argv)
         return 0;
     }
     if (argc == 2 && !strcmp(argv[1], "named-fusion")) {
+        wl_columnar_session_test_body_financier_resumed =
+            check_scalar_body_limit;
         for (unsigned mode = 0; mode < 3; mode++)
             for (unsigned history = 0; history < 3; history++)
                 for (unsigned failure = 0; failure < 2; failure++)
                     named_head(1, 2, 0, 2, mode, history, failure != 0, true);
+        CHECK(scalar_body_resumes);
         return 0;
     }
     if (argc == 2 && !strcmp(argv[1], "named-heads")) {

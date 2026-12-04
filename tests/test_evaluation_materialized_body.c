@@ -51,6 +51,37 @@ static unsigned interrupt_kind;
 static uint64_t successor_id;
 static wl_evaluation_control_report_t frozen_report;
 static wl_session_t *controlled_session;
+extern void (*wl_columnar_eval_serial_test_body_native)(
+    const wl_columnar_eval_serial_framed_host_request_t *,
+    const wl_session_source_finance_t *);
+static unsigned configured_native_checks, configured_native_cut;
+static bool configured_stop_hit;
+
+static void
+observe_configured_native(
+    const wl_columnar_eval_serial_framed_host_request_t *request,
+    const wl_session_source_finance_t *source)
+{
+    if (!controlled_session ||
+        request->operation != controlled_session->evaluation_control ||
+        !request->capture_only || !request->private_bindings) return;
+    CHECK(source && source->ordinary_join && source->observed_host &&
+        source->active &&
+        source->control != request->operation &&
+        source->control != request->funding &&
+        wl_evaluation_control_active_attempt_id(source->control) == source->id);
+    ++configured_native_checks;
+    if (configured_native_cut && !configured_stop_hit &&
+        request->action == WL_COLUMNAR_EVAL_SERIAL_FRAMED_STATUS) {
+        configured_stop_hit = true;
+        if (configured_native_cut ==
+            1) wl_evaluation_control_request_cancel(source->control);
+        else CHECK(wl_evaluation_control_charge_attempt(source->control,
+                source->id,
+                UINT64_MAX) == WL_EVALUATION_CONTROL_WORK_LIMIT);
+    }
+}
+
 extern void (*wl_columnar_session_test_plain_body_finance)(
     const wl_col_session_t *,
     const wl_session_source_finance_t *, uint64_t);
@@ -711,6 +742,11 @@ int
 main(int argc, char **argv)
 {
     CHECK(argc == 2 || argc == 4);
+    configured_native_cut = !strcmp(argv[1], "batch-source-cancel") ? 1 :
+        !strcmp(argv[1], "batch-source-work") ? 2 : 0;
+    if (configured_native_cut) argv[1] = "batch";
+    if (configured_native_cut || (argc == 4 && !strcmp(argv[1], "strict")))
+        wl_columnar_eval_serial_test_body_native = observe_configured_native;
     if (strstr(argv[1], "batch-finance-exhaust-bank-") == argv[1]) {
         const char *suffix = argv[1] + strlen("batch-finance-exhaust-bank-");
         sticky_cut = strstr(suffix, "settle") ? WL_SESSION_K3_FAILURE_SETTLE :
@@ -1290,6 +1326,11 @@ main(int argc, char **argv)
     if (birth_fault >= 5) {
         puts("K3 permanent identity exhaustion and teardown passed");
         return 0;
+    }
+    if (wl_columnar_eval_serial_test_body_native) {
+        CHECK(configured_native_checks &&
+            (!configured_native_cut || configured_stop_hit));
+        wl_columnar_eval_serial_test_body_native = NULL;
     }
     puts(expected ? "materialized preserved body: exact policy refusal passed"
         : inline_position ?

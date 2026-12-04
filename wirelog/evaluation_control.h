@@ -1316,6 +1316,10 @@ wl_evaluation_control_private_financier_rebegin_from_unpaid(
 int wl_evaluation_control_private_financier_parked_owned(
     wl_evaluation_control_t *, const void *owner,
     uint64_t allocation_identity, uint64_t completed_id);
+/* Read the capacity the following exclusively owned BEGIN will use. */
+int wl_evaluation_control_private_financier_parked_limit(
+    wl_evaluation_control_t *, const void *owner,
+    uint64_t allocation_identity, uint64_t completed_id, uint64_t *next_limit);
 
 /* Additive financial-only transitions. Host serializes lifecycle and proves
  * all workers/borrowers have drained; none supplies Native/SOURCE authority.
