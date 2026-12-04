@@ -2257,7 +2257,7 @@ static void start_finance_exhaustion(const wl_col_session_t *sess,
                 if (sess->cleanup_receipts[i].state ==
                     WL_COLUMNAR_EVAL_CLEANUP_RECEIPT_FREED &&
                     sess->cleanup_receipts[i].key.operation_attempt_id ==
-                    saved_original) {
+                    saved_original){
                     outgoing_key = sess->cleanup_receipts[i].key;
                     ++found;
                 }
@@ -2489,8 +2489,162 @@ static void parent_observed(const wl_session_t *session, bool step,
     CHECK(session && step == parent_is_step && cut < 9);
     ++parent_sites[cut];
 }
+extern void (*wl_columnar_session_test_join_direct_index)(
+    const wl_col_session_t *,
+    const wl_plan_relation_t *, uint32_t, bool, unsigned);
+extern int wl_session_test_join_index_cancel(wl_session_t *);
+static const char *index_stop_site;
+static unsigned index_stops, index_receipts;
+static const char *first_published, *interrupted_head;
+static const char *const index_heads[] = {"a", "b", "c"};
+static unsigned index_expected[3];
+static void stop_direct_index(const wl_col_session_t *sess,
+    const wl_plan_relation_t *plan,
+    uint32_t cursor, bool joined, unsigned phase)
+{
+    bool before_begin = !strcmp(index_stop_site, "begin");
+    unsigned wanted = before_begin ? 0 : !strcmp(index_stop_site,
+            "entry") ? 1 : 2;
+    if (index_stops || phase != wanted) return;
+    if (strstr(index_stop_site, "join") && !joined) return;
+    if (strstr(index_stop_site,
+        "op") && (joined || !cursor || cursor >= plan->op_count)) return;
+    if (strstr(index_stop_site,
+        "extent") && (joined || cursor != plan->op_count)) return;
+    for (unsigned i = 0; i < 3; ++i) {
+        col_rel_t *published = session_find_rel((wl_col_session_t *)sess,
+                index_heads[i]);
+        index_expected[i] = published ? published->nrows : 0;
+        if (strcmp(plan->name,
+            index_heads[i]) && published &&
+            published->nrows) first_published = index_heads[i];
+    }
+    if (!first_published) return;
+    col_rel_t *head = session_find_rel((wl_col_session_t *)sess, plan->name);
+    CHECK(!head || !head->nrows);
+    CHECK(!sess->cleanup_active && !sess->cleanup_pending);
+    interrupted_head = plan->name;
+    saved_original =
+        wl_evaluation_control_active_attempt_id(sess->base.evaluation_control);
+    CHECK(saved_original);
+    stop_or_rebegin_original(&sess->base);
+    if (before_begin) CHECK(!wl_session_test_join_index_cancel(
+                (wl_session_t *)&sess->base));
+    else wl_evaluation_control_test_join_parent_cancel = true;
+    ++index_stops;
+}
+static void index_proof(unsigned check, uint64_t identity,
+    const wl_evaluation_control_report_t *report)
+{
+    if (check != WL_SESSION_JOIN_FAILURE_DIRECT_INDEX) return;
+    CHECK(index_stops == 1 && identity && report->attempt_id &&
+        report->consumed == 224 &&
+        report->limit == 256 && !report->result);
+    ++index_receipts;
+}
+static void check_index_image(wl_col_session_t *sess, const char *name,
+    unsigned n)
+{
+    col_rel_t *out = session_find_rel(sess, name);
+    CHECK(n ? out && out->nrows == n : !out || !out->nrows);
+    bool seen[5] = {0};
+    for (uint32_t i = 0; i < n; ++i) {
+        int64_t y = col_rel_get(out, i, 1);
+        CHECK(col_rel_get(out, i, 0) == 1 && (y == 3 || y == 4) && !seen[y]);
+        seen[y] = true;
+    }
+    CHECK(seen[4] == (n > 0) && seen[3] == (n == 2));
+}
+static void ordinary_index_failure(const char *site)
+{
+    index_stop_site = site;
+    parent_prior_work = strstr(site, "work") != NULL;
+    parent_roll = strstr(site, "roll") != NULL;
+    wirelog_error_t error;
+    wirelog_program_t *program = wirelog_parse_string(
+        ".decl left(x:int64,z:int64)\n.decl right(x:int64,y:int64)\n"
+        ".decl a(x:int64,y:int64)\n.decl b(x:int64,y:int64)\n.decl c(x:int64,y:int64)\n"
+        "a(x,y):-left(x,z),right(x,y).\nb(x,y):-left(x,z),right(x,y).\nc(x,y):-right(x,y).\n",
+        &error);
+    wl_plan_t *plan = NULL;
+    CHECK(program && !wl_plan_from_program(program, &plan));
+    wl_session_options_t options; wl_session_options_init(&options);
+    wl_columnar_memory_resolution_t resolution = {.budget_bytes = 1u << 26,
+                                                  .usable_bytes = 1u << 26,
+                                                  .mode =
+                                                      WL_COLUMNAR_MEMORY_MODE_ENFORCING};
+    options.memory_governor =
+        wl_columnar_memory_governor_ref_create(&resolution);
+    CHECK(options.memory_governor &&
+        !wl_evaluation_control_create(UINT64_C(1000000000),
+        &options.evaluation_control));
+    profile_t profile = {0};
+    CHECK(!wl_session_create_with_options(wl_backend_columnar(), plan, 1,
+        &options, &profile.session));
+    wl_col_session_t *sess = COL_SESSION(profile.session);
+    CHECK(!wl_session_insert(profile.session, "left", (int64_t[]){1, 2}, 1, 2));
+    CHECK(!wl_session_insert(profile.session, "right", (int64_t[]){1, 3, 1, 4},
+        2, 2));
+    wl_columnar_session_test_join_direct_index = stop_direct_index;
+    wl_session_test_k3_failure_receipt = index_proof;
+    fixture_t fixture = {.route = 1};
+    int expected =
+        parent_prior_work ? WL_EVALUATION_CONTROL_WORK_LIMIT :
+        WL_EVALUATION_CONTROL_CANCELLED;
+    int rc;
+    unsigned calls = 0;
+    do {
+        rc = wl_session_step(profile.session);
+        CHECK(++calls < 50000);
+    } while (rc == EAGAIN);
+    CHECK(rc == expected && index_stops == 1 && index_receipts == 1);
+    wl_columnar_session_test_join_direct_index = NULL;
+    wl_session_test_k3_failure_receipt = NULL;
+    for (unsigned i = 0; i < 3; ++i) {
+        CHECK(index_expected[i] == 0 || index_expected[i] == 2);
+        check_index_image(sess, index_heads[i], index_expected[i]);
+    }
+    check_index_image(sess, first_published, 2);
+    check_index_image(sess, interrupted_head, 0);
+    wl_evaluation_control_report_t report;
+    CHECK(!wl_evaluation_control_report(options.evaluation_control, &report) &&
+        report.attempt_id == saved_original &&
+        report.result == (parent_roll ? 7 : expected) &&
+        !report.cleanup_status);
+    if (parent_roll) {
+        uint64_t used = 1;
+        CHECK(!wl_evaluation_control_test_active_consumed(
+                options.evaluation_control, successor, &used) && !used);
+        CHECK(!wl_evaluation_control_finish(options.evaluation_control,
+            profile.session->operation_admission, 0, 0));
+    }
+    CHECK(!sess->cleanup_active && !sess->cleanup_pending);
+    for (unsigned i = 0; i < WL_COLUMNAR_EVAL_STACK_CLEANUP_MAX_FRAMES; ++i)
+        CHECK(sess->cleanup_receipts[i].state ==
+            WL_COLUMNAR_EVAL_CLEANUP_RECEIPT_FREE);
+    writers(&profile);
+    CHECK(!wl_evaluation_control_reset(options.evaluation_control));
+    for (unsigned pass = 0; pass < 4; ++pass) {
+        if (pass == 2) CHECK(!wl_session_remove(profile.session, "right",
+                (int64_t[]){1, 3}, 1, 2));
+        CHECK(!finish(&fixture, &profile));
+        check_index_image(sess, "a", pass < 2 ? 2 : 1);
+        check_index_image(sess, "b", pass < 2 ? 2 : 1);
+        check_index_image(sess, "c", pass < 2 ? 2 : 1);
+    }
+    writers(&profile);
+    CHECK(!wl_session_try_destroy(&profile.session));
+    wl_evaluation_control_release(options.evaluation_control);
+    wl_plan_free(plan); wirelog_program_free(program);
+    CHECK(!wl_columnar_memory_reserved(wl_columnar_memory_governor_ref_get(
+            options.memory_governor)));
+    wl_columnar_memory_governor_ref_release(options.memory_governor);
+}
 int main(int argc, char **argv) {
     CHECK(argc == 3 || argc == 4);
+    if (argc == 3 && !strcmp(argv[1], "ordinary-index")) {
+        ordinary_index_failure(argv[2]); return 0;
+    }
     if (argc == 4 && !strcmp(argv[1], "ordinary-exhaust")) {
         ordinary_exhaustion(argv[2], argv[3]); return 0;
     }
