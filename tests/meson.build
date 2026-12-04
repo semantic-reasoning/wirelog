@@ -2831,6 +2831,12 @@ test('perf_nightly_docker_contract', py3,
      args: [meson.project_source_root() / 'scripts/ci/test-perf-nightly-docker-contract.py'],
      suite: 'abi', timeout: 180)
 
+# ubuntu-latest is served by a pool without a `python` command; jobs call
+# python3 unless a step provides `python` first.
+test('workflow_python_command', py3,
+     args: [meson.project_source_root() / 'scripts/ci/test-workflow-python-command.py'],
+     suite: 'abi')
+
 test('release_perf_rss_contract', py3,
      args: [meson.project_source_root() / 'scripts/ci/test-release-perf-rss-contract.py'],
      suite: 'abi', timeout: 60)
