@@ -39312,6 +39312,35 @@ col_session_controlled_step_state(const wl_session_t *session)
         return WL_CONTROLLED_STEP_NATIVE_ERROR_CLEANUP_PENDING;
     wl_session_source_classifier_progress(session,
         WL_SESSION_SOURCE_STATUS_AFTER_NATIVE_ERROR, false);
+    /* A refused direct JOIN keeps the frame/receipt captured by its paid
+     * proof even when the saved Original has ended with no successor. */
+    if (step && step->ordinary_parent_stop && step->relation_active &&
+        !step->general_observed && !step->snapshot_owned &&
+        step->operation_active && step->operation_id &&
+        step->finance_failure_attempt == step->operation_id &&
+        step->terminal_receipt_key.receipt_id &&
+        step->terminal_receipt_key.session_generation ==
+        sess->cleanup_receipt_session_generation &&
+        step->terminal_receipt_key.operation_attempt_id == step->operation_id &&
+        step->terminal_receipt_key.operation_id == step->operation_identity &&
+        (sess->cleanup_active || sess->cleanup_pending ||
+        step->terminal_receipt_ack) &&
+        !wl_evaluation_control_active_attempt_id(session->evaluation_control))
+        return WL_CONTROLLED_STEP_NATIVE_ERROR_CLEANUP_PENDING;
+    /* The authenticated recursive issuer is still aborting its unpublished
+     * root, even if the saved Original ended before another began. */
+    if (step && step->ordinary_parent_stop &&
+        wl_columnar_session_recursive_parent_stopped(step) &&
+        (step->recursive->phase == COL_CONTROLLED_RECURSIVE_ABORT ||
+        (step->recursive->receipt_pending &&
+        step->recursive->receipt_key.session_generation ==
+        sess->cleanup_receipt_session_generation &&
+        step->recursive->receipt_key.operation_attempt_id ==
+        step->operation_id &&
+        step->recursive->receipt_key.operation_id ==
+        step->operation_identity)) &&
+        !wl_evaluation_control_active_attempt_id(session->evaluation_control))
+        return WL_CONTROLLED_STEP_NATIVE_ERROR_CLEANUP_PENDING;
     if (sess->cleanup_active || sess->cleanup_pending)
         return WL_CONTROLLED_STEP_PENDING;
     if (!step) return WL_CONTROLLED_STEP_IDLE;

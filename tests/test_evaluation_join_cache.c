@@ -2023,7 +2023,7 @@ extern void (*wl_session_test_k3_failure_receipt)(unsigned, uint64_t,
 extern bool wl_evaluation_control_test_join_parent_cancel;
 extern bool wl_session_test_join_birth_cancel;
 static bool parent_case, parent_birth, parent_prior_work;
-static bool parent_roll;
+static bool parent_roll, parent_ended;
 static uint64_t successor;
 static bool financial_native, actual_observed;
 static unsigned exhaustion_phase, exhaustion_hits, recovery_calls, paid_checks,
@@ -2091,9 +2091,11 @@ static void start_finance_exhaustion(const wl_col_session_t *sess,
                     sess->base.evaluation_control,
                     saved_original,
                     UINT64_MAX) == WL_EVALUATION_CONTROL_WORK_LIMIT);
-        if (parent_roll) {
+        if (parent_roll || parent_ended) {
             CHECK(wl_evaluation_control_finish(sess->base.evaluation_control,
                 sess->base.operation_admission, 7, 0) == 7);
+        }
+        if (parent_roll) {
             CHECK(!wl_evaluation_control_begin(sess->base.evaluation_control,
                 sess->base.operation_admission));
             successor =
@@ -2150,6 +2152,8 @@ static void ordinary_exhaustion(const char *route, const char *phase)
     if (parent_prior_work) phase += 5;
     parent_roll = !strncmp(phase, "roll-", 5);
     if (parent_roll) phase += 5;
+    parent_ended = !strncmp(phase, "ended-", 6);
+    if (parent_ended) phase += 6;
     financial_native = !strncmp(phase, "native-", 7);
     if (financial_native) phase += 7;
     CHECK(!strcmp(phase, "first") || !strcmp(phase, "status") || !strcmp(phase,
@@ -2211,8 +2215,11 @@ static void ordinary_exhaustion(const char *route, const char *phase)
             !wl_evaluation_control_report(options.evaluation_control,
             &original));
         CHECK(original.attempt_id == saved_original &&
-            original.result == (parent_roll ? 7 : rc) &&
+            original.result == ((parent_roll || parent_ended) ? 7 : rc) &&
             !original.cleanup_status);
+        if (parent_ended)
+            CHECK(!wl_evaluation_control_active_attempt_id(
+                    options.evaluation_control));
         if (parent_roll) {
             uint64_t consumed = 1;
             CHECK(!wl_evaluation_control_test_active_consumed(
