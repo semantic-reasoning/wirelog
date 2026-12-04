@@ -221,6 +221,21 @@ wl_evaluation_control_lexical_finance_seal_paid(wl_evaluation_control_t *,
     const void *owner, size_t owner_bytes, uint64_t id, uint64_t limit,
     uint64_t charged);
 
+/* Admit the issuer's exact healthy, zero-consumed pair. On a genuine stop
+ * or extra reference seal the real unadmitted generation and drop the pair. */
+wl_evaluation_control_lexical_finance_result_t
+wl_evaluation_control_lexical_finance_predispatch_owned(
+    wl_evaluation_control_t *,
+    const void *owner, size_t owner_bytes, uint64_t id, uint64_t limit);
+
+/* A pre-gateway payment failed on this exact private generation. Seal its
+ * real accepted extent and pre-existing stop while any extra ref survives. */
+wl_evaluation_control_lexical_finance_result_t
+wl_evaluation_control_lexical_finance_predispatch_refused(
+    wl_evaluation_control_t *,
+    const void *owner, size_t owner_bytes, uint64_t id, uint64_t limit,
+    uint64_t charged, int stop);
+
 wl_evaluation_control_lexical_finance_result_t
 wl_evaluation_control_lexical_finance_retire_status(
     wl_evaluation_control_t *control, const void *owner, size_t owner_bytes,
@@ -413,6 +428,20 @@ int wl_evaluation_control_source_operation_observe_owned(
  * context/metadata operations cannot consume this distinct active family. */
 int wl_evaluation_control_source_observation_open(
     wl_evaluation_control_source_bank_t *,
+    wl_evaluation_control_source_context_t *);
+/* The generic OPEN owns a sealed controller until END. Recheck its actual
+ * published slot under the BANK mutex and sample that same generation. */
+/* A synchronous observer is registered on the actual calling thread. Only
+ * the registration's identity escapes Core, never a controller or a permit. */
+int wl_evaluation_control_source_classifier_bank(
+    wl_evaluation_control_source_context_t *,
+    const void *observer);
+int wl_evaluation_control_source_classifier_normal(wl_evaluation_control_t *,
+    const void *record, size_t record_bytes, uint64_t identity,
+    uint64_t id, uint64_t limit, uint64_t charged, const void *observer);
+int wl_evaluation_control_source_classifier_sample(const void *observer);
+void wl_evaluation_control_source_classifier_drop(const void *observer);
+int wl_evaluation_control_source_observation_tick(
     wl_evaluation_control_source_context_t *);
 int wl_evaluation_control_source_observation_poll(
     wl_evaluation_control_source_context_t *);
