@@ -14963,8 +14963,16 @@ wl_columnar_session_ordinary_join_finance_selected(const wl_col_session_t *sess,
     const wl_plan_relation_t *relation,
     bool observed_child)
 {
-    if (!relation || !step->operation_active || step->recursive_route ||
+    if (!relation || !step->operation_active ||
         !wl_session_source_operation_scope_owned(&sess->base)) return false;
+    if (step->recursive_route) {
+        const col_controlled_recursive_step_t *r = step->recursive;
+        return !observed_child && !step->general_observed && r &&
+               r->identity == (uintptr_t)r &&
+               r->operation_id == step->operation_id &&
+               r->plan == sess->plan && r->relation == relation &&
+               (r->body_active || r->receipt_pending);
+    }
     if (!observed_child)
         return step->finance_relation == relation &&
                step->finance_ops == relation->ops &&
@@ -15077,7 +15085,7 @@ col_controlled_step_host_action(wl_col_session_t *sess,
     if ((!sess->join_batch_bytes && !sess->base.source_c1_admission
         && !step->unary_cleanup.registered && !scalar_head &&
         !first_plain_body && !resumed_body && !ordinary_join)
-        || step->recursive_route)
+        || (step->recursive_route && !ordinary_join))
         return col_controlled_step_host_action_financed(sess, step, relation,
                    action, NULL, false, NULL, NULL);
     static const wl_evaluation_control_source_phase_policy_t policy = {
@@ -31696,7 +31704,12 @@ wl_columnar_session_ordinary_failure_proof(wl_col_session_t *sess,
             step->operation_id) return EBUSY;
         plan = &tx->heads[tx->head].plan;
         bindings = &tx->bindings;
-    } else if (step->recursive_route || !step->relation_active || !plan ||
+    } else if (step->recursive_route) {
+        const col_controlled_recursive_step_t *r = step->recursive;
+        if (!r) return EBUSY;
+        plan = r->relation;
+        if (r->body_active) bindings = &r->body_bindings;
+    } else if (!step->relation_active || !plan ||
         step->stratum_index >= sess->plan->stratum_count ||
         step->relation_index >=
         sess->plan->strata[step->stratum_index].relation_count ||
@@ -31708,17 +31721,22 @@ wl_columnar_session_ordinary_failure_proof(wl_col_session_t *sess,
     if (check == WL_SESSION_JOIN_FAILURE_FRAME)
         return wl_columnar_eval_stack_join_financial_owner(sess, plan, bindings,
                    step->operation_id, step->operation_identity) ? 0 : EBUSY;
-    bool receipt = bindings ? tx->receipt_pending : step->terminal_receipt_ack;
+    const col_controlled_recursive_step_t *r =
+        step->recursive_route ? step->recursive : NULL;
+    bool receipt = r ? r->receipt_pending :
+        step->general_observed ? tx->receipt_pending :
+        step->terminal_receipt_ack;
     if (check == WL_SESSION_JOIN_FAILURE_NEW)
         return !sess->cleanup_active && !sess->cleanup_pending && !receipt &&
                !step->previous_valid && !step->previous_funding &&
                !step->join_cleanup.kind &&
                !step->unary_cleanup.registered ? 0 : EBUSY;
     if (!receipt || sess->cleanup_active ||
-        (bindings && tx->receipt_acknowledged))
+        (step->general_observed && tx->receipt_acknowledged))
         return EBUSY;
     const wl_columnar_eval_cleanup_receipt_key_t *key =
-        bindings ? &tx->receipt_key : &step->terminal_receipt_key;
+        r ? &r->receipt_key :
+        step->general_observed ? &tx->receipt_key : &step->terminal_receipt_key;
     if (!key->receipt_id || !key->plan_epoch ||
         key->session_generation != sess->cleanup_receipt_session_generation ||
         key->operation_attempt_id != step->operation_id ||
