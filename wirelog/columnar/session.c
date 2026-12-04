@@ -2192,6 +2192,8 @@ uint32_t wl_columnar_session_test_iteration_limit;
 void (*wl_columnar_session_test_candidate_stamp)(col_rel_t *, bool, int);
 void (*wl_columnar_session_test_iteration_checkpoint)(
     wl_evaluation_control_t *, uint32_t, bool);
+void (*wl_columnar_session_test_frontier_round)(const wl_col_session_t *,
+    uint32_t, const col_rel_t *, const col_rel_t *, const col_rel_t *);
 void (*wl_columnar_session_test_frontier_build_checkpoint)(
     wl_col_session_t *, bool, int);
 void (*wl_columnar_session_test_string_bottom_checkpoint)(
@@ -23588,6 +23590,11 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
         /* Ordering comes from actual terminal controlled CONSOLIDATE outputs
          * (or empty bottom), never caller-supplied sorted-prefix hints. */
         if (tx->new_row == b->nrows) {
+#ifdef WL_SESSION_TEST_HOOKS
+            if (wl_columnar_session_test_frontier_round)
+                wl_columnar_session_test_frontier_round(sess, tx->round,
+                    a, b, head->next_frontier);
+#endif
             if (tx->exporting_snapshot) {
                 head->frontier = head->next_frontier;
                 head->next_frontier = NULL;

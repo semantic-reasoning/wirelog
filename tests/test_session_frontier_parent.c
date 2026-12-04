@@ -156,6 +156,50 @@ end_checkpoint(const wl_columnar_relation_scalar_source_t *source,
     } else wl_evaluation_control_request_cancel(funding);
 }
 
+/* For this chain, the first round derives paths of length one. Each
+* following recursive JOIN extends them by one edge. The last frontier
+* is empty. Retraction rebuilds the positive frontier on the remaining
+* graph and publishes the signed difference at the public cutoff. */
+static const pair_t *stage_paths;
+static size_t stage_count;
+static unsigned observed_rounds;
+
+static void
+round_content(const col_rel_t *rows, uint32_t round, bool previous,
+    bool frontier)
+{
+    bool seen[6][6] = {{false}};
+    CHECK(rows && !strcmp(rows->name, "path") && rows->ncols == 2
+        && !rows->timestamps);
+    for (uint32_t i = 0; i < rows->nrows; ++i) {
+        int64_t x = col_rel_get(rows, i, 0), y = col_rel_get(rows, i, 1);
+        CHECK(x > 0 && x < 6 && y > x && y < 6 && !seen[x][y]);
+        seen[x][y] = true;
+    }
+    for (unsigned x = 1; x < 6; ++x) {
+        for (unsigned y = x + 1; y < 6; ++y) {
+            unsigned distance = y - x;
+            bool in_round = frontier ? distance == round + 1 :
+                distance <= round + (previous ? 0u : 1u);
+            CHECK(seen[x][y] == (in_round && contains(stage_paths,
+                stage_count, x, y)));
+        }
+    }
+}
+
+static void
+round_observer(const wl_col_session_t *sess, uint32_t round,
+    const col_rel_t *previous, const col_rel_t *candidate,
+    const col_rel_t *frontier)
+{
+    CHECK(&sess->base == controlled && round == observed_rounds++
+        && wl_evaluation_control_active_attempt_id(original)
+        && previous != candidate && previous != frontier &&
+        candidate != frontier);
+    round_content(previous, round, true, false);
+    round_content(candidate, round, false, false);
+    round_content(frontier, round, false, true);
+}
 int
 main(int argc, char **argv)
 {
@@ -202,6 +246,9 @@ main(int argc, char **argv)
     const size_t path_count[] = {6, 10, 4}, edge_count[] = {3, 4, 3};
     for (unsigned stage = 0; stage < 3; ++stage) {
         CHECK(!finish(raw));
+        stage_paths = path[stage]; stage_count = path_count[stage];
+        observed_rounds = 0;
+        if (!mode) wl_columnar_session_test_frontier_round = round_observer;
         armed = stage == 1 && mode; unsigned before = end_actions;
         wl_columnar_relation_test_scalar_end_checkpoint = end_checkpoint;
         wl_columnar_session_test_frontier_build_checkpoint = build_checkpoint;
@@ -237,6 +284,11 @@ main(int argc, char **argv)
             }
             CHECK(!wl_evaluation_control_reset(original));
             armed = false; rc = finish(controlled);
+        }
+        wl_columnar_session_test_frontier_round = NULL;
+        if (!mode) {
+            const unsigned rounds[] = {4, 5, 3};
+            CHECK(observed_rounds == rounds[stage]);
         }
         wl_columnar_relation_test_scalar_end_checkpoint = NULL;
         wl_columnar_session_test_frontier_build_checkpoint = NULL;
