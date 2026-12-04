@@ -10388,7 +10388,7 @@ bool wl_columnar_eval_stack_marked_copy_output(const wl_col_session_t *,
     const void *, size_t);
 bool wl_columnar_eval_stack_join_financial_owner(const wl_col_session_t *,
     const wl_plan_relation_t *, const wl_columnar_eval_private_bindings_t *,
-    uint64_t, uint64_t);
+    uint64_t, uint64_t, wl_columnar_eval_cleanup_receipt_key_t *);
 int wl_columnar_eval_stack_framed_authenticate(
     const wl_columnar_eval_stack_cleanup_frame_t *, const wl_col_session_t *,
     const wl_columnar_eval_serial_framed_attempt_t *);

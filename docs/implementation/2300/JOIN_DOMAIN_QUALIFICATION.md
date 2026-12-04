@@ -1754,3 +1754,20 @@ STATUS or ACK is pending. They compare every old path and the pending
 edge, prove writer access, and check zero governor credit after
 destruction. After temporary ENOMEM the same input succeeds on reset.
 The two-JOIN rule expects precisely odd-distance paths.
+
+The recursive driver also uses its own captured bindings and result pointer
+when its public parent stops. The mandatory Source records the five fields of
+the actual frame receipt while its 224-unit metadata check is open. The
+Native cleanup uses the saved recursive operation and its real frame. A
+stopped parent cannot start another iteration. The registered MAIN owner
+settles the closed frame's real edge reader and managed relation, then the
+prepared parent finishes its existing financier. A successor receives no
+work or cancellation.
+
+The eighteen `evaluation_recursive_join_parent` trials cover a stopped
+single- and double-JOIN STEP at prebirth, STATUS and actual receipt ACK.
+They also turn over the Original immediately before the parent refuses, after
+the first reserved physical grant has actually finished, and with a bound
+numeric child and nonempty input stack at a JOIN opcode. They validate the
+untouched prior report, zero successor spend, the complete previously
+published path relation, its pending input, free writer and clean destruction.

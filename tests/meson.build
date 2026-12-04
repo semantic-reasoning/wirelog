@@ -7383,6 +7383,14 @@ foreach width : ['one', 'two']
          env: ['WIRELOG_JOIN_BATCH_BYTES=', 'WIRELOG_JOIN_BATCH_STRICT='],
          suite: ['unit', 'tsan', 'evaluation_join_hosts'], timeout: 120)
   endforeach
+  foreach site : ['first', 'roll-first', 'status', 'roll-status', 'late-status',
+                   'ack', 'roll-ack', 'late-ack', 'inner-roll-status']
+    test('evaluation_recursive_join_parent_' + width + '_' + site,
+         test_evaluation_serial_exe,
+         args: ['--recursive-join-finance', width, 'parent-' + site],
+         env: ['WIRELOG_JOIN_BATCH_BYTES=', 'WIRELOG_JOIN_BATCH_STRICT='],
+         suite: ['unit', 'tsan', 'evaluation_join_hosts'], timeout: 120)
+  endforeach
 endforeach
 test('evaluation_recursive_single_join_work', test_evaluation_serial_exe,
      args: ['--recursive-single-join-work'],
