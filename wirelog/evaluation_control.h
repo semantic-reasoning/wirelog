@@ -601,9 +601,16 @@ int wl_evaluation_control_source_observation_unpaid(
  * and its exclusively admitted continuation. Neither endpoint copies it. */
 /* The stable parked slot is supplied at BANK birth. Its admission
  * serializes access to slot storage, including transfer, refusal and destroy. */
+typedef struct {
+    wl_evaluation_control_t **owner;
+    uint64_t id;
+    int stopped;
+    bool armed;
+} wl_evaluation_control_source_ack_reserve_t;
 int wl_evaluation_control_source_bank_create_parked(
     wl_evaluation_control_source_bank_t **out,
-    wl_evaluation_control_source_context_t *slot);
+    wl_evaluation_control_source_context_t *slot,
+    wl_evaluation_control_source_ack_reserve_t *ack);
 int wl_evaluation_control_source_observation_tick_parked(
     wl_evaluation_control_source_bank_t *,
     wl_evaluation_control_source_context_t *);
@@ -1241,6 +1248,12 @@ typedef enum {
 #ifdef WL_SESSION_TEST_HOOKS
 extern unsigned wl_evaluation_control_test_original_entry_cancel_at;
 #endif
+wl_evaluation_control_attempt_begin_result_t
+wl_evaluation_control_private_source_begin_observed(wl_evaluation_control_t *,
+    const void *);
+int wl_evaluation_control_private_source_sample(wl_evaluation_control_t **,
+    uint64_t);
+
 wl_evaluation_control_attempt_begin_result_t
 wl_evaluation_control_begin_attempt_from_unpaid(wl_evaluation_control_t *,
     const void *owner, wl_evaluation_control_source_context_t *,
