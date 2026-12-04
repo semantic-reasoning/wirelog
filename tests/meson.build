@@ -7932,8 +7932,14 @@ test('managed_merge_staged_ack', test_managed_merge_staged_ack_exe,
      suite: ['unit', 'tsan'], timeout: 60)
 
 # #2297: changing prefix schemas, actual FULL probes and excluded stages.
+# #2372: SEMIJOIN/ANTIJOIN differential matrix with a reference oracle.
+join_probe_matrix_h = custom_target('join_probe_matrix_cases',
+  output: 'join_probe_matrix_cases.h',
+  input: files('gen_join_probe_matrix.py'),
+  command: [py3, '@INPUT@', '@OUTPUT@'])
 test_evaluation_join_probes_exe = executable(
-  'test_evaluation_join_probes', files('test_evaluation_join_probes.c'),
+  'test_evaluation_join_probes',
+  [files('test_evaluation_join_probes.c'), join_probe_matrix_h],
   include_directories: [wirelog_inc, wirelog_src_inc],
   dependencies: [nanoarrow_dep, threads_dep, xxhash_dep, mbedtls_dep, math_dep],
   c_args: ['-DWL_SESSION_TEST_HOOKS=1'],
@@ -7955,6 +7961,16 @@ foreach join_probe_case : [
        test_evaluation_join_probes_exe, args: [join_probe_case],
        suite: ['unit', 'tsan', 'evaluation_join_hosts', 'evaluation_join_probes'],
        timeout: 60)
+endforeach
+# #2372: 16 shards of the generated SEMIJOIN/ANTIJOIN matrix. Each shard runs
+# its cases through plain and controlled sessions in STEP and SNAPSHOT modes.
+# With MALLOC_PERTURB_=105 one shard took 6s native and 11s under ASan on the
+# dev host; the timeout leaves room for TSan and shared CI runners.
+foreach shard : range(16)
+  test('evaluation_join_probes_matrix' + shard.to_string(),
+       test_evaluation_join_probes_exe, args: ['matrix' + shard.to_string()],
+       suite: ['unit', 'tsan', 'evaluation_join_hosts', 'evaluation_join_probes'],
+       timeout: 300)
 endforeach
 
 # #2297: authentic unspecialized empty descriptors retain both source gates.
@@ -8329,7 +8345,7 @@ flat_planner = static_library('testlib_flat_planner', '../wirelog/exec_plan_gen.
   override_options: ['b_lto=false'],
   dependencies: [nanoarrow_dep, threads_dep, xxhash_dep, mbedtls_dep, math_dep])
 recursive_probe_flat_exe = executable('test_evaluation_join_probes_flat',
-  files('test_evaluation_join_probes.c'),
+  [files('test_evaluation_join_probes.c'), join_probe_matrix_h],
   include_directories: [wirelog_inc, wirelog_src_inc],
   c_args: ['-DWL_SESSION_TEST_HOOKS=1'],
   dependencies: [nanoarrow_dep, threads_dep, xxhash_dep, mbedtls_dep, math_dep],

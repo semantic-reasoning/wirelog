@@ -1020,3 +1020,41 @@ with C1 admission, at least one occurs, and the results and signed events
 match the uncontrolled session. A streamed probe stage did not keep an
 initialized private batch at any stop in these runs, so these histories do
 not reach a funded streamed batch retirement.
+
+### Differential SEMIJOIN/ANTIJOIN matrix (#2372)
+
+`tests/gen_join_probe_matrix.py` generates 214 programs with insert/remove
+scripts. For each evaluation it records the expected head rows, computed
+by a small Python reference evaluator rather than by wirelog. The build
+generates the case header; `evaluation_join_probes_matrix0` through
+`matrix15` run every case through a plain and a controlled session in STEP
+and SNAPSHOT modes. INT64 and STRING cases also run under the configured
+`WIRELOG_JOIN_BATCH_BYTES=256` route. After every evaluation the head
+relation and the SNAPSHOT tuples must equal the reference. STEP delivers
+exactly the signed difference, each row once; SNAPSHOT delivers either no
+events or exactly that difference.
+
+The cases cover:
+
+- INT64, INT32, FLOAT and STRING columns.
+- One- and two-column keys in both orders, a wildcard, and constants that
+  become a right predicate.
+- Absent, present, duplicated and emptied right inputs; projected heads; a
+  body comparison next to the probe; and a right input from an earlier
+  stratum.
+- Optimizer-generated SIP SEMIJOINs in three- and four-atom bodies.
+- An explicit-IR SEMIJOIN mirror of each non-projected ANTIJOIN case.
+- Linear, base-rule, nonlinear and computed-head INT64 recursion with
+  either polarity.
+
+Every ANTIJOIN case and every case in the SEMIJOIN families must compile to
+an existence probe. When the plan has one, the controlled run must reach a
+probe checkpoint. A mutant oracle for the SEMIJOIN mirror fails the plain
+session. A mutant that ignores the right predicate in the controlled probe
+fails only the controlled session.
+
+Before the fixture was written, a wider sweep of 408 programs across the
+same axes found no probe-specific refusal or disagreement. Every remaining
+refusal also occurs without an existence probe: typed (non-INT64) recursive
+bodies, and linear recursion under the configured batch route. Those belong
+to the recursive host, so the matrix leaves them out.
