@@ -1216,6 +1216,7 @@ fill_filtered_rel(const uint8_t *buf, uint32_t bsz, col_rel_t *rel,
             bsz, intern, governor, sess, &compile_rc);
     if (compile_rc != ENOTSUP && compile_rc != 0) {
         col_row_buf_release(&rb);
+        wl_columnar_filter_scratch_release(&scratch);
         return compile_rc;
     }
     int batch_rc = wl_columnar_filter_status(sess, out,
