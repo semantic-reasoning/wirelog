@@ -1734,3 +1734,23 @@ fixture also interrupts append and removal, and its 74,222 calls with three
 JOINs all have an actual private Source. The matching STEP fixture verifies
 signed delivery and a quiet repeat. Both assert the flat compiler descriptor,
 positive private charges and zero K-fusion classifier entries.
+
+### Single-head numeric recursive frames
+
+The public numeric driver keeps a dedicated signed attempt and receipt for
+its fixed seven- or eight-operation plan. It owns either one or two ordinary
+JOINs. The financed host authenticates the recursive object, its plan and
+relation, the saved operation, and the active body or pending receipt.
+Recovery checks its own private bindings and physical receipt against the
+actual frame. This preserves the established Original tariffs for the full
+computation and its successor.
+
+On the single-JOIN work oracle, all 71,568 real JOIN frame calls use the
+private host after this change. The two-JOIN oracle covers 20,643 such
+calls, and the successor oracle covers 69,392. Their exact public work
+limits are unchanged. Ten public cases deny a real Source allocation or
+exhaust the process-wide identity namespace while a Source or Native
+STATUS or ACK is pending. They compare every old path and the pending
+edge, prove writer access, and check zero governor credit after
+destruction. After temporary ENOMEM the same input succeeds on reset.
+The two-JOIN rule expects precisely odd-distance paths.

@@ -7370,6 +7370,14 @@ test('evaluation_recursive_successor_work', test_evaluation_serial_exe,
      args: ['--recursive-successor-work'],
      env: ['WIRELOG_JOIN_BATCH_BYTES=', 'WIRELOG_JOIN_BATCH_STRICT='],
      suite: ['unit', 'tsan'], timeout: 120)
+foreach width : ['one', 'two']
+  foreach fault : ['alloc', 'status', 'ack', 'native-status', 'native-ack']
+    test('evaluation_recursive_join_finance_' + width + '_' + fault,
+         test_evaluation_serial_exe, args: ['--recursive-join-finance', width, fault],
+         env: ['WIRELOG_JOIN_BATCH_BYTES=', 'WIRELOG_JOIN_BATCH_STRICT='],
+         suite: ['unit', 'tsan', 'evaluation_join_hosts'], timeout: 120)
+  endforeach
+endforeach
 test('evaluation_recursive_single_join_work', test_evaluation_serial_exe,
      args: ['--recursive-single-join-work'],
      env: ['WIRELOG_JOIN_BATCH_BYTES=', 'WIRELOG_JOIN_BATCH_STRICT='],
