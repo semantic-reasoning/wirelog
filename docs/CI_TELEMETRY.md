@@ -1473,3 +1473,61 @@ merge first parent differs from event base SHA; refresh/retrigger this PR"
 (event base add4983c, merge built on `main` 08d82566), so no shard ran and
 the collecting job failed at "Require every shard to succeed".  The branch
 was then rebased, giving run 45539317908's head.
+
+## TSan PR lane (sharded)
+
+The two gating `TSan / ubuntu-26.04 / {gcc,clang}` legs ran the whole runtime
+suite in one hosted job each, under the #1728 policy's `--timeout-multiplier
+4`, and were the dominant cost of the PR lane.  They now run as four
+`tsan-{gcc,clang}-shards` jobs, each executing
+`meson test --slice K/4`, plus a `tsan-{gcc,clang}` job that keeps the
+original required-check context name.  This section records what was measured
+before the change, kept apart from what was inferred from it, the same way
+the #2397 lane above does.
+
+### Observed facts
+
+All figures come from GitHub job and step timestamps on a single successful
+PR run (47039299697), before the TSan leg was sharded.  The build step is a
+near-constant ~7 min; the test step dominates and is where the leg spent its
+time.
+
+| leg | build min | test min | job min |
+| --- | --- | --- | --- |
+| `TSan / ubuntu-26.04 / clang` | 6.9 | 297 | 305 |
+| `TSan / ubuntu-26.04 / gcc` | 6.5 | 213 | 220 |
+
+For comparison, the ASan/UBSan legs are build-dominated rather than
+test-dominated (gcc: 87 build / 106 test; clang: 43 / 53; arm: 55 / 47;
+macOS: 37 / 45), so sharding their test stage would recover far less than it
+rebuilds.  Only the TSan legs are test-dominated enough to shard.
+
+- The whole runtime suite (thousands of tests, `perf`/`bench`/`stress`
+  mostly self-skipped by their governor/environment gates) ran under the
+  sanitizer's ~10x slowdown and the 4x multiplier.
+- Effective parallelism was already at the hosted runner's core limit
+  (~3x), so there is no further speedup to take inside one job.
+- The sanitizer legs did not shard in this run; only `build-matrix`'s
+  Linux Clang leg did (#2397).
+
+### Decision: four shards, reusing the #2397 infrastructure
+
+The #2397 `check-test-shards.py` (plan/verify/aggregate) is already
+parameterised by `--builddir/--shard/--count`, so it is reused unchanged
+except that the `aggregate` report header now takes a `--label` naming the
+lane instead of hard-coding "Linux Clang shards".  The aggregate still
+proves every test ran exactly once across the slices, so coverage is
+unchanged; sharding only moves where the wall time is spent.
+
+Four shards, not three: TSan's heavy evaluation tests skew a positional
+slice, so the worst shard is slower than a naive even split and three shards
+leaves the critical path (the slowest leg) near where it was.  Four shards
+cut the critical leg's wall time by roughly the shard count while the
+duplicated ~7 min build per shard stays cheap.  Both legs (gcc and clang)
+keep their original context names on the collecting job, so the required
+checks and the branch-protection contract are unchanged; the two shard jobs
+are added to that contract.
+
+Hosted timings for the sharded TSan lane are to be recorded here, as in the
+"Hosted runs with the sharded lane" subsection above, after the first
+post-change PR run.

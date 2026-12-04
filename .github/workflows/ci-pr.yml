@@ -7,7 +7,7 @@ name: CI PR
 #   └─ lint
 #      ├─ tsan-native (ubuntu-26.04 gcc, advisory compile smoke)
 #      │  └─ sanitizer-matrix (multi-OS ASan/UBSan)
-#      └─ tsan (ubuntu-26.04 gcc+clang, gating TSan)
+#      └─ tsan-{gcc,clang} (ubuntu-26.04, gating TSan: 4 shards + collector)
 #         └─ build-primary (ubuntu-26.04 gcc, SBOM/size/path-a gates)
 #            ├─ build-arm (ubuntu-26.04-arm gcc, ABI #681) ──┐
 #            └─ build-mbedtls (ubuntu-26.04 gcc, crypto) ──┼─ build-matrix
@@ -139,7 +139,7 @@ jobs:
   # ==========================================================================
   build-primary:
     name: Build / ubuntu-26.04 / gcc
-    needs: [tsan, build-scope]
+    needs: [tsan-gcc, tsan-clang, build-scope]
     if: ${{ needs.build-scope.outputs.build-required == 'true' }}
     runs-on: ubuntu-26.04
     strategy:
@@ -612,6 +612,7 @@ jobs:
       - name: Aggregate shard coverage
         run: >-
           python3 scripts/ci/check-test-shards.py aggregate --count 5
+          --label "Linux Clang shards"
           --sha "${{ github.sha }}" --summary "$GITHUB_STEP_SUMMARY" shard-evidence
 
   # ==========================================================================
@@ -770,19 +771,27 @@ jobs:
   # TSan only intercepts pthread calls; C11 <threads.h> functions
   # (thrd_create, mtx_lock) are uninstrumented and cause false SEGV.
   # ==========================================================================
-  tsan:
-    name: TSan / ubuntu-26.04 / ${{ matrix.compiler }}
+  # Issue #24xx: the runtime TSan legs used to run the whole (2300-test) suite
+  # serially on one runner -- 213-297 min per compiler, the PR's critical path.
+  # Each compiler now runs the suite as 4 `meson test --slice K/4` jobs that run
+  # in parallel, so the slow instrumented suite is spread across runners.  The
+  # whole-suite guarantee is preserved and *strengthened*: check-test-shards.py
+  # proves every test ran exactly once across the slices (see the collecting
+  # jobs), which a single `meson test` could not show.  The two collecting jobs
+  # keep the stable `TSan / ubuntu-26.04 / gcc|clang` contexts build-primary
+  # gates on.  The per-shard test-step budget (80) is below the job budget (90)
+  # so plan/verify/upload still run after a test-step timeout; raise the shard
+  # count if a hosted shard job exceeds ~75 min (75% of the job budget).
+  tsan-gcc-shards:
+    name: TSan / ubuntu-26.04 / gcc / shard ${{ matrix.shard }} of 4
     needs: [lint, build-scope]
     if: ${{ needs.build-scope.outputs.build-required == 'true' }}
     runs-on: ubuntu-26.04
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - compiler: gcc
-            cc: gcc
-          - compiler: clang
-            cc: clang
+        shard: [1, 2, 3, 4]
 
     steps:
       - uses: actions/checkout@v5
@@ -791,9 +800,6 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y meson ninja-build libmbedtls-dev
-          if [ "${{ matrix.compiler }}" = "clang" ]; then
-            sudo apt-get install -y clang
-          fi
 
       # -Dexamples=false: skip the examples/ demos under sanitizers (each re-compiles the
       # full wirelog_sources instrumented); they are already covered by the non-sanitized legs.
@@ -808,17 +814,175 @@ jobs:
             -Dexamples=false \
             --buildtype=debug
         env:
-          CC: ${{ matrix.cc }}
+          CC: gcc
 
       - name: Build with TSan
         run: meson compile -C builddir-tsan
 
-      - name: Test with TSan
-        # TSan instrumentation makes the full suite materially slower; keep
-        # the same bounded multiplier as main and tier1 TSan jobs.
-        run: meson test -C builddir-tsan --timeout-multiplier 4 --print-errorlogs
+      - name: Plan TSan shard
+        id: plan
+        run: >-
+          python3 scripts/ci/check-test-shards.py plan --builddir builddir-tsan
+          --shard ${{ matrix.shard }} --count 4 --sha "${{ github.sha }}"
+          --run-attempt "${{ github.run_attempt }}" --out shard-evidence
+
+      - name: Test with TSan (shard)
+        timeout-minutes: 80
+        # TSan instrumentation makes the full suite materially slower; keep the
+        # same bounded multiplier as main and tier1 TSan jobs.  The slice runs
+        # 1/4 of the suite so the four shards parallelise it across runners.
+        run: meson test -C builddir-tsan --timeout-multiplier 4 --slice ${{ matrix.shard }}/4 --print-errorlogs
         env:
           TSAN_OPTIONS: halt_on_error=1:second_deadlock_stack=1
+
+      - name: Verify TSan shard coverage
+        if: ${{ always() && steps.plan.outcome == 'success' }}
+        run: >-
+          python3 scripts/ci/check-test-shards.py verify --evidence shard-evidence
+          --testlog builddir-tsan/meson-logs/testlog.json
+
+      - name: Upload TSan shard evidence
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: tsan-gcc-shard-${{ matrix.shard }}
+          path: shard-evidence
+          overwrite: true
+          retention-days: 7
+          if-no-files-found: warn
+
+  tsan-clang-shards:
+    name: TSan / ubuntu-26.04 / clang / shard ${{ matrix.shard }} of 4
+    needs: [lint, build-scope]
+    if: ${{ needs.build-scope.outputs.build-required == 'true' }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y meson ninja-build libmbedtls-dev clang
+
+      # -Dexamples=false: skip the examples/ demos under sanitizers (each re-compiles the
+      # full wirelog_sources instrumented); they are already covered by the non-sanitized legs.
+      - name: Configure with TSan
+        run: |
+          meson setup builddir-tsan \
+            -Db_sanitize=thread \
+            -Db_lundef=false \
+            -Dthreads=posix \
+            -Doptimization=1 \
+            -Dtests=true \
+            -Dexamples=false \
+            --buildtype=debug
+        env:
+          CC: clang
+
+      - name: Build with TSan
+        run: meson compile -C builddir-tsan
+
+      - name: Plan TSan shard
+        id: plan
+        run: >-
+          python3 scripts/ci/check-test-shards.py plan --builddir builddir-tsan
+          --shard ${{ matrix.shard }} --count 4 --sha "${{ github.sha }}"
+          --run-attempt "${{ github.run_attempt }}" --out shard-evidence
+
+      - name: Test with TSan (shard)
+        timeout-minutes: 80
+        # TSan instrumentation makes the full suite materially slower; keep the
+        # same bounded multiplier as main and tier1 TSan jobs.  The slice runs
+        # 1/4 of the suite so the four shards parallelise it across runners.
+        run: meson test -C builddir-tsan --timeout-multiplier 4 --slice ${{ matrix.shard }}/4 --print-errorlogs
+        env:
+          TSAN_OPTIONS: halt_on_error=1:second_deadlock_stack=1
+
+      - name: Verify TSan shard coverage
+        if: ${{ always() && steps.plan.outcome == 'success' }}
+        run: >-
+          python3 scripts/ci/check-test-shards.py verify --evidence shard-evidence
+          --testlog builddir-tsan/meson-logs/testlog.json
+
+      - name: Upload TSan shard evidence
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: tsan-clang-shard-${{ matrix.shard }}
+          path: shard-evidence
+          overwrite: true
+          retention-days: 7
+          if-no-files-found: warn
+
+  tsan-gcc:
+    name: TSan / ubuntu-26.04 / gcc
+    needs: [tsan-gcc-shards, build-scope]
+    # !cancelled(): without a status function this job would be skipped when
+    # a shard fails, and a skipped context is not a failed one.
+    if: ${{ !cancelled() && needs.build-scope.outputs.build-required == 'true' }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    steps:
+      - name: Require every shard to succeed
+        env:
+          SHARDS_RESULT: ${{ needs.tsan-gcc-shards.result }}
+        run: |
+          if [ "$SHARDS_RESULT" != success ]; then
+            echo "::error::TSan (gcc) shard jobs concluded '$SHARDS_RESULT'; every shard must succeed"
+            exit 1
+          fi
+
+      - uses: actions/checkout@v5
+
+      - name: Download TSan shard evidence
+        uses: actions/download-artifact@v7
+        with:
+          pattern: tsan-gcc-shard-*
+          path: tsan-gcc-evidence
+
+      - name: Aggregate TSan shard coverage
+        run: >-
+          python3 scripts/ci/check-test-shards.py aggregate --count 4
+          --label "TSan (gcc) shards"
+          --sha "${{ github.sha }}" --summary "$GITHUB_STEP_SUMMARY" tsan-gcc-evidence
+
+  tsan-clang:
+    name: TSan / ubuntu-26.04 / clang
+    needs: [tsan-clang-shards, build-scope]
+    # !cancelled(): without a status function this job would be skipped when
+    # a shard fails, and a skipped context is not a failed one.
+    if: ${{ !cancelled() && needs.build-scope.outputs.build-required == 'true' }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    steps:
+      - name: Require every shard to succeed
+        env:
+          SHARDS_RESULT: ${{ needs.tsan-clang-shards.result }}
+        run: |
+          if [ "$SHARDS_RESULT" != success ]; then
+            echo "::error::TSan (clang) shard jobs concluded '$SHARDS_RESULT'; every shard must succeed"
+            exit 1
+          fi
+
+      - uses: actions/checkout@v5
+
+      - name: Download TSan shard evidence
+        uses: actions/download-artifact@v7
+        with:
+          pattern: tsan-clang-shard-*
+          path: tsan-clang-evidence
+
+      - name: Aggregate TSan shard coverage
+        run: >-
+          python3 scripts/ci/check-test-shards.py aggregate --count 4
+          --label "TSan (clang) shards"
+          --sha "${{ github.sha }}" --summary "$GITHUB_STEP_SUMMARY" tsan-clang-evidence
 
   # ==========================================================================
   # Phase 3b (advisory): TSan compile smoke with -Dthreads=native
