@@ -8239,7 +8239,6 @@ typedef struct wl_columnar_relation_row_debt {
 #else
     pthread_t owner_thread;
 #endif
-    bool thread_valid;
     wl_columnar_relation_row_debt_phase_t phase;
     wl_columnar_relation_row_debt_mode_t mode;
     wl_columnar_relation_row_debt_progress_t progress;
@@ -8251,7 +8250,7 @@ typedef struct wl_columnar_relation_row_debt {
     uint64_t original_id, original_control_identity, batch_nonce;
     wl_columnar_filter_stage_t origin_stage;
     int execution_result, cleanup_result;
-    bool row_published, growth_published;
+    bool thread_valid, row_published, growth_published;
     bool capture_ready, row_ready, refund_ready, downsize_ready, intent_valid;
     /* Same-call reentry exclusion; never a resource permit. */
     bool active_call;
