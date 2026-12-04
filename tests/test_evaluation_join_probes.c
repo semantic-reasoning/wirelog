@@ -3314,7 +3314,8 @@ typedef struct {
     unsigned event_count;
 } matrix_observer_t;
 
-static unsigned matrix_probe_visits;
+static unsigned matrix_probe_visits, matrix_cancel_at;
+static bool matrix_cancel_fired;
 
 static void
 matrix_probe_checkpoint(wl_evaluation_control_t *control, unsigned phase,
@@ -3331,7 +3332,10 @@ matrix_probe_checkpoint(wl_evaluation_control_t *control, unsigned phase,
         &frame->child) || !ctx->join_operation || ctx->control != control ||
         (ctx->join_operation->op != WL_PLAN_OP_SEMIJOIN &&
         ctx->join_operation->op != WL_PLAN_OP_ANTIJOIN)) return;
-    matrix_probe_visits++;
+    if (++matrix_probe_visits == matrix_cancel_at) {
+        matrix_cancel_at = 0; matrix_cancel_fired = true;
+        wl_evaluation_control_request_cancel(control);
+    }
 }
 
 static bool
@@ -3517,10 +3521,48 @@ matrix_apply(wl_session_t *session, const wl_plan_t *plan, const char *type,
         : !wl_session_remove(session, name, values, count / width, width));
 }
 
+/* A controlled history cancels once at the given probe checkpoint of the
+ * first evaluation that reaches it. The published head, the callbacks and
+ * the next evaluation after reset must be unaffected. */
+static int
+matrix_evaluate(wl_session_t *session, const join_probe_matrix_case_t *c,
+    wl_evaluation_control_t *control, bool snapshot,
+    matrix_observer_t *observer, unsigned *cancel_after)
+{
+    if (!*cancel_after) {
+        observer->event_count = 0; observer->tuples.count = 0;
+        return snapshot ? wl_session_snapshot(session, matrix_tuple,
+                   observer) : finish(session);
+    }
+    const col_rel_t *published = session_find_rel(COL_SESSION(session),
+            c->head);
+    col_relation_snapshot_t before = {0};
+    if (published) before = wl_columnar_relation_snapshot(published);
+    matrix_cancel_fired = false;
+    matrix_cancel_at = matrix_probe_visits + *cancel_after;
+    observer->event_count = 0; observer->tuples.count = 0;
+    int rc = snapshot ? wl_session_snapshot(session, matrix_tuple, observer)
+        : finish(session);
+    matrix_cancel_at = 0;
+    if (!matrix_cancel_fired) return rc;
+    if (rc != WL_EVALUATION_CONTROL_CANCELLED)
+        fprintf(stderr, "%s: cancelled evaluation rc %d\n", c->id, rc);
+    CHECK(rc == WL_EVALUATION_CONTROL_CANCELLED && !observer->event_count &&
+        !observer->tuples.count &&
+        published == session_find_rel(COL_SESSION(session), c->head) &&
+        (!published || wl_columnar_relation_snapshot_equal(before,
+        wl_columnar_relation_snapshot(published))));
+    CHECK(!wl_evaluation_control_reset(control));
+    *cancel_after = 0;
+    observer->event_count = 0; observer->tuples.count = 0;
+    return snapshot ? wl_session_snapshot(session, matrix_tuple, observer)
+        : finish(session);
+}
+
 static void
 matrix_history(const join_probe_matrix_case_t *c, const wl_plan_t *plan,
     wl_evaluation_control_t *control, bool controlled, bool snapshot,
-    bool probe)
+    bool probe, unsigned cancel_after)
 {
     wl_session_options_t options;
     wl_session_options_init(&options);
@@ -3543,9 +3585,8 @@ matrix_history(const join_probe_matrix_case_t *c, const wl_plan_t *plan,
         if (op[0] != '!') {
             matrix_apply(session, plan, c->type, op, length);
         } else {
-            observer->event_count = 0; observer->tuples.count = 0;
-            int rc = snapshot ? wl_session_snapshot(session, matrix_tuple,
-                    observer) : finish(session);
+            int rc = matrix_evaluate(session, c, control, snapshot, observer,
+                    &cancel_after);
             if (rc)
                 fprintf(stderr, "%s: %s %s rc %d\n", c->id,
                     controlled ? "controlled" : "plain",
@@ -3586,9 +3627,10 @@ matrix_history(const join_probe_matrix_case_t *c, const wl_plan_t *plan,
     }
     CHECK(!*steps);
     if (controlled) {
-        if (probe && !matrix_probe_visits)
-            fprintf(stderr, "%s: no probe witness\n", c->id);
-        CHECK(!probe || matrix_probe_visits);
+        if (probe && (!matrix_probe_visits || cancel_after))
+            fprintf(stderr, "%s: probe visits %u, cancellation %s\n", c->id,
+                matrix_probe_visits, cancel_after ? "not reached" : "done");
+        CHECK(!probe || (matrix_probe_visits && !cancel_after));
         wl_columnar_join_test_attempt_checkpoint = NULL;
         active_session = NULL;
     }
@@ -3630,7 +3672,8 @@ matrix_shard(unsigned shard, unsigned shards)
             for (unsigned snapshot = 0; snapshot < 2; snapshot++)
                 for (unsigned controlled = 0; controlled < 2; controlled++)
                     matrix_history(c, plan, control, controlled != 0,
-                        snapshot != 0, probe);
+                        snapshot != 0, probe,
+                        controlled && probe ? 1 + (i + snapshot) % 3 : 0);
             if (batch) join_batch_env_restore(saved);
         }
         wl_evaluation_control_release(control);

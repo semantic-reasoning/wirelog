@@ -1049,7 +1049,11 @@ The cases cover:
 
 Every ANTIJOIN case and every case in the SEMIJOIN families must compile to
 an existence probe. When the plan has one, the controlled run must reach a
-probe checkpoint. A mutant oracle for the SEMIJOIN mirror fails the plain
+probe checkpoint, and it is interrupted once: the first, second or third
+probe checkpoint of an evaluation, varied by case and mode, requests
+cancellation. That call must return CANCELLED with no tuples or events and
+the published head unchanged; after reset, the retried call must match the
+reference. A mutant oracle for the SEMIJOIN mirror fails the plain
 session. A mutant that ignores the right predicate in the controlled probe
 fails only the controlled session.
 
