@@ -3649,6 +3649,15 @@ foreach body_inline_side : ['left', 'middle', 'right']
   endforeach
 endforeach
 
+foreach body_birth_route : ['observed', 'snapshot']
+  foreach body_birth_fault : ['batch-finance-alloc', 'batch-finance-mutex']
+    test('evaluation_materialized_body_' + body_birth_route + '_' + body_birth_fault,
+         test_evaluation_materialized_body_exe,
+         args: [body_birth_fault, 'left', body_birth_route],
+         suite: ['unit', 'tsan', 'evaluation_join_hosts'], timeout: 120)
+  endforeach
+endforeach
+
 foreach body_inline_route : ['observed', 'plain', 'snapshot']
   foreach body_inline_failure : ['batch-memory-first', 'batch-memory-successor',
                                  'batch-alloc-first', 'batch-alloc-successor']

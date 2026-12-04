@@ -13428,6 +13428,29 @@ col_controlled_step_host_action_financed(wl_col_session_t *sess,
     return protocol;
 }
 
+/* A failed constructor can reject a child before the framed gateway has
+ * written a reply. A live frame, pending receipt or grant still belongs to
+ * its existing cleanup path. */
+static bool
+wl_columnar_session_unstarted_body(const wl_col_session_t *sess,
+    const wl_columnar_controlled_step_t *step, const wl_plan_relation_t *plan)
+{
+    const wl_columnar_session_observed_transaction_t *tx = step->transaction;
+    if (!tx || tx->receipt_pending || tx->receipt_ack || step->previous_valid
+        || step->previous_funding || sess->cleanup_active ||
+        sess->cleanup_pending
+        || step->join_cleanup.kind || step->unary_cleanup.registered
+        || !wl_columnar_session_observed_body_batch_current(sess, step, plan,
+        &tx->bindings)) return false;
+    const wl_columnar_session_observed_head_t *head = &tx->heads[tx->head];
+    return head->preserved_fusion && head->preserved_body &&
+           head->preserved_body->equivalent_k == 3;
+}
+
+#ifdef WL_SESSION_TEST_HOOKS
+void (*wl_columnar_session_test_before_body_finance)(wl_evaluation_control_t *);
+#endif
+
 /* One synchronous financial record owns this host activation, never a native
  * frame or pending grant. Literal phase prices are reconciled before shipping. */
 static int
@@ -13470,6 +13493,13 @@ col_controlled_step_host_action(wl_col_session_t *sess,
         wl_session_source_status_progress(&sess->base);
         string_pair = wl_session_source_operation_scope_owned(&sess->base);
     }
+#ifdef WL_SESSION_TEST_HOOKS
+    if (wl_columnar_session_test_before_body_finance && !string_pair
+        && observed_child && action == WL_COLUMNAR_EVAL_SERIAL_FRAMED_ADVANCE
+        && wl_columnar_session_unstarted_body(sess, step, relation))
+        wl_columnar_session_test_before_body_finance(
+            sess->base.evaluation_control);
+#endif
     int rc = string_pair
         ? wl_session_source_finance_start_early(&sess->base, &source,
             &policy, limit, &owner, step->operation_id)
@@ -13477,6 +13507,14 @@ col_controlled_step_host_action(wl_col_session_t *sess,
             limit);
     if (rc) {
         (void)wl_session_source_footer(&sess->base);
+        if (rc == ENOMEM && !source.control && !string_pair && observed_child
+            && action == WL_COLUMNAR_EVAL_SERIAL_FRAMED_ADVANCE
+            && wl_columnar_session_unstarted_body(sess, step, relation)) {
+            /* No framed gateway ran. Its previous reply cannot describe
+             * this failed activation. The caller discards the private child. */
+            step->reply.kind = WL_COLUMNAR_EVAL_SERIAL_FRAMED_REPLY_REJECTED;
+            return rc;
+        }
         return EAGAIN;
     }
     int protocol = col_controlled_step_host_action_financed(sess, step,

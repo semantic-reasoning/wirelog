@@ -57,6 +57,21 @@ static bool allocation_mode, allocation_armed, allocation_failed, stop_armed;
 static wl_columnar_memory_reservation_t memory_peer;
 static uint64_t memory_denials_before;
 
+extern void (*wl_columnar_session_test_before_body_finance)(
+    wl_evaluation_control_t *);
+static unsigned birth_fault;
+static uint64_t birth_attempt;
+
+static void
+fail_body_birth(wl_evaluation_control_t *control)
+{
+    CHECK(!birth_attempt && !wl_evaluation_control_test_finance_birth_fail);
+    birth_attempt = wl_evaluation_control_active_attempt_id(control);
+    CHECK(birth_attempt);
+    wl_evaluation_control_test_finance_birth_fail = birth_fault;
+    wl_columnar_session_test_before_body_finance = NULL;
+}
+
 static void
 end_original(wl_evaluation_control_t *control)
 {
@@ -475,6 +490,8 @@ int
 main(int argc, char **argv)
 {
     CHECK(argc == 2 || argc == 4);
+    birth_fault = !strcmp(argv[1], "batch-finance-alloc") ? 1 :
+        !strcmp(argv[1], "batch-finance-mutex") ? 2 : 0;
     if (argc == 4) {
         inline_position = !strcmp(argv[2], "left") ? 1 : !strcmp(argv[2],
                 "middle") ? 2 : 3;
@@ -482,7 +499,8 @@ main(int argc, char **argv)
         output_route = !strcmp(argv[3], "observed") ? 0 : !strcmp(argv[3],
                 "plain") ? 1 : 2;
         CHECK(output_route != 2 || !strcmp(argv[3], "snapshot"));
-        CHECK(!strcmp(argv[1], "plain") || !strcmp(argv[1], "batch")
+        CHECK(birth_fault || !strcmp(argv[1], "plain") || !strcmp(argv[1],
+            "batch")
             || !strcmp(argv[1], "strict") || !strcmp(argv[1], "limit-denied")
             || !strcmp(argv[1], "batch-cancel") || !strcmp(argv[1],
             "batch-work")
@@ -511,7 +529,7 @@ main(int argc, char **argv)
     cancel_body = interrupt_kind != 0;
     bool batch = strcmp(argv[1], "plain") != 0;
     CHECK(!batch || !strcmp(argv[1], "batch") || strict || limited || denied
-        || cancel_body || memory_mode || allocation_mode);
+        || cancel_body || memory_mode || allocation_mode || birth_fault);
     int expected = strict ? ENOTSUP : denied ? EOVERFLOW : 0;
     environment("WIRELOG_JOIN_BATCH_BYTES", batch ? "256" : NULL);
     environment("WIRELOG_JOIN_BATCH_STRICT", strict ? "1" : NULL);
@@ -627,6 +645,9 @@ main(int argc, char **argv)
         if (allocation_armed) memory_denials_before =
                 wl_columnar_memory_denials(
                 wl_columnar_memory_governor_ref_get(governor));
+        bool fail_birth = birth_fault && stage == 1;
+        if (fail_birth) wl_columnar_session_test_before_body_finance =
+                fail_body_birth;
         int rc = finish(sessions[0]);
         if (inline_position && rc) {
             CHECK(session_find_rel(COL_SESSION(sessions[0]), "path") == old_path
@@ -716,6 +737,20 @@ main(int argc, char **argv)
             watch(false); CHECK(!finish(sessions[1]));
             CHECK(!wl_evaluation_control_reset(control));
             reset_witnesses(); watch(true); rc = finish(sessions[0]);
+        }
+        if (fail_birth) {
+            wl_evaluation_control_report_t report;
+            if (rc != ENOMEM || !birth_attempt) fprintf(stderr,
+                    "body finance fault %u, attempt %llu, public result %d\n",
+                    birth_fault, (unsigned long long)birth_attempt, rc);
+            CHECK(rc == ENOMEM && birth_attempt &&
+                !wl_evaluation_control_test_finance_birth_fail);
+            CHECK(!wl_evaluation_control_report(control, &report)
+                && report.attempt_id == birth_attempt && report.result == ENOMEM
+                && !report.cleanup_status &&
+                !COL_SESSION(sessions[0])->memory_budget_denied);
+            CHECK(!wl_evaluation_control_reset(control));
+            reset_witnesses(); rc = finish(sessions[0]);
         }
         if (allocation_armed) {
             CHECK(allocation_failed && producer_error_armed && rc == ENOMEM
