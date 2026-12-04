@@ -1073,3 +1073,26 @@ same axes found no probe-specific refusal or disagreement. Every remaining
 refusal also occurs without an existence probe: typed (non-INT64) recursive
 bodies, and linear recursion under the configured batch route. Those belong
 to the recursive host, so the matrix leaves them out.
+
+#### Distinct probe denials
+
+`evaluation_join_probes_probe-denials` runs a controlled ANTIJOIN, and its
+explicit-IR SEMIJOIN mirror, over the output of a JOIN that yields six rows.
+Under the configured batch route the probe is a streamed consumer, so the
+local output cap counts its committed rows. Without that route the probe
+runs after the JOIN, and the cap counts the JOIN's rows, as SEMANTICS.md
+states for a separately executed consumer.
+
+Three denials stop the same session in turn:
+
+- a cap equal to the counted rows returns `EOVERFLOW`;
+- an attempt allocation failure requested at the first probe checkpoint
+  returns `ENOMEM`;
+- a work-limit charge at the first probe checkpoint returns `WORK_LIMIT`.
+
+Each call returns its own result, which is also the control's report. Each
+publishes nothing and leaves the governor at its reservation before the
+attempt. With the cap set one above the counted rows, a reset STEP
+succeeds and the head matches the plain session. In the batch route that
+cap is still below the JOIN's row count. Mutants that drop the post-consumer
+overflow, or count two rows more than the committed extent, fail the case.

@@ -7947,7 +7947,7 @@ foreach join_probe_case : [
   'first-semi', 'first-anti', 'funding', 'filtered-numeric', 'filtered-scalar', 'filtered-sparse', 'recursive-prefilter',
   'natural-semi', 'natural-semi-batch', 'filtered-inline-right', 'inline-left',
   'inline-anti-pipeline', 'recursive-anti', 'funded-probe', 'reset-envelope',
-  'natural-semi-c1', 'inline-anti-c1',
+  'natural-semi-c1', 'inline-anti-c1', 'probe-denials',
 ]
   test('evaluation_join_probes_' + join_probe_case,
        test_evaluation_join_probes_exe, args: [join_probe_case],

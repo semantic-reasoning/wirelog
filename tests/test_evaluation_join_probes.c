@@ -3654,6 +3654,164 @@ matrix_history(const join_probe_matrix_case_t *c, const wl_plan_t *plan,
     CHECK(!wl_session_try_destroy(&session));
 }
 
+/* Output, memory and work denials of a controlled existence probe that
+ * consumes a JOIN stay distinct (#2372). The JOIN yields six rows and the
+ * probe fewer. Under the configured batch route the probe is a streamed
+ * consumer, so the local output cap counts its committed rows; otherwise the
+ * probe runs after the JOIN and the cap counts the JOIN's rows, as
+ * docs/SEMANTICS.md states for a separately executed consumer.
+ *
+ * A cap the counted rows reach returns EOVERFLOW. A failed attempt
+ * allocation and an exhausted work limit, both requested from the first
+ * probe checkpoint, return ENOMEM and WORK_LIMIT. Each result is also the
+ * control's report, publishes nothing and returns the governor to its
+ * reservation before the attempt. After a reset with the cap one above the
+ * counted rows, STEP succeeds and the head matches the plain session. */
+enum { PROBE_DENIAL_JOIN_ROWS = 6 };
+static bool probe_denial_allocation;
+
+static void
+probe_denial_checkpoint(wl_evaluation_control_t *control, unsigned phase,
+    uint64_t progress)
+{
+    unsigned visits = matrix_probe_visits;
+    matrix_probe_checkpoint(control, phase, progress);
+    if (probe_denial_allocation && matrix_probe_visits != visits) {
+        probe_denial_allocation = false;
+        wl_columnar_join_test_attempt_fail_allocation = 0;
+    }
+}
+
+static void
+probe_denials(bool semi, bool batch)
+{
+    static const char source[] =
+        ".decl l(x:int64,y:int64)\n.decl m(y:int64,z:int64)\n"
+        ".decl r(a:int64)\n.decl o(x:int64,z:int64)\n"
+        "o(x,z):-l(x,y),m(y,z),!r(z).";
+    wirelog_error_t error;
+    wirelog_program_t *program = wirelog_parse_string(source, &error);
+    CHECK(program && wirelog_optimize(program, &error));
+    if (semi) {
+        wirelog_ir_node_t *node =
+            filtered_probe_anti(program->rules[0].ir_root);
+        CHECK(node);
+        node->type = WIRELOG_IR_SEMIJOIN;
+        CHECK(!wl_ir_program_rebuild_relation_irs(program));
+    }
+    wl_plan_t *plan = NULL;
+    CHECK(!wl_plan_from_program(program, &plan) &&
+        matrix_plan_has_probe(plan));
+    wl_evaluation_control_t *control = NULL;
+    CHECK(!wl_evaluation_control_create(MATRIX_WORK_LIMIT, &control));
+    wl_columnar_memory_resolution_t resolution = {
+        .budget_bytes = UINT64_C(512) << 20,
+            .usable_bytes = UINT64_C(512) << 20,
+            .mode = WL_COLUMNAR_MEMORY_MODE_ENFORCING
+    };
+    wl_columnar_memory_governor_ref_t *governor =
+        wl_columnar_memory_governor_ref_create(&resolution);
+    CHECK(governor);
+    wl_session_options_t options;
+    wl_session_options_init(&options);
+    options.evaluation_control = control;
+    options.memory_governor = governor;
+    wl_session_t *controlled = NULL, *raw = NULL;
+    char *saved = batch ? join_batch_env_select() : NULL;
+    CHECK(!wl_session_create_with_options(wl_backend_columnar(), plan, 1,
+        &options, &controlled));
+    CHECK(!wl_session_create(wl_backend_columnar(), plan, 1, &raw));
+    if (batch) join_batch_env_restore(saved);
+    wl_col_session_t *col = COL_SESSION(controlled);
+    CHECK(!batch || col->join_batch_bytes == 256);
+    const int64_t left[] = {1, 1, 2, 2, 3, 3, 4, 4};
+    const int64_t middle[] = {1, 10, 1, 11, 2, 20, 3, 30, 4, 40, 4, 41};
+    const int64_t right[] = {11, 30};
+    wl_session_t *sessions[] = {controlled, raw};
+    for (unsigned i = 0; i < 2; ++i) {
+        CHECK(!wl_session_insert(sessions[i], "l", left, 4, 2));
+        CHECK(!wl_session_insert(sessions[i], "m", middle, 6, 2));
+        CHECK(!wl_session_insert(sessions[i], "r", right, 2, 1));
+    }
+    matrix_observer_t *expected = calloc(2, sizeof(*expected));
+    CHECK(expected);
+    matrix_observer_t *actual = expected + 1;
+    expected->head = actual->head = "o";
+    expected->width = actual->width = 2;
+    CHECK(!finish(raw) && !wl_session_snapshot(raw, matrix_tuple, expected));
+    unsigned rows = expected->tuples.count;
+    CHECK(rows == (semi ? 2u : 4u) && rows + 1 < PROBE_DENIAL_JOIN_ROWS);
+    unsigned counted = batch ? rows : PROBE_DENIAL_JOIN_ROWS;
+
+    active_session = controlled;
+    matrix_cancel_at = 0;
+    matrix_cancel_work = true;
+    wl_columnar_join_test_attempt_checkpoint = probe_denial_checkpoint;
+    const wl_columnar_memory_governor_t *g =
+        wl_columnar_memory_governor_ref_get(governor);
+    uint64_t baseline = wl_columnar_memory_reserved(g);
+    const col_rel_t *published = session_find_rel(col, "o");
+    col_relation_snapshot_t before = {0};
+    if (published) before = wl_columnar_relation_snapshot(published);
+    static const int denied[] = {
+        EOVERFLOW, ENOMEM, WL_EVALUATION_CONTROL_WORK_LIMIT
+    };
+    for (unsigned denial = 0; denial < 3; ++denial) {
+        unsigned visits = matrix_probe_visits;
+        col->join_output_limit = denial ? counted + 1 : counted;
+        probe_denial_allocation = denial == 1;
+        matrix_cancel_fired = false;
+        if (denial == 2) matrix_cancel_at = visits + 1;
+        int rc = finish(controlled);
+        bool allocation_failed = !probe_denial_allocation &&
+            wl_columnar_join_test_attempt_fail_allocation == 0;
+        probe_denial_allocation = false;
+        wl_columnar_join_test_attempt_fail_allocation = -1;
+        matrix_cancel_at = 0;
+        wl_evaluation_control_report_t report;
+        CHECK(!wl_evaluation_control_report(control, &report));
+        uint64_t reserved = wl_columnar_memory_reserved(g);
+        if (rc != denied[denial] || report.result != denied[denial] ||
+            reserved != baseline)
+            fprintf(stderr, "%s/%s denial %u: rc %d report %d reserved %llu "
+                "baseline %llu visits %u\n", semi ? "semi" : "anti",
+                batch ? "batch" : "plain", denial, rc, report.result,
+                (unsigned long long)reserved, (unsigned long long)baseline,
+                matrix_probe_visits - visits);
+        CHECK(rc == denied[denial] && report.result == denied[denial]);
+        CHECK(reserved == baseline);
+        CHECK(published == session_find_rel(col, "o") &&
+            (!published || wl_columnar_relation_snapshot_equal(before,
+            wl_columnar_relation_snapshot(published))));
+        /* The streamed probe ran before the cap stopped it; a separately
+         * executed probe never started because the JOIN reached the cap. */
+        if (!denial) CHECK(batch ? matrix_probe_visits > visits
+                : matrix_probe_visits == visits);
+        if (denial == 1) CHECK(allocation_failed);
+        if (denial == 2) CHECK(matrix_cancel_fired);
+        CHECK(!wl_evaluation_control_configure(control, MATRIX_WORK_LIMIT) &&
+            !wl_evaluation_control_reset(control));
+    }
+    unsigned visits = matrix_probe_visits;
+    CHECK(!finish(controlled) && matrix_probe_visits > visits);
+    CHECK(!wl_session_snapshot(controlled, matrix_tuple, actual));
+    matrix_set_sort(&expected->tuples);
+    matrix_set_sort(&actual->tuples);
+    CHECK(col->join_output_limit == counted + 1 &&
+        matrix_set_equal(&expected->tuples, &actual->tuples));
+    wl_columnar_join_test_attempt_checkpoint = NULL;
+    matrix_cancel_work = false;
+    active_session = NULL;
+    free(expected);
+    CHECK(!wl_session_try_destroy(&controlled));
+    CHECK(!wl_session_try_destroy(&raw));
+    wl_evaluation_control_release(control);
+    wl_plan_free(plan);
+    wirelog_program_free(program);
+    CHECK(!wl_columnar_memory_reserved(g));
+    wl_columnar_memory_governor_ref_release(governor);
+}
+
 static void
 matrix_shard(unsigned shard, unsigned shards)
 {
@@ -3749,6 +3907,14 @@ main(int argc, char **argv)
             for (unsigned both = 0; both < 2; both++)
                 for (unsigned presence = 0; presence < 3; presence++)
                     inline_left_probe(semi != 0, both != 0, presence);
+        return 0;
+    }
+    if (argc == 2 && !strcmp(argv[1], "probe-denials")) {
+        for (unsigned batch = 0; batch < 2; ++batch) {
+            probe_denials(false, batch != 0);
+            probe_denials(true, batch != 0);
+        }
+        puts("existence-probe output, memory and work denials passed");
         return 0;
     }
     if (argc == 2 && !strcmp(argv[1], "funded-probe")) {
