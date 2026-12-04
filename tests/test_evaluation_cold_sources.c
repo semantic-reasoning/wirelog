@@ -4182,8 +4182,10 @@ parked_callback(void)
     CHECK(events[0] == 0 && events[1] == 0);
 }
 
-/* The cold right input cases (#2301), run as their own test so that each
- * run stays within the sanitizer legs' time. */
+/* The cold right input cases (#2301).  They run as four tests, this one and
+ * the right_after_filter, right_second and right_second_filter parts below,
+ * so that each run stays within its 300-second limit on the MSVC leg; run
+ * as one test, the set reached that limit there. */
 static void
 right_cases(void)
 {
@@ -4219,6 +4221,25 @@ right_cases(void)
     read_fault_case(find_qcase("right_pair"));
     denial_case(find_qcase("right_wide"), VIA_SEAL);
     denial_case(find_qcase("right_wide"), VIA_LOAD);
+    const char *exact[] = {"right_pair", "right_composite",
+                           "right_later_keys", "right_after_filter_join",
+                           "right_second_self", "right_second_filter"};
+    for (size_t i = 0; i < sizeof(exact) / sizeof(exact[0]); i++) {
+        uint64_t sealed = exact_case(find_qcase(exact[i]), VIA_SEAL);
+        uint64_t loaded = exact_case(find_qcase(exact[i]), VIA_LOAD);
+        if (sealed != loaded)
+            fprintf(stderr, "exact %s: sealed %llu loaded %llu\n", exact[i],
+                (unsigned long long)sealed, (unsigned long long)loaded);
+        CHECK(sealed == loaded);
+    }
+    cold_both_case(true);
+    cold_both_case(false);
+}
+
+/* The cold right input after the left input's FILTER (#2301). */
+static void
+right_after_filter_cases(void)
+{
     /* After the left input's FILTER: stops in the scan with each mode on
      * both routes, in the JOIN that reads the copy with each mode on one
      * route, and in the REDUCE after it; parks before the scan and in the
@@ -4240,19 +4261,13 @@ right_cases(void)
     read_cancel_case(find_qcase("right_after_filter_join"));
     read_fault_case(find_qcase("right_after_filter_join"));
     denial_case(find_qcase("right_after_filter_wide"), VIA_SEAL);
-    const char *exact[] = {"right_pair", "right_composite",
-                           "right_later_keys", "right_after_filter_join",
-                           "right_second_self", "right_second_filter"};
-    for (size_t i = 0; i < sizeof(exact) / sizeof(exact[0]); i++) {
-        uint64_t sealed = exact_case(find_qcase(exact[i]), VIA_SEAL);
-        uint64_t loaded = exact_case(find_qcase(exact[i]), VIA_LOAD);
-        if (sealed != loaded)
-            fprintf(stderr, "exact %s: sealed %llu loaded %llu\n", exact[i],
-                (unsigned long long)sealed, (unsigned long long)loaded);
-        CHECK(sealed == loaded);
-    }
-    cold_both_case(true);
-    cold_both_case(false);
+}
+
+/* The cold right input read by a JOIN after a resident self-JOIN
+ * (#2301). */
+static void
+right_second_cases(void)
+{
     /* After a JOIN of the resident input with itself: stops in the scan
      * with each mode on both routes, in either JOIN with each mode on one
      * route, also with two keys; parks before the scan, in the earlier
@@ -4284,6 +4299,13 @@ right_cases(void)
         second_absent_case(via, "right_second_self");
         second_absent_case(via, "right_second_filter");
     }
+}
+
+/* The cold right input with a right filter on a resident JOIN before or
+ * after the one that reads it (#2301). */
+static void
+right_second_filter_cases(void)
+{
     /* With a right filter on a resident JOIN before or after the one that
      * reads the cold input: stops in the scan and in either JOIN, parks in
      * the earlier JOIN and in the one that reads the copy, faults, a read
@@ -5481,10 +5503,22 @@ main(int argc, char **argv)
     wl_columnar_ops_test_cold_scan_checkpoint = cold_checkpoint;
     wl_columnar_ops_test_reduce_attempt_checkpoint = reduce_checkpoint;
     wl_columnar_join_test_attempt_checkpoint = join_checkpoint;
-    if (argc > 1 && !strcmp(argv[1], "right")) {
-        right_cases();
+    static const struct {
+        const char *name;
+        void (*run)(void);
+    } right_parts[] = {
+        {"right", right_cases},
+        {"right_after_filter", right_after_filter_cases},
+        {"right_second", right_second_cases},
+        {"right_second_filter", right_second_filter_cases},
+    };
+    for (size_t i = 0; argc > 1 && i < sizeof(right_parts)
+        / sizeof(right_parts[0]); i++) {
+        if (strcmp(argv[1], right_parts[i].name))
+            continue;
+        right_parts[i].run();
         wl_columnar_join_test_attempt_checkpoint = NULL;
-        printf("evaluation_cold_sources right: ok\n");
+        printf("evaluation_cold_sources %s: ok\n", argv[1]);
         return 0;
     }
     if (argc > 1 && !strcmp(argv[1], "twice")) {

@@ -7763,6 +7763,14 @@ test('evaluation_cold_sources', test_evaluation_cold_sources_exe,
      suite: ['unit', 'tsan'], timeout: 300)
 test('evaluation_cold_right_sources', test_evaluation_cold_sources_exe,
      args: ['right'], suite: ['unit', 'tsan'], timeout: 300)
+test('evaluation_cold_right_after_filter_sources',
+     test_evaluation_cold_sources_exe, args: ['right_after_filter'],
+     suite: ['unit', 'tsan'], timeout: 300)
+test('evaluation_cold_right_second_sources', test_evaluation_cold_sources_exe,
+     args: ['right_second'], suite: ['unit', 'tsan'], timeout: 300)
+test('evaluation_cold_right_second_filter_sources',
+     test_evaluation_cold_sources_exe, args: ['right_second_filter'],
+     suite: ['unit', 'tsan'], timeout: 300)
 test('evaluation_cold_twice_sources', test_evaluation_cold_sources_exe,
      args: ['twice'], suite: ['unit', 'tsan'], timeout: 300)
 test('evaluation_cold_self_sources', test_evaluation_cold_sources_exe,
