@@ -156,6 +156,23 @@ static void late_borrow(const wl_session_source_finance_t *source)
     late_once = needs_replacement = true;
 }
 
+extern void (*wl_columnar_session_test_request_cut)(
+    const wl_session_source_finance_t *, bool);
+static bool request_rebegun;
+static void interrupt_host_request(const wl_session_source_finance_t *source,
+    bool rebegun)
+{
+    if (rebegun != request_rebegun) return;
+    CHECK(source && source->preserved_body && source->active && source->id &&
+        source->charged == (rebegun ? 0u : 345u));
+    CHECK(!held_private && !wl_evaluation_control_retain(source->control));
+    held_private = source->control;
+    held_id = source->id;
+    held_consumed = source->charged;
+    wl_columnar_session_test_request_cut = NULL;
+    wl_evaluation_control_request_cancel(held_private);
+}
+
 static bool check_root, root_step, sticky_case, arm_sticky, bound_sticky;
 static unsigned roots, complete_classifiers, competing_claims;
 static uint64_t root_attempt, root_generation;
@@ -280,13 +297,34 @@ static wl_evaluation_control_t *refused_private;
 
 extern void (*wl_session_test_body_return_observed)(const wl_session_t *, bool,
     unsigned);
-static unsigned return_cuts[4];
+static uint64_t old_original, successor_original;
+static unsigned return_cuts[6], ack_refusals;
+static bool stop_ack, stop_on_resume, pending_ack_stop, arm_ack_stop, roll_ack;
 static void return_observed(const wl_session_t *session, bool step,
     unsigned cut)
 {
-    CHECK(session == root_session && cut < 4);
-    if (cut) CHECK(step);
+    CHECK(session == root_session && cut < 6);
+    if (cut) CHECK(step == (cut != 5));
     ++return_cuts[cut];
+    if (cut == 4 && arm_ack_stop) {
+        CHECK(!wl_evaluation_control_test_source_observation_cancel_at);
+        arm_ack_stop = false;
+        if (roll_ack) {
+            wl_evaluation_control_t *control = root_session->evaluation_control;
+            old_original = wl_evaluation_control_active_attempt_id(control);
+            CHECK(old_original && wl_evaluation_control_finish(control,
+                session->operation_admission, 0, 0) ==
+                WL_EVALUATION_CONTROL_CANCELLED);
+            CHECK(!wl_evaluation_control_begin(control,
+                session->operation_admission));
+            successor_original =
+                wl_evaluation_control_active_attempt_id(control);
+            CHECK(successor_original && successor_original != old_original);
+        }
+        if (stop_on_resume) pending_ack_stop = true;
+        else wl_evaluation_control_test_source_observation_cancel_at = 4;
+        ++ack_refusals;
+    }
 }
 
 static bool checked_parked_return;
@@ -300,6 +338,10 @@ static void *foreign_body_step(void *unused)
 static int step_with_parked_check(wl_session_t *session)
 {
     unsigned before = return_cuts[3];
+    if (pending_ack_stop) {
+        pending_ack_stop = false;
+        wl_evaluation_control_test_source_observation_cancel_at = 4;
+    }
     int rc = wl_session_step(session);
     if (return_cuts[3] != before && !checked_parked_return) {
         wl_thread_t worker;
@@ -398,7 +440,6 @@ static void before_root(wl_evaluation_control_t *original,
 }
 
 static unsigned bound_overlap;
-static uint64_t old_original, successor_original;
 static void stop_bound_root(wl_evaluation_control_t *original,
     const wl_columnar_eval_private_bindings_t *bindings)
 {
@@ -992,6 +1033,7 @@ static void natural(size_t length, unsigned k, bool controlled, bool observed) {
             root_fault = 0;
         }
         if (controlled && (phase == 1 || phase == 3)) {
+            if (stop_ack && phase == 3) arm_ack_stop = true;
             interrupt_cancel = phase == 3;
             interrupted = false;
             wl_columnar_join_test_attempt_checkpoint = interrupt_join;
@@ -1021,6 +1063,24 @@ static void natural(size_t length, unsigned k, bool controlled, bool observed) {
             for (unsigned a = 0; a < 16; ++a)
                 for (unsigned b = 0; b < 16; ++b)
                     CHECK(committed.seen[a][b] == (unsigned)previous[a][b]);
+            if (stop_ack && phase == 3) {
+                wl_evaluation_control_report_t bank;
+                if (roll_ack) {
+                    uint64_t consumed = UINT64_MAX;
+                    CHECK(report.attempt_id == old_original &&
+                        wl_evaluation_control_active_attempt_id(control) ==
+                        successor_original &&
+                        !wl_evaluation_control_test_active_consumed(control,
+                        successor_original, &consumed) && !consumed);
+                    CHECK(!wl_evaluation_control_finish(control,
+                        session->operation_admission, 0, 0));
+                }
+                CHECK(!arm_ack_stop && !pending_ack_stop &&
+                    !wl_evaluation_control_test_source_observation_cancel_at &&
+                    !wl_session_test_source_unstarted_reset_cancel(session,
+                    &bank) &&
+                    bank.stop_reason == WL_EVALUATION_CONTROL_CANCELLED);
+            }
             CHECK(!wl_evaluation_control_reset(control));
         }
         if (observed) {
@@ -1072,7 +1132,9 @@ static void natural(size_t length, unsigned k, bool controlled, bool observed) {
         CHECK((return_cuts[0] > 0) == (controlled && k == 3));
         if (controlled && k == 3 &&
             observed) CHECK(checked_parked_return && return_cuts[1] &&
-                return_cuts[2] && return_cuts[1] == return_cuts[3]);
+                return_cuts[2] && return_cuts[4] &&
+                return_cuts[1] + ack_refusals == return_cuts[3]);
+        if (controlled && k == 3 && !observed) CHECK(return_cuts[5]);
         wl_session_test_body_return_observed = NULL;
         wl_columnar_session_test_body_financier_resumed = NULL;
         wl_session_test_source_classifier_observed = NULL;
@@ -1230,6 +1292,13 @@ int main(int argc, char **argv) {
     if (!strcmp(argv[1], "hash")) hash_lookup();
     else if (!strcmp(argv[1], "cache")) {
         cache_consumer(false); cache_consumer(true);
+    }else if (!strncmp(argv[1], "root-ack-stop-", 14)) {
+        roll_ack = !strcmp(argv[1], "root-ack-stop-roll");
+        stop_on_resume = roll_ack || !strcmp(argv[1], "root-ack-stop-in");
+        CHECK(stop_on_resume || !strcmp(argv[1], "root-ack-stop-out"));
+        stop_ack = check_root = true;
+        natural(300, 3, true, true);
+        CHECK(ack_refusals == 1);
     }else if (!strncmp(argv[1], "root-sticky", 11)) {
         bound_overlap = !strcmp(argv[1], "root-sticky-cancel") ? 1 :
             !strcmp(argv[1], "root-sticky-ended") ? 2 :
@@ -1237,6 +1306,19 @@ int main(int argc, char **argv) {
         CHECK(bound_overlap || !strcmp(argv[1], "root-sticky"));
         check_root = sticky_case = true;
         natural(300, 3, true, true);
+    }else if (!strncmp(argv[1], "request-", 8)) {
+        request_rebegun = strstr(argv[1], "rebegin") != NULL;
+        wl_columnar_session_test_request_cut = interrupt_host_request;
+        natural(300, 3, true, strstr(argv[1], "step") != NULL);
+        wl_evaluation_control_report_t frozen;
+        CHECK(!wl_columnar_session_test_request_cut && held_private &&
+            !wl_evaluation_control_active_attempt_id(held_private) &&
+            !wl_evaluation_control_report(held_private, &frozen) &&
+            frozen.attempt_id == held_id && frozen.consumed == held_consumed &&
+            frozen.result == WL_EVALUATION_CONTROL_CANCELLED &&
+            frozen.stop_reason == WL_EVALUATION_CONTROL_CANCELLED &&
+            !frozen.execution_status && !frozen.cleanup_status);
+        wl_evaluation_control_release(held_private);
     }else if (!strncmp(argv[1], "original-pin-", 13)) {
         wl_columnar_session_test_plain_body_finance = check_pin_retry;
         natural(300, 3, true, strstr(argv[1], "step") != NULL);
