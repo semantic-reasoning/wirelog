@@ -7671,14 +7671,18 @@ foreach join_host_case : [
   if join_host_case.startswith('domains-')
     join_host_suites += ['evaluation_join_host_domains']
   endif
-  # Complete wide histories need an exclusive scheduler slot under TSan.
-  # Even with one, each took 119-239s in 16 recent PR TSan jobs, against a
-  # 240s budget (60s at --timeout-multiplier 4).
+  wide_join_host = join_host_case in ['domains-wide-plain', 'domains-wide-timestamped']
   join_host_parallel = true
   join_host_timeout = 60
-  if join_host_case.startswith('growth-') or join_host_case in ['domains-wide-plain', 'domains-wide-timestamped']
+  if join_host_case.startswith('growth-') or wide_join_host
     join_host_parallel = false
     join_host_timeout = 120
+  endif
+  # A complete 257-column, 32-batch history keeps one controlled session live
+  # through every ACK. Measured GCC TSan runs took up to 653s. CI applies a 4x
+  # multiplier to the per-test timeout.
+  if wide_join_host and get_option('b_sanitize').contains('thread')
+    join_host_timeout = 210
   endif
   test('evaluation_join_hosts_' + join_host_case,
        test_evaluation_join_hosts_exe, args: [join_host_case],
