@@ -180,7 +180,10 @@ CONCRETE_BUILD_JOBS = (
     "build-linux-clang",
     "build-mbedtls",
     "sanitizer-matrix",
-    "tsan",
+    "tsan-gcc-shards",
+    "tsan-clang-shards",
+    "tsan-gcc",
+    "tsan-clang",
     "tsan-native",
 )
 
