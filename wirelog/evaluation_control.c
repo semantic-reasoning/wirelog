@@ -3091,6 +3091,54 @@ wl_evaluation_control_source_classifier_sample(const void *observer)
            WL_EVALUATION_CONTROL_CANCELLED : 0;
 }
 
+/* The public STEP has returned its last receipt. Keep the stopped report
+* readable. Clear only the cancellation of the admission's private,
+* quiescent OPERATION lane while the bank excludes another generation. */
+int
+wl_evaluation_control_source_rearm_join_parent(
+    wl_evaluation_control_source_bank_t *bank,
+    wl_evaluation_control_t **funding, uint64_t id)
+{
+    if (!bank || bank->identity != bank) return EINVAL;
+    int rc = wl_evaluation_control_private_source_sample(funding, id);
+    if (rc) return rc;
+    wl_evaluation_control_t *source = *funding;
+    rc = wl_evaluation_control_source_bank_lock(bank);
+    if (rc) return rc;
+    wl_evaluation_control_source_lane_state_t *lane =
+        &bank->lanes[WL_EVALUATION_CONTROL_SOURCE_OPERATION];
+    wl_evaluation_control_t *control = lane->control;
+    if (!control || bank->closing || lane->context || lane->running ||
+        lane->callback_active || lane->retained_state !=
+        WL_EVALUATION_CONTROL_SOURCE_QUIESCENT || !lane->id ||
+        !lane->report_status) rc = EBUSY;
+    else if (source == control) rc = EINVAL;
+    else if (WL_EVALUATION_CONTROL_SAMPLE_CANCEL(source))
+        rc = WL_EVALUATION_CONTROL_CANCELLED;
+    else if (wl_mutex_lock(&control->mutex)) rc = EIO;
+    else {
+        if (control->source_bank_class != bank || control->owner != lane ||
+            control->active ||
+            wl_evaluation_control_active_attempt_id(control) ||
+            control->attempt_id != lane->id ||
+            control->completed.attempt_id != lane->id ||
+            control->completed.result != WL_EVALUATION_CONTROL_CANCELLED ||
+            control->completed.stop_reason != WL_EVALUATION_CONTROL_CANCELLED ||
+            control->completed.execution_status ||
+            control->completed.cleanup_status ||
+            control->completed.consumed != lane->charged_total) rc = EINVAL;
+        else if (WL_EVALUATION_CONTROL_SAMPLE_CANCEL(source))
+            rc = WL_EVALUATION_CONTROL_CANCELLED;
+        else (void)atomic_exchange_explicit(&control->cancelled, 0,
+                memory_order_relaxed);
+        if (wl_mutex_unlock(&control->mutex)) abort();
+    }
+    wl_evaluation_control_source_bank_unlock(bank);
+    /* The slow stop path can take the Normal mutex after dropping BANK. */
+    int after = wl_evaluation_control_private_source_sample(funding, id);
+    return after ? after : rc;
+}
+
 void
 wl_evaluation_control_source_classifier_drop(const void *observer)
 {
@@ -6881,9 +6929,10 @@ done:
     return rc;
 }
 
-int
-wl_evaluation_control_financier_finish_commit(wl_evaluation_control_t *control,
-    const void *owner, uint64_t expected_id)
+static int
+wl_evaluation_control_financier_finish_report(wl_evaluation_control_t *control,
+    const void *owner, uint64_t expected_id,
+    wl_evaluation_control_report_t *observed)
 {
     if (!control || !owner || !expected_id) return EINVAL;
     if (wl_mutex_lock(&control->mutex)) return EIO;
@@ -6901,7 +6950,9 @@ wl_evaluation_control_financier_finish_commit(wl_evaluation_control_t *control,
             return EINVAL;
         }
     } else {
-        /* Like generic FINISH this does not poll cancellation. */
+        /* The private public-return disposition takes its last real sample
+         * while this exact generation is still active. */
+        if (observed) (void)wl_evaluation_control_charge_locked(control, 0);
         control->completed = (wl_evaluation_control_report_t){
             .attempt_id = expected_id, .limit = control->attempt_limit,
             .consumed = control->consumed, .stop_reason = control->stop,
@@ -6911,8 +6962,28 @@ wl_evaluation_control_financier_finish_commit(wl_evaluation_control_t *control,
         };
         wl_evaluation_control_financier_publish_inactive(control);
     }
+    if (observed) *observed = control->completed;
     wl_mutex_unlock(&control->mutex);
     return 0;
+}
+
+int
+wl_evaluation_control_financier_finish_commit(wl_evaluation_control_t *control,
+    const void *owner, uint64_t expected_id)
+{
+    return wl_evaluation_control_financier_finish_report(control, owner,
+               expected_id, NULL);
+}
+
+int
+wl_evaluation_control_private_source_finish_report(
+    wl_evaluation_control_t **slot,
+    uint64_t id, wl_evaluation_control_report_t *report)
+{
+    if (!slot || !report) return EINVAL;
+    return wl_evaluation_control_financier_finish_report(*slot,
+               (const void *)slot, id,
+               report);
 }
 
 int

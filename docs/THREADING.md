@@ -228,7 +228,7 @@ These exist so struct fields can be declared portably; the audit in
 
 Every `atomic_*` call site in `wirelog/` production sources. Counted
 mechanically by `scripts/ci/check-threading-doc.sh`; row count must
-match the script's count (currently **622**).
+match the script's count (currently **623**).
 
 Format: `file:function[#N]` | field | operation | order | justification.
 
@@ -667,7 +667,7 @@ concurrent alias removals cannot underflow the count.
 | `session.c:session_pool_rel_promote#3` | `src->storage_alias_borrows` | `atomic_store_explicit` | relaxed | Leave the closed pool tombstone with no child aliases |
 
 112 + 21 + 37 = **170 atomic call sites** in the summarized groups; the full
-symbol-anchored inventory below covers 622 sites.
+symbol-anchored inventory below covers 623 sites.
 
 The `#N` suffix counts all atomic sites in a symbol, regardless of operation;
 the first site remains unsuffixed. `scripts/ci/check-threading-doc.sh` uses
@@ -1812,7 +1812,7 @@ DONE. If a stop leaves the receipt holding a claim, its caller preserves that
 receipt and resumes with a fresh live maintenance attempt; it cannot abandon or
 reinitialize the receipt/token while the claim remains held.
 
-The complete current atomic-source inventory contains 622 call sites.
+The complete current atomic-source inventory contains 623 call sites.
 
 ### Caller-attempt-bound single mutation admission
 
@@ -3071,6 +3071,7 @@ checks in the zero-only conversion; the closed invariant is not Native authority
 | `evaluation_control.c:wl_evaluation_control_source_metadata_park_locked` | `control->active_attempt_id` | `atomic_store_explicit` | release | Publish the next fixed BANK generation before its zero observation and stable context publication |
 | `evaluation_control.c:wl_evaluation_control_source_observation_open_from` | `control->references` | `atomic_load_explicit` | acquire | Prove the actual private creation/attachment pair before first0; MSVC uses exact-width InterlockedCompareExchange64 |
 | `evaluation_control.c:wl_evaluation_control_source_observation_open_from#2` | `control->active_attempt_id` | `atomic_store_explicit` | release | Publish the actual OP observation generation before its real first check; MSVC uses exact-width InterlockedExchange64 |
+| `evaluation_control.c:wl_evaluation_control_source_rearm_join_parent` | `control->cancelled` | `atomic_exchange_explicit` | relaxed | Clear the settled JOIN parent cancellation under its control mutex after validating its private owner, quiescent generation and frozen cancellation report |
 | `evaluation_control.c:wl_evaluation_control_source_retained_lock` | `control->references` | `atomic_load_explicit` | acquire | Authenticate the birth-slot-owned BANK and its actual private creation/attachment pair before a retained financial transition; no controller or generation is loaned |
 | `evaluation_control.c:wl_evaluation_control_source_standby_prepare_owned` | `control->active_attempt_id` | `atomic_store_explicit` | release | Publish the genuine uncharged standby generation under BANK exclusion before its first cancellation observation; report ACK precedes reuse |
 | `evaluation_control.c:wl_evaluation_control_source_metadata_enter_retained_owned` | `control->active_attempt_id` | `atomic_store_explicit` | release | Publish the actual retained metadata generation after initialization and before its initial zero; a refused zero retains its real active owner without an automatic context |

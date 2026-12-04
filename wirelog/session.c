@@ -119,7 +119,7 @@ struct wl_session_admission {
     uint64_t parked_completed_ticket, parked_completed_identity;
     uint64_t parked_completed_attempt;
     wl_evaluation_control_source_context_t body_context;
-    bool ordinary_parent_parked;
+    bool ordinary_parent_parked, ordinary_parent_rearm;
     wl_session_source_body_parked_t body_parked, k3_recovery_body;
     wl_session_source_ticket_t source_ticket;
     wl_backend_controlled_completion_t completed_owner;
@@ -2341,6 +2341,15 @@ wl_session_source_body_return(wl_session_t *session, uint64_t id,
 }
 
 void
+wl_session_source_join_parent_refused(wl_session_t *session)
+{
+    wl_session_source_scope_t *scope = wl_session_source_scope;
+    if (scope && scope->session == session && scope->metadata_step &&
+        scope->observation_stop == WL_EVALUATION_CONTROL_CANCELLED)
+        scope->admission->ordinary_parent_rearm = true;
+}
+
+void
 wl_session_source_join_parent_return(wl_session_source_classifier_t *owner)
 {
     if (!owner->scope || wl_session_source_join_parent_sample(owner, true))
@@ -2564,6 +2573,59 @@ void (*wl_session_test_k3_failure_receipt)(unsigned, uint64_t,
 /* The independent Core subject was attached before the session escaped.
  * Its controller is never exposed to Native or to user callbacks. Only the
  * fixed financial observer for the captured failed child can enter here. */
+static int
+wl_session_source_failure_paid(wl_session_t *session,
+    wl_session_admission_t *admission, unsigned action)
+{
+    wl_evaluation_control_t **owner = &admission->k3_failure_source;
+    wl_evaluation_control_t *source = *owner;
+    if (!source || source == session->evaluation_control) return EINVAL;
+    int rc = 0;
+    uint64_t id = wl_session_source_ack_take(admission);
+    if (!id) {
+        rc = wl_evaluation_control_begin(source, (const void *)owner);
+        if (rc) return rc;
+        id = wl_evaluation_control_active_attempt_id(source);
+    }
+    int paid = wl_evaluation_control_charge_attempt(source, id, 224);
+    if (!paid && action == WL_SESSION_JOIN_FAILURE_PARENT_REARM)
+        rc =
+            wl_evaluation_control_source_rearm_join_parent(
+            admission->source_bank, owner, id);
+    else if (!paid) rc = session->backend->session_k3_failure_metadata(session,
+                action);
+    wl_evaluation_control_report_t report;
+    int finished;
+    if (action == WL_SESSION_JOIN_FAILURE_PARENT_REARM) {
+        finished = wl_evaluation_control_private_source_finish_report(owner, id,
+                &report);
+    } else {
+        finished = wl_evaluation_control_financier_finish_commit(source,
+                (const void *)owner,
+                id);
+        if (!finished)
+            finished = wl_evaluation_control_financier_report_owned(source,
+                    (const void *)owner, id, &report);
+    }
+    if (finished || report.attempt_id != id || report.result != paid
+        || report.limit != 256 || report.consumed != (paid ? 0u : 224u)
+        || report.execution_status ||
+        report.cleanup_status) wl_session_gate_fatal();
+#ifdef WL_SESSION_TEST_HOOKS
+    if (wl_session_test_k3_failure_receipt)
+        wl_session_test_k3_failure_receipt(action,
+            wl_evaluation_control_identity(source), &report);
+#endif
+    if (admission->body_ack.stopped) {
+        if (action == WL_SESSION_K3_FAILURE_ACK && !rc)
+            wl_session_source_ack_complete(admission);
+        else wl_session_source_ack_begin(admission,
+                admission->body_ack.stopped);
+    }
+    if (paid) return paid;
+    return rc ? rc : report.result;
+}
+
 int
 wl_session_source_k3_failure_metadata(wl_session_t *session, unsigned action)
 {
@@ -2580,41 +2642,7 @@ wl_session_source_k3_failure_metadata(wl_session_t *session, unsigned action)
     if (wl_session_test_before_k3_failure_metadata)
         wl_session_test_before_k3_failure_metadata(session, action);
 #endif
-    wl_evaluation_control_t **owner = &scope->admission->k3_failure_source;
-    wl_evaluation_control_t *source = *owner;
-    if (!source || source == session->evaluation_control) return EINVAL;
-    int rc = 0;
-    uint64_t id = wl_session_source_ack_take(scope->admission);
-    if (!id) {
-        rc = wl_evaluation_control_begin(source, (const void *)owner);
-        if (rc) return rc;
-        id = wl_evaluation_control_active_attempt_id(source);
-    }
-    int paid = wl_evaluation_control_charge_attempt(source, id, 224);
-    if (!paid) rc = session->backend->session_k3_failure_metadata(session,
-                action);
-    int finished = wl_evaluation_control_financier_finish_commit(source, owner,
-            id);
-    if (finished) wl_session_gate_fatal();
-    wl_evaluation_control_report_t report;
-    if (wl_evaluation_control_financier_report_owned(source, owner, id, &report)
-        || report.attempt_id != id || report.result != paid
-        || report.limit != 256 || report.consumed != (paid ? 0u : 224u)
-        || report.execution_status ||
-        report.cleanup_status) wl_session_gate_fatal();
-#ifdef WL_SESSION_TEST_HOOKS
-    if (wl_session_test_k3_failure_receipt)
-        wl_session_test_k3_failure_receipt(action,
-            wl_evaluation_control_identity(source), &report);
-#endif
-    if (scope->admission->body_ack.stopped) {
-        if (action == WL_SESSION_K3_FAILURE_ACK && !rc)
-            wl_session_source_ack_complete(scope->admission);
-        else wl_session_source_ack_begin(scope->admission,
-                scope->admission->body_ack.stopped);
-    }
-    if (paid) return paid;
-    return rc ? rc : report.result;
+    return wl_session_source_failure_paid(session, scope->admission, action);
 }
 
 int
@@ -5314,6 +5342,13 @@ wl_session_operation_end_step(wl_session_t *session,
     if (admission->body_ack.id) wl_session_source_ack_complete(admission);
     if (!admission->body_context.identity && !admission->body_ack.id)
         admission->body_ack_parked = false;
+    if (!continuation_pending && admission->ordinary_parent_rearm &&
+        !admission->active_operations && !admission->source_ticket.kind &&
+        !admission->parked_subject && !admission->completed_owner.selected) {
+        if (wl_session_source_failure_paid(session, admission,
+            WL_SESSION_JOIN_FAILURE_PARENT_REARM)) wl_session_gate_fatal();
+        admission->ordinary_parent_rearm = false;
+    }
     wl_session_checked_unlock(admission);
 }
 

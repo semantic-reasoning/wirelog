@@ -15102,6 +15102,7 @@ wl_columnar_session_ordinary_parent_failure(wl_col_session_t *sess,
 {
     if ((stopped != WL_EVALUATION_CONTROL_CANCELLED &&
         stopped != WL_EVALUATION_CONTROL_WORK_LIMIT)) return EINVAL;
+    wl_session_source_join_parent_refused(&sess->base);
     /* The caller just observed its bound OPERATION or SNAPSHOT Source.
      * The proof below independently authenticates the physical Native owner. */
     return wl_columnar_session_ordinary_birth_failure(sess, step, action,
@@ -39087,7 +39088,8 @@ col_session_controlled_step_state(const wl_session_t *session)
     if (step
         && step->native_error_phase == WL_COLUMNAR_SESSION_NATIVE_ERROR_DONE
         && wl_columnar_session_native_error_done(sess, step))
-        return WL_CONTROLLED_STEP_IDLE;
+        return step->snapshot_retry ? WL_CONTROLLED_STEP_SNAPSHOT_RETRYABLE :
+               WL_CONTROLLED_STEP_IDLE;
     wl_session_source_classifier_progress(session,
         WL_SESSION_SOURCE_STATUS_NATIVE_ERROR_CHECKS, false);
     if (step
