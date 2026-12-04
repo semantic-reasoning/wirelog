@@ -3098,7 +3098,9 @@ static void ordinary_cap_priorities(void) {
 }
 
 /* Constructed internal descriptors verify the admission/error boundary;
- * public compiler-selected representation histories live in join_inline. */
+ * public compiler-selected representation histories live in join_inline.
+ * Unkeyed existence probes (#2372) read INLINE operands on either side: a
+ * nonempty right keeps every left row for SEMIJOIN and none for ANTIJOIN. */
 static void
 inline_admission_boundaries(void)
 {
@@ -3116,13 +3118,17 @@ inline_admission_boundaries(void)
             if (kind == 2) f.op.op = WL_PLAN_OP_SEMIJOIN;
             if (kind == 3) f.op.op = WL_PLAN_OP_ANTIJOIN;
             run(&f);
-            int expected = kind == 1 ? EINVAL : kind >= 2 ? ENOTSUP : 0;
+            int expected = kind == 1 ? EINVAL : 0;
             CHECK(f.status.semantic_result == expected
                 && f.status.execution_result == expected
                 && !f.status.cleanup_result && f.status.committed == !expected);
             eval_stack_t *stack = wl_columnar_eval_stack_cleanup_stack(f.frame);
             CHECK(stack && stack->top == 1);
             if (expected) CHECK(stack->items[0].rel == f.left);
+            else if (kind == 2) CHECK(stack->items[0].rel->nrows == 3
+                    && stack->items[0].rel->ncols == 2);
+            else if (kind == 3) CHECK(!stack->items[0].rel->nrows
+                    && stack->items[0].rel->ncols == 2);
             else CHECK(stack->items[0].rel->nrows == 15
                     && stack->items[0].rel->ncols == 4);
             if (kind == 1) input->compound_arity_map[0] = 2;

@@ -1186,7 +1186,7 @@ filtered_probe_anti(wirelog_ir_node_t *node)
 
 static unsigned filtered_phase, filtered_fault, filtered_rows,
     filtered_build_rows, filtered_probe_rows;
-static bool filtered_fired, filtered_scalar_mode;
+static bool filtered_fired, filtered_scalar_mode, filtered_inline_mode;
 static unsigned filtered_scalar_owners;
 static bool filtered_sparse, filtered_hash, filtered_hash_capped;
 static uint64_t filtered_hash_bytes;
@@ -1216,6 +1216,14 @@ filtered_checkpoint(wl_evaluation_control_t *control, unsigned phase,
                     framed->child.frame,
                     &context, &framed->child)
                 && context->scalar_program && !context->program);
+            if (filtered_inline_mode) {
+                const col_rel_t *right = session_find_rel(col, "right");
+                CHECK(context->join_right.descriptor == right
+                    && context->join_right.phase ==
+                    WL_COLUMNAR_RELATION_SCALAR_SOURCE_HELD
+                    && context->join_right.width == 3
+                    && context->join_right.types[1] == WIRELOG_TYPE_FLOAT);
+            }
             ++filtered_scalar_owners;
         }
     }
@@ -1267,7 +1275,8 @@ filtered_checkpoint(wl_evaluation_control_t *control, unsigned phase,
 
 typedef struct {
     unsigned events, mask;
-    bool semi, sparse;
+    int32_t sign;
+    bool sparse;
 } filtered_events_t;
 
 static unsigned
@@ -1285,10 +1294,9 @@ filtered_capture(const char *name, const int64_t *row, uint32_t columns,
 {
     if (strcmp(name, "output")) return;
     filtered_events_t *events = payload;
-    CHECK(columns == 1 && diff == 1);
+    CHECK(columns == 1 && diff == events->sign);
     unsigned bit = filtered_bit(row[0], events->sparse);
-    CHECK(bit && !(events->mask & bit)
-        && (events->semi ? bit != 4 : bit == 4));
+    CHECK(bit && !(events->mask & bit));
     events->mask |= bit;
     ++events->events;
 }
@@ -1299,9 +1307,21 @@ filtered_generated_probes(unsigned domain, bool sparse)
     for (unsigned semi = 0; semi < 2; ++semi)
         for (unsigned batched = 0; batched < 2; ++batched)
             for (unsigned fault = sparse ? FILTERED_HASH_EXACT : 0;
-                fault <= (sparse ? FILTERED_HASH_SHORT : 8); ++fault) {
+                fault <= (sparse ? FILTERED_HASH_SHORT : domain == 3 ? 0 : 8);
+                ++fault){
                 wirelog_error_t error;
-                const char *source = domain ?
+                bool compound = domain >= 2;
+                bool predicate = domain != 3;
+                const char *source = !predicate ?
+                    ".decl left(k:int64)\n"
+                    ".decl right(p:pair(symbol,float) inline,k:int64)\n"
+                    ".decl output(k:int64)\n"
+                    "output(k):-left(k),!right(pair(_,_),k).\n" : compound ?
+                    ".decl left(k:int64)\n"
+                    ".decl right(p:pair(symbol,float) inline,k:int64)\n"
+                    ".decl output(k:int64)\n"
+                    "output(k):-left(k),!right(pair(\"chosen\",_),k).\n" :
+                    domain ?
                     ".decl left(k:int64)\n.decl right(k:int64,v:symbol)\n"
                     ".decl output(k:int64)\n"
                     "output(k):-left(k),!right(k,\"chosen\").\n" :
@@ -1333,10 +1353,13 @@ filtered_generated_probes(unsigned domain, bool sparse)
                             if (op->op !=
                                 (semi ? WL_PLAN_OP_SEMIJOIN :
                                 WL_PLAN_OP_ANTIJOIN)) continue;
-                            CHECK(op->right_filter_expr.size &&
-                                op->right_filter_expr.data
+                            CHECK((op->right_filter_expr.size != 0) == predicate
+                                && (op->right_filter_expr.data != NULL) ==
+                                predicate
                                 && !op->materialized && op->key_count == 1
                                 && !strcmp(op->right_relation, "right"));
+                            if (compound) CHECK(!strcmp(op->right_keys[0],
+                                    "col2"));
                             ++emitted;
                         }
                     }
@@ -1364,34 +1387,47 @@ filtered_generated_probes(unsigned domain, bool sparse)
                 /* For the sparse case, keys 64, 16 and 96 collide in the
                  * four-bucket table. Only the first two have matching rows. */
                 const int64_t left[] = {64, sparse ? 16 : 17, sparse ? 96 : 99};
-                int64_t right[130];
+                uint32_t width = compound ? 3 : 2;
+                uint32_t key = compound ? 2 : 0;
+                uint32_t value = compound ? 0 : 1;
+                int64_t right[65 * 3];
                 for (unsigned r = 0; r < 65; ++r) {
-                    right[2*r] = 1000 + r; right[2*r+1] = 8;
+                    right[width*r+key] = 1000 + r;
+                    right[width*r+value] = 8;
+                    if (compound) right[width*r+
+                            1] = wl_columnar_float_to_bits(1.5);
                 }
-                right[0] = 64; /* Rejected duplicate cannot create membership. */
-                right[2*3] = 64; right[2*3+1] = 7;
-                right[2*64] = left[1]; right[2*64+1] = 7;
+                /* A rejected duplicate cannot create membership. */
+                right[key] = 64;
+                right[width*3+key] = 64; right[width*3+value] = 7;
+                right[width*64+key] = left[1]; right[width*64+value] = 7;
                 if (domain) {
                     /* Real strings inserted after plan construction. */
                     int64_t yes = wl_intern_put(plan->intern, "chosen");
                     int64_t no = wl_intern_put(plan->intern, "rejected");
                     CHECK(yes >= 0 && no >= 0);
                     for (unsigned r = 0; r < 65; ++r)
-                        right[2*r+1] = r == 3 || r == 64 ? yes : no;
+                        right[width*r+value] = r == 3 || r == 64 ? yes : no;
                 }
                 for (unsigned i = 0; i < 2; ++i) {
-                    filtered_events_t events = {.semi = semi != 0,
-                                                .sparse = sparse};
+                    filtered_events_t events = {.sign = 1, .sparse = sparse};
                     CHECK(!wl_session_insert(sessions[i], "left", left, 3, 1)
                         && !wl_session_insert(sessions[i], "right", right, 65,
-                        2));
+                        width));
                     wl_session_set_delta_cb(sessions[i], filtered_capture,
                         &events);
                     wl_col_session_t *col = (wl_col_session_t *)sessions[i];
+                    if (compound) {
+                        const col_rel_t *input = session_find_rel(col, "right");
+                        CHECK(input &&
+                            input->compound_kind == WIRELOG_COMPOUND_KIND_INLINE
+                            && input->ncols == width);
+                    }
                     col->join_batch_bytes = batched ? 256 : 0;
                     if (!i) {
                         active = control; active_session = sessions[i];
-                        filtered_scalar_mode = domain != 0;
+                        filtered_scalar_mode = domain != 0 && predicate;
+                        filtered_inline_mode = compound;
                         filtered_scalar_owners = 0;
                         filtered_fault = fault; filtered_fired = false;
                         filtered_sparse = sparse; filtered_hash = false;
@@ -1457,9 +1493,11 @@ filtered_generated_probes(unsigned domain, bool sparse)
                     CHECK(!rc && events.events == (semi ? 2u : 1u)
                         && events.mask == (semi ? 3u : 4u));
                     if (!i) {
-                        CHECK(filtered_rows == 65 && filtered_build_rows == 2
+                        CHECK(filtered_rows == (predicate ? 65u : 0u)
+                            && filtered_build_rows == (predicate ? 2u : 65u)
                             && filtered_probe_rows >= 2
-                            && filtered_scalar_owners == (domain ? 65u : 0u));
+                            && filtered_scalar_owners ==
+                            (filtered_scalar_mode ? 65u : 0u));
                         if (sparse) CHECK(filtered_hash_bytes ==
                                 FILTERED_COMPACT_HASH_BYTES
                                 && !filtered_hash_capped &&
@@ -1482,6 +1520,26 @@ filtered_generated_probes(unsigned domain, bool sparse)
                         events.events == (semi ? 2u : 1u));
                     wl_mem_ledger_snapshot(&col->mem_ledger, &after);
                     CHECK(before.current_bytes == after.current_bytes);
+                    if (compound && !fault) {
+                        int64_t added[] = {right[width*3], right[width*3+1],
+                                           99};
+                        events = (filtered_events_t){.sign = semi ? 1 : -1};
+                        CHECK(!wl_session_insert(sessions[i], "right", added, 1,
+                            width)
+                            && !finish(sessions[i]));
+                        CHECK(events.events == 1 && events.mask == 4);
+                        events = (filtered_events_t){.sign = semi ? -1 : 1};
+                        CHECK(!wl_session_remove(sessions[i], "right",
+                            right+64*width,
+                            1, width) && !finish(sessions[i]));
+                        CHECK(events.events == 1 && events.mask == 2);
+                        out = session_find_rel(col, "output");
+                        CHECK(out && out->nrows == (semi ? 2u : 1u));
+                        mask = 0;
+                        for (uint32_t r = 0; r < out->nrows; r++)
+                            mask |= filtered_bit(out->columns[0][r], false);
+                        CHECK(mask == (semi ? 5u : 2u));
+                    }
                     CHECK(!wl_session_try_destroy(&sessions[i]) &&
                         !sessions[i]);
                 }
@@ -2067,6 +2125,10 @@ main(int argc, char **argv)
     }
     if (argc == 2 && !strcmp(argv[1], "filtered-scalar")) {
         filtered_generated_probes(1, false); return 0;
+    }
+    if (argc == 2 && !strcmp(argv[1], "filtered-inline-right")) {
+        filtered_generated_probes(2, false);
+        filtered_generated_probes(3, false); return 0;
     }
     if (argc == 2 && !strcmp(argv[1], "filtered-sparse")) {
         filtered_generated_probes(1, true); return 0;
