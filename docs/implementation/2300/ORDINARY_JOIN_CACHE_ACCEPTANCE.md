@@ -6,7 +6,8 @@ for the expanded PR #2413, not a certificate for all input values or all of #237
 Materialized results, true streaming/recursive scheduling, whole-path financial
 Native/Source/carry and final platform certification stay separate groups. An
 ordinary local omission cannot be reclassified into those groups to close this
-inventory. Global O04/F05a and #2371/#2300 remain OPEN for containing obligations.
+inventory. The [current acceptance matrix](CLOSURE_MATRIX.md#join-acceptance-in-pr-2461)
+tracks the subsequent containing-work, representation and platform evidence.
 
 All17 finite local obligations below are COMPLETE-local on the integrated code.
 Each entry names the actual consumer and independent oracle; the detailed sections
