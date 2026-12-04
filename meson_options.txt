@@ -101,3 +101,10 @@ option(
   value: 'trace',
   description: 'Compile-time ceiling for WL_LOG() (Issue #287). Set to "error" in release for zero-cost disabled TRACE/DEBUG/INFO/WARN sites.'
 )
+
+option(
+  'wirelog_observation_meter',
+  type: 'boolean',
+  value: false,
+  description: 'Measurement only (#2370): count user-space instructions between evaluation-control observations with Linux perf_event_open. Never enable in a release build.'
+)
