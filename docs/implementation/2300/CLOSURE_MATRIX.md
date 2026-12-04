@@ -979,3 +979,17 @@ one successful owner release and one descriptor release, and the signed
 events of the run and of a later removal match literal expected counts. A
 mutation that disables the route fails the exact-charge check. Streamed
 C1 probe stages are not covered by this fixture.
+
+### C1 Source admission on configured probe batches (#2372)
+
+`evaluation_join_probes_natural-semi-c1` and
+`evaluation_join_probes_inline-anti-c1` set `WIRELOG_JOIN_BATCH_BYTES=256`
+before construction, so the session takes the configured constructor route
+with C1 Source admission. They rerun the generated natural SEMIJOIN history
+and the INLINE ANTIJOIN pipeline. The INLINE run also covers a cancellation
+and a work-limit stop at the probe stage, each followed by reset and a
+successful retry. In the controlled session every Source observation runs
+with C1 admission, at least one occurs, and the results and signed events
+match the uncontrolled session. A streamed probe stage did not keep an
+initialized private batch at any stop in these runs, so these histories do
+not reach a funded streamed batch retirement.

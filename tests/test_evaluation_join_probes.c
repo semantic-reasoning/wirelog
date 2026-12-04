@@ -1844,6 +1844,40 @@ reset_recover(wl_session_t *session, int rc)
     }
 }
 
+static bool probe_c1_selected;
+static wl_session_t *probe_c1_session;
+static unsigned probe_c1_observations;
+
+static void
+probe_c1_observe(wl_session_t *session, bool snapshot)
+{
+    if (session != probe_c1_session) return;
+    CHECK(!snapshot && session->source_c1_admission);
+    probe_c1_observations++;
+}
+
+static void
+probe_c1_begin(wl_session_t *session, bool controlled)
+{
+    if (!probe_c1_selected) return;
+    CHECK(COL_SESSION(session)->join_batch_bytes == 256 &&
+        session->source_c1_admission == controlled);
+    if (controlled) {
+        probe_c1_session = session;
+        probe_c1_observations = 0;
+        wl_session_test_before_source_observation = probe_c1_observe;
+    }
+}
+
+static void
+probe_c1_end(wl_session_t *session)
+{
+    if (session != probe_c1_session) return;
+    CHECK(probe_c1_observations);
+    wl_session_test_before_source_observation = NULL;
+    probe_c1_session = NULL;
+}
+
 static void
 natural_generated_semi(bool batched)
 {
@@ -1921,8 +1955,10 @@ natural_generated_semi(bool batched)
             for (unsigned i = 0; i < 2; ++i) {
                 wl_session_t *session = sessions[i];
                 wl_col_session_t *col = (wl_col_session_t *)session;
-                col->join_batch_bytes = batched ? 256 : 0;
+                if (!probe_c1_selected)
+                    col->join_batch_bytes = batched ? 256 : 0;
                 if (reset_enabled && !i) CHECK(session->source_c1_admission);
+                probe_c1_begin(session, !i);
                 CHECK(!wl_session_insert(session, "a", a, 4, 2)
                     && !wl_session_insert(session, "b", b, 4, 2)
                     && !wl_session_insert(session, "c", right, count, 2));
@@ -2065,6 +2101,7 @@ natural_generated_semi(bool batched)
                         events.calls == 1);
                     natural_content(session, 13);
                 }
+                probe_c1_end(session);
                 CHECK(!wl_session_try_destroy(&sessions[i]) && !sessions[i]);
             }
             wl_evaluation_control_release(control); wl_plan_free(plan);
@@ -2148,7 +2185,8 @@ generated_inline_pipeline(unsigned fault)
         wl_session_t *session = NULL;
         CHECK(!wl_session_create_with_options(wl_backend_columnar(), plan, 1,
             &options, &session));
-        COL_SESSION(session)->join_batch_bytes = 256;
+        if (!probe_c1_selected) COL_SESSION(session)->join_batch_bytes = 256;
+        probe_c1_begin(session, controlled != 0);
         CHECK(!wl_session_insert(session, "a", a, 2, 2)
             && !wl_session_insert(session, "b", b, 2, 2)
             && !wl_session_insert(session, "c", c, 1, 3));
@@ -2185,6 +2223,7 @@ generated_inline_pipeline(unsigned fault)
         CHECK(!wl_session_remove(session, "c", c, 1, 3) && !finish(session));
         CHECK(events.positive == 2 && !events.negative && events.calls == 1);
         natural_content(session, 3);
+        probe_c1_end(session);
         CHECK(!wl_session_try_destroy(&session));
     }
     wl_evaluation_control_release(control);
@@ -3051,24 +3090,43 @@ funded_probe_history(bool semi, unsigned fault)
     wl_plan_free(plan); wirelog_program_free(program);
 }
 
+/* Select the real configured constructor route. Setting the batch field
+ * after construction does not activate its Source owner. */
+static char *
+join_batch_env_select(void)
+{
+    const char *old_value = getenv("WIRELOG_JOIN_BATCH_BYTES");
+    char *saved = NULL;
+    if (old_value) {
+        saved = malloc(strlen(old_value) + 1); CHECK(saved);
+        memcpy(saved, old_value, strlen(old_value) + 1);
+    }
+#if defined(_WIN32)
+    CHECK(!_putenv_s("WIRELOG_JOIN_BATCH_BYTES", "256"));
+#else
+    CHECK(!setenv("WIRELOG_JOIN_BATCH_BYTES", "256", 1));
+#endif
+    return saved;
+}
+
+static void
+join_batch_env_restore(char *saved)
+{
+#if defined(_WIN32)
+    CHECK(!_putenv_s("WIRELOG_JOIN_BATCH_BYTES", saved ? saved : ""));
+#else
+    CHECK(saved ? !setenv("WIRELOG_JOIN_BATCH_BYTES", saved, 1)
+        : !unsetenv("WIRELOG_JOIN_BATCH_BYTES"));
+#endif
+    free(saved);
+}
+
 int
 main(int argc, char **argv)
 {
     if (argc == 2 && !strcmp(argv[1], "reset-envelope")) {
         reset_enabled = true;
-        /* Select the real configured constructor route. Setting the batch
-         * field after construction does not activate its Source owner. */
-        const char *old_value = getenv("WIRELOG_JOIN_BATCH_BYTES");
-        char *saved = NULL;
-        if (old_value) {
-            saved = malloc(strlen(old_value) + 1); CHECK(saved);
-            memcpy(saved, old_value, strlen(old_value) + 1);
-        }
-#if defined(_WIN32)
-        CHECK(!_putenv_s("WIRELOG_JOIN_BATCH_BYTES", "256"));
-#else
-        CHECK(!setenv("WIRELOG_JOIN_BATCH_BYTES", "256", 1));
-#endif
+        char *saved = join_batch_env_select();
         {
             reset_fault = false;
             natural_generated_semi(true);
@@ -3080,13 +3138,7 @@ main(int argc, char **argv)
                     natural_generated_semi(true);
                 }
         }
-#if defined(_WIN32)
-        CHECK(!_putenv_s("WIRELOG_JOIN_BATCH_BYTES", saved ? saved : ""));
-#else
-        CHECK(saved ? !setenv("WIRELOG_JOIN_BATCH_BYTES", saved, 1)
-            : !unsetenv("WIRELOG_JOIN_BATCH_BYTES"));
-#endif
-        free(saved);
+        join_batch_env_restore(saved);
         return 0;
     }
     if (argc == 2 && !strcmp(argv[1], "natural-semi")) {
@@ -3106,6 +3158,21 @@ main(int argc, char **argv)
         for (unsigned semi = 0; semi < 2; semi++)
             for (unsigned fault = 0; fault < 4;
                 fault++) funded_probe_history(semi != 0, fault);
+        return 0;
+    }
+    if (argc == 2 && !strcmp(argv[1], "natural-semi-c1")) {
+        char *saved = join_batch_env_select();
+        probe_c1_selected = true;
+        natural_generated_semi(true);
+        join_batch_env_restore(saved);
+        return 0;
+    }
+    if (argc == 2 && !strcmp(argv[1], "inline-anti-c1")) {
+        char *saved = join_batch_env_select();
+        probe_c1_selected = true;
+        for (unsigned fault = 0; fault < 3; fault++)
+            generated_inline_pipeline(fault);
+        join_batch_env_restore(saved);
         return 0;
     }
     if (argc == 2 && !strcmp(argv[1], "inline-anti-pipeline")) {
