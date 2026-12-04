@@ -1530,7 +1530,7 @@ wl_columnar_memory_governor_attempt_phase(wl_evaluation_control_t *control,
     uint64_t active = wl_evaluation_control_active_attempt_id(control);
     if (!active || active != attempt_id)
         return EINVAL;
-    return wl_evaluation_control_charge(control, 0);
+    return wl_evaluation_control_charge_attempt(control, attempt_id, 0);
 }
 
 static int
@@ -1546,7 +1546,7 @@ wl_columnar_memory_governor_attempt_tail(wl_evaluation_control_t *control,
     uint64_t active = wl_evaluation_control_active_attempt_id(control);
     if (!active || active != attempt_id)
         return EINVAL;
-    return wl_evaluation_control_charge(control, 0);
+    return wl_evaluation_control_charge_attempt(control, attempt_id, 0);
 }
 
 /* A completed typed refusal beats a negative stop; each individual seam
@@ -1577,7 +1577,7 @@ wl_columnar_memory_governor_attempt_admit(
     wl_evaluation_control_t *control, uint64_t attempt_id)
 {
     for (;;) {
-        int rc = wl_evaluation_control_charge(control,
+        int rc = wl_evaluation_control_charge_attempt(control, attempt_id,
                 WL_COLUMNAR_MEMORY_GOVERNOR_ATTEMPT_ROUND_WORK);
         if (rc)
             return rc;
@@ -1656,7 +1656,7 @@ wl_columnar_memory_governor_reserve_checked_attempt_controlled(
     uint64_t active = wl_evaluation_control_active_attempt_id(control);
     if (!active || active != attempt_id)
         return EINVAL;
-    int rc = wl_evaluation_control_charge(control,
+    int rc = wl_evaluation_control_charge_attempt(control, attempt_id,
             WL_COLUMNAR_MEMORY_GOVERNOR_ATTEMPT_ENTRY_WORK);
     if (rc)
         return rc;
@@ -1691,7 +1691,7 @@ wl_columnar_memory_governor_reserve_checked_attempt_controlled(
             WL_COLUMNAR_MEMORY_GOVERNOR_ATTEMPT_ENTRY_WORK);
     if (rc)
         return rc;
-    rc = wl_evaluation_control_charge(control,
+    rc = wl_evaluation_control_charge_attempt(control, attempt_id,
             WL_COLUMNAR_MEMORY_GOVERNOR_ATTEMPT_CLAIM_WORK);
     if (rc)
         return rc;
@@ -1744,7 +1744,7 @@ wl_columnar_memory_governor_reserve_checked_attempt_controlled(
     if (rc)
         return wl_columnar_memory_governor_attempt_restore(token, &prior, from,
                    governor, bytes, rc);
-    rc = wl_evaluation_control_charge(control,
+    rc = wl_evaluation_control_charge_attempt(control, attempt_id,
             WL_COLUMNAR_MEMORY_GOVERNOR_ATTEMPT_PUBLISH_WORK);
     if (rc)
         return wl_columnar_memory_governor_attempt_restore(token, &prior, from,
@@ -1776,7 +1776,7 @@ wl_columnar_memory_governor_begin_growth_attempt_controlled(
     uint64_t active = wl_evaluation_control_active_attempt_id(control);
     if (!active || active != attempt_id)
         return EINVAL;
-    int rc = wl_evaluation_control_charge(control,
+    int rc = wl_evaluation_control_charge_attempt(control, attempt_id,
             WL_COLUMNAR_MEMORY_GOVERNOR_ATTEMPT_ENTRY_WORK);
     if (rc)
         return rc;
@@ -1817,7 +1817,7 @@ wl_columnar_memory_governor_begin_growth_attempt_controlled(
             WL_COLUMNAR_MEMORY_GOVERNOR_ATTEMPT_ENTRY_WORK);
     if (rc)
         return rc;
-    rc = wl_evaluation_control_charge(control,
+    rc = wl_evaluation_control_charge_attempt(control, attempt_id,
             WL_COLUMNAR_MEMORY_GOVERNOR_ATTEMPT_CLAIM_WORK);
     if (rc)
         return rc;
@@ -1859,7 +1859,7 @@ wl_columnar_memory_governor_begin_growth_attempt_controlled(
     if (rc)
         return wl_columnar_memory_governor_attempt_restore(token, &prior, from,
                    prior.governor, additional, rc);
-    rc = wl_evaluation_control_charge(control,
+    rc = wl_evaluation_control_charge_attempt(control, attempt_id,
             WL_COLUMNAR_MEMORY_GOVERNOR_ATTEMPT_PUBLISH_WORK);
     if (rc)
         return wl_columnar_memory_governor_attempt_restore(token, &prior, from,
@@ -1892,7 +1892,7 @@ wl_columnar_memory_governor_commit_attempt_controlled(
     uint64_t active = wl_evaluation_control_active_attempt_id(control);
     if (!active || active != attempt_id)
         return EINVAL;
-    int rc = wl_evaluation_control_charge(control,
+    int rc = wl_evaluation_control_charge_attempt(control, attempt_id,
             WL_COLUMNAR_MEMORY_GOVERNOR_ATTEMPT_ENTRY_WORK);
     if (rc)
         return rc;
@@ -1926,7 +1926,7 @@ wl_columnar_memory_governor_commit_attempt_controlled(
             WL_COLUMNAR_MEMORY_GOVERNOR_ATTEMPT_ENTRY_WORK);
     if (rc)
         return rc;
-    rc = wl_evaluation_control_charge(control,
+    rc = wl_evaluation_control_charge_attempt(control, attempt_id,
             WL_COLUMNAR_MEMORY_GOVERNOR_ATTEMPT_CLAIM_WORK);
     if (rc)
         return rc;
@@ -1950,7 +1950,7 @@ wl_columnar_memory_governor_commit_attempt_controlled(
     if (rc)
         return wl_columnar_memory_governor_attempt_restore(token, &prior, from,
                    NULL, 0, rc);
-    rc = wl_evaluation_control_charge(control,
+    rc = wl_evaluation_control_charge_attempt(control, attempt_id,
             WL_COLUMNAR_MEMORY_GOVERNOR_ATTEMPT_PUBLISH_WORK);
     if (rc)
         return wl_columnar_memory_governor_attempt_restore(token, &prior, from,

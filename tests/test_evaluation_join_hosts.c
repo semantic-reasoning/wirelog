@@ -574,6 +574,124 @@ domain(unsigned kind, unsigned ts)
     destroy(&f);
 }
 
+static struct {
+    unsigned fault, initial, last, visits, events;
+    bool stopped, retired, seen[13][13];
+    unsigned pressure, need;
+    wl_columnar_memory_reservation_t peer;
+} growth;
+
+static void
+growth_row(const char *name, const int64_t *row, uint32_t width, int32_t diff,
+    void *data)
+{
+    (void)data;
+    if (strcmp(name, "output")) return;
+    CHECK(width == 257 && diff == 1 && row[0] == 1 && row[128] == 1);
+    int64_t a = row[1], b = row[129];
+    CHECK(a >= 0 && a < b && b < 13 && !growth.seen[a][b]);
+    for (unsigned i = 1; i < 128; ++i) CHECK(row[i] == 100*(i-1) + a);
+    for (unsigned i = 1; i < 129; ++i) CHECK(row[128+i] == 100*(i-1) + b);
+    growth.seen[a][b] = true;
+    ++growth.events;
+}
+
+static void
+growth_checkpoint(wl_evaluation_control_t *original, const col_rel_t *output,
+    uint32_t need,
+    const wl_columnar_relation_capacity_retirement_t *d)
+{
+    CHECK(output->ncols == 257);
+    if (growth.pressure == 1 && growth.retired) return;
+    if (!d) {
+        CHECK(!growth.visits);
+        if (growth.pressure) {
+            CHECK(need > output->capacity &&
+                need < (uint64_t)output->capacity * 2);
+            growth.need = need;
+            uint64_t exact = (uint64_t)output->ncols *
+                (sizeof(int64_t *) + need * sizeof(int64_t));
+            if (output->timestamps) exact += need * sizeof(*output->timestamps);
+            wl_columnar_memory_governor_t *gov =
+                wl_columnar_memory_governor_ref_get(output->memory_governor);
+            uint64_t free_bytes = (UINT64_C(512) <<
+                20) - wl_columnar_memory_reserved(gov);
+            CHECK(free_bytes > exact && wl_columnar_memory_reserve(gov,
+                free_bytes - exact + (growth.pressure == 2), &growth.peer));
+        }
+        if (growth.fault ==
+            UINT32_MAX) wl_columnar_relation_test_fail_next_reservation_commit();
+        else if (growth.fault) wl_columnar_relation_test_growth_fail_allocation
+                = growth.fault;
+        return;
+    }
+    CHECK(d->target == output && !growth.events);
+    if (!growth.visits) {
+        if (growth.pressure) {
+            CHECK(growth.pressure == 1 && output->capacity == growth.need);
+            CHECK(wl_columnar_memory_rollback(&growth.peer));
+        }
+        growth.initial = d->remaining;
+        uint32_t expected = !growth.fault || growth.fault == UINT32_MAX
+            ? 257 : growth.fault == 1 ? 0 : growth.fault - 2;
+        CHECK(growth.initial == expected);
+        CHECK(d->refund == (growth.fault != 0));
+    } else CHECK(d->remaining == growth.last ||
+            d->remaining + 1 == growth.last);
+    ++growth.visits;
+    growth.last = d->remaining;
+    if (!growth.pressure && !growth.fault && d->remaining == 256 &&
+        !growth.stopped) {
+        wl_evaluation_control_request_cancel(original);
+        growth.stopped = true;
+    }
+    if (!d->remaining && !d->columns && !d->timestamps) growth.retired = true;
+}
+
+static void
+growth_domain(unsigned fault, unsigned pressure)
+{
+    fixture_t f;
+    init(&f, 1, true, 64);
+    for (unsigned side = 0; side < 2; ++side) {
+        int64_t rows[5 * 129];
+        for (unsigned i = 0; i < 5; ++i)
+            for (unsigned col = 0; col < f.width[side]; ++col)
+                rows[i*f.width[side]+col] = col ? 100*(col-1)+8+i : 1;
+        CHECK(!wl_session_insert(f.session, side ? "b" : "a", rows, 5,
+            f.width[side]));
+    }
+    wl_session_set_delta_cb(f.session, growth_row, NULL);
+    memset(&growth, 0, sizeof(growth));
+    growth.fault = fault;
+    growth.pressure = pressure;
+    wl_columnar_memory_reservation_init(&growth.peer);
+    wl_columnar_join_pipeline_test_capacity_checkpoint = growth_checkpoint;
+    int rc = finish(f.session);
+    wl_columnar_join_pipeline_test_capacity_checkpoint = NULL;
+    if (pressure == 1) {
+        CHECK(!rc && growth.retired && growth.need && growth.events == 78);
+    } else {
+        CHECK(rc ==
+            (pressure ? ENOSPC : fault ? ENOMEM :
+            WL_EVALUATION_CONTROL_CANCELLED)
+            && !growth.events &&
+            !wl_columnar_relation_test_growth_fail_allocation);
+        if (pressure) {
+            CHECK(!growth.visits && growth.need &&
+                wl_columnar_memory_rollback(&growth.peer));
+        } else CHECK(growth.visits >= growth.initial && growth.retired);
+        wl_evaluation_control_report_t report;
+        CHECK(!wl_evaluation_control_report(f.control,
+            &report) && report.result == rc
+            && !report.cleanup_status);
+        CHECK(!wl_evaluation_control_reset(f.control) && !finish(f.session));
+    }
+    CHECK(growth.events == 78);
+    CHECK(!finish(f.session) && growth.events == 78);
+    destroy(&f);
+}
+
 static void
 capacity_domains(void)
 {
@@ -2162,6 +2280,12 @@ main(int argc, char **argv)
         "domains-empty-filtered")) never_inserted_domains(1);
     else if (!strcmp(argv[1], "domains-wide-plain")) domain(1, 0);
     else if (!strcmp(argv[1], "domains-wide-timestamped")) domain(1, 1);
+    else if (!strcmp(argv[1], "growth-exact")) growth_domain(0, 1);
+    else if (!strcmp(argv[1], "growth-denied")) growth_domain(0, 2);
+    else if (!strcmp(argv[1], "growth-stop")) growth_domain(0, 0);
+    else if (!strcmp(argv[1], "growth-partial")) growth_domain(4, 0);
+    else if (!strcmp(argv[1], "growth-precommit")) growth_domain(UINT32_MAX, 0);
+    else if (!strcmp(argv[1], "growth-table")) growth_domain(1, 0);
     else if (!strcmp(argv[1], "domains-capacity")) capacity_domains();
     else if (!strcmp(argv[1], "recovery")) recovery();
     else if (!strcmp(argv[1], "failures")) failures();

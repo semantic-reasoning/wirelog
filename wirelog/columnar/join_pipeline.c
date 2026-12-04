@@ -1227,9 +1227,12 @@ typedef struct {
     const col_rel_t *pending;
     uint64_t generation, producer_work;
     uint32_t base, extent, row, column;
-    wl_columnar_relation_append_batch_t writer;
+    union {
+        wl_columnar_relation_append_batch_t writer;
+        wl_columnar_relation_capacity_retirement_t capacity_retirement;
+    };
     wl_columnar_relation_private_batch_drain_t writer_drain;
-    bool writer_initialized, unary_finished;
+    bool writer_initialized, unary_finished, capacity_pending;
     bool streaming, schema_exchange, exchange_active, producer_done;
     bool consumer_live, consumer_pending, output_in_frame;
     uint32_t tail_end, consumer_cursor;
@@ -1271,6 +1274,12 @@ typedef struct {
     col_relation_snapshot_t strict_snapshot;
     bool strict_tombstone, strict_pin, strict_victim;
 } wl_columnar_join_host_t;
+
+typedef char wl_columnar_join_host_capacity_fits_writer[
+        sizeof(wl_columnar_relation_capacity_retirement_t) <=
+        sizeof(wl_columnar_relation_append_batch_t) &&
+        sizeof(wl_columnar_relation_capacity_retirement_t) <=
+        WL_EVALUATION_CONTROL_QUANTUM ? 1 : -1];
 
 size_t
 wl_columnar_join_pipeline_numeric_host_size(void)
@@ -1613,6 +1622,10 @@ wl_columnar_join_pipeline_sink_authorized(const void *owner,
 }
 
 #ifdef WL_SESSION_TEST_HOOKS
+void (*wl_columnar_join_pipeline_test_capacity_checkpoint)(
+    wl_evaluation_control_t *, const col_rel_t *, uint32_t,
+    const wl_columnar_relation_capacity_retirement_t *);
+
 void
 wl_columnar_join_pipeline_test_end_view(
     const wl_columnar_eval_plan_numeric_attempt_t *r,
@@ -2561,19 +2574,33 @@ wl_columnar_join_host_forward(wl_columnar_join_host_t *h)
             uint64_t grown = (uint64_t)h->output->capacity * 2u;
             if (grown > UINT32_MAX) grown = UINT32_MAX;
             if (grown < need) grown = need;
+#ifdef WL_SESSION_TEST_HOOKS
+            if (wl_columnar_join_pipeline_test_capacity_checkpoint)
+                wl_columnar_join_pipeline_test_capacity_checkpoint(r->control,
+                    h->output, (uint32_t)need, NULL);
+#endif
             bool denied = false;
+            rc = wl_columnar_join_host_original(h,
+                    sizeof(h->capacity_retirement));
+            if (rc) return rc;
+            memset(&h->capacity_retirement, 0, sizeof(h->capacity_retirement));
             rc =
-                wl_columnar_relation_reserve_capacity_admitted_controlled(
+                wl_columnar_relation_reserve_capacity_retained(
                 h->output,
-                (uint32_t)grown, &denied, r->control);
+                (uint32_t)grown, &denied, r->control, r->attempt_id,
+                &h->capacity_retirement);
             if (rc == ENOMEM && denied) rc = ENOSPC;
-            if (rc == ENOSPC && denied && grown > need) {
+            if (rc == ENOSPC && denied && grown > need &&
+                !h->capacity_retirement.target) {
                 h->output->memory_budget_denial_pending = false;
                 denied = false;
-                rc = wl_columnar_relation_reserve_capacity_admitted_controlled(
-                    h->output, (uint32_t)need, &denied, r->control);
+                rc = wl_columnar_relation_reserve_capacity_retained(
+                    h->output, (uint32_t)need, &denied, r->control,
+                    r->attempt_id,
+                    &h->capacity_retirement);
                 if (rc == ENOMEM && denied) rc = ENOSPC;
             }
+            h->capacity_pending = h->capacity_retirement.target != NULL;
             if (rc) return rc;
         }
         h->phase = WL_COLUMNAR_JOIN_HOST_WRITER;
@@ -3161,6 +3188,20 @@ wl_columnar_join_pipeline_numeric_step_body(
     }
     if (r->semantic_result && !h->result)
         wl_columnar_join_host_fail(h, r->semantic_result);
+    if (h->capacity_pending) {
+#ifdef WL_SESSION_TEST_HOOKS
+        if (wl_columnar_join_pipeline_test_capacity_checkpoint)
+            wl_columnar_join_pipeline_test_capacity_checkpoint(r->control,
+                h->output, 0,
+                &h->capacity_retirement);
+#endif
+        rc =
+            wl_columnar_relation_capacity_retirement_step(
+            &h->capacity_retirement,
+            funding, funding_id);
+        if (!rc && !h->capacity_retirement.target) h->capacity_pending = false;
+        return rc;
+    }
     if (h->phase < WL_COLUMNAR_JOIN_HOST_DRAIN
         || h->phase == WL_COLUMNAR_JOIN_HOST_OLD_PREPARE
         || h->phase == WL_COLUMNAR_JOIN_HOST_COMMIT
