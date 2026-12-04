@@ -7582,7 +7582,7 @@ foreach join_host_case : [
   'domains-kind5', 'domains-kind6', 'domains-kind7', 'domains-kind8',
   'domains-kind9', 'domains-kind11',
   'domains-wide-plain', 'domains-wide-timestamped', 'domains-capacity',
-  'recovery', 'failures', 'funding',
+  'recovery', 'failures', 'funding', 'sink-end',
 ]
   join_host_suites = ['unit', 'tsan', 'evaluation_join_hosts']
   if join_host_case.startswith('domains-')
