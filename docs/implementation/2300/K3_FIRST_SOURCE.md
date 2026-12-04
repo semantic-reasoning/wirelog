@@ -122,3 +122,10 @@ Shape authentication reads the constant descriptor header, two pointers, and the
 The generated chain tests verify the actual fusion and the independent expected relation. For k≥2, a reachable forward interval of length d derived using k recursive reads satisfies (d−1) mod (k−1) = 0. A removed edge excludes every interval crossing that edge. The fixtures compare every returned pair and each signed incremental change, including repeats. The two-input descriptor has no materialization hint in this program; four, five and six inputs contain actual materialization hints. Default public runs observe financed ADVANCE, STATUS and ACK. The four-input tests also combine true permanent Native identity exhaustion with a retained stopped ordinary body and a later independently stopped recovery body in STEP and Snapshot.
 
 The one-input recursive rule has no fusion descriptor. A separate compiled generator emits genuine unchanged DELTA_COPIES; its session preserves output without the fusion reserve. Raw four-input execution retains its worker-clone route. The controlled parallel selector verifies that no fusion reserve is provisioned, including the current public ENOTSUP before initial publication.
+
+
+Lowered and flat serial JOINs use their own ordinary financial route.
+Both reserve paths can share the private admission storage. The actual
+classifier, current child's descriptor and recorded private payments
+distinguish them. The public route witnesses and outcomes are in
+[JOIN domain qualification](JOIN_DOMAIN_QUALIFICATION.md#funding-on-the-generated-serial-recursive-join).

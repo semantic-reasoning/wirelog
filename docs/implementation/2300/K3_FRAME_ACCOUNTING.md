@@ -177,27 +177,39 @@ and finite positive kernel through store at least 52. For residual R the
 next residual is bounded by max(0, R − 135) + paid. Each suffix and prefix
 is used only once. FINISH and BEGIN cannot erase an earlier residual.
 
-| After qualified S105 | Accepted private sequence | Maximum including S105 | At S176 |
-| --- | --- | ---: | ---: |
-| Cold first ADVANCE, incoming at most 234 | 100, 140, 64, 56, 208, 157, 80, 72, 176 | 234 | 176 |
-| Live ADVANCE, incoming at most 182 | 100, 140, 120, 56, 56, 176, 40, 112, 112, 157, 80, 72, 176 | 182 | 176 |
-| Live STATUS, incoming at most 182 | 100, 140, 120, 56, 56, 176, 40, 96, 157, 80, 72, 176 | 182 | 176 |
-| No-active ACK, incoming at most 182 | 100, 140, 32, 48, 72, 80, 224, 32, 48, 80, 72, 176 | 224 | 176 |
+The public return certificate permits up to 252 after a resumed S105. Use
+the full quantum of 256 as the incoming upper bound for both initial and
+resumed entry. Applying the recurrence at each subsequent positive store
+gives the following upper bounds, in execution order.
 
-Cold residuals after S105 are 199, 204, 133, 56, 208, 230, 175, 112,
-176. The receipt vector gives 147, 152, 49, 48, 72, 80, 224, 121, 48,
-80, 72, 176. The traced optional Native192 receipt journal between S100
-and S140 also fits. Two distinct successful saved-Source checks across
-Native issuance add at least 48 each even with Windows lock fronts, beyond
-the ordinary S105→S100 floor. S100 then leaves at most 104. The S100 suffix
-of at least 22, Native charge front of at least 48 and finite kernel through
-store of at least 30 give at most 196 immediately after Native192. The two
-actual grant checks on the receipt slot and the next ordinary private
-positive prefix retire that residual before S140. No speculative charge,
-nominal Native384 allowance or opaque system-call body is used to lower R.
+| Route | Accepted private prices after S105 | Residual after each store |
+| --- | --- | --- |
+| Cold ADVANCE | 100, 140, 64, 56, 208, 157, 80, 72, 176 | 221, 226, 155, 76, 208, 230, 175, 112, 176 |
+| Live ADVANCE | 100, 140, 120, 56, 56, 176, 40, 112, 112, 157, 80, 72, 176 | 221, 226, 211, 132, 56, 176, 81, 112, 112, 157, 102, 72, 176 |
+| Live STATUS | 100, 140, 120, 56, 56, 176, 40, 96, 157, 80, 72, 176 | 221, 226, 211, 132, 56, 176, 81, 96, 157, 102, 72, 176 |
+| Receipt ACK | 100, 140, 32, 48, 72, 80, 224, 32, 48, 80, 72, 176 | 221, 226, 123, 48, 72, 80, 224, 121, 48, 80, 72, 176 |
 
-The trace vectors cover accepted FINISH/rebegin and the usual Native384
-body grant. The natural STEP/SNAPSHOT materialized-selector live-id,
+On the physical receipt branch a real Native192 journal debit falls
+between S100 and S140. Two successful observations of the saved Source
+during Native acquisition execute at least 48 scalar units each, disjoint
+from the 135 ordinary-store floor. From an incoming 256, S100 leaves at
+most 125. At least 100 further units run before Native192 is accepted
+(22 after the S100 store, 48 in the Native charge front and 30 through
+the finite kernel store). The resulting residual is at most 217. Two
+actual private observations around receipt lookup contribute at least 48
+each. One observation of the saved Native slot contributes at least 50.
+The next private store's prefix contributes at least 113. These 259
+disjoint units retire that residual before S140.
+
+Native384 in the funding row is a real charge on the established Native
+grant. The table above tracks the private Source prices. The scalar
+distance across that Native call is bounded separately by the
+funding-Z-to-returned-Z row. BODY dispatch uses the established Native
+grant and its own phase checks as described in
+[operator source accounting](OPERATOR_SOURCE_ACCOUNTING.md)
+and [compiled pipeline dispatch](JOIN_PIPELINE_NATIVE_DISPATCH.md).
+
+The natural STEP/SNAPSHOT materialized-selector live-id,
 live-stop and Original-rollover cases exercise the actual gates. For
 outbound and incoming observation transfers see [Source return](K3_SOURCE_RETURN.md).
 The retained-Original pre-gateway disposition and fresh Native creation,
