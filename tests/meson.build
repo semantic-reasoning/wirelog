@@ -3578,6 +3578,8 @@ foreach caller : ['cold', 'plain', 'observed', 'snapshot']
          suite: ['eval-control'])
   endforeach
   foreach site : ['first', 'status', 'ack', 'roll-first', 'roll-status', 'roll-ack',
+                  'out-first', 'out-status', 'out-terminal', 'out-ack', 'out-roll-ack', 'out-work-ack',
+                  'out-roll-terminal', 'out-work-terminal', 'out-roll-status', 'out-work-status',
                   'birth-first', 'birth-status', 'birth-ack', 'birth-work-first', 'birth-work-status', 'birth-work-ack',
                   'ended-first', 'ended-status', 'ended-ack']
     test('evaluation_join_parent_stop_' + caller + '_' + site,
@@ -7393,6 +7395,7 @@ foreach width : ['one', 'two']
   endforeach
   foreach site : ['first', 'roll-first', 'status', 'roll-status', 'late-status',
                    'ack', 'roll-ack', 'late-ack', 'inner-roll-status',
+                   'out-first', 'out-status', 'out-terminal', 'out-ack', 'out-roll-ack', 'out-roll-terminal',
                    'ended-first', 'ended-status', 'late-ended-status',
                    'ended-ack', 'late-ended-ack', 'inner-ended-status']
     test('evaluation_recursive_join_parent_' + width + '_' + site,

@@ -3684,7 +3684,11 @@ static unsigned recursive_finance_action, recursive_finance_paid;
 static uint64_t recursive_finance_original;
 extern bool wl_evaluation_control_test_join_parent_cancel;
 static bool recursive_parent, recursive_roll, recursive_late, recursive_inner;
-static bool recursive_ended, recursive_rotated;
+static bool recursive_ended, recursive_rotated, recursive_outgoing,
+    recursive_out_armed,
+    recursive_out_fired, recursive_out_terminal;
+extern void (*wl_session_test_join_parent_observed)(const wl_session_t *, bool,
+    unsigned);
 static uint64_t recursive_successor;
 static unsigned recursive_reserve_grants;
 static void recursive_parent_rotate(const wl_col_session_t *sess,
@@ -3705,11 +3709,32 @@ static void recursive_parent_rotate(const wl_col_session_t *sess,
     CHECK(recursive_successor &&
         recursive_successor != recursive_finance_original);
 }
+static void recursive_outgoing_cut(const wl_session_t *session, bool step,
+    unsigned cut)
+{
+    if (cut != 6 || !recursive_out_armed) return;
+    CHECK(step && !recursive_out_fired);
+    recursive_out_fired = true;
+    wl_session_test_join_parent_observed = NULL;
+    if (recursive_roll) recursive_parent_rotate(COL_SESSION(session), false);
+    wl_evaluation_control_test_join_parent_cancel = true;
+}
+
 static void recursive_parent_grant(const wl_col_session_t *sess,
     wl_columnar_eval_serial_framed_host_action_t action,
     wl_evaluation_control_t *grant, int protocol)
 {
-    (void)action; (void)protocol;
+    if (recursive_outgoing && recursive_finance_fired && !recursive_out_armed &&
+        (unsigned)action == recursive_finance_action &&
+        (action != WL_COLUMNAR_EVAL_SERIAL_FRAMED_ADVANCE ||
+        (recursive_out_terminal == !sess->cleanup_active))) {
+        wl_evaluation_control_report_t report;
+        CHECK(!protocol && !wl_evaluation_control_active_attempt_id(grant) &&
+            !wl_evaluation_control_report(grant,
+            &report) && report.attempt_id &&
+            !report.result && report.consumed);
+        recursive_out_armed = true;
+    }
     if (grant != sess->k3_emergency_grants[0] &&
         grant != sess->k3_emergency_grants[1]) return;
     wl_evaluation_control_report_t report;
@@ -3744,8 +3769,12 @@ recursive_finance_cut(const wl_col_session_t *sess, unsigned action,
     CHECK(recursive_finance_original &&
         sess->base.source_ordinary_join_candidate);
     if (recursive_parent) {
-        if (recursive_roll) recursive_parent_rotate(sess, false);
-        wl_evaluation_control_test_join_parent_cancel = true;
+        if (recursive_outgoing) wl_session_test_join_parent_observed =
+                recursive_outgoing_cut;
+        else {
+            if (recursive_roll) recursive_parent_rotate(sess, false);
+            wl_evaluation_control_test_join_parent_cancel = true;
+        }
     } else if (recursive_finance_alloc)
         wl_evaluation_control_test_finance_birth_fail =
             1;
@@ -3810,6 +3839,8 @@ test_recursive_finance(const char *site, bool two)
     CHECK(!wl_session_insert(session, "edge", (int64_t[]){4, 5}, 1, 2));
     recursive_parent = !strncmp(site, "parent-", 7);
     if (recursive_parent) {
+        recursive_outgoing = strstr(site, "out-") != NULL;
+        recursive_out_terminal = strstr(site, "terminal") != NULL;
         recursive_ended = strstr(site, "ended") != NULL;
         recursive_roll = strstr(site, "roll") != NULL ||
             (recursive_ended && !strstr(site, "late"));
@@ -3840,9 +3871,10 @@ test_recursive_finance(const char *site, bool two)
             &report) && report.attempt_id == recursive_finance_original &&
             report.result == (recursive_roll?7:expected) &&
             !report.cleanup_status);
-        CHECK((recursive_finance_action ==
-            WL_COLUMNAR_EVAL_SERIAL_FRAMED_ADVANCE) ==
-            !recursive_reserve_grants);
+        if (recursive_outgoing) CHECK(recursive_out_fired);
+        else CHECK((recursive_finance_action ==
+                WL_COLUMNAR_EVAL_SERIAL_FRAMED_ADVANCE) ==
+                !recursive_reserve_grants);
         if (!recursive_ended && (recursive_roll || recursive_late)) {
             uint64_t used = 1;
             CHECK(!wl_evaluation_control_test_active_consumed(control,
