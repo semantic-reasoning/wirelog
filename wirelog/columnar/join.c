@@ -6295,8 +6295,7 @@ wl_columnar_join_attempt_source(wl_columnar_relation_scalar_source_t *source,
     const col_rel_t *relation, const void *owner,
     wl_columnar_join_source_metadata_t *metadata,
     wl_evaluation_control_t *control, uint64_t id,
-    wl_columnar_eval_stack_cleanup_frame_t *frame, const wl_plan_op_t *op,
-    bool right_operand)
+    wl_columnar_eval_stack_cleanup_frame_t *frame, const wl_plan_op_t *op)
 {
     *bare = owner && !relation->schema_ok && !relation->ncols
         && !relation->nrows;
@@ -6315,12 +6314,9 @@ wl_columnar_join_attempt_source(wl_columnar_relation_scalar_source_t *source,
     rc = wl_columnar_join_attempt_return(control, id, rc);
     if (!rc) rc = wl_columnar_join_attempt_charge(control, id,
                 WL_COLUMNAR_JOIN_ATTEMPT_WORK);
-    /* Existence probes read the physical right lanes. Their left output
-     * recipes still require scalar sources. */
-    uint32_t admit = right_operand || op->op == WL_PLAN_OP_JOIN
-        ? WL_COLUMNAR_RELATION_SOURCE_ADMIT_INLINE : 0;
     if (!rc) rc = wl_columnar_eval_stack_scalar_source_admit_owned(frame, owner,
-                op, source, relation, false, admit);
+                op, source, relation, false,
+                WL_COLUMNAR_RELATION_SOURCE_ADMIT_INLINE);
     if (rc) return rc;
     metadata->width = source->width; metadata->nrows = source->nrows;
     metadata->types = source->types; metadata->names = source->names;
@@ -6461,7 +6457,7 @@ wl_columnar_join_op_attempt_start_owned_initialize(const wl_plan_op_t *op,
     rc = wl_columnar_join_attempt_source(&ctx->source,
             &ctx->source_empty_reader, &ctx->source_bare,
             &ctx->source_initialized, left, owner, &left_meta, control, id,
-            frame, op, false);
+            frame, op);
     rc = wl_columnar_join_attempt_return(control, id, rc);
     if (rc) goto done;
     col_rel_t *right = NULL, *delta = NULL;
@@ -6535,7 +6531,7 @@ wl_columnar_join_op_attempt_start_owned_initialize(const wl_plan_op_t *op,
         rc = wl_columnar_join_attempt_source(&ctx->join_right,
                 &ctx->join_empty_reader, &ctx->join_right_bare,
                 &ctx->join_right_initialized, right, owner, &right_meta,
-                control, id, frame, op, true);
+                control, id, frame, op);
         rc = wl_columnar_join_attempt_return(control, id, rc);
         if (rc) goto done;
     }
@@ -7170,7 +7166,7 @@ wl_columnar_join_probe_op_attempt_start_owned_initialize(const wl_plan_op_t *op,
     rc = wl_columnar_join_attempt_source(&ctx->source,
             &ctx->source_empty_reader, &ctx->source_bare,
             &ctx->source_initialized, left, owner, &left_meta, control, id,
-            frame, op, false);
+            frame, op);
     rc = wl_columnar_join_attempt_return(control, id, rc);
     if (rc) goto done;
     rc = wl_columnar_join_attempt_charge(control, id,
@@ -7179,7 +7175,7 @@ wl_columnar_join_probe_op_attempt_start_owned_initialize(const wl_plan_op_t *op,
     rc = wl_columnar_join_attempt_source(&ctx->join_right,
             &ctx->join_empty_reader, &ctx->join_right_bare,
             &ctx->join_right_initialized, right, owner, &right_meta, control,
-            id, frame, op, true);
+            id, frame, op);
     rc = wl_columnar_join_attempt_return(control, id, rc);
     if (rc) goto done;
     uint32_t selected_rows = right_meta.nrows;
@@ -7286,7 +7282,8 @@ wl_columnar_join_probe_op_attempt_start_owned_initialize(const wl_plan_op_t *op,
             WL_COLUMNAR_JOIN_ATTEMPT_WORK);
     if (rc) goto done;
     if (!semi && !pipeline_probe && owner && !selected_rows
-        && left_meta.nrows && !left->timestamps && left_meta.names) {
+        && left_meta.nrows && !left->timestamps && left_meta.names
+        && left->compound_kind == WIRELOG_COMPOUND_KIND_NONE) {
         bool eligible = true;
         for (uint32_t c = 0; c < left_meta.width; ++c) {
             rc = wl_columnar_join_attempt_charge(control, id,
@@ -7387,8 +7384,12 @@ wl_columnar_join_probe_op_attempt_start_owned_initialize(const wl_plan_op_t *op,
     rc = wl_columnar_join_attempt_charge(control, id,
             WL_COLUMNAR_JOIN_ATTEMPT_WORK);
     if (rc) goto done;
-    rc = wl_columnar_relation_append_batch_begin_attempt_controlled(&ctx->batch,
-            ctx->output, control, id);
+    rc = ctx->output->compound_kind == WIRELOG_COMPOUND_KIND_INLINE
+        ? wl_columnar_relation_append_batch_begin_inline_attempt_controlled(
+        &ctx->batch, ctx->output, control, id)
+        : wl_columnar_relation_append_batch_begin_attempt_controlled(
+        &ctx->batch,
+        ctx->output, control, id);
     rc = wl_columnar_join_attempt_return(control, id, rc);
     if (rc) goto done;
     uint32_t buckets = 1;

@@ -2448,6 +2448,198 @@ recursive_prefilter_history(bool computed, bool snapshot, bool nonlinear)
     wl_plan_free(plan); wirelog_program_free(program);
 }
 
+static bool inline_left_semi, inline_left_missing, inline_left_stop;
+static unsigned inline_left_maps;
+
+typedef struct {
+    unsigned added, removed, calls;
+} inline_left_events_t;
+
+static void
+inline_left_capture(const char *name, const int64_t *row, uint32_t width,
+    int32_t weight, void *data)
+{
+    inline_left_events_t *events = data;
+    CHECK(!strcmp(name,
+        "output") && width == 1 && (weight == 1 || weight == -1));
+    CHECK(row[0] == 4 || row[0] == 7);
+    unsigned bit = row[0] == 4 ? 1 : 2;
+    unsigned *mask = weight == 1 ? &events->added : &events->removed;
+    CHECK(!(*mask & bit));
+    *mask |= bit;
+    events->calls++;
+}
+
+static void
+inline_left_map_checkpoint(wl_evaluation_control_t *control, unsigned phase,
+    uint64_t width)
+{
+    if (phase != 4 || width != 3) return;
+    wl_col_session_t *session = COL_SESSION(active_session);
+    wl_columnar_eval_serial_framed_attempt_t *frame = NULL;
+    wl_columnar_filter_context_t *ctx = NULL;
+    CHECK(session->cleanup_active &&
+        !wl_columnar_eval_stack_framed_context(session->cleanup_active,
+        session, &frame));
+    const wl_columnar_eval_plan_numeric_attempt_t *owner = &frame->child;
+    if (owner->plan->ops[owner->cursor].op != WL_PLAN_OP_MAP) return;
+    CHECK(!wl_columnar_eval_stack_filter_context_owned(owner->frame, &ctx,
+        owner)
+        && ctx->control == control);
+    const col_rel_t *input = ctx->source.descriptor;
+    const col_rel_t *left = session_find_rel(session, "left");
+    CHECK(input && left);
+    if (inline_left_missing) {
+        CHECK(input == left);
+    } else if (!inline_left_semi) {
+        CHECK(input != left &&
+            input->compound_kind == WIRELOG_COMPOUND_KIND_INLINE
+            && input->compound_arity_len == 2 && input->compound_count == 1
+            && input->inline_physical_offset == left->inline_physical_offset
+            && input->compound_arity_map != left->compound_arity_map
+            && input->compound_arity_map[0] == 2 &&
+            input->compound_arity_map[1] == 1);
+    } else CHECK(input->compound_kind == WIRELOG_COMPOUND_KIND_NONE);
+    if (!inline_left_maps++ && inline_left_stop)
+        wl_evaluation_control_request_cancel(control);
+}
+
+static void
+inline_left_probe(bool semi, bool both, unsigned presence)
+{
+    const char *source = both ?
+        ".decl left(p:pair(symbol,float) inline,k:int64)\n"
+        ".decl right(p:pair(symbol,float) inline,k:int64)\n"
+        ".decl output(k:int64)\n"
+        "output(k):-left(pair(_,_),k),!right(pair(_,_),k)." :
+        ".decl left(p:pair(symbol,float) inline,k:int64)\n"
+        ".decl right(k:int64)\n.decl output(k:int64)\n"
+        "output(k):-left(pair(_,_),k),!right(k).";
+    wirelog_error_t error;
+    wirelog_program_t *program = wirelog_parse_string(source, &error);
+    CHECK(program);
+    if (semi) {
+        wirelog_ir_node_t *probe =
+            filtered_probe_anti(program->rules[0].ir_root);
+        CHECK(probe);
+        probe->type = WIRELOG_IR_SEMIJOIN;
+        CHECK(!wl_ir_program_rebuild_relation_irs(program));
+    }
+    wl_plan_t *plan = NULL;
+    CHECK(!wl_plan_from_program(program, &plan));
+    wl_evaluation_control_t *control = NULL;
+    CHECK(!wl_evaluation_control_create(0, &control));
+    wl_columnar_memory_resolution_t resolution = {
+        .budget_bytes = UINT64_C(128) << 20,
+            .usable_bytes = UINT64_C(128) << 20,
+            .mode = WL_COLUMNAR_MEMORY_MODE_ENFORCING,
+    };
+    wl_columnar_memory_governor_ref_t *governor =
+        wl_columnar_memory_governor_ref_create(&resolution);
+    CHECK(governor);
+    int64_t tag = wl_intern_put(plan->intern, "tag");
+    int64_t scalar = wl_columnar_float_to_bits(1.5);
+    CHECK(tag >= 0);
+    const int64_t left[] = {tag, scalar, 4, tag, scalar, 7};
+    const int64_t right[] = {tag, scalar, 4};
+    unsigned expected = presence == 0 ? 3 : semi ? (presence == 2 ? 1 : 0)
+                                                  : (presence == 2 ? 2 : 3);
+    bool growth = !semi && both && presence == 1;
+    int64_t extra[(COL_REL_INIT_CAP + 1) * 3];
+    for (uint32_t r = 0; r <= COL_REL_INIT_CAP; r++) {
+        extra[3*r] = tag;
+        extra[3*r+1] = scalar;
+        extra[3*r+2] = 100 + r;
+    }
+    for (unsigned controlled = 0; controlled < 2; ++controlled) {
+        wl_session_options_t options;
+        wl_session_options_init(&options);
+        options.evaluation_control = controlled ? control : NULL;
+        options.memory_governor = governor;
+        wl_session_t *session = NULL;
+        CHECK(!wl_session_create_with_options(wl_backend_columnar(), plan, 1,
+            &options, &session) && !wl_session_insert(session, "left", left, 2,
+            3));
+        inline_left_events_t events = {0};
+        if (growth)
+            CHECK(!wl_session_insert(session, "left", extra,
+                COL_REL_INIT_CAP + 1, 3));
+        else if (presence != 0)
+            wl_session_set_delta_cb(session, inline_left_capture, &events);
+        if (presence == 0)
+            CHECK(!session_remove_rel(COL_SESSION(session), "right"));
+        else if (presence == 2)
+            CHECK(!wl_session_insert(session, "right", both ? right : right+2,
+                1, both ? 3 : 1));
+        if (controlled) {
+            active_session = session;
+            inline_left_semi = semi; inline_left_missing = presence == 0;
+            inline_left_maps = 0;
+            inline_left_stop = presence == 2;
+            wl_columnar_filter_test_attempt_checkpoint =
+                inline_left_map_checkpoint;
+            if (inline_left_stop) {
+                CHECK(finish(session) == WL_EVALUATION_CONTROL_CANCELLED
+                    && inline_left_maps == 1
+                    && !session_find_rel(COL_SESSION(session), "output")
+                    && !events.calls);
+                CHECK(!wl_evaluation_control_reset(control));
+                inline_left_stop = false; inline_left_maps = 0;
+            }
+        }
+        CHECK(!finish(session));
+        if (controlled) {
+            CHECK(inline_left_maps == 1);
+            wl_columnar_filter_test_attempt_checkpoint = NULL;
+            active_session = NULL;
+        }
+        const col_rel_t *output = session_find_rel(COL_SESSION(session),
+                "output");
+        CHECK(output && output->ncols == 1);
+        bool extra_seen[COL_REL_INIT_CAP + 1] = {0};
+        unsigned extra_count = 0;
+        unsigned mask = 0;
+        for (uint32_t row = 0; row < output->nrows; row++) {
+            int64_t key = output->columns[0][row];
+            if (growth && key >= 100 && key <= 100 + COL_REL_INIT_CAP) {
+                CHECK(!extra_seen[key - 100]);
+                extra_seen[key - 100] = true;
+                extra_count++;
+                continue;
+            }
+            CHECK(key == 4 || key == 7);
+            unsigned bit = key == 4 ? 1 : 2;
+            CHECK(!(mask & bit));
+            mask |= bit;
+        }
+        CHECK(mask == expected &&
+            extra_count == (growth ? COL_REL_INIT_CAP + 1 : 0));
+        if (!growth && presence != 0) {
+            CHECK(events.added == expected && !events.removed);
+            if (presence == 2) {
+                unsigned bit = semi ? 1 : 2;
+                unsigned offset = semi ? 0 : 3;
+                events = (inline_left_events_t){0};
+                CHECK(!wl_session_remove(session, "left", left + offset, 1, 3)
+                    && !finish(session));
+                CHECK(!events.added && events.removed == bit &&
+                    events.calls == 1);
+                events = (inline_left_events_t){0};
+                CHECK(!wl_session_insert(session, "left", left + offset, 1, 3)
+                    && !finish(session));
+                CHECK(events.added == bit && !events.removed &&
+                    events.calls == 1);
+            }
+        }
+        CHECK(!wl_session_try_destroy(&session));
+    }
+    wl_evaluation_control_release(control);
+    wl_plan_free(plan); wirelog_program_free(program);
+    CHECK(!wl_columnar_memory_reserved(
+            wl_columnar_memory_governor_ref_get(governor)));
+    wl_columnar_memory_governor_ref_release(governor);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -2491,6 +2683,13 @@ main(int argc, char **argv)
     }
     if (argc == 2 && !strcmp(argv[1], "natural-semi-batch")) {
         natural_generated_semi(true); return 0;
+    }
+    if (argc == 2 && !strcmp(argv[1], "inline-left")) {
+        for (unsigned semi = 0; semi < 2; semi++)
+            for (unsigned both = 0; both < 2; both++)
+                for (unsigned presence = 0; presence < 3; presence++)
+                    inline_left_probe(semi != 0, both != 0, presence);
+        return 0;
     }
     if (argc == 2 && !strcmp(argv[1], "inline-anti-pipeline")) {
         for (unsigned fault = 0; fault < 3;

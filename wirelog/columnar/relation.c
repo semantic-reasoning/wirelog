@@ -10328,7 +10328,7 @@ wl_columnar_relation_batch_nonce_source(uint64_t *nonce,
 static int
 wl_columnar_relation_batch_single_acquire_source(
     col_rel_t *relation, wl_columnar_relation_mutation_single_t *single,
-    wl_evaluation_control_t *control, uint64_t attempt_id)
+    wl_evaluation_control_t *control, uint64_t attempt_id, bool inline_output)
 {
     if (!control || !attempt_id || !single)
         return EINVAL;
@@ -10465,11 +10465,18 @@ wl_columnar_relation_batch_single_acquire_source(
         goto fail;
     /* Read shape only with descriptor authority; never resolve an alias or
      * initialize a lazy owner in this bounded private admission. */
+    bool scalar = relation->compound_kind == WIRELOG_COMPOUND_KIND_NONE
+        && !relation->compound_count && !relation->compound_arity_map
+        && !relation->compound_arity_len && !relation->inline_physical_offset;
+    bool inline_physical = inline_output &&
+        relation->compound_kind == WIRELOG_COMPOUND_KIND_INLINE
+        && relation->compound_count && relation->compound_arity_map
+        && relation->compound_arity_len <= relation->ncols
+        && relation->compound_count <= relation->compound_arity_len
+        && relation->inline_physical_offset < relation->ncols;
     if (relation->storage_owner != relation || relation->pool_owned
         || relation->arena_owned || relation->col_shared
-        || relation->compound_kind != WIRELOG_COMPOUND_KIND_NONE
-        || relation->compound_count || relation->compound_arity_map
-        || relation->compound_arity_len || relation->inline_physical_offset) {
+        || (inline_output ? !inline_physical : !scalar)) {
         rc = ENOTSUP;
         goto fail;
     }
@@ -10907,10 +10914,10 @@ cleanup_error:
       return cleanup > 0 && rc <= 0 ? cleanup:rc;}
 }
 
-int
-wl_columnar_relation_append_batch_begin_attempt_controlled(
+static int
+wl_columnar_relation_append_batch_begin_mode(
     wl_columnar_relation_append_batch_t *batch, col_rel_t *r,
-    wl_evaluation_control_t *control, uint64_t attempt_id)
+    wl_evaluation_control_t *control, uint64_t attempt_id, bool inline_output)
 {
     /* Zero-initialized EMPTY is the only begin state. Explicit caller reset
      * after completed end may establish a new inert original wrapper. */
@@ -10947,7 +10954,7 @@ wl_columnar_relation_append_batch_begin_attempt_controlled(
     if (rc)
         return rc;
     rc = wl_columnar_relation_batch_single_acquire_source(r,
-            &batch->raw.single, control, attempt_id);
+            &batch->raw.single, control, attempt_id, inline_output);
     if (!rc) {
         batch->phase = WL_COLUMNAR_RELATION_BATCH_HELD;
         batch->raw.active = true;
@@ -10955,6 +10962,25 @@ wl_columnar_relation_append_batch_begin_attempt_controlled(
         batch->phase = WL_COLUMNAR_RELATION_BATCH_DRAINING;
     }
     return rc;
+}
+
+int
+wl_columnar_relation_append_batch_begin_attempt_controlled(
+    wl_columnar_relation_append_batch_t *batch, col_rel_t *r,
+    wl_evaluation_control_t *control, uint64_t id)
+{
+    return wl_columnar_relation_append_batch_begin_mode(batch, r, control, id,
+               false);
+}
+
+int
+wl_columnar_relation_append_batch_begin_inline_attempt_controlled(
+    wl_columnar_relation_append_batch_t *batch, col_rel_t *r,
+    wl_evaluation_control_t *control, uint64_t id)
+{
+    if (!control) return EINVAL;
+    return wl_columnar_relation_append_batch_begin_mode(batch, r, control, id,
+               true);
 }
 
 int
@@ -11558,7 +11584,7 @@ wl_columnar_relation_batch_renew(wl_columnar_relation_append_batch_t *batch)
         || set->descriptors_acquired != 1 || set->initialization_count
         || set->terminal_sequence || set->terminal_expected_events
         || set->terminal_observed_events || set->terminal_sequence_consumed
-        || !single->role.relation
+        || single->role.relation != batch->raw.relation
         || single->role.role_flags != WL_COLUMNAR_RELATION_PAYLOAD_MUTATION
         || single->descriptor.relation != single->role.relation)
         goto invalid;
@@ -11576,6 +11602,11 @@ wl_columnar_relation_batch_renew(wl_columnar_relation_append_batch_t *batch)
     rc = wl_columnar_source_access_writer_validate(&single->descriptor.writer,
             &single->descriptor.relation->descriptor_access);
     if (rc) goto failed;
+    /* Only the physical append entry point can hold an INLINE writer.
+     * Capture its shape while the original descriptor authority is live. */
+    bool inline_output =
+        single->descriptor.relation->compound_kind ==
+        WIRELOG_COMPOUND_KIND_INLINE;
     if (!single->owners[0].owner) goto invalid;
     rc = wl_columnar_source_access_writer_validate(&single->owners[0].writer,
             &single->owners[0].owner->source_access);
@@ -11629,7 +11660,8 @@ wl_columnar_relation_batch_renew(wl_columnar_relation_append_batch_t *batch)
             0);
     if (rc) return rc;
     rc = wl_columnar_relation_batch_single_acquire_source(
-        batch->raw.relation, &batch->raw.single, control, attempt_id);
+        batch->raw.relation, &batch->raw.single, control, attempt_id,
+        inline_output);
     if (!rc) {
         batch->phase = WL_COLUMNAR_RELATION_BATCH_HELD;
         batch->raw.active = true;
@@ -17060,17 +17092,19 @@ wl_columnar_relation_constructor_reservation_move(
 }
 
 static int
-wl_columnar_relation_constructor_attempt_build_operator(const char *name,
+wl_columnar_relation_constructor_attempt_build_operator_with_compound(
+    const char *name,
     uint32_t ncols, uint32_t initial_capacity, bool timestamps,
     wl_columnar_memory_governor_ref_t *governor,
     const wl_columnar_relation_constructor_recipe_t *recipe,
-    col_rel_t **local_out,
+    const col_rel_t *compound, col_rel_t **local_out,
     wl_evaluation_control_t *control, uint64_t attempt_id)
 {
     wl_columnar_relation_constructor_attempt_t ctx;
     uint64_t name_length, descriptor_bytes, metadata_bytes;
     uint64_t table_bytes, names_bytes, lane_bytes, scratch_bytes, ts_bytes;
-    uint64_t payload_bytes, type_bytes;
+    uint64_t payload_bytes, type_bytes, map_bytes = 0;
+    uint32_t *map = NULL;
     char generated[14];
     int rc;
     rc = wl_columnar_relation_constructor_attempt_charge(control, attempt_id,
@@ -17136,6 +17170,13 @@ wl_columnar_relation_constructor_attempt_build_operator(const char *name,
         WL_COLUMNAR_RELATION_CONSTRUCTOR_ATTEMPT_ADD(metadata_bytes, type_bytes,
             &metadata_bytes);
     }
+    if (compound) {
+        WL_COLUMNAR_RELATION_CONSTRUCTOR_ATTEMPT_MUL(
+            compound->compound_arity_len,
+            sizeof(*map), &map_bytes);
+        WL_COLUMNAR_RELATION_CONSTRUCTOR_ATTEMPT_ADD(metadata_bytes, map_bytes,
+            &metadata_bytes);
+    }
     WL_COLUMNAR_RELATION_CONSTRUCTOR_ATTEMPT_MUL(ncols, lane_bytes,
         &payload_bytes);
     WL_COLUMNAR_RELATION_CONSTRUCTOR_ATTEMPT_ADD(payload_bytes, table_bytes,
@@ -17152,7 +17193,8 @@ wl_columnar_relation_constructor_attempt_build_operator(const char *name,
     bool fits = descriptor_bytes <= SIZE_MAX && table_bytes <= SIZE_MAX
         && names_bytes <= SIZE_MAX && lane_bytes <= SIZE_MAX
         && scratch_bytes <= SIZE_MAX && ts_bytes <= SIZE_MAX
-        && type_bytes <= SIZE_MAX && table_bytes <= INT64_MAX;
+        && type_bytes <= SIZE_MAX && map_bytes <= SIZE_MAX
+        && table_bytes <= INT64_MAX;
     tail = wl_columnar_relation_constructor_attempt_tail(control, attempt_id,
             WL_COLUMNAR_RELATION_CONSTRUCTOR_ATTEMPT_FITS_WORK);
     rc = tail > 0 || fits ? tail : EOVERFLOW;
@@ -17373,6 +17415,14 @@ wl_columnar_relation_constructor_attempt_build_operator(const char *name,
         if (rc != 0)
             goto done;
     }
+    if (compound) {
+        WL_COLUMNAR_RELATION_CONSTRUCTOR_ALLOC(map, uint32_t *, map_bytes,
+            false);
+        rc = wl_columnar_relation_constructor_attempt_bytes_operator(map,
+                compound->compound_arity_map, (size_t)map_bytes, control,
+                attempt_id);
+        if (rc) goto done;
+    }
     /* ArrowSchemaInit is exactly nine fixed field stores in pinned nanoarrow. */
     rc = wl_columnar_relation_constructor_attempt_charge(control, attempt_id,
             WL_COLUMNAR_RELATION_CONSTRUCTOR_ATTEMPT_SMALL_SETUP_WORK);
@@ -17544,6 +17594,13 @@ wl_columnar_relation_constructor_attempt_build_operator(const char *name,
         r->graph_col_idx = recipe->graph_col_idx;
         r->declared_ncols = recipe->declared_ncols;
     }
+    if (compound) {
+        r->compound_kind = compound->compound_kind;
+        r->compound_count = compound->compound_count;
+        r->compound_arity_len = compound->compound_arity_len;
+        r->inline_physical_offset = compound->inline_physical_offset;
+        r->compound_arity_map = map;
+    }
     ctx.ref_held = false;
     *local_out = r;
 #undef WL_COLUMNAR_RELATION_CONSTRUCTOR_ALLOC
@@ -17551,8 +17608,22 @@ wl_columnar_relation_constructor_attempt_build_operator(const char *name,
 #undef WL_COLUMNAR_RELATION_CONSTRUCTOR_ATTEMPT_MUL
     return 0;
 done:
+    free(map);
     wl_columnar_relation_constructor_attempt_dispose(&ctx);
     return rc;
+}
+
+static int
+wl_columnar_relation_constructor_attempt_build_operator(const char *name,
+    uint32_t ncols, uint32_t initial_capacity, bool timestamps,
+    wl_columnar_memory_governor_ref_t *governor,
+    const wl_columnar_relation_constructor_recipe_t *recipe,
+    col_rel_t **out, wl_evaluation_control_t *control, uint64_t id)
+{
+    return wl_columnar_relation_constructor_attempt_build_operator_with_compound
+           (
+        name, ncols, initial_capacity, timestamps, governor, recipe, NULL,
+        out, control, id);
 }
 
 static int
@@ -20123,7 +20194,8 @@ wl_columnar_relation_scalar_source_new_like_attempt_controlled(
 static int
 wl_columnar_relation_source_like_operator_build(const char *name,
     uint32_t width, bool ts, wl_columnar_memory_governor_ref_t *governor,
-    const wl_columnar_relation_constructor_recipe_t *recipe, col_rel_t **out,
+    const wl_columnar_relation_constructor_recipe_t *recipe,
+    const col_rel_t *compound, col_rel_t **out,
     wl_evaluation_control_t *control, uint64_t id)
 {
     col_rel_t *local = NULL;
@@ -20134,9 +20206,12 @@ wl_columnar_relation_source_like_operator_build(const char *name,
     rc = wl_columnar_relation_constructor_attempt_tail(control, id,
             WL_COLUMNAR_RELATION_SCALAR_SOURCE_BUILD_CALL_WORK);
     if (rc) return rc;
-    rc = wl_columnar_relation_constructor_attempt_build_operator(name,
-            width,
-            COL_REL_INIT_CAP, ts, governor, recipe, &local, control, id);
+    rc =
+        wl_columnar_relation_constructor_attempt_build_operator_with_compound(
+        name,
+        width,
+        COL_REL_INIT_CAP, ts, governor, recipe, compound, &local, control,
+        id);
     if (!rc) rc = wl_columnar_relation_constructor_attempt_charge(control, id,
                 WL_COLUMNAR_RELATION_SCALAR_SOURCE_EXTERNAL_WORK);
     if (!rc) rc = wl_columnar_relation_constructor_attempt_tail(control, id,
@@ -21213,7 +21288,7 @@ wl_columnar_relation_scalar_source_new_like_operator_attempt_controlled(
             WL_COLUMNAR_RELATION_SCALAR_SOURCE_RECIPE_WORK);
     if (rc) return rc;
     return wl_columnar_relation_source_like_operator_build(name, source->width,
-               ts, governor, &recipe, out, control, id);
+               ts, governor, &recipe, NULL, out, control, id);
 }
 
 /* This sibling authorizes a recipe from the actual empty lease, never from a
@@ -21253,7 +21328,7 @@ wl_columnar_relation_empty_source_new_like_operator_attempt_controlled(
             WL_COLUMNAR_RELATION_SCALAR_SOURCE_RECIPE_WORK);
     if (rc) return rc;
     return wl_columnar_relation_source_like_operator_build(name, 0, false,
-               governor, &recipe, out, control, id);
+               governor, &recipe, NULL, out, control, id);
 }
 
 /* ANTI alone uses a legacy pointer-return factory without a governor.
@@ -21300,11 +21375,13 @@ wl_columnar_relation_scalar_source_new_like_anti_operator_attempt_controlled(
     recipe.view_generation = 2u + (source->types != NULL);
     bool ts = source->preserve_timestamps && source->timestamps;
     recipe.storage_generation = 1u + ts;
+    const col_rel_t *compound = source->descriptor->compound_kind ==
+        WIRELOG_COMPOUND_KIND_INLINE ? source->descriptor : NULL;
     rc = wl_columnar_relation_constructor_attempt_tail(control, id,
             WL_COLUMNAR_RELATION_SCALAR_SOURCE_RECIPE_WORK);
     if (rc) return rc;
     return wl_columnar_relation_source_like_operator_build(name, source->width,
-               ts, governor, &recipe, out, control, id);
+               ts, governor, &recipe, compound, out, control, id);
 }
 
 int
@@ -21342,7 +21419,7 @@ wl_columnar_relation_empty_source_new_like_anti_operator_attempt_controlled(
             WL_COLUMNAR_RELATION_SCALAR_SOURCE_RECIPE_WORK);
     if (rc) return rc;
     return wl_columnar_relation_source_like_operator_build(name, 0, false,
-               governor, &recipe, out, control, id);
+               governor, &recipe, NULL, out, control, id);
 }
 
 /* Additive operator byte/row path: explicit twins keep legacy B1/B2 source,
