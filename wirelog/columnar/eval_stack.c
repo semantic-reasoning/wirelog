@@ -4969,6 +4969,26 @@ wl_columnar_eval_stack_framed_authenticate(
                frame) ? 0 : EINVAL;
 }
 
+/* Financial admission reads only the existing immutable frame identity.
+ * The regular Native request remains responsible for all physical work. */
+bool
+wl_columnar_eval_stack_join_financial_owner(const wl_col_session_t *session,
+    const wl_plan_relation_t *plan,
+    const wl_columnar_eval_private_bindings_t *bindings,
+    uint64_t attempt_id, uint64_t operation_identity)
+{
+    const wl_columnar_eval_stack_cleanup_frame_t *frame =
+        session->cleanup_active;
+    if (!frame || wl_columnar_eval_stack_framed_authenticate(frame, session,
+        &frame->framed)) return false;
+    const wl_columnar_eval_serial_framed_attempt_t *ctx = &frame->framed;
+    return ctx->plan == plan && ctx->session == session &&
+           ctx->control == session->base.evaluation_control &&
+           ctx->attempt_id == attempt_id &&
+           ctx->operation_identity == operation_identity &&
+           ctx->private_bindings == bindings;
+}
+
 int
 wl_columnar_eval_stack_framed_writable(
     const wl_columnar_eval_stack_cleanup_frame_t *frame,

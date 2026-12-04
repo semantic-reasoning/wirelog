@@ -2346,7 +2346,7 @@ wl_session_source_k3_failure_metadata(wl_session_t *session, unsigned action)
         action == WL_SESSION_K3_FAILURE_ACK))
         || !session->backend->session_k3_failure_metadata ||
         action < WL_SESSION_K3_FAILURE_SETTLE ||
-        action > WL_SESSION_K3_FAILURE_CAPTURE_ENDED)
+        action > WL_SESSION_JOIN_FAILURE_LAST_RECEIPT)
         return EINVAL;
 #ifdef WL_SESSION_TEST_HOOKS
     if (wl_session_test_before_k3_failure_metadata)
