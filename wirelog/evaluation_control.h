@@ -212,6 +212,15 @@ wl_evaluation_control_lexical_finance_retire_active_owned(
     wl_evaluation_control_t *control, const void *owner, size_t owner_bytes,
     uint64_t saved_id, uint64_t limit, uint64_t charged);
 
+/* Seal a synchronous private financier after its final successful charge.
+ * The completed report reflects the stop already latched at that cutoff.
+ * The issuer owns the attachment and the creation reference. Other references
+ * remain valid and observe the frozen report after the issuer drops its pair. */
+wl_evaluation_control_lexical_finance_result_t
+wl_evaluation_control_lexical_finance_seal_paid(wl_evaluation_control_t *,
+    const void *owner, size_t owner_bytes, uint64_t id, uint64_t limit,
+    uint64_t charged);
+
 wl_evaluation_control_lexical_finance_result_t
 wl_evaluation_control_lexical_finance_retire_status(
     wl_evaluation_control_t *control, const void *owner, size_t owner_bytes,

@@ -1023,6 +1023,34 @@ financial_retire_refused(wl_evaluation_control_lexical_finance_result_t result,
 }
 
 static void
+lexical_finance_paid_cutoff(void)
+{
+    uint64_t owner[2] = {0}, foreign[2] = {0};
+    wl_evaluation_control_lexical_finance_birth_result_t born =
+        wl_evaluation_control_lexical_finance_birth_try(256, owner);
+    CHECK(!born.protocol && born.control && born.id);
+    CHECK(!wl_evaluation_control_charge_attempt(born.control, born.id, 176));
+    wl_evaluation_control_request_cancel(born.control);
+    financial_retire_refused(wl_evaluation_control_lexical_finance_seal_paid(
+            born.control, foreign, sizeof(foreign), born.id, 256, 176), EINVAL);
+    financial_retire_refused(wl_evaluation_control_lexical_finance_seal_paid(
+            born.control, owner, sizeof(owner), born.id + 1, 256, 176), EINVAL);
+    financial_retire_refused(wl_evaluation_control_lexical_finance_seal_paid(
+            born.control, owner, sizeof(owner), born.id, 256, 175), EINVAL);
+    financial_retire_refused(wl_evaluation_control_lexical_finance_seal_paid(
+            born.control, owner, sizeof(owner), born.id, 257, 176), EINVAL);
+    CHECK(wl_evaluation_control_active_attempt_id(born.control) == born.id);
+    wl_evaluation_control_lexical_finance_result_t sealed =
+        wl_evaluation_control_lexical_finance_seal_paid(born.control, owner,
+            sizeof(owner), born.id, 256, 176);
+    CHECK(!sealed.protocol && sealed.closed && sealed.report_valid &&
+        !sealed.result && sealed.report.attempt_id == born.id &&
+        sealed.report.limit == 256 && sealed.report.consumed == 176 &&
+        !sealed.report.stop_reason && !sealed.report.execution_status &&
+        !sealed.report.cleanup_status && !sealed.report.result);
+}
+
+static void
 lexical_finance_retire(void)
 {
     for (unsigned mode = 0; mode < 4; ++mode) {
@@ -1453,6 +1481,7 @@ main(void)
     private_financier_rebegin();
     private_financier_parked();
     lexical_finance_finish();
+    lexical_finance_paid_cutoff();
     lexical_finance_retire();
     lexical_finance_checkpoint();
     CHECK(wl_evaluation_control_test_seed_next_identity(UINT64_MAX - 1) == 0);
