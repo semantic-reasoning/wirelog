@@ -1121,11 +1121,47 @@ static void cache_clear_cycle(void) {
 
 static unsigned growth_forward, growth_retired, growth_cleanup;
 typedef enum { GROW_HEALTHY, GROW_DISPLACED_CANCEL,
-               GROW_STAGED_WORK } growth_mode_t;
+               GROW_STAGED_WORK, GROW_SETUP_CANCEL,
+               GROW_SETUP_RACE, GROW_SETUP_RETRY,
+               GROW_SETUP_LIMIT } growth_mode_t;
 static growth_mode_t growth_mode;
 static bool growth_stopped;
 static wl_columnar_relation_row_debt_t *growth_debt;
 static unsigned staged_lanes, displaced_lanes;
+static wl_evaluation_control_t *competing_reference;
+static void race_setup_reference(wl_evaluation_control_t *control)
+{
+    wl_evaluation_control_test_retain_claim = NULL;
+    CHECK(!competing_reference && !wl_evaluation_control_retain(control));
+    competing_reference = control;
+    if (growth_mode == GROW_SETUP_RACE) {
+        wl_evaluation_control_request_cancel(control);
+        growth_stopped = true;
+    } else if (growth_mode == GROW_SETUP_LIMIT) {
+        uint64_t id = wl_evaluation_control_active_attempt_id(control);
+        uint64_t consumed = 0;
+        CHECK(!wl_evaluation_control_test_active_consumed(control, id,
+            &consumed) &&
+            consumed && consumed < UINT64_MAX &&
+            !wl_evaluation_control_charge_attempt(control, id,
+            UINT64_MAX-consumed));
+        growth_stopped = true;
+    }
+}
+static void interrupt_setup(wl_evaluation_control_t *control, unsigned phase,
+    uint64_t progress)
+{
+    if (phase != WL_COLUMNAR_JOIN_TEST_SCRATCH_INITIALIZED ||
+        progress != WL_COLUMNAR_JOIN_SCRATCH_COUNT - 1) return;
+    wl_columnar_join_test_attempt_checkpoint = NULL;
+    if (growth_mode != GROW_SETUP_CANCEL) {
+        CHECK(!wl_evaluation_control_test_retain_claim);
+        wl_evaluation_control_test_retain_claim = race_setup_reference;
+    } else {
+        wl_evaluation_control_request_cancel(control);
+        growth_stopped = true;
+    }
+}
 static void
 stop_staged_growth(wl_evaluation_control_t *control, uint64_t work)
 {
@@ -1222,16 +1258,45 @@ growth_case(unsigned fields, growth_mode_t mode)
     wl_columnar_relation_test_work_checkpoint = stop_staged_growth;
     growth_forward = growth_retired = growth_cleanup = 0;
     wl_columnar_filter_row_debt_test_checkpoint = observe_running_growth;
+    bool setup_stop = mode == GROW_SETUP_CANCEL || mode == GROW_SETUP_RACE ||
+        mode == GROW_SETUP_LIMIT;
+    if (setup_stop || mode == GROW_SETUP_RETRY)
+        wl_columnar_join_test_attempt_checkpoint = interrupt_setup;
     int rc;
     do rc = wl_session_step(session); while (rc == EAGAIN);
-    if (mode != GROW_HEALTHY) {
+    if (mode == GROW_SETUP_RETRY) {
+        CHECK(!growth_stopped &&
+            competing_reference == options.evaluation_control &&
+            !wl_evaluation_control_test_retain_claim &&
+            !wl_columnar_join_test_attempt_checkpoint);
+        wl_evaluation_control_release(competing_reference);
+        competing_reference = NULL;
+    } else if (mode != GROW_HEALTHY) {
         CHECK(rc ==
-            (mode == GROW_STAGED_WORK ? WL_EVALUATION_CONTROL_WORK_LIMIT :
-            WL_EVALUATION_CONTROL_CANCELLED) && growth_stopped &&
-            growth_cleanup);
+            ((mode == GROW_STAGED_WORK ||
+            mode == GROW_SETUP_LIMIT) ? WL_EVALUATION_CONTROL_WORK_LIMIT :
+            WL_EVALUATION_CONTROL_CANCELLED) && growth_stopped);
+        if (setup_stop) {
+            CHECK(!growth_forward && !growth_retired && !growth_cleanup &&
+                !wl_columnar_join_test_attempt_checkpoint &&
+                !wl_evaluation_control_test_retain_claim);
+            if (mode == GROW_SETUP_RACE || mode == GROW_SETUP_LIMIT) {
+                CHECK(competing_reference == options.evaluation_control);
+                wl_evaluation_control_release(competing_reference);
+                competing_reference = NULL;
+            }
+        } else CHECK(growth_cleanup);
         if (mode == GROW_STAGED_WORK) CHECK(staged_lanes == 2 &&
                 !displaced_lanes);
-        else CHECK(!staged_lanes && displaced_lanes >= fields);
+        else if (!setup_stop) CHECK(!staged_lanes && displaced_lanes >= fields);
+        if (mode == GROW_SETUP_LIMIT) {
+            wl_evaluation_control_report_t frozen;
+            CHECK(!wl_evaluation_control_report(options.evaluation_control,
+                &frozen) &&
+                frozen.result == WL_EVALUATION_CONTROL_WORK_LIMIT &&
+                frozen.consumed == UINT64_MAX && frozen.limit == UINT64_MAX &&
+                !frozen.execution_status && !frozen.cleanup_status);
+        }
         const col_rel_t *old = session_find_rel(COL_SESSION(session), "out");
         CHECK(!old || !old->nrows);
         CHECK(!wl_evaluation_control_reset(options.evaluation_control));
@@ -1268,6 +1333,10 @@ int main(int argc, char **argv) {
     for (unsigned i = 0; i < sizeof(vars)/sizeof(vars[0]);
         ++i) environment(vars[i]);
     if (argc == 2 && !strcmp(argv[1], "running-growth")) {
+        growth_case(1, GROW_SETUP_CANCEL);
+        growth_case(1, GROW_SETUP_RACE);
+        growth_case(1, GROW_SETUP_RETRY);
+        growth_case(1, GROW_SETUP_LIMIT);
         growth_case(1, GROW_HEALTHY);
         growth_case(17, GROW_DISPLACED_CANCEL);
         growth_case(257, GROW_DISPLACED_CANCEL);

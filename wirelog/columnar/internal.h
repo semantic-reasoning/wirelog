@@ -8463,6 +8463,10 @@ int wl_columnar_join_attempt_lookup(wl_col_session_t *, const char *, bool,
 int wl_columnar_join_attempt_key(const wl_columnar_relation_scalar_source_t *,
     const char *, uint32_t *, wl_evaluation_control_t *, uint64_t);
 #ifdef WL_SESSION_TEST_HOOKS
+enum {
+    WL_COLUMNAR_JOIN_TEST_INTRINSIC = 50,
+    WL_COLUMNAR_JOIN_TEST_SCRATCH_INITIALIZED = 51
+};
 extern void (*wl_columnar_join_test_attempt_checkpoint)(
     wl_evaluation_control_t *, unsigned, uint64_t);
 extern int wl_columnar_join_test_attempt_fail_allocation;
