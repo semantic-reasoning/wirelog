@@ -21,7 +21,7 @@ higher quantum. The current quantum is 256.
 The five operator rows under #2371 use the evidence above together with the
 required provider results on the tested revision. The PR records its tested
 head or merge SHA, compiler, mutex provider and actual Meson results. The
-provider gate selects the same 288 named regressions on Linux and Windows.
+provider gate selects the same 295 named regressions on Linux and Windows.
 The Windows gate verifies both MSVC mutex configurations and MinGW. The
 JOIN-specific X.P, X.R and X.V claims apply only to the consumers identified
 here. The parent tracks other operators in those shared rows.

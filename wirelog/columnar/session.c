@@ -15286,7 +15286,9 @@ wl_columnar_session_returned_failure(void *payload, unsigned check,
             r->primary_result = stopped;
             r->phase = COL_CONTROLLED_RECURSIVE_ABORT;
         }
-        if (check == WL_SESSION_JOIN_FAILURE_NEW) {
+        if (check == WL_SESSION_JOIN_FAILURE_DIRECT_INDEX) {
+            failure->disposition = stopped;
+        } else if (check == WL_SESSION_JOIN_FAILURE_NEW) {
             step->reply.kind = WL_COLUMNAR_EVAL_SERIAL_FRAMED_REPLY_REJECTED;
             if (parent_stop && step->general_observed) {
                 step->transaction->closed_generation =
@@ -15373,6 +15375,27 @@ wl_columnar_session_ordinary_parent_outcome(wl_col_session_t *sess,
                stopped);
 }
 
+#ifdef WL_SESSION_TEST_HOOKS
+void (*wl_columnar_session_test_join_direct_index)(const wl_col_session_t *,
+    const wl_plan_relation_t *, uint32_t, bool, unsigned);
+#endif
+
+static int
+wl_columnar_session_direct_index_refused(wl_col_session_t *sess,
+    wl_columnar_controlled_step_t *step, int stopped)
+{
+    if (stopped != WL_EVALUATION_CONTROL_CANCELLED &&
+        stopped != WL_EVALUATION_CONTROL_WORK_LIMIT)
+        return stopped;
+    wl_session_source_join_parent_refused(&sess->base);
+    wl_columnar_session_returned_failure_t failure = {sess, step, stopped, 0,
+                                                      NULL};
+    int rc = wl_session_source_join_failure_proof(&sess->base,
+            WL_SESSION_JOIN_FAILURE_DIRECT_INDEX,
+            wl_columnar_session_returned_failure, &failure, NULL);
+    return rc ? rc : failure.disposition;
+}
+
 /* A later direct head or a newly built successor may differ from the one
  * indexed by the initial preflight. Each actual opcode is charged once at
  * the same preflight price. The cursor survives a public yield. */
@@ -15394,16 +15417,47 @@ wl_columnar_session_direct_join_finance_index(wl_col_session_t *sess,
     wl_session_source_classifier_t parent = {0};
     if (sess->base.source_ordinary_join_candidate && !sess->join_batch_bytes &&
         !sess->base.source_c1_admission) {
+#ifdef WL_SESSION_TEST_HOOKS
+        if (wl_columnar_session_test_join_direct_index)
+            wl_columnar_session_test_join_direct_index(sess, relation,
+                step->finance_cursor, false, 0);
+#endif
         int entered = wl_session_source_join_parent_begin(&sess->base,
                 step->operation_id,
                 &parent, NULL);
-        if (entered) return entered;
+        if (entered) return wl_columnar_session_direct_index_refused(sess, step,
+                       entered);
     }
-    int rc = wl_session_source_classifier_charge(sess->base.evaluation_control,
-            step->operation_id, 1);
+#ifdef WL_SESSION_TEST_HOOKS
+    if (parent.scope && wl_columnar_session_test_join_direct_index)
+        wl_columnar_session_test_join_direct_index(sess, relation,
+            step->finance_cursor, false, 1);
+#endif
+    int rc;
+    if (parent.scope) {
+        int stopped = wl_session_source_join_parent_sample(&parent, false);
+        if (stopped) return wl_columnar_session_direct_index_refused(sess, step,
+                       stopped);
+        rc = wl_evaluation_control_charge_attempt(sess->base.evaluation_control,
+                step->operation_id, 1);
+        stopped = wl_session_source_join_parent_sample(&parent, false);
+        if (stopped) return wl_columnar_session_direct_index_refused(sess, step,
+                       stopped);
+    } else rc =
+            wl_session_source_classifier_charge(sess->base.evaluation_control,
+                step->operation_id, 1);
     if (!rc && relation->ops[step->finance_cursor++].op == WL_PLAN_OP_JOIN)
         step->finance_join_slot = step->finance_cursor;
-    if (parent.scope) wl_session_source_join_parent_return(&parent);
+    if (parent.scope) {
+#ifdef WL_SESSION_TEST_HOOKS
+        if (wl_columnar_session_test_join_direct_index)
+            wl_columnar_session_test_join_direct_index(sess, relation,
+                step->finance_cursor, step->finance_join_slot != 0, 2);
+#endif
+        int stopped = wl_session_source_join_parent_return(&parent);
+        if (stopped) return wl_columnar_session_direct_index_refused(sess, step,
+                       stopped);
+    }
     if (rc) return rc;
     return step->finance_join_slot || step->finance_cursor == relation->op_count
         ? 0 : EAGAIN;
@@ -32170,6 +32224,35 @@ wl_columnar_session_ordinary_failure_proof(wl_col_session_t *sess,
     const wl_columnar_eval_private_bindings_t *bindings = NULL;
     int sampled = wl_columnar_session_return_sample(source);
     if (sampled) return sampled;
+    if (check == WL_SESSION_JOIN_FAILURE_DIRECT_INDEX) {
+        if (step != sess->controlled_step || step->general_observed ||
+            step->recursive_route ||
+            step->snapshot_owned || tx || !step->operation_active ||
+            step->relation_active ||
+            !plan || !sess->plan || sess->join_batch_bytes ||
+            sess->base.source_c1_admission ||
+            step->stratum_index >= sess->plan->stratum_count) return EBUSY;
+        sampled = wl_columnar_session_return_sample(source);
+        if (sampled) return sampled;
+        const wl_plan_stratum_t *stratum =
+            &sess->plan->strata[step->stratum_index];
+        if (step->relation_index >= stratum->relation_count ||
+            &stratum->relations[step->relation_index] != plan ||
+            plan->ops != step->finance_ops ||
+            plan->op_count != step->finance_extent ||
+            step->finance_cursor > plan->op_count ||
+            (step->finance_join_slot &&
+            (step->finance_join_slot != step->finance_cursor ||
+            plan->ops[step->finance_join_slot - 1].op !=
+            WL_PLAN_OP_JOIN))) return EBUSY;
+        sampled = wl_columnar_session_return_sample(source);
+        if (sampled) return sampled;
+        return !sess->cleanup_active && !sess->cleanup_pending &&
+               !step->previous_valid &&
+               !step->previous_funding && !step->terminal_receipt_ack &&
+               !step->join_cleanup.kind &&
+               !step->unary_cleanup.registered ? 0 : EBUSY;
+    }
     if (step->general_observed) {
         if (!wl_columnar_session_k3_native_ready(step) || tx->committed ||
             !tx->child_active || tx->child_head != tx->head || !tx->heads ||

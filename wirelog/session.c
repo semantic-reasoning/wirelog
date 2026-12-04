@@ -2189,6 +2189,14 @@ wl_session_source_classifier_begin(wl_session_t *session, uint64_t id,
 }
 
 #ifdef WL_SESSION_TEST_HOOKS
+int
+wl_session_test_join_index_cancel(wl_session_t *session)
+{
+    if (!wl_session_source_operation_scope_owned(session) ||
+        !wl_session_source_scope->metadata_step) return EINVAL;
+    return wl_evaluation_control_test_source_financial_cancel(
+        &session->operation_admission->source_bank);
+}
 void (*wl_session_test_join_parent_observed)(const wl_session_t *, bool,
     unsigned);
 #define WL_SESSION_JOIN_PARENT_WITNESS(s, p) do { \

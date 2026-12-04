@@ -69,6 +69,9 @@ TESTS = [f"evaluation_materialized_selectors_{mode}" for mode in SELECTORS] + [
         "out-roll-status", "out-work-status", "out-roll-terminal", "out-work-terminal",
     )
 ] + [
+    f"evaluation_join_parent_index_{site}"
+    for site in ("begin", "entry", "op", "join", "extent", "work-op", "roll-join")
+] + [
     f"evaluation_recursive_join_finance_{width}_{site}"
     for width in ("one", "two")
     for site in ("alloc", "status", "ack", "native-status", "native-ack")
