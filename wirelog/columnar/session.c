@@ -37641,6 +37641,95 @@ wl_columnar_session_completed_drive(wl_col_session_t *sess,
     return EAGAIN;
 }
 
+/* The stopped generic owner may have published a MAIN description immediately
+ * before its receipt was consumed. Only its authenticated, unissued offer
+ * is retractable. Each read-only admission stage samples the saved reserve;
+ * none schedules the recipe or calls its Native action. */
+static bool
+wl_columnar_session_k3_ack_offer(wl_col_session_t *sess,
+    wl_columnar_controlled_step_t *step,
+    const wl_session_source_metadata_recipe_t *r)
+{
+    if (step->metadata_offer.recipe != r ||
+        r->role != WL_SESSION_SOURCE_METADATA_MAIN ||
+        step->metadata_presentation_mask !=
+        WL_COLUMNAR_SESSION_PRESENTATION_OFFER ||
+        step->metadata_offer.result_recipe) return false;
+    const wl_backend_financial_actor_t *actor;
+    if (wl_session_source_body_ack_progress(&sess->base) ||
+        wl_columnar_session_metadata_select_binding(r, true) ||
+        wl_session_source_body_ack_progress(&sess->base) ||
+        wl_columnar_session_metadata_select_actor(r, &actor) ||
+        wl_session_source_body_ack_progress(&sess->base) ||
+        wl_columnar_session_metadata_check_offer(r,
+        sess->base.source_financial_head) ||
+        wl_session_source_body_ack_progress(&sess->base) ||
+        wl_columnar_session_metadata_claim_offer(r, actor, true)) return false;
+    return !wl_session_source_body_ack_progress(&sess->base);
+}
+
+static int
+wl_columnar_session_k3_ack_discard(wl_col_session_t *completed_session,
+    wl_columnar_controlled_step_t *failed)
+{
+    wl_session_t *session = &completed_session->base;
+    if (!failed->transaction_initialized || !failed->transaction ||
+        failed->transaction_initialized_bytes != sizeof(*failed->transaction) ||
+        !failed->transaction->k3_ack_returned) return 0;
+    if (!failed->primary_result && wl_session_source_body_ack_progress(session))
+        return 0;
+    if (!failed->transaction->child_active &&
+        failed->transaction->closed_generation ==
+        failed->transaction->generation &&
+        !failed->transaction->committed && !failed->published &&
+        failed->operation_active && !failed->observed_origin.k3_failure &&
+        !failed->observed_origin.disposal_registered &&
+        (failed->primary_result == WL_EVALUATION_CONTROL_WORK_LIMIT ||
+        failed->primary_result == WL_EVALUATION_CONTROL_CANCELLED ||
+        (!failed->primary_result && !failed->transaction_discard &&
+        !failed->transaction->receipt_pending &&
+        !failed->transaction->receipt_ack &&
+        !failed->previous_valid && !failed->previous_funding &&
+        !completed_session->cleanup_active &&
+        !completed_session->cleanup_pending)) &&
+        wl_columnar_session_observed_origin_current(completed_session,
+        failed) &&
+        failed->observed_origin.attempt_id == failed->operation_id) {
+        int stopped = wl_session_source_body_ack_stop(session,
+                failed->transaction_discard);
+        if (stopped == WL_EVALUATION_CONTROL_WORK_LIMIT ||
+            stopped == WL_EVALUATION_CONTROL_CANCELLED) {
+            if (!failed->primary_result &&
+                wl_evaluation_control_active_attempt_id(
+                    session->evaluation_control) ==
+                failed->operation_id) {
+                int classified = wl_evaluation_control_host_failure(
+                    session->evaluation_control, session->operation_admission,
+                    failed->operation_id, stopped);
+                if (classified && (classified != EBUSY ||
+                    wl_evaluation_control_active_attempt_id(
+                        session->evaluation_control) ==
+                    failed->operation_id)) return classified;
+            }
+            wl_columnar_session_financier_t *financier =
+                &failed->observed_origin.terminal_funding;
+            if (wl_columnar_session_k3_ack_offer(completed_session, failed,
+                &financier->recipe)) {
+                failed->metadata_presentation_mask &=
+                    ~WL_COLUMNAR_SESSION_PRESENTATION_OFFER;
+                failed->metadata_offer.recipe = NULL;
+                wl_columnar_session_presentation_publish(completed_session,
+                    failed);
+            }
+            failed->observed_origin.k3_failure =
+                WL_COLUMNAR_SESSION_K3_FAILURE_SOURCE_STOPPED;
+            if (!failed->primary_result) failed->primary_result = stopped;
+            failed->transaction_discard = true;
+        }
+    }
+    return 0;
+}
+
 /* Controlled initial STEP uses the framed relation host; raw session
  * behavior keeps the established synchronous evaluator. */
 static int
@@ -37653,35 +37742,32 @@ col_session_step_body(wl_session_t *session)
                    completed_session->controlled_step);
     wl_columnar_controlled_step_t *failed =
         completed_session ? completed_session->controlled_step : NULL;
-    if (failed && failed->transaction_discard &&
-        failed->transaction_initialized &&
-        failed->transaction && failed->transaction_initialized_bytes ==
-        sizeof(*failed->transaction) && failed->transaction->k3_ack_returned &&
-        !failed->transaction->child_active &&
-        failed->transaction->closed_generation ==
-        failed->transaction->generation &&
-        !failed->transaction->committed && !failed->published &&
-        failed->operation_active && !failed->observed_origin.k3_failure &&
-        !failed->observed_origin.disposal_registered &&
-        (failed->primary_result == WL_EVALUATION_CONTROL_WORK_LIMIT ||
-        failed->primary_result == WL_EVALUATION_CONTROL_CANCELLED) &&
-        wl_columnar_session_observed_origin_current(completed_session,
-        failed) &&
-        failed->observed_origin.attempt_id == failed->operation_id) {
-        int stopped = wl_session_source_body_ack_stop(session);
-        if (stopped == WL_EVALUATION_CONTROL_WORK_LIMIT ||
-            stopped == WL_EVALUATION_CONTROL_CANCELLED) {
-            failed->observed_origin.k3_failure =
-                WL_COLUMNAR_SESSION_K3_FAILURE_SOURCE_STOPPED;
-            failed->transaction->k3_ack_returned = false;
-        }
+    if (failed) {
+        int rc = wl_columnar_session_k3_ack_discard(completed_session, failed);
+        if (rc) return rc;
     }
 
     if (failed && failed->observed_origin.k3_failure &&
-        wl_evaluation_control_active_attempt_id(session->evaluation_control) !=
-        failed->operation_id &&
-        wl_columnar_session_k3_live_failure(completed_session, failed))
-        return wl_columnar_session_observed_dispose(completed_session, failed);
+        wl_columnar_session_k3_live_failure(completed_session, failed)) {
+        if (failed->transaction_initialized && failed->transaction &&
+            failed->transaction_initialized_bytes ==
+            sizeof(*failed->transaction) &&
+            failed->transaction->k3_ack_returned) {
+            (void)wl_session_source_body_ack_progress(session);
+            bool selected = false;
+            int progress = wl_columnar_session_main_dispatch(completed_session,
+                    failed, &selected);
+            (void)wl_session_source_body_ack_progress(session);
+            if (selected) return progress;
+            return wl_columnar_session_observed_dispose(completed_session,
+                       failed);
+        }
+        if (wl_evaluation_control_active_attempt_id(
+                session->evaluation_control) !=
+            failed->operation_id)
+            return wl_columnar_session_observed_dispose(completed_session,
+                       failed);
+    }
     if (completed_session) {
         int entry = wl_session_source_original_entry(session,
                 completed_session->controlled_step, false);

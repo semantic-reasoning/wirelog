@@ -298,15 +298,52 @@ static wl_evaluation_control_t *refused_private;
 extern void (*wl_session_test_body_return_observed)(const wl_session_t *, bool,
     unsigned);
 static uint64_t old_original, successor_original;
-static unsigned return_cuts[6], ack_refusals;
-static bool stop_ack, stop_on_resume, pending_ack_stop, arm_ack_stop, roll_ack;
+static unsigned return_cuts[7], ack_refusals;
+static bool stop_ack, stop_on_resume, pending_ack_stop, arm_ack_stop, roll_ack,
+    early_ack;
+extern void (*wl_session_test_k3_ack_observer)(unsigned, uint64_t);
+extern void (*wl_session_test_k3_failure_receipt)(unsigned, uint64_t,
+    const wl_evaluation_control_report_t *);
+static uint64_t ack_reserve_id;
+static unsigned ack_samples, ack_opens, ack_payments, ack_closes;
+static bool ack_taken, ack_paid, ack_foreign;
+static void ack_observed(unsigned phase, uint64_t id)
+{
+    CHECK(id);
+    if (id != ack_reserve_id) {
+        CHECK(!ack_reserve_id ||
+            (ack_taken && ack_paid && id > ack_reserve_id));
+        ++ack_opens;
+        ack_reserve_id = id;
+        ack_taken = false;
+        ack_paid = false;
+    }
+    CHECK(!ack_taken);
+    if (phase == 1) ++ack_samples;
+    else if (phase == 2) {
+        CHECK(ack_samples); ack_taken = true;
+    }else {
+        CHECK(phase == 3 && !ack_paid); ++ack_closes;
+    }
+}
+static void ack_payment(unsigned action, uint64_t identity,
+    const wl_evaluation_control_report_t *report)
+{
+    (void)action;
+    if (!ack_taken || ack_paid) return;
+    CHECK(identity && report && report->attempt_id == ack_reserve_id &&
+        report->limit == 256 && report->consumed == 224 && !report->result);
+    ack_paid = true;
+    ++ack_payments;
+}
+
 static void return_observed(const wl_session_t *session, bool step,
     unsigned cut)
 {
-    CHECK(session == root_session && cut < 6);
+    CHECK(session == root_session && cut < 7);
     if (cut) CHECK(step == (cut != 5));
     ++return_cuts[cut];
-    if (cut == 4 && arm_ack_stop) {
+    if (cut == (early_ack ? 6u : 4u) && arm_ack_stop) {
         CHECK(!wl_evaluation_control_test_source_observation_cancel_at);
         arm_ack_stop = false;
         if (roll_ack) {
@@ -343,6 +380,12 @@ static int step_with_parked_check(wl_session_t *session)
         wl_evaluation_control_test_source_observation_cancel_at = 4;
     }
     int rc = wl_session_step(session);
+    if (ack_reserve_id && !ack_taken && !ack_foreign && rc == EAGAIN) {
+        wl_thread_t worker;
+        CHECK(!wl_thread_create(&worker, foreign_body_step, NULL));
+        CHECK(!wl_thread_join(&worker));
+        ack_foreign = true;
+    }
     if (return_cuts[3] != before && !checked_parked_return) {
         wl_thread_t worker;
         wl_session_t *slot = session;
@@ -1117,7 +1160,7 @@ static void natural(size_t length, unsigned k, bool controlled, bool observed) {
                 CHECK(++calls < 1000000 && !image.count && !history.count);
             } while (rc == EAGAIN);
             wl_columnar_join_test_attempt_checkpoint = NULL;
-            CHECK(interrupted);
+            CHECK(interrupted || (early_ack && phase == 3));
             CHECK(rc == (phase == 1 ? WL_EVALUATION_CONTROL_WORK_LIMIT
                 : WL_EVALUATION_CONTROL_CANCELLED));
             wl_evaluation_control_report_t report;
@@ -1211,8 +1254,9 @@ static void natural(size_t length, unsigned k, bool controlled, bool observed) {
         CHECK((return_cuts[0] > 0) == selected);
         if (selected &&
             observed) CHECK(checked_parked_return && return_cuts[1] &&
-                return_cuts[2] && return_cuts[4] &&
-                return_cuts[1] + ack_refusals == return_cuts[3]);
+                return_cuts[2] && (early_ack || return_cuts[4]) &&
+                return_cuts[1] + (early_ack ? 0u : ack_refusals) ==
+                return_cuts[3]);
         if (controlled && k == 3 && !observed) CHECK(return_cuts[5]);
         wl_session_test_body_return_observed = NULL;
         wl_columnar_session_test_body_financier_resumed = NULL;
@@ -1372,12 +1416,20 @@ int main(int argc, char **argv) {
     else if (!strcmp(argv[1], "cache")) {
         cache_consumer(false); cache_consumer(true);
     }else if (!strncmp(argv[1], "root-ack-stop-", 14)) {
+        early_ack = !strcmp(argv[1], "root-ack-stop-early");
         roll_ack = !strcmp(argv[1], "root-ack-stop-roll");
         stop_on_resume = roll_ack || !strcmp(argv[1], "root-ack-stop-in");
-        CHECK(stop_on_resume || !strcmp(argv[1], "root-ack-stop-out"));
+        CHECK(early_ack || stop_on_resume || !strcmp(argv[1],
+            "root-ack-stop-out"));
         stop_ack = check_root = true;
+        wl_session_test_k3_ack_observer = ack_observed;
+        wl_session_test_k3_failure_receipt = ack_payment;
         natural(300, 3, true, true);
-        CHECK(ack_refusals == 1);
+        CHECK(ack_refusals == 1 && ack_reserve_id && ack_samples >= 3 &&
+            ack_payments && ack_opens == ack_payments + ack_closes &&
+            ack_closes <= 1 && (stop_on_resume || ack_foreign));
+        wl_session_test_k3_ack_observer = NULL;
+        wl_session_test_k3_failure_receipt = NULL;
     }else if (!strncmp(argv[1], "root-sticky", 11)) {
         bound_overlap = !strcmp(argv[1], "root-sticky-cancel") ? 1 :
             !strcmp(argv[1], "root-sticky-ended") ? 2 :
