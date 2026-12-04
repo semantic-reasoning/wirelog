@@ -852,6 +852,7 @@ static void fail_live_host(wl_col_session_t *sess,
         CHECK(successor_id > saved_report.attempt_id);
     }
 }
+static bool parallel_fusion, expect_flat;
 static void natural(size_t length, unsigned k, bool controlled, bool observed) {
     char name[301], text[8192]; name_fill(name, length);
     size_t used = 0;
@@ -861,21 +862,26 @@ static void natural(size_t length, unsigned k, bool controlled, bool observed) {
                       used += (size_t)n; } while (0)
     ADD(".decl edge(x:int64,y:int64)\n.decl %s(x:int64,y:int64)\n", name);
     ADD("%s(x,y):-edge(x,y).\n%s(a,z):-", name, name);
-    const char *three[] = {"a,b", "b,c", "c,z"};
-    const char *four[] = {"a,b", "b,c", "c,d", "d,z"};
-    for (unsigned i = 0; i < k; ++i)
-        ADD("%s%s(%s)", i ? "," : "", name, k == 3 ? three[i] : four[i]);
+    CHECK(k && k <= 12);
+    if (k == 1) ADD("%s(a,b),edge(b,z)", name);
+    for (unsigned i = 0; k > 1 && i < k; ++i)
+        ADD("%s%s(%c,%c)", i ? "," : "", name, 'a'+(int)i,
+            i+1 == k ? 'z' : 'b'+(int)i);
     ADD(".\n");
 #undef ADD
     wirelog_error_t error;
     wirelog_program_t *program = wirelog_parse_string(text, &error);
     wl_plan_t *plan = NULL;
     CHECK(program && !wl_plan_from_program(program, &plan));
-    unsigned found = 0, hints = 0;
+    unsigned found = 0, hints = 0, flat = 0;
     for (uint32_t s = 0; s < plan->stratum_count; ++s)
         for (uint32_t r = 0; r < plan->strata[s].relation_count; ++r) {
             const wl_plan_relation_t *rp = &plan->strata[s].relations[r];
             if (strcmp(rp->name, name)) continue;
+            const wl_plan_body_t *body = &plan->strata[s].bodies[r];
+            if (body->lineage == WL_PLAN_BODY_LINEAGE_DELTA_COPIES &&
+                body->equivalent_k == k && body->expanded_ops == rp->ops)
+                ++flat;
             for (uint32_t o = 0; o < rp->op_count; ++o)
                 if (rp->ops[o].op == WL_PLAN_OP_K_FUSION) {
                     const wl_plan_op_k_fusion_t *meta = rp->ops[o].opaque_data;
@@ -885,7 +891,9 @@ static void natural(size_t length, unsigned k, bool controlled, bool observed) {
                             hints += meta->k_ops[b][i].materialized ? 1u : 0u;
                 }
         }
-    CHECK(found == 1 && hints);
+    CHECK(flat == (expect_flat ? 1u : 0u));
+    CHECK(found == (!expect_flat && k >= 2 ? 1u : 0u));
+    CHECK((hints > 0) == (!expect_flat && k >= 3));
     wl_columnar_memory_resolution_t resolution = {
         .budget_bytes = UINT64_C(256) << 20,
             .usable_bytes = UINT64_C(256) << 20,
@@ -899,9 +907,13 @@ static void natural(size_t length, unsigned k, bool controlled, bool observed) {
     wl_session_options_t options; wl_session_options_init(&options);
     options.memory_governor = ref; options.evaluation_control = control;
     wl_session_t *session = NULL;
-    unsigned workers = k == 4 && !controlled ? 4 : 1;
+    unsigned workers = parallel_fusion || (k == 4 && !controlled) ? 4 : 1;
     CHECK(!wl_session_create_with_options(wl_backend_columnar(), plan, workers,
         &options, &session));
+    bool selected = controlled && workers == 1 && found;
+    wl_session_source_body_parked_t *recovery =
+        wl_session_source_k3_recovery_body(session);
+    CHECK((recovery && recovery->control) == selected);
     if (check_root) {
         roots = complete_classifiers = competing_claims = private_denials = 0;
 
@@ -1058,7 +1070,7 @@ static void natural(size_t length, unsigned k, bool controlled, bool observed) {
                     wl_columnar_memory_governor_ref_get(ref)));
             wl_columnar_memory_governor_ref_release(ref); return;
         }
-        if (check_root && controlled && k == 3 && (phase == 1 || phase == 3)) {
+        if (check_root && selected && (phase == 1 || phase == 3)) {
             root_fault = phase == 1 ? ENOMEM : EOVERFLOW;
             wl_columnar_session_test_before_body_finance = before_root;
             unsigned before = roots;
@@ -1093,7 +1105,7 @@ static void natural(size_t length, unsigned k, bool controlled, bool observed) {
             CHECK(!wl_evaluation_control_reset(control));
             root_fault = 0;
         }
-        if (controlled && (phase == 1 || phase == 3)) {
+        if (selected && k >= 3 && (phase == 1 || phase == 3)) {
             if (stop_ack && phase == 3) arm_ack_stop = true;
             interrupt_cancel = phase == 3;
             interrupted = false;
@@ -1155,11 +1167,17 @@ static void natural(size_t length, unsigned k, bool controlled, bool observed) {
             image.count = 0; rc = wl_session_snapshot(session, capture, &image);
             if (rc == EAGAIN) CHECK(!image.count);
         } while (rc == EAGAIN);
+        if (parallel_fusion && rc == ENOTSUP) {
+            CHECK(!phase && !image.count && !history.count &&
+                !roots && !complete_classifiers && !competing_claims);
+            break;
+        }
         CHECK(!rc);
         unsigned end = edges + (phase != 0), expected = 0;
         for (unsigned a = 0; a < 16; ++a)
             for (unsigned b = 0; b < 16; ++b) {
-                bool wanted = b <= end && a < b && (b-a) % (k-1) == 1
+                bool wanted = b <= end && a < b &&
+                    (k <= 2 || (b-a-1) % (k-1) == 0)
                     && !(phase >= 3 && a <= 2 && b >= 3);
                 CHECK(image.seen[a][b] == (wanted ? 1u : 0u));
                 if (observed) {
@@ -1179,19 +1197,19 @@ static void natural(size_t length, unsigned k, bool controlled, bool observed) {
         "natural name%zu K%u controlled%u observed%u: initial/append/repeat/remove/repeat, clones=%u\n",
         length, k, controlled, observed, clones);
     if (check_root) {
-        if (controlled && k == 3) {
+        if (selected) {
             CHECK(roots && complete_classifiers >= roots &&
                 competing_claims == 2);
             fprintf(stderr,
-                "K3 resumed same private financier: ADVANCE %u STATUS %u ACK %u\n",
-                resumes[0], resumes[1], resumes[4]);
+                "K%u resumed same private financier: ADVANCE %u STATUS %u ACK %u\n",
+                k, resumes[0], resumes[1], resumes[4]);
             CHECK(resumes[0] && resumes[1] && resumes[4] &&
                 resumed_refusals == 3 && late_once && !needs_replacement &&
                 !held_private);
         } else CHECK(!roots && !complete_classifiers && !competing_claims &&
                 !resumes[0] && !resumes[1] && !resumes[4]);
-        CHECK((return_cuts[0] > 0) == (controlled && k == 3));
-        if (controlled && k == 3 &&
+        CHECK((return_cuts[0] > 0) == selected);
+        if (selected &&
             observed) CHECK(checked_parked_return && return_cuts[1] &&
                 return_cuts[2] && return_cuts[4] &&
                 return_cuts[1] + ack_refusals == return_cuts[3]);
@@ -1380,6 +1398,14 @@ int main(int argc, char **argv) {
             frozen.stop_reason == WL_EVALUATION_CONTROL_CANCELLED &&
             !frozen.execution_status && !frozen.cleanup_status);
         wl_evaluation_control_release(held_private);
+    }else if (!strncmp(argv[1], "fusion-root-", 12)) {
+        unsigned k = (unsigned)(argv[1][12]-'0');
+        CHECK(k >= 1 && k <= 6);
+        check_root = true;
+        parallel_fusion = strstr(argv[1], "parallel") != NULL;
+        expect_flat = strstr(argv[1], "flat") != NULL;
+        natural(300, k, !strstr(argv[1], "raw"),
+            strstr(argv[1], "step") != NULL);
     }else if (!strncmp(argv[1], "original-pin-", 13)) {
         wl_columnar_session_test_plain_body_finance = check_pin_retry;
         natural(300, 3, true, strstr(argv[1], "step") != NULL);
@@ -1416,7 +1442,8 @@ int main(int argc, char **argv) {
             strstr(argv[1],
                 "advance") ? WL_COLUMNAR_EVAL_SERIAL_FRAMED_ADVANCE :
             WL_COLUMNAR_EVAL_SERIAL_FRAMED_STATUS;
-        natural(300, 3, true, strstr(argv[1], "step") != NULL);
+        natural(300, strstr(argv[1], "fusion4") ? 4 : 3,
+            true, strstr(argv[1], "step") != NULL);
         if (reserve_stop) {
             wl_evaluation_control_t *witness =
                 wl_evaluation_control_test_k3_reserve_witness;
