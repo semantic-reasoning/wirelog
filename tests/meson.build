@@ -3655,7 +3655,7 @@ test('evaluation_materialized_body_inline_right_observed_batch_delivery',
      suite: ['unit', 'tsan', 'evaluation_join_hosts'], timeout: 120)
 
 foreach body_birth_route : ['observed', 'snapshot']
-  foreach body_birth_fault : ['batch-finance-alloc', 'batch-finance-mutex']
+  foreach body_birth_fault : ['batch-finance-alloc', 'batch-finance-mutex', 'batch-seal', 'batch-seal-borrow']
     test('evaluation_materialized_body_' + body_birth_route + '_' + body_birth_fault,
          test_evaluation_materialized_body_exe,
          args: [body_birth_fault, 'left', body_birth_route],

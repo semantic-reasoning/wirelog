@@ -765,6 +765,51 @@ refused:
     return out;
 }
 
+wl_evaluation_control_lexical_finance_result_t
+wl_evaluation_control_lexical_finance_seal_paid(
+    wl_evaluation_control_t *control,
+    const void *owner, size_t owner_bytes, uint64_t id, uint64_t limit,
+    uint64_t charged)
+{
+    wl_evaluation_control_lexical_finance_result_t out = {.protocol = EINVAL};
+    uintptr_t c = (uintptr_t)control, o = (uintptr_t)owner;
+    if (!control || !owner || !owner_bytes || !id || !charged || charged > limit
+        || sizeof(*control) > UINTPTR_MAX - c || owner_bytes > UINTPTR_MAX - o
+        || (c < o + owner_bytes && o < c + sizeof(*control))) return out;
+    if (wl_mutex_lock(&control->mutex)) {
+        out.protocol = EIO;
+        return out;
+    }
+    if (!control->source_bank_class && control->owner == owner &&
+        control->active && control->attempt_id == id &&
+        wl_evaluation_control_active_attempt_id(control) == id &&
+        control->configured_limit == limit && control->attempt_limit == limit &&
+        control->consumed == charged && !control->accounting_error &&
+        atomic_load_explicit(&control->references, memory_order_relaxed) >= 2) {
+        /* FINISH observes the recorded stop. A newly requested cancellation
+         * belongs to the next attempt if another reference survives. */
+        out.result = (int)control->stop;
+        control->completed = (wl_evaluation_control_report_t){
+            .attempt_id = id, .limit = limit, .consumed = charged,
+            .stop_reason = control->stop, .result = out.result
+        };
+        out.report = control->completed;
+        control->active = false;
+        (void)atomic_exchange_explicit(&control->active_attempt_id, 0,
+            memory_order_release);
+        control->owner = NULL;
+        out.closed = true;
+        out.report_valid = true;
+        out.protocol = 0;
+    }
+    if (wl_mutex_unlock(&control->mutex)) abort();
+    if (out.closed) {
+        wl_evaluation_control_release(control);
+        wl_evaluation_control_release(control);
+    }
+    return out;
+}
+
 #ifdef WL_SESSION_TEST_HOOKS
 void (*wl_evaluation_control_test_status_close_paid)(
     wl_evaluation_control_t *, uint64_t, uint64_t);

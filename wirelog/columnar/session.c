@@ -13449,6 +13449,9 @@ wl_columnar_session_unstarted_body(const wl_col_session_t *sess,
 
 #ifdef WL_SESSION_TEST_HOOKS
 void (*wl_columnar_session_test_before_body_finance)(wl_evaluation_control_t *);
+void (*wl_columnar_session_test_body_finance_seal)(
+    const wl_session_source_finance_t *,
+    const wl_evaluation_control_report_t *);
 #endif
 
 /* One synchronous financial record owns this host activation, never a native
@@ -13493,6 +13496,9 @@ col_controlled_step_host_action(wl_col_session_t *sess,
         wl_session_source_status_progress(&sess->base);
         string_pair = wl_session_source_operation_scope_owned(&sess->base);
     }
+    bool first_configured_body = sess->join_batch_bytes && observed_child &&
+        !string_pair && action == WL_COLUMNAR_EVAL_SERIAL_FRAMED_ADVANCE &&
+        wl_columnar_session_unstarted_body(sess, step, relation);
 #ifdef WL_SESSION_TEST_HOOKS
     if (wl_columnar_session_test_before_body_finance && !string_pair
         && observed_child && action == WL_COLUMNAR_EVAL_SERIAL_FRAMED_ADVANCE
@@ -13549,8 +13555,28 @@ col_controlled_step_host_action(wl_col_session_t *sess,
 #endif
         return protocol ? protocol : closed;
     }
+#ifdef WL_SESSION_TEST_HOOKS
+    if (first_configured_body && wl_columnar_session_test_body_finance_seal)
+        wl_columnar_session_test_body_finance_seal(&source, NULL);
+#endif
     if (wl_session_source_finance_charge(&source,
         176)) abort();
+    if (first_configured_body) {
+#ifdef WL_SESSION_TEST_HOOKS
+        if (wl_columnar_session_test_body_finance_seal)
+            wl_columnar_session_test_body_finance_seal(&source, NULL);
+#endif
+        wl_evaluation_control_lexical_finance_result_t sealed =
+            wl_evaluation_control_lexical_finance_seal_paid(source.control,
+                &source, sizeof(source), source.id, source.limit,
+                source.charged);
+        if (sealed.protocol || !sealed.closed || !sealed.report_valid) abort();
+#ifdef WL_SESSION_TEST_HOOKS
+        if (wl_columnar_session_test_body_finance_seal)
+            wl_columnar_session_test_body_finance_seal(NULL, &sealed.report);
+#endif
+        return protocol ? protocol : sealed.result;
+    }
     /* Final exclusive lexical death: no callback or borrower can retain this
      * financier, and no field is read after release. Reused phases above keep
      * their checked FINISH/REPORT journal. */
