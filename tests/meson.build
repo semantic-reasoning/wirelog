@@ -3577,6 +3577,12 @@ foreach caller : ['cold', 'plain', 'observed', 'snapshot']
          test_evaluation_join_cache_exe, args: ['ordinary-exhaust', caller, site],
          suite: ['eval-control'])
   endforeach
+  foreach site : ['first', 'status', 'ack', 'roll-first', 'roll-status', 'roll-ack',
+                  'birth-first', 'birth-status', 'birth-ack', 'birth-work-first', 'birth-work-status', 'birth-work-ack']
+    test('evaluation_join_parent_stop_' + caller + '_' + site,
+         test_evaluation_join_cache_exe, args: ['ordinary-exhaust', caller, 'parent-' + site],
+         suite: ['eval-control'])
+  endforeach
 endforeach
 foreach cache_representation : ['scalar', 'inline']
   foreach cache_route : ['observed', 'plain', 'snapshot']

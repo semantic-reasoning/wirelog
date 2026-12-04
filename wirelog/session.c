@@ -106,7 +106,7 @@ struct wl_session_admission {
     wl_session_exclusive_attempt_t *exclusive_attempt;
     wl_evaluation_control_source_bank_t *source_bank;
     /* Separate Normal Source, privately attached to its stable Core slot. */
-    wl_evaluation_control_t *k3_failure_source;
+    wl_evaluation_control_t *k3_failure_source, *ordinary_snapshot_reserve;
     bool body_ack_parked;
     const void *body_ack_actor;
     wl_evaluation_control_source_ack_reserve_t body_ack;
@@ -120,6 +120,7 @@ struct wl_session_admission {
     uint64_t parked_completed_ticket, parked_completed_identity;
     uint64_t parked_completed_attempt;
     wl_evaluation_control_source_context_t body_context;
+    bool ordinary_parent_parked;
     wl_session_source_body_parked_t body_parked, k3_recovery_body;
     wl_session_source_ticket_t source_ticket;
     wl_backend_controlled_completion_t completed_owner;
@@ -154,7 +155,9 @@ typedef struct wl_session_source_scope {
     wl_session_admission_t *admission;
     wl_evaluation_control_source_lane_t lane;
     struct wl_session_source_scope *previous;
-    bool metadata_step, body_return, body_ack;
+    bool metadata_step, body_return, body_ack, ordinary_return;
+    uint64_t ordinary_snapshot_id;
+    int ordinary_snapshot_stop;
     enum {
         WL_SESSION_SOURCE_METADATA_NONE,
         WL_SESSION_SOURCE_METADATA_REQUEST,
@@ -252,6 +255,9 @@ wl_session_source_scope_initialize(wl_session_source_scope_t *scope,
     scope->previous = wl_session_source_scope;
     scope->metadata_step = metadata_step;
     scope->body_return = false;
+    scope->ordinary_return = false;
+    scope->ordinary_snapshot_id = 0;
+    scope->ordinary_snapshot_stop = 0;
     scope->body_ack = false;
     scope->metadata_mode = WL_SESSION_SOURCE_METADATA_NONE;
     scope->issued_bound = false;
@@ -1917,6 +1923,108 @@ wl_session_source_snapshot_observation_unbind(wl_session_t *session,
     return 0;
 }
 
+/* Once the ordinary SNAPSHOT parent has failed, its matched Original is
+ * already doomed. A separate admission-owned Normal account maintains the
+ * pending payload and real Native cleanup. Preserve the stopped observer's
+ * frozen report, including when another reader retained that controller. */
+int
+wl_session_source_join_snapshot_replace(wl_session_t *session,
+    wl_session_source_snapshot_observation_t *binding,
+    wl_session_source_finance_t *record, uint64_t original_id, int stopped)
+{
+    wl_session_source_scope_t *scope = wl_session_source_scope;
+    if ((stopped != WL_EVALUATION_CONTROL_CANCELLED &&
+        stopped != WL_EVALUATION_CONTROL_WORK_LIMIT) ||
+        !wl_session_source_snapshot_observation_scope(session, scope) ||
+        !original_id || scope->ordinary_snapshot_id != original_id ||
+        scope->snapshot_observation != binding || !binding ||
+        binding->record != record ||
+        binding->control != record->control || !record->active ||
+        !record->attached ||
+        !record->id || record->limit != 240 ||
+        !scope->admission->ordinary_snapshot_reserve)
+        return stopped;
+    wl_evaluation_control_t **slot =
+        &scope->admission->ordinary_snapshot_reserve;
+    wl_evaluation_control_t *reserve = *slot;
+    if (wl_evaluation_control_observe_attempt(record->control,
+        record->id) != stopped)
+        return EINVAL;
+    int rc = wl_evaluation_control_transfer(reserve, (const void *)slot,
+            record);
+    if (rc) return rc;
+    wl_evaluation_control_attempt_begin_result_t begun =
+        wl_evaluation_control_private_source_begin_observed(reserve, record);
+    if (begun.protocol) {
+        if (wl_evaluation_control_transfer(reserve, record,
+            (const void *)slot)) wl_session_gate_fatal();
+        return begun.protocol;
+    }
+    if (wl_evaluation_control_active_attempt_id(session->evaluation_control) ==
+        original_id){
+        int rc = wl_evaluation_control_host_failure(session->evaluation_control,
+                session->operation_admission, original_id, stopped);
+        if (rc && (rc != EBUSY ||
+            wl_evaluation_control_active_attempt_id(
+                session->evaluation_control) == original_id)){
+            if (wl_evaluation_control_finish(reserve, record, 0, 0) ||
+                wl_evaluation_control_transfer(reserve, record,
+                (const void *)slot)) wl_session_gate_fatal();
+            return rc;
+        }
+    }
+    if (wl_evaluation_control_observe_attempt(reserve,
+        begun.attempt_id)) wl_session_gate_fatal();
+    if (wl_session_source_snapshot_observation_unbind(session,
+        binding)) wl_session_gate_fatal();
+    if (wl_evaluation_control_observe_attempt(reserve,
+        begun.attempt_id)) wl_session_gate_fatal();
+    wl_evaluation_control_t *old = record->control;
+    uint64_t old_id = record->id;
+    wl_evaluation_control_attempt_finish_result_t closed =
+        wl_evaluation_control_finish_attempt(old, record, old_id, 0, 0);
+    if (closed.protocol || !closed.report_valid ||
+        closed.report.attempt_id != old_id ||
+        closed.report.result != stopped ||
+        (int)closed.report.stop_reason != stopped ||
+        closed.report.consumed != record->charged ||
+        wl_evaluation_control_observe_attempt(reserve, begun.attempt_id) ||
+        wl_evaluation_control_detach_attempt(old, record,
+        old_id)) wl_session_gate_fatal();
+    wl_evaluation_control_release(old);
+    *slot = NULL;
+    *record = (wl_session_source_finance_t){.control = reserve,
+                                            .id = begun.attempt_id,
+                                            .limit = 240, .active = true,
+                                            .attached = true};
+    if (wl_session_source_snapshot_observation_bind(session, binding, record))
+        wl_session_gate_fatal();
+    scope->ordinary_snapshot_stop = stopped;
+    scope->classifier_snapshot_id = record->id;
+    return 0;
+}
+
+int
+wl_session_source_join_snapshot_finish(wl_session_t *session,
+    wl_session_source_finance_t *record)
+{
+    wl_session_source_scope_t *scope = wl_session_source_scope;
+    int rc = wl_evaluation_control_finish(record->control, record, 0, 0);
+    if (scope && scope->session == session && scope->ordinary_snapshot_stop) {
+        wl_evaluation_control_t **slot =
+            &scope->admission->ordinary_snapshot_reserve;
+        if (*slot || wl_evaluation_control_transfer(record->control, record,
+            (const void *)slot))
+            wl_session_gate_fatal();
+        *slot = record->control;
+        return rc ? rc : scope->ordinary_snapshot_stop;
+    }
+    if (wl_evaluation_control_detach(record->control,
+        record)) wl_session_gate_fatal();
+    wl_evaluation_control_release(record->control);
+    return rc;
+}
+
 wl_session_source_snapshot_checkpoint_result_t
 wl_session_source_snapshot_checkpoint(wl_session_t *session)
 {
@@ -1967,30 +2075,60 @@ wl_session_source_classifier_tick(const wl_session_t *session)
                scope->classifier_snapshot_id);
 }
 
-int
-wl_session_source_classifier_begin(wl_session_t *session, uint64_t id,
-    wl_session_source_classifier_t *owner)
+/* A returned ordinary participant may still be crossing scalar/MAIN eligibility
+ * checks. Only a previously issued and still physically bound parent is sampled.
+ * A newly selected head opens its own parent after its independent plan proof. */
+void
+wl_session_source_join_parent_progress(const wl_session_t *session)
+{
+    wl_session_source_scope_t *scope = wl_session_source_scope;
+    if (!scope || scope->session != session ||
+        !session->source_ordinary_join_candidate ||
+        scope->metadata_mode != WL_SESSION_SOURCE_METADATA_NONE) return;
+    if (scope->metadata_step) {
+        if (scope->ordinary_return && scope->observation_open)
+            wl_session_source_body_resume_checkpoint(scope);
+    } else {
+        const wl_session_source_snapshot_observation_t *binding =
+            scope->snapshot_observation;
+        if (scope->ordinary_snapshot_id && binding && binding->scope == scope &&
+            binding->identity == binding &&
+            binding->record && binding->record->control == binding->control)
+            (void)wl_evaluation_control_observe_attempt(binding->control,
+                binding->record->id);
+    }
+}
+
+static int
+wl_session_source_classifier_begin_mode(wl_session_t *session, uint64_t id,
+    wl_session_source_classifier_t *owner, bool ordinary,
+    const wl_session_source_finance_t *from)
 {
     wl_session_source_scope_t *scope = wl_session_source_scope;
     if (!owner || !session || !id) return EINVAL;
+    if (from) (void)wl_evaluation_control_observe_attempt(from->control,
+            from->id);
+    else if (ordinary) wl_session_source_join_parent_progress(session);
     /* Private callers without this public Source continue as before. Another
      * selected public role retains its own BANK slot and recipe. */
     if (!wl_session_source_operation_scope_owned(session) ||
         wl_session_source_classifier || scope->metadata_mode !=
-        WL_SESSION_SOURCE_METADATA_NONE || scope->observation_open ||
+        WL_SESSION_SOURCE_METADATA_NONE ||
+        (scope->observation_open && !ordinary) ||
         (scope->metadata_step && scope->observation_state !=
         WL_SESSION_READY_REFUSAL_NONE)) {
         owner->scope = NULL;
         return 0;
     }
-    if (wl_evaluation_control_active_attempt_id(session->evaluation_control) !=
-        id)
-        return EINVAL;
+    if (!ordinary &&
+        wl_evaluation_control_active_attempt_id(session->evaluation_control) !=
+        id) return EINVAL;
     owner->scope = scope;
     owner->session = session;
     owner->original = session->evaluation_control;
     owner->attempt_id = id;
     owner->step = scope->metadata_step;
+    owner->ordinary = ordinary;
     owner->completed = 0;
     if (!owner->step) {
         const wl_session_source_snapshot_observation_t *binding =
@@ -2000,10 +2138,21 @@ wl_session_source_classifier_begin(wl_session_t *session, uint64_t id,
             !binding->record ||
             binding->record->control != binding->control) return EINVAL;
         scope->classifier_snapshot_id = binding->record->id;
+        if (ordinary) scope->ordinary_snapshot_id = id;
     }
     int rc;
+    if (from) (void)wl_evaluation_control_observe_attempt(from->control,
+            from->id);
     if (owner->step) {
-        rc = wl_session_source_observation_poll(scope);
+        if (from && !scope->observation_open && !scope->observation_stop) {
+            int entered = wl_evaluation_control_source_observation_open_from(
+                scope->admission->source_bank, &scope->bank_context,
+                from->control, from->id);
+            rc = entered <
+                0 ? -entered : entered ? WL_EVALUATION_CONTROL_CANCELLED : 0;
+            if (entered > 0) scope->observation_stop = rc;
+            if (!rc) scope->observation_open = true;
+        } else rc = wl_session_source_observation_poll(scope);
         if (!rc) {
             rc =
                 wl_evaluation_control_source_classifier_bank(
@@ -2017,6 +2166,11 @@ wl_session_source_classifier_begin(wl_session_t *session, uint64_t id,
         const wl_session_source_snapshot_observation_t *binding =
             scope->snapshot_observation;
         const wl_session_source_finance_t *record = binding->record;
+        if (ordinary) {
+            rc = wl_evaluation_control_observe_attempt(binding->control,
+                    record->id);
+            if (rc) return rc;
+        }
         rc = wl_evaluation_control_source_classifier_normal(binding->control,
                 record,
                 sizeof(*record), binding->control_identity,
@@ -2027,12 +2181,64 @@ wl_session_source_classifier_begin(wl_session_t *session, uint64_t id,
     return rc;
 }
 
+int
+wl_session_source_classifier_begin(wl_session_t *session, uint64_t id,
+    wl_session_source_classifier_t *owner)
+{
+    return wl_session_source_classifier_begin_mode(session, id, owner, false,
+               NULL);
+}
+
+#ifdef WL_SESSION_TEST_HOOKS
+void (*wl_session_test_join_parent_observed)(const wl_session_t *, bool,
+    unsigned);
+#define WL_SESSION_JOIN_PARENT_WITNESS(s, p) do { \
+            if (wl_session_test_join_parent_observed) \
+            wl_session_test_join_parent_observed((s)->session, \
+                (s)->metadata_step, (p)); \
+} while (0)
+#else
+#define WL_SESSION_JOIN_PARENT_WITNESS(s, p) ((void)0)
+#endif
+
+int
+wl_session_source_join_parent_begin(wl_session_t *session, uint64_t id,
+    wl_session_source_classifier_t *owner,
+    const wl_session_source_finance_t *from)
+{
+    int rc = wl_session_source_classifier_begin_mode(session, id, owner, true,
+            from);
+    if (rc) owner->scope = NULL;
+    if (!rc &&
+        owner->scope) WL_SESSION_JOIN_PARENT_WITNESS(wl_session_source_scope,
+            6);
+    return rc;
+}
+
 static int
 wl_session_source_classifier_sample(wl_session_source_classifier_t *owner)
 {
     int rc = wl_evaluation_control_source_classifier_sample(owner);
     if (rc == WL_EVALUATION_CONTROL_CANCELLED)
         return wl_session_source_classifier_tick(owner->session);
+    return rc;
+}
+
+int
+wl_session_source_join_parent_sample(wl_session_source_classifier_t *owner,
+    bool last)
+{
+    if (!owner->scope) return 0;
+    if (wl_session_source_classifier != owner ||
+        owner->scope != wl_session_source_scope) return EINVAL;
+    int rc = wl_session_source_classifier_sample(owner);
+    if (!rc) WL_SESSION_JOIN_PARENT_WITNESS(wl_session_source_scope,
+            last ? 8 : 7);
+    if (rc || last) {
+        wl_evaluation_control_source_classifier_drop(owner);
+        wl_session_source_classifier = NULL;
+        owner->scope = NULL;
+    }
     return rc;
 }
 
@@ -2097,7 +2303,8 @@ wl_session_source_k3_recovery_body(const wl_session_t *session)
 void (*wl_session_test_body_return_observed)(const wl_session_t *, bool,
     unsigned);
 #define WL_SESSION_BODY_RETURN_WITNESS(s, p) do { \
-            if (wl_session_test_body_return_observed) \
+            if ((s)->ordinary_return) { WL_SESSION_JOIN_PARENT_WITNESS(s, p); } \
+            else if (wl_session_test_body_return_observed) \
             wl_session_test_body_return_observed((s)->session, \
                 (s)->metadata_step, (p)); \
 } while (0)
@@ -2132,6 +2339,28 @@ wl_session_source_body_return(wl_session_t *session, uint64_t id,
         if (receipt_consumed && scope->metadata_step)
             WL_SESSION_BODY_RETURN_WITNESS(scope, 6);
     }
+}
+
+void
+wl_session_source_join_parent_return(wl_session_source_classifier_t *owner)
+{
+    if (!owner->scope || wl_session_source_join_parent_sample(owner, true))
+        return;
+    wl_session_source_scope_t *scope = wl_session_source_scope;
+    scope->body_return = true;
+    scope->ordinary_return = true;
+    scope->body_ack = false;
+    WL_SESSION_JOIN_PARENT_WITNESS(scope, 0);
+}
+
+/* Only a selected final return borrows this outer generation while the
+ * completed lexical child's immutable report and references are retired. */
+static void
+wl_session_source_join_parent_tail(void)
+{
+    wl_session_source_classifier_t *owner = wl_session_source_classifier;
+    if (owner && owner->ordinary)
+        (void)wl_session_source_join_parent_sample(owner, false);
 }
 
 /* The synchronous driver owns the complete lifetime of this registered
@@ -2448,25 +2677,162 @@ wl_session_source_private_financier_birth(wl_session_t *session,
     return wl_session_source_run_birth(session, &policy, action, payload);
 }
 
-int
-wl_session_source_finance_start(wl_session_t *session,
-    wl_session_source_finance_t *record,
-    const wl_evaluation_control_source_phase_policy_t *policy, uint64_t limit)
+/* During an ordinary JOIN the generic OPERATION lane must finish before the
+ * same lane can issue BOOT. STEP uses its admission-owned Normal account
+ * across that switch. SNAPSHOT already owns a bound lexical Normal account.
+ * Neither Source charges the application's Original. */
+typedef struct {
+    wl_session_source_finance_t *record;
+    wl_evaluation_control_source_status_attempt_t observer;
+} wl_session_source_join_birth_t;
+
+#ifdef WL_SESSION_TEST_HOOKS
+bool wl_session_test_join_birth_cancel;
+#endif
+
+static int
+wl_session_source_join_birth_action(void *payload)
 {
+    wl_session_source_join_birth_t *birth = payload;
+    wl_session_source_finance_t *record = birth->record;
+#ifdef WL_SESSION_TEST_HOOKS
+    if (wl_session_test_join_birth_cancel) {
+        wl_session_test_join_birth_cancel = false;
+        wl_evaluation_control_request_cancel(birth->observer.control);
+    }
+    if (wl_session_test_source_birth_entered)
+        wl_session_test_source_birth_entered();
+#endif
+    wl_evaluation_control_lexical_finance_birth_result_t born =
+        wl_evaluation_control_lexical_finance_birth_observed(record->limit,
+            record,
+            birth->observer.control, birth->observer.id);
+    if (born.protocol) return born.protocol;
+    record->control = born.control;
+    record->id = born.id;
+    record->attached = record->active = true;
+    return 0;
+}
+
+static int
+wl_session_source_join_birth(wl_session_t *session,
+    wl_session_source_finance_t *record,
+    const wl_evaluation_control_source_phase_policy_t *policy,
+    int *parent_refusal)
+{
+    wl_session_source_scope_t *scope = wl_session_source_scope;
+    wl_session_source_join_birth_t birth = {.record = record};
+    wl_evaluation_control_source_status_attempt_t *observer = &birth.observer;
+    if (!wl_session_source_operation_scope_owned(session)) return EINVAL;
+    wl_evaluation_control_t **slot =
+        &scope->admission->ordinary_snapshot_reserve;
+    if (scope->metadata_step) {
+        if (!scope->observation_open || !*slot) return EINVAL;
+        int prior = wl_session_source_classifier_tick(session);
+        if (prior) {
+            *parent_refusal = prior; return prior;
+        }
+        wl_evaluation_control_attempt_begin_result_t begun =
+            wl_evaluation_control_private_source_begin_observed(*slot,
+                (const void *)slot);
+        if (begun.protocol) return begun.protocol;
+        *observer = (wl_evaluation_control_source_status_attempt_t){*slot,
+                                                                    (const void
+                                                                    *)slot,
+                                                                    begun.
+                                                                    attempt_id};
+    } else {
+        const wl_session_source_snapshot_observation_t *binding =
+            scope->snapshot_observation;
+        if (!binding || binding->identity != binding ||
+            binding->scope != scope ||
+            !binding->record || binding->record->control != binding->control)
+            return EINVAL;
+        *observer =
+            (wl_evaluation_control_source_status_attempt_t){binding->control,
+                                                            binding->
+                                                            record,
+                                                            binding->record->id};
+    }
+    int rc = wl_evaluation_control_observe_attempt(observer->control,
+            observer->id);
+    if (!rc) rc = wl_session_source_observation_end(scope);
+    if (!rc) rc = wl_evaluation_control_observe_attempt(observer->control,
+                observer->id);
+    if (!rc) {
+        wl_evaluation_control_source_early_result_t phase =
+            wl_evaluation_control_source_bank_run_financed_constructor(
+            scope->admission->source_bank,
+            scope->lane, policy, wl_session_source_join_birth_action,
+            &birth, observer);
+        rc = phase.financial_result ? phase.financial_result :
+            phase.first_called ? phase.first_result : EINVAL;
+    }
+    int sampled = wl_evaluation_control_observe_attempt(observer->control,
+            observer->id);
+    if (!rc) rc = sampled;
+    if (record->active) (void)wl_evaluation_control_observe_attempt(
+            record->control, record->id);
+    if (scope->metadata_step) {
+        wl_evaluation_control_attempt_finish_result_t finished =
+            wl_evaluation_control_finish_attempt(*slot, (const void *)slot,
+                observer->id, 0,
+                0);
+        if (finished.protocol || !finished.report_valid ||
+            finished.report.attempt_id != observer->id ||
+            finished.report.consumed ||
+            finished.report.limit != 240) wl_session_gate_fatal();
+        if (finished.report.stop_reason && wl_evaluation_control_reset(*slot))
+            wl_session_gate_fatal();
+        if (!rc) rc = finished.report.result;
+    }
+    if (record->active) (void)wl_evaluation_control_observe_attempt(
+            record->control, record->id);
+    if (rc == WL_EVALUATION_CONTROL_CANCELLED ||
+        rc == WL_EVALUATION_CONTROL_WORK_LIMIT)
+        *parent_refusal = rc;
+    return rc;
+}
+
+int
+wl_session_source_finance_start_observed(wl_session_t *session,
+    wl_session_source_finance_t *record,
+    const wl_evaluation_control_source_phase_policy_t *policy, uint64_t limit,
+    int *parent_refusal)
+{
+    if (parent_refusal) *parent_refusal = 0;
     if (!record || record->control || record->id || record->active
         || record->attached || !limit) return EINVAL;
     record->limit = limit;
-    wl_evaluation_control_source_phase_result_t result =
-        wl_session_source_run_birth(session, policy,
-            wl_session_source_finance_birth,
-            record);
-    int rc = result.financial_result ? result.financial_result
-        : !result.action_called ? EINVAL : result.action_result;
+    int rc;
+    if (parent_refusal) {
+        rc = wl_session_source_classifier_tick(session);
+        if (!rc) rc = wl_session_source_join_birth(session, record, policy,
+                    parent_refusal);
+        else if (rc == WL_EVALUATION_CONTROL_CANCELLED ||
+            rc == WL_EVALUATION_CONTROL_WORK_LIMIT)
+            *parent_refusal = rc;
+    } else {
+        wl_evaluation_control_source_phase_result_t result =
+            wl_session_source_run_birth(session, policy,
+                wl_session_source_finance_birth, record);
+        rc = result.financial_result ? result.financial_result
+            : !result.action_called ? EINVAL : result.action_result;
+    }
     if (rc) {
         (void)wl_session_source_finance_dispose(record);
         return rc;
     }
     return 0;
+}
+
+int
+wl_session_source_finance_start(wl_session_t *session,
+    wl_session_source_finance_t *record,
+    const wl_evaluation_control_source_phase_policy_t *policy, uint64_t limit)
+{
+    return wl_session_source_finance_start_observed(session, record, policy,
+               limit, NULL);
 }
 
 int
@@ -2497,6 +2863,7 @@ wl_session_source_finance_finish(wl_session_source_finance_t *record)
         wl_evaluation_control_lexical_finance_finish_owned(record->control,
             record, sizeof(*record), record->id, record->limit,
             record->charged);
+    if (record->ordinary_join) wl_session_source_join_parent_tail();
     if (!finished.finished) {
         if (record->ordinary_join && finished.protocol == EBUSY)
             record->ordinary_finish_busy = true;
@@ -2583,11 +2950,13 @@ wl_session_source_finance_dispose(wl_session_source_finance_t *record)
     if (!record || !record->control) return 0;
     int rc = record->active ? wl_session_source_finance_finish(record) : 0;
     if (record->active) return rc ? rc : EINVAL;
+    if (record->ordinary_join) wl_session_source_join_parent_tail();
     if (record->attached) {
         int detached = wl_evaluation_control_detach(record->control, record);
         if (detached) return detached;
         record->attached = false;
     }
+    if (record->ordinary_join) wl_session_source_join_parent_tail();
     wl_evaluation_control_release(record->control);
     record->control = NULL;
     return rc;
@@ -3644,9 +4013,10 @@ wl_session_admission_retire_sources(wl_session_admission_t *admission)
 {
     if (admission->body_ack.id) wl_session_source_ack_complete(admission);
     wl_evaluation_control_t **slots[] = {
+        &admission->ordinary_snapshot_reserve,
         &admission->k3_recovery_body.control, &admission->k3_failure_source,
     };
-    for (unsigned i = 0; i < 2; ++i) {
+    for (unsigned i = 0; i < sizeof(slots) / sizeof(slots[0]); ++i) {
         if (!*slots[i]) continue;
         static const wl_evaluation_control_source_phase_policy_t policy = {
             208, 224, 160
@@ -3670,6 +4040,7 @@ wl_session_admission_free(wl_session_admission_t *admission)
     if (!admission) return;
     if (admission->source_bank || admission->k3_failure_source ||
         admission->k3_recovery_body.control ||
+        admission->ordinary_snapshot_reserve ||
         admission->source_ticket.kind) wl_session_gate_fatal();
     wl_cond_destroy(&admission->idle);
     wl_mutex_destroy(&admission->mutex);
@@ -4130,6 +4501,10 @@ wl_session_operation_begin_step(wl_session_t *session,
         if (moved && admission->body_context.identity) {
             wl_session_checked_unlock(admission); return moved;
         }
+        if (!moved && admission->ordinary_parent_parked)
+            moved =
+                wl_evaluation_control_source_observation_tick(
+                &scope->bank_context);
         if (moved && admission->body_ack.id)
             (void)wl_session_source_ack_poll(admission);
         /* If the saved financial generation stopped, enter the actual
@@ -4137,6 +4512,8 @@ wl_session_operation_begin_step(wl_session_t *session,
         scope->observation_open = !moved;
         scope->observation_stop = moved;
         scope->body_return = !moved;
+        scope->ordinary_return = admission->ordinary_parent_parked;
+        admission->ordinary_parent_parked = false;
         scope->observation_recipe = NULL;
         scope->pending_before_dispatch = true;
         admission->active_operations = 1;
@@ -4894,7 +5271,7 @@ wl_session_operation_end_step(wl_session_t *session,
         /* A consumed receipt releases the Native lender. The admitted
          * parent still owns one outgoing observation until its next STEP. */
         if (continuation_pending && (admission->body_parked.subject ||
-            body_scope->body_ack) &&
+            body_scope->body_ack || body_scope->ordinary_return) &&
             !session->source_financial_head && !admission->closing &&
             !admission->parked_subject &&
             !admission->source_ticket.kind && body_scope->observation_open &&
@@ -4906,6 +5283,7 @@ wl_session_operation_end_step(wl_session_t *session,
                 &body_scope->bank_context, &admission->body_context);
             if (!moved) {
                 body_scope->observation_open = false;
+                admission->ordinary_parent_parked = body_scope->ordinary_return;
                 WL_SESSION_BODY_RETURN_WITNESS(body_scope, 3);
                 if (body_scope->body_ack)
                     WL_SESSION_BODY_RETURN_WITNESS(body_scope, 4);
@@ -6183,10 +6561,13 @@ wl_session_create_with_snapshot_options(const wl_compute_backend_t *backend,
             wl_evaluation_control_t **slots[] = {
                 &admission->k3_failure_source,
                 &admission->k3_recovery_body.control,
+                &admission->ordinary_snapshot_reserve,
             };
-            for (unsigned i = 0; i < 2 && !rc; ++i) {
+            const uint64_t limits[] = {256, 672, 240};
+            unsigned count = (*out)->source_ordinary_join_candidate ? 3 : 2;
+            for (unsigned i = 0; i < count && !rc; ++i) {
                 wl_evaluation_control_t *reserve = NULL;
-                rc = wl_evaluation_control_create(i ? 672 : 256, &reserve);
+                rc = wl_evaluation_control_create(limits[i], &reserve);
                 if (rc) break;
                 rc = wl_evaluation_control_attach(reserve,
                         (const void *)slots[i]);
