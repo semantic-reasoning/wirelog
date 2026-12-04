@@ -1288,6 +1288,8 @@ wl_columnar_join_pipeline_numeric_host_size(void)
 }
 
 #ifdef WL_SESSION_TEST_HOOKS
+void (*wl_columnar_join_pipeline_test_dispatch_observe)(
+    wl_evaluation_control_t *, uint64_t);
 void (*wl_columnar_join_pipeline_test_numeric_checkpoint)(
     wl_evaluation_control_t *, unsigned, uint64_t, uint32_t, uint64_t);
 void (*wl_columnar_join_pipeline_test_first_error)(wl_evaluation_control_t *,
@@ -3257,6 +3259,17 @@ wl_columnar_join_pipeline_numeric_step(
     return rc;
 }
 
+static int
+wl_columnar_join_pipeline_dispatch_observe(wl_evaluation_control_t *funding,
+    uint64_t id)
+{
+#ifdef WL_SESSION_TEST_HOOKS
+    if (wl_columnar_join_pipeline_test_dispatch_observe)
+        wl_columnar_join_pipeline_test_dispatch_observe(funding, id);
+#endif
+    return wl_evaluation_control_observe_attempt(funding, id);
+}
+
 /* One current metadata action owns these checks and the legacy checked
  * wrapper/body plumbing. Nested forward/consumer/cleanup work keeps its own
  * separate qualification; the scalar phase quote is never a proof token. */
@@ -3270,7 +3283,13 @@ wl_columnar_join_pipeline_numeric_step_funded(
     if (!funding || funding == r->control || !funding_id) return EINVAL;
     int rc = wl_evaluation_control_charge_attempt(funding, funding_id, 256);
     if (rc) return rc;
+    /* The same live Native grant funds both admissions. Its cancellation
+     * remains observable while the frame and parent prove their identity. */
+    rc = wl_columnar_join_pipeline_dispatch_observe(funding, funding_id);
+    if (rc) return rc;
     rc = wl_columnar_eval_stack_numeric_owner(r->frame, r);
+    if (rc) return rc;
+    rc = wl_columnar_join_pipeline_dispatch_observe(funding, funding_id);
     if (rc) return rc;
     if (!r->composed_busy || !r->composed_mode
         || !r->controlled_materialized_batch_fallback
@@ -3282,6 +3301,8 @@ wl_columnar_join_pipeline_numeric_step_funded(
         || !r->join_host || r->join_host_initialized_bytes
         != sizeof(wl_columnar_join_host_t) + 1u
         || r->plan->ops[r->cursor].op != WL_PLAN_OP_JOIN) return EINVAL;
+    rc = wl_columnar_join_pipeline_dispatch_observe(funding, funding_id);
+    if (rc) return rc;
     const wl_columnar_join_host_t *h = r->join_host;
     if (h->identity != h || h->parent != r
         || h->op != &r->plan->ops[r->cursor]) return EINVAL;
