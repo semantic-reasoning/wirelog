@@ -13448,7 +13448,8 @@ wl_columnar_session_unstarted_body(const wl_col_session_t *sess,
 }
 
 #ifdef WL_SESSION_TEST_HOOKS
-void (*wl_columnar_session_test_before_body_finance)(wl_evaluation_control_t *);
+void (*wl_columnar_session_test_before_body_finance)(wl_evaluation_control_t *,
+    const wl_columnar_eval_private_bindings_t *);
 void (*wl_columnar_session_test_body_finance_seal)(
     const wl_session_source_finance_t *,
     const wl_evaluation_control_report_t *);
@@ -13504,7 +13505,7 @@ col_controlled_step_host_action(wl_col_session_t *sess,
         && observed_child && action == WL_COLUMNAR_EVAL_SERIAL_FRAMED_ADVANCE
         && wl_columnar_session_unstarted_body(sess, step, relation))
         wl_columnar_session_test_before_body_finance(
-            sess->base.evaluation_control);
+            sess->base.evaluation_control, &tx->bindings);
 #endif
     int rc = string_pair
         ? wl_session_source_finance_start_early(&sess->base, &source,
@@ -13513,11 +13514,13 @@ col_controlled_step_host_action(wl_col_session_t *sess,
             limit);
     if (rc) {
         (void)wl_session_source_footer(&sess->base);
-        if (rc == ENOMEM && !source.control && !string_pair && observed_child
+        if ((rc == ENOMEM || rc == EOVERFLOW || rc == EAGAIN) &&
+            !source.control && !string_pair && observed_child
             && action == WL_COLUMNAR_EVAL_SERIAL_FRAMED_ADVANCE
             && wl_columnar_session_unstarted_body(sess, step, relation)) {
             /* No framed gateway ran. Its previous reply cannot describe
-             * this failed activation. The caller discards the private child. */
+             * this failed activation. CAS contention retries the same child.
+             * Permanent constructor errors discard it before publication. */
             step->reply.kind = WL_COLUMNAR_EVAL_SERIAL_FRAMED_REPLY_REJECTED;
             return rc;
         }
