@@ -7396,10 +7396,10 @@ wl_columnar_join_probe_op_attempt_start_owned_initialize(const wl_plan_op_t *op,
         rc = wl_columnar_join_attempt_charge(control, id,
                 WL_COLUMNAR_JOIN_ATTEMPT_WORK);
         if (rc) goto done;
-        if (right_meta.nrows > UINT32_MAX / 2u) {
+        if (selected_rows > UINT32_MAX / 2u) {
             rc = ENOMEM; goto done;
         }
-        uint32_t target = right_meta.nrows * 2u;
+        uint32_t target = selected_rows * 2u;
         rc = wl_columnar_join_attempt_tail(control, id, 26, target);
         if (rc) goto done;
         while (buckets < target) {
@@ -7420,7 +7420,7 @@ wl_columnar_join_probe_op_attempt_start_owned_initialize(const wl_plan_op_t *op,
         if (rc) goto done;
         uint64_t slots = 0, hash_bytes = 0;
         bool hash_sized = wl_columnar_memory_size_add(buckets,
-                right_meta.nrows, &slots)
+                selected_rows, &slots)
             && wl_columnar_memory_size_mul(slots, sizeof(uint32_t), &hash_bytes)
             && hash_bytes <= SIZE_MAX;
         rc = wl_columnar_join_attempt_tail(control, id, 26, hash_bytes);
@@ -7450,8 +7450,8 @@ wl_columnar_join_probe_op_attempt_start_owned_initialize(const wl_plan_op_t *op,
                     filtered_right ? WL_COLUMNAR_JOIN_ATTEMPT_SCALAR_WORK
                         : WL_COLUMNAR_JOIN_ATTEMPT_WORK);
             if (rc) goto done;
-            /* Filtered-only256 covers selected-index load/cast and hash
-             * caller fronts; chains retain original physical row indices. */
+            /* Store selection ordinals in the chains. Read the physical row
+             * only when hashing or comparing keys. */
             uint32_t row =
                 filtered_right ? (uint32_t)ctx->values[index] : index;
             uint32_t hash = 0;
@@ -7463,7 +7463,7 @@ wl_columnar_join_probe_op_attempt_start_owned_initialize(const wl_plan_op_t *op,
                     WL_COLUMNAR_JOIN_ATTEMPT_CELL_WORK);
             if (rc) goto done;
             uint32_t bucket = hash & (buckets - 1u);
-            next[row] = heads[bucket]; heads[bucket] = row;
+            next[index] = heads[bucket]; heads[bucket] = index;
             rc = wl_columnar_join_attempt_tail(control, id, 28, row);
             if (rc) goto done;
         }
@@ -7494,11 +7494,13 @@ wl_columnar_join_probe_op_attempt_start_owned_initialize(const wl_plan_op_t *op,
             matched = selected_rows != 0;
             first = UINT32_MAX;
         }
-        for (uint32_t rr = first; rr < right_meta.nrows;
-            rr = keyed ? next[rr] : rr + 1u) {
+        for (uint32_t index = first; index < selected_rows;
+            index = keyed ? next[index] : index + 1u) {
             rc = wl_columnar_join_attempt_charge(control, id,
-                    WL_COLUMNAR_JOIN_ATTEMPT_CELL_WORK);
+                    filtered_right ? WL_COLUMNAR_JOIN_ATTEMPT_SCALAR_WORK
+                        : WL_COLUMNAR_JOIN_ATTEMPT_CELL_WORK);
             if (rc) goto done;
+            uint32_t rr = filtered_right ? (uint32_t)ctx->values[index] : index;
             ctx->row = lr;
             rc = wl_columnar_join_attempt_tail(control, id, 17,
                     (uint64_t)lr * right_meta.nrows + rr);

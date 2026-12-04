@@ -868,3 +868,21 @@ successful cache insertions, retained legitimate reuse and exact intermediate
 and final heads. Remaining #2371 coverage includes signed pipeline/frontier
 behavior, representation/predicate combinations and containing lifecycle
 and whole-path accounting.
+
+### Sparse keyed SEMIJOIN and ANTIJOIN right predicates (#2372)
+
+`evaluation_join_probes_filtered-sparse` drives the compiler-emitted keyed
+ANTIJOIN and its explicit-IR SEMIJOIN variant through public evaluation with
+a STRING literal right predicate. Two of 65 physical rows survive. Both
+surviving keys and an unmatched left key share one of four hash buckets. The
+test checks the two physical right rows visited during build, five candidate
+visits during probing, and independent output rows and signed additions.
+
+The keyed probe allocates four bucket heads and two ordinal links, for 24
+bytes. A peer reservation leaves exactly that much available for the hash
+allocation and is released before output-row emission. Leaving 23 bytes returns
+ENOSPC with pending denial and no public head or observer events. Reset and
+retry produce the original result, and destroying the sessions releases all
+reservations. The pre-fix code requested 1,284 bytes for the same hash.
+The RHS selection vector still scales with physical row count. The paid
+candidate step covers one ordinal-to-physical lookup before key comparison.
