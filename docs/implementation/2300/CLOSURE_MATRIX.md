@@ -1024,12 +1024,13 @@ not reach a funded streamed batch retirement.
 ### Differential SEMIJOIN/ANTIJOIN matrix (#2372)
 
 `tests/gen_join_probe_matrix.py` generates 214 programs with insert/remove
-scripts. For each evaluation it records the expected head rows, computed
-by a small Python reference evaluator rather than by wirelog. The build
-generates the case header; `evaluation_join_probes_matrix0` through
-`matrix15` run every case through a plain and a controlled session in STEP
-and SNAPSHOT modes. INT64 and STRING cases also run under the configured
-`WIRELOG_JOIN_BATCH_BYTES=256` route. After every evaluation the head
+scripts. For each evaluation it records the expected head rows, computed by a
+small Python reference evaluator rather than by wirelog. The build generates
+the case header; `evaluation_join_probes_matrix0` through `matrix15` run every
+case through a plain and a controlled session in STEP and SNAPSHOT modes.
+INT64 and STRING cases also run under the configured
+`WIRELOG_JOIN_BATCH_BYTES=256` route; each such session must have taken that
+256-byte batch setting from the constructor. After every evaluation the head
 relation and the SNAPSHOT tuples must equal the reference. STEP delivers
 exactly the signed difference, each row once; SNAPSHOT delivers either no
 events or exactly that difference.
@@ -1043,7 +1044,8 @@ The cases cover:
   body comparison next to the probe; and a right input from an earlier
   stratum.
 - Optimizer-generated SIP SEMIJOINs in three- and four-atom bodies.
-- An explicit-IR SEMIJOIN mirror of each non-projected ANTIJOIN case.
+- An explicit-IR SEMIJOIN mirror of the nonrecursive ANTIJOIN cases with
+  an unprojected head and a present or absent right input.
 - Linear, base-rule, nonlinear and computed-head INT64 recursion with
   either polarity.
 
@@ -1057,11 +1059,14 @@ tuples or events and the published head unchanged. After the limit is
 configured again and the control reset, the retried call must match the
 reference.
 
-Each case gives its sessions one enforcing memory governor. After the
-sessions, including stopped attempts, and the plan are freed, the governor
-must hold no reservation. A mutant oracle for the SEMIJOIN mirror fails the plain
-session. A mutant that ignores the right predicate in the controlled probe
-fails only the controlled session.
+Each case gives its sessions one enforcing memory governor. Every history
+must leave a reservation on it after some evaluation. After the sessions,
+including stopped attempts, and the plan are freed, the governor must hold
+no reservation.
+
+A mutant oracle for the SEMIJOIN mirror fails the plain session. A mutant
+that ignores the right predicate in the controlled probe fails only the
+controlled session.
 
 Before the fixture was written, a wider sweep of 408 programs across the
 same axes found no probe-specific refusal or disagreement. Every remaining
