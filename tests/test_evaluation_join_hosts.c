@@ -1459,7 +1459,8 @@ metadata_ready(setup_fixture_t *s)
 }
 
 static void
-metadata_refusal(setup_fixture_t *s, uint64_t limit, uint64_t paid)
+metadata_refusal(setup_fixture_t *s, uint64_t limit, uint64_t paid,
+    int expected)
 {
     wl_columnar_eval_plan_numeric_attempt_t record = s->record;
     eval_stack_t *stack = wl_columnar_eval_stack_cleanup_stack(s->frame);
@@ -1471,7 +1472,7 @@ metadata_refusal(setup_fixture_t *s, uint64_t limit, uint64_t paid)
     /* Byte snapshots are only compared, never operated as ownership tokens. */
     memcpy(host, s->record.join_host, bytes);
     uint64_t original = setup_original_work(s);
-    CHECK(setup_turn(s, limit) == WL_EVALUATION_CONTROL_WORK_LIMIT
+    CHECK(setup_turn(s, limit) == expected
         && s->consumed == paid
         && !memcmp(&record, &s->record, sizeof(record))
         && wl_columnar_eval_stack_cleanup_stack(s->frame) == stack
@@ -1711,13 +1712,36 @@ funding_sink_end(void)
     sink_release_failure();
 }
 
+static unsigned dispatch_observations, dispatch_cancel_at;
+
+static void
+cancel_dispatch(wl_evaluation_control_t *grant, uint64_t id)
+{
+    CHECK(metadata_fixture && grant == metadata_fixture->grant
+        && grant != metadata_fixture->fixture.control
+        && id == metadata_fixture->grant_id
+        && wl_evaluation_control_active_attempt_id(grant) == id);
+    if (++dispatch_observations == dispatch_cancel_at)
+        wl_evaluation_control_request_cancel(grant);
+}
+
 static void
 funding_metadata(void)
 {
     setup_fixture_t s; setup_begin(&s); metadata_ready(&s);
-    metadata_refusal(&s, 383, 0);
-    metadata_refusal(&s, 639, 384);
-    metadata_refusal(&s, 640, 640);
+    metadata_fixture = &s;
+    wl_columnar_join_pipeline_test_dispatch_observe = cancel_dispatch;
+    for (dispatch_cancel_at = 1; dispatch_cancel_at <= 3;
+        ++dispatch_cancel_at) {
+        dispatch_observations = 0;
+        metadata_refusal(&s, 0, 640, WL_EVALUATION_CONTROL_CANCELLED);
+        CHECK(dispatch_observations == dispatch_cancel_at);
+    }
+    wl_columnar_join_pipeline_test_dispatch_observe = NULL;
+    metadata_fixture = NULL;
+    metadata_refusal(&s, 383, 0, WL_EVALUATION_CONTROL_WORK_LIMIT);
+    metadata_refusal(&s, 639, 384, WL_EVALUATION_CONTROL_WORK_LIMIT);
+    metadata_refusal(&s, 640, 640, WL_EVALUATION_CONTROL_WORK_LIMIT);
     uint64_t original = setup_original_work(&s);
     CHECK(!setup_turn(&s, 641) && s.consumed == 641
         && setup_original_work(&s) > original);
@@ -1747,10 +1771,10 @@ funding_metadata(void)
             metadata_nested_retry(&s);
             parked_nested = true;
         }
-        metadata_refusal(&s, 383, 0);
-        metadata_refusal(&s, 639, 384);
+        metadata_refusal(&s, 383, 0, WL_EVALUATION_CONTROL_WORK_LIMIT);
+        metadata_refusal(&s, 639, 384, WL_EVALUATION_CONTROL_WORK_LIMIT);
         /* Exactly640 paid metadata precedes the isolated383/384 child fee. */
-        metadata_refusal(&s, 1023, 640);
+        metadata_refusal(&s, 1023, 640, WL_EVALUATION_CONTROL_WORK_LIMIT);
         CHECK(!setup_turn(&s, 1024) && s.consumed == 1024);
         setup_consume(&s);
         ++consumers;

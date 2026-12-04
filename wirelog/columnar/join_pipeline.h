@@ -96,6 +96,8 @@ extern void (*wl_columnar_join_pipeline_test_before_exchange)(const void *,
     uint64_t, bool);
 extern void (*wl_columnar_join_pipeline_test_after_restore)(const void *,
     wl_columnar_eval_stack_cleanup_frame_t *, const void *);
+extern void (*wl_columnar_join_pipeline_test_dispatch_observe)(
+    wl_evaluation_control_t *, uint64_t);
 extern void (*wl_columnar_join_pipeline_test_numeric_checkpoint)(
     wl_evaluation_control_t *, unsigned, uint64_t, uint32_t, uint64_t);
 extern void (*wl_columnar_join_pipeline_test_first_error)(
