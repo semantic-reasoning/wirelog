@@ -7,6 +7,21 @@ test does not close a containing production row. No row below authorizes
 unlimited raw fallback, a new refusal of an otherwise accepted domain, or a
 higher quantum. The current quantum is256.
 
+## JOIN acceptance in PR #2461
+
+| #2371 requirement | Public and direct evidence |
+| --- | --- |
+| Relation-qualified outputs and future reuse | The [ordinary acceptance inventory](ORDINARY_JOIN_CACHE_ACCEPTANCE.md) maps J01–J08 to literal outputs for keyed and product JOIN, RHS expressions, empty inputs and full/delta selectors. C01–C05 identify the persistent differential, primary LRU, filtered, pinned and private consumers. The [materialized inventory](JOIN_DOMAIN_QUALIFICATION.md) records cold and warm bags for composite FLOAT/STRING keys and same-count mutations. |
+| Generated build, probe, projection and deterministic interruption | The public running-growth and streamed JOINs stop within actual work and retry all rows. K-fusion authenticates the compiler descriptor and classifier. Lowered linear recursion and expanded DELTA_COPIES use the audited JOIN on the current child. Long-name STEP and SNAPSHOT cases verify reachability and signed changes across append and removal. |
+| Policy and resources | P01–P03 and L01 exercise strict and adaptive routes, per-operator and shared output limits, allocation errors and exact-capacity admission. String-RHS allocation failure discards the partial fill. Governed scratch and displaced columns retain their credit until physical retirement. Warm hits preserve the original policy and denial metadata. |
+| Pipeline, recursive and representation intersections | The [JOIN domain inventory](JOIN_DOMAIN_QUALIFICATION.md) identifies actual empty, nullary, wide, typed and INLINE destinations. Streamed cases trace production, consumer, final ACK and parent cursor. The recursive parent checks every nonempty and terminating frontier against the independent round relation. |
+| Publication and retries | Observed STEP distinguishes unpublished pre-cutoff interruption from cancellation inside committed delivery. It checks every signed callback and a quiet repeat. Evaluating SNAPSHOT checks both relation images, pending input and retry after a real allocation refusal. The cold direct ACK fixture verifies the already-published image when a later financial constructor fails. |
+| Lifecycle and whole-path accounting | [Classifier and first Source](K3_FIRST_SOURCE.md), [framed caller](K3_FRAME_ACCOUNTING.md), [Native issuance and permanent recovery](K3_NATIVE_ACCOUNTING.md), [physical ACK and caller return](K3_SOURCE_RETURN.md), [ordinary private JOIN](ORDINARY_JOIN_PRIVATE_FINANCE.md) and [pipeline Native dispatch](JOIN_PIPELINE_NATIVE_DISPATCH.md) identify the actual controls and monetary boundaries. The full public ordinary return and integrated platform checks remain under qualification. |
+
+The remaining status concerns the reached JOIN paths and the tested revision.
+PR #2461 records the compiler, thread provider and test results. The shared
+X.P, X.R and X.V rows continue to track the other operators under #2300.
+
 ## Current ordinary/cache local boundary
 
 PR #2413 completes all17 finite ordinary nonmaterialized JOIN/cache obligations

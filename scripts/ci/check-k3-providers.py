@@ -1,4 +1,4 @@
-"""Run and verify the public K3 regressions on each actual mutex/atomic provider."""
+"""Run and verify the public JOIN regressions on each actual mutex/atomic provider."""
 
 import argparse
 import json
@@ -17,7 +17,7 @@ SELECTORS = [
     "native-race-step", "native-race-snapshot", "native-initial-step", "native-initial-snapshot",
     "native-initial-alloc-step", "native-initial-mutex-snapshot",
     "live-alloc-step-advance", "live-mutex-snapshot-ack",
-    "root-ack-stop-out", "root-ack-stop-in", "root-ack-stop-roll",
+    "root-ack-stop-early", "root-ack-stop-out", "root-ack-stop-in", "root-ack-stop-roll",
     "request-copy-step", "request-copy-snapshot", "request-rebegin-step", "request-rebegin-snapshot",
     "live-alloc-reserve-step-status", "live-alloc-reserve-snapshot-status",
     "live-ids-reserve-step-status", "live-ids-reserve-snapshot-status",
@@ -25,7 +25,9 @@ SELECTORS = [
     "fusion-root-1-step", "fusion-root-2-snapshot", "fusion-root-4-step", "fusion-root-4-snapshot",
     "fusion-root-4-raw", "fusion-root-4-parallel", "fusion-root-4-flat",
     "fusion-root-5-step", "fusion-root-6-snapshot", "live-ids-fusion4-reserve-step-status",
-    "live-ids-fusion4-reserve-snapshot-status",
+    "live-ids-fusion4-reserve-snapshot-status", "fusion-root-4-flat-step",
+    "fusion-root-4-flat-ids-ack-step", "fusion-root-4-flat-ids-native-status-snapshot",
+    "fusion-root-1-ids-status-step", "fusion-root-1-ids-native-ack-snapshot",
 ] + [
     f"live-{fault}-{route}-{action}"
     for fault in ("ids", "stop", "ids-roll", "stop-roll")
@@ -35,7 +37,8 @@ SELECTORS = [
 TESTS = [f"evaluation_materialized_selectors_{mode}" for mode in SELECTORS] + [
     "evaluation_join_inline_streamed_observed_kind2_strict0",
     "evaluation_join_inline_streamed_snapshot_kind2_strict1",
-    "session_frontier_parent_plain",
+    "session_frontier_parent_plain", "session_frontier_parent_join_finance",
+    "session_frontier_parent_snapshot_finance",
     "evaluation_source_fresh_birth_exhaustion",
     "evaluation_join_acceptance_running-growth", "evaluation_join_hosts_funding",
     "evaluation_join_cache_scalar_plain", "evaluation_join_cache_scalar_observed",
@@ -44,6 +47,13 @@ TESTS = [f"evaluation_materialized_selectors_{mode}" for mode in SELECTORS] + [
     "evaluation_materialized_body_observed_batch-finance-exhaust-create",
     "evaluation_materialized_body_observed_batch-finance-exhaust-create-native-first",
     "evaluation_materialized_body_observed_batch-finance-exhaust-create-native-second",
+] + [
+    f"evaluation_join_cache_scalar_{route}_finance-birth"
+    for route in ("plain", "observed", "snapshot")
+] + [
+    f"evaluation_join_permanent_{route}_{site}"
+    for route in ("cold", "plain", "observed", "snapshot")
+    for site in ("first", "status", "ack", "native-first", "native-status", "native-ack")
 ]
 
 
@@ -80,7 +90,7 @@ def check(builddir, expected):
     failures = {name: results.get(name, "MISSING") for name in TESTS if results.get(name) != "OK"}
     if failures:
         raise SystemExit(f"{builddir}: {failures}")
-    message = f"K3 {actual}: {len(results)} tests passed ({os.getenv('GITHUB_SHA', 'local')})"
+    message = f"JOIN {actual}: {len(results)} tests passed ({os.getenv('GITHUB_SHA', 'local')})"
     print(message, flush=True)
     if os.getenv("GITHUB_STEP_SUMMARY"):
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
