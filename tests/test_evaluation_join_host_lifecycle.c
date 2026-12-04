@@ -706,6 +706,7 @@ static bool native_metadata_denial, native_metadata_refused,
 static unsigned native_metadata_reports;
 static uint64_t native_successor_id;
 static wl_evaluation_control_report_t native_report;
+enum { NATIVE_PRIOR = 1u, NATIVE_SUCCESSOR = 2u };
 static unsigned operator_finish_native_domains;
 extern int wl_columnar_eval_stack_test_fail_allocation;
 
@@ -735,7 +736,7 @@ native_report_same(const wl_evaluation_control_report_t *a,
 static void
 operator_finish_excludes_registered_native(const wl_col_session_t *session)
 {
-    unsigned bit = native_successor ? 2u : 1u;
+    unsigned bit = native_successor ? NATIVE_SUCCESSOR : NATIVE_PRIOR;
     if ((operator_finish_native_domains & bit) || !native_ended
         || !session->cleanup_active ||
         wl_columnar_session_test_native_error_phase(
@@ -891,9 +892,10 @@ native_metadata_report(const wl_col_session_t *session,
 }
 
 static void
-native_end_history(bool observed, bool evaluating_snapshot, unsigned event,
-    bool successor, bool at_limit, bool late, bool refuse)
+native_end_history(unsigned domains, bool observed, bool evaluating_snapshot,
+    unsigned event, bool successor, bool at_limit, bool late, bool refuse)
 {
+    if (!(domains & (successor ? NATIVE_SUCCESSOR : NATIVE_PRIOR))) return;
     fixture_t f; init(&f, observed);
     native_fixture = &f; native_event = event;
     native_pending = native_ended = false; native_forward_after = 0;
@@ -1031,7 +1033,7 @@ native_end_history(bool observed, bool evaluating_snapshot, unsigned event,
 }
 
 static void
-native_end(void)
+native_end(unsigned domains)
 {
     operator_finish_native_domains = 0;
     const unsigned events[] = {WL_COLUMNAR_JOIN_PIPELINE_TEST_PREPARED,
@@ -1041,38 +1043,40 @@ native_end(void)
                                WL_COLUMNAR_JOIN_PIPELINE_TEST_AFTER_ACK};
     for (unsigned observed = 0; observed < 2; ++observed)
         for (size_t e = 0; e < sizeof(events)/sizeof(events[0]); ++e)
-            native_end_history(observed, false, events[e], e % 2, e % 2, false,
-                false);
-    native_end_history(false, true, WL_COLUMNAR_JOIN_PIPELINE_TEST_CONSUMER,
-        false, false, false, false);
-    native_end_history(false, true, WL_COLUMNAR_JOIN_PIPELINE_TEST_AFTER_ACK,
-        true, true, false, false);
+            native_end_history(domains, observed, false, events[e], e % 2,
+                e % 2, false, false);
+    native_end_history(domains, false, true,
+        WL_COLUMNAR_JOIN_PIPELINE_TEST_CONSUMER, false, false, false, false);
+    native_end_history(domains, false, true,
+        WL_COLUMNAR_JOIN_PIPELINE_TEST_AFTER_ACK, true, true, false, false);
     for (unsigned successor = 0; successor < 2; ++successor) {
-        native_end_history(false, false,
+        native_end_history(domains, false, false,
             WL_COLUMNAR_JOIN_PIPELINE_TEST_PREPARED,
             successor, false, true, false);
-        native_end_history(true, false, WL_COLUMNAR_JOIN_PIPELINE_TEST_PREPARED,
-            successor, false, true, false);
-        native_end_history(false, true, WL_COLUMNAR_JOIN_PIPELINE_TEST_PREPARED,
-            successor, false, true, false);
+        native_end_history(domains, true, false,
+            WL_COLUMNAR_JOIN_PIPELINE_TEST_PREPARED, successor, false, true,
+            false);
+        native_end_history(domains, false, true,
+            WL_COLUMNAR_JOIN_PIPELINE_TEST_PREPARED, successor, false, true,
+            false);
     }
-    native_end_history(true, false, WL_COLUMNAR_JOIN_PIPELINE_TEST_CONSUMER,
-        true, false, false, true);
+    native_end_history(domains, true, false,
+        WL_COLUMNAR_JOIN_PIPELINE_TEST_CONSUMER, true, false, false, true);
     strict_mode = true;
-    native_end_history(false, false, WL_COLUMNAR_JOIN_PIPELINE_TEST_CONSUMER,
-        true, false, false, false);
-    native_end_history(true, false, WL_COLUMNAR_JOIN_PIPELINE_TEST_AFTER_ACK,
-        false, false, false, true);
-    native_end_history(false, true, WL_COLUMNAR_JOIN_PIPELINE_TEST_PREPARED,
-        true, false, true, false);
+    native_end_history(domains, false, false,
+        WL_COLUMNAR_JOIN_PIPELINE_TEST_CONSUMER, true, false, false, false);
+    native_end_history(domains, true, false,
+        WL_COLUMNAR_JOIN_PIPELINE_TEST_AFTER_ACK, false, false, false, true);
+    native_end_history(domains, false, true,
+        WL_COLUMNAR_JOIN_PIPELINE_TEST_PREPARED, true, false, true, false);
     strict_mode = false;
     native_metadata_denial = true;
-    native_end_history(false, false, WL_COLUMNAR_JOIN_PIPELINE_TEST_CONSUMER,
-        false, false, false, false);
-    native_end_history(true, false, WL_COLUMNAR_JOIN_PIPELINE_TEST_CONSUMER,
-        true, false, false, false);
+    native_end_history(domains, false, false,
+        WL_COLUMNAR_JOIN_PIPELINE_TEST_CONSUMER, false, false, false, false);
+    native_end_history(domains, true, false,
+        WL_COLUMNAR_JOIN_PIPELINE_TEST_CONSUMER, true, false, false, false);
     native_metadata_denial = false;
-    CHECK(operator_finish_native_domains == 3);
+    CHECK(operator_finish_native_domains == domains);
     configure("WIRELOG_JOIN_BATCH_STRICT", NULL);
 }
 
@@ -2761,7 +2765,11 @@ main(int argc, char **argv)
     else if (!strcmp(argv[1], "funding")) funding();
     else if (!strcmp(argv[1], "snapshot-recovery")) snapshot_recovery();
     else if (!strcmp(argv[1], "appends")) appends();
-    else if (!strcmp(argv[1], "native-end")) native_end();
+    else if (!strcmp(argv[1], "native-end"))
+        native_end(NATIVE_PRIOR | NATIVE_SUCCESSOR);
+    else if (!strcmp(argv[1], "native-end-prior")) native_end(NATIVE_PRIOR);
+    else if (!strcmp(argv[1], "native-end-successor"))
+        native_end(NATIVE_SUCCESSOR);
     else if (!strcmp(argv[1], "bootstrap-end")) native_bootstrap_end();
     else if (!strcmp(argv[1], "snapshot-end")) native_snapshot_end();
     else if (!strcmp(argv[1], "constructor-faults")) constructor_faults();
