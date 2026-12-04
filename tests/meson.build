@@ -8897,7 +8897,20 @@ test_evaluation_materialized_selectors_exe = executable(
   dependencies: [nanoarrow_dep, threads_dep, xxhash_dep, mbedtls_dep, math_dep],
   link_with: [testlib_prod],
 )
-foreach selector_case : ['hash', 'cache', 'natural', 'root', 'root-recovery', 'root-recovery-work', 'root-recovery-loan', 'root-sticky', 'root-sticky-cancel', 'root-sticky-ended', 'root-sticky-successor', 'request-copy-step', 'request-copy-snapshot', 'request-rebegin-step', 'request-rebegin-snapshot', 'native-race-step', 'native-race-snapshot', 'native-race-cancel-step', 'native-race-cancel-snapshot', 'native-race-tail-step', 'native-race-tail-snapshot', 'native-initial-step', 'native-initial-snapshot', 'native-initial-alloc-step', 'native-initial-mutex-snapshot', 'live-alloc-step-advance', 'live-mutex-snapshot-ack', 'original-pin-step', 'original-pin-snapshot', 'root-ack-stop-out', 'root-ack-stop-in', 'root-ack-stop-roll', 'live-alloc-reserve-step-status', 'live-alloc-reserve-snapshot-status', 'live-ids-reserve-step-status', 'live-ids-reserve-snapshot-status', 'live-ids-reserve-tail-cancel-step-status', 'live-ids-reserve-tail-work-snapshot-status']
+# The alternate generator exports the actual serial DELTA_COPIES plan.
+# It shares the production runtime with the preserved-fusion executable.
+test_evaluation_materialized_flat_selector_exe = executable(
+  'test_evaluation_materialized_flat_selector',
+  files('test_evaluation_materialized_selectors.c'),
+  include_directories: [wirelog_inc, wirelog_src_inc],
+  c_args: testlib_prod_c_args,
+  dependencies: [nanoarrow_dep, threads_dep, xxhash_dep, mbedtls_dep, math_dep],
+  link_with: [flat_planner, testlib_prod],
+)
+test('evaluation_materialized_selectors_fusion-root-4-flat',
+     test_evaluation_materialized_flat_selector_exe, args: ['fusion-root-4-flat'],
+     suite: ['unit', 'tsan', 'evaluation_join_hosts'], timeout: 120)
+foreach selector_case : ['hash', 'cache', 'natural', 'root', 'root-recovery', 'root-recovery-work', 'root-recovery-loan', 'root-sticky', 'root-sticky-cancel', 'root-sticky-ended', 'root-sticky-successor', 'request-copy-step', 'request-copy-snapshot', 'request-rebegin-step', 'request-rebegin-snapshot', 'native-race-step', 'native-race-snapshot', 'native-race-cancel-step', 'native-race-cancel-snapshot', 'native-race-tail-step', 'native-race-tail-snapshot', 'native-initial-step', 'native-initial-snapshot', 'native-initial-alloc-step', 'native-initial-mutex-snapshot', 'live-alloc-step-advance', 'live-mutex-snapshot-ack', 'original-pin-step', 'original-pin-snapshot', 'root-ack-stop-out', 'root-ack-stop-in', 'root-ack-stop-roll', 'live-alloc-reserve-step-status', 'live-alloc-reserve-snapshot-status', 'live-ids-reserve-step-status', 'live-ids-reserve-snapshot-status', 'live-ids-reserve-tail-cancel-step-status', 'live-ids-reserve-tail-work-snapshot-status', 'fusion-root-1-step', 'fusion-root-2-snapshot', 'fusion-root-4-step', 'fusion-root-4-snapshot', 'fusion-root-4-raw', 'fusion-root-4-parallel', 'fusion-root-5-step', 'fusion-root-6-snapshot', 'live-ids-fusion4-reserve-step-status', 'live-ids-fusion4-reserve-snapshot-status']
   test('evaluation_materialized_selectors_' + selector_case,
        test_evaluation_materialized_selectors_exe, args: [selector_case],
        suite: ['unit', 'tsan', 'evaluation_join_hosts'], timeout: 120)

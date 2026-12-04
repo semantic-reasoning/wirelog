@@ -2236,7 +2236,6 @@ wl_columnar_session_observed_body_batch_current_checked(
     return wl_columnar_session_body_tick(sess, financial) &&
            head->preserved_fusion &&
            head->preserved_fusion->op == WL_PLAN_OP_K_FUSION &&
-           body->equivalent_k == 3 &&
            wl_columnar_session_preserved_k_fusion(body,
                head->preserved_fusion) &&
            wl_columnar_session_observed_bindings_checked(sess, bindings,
@@ -7267,16 +7266,18 @@ wl_columnar_session_plan_has_lftj(const wl_plan_t *plan)
 }
 
 static bool
-wl_columnar_session_has_k3_body(const wl_plan_t *plan)
+wl_columnar_session_has_preserved_fusion(const wl_plan_t *plan)
 {
     if (!plan || !plan->strata) return false;
     for (uint32_t s = 0; s < plan->stratum_count; ++s) {
         const wl_plan_stratum_t *stratum = &plan->strata[s];
-        if (!stratum->is_recursive || !stratum->bodies) continue;
+        if (!stratum->is_recursive || !stratum->bodies ||
+            !stratum->relations) continue;
         for (uint32_t r = 0; r < stratum->relation_count; ++r) {
             const wl_plan_body_t *body = &stratum->bodies[r];
-            if (body->lineage == WL_PLAN_BODY_LINEAGE_K_FUSION_EQUIVALENT
-                && body->equivalent_k == 3 && body->equivalent_k_fusion_opaque)
+            const wl_plan_relation_t *relation = &stratum->relations[r];
+            if (body->declared_int64 && relation->ops && relation->op_count &&
+                wl_columnar_session_preserved_k_fusion(body, &relation->ops[0]))
                 return true;
         }
     }
@@ -7868,7 +7869,8 @@ col_session_create_internal(const wl_plan_t *plan, uint32_t num_workers,
     /* Use the effective worker width after the memory/environment clamp. */
     sess->base.source_k3_failure_candidate = options &&
         options->evaluation_control
-        && sess->num_workers == 1 && wl_columnar_session_has_k3_body(plan);
+        && sess->num_workers == 1 &&
+        wl_columnar_session_has_preserved_fusion(plan);
     if (sess->base.source_k3_failure_candidate) {
         for (unsigned i = 0; i < 3; ++i) {
             wl_evaluation_control_t *reserve = NULL;
@@ -12141,8 +12143,7 @@ wl_columnar_session_k3_host_held_checked(wl_col_session_t *sess,
         if (*observed) return false;
     }
     const wl_columnar_session_observed_head_t *head = &tx->heads[tx->head];
-    if (!head->preserved_body || head->preserved_body->equivalent_k != 3 ||
-        !wl_columnar_session_preserved_k_fusion(head->preserved_body,
+    if (!wl_columnar_session_preserved_k_fusion(head->preserved_body,
         head->preserved_fusion)) return false;
     if (source) {
         *observed = wl_columnar_session_body_observe(source);
@@ -14215,8 +14216,7 @@ wl_columnar_session_unstarted_body_checked(const wl_col_session_t *sess,
         plan,
         &tx->bindings, financial)) return false;
     const wl_columnar_session_observed_head_t *head = &tx->heads[tx->head];
-    return head->preserved_fusion && head->preserved_body &&
-           head->preserved_body->equivalent_k == 3;
+    return head->preserved_fusion && head->preserved_body;
 }
 
 static bool
@@ -14231,8 +14231,7 @@ wl_columnar_session_unstarted_body(const wl_col_session_t *sess,
         || !wl_columnar_session_observed_body_batch_current(sess, step, plan,
         &tx->bindings)) return false;
     const wl_columnar_session_observed_head_t *head = &tx->heads[tx->head];
-    return head->preserved_fusion && head->preserved_body &&
-           head->preserved_body->equivalent_k == 3;
+    return head->preserved_fusion && head->preserved_body;
 }
 
 #ifdef WL_SESSION_TEST_HOOKS
@@ -14419,8 +14418,7 @@ wl_columnar_session_k3_source_failure(wl_col_session_t *sess,
         return false;
     const wl_columnar_session_observed_head_t *head = &tx->heads[tx->head];
     if (!head->recursive || !head->preserved_body || !head->preserved_fusion ||
-        head->preserved_body->equivalent_k != 3
-        || !wl_columnar_session_preserved_k_fusion(head->preserved_body,
+        !wl_columnar_session_preserved_k_fusion(head->preserved_body,
         head->preserved_fusion)
         || (bound &&
         (tx->child_head != tx->head || !tx->source_bootstrap_pending ||
@@ -19924,9 +19922,11 @@ wl_columnar_session_observed_child(wl_col_session_t *sess,
             ((!sess->base.source_c1_admission && !sess->join_batch_bytes) ||
             head->nonrecursive_join)) {
             wl_session_source_classifier_t owner;
-            bool k3 = !sess->join_batch_bytes && !sess->base.source_c1_admission
-                && head->preserved_body && head->preserved_fusion
-                && head->preserved_body->equivalent_k == 3
+            bool k3 = sess->base.source_k3_failure_candidate &&
+                !sess->join_batch_bytes
+                && !sess->base.source_c1_admission && head->recursive &&
+                head->preserved_body && head->preserved_body->declared_int64 &&
+                head->preserved_fusion
                 && wl_columnar_session_preserved_k_fusion(head->preserved_body,
                     head->preserved_fusion);
             if (k3) {
@@ -20550,7 +20550,8 @@ static bool
 wl_columnar_session_preserved_k_fusion(const wl_plan_body_t *body,
     const wl_plan_op_t *op)
 {
-    if (body->lineage != WL_PLAN_BODY_LINEAGE_K_FUSION_EQUIVALENT
+    if (!op || !body || op->op != WL_PLAN_OP_K_FUSION ||
+        body->lineage != WL_PLAN_BODY_LINEAGE_K_FUSION_EQUIVALENT
         || body->equivalent_k_fusion_opaque != op->opaque_data
         || body->equivalent_k < 2 || !op->opaque_data) return false;
     const wl_plan_op_k_fusion_t *fusion = op->opaque_data;
