@@ -2076,6 +2076,124 @@ natural_generated_semi(bool batched)
         }
 }
 
+static unsigned inline_stage_visits, inline_stage_fault;
+static void
+inline_stage_checkpoint(wl_evaluation_control_t *control, unsigned phase,
+    uint64_t progress)
+{
+    (void)progress;
+    if (phase != 17) return;
+    wl_col_session_t *session = COL_SESSION(active_session);
+    wl_columnar_eval_serial_framed_attempt_t *frame = NULL;
+    wl_columnar_filter_context_t *ctx = NULL;
+    if (!session->cleanup_active
+        || wl_columnar_eval_stack_framed_context(session->cleanup_active,
+        session, &frame)
+        || wl_columnar_eval_stack_filter_context_owned(frame->child.frame,
+        &ctx, &frame->child)
+        || !ctx->join_operation ||
+        ctx->join_operation->op != WL_PLAN_OP_ANTIJOIN)
+        return;
+    const col_rel_t *input = NULL;
+    const wl_plan_op_t *op = NULL;
+    uint64_t generation = 0;
+    bool schema = false;
+    CHECK(ctx->control == control &&
+        !wl_columnar_join_pipeline_test_stream_view(&frame->child, &input,
+        &generation, &schema, &op));
+    CHECK(input && generation && !schema && ctx->join_operation == op
+        && !strcmp(op->right_keys[0], "col2") && ctx->join_right.width == 3
+        && ctx->join_right.phase == WL_COLUMNAR_RELATION_SCALAR_SOURCE_HELD
+        && ctx->join_right.descriptor == session_find_rel(session, "c"));
+    if (!inline_stage_visits++) {
+        if (inline_stage_fault == 1)
+            wl_evaluation_control_request_cancel(control);
+        else if (inline_stage_fault == 2)
+            CHECK(wl_evaluation_control_charge(control, UINT64_MAX) ==
+                WL_EVALUATION_CONTROL_WORK_LIMIT);
+    }
+}
+
+static void
+generated_inline_pipeline(unsigned fault)
+{
+    const char *source = ".decl a(x:int64,y:int64)\n.decl b(y:int64,z:int64)\n"
+        ".decl c(p:pair(symbol,float) inline,z:int64)\n"
+        ".decl output(x:int64,z:int64)\n"
+        "output(x,z):-a(x,y),b(y,z),!c(pair(_,_),z).";
+    wirelog_error_t error;
+    wirelog_program_t *program = wirelog_parse_string(source, &error);
+    wl_plan_t *plan = NULL;
+    CHECK(program && !wl_plan_from_program(program, &plan));
+    wl_evaluation_control_t *control = NULL;
+    CHECK(!wl_evaluation_control_create(UINT64_C(10000000), &control));
+    wl_columnar_memory_resolution_t resolution = {
+        .budget_bytes = UINT64_C(128) << 20,
+            .usable_bytes = UINT64_C(128) << 20,
+            .mode = WL_COLUMNAR_MEMORY_MODE_ENFORCING,
+    };
+    wl_columnar_memory_governor_ref_t *governor =
+        wl_columnar_memory_governor_ref_create(&resolution);
+    CHECK(governor);
+    const int64_t a[] = {1, 10, 3, 30};
+    const int64_t b[] = {10, 9, 30, 7};
+    int64_t c[] = {wl_intern_put(plan->intern, "tag"),
+                   wl_columnar_float_to_bits(1.5), 7};
+    CHECK(c[0] >= 0);
+    for (unsigned controlled = 0; controlled < 2; controlled++) {
+        wl_session_options_t options;
+        wl_session_options_init(&options);
+        options.evaluation_control = controlled ? control : NULL;
+        options.memory_governor = governor;
+        wl_session_t *session = NULL;
+        CHECK(!wl_session_create_with_options(wl_backend_columnar(), plan, 1,
+            &options, &session));
+        COL_SESSION(session)->join_batch_bytes = 256;
+        CHECK(!wl_session_insert(session, "a", a, 2, 2)
+            && !wl_session_insert(session, "b", b, 2, 2)
+            && !wl_session_insert(session, "c", c, 1, 3));
+        natural_events_t events = {0};
+        wl_session_set_delta_cb(session, natural_capture, &events);
+        if (controlled) {
+            active_session = session; inline_stage_visits = 0;
+            inline_stage_fault = fault;
+            wl_columnar_join_test_attempt_checkpoint = inline_stage_checkpoint;
+        }
+        int rc = finish(session);
+        if (controlled && fault) {
+            CHECK(inline_stage_visits == 1 && rc == (fault == 1
+                ? WL_EVALUATION_CONTROL_CANCELLED :
+                WL_EVALUATION_CONTROL_WORK_LIMIT)
+                && !events.calls && !session_find_rel(COL_SESSION(session),
+                "output"));
+            wl_evaluation_control_report_t report;
+            CHECK(!wl_evaluation_control_report(control, &report)
+                && report.result == rc && report.consumed);
+            CHECK(!wl_evaluation_control_reset(control));
+            inline_stage_fault = 0; inline_stage_visits = 0;
+            rc = finish(session);
+        }
+        CHECK(!rc);
+        if (controlled) {
+            CHECK(inline_stage_visits);
+            wl_columnar_join_test_attempt_checkpoint = NULL;
+            active_session = NULL;
+        }
+        CHECK(events.positive == 1 && !events.negative && events.calls == 1);
+        natural_content(session, 1);
+        events = (natural_events_t){0};
+        CHECK(!wl_session_remove(session, "c", c, 1, 3) && !finish(session));
+        CHECK(events.positive == 2 && !events.negative && events.calls == 1);
+        natural_content(session, 3);
+        CHECK(!wl_session_try_destroy(&session));
+    }
+    wl_evaluation_control_release(control);
+    wl_plan_free(plan); wirelog_program_free(program);
+    CHECK(!wl_columnar_memory_reserved(
+            wl_columnar_memory_governor_ref_get(governor)));
+    wl_columnar_memory_governor_ref_release(governor);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -2119,6 +2237,11 @@ main(int argc, char **argv)
     }
     if (argc == 2 && !strcmp(argv[1], "natural-semi-batch")) {
         natural_generated_semi(true); return 0;
+    }
+    if (argc == 2 && !strcmp(argv[1], "inline-anti-pipeline")) {
+        for (unsigned fault = 0; fault < 3;
+            fault++) generated_inline_pipeline(fault);
+        return 0;
     }
     if (argc == 2 && !strcmp(argv[1], "filtered-numeric")) {
         filtered_generated_probes(0, false); return 0;
