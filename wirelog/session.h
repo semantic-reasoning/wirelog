@@ -237,6 +237,7 @@ typedef struct {
     uint64_t attempt_id;
     unsigned completed;
     bool step, ordinary;
+    int refusal;
 } wl_session_source_classifier_t;
 
 int wl_session_source_classifier_begin(wl_session_t *, uint64_t,
@@ -244,7 +245,7 @@ int wl_session_source_classifier_begin(wl_session_t *, uint64_t,
 void wl_session_source_join_parent_progress(const wl_session_t *);
 int wl_session_source_join_parent_sample(wl_session_source_classifier_t *,
     bool last);
-void wl_session_source_join_parent_return(wl_session_source_classifier_t *);
+int wl_session_source_join_parent_return(wl_session_source_classifier_t *);
 int wl_session_source_classifier_charge(wl_evaluation_control_t *, uint64_t,
     uint64_t);
 int wl_session_source_classifier_end(wl_session_source_classifier_t *, bool);
@@ -735,10 +736,18 @@ enum {
     WL_SESSION_JOIN_FAILURE_NEW,
     WL_SESSION_JOIN_FAILURE_FRAME,
     WL_SESSION_JOIN_FAILURE_PARENT_FRAME,
+    WL_SESSION_JOIN_FAILURE_RETURNED_ACK,
+    WL_SESSION_JOIN_FAILURE_RETURNED_RECEIPT,
+    WL_SESSION_JOIN_FAILURE_LAST_RETURNED_RECEIPT =
+        WL_SESSION_JOIN_FAILURE_RETURNED_RECEIPT + 7,
     WL_SESSION_JOIN_FAILURE_RECEIPT,
     WL_SESSION_JOIN_FAILURE_LAST_RECEIPT = WL_SESSION_JOIN_FAILURE_RECEIPT + 7,
     WL_SESSION_JOIN_FAILURE_PARENT_REARM,
 };
+typedef int (*wl_session_source_join_return_proof_fn)(void *, unsigned,
+    wl_evaluation_control_t **, uint64_t);
+int wl_session_source_join_return_proof(wl_session_t *, unsigned,
+    wl_session_source_join_return_proof_fn, void *);
 int wl_session_source_k3_failure_metadata(wl_session_t *, unsigned);
 int wl_session_source_footer(wl_session_t *);
 /* Actual admitted SOURCE scope only. Read callbacks do at most 40 scalar
