@@ -514,3 +514,34 @@ competing retain retries in the same child and preserves its independent
 reference. Every history verifies every output column and the final governor
 baseline. The existing row-growth cases then exercise later staged and
 displaced column retirement on the same generated route.
+
+## Private funding on the default public route
+
+An unconfigured ordinary JOIN enters the financed frame gateway on direct
+STEP, observed STEP and evaluating SNAPSHOT. The captured route uses the
+audited current nonrecursive head, child and plan. For a direct relation the
+default preflight records the one-based position of a real JOIN while it
+validates each operation. The host compares the current relation, operations
+array, extent and opcode before dispatch. A new direct relation or a copied
+successor that missed the first preflight has its own cursor. Each public
+call checks at most one previously unexamined opcode for the existing price
+of one on the saved Original. Finding a JOIN or exhausting the plan stops
+the scan. No pointer into the retired operator array is dereferenced.
+
+A link-wrapped public run identified 101,800 observed, 95,292 SNAPSHOT and
+98,044 plain STEP frame calls with an ordinary JOIN on the default scalar
+cache fixtures. Previously none entered the private source gateway. The
+same counts entered that gateway after selection. Plain STEP exercised
+both direct and captured relations. The canonical index, private index and
+raw comparison sessions retain their independent signed result and cache
+oracles.
+
+The three `evaluation_join_cache_scalar_*_finance-birth` cases independently
+deny allocation and mutex initialization before the first Native dispatch.
+They check ENOMEM on the public Original, the previous empty image and no
+delivery, then exercise the complete successful insert/repeat/remove histories
+and the final resource baseline. They also verify positive private charges
+on the actual active control and generation. The direct public
+`evaluation_join_acceptance_running-growth` case separately fails the first
+ordinary financier with an unpublished 65-row result and completes all rows
+and columns on retry.

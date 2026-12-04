@@ -1123,12 +1123,22 @@ static unsigned growth_forward, growth_retired, growth_cleanup;
 typedef enum { GROW_HEALTHY, GROW_DISPLACED_CANCEL,
                GROW_STAGED_WORK, GROW_SETUP_CANCEL,
                GROW_SETUP_RACE, GROW_SETUP_RETRY,
-               GROW_SETUP_LIMIT } growth_mode_t;
+               GROW_SETUP_LIMIT, GROW_SOURCE_NOMEM } growth_mode_t;
 static growth_mode_t growth_mode;
 static bool growth_stopped;
 static wl_columnar_relation_row_debt_t *growth_debt;
 static unsigned staged_lanes, displaced_lanes;
 static wl_evaluation_control_t *competing_reference;
+extern void (*wl_columnar_session_test_ordinary_join_source_begin)(
+    const wl_col_session_t *, bool);
+static void refuse_direct_join_source(const wl_col_session_t *sess,
+    bool captured)
+{
+    CHECK(!captured && !sess->cleanup_active && !growth_stopped);
+    growth_stopped = true;
+    wl_columnar_session_test_ordinary_join_source_begin = NULL;
+    wl_evaluation_control_test_finance_birth_fail = 1;
+}
 static void race_setup_reference(wl_evaluation_control_t *control)
 {
     wl_evaluation_control_test_retain_claim = NULL;
@@ -1262,9 +1272,25 @@ growth_case(unsigned fields, growth_mode_t mode)
         mode == GROW_SETUP_LIMIT;
     if (setup_stop || mode == GROW_SETUP_RETRY)
         wl_columnar_join_test_attempt_checkpoint = interrupt_setup;
+    if (mode == GROW_SOURCE_NOMEM)
+        wl_columnar_session_test_ordinary_join_source_begin =
+            refuse_direct_join_source;
     int rc;
     do rc = wl_session_step(session); while (rc == EAGAIN);
-    if (mode == GROW_SETUP_RETRY) {
+    if (mode == GROW_SOURCE_NOMEM) {
+        wl_evaluation_control_report_t report;
+        CHECK(rc == ENOMEM && growth_stopped &&
+            !wl_columnar_session_test_ordinary_join_source_begin &&
+            !wl_evaluation_control_test_finance_birth_fail &&
+            !growth_forward && !growth_cleanup && !growth_retired &&
+            !wl_evaluation_control_report(options.evaluation_control,
+            &report) &&
+            report.result == ENOMEM && report.execution_status == ENOMEM &&
+            !report.cleanup_status);
+        const col_rel_t *old = session_find_rel(COL_SESSION(session), "out");
+        CHECK(!old || !old->nrows);
+        do rc = wl_session_step(session); while (rc == EAGAIN);
+    } else if (mode == GROW_SETUP_RETRY) {
         CHECK(!growth_stopped &&
             competing_reference == options.evaluation_control &&
             !wl_evaluation_control_test_retain_claim &&
@@ -1337,6 +1363,7 @@ int main(int argc, char **argv) {
         growth_case(1, GROW_SETUP_RACE);
         growth_case(1, GROW_SETUP_RETRY);
         growth_case(1, GROW_SETUP_LIMIT);
+        growth_case(1, GROW_SOURCE_NOMEM);
         growth_case(1, GROW_HEALTHY);
         growth_case(17, GROW_DISPLACED_CANCEL);
         growth_case(257, GROW_DISPLACED_CANCEL);
