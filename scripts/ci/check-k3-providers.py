@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import tempfile
 
 
 SELECTORS = [
@@ -156,6 +157,34 @@ def run_focused(builddir, expected, options, env):
     check(builddir, {expected})
 
 
+def msvc_c11_environment():
+    env = dict(os.environ, CL="/std:c11")
+    hosted = os.environ.get("GITHUB_ACTIONS") == "true"
+    root = os.environ.get("VCToolsInstallDir")
+    if not root:
+        if hosted:
+            raise SystemExit("Missing VCToolsInstallDir from the activated x64 MSVC environment")
+        return env
+
+    # The full CI build can put an older side-by-side compiler on PATH.
+    # Select the compiler and linker matching the headers and libraries from vcvars64.
+    host = os.environ.get("VSCMD_ARG_HOST_ARCH")
+    target = os.environ.get("VSCMD_ARG_TGT_ARCH")
+    if not hosted and not (host and target):
+        return env
+    # The hosted job invokes vcvars64. A manual activation can target another ABI.
+    bindir = Path(root) / "bin" / ("Host" + (host or "x64")) / (target or "x64")
+    env["PATH"] = os.pathsep.join([str(bindir), env["PATH"]])
+    env.update(CC="cl", CXX="cl")
+    for tool in ("cl.exe", "link.exe"):
+        expected = bindir / tool
+        resolved = shutil.which(tool, path=env["PATH"])
+        if not resolved or not expected.is_file() or not expected.samefile(resolved):
+            raise SystemExit(f"Expected the activated MSVC tool {expected}, found {resolved}")
+        print(f"MSVC C11 {tool}: {resolved}", flush=True)
+    return env
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("system", choices=("linux", "windows"))
@@ -174,8 +203,15 @@ def main():
     if current == c11:
         run_focused(Path("builddir-k3-cl-win32"), win32, ["-Dthreads=posix"], os.environ)
     else:
-        env = dict(os.environ, CL="/std:c11")
-        run_focused(Path("builddir-k3-cl-c11"), c11, ["-Dthreads=native", "-Dc_std=c11"], env)
+        env = msvc_c11_environment()
+        options = ["-Dthreads=native", "-Dc_std=c11"]
+        builddir = Path("builddir-k3-cl-c11")
+        if builddir.exists():
+            # Meson keeps the compiler and feature probes from its first setup.
+            with tempfile.TemporaryDirectory(prefix=builddir.name + "-", dir=".") as fresh:
+                run_focused(Path(fresh), c11, options, env)
+        else:
+            run_focused(builddir, c11, options, env)
 
     gcc = shutil.which("gcc")
     if not gcc:
