@@ -5329,6 +5329,132 @@ out:
     }
 }
 
+static bool
+typed_stamp_equal(const col_delta_timestamp_t *a,
+    const col_delta_timestamp_t *b)
+{
+    return a->iteration == b->iteration && a->worker == b->worker &&
+           a->stratum == b->stratum && a->_reserved == b->_reserved &&
+           a->multiplicity == b->multiplicity;
+}
+
+static void
+test_materialized_typed_reuse(bool diff)
+{
+    static const char *const keys[] = {"col0", "col1"};
+    static const wirelog_column_type_t types[] = {
+        WIRELOG_TYPE_FLOAT, WIRELOG_TYPE_STRING, WIRELOG_TYPE_INT64
+    };
+    wl_col_session_t *s = make_session(UINT64_C(64) << 20);
+    wl_intern_t *intern = wl_intern_create();
+    col_rel_t *left = make_rel("left", 2, NULL);
+    col_rel_t *right = make_rel("right", 3, NULL);
+    wl_columnar_memory_governor_ref_t *governor = NULL;
+    col_mat_cache_pin_t pin = {0};
+    eval_entry_t result = {0};
+    wl_plan_op_t op = {.op = WL_PLAN_OP_JOIN, .right_relation = "right",
+                       .materialized = true, .key_count = 2, .left_keys = keys,
+                       .right_keys = keys, .delta_mode = WL_DELTA_FORCE_FULL};
+    TEST(
+        "materialized composite FLOAT/STRING keys preserve typed bags across cold and warm copies");
+    MAT_CHECK(s && intern && left && right);
+    governor = s->memory_governor;
+    wl_columnar_memory_governor_ref_retain(governor);
+    s->intern = intern;
+    int64_t a, b;
+    MAT_CHECK(!wl_intern_put_checked(intern, "alpha", &a) &&
+        !wl_intern_put_checked(intern, "beta", &b));
+    int64_t lhs[][2] = {{INT64_MIN, a}, {0, a}, {0, b}};
+    int64_t rhs[][3] = {{0, a, 7}, {INT64_MIN, a, 8}, {0, b, 5},
+                        {wl_columnar_float_to_bits(2.5), a, 6}};
+    MAT_CHECK(!col_rel_set_column_types(left, types, 2) &&
+        !col_rel_set_column_types(right, types, 3));
+    for (unsigned i = 0; i < 3;
+        ++i) MAT_CHECK(!col_rel_append_row(left, lhs[i]));
+    for (unsigned i = 0; i < 4;
+        ++i) MAT_CHECK(!col_rel_append_row(right, rhs[i]));
+    MAT_CHECK(!col_rel_enable_timestamps(left) &&
+        !col_rel_enable_timestamps(right));
+    col_delta_timestamp_t stamps[4] = {{0}};
+    for (unsigned i = 0; i < 4; ++i) {
+        stamps[i].iteration = i+4;
+        stamps[i].stratum = i+2;
+        stamps[i].worker = i+7;
+        stamps[i].multiplicity = (int64_t)i-1;
+        if (i < 3) left->timestamps[i] = stamps[i];
+    }
+    for (unsigned i = 0; i < 4; ++i) right->timestamps[i] = stamps[3-i];
+    MAT_CHECK(!session_add_rel(s, right));
+    col_rel_t *source = right;
+    right = NULL;
+    MAT_CHECK(col_rel_col_idx(left, keys[1]) == 1 && col_rel_col_idx(source,
+        keys[1]) == 1);
+    for (unsigned pass = 0; pass < 4; ++pass) {
+        if (pass == 2) {
+            uint64_t view = source->view_generation;
+            MAT_CHECK(!col_rel_set(source, 0, 2, 9) &&
+                source->view_generation != view && source->nrows == 4);
+        }
+        uint64_t hits = s->mat_cache.hits;
+        int rc = diff ? run_diff_join(s, left, &op, &result) : run_join(s, left,
+                &op, &result);
+        MAT_CHECK(!rc && result.owned && !result.is_delta &&
+            result.rel && s->mat_cache.hits == hits+(pass%2) &&
+            !s->mat_cache.active_pins);
+        col_rel_t *cached = col_mat_cache_lookup_pin_keyed(&s->mat_cache, left,
+                source,
+                col_mat_cache_join_signature(&op, diff), &pin);
+        MAT_CHECK(cached && cached != result.rel);
+        col_rel_t *images[] = {cached, result.rel};
+        for (unsigned image = 0; image < 2; ++image) {
+            col_rel_t *r = images[image];
+            MAT_CHECK(r->ncols == 5 && r->nrows == 5 && !r->timestamps &&
+                r->column_types);
+            for (unsigned col = 0; col < 5; ++col)
+                MAT_CHECK(r->column_types[col] == types[col < 2?col:col-2]);
+            unsigned bag[3] = {0};
+            for (unsigned i = 0; i < 5; ++i) {
+                int64_t key = col_rel_get(r, i, 1),
+                    value = col_rel_get(r, i, 4);
+                MAT_CHECK(!col_rel_get(r, i, 0) && !col_rel_get(r, i, 2) &&
+                    col_rel_get(r, i, 3) == key && (key == a || key == b));
+                const char *label = wl_intern_reverse(intern, key);
+                MAT_CHECK(label && !strcmp(label, value == 5?"beta":"alpha"));
+                if (value == 5) ++bag[0];
+                else if (value == 8) ++bag[1];
+                else {
+                    MAT_CHECK(value == (pass < 2?7:9)); ++bag[2];
+                }
+            }
+            MAT_CHECK(bag[0] == 1 && bag[1] == 2 && bag[2] == 2);
+        }
+        int64_t before = col_rel_get(cached, 0, 4);
+        MAT_CHECK(!col_rel_set(result.rel, 0, 4, 41) && col_rel_get(cached, 0,
+            4) == before);
+        col_mat_cache_pin_release(&pin);
+        MAT_CHECK(!s->mat_cache.active_pins && !col_rel_get(left, 0, 0) &&
+            !col_rel_get(source, 1, 0));
+        for (unsigned i = 0; i < 4; ++i) {
+            MAT_CHECK(typed_stamp_equal(&source->timestamps[i], &stamps[3-i]));
+            if (i < 3) MAT_CHECK(typed_stamp_equal(&left->timestamps[i],
+                    &stamps[i]));
+        }
+        col_rel_destroy(result.rel);
+        result = (eval_entry_t){0};
+    }
+    PASS();
+out:
+    col_mat_cache_pin_release(&pin);
+    if (result.owned && result.rel) col_rel_destroy(result.rel);
+    col_rel_destroy(left); col_rel_destroy(right);
+    destroy_session(s); wl_intern_free(intern);
+    if (governor) {
+        if (reserved_for(governor)) FAIL(
+                "typed materialized JOIN leaked credit");
+        wl_columnar_memory_governor_ref_release(governor);
+    }
+}
+
 static void
 test_materialized_product_shape(bool diff, uint32_t width)
 {
@@ -6164,6 +6290,7 @@ main(void)
     test_cache_adoption_charges_once();
     for (unsigned diff = 0; diff < 2; ++diff) {
         test_materialized_filtered_reuse(diff != 0);
+        test_materialized_typed_reuse(diff != 0);
         test_materialized_product_shape(diff != 0, 0);
         test_materialized_product_shape(diff != 0, 33);
     }
