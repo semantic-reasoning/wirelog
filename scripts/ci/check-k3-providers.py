@@ -53,7 +53,10 @@ TESTS = [f"evaluation_materialized_selectors_{mode}" for mode in SELECTORS] + [
 ] + [
     f"evaluation_join_permanent_{route}_{site}"
     for route in ("cold", "plain", "observed", "snapshot")
-    for site in ("first", "status", "ack", "native-first", "native-status", "native-ack")
+    for site in (
+        "first", "status", "ack", "native-first", "native-status", "native-ack",
+        "proof-cancel-native-first", "proof-cancel-native-status", "proof-cancel-native-ack",
+    )
 ] + [
     f"evaluation_join_parent_stop_{route}_{site}"
     for route in ("cold", "plain", "observed", "snapshot")

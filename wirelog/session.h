@@ -736,6 +736,7 @@ enum {
     WL_SESSION_JOIN_FAILURE_NEW,
     WL_SESSION_JOIN_FAILURE_FRAME,
     WL_SESSION_JOIN_FAILURE_PARENT_FRAME,
+    WL_SESSION_JOIN_FAILURE_RETURNED_FRAME,
     WL_SESSION_JOIN_FAILURE_RETURNED_ACK,
     WL_SESSION_JOIN_FAILURE_RETURNED_RECEIPT,
     WL_SESSION_JOIN_FAILURE_LAST_RETURNED_RECEIPT =
@@ -746,8 +747,11 @@ enum {
 };
 typedef int (*wl_session_source_join_return_proof_fn)(void *, unsigned,
     wl_evaluation_control_t **, uint64_t);
-int wl_session_source_join_return_proof(wl_session_t *, unsigned,
-    wl_session_source_join_return_proof_fn, void *);
+int wl_session_source_join_failure_proof(wl_session_t *, unsigned,
+    wl_session_source_join_return_proof_fn, void *,
+    const wl_session_source_finance_t *);
+int wl_session_source_join_failure_body_sample(
+    const wl_session_source_finance_t *);
 int wl_session_source_k3_failure_metadata(wl_session_t *, unsigned);
 int wl_session_source_footer(wl_session_t *);
 /* Actual admitted SOURCE scope only. Read callbacks do at most 40 scalar

@@ -5005,17 +5005,27 @@ wl_columnar_eval_stack_framed_authenticate(
 
 /* Financial admission reads only the existing immutable frame identity.
  * The regular Native request remains responsible for all physical work. */
-bool
+int
 wl_columnar_eval_stack_join_financial_owner(const wl_col_session_t *session,
     const wl_plan_relation_t *plan,
     const wl_columnar_eval_private_bindings_t *bindings,
     uint64_t attempt_id, uint64_t operation_identity,
-    wl_columnar_eval_cleanup_receipt_key_t *key)
+    wl_columnar_eval_cleanup_receipt_key_t *key,
+    wl_evaluation_control_t **source, uint64_t source_id,
+    const wl_evaluation_control_source_status_attempt_t *body)
 {
     const wl_columnar_eval_stack_cleanup_frame_t *frame =
         session->cleanup_active;
+    int rc = body ? wl_evaluation_control_join_proof_sample(source, source_id,
+            body) :
+        wl_evaluation_control_private_source_sample(source, source_id);
+    if (rc) return rc;
     if (!frame || wl_columnar_eval_stack_framed_authenticate(frame, session,
-        &frame->framed)) return false;
+        &frame->framed)) return EBUSY;
+    rc = body ? wl_evaluation_control_join_proof_sample(source, source_id,
+            body) :
+        wl_evaluation_control_private_source_sample(source, source_id);
+    if (rc) return rc;
     const wl_columnar_eval_serial_framed_attempt_t *ctx = &frame->framed;
     bool owned = ctx->plan == plan && ctx->session == session &&
         ctx->control == session->base.evaluation_control &&
@@ -5023,7 +5033,7 @@ wl_columnar_eval_stack_join_financial_owner(const wl_col_session_t *session,
         ctx->operation_identity == operation_identity &&
         ctx->private_bindings == bindings;
     if (owned && key) *key = ctx->cleanup_receipt_key;
-    return owned;
+    return owned ? 0 : EBUSY;
 }
 
 int
