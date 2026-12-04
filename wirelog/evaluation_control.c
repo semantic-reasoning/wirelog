@@ -422,6 +422,26 @@ wl_evaluation_control_charge(wl_evaluation_control_t *control,
 }
 
 int
+wl_evaluation_control_host_failure(wl_evaluation_control_t *control,
+    const void *owner, uint64_t id, int error)
+{
+    if (!control || !owner || !id || (error != EOVERFLOW && error != ENOMEM &&
+        error != WL_EVALUATION_CONTROL_CANCELLED &&
+        error != WL_EVALUATION_CONTROL_WORK_LIMIT)) return EINVAL;
+    if (wl_mutex_lock(&control->mutex)) return EIO;
+    int rc = 0;
+    if (control->source_bank_class || control->owner != owner ||
+        !control->active || control->attempt_id != id)
+        rc = EBUSY;
+    else if (!control->accounting_error && !control->stop) {
+        if (error > 0) control->accounting_error = error;
+        else control->stop = (wl_evaluation_control_stop_t)error;
+    }
+    if (wl_mutex_unlock(&control->mutex)) abort();
+    return rc;
+}
+
+int
 wl_evaluation_control_charge_attempt(wl_evaluation_control_t *control,
     uint64_t expected_attempt_id, uint64_t work)
 {
@@ -598,11 +618,16 @@ wl_evaluation_control_lexical_finance_mutex_init(wl_mutex_t *mutex)
 
 static wl_evaluation_control_lexical_finance_birth_result_t
 wl_evaluation_control_attached_birth_try(uint64_t limit,
-    const void *owner)
+    const void *owner, wl_evaluation_control_t *observer, uint64_t observer_id)
 {
     wl_evaluation_control_lexical_finance_birth_result_t out = {0};
     if (!owner) {
         out.protocol = EINVAL; return out;
+    }
+    if (observer) {
+        out.protocol = wl_evaluation_control_observe_attempt(observer,
+                observer_id);
+        if (out.protocol) return out;
     }
     uint64_t identity =
         atomic_load_explicit(&wl_next_evaluation_control_identity,
@@ -620,6 +645,11 @@ wl_evaluation_control_attached_birth_try(uint64_t limit,
             memory_order_relaxed)) {
         out.protocol = EAGAIN; return out;
     }
+    if (observer) {
+        out.protocol = wl_evaluation_control_observe_attempt(observer,
+                observer_id);
+        if (out.protocol) return out;
+    }
     wl_evaluation_control_t *control =
         wl_evaluation_control_lexical_finance_allocate(sizeof(*control));
     if (!control) {
@@ -627,6 +657,15 @@ wl_evaluation_control_attached_birth_try(uint64_t limit,
     }
     if (wl_evaluation_control_lexical_finance_mutex_init(&control->mutex)) {
         free(control); out.protocol = ENOMEM; return out;
+    }
+    if (observer) {
+        out.protocol = wl_evaluation_control_observe_attempt(observer,
+                observer_id);
+        if (out.protocol) {
+            wl_mutex_destroy(&control->mutex);
+            free(control);
+            return out;
+        }
     }
     /* Both obligations are established here on this fresh allocation:
      * creation and this exact owner's attachment. No borrowed ref is reset. */
@@ -643,7 +682,20 @@ wl_evaluation_control_attached_birth_try(uint64_t limit,
             abort();
     }
 #endif
-    out.protocol = wl_evaluation_control_begin(control, owner);
+    if (observer)
+        out.protocol = wl_evaluation_control_observe_attempt(observer,
+                observer_id);
+    if (!out.protocol)
+        out.protocol = wl_evaluation_control_begin(control, owner);
+    if (!out.protocol && observer) {
+        out.protocol = wl_evaluation_control_observe_attempt(observer,
+                observer_id);
+        if (out.protocol) {
+            /* BEGIN succeeded, but the newly issued Native control has not
+             * escaped. Settle its zero-consumption generation before release. */
+            if (wl_evaluation_control_finish(control, owner, 0, 0)) abort();
+        }
+    }
     if (out.protocol) {
         /* Fresh private BEGIN cannot have a foreign owner or active attempt.
          * No allocation or association has been published to the caller. */
@@ -655,6 +707,20 @@ wl_evaluation_control_attached_birth_try(uint64_t limit,
     out.control = control; out.identity = identity;
     out.id = wl_evaluation_control_active_attempt_id(control);
     return out;
+}
+
+/* The captured Source remains independently cancellable while its child Native
+ * grant acquires a fresh identity, storage and owner. Neither lock is nested. */
+wl_evaluation_control_lexical_finance_birth_result_t
+wl_evaluation_control_native_birth_observed(uint64_t limit, const void *owner,
+    wl_evaluation_control_t *observer, uint64_t observer_id)
+{
+    if (!observer || !observer_id)
+        return (wl_evaluation_control_lexical_finance_birth_result_t){ .protocol
+                                                                           =
+                                                                           EINVAL };
+    return wl_evaluation_control_attached_birth_try(limit, owner, observer,
+               observer_id);
 }
 
 /* Positive-only fresh Source generation. No existing controller or prior
@@ -723,14 +789,14 @@ wl_evaluation_control_lexical_finance_birth_try(uint64_t limit,
         };
         return out;
     }
-    return wl_evaluation_control_attached_birth_try(limit, owner);
+    return wl_evaluation_control_attached_birth_try(limit, owner, NULL, 0);
 }
 
 wl_evaluation_control_lexical_finance_birth_result_t
 wl_evaluation_control_private_financier_birth_try(uint64_t limit,
     const void *owner)
 {
-    return wl_evaluation_control_attached_birth_try(limit, owner);
+    return wl_evaluation_control_attached_birth_try(limit, owner, NULL, 0);
 }
 
 wl_evaluation_control_lexical_finance_finish_result_t
@@ -792,11 +858,14 @@ static wl_evaluation_control_lexical_finance_result_t
 wl_evaluation_control_lexical_finance_seal(
     wl_evaluation_control_t *control,
     const void *owner, size_t owner_bytes, uint64_t id, uint64_t limit,
-    uint64_t charged, bool predispatch, int partial_stop)
+    uint64_t charged, bool predispatch, int partial_stop,
+    const void *park_owner, bool *parked)
 {
     wl_evaluation_control_lexical_finance_result_t out = {.protocol = EINVAL};
+    if (parked) *parked = false;
     uintptr_t c = (uintptr_t)control, o = (uintptr_t)owner;
-    if (!control || !owner || !owner_bytes || !id ||
+    if (!!park_owner != !!parked || park_owner == owner || !control || !owner ||
+        !owner_bytes || !id ||
         (predispatch ? charged != 0 : !partial_stop && charged == 0) ||
         charged > limit
         || sizeof(*control) > UINTPTR_MAX - c || owner_bytes > UINTPTR_MAX - o
@@ -834,13 +903,17 @@ wl_evaluation_control_lexical_finance_seal(
         control->active = false;
         (void)atomic_exchange_explicit(&control->active_attempt_id, 0,
             memory_order_release);
-        control->owner = NULL;
+        bool keep = park_owner && refs == 2 && !out.result &&
+            id <= UINT64_MAX / 2 &&
+            !atomic_load_explicit(&control->cancelled, memory_order_relaxed);
+        control->owner = keep ? park_owner : NULL;
+        if (parked) *parked = keep;
         out.closed = true;
         out.report_valid = true;
         out.protocol = 0;
     }
     if (wl_mutex_unlock(&control->mutex)) abort();
-    if (out.closed) {
+    if (out.closed && (!parked || !*parked)) {
         wl_evaluation_control_release(control);
         wl_evaluation_control_release(control);
     }
@@ -855,7 +928,7 @@ wl_evaluation_control_lexical_finance_seal_paid(
 {
     return wl_evaluation_control_lexical_finance_seal(control, owner,
                owner_bytes,
-               id, limit, charged, false, 0);
+               id, limit, charged, false, 0, NULL, NULL);
 }
 
 wl_evaluation_control_lexical_finance_result_t
@@ -865,7 +938,19 @@ wl_evaluation_control_lexical_finance_predispatch_owned(
 {
     return wl_evaluation_control_lexical_finance_seal(control, owner,
                owner_bytes,
-               id, limit, 0, true, 0);
+               id, limit, 0, true, 0, NULL, NULL);
+
+}
+
+wl_evaluation_control_lexical_finance_result_t
+wl_evaluation_control_lexical_finance_park_paid(
+    wl_evaluation_control_t *control,
+    const void *owner, size_t owner_bytes, uint64_t id, uint64_t limit,
+    uint64_t charged, const void *park_owner, bool *parked)
+{
+    return wl_evaluation_control_lexical_finance_seal(control, owner,
+               owner_bytes,
+               id, limit, charged, false, 0, park_owner, parked);
 }
 
 wl_evaluation_control_lexical_finance_result_t
@@ -879,7 +964,7 @@ wl_evaluation_control_lexical_finance_predispatch_refused(
                                                                     EINVAL};
     return wl_evaluation_control_lexical_finance_seal(control, owner,
                owner_bytes,
-               id, limit, charged, false, stop);
+               id, limit, charged, false, stop, NULL, NULL);
 }
 
 #ifdef WL_SESSION_TEST_HOOKS
@@ -1177,6 +1262,8 @@ wl_evaluation_control_source_lane_state_t
 struct wl_evaluation_control_source_bank {
     struct wl_evaluation_control_source_bank *identity;
     struct wl_evaluation_control_source_bank **owner_slot;
+    wl_evaluation_control_source_context_t *parked_slot;
+    uint64_t parked_id;
     wl_mutex_t mutex;
     bool closing;
     wl_evaluation_control_source_lane_state_t
@@ -1396,8 +1483,9 @@ wl_evaluation_control_source_bank_unwind_birth(
 }
 
 int
-wl_evaluation_control_source_bank_create(
-    wl_evaluation_control_source_bank_t **out)
+wl_evaluation_control_source_bank_create_parked(
+    wl_evaluation_control_source_bank_t **out,
+    wl_evaluation_control_source_context_t *slot)
 {
     if (!out || *out) return EINVAL;
     wl_evaluation_control_source_bank_t *bank = calloc(1, sizeof(*bank));
@@ -1408,6 +1496,7 @@ wl_evaluation_control_source_bank_create(
     }
     bank->identity = bank;
     bank->owner_slot = out;
+    bank->parked_slot = slot;
     for (unsigned i = 0; i < WL_EVALUATION_CONTROL_SOURCE_LANES; ++i) {
         wl_evaluation_control_source_lane_state_t *lane = &bank->lanes[i];
         int rc = wl_evaluation_control_create(
@@ -1433,6 +1522,13 @@ wl_evaluation_control_source_bank_create(
     }
     *out = bank;
     return 0;
+}
+
+int
+wl_evaluation_control_source_bank_create(
+    wl_evaluation_control_source_bank_t **out)
+{
+    return wl_evaluation_control_source_bank_create_parked(out, NULL);
 }
 
 int
@@ -1974,7 +2070,10 @@ wl_evaluation_control_source_observation_settle_locked(
     lane->running = false;
     lane->observation = WL_EVALUATION_CONTROL_SOURCE_OBSERVATION_NONE;
     lane->context = NULL;
-    if (context) context->identity = NULL;
+    if (context) {
+        if (context == context->bank->parked_slot) context->bank->parked_id = 0;
+        context->identity = NULL;
+    }
 }
 
 /* Success holds BANK exclusion. The birth slot is part of the proof, so an
@@ -2928,6 +3027,74 @@ wl_evaluation_control_source_observation_poll(
     wl_evaluation_control_source_context_t *context)
 {
     return wl_evaluation_control_source_observation_continue(context, false);
+}
+
+int
+wl_evaluation_control_source_observation_move_generic(
+    wl_evaluation_control_source_context_t *from,
+    wl_evaluation_control_source_context_t *to)
+{
+    if (!from || from->identity != from || !from->bank ||
+        from->lane != WL_EVALUATION_CONTROL_SOURCE_OPERATION ||
+        !to || to == from || to->identity) return EINVAL;
+    if (from->thread_cookie !=
+        &wl_evaluation_control_source_thread_cookie) return EBUSY;
+    wl_evaluation_control_source_bank_t *bank = from->bank;
+    int rc = wl_evaluation_control_source_bank_lock(bank);
+    if (rc) return rc;
+    wl_evaluation_control_source_lane_state_t *lane =
+        &bank->lanes[WL_EVALUATION_CONTROL_SOURCE_OPERATION];
+    if (bank->closing || lane->context != from || lane->retained_state !=
+        WL_EVALUATION_CONTROL_SOURCE_QUIESCENT || lane->callback_active ||
+        lane->observation !=
+        WL_EVALUATION_CONTROL_SOURCE_OBSERVATION_GENERIC) rc = EINVAL;
+    else {
+        rc = wl_evaluation_control_source_observation_zero_locked(lane);
+        if (rc) wl_evaluation_control_source_observation_settle_locked(lane,
+                from);
+        else {
+            to->bank = bank;
+            to->lane = WL_EVALUATION_CONTROL_SOURCE_OPERATION;
+            to->thread_cookie = from->thread_cookie;
+            to->identity = to;
+            lane->context = to;
+            if (from == bank->parked_slot) bank->parked_id = 0;
+            else if (to == bank->parked_slot) bank->parked_id = lane->id;
+            from->identity = NULL;
+        }
+    }
+    wl_evaluation_control_source_bank_unlock(bank);
+    return rc;
+}
+
+/* Caller exclusively owns the admitted slot. Only the authenticated generic
+ * move can publish its saved generation. BANK's OPERATION control was created
+ * before the session escaped and cannot be replaced or destroyed with this
+ * context parked. A copy, another bank and another thread cannot sample it. */
+int
+wl_evaluation_control_source_observation_tick_parked(
+    wl_evaluation_control_source_bank_t *bank,
+    wl_evaluation_control_source_context_t *slot)
+{
+    if (!bank || !slot || slot != bank->parked_slot || slot->identity != slot ||
+        slot->bank != bank ||
+        slot->lane != WL_EVALUATION_CONTROL_SOURCE_OPERATION)
+        return EINVAL;
+    if (slot->thread_cookie !=
+        &wl_evaluation_control_source_thread_cookie) return EBUSY;
+    wl_evaluation_control_source_lane_state_t *lane =
+        &bank->lanes[WL_EVALUATION_CONTROL_SOURCE_OPERATION];
+    if (!bank->parked_id ||
+        wl_evaluation_control_active_attempt_id(lane->control) !=
+        bank->parked_id)
+        return EINVAL;
+#ifdef WL_SESSION_TEST_HOOKS
+    wl_evaluation_control_source_observation_test_cancel(lane, 4);
+#endif
+    if (!WL_EVALUATION_CONTROL_SAMPLE_CANCEL(lane->control)) return 0;
+    /* The successful hot operation is a real private zero. A stop must be
+     * latched and physically settled under the authoritative generic lock. */
+    return wl_evaluation_control_source_observation_tick(slot);
 }
 
 int

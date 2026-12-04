@@ -228,7 +228,7 @@ These exist so struct fields can be declared portably; the audit in
 
 Every `atomic_*` call site in `wirelog/` production sources. Counted
 mechanically by `scripts/ci/check-threading-doc.sh`; row count must
-match the script's count (currently **622**).
+match the script's count (currently **623**).
 
 Format: `file:function[#N]` | field | operation | order | justification.
 
@@ -667,7 +667,7 @@ concurrent alias removals cannot underflow the count.
 | `session.c:session_pool_rel_promote#3` | `src->storage_alias_borrows` | `atomic_store_explicit` | relaxed | Leave the closed pool tombstone with no child aliases |
 
 112 + 21 + 37 = **170 atomic call sites** in the summarized groups; the full
-symbol-anchored inventory below covers 622 sites.
+symbol-anchored inventory below covers 623 sites.
 
 The `#N` suffix counts all atomic sites in a symbol, regardless of operation;
 the first site remains unsuffixed. `scripts/ci/check-threading-doc.sh` uses
@@ -1812,7 +1812,7 @@ DONE. If a stop leaves the receipt holding a claim, its caller preserves that
 receipt and resumes with a fresh live maintenance attempt; it cannot abandon or
 reinitialize the receipt/token while the claim remains held.
 
-The complete current atomic-source inventory contains 622 call sites.
+The complete current atomic-source inventory contains 623 call sites.
 
 ### Caller-attempt-bound single mutation admission
 
@@ -2902,6 +2902,7 @@ performs those atomic operations.
 | `evaluation_control.c:wl_evaluation_control_lexical_finance_finish_owned#2` | `control->active_attempt_id` | `atomic_exchange_explicit` | release | Publish the actual completed financial generation after its final checkpoint and report; retain both references and attachment for a genuine rebegin or later disposal |
 | `evaluation_control.c:wl_evaluation_control_lexical_finance_seal` | `control->references` | `atomic_load_explicit` | relaxed | Read the reference count under the controller mutex before dropping the issuer's attachment and creation references. Any additional reference survives. |
 | `evaluation_control.c:wl_evaluation_control_lexical_finance_seal#2` | `control->active_attempt_id` | `atomic_exchange_explicit` | release | Publish the completed report and the inactive generation before detaching the private financier. |
+| `evaluation_control.c:wl_evaluation_control_lexical_finance_seal#3` | `control->cancelled` | `atomic_load_explicit` | relaxed | Sample the sticky request before choosing whether the exclusive issuer can reuse the same allocation. The completed report records the stop already observed by its paid attempt. |
 | `evaluation_control.c:wl_evaluation_control_lexical_finance_retire_status` | `control->references` | `atomic_fetch_add_explicit` | relaxed | Under the controller mutex require the actual exclusive unexposed creation and attachment pair before final financial completion and both physical releases |
 | `evaluation_control.c:wl_evaluation_control_lexical_finance_retire_status#2` | `control->active_attempt_id` | `atomic_exchange_explicit` | release | Publish the saved generation's real completed report and inactive identity before clearing its owner and dropping the private pair; copied report survives physical free |
 | `evaluation_control.c:wl_evaluation_control_lexical_finance_prove_locked` | `control->references` | `atomic_fetch_add_explicit` | relaxed | Under the actual controller mutex verify exclusive two-reference ownership and saved active or completed generation; neutral reads grant no Native authority |

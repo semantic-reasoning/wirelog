@@ -137,6 +137,11 @@ int wl_evaluation_control_charge(wl_evaluation_control_t *control,
 int wl_evaluation_control_observe_attempt(wl_evaluation_control_t *control,
     uint64_t expected_attempt_id);
 /* Charge only if expected_attempt_id is still active; stale calls mutate nothing. */
+/* A genuine precommit host financial refusal can be claimed only by the
+ * attached operation owner for the same live generation. No charge, reset
+ * or report operation is permitted on a successor. */
+int wl_evaluation_control_host_failure(wl_evaluation_control_t *, const void *,
+    uint64_t, int);
 int wl_evaluation_control_charge_attempt(wl_evaluation_control_t *control,
     uint64_t expected_attempt_id, uint64_t work);
 /*
@@ -216,6 +221,14 @@ wl_evaluation_control_lexical_finance_retire_active_owned(
  * The completed report reflects the stop already latched at that cutoff.
  * The issuer owns the attachment and the creation reference. Other references
  * remain valid and observe the frozen report after the issuer drops its pair. */
+/* After the actual paid cutoff only an exclusive, unstopped reference pair
+ * may move to a stable owner. Otherwise the issuer releases both references.
+ * The saved report is final in either disposition. */
+wl_evaluation_control_lexical_finance_result_t
+wl_evaluation_control_lexical_finance_park_paid(wl_evaluation_control_t *,
+    const void *owner, size_t owner_bytes, uint64_t id, uint64_t limit,
+    uint64_t charged, const void *park_owner, bool *parked);
+
 wl_evaluation_control_lexical_finance_result_t
 wl_evaluation_control_lexical_finance_seal_paid(wl_evaluation_control_t *,
     const void *owner, size_t owner_bytes, uint64_t id, uint64_t limit,
@@ -256,6 +269,10 @@ wl_evaluation_control_lexical_finance_birth_try(uint64_t limit,
 wl_evaluation_control_lexical_finance_birth_result_t
 wl_evaluation_control_private_financier_birth_try(uint64_t limit,
     const void *owner);
+
+wl_evaluation_control_lexical_finance_birth_result_t
+wl_evaluation_control_native_birth_observed(uint64_t limit, const void *owner,
+    wl_evaluation_control_t *observer, uint64_t observer_id);
 
 /* Fresh unpublished positive Source only; initializes its actual first
  * generation before returning any pointer. Never resets an existing owner. */
@@ -574,6 +591,19 @@ typedef enum {
 int wl_evaluation_control_source_observation_unpaid(
     wl_evaluation_control_source_context_t *, bool finish,
     wl_evaluation_control_source_unpaid_cut_t);
+/* Move an authenticated generic observation between a public activation
+ * and its exclusively admitted continuation. Neither endpoint copies it. */
+/* The stable parked slot is supplied at BANK birth. Its admission
+ * serializes access to slot storage, including transfer, refusal and destroy. */
+int wl_evaluation_control_source_bank_create_parked(
+    wl_evaluation_control_source_bank_t **out,
+    wl_evaluation_control_source_context_t *slot);
+int wl_evaluation_control_source_observation_tick_parked(
+    wl_evaluation_control_source_bank_t *,
+    wl_evaluation_control_source_context_t *);
+int wl_evaluation_control_source_observation_move_generic(
+    wl_evaluation_control_source_context_t *,
+    wl_evaluation_control_source_context_t *);
 int wl_evaluation_control_source_observation_repark_unpaid(
     wl_evaluation_control_source_context_t *,
     wl_evaluation_control_source_context_t *parked);
