@@ -1,0 +1,138 @@
+# Ordinary JOIN parent and constructor
+
+The controlled single-worker public STEP and evaluating SNAPSHOT select an
+actual direct or captured JOIN head. A direct plan cursor pays Original 1
+once for each opcode examined. The cursor and discovered slot survive
+EAGAIN. A captured head must still belong to the current transaction and
+its audited plan. A configured specialized body has a separate issuer.
+
+## Who owns each observation
+
+| Point in the operation | STEP | Evaluating SNAPSHOT |
+| --- | --- | --- |
+| Opcode and selected-host checks | Current OPERATION generic observation, limit 768, charge 10 on a new OPEN | Current NORMAL 240 bound to the stack-owned snapshot payload |
+| Changing BANK to the constructor role | Independent admission NORMAL 240, attached to its permanent slot; actually starts a zero-only attempt | Same registered 240, same generation |
+| BANK BEGIN and bootstrap | The constructor pins its lane; its independent 240 remains live | Same |
+| Claim, storage, mutex, child BEGIN and publication | Real saved 240 is polled at each of the five edges of the empty-allocation constructor | Same |
+| Checked BANK FINISH and new child's first payment | Checked new private generation bridges actual close of the independent 240 | The bound 240 remains live |
+| After Native and before checked private FINISH | Actual private child funds the initial OPEN of the next generic parent; registered parent covers physical retirement | The bound 240 covers return |
+| Across the next public call or driver loop | The same paid generation moves to the admission slot, then back to the next scope | The live lexical record remains bound until its own footer |
+
+Only BANK-to-independent-NORMAL nesting occurs. Allocation and Native callbacks
+run outside BANK. No holder of the independent NORMAL mutex calls BANK or
+acquires Original. The admission excludes another simultaneous STEP or
+SNAPSHOT. No ordinary reader, Native grant or public API receives the STEP
+slot pointer. A peer may retain the previously stopped SNAPSHOT account.
+Its exact saved-generation report is finalized before detach and release.
+
+## Work between successful Source samples
+
+The scalar convention counts arguments, field/address access, branches,
+returns and synchronization fronts. Native and OS interiors are opaque.
+A Source sample is a real cancellation RMW on an active matching financial
+generation. An Original debit or inspection of an active id is not that
+sample. The quantum is 256. The four columns are pthread/C11, Windows
+mutex/C11, Windows mutex/MSVC, and C11 mutex/MSVC.
+
+| Bounded successful segment | pthread/C11 | Win/C11 | Win/MSVC | C11/MSVC |
+| --- | ---: | ---: | ---: | ---: |
+| Direct classifier fast sample, full Original debit, next fast sample | 213 | 203 | 221 | 233 |
+| Outgoing parked sample, public return and next entry sample | 245 | 235 | 241 | 251 |
+| Inbound generic move to first local sample | 240 | 230 | 240 | 250 |
+| Rechecked snapshot binding, producer/selector branch and next bound poll | 245 | 235 | 244 | 254 |
+| Normal sample, actual constructor selection/role or policy and next saved Normal sample | 241 | 231 | 240 | 250 |
+| Checked independent generation through real lane context/eligibility or rearm to next sample | 237 | 227 | 236 | 246 |
+| Saved Normal through claim, allocation/init, or fresh child BEGIN to next Normal sample | 240 | 230 | 239 | 249 |
+| BANK FINISH through callback result and session receipt to live Normal sample | 245 | 235 | 244 | 254 |
+| Saved private through the other subject's FINISH and zero-result receipt to next saved private | 240 | 230 | 239 | 249 |
+
+For the ordinary driver, the direct full saved-status success suffix fits
+52/47/50/55. Entry to the next direct saved-status RMW fits 78/73/79/84.
+When binding also checks the lexical session and current record, use
+118/113/119/124 and a shorter intervening selector allowance of 72.
+The driver samples its existing returned parent around the MAIN and prepared
+selectors, before authenticating the next ordinary head, and again before
+the full owner/identity validation of the snapshot binding. A newly selected
+head opens its own eligible parent. The public-return and Original-debit
+rows use the expanded component counts in
+[K3_SOURCE_RETURN.md](K3_SOURCE_RETURN.md) and
+[K3_FIRST_SOURCE.md](K3_FIRST_SOURCE.md). An ordinary inbound move samples
+the actual generic before updating the role flags and before its customary
+pre-unlock sample.
+
+The remaining direct-sample ceilings allow 107 intervening scalar units for
+lane rearm, or 111 for constructor eligibility. The constructor checks for
+a parked control before selecting shared recovery. Those groups include
+policy/range validation, BANK lock and lane tuple creation; or actual
+control lock, quiescent class and owner/ref2 predicates, reset stores and
+unlock. The saved Normal is also sampled *inside* rearm before the
+control mutex. The allocation groups allow 110 for the one-shot claim,
+allocation and mutex setup, fresh fields and BEGIN fronts. They are
+separated in the actual constructor and never form a single interval.
+The checked BANK footer is a separate real BANK RMW; its result, checked
+report, lane revocation, mutex release and direct receipt allow 115 before
+the next saved Normal front. The Session samples the new private both before
+and after physically finishing the zero-only STEP reserve. No private actor
+or public payload transfer can perform a scan over plan, input rows, or
+pending cleanup in those intervals.
+
+## Outstanding combined work at BOOT
+
+Use the recurrence `next = max(0, previous - performed) + accepted`. Lower
+bounds count only work actually performed outside all independently promised
+Original or Native bodies. From a bounded incoming residual of 256, a fresh
+248 requires at least 248 before its accepted store. The generic OPEN's
+separate 10 is covered by its own quiescent class, identity, owner,
+capacity and exclusive reference checks before its store.
+
+| Disjoint work completed before successful BOOT, shortest public path | Lower |
+| --- | ---: |
+| Common session, mode, actual actor/record, saved-attempt and selected parent eligibility and binding | 45 |
+| Two authenticated fast samples, including actual control, generation and cancellation reads, plus lexical drop | 27 |
+| Actual separate Normal custody, or reading the still-live registered SNAPSHOT record; exact issuer and helper dispatch | 28 |
+| Four direct saved-generation Normal samples outside rearm, counting only control/id/saved-owner or active, stop, accounting and cancellation operations | 40 |
+| BANK role/policy validation, real lock, lane state, context, saved observer binding and rearm predicate | 58 |
+| Private lane ref2/quiescence check, reset, real BEGIN, current status and transition into BOOT | 50 |
+| **Total** | **248** |
+
+The source code on both routes supplies the four samples separately from
+the two classifier fast samples. The shorter SNAPSHOT route has the direct
+post-selection checkpoint, the pre- and post-end direct samples and the
+actual financial constructor entry. STEP additionally starts and settles an
+independent Normal. The optional public transfer has another independent
+lower of 261 from two actual moves and the admission/exit work. This is an
+alternative proof for that transfer, never added to the total above.
+
+The accepted BANK vector remains 248, 88, 104. Its common positive kernels
+and transition to private 105 retain the disjoint performed lower
+95, 104, 120. With pre-BOOT residual at most 8, the promises after each
+store are at most 256, 249, 249 and 234. The additional saved Normal
+observations issue zero positive work. Subsequent private and Native
+transitions use the actual request/frame and return financial vector.
+See [the lexical BANK recurrence](../2299/STRING_SOURCE_CARRY.md),
+[K3_FRAME_ACCOUNTING.md](K3_FRAME_ACCOUNTING.md) and
+[K3_NATIVE_ACCOUNTING.md](K3_NATIVE_ACCOUNTING.md).
+
+## Refusal and ownership
+
+A failed identity claim leaves all Native inputs and receipts in their
+previous state. A permanent denial or a genuinely stopped selected financial
+parent goes through authenticated empty/frame/receipt recovery. There is no
+accepted 105 for a child that never existed. A stopped STEP bridge finishes
+with its own zero-consumed report and resets the cancellation bit only on
+that private, exclusive reserve. A stopped SNAPSHOT primary is authenticated
+by exact binding, control and generation. The separately preattached 240
+takes custody before settling the failed record, and stays registered until
+the public footer. The retired source's report and any independent reference
+remain valid. The replacement is private to that same admitted call;
+no application or Native callback can separately address it. Allocation and
+process-wide identity issuance are unnecessary for either recovery.
+
+The normal acceptance and permanent-denial fixtures use real current
+identities for cold direct, warm plain, observed and evaluating SNAPSHOT
+calls. The parent-stop fixture cuts the first constructor, live STATUS and
+receipt ACK, and checks unpublished rows, retained changes, finance receipts,
+closed writers and checked destruction. Its `birth-work` histories first
+latch an actual WORK_LIMIT on Original before cancelling the independent
+constructor source. A whole-operation acceptance requires the actual first
+Original outcome, cleanup and writer recovery on those histories as well.

@@ -236,11 +236,15 @@ typedef struct {
     wl_evaluation_control_t *original;
     uint64_t attempt_id;
     unsigned completed;
-    bool step;
+    bool step, ordinary;
 } wl_session_source_classifier_t;
 
 int wl_session_source_classifier_begin(wl_session_t *, uint64_t,
     wl_session_source_classifier_t *);
+void wl_session_source_join_parent_progress(const wl_session_t *);
+int wl_session_source_join_parent_sample(wl_session_source_classifier_t *,
+    bool last);
+void wl_session_source_join_parent_return(wl_session_source_classifier_t *);
 int wl_session_source_classifier_charge(wl_evaluation_control_t *, uint64_t,
     uint64_t);
 int wl_session_source_classifier_end(wl_session_source_classifier_t *, bool);
@@ -272,6 +276,9 @@ typedef struct {
     bool observed_host, ordinary_join, ordinary_stop, ordinary_finish_busy;
     bool ordinary_native_refused;
 } wl_session_source_finance_t;
+int wl_session_source_join_parent_begin(wl_session_t *, uint64_t,
+    wl_session_source_classifier_t *, const wl_session_source_finance_t *);
+
 int wl_session_source_k3_recovery_store(wl_session_t *,
     wl_session_source_finance_t *, int);
 
@@ -297,6 +304,11 @@ typedef struct wl_session_source_snapshot_observation {
 } wl_session_source_snapshot_observation_t;
 int wl_session_source_snapshot_observation_bind(wl_session_t *,
     wl_session_source_snapshot_observation_t *, wl_session_source_finance_t *);
+int wl_session_source_join_snapshot_replace(wl_session_t *,
+    wl_session_source_snapshot_observation_t *, wl_session_source_finance_t *,
+    uint64_t original_id, int stopped);
+int wl_session_source_join_snapshot_finish(wl_session_t *,
+    wl_session_source_finance_t *);
 int wl_session_source_snapshot_observation_unbind(wl_session_t *,
     wl_session_source_snapshot_observation_t *);
 
@@ -465,6 +477,10 @@ int wl_session_exclusive_attempt_release(
  * are not promised to external consumers and may change without notice.
  */
 
+int wl_session_source_finance_start_observed(wl_session_t *,
+    wl_session_source_finance_t *,
+    const wl_evaluation_control_source_phase_policy_t *,
+    uint64_t limit, int *parent_refusal);
 int wl_session_source_finance_start(wl_session_t *,
     wl_session_source_finance_t *,
     const wl_evaluation_control_source_phase_policy_t *, uint64_t);

@@ -142,6 +142,8 @@ int wl_evaluation_control_observe_attempt(wl_evaluation_control_t *control,
  * or report operation is permitted on a successor. */
 int wl_evaluation_control_host_failure(wl_evaluation_control_t *, const void *,
     uint64_t, int);
+int wl_evaluation_control_host_failure_original(wl_evaluation_control_t *,
+    const void *, uint64_t, int, int *);
 int wl_evaluation_control_charge_attempt(wl_evaluation_control_t *control,
     uint64_t expected_attempt_id, uint64_t work);
 /*
@@ -278,6 +280,11 @@ wl_evaluation_control_private_financier_birth_try(uint64_t limit,
 
 wl_evaluation_control_lexical_finance_birth_result_t
 wl_evaluation_control_native_birth_observed(uint64_t limit, const void *owner,
+    wl_evaluation_control_t *observer, uint64_t observer_id);
+
+wl_evaluation_control_lexical_finance_birth_result_t
+wl_evaluation_control_lexical_finance_birth_observed(uint64_t limit,
+    const void *owner,
     wl_evaluation_control_t *observer, uint64_t observer_id);
 
 /* Fresh unpublished positive Source only; initializes its actual first
@@ -449,6 +456,10 @@ int wl_evaluation_control_source_operation_observe_owned(
  * first0/fixed10/post10zero all precede publication. Poll/end have no positive
  * charge; a financial stop settles and invalidates its exact owner. Generic
  * context/metadata operations cannot consume this distinct active family. */
+int wl_evaluation_control_source_observation_open_from(
+    wl_evaluation_control_source_bank_t *,
+    wl_evaluation_control_source_context_t *,
+    wl_evaluation_control_t *private_control, uint64_t private_id);
 int wl_evaluation_control_source_observation_open(
     wl_evaluation_control_source_bank_t *,
     wl_evaluation_control_source_context_t *);
@@ -985,6 +996,13 @@ typedef struct {
 
 wl_evaluation_control_source_early_result_t
     wl_evaluation_control_source_bank_run_status_constructor(
+    wl_evaluation_control_source_bank_t *, wl_evaluation_control_source_lane_t,
+    const wl_evaluation_control_source_phase_policy_t *,
+    wl_evaluation_control_source_action_fn, void *,
+    const wl_evaluation_control_source_status_attempt_t *);
+
+wl_evaluation_control_source_early_result_t
+    wl_evaluation_control_source_bank_run_financed_constructor(
     wl_evaluation_control_source_bank_t *, wl_evaluation_control_source_lane_t,
     const wl_evaluation_control_source_phase_policy_t *,
     wl_evaluation_control_source_action_fn, void *,
