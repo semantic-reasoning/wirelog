@@ -3874,6 +3874,10 @@ typedef struct wl_col_session_t {
      * plan, and relation identities are never reused, so an entry cannot go
      * stale; a collision only costs a lookup. */
     uint64_t seed_none_identity[16];
+    /* Slots 0 and 1 rotate between the actual K3 host and its pending
+     * receipt. Slot 2 pays the enclosing native-error metadata operation
+     * while both child slots are occupied. Its session slot retains ownership. */
+    wl_evaluation_control_t *k3_emergency_grants[3];
 } wl_col_session_t;
 
 /* Distinct unpublished destination, immutable non-owning source fields.
@@ -10055,6 +10059,10 @@ struct wl_columnar_eval_serial_framed_host_request {
     wl_columnar_eval_serial_framed_host_reply_t *reply;
 };
 
+int wl_columnar_eval_stack_body_receipt_state(wl_col_session_t *,
+    const wl_columnar_eval_cleanup_receipt_key_t *,
+    const wl_session_source_finance_t *,
+    wl_columnar_eval_cleanup_receipt_state_t *);
 int wl_columnar_eval_stack_cleanup_receipt_host_source(
     const wl_plan_relation_t *,
     wl_col_session_t *, bool,

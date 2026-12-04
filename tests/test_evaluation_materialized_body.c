@@ -51,6 +51,35 @@ static unsigned interrupt_kind;
 static uint64_t successor_id;
 static wl_evaluation_control_report_t frozen_report;
 static wl_session_t *controlled_session;
+extern void (*wl_columnar_session_test_plain_body_finance)(
+    const wl_col_session_t *,
+    const wl_session_source_finance_t *, uint64_t);
+extern void (*wl_columnar_session_test_body_financier_resumed)(
+    wl_col_session_t *,
+    const wl_session_source_finance_t *, unsigned, uint64_t);
+static unsigned inline_first_financed, inline_resumed_actions;
+
+static void inline_body_first_source(const wl_col_session_t *session,
+    const wl_session_source_finance_t *source, uint64_t generation)
+{
+    CHECK(&session->base == controlled_session && generation &&
+        source->active &&
+        source->control != controlled_session->evaluation_control &&
+        wl_evaluation_control_active_attempt_id(source->control) == source->id);
+    ++inline_first_financed;
+}
+static void inline_body_resumed_source(wl_col_session_t *session,
+    const wl_session_source_finance_t *source, unsigned action,
+    uint64_t generation)
+{
+    CHECK(&session->base == controlled_session && generation &&
+        source->active &&
+        wl_evaluation_control_active_attempt_id(source->control) ==
+        source->id &&
+        action < 8);
+    inline_resumed_actions |= 1u << action;
+}
+
 static bool producer_error_armed;
 static bool memory_mode, memory_armed, memory_denied;
 static bool allocation_mode, allocation_armed, allocation_failed, stop_armed;
@@ -691,7 +720,12 @@ main(int argc, char **argv)
         sticky_after = strstr(suffix, "after") != NULL;
     }
     bool clamped = !strcmp(argv[1], "batch-finance-exhaust-clamped");
-    bool no_reserve = !strcmp(argv[1], "batch-finance-exhaust-create");
+    unsigned remaining_ids = !strcmp(argv[1],
+            "batch-finance-exhaust-create") ? 5 :
+        !strcmp(argv[1], "batch-finance-exhaust-create-native-metadata") ? 4 :
+        !strcmp(argv[1], "batch-finance-exhaust-create-native-first") ? 2 :
+        !strcmp(argv[1], "batch-finance-exhaust-create-native-second") ? 3 : 0;
+    bool no_reserve = remaining_ids != 0;
     birth_fault = !strcmp(argv[1], "batch-finance-alloc") ? 1 :
         !strcmp(argv[1], "batch-finance-mutex") ? 2 :
         !strcmp(argv[1], "batch-finance-overflow") ? 3 :
@@ -806,9 +840,10 @@ main(int argc, char **argv)
     options.memory_governor = governor; options.evaluation_control = control;
     wl_session_t *sessions[2] = {NULL, NULL};
     if (no_reserve) {
-        /* Both ordinary BANK controllers can be constructed, but the
-         * independent K3 settlement subject cannot acquire a new identity. */
-        CHECK(!wl_evaluation_control_test_seed_next_identity(UINT64_MAX - 2));
+        /* Per-session identities are born in order: the two BANK lanes,
+         * the two Native emergency grants, then the financial reserve. */
+        CHECK(!wl_evaluation_control_test_seed_next_identity(UINT64_MAX -
+            remaining_ids));
         CHECK(wl_session_create_with_options(wl_backend_columnar(), plan, 1,
             &options, &sessions[0]) == EOVERFLOW && !sessions[0]);
         CHECK(!wl_evaluation_control_attach(control, &control));
@@ -829,6 +864,11 @@ main(int argc, char **argv)
         environment("WIRELOG_MAX_WORKERS", NULL);
     }
     controlled_session = sessions[0];
+    if (inline_position && !batch) {
+        wl_columnar_session_test_plain_body_finance = inline_body_first_source;
+        wl_columnar_session_test_body_financier_resumed =
+            inline_body_resumed_source;
+    }
     options.evaluation_control = NULL;
     CHECK(!wl_session_create_with_options(wl_backend_columnar(), plan, 1,
         &options, &sessions[1]));
@@ -1224,6 +1264,15 @@ main(int argc, char **argv)
                     inline_position ? removed : &removed[2], 1,
                     inline_position ? 4 : 2));
         }
+    }
+    if (inline_position && !batch) {
+        unsigned required = (1u << WL_COLUMNAR_EVAL_SERIAL_FRAMED_ADVANCE) |
+            (1u << WL_COLUMNAR_EVAL_SERIAL_FRAMED_STATUS) |
+            (1u << WL_COLUMNAR_EVAL_SERIAL_FRAMED_RECEIPT_ACK);
+        CHECK(inline_first_financed &&
+            (inline_resumed_actions & required) == required);
+        wl_columnar_session_test_plain_body_finance = NULL;
+        wl_columnar_session_test_body_financier_resumed = NULL;
     }
     CHECK(!memory_mode || memory_denied);
     CHECK(!allocation_mode || allocation_failed);

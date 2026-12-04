@@ -2205,6 +2205,85 @@ early_close_refusal_cases(void)
 }
 
 typedef struct {
+    wl_evaluation_control_source_bank_t *bank;
+    wl_evaluation_control_source_context_t *slot;
+    int result;
+} parked_peer_t;
+
+static void *
+parked_foreign(void *data)
+{
+    parked_peer_t *peer = data;
+    peer->result =
+        wl_evaluation_control_source_observation_tick_parked(peer->bank,
+            peer->slot);
+    return NULL;
+}
+
+static void
+parked_observation(wl_evaluation_control_source_bank_t *unrelated)
+{
+    for (unsigned cancel = 0; cancel < 2; ++cancel) {
+        wl_evaluation_control_source_bank_t *bank = NULL;
+        wl_evaluation_control_source_context_t original = {0}, slot = {0},
+            resumed = {0};
+        CHECK(!wl_evaluation_control_source_bank_create_parked(&bank, &slot));
+        CHECK(wl_evaluation_control_source_observation_tick_parked(bank,
+            &slot) == EINVAL);
+        CHECK(wl_evaluation_control_source_observation_open(bank,
+            &slot) == WL_EVALUATION_CONTROL_SOURCE_METADATA_OPEN);
+        CHECK(wl_evaluation_control_source_observation_tick_parked(bank,
+            &slot) == EINVAL);
+        CHECK(!wl_evaluation_control_source_observation_end(&slot));
+        CHECK(wl_evaluation_control_source_observation_open(bank,
+            &original) == WL_EVALUATION_CONTROL_SOURCE_METADATA_OPEN);
+        CHECK(!wl_evaluation_control_source_observation_move_generic(&original,
+            &slot));
+        CHECK(!original.identity && slot.identity == &slot);
+        wl_evaluation_control_source_context_t copy = slot;
+        copy.identity = &copy;
+        CHECK(wl_evaluation_control_source_observation_tick_parked(bank,
+            &copy) == EINVAL);
+        CHECK(wl_evaluation_control_source_observation_tick_parked(unrelated,
+            &slot) == EINVAL);
+        CHECK(wl_evaluation_control_source_bank_destroy(&bank) == EBUSY &&
+            bank);
+        parked_peer_t peer = {bank, &slot, 0};
+        wl_thread_t thread;
+        CHECK(!wl_thread_create(&thread, parked_foreign,
+            &peer) && !wl_thread_join(&thread));
+        CHECK(peer.result == EBUSY && slot.identity == &slot);
+        CHECK(!wl_evaluation_control_source_observation_tick_parked(bank,
+            &slot));
+        if (cancel) {
+            wl_evaluation_control_test_source_observation_cancel_at = 4;
+            CHECK(wl_evaluation_control_source_observation_tick_parked(bank,
+                &slot) == WL_EVALUATION_CONTROL_CANCELLED);
+            CHECK(!slot.identity &&
+                !wl_evaluation_control_test_source_observation_cancel_at);
+        } else {
+            CHECK(!wl_evaluation_control_source_observation_move_generic(&slot,
+                &resumed));
+            CHECK(wl_evaluation_control_source_observation_tick_parked(bank,
+                &slot) == EINVAL);
+            CHECK(!wl_evaluation_control_source_observation_tick(&resumed));
+            CHECK(!wl_evaluation_control_source_observation_end(&resumed));
+        }
+        CHECK(wl_evaluation_control_source_observation_tick_parked(bank,
+            &slot) == EINVAL);
+        wl_evaluation_control_report_t report;
+        CHECK(!wl_evaluation_control_test_source_early_report(bank,
+            WL_EVALUATION_CONTROL_SOURCE_OPERATION, &report));
+        CHECK(report.attempt_id == 1 && report.limit == 768 &&
+            report.consumed == 10 &&
+            report.result == (cancel ? WL_EVALUATION_CONTROL_CANCELLED : 0) &&
+            (int)report.stop_reason == report.result &&
+            !report.execution_status && !report.cleanup_status);
+        CHECK(!wl_evaluation_control_source_bank_destroy(&bank) && !bank);
+    }
+}
+
+typedef struct {
     wl_evaluation_control_source_context_t *context;
     int poll, end, tick, classifier;
     const void *observer;
@@ -3190,6 +3269,7 @@ main(int argc, char **argv)
     issued_bind_cases(bank, original, false);
     issued_bind_cases(bank, original, true);
     fixed_observation(bank, original);
+    parked_observation(bank);
     scoped_observation(bank, original);
     ready_proof_contexts(bank);
     original_entry_contexts(bank);
