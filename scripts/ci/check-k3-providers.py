@@ -1,0 +1,121 @@
+"""Run and verify the public K3 regressions on each actual mutex/atomic provider."""
+
+import argparse
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+
+
+SELECTORS = [
+    "root", "root-sticky", "root-sticky-cancel", "root-sticky-ended",
+    "root-sticky-successor", "root-recovery", "root-recovery-work", "root-recovery-loan",
+    "original-pin-step", "original-pin-snapshot",
+    "native-race-cancel-step", "native-race-cancel-snapshot",
+    "native-race-tail-step", "native-race-tail-snapshot",
+    "native-race-step", "native-race-snapshot", "native-initial-step", "native-initial-snapshot",
+    "native-initial-alloc-step", "native-initial-mutex-snapshot",
+    "live-alloc-step-advance", "live-mutex-snapshot-ack",
+] + [
+    f"live-{fault}-{route}-{action}"
+    for fault in ("ids", "stop", "ids-roll", "stop-roll")
+    for route in ("step", "snapshot")
+    for action in ("advance", "status", "ack")
+]
+TESTS = [f"evaluation_materialized_selectors_{mode}" for mode in SELECTORS] + [
+    "evaluation_join_inline_streamed_observed_kind2_strict0",
+    "evaluation_join_inline_streamed_snapshot_kind2_strict1",
+    "session_frontier_parent_plain",
+    "evaluation_source_fresh_birth_exhaustion",
+    "evaluation_materialized_body_observed_batch-finance-exhaust-create",
+    "evaluation_materialized_body_observed_batch-finance-exhaust-create-native-first",
+    "evaluation_materialized_body_observed_batch-finance-exhaust-create-native-second",
+]
+
+
+def provider(builddir):
+    info = builddir / "meson-info"
+
+    def read(kind):
+        return json.loads((info / f"intro-{kind}.json").read_text(encoding="utf-8"))
+
+    compiler = read("compilers")["host"]["c"]["id"]
+    system = read("machines")["host"]["system"]
+    library = next(target for target in read("targets") if target["name"] == "testlib_prod")
+    sources = {Path(source).name for group in library["target_sources"]
+               if group.get("language") == "c" for source in group["sources"]}
+    threads = sources & {"thread_c11.c", "thread_posix.c", "thread_msvc.c"}
+    if len(threads) != 1 or "evaluation_control.c" not in sources:
+        raise SystemExit(f"{builddir}: ambiguous test library providers {sorted(threads)}")
+    return system, compiler, threads.pop()
+
+
+def check(builddir, expected):
+    actual = provider(builddir)
+    if actual not in expected:
+        raise SystemExit(f"{builddir}: compiled {actual}, expected one of {sorted(expected)}")
+    results = {}
+    with (builddir / "meson-logs" / "testlog.json").open(encoding="utf-8") as log:
+        for line in log:
+            result = json.loads(line)
+            name = result["name"].rsplit(":", 1)[-1]
+            if name in TESTS:
+                if name in results:
+                    raise SystemExit(f"{builddir}: duplicate result for {name}")
+                results[name] = result["result"]
+    failures = {name: results.get(name, "MISSING") for name in TESTS if results.get(name) != "OK"}
+    if failures:
+        raise SystemExit(f"{builddir}: {failures}")
+    message = f"K3 {actual}: {len(results)} tests passed ({os.getenv('GITHUB_SHA', 'local')})"
+    print(message, flush=True)
+    if os.getenv("GITHUB_STEP_SUMMARY"):
+        with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+            print(f"- {message}", file=summary)
+    return actual
+
+
+def run_focused(builddir, expected, options, env):
+    subprocess.run(["meson", "setup", str(builddir), "-Dtests=true", "-Dexamples=false",
+                    "-DmbedTLS=disabled", "-Db_lto=false", *options], check=True, env=env)
+    if provider(builddir) != expected:
+        raise SystemExit(f"{builddir}: compiled {provider(builddir)}, expected {expected}")
+    subprocess.run(["meson", "test", "-C", str(builddir), "--print-errorlogs", *TESTS],
+                   check=True, env=env)
+    check(builddir, {expected})
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("system", choices=("linux", "windows"))
+    parser.add_argument("builddir", type=Path)
+    args = parser.parse_args()
+    if args.system == "linux":
+        check(args.builddir, {("linux", cc, threads) for cc in ("gcc", "clang")
+                              for threads in ("thread_c11.c", "thread_posix.c")})
+        return
+
+    c11 = ("windows", "msvc", "thread_c11.c")
+    win32 = ("windows", "msvc", "thread_msvc.c")
+    current = check(args.builddir, {c11, win32})
+    # Use the opposite mutex provider once. /std:c11 enables MSVC's C11
+    # headers when the unqualified default build selected Win32 instead.
+    if current == c11:
+        run_focused(Path("builddir-k3-cl-win32"), win32, ["-Dthreads=posix"], os.environ)
+    else:
+        env = dict(os.environ, CL="/std:c11")
+        run_focused(Path("builddir-k3-cl-c11"), c11, ["-Dthreads=native", "-Dc_std=c11"], env)
+
+    gcc = shutil.which("gcc")
+    if not gcc:
+        raise SystemExit("Missing native Windows MinGW GCC")
+    triple = subprocess.check_output([gcc, "-dumpmachine"], text=True).strip()
+    if not triple.startswith("x86_64-") or "mingw32" not in triple:
+        raise SystemExit(f"{gcc}: expected native x64 MinGW GCC, got {triple}")
+    env = dict(os.environ, CC="gcc", CXX="g++")
+    run_focused(Path("builddir-k3-gcc-win32"), ("windows", "gcc", "thread_msvc.c"),
+                ["-Dthreads=posix"], env)
+
+
+if __name__ == "__main__":
+    main()
