@@ -9073,14 +9073,19 @@ int wl_columnar_filter_op_attempt_step_owned(
 int wl_columnar_filter_batch_end_step_owned_funded(
     wl_columnar_eval_stack_cleanup_frame_t *, wl_columnar_filter_status_t *,
     const void *, wl_evaluation_control_t *, uint64_t);
-/* Exact owned ordinary JOIN cleanup only. Queries refuse all stream hosts;
- * actual END uses distinct supplied funding after the parent dispatch1. */
+#ifdef WL_SESSION_TEST_HOOKS
+extern void (*wl_columnar_filter_test_batch_end_funding)(
+    const wl_columnar_filter_context_t *, wl_evaluation_control_t *, uint64_t);
+#endif
+/* Authenticated nonstream reader END or private existence-probe retirement.
+ * The actual action uses a financier distinct from Original. */
 typedef enum {
     WL_COLUMNAR_FILTER_SOURCE_END_NONE,
     WL_COLUMNAR_FILTER_SOURCE_END_EMPTY_LEFT,
     WL_COLUMNAR_FILTER_SOURCE_END_EMPTY_RIGHT,
     WL_COLUMNAR_FILTER_SOURCE_END_SCALAR_LEFT,
-    WL_COLUMNAR_FILTER_SOURCE_END_SCALAR_RIGHT
+    WL_COLUMNAR_FILTER_SOURCE_END_SCALAR_RIGHT,
+    WL_COLUMNAR_FILTER_SOURCE_END_PROBE_BATCH,
 } wl_columnar_filter_source_end_kind_t;
 int wl_columnar_filter_source_end_pending_owned(
     wl_columnar_eval_stack_cleanup_frame_t *, const void *,

@@ -3970,7 +3970,12 @@ wl_columnar_filter_source_end_context(
     if (rc) return rc;
     *kind = WL_COLUMNAR_FILTER_SOURCE_END_NONE;
     bool right = ctx->stage == WL_COLUMNAR_FILTER_STAGE_JOIN_RIGHT_SOURCE;
-    if (!(right ? ctx->join_right_initialized
+    bool probe_batch = r->composed_mode && ctx->batch_initialized &&
+        ctx->stage == WL_COLUMNAR_FILTER_STAGE_JOIN_BATCH &&
+        ctx->join_operation &&
+        (ctx->join_operation->op == WL_PLAN_OP_SEMIJOIN ||
+        ctx->join_operation->op == WL_PLAN_OP_ANTIJOIN);
+    if (!probe_batch && !(right ? ctx->join_right_initialized
         : ctx->stage == WL_COLUMNAR_FILTER_STAGE_SOURCE &&
         ctx->source_initialized))
         return 0;
@@ -3987,6 +3992,13 @@ wl_columnar_filter_source_end_context(
         || !r->plan || !r->plan->ops || r->cursor >= r->end
         || r->cursor >= r->plan->op_count) return EINVAL;
     const wl_plan_op_t *op = &r->plan->ops[r->cursor];
+    if (probe_batch) {
+        if (!ctx->join_decision_pending || ctx->join_operation != op ||
+            !ctx->drain_initialized ||
+            ctx->batch_drain.identity != &ctx->batch_drain) return EINVAL;
+        *kind = WL_COLUMNAR_FILTER_SOURCE_END_PROBE_BATCH;
+        return 0;
+    }
     if (op->op != WL_PLAN_OP_FILTER && op->op != WL_PLAN_OP_MAP
         && op->op != WL_PLAN_OP_JOIN && op->op != WL_PLAN_OP_SEMIJOIN
         && op->op != WL_PLAN_OP_ANTIJOIN && op->op != WL_PLAN_OP_REDUCE
@@ -4063,6 +4075,9 @@ wl_columnar_filter_source_end_step_owned(
     if (kind == WL_COLUMNAR_FILTER_SOURCE_END_NONE) return EBUSY;
     rc = wl_evaluation_control_charge_attempt(funding, id, 0);
     if (rc) return rc;
+    if (kind == WL_COLUMNAR_FILTER_SOURCE_END_PROBE_BATCH)
+        return wl_columnar_filter_batch_end_step_owned_funded(frame, status,
+                   owner, funding, id);
     if (kind == WL_COLUMNAR_FILTER_SOURCE_END_EMPTY_LEFT
         || kind == WL_COLUMNAR_FILTER_SOURCE_END_EMPTY_RIGHT) {
         wl_columnar_relation_empty_source_t *source =
@@ -4224,6 +4239,11 @@ wl_columnar_filter_registered_cleanup_latch_owned(
 /* One nonstream private-batch retirement action. The caller supplies a fresh,
  * dedicated financier generation for this invocation, with no incoming SOURCE
  * promise. Funding buys work; canonical context and writer proofs own access. */
+#ifdef WL_SESSION_TEST_HOOKS
+void (*wl_columnar_filter_test_batch_end_funding)(
+    const wl_columnar_filter_context_t *, wl_evaluation_control_t *, uint64_t);
+#endif
+
 int
 wl_columnar_filter_batch_end_step_owned_funded(
     wl_columnar_eval_stack_cleanup_frame_t *frame,
@@ -4252,6 +4272,10 @@ wl_columnar_filter_batch_end_step_owned_funded(
     if (ctx->batch_initialized && (!ctx->drain_initialized
         || ctx->batch_drain.identity != &ctx->batch_drain)) return EINVAL;
     ctx->busy = true;
+#ifdef WL_SESSION_TEST_HOOKS
+    if (wl_columnar_filter_test_batch_end_funding)
+        wl_columnar_filter_test_batch_end_funding(ctx, funding, id);
+#endif
     bool done = !ctx->batch_initialized;
     if (!done)
         rc = wl_columnar_relation_private_batch_drain_step_funded(

@@ -427,19 +427,24 @@ String-expression, materialized, differential, recursive and parallel probe
 expansion is not established by this change.
 
 The selection vector retains original row numbers in input order. Hash heads
-and `next` contain compact selected ordinals; both hash construction and probe
-comparison validate and translate an ordinal before reading the original
-right relation. The hash allocation and all membership loops use selected
-count. The output tuple remains in scratch slot 1, separate from the selection
+and `next` contain compact selected ordinals. Hash construction visits
+ordinals below the selected count. Probe traversal starts with a bucket head
+and follows links assigned only by that construction, with a selected-count
+guard before every translation. The right filter populated each selection
+entry with an in-range physical ordinal under the same held source. Hash
+allocation and the membership loops use selected count. The output tuple
+remains in scratch slot 1, separate from the selection
 vector. Sources and their snapshots remain unchanged. The prior ANTI keep-all
 optimization still requires a physically empty right input; a filter-empty
 right may use the ordinary value-output path.
 
 ### Observation intervals and logical work
 
-Each selected-row translation adds one actual Original-control CELL128
-admission, followed by the existing saved-generation tail observation. Build
-uses checkpoint50 and probe uses51. These are Original WORK consumption:
+Each filtered build row and filtered candidate probe uses an actual
+Original-control SCALAR256 admission before the ordinal load. Build next
+enters the hash helper and observes the saved generation at checkpoint28
+after storing the link. Probe checks that generation at checkpoint17 before
+the key comparison. These are Original WORK consumption:
 `wl_columnar_join_attempt_charge` validates the saved generation and calls
 `wl_evaluation_control_charge_attempt`. They create no Source BANK, lexical
 lane, independent financier or assigned SOURCE promise. The neighboring
@@ -458,11 +463,6 @@ whole-route certification, or permission to widen an allocator boundary.
 | Preselection WORK check through selected helper's first real charge | 96 | Result/refusal, selected count/flag, empty choice, arguments/front and helper charge wrapper |
 | Last selection check through helper return and caller return check | 96 | Count/return or empty helper suffix, caller result and return-check arguments/arbitration |
 | Caller return check through projection/governor/key setup to tail24 | 128 | Optional projection refusal, governor selection, fixed key locals and tail wrappers |
-| Build row admission through mapping admission | 64 | Result/refusal, identity row initialization, filtered branch and charge arguments/wrapper |
-| Mapping admission through checked load and tail50/51 | 96 | Indexed map load, signed/range guards, conversion/store and tail arguments/wrappers |
-| tail50 through hashing's first real key charge | 96 | Return/refusal, hash local, actual helper arguments, fixed key setup and charge |
-| tail51 through tail17 and next comparison admission | 96 | Return/refusal, row store, multiplied progress expression, tail and keyed dispatch |
-| Mapping refusal/invalid result through status and numeric caller return | 224 | Fixed refusal front48 + existing status suffix64 + numeric caller73 + reserve39 |
 
 No additional lower-bound credit or incoming promise is claimed. Complete
 Source/carry and resource-bearing retirement qualification is still open;
@@ -501,15 +501,15 @@ supported and otherwise compiles through the current context-bearing scalar
 owner. Both JOIN and probe initializers explicitly clear both program slots;
 the common PROGRAM retirement frees the actual numeric/scalar owner before
 physical selection storage and its credit/reference tails. The scalar call
-uses the real session intern, extension snapshot, configured/active worker
-counts, parallel status and callback session key, with predicate rather than
-MAP extension-result permission. No raw expression fallback is introduced.
+uses the session intern. As in raw RHS filtering, its extension snapshot is
+null and worker, parallel and callback context is zero. The evaluator
+receives predicate context.
 The empty-right helper retains its existing mandatory-setup/no-evaluation
 contract; missing right still bypasses expression processing.
 
 The additional scalar compile is bracketed by actual saved-Original charges
 and return checks. Row evaluation enters the existing bounded scalar evaluator
-with the authenticated source row and complete context after the existing
+with the authenticated source row after the existing
 WORK admission. Semantic failure remains FILTER false; allocation, admission,
 stop and protocol errors retain their own channels. Original prices and these
 local observations do not close the containing Source/carry row.
