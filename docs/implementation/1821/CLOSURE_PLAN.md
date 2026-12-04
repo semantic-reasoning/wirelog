@@ -862,21 +862,41 @@ the twenty-fourth bundle, an aggregate after a later JOIN, the program refusals
 of the sixth bundle, open until the twenty-fourth bundle but for a head that is
 also an EDB, and more than one worker stayed open.
 
-A twenty-fourth bundle admits, under control, the programs that the sixth
-bundle refused because a controlled STEP could route them to the general
-observed transaction: a third, resident input in a rule over one cold input or
-two, and a second cold right input of a rule over a resident first input, which
-a registry bound of three relations refused; a second rule beside a cold one,
-which the bound refused too; and the two-EDB single-rule seed shape. After a
-seal the session refuses inserts and removals, so the successor STEP that the
-bound guarded does not follow a cold input, and the general route that the seed
-shape takes runs the composed child that an evaluating SNAPSHOT already runs
-over cold inputs. The drive's refusal of that route for a STEP is narrowed to
-the route that a delta callback selects. A head that is also an EDB stays
-refused at the seal, as a controlled STEP refuses that program with every input
-resident too. Each program is compared with the uncontrolled session and
-stopped at the checkpoints of its scans, its JOINs and, for the seed shape, the
-observed transaction, and denied, cancelled inside a spill read and faulted
-there; see "A third input, a larger registry and the seed shape under control
-(#2301)". A single scan for both sides with no prefix, an aggregate after a
-later JOIN, a head that is also an EDB and more than one worker stay open.
+A twenty-fourth bundle admits, under control, the programs that the sixth bundle
+refused because a controlled STEP could route them to the general observed
+transaction: a third, resident input in a rule over one cold input or two, and a
+second cold right input of a rule over a resident first input, which a registry
+bound of three relations refused; a second rule beside a cold one, which the
+bound refused too; and the two-EDB single-rule seed shape. After a seal the
+session refuses inserts and removals, so the successor STEP that the bound
+guarded does not follow a cold input, and the general route that the seed shape
+takes runs the composed child that an evaluating SNAPSHOT already runs over cold
+inputs. The drive's refusal of that route for a STEP is narrowed to the route
+that a delta callback selects. A head that is also an EDB stays refused at the
+seal, as a controlled STEP refuses that program with every input resident too.
+Each program is compared with the uncontrolled session and stopped at the
+checkpoints of its scans, its JOINs and, for the seed shape, the observed
+transaction, and denied, cancelled inside a spill read and faulted there; see "A
+third input, a larger registry and the seed shape under control (#2301)". A
+single scan for both sides with no prefix, closed by the twenty-fifth bundle as
+an optimisation, an aggregate after a later JOIN, a head that is also an EDB and
+more than one worker stayed open.
+
+A twenty-fifth bundle admits, under control, a cold input with an INLINE
+compound column read by a JOIN: as the rule's first input, as a cold right
+input, in a self-JOIN and as either of two cold inputs of one rule, where the
+seal and the controlled cold scan's decode refused it and the uncontrolled
+session admits it. The item had been listed open in the sections from the cold
+JOINs to the cold right inputs of a later JOIN and then left out of the later
+Open lists without being admitted. The scan's output and the cold right copy
+hold the source's physical lanes with no compound layout, which the JOIN's keys
+and the ops after it address; in the cases tried the parser admits no variable
+over a whole compound column. Each case is compared with the uncontrolled
+session and stopped at the checkpoints of its scans, its JOINs and its REDUCE,
+faulted in its spill reads, denied and swept in an evaluating SNAPSHOT; see "A
+cold input with an INLINE compound column read by a JOIN in controlled
+single-worker sessions (#2301)". The same section closes a single scan for both
+sides with no prefix as an optimisation that the issue's contract lets a bounded
+alternative replace: two scans, each under the stop contract. An aggregate after
+a later JOIN, which both sessions refuse, a head that is also an EDB, which a
+resident controlled STEP refuses too, and more than one worker stay open.
