@@ -10345,6 +10345,13 @@ int wl_columnar_filter_op_native_cleanup_latch_owned(
 int wl_columnar_merge_concat_native_cleanup_latch_owned(
     wl_columnar_eval_stack_cleanup_frame_t *, const void *,
     wl_evaluation_control_t *, uint64_t);
+int wl_columnar_eval_stack_host_geometry_observed(const wl_col_session_t *,
+    const wl_columnar_eval_serial_framed_host_request_t *,
+    const wl_session_source_finance_t *);
+int wl_columnar_eval_stack_framed_inspect_observed(
+    const wl_columnar_eval_stack_cleanup_frame_t *, const wl_col_session_t *,
+    wl_columnar_eval_serial_framed_view_t *,
+    const wl_session_source_finance_t *);
 bool wl_columnar_eval_stack_host_geometry(const wl_col_session_t *,
     const wl_columnar_eval_serial_framed_host_request_t *);
 

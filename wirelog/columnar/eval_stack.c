@@ -3594,6 +3594,8 @@ wl_columnar_eval_stack_cleanup_receipt_host_internal(
         request->reply->status.ready = request->reply->status.retained =
             request->reply->status.committed = false;
     }
+    source_rc = wl_session_source_finance_body_observe(source);
+    if (source_rc) return source_rc;
     if (!rp || !session) return EINVAL;
     if (!session->base.evaluation_control) return EINVAL;
     if (!request) return ENOTSUP;
@@ -3607,6 +3609,8 @@ wl_columnar_eval_stack_cleanup_receipt_host_internal(
         && request->action != WL_COLUMNAR_EVAL_SERIAL_FRAMED_RECEIPT_RETRY
         && request->action != WL_COLUMNAR_EVAL_SERIAL_FRAMED_RECEIPT_ACK))
         return EINVAL;
+    source_rc = wl_session_source_finance_body_observe(source);
+    if (source_rc) return source_rc;
     if (recursive) return ENOTSUP;
     if (session->cleanup_active) return EBUSY;
     const wl_columnar_eval_cleanup_receipt_key_t *key = &request->receipt_key;
@@ -4890,6 +4894,66 @@ wl_columnar_eval_stack_host_geometry(const wl_col_session_t *session,
            reply, sizeof(*reply)));
 }
 
+/* The complete allocation is checked first. This includes either embedded
+ * owner; external owners get their own full extent checks afterward. */
+static int
+wl_columnar_eval_stack_body_range(
+    const wl_columnar_eval_stack_cleanup_frame_t *frame,
+    const void *out, size_t bytes, const wl_session_source_finance_t *source)
+{
+    if (!wl_columnar_eval_stack_frame_copy_output(frame, out,
+        bytes)) return EINVAL;
+    int rc = wl_session_source_finance_body_observe(source);
+    if (rc) return rc;
+    if (frame->prepared_unary && !wl_columnar_eval_stack_copy_ranges_disjoint(
+            frame->prepared_unary, sizeof(*frame->prepared_unary), out, bytes))
+        return EINVAL;
+    if (frame->numeric_plan_owner &&
+        !wl_columnar_eval_stack_copy_ranges_disjoint(
+            frame->numeric_plan_owner,
+            sizeof(wl_columnar_eval_plan_numeric_attempt_t),
+            out, bytes)) return EINVAL;
+    return 0;
+}
+
+/* Validate each live protected range before reading the reply or writing its
+ * payload. The captured Source remains independently cancellable. */
+int
+wl_columnar_eval_stack_host_geometry_observed(const wl_col_session_t *session,
+    const wl_columnar_eval_serial_framed_host_request_t *request,
+    const wl_session_source_finance_t *source)
+{
+    if (!source || !source->preserved_body)
+        return wl_columnar_eval_stack_host_geometry(session,
+                   request) ? 0 : EINVAL;
+    int rc = wl_session_source_finance_body_observe(source);
+    if (rc) return rc;
+    if (!session || !session->cleanup_active)
+        return wl_columnar_eval_stack_host_geometry(session,
+                   request) ? 0 : EINVAL;
+    const wl_columnar_eval_stack_cleanup_frame_t *frame =
+        session->cleanup_active;
+    if (frame->identity != frame || frame->session != session ||
+        frame->stack.top > COL_STACK_MAX) return EINVAL;
+    rc = wl_session_source_finance_body_observe(source);
+    if (rc) return rc;
+    rc = wl_columnar_eval_stack_body_range(frame, request, sizeof(*request),
+            source);
+    if (rc) return rc;
+    rc = wl_session_source_finance_body_observe(source);
+    if (rc) return rc;
+    const wl_columnar_eval_serial_framed_host_reply_t *reply = request->reply;
+    if (!reply) return 0;
+    rc = wl_columnar_eval_stack_body_range(frame, reply, sizeof(*reply),
+            source);
+    if (rc) return rc;
+    rc = wl_session_source_finance_body_observe(source);
+    if (rc) return rc;
+    return wl_columnar_eval_stack_copy_ranges_disjoint(request,
+               sizeof(*request),
+               reply, sizeof(*reply)) ? 0 : EINVAL;
+}
+
 int
 wl_columnar_eval_stack_framed_authenticate(
     const wl_columnar_eval_stack_cleanup_frame_t *frame,
@@ -4933,19 +4997,30 @@ wl_columnar_eval_stack_framed_status_copy(
 }
 
 int
-wl_columnar_eval_stack_framed_inspect(
+wl_columnar_eval_stack_framed_inspect_observed(
     const wl_columnar_eval_stack_cleanup_frame_t *frame,
-    const wl_col_session_t *session, wl_columnar_eval_serial_framed_view_t *out)
+    const wl_col_session_t *session, wl_columnar_eval_serial_framed_view_t *out,
+    const wl_session_source_finance_t *source)
 {
     if (!frame || !session || !out) return EINVAL;
     if (session->cleanup_active != frame) return EBUSY;
     if (!wl_columnar_eval_stack_unary_frame_valid(frame)
         || frame->session != session) return EINVAL;
-    if (!wl_columnar_eval_stack_protocol_copy_output(frame, out,
+    int rc = wl_session_source_finance_body_observe(source);
+    if (rc) return rc;
+    if (source && source->preserved_body) {
+        rc = wl_columnar_eval_stack_body_range(frame, out, sizeof(*out),
+                source);
+        if (rc) return rc;
+    } else if (!wl_columnar_eval_stack_protocol_copy_output(frame, out,
         sizeof(*out))) return EINVAL;
+    rc = wl_session_source_finance_body_observe(source);
+    if (rc) return rc;
     const wl_columnar_eval_serial_framed_attempt_t *ctx = &frame->framed;
     /* Host inspection retains the old host's invalid-owner/native mapping. */
     if (!wl_columnar_eval_serial_framed_owner_valid(ctx, frame)) return EBUSY;
+    rc = wl_session_source_finance_body_observe(source);
+    if (rc) return rc;
     out->plan = ctx->plan; out->session = ctx->session;
     out->control = ctx->control;
     out->private_bindings = ctx->private_bindings;
@@ -4956,12 +5031,25 @@ wl_columnar_eval_stack_framed_inspect(
     out->controlled_materialized_batch_fallback =
         ctx->controlled_materialized_batch_fallback;
     out->abort_supported = ctx->abort_supported;
+    rc = wl_session_source_finance_body_observe(source);
+    if (rc) return rc;
     out->prepared_unary_present = frame->prepared_unary != NULL;
     out->prepared_initializer_pending =
         wl_columnar_eval_stack_auto_initializer_pending(frame);
     out->cleanup_receipt_key = ctx->cleanup_receipt_key;
+    rc = wl_session_source_finance_body_observe(source);
+    if (rc) return rc;
     wl_columnar_eval_stack_framed_status_copy(ctx, &out->status);
-    return 0;
+    return wl_session_source_finance_body_observe(source);
+}
+
+int
+wl_columnar_eval_stack_framed_inspect(
+    const wl_columnar_eval_stack_cleanup_frame_t *frame,
+    const wl_col_session_t *session, wl_columnar_eval_serial_framed_view_t *out)
+{
+    return wl_columnar_eval_stack_framed_inspect_observed(frame, session, out,
+               NULL);
 }
 
 static bool
