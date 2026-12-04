@@ -841,9 +841,10 @@ wl_evaluation_control_lexical_finance_seal(
     wl_evaluation_control_lexical_finance_result_t out = {.protocol = EINVAL};
     if (parked) *parked = false;
     uintptr_t c = (uintptr_t)control, o = (uintptr_t)owner;
-    if (!!park_owner != !!parked || park_owner == owner || !control || !owner ||
+    if ((parked && !park_owner) || park_owner == owner || !control || !owner ||
         !owner_bytes || !id ||
-        (predispatch ? charged != 0 : !partial_stop && charged == 0) ||
+        (predispatch ? charged != 0 : !partial_stop && charged == 0 &&
+        (!park_owner || parked)) ||
         charged > limit
         || sizeof(*control) > UINTPTR_MAX - c || owner_bytes > UINTPTR_MAX - o
         || (c < o + owner_bytes && o < c + sizeof(*control))) return out;
@@ -880,9 +881,11 @@ wl_evaluation_control_lexical_finance_seal(
         control->active = false;
         (void)atomic_exchange_explicit(&control->active_attempt_id, 0,
             memory_order_release);
-        bool keep = park_owner && refs == 2 && !out.result &&
+        /* A separately provisioned mandatory reserve always returns to its
+        * stable slot. Reissue checks the completed generation and refs. */
+        bool keep = park_owner && (!parked || (refs == 2 && !out.result &&
             id <= UINT64_MAX / 2 &&
-            !atomic_load_explicit(&control->cancelled, memory_order_relaxed);
+            !atomic_load_explicit(&control->cancelled, memory_order_relaxed)));
         control->owner = keep ? park_owner : NULL;
         if (parked) *parked = keep;
         out.closed = true;
@@ -890,7 +893,7 @@ wl_evaluation_control_lexical_finance_seal(
         out.protocol = 0;
     }
     if (wl_mutex_unlock(&control->mutex)) abort();
-    if (out.closed && (!parked || !*parked)) {
+    if (out.closed && (!park_owner || (parked && !*parked))) {
         wl_evaluation_control_release(control);
         wl_evaluation_control_release(control);
     }
@@ -925,9 +928,25 @@ wl_evaluation_control_lexical_finance_park_paid(
     const void *owner, size_t owner_bytes, uint64_t id, uint64_t limit,
     uint64_t charged, const void *park_owner, bool *parked)
 {
+    if (park_owner && !parked)
+        return (wl_evaluation_control_lexical_finance_result_t){.protocol =
+                                                                    EINVAL};
     return wl_evaluation_control_lexical_finance_seal(control, owner,
                owner_bytes,
                id, limit, charged, false, 0, park_owner, parked);
+}
+
+wl_evaluation_control_lexical_finance_result_t
+wl_evaluation_control_lexical_finance_return_reserve(
+    wl_evaluation_control_t *control, const void *owner, size_t bytes,
+    uint64_t id, uint64_t limit, uint64_t charged, int stop,
+    const void *reserve_owner)
+{
+    if (!reserve_owner || (stop && !wl_evaluation_control_is_stop(stop)))
+        return (wl_evaluation_control_lexical_finance_result_t){.protocol =
+                                                                    EINVAL};
+    return wl_evaluation_control_lexical_finance_seal(control, owner, bytes,
+               id, limit, charged, false, stop, reserve_owner, NULL);
 }
 
 wl_evaluation_control_lexical_finance_result_t
@@ -1790,6 +1809,9 @@ wl_evaluation_control_source_bank_run_metadata(
 }
 
 #ifdef WL_SESSION_TEST_HOOKS
+bool wl_evaluation_control_test_k3_reserve_cancel;
+wl_evaluation_control_t *wl_evaluation_control_test_k3_reserve_witness;
+uint64_t wl_evaluation_control_test_k3_reserve_witness_id;
 unsigned wl_evaluation_control_test_source_metadata_cancel_at;
 unsigned wl_evaluation_control_test_source_observation_cancel_at;
 unsigned wl_evaluation_control_test_original_entry_cancel_at;
@@ -6544,7 +6566,8 @@ static wl_evaluation_control_attempt_begin_result_t
 wl_evaluation_control_private_financier_rebegin_mode(
     wl_evaluation_control_t *control,
     const void *owner, uint64_t allocation_identity, uint64_t completed_id,
-    uint64_t positive_limit, bool observe)
+    uint64_t positive_limit, bool observe, wl_evaluation_control_t *body,
+    uint64_t body_id)
 {
     wl_evaluation_control_attempt_begin_result_t out = {EINVAL, 0};
     if (!control || !owner || !allocation_identity || !completed_id
@@ -6555,6 +6578,24 @@ wl_evaluation_control_private_financier_rebegin_mode(
     if (control->source_bank_class || control->identity != allocation_identity
         || control->owner != owner || control->attempt_id != completed_id
         || control->completed.attempt_id != completed_id) goto done;
+    if (body) {
+#ifdef WL_SESSION_TEST_HOOKS
+        if (wl_evaluation_control_test_k3_reserve_cancel) {
+            wl_evaluation_control_test_k3_reserve_cancel = false;
+            if (wl_evaluation_control_retain_try(body)) abort();
+            wl_evaluation_control_test_k3_reserve_witness = body;
+            wl_evaluation_control_test_k3_reserve_witness_id = body_id;
+            wl_evaluation_control_request_cancel(body);
+        }
+#endif
+        /* The synchronous lexical record owns this independent generation.
+         * Never take its mutex while holding the Native reserve. Resolve a
+         * sampled cancellation against its exact sticky status after unlock. */
+        if (wl_evaluation_control_active_attempt_id(body) != body_id) goto done;
+        if (WL_EVALUATION_CONTROL_SAMPLE_CANCEL(body)) {
+            out.protocol = WL_EVALUATION_CONTROL_CANCELLED; goto done;
+        }
+    }
     if (control->active || atomic_load_explicit(&control->active_attempt_id,
         memory_order_acquire) || atomic_load_explicit(&control->references,
         memory_order_acquire) != UINT64_C(2)) {
@@ -6601,7 +6642,26 @@ wl_evaluation_control_private_financier_rebegin(
     uint64_t positive_limit)
 {
     return wl_evaluation_control_private_financier_rebegin_mode(control, owner,
-               allocation_identity, completed_id, positive_limit, false);
+               allocation_identity, completed_id, positive_limit, false, NULL,
+               0);
+}
+
+wl_evaluation_control_attempt_begin_result_t
+wl_evaluation_control_native_reserve_rebegin(wl_evaluation_control_t *control,
+    const void *owner, uint64_t allocation_identity, uint64_t completed_id,
+    uint64_t positive_limit, wl_evaluation_control_t *body, uint64_t body_id)
+{
+    if (!body || !body_id || body == control)
+        return (wl_evaluation_control_attempt_begin_result_t){EINVAL, 0};
+    int rc = wl_evaluation_control_observe_attempt(body, body_id);
+    if (rc) return (wl_evaluation_control_attempt_begin_result_t){rc, 0};
+    wl_evaluation_control_attempt_begin_result_t result =
+        wl_evaluation_control_private_financier_rebegin_mode(control, owner,
+            allocation_identity, completed_id, positive_limit, false, body,
+            body_id);
+    if (result.protocol == WL_EVALUATION_CONTROL_CANCELLED)
+        result.protocol = wl_evaluation_control_observe_attempt(body, body_id);
+    return result;
 }
 
 wl_evaluation_control_attempt_begin_result_t
@@ -6611,7 +6671,8 @@ wl_evaluation_control_private_financier_rebegin_observed(
     uint64_t positive_limit)
 {
     return wl_evaluation_control_private_financier_rebegin_mode(control, owner,
-               allocation_identity, completed_id, positive_limit, true);
+               allocation_identity, completed_id, positive_limit, true, NULL,
+               0);
 }
 
 wl_evaluation_control_attempt_begin_result_t
@@ -6627,7 +6688,8 @@ wl_evaluation_control_private_financier_rebegin_from_unpaid(
     if (*source_status)
         return (wl_evaluation_control_attempt_begin_result_t){0};
     return wl_evaluation_control_private_financier_rebegin_mode(control, owner,
-               allocation_identity, completed_id, positive_limit, true);
+               allocation_identity, completed_id, positive_limit, true, NULL,
+               0);
 }
 
 int

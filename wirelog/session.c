@@ -116,7 +116,7 @@ struct wl_session_admission {
     uint64_t parked_completed_ticket, parked_completed_identity;
     uint64_t parked_completed_attempt;
     wl_evaluation_control_source_context_t body_context;
-    wl_session_source_body_parked_t body_parked;
+    wl_session_source_body_parked_t body_parked, k3_recovery_body;
     wl_session_source_ticket_t source_ticket;
     wl_backend_controlled_completion_t completed_owner;
     uint64_t next_completed_owner_ticket;
@@ -1990,6 +1990,13 @@ wl_session_source_body_parked(const wl_session_t *session)
            &session->operation_admission->body_parked : NULL;
 }
 
+wl_session_source_body_parked_t *
+wl_session_source_k3_recovery_body(const wl_session_t *session)
+{
+    return session && session->operation_admission ?
+           &session->operation_admission->k3_recovery_body : NULL;
+}
+
 #ifdef WL_SESSION_TEST_HOOKS
 void (*wl_session_test_body_return_observed)(const wl_session_t *, bool,
     unsigned);
@@ -2441,6 +2448,64 @@ wl_session_source_finance_dispose(wl_session_source_finance_t *record)
     return rc;
 }
 
+#ifdef WL_SESSION_TEST_HOOKS
+void (*wl_session_test_k3_recovery_seal)(bool);
+#endif
+
+/* Restore the mandatory private body's original stable ownership. A failed
+ * ordinary body's independently retained report remains on that allocation.
+ * The next admission verifies exclusive references before reusing this one. */
+int
+wl_session_source_k3_recovery_store(wl_session_t *session,
+    wl_session_source_finance_t *record, int refusal)
+{
+    wl_session_source_body_parked_t *spare =
+        wl_session_source_k3_recovery_body(session);
+    if (!spare || spare->control || !record->recovery_body ||
+        !record->control || !record->attached) return EINVAL;
+    wl_evaluation_control_t *control = record->control;
+    wl_evaluation_control_report_t report;
+#ifdef WL_SESSION_TEST_HOOKS
+    if (!refusal && wl_session_test_k3_recovery_seal)
+        wl_session_test_k3_recovery_seal(false);
+#endif
+    if (record->active) {
+        wl_evaluation_control_lexical_finance_result_t sealed =
+            wl_evaluation_control_lexical_finance_return_reserve(control,
+                record,
+                sizeof(*record), record->id, record->limit, record->charged,
+                refusal == EBUSY ? 0 : refusal, (const void *)&spare->control);
+        if (sealed.protocol || !sealed.closed ||
+            !sealed.report_valid) return EINVAL;
+        report = sealed.report;
+    } else {
+        /* FINISH already froze the checked generation before a later refusal. */
+        if (wl_evaluation_control_report(control, &report) ||
+            report.limit != record->limit ||
+            report.consumed != record->charged ||
+            report.execution_status || report.cleanup_status) return EINVAL;
+        int rc = wl_evaluation_control_transfer(control, record,
+                (const void *)&spare->control);
+        if (rc) return rc;
+    }
+    /* A retained reference may latch a real stop after the last positive
+    * charge. The private report owns it; the dispatched Native result
+    * already belongs to its caller. A prior refusal must still match. */
+    if (refusal != EBUSY && report.result != refusal &&
+        (refusal || report.result != (int)report.stop_reason ||
+        (report.stop_reason != WL_EVALUATION_CONTROL_CANCELLED &&
+        report.stop_reason != WL_EVALUATION_CONTROL_WORK_LIMIT))) abort();
+    spare->control = control;
+    spare->identity = wl_evaluation_control_identity(control);
+    spare->id = report.attempt_id;
+    *record = (wl_session_source_finance_t){0};
+#ifdef WL_SESSION_TEST_HOOKS
+    if (!refusal && wl_session_test_k3_recovery_seal)
+        wl_session_test_k3_recovery_seal(true);
+#endif
+    return 0;
+}
+
 /* Neither this lexical proof nor its preallocated subject is exposed to
  * Native. The actual caller must release its registered identity on return. */
 static WL_SESSION_THREAD_LOCAL struct {
@@ -2473,7 +2538,9 @@ wl_session_source_k3_return_paid(wl_session_t *session,
     uint64_t id = wl_evaluation_control_active_attempt_id(reserve);
     int paid = wl_evaluation_control_charge_attempt(reserve, id, work);
     if (!paid && record) {
-        if (!record->active) {
+        if (record->recovery_body) {
+            rc = wl_session_source_k3_recovery_store(session, record, refusal);
+        } else if (!record->active) {
             /* FINISH already froze the exact stopped private generation. */
             rc = wl_session_source_finance_dispose(record);
         } else {
@@ -3413,7 +3480,11 @@ wl_session_release_k3_failure_source(void *payload)
 static int
 wl_session_admission_retire_sources(wl_session_admission_t *admission)
 {
-    if (admission->k3_failure_source) {
+    wl_evaluation_control_t **slots[] = {
+        &admission->k3_recovery_body.control, &admission->k3_failure_source,
+    };
+    for (unsigned i = 0; i < 2; ++i) {
+        if (!*slots[i]) continue;
         static const wl_evaluation_control_source_phase_policy_t policy = {
             208, 224, 160
         };
@@ -3421,8 +3492,7 @@ wl_session_admission_retire_sources(wl_session_admission_t *admission)
             wl_evaluation_control_source_bank_run_lexical(
             admission->source_bank,
             WL_EVALUATION_CONTROL_SOURCE_CLOSE, &policy,
-            wl_session_release_k3_failure_source,
-            &admission->k3_failure_source);
+            wl_session_release_k3_failure_source, (void *)slots[i]);
         if (result.financial_result) return result.financial_result;
         if (!result.action_called) return EINVAL;
         if (result.action_result) return result.action_result;
@@ -3436,6 +3506,7 @@ wl_session_admission_free(wl_session_admission_t *admission)
 {
     if (!admission) return;
     if (admission->source_bank || admission->k3_failure_source ||
+        admission->k3_recovery_body.control ||
         admission->source_ticket.kind) wl_session_gate_fatal();
     wl_cond_destroy(&admission->idle);
     wl_mutex_destroy(&admission->mutex);
@@ -5914,13 +5985,18 @@ wl_session_create_with_snapshot_options(const wl_compute_backend_t *backend,
         (*out)->backend = backend;
         if (control && backend->session_k3_failure_metadata &&
             (*out)->source_k3_failure_candidate) {
-            wl_evaluation_control_t *reserve = NULL;
-            rc = wl_evaluation_control_create(256, &reserve);
-            if (!rc) {
+            wl_evaluation_control_t **slots[] = {
+                &admission->k3_failure_source,
+                &admission->k3_recovery_body.control,
+            };
+            for (unsigned i = 0; i < 2 && !rc; ++i) {
+                wl_evaluation_control_t *reserve = NULL;
+                rc = wl_evaluation_control_create(i ? 672 : 256, &reserve);
+                if (rc) break;
                 rc = wl_evaluation_control_attach(reserve,
-                        &admission->k3_failure_source);
+                        (const void *)slots[i]);
                 if (rc) wl_evaluation_control_release(reserve);
-                else admission->k3_failure_source = reserve;
+                else *slots[i] = reserve;
             }
             if (rc) {
                 /* The fresh backend has no public operations or Core ownership. */
