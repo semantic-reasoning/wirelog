@@ -949,9 +949,40 @@ static void unary_prefix_observation(void){
     }
 }
 
+extern void (*wl_columnar_session_test_ordinary_finance_entry)(
+    const wl_col_session_t *, unsigned, bool, bool);
+extern void (*wl_columnar_session_test_request_cut)(
+    const wl_session_source_finance_t *, bool);
+static unsigned scalar_cleanup_kind, scalar_cleanups, scalar_acks;
+
+static void classify_scalar_cleanup(const wl_col_session_t *session,
+    unsigned action,
+    bool child, bool native)
+{
+    (void)session;
+    scalar_cleanup_kind = native && !child ? action : UINT32_MAX;
+}
+
+static void witness_scalar_cleanup(const wl_session_source_finance_t *source,
+    bool resumed)
+{
+    if (resumed || source->limit != 2048 ||
+        (scalar_cleanup_kind != WL_COLUMNAR_EVAL_SERIAL_FRAMED_NATIVE_CLEANUP &&
+        scalar_cleanup_kind !=
+        WL_COLUMNAR_EVAL_SERIAL_FRAMED_RECEIPT_ACK)) return;
+    CHECK(source->active && source->ordinary_join && source->observed_host &&
+        wl_evaluation_control_active_attempt_id(source->control) == source->id);
+    if (scalar_cleanup_kind ==
+        WL_COLUMNAR_EVAL_SERIAL_FRAMED_NATIVE_CLEANUP) ++scalar_cleanups;
+    else ++scalar_acks;
+}
 int main(void){
+    wl_columnar_session_test_ordinary_finance_entry = classify_scalar_cleanup;
+    wl_columnar_session_test_request_cut = witness_scalar_cleanup;
     classifier_oracles(); mid_work(); boundaries(); birth_refusals();
     fresh_observation(); unary_stage_observation();
     unary_prefix_observation(); preframe_observation(); cache_provenance();
-    puts("JOIN scalar native birth: all checks passed"); return 0;
+    CHECK(scalar_cleanups && scalar_acks);
+    puts("JOIN scalar native birth: all checks passed");
+    return 0;
 }

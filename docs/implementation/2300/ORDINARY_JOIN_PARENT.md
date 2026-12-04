@@ -49,7 +49,8 @@ mutex/C11, Windows mutex/MSVC, and C11 mutex/MSVC.
 For the ordinary driver, the direct full saved-status success suffix fits
 52/47/50/55. Entry to the next direct saved-status RMW fits 78/73/79/84.
 When binding also checks the lexical session and current record, use
-118/113/119/124 and a shorter intervening selector allowance of 72.
+118/113/119/124 and a shorter intervening selector allowance of 75. This includes up to three
+units for testing the saved transaction before reading the selected fusion head.
 The driver samples its existing returned parent around the MAIN and prepared
 selectors, before authenticating the next ordinary head, and again before
 the full owner/identity validation of the snapshot binding. A newly selected
@@ -164,3 +165,49 @@ its pending rows. The public STEP and SNAPSHOT fixtures reset Original, repeat
 the same input, remove one RHS row and repeat again. They check every visible
 row, each signed callback on the observed route, a quiet repeat, source
 writers and a zero governor balance at destruction.
+
+## Configured captured fusion and scalar cleanup
+
+The plan scan records a JOIN actually present in the serial body. For
+configured K_FUSION, the current captured head must point to that plan,
+and its replacement descriptor must match the compiler's preserved
+K_FUSION_EQUIVALENT lineage, k and sealed opaque identity. A registered
+nonrecursive scalar Native cleanup can dispatch without its observed-child
+argument; the checked child/head remains current through its final receipt.
+Both use the same financed geometry, request copy, Native authorization,
+late reply and private settlement as the ordinary body. Neither path changes
+batch admission, strict fallback, the Original debit or the Native384 tariff.
+
+The four-profile classifier, parent BOOT and public transfer bounds above
+apply to these producers. The extra successful fusion classification performs
+one constant-time provenance check on the already audited head. Its body,
+op, lineage, opaque identity, arity and two compiled array checks fit 56
+private scalar units, independent of k and operation count. The eligible
+caller samples its previously issued parent after that check and before
+binding the classifier. For scalar cleanup the existing scalar head proof
+retains its generation and plan; selecting CLEANUP/RETRY/ACK adds only
+action and registered-kind checks. The private Native384 gate lies between
+actual same-private-generation observations. The previous-S100-to-S140
+bound and entered geometry intervals are in
+[K3_FRAME_ACCOUNTING.md](K3_FRAME_ACCOUNTING.md). The distinct financial
+lower 248 precedes fresh BOOT in each selected captured host. The checked
+originally configured first S176 seal retains its positive report, including
+when a borrower cancels or retains the financial controller after that payment.
+
+The strict middle INLINE public fixture executed 78,230 captured JOIN calls.
+All reached the observed private controller and retained the literal 7/9/5
+history. Cancelling or exhausting the *private* Source at a genuine held
+STATUS gate also completed that history. In the scalar recovery fixture
+3,569 Native cleanup calls and 17 no-frame receipt ACK calls reached the
+same checked request path. All 1,239,335 JOIN calls there had an active
+observed Source. The registered tests assert physical ownership at both
+cleanup and ACK without depending on these implementation-specific counts.
+
+A preserved scalar private generation may have limit 2048. The same parked
+owner/ref2 check returns the capacity which BEGIN will actually use under
+the controller mutex. This adds a checked output pointer, one capacity read
+and one write within the existing pre-BOOT interval. The stable reference
+and generation stay with their actual owner. An unentered, rejected lexical
+descriptor settles and releases exactly its still-owned generation. The
+named-fusion fixture checks the resumed capacity against the prior frozen
+report and exercises the 2048 route under allocation leak detection.
