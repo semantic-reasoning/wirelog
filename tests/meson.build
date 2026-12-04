@@ -7580,7 +7580,7 @@ test_evaluation_join_hosts_exe = executable(
   'test_evaluation_join_hosts', files('test_evaluation_join_hosts.c'),
   include_directories: [wirelog_inc, wirelog_src_inc],
   dependencies: [nanoarrow_dep, threads_dep, xxhash_dep, mbedtls_dep, math_dep],
-  c_args: ['-DWL_SESSION_TEST_HOOKS=1'],
+  c_args: ['-DWL_SESSION_TEST_HOOKS=1', '-DWL_TEST_RELATION_RESIZE_HOOK=1'],
   link_with: [testlib_prod],
 )
 # Each complete wide session history owns its existing watchdog. Keep every
@@ -7591,6 +7591,7 @@ foreach join_host_case : [
   'domains-kind5', 'domains-kind6', 'domains-kind7', 'domains-kind8',
   'domains-kind9', 'domains-kind11',
   'domains-wide-plain', 'domains-wide-timestamped', 'domains-capacity',
+  'growth-stop', 'growth-partial', 'growth-precommit', 'growth-table', 'growth-exact', 'growth-denied',
   'recovery', 'failures', 'funding', 'sink-end',
 ]
   join_host_suites = ['unit', 'tsan', 'evaluation_join_hosts']
@@ -7602,7 +7603,7 @@ foreach join_host_case : [
   # 240s budget (60s at --timeout-multiplier 4).
   join_host_parallel = true
   join_host_timeout = 60
-  if join_host_case in ['domains-wide-plain', 'domains-wide-timestamped']
+  if join_host_case.startswith('growth-') or join_host_case in ['domains-wide-plain', 'domains-wide-timestamped']
     join_host_parallel = false
     join_host_timeout = 120
   endif

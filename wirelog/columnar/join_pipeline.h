@@ -102,6 +102,9 @@ extern void (*wl_columnar_join_pipeline_test_first_error)(
     wl_evaluation_control_t *, int);
 int wl_columnar_join_pipeline_test_stream_view(const void *,
     const col_rel_t **, uint64_t *, bool *, const wl_plan_op_t **);
+extern void (*wl_columnar_join_pipeline_test_capacity_checkpoint)(
+    wl_evaluation_control_t *, const col_rel_t *, uint32_t,
+    const wl_columnar_relation_capacity_retirement_t *);
 void wl_columnar_join_pipeline_test_end_view(
     const wl_columnar_eval_plan_numeric_attempt_t *,
     const wl_columnar_relation_scalar_source_t **,

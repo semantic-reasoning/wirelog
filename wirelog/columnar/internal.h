@@ -5313,6 +5313,29 @@ extern void (*wl_columnar_relation_test_work_checkpoint)(
  * gates, allocator runtime, shared ledger atomics and mandatory cleanup are
  * excluded; this is not a whole-call bound. Scalar spare cells are unspecified.
  */
+/* A private JOIN sink owns both images across its capacity exchange. The
+ * host zero-initializes this receipt at its final address and retains exclusive
+ * access to it and the destination until target is cleared. */
+typedef struct wl_columnar_relation_capacity_retirement {
+    struct wl_columnar_relation_capacity_retirement *identity;
+    col_rel_t *target;
+    int64_t **columns;
+    col_delta_timestamp_t *timestamps;
+    uint32_t remaining;
+    bool refund;
+    uint64_t final_bytes, original_identity;
+    union {
+        wl_columnar_memory_growth_refund_attempt_t rollback;
+        wl_columnar_memory_downsize_attempt_t downsize;
+    };
+} wl_columnar_relation_capacity_retirement_t;
+
+int wl_columnar_relation_reserve_capacity_retained(col_rel_t *, uint32_t,
+    bool *, wl_evaluation_control_t *, uint64_t,
+    wl_columnar_relation_capacity_retirement_t *);
+int wl_columnar_relation_capacity_retirement_step(
+    wl_columnar_relation_capacity_retirement_t *, wl_evaluation_control_t *,
+    uint64_t);
 int
 wl_columnar_relation_reserve_capacity_admitted_controlled(col_rel_t *r,
     uint32_t requested, bool *denied, wl_evaluation_control_t *control);

@@ -2278,6 +2278,116 @@ exact_payload(const col_rel_t *r, uint32_t rows, uint32_t capacity)
         CHECK(r->timestamp_capacity == 0);
 }
 
+static uint64_t capacity_finished_work;
+static unsigned capacity_rollover_phase;
+
+static void
+capacity_rollover(wl_evaluation_control_t *c, uint64_t work)
+{
+    (void)work;
+    capacity_finished_work = finish(c, 0);
+    retry(c, 0);
+    wl_columnar_relation_test_work_checkpoint = checkpoint;
+    wl_columnar_memory_governor_test_checkpoint = NULL;
+}
+
+static void
+capacity_governor_rollover(wl_evaluation_control_t *c,
+    wl_columnar_memory_reservation_t *token, unsigned phase)
+{
+    (void)token;
+    if (phase == capacity_rollover_phase) capacity_rollover(c, 0);
+}
+
+static void
+test_capacity_rollover(unsigned phase)
+{
+    col_rel_t *r = relation(5, 4, 2, true, NULL);
+    growth_snapshot_t prior = snapshot(r);
+    wl_evaluation_control_t *c = control(0);
+    uint64_t original = wl_evaluation_control_active_attempt_id(c);
+    wl_columnar_relation_capacity_retirement_t debt = {0};
+    capacity_rollover_phase = phase;
+    capacity_finished_work = 0;
+    if (phase)
+        wl_columnar_memory_governor_test_checkpoint =
+            capacity_governor_rollover;
+    else wl_columnar_relation_test_work_checkpoint = capacity_rollover;
+    bool denied = false;
+    CHECK(wl_columnar_relation_reserve_capacity_retained(r, 9, &denied, c,
+        original, &debt) == EINVAL);
+    CHECK(!denied && capacity_finished_work &&
+        wl_evaluation_control_active_attempt_id(c) != original &&
+        r->capacity == 4 && r->storage_generation == prior.storage);
+    CHECK(!finish(c, 0));
+    release(c);
+    if (phase == WL_COLUMNAR_MEMORY_GOVERNOR_GROWTH_READY_CUTOFF) {
+        CHECK(debt.target == r && debt.refund && debt.remaining == 5 &&
+            debt.timestamps);
+        wl_evaluation_control_t *grant = control(0);
+        while (debt.target)
+            CHECK(!wl_columnar_relation_capacity_retirement_step(&debt, grant,
+                wl_evaluation_control_active_attempt_id(grant)));
+        finish(grant, 0);
+        release(grant);
+    } else CHECK(!debt.target);
+    unchanged(r, prior);
+    destroy(r);
+}
+
+static void
+test_retained_capacity(bool fail_commit)
+{
+    col_rel_t *r = relation(5, 4, 2, true, NULL);
+    growth_snapshot_t prior = snapshot(r);
+    wl_evaluation_control_t *original = control(0);
+    wl_columnar_relation_capacity_retirement_t debt = {0};
+    bool denied = false;
+    if (fail_commit) wl_columnar_relation_test_fail_next_reservation_commit();
+    int rc = wl_columnar_relation_reserve_capacity_retained(r, 9, &denied,
+            original, wl_evaluation_control_active_attempt_id(original), &debt);
+    CHECK(rc == (fail_commit ? ENOMEM : 0) && !denied && debt.target == r &&
+        debt.remaining == 5 && debt.timestamps && debt.refund == fail_commit);
+    CHECK(wl_columnar_relation_capacity_retirement_step(&debt, original,
+        wl_evaluation_control_active_attempt_id(original)) == EINVAL);
+    finish(original, rc);
+    release(original);
+    wl_evaluation_control_t *grant = control(191);
+    wl_columnar_relation_capacity_retirement_t copy = debt;
+    CHECK(wl_columnar_relation_capacity_retirement_step(&copy, grant,
+        wl_evaluation_control_active_attempt_id(grant)) == EINVAL);
+    for (unsigned i = 0; debt.target; ++i) {
+        CHECK(i < 32);
+        unsigned char before[sizeof(debt)];
+        memcpy(before, &debt, sizeof(debt));
+        uint32_t remaining = debt.remaining;
+        for (unsigned attempt = 0; attempt < 2; ++attempt) {
+            CHECK(wl_columnar_relation_capacity_retirement_step(&debt, grant,
+                wl_evaluation_control_active_attempt_id(grant)) ==
+                WL_EVALUATION_CONTROL_WORK_LIMIT);
+            CHECK(!memcmp(&debt, before, sizeof(debt))
+                && !finish(grant, WL_EVALUATION_CONTROL_WORK_LIMIT));
+            retry(grant, attempt ? 192 : 191);
+        }
+        CHECK(!wl_columnar_relation_capacity_retirement_step(&debt, grant,
+            wl_evaluation_control_active_attempt_id(grant)));
+        if (remaining) CHECK(debt.remaining == remaining - 1);
+        CHECK(finish(grant, 0) == 192);
+        if (debt.target) retry(grant, 191);
+    }
+    release(grant);
+    if (fail_commit) unchanged(r, prior);
+    else {
+        exact_payload(r, 2, 9);
+        uint64_t bytes;
+        CHECK(col_rel_retained_live_bytes(r,
+            &bytes) && bytes == r->retained_reserved_bytes &&
+            r->storage_generation == prior.storage + 1 &&
+            r->view_generation == prior.view);
+    }
+    destroy(r);
+}
+
 static void
 test_exact_capacity_success(uint32_t width, uint32_t rows, bool timestamps)
 {
@@ -5686,6 +5796,11 @@ main(void)
     test_attempt_single_entry();
     test_attempt_single_domains_and_busy();
     test_attempt_single_nonce_and_cleanup();
+    test_capacity_rollover(0);
+    test_capacity_rollover(WL_COLUMNAR_MEMORY_GOVERNOR_CLAIMED);
+    test_capacity_rollover(WL_COLUMNAR_MEMORY_GOVERNOR_GROWTH_READY_CUTOFF);
+    test_retained_capacity(false);
+    test_retained_capacity(true);
     test_exact_capacity_success(1, 0, true);
     test_exact_capacity_success(1, 300, true);
     test_exact_capacity_success(300, 2, false);

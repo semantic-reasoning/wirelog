@@ -12106,21 +12106,21 @@ done:
 static int
 wl_columnar_relation_copy_cells_controlled(int64_t *to,
     const int64_t *from, uint32_t count, bool normalize,
-    wl_evaluation_control_t *control)
+    wl_evaluation_control_t *control, uint64_t id)
 {
     for (uint32_t row = 0; row < count;) {
         uint32_t n = count - row;
         if (n > WL_EVALUATION_CONTROL_QUANTUM)
             n = (uint32_t)WL_EVALUATION_CONTROL_QUANTUM;
-        int rc = wl_evaluation_control_charge(control, n);
+        int rc = wl_evaluation_control_charge_attempt(control, id, n);
         if (rc != 0)
             return rc;
         memcpy(to + row, from + row, (size_t)n * sizeof(int64_t));
-        rc = wl_columnar_relation_work_tail(control, n);
+        rc = wl_columnar_relation_attempt_tail(control, id, n);
         if (rc != 0)
             return rc;
         if (normalize) {
-            rc = wl_evaluation_control_charge(control, n);
+            rc = wl_evaluation_control_charge_attempt(control, id, n);
             if (rc != 0)
                 return rc;
             for (uint32_t i = 0; i < n; i++) {
@@ -12128,7 +12128,7 @@ wl_columnar_relation_copy_cells_controlled(int64_t *to,
                 if (wl_columnar_float_bits_zero(*cell))
                     *cell = 0;
             }
-            rc = wl_columnar_relation_work_tail(control, n);
+            rc = wl_columnar_relation_attempt_tail(control, id, n);
             if (rc != 0)
                 return rc;
         }
@@ -12140,13 +12140,14 @@ wl_columnar_relation_copy_cells_controlled(int64_t *to,
 static int
 wl_columnar_relation_copy_timestamps_controlled(col_delta_timestamp_t *to,
     const col_delta_timestamp_t *from, uint32_t count,
-    wl_evaluation_control_t *control)
+    wl_evaluation_control_t *control, uint64_t id)
 {
     for (uint32_t row = 0; row < count;) {
         uint32_t n = count - row;
         if (n > WL_EVALUATION_CONTROL_QUANTUM / 5u)
             n = (uint32_t)(WL_EVALUATION_CONTROL_QUANTUM / 5u);
-        int rc = wl_evaluation_control_charge(control, (uint64_t)n * 5u);
+        int rc = wl_evaluation_control_charge_attempt(control, id,
+                (uint64_t)n * 5u);
         if (rc != 0)
             return rc;
         for (uint32_t i = 0; i < n; i++) {
@@ -12156,7 +12157,7 @@ wl_columnar_relation_copy_timestamps_controlled(col_delta_timestamp_t *to,
             to[row + i]._reserved = from[row + i]._reserved;
             to[row + i].multiplicity = from[row + i].multiplicity;
         }
-        rc = wl_columnar_relation_work_tail(control, (uint64_t)n * 5u);
+        rc = wl_columnar_relation_attempt_tail(control, id, (uint64_t)n * 5u);
         if (rc != 0)
             return rc;
         row += n;
@@ -12189,9 +12190,9 @@ wl_columnar_relation_growth_malloc(size_t bytes)
 static int
 wl_columnar_relation_growth_begin_controlled(col_rel_t *r,
     uint64_t incoming_bytes, col_rel_payload_txn_t *pending, bool *active,
-    wl_evaluation_control_t *control)
+    wl_evaluation_control_t *control, uint64_t id, bool pinned)
 {
-    int rc = wl_evaluation_control_charge(control, 40);
+    int rc = wl_evaluation_control_charge_attempt(control, id, 40);
     if (rc != 0)
         return rc;
     wl_columnar_memory_admission_status_t status;
@@ -12202,11 +12203,15 @@ wl_columnar_relation_growth_begin_controlled(col_rel_t *r,
     } else {
         *active = false;
         col_rel_payload_txn_init(pending);
-        rc = wl_columnar_relation_work_tail(control, 40);
+        rc = wl_columnar_relation_attempt_tail(control, id, 40);
         if (rc != 0)
             return rc;
-        rc = wl_columnar_memory_governor_begin_growth_controlled(
-            &r->retained_reservation, incoming_bytes, &status, control);
+        if (pinned)
+            rc = wl_columnar_memory_governor_begin_growth_attempt_controlled(
+                &r->retained_reservation, incoming_bytes, &status, control, id);
+        else
+            rc = wl_columnar_memory_governor_begin_growth_controlled(
+                &r->retained_reservation, incoming_bytes, &status, control);
         if (rc != 0)
             return rc;
     }
@@ -12234,12 +12239,12 @@ wl_columnar_relation_growth_begin_controlled(col_rel_t *r,
 static int
 wl_columnar_relation_growth_commit_controlled(col_rel_t *r,
     col_rel_payload_txn_t *pending, bool *active,
-    wl_evaluation_control_t *control)
+    wl_evaluation_control_t *control, uint64_t id, bool pinned)
 {
-    int rc = wl_evaluation_control_charge(control, 11);
+    int rc = wl_evaluation_control_charge_attempt(control, id, 11);
     if (rc != 0)
         return rc;
-    rc = wl_columnar_relation_work_tail(control, 11);
+    rc = wl_columnar_relation_attempt_tail(control, id, 11);
     if (rc != 0)
         return rc;
 #ifdef WL_TEST_RELATION_RESIZE_HOOK
@@ -12249,8 +12254,23 @@ wl_columnar_relation_growth_commit_controlled(col_rel_t *r,
     }
 #endif
     bool committed;
-    rc = wl_columnar_memory_governor_commit_growth_controlled(
-        &r->retained_reservation, &committed, control);
+    if (pinned) {
+        wl_columnar_memory_governor_growth_commit_prepared_t prepared = {0};
+        rc =
+            wl_columnar_memory_governor_growth_commit_prepare_attempt_controlled
+            (
+            &r->retained_reservation,
+            wl_columnar_memory_governor_ref_get(r->memory_governor), r,
+            &prepared, &committed, control, id);
+        if (!rc && committed) {
+            rc = wl_columnar_memory_governor_growth_commit_finish(&prepared);
+            if (rc &&
+                wl_columnar_memory_governor_growth_commit_cancel(&prepared))
+                abort();
+        }
+    } else
+        rc = wl_columnar_memory_governor_commit_growth_controlled(
+            &r->retained_reservation, &committed, control);
     if (rc != 0)
         return rc;
     if (!committed)
@@ -12265,7 +12285,7 @@ static int
 wl_columnar_relation_prepare_growth_controlled(col_rel_t *dst,
     uint64_t lane_bytes, uint64_t table_bytes, uint64_t timestamp_bytes,
     int64_t ***columns_out, col_delta_timestamp_t **timestamps_out,
-    wl_evaluation_control_t *control)
+    wl_evaluation_control_t *control, uint64_t id, uint32_t *retained_lanes)
 {
     int64_t **columns = NULL;
     col_delta_timestamp_t *timestamps = NULL;
@@ -12274,7 +12294,7 @@ wl_columnar_relation_prepare_growth_controlled(col_rel_t *dst,
     /* Callers admit positive-width allocated growth and have checked
      * table_bytes = dst->ncols * sizeof(int64_t *). Allocate the table
      * before any lane access, using the same width as later consumption. */
-    rc = wl_evaluation_control_charge(control, 1);
+    rc = wl_evaluation_control_charge_attempt(control, id, 1);
     if (rc != 0)
         goto failed;
 #ifdef WL_TEST_RELATION_RESIZE_HOOK
@@ -12290,11 +12310,11 @@ wl_columnar_relation_prepare_growth_controlled(col_rel_t *dst,
         rc = ENOMEM;
         goto failed;
     }
-    rc = wl_columnar_relation_work_tail(control, 1);
+    rc = wl_columnar_relation_attempt_tail(control, id, 1);
     if (rc != 0)
         goto failed;
     for (uint32_t c = 0; c < dst->ncols; c++) {
-        rc = wl_evaluation_control_charge(control, 1);
+        rc = wl_evaluation_control_charge_attempt(control, id, 1);
         if (rc != 0)
             goto failed;
         columns[c] =
@@ -12304,16 +12324,16 @@ wl_columnar_relation_prepare_growth_controlled(col_rel_t *dst,
             goto failed;
         }
         allocated++;
-        rc = wl_columnar_relation_work_tail(control, 1);
+        rc = wl_columnar_relation_attempt_tail(control, id, 1);
         if (rc != 0)
             goto failed;
         rc = wl_columnar_relation_copy_cells_controlled(columns[c],
-                dst->columns[c], dst->nrows, false, control);
+                dst->columns[c], dst->nrows, false, control, id);
         if (rc != 0)
             goto failed;
     }
     if (timestamp_bytes) {
-        rc = wl_evaluation_control_charge(control, 1);
+        rc = wl_evaluation_control_charge_attempt(control, id, 1);
         if (rc != 0)
             goto failed;
         timestamps =
@@ -12323,18 +12343,25 @@ wl_columnar_relation_prepare_growth_controlled(col_rel_t *dst,
             rc = ENOMEM;
             goto failed;
         }
-        rc = wl_columnar_relation_work_tail(control, 1);
+        rc = wl_columnar_relation_attempt_tail(control, id, 1);
         if (rc != 0)
             goto failed;
         rc = wl_columnar_relation_copy_timestamps_controlled(timestamps,
-                dst->timestamps, dst->nrows, control);
+                dst->timestamps, dst->nrows, control, id);
         if (rc != 0)
             goto failed;
     }
+    if (retained_lanes) *retained_lanes = allocated;
     *columns_out = columns;
     *timestamps_out = timestamps;
     return 0;
 failed:
+    if (retained_lanes) {
+        *retained_lanes = allocated;
+        *columns_out = columns;
+        *timestamps_out = timestamps;
+        return rc;
+    }
     for (uint32_t c = 0; c < allocated; c++)
         free(columns[c]);
     free((void *)columns);
@@ -12344,7 +12371,8 @@ failed:
 
 static int
 wl_columnar_relation_zero_timestamp_tail_controlled(
-    col_delta_timestamp_t *, uint32_t, uint32_t, wl_evaluation_control_t *);
+    col_delta_timestamp_t *, uint32_t, uint32_t, wl_evaluation_control_t *,
+    uint64_t id);
 
 int
 wl_columnar_relation_append_all_controlled(col_rel_t *dst,
@@ -12372,6 +12400,7 @@ wl_columnar_relation_append_all_controlled(col_rel_t *dst,
     int rc;
     if (!control)
         return col_rel_append_all(dst, src, arena);
+    uint64_t id = wl_evaluation_control_active_attempt_id(control);
     wl_columnar_memory_reservation_init(&metadata_pending);
     wl_columnar_memory_reservation_init(&old_metadata);
     if (!dst || !src || dst->ncols != src->ncols)
@@ -12589,13 +12618,13 @@ wl_columnar_relation_append_all_controlled(col_rel_t *dst,
         dst->memory_budget_denial_pending = false;
         if (dst->memory_governor) {
             rc = wl_columnar_relation_growth_begin_controlled(dst, incoming,
-                    &pending, &transaction_active, control);
+                    &pending, &transaction_active, control, id, false);
             if (rc != 0)
                 goto done;
         }
         rc = wl_columnar_relation_prepare_growth_controlled(dst,
                 lane_bytes, table_bytes, timestamp_bytes,
-                &prepared_columns, &prepared_timestamps, control);
+                &prepared_columns, &prepared_timestamps, control, id, NULL);
         if (rc != 0)
             goto done;
         output_columns = prepared_columns;
@@ -12605,7 +12634,7 @@ wl_columnar_relation_append_all_controlled(col_rel_t *dst,
         rc = wl_columnar_relation_copy_cells_controlled(output_columns[c] +
                 base,
                 src->columns[c], count, dst->column_types
-                && dst->column_types[c] == WIRELOG_TYPE_FLOAT, control);
+                && dst->column_types[c] == WIRELOG_TYPE_FLOAT, control, id);
         if (rc != 0)
             goto done;
     }
@@ -12614,10 +12643,10 @@ wl_columnar_relation_append_all_controlled(col_rel_t *dst,
             rc =
                 wl_columnar_relation_copy_timestamps_controlled(
                 output_timestamps +
-                base, src->timestamps, count, control);
+                base, src->timestamps, count, control, id);
         else
             rc = wl_columnar_relation_zero_timestamp_tail_controlled(
-                output_timestamps, base, base + count, control);
+                output_timestamps, base, base + count, control, id);
         if (rc != 0)
             goto done;
     }
@@ -12625,7 +12654,7 @@ wl_columnar_relation_append_all_controlled(col_rel_t *dst,
     if (rc == 0 && growth) {
         if (transaction_active) {
             rc = wl_columnar_relation_growth_commit_controlled(dst, &pending,
-                    &transaction_active, control);
+                    &transaction_active, control, id, false);
             if (rc != 0)
                 goto done;
         }
@@ -13426,14 +13455,14 @@ wl_columnar_relation_append_growth_attempt_published(
 static int
 wl_columnar_relation_zero_timestamp_tail_controlled(
     col_delta_timestamp_t *timestamps, uint32_t first, uint32_t capacity,
-    wl_evaluation_control_t *control)
+    wl_evaluation_control_t *control, uint64_t id)
 {
     for (uint32_t row = first; row < capacity;) {
         uint32_t count = capacity - row;
         if (count > WL_EVALUATION_CONTROL_QUANTUM / 5u)
             count = (uint32_t)(WL_EVALUATION_CONTROL_QUANTUM / 5u);
         uint64_t work = (uint64_t)count * 5u;
-        int rc = wl_evaluation_control_charge(control, work);
+        int rc = wl_evaluation_control_charge_attempt(control, id, work);
         if (rc != 0)
             return rc;
         for (uint32_t i = 0; i < count; i++) {
@@ -13444,7 +13473,7 @@ wl_columnar_relation_zero_timestamp_tail_controlled(
             timestamps[row + i].multiplicity = 0;
         }
         row += count;
-        rc = wl_columnar_relation_work_tail(control, work);
+        rc = wl_columnar_relation_attempt_tail(control, id, work);
         if (rc != 0)
             return rc;
     }
@@ -13452,24 +13481,29 @@ wl_columnar_relation_zero_timestamp_tail_controlled(
 }
 
 int
-wl_columnar_relation_reserve_capacity_admitted_controlled(col_rel_t *r,
-    uint32_t requested, bool *denied, wl_evaluation_control_t *control)
+wl_columnar_relation_reserve_capacity_retained(col_rel_t *r,
+    uint32_t requested, bool *denied, wl_evaluation_control_t *control,
+    uint64_t id, wl_columnar_relation_capacity_retirement_t *debt)
 {
     col_rel_payload_txn_t pending;
     int64_t **columns = NULL;
     col_delta_timestamp_t *timestamps = NULL;
+    uint32_t allocated = 0;
     bool active = false;
     int rc;
 
+    if (debt && (debt->identity || debt->target || !control)) return EINVAL;
     if (!control)
         return col_rel_reserve_capacity_admitted(r, requested, denied);
+    rc = wl_evaluation_control_charge_attempt(control, id, 0);
+    if (rc != 0 && debt)
+        return rc;
     if (denied)
         *denied = false;
     if (r)
         r->memory_budget_denial_pending = false;
     if (!r)
         return EINVAL;
-    rc = wl_evaluation_control_charge(control, 0);
     if (rc != 0)
         return rc;
     if (!col_rel_timestamp_shape_valid(r) || r->nrows > r->capacity
@@ -13510,13 +13544,13 @@ wl_columnar_relation_reserve_capacity_admitted_controlled(col_rel_t *r,
         .scratch = r->row_scratch != NULL,
     };
     for (uint32_t c = 0; c < r->ncols; c++) {
-        rc = wl_evaluation_control_charge(control, 1);
+        rc = wl_evaluation_control_charge_attempt(control, id, 1);
         if (rc != 0)
             return rc;
         if (!r->columns[c])
             return EINVAL;
         old_shape.owned_columns++;
-        rc = wl_columnar_relation_work_tail(control, 1);
+        rc = wl_columnar_relation_attempt_tail(control, id, 1);
         if (rc != 0)
             return rc;
     }
@@ -13537,7 +13571,7 @@ wl_columnar_relation_reserve_capacity_admitted_controlled(col_rel_t *r,
             return ENOTSUP;
     }
     if (!growth)
-        return wl_evaluation_control_charge(control, 0);
+        return wl_evaluation_control_charge_attempt(control, id, 0);
 
     col_rel_payload_shape_t final_shape = old_shape;
     final_shape.column_capacity = requested;
@@ -13566,7 +13600,7 @@ wl_columnar_relation_reserve_capacity_admitted_controlled(col_rel_t *r,
         return EOVERFLOW;
     if (r->memory_governor) {
         rc = wl_columnar_relation_growth_begin_controlled(r, incoming,
-                &pending, &active, control);
+                &pending, &active, control, id, debt != NULL);
         if (rc != 0) {
             if (denied)
                 *denied = r->memory_budget_denial_pending;
@@ -13574,27 +13608,28 @@ wl_columnar_relation_reserve_capacity_admitted_controlled(col_rel_t *r,
         }
     }
     rc = wl_columnar_relation_prepare_growth_controlled(r, lane_bytes,
-            table_bytes, timestamp_bytes, &columns, &timestamps, control);
+            table_bytes, timestamp_bytes, &columns, &timestamps, control, id,
+            debt ? &allocated : NULL);
     if (rc != 0)
         goto done;
     if (timestamps) {
         rc = wl_columnar_relation_zero_timestamp_tail_controlled(timestamps,
-                r->nrows, requested, control);
+                r->nrows, requested, control, id);
         if (rc != 0)
             goto done;
     }
     /* Prepay columns, timestamps, capacity and timestamp_capacity stores.
      * After the commit cutoff they and all retirement are mandatory. */
-    rc = wl_evaluation_control_charge(control, 4);
+    rc = wl_evaluation_control_charge_attempt(control, id, 4);
     if (rc == 0)
-        rc = wl_columnar_relation_work_tail(control, 4);
+        rc = wl_columnar_relation_attempt_tail(control, id, 4);
     if (rc == 0)
-        rc = wl_evaluation_control_charge(control, 0);
+        rc = wl_evaluation_control_charge_attempt(control, id, 0);
     if (rc != 0)
         goto done;
     if (active) {
         rc = wl_columnar_relation_growth_commit_controlled(r, &pending,
-                &active, control);
+                &active, control, id, debt != NULL);
         if (rc != 0)
             goto done;
     }
@@ -13607,11 +13642,33 @@ wl_columnar_relation_reserve_capacity_admitted_controlled(col_rel_t *r,
     columns = NULL;
     timestamps = NULL;
     wl_columnar_relation_touch_storage(r);
+    if (debt) {
+        debt->identity = debt;
+        debt->target = r;
+        debt->original_identity = wl_evaluation_control_identity(control);
+        debt->columns = old_columns;
+        debt->remaining = r->ncols;
+        debt->timestamps = old_timestamps;
+        debt->final_bytes = final_bytes;
+        wl_columnar_relation_ledger_reconcile_known(r, ledger_before,
+            ledger_after);
+        return 0;
+    }
     col_columns_free(old_columns, r->ncols);
     free(old_timestamps);
     wl_columnar_relation_retire_payload_credit_known(r, final_bytes);
     wl_columnar_relation_ledger_reconcile_known(r, ledger_before, ledger_after);
 done:
+    if (debt && (active || columns || timestamps)) {
+        debt->identity = debt;
+        debt->target = r;
+        debt->original_identity = wl_evaluation_control_identity(control);
+        debt->columns = columns;
+        debt->remaining = allocated;
+        debt->timestamps = timestamps;
+        debt->refund = active;
+        return rc;
+    }
     if (columns)
         col_columns_free(columns, r->ncols);
     free(timestamps);
@@ -13621,6 +13678,61 @@ done:
 #endif
         col_rel_payload_txn_rollback(r, &pending);
     }
+    return rc;
+}
+
+int
+wl_columnar_relation_reserve_capacity_admitted_controlled(col_rel_t *r,
+    uint32_t requested, bool *denied, wl_evaluation_control_t *control)
+{
+    return wl_columnar_relation_reserve_capacity_retained(r, requested, denied,
+               control, wl_evaluation_control_active_attempt_id(control), NULL);
+}
+
+/* Each admitted action releases a single resource or advances a single
+ * reservation transition. The source and the sink cannot be reused until
+ * the host has observed a terminal receipt. */
+int
+wl_columnar_relation_capacity_retirement_step(
+    wl_columnar_relation_capacity_retirement_t *d,
+    wl_evaluation_control_t *funding,
+    uint64_t id)
+{
+    if (!d || d->identity != d || !d->target || !funding || !id ||
+        wl_evaluation_control_identity(funding) ==
+        d->original_identity) return EINVAL;
+    int rc = wl_evaluation_control_charge_attempt(funding, id, 192);
+    if (rc) return rc;
+    col_rel_t *r = d->target;
+    if (d->remaining) {
+        free(d->columns[--d->remaining]);
+    } else if (d->columns) {
+        free((void *)d->columns);
+        d->columns = NULL;
+    } else if (d->timestamps) {
+        free(d->timestamps);
+        d->timestamps = NULL;
+    } else if (d->refund) {
+        if (!d->rollback.identity)
+            return wl_columnar_memory_growth_refund_attempt_begin(
+                &r->retained_reservation, r, &d->rollback);
+        rc = wl_columnar_memory_growth_refund_attempt_advance(&d->rollback);
+        if (!rc) d->target = NULL;
+        if (rc == EAGAIN) rc = 0;
+    } else if (r->memory_governor && d->final_bytes &&
+        d->final_bytes != r->retained_reserved_bytes) {
+        if (!d->downsize.identity)
+            return wl_columnar_memory_downsize_attempt_begin(
+                &r->retained_reservation, r, d->final_bytes, &d->downsize);
+        rc = wl_columnar_memory_downsize_attempt_advance(&d->downsize);
+        if (!rc) {
+            r->retained_reserved_bytes = d->final_bytes;
+            d->target = NULL;
+        }
+        if (rc == EAGAIN) rc = 0;
+        else if (rc && d->downsize.phase == WL_COLUMNAR_MEMORY_DOWNSIZE_FAILED)
+            d->downsize = (wl_columnar_memory_downsize_attempt_t){0};
+    } else d->target = NULL;
     return rc;
 }
 
