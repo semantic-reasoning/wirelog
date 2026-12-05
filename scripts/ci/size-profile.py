@@ -27,6 +27,10 @@ EXCLUDED_OPTIONS = {"prefix", "bindir", "datadir", "includedir", "infodir", "lib
                     "libexecdir", "localedir", "localstatedir", "mandir", "meson_command",
                     "sharedstatedir", "sysconfdir",
                     "tests", "examples", "documentation", "enable_fuzz"}
+# Measurement-only options read as their default when a source tree predates
+# them (#2370). A base without the option builds exactly what a head with it
+# off builds; a head that enables it still differs and fails closed.
+ABSENT_OPTION_DEFAULTS = {"wirelog_observation_meter": False}
 
 def run(*args):
     return subprocess.check_output(args, text=True, stderr=subprocess.PIPE, encoding="utf-8")
@@ -165,6 +169,8 @@ def capture(build_dir, source_dir, source_sha):
     info = json.loads(run("meson", "introspect", "--buildoptions", str(build)))
     options = {item["name"]: item.get("value") for item in info
                if item.get("name") not in EXCLUDED_OPTIONS}
+    for name, default in ABSENT_OPTION_DEFAULTS.items():
+        options.setdefault(name, default)
     compilers = json.loads(run("meson", "introspect", "--compilers", str(build)))
     tools = {}
     for machine, languages in sorted(compilers.items()):
