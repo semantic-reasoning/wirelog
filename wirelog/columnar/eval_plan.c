@@ -4884,6 +4884,12 @@ wl_columnar_eval_plan_numeric_native_cleanup_step(
         rc = wl_columnar_filter_source_end_pending_owned(n->frame, n,
                 funding, id, &source_kind);
         if (rc) break;
+        /* Automatic cleanup already owns the Native grant. Sample its saved
+         * generation between selecting an END and proving its owner again. */
+        if (source_kind != WL_COLUMNAR_FILTER_SOURCE_END_NONE) {
+            rc = wl_evaluation_control_observe_attempt(funding, id);
+            if (rc) break;
+        }
         n->pending_action = n->phase;
         n->phase = WL_COLUMNAR_EVAL_PLAN_NUMERIC_COMPOSE_PENDING;
         rc = source_kind != WL_COLUMNAR_FILTER_SOURCE_END_NONE

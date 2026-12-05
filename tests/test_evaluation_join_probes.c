@@ -2239,6 +2239,65 @@ typedef struct {
 
 static unsigned recursive_prefilter_visits;
 static bool recursive_prefilter_stop, recursive_prefilter_stopped;
+extern void (*wl_columnar_session_test_request_cut)(
+    const wl_session_source_finance_t *, bool);
+static bool prefilter_preserved, prefilter_freed, prefilter_acked;
+static uint32_t prefilter_slot;
+static wl_columnar_eval_cleanup_receipt_key_t prefilter_receipt;
+
+static void
+prefilter_join_source(const wl_session_source_finance_t *source, bool rebound)
+{
+    if (rebound || prefilter_receipt.receipt_id) return;
+    const wl_col_session_t *session = COL_SESSION(active_session);
+    wl_columnar_eval_serial_framed_view_t view;
+    if (!session->cleanup_active || wl_columnar_eval_stack_framed_inspect(
+            session->cleanup_active, session, &view) ||
+        !view.cleanup_receipt_key.receipt_id) return;
+    const wl_plan_relation_t *plan = view.plan;
+    for (uint32_t i = 1; i < plan->op_count; i++) {
+        if (plan->ops[i-1].op != WL_PLAN_OP_SEMIJOIN ||
+            plan->ops[i].op != WL_PLAN_OP_JOIN) continue;
+        CHECK(source->active && source->observed_host &&
+            source->preserved_body == prefilter_preserved &&
+            source->ordinary_join == !prefilter_preserved &&
+            source->control != view.control &&
+            wl_evaluation_control_active_attempt_id(source->control) ==
+            source->id && view.control == active_session->evaluation_control);
+        prefilter_receipt = view.cleanup_receipt_key;
+        CHECK(prefilter_receipt.operation_attempt_id == view.attempt_id);
+        for (prefilter_slot = 0; prefilter_slot <
+            WL_COLUMNAR_EVAL_STACK_CLEANUP_MAX_FRAMES; prefilter_slot++) {
+            const wl_columnar_eval_cleanup_receipt_t *slot =
+                &session->cleanup_receipts[prefilter_slot];
+            if (slot->state == WL_COLUMNAR_EVAL_CLEANUP_RECEIPT_RESERVED &&
+                !memcmp(&slot->key, &prefilter_receipt, sizeof(slot->key)))
+                break;
+        }
+        CHECK(prefilter_slot < WL_COLUMNAR_EVAL_STACK_CLEANUP_MAX_FRAMES);
+        return;
+    }
+}
+
+static void
+prefilter_join_receipt(const wl_col_session_t *session,
+    wl_columnar_eval_serial_framed_host_action_t action,
+    wl_evaluation_control_t *funding, int protocol)
+{
+    if (!prefilter_receipt.receipt_id || prefilter_acked) return;
+    const wl_columnar_eval_cleanup_receipt_t *slot =
+        &session->cleanup_receipts[prefilter_slot];
+    if (slot->state == WL_COLUMNAR_EVAL_CLEANUP_RECEIPT_FREED) {
+        CHECK(!memcmp(&slot->key, &prefilter_receipt, sizeof(slot->key)));
+        prefilter_freed = true;
+    }
+    if (action == WL_COLUMNAR_EVAL_SERIAL_FRAMED_RECEIPT_ACK && !protocol) {
+        CHECK(prefilter_freed && slot->state ==
+            WL_COLUMNAR_EVAL_CLEANUP_RECEIPT_FREE &&
+            funding != session->base.evaluation_control);
+        prefilter_acked = true;
+    }
+}
 
 static void
 recursive_prefilter_checkpoint(wl_evaluation_control_t *control, unsigned phase,
@@ -2439,6 +2498,15 @@ recursive_prefilter_history(bool computed, bool snapshot, bool nonlinear)
         }
         for (unsigned phase = 0, prior = 0; phase < 4; phase++) {
             result = (recursive_prefilter_results_t){0};
+            if (controlled && !phase) {
+                prefilter_preserved = body->lineage ==
+                    WL_PLAN_BODY_LINEAGE_K_FUSION_EQUIVALENT;
+                prefilter_receipt = (wl_columnar_eval_cleanup_receipt_key_t){0};
+                prefilter_freed = prefilter_acked = false;
+                wl_columnar_session_test_request_cut = prefilter_join_source;
+                wl_columnar_session_test_framed_grant_finished =
+                    prefilter_join_receipt;
+            }
             if (phase == 1) CHECK(!wl_session_insert(session,
                     nonlinear ? "link" : "edge", added, 1, 2));
             if (phase == 2) CHECK(!wl_session_insert(session,
@@ -2472,6 +2540,11 @@ recursive_prefilter_history(bool computed, bool snapshot, bool nonlinear)
             }
             CHECK(result.rows == rows[phase] && result.tuples ==
                 (snapshot ? rows[phase] : 0));
+            if (controlled && !phase) {
+                wl_columnar_session_test_request_cut = NULL;
+                wl_columnar_session_test_framed_grant_finished = NULL;
+                CHECK(prefilter_acked);
+            }
             bool notify = !snapshot || (controlled && !computed);
             CHECK(result.positive == (notify ? rows[phase] & ~prior : 0)
                 && result.negative == (notify ? prior & ~rows[phase] : 0));
@@ -3208,6 +3281,13 @@ batch_probe_grant_receipt(const wl_col_session_t *session,
 }
 
 static void
+probe_only_source(const wl_session_source_finance_t *source, bool rebound)
+{
+    (void)rebound;
+    CHECK(!source->ordinary_join);
+}
+
+static void
 funded_probe_history(bool semi, unsigned fault)
 {
     const char *source = ".decl left(k:int64)\n.decl ban(k:int64)\n"
@@ -3245,12 +3325,14 @@ funded_probe_history(bool semi, unsigned fault)
     wl_columnar_relation_test_single_release = batch_probe_release;
     wl_columnar_session_test_framed_grant_limit = batch_probe_grant_limit;
     wl_columnar_session_test_framed_grant_finished = batch_probe_grant_receipt;
+    wl_columnar_session_test_request_cut = probe_only_source;
     CHECK(!finish(session));
     CHECK(batch_probe_owners == (fault == 1 ? 2 : 1) &&
         batch_probe_descriptors == 1 &&
         batch_probe_refusals == (fault ? 1 : 0) &&
         result.positive == (semi ? 2 : 4) && !result.negative);
     wl_columnar_session_test_framed_grant_finished = NULL;
+    wl_columnar_session_test_request_cut = NULL;
     wl_columnar_session_test_framed_grant_limit = NULL;
     wl_columnar_relation_test_single_release = NULL;
     wl_columnar_filter_test_batch_end_funding = NULL;
