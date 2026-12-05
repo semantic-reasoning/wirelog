@@ -1476,6 +1476,69 @@ was then rebased, giving run 45539317908's head.
 
 ## Runtime TSan PR checks
 
+The two gating `TSan / ubuntu-26.04 / {gcc,clang}` legs ran the whole runtime
+suite in one hosted job each, under the #1728 policy's `--timeout-multiplier
+4`, and were the dominant cost of the PR lane.  They now build once in
+`tsan-{gcc,clang}-build` and run the suite as sharded jobs -- six
+`tsan-gcc-shards` and three `tsan-clang-shards` -- each executing
+`meson test --no-rebuild --slice K/N` over the shared build tree the build
+job ships as an artifact, plus a `tsan-{gcc,clang}` job that keeps the
+original required-check context name.  This section records what was measured
+before the change, kept apart from what was inferred from it, the same way
+the #2397 lane above does.
+
+### Observed facts
+
+All figures come from GitHub job and step timestamps on a single successful
+PR run (47039299697), before the TSan leg was sharded.  The build step is a
+near-constant ~7 min; the test step dominates and is where the leg spent its
+time.
+
+| leg | build min | test min | job min |
+| --- | --- | --- | --- |
+| `TSan / ubuntu-26.04 / clang` | 6.9 | 297 | 305 |
+| `TSan / ubuntu-26.04 / gcc` | 6.5 | 213 | 220 |
+
+For comparison, the ASan/UBSan legs are build-dominated rather than
+test-dominated (gcc: 87 build / 106 test; clang: 43 / 53; arm: 55 / 47;
+macOS: 37 / 45), so sharding their test stage would recover far less than it
+rebuilds.  Only the TSan legs are test-dominated enough to shard.
+
+- The whole runtime suite (thousands of tests, `perf`/`bench`/`stress`
+  mostly self-skipped by their governor/environment gates) ran under the
+  sanitizer's ~10x slowdown and the 4x multiplier.
+- Effective parallelism was already at the hosted runner's core limit
+  (~3x), so there is no further speedup to take inside one job.
+- The sanitizer legs did not shard in this run; only `build-matrix`'s
+  Linux Clang leg did (#2397).
+- After sharding was in place, the first sharded run (PR #2466, four shards,
+  80-minute test-step budget) measured the positional skew directly: the
+  heaviest slice needed about 95 minutes of test step, and 478 of its 568
+  tests had run when the step limit cut it off.
+- The `ubuntu-26.04` label resolves to a mixed fleet: GitHub-hosted runners
+  and self-hosted ones (e.g. `semantic-reasoning-i401-6`) that share the
+  label but not the toolchain.  In the six-shard revalidation run
+  (47515986036), the two shards that landed on `semantic-reasoning-i401-6`
+  failed at the plan step with `meson: error: unrecognized arguments:
+  --slice` (its image's Meson predates test slicing), while every shard on
+  a GitHub-hosted runner proceeded.
+
+### Decision: sharded slices over a shared build, reusing the #2397 infrastructure
+
+The #2397 `check-test-shards.py` (plan/verify/aggregate) is already
+parameterised by `--builddir/--shard/--count`, so it is reused unchanged.
+The aggregate still proves every test ran exactly once across the slices, so
+coverage is unchanged; sharding only moves where the wall time is spent.
+
+More than a naive even split: TSan's heavy evaluation tests skew a
+positional slice, so the worst shard is slower than suite/N and the shard
+count must buy headroom for that skew, not just split the wall time.  The
+count started at four, and the first sharded run (PR #2466) showed that
+was not enough -- the heaviest slice needed about 95 minutes of test step
+against the 80-minute step budget.  GCC now uses six positional slices of
+its default Meson list and Clang three, and the step and job budgets were
+then sized from the measured slices, not from the split:
+
 GCC uses six positional slices of its default Meson list and up to four
 concurrent tests per slice. Clang uses three slices with the same four-process
 limit. Each compiler check verifies the workflow run, tested SHA, compiler
@@ -1491,3 +1554,25 @@ slices. The GCC test step has 330 minutes and its job has 360. The Clang
 step and job budgets are 300 and 330 minutes. The per-test allowances are
 documented in the [TSan timeout policy](THREADING.md#tsan-test-timeout-policy-1728).
 [Measured run](https://github.com/semantic-reasoning/wirelog/actions/runs/47396933919) · [Original shard and collector changes](https://github.com/semantic-reasoning/wirelog/commit/b09964e14333f76e39f232896be1760e4467a275)
+
+The per-shard build duplication the per-compiler shard design accepted is
+gone.  A `tsan-{gcc,clang}-build` job (45-minute budget) configures and compiles
+the instrumented tree once and ships it as an artifact -- the tree minus
+its `*.o` payloads, ~1.7 GB compressed, with a 1.9 GB guard that turns a
+future 2 GB artifact-ceiling breach into a named failure instead of a
+mid-upload error.  The shard jobs download and extract it, then run
+`meson test --no-rebuild --slice K/N`; a shard never compiles (and would
+fail without the object payloads it is shipped without).  Every job in the
+lane installs the pinned Meson 1.12.0 through
+`./.github/actions/setup-meson` instead of the image-bundled one: that is
+also the fix for the 47515986036 skew, where `--slice` failed only on the
+shards that landed on a self-hosted runner whose Meson predates test
+slicing.  Build and shard jobs both pin `runs-on` to the `GitHub Actions`
+hosted label, whose runners share the
+`/home/runner/work/wirelog/wirelog` workspace path -- the precondition
+that lets a tree configured on one runner be driven from another, since
+Meson's bookkeeping records absolute paths.
+
+Hosted timings for the sharded TSan lane are to be recorded here, as in the
+"Hosted runs with the sharded lane" subsection above, after the first
+post-change PR run.

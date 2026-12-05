@@ -40,17 +40,19 @@ MULTIPLIER_RE = re.compile(r"(?:--timeout-multiplier[= ]|-t )(\S+)")
 RUNTIME_COMMAND = (
     f"meson test -C builddir-tsan --timeout-multiplier {MULTIPLIER} "
     "--print-errorlogs")
-# ci-pr's gating TSan legs run sharded: the same whole-suite
-# command plus one positional slice per shard, so its invocation text differs
-# from the unsharded ci-main/tier1 legs but still targets the whole list.  The
-# fact that the slices cover the whole suite is proven by check-test-shards.py
-# (see scripts/ci/test-ci-pr-build-timeouts.py::validate_tsan_shards).
+# ci-pr's gating TSan legs run sharded over a build tree the lane's build job
+# ships once: the same whole-suite command plus one positional slice per shard
+# and `--no-rebuild` (a shard must never rebuild; the tree is shipped without
+# the object payloads), so its invocation text differs from the unsharded
+# ci-main/tier1 legs but still targets the whole list.  The fact that the
+# slices cover the whole suite is proven by check-test-shards.py (see
+# scripts/ci/test-ci-pr-build-timeouts.py::validate_tsan_shards).
 CLANG_PR_COMMAND = (
     f"meson test -C builddir-tsan --timeout-multiplier {MULTIPLIER} "
-    "--slice ${{ matrix.shard }}/3 --print-errorlogs --num-processes 4")
+    "--no-rebuild --slice ${{ matrix.shard }}/3 --print-errorlogs --num-processes 4")
 GCC_PR_COMMAND = (
     f"meson test -C builddir-tsan --timeout-multiplier {GCC_PR_MULTIPLIER} "
-    "--slice ${{ matrix.shard }}/6 --print-errorlogs --num-processes 4")
+    "--no-rebuild --slice ${{ matrix.shard }}/6 --print-errorlogs --num-processes 4")
 PR_COMMANDS = {"gcc": GCC_PR_COMMAND, "clang": CLANG_PR_COMMAND}
 NATIVE_COMMAND = (
     "meson test -C builddir-tsan-native threading_doc --print-errorlogs")
