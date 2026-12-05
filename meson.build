@@ -73,6 +73,17 @@ else
     simd_flags = ['-march=armv8-a+simd']  # ARM64: enable NEON
   elif host_machine.cpu_family() == 'x86_64'
     simd_flags = ['-mavx2']  # x86-64: enable AVX2 (portable base)
+    # GCC PR target/54412: Win64 outgoing argument slots can be only
+    # 16-byte aligned. Use unaligned vector moves when copying aggregates,
+    # including code emitted at LTO link time. GCC 17 fixes the alignment.
+    if host_machine.system() == 'windows' and cc.get_id() == 'gcc' and cc.version().version_compare('<17')
+      mingw_vector_moves = '-Wa,-muse-unaligned-vector-move'
+      if not cc.has_argument(mingw_vector_moves) or not cc.has_link_argument(mingw_vector_moves)
+        error('Win64 GCC before 17 requires assembler support for -muse-unaligned-vector-move')
+      endif
+      simd_flags += [mingw_vector_moves]
+      add_project_link_arguments(mingw_vector_moves, language: 'c')
+    endif
   endif
 
   add_project_arguments(
