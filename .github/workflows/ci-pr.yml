@@ -7,7 +7,7 @@ name: CI PR
 #   └─ lint
 #      ├─ tsan-native (ubuntu-26.04 gcc, advisory compile smoke)
 #      │  └─ sanitizer-matrix (multi-OS ASan/UBSan)
-#      └─ tsan-{gcc,clang} (ubuntu-26.04, gating TSan: 4 shards + collector)
+#      └─ tsan-{gcc,clang} (ubuntu-26.04, gating TSan: 6 shards + collector)
 #         └─ build-primary (ubuntu-26.04 gcc, SBOM/size/path-a gates)
 #            ├─ build-arm (ubuntu-26.04-arm gcc, ABI #681) ──┐
 #            └─ build-mbedtls (ubuntu-26.04 gcc, crypto) ──┼─ build-matrix
@@ -773,25 +773,27 @@ jobs:
   # ==========================================================================
   # Issue #24xx: the runtime TSan legs used to run the whole (2300-test) suite
   # serially on one runner -- 213-297 min per compiler, the PR's critical path.
-  # Each compiler now runs the suite as 4 `meson test --slice K/4` jobs that run
+  # Each compiler now runs the suite as 6 `meson test --slice K/6` jobs that run
   # in parallel, so the slow instrumented suite is spread across runners.  The
   # whole-suite guarantee is preserved and *strengthened*: check-test-shards.py
   # proves every test ran exactly once across the slices (see the collecting
   # jobs), which a single `meson test` could not show.  The two collecting jobs
   # keep the stable `TSan / ubuntu-26.04 / gcc|clang` contexts build-primary
-  # gates on.  The per-shard test-step budget (80) is below the job budget (90)
+  # gates on.  The per-shard test-step budget (120) is below the job budget (140)
   # so plan/verify/upload still run after a test-step timeout; raise the shard
-  # count if a hosted shard job exceeds ~75 min (75% of the job budget).
+  # count if a hosted shard job exceeds ~105 min (75% of the job budget).  The
+  # count and budgets were raised from 4 shards / 80-min step after the first
+  # sharded run (PR #2466) showed the heaviest positional slice timing out.
   tsan-gcc-shards:
-    name: TSan / ubuntu-26.04 / gcc / shard ${{ matrix.shard }} of 4
+    name: TSan / ubuntu-26.04 / gcc / shard ${{ matrix.shard }} of 6
     needs: [lint, build-scope]
     if: ${{ needs.build-scope.outputs.build-required == 'true' }}
     runs-on: ubuntu-26.04
-    timeout-minutes: 90
+    timeout-minutes: 140
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4]
+        shard: [1, 2, 3, 4, 5, 6]
 
     steps:
       - uses: actions/checkout@v5
@@ -823,15 +825,15 @@ jobs:
         id: plan
         run: >-
           python3 scripts/ci/check-test-shards.py plan --builddir builddir-tsan
-          --shard ${{ matrix.shard }} --count 4 --sha "${{ github.sha }}"
+          --shard ${{ matrix.shard }} --count 6 --sha "${{ github.sha }}"
           --run-attempt "${{ github.run_attempt }}" --out shard-evidence
 
       - name: Test with TSan (shard)
-        timeout-minutes: 80
+        timeout-minutes: 120
         # TSan instrumentation makes the full suite materially slower; keep the
         # same bounded multiplier as main and tier1 TSan jobs.  The slice runs
-        # 1/4 of the suite so the four shards parallelise it across runners.
-        run: meson test -C builddir-tsan --timeout-multiplier 4 --slice ${{ matrix.shard }}/4 --print-errorlogs
+        # 1/6 of the suite so the six shards parallelise it across runners.
+        run: meson test -C builddir-tsan --timeout-multiplier 4 --slice ${{ matrix.shard }}/6 --print-errorlogs
         env:
           TSAN_OPTIONS: halt_on_error=1:second_deadlock_stack=1
 
@@ -852,15 +854,15 @@ jobs:
           if-no-files-found: warn
 
   tsan-clang-shards:
-    name: TSan / ubuntu-26.04 / clang / shard ${{ matrix.shard }} of 4
+    name: TSan / ubuntu-26.04 / clang / shard ${{ matrix.shard }} of 6
     needs: [lint, build-scope]
     if: ${{ needs.build-scope.outputs.build-required == 'true' }}
     runs-on: ubuntu-26.04
-    timeout-minutes: 90
+    timeout-minutes: 140
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4]
+        shard: [1, 2, 3, 4, 5, 6]
 
     steps:
       - uses: actions/checkout@v5
@@ -892,15 +894,15 @@ jobs:
         id: plan
         run: >-
           python3 scripts/ci/check-test-shards.py plan --builddir builddir-tsan
-          --shard ${{ matrix.shard }} --count 4 --sha "${{ github.sha }}"
+          --shard ${{ matrix.shard }} --count 6 --sha "${{ github.sha }}"
           --run-attempt "${{ github.run_attempt }}" --out shard-evidence
 
       - name: Test with TSan (shard)
-        timeout-minutes: 80
+        timeout-minutes: 120
         # TSan instrumentation makes the full suite materially slower; keep the
         # same bounded multiplier as main and tier1 TSan jobs.  The slice runs
-        # 1/4 of the suite so the four shards parallelise it across runners.
-        run: meson test -C builddir-tsan --timeout-multiplier 4 --slice ${{ matrix.shard }}/4 --print-errorlogs
+        # 1/6 of the suite so the six shards parallelise it across runners.
+        run: meson test -C builddir-tsan --timeout-multiplier 4 --slice ${{ matrix.shard }}/6 --print-errorlogs
         env:
           TSAN_OPTIONS: halt_on_error=1:second_deadlock_stack=1
 
@@ -948,7 +950,7 @@ jobs:
 
       - name: Aggregate TSan shard coverage
         run: >-
-          python3 scripts/ci/check-test-shards.py aggregate --count 4
+          python3 scripts/ci/check-test-shards.py aggregate --count 6
           --label "TSan (gcc) shards"
           --sha "${{ github.sha }}" --summary "$GITHUB_STEP_SUMMARY" tsan-gcc-evidence
 
@@ -980,7 +982,7 @@ jobs:
 
       - name: Aggregate TSan shard coverage
         run: >-
-          python3 scripts/ci/check-test-shards.py aggregate --count 4
+          python3 scripts/ci/check-test-shards.py aggregate --count 6
           --label "TSan (clang) shards"
           --sha "${{ github.sha }}" --summary "$GITHUB_STEP_SUMMARY" tsan-clang-evidence
 

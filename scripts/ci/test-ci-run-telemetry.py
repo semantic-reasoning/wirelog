@@ -1067,8 +1067,10 @@ class DependencyGraph(unittest.TestCase):
                          ["RC changelog freeze gate"])
         # The caller's dependents attach to the callee's sink.  In the
         # reordered graph the tsan shards are lint's direct dependents.
+        # Read the gcc shard node from the workflow so the assertion follows
+        # the declared shard count instead of pinning it.
         self.assertIn("lint / uncrustify check",
-                      self.graph["TSan / ubuntu-26.04 / gcc / shard ${{ matrix.shard }} of 4"])
+                      self.graph[tsan_shard_nodes(self.graph)[0][0]])
 
     def test_every_job_has_an_entry_and_roots_are_explicit(self):
         # A job missing from the graph must be a gap, never mistaken for a

@@ -1478,9 +1478,9 @@ was then rebased, giving run 45539317908's head.
 
 The two gating `TSan / ubuntu-26.04 / {gcc,clang}` legs ran the whole runtime
 suite in one hosted job each, under the #1728 policy's `--timeout-multiplier
-4`, and were the dominant cost of the PR lane.  They now run as four
+4`, and were the dominant cost of the PR lane.  They now run as six
 `tsan-{gcc,clang}-shards` jobs, each executing
-`meson test --slice K/4`, plus a `tsan-{gcc,clang}` job that keeps the
+`meson test --slice K/6`, plus a `tsan-{gcc,clang}` job that keeps the
 original required-check context name.  This section records what was measured
 before the change, kept apart from what was inferred from it, the same way
 the #2397 lane above does.
@@ -1509,8 +1509,12 @@ rebuilds.  Only the TSan legs are test-dominated enough to shard.
   (~3x), so there is no further speedup to take inside one job.
 - The sanitizer legs did not shard in this run; only `build-matrix`'s
   Linux Clang leg did (#2397).
+- After sharding was in place, the first sharded run (PR #2466, four shards,
+  80-minute test-step budget) measured the positional skew directly: the
+  heaviest slice needed about 95 minutes of test step, and 478 of its 568
+  tests had run when the step limit cut it off.
 
-### Decision: four shards, reusing the #2397 infrastructure
+### Decision: six shards, reusing the #2397 infrastructure
 
 The #2397 `check-test-shards.py` (plan/verify/aggregate) is already
 parameterised by `--builddir/--shard/--count`, so it is reused unchanged
@@ -1519,14 +1523,18 @@ lane instead of hard-coding "Linux Clang shards".  The aggregate still
 proves every test ran exactly once across the slices, so coverage is
 unchanged; sharding only moves where the wall time is spent.
 
-Four shards, not three: TSan's heavy evaluation tests skew a positional
-slice, so the worst shard is slower than a naive even split and three shards
-leaves the critical path (the slowest leg) near where it was.  Four shards
-cut the critical leg's wall time by roughly the shard count while the
-duplicated ~7 min build per shard stays cheap.  Both legs (gcc and clang)
-keep their original context names on the collecting job, so the required
-checks and the branch-protection contract are unchanged; the two shard jobs
-are added to that contract.
+More than a naive even split: TSan's heavy evaluation tests skew a
+positional slice, so the worst shard is slower than suite/N and the shard
+count must buy headroom for that skew, not just split the wall time, while
+the duplicated ~7 min build per shard stays cheap.  The count started at
+four, and the first sharded run (PR #2466) showed that was not enough --
+the heaviest slice needed about 95 minutes of test step against the
+80-minute step budget.  It is now six, with the step and job budgets raised
+from 80/90 to 120/140 minutes so the heaviest slice fits with
+runner-variance headroom.  Both legs (gcc and clang) keep their original
+context names on the collecting job, so the required checks and the
+branch-protection contract are unchanged; the two shard jobs are added to
+that contract.
 
 Hosted timings for the sharded TSan lane are to be recorded here, as in the
 "Hosted runs with the sharded lane" subsection above, after the first

@@ -37,9 +37,17 @@ COLLECT_JOB = "build-linux-clang"
 # instrumented suite is spread across runners instead of running serially for
 # 213-297 min per compiler.  Raise TSAN_SHARD_COUNT and the workflow's count
 # sites together (the re-sharding trigger is ~75% of the job budget).
-TSAN_SHARD_COUNT = 4
-TSAN_SHARD_JOB_TIMEOUT = 90
-TSAN_SHARD_TEST_STEP_TIMEOUT = 80
+#
+# The count and the budgets moved from 4 shards / 80-min step to 6 shards /
+# 120-min step when the first sharded run (PR #2466) timed out: at 4 shards the
+# heaviest positional slice needed about 95 min of test step (478 of its 568
+# tests ran in the 80-min step before the step limit cut it off), so the step
+# budget -- and hence the job budget, which must cover build + that step -- was
+# raised and the suite split across two more shards to keep the heaviest slice
+# comfortably inside it with runner-variance headroom.
+TSAN_SHARD_COUNT = 6
+TSAN_SHARD_JOB_TIMEOUT = 140
+TSAN_SHARD_TEST_STEP_TIMEOUT = 120
 TSAN_COLLECT_TIMEOUT = 10
 TSAN_LANES = (
     ("tsan-gcc-shards", "tsan-gcc", "TSan / ubuntu-26.04 / gcc", "tsan-gcc-shard"),
@@ -596,30 +604,30 @@ class TsanShardTests(unittest.TestCase):
         self.rejects(self.mutate_block(
             TSAN_LANES[0][0],
             "meson test -C builddir-tsan --timeout-multiplier 4 "
-            "--slice ${{ matrix.shard }}/4 --print-errorlogs",
+            "--slice ${{ matrix.shard }}/6 --print-errorlogs",
             "meson test -C builddir-tsan "
-            "--slice ${{ matrix.shard }}/4 --print-errorlogs"),
+            "--slice ${{ matrix.shard }}/6 --print-errorlogs"),
             "multiplier")
 
     def test_test_step_must_slice(self):
         self.rejects(self.mutate_block(
             TSAN_LANES[0][0],
             "meson test -C builddir-tsan --timeout-multiplier 4 "
-            "--slice ${{ matrix.shard }}/4 --print-errorlogs",
+            "--slice ${{ matrix.shard }}/6 --print-errorlogs",
             "meson test -C builddir-tsan --timeout-multiplier 4 --print-errorlogs"),
             "sliced")
 
     def test_test_step_rejects_a_suite_filter(self):
         self.rejects(self.mutate_block(
             TSAN_LANES[0][0],
-            "--slice ${{ matrix.shard }}/4 --print-errorlogs",
-            "--slice ${{ matrix.shard }}/4 --suite unit --print-errorlogs"),
+            "--slice ${{ matrix.shard }}/6 --print-errorlogs",
+            "--slice ${{ matrix.shard }}/6 --suite unit --print-errorlogs"),
             "sliced")
 
     def test_lane_name_states_shard_count(self):
         self.rejects(self.mutate_block(
             TSAN_LANES[1][0],
-            "TSan / ubuntu-26.04 / clang / shard ${{ matrix.shard }} of 4",
+            "TSan / ubuntu-26.04 / clang / shard ${{ matrix.shard }} of 6",
             "TSan / ubuntu-26.04 / clang / shard ${{ matrix.shard }} of 3"),
             "state the shard count")
 
@@ -633,7 +641,7 @@ class TsanShardTests(unittest.TestCase):
     def test_aggregate_count_must_agree(self):
         self.rejects(self.mutate_block(
             TSAN_LANES[1][1],
-            "aggregate --count 4",
+            "aggregate --count 6",
             "aggregate --count 5"),
             "same shard count")
 

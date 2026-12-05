@@ -47,7 +47,7 @@ RUNTIME_COMMAND = (
 # (see scripts/ci/test-ci-pr-build-timeouts.py::validate_tsan_shards).
 RUNTIME_COMMAND_SLICED = (
     f"meson test -C builddir-tsan --timeout-multiplier {MULTIPLIER} "
-    "--slice ${{ matrix.shard }}/4 --print-errorlogs")
+    "--slice ${{ matrix.shard }}/6 --print-errorlogs")
 NATIVE_COMMAND = (
     "meson test -C builddir-tsan-native threading_doc --print-errorlogs")
 
