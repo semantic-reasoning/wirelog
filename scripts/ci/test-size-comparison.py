@@ -4,6 +4,7 @@ import json
 import importlib.util
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -100,11 +101,12 @@ shared_library('wirelog', 'wirelog.c', install: false,
         'esac\nexec "$FIXTURE_REAL_PYTHON" "$@"\n', encoding="utf-8")
     python_stub.chmod(0o755)
 
-    def compare(base_sha, pr_sha, merge_sha, expected=0, verifier_result=None):
+    def compare(base_sha, pr_sha, merge_sha, expected=0, verifier_result=None,
+                head_args=()):
         # Each tested merge gets a fresh configured head, as in CI. Otherwise
         # Meson may resolve the old versioned target before Ninja regenerates.
         run(["meson","setup","--wipe",str(head_build),str(repo),
-             "-Dtests=true","-DmbedTLS=disabled"])
+             "-Dtests=true","-DmbedTLS=disabled",*head_args])
         if report.exists(): report.unlink()
         env={**fixture_env,"GITHUB_REPOSITORY":"fixture/wirelog"}
         if verifier_result is not None:
@@ -167,6 +169,24 @@ shared_library('wirelog', 'wirelog.c', install: false,
                         for item in captured[field] for p in item["parameters"]]
             wanted={"define":'FIXTURE_RELEASE="0.72.0"',"user-include":"api-0.72.0","private-lookalike":"libwirelog.so.0.72.0.p-extra","soname":"libwirelog.so.2"}[name]
             assert any(wanted in value for value in parameters), (name,parameters)
+
+    # Issue #2370: a measurement-only option that a base predates is read as
+    # off, so introducing it at its default keeps the profiles equal, while a
+    # head that actually enables it still fails closed.
+    def add_meter_option():
+        with (repo/"meson_options.txt").open("a",encoding="utf-8") as options:
+            options.write("option('wirelog_observation_meter', type: 'boolean', value: false)\n")
+    pr_meter=commit_branch("pr-meter-option",add_meter_option)
+    merge_meter=merge_commit(pr_meter); checkout_merge(merge_meter)
+    compare(base,pr_meter,merge_meter,0)
+    meter_report=json.loads(report.read_text(encoding="utf-8"))
+    assert meter_report["base_profile"]==meter_report["head_profile"]
+    result=compare(base,pr_meter,merge_meter,2,head_args=("-Dwirelog_observation_meter=true",))
+    assert "production profile mismatch: options" in result.stderr
+    assert not report.exists(), "an enabled meter must fail before policy output"
+    # --wipe keeps command-line options; later base trees lack this one.
+    shutil.rmtree(head_build)
+    run(["meson","setup",str(head_build),str(repo),"-Dtests=true","-DmbedTLS=disabled"])
 
     pr_growth=commit_branch("pr-growth",lambda: write_source(10100))
     merge_growth=merge_commit(pr_growth); checkout_merge(merge_growth)

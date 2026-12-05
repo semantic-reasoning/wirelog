@@ -107,6 +107,14 @@ is_macos = platform == 'darwin'
 is_linux = platform == 'linux'
 is_android = get_option('android')
 
+# Issue #2370: measurement-only observation-interval meter.
+if get_option('wirelog_observation_meter')
+  if not is_linux
+    error('wirelog_observation_meter needs Linux perf_event_open')
+  endif
+  add_project_arguments('-DWL_OBSERVATION_METER=1', language: 'c')
+endif
+
 # Issue #464: Android packaging needs 16 KB ELF page alignment on aarch64
 # so the same .so loads on both 4 KB and 16 KB kernels (Android 14+ on
 # arm64).  Gated on cpu_family == 'aarch64' because 16 KB pages are an

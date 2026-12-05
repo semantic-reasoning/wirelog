@@ -23,6 +23,7 @@
 #include "session.h"
 #include "backend.h"
 #include "thread.h"
+#include "util/observation_meter.h"
 #include <errno.h>
 #include <string.h>
 #include <stddef.h>
@@ -1962,6 +1963,7 @@ int
 wl_session_source_finance_charge(wl_session_source_finance_t *record,
     uint64_t work)
 {
+    WL_OBSERVATION_METER_MARK();
     if (!record || !record->active || !record->control || !record->id
         || !work || work > WL_EVALUATION_CONTROL_QUANTUM) return EINVAL;
     int rc = wl_evaluation_control_charge_attempt(record->control, record->id,
