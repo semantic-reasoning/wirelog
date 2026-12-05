@@ -25,6 +25,7 @@
 #include "../wirelog/util/log.h"
 #include "../wirelog/wirelog.h"
 #include "plan_fixture.h"
+#include "test_tdd_knobs.h"
 
 #include <stdint.h>
 #include <stdio.h>
@@ -39,23 +40,8 @@
 #include <unistd.h>
 #endif
 
-#ifdef _WIN32
-static int
-wl_test_setenv_(const char *name, const char *value, int overwrite)
-{
-    (void)overwrite;
-    return _putenv_s(name, value ? value : "");
-}
-
-static int
-wl_test_unsetenv_(const char *name)
-{
-    return _putenv_s(name, "");
-}
-
-#  define setenv wl_test_setenv_
-#  define unsetenv wl_test_unsetenv_
-#endif
+/* Records the strategy without the stratum profile (#2244). */
+extern bool wl_columnar_session_test_force_tdd_audit;
 
 extern void
 wl_columnar_session_get_tdd_worker_width_stats(wl_session_t *sess,
@@ -84,51 +70,6 @@ static int tests_failed = 0;
             tests_failed++;                   \
             printf(" ... FAIL: %s\n", (msg)); \
         } while (0)
-
-/* ======================================================================== */
-/* Environment                                                              */
-/* ======================================================================== */
-
-/* Knobs set for every case, and knobs that would change which strategy or
- * how many workers run.  Each is saved before the cases and restored after
- * them. */
-static const char *const knob_names[] = {
-    "WIRELOG_TDD_MIN_ROWS_PER_WORKER",
-    "WIRELOG_TDD_STRATUM_PROFILE",
-    "WIRELOG_TDD_MAX_ACTIVE_WORKERS",
-    "WIRELOG_TDD_GLOBAL_READ_MAX_ACTIVE_WORKERS",
-    "WIRELOG_TDD_REPLICATE_W1",
-    "WIRELOG_TDD_GLOBAL_READ",
-};
-#define KNOB_COUNT (sizeof(knob_names) / sizeof(knob_names[0]))
-
-static char knob_saved[KNOB_COUNT][64];
-static int knob_was_set[KNOB_COUNT];
-
-static void
-knobs_set(void)
-{
-    for (size_t k = 0; k < KNOB_COUNT; k++) {
-        const char *old = getenv(knob_names[k]);
-        knob_was_set[k] = old != NULL;
-        if (old)
-            snprintf(knob_saved[k], sizeof(knob_saved[k]), "%s", old);
-        unsetenv(knob_names[k]);
-    }
-    setenv("WIRELOG_TDD_MIN_ROWS_PER_WORKER", "1", 1);
-    setenv("WIRELOG_TDD_STRATUM_PROFILE", "1", 1);
-}
-
-static void
-knobs_restore(void)
-{
-    for (size_t k = 0; k < KNOB_COUNT; k++) {
-        if (knob_was_set[k])
-            setenv(knob_names[k], knob_saved[k], 1);
-        else
-            unsetenv(knob_names[k]);
-    }
-}
 
 /* ======================================================================== */
 /* Fixture runner                                                           */
@@ -801,7 +742,15 @@ test_same_join_still_shares_cache(void)
     }
 }
 
-/* Joins that filter their right relation differently are not confused. */
+/* Two joins of `a` that filter their right input differently return the
+ * model written out below at each worker count.  This checks the model,
+ * not the materialization cache key.  A right input the join filters
+ * itself skips the cache lookup (`right_filtered` in wl_columnar_join_op),
+ * and one served by the filter cache is a relation of its own, so the two
+ * joins already differ in their right input.  The case therefore does not
+ * depend on the right-filter bytes of col_mat_cache_join_signature;
+ * tests/test_mat_cache_lifetime.c asserts those bytes directly ("right
+ * filter bytes are part of the signature"). */
 static void
 test_right_filter_guard(void)
 {
@@ -941,8 +890,8 @@ test_cross_product_antijoin(void)
     }
     /* wl_log_init appends: discard a stale file from a reused process ID. */
     remove(path);
-    if (setenv("WL_LOG", "JOIN:1", 1) != 0
-        || setenv("WL_LOG_FILE", path, 1) != 0)
+    if (wl_test_setenv("WL_LOG", "JOIN:1") != 0
+        || wl_test_setenv("WL_LOG_FILE", path) != 0)
         goto done;
     if (wl_log_init() != 0)
         goto done;
@@ -989,13 +938,13 @@ test_cross_product_antijoin(void)
 done:
     wl_log_shutdown();
     if (saved_spec)
-        setenv("WL_LOG", saved_spec, 1);
+        wl_test_setenv("WL_LOG", saved_spec);
     else
-        unsetenv("WL_LOG");
+        wl_test_unsetenv("WL_LOG");
     if (saved_file)
-        setenv("WL_LOG_FILE", saved_file, 1);
+        wl_test_setenv("WL_LOG_FILE", saved_file);
     else
-        unsetenv("WL_LOG_FILE");
+        wl_test_unsetenv("WL_LOG_FILE");
     free(saved_spec);
     free(saved_file);
     remove(path);
@@ -1048,8 +997,16 @@ test_parallel_strategy_runs(void)
 int
 main(void)
 {
+    test_tdd_knobs_t knobs;
+
     printf("test_recursive_model_parity (Issue #2127)\n");
-    knobs_set();
+    /* Six rows per fixture must still split across workers. */
+    if (test_tdd_knobs_isolate(&knobs, "1") != 0) {
+        test_tdd_knobs_restore(&knobs);
+        printf("FAIL: cannot isolate the TDD environment knobs\n");
+        return 1;
+    }
+    wl_columnar_session_test_force_tdd_audit = true;
     test_skip_scan();
     test_rule_joining_new_rows_after_filter();
     test_cached_join_matches_its_operation();
@@ -1060,7 +1017,8 @@ main(void)
     test_static_rule_still_skipped();
     test_parallel_strategy_runs();
     test_cross_product_antijoin();
-    knobs_restore();
+    wl_columnar_session_test_force_tdd_audit = false;
+    test_tdd_knobs_restore(&knobs);
     printf("\n%d tests: %d passed, %d failed\n", tests_run, tests_passed,
         tests_failed);
     return tests_failed > 0 ? 1 : 0;
