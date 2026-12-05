@@ -879,7 +879,8 @@ checkpoints of its scans, its JOINs and, for the seed shape, the observed
 transaction, and denied, cancelled inside a spill read and faulted there; see "A
 third input, a larger registry and the seed shape under control (#2301)". A
 single scan for both sides with no prefix, closed by the twenty-fifth bundle as
-an optimisation, an aggregate after a later JOIN, a head that is also an EDB and
+an optimisation, an aggregate after a later JOIN, a head that is also an EDB,
+admitted by the twenty-sixth bundle where the seed route takes the program, and
 more than one worker stayed open.
 
 A twenty-fifth bundle admits, under control, a cold input with an INLINE
@@ -899,4 +900,25 @@ single-worker sessions (#2301)". The same section closes a single scan for both
 sides with no prefix as an optimisation that the issue's contract lets a bounded
 alternative replace: two scans, each under the stop contract. An aggregate after
 a later JOIN, which both sessions refuse, a head that is also an EDB, which a
-resident controlled STEP refuses too, and more than one worker stay open.
+resident controlled STEP refused too and which the twenty-sixth bundle admits
+where the seed route takes the program, and more than one worker stayed open.
+
+A twenty-sixth bundle admits, under control, a rule's head that is also an EDB
+in a two-EDB program with one nonrecursive relation, from one rule or from
+several with that head, of VARIABLE, FILTER, MAP, JOIN, REDUCE, CONCAT and
+CONSOLIDATE ops: the general observed transaction now takes its seed route for
+such a program, which in the cases tried keeps the head's base facts apart from
+its derived rows as the uncontrolled session does, where the default preflight
+refused a head registered before the STEP. The cold seal admits the other EDB
+for the single-rule bodies that the cold rules admit. A head that is also an EDB
+that the session does not route to the seed route is refused with ENOTSUP at the
+STEP and SNAPSHOT entries, before any attempt or retry state, which replaces an
+EINVAL that left every later STEP busy after a SNAPSHOT and an EINVAL on every
+STEP of a recursive one. Each admitted program is compared with the uncontrolled
+session through a lifecycle of inserts and removals, stopped at the checkpoints
+of the transaction, its scan and its REDUCE, denied, cancelled inside a spill
+read and faulted there; see "A head that is also an EDB in controlled
+single-worker sessions (#2301)". Such a head in a program with more than two
+EDBs, more than one relation or a recursive stratum, or in a join-batch session
+outside the narrow seed shape, an aggregate after a later JOIN, which both
+sessions refuse, and more than one worker stay open.
