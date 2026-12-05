@@ -40,6 +40,17 @@ MULTIPLIER_RE = re.compile(r"(?:--timeout-multiplier[= ]|-t )(\S+)")
 RUNTIME_COMMAND = (
     f"meson test -C builddir-tsan --timeout-multiplier {MULTIPLIER} "
     "--print-errorlogs")
+# ci-pr's gating TSan legs run sharded (Issue #24xx) over a build tree the
+# lane's build job ships once: the same whole-suite command plus one
+# positional slice per shard and `--no-rebuild` (a shard must never rebuild;
+# the tree is shipped without the object payloads), so its invocation text
+# differs from the unsharded ci-main/tier1 legs but still targets the whole
+# list.  The fact that the slices cover the whole suite is proven by
+# check-test-shards.py (see
+# scripts/ci/test-ci-pr-build-timeouts.py::validate_tsan_shards).
+RUNTIME_COMMAND_SLICED = (
+    f"meson test -C builddir-tsan --timeout-multiplier {MULTIPLIER} "
+    "--no-rebuild --slice ${{ matrix.shard }}/6 --print-errorlogs")
 NATIVE_COMMAND = (
     "meson test -C builddir-tsan-native threading_doc --print-errorlogs")
 
@@ -51,13 +62,34 @@ NATIVE_COMMAND = (
 # existing leg cannot be reverted, not that every possible way to write a
 # new one is policed.
 RUNTIME_LEGS = {
-    "ci-pr.yml": 1,
+    # ci-pr carries two sharded legs (gcc and clang), so two whole-suite
+    # (sliced) invocations; the other gating workflows each carry one.
+    "ci-pr.yml": 2,
     "ci-main.yml": 1,
     "tier1-sanitizers.yml": 1,
 }
 
 RUNTIME_RE = re.compile(r"meson test -C builddir-tsan(?![\w-])[^\n]*")
 NATIVE_RE = re.compile(r"meson test -C builddir-tsan-native[^\n]*")
+
+
+def strip_shard_slice(text: str) -> str:
+    """Remove one `--slice K/N`.  The value may contain spaces (e.g.
+    `${{ matrix.shard }}`), so match non-greedily up to its `/N` denominator."""
+    return re.sub(r"\s+--slice\b.*?/\d+", "", text)
+
+
+def canonicalize(command: str) -> str:
+    """Reduce a runtime invocation to its canonical whole-suite form.
+
+    A slice (the sharded lane), the timeout multiplier, `--print-errorlogs`
+    and `--no-rebuild` (the shared-build lane; it changes where the build
+    comes from, never which tests run) all leave the command whole-suite and
+    are allowed.  Anything else -- a `--suite`/`--exclude` filter, a renamed
+    builddir -- is a defect this gate must name."""
+    whole = MULTIPLIER_RE.sub("", command).replace("--print-errorlogs", "")
+    whole = strip_shard_slice(whole).replace("--no-rebuild", "")
+    return " ".join(whole.split())
 
 
 def runtime_invocations(text: str) -> list:
@@ -128,9 +160,15 @@ def validate(sources: dict, doc: str) -> None:
                     f"{name}: runtime TSan invocation lost {required!r}: "
                     f"{command!r}")
 
-            whole = MULTIPLIER_RE.sub("", command).replace("--print-errorlogs", "")
-            assert " ".join(whole.split()) == "meson test -C builddir-tsan", (
-                f"{name}: runtime TSan must run the whole suite: {command!r}")
+            # A sharded leg may select one positional slice (--slice K/N) and
+            # a shared-build leg adds --no-rebuild; the union of the slices
+            # covering the whole suite is proven separately by
+            # check-test-shards.py.  Any other argument (a --suite/--exclude
+            # filter) silently reduces coverage and must still be rejected here.
+            assert canonicalize(command) == "meson test -C builddir-tsan", (
+                f"{name}: runtime TSan must run the whole suite (a --slice "
+                f"shard and --no-rebuild are allowed, never a filter): "
+                f"{command!r}")
 
     assert counts == RUNTIME_LEGS, (
         f"expected exactly one runtime TSan invocation per gating workflow "
@@ -192,10 +230,16 @@ class TsanTimeoutPolicyTests(unittest.TestCase):
             validate(sources, self.doc)
 
     def test_different_multiplier_is_rejected(self):
-        sources = self.mutate("ci-pr.yml", RUNTIME_COMMAND,
-                              RUNTIME_COMMAND.replace(f"--timeout-multiplier {MULTIPLIER}", "-t 5"))
+        sources = self.mutate("ci-pr.yml", RUNTIME_COMMAND_SLICED,
+                              RUNTIME_COMMAND_SLICED.replace(f"--timeout-multiplier {MULTIPLIER}", "-t 5"))
         with self.assertRaisesRegex(AssertionError, "exactly"):
             validate(sources, self.doc)
+
+    def test_slice_shard_is_allowed(self):
+        """A positional slice and --no-rebuild are fine; the coverage proof
+        lives in the shard gate."""
+        self.assertEqual(canonicalize(RUNTIME_COMMAND_SLICED),
+                         "meson test -C builddir-tsan")
 
     def test_missing_leg_is_rejected(self):
         sources = self.mutate("ci-main.yml", RUNTIME_COMMAND, "true")
@@ -263,8 +307,8 @@ class TsanTimeoutPolicyTests(unittest.TestCase):
     def test_runtime_filters_are_rejected(self):
         for suffix in (" --suite unit", " evaluation_control", " --exclude smoke"):
             with self.subTest(filter=suffix):
-                sources = self.mutate("ci-pr.yml", RUNTIME_COMMAND,
-                                      RUNTIME_COMMAND + suffix)
+                sources = self.mutate("ci-pr.yml", RUNTIME_COMMAND_SLICED,
+                                      RUNTIME_COMMAND_SLICED + suffix)
                 with self.assertRaisesRegex(AssertionError, "whole suite"):
                     validate(sources, self.doc)
 

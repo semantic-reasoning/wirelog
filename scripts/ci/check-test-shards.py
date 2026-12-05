@@ -206,7 +206,7 @@ def cmd_aggregate(args: argparse.Namespace) -> None:
     if len(union) != len(set(union)) or sorted(union) != sorted(full):
         raise NotProven("slices are not a disjoint cover of the full test list")
 
-    lines = [f"Linux Clang shards: {len(full)} tests in {args.count} shards, "
+    lines = [f"{args.label}: {len(full)} tests in {args.count} shards, "
              "each executed exactly once.", "",
              "| shard | assigned | executed | summed test s | elapsed s |",
              "| --- | --- | --- | --- | --- |"]
@@ -245,6 +245,9 @@ def main(argv: list[str]) -> int:
     aggregate.add_argument("--count", type=int, required=True)
     aggregate.add_argument("--sha", required=True)
     aggregate.add_argument("--summary")
+    aggregate.add_argument(
+        "--label", default="shards",
+        help="lane name for the report header (default: shards)")
     aggregate.add_argument("root")
     args = parser.parse_args(argv)
     try:
