@@ -370,6 +370,8 @@ struct wl_columnar_eval_stack_cleanup_frame {
     uint64_t stream_generation;
     uint32_t stream_top;
     unsigned stream_dispatch;
+    /* The op the live dispatch authorized; NULL between dispatches. */
+    const wl_plan_op_t *stream_dispatch_op;
     bool stream_schema;
     wl_columnar_eval_stack_binary_context_t binary;
     wl_columnar_merge_concat_context_t concat;
@@ -2275,14 +2277,10 @@ wl_columnar_eval_stack_operator_stack(
 }
 
 static int
-wl_columnar_eval_stack_operator_stack_body(
+wl_columnar_eval_stack_operator_stack_state(
     wl_columnar_eval_stack_cleanup_frame_t *frame, wl_col_session_t *sess,
     eval_stack_t **out, const void *owner, bool consumer)
 {
-    if (wl_columnar_eval_stack_prepared_pending(frame)) return EBUSY;
-    if (frame && frame->unary_scalar_busy) return EBUSY;
-    int authority = wl_columnar_eval_stack_numeric_owner(frame, owner);
-    if (authority) return authority;
     if (frame->stream_host && !consumer) return EBUSY;
     if (!out || !frame || !sess || frame->identity != frame
         || frame->session != sess || frame->stack.top > COL_STACK_MAX)
@@ -2319,6 +2317,19 @@ wl_columnar_eval_stack_operator_stack_body(
     return 0;
 }
 
+static int
+wl_columnar_eval_stack_operator_stack_body(
+    wl_columnar_eval_stack_cleanup_frame_t *frame, wl_col_session_t *sess,
+    eval_stack_t **out, const void *owner, bool consumer)
+{
+    if (wl_columnar_eval_stack_prepared_pending(frame)) return EBUSY;
+    if (frame && frame->unary_scalar_busy) return EBUSY;
+    int authority = wl_columnar_eval_stack_numeric_owner(frame, owner);
+    if (authority) return authority;
+    return wl_columnar_eval_stack_operator_stack_state(frame, sess, out, owner,
+               consumer);
+}
+
 int
 wl_columnar_eval_stack_operator_stack_owned(
     wl_columnar_eval_stack_cleanup_frame_t *frame, wl_col_session_t *sess,
@@ -2335,14 +2346,39 @@ wl_columnar_eval_stack_consumer_stack_owned(
 {
     int rc = wl_columnar_eval_stack_numeric_writable(frame, owner);
     if (rc) return rc;
-    if (frame->stream_host
-        && (frame->stream_dispatch != WL_COLUMNAR_JOIN_STREAM_START
-        || !wl_columnar_join_pipeline_stream_authorized(owner, frame,
-        frame->stream_host, WL_COLUMNAR_JOIN_STREAM_START, op,
-        frame->stream_input, frame->stream_generation, frame->stream_schema)))
-        return EBUSY;
-    return wl_columnar_eval_stack_operator_stack_body(frame, sess, out, owner,
-               true);
+    if (!frame->stream_host)
+        return wl_columnar_eval_stack_operator_stack_body(frame, sess, out,
+                   owner, true);
+    /* #2370: a live START dispatch ran the full host authorization for this
+     * owner and op when it began. Each consumer START makes this proof its
+     * first state check, so no other production code runs in between: the host
+     * and parent-record fields the authorization read are unchanged, and only
+     * that dispatch sets stream_dispatch_op. Comparing the op and the stream
+     * top stands in for repeating the authorization. The writable proof above
+     * also covers the stack body's repeated pending and numeric-owner checks. */
+    if (frame->stream_dispatch != WL_COLUMNAR_JOIN_STREAM_START
+        || !op || frame->stream_dispatch_op != op
+        || frame->stack.top != frame->stream_top) return EBUSY;
+    if (frame->unary_scalar_busy) return EBUSY;
+    return wl_columnar_eval_stack_operator_stack_state(frame, sess, out,
+               owner, true);
+}
+
+/* The consumer-stack proof covers every condition of the filter-context
+ * getter: valid frame, no pending preparation, this numeric owner on its
+ * thread, and a live dispatch whenever the frame hosts a stream. */
+int
+wl_columnar_eval_stack_consumer_start_owned(
+    wl_columnar_eval_stack_cleanup_frame_t *frame, wl_col_session_t *sess,
+    eval_stack_t **out, wl_columnar_filter_context_t **ctx, const void *owner,
+    const wl_plan_op_t *op)
+{
+    if (!ctx) return EINVAL;
+    int rc = wl_columnar_eval_stack_consumer_stack_owned(frame, sess, out,
+            owner, op);
+    if (rc) return rc;
+    *ctx = &frame->filter;
+    return 0;
 }
 
 int
@@ -2408,9 +2444,11 @@ wl_columnar_eval_stack_stream_dispatch_owned(
     if (begin) {
         if (frame->stream_dispatch) return EBUSY;
         frame->stream_dispatch = action;
+        frame->stream_dispatch_op = op;
     } else {
         if (frame->stream_dispatch != action) return EINVAL;
         frame->stream_dispatch = 0;
+        frame->stream_dispatch_op = NULL;
     }
     return 0;
 }

@@ -2361,6 +2361,18 @@ control and saved attempt ID. A non-NULL binding always passes through the full
 checked getter, including its generation and snapshot checks. This removes a
 repeated NONE proof without adding a fee, phase, API or persistent capability.
 
+Inside a live START dispatch, the consumer-stack proof no longer repeats the
+dispatch's host authorization (#2370). The dispatch records the op it
+authorized and clears it when it closes. The consumer then compares that op and
+the stream top, keeps its own writable proof (frame, pending preparation,
+numeric owner and its thread) and the frame's idle-stack checks, and skips the
+stack body's second pending and numeric-owner checks. Each consumer START makes
+this proof its first state check, so no other production code runs between the
+dispatch's authorization and it. The probe wrapper takes its filter context
+from the same proof instead of a third ownership getter. A different op, owner
+or thread is still refused. FILTER and MAP START use the same consumer-stack
+proof, so their prefix shrinks as well.
+
 The following expanded-source ceilings distinguish current paid work from the
 existing fixed bootstrap and mandatory completion boundaries. They are logical
 source counts, with the established native/control/reference interiors qualified
@@ -2371,7 +2383,7 @@ separately; they are not latency or native-instruction guarantees.
 | FILTER/MAP ordinary prefix through first224 admission | 344 | Current host384 |
 | FILTER/MAP fixed context/control activation | 64 | Existing fixed bootstrap |
 | Stopped FILTER/MAP immediate status/state/close suffix | 192 | Existing mandatory ownerless completion; no additional debit |
-| Probe NONE ordinary prefix through first192 admission | 358 | Current host384 |
+| Probe NONE ordinary prefix through first192 admission | OPEN: 649 to controller entry, 709 with the front64 group | Current host384 (exceeded) |
 | Stopped probe immediate status/state/close suffix | 168 | Existing mandatory ownerless completion; no additional debit |
 | Empty host STEP, including ABORT and DONE branches | 259 | Current host384 |
 | Empty child STEP | 80 | Separate earlier lifecycle128, if paid; otherwise the existing fixed empty-cleanup exception |
@@ -2402,11 +2414,19 @@ real empty STEP/ACK lifecycle. The calibrated first-admission prefix includes
 all work already consumed before the child admission; a failed child debit does
 not imply the entire original operation consumed zero.
 
+The probe row's earlier 358 had no itemized expansion and cannot be
+reproduced. An itemized recount of the path, from the returned original1 poll
+through the first192 charge, is in SERIAL_COVERAGE, "Stream START dispatched
+proof reuse". It gives about 960 units before the change above and 649 after
+it, or 709 when the final charge is counted as the documented front64 group.
+Either figure exceeds host384, so the probe prefix is not qualified. The
+FILTER/MAP 344 predates this change and has not been recounted.
+
 The stopped suffixes are narrowly qualified fixed operation completion. Neither
-344+64+192 nor358+168 is claimed to fit one384 ordinary window. These bounds do
-not qualify successful nonempty START/STEP, nonempty owner retirement, forwarding,
-FINISH, configured policy or the complete consumer call. Those containing
-ledgers remain separate obligations.
+344+64+192 nor the probe prefix plus168 is claimed to fit one384 ordinary
+window. These bounds do not qualify successful nonempty START/STEP, nonempty
+owner retirement, forwarding, FINISH, configured policy or the complete
+consumer call. Those containing ledgers remain separate obligations.
 
 
 A standalone generic receipt action retains the issued five-field key and its

@@ -1667,6 +1667,92 @@ funding_start_boundaries(void)
     }
 }
 
+/* #2370: the consumer-stack proof inside a live streamed START dispatch.
+ * Each probe runs at the host's CONSUMER checkpoint, after the dispatch has
+ * begun and before the consumer's own START. The accepting call returns the
+ * frame stack; a different op, owner or thread is refused. */
+typedef struct {
+    setup_fixture_t *fixture;
+    unsigned op;
+    bool checked;
+    const wl_plan_op_t *start_op;
+    int foreign;
+} start_stack_case_t;
+
+static start_stack_case_t *start_stack_case;
+
+static void *
+start_stack_foreign_thread(void *argument)
+{
+    start_stack_case_t *test = argument;
+    setup_fixture_t *s = test->fixture;
+    eval_stack_t *stack = NULL;
+    test->foreign = wl_columnar_eval_stack_consumer_stack_owned(s->frame,
+            (wl_col_session_t *)s->fixture.session, &stack, &s->record,
+            test->start_op);
+    return NULL;
+}
+
+static void
+start_stack_checkpoint(wl_evaluation_control_t *control, unsigned event,
+    uint64_t generation, uint32_t extent, uint64_t producer_work)
+{
+    (void)generation; (void)extent; (void)producer_work;
+    start_stack_case_t *test = start_stack_case;
+    CHECK(test && control == test->fixture->fixture.control);
+    if (event != WL_COLUMNAR_JOIN_PIPELINE_TEST_CONSUMER || test->checked)
+        return;
+    setup_fixture_t *s = test->fixture;
+    const col_rel_t *input;
+    const wl_plan_op_t *op;
+    uint64_t gen;
+    bool schema;
+    if (wl_columnar_join_pipeline_test_stream_view(&s->record, &input, &gen,
+        &schema, &op) || op->op != test->op || schema || !input->nrows)
+        return;
+    wl_col_session_t *session = (wl_col_session_t *)s->fixture.session;
+    eval_stack_t *stack = NULL;
+    CHECK(!wl_columnar_eval_stack_consumer_stack_owned(s->frame, session,
+        &stack, &s->record, op) && stack);
+    const wl_plan_op_t *other = &s->record.plan->ops[s->record.cursor];
+    CHECK(other != op);
+    stack = NULL;
+    CHECK(wl_columnar_eval_stack_consumer_stack_owned(s->frame, session,
+        &stack, &s->record, other) == EBUSY && !stack);
+    CHECK(wl_columnar_eval_stack_consumer_stack_owned(s->frame, session,
+        &stack, NULL, op) == EBUSY && !stack);
+    wl_columnar_eval_plan_numeric_attempt_t copy = s->record;
+    CHECK(wl_columnar_eval_stack_consumer_stack_owned(s->frame, session,
+        &stack, &copy, op) == EBUSY && !stack);
+    test->start_op = op;
+    test->foreign = -1;
+    wl_thread_t thread;
+    CHECK(!wl_thread_create(&thread, start_stack_foreign_thread, test)
+        && !wl_thread_join(&thread));
+    CHECK(test->foreign == EINVAL);
+    test->checked = true;
+}
+
+static void
+funding_start_stack_proof(void)
+{
+    const unsigned ops[] = {WL_PLAN_OP_FILTER, WL_PLAN_OP_MAP};
+    for (unsigned i = 0; i < 2; ++i) {
+        setup_fixture_t s; setup_begin(&s); metadata_ready(&s);
+        start_stack_case_t test = {.fixture = &s, .op = ops[i]};
+        start_stack_case = &test;
+        wl_columnar_join_pipeline_test_numeric_checkpoint =
+            start_stack_checkpoint;
+        for (unsigned turns = 0; s.record.phase !=
+            WL_COLUMNAR_EVAL_PLAN_NUMERIC_COMPOSE_DONE; ++turns)
+            CHECK(turns < 100000 && !setup_turn(&s, 0));
+        wl_columnar_join_pipeline_test_numeric_checkpoint = NULL;
+        start_stack_case = NULL;
+        CHECK(test.checked);
+        setup_close_result(&s, 0);
+    }
+}
+
 static void *
 metadata_foreign_thread(void *argument)
 {
@@ -2020,7 +2106,7 @@ funding(void)
 {
     funding_setup(); funding_setup_turnover();
     funding_metadata(); funding_metadata_cancel(); funding_metadata_authority();
-    funding_start_boundaries();
+    funding_start_boundaries(); funding_start_stack_proof();
     funding_composed(); funding_public(); funding_ack_boundaries();
     printf("join host scalar receipt %u B, %u real-turn and %u hook-driven "
         "drained clears\n",
