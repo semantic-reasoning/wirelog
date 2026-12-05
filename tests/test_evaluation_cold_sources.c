@@ -492,6 +492,18 @@
  * input with no compound column; the full STEP consumes the same work on both
  * routes; and an evaluating SNAPSHOT is swept as in the evaluating runs.
  *
+ * EDB heads, run with the argument "edb_head": a program whose head d is also
+ * an EDB holding a base fact and that the session does not route to the seed
+ * route of the general observed transaction, with three EDBs, with two heads,
+ * recursive, with a negated atom, with two FILTERs, with a COUNT, and with
+ * two FILTERs or two same-head rules in a session created with
+ * WIRELOG_JOIN_BATCH_BYTES set, is refused with ENOTSUP by the SNAPSHOT, the
+ * STEP and the STEP with a delta callback, in that order and again, with
+ * every reservation unchanged and the session destroyable; a projection in
+ * such a session, which the narrow seed shape admits, still equals the
+ * uncontrolled one. A two-EDB JOIN whose head is not an EDB passes no
+ * checkpoint of the observed transaction.
+ *
  * Not checked here: more than one worker; a MAP whose lanes, or a REDUCE whose
  * group keys and operand, exceed one quantum of resolution lanes; a work-limit
  * stop requested between public calls, which the control does not accept while
@@ -543,6 +555,26 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+/* The join-batch rows set WIRELOG_JOIN_BATCH_BYTES around session creation;
+ * the Windows CRT has no setenv or unsetenv. */
+#ifdef _WIN32
+static int
+wl_test_setenv_(const char *name, const char *value, int overwrite)
+{
+    (void)overwrite;
+    return _putenv_s(name, value);
+}
+
+static int
+wl_test_unsetenv_(const char *name)
+{
+    return _putenv_s(name, "");
+}
+
+#define setenv wl_test_setenv_
+#define unsetenv wl_test_unsetenv_
+#endif
 
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "%s:%d: %s [%s]\n", \
                                       __FILE__, __LINE__, #x, where); \
@@ -5570,6 +5602,125 @@ general_step_cases(void)
     wl_columnar_session_test_observed_transaction_checkpoint = NULL;
 }
 
+/* ---- a head that is also an EDB ------------------------------------------ */
+
+/* Programs whose head d is also an EDB holding the base fact d(9,9), with c
+ * filled as fill() fills it (#2301). */
+#define EDB_D(cols) ".decl c(x:int64,y:int64)\n.decl d(" cols ")\nd(9,9).\n"
+#define EDB_FILTERS EDB_D("y:int64,x:int64") \
+        "d(y,x) :- c(x,y), x > 1, x < 90.\n"
+
+static void
+edb_image(wl_session_t *s, image_t **m)
+{
+    *m = malloc(sizeof(**m));
+    CHECK(*m);
+    image_of(s, "d", *m);
+}
+
+/* The controlled session's d equals the uncontrolled session's. */
+static bool
+edb_equal(fixture_t *f)
+{
+    image_t *a, *b;
+    edb_image(f->s, &a);
+    edb_image(f->raw, &b);
+    bool same = image_equal(a, b);
+    if (!same)
+        fprintf(stderr, "%s: d rows %u vs %u\n", where, a->count, b->count);
+    free(a);
+    free(b);
+    return same;
+}
+
+static void
+edb_refused(const char *name, const char *text, bool join_batch)
+{
+    snprintf(where_buf, sizeof(where_buf), "edb_head/refused/%s%s", name,
+        join_batch ? "/join_batch" : "");
+    where = where_buf;
+    if (join_batch) CHECK(!setenv("WIRELOG_JOIN_BATCH_BYTES", "65536", 1));
+    fixture_t f;
+    fixture(&f, text);
+    if (join_batch) CHECK(!unsetenv("WIRELOG_JOIN_BATCH_BYTES"));
+    fill(&f, "c", 2, PROG_ROWS, true);
+    if (strstr(text, ".decl r(")) fill(&f, "r", 2, PROG_ROWS, true);
+    uint64_t before = reserved(&f);
+    capture_t a = {0, 0};
+    hooks_clear();
+    tx_checkpoints = 0;
+    CHECK(wl_session_snapshot(f.s, capture_tuple, &a) == ENOTSUP);
+    CHECK(until_done(f.s) == ENOTSUP);
+    CHECK(wl_session_snapshot(f.s, capture_tuple, &a) == ENOTSUP);
+    wl_session_set_delta_cb(f.s, on_delta, NULL);
+    CHECK(until_done(f.s) == ENOTSUP);
+    wl_session_set_delta_cb(f.s, NULL, NULL);
+    CHECK(until_done(f.s) == ENOTSUP);
+    CHECK(!a.rows && !tx_checkpoints && !checkpoints);
+    CHECK(reserved(&f) == before);
+    CHECK(!until_done(f.raw));
+    fixture_destroy(&f);
+}
+
+/* Argument "edb_head": the refused programs, and the routes of two-EDB
+ * programs whose head is not an EDB. */
+static void
+edb_head_cases(void)
+{
+    wl_columnar_session_test_observed_transaction_checkpoint = tx_checkpoint;
+    edb_refused("three_edbs", ".decl c(x:int64,y:int64)\n"
+        ".decl r(y:int64,z:int64)\n.decl d(x:int64,z:int64)\nd(9,9).\n"
+        "d(x,z) :- c(x,y), r(y,z).\n", false);
+    edb_refused("two_heads", EDB_D("y:int64,x:int64")
+        ".decl e(x:int64)\nd(y,x) :- c(x,y), x > 1.\ne(x) :- d(x,y).\n",
+        false);
+    edb_refused("recursive", EDB_D("x:int64,z:int64")
+        "d(x,z) :- d(x,y), c(y,z).\n", false);
+    edb_refused("antijoin", EDB_D("y:int64,x:int64")
+        "d(y,x) :- c(x,y), !c(y,x).\n", false);
+    edb_refused("filters", EDB_FILTERS, false);
+    edb_refused("count", EDB_D("x:int64,n:int64")
+        "d(x,count(y)) :- c(x,y).\n", false);
+    edb_refused("filters", EDB_FILTERS, true);
+    edb_refused("same_head", EDB_D("y:int64,x:int64")
+        "d(y,x) :- c(x,y).\nd(x,y) :- c(x,y).\n", true);
+    /* The narrow seed shape keeps the seed route in a join-batch
+     * session. */
+    {
+        where = "edb_head/swap/join_batch";
+        CHECK(!setenv("WIRELOG_JOIN_BATCH_BYTES", "65536", 1));
+        fixture_t f;
+        fixture(&f, EDB_D("y:int64,x:int64") "d(y,x) :- c(x,y).\n");
+        CHECK(!unsetenv("WIRELOG_JOIN_BATCH_BYTES"));
+        fill(&f, "c", 2, PROG_ROWS, true);
+        tx_checkpoints = 0;
+        CHECK(!until_done(f.s) && tx_checkpoints > 0);
+        CHECK(!until_done(f.raw));
+        CHECK(edb_equal(&f));
+        fixture_destroy(&f);
+    }
+    /* A two-EDB single-rule program whose head is not an EDB keeps the
+     * plain route, and the seed shape the general one. */
+    {
+        where = "edb_head/route";
+        fixture_t f;
+        fixture(&f, ".decl c(x:int64,y:int64)\n.decl r(y:int64,z:int64)\n"
+            ".decl out(x:int64,z:int64)\nout(x,z) :- c(x,y), r(y,z).\n");
+        fill(&f, "c", 2, PROG_ROWS, true);
+        fill(&f, "r", 2, PROG_ROWS, true);
+        tx_checkpoints = 0;
+        CHECK(!until_done(f.s) && tx_checkpoints == 0);
+        fixture_destroy(&f);
+        fixture(&f, find_prog("seed_shape")->text);
+        fill(&f, "c", 2, PROG_ROWS, true);
+        fill(&f, "d", 1, PROG_ROWS, true);
+        tx_checkpoints = 0;
+        CHECK(!until_done(f.s) && tx_checkpoints > 0);
+        fixture_destroy(&f);
+    }
+    wl_columnar_session_test_observed_transaction_checkpoint = NULL;
+}
+
 /* ---- INLINE compound inputs ---------------------------------------------- */
 
 /* A cold input with an INLINE compound column read by a JOIN (#2301), run with
@@ -5777,6 +5928,12 @@ main(int argc, char **argv)
         inline_cases(argv[1] + 6);
         wl_columnar_join_test_attempt_checkpoint = NULL;
         printf("evaluation_cold_sources %s: ok\n", argv[1]);
+        return 0;
+    }
+    if (argc > 1 && !strcmp(argv[1], "edb_head")) {
+        edb_head_cases();
+        wl_columnar_join_test_attempt_checkpoint = NULL;
+        printf("evaluation_cold_sources edb_head: ok\n");
         return 0;
     }
     if (argc > 1 && !strcmp(argv[1], "general_step")) {
