@@ -227,13 +227,71 @@ wl_session_source_metadata_immediate(wl_session_t *,
 extern void (*wl_session_test_source_birth_entered)(void);
 #endif
 
+/* Synchronous public-owner observation while describing an authenticated K3
+ * child. The frame belongs to its caller and never enters an evaluator grant. */
+enum { WL_SESSION_SOURCE_CLASSIFIER_CALLS = 32 };
+typedef struct {
+    wl_session_t *session;
+    const void *scope;
+    wl_evaluation_control_t *original;
+    uint64_t attempt_id;
+    unsigned completed;
+    bool step, ordinary;
+    int refusal;
+} wl_session_source_classifier_t;
+
+int wl_session_source_classifier_begin(wl_session_t *, uint64_t,
+    wl_session_source_classifier_t *);
+void wl_session_source_join_parent_progress(const wl_session_t *);
+int wl_session_source_join_parent_sample(wl_session_source_classifier_t *,
+    bool last);
+int wl_session_source_join_parent_return(wl_session_source_classifier_t *);
+int wl_session_source_classifier_charge(wl_evaluation_control_t *, uint64_t,
+    uint64_t);
+int wl_session_source_classifier_end(wl_session_source_classifier_t *, bool);
+int wl_session_source_classifier_tick(const wl_session_t *);
+typedef struct {
+    wl_evaluation_control_t *control;
+    const void *subject;
+    uint64_t identity, id, generation, original_id;
+} wl_session_source_body_parked_t;
+wl_session_source_body_parked_t *wl_session_source_body_parked(
+    const wl_session_t *);
+wl_session_source_body_parked_t *wl_session_source_k3_recovery_body(
+    const wl_session_t *);
+int wl_session_source_classifier_handoff(wl_session_t *);
+int wl_session_source_body_ack_progress(const wl_session_t *);
+int wl_session_source_body_ack_stop(wl_session_t *, bool discarding);
+int wl_session_source_snapshot_body_progress(const wl_session_t *);
+void wl_session_source_body_return(wl_session_t *, uint64_t,
+    bool receipt_consumed);
+int wl_session_source_classifier_checkpoint(wl_session_t *, uint64_t);
+bool wl_session_source_classifier_stopped(wl_session_t *, uint64_t, int);
+
 /* Lexical SOURCE financial record. Zero-init at its final address, never copy,
 * retain in a session/frame/receipt, or use as a BODY funding/native permit. */
 typedef struct {
     wl_evaluation_control_t *control;
     uint64_t id, limit, charged;
-    bool attached, active;
+    bool attached, active, preserved_body, recovery_body;
+    bool observed_host, ordinary_join, ordinary_stop, ordinary_finish_busy;
+    bool ordinary_native_refused;
 } wl_session_source_finance_t;
+void wl_session_source_join_parent_refused(wl_session_t *);
+int wl_session_source_join_parent_begin(wl_session_t *, uint64_t,
+    wl_session_source_classifier_t *, const wl_session_source_finance_t *);
+
+int wl_session_source_k3_recovery_store(wl_session_t *,
+    wl_session_source_finance_t *, int);
+
+static inline int
+wl_session_source_finance_body_observe(
+    const wl_session_source_finance_t *source)
+{
+    return source && source->observed_host ?
+           wl_evaluation_control_observe_attempt(source->control,
+               source->id) : 0;
+}
 
 /* Lexical Snapshot observation owner; never copied or exposed to Native work.
  * Bind only the actual outer record, and unbind before its physical release. */
@@ -248,6 +306,11 @@ typedef struct wl_session_source_snapshot_observation {
 } wl_session_source_snapshot_observation_t;
 int wl_session_source_snapshot_observation_bind(wl_session_t *,
     wl_session_source_snapshot_observation_t *, wl_session_source_finance_t *);
+int wl_session_source_join_snapshot_replace(wl_session_t *,
+    wl_session_source_snapshot_observation_t *, wl_session_source_finance_t *,
+    uint64_t original_id, int stopped);
+int wl_session_source_join_snapshot_finish(wl_session_t *,
+    wl_session_source_finance_t *);
 int wl_session_source_snapshot_observation_unbind(wl_session_t *,
     wl_session_source_snapshot_observation_t *);
 
@@ -383,6 +446,7 @@ struct wl_session {
     bool owns_evaluation_control;
     /* Selects SOURCE finance only; actual eligibility is always rechecked. */
     bool source_c1_admission;
+    bool source_k3_failure_candidate, source_ordinary_join_candidate;
     /* The backend publishes its canonical offer slot for the pending STEP.
      * An empty recipe denotes a binding or result receipt. This pointer
      * grants neither action nor Native permission. */
@@ -415,6 +479,10 @@ int wl_session_exclusive_attempt_release(
  * are not promised to external consumers and may change without notice.
  */
 
+int wl_session_source_finance_start_observed(wl_session_t *,
+    wl_session_source_finance_t *,
+    const wl_evaluation_control_source_phase_policy_t *,
+    uint64_t limit, int *parent_refusal);
 int wl_session_source_finance_start(wl_session_t *,
     wl_session_source_finance_t *,
     const wl_evaluation_control_source_phase_policy_t *, uint64_t);
@@ -462,6 +530,17 @@ int wl_session_source_finance_retire_active_owned(
     wl_session_source_finance_t *);
 int wl_session_source_finance_rebegin(wl_session_source_finance_t *);
 int wl_session_source_finance_dispose(wl_session_source_finance_t *);
+/* The preallocated K3 emergency subject pays the actual first-host private
+ * settlement or a fixed remaining host region after a genuine denial. */
+int wl_session_source_join_return_refusal(wl_session_t *,
+    wl_session_source_finance_t *,
+    int refusal);
+void wl_session_source_join_return_observe(wl_session_t *,
+    wl_session_source_finance_t *);
+int wl_session_source_join_return_work(wl_session_t *,
+    const wl_session_source_finance_t *, uint64_t work);
+void wl_session_source_join_return_end(wl_session_t *,
+    const wl_session_source_finance_t *);
 int wl_session_source_finance_start_checked(wl_session_t *,
     wl_session_source_finance_t *,
     const wl_evaluation_control_source_phase_policy_t *, uint64_t,
@@ -648,6 +727,33 @@ bool wl_session_completed_postcall_pending(const wl_session_t *);
 /* Broader financial CLOSE placement, including the legacy destructor; it
  * confers neither a checked claim nor a foreign Native ownership transfer. */
 bool wl_session_source_close_scope_owned(const wl_session_t *session);
+enum {
+    WL_SESSION_K3_FAILURE_SETTLE = 1,
+    WL_SESSION_K3_FAILURE_FINISH,
+    WL_SESSION_K3_FAILURE_ACK,
+    WL_SESSION_K3_FAILURE_FRAME_OBSERVE,
+    WL_SESSION_K3_FAILURE_CAPTURE_ENDED,
+    WL_SESSION_JOIN_FAILURE_NEW,
+    WL_SESSION_JOIN_FAILURE_DIRECT_INDEX,
+    WL_SESSION_JOIN_FAILURE_FRAME,
+    WL_SESSION_JOIN_FAILURE_PARENT_FRAME,
+    WL_SESSION_JOIN_FAILURE_RETURNED_FRAME,
+    WL_SESSION_JOIN_FAILURE_RETURNED_ACK,
+    WL_SESSION_JOIN_FAILURE_RETURNED_RECEIPT,
+    WL_SESSION_JOIN_FAILURE_LAST_RETURNED_RECEIPT =
+        WL_SESSION_JOIN_FAILURE_RETURNED_RECEIPT + 7,
+    WL_SESSION_JOIN_FAILURE_RECEIPT,
+    WL_SESSION_JOIN_FAILURE_LAST_RECEIPT = WL_SESSION_JOIN_FAILURE_RECEIPT + 7,
+    WL_SESSION_JOIN_FAILURE_PARENT_REARM,
+};
+typedef int (*wl_session_source_join_return_proof_fn)(void *, unsigned,
+    wl_evaluation_control_t **, uint64_t);
+int wl_session_source_join_failure_proof(wl_session_t *, unsigned,
+    wl_session_source_join_return_proof_fn, void *,
+    const wl_session_source_finance_t *);
+int wl_session_source_join_failure_body_sample(
+    const wl_session_source_finance_t *);
+int wl_session_source_k3_failure_metadata(wl_session_t *, unsigned);
 int wl_session_source_footer(wl_session_t *);
 /* Actual admitted SOURCE scope only. Read callbacks do at most 40 scalar
  * actions and never perform Native work; errors have no direct-read fallback. */

@@ -1119,6 +1119,237 @@ static void cache_clear_cycle(void) {
     wl_columnar_memory_governor_ref_release(f.p.governor);
 }
 
+static unsigned growth_forward, growth_retired, growth_cleanup;
+typedef enum { GROW_HEALTHY, GROW_DISPLACED_CANCEL,
+               GROW_STAGED_WORK, GROW_SETUP_CANCEL,
+               GROW_SETUP_RACE, GROW_SETUP_RETRY,
+               GROW_SETUP_LIMIT, GROW_SOURCE_NOMEM } growth_mode_t;
+static growth_mode_t growth_mode;
+static bool growth_stopped;
+static wl_columnar_relation_row_debt_t *growth_debt;
+static unsigned staged_lanes, displaced_lanes;
+static wl_evaluation_control_t *competing_reference;
+extern void (*wl_columnar_session_test_ordinary_join_source_begin)(
+    const wl_col_session_t *, bool);
+static void refuse_direct_join_source(const wl_col_session_t *sess,
+    bool captured)
+{
+    CHECK(!captured && !sess->cleanup_active && !growth_stopped);
+    growth_stopped = true;
+    wl_columnar_session_test_ordinary_join_source_begin = NULL;
+    wl_evaluation_control_test_finance_birth_fail = 1;
+}
+static void race_setup_reference(wl_evaluation_control_t *control)
+{
+    wl_evaluation_control_test_retain_claim = NULL;
+    CHECK(!competing_reference && !wl_evaluation_control_retain(control));
+    competing_reference = control;
+    if (growth_mode == GROW_SETUP_RACE) {
+        wl_evaluation_control_request_cancel(control);
+        growth_stopped = true;
+    } else if (growth_mode == GROW_SETUP_LIMIT) {
+        uint64_t id = wl_evaluation_control_active_attempt_id(control);
+        uint64_t consumed = 0;
+        CHECK(!wl_evaluation_control_test_active_consumed(control, id,
+            &consumed) &&
+            consumed && consumed < UINT64_MAX &&
+            !wl_evaluation_control_charge_attempt(control, id,
+            UINT64_MAX-consumed));
+        growth_stopped = true;
+    }
+}
+static void interrupt_setup(wl_evaluation_control_t *control, unsigned phase,
+    uint64_t progress)
+{
+    if (phase != WL_COLUMNAR_JOIN_TEST_SCRATCH_INITIALIZED ||
+        progress != WL_COLUMNAR_JOIN_SCRATCH_COUNT - 1) return;
+    wl_columnar_join_test_attempt_checkpoint = NULL;
+    if (growth_mode != GROW_SETUP_CANCEL) {
+        CHECK(!wl_evaluation_control_test_retain_claim);
+        wl_evaluation_control_test_retain_claim = race_setup_reference;
+    } else {
+        wl_evaluation_control_request_cancel(control);
+        growth_stopped = true;
+    }
+}
+static void
+stop_staged_growth(wl_evaluation_control_t *control, uint64_t work)
+{
+    (void)work;
+    if (growth_mode == GROW_STAGED_WORK && !growth_stopped && growth_debt &&
+        growth_debt->row_ready && growth_debt->row.allocated_columns == 2) {
+        CHECK(growth_debt->target->nrows == 64 && !growth_debt->row_published);
+        growth_stopped = true;
+        CHECK(wl_evaluation_control_charge(control, UINT64_MAX) ==
+            WL_EVALUATION_CONTROL_WORK_LIMIT);
+    }
+}
+static void
+observe_running_growth(wl_columnar_relation_row_debt_t *d,
+    wl_evaluation_control_t *control, unsigned event)
+{
+    if (d->origin_stage != WL_COLUMNAR_FILTER_STAGE_RUNNING) return;
+    CHECK(d->context && d->context->join_operation &&
+        d->context->join_operation->op == WL_PLAN_OP_JOIN);
+    if (event == WL_COLUMNAR_FILTER_ROW_DEBT_TEST_FORWARD) {
+        ++growth_forward;
+        growth_debt = d;
+    }
+    if (event == WL_COLUMNAR_FILTER_ROW_DEBT_TEST_CLEANUP &&
+        d->phase == WL_COLUMNAR_RELATION_ROW_DEBT_IMAGE_LANE &&
+        d->image_cursor < d->image_extent) {
+        CHECK(d->image_columns[d->image_cursor]);
+        if (d->growth_published) ++displaced_lanes;
+        else ++staged_lanes;
+    }
+    if (event == WL_COLUMNAR_FILTER_ROW_DEBT_TEST_CLEANUP) ++growth_cleanup;
+    if (event == WL_COLUMNAR_FILTER_ROW_DEBT_TEST_RETIRE &&
+        d->phase == WL_COLUMNAR_RELATION_ROW_DEBT_IMAGE_LANE &&
+        d->growth_published){
+        ++growth_retired;
+        CHECK(d->row_published && d->target->nrows == 65 &&
+            d->image_extent == d->target->ncols);
+        if (growth_mode == GROW_DISPLACED_CANCEL && !growth_stopped &&
+            d->image_cursor == 1){
+            growth_stopped = true;
+            wl_evaluation_control_request_cancel(control);
+        }
+    }
+}
+
+static void
+growth_case(unsigned fields, growth_mode_t mode)
+{
+    char source[32768];
+    size_t n = 0;
+#define GROW_ADD(...) do { int written = snprintf(source + n, \
+                                   sizeof(source) - n, __VA_ARGS__); \
+                           CHECK(written > 0 && \
+                               (size_t)written < sizeof(source) - n); \
+                           n += (size_t)written; } while (0)
+    GROW_ADD(".decl lhs(k:int64");
+    for (unsigned i = 0; i < fields; ++i) GROW_ADD(",v%u:int64", i);
+    GROW_ADD(")\n.decl rhs(k:int64,y:int64)\n.decl out(y:int64");
+    for (unsigned i = 0; i < fields; ++i) GROW_ADD(",v%u:int64", i);
+    GROW_ADD(")\nout(y");
+    for (unsigned i = 0; i < fields; ++i) GROW_ADD(",v%u", i);
+    GROW_ADD("):-lhs(k");
+    for (unsigned i = 0; i < fields; ++i) GROW_ADD(",v%u", i);
+    GROW_ADD("),rhs(k,y).\n");
+#undef GROW_ADD
+    wirelog_error_t error;
+    wirelog_program_t *program = wirelog_parse_string(source, &error);
+    wl_plan_t *plan = NULL;
+    CHECK(program && !wl_plan_from_program(program, &plan));
+    wl_session_options_t options; wl_session_options_init(&options);
+    CHECK(!wl_evaluation_control_create(UINT64_MAX,
+        &options.evaluation_control));
+    wl_columnar_memory_resolution_t resolution = {
+        .budget_bytes = WL_COLUMNAR_MEMORY_MIN_BUDGET,
+        .usable_bytes = WL_COLUMNAR_MEMORY_MIN_BUDGET,
+        .mode = WL_COLUMNAR_MEMORY_MODE_ENFORCING
+    };
+    options.memory_governor =
+        wl_columnar_memory_governor_ref_create(&resolution);
+    CHECK(options.memory_governor);
+    wl_session_t *session = NULL;
+    CHECK(!wl_session_create_with_options(wl_backend_columnar(), plan, 1,
+        &options, &session));
+    int64_t lhs[258] = {17}, rhs[130];
+    CHECK(fields < 258);
+    for (unsigned i = 0; i < fields; ++i) lhs[i+1] = 1000+i;
+    for (unsigned i = 0; i < 65; ++i) {
+        rhs[2*i] = 17; rhs[2*i+1] = i;
+    }
+    CHECK(!wl_session_insert(session, "lhs", lhs, 1, fields+1) &&
+        !wl_session_insert(session, "rhs", rhs, 65, 2));
+    growth_mode = mode; growth_stopped = false; growth_debt = NULL;
+    staged_lanes = displaced_lanes = 0;
+    wl_columnar_relation_test_work_checkpoint = stop_staged_growth;
+    growth_forward = growth_retired = growth_cleanup = 0;
+    wl_columnar_filter_row_debt_test_checkpoint = observe_running_growth;
+    bool setup_stop = mode == GROW_SETUP_CANCEL || mode == GROW_SETUP_RACE ||
+        mode == GROW_SETUP_LIMIT;
+    if (setup_stop || mode == GROW_SETUP_RETRY)
+        wl_columnar_join_test_attempt_checkpoint = interrupt_setup;
+    if (mode == GROW_SOURCE_NOMEM)
+        wl_columnar_session_test_ordinary_join_source_begin =
+            refuse_direct_join_source;
+    int rc;
+    do rc = wl_session_step(session); while (rc == EAGAIN);
+    if (mode == GROW_SOURCE_NOMEM) {
+        wl_evaluation_control_report_t report;
+        CHECK(rc == ENOMEM && growth_stopped &&
+            !wl_columnar_session_test_ordinary_join_source_begin &&
+            !wl_evaluation_control_test_finance_birth_fail &&
+            !growth_forward && !growth_cleanup && !growth_retired &&
+            !wl_evaluation_control_report(options.evaluation_control,
+            &report) &&
+            report.result == ENOMEM && report.execution_status == ENOMEM &&
+            !report.cleanup_status);
+        const col_rel_t *old = session_find_rel(COL_SESSION(session), "out");
+        CHECK(!old || !old->nrows);
+        do rc = wl_session_step(session); while (rc == EAGAIN);
+    } else if (mode == GROW_SETUP_RETRY) {
+        CHECK(!growth_stopped &&
+            competing_reference == options.evaluation_control &&
+            !wl_evaluation_control_test_retain_claim &&
+            !wl_columnar_join_test_attempt_checkpoint);
+        wl_evaluation_control_release(competing_reference);
+        competing_reference = NULL;
+    } else if (mode != GROW_HEALTHY) {
+        CHECK(rc ==
+            ((mode == GROW_STAGED_WORK ||
+            mode == GROW_SETUP_LIMIT) ? WL_EVALUATION_CONTROL_WORK_LIMIT :
+            WL_EVALUATION_CONTROL_CANCELLED) && growth_stopped);
+        if (setup_stop) {
+            CHECK(!growth_forward && !growth_retired && !growth_cleanup &&
+                !wl_columnar_join_test_attempt_checkpoint &&
+                !wl_evaluation_control_test_retain_claim);
+            if (mode == GROW_SETUP_RACE || mode == GROW_SETUP_LIMIT) {
+                CHECK(competing_reference == options.evaluation_control);
+                wl_evaluation_control_release(competing_reference);
+                competing_reference = NULL;
+            }
+        } else CHECK(growth_cleanup);
+        if (mode == GROW_STAGED_WORK) CHECK(staged_lanes == 2 &&
+                !displaced_lanes);
+        else if (!setup_stop) CHECK(!staged_lanes && displaced_lanes >= fields);
+        if (mode == GROW_SETUP_LIMIT) {
+            wl_evaluation_control_report_t frozen;
+            CHECK(!wl_evaluation_control_report(options.evaluation_control,
+                &frozen) &&
+                frozen.result == WL_EVALUATION_CONTROL_WORK_LIMIT &&
+                frozen.consumed == UINT64_MAX && frozen.limit == UINT64_MAX &&
+                !frozen.execution_status && !frozen.cleanup_status);
+        }
+        const col_rel_t *old = session_find_rel(COL_SESSION(session), "out");
+        CHECK(!old || !old->nrows);
+        CHECK(!wl_evaluation_control_reset(options.evaluation_control));
+        do rc = wl_session_step(session); while (rc == EAGAIN);
+    }
+    CHECK(!rc && growth_forward && growth_retired >= fields+1);
+    const col_rel_t *out = session_find_rel(COL_SESSION(session), "out");
+    CHECK(out && out->nrows == 65 && out->ncols == fields+1);
+    bool seen[65] = {0};
+    for (unsigned r = 0; r < 65; ++r) {
+        int64_t y = col_rel_get(out, r, 0);
+        CHECK(y >= 0 && y < 65 && !seen[y]);
+        seen[y] = true;
+        for (unsigned i = 0; i < fields; ++i)
+            CHECK(col_rel_get(out, r, i+1) == lhs[i+1]);
+    }
+    wl_columnar_filter_row_debt_test_checkpoint = NULL;
+    wl_columnar_relation_test_work_checkpoint = NULL;
+    growth_debt = NULL;
+    CHECK(!wl_session_try_destroy(&session));
+    wl_plan_free(plan); wirelog_program_free(program);
+    CHECK(!wl_columnar_memory_reserved(
+            wl_columnar_memory_governor_ref_get(options.memory_governor)));
+    wl_columnar_memory_governor_ref_release(options.memory_governor);
+    wl_evaluation_control_release(options.evaluation_control);
+}
+
 int main(int argc, char **argv) {
     CHECK(argc == 2);
     const char *vars[] = {"WIRELOG_DIFF_ENABLED", "WIRELOG_JOIN_BATCH_BYTES",
@@ -1127,6 +1358,18 @@ int main(int argc, char **argv) {
                           "WIRELOG_SPILL_JOIN_BATCH_BYTES"};
     for (unsigned i = 0; i < sizeof(vars)/sizeof(vars[0]);
         ++i) environment(vars[i]);
+    if (argc == 2 && !strcmp(argv[1], "running-growth")) {
+        growth_case(1, GROW_SETUP_CANCEL);
+        growth_case(1, GROW_SETUP_RACE);
+        growth_case(1, GROW_SETUP_RETRY);
+        growth_case(1, GROW_SETUP_LIMIT);
+        growth_case(1, GROW_SOURCE_NOMEM);
+        growth_case(1, GROW_HEALTHY);
+        growth_case(17, GROW_DISPLACED_CANCEL);
+        growth_case(257, GROW_DISPLACED_CANCEL);
+        growth_case(257, GROW_STAGED_WORK);
+        return 0;
+    }
     if (!strcmp(argv[1], "chains")) {
         unsigned widths[] = {31, 32, 33, 65};
         for (unsigned i = 0; i < sizeof(widths)/sizeof(widths[0]); ++i) {

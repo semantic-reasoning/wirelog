@@ -35,6 +35,8 @@
 static int
 wl_columnar_session_step_source_checkpoint(wl_col_session_t *sess)
 {
+    int snapshot = wl_session_source_snapshot_body_progress(&sess->base);
+    if (snapshot) return snapshot;
     wl_session_source_step_checkpoint_result_t observed =
         wl_session_source_step_checkpoint(&sess->base);
     return observed.selected ? observed.financial_result : 0;
@@ -353,7 +355,9 @@ typedef struct {
     uint32_t static_seed_slot; /* Authenticated EDB VARIABLE index plus one. */
     uint32_t delta_reads;
     uint64_t scalar_generation;
-    bool scalar_classified, requires_scalar, nonrecursive_join, snapshot_export,
+    bool scalar_classified, requires_scalar, nonrecursive_join,
+        audited_body_join,
+        snapshot_export,
         named_delta, serial_stamped, snapshot_slices, snapshot_ordinary_round;
 } wl_columnar_session_observed_head_t;
 
@@ -466,6 +470,8 @@ typedef struct wl_columnar_session_observed_transaction {
     int rollback_result;
     uint32_t image_cap, image_count;
     uint64_t generation, closed_generation;
+    /* The finished Normal control is attached to this stable pointer while
+     * a live child is between gateways. No lexical record escapes. */
     uint32_t head_count, op_count, count, old_count;
     uint32_t si, ri, index, other, op, head, filled_heads, filled_ops;
     uint32_t prefilter_copy, prefilter_scan, prefilter_skip;
@@ -475,7 +481,8 @@ typedef struct wl_columnar_session_observed_transaction {
     wl_columnar_session_observed_phase_t phase;
     unsigned allocation, init_array;
     size_t init_byte;
-    bool child_active, receipt_pending, receipt_ack, committed;
+    bool child_active, receipt_pending, receipt_ack, committed,
+        source_bootstrap_pending, k3_ack_returned;
     bool metadata_admitted, image_admitted, observer_started;
     bool observer_ready, prepare_started, prepare_ready;
     size_t delivery;
@@ -541,6 +548,11 @@ typedef struct wl_columnar_session_observed_transaction {
     wl_evaluation_control_t *seed_maintenance_pending;
     uint64_t seed_maintenance_pending_id, seed_maintenance_pending_identity;
     int seed_child_result, seed_first_error;
+    struct {
+        wl_evaluation_control_t *grant[2];
+        bool borrowed[2];
+        int cause;
+    } k3_native;
 } wl_columnar_session_observed_transaction_t;
 
 typedef struct wl_columnar_session_snapshot_payload
@@ -777,6 +789,13 @@ typedef struct {
     bool actor_valid, called, begin_failure, executing;
 } wl_columnar_session_main_action_t;
 
+enum {
+    WL_COLUMNAR_SESSION_K3_FAILURE_NONE,
+    WL_COLUMNAR_SESSION_K3_FAILURE_BIRTH_REJECTED,
+    WL_COLUMNAR_SESSION_K3_FAILURE_SOURCE_STOPPED,
+    WL_COLUMNAR_SESSION_K3_FAILURE_ORIGINAL_CLASSIFIED
+};
+
 typedef struct {
     const void *identity;
     wl_columnar_session_observed_transaction_t *transaction;
@@ -806,6 +825,7 @@ typedef struct {
     int disposal_result;
     wl_columnar_session_producer_disposition_t disposal_kind;
     bool disposal_registered, bootstrap_finance_pending;
+    uint8_t k3_failure;
     uint64_t bootstrap_finance_operation_id;
     int bootstrap_finance_result;
     /* Exclusive earlier-parent use of the same real retained MAIN financier.
@@ -989,6 +1009,12 @@ struct wl_columnar_controlled_step {
     const wl_plan_t *default_preflight_plan;
     uint32_t default_preflight_stratum;
     uint32_t default_preflight_relation;
+    /* Direct hosted relation currently indexed by the paid preflight. */
+    uint64_t finance_failure_attempt;
+    int ordinary_parent_stop;
+    const wl_plan_relation_t *finance_relation;
+    const wl_plan_op_t *finance_ops;
+    uint32_t finance_cursor, finance_extent, finance_join_slot;
     uint32_t default_preflight_op;
     uint32_t default_preflight_registry_slot;
     uint32_t default_preflight_name_byte;
@@ -1129,6 +1155,8 @@ struct wl_columnar_controlled_step {
     uint32_t native_error_head, native_error_count;
     int native_error_result;
     bool native_error_busy, native_error_thread_valid, native_error_provisional;
+    bool k3_ended_native;
+    bool ordinary_metadata_retry;
 #if defined(WL_HAVE_C11_THREADS)
     thrd_t native_error_thread;
 #elif defined(_WIN32) || defined(_WIN64)
@@ -1160,6 +1188,8 @@ static int wl_columnar_session_prepared_parent_drive(wl_col_session_t *,
 static bool wl_columnar_session_prepared_parent_live(
     const wl_columnar_controlled_step_t *);
 static bool wl_columnar_session_main_selected(
+    const wl_columnar_controlled_step_t *);
+static bool wl_columnar_session_k3_live_failure(const wl_col_session_t *,
     const wl_columnar_controlled_step_t *);
 static bool wl_columnar_session_observed_origin_current(
     const wl_col_session_t *, const wl_columnar_controlled_step_t *);
@@ -1657,6 +1687,8 @@ wl_columnar_session_metadata_defer(wl_col_session_t *sess,
     const wl_backend_financial_actor_t *actor, const bool *busy,
     int pending, int foreign)
 {
+    if (step && recipe == &step->observed_origin.terminal_funding.recipe
+        && wl_columnar_session_k3_live_failure(sess, step)) return false;
     if (wl_session_source_ready_after_delivery(&sess->base,
         WL_EVALUATION_CONTROL_SOURCE_READY_DEFER_ENTRY)) {
         wl_columnar_session_metadata_defer_validation_t defer = {
@@ -1773,30 +1805,131 @@ wl_columnar_session_recursive_observer_head(const wl_col_session_t *sess,
            tx->entries[sess->plan->edb_count+head].public_relation == r));
 }
 
+/* A transaction header is initialized in paid byte ranges. No reserve can
+ * be issued until the complete header and its child have been published. */
+static bool
+wl_columnar_session_k3_native_ready(const wl_columnar_controlled_step_t *step)
+{
+    return step && step->transaction && step->transaction_initialized &&
+           step->transaction_initialized_bytes == sizeof(*step->transaction);
+}
+
+/* The paid caller propagates its first genuine stop separately from the plan
+ * predicate. Existing callers own their own financial path. */
+static bool
+wl_columnar_session_k3_frame_failure(const wl_col_session_t *sess)
+{
+    const wl_columnar_controlled_step_t *step = sess->controlled_step;
+    const wl_columnar_session_observed_transaction_t *tx =
+        step?step->transaction:NULL;
+    if (step && sess->base.source_ordinary_join_candidate &&
+        step->operation_active && step->operation_id &&
+        step->finance_failure_attempt == step->operation_id)
+        return true;
+    return sess->k3_emergency_grants[1] &&
+           wl_columnar_session_k3_native_ready(step) && tx->k3_native.cause &&
+           !tx->committed
+           && step->operation_active && !step->published &&
+           wl_columnar_session_observed_origin_current(sess, step) &&
+           step->observed_origin.attempt_id == step->operation_id;
+}
+
+static int
+wl_columnar_session_k3_frame_cut(wl_col_session_t *sess)
+{
+    return wl_session_source_k3_failure_metadata(&sess->base,
+               WL_SESSION_K3_FAILURE_FRAME_OBSERVE);
+}
+static bool
+wl_columnar_session_body_tick(const wl_col_session_t *sess, int *financial)
+{
+    if (!financial) {
+        wl_session_source_join_parent_progress(&sess->base);
+        return true;
+    }
+    if (!*financial) *financial =
+            wl_columnar_session_k3_frame_failure(sess)
+            ? wl_columnar_session_k3_frame_cut((wl_col_session_t *)sess)
+            : wl_session_source_classifier_tick(&sess->base);
+    return !*financial;
+}
+
+#define WL_OBSERVED_BINDING_LIVE \
+        (tx && step->transaction_initialized && step->general_observed && \
+        step->operation_active && tx->child_active && tx->head < tx->head_count)
+#define WL_OBSERVED_BINDING_STORAGE \
+        (bindings == &tx->bindings && \
+        bindings->identity == (uintptr_t)bindings && \
+        bindings->dynamic_entries == tx->entries && \
+        bindings->count == tx->count)
+#define WL_OBSERVED_BINDING_PLAN \
+        (bindings->generation == tx->generation && \
+        bindings->plan == &tx->heads[tx->head].plan && \
+        bindings->session == sess)
+#define WL_OBSERVED_BINDING_ORIGINAL \
+        (bindings->control == sess->base.evaluation_control && \
+        bindings->attempt_id == step->operation_id && \
+        wl_evaluation_control_active_attempt_id(bindings->control) == \
+        step->operation_id)
+
 bool
-wl_columnar_session_observed_bindings_authorized(
-    const wl_col_session_t *sess,
+wl_columnar_session_observed_bindings_authorized(const wl_col_session_t *sess,
     const wl_columnar_eval_private_bindings_t *bindings)
 {
     const wl_columnar_controlled_step_t *step =
         sess ? sess->controlled_step : NULL;
     const wl_columnar_session_observed_transaction_t *tx =
         step ? step->transaction : NULL;
-    return tx && step->transaction_initialized
-           && step->general_observed && step->operation_active
-           && tx->child_active && tx->head < tx->head_count
-           && bindings == &tx->bindings &&
-           bindings->identity == (uintptr_t)bindings
-           && bindings->dynamic_entries == tx->entries
-           && bindings->count == tx->count &&
-           bindings->generation == tx->generation
-           && bindings->plan == &tx->heads[tx->head].plan
-           && bindings->session == sess &&
-           bindings->control == sess->base.evaluation_control
-           && bindings->attempt_id == step->operation_id
-           && wl_evaluation_control_active_attempt_id(bindings->control)
-           == step->operation_id;
+    return WL_OBSERVED_BINDING_LIVE &&
+           WL_OBSERVED_BINDING_STORAGE &&
+           WL_OBSERVED_BINDING_PLAN &&
+           WL_OBSERVED_BINDING_ORIGINAL;
 }
+
+/* The private host and the later Native initializer each present their own
+ * active control and saved generation. Neither loan survives this call. */
+int
+wl_columnar_session_observed_bindings_financed(const wl_col_session_t *sess,
+    const wl_columnar_eval_private_bindings_t *bindings,
+    wl_evaluation_control_t *funding, uint64_t funding_id)
+{
+    const wl_columnar_controlled_step_t *step = sess
+        ? sess->controlled_step : NULL;
+    const wl_columnar_session_observed_transaction_t *tx =
+        step ? step->transaction : NULL;
+    int rc = wl_evaluation_control_observe_attempt(funding, funding_id);
+    if (rc || !WL_OBSERVED_BINDING_LIVE) return rc ? rc : ENOTSUP;
+    rc = wl_evaluation_control_observe_attempt(funding, funding_id);
+    if (rc || !WL_OBSERVED_BINDING_STORAGE) return rc ? rc : ENOTSUP;
+    rc = wl_evaluation_control_observe_attempt(funding, funding_id);
+    if (rc || !WL_OBSERVED_BINDING_PLAN) return rc ? rc : ENOTSUP;
+    rc = wl_evaluation_control_observe_attempt(funding, funding_id);
+    if (rc || !WL_OBSERVED_BINDING_ORIGINAL) return rc ? rc : ENOTSUP;
+    return wl_evaluation_control_observe_attempt(funding, funding_id);
+}
+
+static bool
+wl_columnar_session_observed_bindings_checked(const wl_col_session_t *sess,
+    const wl_columnar_eval_private_bindings_t *bindings, int *financial)
+{
+    const wl_columnar_controlled_step_t *step =
+        sess ? sess->controlled_step : NULL;
+    const wl_columnar_session_observed_transaction_t *tx =
+        step ? step->transaction : NULL;
+    return wl_columnar_session_body_tick(sess,
+               financial) && WL_OBSERVED_BINDING_LIVE &&
+           wl_columnar_session_body_tick(sess,
+               financial) && WL_OBSERVED_BINDING_STORAGE &&
+           wl_columnar_session_body_tick(sess,
+               financial) && WL_OBSERVED_BINDING_PLAN &&
+           wl_columnar_session_body_tick(sess,
+               financial) && WL_OBSERVED_BINDING_ORIGINAL;
+}
+
+#undef WL_OBSERVED_BINDING_LIVE
+#undef WL_OBSERVED_BINDING_STORAGE
+#undef WL_OBSERVED_BINDING_PLAN
+#undef WL_OBSERVED_BINDING_ORIGINAL
 
 /* Bind the raw append decision to this child, head, operation and attempt. */
 const wirelog_column_type_t *
@@ -2057,21 +2190,41 @@ static bool wl_columnar_session_preserved_k_fusion(const wl_plan_body_t *,
 /* A completed incremental PLAN audit owns these descriptors. This only
  * authenticates its unchanged whole-SCC child; forward Native authority is
  * checked independently by the evaluator. */
+#define WL_BODY_REJECT_STEP \
+        (!step || step != sess->controlled_step || !step->general_observed \
+        || !step->transaction_initialized || !step->operation_active)
+#define WL_BODY_REJECT_CHILD \
+        (!tx || tx->phase != WL_SESSION_OBSERVED_EVALUATE || !tx->child_active \
+        || tx->child_head != tx->head || !tx->heads || \
+        tx->head >= tx->head_count)
+#define WL_BODY_REJECT_ROUND \
+        (!tx->round_active || tx->append_active \
+        || tx->round_begin > tx->head || tx->head >= tx->round_end \
+        || tx->round_end > tx->head_count || bindings != &tx->bindings)
+#define WL_BODY_MATCH_HEAD \
+        (head->recursive && plan == &head->plan && plan->ops && body \
+        && body->declared_int64 && body->declared_width == head->width)
+#define WL_BODY_MATCH_PLAN \
+        (((!tx->round_frontiers && plan->op_count == body->op_count) || \
+        (tx->round_frontiers && tx->scalar_round && head->fused_copies && \
+        head->union_op && (plan->ops == tx->ops+head->op_base || \
+        (tx->recursive_snapshot_insert && !tx->round && \
+        tx->snapshot_slices.ordinary == tx->ops+head->op_base && \
+        plan->ops == tx->snapshot_slices.ops && \
+        plan->op_count == tx->snapshot_slices.count && \
+        plan->op_count >= 3 && \
+        head->union_op == &plan->ops[plan->op_count-2])))))
+
 static bool
 wl_columnar_session_observed_body_batch_current(const wl_col_session_t *sess,
     const wl_columnar_controlled_step_t *step, const wl_plan_relation_t *plan,
     const wl_columnar_eval_private_bindings_t *bindings)
 {
-    if (!step || step != sess->controlled_step || !step->general_observed
-        || !step->transaction_initialized || !step->operation_active)
+    if (WL_BODY_REJECT_STEP)
         return false;
     const wl_columnar_session_observed_transaction_t *tx = step->transaction;
-    if (!tx || tx->phase != WL_SESSION_OBSERVED_EVALUATE || !tx->child_active
-        || tx->child_head != tx->head || !tx->heads ||
-        tx->head >= tx->head_count
-        || !tx->round_active || tx->append_active
-        || tx->round_begin > tx->head || tx->head >= tx->round_end
-        || tx->round_end > tx->head_count || bindings != &tx->bindings)
+    if (WL_BODY_REJECT_CHILD
+        || WL_BODY_REJECT_ROUND)
         return false;
     const wl_columnar_session_observed_head_t *head = &tx->heads[tx->head];
     const wl_plan_body_t *body = head->preserved_body;
@@ -2088,17 +2241,8 @@ wl_columnar_session_observed_body_batch_current(const wl_col_session_t *sess,
         plan == &head->plan && plan->ops == tx->ops + head->op_base &&
         plan->op_count == 5)
         return wl_columnar_session_observed_bindings_authorized(sess, bindings);
-    return head->recursive && plan == &head->plan && plan->ops && body
-           && body->declared_int64 && body->declared_width == head->width
-           && ((!tx->round_frontiers && plan->op_count == body->op_count) ||
-           (tx->round_frontiers && tx->scalar_round && head->fused_copies &&
-           head->union_op && (plan->ops == tx->ops+head->op_base ||
-           (tx->recursive_snapshot_insert && !tx->round &&
-           tx->snapshot_slices.ordinary == tx->ops+head->op_base &&
-           plan->ops == tx->snapshot_slices.ops &&
-           plan->op_count == tx->snapshot_slices.count &&
-           plan->op_count >= 3 &&
-           head->union_op == &plan->ops[plan->op_count-2]))))
+    return WL_BODY_MATCH_HEAD
+           && WL_BODY_MATCH_PLAN
            && ((head->fused_copies && wl_columnar_session_flat_copies(body,
            &sess->plan->strata[head->stratum].relations[head->ordinal])) ||
            (head->preserved_fusion &&
@@ -2108,31 +2252,154 @@ wl_columnar_session_observed_body_batch_current(const wl_col_session_t *sess,
            && wl_columnar_session_observed_bindings_authorized(sess, bindings);
 }
 
+/* This is the same compiler lineage authorization as the ordinary predicate.
+* A priced captured caller and a later Native initializer present different
+* saved grants. A structural miss still permits the existing default plan. */
+static int
+wl_columnar_session_observed_body_batch_financed(const wl_col_session_t *sess,
+    const wl_columnar_controlled_step_t *step, const wl_plan_relation_t *plan,
+    const wl_columnar_eval_private_bindings_t *bindings,
+    wl_evaluation_control_t *funding, uint64_t id)
+{
+    int rc = wl_evaluation_control_observe_attempt(funding, id);
+    if (rc || WL_BODY_REJECT_STEP) return rc ? rc : ENOTSUP;
+    const wl_columnar_session_observed_transaction_t *tx = step->transaction;
+    rc = wl_evaluation_control_observe_attempt(funding, id);
+    if (rc || WL_BODY_REJECT_CHILD) return rc ? rc : ENOTSUP;
+    rc = wl_evaluation_control_observe_attempt(funding, id);
+    if (rc || WL_BODY_REJECT_ROUND) return rc ? rc : ENOTSUP;
+    const wl_columnar_session_observed_head_t *head = &tx->heads[tx->head];
+    const wl_plan_body_t *body = head->preserved_body;
+    rc = wl_evaluation_control_observe_attempt(funding, id);
+    if (rc) return rc;
+    bool unary = tx->round_frontiers && tx->scalar_round && head->recursive &&
+        head->stratum < MAX_STRATA && (tx->fused_strata &
+        (UINT32_C(1) << head->stratum)) && !head->preserved_fusion;
+    rc = wl_evaluation_control_observe_attempt(funding, id);
+    if (rc) return rc;
+    unary = unary && body && body->declared_int64 &&
+        body->declared_width == head->width && body->op_count == 3 &&
+        body->ops &&
+        body->ops[0].op == WL_PLAN_OP_VARIABLE &&
+        body->ops[1].op == WL_PLAN_OP_MAP;
+    rc = wl_evaluation_control_observe_attempt(funding, id);
+    if (rc) return rc;
+    if (unary && body->ops[2].op == WL_PLAN_OP_CONSOLIDATE && head->union_op &&
+        plan == &head->plan && plan->ops == tx->ops + head->op_base &&
+        plan->op_count == 5)
+        return wl_columnar_session_observed_bindings_financed(sess, bindings,
+                   funding, id);
+    rc = wl_evaluation_control_observe_attempt(funding, id);
+    if (rc || !WL_BODY_MATCH_HEAD) return rc ? rc : ENOTSUP;
+    rc = wl_evaluation_control_observe_attempt(funding, id);
+    if (rc || !WL_BODY_MATCH_PLAN) return rc ? rc : ENOTSUP;
+    rc = wl_evaluation_control_observe_attempt(funding, id);
+    if (rc) return rc;
+    bool eligible = head->fused_copies && wl_columnar_session_flat_copies(body,
+            &sess->plan->strata[head->stratum].relations[head->ordinal]);
+    rc = wl_evaluation_control_observe_attempt(funding, id);
+    if (rc) return rc;
+    if (!eligible && (!head->preserved_fusion ||
+        head->preserved_fusion->op != WL_PLAN_OP_K_FUSION ||
+        !wl_columnar_session_preserved_k_fusion(body, head->preserved_fusion)))
+        return ENOTSUP;
+    return wl_columnar_session_observed_bindings_financed(sess, bindings,
+               funding, id);
+}
+
+static bool
+wl_columnar_session_observed_body_batch_current_checked(
+    const wl_col_session_t *sess,
+    const wl_columnar_controlled_step_t *step, const wl_plan_relation_t *plan,
+    const wl_columnar_eval_private_bindings_t *bindings, int *financial)
+{
+    if (!wl_columnar_session_body_tick(sess,
+        financial) || WL_BODY_REJECT_STEP) return false;
+    const wl_columnar_session_observed_transaction_t *tx = step->transaction;
+    if (!wl_columnar_session_body_tick(sess,
+        financial) || WL_BODY_REJECT_CHILD ||
+        !wl_columnar_session_body_tick(sess,
+        financial) || WL_BODY_REJECT_ROUND) return false;
+    const wl_columnar_session_observed_head_t *head = &tx->heads[tx->head];
+    const wl_plan_body_t *body = head->preserved_body;
+    if (!wl_columnar_session_body_tick(sess,
+        financial) || !WL_BODY_MATCH_HEAD ||
+        !wl_columnar_session_body_tick(sess,
+        financial) || !WL_BODY_MATCH_PLAN) return false;
+    return wl_columnar_session_body_tick(sess, financial) &&
+           head->preserved_fusion &&
+           head->preserved_fusion->op == WL_PLAN_OP_K_FUSION &&
+           wl_columnar_session_preserved_k_fusion(body,
+               head->preserved_fusion) &&
+           wl_columnar_session_observed_bindings_checked(sess, bindings,
+               financial);
+}
+
+#undef WL_BODY_REJECT_STEP
+#undef WL_BODY_REJECT_CHILD
+#undef WL_BODY_REJECT_ROUND
+#undef WL_BODY_MATCH_HEAD
+#undef WL_BODY_MATCH_PLAN
+
+int
+wl_columnar_session_controlled_batch_authorize(
+    const wl_col_session_t *sess, const wl_evaluation_control_t *control,
+    uint64_t id, uint64_t identity, const wl_plan_relation_t *plan,
+    const wl_columnar_eval_private_bindings_t *bindings,
+    wl_evaluation_control_t *funding, uint64_t funding_id)
+{
+    const wl_columnar_controlled_step_t *step = sess
+        ? sess->controlled_step : NULL;
+    int rc = funding ? wl_evaluation_control_observe_attempt(funding,
+            funding_id) : 0;
+    if (rc) return rc;
+    if (!step || (uint64_t)(uintptr_t)step != identity
+        || !step->operation_active || step->operation_id != id
+        || !sess->join_batch_bytes
+        || control != sess->base.evaluation_control) return ENOTSUP;
+    if (funding) {
+        rc = wl_evaluation_control_observe_attempt(funding, funding_id);
+        if (rc) return rc;
+    }
+    if (wl_evaluation_control_active_attempt_id(control) != id) return ENOTSUP;
+    if (funding) {
+        rc = wl_evaluation_control_observe_attempt(funding, funding_id);
+        if (rc) return rc;
+    }
+    const wl_columnar_session_observed_transaction_t *tx = step->transaction;
+    if (step->general_observed && step->transaction_initialized && tx
+        && tx->phase == WL_SESSION_OBSERVED_EVALUATE && tx->child_active
+        && tx->head < tx->head_count && !tx->heads[tx->head].recursive) {
+        if (funding) {
+            rc = wl_columnar_session_observed_bindings_financed(sess,
+                    &tx->bindings, funding, funding_id);
+            return rc;
+        }
+        return wl_columnar_session_observed_bindings_authorized(sess,
+                   &tx->bindings) ? 0 : ENOTSUP;
+    }
+    if (step->general_observed) {
+        if (funding) {
+            rc = wl_columnar_session_observed_body_batch_financed(sess, step,
+                    plan, bindings, funding, funding_id);
+            if (rc != ENOTSUP) return rc;
+        } else if (wl_columnar_session_observed_body_batch_current(sess, step,
+            plan, bindings)) return 0;
+    }
+    return step->default_preflight_phase
+           == COL_CONTROLLED_DEFAULT_PREFLIGHT_READY
+           && step->default_preflight_plan == sess->plan
+           && step->controlled_materialized_batch_fallback ? 0 : ENOTSUP;
+}
+
 bool
 wl_columnar_session_controlled_batch_authorized(
     const wl_col_session_t *sess, const wl_evaluation_control_t *control,
     uint64_t id, uint64_t identity, const wl_plan_relation_t *plan,
     const wl_columnar_eval_private_bindings_t *bindings)
 {
-    const wl_columnar_controlled_step_t *step = sess
-        ? sess->controlled_step : NULL;
-    if (!step || (uint64_t)(uintptr_t)step != identity
-        || !step->operation_active || step->operation_id != id
-        || !sess->join_batch_bytes
-        || control != sess->base.evaluation_control
-        || wl_evaluation_control_active_attempt_id(control) != id) return false;
-    const wl_columnar_session_observed_transaction_t *tx = step->transaction;
-    if (step->general_observed && step->transaction_initialized && tx
-        && tx->phase == WL_SESSION_OBSERVED_EVALUATE && tx->child_active
-        && tx->head < tx->head_count && !tx->heads[tx->head].recursive)
-        return wl_columnar_session_observed_bindings_authorized(sess,
-                   &tx->bindings);
-    if (wl_columnar_session_observed_body_batch_current(sess, step, plan,
-        bindings)) return true;
-    return step->default_preflight_phase
-           == COL_CONTROLLED_DEFAULT_PREFLIGHT_READY
-           && step->default_preflight_plan == sess->plan
-           && step->controlled_materialized_batch_fallback;
+    return !wl_columnar_session_controlled_batch_authorize(sess, control, id,
+               identity, plan, bindings, NULL, 0);
 }
 
 #ifdef WL_SESSION_TEST_HOOKS
@@ -2163,6 +2430,9 @@ int wl_columnar_session_test_fail_restore_seed;
 unsigned wl_columnar_session_test_preflight_quantum = 64;
 void (*wl_columnar_session_test_before_fresh_shape)(wl_col_session_t *);
 /* Read-only borrowed financier observation; never retained by the hook. */
+void (*wl_columnar_session_test_request_cut)(
+    const wl_session_source_finance_t *,
+    bool);
 void (*wl_columnar_session_test_source_tail)(const wl_col_session_t *,
     const wl_session_source_finance_t *);
 void (*wl_columnar_session_test_source_host_retirement)(
@@ -2185,6 +2455,8 @@ uint32_t wl_columnar_session_test_iteration_limit;
 void (*wl_columnar_session_test_candidate_stamp)(col_rel_t *, bool, int);
 void (*wl_columnar_session_test_iteration_checkpoint)(
     wl_evaluation_control_t *, uint32_t, bool);
+void (*wl_columnar_session_test_frontier_round)(const wl_col_session_t *,
+    uint32_t, const col_rel_t *, const col_rel_t *, const col_rel_t *);
 void (*wl_columnar_session_test_frontier_build_checkpoint)(
     wl_col_session_t *, bool, int);
 void (*wl_columnar_session_test_string_bottom_checkpoint)(
@@ -3729,14 +4001,23 @@ session_rels_release(wl_columnar_memory_reservation_t *reservation)
         abort();
 }
 
+static bool
+wl_columnar_session_serial_join_body(const wl_plan_body_t *body)
+{
+    return body && (body->lineage == WL_PLAN_BODY_LINEAGE_LOWERED ||
+           body->lineage == WL_PLAN_BODY_LINEAGE_DELTA_COPIES);
+}
+
 static int
 session_ops_count_controlled_diff_join_candidates(const wl_plan_op_t *ops,
-    uint32_t count, uint64_t *candidates)
+    uint32_t count, uint64_t *candidates, bool *ordinary)
 {
     if (!candidates)
         return EINVAL;
     for (uint32_t i = 0; ops && i < count; i++) {
         const wl_plan_op_t *op = &ops[i];
+        if (ordinary && op->op == WL_PLAN_OP_JOIN)
+            *ordinary = true;
         if (op->op == WL_PLAN_OP_JOIN && op->right_relation
             && !op->materialized && op->key_count == 1
             && op->left_keys && op->left_keys[0]
@@ -3750,8 +4031,8 @@ session_ops_count_controlled_diff_join_candidates(const wl_plan_op_t *ops,
 }
 
 static int
-session_plan_controlled_diff_join_capacity(const wl_plan_t *plan,
-    uint32_t *capacity)
+session_plan_controlled_diff_join_capacity(const wl_plan_t *plan, bool batching,
+    uint32_t *capacity, bool *ordinary)
 {
     uint64_t candidates = 0;
     int rc;
@@ -3766,7 +4047,8 @@ session_plan_controlled_diff_join_capacity(const wl_plan_t *plan,
             && r < stratum->relation_count; r++) {
             const wl_plan_relation_t *relation = &stratum->relations[r];
             rc = session_ops_count_controlled_diff_join_candidates(
-                relation->ops, relation->op_count, &candidates);
+                relation->ops, relation->op_count, &candidates,
+                stratum->is_recursive ? NULL : ordinary);
             if (rc != 0)
                 return rc;
         }
@@ -3774,7 +4056,10 @@ session_plan_controlled_diff_join_capacity(const wl_plan_t *plan,
             && r < stratum->relation_count; r++) {
             const wl_plan_body_t *body = &stratum->bodies[r];
             rc = session_ops_count_controlled_diff_join_candidates(
-                body->ops, body->op_count, &candidates);
+                body->ops, body->op_count, &candidates,
+                wl_columnar_session_serial_join_body(body) || (batching &&
+                body->lineage ==
+                WL_PLAN_BODY_LINEAGE_K_FUSION_EQUIVALENT) ? ordinary : NULL);
             if (rc != 0)
                 return rc;
         }
@@ -3796,7 +4081,8 @@ session_diff_arr_registry_init(wl_col_session_t *sess)
     if (!sess || sess->diff_arr_entries || sess->diff_arr_cap != 0)
         return EINVAL;
     int rc = session_plan_controlled_diff_join_capacity(sess->plan,
-            &capacity);
+            sess->join_batch_bytes != 0,
+            &capacity, &sess->base.source_ordinary_join_candidate);
     if (rc != 0 || capacity == 0)
         return rc;
     if (!wl_columnar_memory_size_mul(capacity,
@@ -7118,7 +7404,61 @@ wl_columnar_session_plan_has_lftj(const wl_plan_t *plan)
     return false;
 }
 
+static bool
+wl_columnar_session_has_preserved_fusion(const wl_plan_t *plan)
+{
+    if (!plan || !plan->strata) return false;
+    for (uint32_t s = 0; s < plan->stratum_count; ++s) {
+        const wl_plan_stratum_t *stratum = &plan->strata[s];
+        if (!stratum->is_recursive || !stratum->bodies ||
+            !stratum->relations) continue;
+        for (uint32_t r = 0; r < stratum->relation_count; ++r) {
+            const wl_plan_body_t *body = &stratum->bodies[r];
+            const wl_plan_relation_t *relation = &stratum->relations[r];
+            if (body->declared_int64 && relation->ops && relation->op_count &&
+                wl_columnar_session_preserved_k_fusion(body, &relation->ops[0]))
+                return true;
+        }
+    }
+    return false;
+}
+
 static bool wl_columnar_session_seed_shape_metadata(const wl_plan_t *plan);
+
+static int
+wl_columnar_session_k3_grant_release(void *payload)
+{
+    wl_evaluation_control_t **slot = (wl_evaluation_control_t **)payload;
+    int rc = wl_evaluation_control_detach(*slot, (const void *)slot);
+    if (!rc) {
+        wl_evaluation_control_release(*slot); *slot = NULL;
+    }
+    return rc;
+}
+
+static int
+wl_columnar_session_k3_grants_close(wl_col_session_t *sess)
+{
+    for (unsigned i = 0; i < 3; ++i) {
+        wl_evaluation_control_t **slot = &sess->k3_emergency_grants[i];
+        if (!*slot) continue;
+        if (sess->base.evaluation_control &&
+            !wl_session_source_close_scope_owned(&sess->base)) return EBUSY;
+        if (!sess->base.evaluation_control) {
+            int rc = wl_columnar_session_k3_grant_release((void *)slot);
+            if (rc) return rc;
+        } else {
+            wl_evaluation_control_source_phase_result_t result =
+                wl_session_source_operator_close_metadata(&sess->base,
+                    wl_columnar_session_k3_grant_release, (void *)slot);
+            if (result.financial_result || result.action_result ||
+                !result.action_called)
+                return result.financial_result ? result.financial_result :
+                       result.action_result ? result.action_result : EINVAL;
+        }
+    }
+    return 0;
+}
 
 static int
 col_session_create_internal(const wl_plan_t *plan, uint32_t num_workers,
@@ -7665,6 +8005,31 @@ col_session_create_internal(const wl_plan_t *plan, uint32_t num_workers,
      * Copy monotone property from each stratum in the plan.
      * Conservative default (all false from calloc) is already set,
      * so only copy if strata exist. */
+    /* Use the effective worker width after the memory/environment clamp. */
+    sess->base.source_ordinary_join_candidate =
+        sess->base.source_ordinary_join_candidate
+        && options && options->evaluation_control && sess->num_workers == 1;
+    sess->base.source_k3_failure_candidate = options &&
+        options->evaluation_control
+        && sess->num_workers == 1 &&
+        wl_columnar_session_has_preserved_fusion(plan);
+    if (sess->base.source_k3_failure_candidate ||
+        sess->base.source_ordinary_join_candidate) {
+        /* Two physical frame grants can overlap. The independently registered
+        * negative parent needs its own metadata grant while both are held. */
+        for (unsigned i = 0; i < 3; ++i) {
+            wl_evaluation_control_t *reserve = NULL;
+            relation_create_rc = wl_evaluation_control_create(1, &reserve);
+            if (relation_create_rc) goto oom;
+            relation_create_rc = wl_evaluation_control_attach(reserve,
+                    (const void *)&sess->k3_emergency_grants[i]);
+            if (relation_create_rc) {
+                wl_evaluation_control_release(reserve);
+                goto oom;
+            }
+            sess->k3_emergency_grants[i] = reserve;
+        }
+    }
     sess->base.source_c1_admission = options && options->evaluation_control
         && sess->num_workers == 1 && plan->stratum_count <= MAX_STRATA
         && (sess->join_batch_bytes || wl_columnar_session_plan_has_lftj(plan));
@@ -7735,6 +8100,7 @@ col_session_create_internal(const wl_plan_t *plan, uint32_t num_workers,
     return 0;
 
 oom:
+    if (wl_columnar_session_k3_grants_close(sess)) abort();
     (void)col_session_free_diff_arrangements(sess);
     (void)session_destroy_relation_array_pass(sess->rels, sess->nrels, true);
     (void)session_destroy_relation_array_pass(sess->rels, sess->nrels, false);
@@ -7819,6 +8185,8 @@ col_session_destroy_prepare(wl_session_t *session)
          * no Source issuer or Original consumer remains after the seal. */
         sess->destroy_controlled_prepared = true;
     }
+    int grants = wl_columnar_session_k3_grants_close(sess);
+    if (grants) return grants;
     sess->destroy_prepared = true;
     return 0;
 }
@@ -8270,6 +8638,11 @@ col_worker_session_create(wl_col_session_t *coordinator,
     out_worker->base.operation_admission = NULL;
     out_worker->base.owns_operation_admission = false;
     out_worker->base.source_c1_admission = false;
+    out_worker->base.source_k3_failure_candidate = false;
+    out_worker->base.source_ordinary_join_candidate = false;
+    out_worker->k3_emergency_grants[0] = NULL;
+    out_worker->k3_emergency_grants[1] = NULL;
+    out_worker->k3_emergency_grants[2] = NULL;
     out_worker->base.owns_evaluation_control = false;
 
     /* Step 3: NULL all owned pointers (safe for cleanup on early abort) */
@@ -11380,6 +11753,13 @@ col_controlled_step_default_preflight_action(wl_col_session_t *sess,
             != (step->recursive_route ? WL_PLAN_OP_EXCHANGE
                                       : WL_PLAN_OP_CONSOLIDATE))
             return ENOTSUP;
+        if (step->default_preflight_stratum == step->stratum_index &&
+            step->default_preflight_relation == step->relation_index) {
+            step->finance_relation = relation;
+            step->finance_ops = relation->ops;
+            step->finance_extent = relation->op_count;
+            step->finance_cursor = step->finance_join_slot = 0;
+        }
         step->default_preflight_op = 0;
         step->default_preflight_phase =
             COL_CONTROLLED_DEFAULT_PREFLIGHT_OPERATOR;
@@ -11406,6 +11786,12 @@ col_controlled_step_default_preflight_action(wl_col_session_t *sess,
             if ((op->op == WL_PLAN_OP_VARIABLE || op->op == WL_PLAN_OP_JOIN)
                 && !wl_columnar_eval_plan_scalar_selector_supported(op))
                 return ENOTSUP;
+        }
+        if (relation == step->finance_relation) {
+            step->finance_cursor = step->default_preflight_op + 1;
+            if (!step->finance_join_slot &&
+                relation->ops[step->default_preflight_op].op == WL_PLAN_OP_JOIN)
+                step->finance_join_slot = step->finance_cursor;
         }
         step->default_preflight_op++;
         return 0;
@@ -11573,6 +11959,152 @@ col_controlled_step_preflight(wl_col_session_t *sess,
     return rc;
 }
 
+/* An issued grant and its pending previous receipt must have different
+ * allocation identities. Both reserve owners are the actual Native Step. */
+static bool
+wl_columnar_session_k3_native_return(wl_columnar_controlled_step_t *step,
+    wl_evaluation_control_t **slot)
+{
+    if (step->operation_id &&
+        step->finance_failure_attempt == step->operation_id &&
+        slot && *slot && step->metadata_bind_session) {
+        wl_col_session_t *sess = step->metadata_bind_session;
+        for (unsigned i = 0; i < 2; ++i) {
+            wl_evaluation_control_t **stable = &sess->k3_emergency_grants[i];
+            if (*stable != *slot) continue;
+            if (wl_evaluation_control_transfer(*slot, step,
+                (const void *)stable)) abort();
+            *slot = NULL;
+            return true;
+        }
+    }
+    wl_columnar_session_observed_transaction_t *tx = step->transaction;
+    if (!wl_columnar_session_k3_native_ready(step) || !tx->k3_native.cause ||
+        !slot || !*slot) return false;
+    for (unsigned i = 0; i < 2; ++i)
+        if (tx->k3_native.grant[i] == *slot) {
+            if (!tx->k3_native.borrowed[i]) abort();
+            tx->k3_native.borrowed[i] = false; *slot = NULL; return true;
+        }
+    return false;
+}
+
+/* Preserve the captured financier independently of the grant that pays for
+ * the journal. Each sample refers to the saved attempt, including on a miss. */
+static int
+wl_columnar_session_body_observe(const wl_session_source_finance_t *body)
+{
+    return body ? wl_evaluation_control_observe_attempt(body->control,
+               body->id) : 0;
+}
+
+static int
+wl_columnar_session_k3_reserve_begin(wl_evaluation_control_t *grant,
+    const void *owner, uint64_t limit, uint64_t *id,
+    const wl_session_source_finance_t *source)
+{
+    wl_evaluation_control_report_t report;
+    int rc = wl_columnar_session_body_observe(source);
+    if (rc) return rc;
+    rc = wl_evaluation_control_report(grant, &report);
+    int observed = wl_columnar_session_body_observe(source);
+    if (observed) return observed;
+    if (rc == ENOENT) {
+        rc = wl_evaluation_control_configure(grant, limit);
+        if (!rc) rc = wl_columnar_session_body_observe(source);
+        if (!rc) rc = wl_evaluation_control_begin(grant, owner);
+        if (!rc) *id = wl_evaluation_control_active_attempt_id(grant);
+    } else if (!rc) {
+        wl_evaluation_control_attempt_begin_result_t begun =
+            source ? wl_evaluation_control_native_reserve_rebegin(
+            grant, owner, wl_evaluation_control_identity(grant),
+            report.attempt_id, limit, source->control, source->id) :
+            wl_evaluation_control_private_financier_rebegin(
+            grant, owner, wl_evaluation_control_identity(grant),
+            report.attempt_id, limit);
+        rc = begun.protocol; *id = begun.attempt_id;
+    }
+    if (!rc && source) {
+        rc = wl_columnar_session_body_observe(source);
+        if (rc) {
+            /* The caller has not borrowed this slot yet. Preserve its attached
+            * owner and freeze the unused, actually begun Native generation. */
+            if (wl_evaluation_control_finish(grant, owner, 0, 0)) abort();
+            *id = 0;
+        }
+    }
+    return rc;
+}
+
+static int
+wl_columnar_session_k3_native_issue(wl_col_session_t *sess,
+    wl_columnar_controlled_step_t *step, uint64_t limit,
+    wl_evaluation_control_t **out, uint64_t *id,
+    const wl_session_source_finance_t *source)
+{
+    wl_columnar_session_observed_transaction_t *tx = step->transaction;
+    for (unsigned i = 0; i < 2; ++i) {
+        int observed = wl_columnar_session_body_observe(source);
+        if (observed) return observed;
+        wl_evaluation_control_t **slot = &sess->k3_emergency_grants[i];
+        wl_evaluation_control_t *grant = *slot;
+        if (!grant || tx->k3_native.borrowed[i] ||
+            grant == step->previous_funding) continue;
+        if (!tx->k3_native.grant[i]) {
+            observed = wl_columnar_session_body_observe(source);
+            if (observed) return observed;
+            int transfer = wl_evaluation_control_transfer(grant,
+                    (const void *)slot, step);
+            if (transfer) return transfer;
+            /* Retain the transferred owner even if the independent Source
+             * stops before this reserve begins. */
+            tx->k3_native.grant[i] = grant;
+            observed = wl_columnar_session_body_observe(source);
+            if (observed) return observed;
+        }
+        if (tx->k3_native.grant[i] != grant)return EINVAL;
+        int rc = wl_columnar_session_k3_reserve_begin(grant, step, limit, id,
+                source);
+        /* A retained acceptance witness keeps that generation immutable. */
+        if (rc == EBUSY)continue;
+        if (rc) return rc;
+        if (!*id) return EINVAL;
+        tx->k3_native.borrowed[i] = true; *out = grant; return 0;
+    }
+    return EBUSY;
+}
+
+/* The direct relation cursor has no transaction header or journal owner.
+ * Return each reserved Native to its stable session attachment when its
+ * actual grant is released. A pending previous grant keeps its own slot. */
+static int
+wl_columnar_session_direct_native_issue(wl_col_session_t *sess,
+    wl_columnar_controlled_step_t *step, uint64_t limit,
+    wl_evaluation_control_t **out, uint64_t *id,
+    const wl_session_source_finance_t *source)
+{
+    for (unsigned i = 0; i < 2; ++i) {
+        wl_evaluation_control_t **stable = &sess->k3_emergency_grants[i];
+        wl_evaluation_control_t *grant = *stable;
+        int observed = wl_columnar_session_body_observe(source);
+        if (observed) return observed;
+        if (grant == step->previous_funding) continue;
+        int rc = wl_evaluation_control_transfer(grant, (const void *)stable,
+                step);
+        if (rc) return rc;
+        rc = wl_columnar_session_k3_reserve_begin(grant, step, limit, id,
+                source);
+        if (!rc) {
+            *out = grant;
+            return 0;
+        }
+        if (wl_evaluation_control_transfer(grant, step,
+            (const void *)stable)) abort();
+        if (rc != EBUSY) return rc;
+    }
+    return EBUSY;
+}
+
 static void
 col_controlled_step_grant_release(wl_columnar_controlled_step_t *step,
     wl_evaluation_control_t **grant)
@@ -11580,9 +12112,20 @@ col_controlled_step_grant_release(wl_columnar_controlled_step_t *step,
     if (!grant || !*grant) return;
     if (wl_evaluation_control_active_attempt_id(*grant))
         (void)wl_evaluation_control_finish(*grant, step, 0, 0);
+    if (wl_columnar_session_k3_native_return(step, grant)) return;
     (void)wl_evaluation_control_detach(*grant, step);
     wl_evaluation_control_release(*grant);
     *grant = NULL;
+}
+
+/* Mandatory post-gateway work retains the real Native result. A late stop
+ * settles this financial owner immediately; later prices use the same
+ * admission's mandatory return control. No grant work is replayed. */
+static void
+wl_columnar_session_ordinary_return_observe(wl_col_session_t *sess,
+    wl_session_source_finance_t *source)
+{
+    if (source) wl_session_source_join_return_observe(&sess->base, source);
 }
 
 static void
@@ -11594,16 +12137,24 @@ wl_columnar_session_host_source_check(wl_session_source_finance_t *source)
 
 static void
 col_controlled_step_grant_release_observed(wl_columnar_controlled_step_t *step,
-    wl_evaluation_control_t **grant, wl_session_source_finance_t *source)
+    wl_evaluation_control_t **grant, wl_session_source_finance_t *source,
+    wl_col_session_t *ordinary)
 {
     if (!grant || !*grant) return;
-    if (wl_evaluation_control_active_attempt_id(*grant))
+    if (ordinary) wl_columnar_session_ordinary_return_observe(ordinary, source);
+    uint64_t active = wl_evaluation_control_active_attempt_id(*grant);
+    if (ordinary) wl_columnar_session_ordinary_return_observe(ordinary, source);
+    if (active)
         (void)wl_evaluation_control_finish(*grant, step, 0, 0);
     /* The grant is the existing Native owner. Observe the independent
      * live Source around its real detach and final reference release. */
-    wl_columnar_session_host_source_check(source);
+    if (ordinary) wl_columnar_session_ordinary_return_observe(ordinary, source);
+    else wl_columnar_session_host_source_check(source);
+    if (wl_columnar_session_k3_native_return(step, grant)) return;
+    if (ordinary) wl_columnar_session_ordinary_return_observe(ordinary, source);
     (void)wl_evaluation_control_detach(*grant, step);
-    wl_columnar_session_host_source_check(source);
+    if (ordinary) wl_columnar_session_ordinary_return_observe(ordinary, source);
+    else wl_columnar_session_host_source_check(source);
     wl_evaluation_control_release(*grant);
     *grant = NULL;
 }
@@ -11611,6 +12162,43 @@ col_controlled_step_grant_release_observed(wl_columnar_controlled_step_t *step,
 enum {
     WL_COLUMNAR_SESSION_NATIVE_ERROR_METADATA_WORK = 2304
 };
+
+static bool wl_columnar_session_ordinary_join_finance_selected(
+    const wl_col_session_t *, const wl_columnar_controlled_step_t *,
+    const wl_plan_relation_t *, bool);
+
+static bool
+wl_columnar_session_ended_join_candidate(const wl_col_session_t *sess,
+    const wl_columnar_controlled_step_t *step)
+{
+    if (!sess->base.source_ordinary_join_candidate ||
+        !sess->k3_emergency_grants[2] ||
+        !wl_columnar_session_k3_native_ready(step))
+        return false;
+    const wl_columnar_session_observed_transaction_t *tx = step->transaction;
+    return !tx->committed && tx->heads && tx->head < tx->head_count &&
+           wl_columnar_session_ordinary_join_finance_selected(sess, step,
+               &tx->heads[tx->head].plan, true);
+}
+
+/* The already registered, ended Original owns the saved native error.
+ * Borrowing reserve capacity must never finish or debit its successor. */
+static bool
+wl_columnar_session_ended_join_reserve(wl_col_session_t *sess,
+    wl_columnar_controlled_step_t *step)
+{
+    if (step->native_error_phase != WL_COLUMNAR_SESSION_NATIVE_ERROR_CHILD ||
+        !step->native_error_result ||
+        !wl_columnar_session_ended_join_candidate(sess, step) ||
+        step->transaction != step->native_error_transaction ||
+        step->transaction->generation != step->native_error_generation ||
+        &step->transaction->heads[step->transaction->head].plan !=
+        step->native_error_plan)
+        return false;
+    step->transaction->k3_native.cause = step->native_error_result;
+    step->k3_ended_native = true;
+    return true;
+}
 
 /* Only the synchronous owner wrapper borrows the fresh metadata control.
  * Capacity callbacks precede creation; body/child callbacks never see it. */
@@ -11629,8 +12217,28 @@ wl_columnar_session_metadata_begin(wl_col_session_t *sess,
     (void)sess; (void)purpose;
 #endif
     wl_evaluation_control_t *grant = NULL;
-    int rc = wl_evaluation_control_create(limit, &grant);
-    if (rc) return EAGAIN;
+    int rc = 0;
+    if (!step->k3_ended_native) {
+        rc = wl_evaluation_control_create(limit, &grant);
+        if ((rc == ENOMEM || rc == EOVERFLOW) &&
+            wl_columnar_session_ended_join_candidate(sess, step)) {
+            if (!wl_columnar_session_ended_join_reserve(sess, step) &&
+                !step->ordinary_metadata_retry) {
+                step->ordinary_metadata_retry = true;
+                return EAGAIN;
+            }
+        } else if (rc) return EAGAIN;
+    }
+    if (!grant) {
+        wl_evaluation_control_t **owner = &sess->k3_emergency_grants[2];
+        grant = *owner;
+        rc = wl_columnar_session_k3_reserve_begin(grant, (const void *)owner,
+                limit,
+                out_id, NULL);
+        if (!rc) *out = grant;
+        return rc;
+    }
+    step->ordinary_metadata_retry = false;
     rc = wl_evaluation_control_attach(grant, step);
     if (rc) {
         wl_evaluation_control_release(grant);
@@ -11655,7 +12263,11 @@ wl_columnar_session_metadata_close(wl_col_session_t *sess,
     uint64_t consumed, int expected,
     wl_columnar_session_metadata_event_t event, int body_protocol)
 {
-    int finished = wl_evaluation_control_finish(grant, step, 0, 0);
+    bool reserved = grant == sess->k3_emergency_grants[2] &&
+        purpose == WL_COLUMNAR_SESSION_METADATA_NATIVE_ERROR;
+    const void *owner =
+        reserved ? (const void *)&sess->k3_emergency_grants[2] : step;
+    int finished = wl_evaluation_control_finish(grant, owner, 0, 0);
     wl_evaluation_control_report_t report;
     if (wl_evaluation_control_report(grant, &report)
         || wl_evaluation_control_active_attempt_id(grant)
@@ -11663,8 +12275,10 @@ wl_columnar_session_metadata_close(wl_col_session_t *sess,
         || report.result != finished || report.execution_status
         || report.cleanup_status
         || report.consumed != consumed) abort();
-    if (wl_evaluation_control_detach(grant, step)) abort();
-    wl_evaluation_control_release(grant);
+    if (!reserved) {
+        if (wl_evaluation_control_detach(grant, step)) abort();
+        wl_evaluation_control_release(grant);
+    }
 #ifdef WL_SESSION_TEST_HOOKS
     if (wl_columnar_session_test_metadata_finished)
         wl_columnar_session_test_metadata_finished(sess, purpose, event,
@@ -11685,10 +12299,315 @@ wl_columnar_session_metadata_end(wl_col_session_t *sess,
         expected ? 0 : work, expected, event, body_protocol);
 }
 
+/* Only a retained allocation or exact pre-ACK engine receipt belonging to
+ * the same captured K3 and operation can authorize mandatory recovery. */
+static bool
+wl_columnar_session_k3_host_held_checked(wl_col_session_t *sess,
+    wl_columnar_controlled_step_t *step,
+    wl_columnar_eval_serial_framed_host_action_t action,
+    const wl_session_source_finance_t *source, int *observed)
+{
+    wl_columnar_session_observed_transaction_t *tx = step->transaction;
+    const wl_session_source_body_parked_t *parked =
+        wl_session_source_body_parked(&sess->base);
+    if (source) {
+        *observed = wl_columnar_session_body_observe(source);
+        if (*observed) return false;
+    }
+    if (!tx || !parked || parked->subject != tx ||
+        parked->original_id != step->operation_id ||
+        parked->generation != tx->generation || !tx->child_active ||
+        tx->committed ||
+        tx->child_head != tx->head || !tx->heads ||
+        tx->head >= tx->head_count) return false;
+    if (source) {
+        *observed = wl_columnar_session_body_observe(source);
+        if (*observed) return false;
+    }
+    if (!wl_columnar_session_observed_origin_current(sess, step)) return false;
+    if (source) {
+        *observed = wl_columnar_session_body_observe(source);
+        if (*observed) return false;
+    }
+    const wl_columnar_session_observed_head_t *head = &tx->heads[tx->head];
+    if (!wl_columnar_session_preserved_k_fusion(head->preserved_body,
+        head->preserved_fusion)) return false;
+    if (source) {
+        *observed = wl_columnar_session_body_observe(source);
+        if (*observed) return false;
+    }
+    if (sess->cleanup_active) {
+        if (source) {
+            wl_columnar_eval_serial_framed_attempt_t *ctx = NULL;
+            if (wl_columnar_eval_stack_framed_context(sess->cleanup_active,
+                sess, &ctx))
+                return false;
+            *observed = wl_columnar_session_body_observe(source);
+            if (*observed) return false;
+            if (wl_columnar_eval_stack_framed_authenticate(sess->cleanup_active,
+                sess, ctx))
+                return false;
+            *observed = wl_columnar_session_body_observe(source);
+            if (*observed) return false;
+            return ctx->plan == &head->plan && ctx->session == sess &&
+                   ctx->control == sess->base.evaluation_control &&
+                   ctx->attempt_id == step->operation_id &&
+                   ctx->operation_identity == step->operation_identity &&
+                   ctx->private_bindings == &tx->bindings;
+        }
+        wl_columnar_eval_serial_framed_view_t view;
+        return !wl_columnar_eval_stack_framed_inspect(sess->cleanup_active,
+                   sess, &view)
+               && view.plan == &head->plan && view.session == sess &&
+               view.control == sess->base.evaluation_control
+               && view.attempt_id == step->operation_id &&
+               view.operation_identity == step->operation_identity
+               && view.private_bindings == &tx->bindings;
+    }
+    if (!tx->receipt_pending || tx->receipt_acknowledged ||
+        (action != WL_COLUMNAR_EVAL_SERIAL_FRAMED_RECEIPT_ACK &&
+        action != WL_COLUMNAR_EVAL_SERIAL_FRAMED_RECEIPT_RETRY) ||
+        tx->receipt_ack !=
+        (action == WL_COLUMNAR_EVAL_SERIAL_FRAMED_RECEIPT_ACK)) return false;
+    const wl_columnar_eval_cleanup_receipt_key_t *key = &tx->receipt_key;
+    if (key->session_generation != sess->cleanup_receipt_session_generation ||
+        !key->receipt_id || !key->plan_epoch ||
+        key->operation_attempt_id != step->operation_id ||
+        key->operation_id != step->operation_identity) return false;
+    if (source) {
+        wl_columnar_eval_cleanup_receipt_state_t state;
+        int rc = wl_columnar_eval_stack_body_receipt_state(sess, key, source,
+                &state);
+        if (rc == ENOENT) return false;
+        if (rc) {
+            *observed = rc; return false;
+        }
+        return action != WL_COLUMNAR_EVAL_SERIAL_FRAMED_RECEIPT_ACK ||
+               state == WL_COLUMNAR_EVAL_CLEANUP_RECEIPT_FREED;
+    }
+    wl_columnar_eval_cleanup_receipt_t receipt;
+    return !wl_columnar_eval_stack_cleanup_receipt_read(sess, key, &receipt)
+           && (action != WL_COLUMNAR_EVAL_SERIAL_FRAMED_RECEIPT_ACK ||
+           receipt.state == WL_COLUMNAR_EVAL_CLEANUP_RECEIPT_FREED);
+}
+
+static bool
+wl_columnar_session_k3_host_held(wl_col_session_t *sess,
+    wl_columnar_controlled_step_t *step,
+    wl_columnar_eval_serial_framed_host_action_t action)
+{
+    return wl_columnar_session_k3_host_held_checked(sess, step, action, NULL,
+               NULL);
+}
+
+static bool
+wl_columnar_session_financial_frame_key(wl_col_session_t *sess,
+    wl_columnar_controlled_step_t *step,
+    wl_columnar_eval_cleanup_receipt_key_t *key)
+{
+    wl_columnar_eval_serial_framed_view_t frame;
+    if (wl_columnar_eval_stack_framed_inspect(sess->cleanup_active, sess,
+        &frame) ||
+        !frame.cleanup_receipt_key.receipt_id ||
+        !frame.cleanup_receipt_key.plan_epoch ||
+        frame.cleanup_receipt_key.session_generation !=
+        sess->cleanup_receipt_session_generation ||
+        frame.cleanup_receipt_key.operation_attempt_id != step->operation_id ||
+        frame.cleanup_receipt_key.operation_id !=
+        step->operation_identity) return false;
+    *key = frame.cleanup_receipt_key;
+    return true;
+}
+
+static bool
+wl_columnar_session_k3_capture_ended_paid(wl_col_session_t *sess,
+    wl_columnar_controlled_step_t *step)
+{
+    if (step && step->k3_ended_native) return true;
+    if (!step || !step->operation_active || !sess->k3_emergency_grants[2] ||
+        wl_evaluation_control_active_attempt_id(
+            sess->base.evaluation_control) == step->operation_id) return false;
+    const wl_columnar_session_observed_transaction_t *tx = step->transaction;
+    /* A parent stop can precede Original turnover by several native packets.
+     * Its saved child/receipt survives until this mandatory metadata capture. */
+    bool ordinary = step->ordinary_parent_stop && step->general_observed &&
+        step->transaction_initialized && tx && !tx->committed &&
+        tx->child_active &&
+        tx->generation && tx->k3_native.cause == step->ordinary_parent_stop &&
+        tx->receipt_key.receipt_id &&
+        tx->receipt_key.session_generation ==
+        sess->cleanup_receipt_session_generation &&
+        tx->receipt_key.operation_attempt_id == step->operation_id &&
+        tx->receipt_key.operation_id == step->operation_identity &&
+        wl_columnar_session_observed_origin_current(sess, step);
+    if (!ordinary && !wl_columnar_session_k3_host_held(sess, step,
+        WL_COLUMNAR_EVAL_SERIAL_FRAMED_RECEIPT_ACK)) return false;
+    wl_evaluation_control_report_t report;
+    if (wl_evaluation_control_report(sess->base.evaluation_control, &report) ||
+        report.attempt_id != step->operation_id) return false;
+    if (step->snapshot_owned && sess->cleanup_active &&
+        !step->transaction->receipt_key.receipt_id) {
+        if (!wl_columnar_session_financial_frame_key(sess, step,
+            &step->transaction->receipt_key)) return false;
+    }
+    step->transaction->k3_native.cause = report.result ? report.result : EINVAL;
+    step->k3_ended_native = true;
+    return true;
+}
+
+/* A committed previous Original report can outlive its physical K3 child.
+ * The mandatory Source pays to capture the exact saved owner and receipt. */
+static bool
+wl_columnar_session_k3_capture_ended(wl_col_session_t *sess,
+    wl_columnar_controlled_step_t *step)
+{
+    if (!step || !sess->k3_emergency_grants[2] || !step->operation_active)
+        return false;
+    if (step->k3_ended_native) return true;
+    if (!sess->base.source_k3_failure_candidate &&
+        !step->ordinary_parent_stop) return false;
+    if (wl_evaluation_control_active_attempt_id(sess->base.evaluation_control)
+        == step->operation_id || !step->transaction_initialized ||
+        !step->transaction ||
+        step->transaction_initialized_bytes != sizeof(*step->transaction)
+        || !step->transaction->child_active) return false;
+    return !wl_session_source_k3_failure_metadata(&sess->base,
+               WL_SESSION_K3_FAILURE_CAPTURE_ENDED);
+}
+
+/* Only the matching uncommitted recursive issuer owns this cleanup. */
+static bool
+wl_columnar_session_recursive_parent_stopped(
+    const wl_columnar_controlled_step_t *step)
+{
+    const col_controlled_recursive_step_t *r = step->recursive;
+    return step->ordinary_parent_stop && step->operation_active &&
+           step->finance_failure_attempt == step->operation_id &&
+           step->operation_id && step->recursive_route &&
+           !step->general_observed &&
+           !step->transaction && r && r->identity == (uintptr_t)r &&
+           r->operation_id == step->operation_id && !r->committed &&
+           r->primary_result == step->ordinary_parent_stop;
+}
+
+/* The independently owned mandatory Source remains live from its payment
+ * through the physical proof, saved Original outcome and caller handoff. */
+typedef struct {
+    wl_evaluation_control_t **slot;
+    uint64_t id;
+    const wl_evaluation_control_source_status_attempt_t *body;
+} wl_columnar_session_return_source_t;
+
+static int
+wl_columnar_session_return_sample(
+    const wl_columnar_session_return_source_t *source)
+{
+    return source->body ? wl_evaluation_control_join_proof_sample(source->slot,
+               source->id, source->body) :
+           wl_evaluation_control_private_source_sample(source->slot,
+               source->id);
+}
+
+static int
+wl_columnar_session_ordinary_original_failure(wl_col_session_t *sess,
+    wl_columnar_controlled_step_t *step, bool parent_stop,
+    int *cause, int *physical_cause, bool *ended,
+    const wl_columnar_session_return_source_t *source)
+{
+    uint64_t current =
+        wl_evaluation_control_active_attempt_id(sess->base.evaluation_control);
+    int sampled = wl_columnar_session_return_sample(source);
+    if (sampled) return sampled;
+    if (current == step->operation_id) {
+        int first = 0;
+        int rc =
+            wl_evaluation_control_host_failure_original(
+            sess->base.evaluation_control,
+            sess->base.operation_admission, step->operation_id, *cause,
+            parent_stop ? &first : NULL);
+        sampled = wl_columnar_session_return_sample(source);
+        if (sampled) return sampled;
+        if (!rc && parent_stop && (first == WL_EVALUATION_CONTROL_CANCELLED ||
+            first == WL_EVALUATION_CONTROL_WORK_LIMIT)) {
+            /* The actual parent report retains its own refusal. The
+             * saved Original's earlier stop owns the public disposition. */
+            *cause = *physical_cause = first;
+        }
+        if (rc) {
+            if (rc != EBUSY || !parent_stop) return rc;
+            current =
+                wl_evaluation_control_active_attempt_id(
+                sess->base.evaluation_control);
+            if (current == step->operation_id) return rc;
+        }
+    }
+    if (current != step->operation_id) {
+        wl_evaluation_control_report_t saved;
+        sampled = wl_columnar_session_return_sample(source);
+        if (sampled) return sampled;
+        if (!parent_stop ||
+            wl_evaluation_control_report(sess->base.evaluation_control,
+            &saved) || saved.attempt_id != step->operation_id) return EBUSY;
+        *physical_cause = saved.result ? saved.result : EINVAL;
+    }
+    *ended = current != step->operation_id;
+    return 0;
+}
+
+typedef struct {
+    wl_col_session_t *sess;
+    wl_columnar_controlled_step_t *step;
+    int stopped, disposition;
+    const wl_session_source_finance_t *body;
+} wl_columnar_session_returned_failure_t;
+static int wl_columnar_session_returned_failure(void *, unsigned,
+    wl_evaluation_control_t **, uint64_t);
+
+/* The independent metadata owner authenticates the saved head and each
+ * four-slot receipt group. The Native gateway proves its frame again. */
+static int
+wl_columnar_session_ordinary_birth_failure(wl_col_session_t *sess,
+    wl_columnar_controlled_step_t *step,
+    wl_columnar_eval_serial_framed_host_action_t action,
+    const wl_session_source_finance_t *source, int cause)
+{
+    bool parent_stop = (cause == WL_EVALUATION_CONTROL_WORK_LIMIT ||
+        cause == WL_EVALUATION_CONTROL_CANCELLED);
+    if (!sess->base.source_ordinary_join_candidate ||
+        (!parent_stop && cause != EOVERFLOW && cause != ENOMEM)) return EAGAIN;
+    if (step->native_error_busy && wl_columnar_session_ended_join_reserve(sess,
+        step))
+        return EAGAIN;
+    bool ack = action == WL_COLUMNAR_EVAL_SERIAL_FRAMED_RECEIPT_ACK ||
+        action == WL_COLUMNAR_EVAL_SERIAL_FRAMED_RECEIPT_RETRY;
+    unsigned check = ack ? WL_SESSION_JOIN_FAILURE_RECEIPT :
+        sess->cleanup_active ?
+        (parent_stop ? WL_SESSION_JOIN_FAILURE_PARENT_FRAME :
+        WL_SESSION_JOIN_FAILURE_FRAME) :
+        WL_SESSION_JOIN_FAILURE_NEW;
+    if (check == WL_SESSION_JOIN_FAILURE_NEW &&
+        action != WL_COLUMNAR_EVAL_SERIAL_FRAMED_ADVANCE) return EAGAIN;
+    unsigned last = ack ? WL_SESSION_JOIN_FAILURE_LAST_RECEIPT : check;
+    wl_columnar_session_returned_failure_t failure = {sess, step, cause, EAGAIN,
+                                                      source};
+    for (; check <= last; ++check) {
+        int sampled = wl_columnar_session_body_observe(source);
+        if (sampled) return sampled;
+        int proof = wl_session_source_join_failure_proof(&sess->base, check,
+                wl_columnar_session_returned_failure, &failure, source);
+        sampled = wl_columnar_session_body_observe(source);
+        if (sampled) return sampled;
+        if (ack && proof == ENOENT) continue;
+        return proof ? proof : failure.disposition;
+    }
+    return EBUSY;
+}
+
 static int
 col_controlled_step_grant_begin(wl_col_session_t *sess,
     wl_columnar_controlled_step_t *step, wl_evaluation_control_t **out,
-    uint64_t *out_id, wl_columnar_eval_serial_framed_host_action_t action)
+    uint64_t *out_id, wl_columnar_eval_serial_framed_host_action_t action,
+    const wl_session_source_finance_t *k3)
 {
     *out = NULL; *out_id = 0;
 #ifdef WL_SESSION_TEST_HOOKS
@@ -11703,6 +12622,11 @@ col_controlled_step_grant_begin(wl_col_session_t *sess,
         return EAGAIN;
     }
 #endif
+    if (k3) {
+        int observed = wl_evaluation_control_observe_attempt(k3->control,
+                k3->id);
+        if (observed) return observed;
+    }
     wl_evaluation_control_t *grant = NULL;
     /* Ordinary CONCAT cleanup reaches five fixed384 host payments (including
      * binary finish); four would repeatedly exhaust the grant before progress.
@@ -11753,8 +12677,78 @@ col_controlled_step_grant_begin(wl_col_session_t *sess,
 #else
     (void)action;
 #endif
-    int rc = wl_evaluation_control_create(limit,
-            &grant);
+    if (k3) {
+        int observed = wl_evaluation_control_observe_attempt(k3->control,
+                k3->id);
+        if (observed) return observed;
+    }
+    wl_columnar_session_observed_transaction_t *native_tx = step->transaction;
+    bool rescue = sess->k3_emergency_grants[1] &&
+        wl_columnar_session_k3_native_ready(step) &&
+        !native_tx->committed && step->operation_active;
+    if (step->operation_id &&
+        step->finance_failure_attempt == step->operation_id)
+        return wl_columnar_session_direct_native_issue(sess, step, limit, out,
+                   out_id, k3);
+    if (rescue && native_tx->k3_native.cause)
+        return wl_columnar_session_k3_native_issue(sess, step, limit, out,
+                   out_id, k3);
+    if (k3) {
+        /* One identity claim installs both private references. A contended
+         * packet yields with its predecessor and receipt still owned. */
+        wl_evaluation_control_lexical_finance_birth_result_t born =
+            wl_evaluation_control_native_birth_observed(limit, step,
+                k3->control, k3->id);
+        if (!born.protocol) {
+            *out = born.control;
+            *out_id = born.id;
+            return 0;
+        }
+        int cause = born.protocol;
+        if (cause == EAGAIN) {
+            int stopped = wl_columnar_session_body_observe(k3);
+            return stopped ? stopped : EAGAIN;
+        }
+        if (cause == WL_EVALUATION_CONTROL_WORK_LIMIT ||
+            cause == WL_EVALUATION_CONTROL_CANCELLED) return cause;
+        if (k3->ordinary_join && (cause == ENOMEM || cause == EOVERFLOW))
+            return wl_columnar_session_ordinary_birth_failure(sess, step,
+                       action, k3, cause);
+        if ((cause != EOVERFLOW && cause != ENOMEM) || !rescue) return EAGAIN;
+        int observed = wl_columnar_session_body_observe(k3);
+        if (observed) return observed;
+        bool held = wl_columnar_session_k3_host_held_checked(sess, step, action,
+                k3, &observed);
+        if (observed) return observed;
+        observed = wl_columnar_session_body_observe(k3);
+        if (observed) return observed;
+        if (held) {
+            int failed =
+                wl_evaluation_control_host_failure(
+                sess->base.evaluation_control,
+                sess->base.operation_admission, step->operation_id, cause);
+            if (failed) return failed;
+            native_tx->k3_native.cause = cause;
+            return wl_columnar_session_k3_native_issue(sess, step, limit, out,
+                       out_id, k3);
+        }
+        if (action == WL_COLUMNAR_EVAL_SERIAL_FRAMED_ADVANCE &&
+            native_tx->source_bootstrap_pending && native_tx->child_active &&
+            !step->previous_valid && !step->previous_funding &&
+            !native_tx->receipt_pending && !sess->cleanup_active &&
+            !sess->cleanup_pending &&
+            wl_columnar_session_observed_origin_current(sess, step) &&
+            wl_evaluation_control_active_attempt_id(
+                sess->base.evaluation_control) == step->operation_id) {
+            step->reply.kind = WL_COLUMNAR_EVAL_SERIAL_FRAMED_REPLY_REJECTED;
+            if (!step->snapshot_owned)
+                step->observed_origin.k3_failure =
+                    WL_COLUMNAR_SESSION_K3_FAILURE_BIRTH_REJECTED;
+            return cause;
+        }
+        return EAGAIN;
+    }
+    int rc = wl_evaluation_control_create(limit, &grant);
     if (rc) return EAGAIN;
     rc = wl_evaluation_control_attach(grant, step);
     if (!rc) rc = wl_evaluation_control_begin(grant, step);
@@ -11865,7 +12859,8 @@ wl_columnar_session_join_cleanup_prove_internal(
     if (rc) return rc;
     const wl_col_session_t *sess = ctx->session;
     const wl_columnar_controlled_step_t *step = sess->controlled_step;
-    if (!wl_columnar_session_join_cleanup_root(sess, step)) return EINVAL;
+    if (!step || !wl_columnar_session_join_cleanup_root(sess,
+        step)) return EINVAL;
     const wl_columnar_session_join_cleanup_t *p = &step->join_cleanup;
     if ((origin ? p->phase != WL_COLUMNAR_SESSION_NATIVE_ERROR_INERT ||
         p->result
@@ -11924,6 +12919,50 @@ wl_columnar_session_join_cleanup_prove(
     wl_evaluation_control_t *funding, uint64_t id,
     wl_session_source_finance_t *source, int *cause)
 {
+    if (ctx && ctx->session && ctx->session->controlled_step &&
+        ctx->session->controlled_step->ordinary_parent_stop &&
+        cause) {
+        wl_col_session_t *sess = ctx->session;
+        wl_columnar_controlled_step_t *step = sess->controlled_step;
+        if (funding == ctx->control || !funding || !id ||
+            (source && (source->control != funding || source->id != id)))
+            return EINVAL;
+        int rc = wl_columnar_session_join_cleanup_proof_charge(funding, id,
+                source, 96);
+        if (rc) return rc;
+        bool recursive = wl_columnar_session_recursive_parent_stopped(step);
+        const col_controlled_recursive_step_t *r =
+            recursive ? step->recursive : NULL;
+        const wl_columnar_eval_cleanup_receipt_key_t *saved = recursive ?
+            &r->receipt_key : &step->terminal_receipt_key;
+        bool owner = recursive ? r->plan == sess->plan &&
+            r->relation == ctx->plan &&
+            r->body_active && ctx->private_bindings == &r->body_bindings &&
+            ctx->capture_only && ctx->capture_out == &r->body_result :
+            !ctx->capture_only && !ctx->private_bindings &&
+            step->relation_active &&
+            !step->recursive_route && step->finance_relation == ctx->plan &&
+            wl_evaluation_control_active_attempt_id(ctx->control) !=
+            ctx->attempt_id;
+        if (owner && step->operation_active && step->operation_id &&
+            step->finance_failure_attempt == step->operation_id &&
+            !step->general_observed &&
+            !step->transaction && ctx->attempt_id == step->operation_id &&
+            ctx->operation_identity == step->operation_identity &&
+            ctx->control == sess->base.evaluation_control &&
+            ctx->frame == sess->cleanup_active &&
+            wl_columnar_session_join_cleanup_key_equal(saved,
+            &ctx->cleanup_receipt_key)){
+            rc = wl_columnar_session_join_cleanup_proof_charge(funding, id,
+                    source, 80);
+            if (rc) return rc;
+            if (wl_columnar_eval_stack_framed_authenticate(ctx->frame, sess,
+                ctx))
+                return EINVAL;
+            *cause = step->ordinary_parent_stop;
+            return 0;
+        }
+    }
     return wl_columnar_session_join_cleanup_prove_internal(ctx, funding, id,
                source, false, cause);
 }
@@ -12664,12 +13703,21 @@ wl_columnar_session_test_unary_birth_match(wl_col_session_t *sess,
 }
 #endif
 
+#ifdef WL_SESSION_TEST_HOOKS
+void (*wl_columnar_session_test_ordinary_registration)(
+    const wl_session_source_finance_t *, uint64_t);
+#endif
+static void wl_columnar_session_body_source_return_phase(wl_col_session_t *,
+    wl_session_source_finance_t *, uint64_t, bool, bool, bool);
+
 static int
 col_controlled_step_join_birth_register(wl_col_session_t *sess,
     wl_columnar_controlled_step_t *step, const wl_plan_relation_t *plan,
     const wl_columnar_eval_serial_framed_host_request_t *request,
-    wl_session_source_finance_t *source)
+    wl_session_source_finance_t *source, bool ordinary)
 {
+    wl_session_source_finance_t *late = ordinary ? source : NULL;
+    wl_columnar_session_ordinary_return_observe(sess, late);
     wl_columnar_eval_stack_cleanup_frame_t *frame = sess->cleanup_active;
     if (!frame) return 0;
     if ((!sess->join_batch_bytes && !sess->base.source_c1_admission &&
@@ -12677,12 +13725,20 @@ col_controlled_step_join_birth_register(wl_col_session_t *sess,
         || step->recursive_route || (sess->join_batch_bytes
         && !request->controlled_materialized_batch_fallback)) return 0;
     wl_columnar_eval_serial_framed_attempt_t *ctx = NULL;
+    wl_columnar_session_ordinary_return_observe(sess, late);
     int rc = wl_columnar_eval_stack_framed_context(frame, sess, &ctx);
     if (rc == EBUSY && step->join_cleanup.frame == frame) return 0;
     if (rc) return rc;
     if (ctx->identity != ctx) return 0; /* No framed native owner born. */
-    rc = wl_columnar_eval_stack_framed_authenticate(frame, sess, ctx);
+    wl_columnar_session_ordinary_return_observe(sess, late);
+    /* The mutable getter above returned this exact frame's embedded ctx. */
+    if (ordinary)
+        rc = wl_columnar_eval_serial_framed_owner_valid(ctx,
+                frame) ? 0 : EINVAL;
+    else
+        rc = wl_columnar_eval_stack_framed_authenticate(frame, sess, ctx);
     if (rc) return rc;
+    wl_columnar_session_ordinary_return_observe(sess, late);
     if (!step->operation_active || ctx->plan != plan
         || ctx->control != request->operation ||
         ctx->attempt_id != step->operation_id
@@ -12692,6 +13748,7 @@ col_controlled_step_join_birth_register(wl_col_session_t *sess,
         || ctx->capture_out != request->capture_out
         || ctx->controlled_materialized_batch_fallback
         != request->controlled_materialized_batch_fallback) return EINVAL;
+    wl_columnar_session_ordinary_return_observe(sess, late);
     if (ctx->unary_native_cleanup || step->unary_cleanup.registered) {
         if (source) {
             /* Settle LATE157+80 before arbitration. Short mismatches cannot
@@ -12700,7 +13757,8 @@ col_controlled_step_join_birth_register(wl_col_session_t *sess,
             if (rc) return rc;
             rc = wl_session_source_finance_finish(source);
             if (rc) return rc;
-            rc = wl_session_source_finance_rebegin(source);
+            rc = wl_session_source_classifier_handoff(&sess->base);
+            if (!rc) rc = wl_session_source_finance_rebegin(source);
             if (rc) return rc;
         }
         return wl_columnar_session_unary_birth_match(sess, step, frame, ctx,
@@ -12716,13 +13774,27 @@ col_controlled_step_join_birth_register(wl_col_session_t *sess,
                && p->plan == plan && p->control == ctx->control
                && wl_columnar_session_join_cleanup_key_equal(&p->key,
                    &ctx->cleanup_receipt_key) ? 0 : EBUSY;
-    if (source) {
+    uint64_t birth_work = kind == WL_COLUMNAR_SESSION_JOIN_DYNAMIC ? 170 : 126;
+#ifdef WL_SESSION_TEST_HOOKS
+    if (ordinary && source->control &&
+        wl_columnar_session_test_ordinary_registration)
+        wl_columnar_session_test_ordinary_registration(source, birth_work);
+#endif
+    if (ordinary) wl_columnar_session_body_source_return_phase(sess, source,
+            birth_work, false, true, true);
+    else if (source) {
         rc = wl_session_source_finance_charge(source,
                 kind == WL_COLUMNAR_SESSION_JOIN_DYNAMIC ? 170 : 126);
         if (rc) return rc;
     }
     wl_columnar_eval_cleanup_receipt_key_t key;
-    rc = wl_columnar_eval_stack_cleanup_receipt_key_for_frame(frame, &key);
+    wl_columnar_session_ordinary_return_observe(sess, late);
+    rc =
+        ordinary ? wl_columnar_eval_stack_cleanup_receipt_frame_birth_key(frame,
+            &key,
+            source) :
+        wl_columnar_eval_stack_cleanup_receipt_key_for_frame(frame, &key);
+    wl_columnar_session_ordinary_return_observe(sess, late);
     if (rc) return rc;
     if (!key.session_generation || !key.receipt_id || !key.plan_epoch
         || key.operation_attempt_id != step->operation_id
@@ -12730,28 +13802,42 @@ col_controlled_step_join_birth_register(wl_col_session_t *sess,
         || !wl_columnar_session_join_cleanup_key_equal(&key,
         &ctx->cleanup_receipt_key)) return EINVAL;
     wl_columnar_session_observed_transaction_t *tx = step->transaction;
+    wl_columnar_session_ordinary_return_observe(sess, late);
     if (kind == WL_COLUMNAR_SESSION_JOIN_DYNAMIC) {
         if (!tx || !step->transaction_initialized || tx->committed
             || !tx->heads || tx->head >= tx->head_count
             || &tx->heads[tx->head].plan != plan
             || ctx->private_bindings != &tx->bindings
             || ctx->capture_out != &tx->heads[tx->head].candidate
-            || !wl_columnar_session_observed_bindings_cleanup_authorized(sess,
+            ) return EINVAL;
+        wl_columnar_session_ordinary_return_observe(sess, late);
+        if (!wl_columnar_session_observed_bindings_cleanup_authorized(sess,
             &tx->bindings, plan, ctx->control, ctx->attempt_id, tx->generation))
             return EINVAL;
     } else if (tx || ctx->private_bindings || ctx->capture_only ||
         ctx->capture_out)
         return EINVAL;
-    if (source) {
+    wl_columnar_session_ordinary_return_observe(sess, late);
+#ifdef WL_SESSION_TEST_HOOKS
+    if (ordinary && source->control &&
+        wl_columnar_session_test_ordinary_registration)
+        wl_columnar_session_test_ordinary_registration(source, 192);
+#endif
+    if (ordinary) wl_columnar_session_body_source_return_phase(sess, source,
+            192, false, true, true);
+    else if (source) {
         rc = wl_session_source_finance_charge(source, 192);
         if (rc) return rc;
     }
+    wl_columnar_session_ordinary_return_observe(sess, late);
     wl_columnar_session_join_journal_reset(p);
     p->receipt_acknowledged = false;
     p->receipt_index_valid = false; p->receipt_index = 0;
     p->frame = frame; p->context = ctx; p->plan = plan;
     p->control = ctx->control;
+    wl_columnar_session_ordinary_return_observe(sess, late);
     p->control_identity = wl_evaluation_control_identity(ctx->control);
+    wl_columnar_session_ordinary_return_observe(sess, late);
     p->attempt_id = ctx->attempt_id;
     p->operation_identity = ctx->operation_identity;
     p->key = key; p->transaction = tx;
@@ -12759,6 +13845,7 @@ col_controlled_step_join_birth_register(wl_col_session_t *sess,
     p->head = tx ? tx->head : 0; p->count = tx ? tx->count : 0;
     p->entries = tx ? tx->entries : NULL;
     p->thread = ctx->owner_thread; p->thread_valid = true;
+    wl_columnar_session_ordinary_return_observe(sess, late);
     p->phase = WL_COLUMNAR_SESSION_NATIVE_ERROR_INERT;
     p->result = 0; p->kind = kind;
     return 0;
@@ -12787,6 +13874,9 @@ wl_columnar_session_observed_check(wl_evaluation_control_t *funding,
     if (!funding || !id ||
         (source && (!source->active || source->control != funding
         || source->id != id))) return EINVAL;
+    /* Zero is a saved-generation observation and never a paid quantum. */
+    if (source && !work)
+        return wl_evaluation_control_observe_attempt(funding, id);
     return source ? wl_session_source_finance_charge(source, work)
         : wl_evaluation_control_charge_attempt(funding, id, work);
 }
@@ -12806,21 +13896,30 @@ static int
 wl_columnar_session_observed_receipt_index(wl_col_session_t *sess,
     wl_columnar_session_observed_transaction_t *tx,
     wl_evaluation_control_t *funding, uint64_t id,
-    wl_session_source_finance_t *source)
+    wl_session_source_finance_t *source,
+    const wl_session_source_finance_t *body)
 {
     unsigned begin = tx->receipt_index_valid ? tx->receipt_index : 0;
     unsigned end = tx->receipt_index_valid ? begin + 1
         : WL_COLUMNAR_EVAL_STACK_CLEANUP_MAX_FRAMES;
     if (begin >= WL_COLUMNAR_EVAL_STACK_CLEANUP_MAX_FRAMES) return EINVAL;
     for (unsigned i = begin; i < end; ++i) {
-        int rc = wl_columnar_session_observed_check(funding, id, source, 0);
+        int rc = wl_columnar_session_body_observe(body);
+        if (rc) return rc;
+        rc = wl_columnar_session_observed_check(funding, id, source, 0);
+        if (rc) return rc;
+        rc = wl_columnar_session_body_observe(body);
         if (rc) return rc;
         const wl_columnar_eval_cleanup_receipt_t *r =
             &sess->cleanup_receipts[i];
         if (r->state != WL_COLUMNAR_EVAL_CLEANUP_RECEIPT_FREE
             && wl_columnar_session_unary_cleanup_key_equal(&r->key,
             &tx->receipt_key)){
+            rc = wl_columnar_session_body_observe(body);
+            if (rc) return rc;
             rc = wl_columnar_session_observed_check(funding, id, source, 0);
+            if (rc) return rc;
+            rc = wl_columnar_session_body_observe(body);
             if (rc) return rc;
             tx->receipt_index = i; tx->receipt_index_valid = true;
             return 0;
@@ -12847,13 +13946,19 @@ wl_columnar_session_observed_ack_valid(const wl_col_session_t *sess,
 }
 
 static bool
-wl_columnar_session_observed_parent_current(const wl_col_session_t *sess,
-    const wl_columnar_controlled_step_t *step, bool observe)
+wl_columnar_session_observed_parent_proof(const wl_col_session_t *sess,
+    const wl_columnar_controlled_step_t *step, bool observe,
+    const wl_session_source_finance_t *body, int *refusal)
 {
     if (!step || sess->controlled_step != step || !step->operation_active
         || !step->general_observed || !step->transaction_initialized
-        || step->snapshot_owned || step->published || !step->operation_id
+        || (step->snapshot_owned && !step->k3_ended_native) ||
+        step->published || !step->operation_id
         || !step->operation_identity) return false;
+    if (body) {
+        *refusal = wl_columnar_session_body_observe(body);
+        if (*refusal) return false;
+    }
     if (observe)
         (void)wl_evaluation_control_charge_attempt(
             sess->base.evaluation_control,
@@ -12864,6 +13969,10 @@ wl_columnar_session_observed_parent_current(const wl_col_session_t *sess,
         || !tx->heads || tx->head > tx->head_count ||
         tx->child_head >= tx->head_count)
         return false;
+    if (body) {
+        *refusal = wl_columnar_session_body_observe(body);
+        if (*refusal) return false;
+    }
     if (observe)
         (void)wl_evaluation_control_charge_attempt(
             sess->base.evaluation_control,
@@ -12873,6 +13982,10 @@ wl_columnar_session_observed_parent_current(const wl_col_session_t *sess,
         || b->control != sess->base.evaluation_control
         || b->attempt_id != step->operation_id
         || b->generation != tx->generation) return false;
+    if (body) {
+        *refusal = wl_columnar_session_body_observe(body);
+        if (*refusal) return false;
+    }
     if (observe)
         (void)wl_evaluation_control_charge_attempt(
             sess->base.evaluation_control,
@@ -12880,6 +13993,14 @@ wl_columnar_session_observed_parent_current(const wl_col_session_t *sess,
     return b->count == tx->count && b->dynamic_entries == tx->entries
            && b->plan == &tx->heads[tx->child_head].plan
            && (!tx->child_active || tx->child_head == tx->head);
+}
+
+static bool
+wl_columnar_session_observed_parent_current(const wl_col_session_t *sess,
+    const wl_columnar_controlled_step_t *step, bool observe)
+{
+    return wl_columnar_session_observed_parent_proof(sess, step, observe,
+               NULL, NULL);
 }
 
 static void
@@ -12989,11 +14110,71 @@ static void wl_columnar_session_unary_birth_clear(
 static void wl_columnar_session_join_birth_clear(
     wl_columnar_controlled_step_t *, wl_columnar_session_native_error_phase_t);
 
+/* A genuine Native reply has already returned. Preserve and settle that
+ * reply even if its private financial owner stops or becomes shared. */
+static void
+wl_columnar_session_body_source_return_phase(wl_col_session_t *sess,
+    wl_session_source_finance_t *source, uint64_t work, bool rotate,
+    bool selected, bool ordinary)
+{
+    if (!source->control) {
+        if (!selected ||
+            ((!rotate || ordinary) && work &&
+            wl_session_source_join_return_work(&sess->base,
+            source, work)))
+            abort();
+        return;
+    }
+    int rc = work ? wl_session_source_finance_charge(source, work) : 0;
+    bool price_refused = rc != 0;
+    if (!rc && rotate &&
+        source->active) rc = wl_session_source_finance_finish(source);
+    if (!rc && rotate) rc = wl_session_source_finance_rebegin(source);
+    if (!rc) return;
+    if (!selected || wl_session_source_join_return_refusal(&sess->base, source,
+        rc))
+        abort();
+    /* The refused positive never funded the following real region. */
+    if ((!rotate || ordinary) && price_refused &&
+        wl_session_source_join_return_work(&sess->base, source, work)) abort();
+}
+
+/* Finish the attempted Native journal without losing an independent private
+ * cancellation, including a cancellation arriving during Native settlement. */
+static int
+wl_columnar_session_rejected_journal(wl_col_session_t *sess,
+    wl_columnar_controlled_step_t *step, wl_evaluation_control_t *grant,
+    wl_columnar_eval_serial_framed_host_action_t action,
+    const wl_session_source_finance_t *body, int journal, bool notify)
+{
+    (void)wl_columnar_session_body_observe(body);
+    (void)wl_evaluation_control_finish(grant, step, 0, 0);
+    (void)wl_columnar_session_body_observe(body);
+#ifdef WL_SESSION_TEST_HOOKS
+    if (notify && wl_columnar_session_test_framed_grant_finished)
+        wl_columnar_session_test_framed_grant_finished(sess, action, grant,
+            journal);
+#else
+    (void)sess; (void)action; (void)notify;
+#endif
+    if (!wl_columnar_session_k3_native_return(step, &grant)) {
+        (void)wl_columnar_session_body_observe(body);
+        (void)wl_evaluation_control_detach(grant, step);
+        (void)wl_columnar_session_body_observe(body);
+        wl_evaluation_control_release(grant);
+    }
+    int private_result = wl_columnar_session_body_observe(body);
+    if (private_result) return private_result;
+    return journal == WL_EVALUATION_CONTROL_CANCELLED ||
+           journal == WL_EVALUATION_CONTROL_WORK_LIMIT ? EAGAIN : journal;
+}
+
 static int
 col_controlled_step_host_action_financed(wl_col_session_t *sess,
     wl_columnar_controlled_step_t *step, const wl_plan_relation_t *relation,
     wl_columnar_eval_serial_framed_host_action_t action,
-    wl_session_source_finance_t *source, bool observed_tail)
+    wl_session_source_finance_t *source, bool observed_tail,
+    bool *entered_gateway, bool *ordinary_completed)
 {
     if (action == WL_COLUMNAR_EVAL_SERIAL_FRAMED_ABORT
         || action == WL_COLUMNAR_EVAL_SERIAL_FRAMED_NATIVE_CLEANUP)
@@ -13012,22 +14193,38 @@ col_controlled_step_host_action_financed(wl_col_session_t *sess,
     wl_evaluation_control_t *grant = NULL;
     uint64_t grant_id = 0;
     int rc = col_controlled_step_grant_begin(sess, step, &grant, &grant_id,
-            action);
+            action, source && source->observed_host ? source : NULL);
     if (rc) return rc;
-    source_rc = source ? wl_session_source_finance_charge(source,
-            100) : 0;
+    if (source && source->observed_host)
+        source_rc = wl_columnar_session_body_observe(source);
+    if (!source_rc && source)
+        source_rc = wl_session_source_finance_charge(source, 100);
     if (source_rc) {
         (void)wl_evaluation_control_finish(grant, step, 0, 0);
         col_controlled_step_grant_release(step, &grant);
         return source_rc;
+    }
+    const wl_session_source_finance_t *body =
+        source && source->observed_host ? source : NULL;
+    const wl_session_source_finance_t *ordinary_body =
+        body && body->ordinary_join ? body : NULL;
+    if (ordinary_body) {
+        source_rc = wl_columnar_session_body_observe(ordinary_body);
+        if (source_rc) goto request_refused;
     }
     if ((action == WL_COLUMNAR_EVAL_SERIAL_FRAMED_ADVANCE
         || action == WL_COLUMNAR_EVAL_SERIAL_FRAMED_STATUS)
         && wl_evaluation_control_active_attempt_id(
             sess->base.evaluation_control)
         != step->operation_id) {
-        (void)wl_evaluation_control_finish(grant, step, 0, 0);
-        col_controlled_step_grant_release(step, &grant);
+        if (ordinary_body) {
+            int refused = wl_columnar_session_rejected_journal(sess, step,
+                    grant, action, body, 0, false);
+            if (refused) return refused;
+        } else {
+            (void)wl_evaluation_control_finish(grant, step, 0, 0);
+            col_controlled_step_grant_release(step, &grant);
+        }
         if (step->join_cleanup.kind ||
             step->unary_cleanup.registered) return EAGAIN;
         step->reply.kind = WL_COLUMNAR_EVAL_SERIAL_FRAMED_REPLY_REJECTED;
@@ -13040,9 +14237,15 @@ col_controlled_step_host_action_financed(wl_col_session_t *sess,
         && step->join_cleanup.receipt_index_valid && step->general_observed
         && step->successor_attempt && !step->snapshot_owned && !step->snapshot
         && !step->snapshot_retry))) {
+        if (ordinary_body) {
+            source_rc = wl_columnar_session_body_observe(ordinary_body);
+            if (source_rc) goto request_refused;
+        }
         int journal_rc = wl_evaluation_control_charge_attempt(grant, grant_id,
                 192);
         if (journal_rc) {
+            if (ordinary_body) return wl_columnar_session_rejected_journal(sess,
+                           step, grant, action, body, journal_rc, true);
             (void)wl_evaluation_control_finish(grant, step, 0, 0);
 #ifdef WL_SESSION_TEST_HOOKS
             if (wl_columnar_session_test_framed_grant_finished)
@@ -13055,48 +14258,61 @@ col_controlled_step_host_action_financed(wl_col_session_t *sess,
                    WL_EVALUATION_CONTROL_CANCELLED ? EAGAIN : journal_rc;
         }
     }
+    if (ordinary_body) {
+        source_rc = wl_columnar_session_body_observe(ordinary_body);
+        if (source_rc) goto request_refused;
+    }
     if (!step->general_observed && !sess->cleanup_active
         && step->join_cleanup.kind &&
         action == WL_COLUMNAR_EVAL_SERIAL_FRAMED_ADVANCE){
-        wl_columnar_eval_cleanup_receipt_t receipt;
-        int receipt_rc = wl_columnar_eval_stack_cleanup_receipt_read(sess,
-                &step->join_cleanup.key, &receipt);
+        wl_columnar_eval_cleanup_receipt_state_t state;
+        int receipt_rc;
+        if (ordinary_body) {
+            receipt_rc = wl_columnar_eval_stack_body_receipt_state(sess,
+                    &step->join_cleanup.key, body, &state);
+            if (receipt_rc) return wl_columnar_session_rejected_journal(sess,
+                           step, grant, action, body, receipt_rc, false);
+        } else {
+            wl_columnar_eval_cleanup_receipt_t receipt;
+            receipt_rc = wl_columnar_eval_stack_cleanup_receipt_read(sess,
+                    &step->join_cleanup.key, &receipt);
+            if (!receipt_rc) state = receipt.state;
+        }
         if (receipt_rc) {
             (void)wl_evaluation_control_finish(grant, step, 0, 0);
             col_controlled_step_grant_release(step, &grant);
             return receipt_rc;
         }
-        action = receipt.state == WL_COLUMNAR_EVAL_CLEANUP_RECEIPT_FREED
+        action = state == WL_COLUMNAR_EVAL_CLEANUP_RECEIPT_FREED
             ? WL_COLUMNAR_EVAL_SERIAL_FRAMED_RECEIPT_ACK
             : WL_COLUMNAR_EVAL_SERIAL_FRAMED_RECEIPT_RETRY;
     }
     bool observed_ack = action == WL_COLUMNAR_EVAL_SERIAL_FRAMED_RECEIPT_ACK
         && !step->join_cleanup.kind && !step->unary_cleanup.registered
-        && wl_columnar_session_observed_parent_current(sess, step, false)
+        && wl_columnar_session_observed_parent_proof(sess, step, false,
+            body, &source_rc)
         && step->transaction->child_active;
+    if (source_rc) {
+        (void)wl_evaluation_control_finish(grant, step, 0, 0);
+        col_controlled_step_grant_release(step, &grant);
+        return source_rc;
+    }
     if (observed_ack && !step->transaction->receipt_acknowledged) {
-        int journal = wl_evaluation_control_charge_attempt(grant, grant_id,
-                192);
+        int journal = wl_columnar_session_body_observe(body);
+        if (!journal) journal = wl_evaluation_control_charge_attempt(grant,
+                    grant_id, 192);
+        if (!journal) journal = wl_columnar_session_body_observe(body);
         if (!journal) journal = wl_columnar_session_observed_receipt_index(sess,
-                    step->transaction, grant, grant_id, NULL);
-        if (journal) {
-            (void)wl_evaluation_control_finish(grant, step, 0, 0);
-#ifdef WL_SESSION_TEST_HOOKS
-            if (wl_columnar_session_test_framed_grant_finished)
-                wl_columnar_session_test_framed_grant_finished(sess, action,
-                    grant, journal);
-#endif
-            col_controlled_step_grant_release(step, &grant);
-            return journal == WL_EVALUATION_CONTROL_CANCELLED
-                   || journal ==
-                   WL_EVALUATION_CONTROL_WORK_LIMIT ? EAGAIN : journal;
-        }
+                    step->transaction, grant, grant_id, NULL, body);
+        if (journal)
+            return wl_columnar_session_rejected_journal(sess, step, grant,
+                       action,
+                       body, journal, true);
         if (sess->cleanup_receipts[step->transaction->receipt_index].state
-            != WL_COLUMNAR_EVAL_CLEANUP_RECEIPT_FREED) {
-            (void)wl_evaluation_control_finish(grant, step, 0, 0);
-            col_controlled_step_grant_release(step, &grant);
-            return EBUSY;
-        }
+            != WL_COLUMNAR_EVAL_CLEANUP_RECEIPT_FREED)
+            return wl_columnar_session_rejected_journal(sess, step, grant,
+                       action,
+                       body, EBUSY, false);
     }
     col_controlled_recursive_step_t *recursive = step->recursive;
     bool ordinary_capture = step->general_observed && step->transaction
@@ -13109,56 +14325,89 @@ col_controlled_step_host_action_financed(wl_col_session_t *sess,
         && col_controlled_step_receipt_consumed(sess, step);
     source_rc = source ? wl_session_source_finance_charge(source,
             140) : 0;
-    if (source_rc) {
-        (void)wl_evaluation_control_finish(grant, step, 0, 0);
-        col_controlled_step_grant_release(step, &grant);
-        return source_rc;
-    }
-    wl_columnar_eval_serial_framed_host_request_t request = {
-        .funding = grant,
-        .funding_id = grant_id,
-        .operation = sess->base.evaluation_control,
-        .operation_id = step->operation_id,
-        .operation_identity = step->operation_identity,
-        .controlled_materialized_batch_fallback =
+    if (source_rc) goto request_refused;
+    /* The public K3 request captures two owners and the exact receipt before
+     * dispatch. Keep the live private generation observable during the copy. */
+    source_rc = wl_columnar_session_body_observe(body);
+    if (source_rc) goto request_refused;
+    wl_columnar_eval_serial_framed_host_reply_t ordinary_reply;
+    wl_columnar_eval_serial_framed_host_request_t request;
+    request.funding = grant;
+    request.funding_id = grant_id;
+    request.operation = sess->base.evaluation_control;
+    request.operation_id = step->operation_id;
+    request.operation_identity = step->operation_identity;
+    if (ordinary_body && ordinary_capture && sess->join_batch_bytes &&
+        !step->controlled_materialized_batch_fallback &&
+        step->transaction->heads[step->transaction->head].recursive) {
+        int allowed = wl_columnar_session_observed_body_batch_financed(sess,
+                step, relation, &step->transaction->bindings,
+                ordinary_body->control, ordinary_body->id);
+        if (allowed && allowed != ENOTSUP) {
+            source_rc = allowed;
+            goto request_refused;
+        }
+        request.controlled_materialized_batch_fallback = !allowed;
+    } else {
+        request.controlled_materialized_batch_fallback =
             step->controlled_materialized_batch_fallback
             || (ordinary_capture && sess->join_batch_bytes
             && (!step->transaction->heads[step->transaction->head].recursive
             || wl_columnar_session_observed_body_batch_current(sess, step,
-            relation, &step->transaction->bindings))),
-        .private_bindings = ordinary_capture ? &step->transaction->bindings
-            : capture_only ? &recursive->body_bindings : NULL,
-        .capture_only = capture_only,
-        .capture_out = ordinary_capture
+            relation, &step->transaction->bindings)));
+    }
+    source_rc = wl_columnar_session_body_observe(body);
+    if (source_rc) goto request_refused;
+    request.private_bindings = ordinary_capture ? &step->transaction->bindings
+            : capture_only ? &recursive->body_bindings : NULL;
+    request.capture_only = capture_only;
+    request.capture_out = ordinary_capture
             ? &step->transaction->heads[step->transaction->head].candidate
-            : capture_only ? &recursive->body_result : NULL,
-        .action = action,
-        .receipt_key = step->join_cleanup.kind
-            && (action == WL_COLUMNAR_EVAL_SERIAL_FRAMED_NATIVE_CLEANUP
-            || action == WL_COLUMNAR_EVAL_SERIAL_FRAMED_RECEIPT_RETRY
-            || action == WL_COLUMNAR_EVAL_SERIAL_FRAMED_RECEIPT_ACK)
+            : capture_only ? &recursive->body_result : NULL;
+    request.action = action;
+    source_rc = wl_columnar_session_body_observe(body);
+    if (source_rc) goto request_refused;
+    request.receipt_key = step->join_cleanup.kind
+        && (action == WL_COLUMNAR_EVAL_SERIAL_FRAMED_NATIVE_CLEANUP
+        || action == WL_COLUMNAR_EVAL_SERIAL_FRAMED_RECEIPT_RETRY
+        || action == WL_COLUMNAR_EVAL_SERIAL_FRAMED_RECEIPT_ACK)
             ? step->join_cleanup.key : step->unary_cleanup.registered
-            && (action == WL_COLUMNAR_EVAL_SERIAL_FRAMED_NATIVE_CLEANUP
-            || action == WL_COLUMNAR_EVAL_SERIAL_FRAMED_RECEIPT_RETRY
-            || action == WL_COLUMNAR_EVAL_SERIAL_FRAMED_RECEIPT_ACK)
+        && (action == WL_COLUMNAR_EVAL_SERIAL_FRAMED_NATIVE_CLEANUP
+        || action == WL_COLUMNAR_EVAL_SERIAL_FRAMED_RECEIPT_RETRY
+        || action == WL_COLUMNAR_EVAL_SERIAL_FRAMED_RECEIPT_ACK)
             ? step->unary_cleanup.key : ordinary_capture
             ? step->transaction->receipt_key
             : step->recursive_route && recursive && recursive->receipt_pending
-            && (action == WL_COLUMNAR_EVAL_SERIAL_FRAMED_RECEIPT_RETRY
-            || action == WL_COLUMNAR_EVAL_SERIAL_FRAMED_RECEIPT_ACK)
+        && (action == WL_COLUMNAR_EVAL_SERIAL_FRAMED_RECEIPT_RETRY
+        || action == WL_COLUMNAR_EVAL_SERIAL_FRAMED_RECEIPT_ACK)
             ? recursive->receipt_key
-            : step->terminal_receipt_ack
-            && (action == WL_COLUMNAR_EVAL_SERIAL_FRAMED_RECEIPT_ACK
-            || action == WL_COLUMNAR_EVAL_SERIAL_FRAMED_RECEIPT_RETRY)
+            : (step->ordinary_parent_stop && !step->general_observed &&
+        action == WL_COLUMNAR_EVAL_SERIAL_FRAMED_NATIVE_CLEANUP)
+            ? (step->recursive_route &&
+        recursive ? recursive->receipt_key : step->terminal_receipt_key) :
+        step->terminal_receipt_ack
+        && (action == WL_COLUMNAR_EVAL_SERIAL_FRAMED_RECEIPT_ACK
+        || action == WL_COLUMNAR_EVAL_SERIAL_FRAMED_RECEIPT_RETRY)
             ? step->terminal_receipt_key
-            : (wl_columnar_eval_cleanup_receipt_key_t){0},
-        .previous_valid = step->previous_valid,
-        .previous_kind = step->previous_kind,
-        .previous_protocol = step->previous_protocol,
-        .previous_funding = step->previous_funding,
-        .previous_funding_id = step->previous_funding_id,
-        .reply = &step->reply
-    };
+            : (wl_columnar_eval_cleanup_receipt_key_t){0};
+#ifdef WL_SESSION_TEST_HOOKS
+    if (body && wl_columnar_session_test_request_cut)
+        wl_columnar_session_test_request_cut(body, false);
+#endif
+    source_rc = wl_columnar_session_body_observe(body);
+    if (source_rc) goto request_refused;
+    request.previous_valid = step->previous_valid;
+    request.previous_kind = step->previous_kind;
+    request.previous_protocol = step->previous_protocol;
+    request.previous_funding = step->previous_funding;
+    request.previous_funding_id = step->previous_funding_id;
+    request.reply = &step->reply;
+    if (source && source->ordinary_join) {
+        ordinary_reply = step->reply;
+        request.reply = &ordinary_reply;
+    }
+    source_rc = wl_columnar_session_body_observe(body);
+    if (source_rc) goto request_refused;
     /* An already born frame keeps its descriptive mode after Original END.
      * Fresh forward authorization above cannot be reused as cleanup proof. */
     if (ordinary_capture && sess->join_batch_bytes
@@ -13167,6 +14416,10 @@ col_controlled_step_host_action_financed(wl_col_session_t *sess,
         wl_columnar_eval_serial_framed_attempt_t *ctx = NULL;
         int mode_rc = wl_columnar_eval_stack_framed_context(
             sess->cleanup_active, sess, &ctx);
+        if (ordinary_body) {
+            source_rc = wl_columnar_session_body_observe(ordinary_body);
+            if (source_rc) goto request_refused;
+        }
         if (mode_rc == EBUSY
             && step->join_cleanup.frame == sess->cleanup_active) {
             ctx = step->join_cleanup.context;
@@ -13175,6 +14428,10 @@ col_controlled_step_host_action_financed(wl_col_session_t *sess,
         if (!mode_rc && ctx && ctx->identity) {
             mode_rc = wl_columnar_eval_stack_framed_authenticate(
                 sess->cleanup_active, sess, ctx);
+            if (ordinary_body) {
+                source_rc = wl_columnar_session_body_observe(ordinary_body);
+                if (source_rc) goto request_refused;
+            }
             if (!mode_rc && (ctx->plan != relation
                 || ctx->control != request.operation
                 || ctx->attempt_id != request.operation_id
@@ -13185,7 +14442,13 @@ col_controlled_step_host_action_financed(wl_col_session_t *sess,
             if (!mode_rc) request.controlled_materialized_batch_fallback =
                     ctx->controlled_materialized_batch_fallback;
         }
+        if (ordinary_body) {
+            source_rc = wl_columnar_session_body_observe(ordinary_body);
+            if (source_rc) goto request_refused;
+        }
         if (mode_rc) {
+            if (ordinary_body) return wl_columnar_session_rejected_journal(sess,
+                           step, grant, action, body, mode_rc, false);
             (void)wl_evaluation_control_finish(grant, step, 0, 0);
             col_controlled_step_grant_release(step, &grant);
             return mode_rc;
@@ -13194,19 +14457,58 @@ col_controlled_step_host_action_financed(wl_col_session_t *sess,
     if (source) {
         /* Retire the completed construction allowance before pricing the
          * independent gateway phase. BODY and pending grants stay intact. */
-        if (wl_session_source_finance_finish(source)) abort();
+        int ended = wl_session_source_finance_finish(source);
+        if (ended) {
+            if (source->ordinary_finish_busy) goto ordinary_busy;
+            if (source->ordinary_join && source->ordinary_stop) {
+                source_rc = ended;
+                goto request_refused;
+            }
+            if (!entered_gateway ||
+                wl_session_source_join_return_refusal(&sess->base, source,
+                ended)) abort();
+            (void)wl_evaluation_control_finish(grant, step, 0, 0);
+            col_controlled_step_grant_release(step, &grant);
+            wl_session_source_join_return_end(&sess->base, source);
+            return EAGAIN;
+        }
         if (wl_session_source_finance_rebegin(source)) abort();
+#ifdef WL_SESSION_TEST_HOOKS
+        if (body && wl_columnar_session_test_request_cut)
+            wl_columnar_session_test_request_cut(body, true);
+#endif
+        source_rc = wl_columnar_session_body_observe(body);
+        if (source_rc) goto request_refused;
     }
     /* A gateway admission can refuse before resetting reusable reply storage.
     * Such a refusal must not republish the preceding body's pending tuple. */
-    step->reply.kind = WL_COLUMNAR_EVAL_SERIAL_FRAMED_REPLY_REJECTED;
-    memset(&step->reply.cleanup_receipt_key, 0,
-        sizeof(step->reply.cleanup_receipt_key));
+    request.reply->kind = WL_COLUMNAR_EVAL_SERIAL_FRAMED_REPLY_REJECTED;
+    memset(&request.reply->cleanup_receipt_key, 0,
+        sizeof(request.reply->cleanup_receipt_key));
+    if (entered_gateway) *entered_gateway = true;
     int protocol = source
         ? wl_columnar_eval_serial_framed_relation_source(relation, sess, false,
             &request, source)
         : wl_columnar_eval_serial_framed_relation(relation, sess, false,
             &request);
+    bool ordinary_return = source && source->ordinary_join;
+    if (ordinary_return) {
+        if (source->ordinary_finish_busy) goto ordinary_busy;
+        /* A rejected financial gate never executed the requested Native action.
+         * Its speculative reply cannot replace the preceding owned tuple. */
+        if (!source->ordinary_native_refused &&
+            (protocol == WL_EVALUATION_CONTROL_CANCELLED ||
+            protocol == WL_EVALUATION_CONTROL_WORK_LIMIT) &&
+            (source->ordinary_stop || (source->active &&
+            wl_evaluation_control_observe_attempt(source->control, source->id)
+            == protocol))) {
+            source_rc = protocol;
+            goto request_refused;
+        }
+        *ordinary_completed = true;
+        step->reply = ordinary_reply;
+        request.reply = &step->reply;
+    }
     bool first_bootstrap = !source
         && action == WL_COLUMNAR_EVAL_SERIAL_FRAMED_ADVANCE
         && step->reply.kind == WL_COLUMNAR_EVAL_SERIAL_FRAMED_REPLY_MORE
@@ -13271,17 +14573,20 @@ col_controlled_step_host_action_financed(wl_col_session_t *sess,
     if (source) {
         /* A rejected gateway may have returned before its BODY handoff. Its
          * actual checked settlement also precedes the independent LATE phase. */
-        if (source->active) {
-            if (wl_session_source_finance_charge(source, 81)) abort();
-            if (wl_session_source_finance_finish(source)) abort();
-        }
-        if (wl_session_source_finance_rebegin(source)) abort();
+        wl_columnar_session_body_source_return_phase(sess, source,
+            source->active ? 81 : 0,
+            true, entered_gateway != NULL || ordinary_return, ordinary_return);
     }
-    if (source && wl_session_source_finance_charge(source,
-        sess->cleanup_active ? 157 : 48)) abort();
+    if (source) wl_columnar_session_body_source_return_phase(sess, source,
+            sess->cleanup_active ? 157 : 48, false,
+            entered_gateway != NULL || ordinary_return, ordinary_return);
+    wl_session_source_finance_t *late = ordinary_return ? source : NULL;
     int birth_rc = col_controlled_step_join_birth_register(sess, step, relation,
-            &request, source);
+            &request,
+            ordinary_return || (source && source->control) ? source : NULL,
+            ordinary_return);
     if (birth_rc && !protocol) protocol = birth_rc;
+    wl_columnar_session_ordinary_return_observe(sess, late);
     /* Journal actual receipt consumption before any financial finish hook. */
     if (action == WL_COLUMNAR_EVAL_SERIAL_FRAMED_RECEIPT_ACK && !protocol
         && step->reply.kind == WL_COLUMNAR_EVAL_SERIAL_FRAMED_REPLY_TERMINAL
@@ -13311,10 +14616,12 @@ col_controlled_step_host_action_financed(wl_col_session_t *sess,
         (void)wl_evaluation_control_charge_attempt(
             sess->base.evaluation_control,
             step->operation_id, 0);
+    wl_columnar_session_ordinary_return_observe(sess, late);
     int finish_rc = first_bootstrap
         ? wl_evaluation_control_finish_observe_original(grant, step, grant_id,
             sess->base.evaluation_control, step->operation_id)
         : wl_evaluation_control_finish(grant, step, 0, 0);
+    wl_columnar_session_ordinary_return_observe(sess, late);
     if (finish_rc && !protocol) protocol = finish_rc;
     if (first_bootstrap)
         (void)wl_evaluation_control_charge_attempt(
@@ -13330,28 +14637,31 @@ col_controlled_step_host_action_financed(wl_col_session_t *sess,
         /* Short prepared/error returns cannot borrow the longer successful
          * registration path. Retire this real financial generation before
          * admitting the independent tuple/return tail. */
-        if (wl_session_source_finance_charge(source, 80)) abort();
-        if (wl_session_source_finance_finish(source)) abort();
-        if (wl_session_source_finance_rebegin(source)) abort();
+        wl_columnar_session_body_source_return_phase(sess, source, 80, true,
+            entered_gateway != NULL || ordinary_return, ordinary_return);
         bool unary_tail = step->unary_cleanup.registered;
-        /* Every paid unary suffix releases a real grant or publishes its
-         * genuine tuple: processed lower16 keeps 96+176-16 within256. */
-        if (wl_session_source_finance_charge(source,
-            unary_tail ? 96 : 72)) abort();
+        wl_columnar_session_body_source_return_phase(sess, source,
+            unary_tail ? 96 : 72,
+            false, entered_gateway != NULL || ordinary_return, ordinary_return);
     } else if (observed_tail) abort();
 #ifdef WL_SESSION_TEST_HOOKS
-    if (source && wl_columnar_session_test_source_tail)
+    if (source && source->control && wl_columnar_session_test_source_tail)
         wl_columnar_session_test_source_tail(sess, source);
 #endif
-    if (observed_tail) wl_columnar_session_host_source_check(source);
+    if (ordinary_return) wl_columnar_session_ordinary_return_observe(sess,
+            late);
+    else if (observed_tail) wl_columnar_session_host_source_check(source);
     if (action == WL_COLUMNAR_EVAL_SERIAL_FRAMED_STATUS
         || step->reply.kind ==
         WL_COLUMNAR_EVAL_SERIAL_FRAMED_REPLY_PREPARED_MORE
         || step->reply.kind == WL_COLUMNAR_EVAL_SERIAL_FRAMED_REPLY_REJECTED) {
-        if (observed_tail)
-            col_controlled_step_grant_release_observed(step, &grant, source);
+        if (ordinary_return || observed_tail)
+            col_controlled_step_grant_release_observed(step, &grant, source,
+                ordinary_return ? sess : NULL);
         else col_controlled_step_grant_release(step, &grant);
-        if (observed_tail) wl_columnar_session_host_source_check(source);
+        if (ordinary_return) wl_columnar_session_ordinary_return_observe(sess,
+                late);
+        else if (observed_tail) wl_columnar_session_host_source_check(source);
         if (((step->join_cleanup.kind &&
             !step->join_cleanup.receipt_acknowledged)
             || (step->unary_cleanup.registered &&
@@ -13369,11 +14679,13 @@ col_controlled_step_host_action_financed(wl_col_session_t *sess,
     }
 
     if (!consume || !protocol) {
-        if (observed_tail)
+        if (ordinary_return || observed_tail)
             col_controlled_step_grant_release_observed(step,
-                &step->previous_funding, source);
+                &step->previous_funding, source, ordinary_return ? sess : NULL);
         else col_controlled_step_grant_release(step, &step->previous_funding);
-        if (observed_tail) wl_columnar_session_host_source_check(source);
+        if (ordinary_return) wl_columnar_session_ordinary_return_observe(sess,
+                late);
+        else if (observed_tail) wl_columnar_session_host_source_check(source);
         step->previous_valid = !consume
             && (step->reply.kind == WL_COLUMNAR_EVAL_SERIAL_FRAMED_REPLY_MORE
             || step->reply.kind ==
@@ -13390,10 +14702,13 @@ col_controlled_step_host_action_financed(wl_col_session_t *sess,
         (void)wl_evaluation_control_charge_attempt(
             sess->base.evaluation_control,
             step->operation_id, 0);
-    if (observed_tail)
-        col_controlled_step_grant_release_observed(step, &grant, source);
+    if (ordinary_return || observed_tail)
+        col_controlled_step_grant_release_observed(step, &grant, source,
+            ordinary_return ? sess : NULL);
     else col_controlled_step_grant_release(step, &grant);
-    if (observed_tail) wl_columnar_session_host_source_check(source);
+    if (ordinary_return) wl_columnar_session_ordinary_return_observe(sess,
+            late);
+    else if (observed_tail) wl_columnar_session_host_source_check(source);
     if (step->unary_cleanup.registered && !step->unary_cleanup.busy) {
         if (step->unary_cleanup.receipt_acknowledged
             && wl_evaluation_control_active_attempt_id(
@@ -13401,7 +14716,10 @@ col_controlled_step_host_action_financed(wl_col_session_t *sess,
             && step->reply.kind == WL_COLUMNAR_EVAL_SERIAL_FRAMED_REPLY_TERMINAL
             && !sess->cleanup_active && !sess->cleanup_pending
             && !step->previous_valid && !step->previous_funding) {
-            if (observed_tail) wl_columnar_session_host_source_check(source);
+            if (ordinary_return) wl_columnar_session_ordinary_return_observe(
+                    sess, late);
+            else if (observed_tail) wl_columnar_session_host_source_check(
+                    source);
             if (!wl_columnar_session_unary_forward_pending(step)) {
                 if (observed_tail)
                     wl_columnar_session_host_source_check(source);
@@ -13412,24 +14730,760 @@ col_controlled_step_host_action_financed(wl_col_session_t *sess,
                 sess->base.evaluation_control) !=
             step->operation_id) return EAGAIN;
     }
+    wl_columnar_session_ordinary_return_observe(sess, late);
     if (step->join_cleanup.kind && !step->join_cleanup.busy) {
         if (step->join_cleanup.receipt_acknowledged
             && step->reply.kind == WL_COLUMNAR_EVAL_SERIAL_FRAMED_REPLY_TERMINAL
             && !sess->cleanup_active && !sess->cleanup_pending
             && !step->previous_valid && !step->previous_funding) {
-            if (!wl_columnar_session_join_forward_pending(step))
+            wl_columnar_session_ordinary_return_observe(sess, late);
+            if (!wl_columnar_session_join_forward_pending(step)) {
+                wl_columnar_session_ordinary_return_observe(sess, late);
                 wl_columnar_session_join_birth_clear(step,
                     WL_COLUMNAR_SESSION_NATIVE_ERROR_INERT);
+            }
+            wl_columnar_session_ordinary_return_observe(sess, late);
         }else if ((!step->general_observed && !sess->cleanup_active)
             || wl_evaluation_control_active_attempt_id(
                 sess->base.evaluation_control)
             != step->operation_id) return EAGAIN;
     }
     return protocol;
+ordinary_busy:
+    if (wl_session_source_join_return_refusal(&sess->base, source,
+        EBUSY)) abort();
+    wl_session_source_join_return_end(&sess->base, source);
+    source_rc = EAGAIN;
+request_refused:
+    (void)wl_evaluation_control_finish(grant, step, 0, 0);
+    col_controlled_step_grant_release(step, &grant);
+    return source_rc;
+}
+
+/* A failed constructor can reject a child before the framed gateway has
+ * written a reply. A live frame, pending receipt or grant still belongs to
+ * its existing cleanup path. */
+static bool
+wl_columnar_session_unstarted_body_checked(const wl_col_session_t *sess,
+    const wl_columnar_controlled_step_t *step, const wl_plan_relation_t *plan,
+    int *financial)
+{
+    const wl_columnar_session_observed_transaction_t *tx = step->transaction;
+    if (!wl_columnar_session_body_tick(sess,
+        financial) || !tx || tx->receipt_pending || tx->receipt_ack ||
+        step->previous_valid
+        || step->previous_funding || sess->cleanup_active ||
+        sess->cleanup_pending
+        || step->join_cleanup.kind || step->unary_cleanup.registered
+        || !wl_columnar_session_observed_body_batch_current_checked(sess, step,
+        plan,
+        &tx->bindings, financial)) return false;
+    const wl_columnar_session_observed_head_t *head = &tx->heads[tx->head];
+    return head->preserved_fusion && head->preserved_body;
+}
+
+static bool
+wl_columnar_session_unstarted_body(const wl_col_session_t *sess,
+    const wl_columnar_controlled_step_t *step, const wl_plan_relation_t *plan)
+{
+    const wl_columnar_session_observed_transaction_t *tx = step->transaction;
+    if (!tx || tx->receipt_pending || tx->receipt_ack || step->previous_valid
+        || step->previous_funding || sess->cleanup_active ||
+        sess->cleanup_pending
+        || step->join_cleanup.kind || step->unary_cleanup.registered
+        || !wl_columnar_session_observed_body_batch_current(sess, step, plan,
+        &tx->bindings)) return false;
+    const wl_columnar_session_observed_head_t *head = &tx->heads[tx->head];
+    return head->preserved_fusion && head->preserved_body;
+}
+
+#ifdef WL_SESSION_TEST_HOOKS
+void (*wl_columnar_session_test_before_body_finance)(wl_evaluation_control_t *,
+    const wl_columnar_eval_private_bindings_t *);
+void (*wl_columnar_session_test_plain_body_finance)(const wl_col_session_t *,
+    const wl_session_source_finance_t *, uint64_t);
+void (*wl_columnar_session_test_body_finance_seal)(
+    const wl_session_source_finance_t *,
+    const wl_evaluation_control_report_t *);
+#endif
+
+static int
+wl_columnar_session_body_financier_resume(wl_col_session_t *sess,
+    wl_session_source_body_parked_t *parked_source,
+    wl_session_source_finance_t *source)
+{
+    wl_evaluation_control_t *control = parked_source->control;
+    if (!control) return EINVAL;
+    uint64_t limit = 0;
+    int rc = wl_evaluation_control_private_financier_parked_limit(control,
+            (const void *)&parked_source->control, parked_source->identity,
+            parked_source->id, &limit);
+    if (rc) return rc;
+    rc =
+        wl_columnar_session_k3_frame_failure(sess) ?
+        wl_columnar_session_k3_frame_cut(sess) :
+        wl_session_source_classifier_tick(&sess->base);
+    if (rc) return rc;
+    rc = wl_evaluation_control_transfer(control,
+            (const void *)&parked_source->control,
+            source);
+    if (rc) return rc;
+    source->control = control; source->limit = limit; source->attached = true;
+    rc = wl_session_source_finance_rebegin(source);
+    if (rc) {
+        if (wl_evaluation_control_transfer(control, source,
+            (const void *)&parked_source->control)) abort();
+        *source = (wl_session_source_finance_t){0};
+        return rc;
+    }
+    parked_source->control = NULL;
+    return 0;
+}
+
+/* A pre-existing doomed frame may outlive its cancelled ordinary Source.
+ * The recovery subject starts in its own stable, privately attached Core
+ * slot and funds this same lexical body without acquiring another identity. */
+static int
+wl_columnar_session_k3_recovery_body_begin(wl_col_session_t *sess,
+    wl_session_source_finance_t *source)
+{
+    wl_session_source_body_parked_t *spare =
+        wl_session_source_k3_recovery_body(&sess->base);
+    if (!spare || !spare->control) return EBUSY;
+    int rc = wl_columnar_session_k3_frame_cut(sess);
+    if (rc) return rc;
+    wl_evaluation_control_t *control = spare->control;
+    if (spare->id) {
+        rc = wl_evaluation_control_private_financier_parked_owned(control,
+                (const void *)&spare->control, spare->identity, spare->id);
+        if (rc) return rc;
+        rc = wl_evaluation_control_reset(control);
+        if (rc) return rc;
+    }
+    rc = wl_evaluation_control_transfer(control, (const void *)&spare->control,
+            source);
+    if (rc) return rc;
+    source->control = control; source->limit = 672; source->attached = true;
+    rc = wl_session_source_finance_rebegin(source);
+    if (rc) {
+        if (wl_evaluation_control_transfer(control, source,
+            (const void *)&spare->control))
+            abort();
+        *source = (wl_session_source_finance_t){0};
+        return rc;
+    }
+    spare->control = NULL;
+    source->recovery_body = true;
+    return 0;
+}
+
+static int
+wl_columnar_session_body_financier_park(
+    wl_session_source_body_parked_t *parked_source,
+    wl_session_source_finance_t *source)
+{
+    bool parked = false;
+    uint64_t identity = wl_evaluation_control_identity(source->control);
+    wl_evaluation_control_lexical_finance_result_t ended =
+        wl_evaluation_control_lexical_finance_park_paid(source->control, source,
+            sizeof(*source),
+            source->id, source->limit, source->charged,
+            (const void *)&parked_source->control,
+            &parked);
+    if (ended.protocol || !ended.closed || !ended.report_valid) abort();
+    if (parked) {
+        parked_source->identity = identity;
+        parked_source->id = source->id;
+        parked_source->control = source->control;
+    }
+    *source = (wl_session_source_finance_t){0};
+    return ended.result;
+}
+
+#ifdef WL_SESSION_TEST_HOOKS
+void (*wl_columnar_session_test_body_financier_paid)(
+    const wl_session_source_finance_t *);
+void (*wl_columnar_session_test_k3_refused_tail)(
+    const wl_session_source_finance_t *);
+void (*wl_columnar_session_test_body_financier_resumed)(wl_col_session_t *,
+    const wl_session_source_finance_t *, unsigned, uint64_t);
+#endif
+
+static bool
+wl_columnar_session_k3_live_failure(const wl_col_session_t *sess,
+    const wl_columnar_controlled_step_t *step)
+{
+    if (step && wl_columnar_session_recursive_parent_stopped(step) &&
+        !step->recursive->body_active && !step->recursive->receipt_pending &&
+        !sess->cleanup_active && !sess->cleanup_pending &&
+        !step->previous_valid &&
+        !step->previous_funding) {
+        col_controlled_recursive_step_t *r = step->recursive;
+        const wl_columnar_session_main_action_t *j = &step->main_action;
+        if (j->identity == j && j->step == step && j->session == sess &&
+            j->original == sess->base.evaluation_control &&
+            j->operation_id == step->operation_id &&
+            j->operation_identity == step->operation_identity &&
+            wl_columnar_session_main_actor(j) &&
+            ((j->target == r &&
+            (j->recipient == WL_COLUMNAR_SESSION_MAIN_EDGE ||
+            j->recipient == WL_COLUMNAR_SESSION_MAIN_MANAGED ||
+            j->recipient == WL_COLUMNAR_SESSION_MAIN_BUILD ||
+            j->recipient == WL_COLUMNAR_SESSION_MAIN_MERGE ||
+            j->recipient == WL_COLUMNAR_SESSION_MAIN_MERGE_ACK)) ||
+            (j->recipient == WL_COLUMNAR_SESSION_MAIN_SCALAR &&
+            j->target == &r->scalar_progress))) return true;
+    }
+    if (step && step->operation_id &&
+        step->finance_failure_attempt == step->operation_id &&
+        step->operation_active && !step->transaction && !step->recursive &&
+        !step->general_observed && !step->snapshot_owned &&
+        !step->relation_active &&
+        !sess->cleanup_active && !sess->cleanup_pending &&
+        !step->previous_valid &&
+        !step->previous_funding && !step->terminal_receipt_ack &&
+        !step->join_cleanup.kind && !step->unary_cleanup.registered) {
+        const wl_columnar_session_prepared_parent_t *parent =
+            &step->prepared_parent;
+        if (parent->identity == parent && parent->finish_pending &&
+            (parent->finish_result == WL_EVALUATION_CONTROL_CANCELLED ||
+            parent->finish_result == WL_EVALUATION_CONTROL_WORK_LIMIT) &&
+            parent->phase == WL_COLUMNAR_SESSION_PREPARED_PARENT_CLOSING &&
+            !parent->action_pending && !parent->action_frame &&
+            parent->control == sess->base.evaluation_control &&
+            parent->operation_id == step->operation_id &&
+            parent->operation_identity == step->operation_identity &&
+            wl_columnar_session_prepared_parent_actor(parent)) return true;
+    }
+    if (step && step->k3_ended_native && !step->transaction &&
+        step->native_error_phase == WL_COLUMNAR_SESSION_NATIVE_ERROR_FINAL &&
+        step->operation_active && !step->published &&
+        step->observed_origin.terminal_route ==
+        WL_COLUMNAR_SESSION_TERMINAL_C1 &&
+        step->observed_origin.terminal_session == sess &&
+        step->observed_origin.control == sess->base.evaluation_control &&
+        step->observed_origin.attempt_id == step->operation_id &&
+        step->observed_origin.terminal_operation_id == step->operation_id)
+        return true;
+    if (step && step->k3_ended_native && step->operation_active &&
+        step->transaction && !step->transaction->child_active &&
+        step->native_error_phase == WL_COLUMNAR_SESSION_NATIVE_ERROR_DISPOSE &&
+        !step->transaction->committed && !step->published &&
+        wl_columnar_session_observed_origin_current(sess, step) &&
+        step->observed_origin.attempt_id == step->operation_id &&
+        wl_evaluation_control_active_attempt_id(
+            sess->base.evaluation_control) != step->operation_id)
+        return true;
+    if (!step ||
+        step->observed_origin.k3_failure !=
+        WL_COLUMNAR_SESSION_K3_FAILURE_SOURCE_STOPPED
+        || !step->operation_active || !step->transaction_discard ||
+        step->snapshot_owned
+        || step->published || step->observed_origin.disposal_registered
+        || (step->primary_result != WL_EVALUATION_CONTROL_WORK_LIMIT
+        && step->primary_result != WL_EVALUATION_CONTROL_CANCELLED)
+        || !step->transaction || step->transaction->committed ||
+        step->transaction->child_active
+        || !wl_columnar_session_observed_origin_current(sess,
+        step)) return false;
+    return step->observed_origin.attempt_id == step->operation_id
+           && step->observed_origin.disposal_kind ==
+           WL_COLUMNAR_SESSION_PRODUCER_NONE;
+}
+
+/* Called only by the authenticated pre-frame outer Source when its
+ * genuine financial checkpoint records a stop. A bound child has not
+ * entered the framed gateway. An unbound head has not issued a generation. */
+static bool
+wl_columnar_session_k3_source_failure(wl_col_session_t *sess,
+    wl_columnar_controlled_step_t *step,
+    wl_columnar_session_observed_transaction_t *tx, uint64_t original_id,
+    int source_result, bool bound)
+{
+    if ((source_result != WL_EVALUATION_CONTROL_CANCELLED
+        && source_result != WL_EVALUATION_CONTROL_WORK_LIMIT)
+        || !step || sess->controlled_step != step || !tx ||
+        step->transaction != tx
+        || !original_id || step->operation_id != original_id ||
+        !step->operation_active
+        || step->snapshot_owned || step->published || step->transaction_discard
+        || step->primary_result || !step->general_observed ||
+        !step->transaction_initialized
+        || !wl_session_source_operation_scope_owned(&sess->base)
+        || !wl_columnar_session_observed_origin_current(sess, step)
+        || step->observed_origin.attempt_id != original_id
+        || step->observed_origin.k3_failure ||
+        step->observed_origin.disposal_registered
+        || tx->committed || tx->phase != WL_SESSION_OBSERVED_EVALUATE
+        || !tx->round_active || !tx->heads || tx->head >= tx->head_count
+        || tx->child_active != bound || tx->receipt_pending || tx->receipt_ack
+        || step->previous_valid || step->previous_funding ||
+        sess->cleanup_active
+        || sess->cleanup_pending || step->join_cleanup.kind ||
+        step->unary_cleanup.registered)
+        return false;
+    const wl_columnar_session_observed_head_t *head = &tx->heads[tx->head];
+    if (!head->recursive || !head->preserved_body || !head->preserved_fusion ||
+        !wl_columnar_session_preserved_k_fusion(head->preserved_body,
+        head->preserved_fusion)
+        || (bound &&
+        (tx->child_head != tx->head || !tx->source_bootstrap_pending ||
+        !wl_columnar_session_observed_bindings_cleanup_authorized(sess,
+        &tx->bindings,
+        &head->plan, sess->base.evaluation_control, original_id,
+        tx->generation))))
+        return false;
+    if (bound) {
+        tx->closed_generation = tx->generation;
+        tx->child_active = false;
+        step->reply.kind = WL_COLUMNAR_EVAL_SERIAL_FRAMED_REPLY_REJECTED;
+    }
+    step->observed_origin.k3_failure =
+        WL_COLUMNAR_SESSION_K3_FAILURE_SOURCE_STOPPED;
+    step->primary_result = source_result;
+    step->transaction_discard = true;
+    return true;
 }
 
 /* One synchronous financial record owns this host activation, never a native
  * frame or pending grant. Literal phase prices are reconciled before shipping. */
+static int
+wl_columnar_session_k3_prebirth_result(wl_col_session_t *sess,
+    wl_columnar_controlled_step_t *step, int rc, bool bound)
+{
+    if (wl_session_source_classifier_stopped(&sess->base, step->operation_id,
+        rc) &&
+        wl_columnar_session_k3_source_failure(sess, step, step->transaction,
+        step->operation_id, rc, bound))
+        return EAGAIN;
+    return rc;
+}
+
+static int
+wl_columnar_session_body_source_predispatch(wl_col_session_t *sess,
+    wl_session_source_finance_t *source)
+{
+    if (source->recovery_body) {
+        int rc = wl_columnar_session_body_observe(source);
+        if (!rc) return 0;
+        if (wl_session_source_k3_recovery_store(&sess->base, source,
+            rc)) abort();
+        return EAGAIN;
+    }
+    wl_evaluation_control_lexical_finance_result_t checked =
+        wl_evaluation_control_lexical_finance_predispatch_owned(source->control,
+            source, sizeof(*source), source->id, source->limit);
+    if (checked.protocol) {
+        /* A failed descriptor check has not dispatched Native. If the
+         * generation still belongs to this lexical owner, retire exactly its
+         * two acquired references before the stack record goes out of scope.
+         * Core checks the real owner/id before publishing its actual report. */
+        if (source->active && source->attached &&
+            !wl_evaluation_control_financier_finish_commit(source->control,
+            source, source->id)){
+            if (wl_evaluation_control_detach_attempt(source->control, source,
+                source->id))
+                abort();
+            wl_evaluation_control_release(source->control);
+            *source = (wl_session_source_finance_t){0};
+        }
+        return checked.protocol;
+    }
+    if (!checked.closed) return 0;
+    *source = (wl_session_source_finance_t){0};
+    return EAGAIN;
+}
+
+static bool
+wl_columnar_session_body_source_refused(wl_col_session_t *sess,
+    wl_session_source_finance_t *source,
+    int returned)
+{
+    if (!source->active || (returned != WL_EVALUATION_CONTROL_CANCELLED &&
+        returned != WL_EVALUATION_CONTROL_WORK_LIMIT)) return false;
+    if (source->recovery_body)
+        return !wl_session_source_k3_recovery_store(&sess->base, source,
+                   returned);
+    wl_evaluation_control_lexical_finance_result_t checked =
+        wl_evaluation_control_lexical_finance_predispatch_refused(
+        source->control,
+        source, sizeof(*source), source->id, source->limit, source->charged,
+        returned);
+    if (!checked.closed) return false;
+    *source = (wl_session_source_finance_t){0};
+    return true;
+}
+
+static int
+wl_columnar_session_k3_frame_observe(wl_col_session_t *sess,
+    wl_columnar_controlled_step_t *step,
+    wl_columnar_eval_serial_framed_host_action_t action)
+{
+    if (wl_columnar_session_k3_frame_failure(sess))
+        return wl_columnar_session_k3_frame_cut(sess);
+    int financial = wl_session_source_classifier_checkpoint(&sess->base,
+            step->operation_id);
+    if (financial && !step->snapshot_owned && sess->k3_emergency_grants[1] &&
+        wl_columnar_session_k3_host_held(sess, step, action) &&
+        wl_session_source_classifier_stopped(&sess->base, step->operation_id,
+        financial)){
+        int claimed =
+            wl_evaluation_control_host_failure(sess->base.evaluation_control,
+                sess->base.operation_admission,
+                step->operation_id, financial);
+        if (claimed) return claimed;
+        step->transaction->k3_native.cause = financial;
+        step->observed_origin.k3_failure =
+            WL_COLUMNAR_SESSION_K3_FAILURE_SOURCE_STOPPED;
+        financial = wl_columnar_session_k3_frame_cut(sess);
+    }
+    return financial;
+}
+
+/* The captured plan was audited one operation at a time. A direct head
+ * uses the same per-relation proof made by default preflight. */
+#ifdef WL_SESSION_TEST_HOOKS
+void (*wl_columnar_session_test_ordinary_finance_entry)(
+    const wl_col_session_t *, unsigned, bool, bool);
+void (*wl_columnar_session_test_ordinary_join_source_begin)(
+    const wl_col_session_t *, bool);
+#endif
+static bool
+wl_columnar_session_ordinary_join_finance_selected(const wl_col_session_t *sess,
+    const wl_columnar_controlled_step_t *step,
+    const wl_plan_relation_t *relation,
+    bool observed_child)
+{
+    if (!relation || !step->operation_active ||
+        !wl_session_source_operation_scope_owned(&sess->base)) return false;
+    if (step->recursive_route) {
+        const col_controlled_recursive_step_t *r = step->recursive;
+        return !observed_child && !step->general_observed && r &&
+               r->identity == (uintptr_t)r &&
+               r->operation_id == step->operation_id &&
+               r->plan == sess->plan && r->relation == relation &&
+               (r->body_active || r->receipt_pending);
+    }
+    /* The registered native-error driver invokes its captured child after
+     * checking the saved generation, plan, thread and binding owner. It
+     * deliberately keeps the forward observed-child dispatcher disabled. */
+    if (!observed_child && step->native_error_busy &&
+        step->native_error_phase == WL_COLUMNAR_SESSION_NATIVE_ERROR_CHILD &&
+        step->native_error_plan == relation && step->transaction &&
+        step->native_error_transaction == step->transaction &&
+        step->native_error_generation == step->transaction->generation)
+        observed_child = true;
+    if (!observed_child)
+        return step->finance_relation == relation &&
+               step->finance_ops == relation->ops &&
+               step->finance_extent == relation->op_count &&
+               step->finance_join_slot &&
+               step->finance_join_slot <= relation->op_count &&
+               relation->ops[step->finance_join_slot - 1].op == WL_PLAN_OP_JOIN;
+    const wl_columnar_session_observed_transaction_t *tx = step->transaction;
+    if (!step->general_observed || !step->transaction_initialized || !tx ||
+        step->transaction_initialized_bytes != sizeof(*tx) ||
+        !tx->child_active || !tx->heads ||
+        tx->head >= tx->head_count) return false;
+    const wl_columnar_session_observed_head_t *head = &tx->heads[tx->head];
+    return &head->plan == relation && tx->child_head == tx->head &&
+           ((!head->recursive && head->nonrecursive_join) ||
+           (head->recursive && head->audited_body_join &&
+           (wl_columnar_session_serial_join_body(head->preserved_body) ||
+           (sess->join_batch_bytes && wl_columnar_session_preserved_k_fusion(
+               head->preserved_body, head->preserved_fusion)))));
+}
+
+static int
+wl_columnar_session_ordinary_parent_failure(wl_col_session_t *sess,
+    wl_columnar_controlled_step_t *step,
+    wl_columnar_eval_serial_framed_host_action_t action, int stopped)
+{
+    if ((stopped != WL_EVALUATION_CONTROL_CANCELLED &&
+        stopped != WL_EVALUATION_CONTROL_WORK_LIMIT)) return EINVAL;
+    wl_session_source_join_parent_refused(&sess->base);
+    /* The caller just observed its bound OPERATION or SNAPSHOT Source.
+     * The proof below independently authenticates the physical Native owner. */
+    return wl_columnar_session_ordinary_birth_failure(sess, step, action,
+               NULL, stopped);
+}
+
+static int wl_columnar_session_ordinary_failure_proof(wl_col_session_t *,
+    wl_columnar_controlled_step_t *, unsigned,
+    const wl_columnar_session_return_source_t *);
+
+#ifdef WL_SESSION_TEST_HOOKS
+void (*wl_columnar_session_test_join_failure_proof)(const wl_col_session_t *,
+    unsigned,
+    wl_evaluation_control_t *, uint64_t, const wl_session_source_finance_t *,
+    bool);
+void (*wl_columnar_session_test_join_return_frame)(const wl_col_session_t *,
+    const wl_columnar_eval_cleanup_receipt_key_t *, wl_evaluation_control_t *,
+    uint64_t, bool);
+static void wl_columnar_session_return_frame_witness(
+    wl_columnar_session_returned_failure_t *failure,
+    wl_evaluation_control_t **owner, uint64_t id, bool recorded)
+{
+    wl_columnar_controlled_step_t *step = failure->step;
+    const wl_columnar_eval_cleanup_receipt_key_t *key = step->general_observed ?
+        &step->transaction->receipt_key : step->recursive_route ?
+        &step->recursive->receipt_key :
+        &step->terminal_receipt_key;
+    if (wl_columnar_session_test_join_return_frame)
+        wl_columnar_session_test_join_return_frame(failure->sess, key, *owner,
+            id, recorded);
+}
+#endif
+
+static int
+wl_columnar_session_returned_failure(void *payload, unsigned check,
+    wl_evaluation_control_t **owner, uint64_t id)
+{
+    wl_columnar_session_returned_failure_t *failure = payload;
+    wl_columnar_controlled_step_t *step = failure->step;
+    wl_evaluation_control_source_status_attempt_t enclosing = {0};
+    if (failure->body) enclosing =
+            (wl_evaluation_control_source_status_attempt_t){
+            failure->body->control, failure->body, failure->body->id
+        };
+    wl_columnar_session_return_source_t source = {owner, id,
+                                                  failure->body ? &enclosing :
+                                                  NULL};
+    int rc = wl_columnar_session_ordinary_failure_proof(failure->sess, step,
+            check, &source);
+    int sampled = wl_columnar_session_return_sample(&source);
+    if (rc || sampled) return rc ? rc : sampled;
+    bool held = check == WL_SESSION_JOIN_FAILURE_RETURNED_FRAME;
+#ifdef WL_SESSION_TEST_HOOKS
+    if (wl_columnar_session_test_join_failure_proof)
+        wl_columnar_session_test_join_failure_proof(failure->sess, check,
+            *owner, id, failure->body, false);
+    if (held) wl_columnar_session_return_frame_witness(failure, owner, id,
+            false);
+#endif
+    bool ended = false;
+    int stopped = failure->stopped, physical_cause = stopped;
+    bool parent_stop = stopped == WL_EVALUATION_CONTROL_CANCELLED ||
+        stopped == WL_EVALUATION_CONTROL_WORK_LIMIT;
+    rc = wl_columnar_session_ordinary_original_failure(failure->sess, step,
+            parent_stop,
+            &stopped, &physical_cause, &ended, &source);
+    sampled = wl_columnar_session_return_sample(&source);
+    if (rc || sampled) return rc ? rc : sampled;
+    bool outgoing = check >= WL_SESSION_JOIN_FAILURE_RETURNED_FRAME &&
+        check <= WL_SESSION_JOIN_FAILURE_LAST_RETURNED_RECEIPT;
+    if (!outgoing) {
+        if (parent_stop) step->ordinary_parent_stop = stopped;
+        if (step->general_observed && (!step->snapshot_owned || parent_stop))
+            step->observed_origin.k3_failure = parent_stop ?
+                WL_COLUMNAR_SESSION_K3_FAILURE_SOURCE_STOPPED :
+                WL_COLUMNAR_SESSION_K3_FAILURE_BIRTH_REJECTED;
+        if (parent_stop && !step->general_observed)
+            step->finance_failure_attempt = step->operation_id;
+        if (parent_stop && step->recursive_route) {
+            col_controlled_recursive_step_t *r = step->recursive;
+            if (!r || r->committed) return EBUSY;
+            r->primary_result = stopped;
+            r->phase = COL_CONTROLLED_RECURSIVE_ABORT;
+        }
+        if (check == WL_SESSION_JOIN_FAILURE_DIRECT_INDEX) {
+            failure->disposition = stopped;
+        } else if (check == WL_SESSION_JOIN_FAILURE_NEW) {
+            step->reply.kind = WL_COLUMNAR_EVAL_SERIAL_FRAMED_REPLY_REJECTED;
+            if (parent_stop && step->general_observed) {
+                step->transaction->closed_generation =
+                    step->transaction->generation;
+                step->transaction->child_active = false;
+                step->primary_result = stopped;
+                step->transaction_discard = true;
+            } else failure->disposition = stopped;
+        } else {
+            if (parent_stop && ended && step->general_observed)
+                step->k3_ended_native = true;
+            if (step->general_observed) step->transaction->k3_native.cause =
+                    physical_cause;
+            else step->finance_failure_attempt = step->operation_id;
+        }
+    } else {
+        step->ordinary_parent_stop = stopped;
+        if (step->general_observed) {
+            step->observed_origin.k3_failure =
+                WL_COLUMNAR_SESSION_K3_FAILURE_SOURCE_STOPPED;
+            if (!held &&
+                !step->transaction->child_result) step->transaction->
+                child_result = stopped;
+            step->transaction->k3_native.cause = physical_cause;
+            if (ended) step->k3_ended_native = true;
+        } else {
+            step->finance_failure_attempt = step->operation_id;
+            if (step->recursive_route) {
+                step->recursive->primary_result = stopped;
+                if (held) step->recursive->phase =
+                        COL_CONTROLLED_RECURSIVE_ABORT;
+            }
+        }
+    }
+#ifdef WL_SESSION_TEST_HOOKS
+    if (wl_columnar_session_test_join_failure_proof)
+        wl_columnar_session_test_join_failure_proof(failure->sess, check,
+            *owner, id, failure->body, true);
+    if (held) wl_columnar_session_return_frame_witness(failure, owner, id,
+            true);
+#endif
+    return 0;
+}
+
+static int
+wl_columnar_session_ordinary_parent_outcome(wl_col_session_t *sess,
+    wl_columnar_controlled_step_t *step,
+    wl_columnar_eval_serial_framed_host_action_t action, int protocol,
+    wl_session_source_classifier_t *outgoing, bool completed)
+{
+    int stopped = wl_session_source_join_parent_return(outgoing);
+    if (!stopped) return protocol;
+    if (stopped != WL_EVALUATION_CONTROL_CANCELLED &&
+        stopped != WL_EVALUATION_CONTROL_WORK_LIMIT) return stopped;
+    bool ack = action == WL_COLUMNAR_EVAL_SERIAL_FRAMED_RECEIPT_ACK;
+    bool terminal = step->reply.kind ==
+        WL_COLUMNAR_EVAL_SERIAL_FRAMED_REPLY_TERMINAL ||
+        step->reply.kind ==
+        WL_COLUMNAR_EVAL_SERIAL_FRAMED_REPLY_TERMINAL_CLEANUP_PENDING;
+    bool held = sess->cleanup_active &&
+        (action == WL_COLUMNAR_EVAL_SERIAL_FRAMED_ADVANCE ||
+        action == WL_COLUMNAR_EVAL_SERIAL_FRAMED_STATUS);
+    if (completed &&
+        (held ||
+        (!protocol && terminal && step->reply.cleanup_receipt_key.receipt_id))){
+        wl_session_source_join_parent_refused(&sess->base);
+        unsigned first = held ? WL_SESSION_JOIN_FAILURE_RETURNED_FRAME :
+            ack ? WL_SESSION_JOIN_FAILURE_RETURNED_ACK :
+            WL_SESSION_JOIN_FAILURE_RETURNED_RECEIPT;
+        unsigned last = held ||
+            ack ? first : WL_SESSION_JOIN_FAILURE_LAST_RETURNED_RECEIPT;
+        wl_columnar_session_returned_failure_t failure = {sess, step, stopped,
+                                                          0, NULL};
+        int rc = ENOENT;
+        for (unsigned check = first; check <= last && rc == ENOENT; ++check)
+            rc = wl_session_source_join_failure_proof(&sess->base, check,
+                    wl_columnar_session_returned_failure, &failure, NULL);
+        /* A held Native must finish under its recovery owner. A terminal
+         * Native reply must still be consumed by its existing caller. */
+        if (rc) return rc;
+        return held ? EAGAIN : protocol;
+    }
+    return wl_columnar_session_ordinary_parent_failure(sess, step, action,
+               stopped);
+}
+
+#ifdef WL_SESSION_TEST_HOOKS
+void (*wl_columnar_session_test_join_direct_index)(const wl_col_session_t *,
+    const wl_plan_relation_t *, uint32_t, bool, unsigned);
+#endif
+
+static int
+wl_columnar_session_direct_index_refused(wl_col_session_t *sess,
+    wl_columnar_controlled_step_t *step, int stopped)
+{
+    if (stopped != WL_EVALUATION_CONTROL_CANCELLED &&
+        stopped != WL_EVALUATION_CONTROL_WORK_LIMIT)
+        return stopped;
+    wl_session_source_join_parent_refused(&sess->base);
+    wl_columnar_session_returned_failure_t failure = {sess, step, stopped, 0,
+                                                      NULL};
+    int rc = wl_session_source_join_failure_proof(&sess->base,
+            WL_SESSION_JOIN_FAILURE_DIRECT_INDEX,
+            wl_columnar_session_returned_failure, &failure, NULL);
+    return rc ? rc : failure.disposition;
+}
+
+/* A later direct head or a newly built successor may differ from the one
+ * indexed by the initial preflight. Each actual opcode is charged once at
+ * the same preflight price. The cursor survives a public yield. */
+static int
+wl_columnar_session_direct_join_finance_index(wl_col_session_t *sess,
+    wl_columnar_controlled_step_t *step, const wl_plan_relation_t *relation)
+{
+    if (step->recursive_route || step->general_observed) return 0;
+    if (step->finance_relation != relation ||
+        step->finance_ops != relation->ops ||
+        step->finance_extent != relation->op_count) {
+        step->finance_relation = relation;
+        step->finance_ops = relation->ops;
+        step->finance_extent = relation->op_count;
+        step->finance_cursor = step->finance_join_slot = 0;
+    }
+    if (step->finance_join_slot ||
+        step->finance_cursor >= relation->op_count) return 0;
+    wl_session_source_classifier_t parent = {0};
+    if (sess->base.source_ordinary_join_candidate && !sess->join_batch_bytes &&
+        !sess->base.source_c1_admission) {
+#ifdef WL_SESSION_TEST_HOOKS
+        if (wl_columnar_session_test_join_direct_index)
+            wl_columnar_session_test_join_direct_index(sess, relation,
+                step->finance_cursor, false, 0);
+#endif
+        int entered = wl_session_source_join_parent_begin(&sess->base,
+                step->operation_id,
+                &parent, NULL);
+        if (entered) return wl_columnar_session_direct_index_refused(sess, step,
+                       entered);
+    }
+#ifdef WL_SESSION_TEST_HOOKS
+    if (parent.scope && wl_columnar_session_test_join_direct_index)
+        wl_columnar_session_test_join_direct_index(sess, relation,
+            step->finance_cursor, false, 1);
+#endif
+    int rc;
+    if (parent.scope) {
+        int stopped = wl_session_source_join_parent_sample(&parent, false);
+        if (stopped) return wl_columnar_session_direct_index_refused(sess, step,
+                       stopped);
+        rc = wl_evaluation_control_charge_attempt(sess->base.evaluation_control,
+                step->operation_id, 1);
+        stopped = wl_session_source_join_parent_sample(&parent, false);
+        if (stopped) return wl_columnar_session_direct_index_refused(sess, step,
+                       stopped);
+    } else rc =
+            wl_session_source_classifier_charge(sess->base.evaluation_control,
+                step->operation_id, 1);
+    if (!rc && relation->ops[step->finance_cursor++].op == WL_PLAN_OP_JOIN)
+        step->finance_join_slot = step->finance_cursor;
+    if (parent.scope) {
+#ifdef WL_SESSION_TEST_HOOKS
+        if (wl_columnar_session_test_join_direct_index)
+            wl_columnar_session_test_join_direct_index(sess, relation,
+                step->finance_cursor, step->finance_join_slot != 0, 2);
+#endif
+        int stopped = wl_session_source_join_parent_return(&parent);
+        if (stopped) return wl_columnar_session_direct_index_refused(sess, step,
+                       stopped);
+    }
+    if (rc) return rc;
+    return step->finance_join_slot || step->finance_cursor == relation->op_count
+        ? 0 : EAGAIN;
+}
+
+static int
+wl_columnar_session_paid_body_seal(wl_session_source_finance_t *source,
+    bool configured)
+{
+    (void)configured;
+#ifdef WL_SESSION_TEST_HOOKS
+    if (configured && wl_columnar_session_test_body_finance_seal)
+        wl_columnar_session_test_body_finance_seal(source, NULL);
+#endif
+    wl_evaluation_control_lexical_finance_result_t sealed =
+        wl_evaluation_control_lexical_finance_seal_paid(source->control,
+            source, sizeof(*source), source->id, source->limit,
+            source->charged);
+    if (sealed.protocol || !sealed.closed || !sealed.report_valid) abort();
+#ifdef WL_SESSION_TEST_HOOKS
+    if (configured && wl_columnar_session_test_body_finance_seal)
+        wl_columnar_session_test_body_finance_seal(NULL, &sealed.report);
+#endif
+    return sealed.result;
+}
+
 static int
 col_controlled_step_host_action(wl_col_session_t *sess,
     wl_columnar_controlled_step_t *step, const wl_plan_relation_t *relation,
@@ -13438,31 +15492,112 @@ col_controlled_step_host_action(wl_col_session_t *sess,
     if (action == WL_COLUMNAR_EVAL_SERIAL_FRAMED_ABORT
         || action == WL_COLUMNAR_EVAL_SERIAL_FRAMED_NATIVE_CLEANUP)
         step->prepared_parent.abort_requested = true;
+    const wl_columnar_session_observed_transaction_t *tx = step->transaction;
+    bool root = observed_child && tx && tx->source_bootstrap_pending &&
+        action == WL_COLUMNAR_EVAL_SERIAL_FRAMED_ADVANCE;
+    wl_session_source_body_parked_t *parked_source =
+        wl_session_source_body_parked(&sess->base);
+    bool continuation = observed_child && tx && parked_source &&
+        parked_source->subject == tx &&
+        parked_source->generation == tx->generation &&
+        parked_source->original_id == step->operation_id &&
+        (action == WL_COLUMNAR_EVAL_SERIAL_FRAMED_ADVANCE ||
+        action == WL_COLUMNAR_EVAL_SERIAL_FRAMED_STATUS ||
+        action == WL_COLUMNAR_EVAL_SERIAL_FRAMED_RECEIPT_ACK ||
+        action == WL_COLUMNAR_EVAL_SERIAL_FRAMED_RECEIPT_RETRY);
+    int financial = 0;
+    int *cuts = root || continuation ? &financial : NULL;
+    if (cuts) {
+        financial = continuation ? wl_columnar_session_k3_frame_observe(sess,
+                step, action) :
+            wl_session_source_classifier_checkpoint(&sess->base,
+                step->operation_id);
+        if (financial) return wl_columnar_session_k3_prebirth_result(sess, step,
+                       financial, true);
+    }
     bool main_selected;
     int main_progress = wl_columnar_session_main_dispatch(sess,
             sess->controlled_step, &main_selected);
     if (main_selected) return main_progress;
+    if (!wl_columnar_session_body_tick(sess,
+        cuts)) return wl_columnar_session_k3_prebirth_result(sess, step,
+                   financial, true);
     bool prepared_selected;
     int prepared = wl_columnar_session_prepared_parent_drive(sess, step,
             false, false, &prepared_selected);
     if (prepared_selected) return prepared;
+    if (!wl_columnar_session_body_tick(sess,
+        cuts)) return wl_columnar_session_k3_prebirth_result(sess, step,
+                   financial, true);
     bool scalar_head = wl_columnar_session_scalar_head_selected(sess, step,
             relation);
+    bool first_plain_body = !sess->join_batch_bytes && observed_child &&
+        action == WL_COLUMNAR_EVAL_SERIAL_FRAMED_ADVANCE && tx &&
+        tx->source_bootstrap_pending && tx->heads && tx->head < tx->head_count
+        && tx->heads[tx->head].scalar_generation == tx->generation
+        && wl_columnar_session_unstarted_body_checked(sess, step, relation,
+            cuts);
+    if (financial) return wl_columnar_session_k3_prebirth_result(sess, step,
+                   financial, true);
+    if (root &&
+        !first_plain_body) step->transaction->source_bootstrap_pending = false;
+    bool resumed_body = continuation &&
+        wl_columnar_session_observed_body_batch_current_checked(
+        sess, step, relation, &tx->bindings, cuts);
+    if (financial) return financial;
+    /* The registered scalar Native cleanup and its physical receipt still own
+     * the audited captured head when their dispatcher clears observed_child. */
+    bool scalar_cleanup = !observed_child && scalar_head &&
+        step->join_cleanup.kind &&
+        (action == WL_COLUMNAR_EVAL_SERIAL_FRAMED_NATIVE_CLEANUP ||
+        action == WL_COLUMNAR_EVAL_SERIAL_FRAMED_RECEIPT_ACK ||
+        action == WL_COLUMNAR_EVAL_SERIAL_FRAMED_RECEIPT_RETRY);
+    bool ordinary_join = wl_columnar_session_ordinary_join_finance_selected(
+        sess, step, relation, observed_child || scalar_cleanup);
     if ((!sess->join_batch_bytes && !sess->base.source_c1_admission
-        && !step->unary_cleanup.registered && !scalar_head)
-        || step->recursive_route)
+        && !step->unary_cleanup.registered && !scalar_head &&
+        !first_plain_body && !resumed_body && !ordinary_join)
+        || (step->recursive_route && !ordinary_join))
         return col_controlled_step_host_action_financed(sess, step, relation,
-                   action, NULL, false);
+                   action, NULL, false, NULL, NULL);
+    wl_session_source_classifier_t parent = {0};
+    bool configured_fusion = ordinary_join && sess->join_batch_bytes &&
+        observed_child && tx &&
+        tx->heads[tx->head].preserved_fusion != NULL;
+    if (configured_fusion) wl_session_source_join_parent_progress(&sess->base);
+    bool ordinary_parent = ordinary_join && !first_plain_body &&
+        !resumed_body &&
+        (!sess->join_batch_bytes ||
+        (configured_fusion && sess->base.source_ordinary_join_candidate)) &&
+        !sess->base.source_c1_admission &&
+        !wl_columnar_session_k3_frame_failure(sess);
+    if (ordinary_parent) {
+        int stopped = wl_session_source_join_parent_begin(&sess->base,
+                step->operation_id, &parent, NULL);
+        if (stopped == WL_EVALUATION_CONTROL_CANCELLED ||
+            stopped == WL_EVALUATION_CONTROL_WORK_LIMIT)
+            return wl_columnar_session_ordinary_parent_failure(sess, step,
+                       action, stopped);
+        if (stopped) return stopped;
+        ordinary_parent = parent.scope != NULL;
+    }
     static const wl_evaluation_control_source_phase_policy_t policy = {
         248, 88, 104
     };
     wl_session_source_finance_t source = {0};
     uint64_t limit = step->unary_cleanup.registered || scalar_head ? 2048 : 672;
-    const wl_columnar_session_observed_transaction_t *tx = step->transaction;
     bool repeated_host = observed_child
         && (action == WL_COLUMNAR_EVAL_SERIAL_FRAMED_STATUS
         || action == WL_COLUMNAR_EVAL_SERIAL_FRAMED_ADVANCE
         || action == WL_COLUMNAR_EVAL_SERIAL_FRAMED_RECEIPT_ACK);
+    if (ordinary_parent) {
+        int stopped = wl_session_source_join_parent_sample(&parent, false);
+        if (stopped == WL_EVALUATION_CONTROL_CANCELLED ||
+            stopped == WL_EVALUATION_CONTROL_WORK_LIMIT)
+            return wl_columnar_session_ordinary_parent_failure(sess, step,
+                       action, stopped);
+        if (stopped) return stopped;
+    }
     bool string_pair = repeated_host
         && wl_columnar_session_string_pair(sess, step, tx);
     wl_session_source_status_owner_t owner;
@@ -13470,17 +15605,185 @@ col_controlled_step_host_action(wl_col_session_t *sess,
         wl_session_source_status_progress(&sess->base);
         string_pair = wl_session_source_operation_scope_owned(&sess->base);
     }
-    int rc = string_pair
-        ? wl_session_source_finance_start_early(&sess->base, &source,
-            &policy, limit, &owner, step->operation_id)
-        : wl_session_source_finance_start(&sess->base, &source, &policy,
-            limit);
+    bool first_configured_body = sess->join_batch_bytes && observed_child &&
+        !string_pair && action == WL_COLUMNAR_EVAL_SERIAL_FRAMED_ADVANCE &&
+        wl_columnar_session_unstarted_body(sess, step, relation);
+#ifdef WL_SESSION_TEST_HOOKS
+    if (wl_columnar_session_test_before_body_finance && !string_pair
+        && observed_child && action == WL_COLUMNAR_EVAL_SERIAL_FRAMED_ADVANCE
+        && wl_columnar_session_unstarted_body(sess, step, relation))
+        wl_columnar_session_test_before_body_finance(
+            sess->base.evaluation_control, &tx->bindings);
+#endif
+    if (first_plain_body && !wl_columnar_session_body_tick(sess, cuts))
+        return wl_columnar_session_k3_prebirth_result(sess, step, financial,
+                   true);
+    if (resumed_body && !wl_columnar_session_body_tick(sess,
+        cuts)) return financial;
+#ifdef WL_SESSION_TEST_HOOKS
+    if (ordinary_join && wl_columnar_session_test_ordinary_join_source_begin)
+        wl_columnar_session_test_ordinary_join_source_begin(sess,
+            observed_child);
+#endif
+#ifdef WL_SESSION_TEST_HOOKS
+    if (ordinary_join && wl_columnar_session_test_ordinary_finance_entry)
+        wl_columnar_session_test_ordinary_finance_entry(sess, action,
+            observed_child, false);
+#endif
+    bool ordinary_host = ordinary_join && !first_plain_body && !resumed_body &&
+        !string_pair && (!first_configured_body || configured_fusion);
+    if (ordinary_parent) {
+        int stopped = wl_session_source_join_parent_sample(&parent, true);
+        if (stopped == WL_EVALUATION_CONTROL_CANCELLED ||
+            stopped == WL_EVALUATION_CONTROL_WORK_LIMIT)
+            return wl_columnar_session_ordinary_parent_failure(sess, step,
+                       action, stopped);
+        if (stopped) return stopped;
+    }
+    int parent_refusal = 0;
+    int rc;
+    if (resumed_body && parked_source->control)
+        rc = wl_columnar_session_body_financier_resume(sess, parked_source,
+                &source);
+    else if ((ordinary_host || resumed_body) &&
+        wl_columnar_session_k3_frame_failure(sess))
+        rc = wl_columnar_session_k3_recovery_body_begin(sess, &source);
+    else if (string_pair)
+        rc = wl_session_source_finance_start_early(&sess->base, &source,
+                &policy, limit, &owner, step->operation_id);
+    else rc = wl_session_source_finance_start_observed(&sess->base, &source,
+                &policy,
+                limit, ordinary_parent ? &parent_refusal : NULL);
     if (rc) {
+        if (parent_refusal)
+            return wl_columnar_session_ordinary_parent_failure(sess, step,
+                       action, parent_refusal);
         (void)wl_session_source_footer(&sess->base);
+        if (ordinary_host && !first_configured_body &&
+            sess->base.source_ordinary_join_candidate &&
+            !source.control &&
+            (rc == ENOMEM || rc == EOVERFLOW))
+            return wl_columnar_session_ordinary_birth_failure(sess, step,
+                       action, NULL, rc);
+        if (ordinary_join && !first_configured_body &&
+            (rc == ENOMEM || rc == EOVERFLOW) &&
+            action == WL_COLUMNAR_EVAL_SERIAL_FRAMED_ADVANCE &&
+            !sess->cleanup_active &&
+            !sess->cleanup_pending && !step->previous_valid &&
+            !step->previous_funding &&
+            !step->terminal_receipt_ack && !step->join_cleanup.kind &&
+            !step->unary_cleanup.registered && (!observed_child ||
+            (!tx->receipt_pending && !tx->receipt_ack))) {
+            step->reply.kind = WL_COLUMNAR_EVAL_SERIAL_FRAMED_REPLY_REJECTED;
+            return rc;
+        }
+        if (first_plain_body &&
+            (rc == WL_EVALUATION_CONTROL_CANCELLED ||
+            rc == WL_EVALUATION_CONTROL_WORK_LIMIT) &&
+            !wl_evaluation_control_observe_attempt(
+                sess->base.evaluation_control, step->operation_id) &&
+            wl_columnar_session_k3_source_failure(sess, step, step->transaction,
+            step->operation_id, rc, true))
+            return EAGAIN;
+        if ((rc == ENOMEM || rc == EOVERFLOW || rc == EAGAIN) &&
+            !source.control && !string_pair && observed_child
+            && action == WL_COLUMNAR_EVAL_SERIAL_FRAMED_ADVANCE
+            && wl_columnar_session_unstarted_body(sess, step, relation)) {
+            /* No framed gateway ran. Its previous reply cannot describe
+             * this failed activation. CAS contention retries the same child.
+             * Permanent constructor errors discard it before publication. */
+            if (rc == EOVERFLOW && !step->snapshot_owned &&
+                wl_columnar_session_observed_origin_current(sess, step) &&
+                step->observed_origin.attempt_id == step->operation_id &&
+                wl_evaluation_control_active_attempt_id(
+                    sess->base.evaluation_control) == step->operation_id)
+                step->observed_origin.k3_failure =
+                    WL_COLUMNAR_SESSION_K3_FAILURE_BIRTH_REJECTED;
+            step->reply.kind = WL_COLUMNAR_EVAL_SERIAL_FRAMED_REPLY_REJECTED;
+            return rc;
+        }
         return EAGAIN;
     }
+    if (first_plain_body) {
+#ifdef WL_SESSION_TEST_HOOKS
+        if (wl_columnar_session_test_plain_body_finance)
+            wl_columnar_session_test_plain_body_finance(sess, &source,
+                tx->generation);
+#endif
+        step->reply.kind = WL_COLUMNAR_EVAL_SERIAL_FRAMED_REPLY_REJECTED;
+        int refused = wl_columnar_session_body_source_predispatch(sess,
+                &source);
+        if (refused) return refused;
+    }
+#ifdef WL_SESSION_TEST_HOOKS
+    if (resumed_body && wl_columnar_session_test_body_financier_resumed)
+        wl_columnar_session_test_body_financier_resumed(sess, &source, action,
+            tx->generation);
+#endif
+    if (resumed_body && wl_columnar_session_k3_capture_ended(sess, step)) {
+        int closed = source.recovery_body ?
+            wl_session_source_k3_recovery_store(&sess->base, &source, 0) :
+            wl_session_source_finance_dispose(&source);
+        return closed ? closed : EAGAIN;
+    }
+    if (resumed_body) {
+        int refused = wl_columnar_session_body_source_predispatch(sess,
+                &source);
+        if (refused) return refused;
+    }
+    if (resumed_body && action == WL_COLUMNAR_EVAL_SERIAL_FRAMED_RECEIPT_ACK) {
+        int fatal = wl_columnar_session_k3_frame_observe(sess, step, action);
+        if (fatal) {
+            int closed = source.recovery_body ?
+                wl_session_source_k3_recovery_store(&sess->base, &source, 0) :
+                wl_session_source_finance_dispose(&source);
+            return closed ? closed : fatal;
+        }
+    }
+    source.preserved_body = first_plain_body || resumed_body;
+    source.ordinary_join = ordinary_host;
+    source.observed_host = source.preserved_body || source.ordinary_join;
+#ifdef WL_SESSION_TEST_HOOKS
+    if (ordinary_host && wl_columnar_session_test_ordinary_finance_entry)
+        wl_columnar_session_test_ordinary_finance_entry(sess, action,
+            observed_child, true);
+#endif
+    bool entered_gateway = false, ordinary_completed = false;
     int protocol = col_controlled_step_host_action_financed(sess, step,
-            relation, action, &source, string_pair);
+            relation, action, &source, string_pair,
+            (first_plain_body || resumed_body) ? &entered_gateway : NULL,
+            ordinary_host ? &ordinary_completed : NULL);
+    if (ordinary_host && !ordinary_completed && !source.control &&
+        protocol == EAGAIN)
+        return EAGAIN;
+    if (ordinary_host && !ordinary_completed &&
+        (protocol == WL_EVALUATION_CONTROL_CANCELLED ||
+        protocol == WL_EVALUATION_CONTROL_WORK_LIMIT)) {
+        if (!source.active && source.ordinary_stop) {
+            int released = source.recovery_body ?
+                wl_session_source_k3_recovery_store(&sess->base, &source,
+                    protocol) :
+                wl_session_source_finance_dispose(&source);
+            if (released) abort();
+            return EAGAIN;
+        }
+        if (wl_columnar_session_body_source_refused(sess, &source, protocol))
+            return EAGAIN;
+    }
+    if ((first_plain_body || resumed_body) && !entered_gateway &&
+        ((!source.control && protocol == EAGAIN) ||
+        wl_columnar_session_body_source_refused(sess, &source, protocol))) {
+        if (first_plain_body) step->reply.kind =
+                WL_COLUMNAR_EVAL_SERIAL_FRAMED_REPLY_REJECTED;
+        return EAGAIN;
+    }
+    if (first_plain_body && (sess->cleanup_active || tx->receipt_pending ||
+        step->reply.kind != WL_COLUMNAR_EVAL_SERIAL_FRAMED_REPLY_REJECTED)) {
+        step->transaction->source_bootstrap_pending = false;
+        parked_source->subject = tx;
+        parked_source->generation = tx->generation;
+        parked_source->original_id = step->operation_id;
+    }
     if (string_pair) {
         wl_columnar_session_host_source_check(&source);
         bool pending = !protocol &&
@@ -13511,8 +15814,133 @@ col_controlled_step_host_action(wl_col_session_t *sess,
 #endif
         return protocol ? protocol : closed;
     }
-    if (wl_session_source_finance_charge(&source,
-        176)) abort();
+#ifdef WL_SESSION_TEST_HOOKS
+    if (first_configured_body && wl_columnar_session_test_body_finance_seal)
+        wl_columnar_session_test_body_finance_seal(&source, NULL);
+#endif
+    if (ordinary_host) {
+        wl_columnar_session_ordinary_return_observe(sess, &source);
+        if (source.control) {
+            int tail = wl_session_source_finance_charge(&source, 176);
+            if (tail && wl_session_source_join_return_refusal(&sess->base,
+                &source, tail)) abort();
+        }
+        wl_session_source_classifier_t outgoing = {0};
+        if (ordinary_parent) {
+            if (source.control && source.active)
+                (void)wl_evaluation_control_observe_attempt(source.control,
+                    source.id);
+            (void)wl_session_source_join_parent_begin(&sess->base,
+                step->operation_id,
+                &outgoing, source.control && source.active ? &source : NULL);
+        }
+        if (!source.control) {
+            if (wl_session_source_join_return_work(&sess->base, &source,
+                176)) abort();
+            wl_session_source_join_return_end(&sess->base, &source);
+        } else if (first_configured_body && !source.recovery_body) {
+            int sealed = wl_columnar_session_paid_body_seal(&source, true);
+            if (!protocol) protocol = sealed;
+        } else if (source.recovery_body) {
+            if (wl_session_source_k3_recovery_store(&sess->base, &source,
+                0)) abort();
+        } else {
+#ifdef WL_SESSION_TEST_HOOKS
+            if (wl_columnar_session_test_source_tail)
+                wl_columnar_session_test_source_tail(sess, &source);
+#endif
+            int ended = wl_session_source_finance_finish(&source);
+            if (ended) {
+                if (wl_session_source_join_return_refusal(&sess->base, &source,
+                    ended)) abort();
+                wl_session_source_join_return_end(&sess->base, &source);
+            } else if (wl_session_source_finance_dispose(&source)) abort();
+        }
+        return ordinary_parent ?
+               wl_columnar_session_ordinary_parent_outcome(sess, step, action,
+                   protocol, &outgoing, ordinary_completed) : protocol;
+    }
+    if ((first_plain_body || resumed_body) && entered_gateway) {
+        if (source.control) {
+            int rc = wl_session_source_finance_charge(&source, 176);
+            if (rc && wl_session_source_join_return_refusal(&sess->base,
+                &source,
+                rc)) abort();
+        }
+    } else {
+#ifdef WL_SESSION_TEST_HOOKS
+        if ((first_plain_body || resumed_body) && protocol == EAGAIN &&
+            wl_columnar_session_test_k3_refused_tail)
+            wl_columnar_session_test_k3_refused_tail(&source);
+#endif
+        int rc = wl_session_source_finance_charge(&source, 176);
+        if (rc) {
+            /* A Native CAS may have yielded before any gateway. A concurrent
+             * private stop owns only this priced Source, never the earlier
+             * physical frame or its saved Native grant. */
+            if ((first_plain_body || resumed_body) &&
+                wl_columnar_session_body_source_refused(sess, &source, rc)) {
+                if (first_plain_body)
+                    step->reply.kind =
+                        WL_COLUMNAR_EVAL_SERIAL_FRAMED_REPLY_REJECTED;
+                return EAGAIN;
+            }
+            abort();
+        }
+    }
+    /* Snapshot consumes the physical ACK without the STEP-only ACK journal.
+    * A successful matching engine reply is the last use of this parked
+    * generation in either caller. Retire it under the paid lexical tail. */
+    bool consumed_receipt = resumed_body && !protocol &&
+        action == WL_COLUMNAR_EVAL_SERIAL_FRAMED_RECEIPT_ACK &&
+        tx->receipt_pending && tx->receipt_ack &&
+        step->reply.kind == WL_COLUMNAR_EVAL_SERIAL_FRAMED_REPLY_TERMINAL &&
+        tx->receipt_key.receipt_id &&
+        wl_columnar_session_unary_cleanup_key_equal(&tx->receipt_key,
+            &step->reply.cleanup_receipt_key);
+    if (((first_plain_body || resumed_body) && entered_gateway &&
+        !source.control) || source.recovery_body) {
+        if (!source.control)
+            wl_session_source_join_return_end(&sess->base, &source);
+        else if (wl_session_source_k3_recovery_store(&sess->base, &source, 0))
+            abort();
+        bool acknowledged = resumed_body &&
+            (consumed_receipt || tx->receipt_acknowledged);
+        if (acknowledged) {
+            *parked_source = (wl_session_source_body_parked_t){0};
+            step->transaction->k3_ack_returned = !step->snapshot_owned;
+        }
+        wl_session_source_body_return(&sess->base, step->operation_id,
+            acknowledged);
+        return protocol;
+    }
+    if ((first_plain_body || resumed_body) && parked_source->subject == tx &&
+        !consumed_receipt && !tx->receipt_acknowledged &&
+        (protocol == EAGAIN || sess->cleanup_active || sess->cleanup_pending ||
+        step->previous_valid ||
+        (step->reply.kind == WL_COLUMNAR_EVAL_SERIAL_FRAMED_REPLY_TERMINAL &&
+        step->reply.cleanup_receipt_key.receipt_id))){
+#ifdef WL_SESSION_TEST_HOOKS
+        if (wl_columnar_session_test_body_financier_paid)
+            wl_columnar_session_test_body_financier_paid(&source);
+#endif
+        int parked = wl_columnar_session_body_financier_park(parked_source,
+                &source);
+        wl_session_source_body_return(&sess->base, step->operation_id, false);
+        return protocol ? protocol : parked;
+    }
+    if (first_configured_body || first_plain_body || resumed_body) {
+        int sealed = wl_columnar_session_paid_body_seal(&source,
+                first_configured_body);
+        if (resumed_body && (consumed_receipt || tx->receipt_acknowledged)) {
+            *parked_source = (wl_session_source_body_parked_t){0};
+            step->transaction->k3_ack_returned = !step->snapshot_owned;
+        }
+        if (first_plain_body || resumed_body)
+            wl_session_source_body_return(&sess->base, step->operation_id,
+                resumed_body && (consumed_receipt || tx->receipt_acknowledged));
+        return protocol ? protocol : sealed;
+    }
     /* Final exclusive lexical death: no callback or borrower can retain this
      * financier, and no field is read after release. Reused phases above keep
      * their checked FINISH/REPORT journal. */
@@ -13536,7 +15964,7 @@ wl_columnar_session_test_host_abort(wl_col_session_t *sess)
             &view);
     if (rc) return rc;
     return col_controlled_step_host_action_financed(sess, step, view.plan,
-               WL_COLUMNAR_EVAL_SERIAL_FRAMED_ABORT, NULL, false);
+               WL_COLUMNAR_EVAL_SERIAL_FRAMED_ABORT, NULL, false, NULL, NULL);
 }
 #endif
 
@@ -14400,8 +16828,9 @@ col_controlled_step_finish_inner(wl_col_session_t *sess,
     }
     step->relation_active = false;
     step->primary_result = 0;
-    step->refused = result != 0
-        && result != WL_EVALUATION_CONTROL_WORK_LIMIT;
+    step->refused = result != 0 &&
+        (result != WL_EVALUATION_CONTROL_WORK_LIMIT ||
+        step->ordinary_parent_stop);
     /* The positive SOURCE240 terminal stage funds this callback-free suffix.
      * Genuine Original FINISH must match the maintenance-prepared generation. */
     if (terminal_closed && rc > 0 &&
@@ -16718,7 +19147,10 @@ col_controlled_recursive_abort_body(wl_col_session_t *sess,
     }
     if (!recursive->body_active) return 0;
     int protocol = col_controlled_step_host_action(sess, step,
-            recursive->relation, false, WL_COLUMNAR_EVAL_SERIAL_FRAMED_ABORT);
+            recursive->relation, false,
+            wl_columnar_session_recursive_parent_stopped(step) ?
+            WL_COLUMNAR_EVAL_SERIAL_FRAMED_NATIVE_CLEANUP :
+            WL_COLUMNAR_EVAL_SERIAL_FRAMED_ABORT);
     if (protocol == EAGAIN) return EAGAIN;
     if (step->reply.kind ==
         WL_COLUMNAR_EVAL_SERIAL_FRAMED_REPLY_TERMINAL_CLEANUP_PENDING) {
@@ -16752,6 +19184,7 @@ col_controlled_recursive_abort_body(wl_col_session_t *sess,
     if (step->reply.kind == WL_COLUMNAR_EVAL_SERIAL_FRAMED_REPLY_MORE
         || step->reply.kind ==
         WL_COLUMNAR_EVAL_SERIAL_FRAMED_REPLY_BOOTSTRAP_RECEIPT) {
+        if (wl_columnar_session_recursive_parent_stopped(step)) return EAGAIN;
         int status_rc = col_controlled_step_host_action(sess, step,
                 recursive->relation, false,
                 WL_COLUMNAR_EVAL_SERIAL_FRAMED_STATUS);
@@ -17923,7 +20356,7 @@ static int
 wl_columnar_session_head_scalar_region(wl_evaluation_control_t *control,
     uint64_t id, unsigned phase, uint32_t progress)
 {
-    int rc = wl_evaluation_control_charge_attempt(control, id, 224);
+    int rc = wl_session_source_classifier_charge(control, id, 224);
     if (rc) return rc;
 #ifdef WL_SESSION_TEST_HOOKS
     if (wl_columnar_session_test_head_scalar_checkpoint)
@@ -17932,7 +20365,7 @@ wl_columnar_session_head_scalar_region(wl_evaluation_control_t *control,
 #else
     (void)phase; (void)progress;
 #endif
-    return wl_evaluation_control_charge_attempt(control, id, 0);
+    return wl_session_source_classifier_charge(control, id, 0);
 }
 
 static int
@@ -18592,12 +21025,43 @@ wl_columnar_session_observed_child(wl_col_session_t *sess,
     wl_columnar_session_observed_head_t *head = &tx->heads[tx->head];
     if (!tx->child_active) {
         if (tx->generation == UINT64_MAX) return EOVERFLOW;
+        tx->k3_ack_returned = false;
+        tx->source_bootstrap_pending = false;
         if (!step->recursive_route &&
             ((!sess->base.source_c1_admission && !sess->join_batch_bytes) ||
             head->nonrecursive_join)) {
+            wl_session_source_classifier_t owner;
+            bool k3 = sess->base.source_k3_failure_candidate &&
+                !sess->join_batch_bytes
+                && !sess->base.source_c1_admission && head->recursive &&
+                head->preserved_body && head->preserved_body->declared_int64 &&
+                head->preserved_fusion
+                && wl_columnar_session_preserved_k_fusion(head->preserved_body,
+                    head->preserved_fusion);
+            if (k3) {
+                int entered = wl_session_source_classifier_begin(&sess->base,
+                        step->operation_id, &owner);
+                if (entered) return wl_columnar_session_k3_prebirth_result(sess,
+                               step, entered, false);
+                k3 = owner.scope != NULL;
+            }
             int classification = wl_columnar_session_head_scalar_classify(sess,
                     step, tx, head, tx->generation+1);
-            if (classification) return classification;
+            if (k3) {
+                bool ready = !classification && owner.completed ==
+                    WL_SESSION_SOURCE_CLASSIFIER_CALLS;
+                int ended = wl_session_source_classifier_end(&owner, ready);
+                if (!classification) classification = ended;
+                tx->source_bootstrap_pending = ready && !ended;
+            }
+            if (classification) return k3 ?
+                       wl_columnar_session_k3_prebirth_result(sess, step,
+                           classification, false) : classification;
+        }
+        if (tx->source_bootstrap_pending) {
+            int cut = wl_session_source_classifier_tick(&sess->base);
+            if (cut) return wl_columnar_session_k3_prebirth_result(sess, step,
+                           cut, false);
         }
         tx->generation++;
         tx->child_head = tx->head;
@@ -18642,9 +21106,17 @@ wl_columnar_session_observed_child(wl_col_session_t *sess,
         ? (tx->receipt_ack ? WL_COLUMNAR_EVAL_SERIAL_FRAMED_RECEIPT_ACK
             : WL_COLUMNAR_EVAL_SERIAL_FRAMED_RECEIPT_RETRY)
         : WL_COLUMNAR_EVAL_SERIAL_FRAMED_ADVANCE;
+    if (tx->source_bootstrap_pending) {
+        int cut = wl_session_source_classifier_checkpoint(&sess->base,
+                step->operation_id);
+        if (cut) return wl_columnar_session_k3_prebirth_result(sess, step, cut,
+                       true);
+    }
     wl_session_source_status_progress(&sess->base);
     int rc = col_controlled_step_host_action(sess, step, &head->plan, true,
             action);
+    if (step->transaction_discard && step->observed_origin.k3_failure ==
+        WL_COLUMNAR_SESSION_K3_FAILURE_SOURCE_STOPPED) return EAGAIN;
     wl_session_source_status_progress(&sess->base);
     if (wl_columnar_session_join_forward_pending(step)) {
         /* Preserve the actual old wrapper status; never re-arm its ACK. */
@@ -19187,7 +21659,8 @@ static bool
 wl_columnar_session_preserved_k_fusion(const wl_plan_body_t *body,
     const wl_plan_op_t *op)
 {
-    if (body->lineage != WL_PLAN_BODY_LINEAGE_K_FUSION_EQUIVALENT
+    if (!op || !body || op->op != WL_PLAN_OP_K_FUSION ||
+        body->lineage != WL_PLAN_BODY_LINEAGE_K_FUSION_EQUIVALENT
         || body->equivalent_k_fusion_opaque != op->opaque_data
         || body->equivalent_k < 2 || !op->opaque_data) return false;
     const wl_plan_op_k_fusion_t *fusion = op->opaque_data;
@@ -21962,8 +24435,10 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
             } else if (body &&
                 !wl_columnar_session_recursive_positive_op(recursive_op))
                 return ENOTSUP;
-            if (!body && recursive_op->op == WL_PLAN_OP_JOIN)
-                head->nonrecursive_join = true;
+            if (recursive_op->op == WL_PLAN_OP_JOIN) {
+                if (!body) head->nonrecursive_join = true;
+                else head->audited_body_join = true;
+            }
             if (body && body->declared_int64 &&
                 recursive_op->op == WL_PLAN_OP_FILTER) {
                 bool scalar = false;
@@ -23404,6 +25879,11 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
         /* Ordering comes from actual terminal controlled CONSOLIDATE outputs
          * (or empty bottom), never caller-supplied sorted-prefix hints. */
         if (tx->new_row == b->nrows) {
+#ifdef WL_SESSION_TEST_HOOKS
+            if (wl_columnar_session_test_frontier_round)
+                wl_columnar_session_test_frontier_round(sess, tx->round,
+                    a, b, head->next_frontier);
+#endif
             if (tx->exporting_snapshot) {
                 head->frontier = head->next_frontier;
                 head->next_frontier = NULL;
@@ -26257,6 +28737,11 @@ static int
 wl_columnar_session_financier_settle(wl_col_session_t *sess,
     wl_columnar_session_financier_t *f)
 {
+    wl_columnar_controlled_step_t *step = sess->controlled_step;
+    if (step && f == &step->observed_origin.terminal_funding
+        && wl_columnar_session_k3_live_failure(sess, step))
+        return wl_session_source_k3_failure_metadata(&sess->base,
+                   WL_SESSION_K3_FAILURE_SETTLE);
     if (!f->outer_source.ready && f->metadata.ready) {
         int observed = wl_session_source_ready_backend_progress(&sess->base,
                 WL_EVALUATION_CONTROL_SOURCE_READY_FINANCIER_ENTRY);
@@ -27255,7 +29740,8 @@ wl_columnar_session_main_dispatch(wl_col_session_t *sess,
     wl_columnar_session_main_action_t *j = &step->main_action;
     if (j->phase == WL_COLUMNAR_SESSION_MAIN_AVAILABLE) return 0;
     *selected = true;
-    int observed = wl_session_source_ready_progress(&sess->base);
+    int observed = wl_columnar_session_k3_live_failure(sess,
+            step) ? 0 : wl_session_source_ready_progress(&sess->base);
     if (observed) return observed;
     wl_columnar_session_observed_origin_t *o = &step->observed_origin;
     wl_columnar_session_financier_t *f = &o->terminal_funding;
@@ -29435,6 +31921,7 @@ wl_columnar_session_terminal_ack_fields(wl_columnar_controlled_step_t *step)
 {
     wl_columnar_session_observed_origin_t *o = &step->observed_origin;
     wl_columnar_session_observed_observer_t *j = &step->observed_observer;
+    o->k3_failure = WL_COLUMNAR_SESSION_K3_FAILURE_NONE;
     o->identity = NULL; o->terminal_phase = 0;
     o->terminal_session = NULL; o->terminal_thread_valid = false;
     o->thread_valid = false; o->disposal_registered = false;
@@ -29595,6 +32082,38 @@ wl_columnar_session_terminal_action(wl_col_session_t *sess,
         if (!wl_columnar_session_seed_quiet(step)) return EBUSY;
         if (o->terminal_maintenance.control || o->terminal_maintenance.phase)
             return EBUSY;
+        if (sess->k3_emergency_grants[1] &&
+            wl_columnar_session_k3_native_ready(step)){
+            for (unsigned i = 0; i < 2; ++i) {
+                wl_evaluation_control_t *grant = tx->k3_native.grant[i];
+                if (!grant) continue;
+                if (tx->k3_native.borrowed[i] ||
+                    wl_evaluation_control_active_attempt_id(
+                        grant)) return EBUSY;
+                if (grant != sess->k3_emergency_grants[i] ||
+                    wl_evaluation_control_transfer(grant, step,
+                    (const void *)&sess->k3_emergency_grants[i])) return EBUSY;
+                tx->k3_native.grant[i] = NULL;
+                return 0;
+            }
+        }
+        /* Retire a saved finance pair in its own terminal packet. The next
+         * paid activation performs the physical transaction free. */
+        wl_session_source_body_parked_t *parked_source =
+            wl_session_source_body_parked(&sess->base);
+        if (parked_source && parked_source->subject == tx) {
+            if (parked_source->control) {
+                rc =
+                    wl_evaluation_control_detach_attempt(parked_source->control,
+                        (const void *)&parked_source->control,
+                        parked_source->id);
+                if (rc) return rc;
+                wl_evaluation_control_release(parked_source->control);
+                *parked_source = (wl_session_source_body_parked_t){0};
+                return 0;
+            }
+            *parked_source = (wl_session_source_body_parked_t){0};
+        }
 #ifdef WL_SESSION_TEST_HOOKS
         if (step->observed_observer.identity
             && wl_columnar_session_test_observer_parent_free)
@@ -29651,13 +32170,322 @@ wl_columnar_session_seed_quiet(const wl_columnar_controlled_step_t *step)
            && wl_columnar_session_seed_resources_quiet(step);
 }
 
+/* The initial failing host authenticated the child's plan and Original.
+ * After TX_FREE only this origin and its actual terminal financier remain. */
+static bool
+wl_columnar_session_k3_failure_current(wl_col_session_t *sess,
+    wl_columnar_controlled_step_t *step)
+{
+    if (!step || sess->controlled_step != step) return false;
+    wl_columnar_session_observed_origin_t *o = &step->observed_origin;
+    return o->k3_failure && !step->snapshot_owned && !step->published
+           && !step->failed_retry_paid && !step->failed_retry_ready &&
+           !o->disposal_registered
+           && !step->transaction && !o->transaction &&
+           !step->constructor_error.phase
+           && o->disposal_kind == WL_COLUMNAR_SESSION_PRODUCER_NONE
+           && o->terminal_route == WL_COLUMNAR_SESSION_TERMINAL_NORMAL
+           && o->terminal_result == step->primary_result
+           && !o->terminal_semantic_done &&
+           (o->terminal_result == EOVERFLOW || o->terminal_result == ENOMEM
+           || o->terminal_result == WL_EVALUATION_CONTROL_CANCELLED
+           || o->terminal_result == WL_EVALUATION_CONTROL_WORK_LIMIT)
+           && o->terminal_session == sess && o->identity == o
+           && o->control == sess->base.evaluation_control
+           && o->control_identity == wl_evaluation_control_identity(o->control)
+           && o->terminal_operation_identity == step->operation_identity
+           && o->operation_identity == step->operation_identity
+           && step->operation_active && o->attempt_id == step->operation_id
+           && o->terminal_operation_id == step->operation_id
+           && wl_columnar_session_terminal_thread(o);
+}
+
+typedef char wl_columnar_session_ordinary_receipt_coverage[
+        WL_COLUMNAR_EVAL_STACK_CLEANUP_MAX_FRAMES ==
+        (WL_SESSION_JOIN_FAILURE_LAST_RECEIPT -
+        WL_SESSION_JOIN_FAILURE_RECEIPT + 1) * 4 ? 1 : -1];
+typedef char wl_columnar_session_returned_receipt_coverage[
+        WL_COLUMNAR_EVAL_STACK_CLEANUP_MAX_FRAMES ==
+        (WL_SESSION_JOIN_FAILURE_LAST_RETURNED_RECEIPT -
+        WL_SESSION_JOIN_FAILURE_RETURNED_RECEIPT + 1) * 4 ? 1 : -1];
+
+/* The observation only reads one authenticated frame or four receipt slots.
+ * Its stable Core subject also works when the process identity space is full. */
+static int
+wl_columnar_session_ordinary_failure_proof(wl_col_session_t *sess,
+    wl_columnar_controlled_step_t *step, unsigned check,
+    const wl_columnar_session_return_source_t *source)
+{
+    if (!step || !sess->base.source_ordinary_join_candidate ||
+        !step->operation_id)
+        return EBUSY;
+    wl_columnar_session_observed_transaction_t *tx = step->transaction;
+    const wl_plan_relation_t *plan = step->finance_relation;
+    const wl_columnar_eval_private_bindings_t *bindings = NULL;
+    int sampled = wl_columnar_session_return_sample(source);
+    if (sampled) return sampled;
+    if (check == WL_SESSION_JOIN_FAILURE_DIRECT_INDEX) {
+        if (step != sess->controlled_step || step->general_observed ||
+            step->recursive_route ||
+            step->snapshot_owned || tx || !step->operation_active ||
+            step->relation_active ||
+            !plan || !sess->plan || sess->join_batch_bytes ||
+            sess->base.source_c1_admission ||
+            step->stratum_index >= sess->plan->stratum_count) return EBUSY;
+        sampled = wl_columnar_session_return_sample(source);
+        if (sampled) return sampled;
+        const wl_plan_stratum_t *stratum =
+            &sess->plan->strata[step->stratum_index];
+        if (step->relation_index >= stratum->relation_count ||
+            &stratum->relations[step->relation_index] != plan ||
+            plan->ops != step->finance_ops ||
+            plan->op_count != step->finance_extent ||
+            step->finance_cursor > plan->op_count ||
+            (step->finance_join_slot &&
+            (step->finance_join_slot != step->finance_cursor ||
+            plan->ops[step->finance_join_slot - 1].op !=
+            WL_PLAN_OP_JOIN))) return EBUSY;
+        sampled = wl_columnar_session_return_sample(source);
+        if (sampled) return sampled;
+        return !sess->cleanup_active && !sess->cleanup_pending &&
+               !step->previous_valid &&
+               !step->previous_funding && !step->terminal_receipt_ack &&
+               !step->join_cleanup.kind &&
+               !step->unary_cleanup.registered ? 0 : EBUSY;
+    }
+    if (step->general_observed) {
+        if (!wl_columnar_session_k3_native_ready(step) || tx->committed ||
+            !tx->child_active || tx->child_head != tx->head || !tx->heads ||
+            tx->head >= tx->head_count) return EBUSY;
+        sampled = wl_columnar_session_return_sample(source);
+        if (sampled) return sampled;
+        if (!wl_columnar_session_observed_origin_current(sess, step) ||
+            step->observed_origin.attempt_id !=
+            step->operation_id) return EBUSY;
+        plan = &tx->heads[tx->head].plan;
+        bindings = &tx->bindings;
+    } else if (step->recursive_route) {
+        const col_controlled_recursive_step_t *r = step->recursive;
+        if (!r) return EBUSY;
+        plan = r->relation;
+        if (r->body_active) bindings = &r->body_bindings;
+    } else if (!step->relation_active || !plan ||
+        step->stratum_index >= sess->plan->stratum_count ||
+        step->relation_index >=
+        sess->plan->strata[step->stratum_index].relation_count ||
+        &sess->plan->strata[step->stratum_index].relations[step->relation_index]
+        != plan)
+        return EBUSY;
+    sampled = wl_columnar_session_return_sample(source);
+    if (sampled) return sampled;
+    if (!wl_columnar_session_ordinary_join_finance_selected(sess, step, plan,
+        step->general_observed)) return EBUSY;
+    sampled = wl_columnar_session_return_sample(source);
+    if (sampled) return sampled;
+    if (check == WL_SESSION_JOIN_FAILURE_RETURNED_ACK) {
+        /* The Native has consumed the physical slot. The caller still owns
+         * the exact input key and the returned TERMINAL tuple until dispatch. */
+        const wl_columnar_eval_cleanup_receipt_key_t *key =
+            &step->reply.cleanup_receipt_key;
+        bool pending = step->general_observed ? tx->receipt_pending &&
+            tx->receipt_ack :
+            step->recursive_route ? step->recursive->receipt_pending :
+            step->terminal_receipt_ack;
+        const wl_columnar_eval_cleanup_receipt_key_t *saved =
+            step->general_observed ?
+            &tx->receipt_key : step->recursive_route ?
+            &step->recursive->receipt_key :
+            &step->terminal_receipt_key;
+        if (!pending ||
+            step->reply.kind != WL_COLUMNAR_EVAL_SERIAL_FRAMED_REPLY_TERMINAL ||
+            sess->cleanup_active || sess->cleanup_pending ||
+            step->previous_valid ||
+            step->previous_funding || !key->receipt_id || !key->plan_epoch ||
+            key->session_generation !=
+            sess->cleanup_receipt_session_generation ||
+            key->operation_attempt_id != step->operation_id ||
+            key->operation_id != step->operation_identity ||
+            !wl_columnar_session_join_cleanup_key_equal(key,
+            saved)) return EBUSY;
+        sampled = wl_columnar_session_return_sample(source);
+        if (sampled) return sampled;
+        if (step->general_observed && !step->snapshot_owned &&
+            !wl_columnar_session_observed_ack_valid(sess, tx)) return EBUSY;
+        return 0;
+    }
+    if (check == WL_SESSION_JOIN_FAILURE_FRAME ||
+        check == WL_SESSION_JOIN_FAILURE_PARENT_FRAME ||
+        check == WL_SESSION_JOIN_FAILURE_RETURNED_FRAME){
+        wl_columnar_eval_cleanup_receipt_key_t key;
+        bool parent = check != WL_SESSION_JOIN_FAILURE_FRAME;
+        int rc = wl_columnar_eval_stack_join_financial_owner(sess, plan,
+                bindings,
+                step->operation_id, step->operation_identity,
+                parent ? &key : NULL,
+                source->slot, source->id, source->body);
+        if (rc) return rc;
+        sampled = wl_columnar_session_return_sample(source);
+        if (sampled) return sampled;
+        if (!parent) return 0;
+        /* The paid frame proof is still open. Copy only the actual key;
+         * a later Native cleanup authenticates the whole physical owner. */
+        if (!key.receipt_id || !key.plan_epoch ||
+            key.session_generation !=
+            sess->cleanup_receipt_session_generation ||
+            key.operation_attempt_id != step->operation_id ||
+            key.operation_id != step->operation_identity) return EINVAL;
+        wl_columnar_eval_cleanup_receipt_key_t *saved = step->general_observed ?
+            &tx->receipt_key : step->recursive_route ?
+            &step->recursive->receipt_key :
+            &step->terminal_receipt_key;
+        if (saved->receipt_id &&
+            !wl_columnar_session_join_cleanup_key_equal(saved,
+            &key)) return EINVAL;
+        *saved = key;
+        return 0;
+    }
+    const col_controlled_recursive_step_t *r =
+        step->recursive_route ? step->recursive : NULL;
+    bool receipt = r ? r->receipt_pending :
+        step->general_observed ? tx->receipt_pending :
+        step->terminal_receipt_ack;
+    if (check == WL_SESSION_JOIN_FAILURE_NEW)
+        return !sess->cleanup_active && !sess->cleanup_pending && !receipt &&
+               !step->previous_valid && !step->previous_funding &&
+               !step->join_cleanup.kind &&
+               !step->unary_cleanup.registered ? 0 : EBUSY;
+    bool returned = check >= WL_SESSION_JOIN_FAILURE_RETURNED_RECEIPT &&
+        check <= WL_SESSION_JOIN_FAILURE_LAST_RETURNED_RECEIPT;
+    if (sess->cleanup_active || (!returned && (!receipt ||
+        (step->general_observed && tx->receipt_acknowledged)))) return EBUSY;
+    const wl_columnar_eval_cleanup_receipt_key_t *key =
+        returned ? &step->reply.cleanup_receipt_key :
+        r ? &r->receipt_key : step->general_observed ? &tx->receipt_key :
+        &step->terminal_receipt_key;
+    if (!key->receipt_id || !key->plan_epoch ||
+        key->session_generation != sess->cleanup_receipt_session_generation ||
+        key->operation_attempt_id != step->operation_id ||
+        key->operation_id != step->operation_identity) return EBUSY;
+    unsigned group = check - (returned ?
+        WL_SESSION_JOIN_FAILURE_RETURNED_RECEIPT :
+        WL_SESSION_JOIN_FAILURE_RECEIPT);
+    for (unsigned offset = 0; offset < 4; ++offset) {
+        sampled = wl_columnar_session_return_sample(source);
+        if (sampled) return sampled;
+        if (group >=
+            WL_COLUMNAR_EVAL_STACK_CLEANUP_MAX_FRAMES / 4) return EINVAL;
+        const wl_columnar_eval_cleanup_receipt_t *slot =
+            &sess->cleanup_receipts[group * 4 + offset];
+        if ((slot->state == WL_COLUMNAR_EVAL_CLEANUP_RECEIPT_FREED ||
+            slot->state == WL_COLUMNAR_EVAL_CLEANUP_RECEIPT_TRANSFERRED) &&
+            wl_columnar_session_join_cleanup_key_equal(&slot->key,
+            key)) return 0;
+    }
+    return ENOENT;
+}
+
+static int
+wl_columnar_session_k3_failure_metadata(wl_session_t *session, unsigned action)
+{
+    wl_col_session_t *sess = COL_SESSION(session);
+    wl_columnar_controlled_step_t *step = sess->controlled_step;
+
+    if (action == WL_SESSION_K3_FAILURE_CAPTURE_ENDED)
+        return wl_columnar_session_k3_capture_ended_paid(sess,
+                   step) ? 0 : EINVAL;
+    if (action == WL_SESSION_K3_FAILURE_FRAME_OBSERVE)
+        return wl_columnar_session_k3_frame_failure(sess) ? 0 : EINVAL;
+    if (!wl_columnar_session_k3_failure_current(sess, step)
+        && !(action == WL_SESSION_K3_FAILURE_SETTLE &&
+        wl_columnar_session_k3_live_failure(sess, step))) return EINVAL;
+    wl_columnar_session_observed_origin_t *o = &step->observed_origin;
+    wl_columnar_session_financier_t *f = &o->terminal_funding;
+    if (action == WL_SESSION_K3_FAILURE_SETTLE) {
+        if (!o->terminal_busy || f->owner != step || f->metadata.scheduled ||
+            f->metadata.ready || f->outer_source.ready ||
+            f->snapshot_financial_stop ||
+            f->recipe.session != session) return EBUSY;
+        if (f->control && (f->control == o->control || !f->id ||
+            f->allocation_identity !=
+            wl_evaluation_control_identity(f->control)))
+            return EINVAL;
+        int rc;
+        switch (f->phase) {
+        case WL_COLUMNAR_SESSION_FINANCE_CLOSE_FINISH:
+            rc = wl_columnar_session_financier_action_finish(f);
+            break;
+        case WL_COLUMNAR_SESSION_FINANCE_CLOSE_REPORT:
+            rc = wl_columnar_session_financier_action_report(f);
+            break;
+        case WL_COLUMNAR_SESSION_FINANCE_CLOSE_DETACH:
+            rc = wl_columnar_session_financier_action_detach(f);
+            break;
+        case WL_COLUMNAR_SESSION_FINANCE_CLOSE_RELEASE:
+            rc = wl_columnar_session_financier_action_release(f);
+            break;
+        case WL_COLUMNAR_SESSION_FINANCE_CLOSE_CONSUME:
+            rc = wl_columnar_session_financier_action_consume(f);
+            break;
+        default:
+            return EINVAL;
+        }
+        if (rc) return rc;
+        return f->phase ==
+               WL_COLUMNAR_SESSION_FINANCE_CLOSE_OBSERVED ? 0 : EAGAIN;
+    }
+    if (!wl_columnar_session_terminal_ack_envelope(step) ||
+        !wl_columnar_session_observed_origin_forget_ready(step)) return EBUSY;
+    if (action == WL_SESSION_K3_FAILURE_FINISH &&
+        o->k3_failure != WL_COLUMNAR_SESSION_K3_FAILURE_ORIGINAL_CLASSIFIED) {
+#ifdef WL_SESSION_TEST_HOOKS
+        if (wl_columnar_session_test_constructor_error_phase)
+            wl_columnar_session_test_constructor_error_phase(sess,
+                WL_COLUMNAR_SESSION_CONSTRUCTOR_FINISH, false, 0, false);
+#endif
+        if (o->k3_failure == WL_COLUMNAR_SESSION_K3_FAILURE_BIRTH_REJECTED) {
+            int finished =
+                wl_evaluation_control_construction_error_finish_commit(
+                o->control, sess->base.operation_admission, o->attempt_id,
+                o->terminal_result);
+            if (finished <= 0) return finished ? -finished : EINVAL;
+        } else {
+            wl_evaluation_control_attempt_finish_result_t finished =
+                wl_evaluation_control_finish_attempt(o->control,
+                    sess->base.operation_admission,
+                    o->attempt_id, o->terminal_result, 0);
+            if (finished.protocol ||
+                finished.kind == WL_EVALUATION_CONTROL_ATTEMPT_FINISH_REJECTED)
+                return finished.protocol ? finished.protocol : EINVAL;
+        }
+        o->k3_failure = WL_COLUMNAR_SESSION_K3_FAILURE_ORIGINAL_CLASSIFIED;
+        return 0;
+    }
+    if (action != WL_SESSION_K3_FAILURE_ACK ||
+        o->k3_failure != WL_COLUMNAR_SESSION_K3_FAILURE_ORIGINAL_CLASSIFIED)
+        return EINVAL;
+    int result = o->terminal_result;
+    wl_columnar_session_step_reset_metadata(step);
+    step->operation_active = false; step->operation_id = 0;
+    step->relation_active = false; step->primary_result = 0;
+    step->transaction_discard = false;
+    step->transaction_initialized = false;
+    step->transaction_initialized_bytes = 0;
+    step->refused = true;
+    wl_columnar_session_terminal_ack_fields(step);
+    return result;
+}
+
 static int
 wl_columnar_session_terminal_finance_continue(wl_col_session_t *sess,
     wl_columnar_controlled_step_t *step)
 {
     wl_columnar_session_observed_origin_t *o = &step->observed_origin;
     if (o->terminal_busy) return EBUSY;
-    int observed = wl_session_source_ready_progress(&sess->base);
+    bool mandatory = wl_columnar_session_k3_failure_current(sess, step) ||
+        (step->k3_ended_native && wl_columnar_session_k3_live_failure(sess,
+        step));
+    int observed =
+        mandatory ? 0 : wl_session_source_ready_progress(&sess->base);
     if (observed) return observed;
     int rc;
     o->terminal_busy = true;
@@ -29665,7 +32493,9 @@ wl_columnar_session_terminal_finance_continue(wl_col_session_t *sess,
     if (f->phase && f->phase != WL_COLUMNAR_SESSION_FINANCE_REBEGIN) {
         if (o->terminal_phase == WL_COLUMNAR_SESSION_TERMINAL_HANDOFF)
             f->retained = false;
-        rc = wl_columnar_session_financier_settle(sess, f);
+        rc = mandatory ? wl_session_source_k3_failure_metadata(&sess->base,
+                WL_SESSION_K3_FAILURE_SETTLE) :
+            wl_columnar_session_financier_settle(sess, f);
         if (f->metadata.scheduled) return EAGAIN;
         if (rc && rc != EAGAIN) {
             o->terminal_busy = false; return rc;
@@ -29705,7 +32535,7 @@ wl_columnar_session_terminal_finance_continue(wl_col_session_t *sess,
                 }
             }
         }
-        if (rc == EAGAIN)
+        if (rc == EAGAIN && !mandatory)
             (void)wl_columnar_session_metadata_defer(sess, step, &f->recipe,
                 &o->terminal_thread, &o->terminal_busy,
                 o->terminal_route ==
@@ -29803,7 +32633,8 @@ wl_columnar_session_terminal_drive_proved(wl_col_session_t *sess,
     o->terminal_protocol = rc;
     if (f->control) (void)wl_evaluation_control_charge_attempt(f->control,
             f->id, 0);
-    if (f->phase && f->phase != WL_COLUMNAR_SESSION_FINANCE_REBEGIN)
+    if (!wl_columnar_session_k3_failure_current(sess, step) && f->phase &&
+        f->phase != WL_COLUMNAR_SESSION_FINANCE_REBEGIN)
         (void)wl_columnar_session_metadata_defer(sess, step, &f->recipe,
             &o->terminal_thread, &o->terminal_busy,
             o->terminal_route == WL_COLUMNAR_SESSION_TERMINAL_BEGIN_FAILURE ?
@@ -29999,6 +32830,17 @@ wl_columnar_session_terminal_dispatch(wl_col_session_t *sess,
         if (out.protocol == EAGAIN &&
             o->terminal_route == WL_COLUMNAR_SESSION_TERMINAL_BEGIN_FAILURE)
             out.protocol = WL_EVALUATION_CONTROL_WORK_LIMIT;
+        return out;
+    }
+    if (wl_columnar_session_k3_failure_current(sess, step)) {
+        if (o->k3_failure !=
+            WL_COLUMNAR_SESSION_K3_FAILURE_ORIGINAL_CLASSIFIED) {
+            out.protocol = wl_session_source_k3_failure_metadata(&sess->base,
+                    WL_SESSION_K3_FAILURE_FINISH);
+            if (out.protocol) return out;
+        }
+        out.protocol = wl_session_source_k3_failure_metadata(&sess->base,
+                WL_SESSION_K3_FAILURE_ACK);
         return out;
     }
     if (o->terminal_semantic_done) {
@@ -31115,6 +33957,7 @@ wl_columnar_session_observed_drive(wl_col_session_t *sess,
         }
         origin->terminal_action = 0;
         origin->bootstrap_finance_pending = false;
+        origin->k3_failure = WL_COLUMNAR_SESSION_K3_FAILURE_NONE;
         origin->disposal_registered = false;
         origin->disposal_kind = WL_COLUMNAR_SESSION_PRODUCER_NONE;
 #ifdef WL_SESSION_TEST_HOOKS
@@ -31248,7 +34091,8 @@ wl_columnar_session_observed_drive(wl_col_session_t *sess,
             /* Synchronous JOIN/image builders may own a partial index.
              * Retire the entire private image before retrying a stopped
              * differential attempt; only the published image may survive. */
-            if (!tx->committed && (step->snapshot_owned
+            if (!tx->committed &&
+                (step->snapshot_owned || step->ordinary_parent_stop
                 || rc != WL_EVALUATION_CONTROL_WORK_LIMIT
                 || tx->differential.started || tx->append_active ||
                 tx->frontier_started)) {
@@ -31669,19 +34513,28 @@ wl_columnar_session_native_error_debt_registered(const wl_col_session_t *sess)
 }
 
 static bool
-wl_columnar_session_native_error_registered(const wl_col_session_t *sess,
-    const wl_columnar_controlled_step_t *step)
+wl_columnar_session_native_error_registered_body(const wl_col_session_t *sess,
+    const wl_columnar_controlled_step_t *step,
+    const wl_session_source_finance_t *body, int *refusal)
 {
     if (!step || sess->controlled_step != step
         || step->native_error_phase < WL_COLUMNAR_SESSION_NATIVE_ERROR_CHILD
         || step->native_error_phase > WL_COLUMNAR_SESSION_NATIVE_ERROR_FINAL
         || !step->native_error_thread_valid || !step->native_error_result
-        || !step->general_observed || !step->operation_active
-        || step->operation_id != step->native_error_operation_id
+        || !step->general_observed || !step->operation_active) return false;
+    if (body) {
+        *refusal = wl_columnar_session_body_observe(body);
+        if (*refusal) return false;
+    }
+    if (step->operation_id != step->native_error_operation_id
         || step->operation_identity != step->native_error_operation_identity
         || sess->base.evaluation_control != step->native_error_control
         || wl_evaluation_control_identity(step->native_error_control)
         != step->native_error_control_identity) return false;
+    if (body) {
+        *refusal = wl_columnar_session_body_observe(body);
+        if (*refusal) return false;
+    }
     const wl_columnar_session_observed_transaction_t *tx = step->transaction;
     if (step->native_error_phase == WL_COLUMNAR_SESSION_NATIVE_ERROR_FINAL)
         return !tx && !step->native_error_transaction && !sess->cleanup_active
@@ -31693,6 +34546,10 @@ wl_columnar_session_native_error_registered(const wl_col_session_t *sess,
         || tx->generation != step->native_error_generation
         || tx->head != step->native_error_head
         || tx->count != step->native_error_count) return false;
+    if (body) {
+        *refusal = wl_columnar_session_body_observe(body);
+        if (*refusal) return false;
+    }
     if (step->native_error_phase == WL_COLUMNAR_SESSION_NATIVE_ERROR_DISPOSE)
         return !tx->child_active && !tx->receipt_pending && !tx->receipt_ack
                && !sess->cleanup_active && !sess->cleanup_pending
@@ -31701,10 +34558,14 @@ wl_columnar_session_native_error_registered(const wl_col_session_t *sess,
         return tx->closed_generation == tx->generation && !sess->cleanup_active
                && !sess->cleanup_pending && !tx->receipt_pending &&
                !tx->receipt_ack;
-    return tx->child_active && tx->heads && tx->head < tx->head_count
-           && &tx->heads[tx->head].plan == step->native_error_plan
-           && tx->entries == step->native_error_entries
-           && tx->bindings.identity == (uintptr_t)&tx->bindings
+    if (!tx->heads || tx->head >= tx->head_count ||
+        &tx->heads[tx->head].plan != step->native_error_plan ||
+        tx->entries != step->native_error_entries) return false;
+    if (body) {
+        *refusal = wl_columnar_session_body_observe(body);
+        if (*refusal) return false;
+    }
+    return tx->bindings.identity == (uintptr_t)&tx->bindings
            && tx->bindings.dynamic_entries == tx->entries
            && tx->bindings.generation == tx->generation
            && tx->bindings.count == tx->count
@@ -31714,10 +34575,22 @@ wl_columnar_session_native_error_registered(const wl_col_session_t *sess,
            && tx->bindings.attempt_id == step->native_error_operation_id;
 }
 
+static bool
+wl_columnar_session_native_error_registered(const wl_col_session_t *sess,
+    const wl_columnar_controlled_step_t *step)
+{
+    return wl_columnar_session_native_error_registered_body(sess, step, NULL,
+               NULL);
+}
+
 static int
 wl_columnar_session_native_error_origin(const wl_col_session_t *sess,
     const wl_columnar_controlled_step_t *step, bool observe)
 {
+    /* A genuine outer Source denial already removed the unstarted K3
+     * generation. Its saved-Original FINISH handles end or turnover. */
+    if (step && step->observed_origin.k3_failure &&
+        wl_columnar_session_k3_live_failure(sess, step)) return 0;
     if (!wl_columnar_session_observed_parent_current(sess, step, observe)
         || wl_evaluation_control_active_attempt_id(
             sess->base.evaluation_control)
@@ -31770,26 +34643,44 @@ wl_columnar_session_observed_owner_prove(wl_col_session_t *sess,
             registered ? 128 : 0);
     if (rc) return (wl_columnar_session_observed_cleanup_result_t){rc, 0,
                                                                    false};
-    if (!wl_columnar_session_observed_parent_current(sess, step, false)
-        || !wl_columnar_session_observed_thread(step->transaction)
+    const wl_session_source_finance_t *body = source &&
+        source->observed_host ? source : NULL;
+    if (!wl_columnar_session_observed_parent_proof(sess, step, false, body,
+        &rc)) goto invalid_proof;
+    if (body) {
+        rc = wl_columnar_session_body_observe(body);
+        if (rc) goto invalid_proof;
+    }
+    if (!wl_columnar_session_observed_thread(step->transaction)
         || step->join_cleanup.kind || step->unary_cleanup.registered
-        || funding == sess->base.evaluation_control
-        || (registered && (!wl_columnar_session_native_error_registered(sess,
-        step)
-        || !wl_columnar_session_native_error_thread(step))))
-        return (wl_columnar_session_observed_cleanup_result_t){EINVAL, 0,
-                                                               false};
+        || funding == sess->base.evaluation_control) goto invalid_proof;
+    if (body) {
+        rc = wl_columnar_session_body_observe(body);
+        if (rc) goto invalid_proof;
+    }
+    if (registered) {
+        if (!wl_columnar_session_native_error_registered_body(sess, step, body,
+            &rc)) goto invalid_proof;
+        if (body) {
+            rc = wl_columnar_session_body_observe(body);
+            if (rc) goto invalid_proof;
+        }
+        if (!wl_columnar_session_native_error_thread(step)) goto invalid_proof;
+    }
     wl_columnar_session_observed_transaction_t *tx = step->transaction;
     rc = wl_columnar_session_observed_check(funding, id, source, 0);
     if (rc) return (wl_columnar_session_observed_cleanup_result_t){rc, 0,
                                                                    false};
-    int actual = step->primary_result;
+    int actual =
+        step->k3_ended_native ? tx->k3_native.cause : step->primary_result;
     if (expected != sess->cleanup_active)
         return (wl_columnar_session_observed_cleanup_result_t){EBUSY, 0, false};
     if (sess->cleanup_active) {
         wl_columnar_eval_serial_framed_view_t view;
-        rc = wl_columnar_eval_stack_framed_inspect(sess->cleanup_active, sess,
-                &view);
+        rc =
+            wl_columnar_eval_stack_framed_inspect_observed(sess->cleanup_active,
+                sess,
+                &view, body);
         if (rc) return (wl_columnar_session_observed_cleanup_result_t){rc, 0,
                                                                        false};
         if (!tx->child_active || view.session != sess
@@ -31799,19 +34690,23 @@ wl_columnar_session_observed_owner_prove(wl_col_session_t *sess,
             || view.operation_identity != step->operation_identity
             || !view.capture_only || view.private_bindings != &tx->bindings
             || view.capture_out !=
-            (const void *)&tx->heads[tx->child_head].candidate
-            || !wl_columnar_session_observed_key_current(sess, step,
+            (const void *)&tx->heads[tx->child_head].candidate) goto
+            invalid_proof;
+        if (body) {
+            rc = wl_columnar_session_body_observe(body);
+            if (rc) goto invalid_proof;
+        }
+        if (!wl_columnar_session_observed_key_current(sess, step,
             &view.cleanup_receipt_key)
             || !wl_columnar_session_unary_cleanup_key_equal(
-                &view.cleanup_receipt_key, &tx->receipt_key))
-            return (wl_columnar_session_observed_cleanup_result_t){EINVAL, 0,
-                                                                   false};
+                &view.cleanup_receipt_key,
+                &tx->receipt_key)) goto invalid_proof;
         if (!actual) actual = view.status.execution_result;
         rc = wl_columnar_session_observed_check(funding, id, source, 0);
         if (rc) return (wl_columnar_session_observed_cleanup_result_t){rc, 0,
                                                                        false};
         rc = wl_columnar_session_observed_receipt_index(sess, tx, funding, id,
-                source);
+                source, body);
         if (rc) return (wl_columnar_session_observed_cleanup_result_t){rc, 0,
                                                                        false};
         wl_columnar_eval_cleanup_receipt_state_t state =
@@ -31836,7 +34731,7 @@ wl_columnar_session_observed_owner_prove(wl_col_session_t *sess,
             return (wl_columnar_session_observed_cleanup_result_t){EINVAL, 0,
                                                                    false};
         rc = wl_columnar_session_observed_receipt_index(sess, tx, funding, id,
-                source);
+                source, body);
         if (rc) return (wl_columnar_session_observed_cleanup_result_t){rc, 0,
                                                                        false};
         wl_columnar_eval_cleanup_receipt_state_t state =
@@ -31867,6 +34762,10 @@ wl_columnar_session_observed_owner_prove(wl_col_session_t *sess,
                                                            rc ? 0 : actual ?
                                                            actual : EINVAL,
                                                            !actual};
+
+invalid_proof:
+    return (wl_columnar_session_observed_cleanup_result_t){rc ? rc : EINVAL,
+                                                           0, false};
 }
 
 wl_columnar_session_observed_cleanup_result_t
@@ -31894,9 +34793,13 @@ wl_columnar_session_observed_cleanup_prove(
         wl_columnar_session_observed_cleanup_frame_prove(ctx->session,
             ctx->frame,
             funding, id, source);
+    if (!result.protocol && source && source->observed_host)
+        result.protocol = wl_columnar_session_body_observe(source);
     if (!result.protocol) result.protocol =
             wl_columnar_eval_stack_framed_authenticate(
             ctx->frame, ctx->session, ctx);
+    if (!result.protocol && source && source->observed_host)
+        result.protocol = wl_columnar_session_body_observe(source);
     return result;
 }
 
@@ -31958,6 +34861,7 @@ wl_columnar_session_native_error_dispatch(wl_col_session_t *sess,
         return (wl_columnar_session_native_error_dispatch_result_t){true,
                                                                     EBUSY};
 
+    (void)wl_columnar_session_k3_capture_ended(sess, step);
     if (wl_columnar_session_terminal_pending(step)
         && (wl_columnar_session_terminal_physical_pending(step)
         || step->observed_origin.terminal_semantic_done))
@@ -32065,6 +34969,10 @@ wl_columnar_session_native_error_dispatch(wl_col_session_t *sess,
         step->native_error_thread_valid = true;
         step->native_error_result = cause;
         step->native_error_phase = WL_COLUMNAR_SESSION_NATIVE_ERROR_CHILD;
+        if (step->ordinary_metadata_retry &&
+            grant == sess->k3_emergency_grants[2])
+            (void)wl_columnar_session_ended_join_reserve(sess, step);
+        step->ordinary_metadata_retry = false;
         rc = EAGAIN;
         wl_columnar_session_metadata_end(sess, step, grant, grant_id,
             WL_COLUMNAR_SESSION_METADATA_NATIVE_ERROR,
@@ -32095,7 +35003,8 @@ wl_columnar_session_native_error_dispatch(wl_col_session_t *sess,
             wl_evaluation_control_t *child_grant = NULL;
             uint64_t child_id = 0;
             rc = col_controlled_step_grant_begin(sess, step, &child_grant,
-                    &child_id, WL_COLUMNAR_EVAL_SERIAL_FRAMED_RECEIPT_ACK);
+                    &child_id, WL_COLUMNAR_EVAL_SERIAL_FRAMED_RECEIPT_ACK,
+                    false);
             if (rc) break;
             if (!tx->receipt_key.session_generation
                 || !tx->receipt_key.receipt_id || !tx->receipt_key.plan_epoch
@@ -32155,6 +35064,26 @@ wl_columnar_session_native_error_dispatch(wl_col_session_t *sess,
             step->native_error_plan = NULL;
             step->native_error_entries = NULL;
             step->native_error_phase = WL_COLUMNAR_SESSION_NATIVE_ERROR_DISPOSE;
+            if (step->ordinary_parent_stop && !step->snapshot_owned &&
+                step->k3_ended_native) {
+                /* Native has consumed its exact frame and receipt. Return the
+                 * remaining unpublished transaction to its regular rollback. */
+                step->native_error_phase =
+                    WL_COLUMNAR_SESSION_NATIVE_ERROR_INERT;
+                step->native_error_result = 0;
+                step->native_error_provisional = false;
+                step->native_error_transaction = NULL;
+                step->native_error_control = NULL;
+                step->native_error_control_identity = 0;
+                step->native_error_operation_id = 0;
+                step->native_error_operation_identity = 0;
+                step->native_error_generation = 0;
+                step->native_error_head = step->native_error_count = 0;
+                step->native_error_thread_valid = false;
+                step->k3_ended_native = false;
+                step->primary_result = step->ordinary_parent_stop;
+                step->transaction_discard = true;
+            }
         }
         if (!rc || !tx->child_active) rc = EAGAIN;
         break;
@@ -32196,7 +35125,8 @@ wl_columnar_session_native_error_dispatch(wl_col_session_t *sess,
         step->native_error_generation = 0;
         step->native_error_head = step->native_error_count = 0;
         step->native_error_phase = WL_COLUMNAR_SESSION_NATIVE_ERROR_DONE;
-        rc = cause;
+        step->k3_ended_native = false;
+        rc = step->ordinary_parent_stop ? step->ordinary_parent_stop : cause;
         break;
     default: rc = EINVAL; break;
     }
@@ -32781,8 +35711,10 @@ done:
 /* Registered debt protects admission even when an inner proof is refused.
  * This read-only observation never grants native mutation permission. */
 int
-wl_columnar_session_native_cleanup_receipt_index(const wl_col_session_t *sess,
-    const wl_columnar_eval_cleanup_receipt_key_t *key, uint32_t *out)
+wl_columnar_session_native_cleanup_receipt_index_observed(
+    const wl_col_session_t *sess,
+    const wl_columnar_eval_cleanup_receipt_key_t *key, uint32_t *out,
+    const wl_session_source_finance_t *source)
 {
     if (!sess || !key || !out)return EINVAL;
     const wl_columnar_controlled_step_t *step = sess->controlled_step;
@@ -32797,16 +35729,28 @@ wl_columnar_session_native_cleanup_receipt_index(const wl_col_session_t *sess,
         registered = &step->unary_cleanup.key;
         index = step->unary_cleanup.receipt_index;
     }else return ENOENT;
+    int rc = wl_columnar_session_body_observe(source);
+    if (rc) return rc;
     if (!wl_columnar_session_join_cleanup_key_equal(key,
         registered)) return ENOENT;
     /* Location only, never native permission. A protected matching key cannot
     * fall back to legacy scanning on an invalid slot/full-key observation. */
+    rc = wl_columnar_session_body_observe(source);
+    if (rc) return rc;
     if (index >= WL_COLUMNAR_EVAL_STACK_CLEANUP_MAX_FRAMES ||
         sess->cleanup_receipts[index].state ==
         WL_COLUMNAR_EVAL_CLEANUP_RECEIPT_FREE ||
         !wl_columnar_session_join_cleanup_key_equal(key,
         &sess->cleanup_receipts[index].key)) return EINVAL;
     *out = index; return 0;
+}
+
+int
+wl_columnar_session_native_cleanup_receipt_index(const wl_col_session_t *sess,
+    const wl_columnar_eval_cleanup_receipt_key_t *key, uint32_t *out)
+{
+    return wl_columnar_session_native_cleanup_receipt_index_observed(sess, key,
+               out, NULL);
 }
 
 static bool
@@ -34031,6 +36975,8 @@ col_controlled_step_drive(wl_col_session_t *sess,
                 step);
         return proof ? proof : wl_columnar_session_observed_drive(sess, step);
     }
+    if (wl_columnar_session_recursive_parent_stopped(step))
+        return col_controlled_step_recursive_drive(sess, step, teardown);
     if (step->recursive &&
         (wl_columnar_session_recursive_scalar_pending(step, step->recursive)
         || (step->recursive->scalar_original_ended
@@ -34109,6 +37055,7 @@ col_controlled_step_drive(wl_col_session_t *sess,
             }
             return rc;
         }
+        step->ordinary_parent_stop = 0;
         step->operation_id = begin.attempt_id;
         if (!step->operation_id) return EINVAL;
         step->operation_active = true;
@@ -34217,6 +37164,11 @@ col_controlled_step_drive(wl_col_session_t *sess,
 #endif
     } else if (wl_evaluation_control_active_attempt_id(control)
         != step->operation_id) {
+        if (wl_columnar_session_k3_capture_ended(sess, step)) {
+            wl_columnar_session_native_error_dispatch_result_t cleanup =
+                wl_columnar_session_native_error_dispatch(sess, step);
+            if (cleanup.selected) return cleanup.protocol;
+        }
         /* Publication already transferred the complete image and delivery.
          * Only the Step's existing MAIN may retire the old storage;
          * neither END nor a successor grants permission for forward work. */
@@ -34236,7 +37188,10 @@ col_controlled_step_drive(wl_col_session_t *sess,
         if (step->general_observed && step->transaction_initialized && tx
             && step->transaction_discard && !tx->committed
             && !tx->child_active && !tx->receipt_pending && !tx->receipt_ack
-            && step->primary_result > 0 && !sess->cleanup_active
+            && (step->primary_result > 0 ||
+            (step->ordinary_parent_stop &&
+            step->primary_result == step->ordinary_parent_stop)) &&
+            !sess->cleanup_active
             && !sess->cleanup_pending && !step->join_cleanup.kind &&
             !step->unary_cleanup.registered)
             return wl_columnar_session_observed_drive(sess, step);
@@ -34245,7 +37200,11 @@ col_controlled_step_drive(wl_col_session_t *sess,
             && tx->phase >= WL_SESSION_OBSERVED_RETIRE
             && tx->phase <= WL_SESSION_OBSERVED_DONE)
             return wl_columnar_session_observed_drive(sess, step);
-        return EINVAL;
+        if (!(step->ordinary_parent_stop && step->operation_id &&
+            step->finance_failure_attempt == step->operation_id &&
+            !tx && step->relation_active &&
+            (sess->cleanup_active ||
+            step->terminal_receipt_ack))) return EINVAL;
     }
 
     if (teardown) wl_evaluation_control_request_cancel(control);
@@ -34469,6 +37428,10 @@ col_controlled_step_drive(wl_col_session_t *sess,
             int rc = col_controlled_step_finish(sess, step, 0);
             return rc;
         }
+        int indexed = wl_columnar_session_direct_join_finance_index(sess, step,
+                relation);
+        if (indexed == EAGAIN) return EAGAIN;
+        if (indexed) return col_controlled_step_finish(sess, step, indexed);
         step->relation_active = true;
         for (;;) {
             /* A receipt whose cleanup is still pending is retried until its
@@ -34482,6 +37445,10 @@ col_controlled_step_drive(wl_col_session_t *sess,
                     ? WL_COLUMNAR_EVAL_SERIAL_FRAMED_RECEIPT_RETRY
                     : step->terminal_receipt_ack
                     ? WL_COLUMNAR_EVAL_SERIAL_FRAMED_RECEIPT_ACK
+                    : step->ordinary_parent_stop && sess->cleanup_active &&
+                    wl_evaluation_control_active_attempt_id(control) !=
+                    step->operation_id
+                    ? WL_COLUMNAR_EVAL_SERIAL_FRAMED_NATIVE_CLEANUP
                     : WL_COLUMNAR_EVAL_SERIAL_FRAMED_ADVANCE);
             if (protocol == EAGAIN) return EAGAIN;
             if (step->terminal_receipt_ack) {
@@ -34549,7 +37516,9 @@ col_controlled_step_drive(wl_col_session_t *sess,
             }
             if (step->reply.kind ==
                 WL_COLUMNAR_EVAL_SERIAL_FRAMED_REPLY_TERMINAL) {
-                int result = step->reply.execution_result;
+                int result =
+                    step->ordinary_parent_stop ? step->ordinary_parent_stop :
+                    step->reply.execution_result;
                 if (step->reply.committed)
                     col_controlled_step_advance_cursor(sess, step);
                 step->relation_active = false;
@@ -34590,6 +37559,10 @@ col_controlled_step_drive(wl_col_session_t *sess,
                 return finish_rc;
             }
 
+            if (step->ordinary_parent_stop && sess->cleanup_active &&
+                wl_evaluation_control_active_attempt_id(control) !=
+                step->operation_id)
+                return EAGAIN;
             int status_rc = col_controlled_step_host_action(sess, step,
                     relation, false, WL_COLUMNAR_EVAL_SERIAL_FRAMED_STATUS);
             if (status_rc == EAGAIN) return EAGAIN;
@@ -36067,6 +39040,95 @@ wl_columnar_session_completed_drive(wl_col_session_t *sess,
     return EAGAIN;
 }
 
+/* The stopped generic owner may have published a MAIN description immediately
+ * before its receipt was consumed. Only its authenticated, unissued offer
+ * is retractable. Each read-only admission stage samples the saved reserve;
+ * none schedules the recipe or calls its Native action. */
+static bool
+wl_columnar_session_k3_ack_offer(wl_col_session_t *sess,
+    wl_columnar_controlled_step_t *step,
+    const wl_session_source_metadata_recipe_t *r)
+{
+    if (step->metadata_offer.recipe != r ||
+        r->role != WL_SESSION_SOURCE_METADATA_MAIN ||
+        step->metadata_presentation_mask !=
+        WL_COLUMNAR_SESSION_PRESENTATION_OFFER ||
+        step->metadata_offer.result_recipe) return false;
+    const wl_backend_financial_actor_t *actor;
+    if (wl_session_source_body_ack_progress(&sess->base) ||
+        wl_columnar_session_metadata_select_binding(r, true) ||
+        wl_session_source_body_ack_progress(&sess->base) ||
+        wl_columnar_session_metadata_select_actor(r, &actor) ||
+        wl_session_source_body_ack_progress(&sess->base) ||
+        wl_columnar_session_metadata_check_offer(r,
+        sess->base.source_financial_head) ||
+        wl_session_source_body_ack_progress(&sess->base) ||
+        wl_columnar_session_metadata_claim_offer(r, actor, true)) return false;
+    return !wl_session_source_body_ack_progress(&sess->base);
+}
+
+static int
+wl_columnar_session_k3_ack_discard(wl_col_session_t *completed_session,
+    wl_columnar_controlled_step_t *failed)
+{
+    wl_session_t *session = &completed_session->base;
+    if (!failed->transaction_initialized || !failed->transaction ||
+        failed->transaction_initialized_bytes != sizeof(*failed->transaction) ||
+        !failed->transaction->k3_ack_returned) return 0;
+    if (!failed->primary_result && wl_session_source_body_ack_progress(session))
+        return 0;
+    if (!failed->transaction->child_active &&
+        failed->transaction->closed_generation ==
+        failed->transaction->generation &&
+        !failed->transaction->committed && !failed->published &&
+        failed->operation_active && !failed->observed_origin.k3_failure &&
+        !failed->observed_origin.disposal_registered &&
+        (failed->primary_result == WL_EVALUATION_CONTROL_WORK_LIMIT ||
+        failed->primary_result == WL_EVALUATION_CONTROL_CANCELLED ||
+        (!failed->primary_result && !failed->transaction_discard &&
+        !failed->transaction->receipt_pending &&
+        !failed->transaction->receipt_ack &&
+        !failed->previous_valid && !failed->previous_funding &&
+        !completed_session->cleanup_active &&
+        !completed_session->cleanup_pending)) &&
+        wl_columnar_session_observed_origin_current(completed_session,
+        failed) &&
+        failed->observed_origin.attempt_id == failed->operation_id) {
+        int stopped = wl_session_source_body_ack_stop(session,
+                failed->transaction_discard);
+        if (stopped == WL_EVALUATION_CONTROL_WORK_LIMIT ||
+            stopped == WL_EVALUATION_CONTROL_CANCELLED) {
+            if (!failed->primary_result &&
+                wl_evaluation_control_active_attempt_id(
+                    session->evaluation_control) ==
+                failed->operation_id) {
+                int classified = wl_evaluation_control_host_failure(
+                    session->evaluation_control, session->operation_admission,
+                    failed->operation_id, stopped);
+                if (classified && (classified != EBUSY ||
+                    wl_evaluation_control_active_attempt_id(
+                        session->evaluation_control) ==
+                    failed->operation_id)) return classified;
+            }
+            wl_columnar_session_financier_t *financier =
+                &failed->observed_origin.terminal_funding;
+            if (wl_columnar_session_k3_ack_offer(completed_session, failed,
+                &financier->recipe)) {
+                failed->metadata_presentation_mask &=
+                    ~WL_COLUMNAR_SESSION_PRESENTATION_OFFER;
+                failed->metadata_offer.recipe = NULL;
+                wl_columnar_session_presentation_publish(completed_session,
+                    failed);
+            }
+            failed->observed_origin.k3_failure =
+                WL_COLUMNAR_SESSION_K3_FAILURE_SOURCE_STOPPED;
+            if (!failed->primary_result) failed->primary_result = stopped;
+            failed->transaction_discard = true;
+        }
+    }
+    return 0;
+}
+
 /* Controlled initial STEP uses the framed relation host; raw session
  * behavior keeps the established synchronous evaluator. */
 static int
@@ -36077,6 +39139,34 @@ col_session_step_body(wl_session_t *session)
         wl_columnar_session_completed_live(completed_session->controlled_step))
         return wl_columnar_session_completed_drive(completed_session,
                    completed_session->controlled_step);
+    wl_columnar_controlled_step_t *failed =
+        completed_session ? completed_session->controlled_step : NULL;
+    if (failed) {
+        int rc = wl_columnar_session_k3_ack_discard(completed_session, failed);
+        if (rc) return rc;
+    }
+
+    if (failed && failed->observed_origin.k3_failure &&
+        wl_columnar_session_k3_live_failure(completed_session, failed)) {
+        if (failed->transaction_initialized && failed->transaction &&
+            failed->transaction_initialized_bytes ==
+            sizeof(*failed->transaction) &&
+            failed->transaction->k3_ack_returned) {
+            (void)wl_session_source_body_ack_progress(session);
+            bool selected = false;
+            int progress = wl_columnar_session_main_dispatch(completed_session,
+                    failed, &selected);
+            (void)wl_session_source_body_ack_progress(session);
+            if (selected) return progress;
+            return wl_columnar_session_observed_dispose(completed_session,
+                       failed);
+        }
+        if (wl_evaluation_control_active_attempt_id(
+                session->evaluation_control) !=
+            failed->operation_id)
+            return wl_columnar_session_observed_dispose(completed_session,
+                       failed);
+    }
     if (completed_session) {
         int entry = wl_session_source_original_entry(session,
                 completed_session->controlled_step, false);
@@ -36482,7 +39572,8 @@ col_session_controlled_step_state(const wl_session_t *session)
     if (step
         && step->native_error_phase == WL_COLUMNAR_SESSION_NATIVE_ERROR_DONE
         && wl_columnar_session_native_error_done(sess, step))
-        return WL_CONTROLLED_STEP_IDLE;
+        return step->snapshot_retry ? WL_CONTROLLED_STEP_SNAPSHOT_RETRYABLE :
+               WL_CONTROLLED_STEP_IDLE;
     wl_session_source_classifier_progress(session,
         WL_SESSION_SOURCE_STATUS_NATIVE_ERROR_CHECKS, false);
     if (step
@@ -36494,9 +39585,41 @@ col_session_controlled_step_state(const wl_session_t *session)
         return WL_CONTROLLED_STEP_NATIVE_ERROR_CLEANUP_PENDING;
     wl_session_source_classifier_progress(session,
         WL_SESSION_SOURCE_STATUS_AFTER_NATIVE_ERROR, false);
+    /* A refused direct JOIN keeps the frame/receipt captured by its paid
+     * proof even when the saved Original has ended with no successor. */
+    if (step && step->ordinary_parent_stop && step->relation_active &&
+        !step->general_observed && !step->snapshot_owned &&
+        step->operation_active && step->operation_id &&
+        step->finance_failure_attempt == step->operation_id &&
+        step->terminal_receipt_key.receipt_id &&
+        step->terminal_receipt_key.session_generation ==
+        sess->cleanup_receipt_session_generation &&
+        step->terminal_receipt_key.operation_attempt_id == step->operation_id &&
+        step->terminal_receipt_key.operation_id == step->operation_identity &&
+        (sess->cleanup_active || sess->cleanup_pending ||
+        step->terminal_receipt_ack) &&
+        !wl_evaluation_control_active_attempt_id(session->evaluation_control))
+        return WL_CONTROLLED_STEP_NATIVE_ERROR_CLEANUP_PENDING;
+    /* The authenticated recursive issuer is still aborting its unpublished
+     * root, even if the saved Original ended before another began. */
+    if (step && step->ordinary_parent_stop &&
+        wl_columnar_session_recursive_parent_stopped(step) &&
+        (step->recursive->phase == COL_CONTROLLED_RECURSIVE_ABORT ||
+        (step->recursive->receipt_pending &&
+        step->recursive->receipt_key.session_generation ==
+        sess->cleanup_receipt_session_generation &&
+        step->recursive->receipt_key.operation_attempt_id ==
+        step->operation_id &&
+        step->recursive->receipt_key.operation_id ==
+        step->operation_identity)) &&
+        !wl_evaluation_control_active_attempt_id(session->evaluation_control))
+        return WL_CONTROLLED_STEP_NATIVE_ERROR_CLEANUP_PENDING;
     if (sess->cleanup_active || sess->cleanup_pending)
         return WL_CONTROLLED_STEP_PENDING;
     if (!step) return WL_CONTROLLED_STEP_IDLE;
+    if (step->observed_origin.k3_failure &&
+        wl_columnar_session_k3_live_failure(sess, step))
+        return WL_CONTROLLED_STEP_NATIVE_ERROR_CLEANUP_PENDING;
     if (step->finish_source_pending && step->operation_active)
         return WL_CONTROLLED_STEP_NATIVE_ERROR_CLEANUP_PENDING;
     wl_session_source_step_observe_entry(session);
@@ -36565,7 +39688,8 @@ col_session_controlled_step_state(const wl_session_t *session)
     }
     /* A recorded refusal cannot mask any live generation or physical/financial
     * debt. The record classifies quiescence only; it authorizes no cleanup. */
-    if (step->matching_ended_completed && step->refused
+    if ((step->matching_ended_completed || step->ordinary_parent_stop) &&
+        step->refused
         && !step->operation_active && !step->operation_id &&
         !step->relation_active
         && !step->transaction && !step->transaction_initialized
@@ -38407,8 +41531,13 @@ col_session_snapshot_controlled(wl_session_t *session,
         do {
             /* The same dormant financier bounds SOURCE return/reentry work;
              * it neither polls Original nor authorizes native progress. */
-            if (source_enabled && wl_evaluation_control_charge_attempt(
-                    source.control, source.id, 0)) abort();
+            if (source_enabled) {
+                int cut = wl_evaluation_control_charge_attempt(source.control,
+                        source.id, 0);
+                if (cut && wl_session_source_join_snapshot_replace(session,
+                    &observation,
+                    &source, payload.attempt_id, cut)) abort();
+            }
             wl_columnar_controlled_step_t *current = sess->controlled_step;
             if (current && current->constructor_error.snapshot_financial_stop) {
                 wl_columnar_session_native_error_dispatch_result_t constructor =
@@ -38421,9 +41550,16 @@ col_session_snapshot_controlled(wl_session_t *session,
             }
             (void)wl_columnar_session_snapshot_financier_tick(sess, current,
                 &source);
+            if (source_enabled) {
+                int cut = wl_session_source_snapshot_body_progress(session);
+                if (cut && wl_session_source_join_snapshot_replace(session,
+                    &observation,
+                    &source, payload.attempt_id, cut)) abort();
+            }
             if (current && current->snapshot == &payload
                 && (current->join_cleanup.kind ||
-                current->unary_cleanup.registered)) {
+                current->unary_cleanup.registered ||
+                current->k3_ended_native)) {
                 /* Probe the genuine registered host under this live payload.
                  * Only the full dispatcher can select native cleanup. */
                 wl_columnar_session_native_error_dispatch_result_t typed =
@@ -38434,15 +41570,31 @@ col_session_snapshot_controlled(wl_session_t *session,
                 if (!typed.selected) typed =
                         wl_columnar_session_unary_cleanup_dispatch(sess,
                             current);
+                if (!typed.selected && current->k3_ended_native) typed =
+                        wl_columnar_session_native_error_dispatch(sess,
+                            current);
                 if (typed.selected) rc = typed.protocol;
                 else {
                     /* Same private active generation, charged zero. This
                      * checkpoint grants no authority over the native frame. */
-                    if (source_enabled && wl_evaluation_control_charge_attempt(
-                            source.control, source.id, 0)) abort();
+                    if (source_enabled) {
+                        int cut =
+                            wl_evaluation_control_charge_attempt(source.control,
+                                source.id, 0);
+                        if (cut &&
+                            wl_session_source_join_snapshot_replace(session,
+                            &observation,
+                            &source, payload.attempt_id, cut)) abort();
+                    }
                     rc = col_controlled_step(sess, &payload);
                 }
             } else rc = col_controlled_step(sess, &payload);
+            if (source_enabled) {
+                int cut = wl_session_source_snapshot_body_progress(session);
+                if (cut && wl_session_source_join_snapshot_replace(session,
+                    &observation,
+                    &source, payload.attempt_id, cut)) abort();
+            }
             current = sess->controlled_step;
             if (current && current->constructor_error.snapshot_financial_stop) {
                 wl_columnar_session_native_error_dispatch_result_t constructor =
@@ -38566,10 +41718,8 @@ footer:
         if (wl_session_source_snapshot_observation_unbind(session,
             &observation))
             abort();
-        int financial = wl_evaluation_control_finish(source.control, &source,
-                0, 0);
-        if (wl_evaluation_control_detach(source.control, &source)) abort();
-        wl_evaluation_control_release(source.control);
+        int financial = wl_session_source_join_snapshot_finish(session,
+                &source);
         if (!rc) rc = financial;
     }
     wl_columnar_controlled_step_t *terminal_step = sess->controlled_step;
@@ -38817,6 +41967,7 @@ static const wl_compute_backend_t col_backend = {
         col_session_controlled_completion_commit,
     .session_controlled_completed_source_end =
         col_session_controlled_completed_source_end,
+    .session_k3_failure_metadata = wl_columnar_session_k3_failure_metadata,
     .session_controlled_financial_offer =
         col_session_controlled_financial_offer,
     .session_source_metadata_canonical_resolver =

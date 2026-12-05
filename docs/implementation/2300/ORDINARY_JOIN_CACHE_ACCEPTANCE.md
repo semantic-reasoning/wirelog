@@ -6,7 +6,8 @@ for the expanded PR #2413, not a certificate for all input values or all of #237
 Materialized results, true streaming/recursive scheduling, whole-path financial
 Native/Source/carry and final platform certification stay separate groups. An
 ordinary local omission cannot be reclassified into those groups to close this
-inventory. Global O04/F05a and #2371/#2300 remain OPEN for containing obligations.
+inventory. The [current acceptance matrix](CLOSURE_MATRIX.md#join-acceptance-in-pr-2461)
+tracks the subsequent containing-work, representation and platform evidence.
 
 All17 finite local obligations below are COMPLETE-local on the integrated code.
 Each entry names the actual consumer and independent oracle; the detailed sections
@@ -454,3 +455,132 @@ failed CI registrations are part of the expanded shared regression validation.
 The precise canonical producer ENOSPC/ENOMEM/overflow/protocol contracts are
 unchanged. No budget increase or errno fallback repairs this defect, and these
 regressions do not certify the whole recursive/accounting containing domain.
+
+## Ordinary JOIN entry and concurrent references
+
+The generated single-worker ordinary JOIN reaches
+`wl_columnar_join_op_attempt_start_owned_initialize` from the composed
+numeric plan. The child first admits its existing 192 units on the saved
+Original. It checks the same generation while initializing the context and
+each of the three scratch slots, around acquiring its additional reference,
+after publishing its owned context, and on both sides of the compiled batch
+fallback and policy predicates. A losing retain CAS holds no reference.
+Before retrying, the losing caller samples its Original, charges one unit on that saved generation and samples it again. Sustained contention therefore exhausts a finite work limit. The live
+frame or caller holds the allocation throughout. A stop after a successful
+retain but before publishing the child returns the additional reference.
+Later stops retire through the published child. No scratch allocation or
+output precedes this handoff.
+
+The following upper envelopes use the scalar convention in the
+[Source carry worksheet](../2299/STRING_SOURCE_CARRY.md). In the ordinary
+case a successful neutral sample includes binding the result and a checked
+unlock. The following sample includes the call, saved-id, active, stop and
+accounting checks, lock and cancellation RMW. Budget 108 for both endpoint
+portions (98 with Windows mutexes) and allow 6 more for MSVC atomics. These
+are upper bounds on scalar work between actual observations. The source
+tariff remains 192.
+
+| Interval on the selected route | Portable C | Windows C | Windows MSVC | Portable MSVC |
+| --- | ---: | ---: | ---: | ---: |
+| First positive charge through empty-storage pointers and disposition to first sample | 214 | 204 | 210 | 220 |
+| Context snapshot, neutral flags, status and row dimensions between samples | 198 | 188 | 194 | 204 |
+| Reader/pin flags and two empty-reader headers between samples | 187 | 177 | 183 | 193 |
+| Any single scratch slot with seven initialized fields and loop control | 166 | 156 | 162 | 172 |
+| One bounded reference claim, including an unsuccessful strong CAS | 209 | 199 | 220 | 230 |
+| Successful pin to owner/thread, live stage and operation publication | 202 | 192 | 198 | 208 |
+| Complete fallback proof including numeric owner and actual native actor | 236 | 226 | 232 | 242 |
+| Ordinary policy and supported-shape predicates | 204 | 194 | 200 | 210 |
+| Last direct sample to phase-one tail with both saved-id checks | 219 | 209 | 222 | 232 |
+
+For the first row allow 74 for the successful finite charge through return,
+64 for the initial pointer/flag assignments and caller branches, and 76 to
+enter the next saved observation. The metadata allowances between two
+neutral endpoints are 90 for the snapshot/flags (including all three
+snapshot fields), 79 for the remaining empty reader setup, and 58 for one
+slot. The reference path allows 101 for argument checks, reference-count
+read, saturation checks, one atomic attempt and its result, with additional
+MSVC atomic-width dispatch. The owner/actor path has at most 94 outside
+the two endpoints, including binding the new pin and the actual thread
+call. The fallback maximum adds 128 for its two call frames, identity,
+extent, phase and actor checks and five final record predicates. Policy
+adds 96, covering the projected layout, iteration, differential, batch,
+worker and output predicates. In the last row the signed phase-one tail
+checks its active id twice before the existing zero charge. The neutral-to-one and one-to-neutral intervals have at most 150 or 155 on the portable C or MSVC profiles, respectively. The failed-claim interval keeps its own two neutral endpoints.
+
+`evaluation_join_acceptance_running-growth` exercises four histories at
+this boundary through a public generated STEP. Cancellation inside scratch
+initialization and cancellation during an actual competing retain both leave
+the head empty. Reset and retry produce the 65 expected tuples. A retry with exactly zero allowance left returns WORK_LIMIT with its full original consumed count. A healthy
+competing retain retries in the same child and preserves its independent
+reference. Every history verifies every output column and the final governor
+baseline. The existing row-growth cases then exercise later staged and
+displaced column retirement on the same generated route.
+
+## Private funding on the default public route
+
+An unconfigured ordinary JOIN enters the financed frame gateway on direct
+STEP, observed STEP and evaluating SNAPSHOT. The captured route uses the
+audited current nonrecursive head, child and plan. For a direct relation the
+default preflight records the one-based position of a real JOIN while it
+validates each operation. The host compares the current relation, operations
+array, extent and opcode before dispatch. A new direct relation or a copied
+successor that missed the first preflight has its own cursor. Each public
+call checks at most one previously unexamined opcode for the existing price
+of one on the saved Original. Finding a JOIN or exhausting the plan stops
+the scan. No pointer into the retired operator array is dereferenced.
+
+A link-wrapped public run identified 101,800 observed, 95,292 SNAPSHOT and
+98,044 plain STEP frame calls with an ordinary JOIN on the default scalar
+cache fixtures. Previously none entered the private source gateway. The
+same counts entered that gateway after selection. Plain STEP exercised
+both direct and captured relations. The canonical index, private index and
+raw comparison sessions retain their independent signed result and cache
+oracles.
+
+The three `evaluation_join_cache_scalar_*_finance-birth` cases independently
+deny allocation and mutex initialization before the first Native dispatch.
+They check ENOMEM on the public Original, the previous empty image and no
+delivery, then exercise the complete successful insert/repeat/remove histories
+and the final resource baseline. They also verify positive private charges
+on the actual active control and generation. The direct public
+`evaluation_join_acceptance_running-growth` case separately fails the first
+ordinary financier with an unpublished 65-row result and completes all rows
+and columns on retry.
+
+## Permanent financial constructor failure
+
+The evaluation_join_permanent tests consume the last process-wide evaluation
+control identity in a separate process for each trial. Both the private Source
+and the subsequent Native constructor can encounter the exhausted namespace.
+The 24 trials cover the initial direct STEP, the plain STEP successor, the
+observed successor, and Snapshot. Each caller fails at first ADVANCE, a STATUS
+with an authenticated live frame, and an ACK with an actual FREED receipt.
+
+Eligible sessions attach two independent Native grants before the first
+evaluation begins. Only a genuine positive constructor failure in the selected
+host can activate their use. The saved Original receives the first error. An
+independent admission Source pays 224 of 256 units to check the current child
+and either its frame or at most four actual receipt slots. A further four-slot
+check has its own receipt. The check compares the receipt's session, plan and
+operation identities. An empty predispatch returns the constructor error
+without issuing a Native grant. For a held child, the regular Native gateway
+authenticates and consumes the existing frame or receipt under a grant owned
+by its STEP. A previous Native grant and the new grant occupy different slots.
+A direct STEP returns each attachment to its session slot when the physical
+grant is released. A captured child returns its slots through transaction
+retirement.
+
+The public report identifies the saved Original and records the positive
+execution error and zero cleanup error. Each precommit trial checks the old
+public rows, retained inputs and silent callbacks. On the cold direct ACK the
+frame had already committed both rows, which remain published after the error.
+Each process verifies writer acquisition, checked destruction, a still-exhausted
+identity namespace, and zero governor reservations after plan release.
+
+On the compiled linear recursive JOIN and the four-input flat DELTA_COPIES
+plan, four public regressions exhaust the process-wide ID namespace after a
+real STATUS or while the physical ACK is pending. Each checks a mandatory
+224-unit proof on the reserve and a completed Native grant from a stable
+session slot. STEP and evaluating SNAPSHOT report EOVERFLOW with the prior
+public output intact, keep the pending insertion, release the input writer
+gate and return the governor to zero at checked destruction.

@@ -1,0 +1,231 @@
+"""Run and verify the public JOIN regressions on each actual mutex/atomic provider."""
+
+import argparse
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+
+
+SELECTORS = [
+    "root", "root-sticky", "root-sticky-cancel", "root-sticky-ended",
+    "root-sticky-successor", "root-recovery", "root-recovery-work", "root-recovery-loan",
+    "original-pin-step", "original-pin-snapshot",
+    "native-race-cancel-step", "native-race-cancel-snapshot",
+    "native-race-tail-step", "native-race-tail-snapshot",
+    "native-race-step", "native-race-snapshot", "native-initial-step", "native-initial-snapshot",
+    "native-initial-alloc-step", "native-initial-mutex-snapshot",
+    "live-alloc-step-advance", "live-mutex-snapshot-ack",
+    "root-ack-stop-early", "root-ack-stop-out", "root-ack-stop-in", "root-ack-stop-roll",
+    "request-copy-step", "request-copy-snapshot", "request-rebegin-step", "request-rebegin-snapshot",
+    "live-alloc-reserve-step-status", "live-alloc-reserve-snapshot-status",
+    "live-ids-reserve-step-status", "live-ids-reserve-snapshot-status",
+    "live-ids-reserve-tail-cancel-step-status", "live-ids-reserve-tail-work-snapshot-status",
+    "fusion-root-1-step", "fusion-root-2-snapshot", "fusion-root-4-step", "fusion-root-4-snapshot",
+    "fusion-root-4-raw", "fusion-root-4-parallel", "fusion-root-4-flat",
+    "fusion-root-5-step", "fusion-root-6-snapshot", "live-ids-fusion4-reserve-step-status",
+    "live-ids-fusion4-reserve-snapshot-status", "fusion-root-4-flat-step",
+    "fusion-root-4-flat-ids-ack-step", "fusion-root-4-flat-ids-native-status-snapshot",
+    "fusion-root-1-ids-status-step", "fusion-root-1-ids-native-ack-snapshot",
+] + [
+    f"live-{fault}-{route}-{action}"
+    for fault in ("ids", "stop", "ids-roll", "stop-roll")
+    for route in ("step", "snapshot")
+    for action in ("advance", "status", "ack")
+]
+TESTS = [f"evaluation_materialized_selectors_{mode}" for mode in SELECTORS] + [
+    "evaluation_join_inline_streamed_observed_kind2_strict0",
+    "evaluation_join_inline_streamed_snapshot_kind2_strict1",
+    "session_frontier_parent_plain", "session_frontier_parent_join_finance",
+    "session_frontier_parent_snapshot_finance",
+    "evaluation_source_fresh_birth_exhaustion",
+    "evaluation_join_acceptance_running-growth", "evaluation_join_hosts_funding",
+    "evaluation_join_probes_recursive-prefilter",
+    "evaluation_join_probes_recursive-prefilter-flat",
+    "evaluation_join_probes_funded-probe",
+    "evaluation_join_cache_scalar_plain", "evaluation_join_cache_scalar_observed",
+    "evaluation_join_cache_scalar_snapshot",
+    "evaluation_materialized_body_observed_batch-finance-exhaust-create-recovery-body",
+    "evaluation_materialized_body_observed_batch-finance-exhaust-create",
+    "evaluation_materialized_body_observed_batch-finance-exhaust-create-native-first",
+    "evaluation_materialized_body_observed_batch-finance-exhaust-create-native-second",
+] + [
+    f"evaluation_join_cache_scalar_{route}_finance-birth"
+    for route in ("plain", "observed", "snapshot")
+] + [
+    f"evaluation_join_permanent_{route}_{site}"
+    for route in ("cold", "plain", "observed", "snapshot")
+    for site in (
+        "first", "status", "ack", "native-first", "native-status", "native-ack",
+        "proof-cancel-native-first", "proof-cancel-native-status", "proof-cancel-native-ack",
+    )
+] + [
+    f"evaluation_join_parent_stop_{route}_{site}"
+    for route in ("cold", "plain", "observed", "snapshot")
+    for site in (
+        "first", "status", "ack", "roll-first", "roll-status", "roll-ack",
+        "birth-first", "birth-status", "birth-ack",
+        "birth-work-first", "birth-work-status", "birth-work-ack",
+        "ended-first", "ended-status", "ended-ack",
+        "out-first", "out-status", "out-terminal", "out-ack", "out-roll-ack", "out-work-ack",
+        "out-roll-status", "out-work-status", "out-roll-terminal", "out-work-terminal",
+    )
+] + [
+    f"evaluation_join_parent_index_{site}"
+    for site in ("begin", "entry", "op", "join", "extent", "work-op", "roll-join")
+] + [
+    f"evaluation_recursive_join_finance_{width}_{site}"
+    for width in ("one", "two")
+    for site in ("alloc", "status", "ack", "native-status", "native-ack")
+] + [
+    f"evaluation_recursive_join_parent_{width}_{site}"
+    for width in ("one", "two")
+    for site in (
+        "first", "roll-first", "status", "roll-status", "late-status", "ack",
+        "roll-ack", "late-ack", "inner-roll-status", "ended-first", "ended-status",
+        "late-ended-status", "ended-ack", "late-ended-ack", "inner-ended-status",
+        "out-first", "out-status", "out-terminal", "out-ack", "out-roll-ack", "out-roll-terminal",
+    )
+] + [
+    "evaluation_join_prepared_auto_domains",
+    "evaluation_materialized_body_configured_source_cancel",
+    "evaluation_materialized_body_configured_source_work",
+    "evaluation_materialized_body_inline_middle_plain_strict",
+    "evaluation_join_scalar_recovery",
+    "evaluation_recursive_scalar_named_fusion",
+]
+
+
+def provider(builddir):
+    info = builddir / "meson-info"
+
+    def read(kind):
+        return json.loads((info / f"intro-{kind}.json").read_text(encoding="utf-8"))
+
+    compiler = read("compilers")["host"]["c"]["id"]
+    system = read("machines")["host"]["system"]
+    targets = read("targets")
+
+    def compiled_sources(name):
+        library = next(target for target in targets if target["name"] == name)
+        return {Path(source).name for group in library["target_sources"]
+                if group.get("language") == "c" for source in group["sources"]}
+
+    sources = compiled_sources("testlib_prod")
+    mutex_sources = {"thread_c11.c", "thread_posix.c", "thread_msvc.c"}
+    threads = sources & mutex_sources
+    if len(threads) != 1 or "evaluation_control.c" not in sources:
+        raise SystemExit(f"{builddir}: ambiguous test library providers {sorted(threads)}")
+    # Prepared and recursive fixtures extract the same mutex object. Their
+    # private archive recompiles the control implementation with memory hooks.
+    hooked = compiled_sources("testlib_prod_memory_hooks")
+    if "evaluation_control.c" not in hooked or hooked & mutex_sources:
+        raise SystemExit(f"{builddir}: unexpected memory-hook providers {sorted(hooked)}")
+    return system, compiler, threads.pop()
+
+
+def check(builddir, expected):
+    actual = provider(builddir)
+    if actual not in expected:
+        raise SystemExit(f"{builddir}: compiled {actual}, expected one of {sorted(expected)}")
+    results = {}
+    with (builddir / "meson-logs" / "testlog.json").open(encoding="utf-8") as log:
+        for line in log:
+            result = json.loads(line)
+            name = result["name"].rsplit(":", 1)[-1]
+            if name in TESTS:
+                if name in results:
+                    raise SystemExit(f"{builddir}: duplicate result for {name}")
+                results[name] = result["result"]
+    failures = {name: results.get(name, "MISSING") for name in TESTS if results.get(name) != "OK"}
+    if failures:
+        raise SystemExit(f"{builddir}: {failures}")
+    message = f"JOIN {actual}: {len(results)} tests passed ({os.getenv('GITHUB_SHA', 'local')})"
+    print(message, flush=True)
+    if os.getenv("GITHUB_STEP_SUMMARY"):
+        with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+            print(f"- {message}", file=summary)
+    return actual
+
+
+def run_focused(builddir, expected, options, env):
+    subprocess.run(["meson", "setup", str(builddir), "-Dtests=true", "-Dexamples=false",
+                    "-DmbedTLS=disabled", "-Db_lto=false", *options], check=True, env=env)
+    if provider(builddir) != expected:
+        raise SystemExit(f"{builddir}: compiled {provider(builddir)}, expected {expected}")
+    subprocess.run(["meson", "test", "-C", str(builddir), "--print-errorlogs", *TESTS],
+                   check=True, env=env)
+    check(builddir, {expected})
+
+
+def msvc_c11_environment():
+    env = dict(os.environ, CL="/std:c11")
+    hosted = os.environ.get("GITHUB_ACTIONS") == "true"
+    root = os.environ.get("VCToolsInstallDir")
+    if not root:
+        if hosted:
+            raise SystemExit("Missing VCToolsInstallDir from the activated x64 MSVC environment")
+        return env
+
+    # The full CI build can put an older side-by-side compiler on PATH.
+    # Select the compiler and linker matching the headers and libraries from vcvars64.
+    host = os.environ.get("VSCMD_ARG_HOST_ARCH")
+    target = os.environ.get("VSCMD_ARG_TGT_ARCH")
+    if not hosted and not (host and target):
+        return env
+    # The hosted job invokes vcvars64. A manual activation can target another ABI.
+    bindir = Path(root) / "bin" / ("Host" + (host or "x64")) / (target or "x64")
+    env["PATH"] = os.pathsep.join([str(bindir), env["PATH"]])
+    env.update(CC="cl", CXX="cl")
+    for tool in ("cl.exe", "link.exe"):
+        expected = bindir / tool
+        resolved = shutil.which(tool, path=env["PATH"])
+        if not resolved or not expected.is_file() or not expected.samefile(resolved):
+            raise SystemExit(f"Expected the activated MSVC tool {expected}, found {resolved}")
+        print(f"MSVC C11 {tool}: {resolved}", flush=True)
+    return env
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("system", choices=("linux", "windows"))
+    parser.add_argument("builddir", type=Path)
+    args = parser.parse_args()
+    if args.system == "linux":
+        check(args.builddir, {("linux", cc, threads) for cc in ("gcc", "clang")
+                              for threads in ("thread_c11.c", "thread_posix.c")})
+        return
+
+    c11 = ("windows", "msvc", "thread_c11.c")
+    win32 = ("windows", "msvc", "thread_msvc.c")
+    current = check(args.builddir, {c11, win32})
+    # Use the opposite mutex provider once. /std:c11 enables MSVC's C11
+    # headers when the unqualified default build selected Win32 instead.
+    if current == c11:
+        run_focused(Path("builddir-k3-cl-win32"), win32, ["-Dthreads=posix"], os.environ)
+    else:
+        env = msvc_c11_environment()
+        options = ["-Dthreads=native", "-Dc_std=c11"]
+        builddir = Path("builddir-k3-cl-c11")
+        if builddir.exists():
+            # Meson keeps the compiler and feature probes from its first setup.
+            with tempfile.TemporaryDirectory(prefix=builddir.name + "-", dir=".") as fresh:
+                run_focused(Path(fresh), c11, options, env)
+        else:
+            run_focused(builddir, c11, options, env)
+
+    gcc = shutil.which("gcc")
+    if not gcc:
+        raise SystemExit("Missing native Windows MinGW GCC")
+    triple = subprocess.check_output([gcc, "-dumpmachine"], encoding="utf-8").strip()
+    if not triple.startswith("x86_64-") or "mingw32" not in triple:
+        raise SystemExit(f"{gcc}: expected native x64 MinGW GCC, got {triple}")
+    env = dict(os.environ, CC="gcc", CXX="g++")
+    run_focused(Path("builddir-k3-gcc-win32"), ("windows", "gcc", "thread_msvc.c"),
+                ["-Dthreads=posix"], env)
+
+
+if __name__ == "__main__":
+    main()

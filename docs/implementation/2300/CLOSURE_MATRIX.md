@@ -5,23 +5,47 @@ Merged PR #2364 delivered the combined #2367/#2368 prepared-owner and retirement
 bundle; it does not close #2300. An implemented component or passing functional
 test does not close a containing production row. No row below authorizes
 unlimited raw fallback, a new refusal of an otherwise accepted domain, or a
-higher quantum. The current quantum is256.
+higher quantum. The current quantum is 256.
 
-## Current ordinary/cache local boundary
+## JOIN acceptance in PR #2461
 
-PR #2413 completes all17 finite ordinary nonmaterialized JOIN/cache obligations
+| #2371 requirement | Public and direct evidence |
+| --- | --- |
+| Relation-qualified outputs and future reuse | The [ordinary acceptance inventory](ORDINARY_JOIN_CACHE_ACCEPTANCE.md) maps J01–J08 to literal outputs for keyed and product JOIN, RHS expressions, empty inputs and full/delta selectors. C01–C05 identify the persistent differential, primary LRU, filtered, pinned and private consumers. The [materialized inventory](JOIN_DOMAIN_QUALIFICATION.md) records cold and warm bags for composite FLOAT/STRING keys and same-count mutations. |
+| Generated build, probe, projection and deterministic interruption | The public running-growth and streamed JOINs stop within actual work and retry all rows. K-fusion authenticates the compiler descriptor and classifier. Lowered linear recursion and expanded DELTA_COPIES use the audited JOIN on the current child. Long-name STEP and SNAPSHOT cases verify reachability and signed changes across append and removal. |
+| Policy and resources | P01–P03 and L01 exercise strict and adaptive routes, per-operator and shared output limits, allocation errors and exact-capacity admission. String-RHS allocation failure discards the partial fill. Governed scratch and displaced columns retain their credit until physical retirement. Warm hits preserve the original policy and denial metadata. |
+| Pipeline, recursive and representation intersections | The [JOIN domain inventory](JOIN_DOMAIN_QUALIFICATION.md) identifies actual empty, nullary, wide, typed and INLINE destinations. Streamed cases trace production, consumer, final ACK and parent cursor. The recursive parent checks every nonempty and terminating frontier against the independent round relation. |
+| Publication and retries | Observed STEP distinguishes unpublished pre-cutoff interruption from cancellation inside committed delivery. It checks every signed callback and a quiet repeat. Evaluating SNAPSHOT checks both relation images, pending input and retry after a real allocation refusal. The cold direct ACK fixture verifies the already-published image when a later financial constructor fails. The outgoing ACK cases compare the saved five-field receipt to its consumed slot and verify retry, signed removal and callback multiplicity for ordinary and recursive JOIN. |
+| Lifecycle and whole-path accounting | [Classifier and first Source](K3_FIRST_SOURCE.md), [framed caller](K3_FRAME_ACCOUNTING.md), [Native issuance and permanent recovery](K3_NATIVE_ACCOUNTING.md), [physical ACK and caller return](K3_SOURCE_RETURN.md), [ordinary private JOIN](ORDINARY_JOIN_PRIVATE_FINANCE.md) and [pipeline Native dispatch](JOIN_PIPELINE_NATIVE_DISPATCH.md) identify the actual controls and monetary boundaries. The [ordinary public parent](ORDINARY_JOIN_PARENT.md) follows the application call through construction, the physical Native reply, private FINISH, custody of the receipt, OPERATION rearm and the public return. The provider gate verifies these paths against the compiled mutex and atomic implementation. |
+
+The five operator rows under #2371 use the evidence above together with the
+required provider results on the tested revision. The PR records its tested
+head or merge SHA, compiler, mutex provider and actual Meson results. The
+provider gate selects the same 298 named regressions on Linux and Windows.
+The Windows gate verifies both MSVC mutex configurations and MinGW. The
+JOIN-specific X.P, X.R and X.V claims apply only to the consumers identified
+here. The parent tracks other operators in those shared rows.
+
+The default and flat `evaluation_join_probes_recursive-prefilter` cases
+inspect the real mixed SEMIJOIN/JOIN frame during public STEP and SNAPSHOT.
+Lowered bodies and expanded delta copies use the ordinary JOIN Source. The
+preserved fused body uses its own Source. Each case follows the frame’s
+five-field receipt from reservation through physical release and ACK. The
+pure SEMIJOIN/ANTIJOIN in `evaluation_join_probes_funded-probe` exercises its
+own funded batch retirement, including interrupted grants.
+
+## Historical milestones before the closing JOIN bundle
+
+PR #2413 completed all 17 finite ordinary nonmaterialized JOIN/cache obligations
 in [ORDINARY_JOIN_CACHE_ACCEPTANCE.md](ORDINARY_JOIN_CACHE_ACCEPTANCE.md).
 J01–J08, C01–C05, P01–P03 and L01 are COMPLETE-local with named consuming routes,
 independent oracles and real negative guards. This resolves the ordinary local
 predicate/selector/representation/policy/allocation/deferred/LRU/clear gaps;
 none is carried as unfinished ordinary work into another PR.
 
-O04/F05a remain OPEN solely as containing production rows: full caller/financial
-Native/Source/carry and hosted platform evidence remain outstanding, with
-materialized, pipeline and recursive intersections tracked in their own rows.
-This local completion does not close #2371/#2300. Historical delivery paragraphs
-below preserve their checkpoint counts and earlier gaps; the current matrix and
-17-row inventory supersede their statements of remaining ordinary local work.
+The milestones below record the open requirements and runs at each earlier
+revision. The JOIN acceptance table above and the five operator rows in the
+domain matrix give the current qualification criteria.
 
 The [materialized warm-result policy increment](JOIN_DOMAIN_QUALIFICATION.md#materialized-warm-result-policy-increment)
 repairs two literal-result cache defects: inclusive output/shared accounting and
@@ -34,6 +58,15 @@ native campaign predates the second guard; the combined runtime has completed
 full ASan/UBSan and current focused/replay/ABI checks. The linked inventory
 records exact counts and the unchanged benchmark Git-fixture watchdog limits;
 neither an interrupted1693 run nor unavailable hosted results count as passed.
+
+The interpreted RHS filter now aborts a partial fill when a string allocation
+fails. `join_right_filter_cleanup` verifies ordinary and differential JOINs on
+a first cache fill, a stale rebuild and an owned delta, followed by a full retry
+and warm reuse where applicable. On Linux the same suite faults a compiler-
+generated string-literal JOIN during a public snapshot and checks retry,
+repeat and removal. It also checks that a wide numeric RHS returns all scratch
+credit after two consecutive compile denials. These cases cover the F05/F05a
+failure and recovery paths; containing work and platform evidence remain open.
 
 The subsequent [K-fusion schema/governed-merge increment](JOIN_DOMAIN_QUALIFICATION.md#k-fusion-empty-schema-and-governed-merge-increment)
 adds owned compiler target binding, checked schema-preserving inactive output,
@@ -92,15 +125,15 @@ a prerequisite for this operator issue.
 
 | Row | Accepted domain and actual destination | Existing evidence | Remaining closure evidence | State |
 |---|---|---|---|---|
-| O04.1 | Ordinary keyed/product JOIN, projection, collision and right predicate | COMPLETE-local J01/J07: compiler/public literal histories, private/persistent consumers, independent130 physical pairs/schema and wide padded projection, scalar/INLINE/shared/stamped/cold source witnesses | Full actual caller intervals, financial Native/Source/carry and hosted platform qualification | OPEN |
-| O04.2 | Numeric/scalar/STRING right predicates, missing/empty/rejected/refill | COMPLETE-local J02–J05/P03/L01:84-tag/context map; real natural post-FILTER and explicitly compiled RHS,31/32/33/65 predicate atomic emitter/OOM repair; semantic-false/typed-empty/refill/created-owner failure and fixed stopped-return histories | Containing source/caller/carry bounds and hosted platform qualification | OPEN |
-| O04.3 | Full/delta/empty right selection and future calls | COMPLETE-local J06/J08: actual VARIABLE/JOIN descriptor/snapshot/lease selectors and legacy guards, positive immutable append provenance, independent signed future-call results and physical timestamp/weight preservation | Recursive/frontier and pipeline producers in X.R/X.P, containing caller/Source/carry and platform evidence | OPEN |
+| O04.1 | Ordinary keyed/product JOIN, projection, collision and right predicate | COMPLETE-local J01/J07: compiler/public literal histories, private/persistent consumers, independent130 physical pairs/schema and wide padded projection, scalar/INLINE/shared/stamped/cold source witnesses | The public parent, ordinary private and framed worksheets cover the actual keyed, product, projection and collision routes. The provider gate exercises their owning controls. | PR #2461 provider gate |
+| O04.2 | Numeric/scalar/STRING right predicates, missing/empty/rejected/refill | COMPLETE-local J02–J05/P03/L01:84-tag/context map; real natural post-FILTER and explicitly compiled RHS,31/32/33/65 predicate atomic emitter/OOM repair; semantic-false/typed-empty/refill/created-owner failure and fixed stopped-return histories | The public-parent and private-host returns apply to the actual direct and captured predicate plans, with strict admission, string-allocation recovery and literal RHS coverage. | PR #2461 provider gate |
+| O04.3 | Full/delta/empty right selection and future calls | COMPLETE-local J06/J08: actual VARIABLE/JOIN descriptor/snapshot/lease selectors and legacy guards, positive immutable append provenance, independent signed future-call results and physical timestamp/weight preservation | The generated linear, preserved K-fusion, expanded and single-head recursive selectors cover frontiers, deletion and retry. Streamed INLINE records its final consumed receipt. | PR #2461 provider gate |
 | O05 | ANTI keyed/unkeyed, right filtering, absent/empty, keep-all | Numeric compiler-selected ANTI, literal/raw component cases; the #2372 differential matrix (INT64/INT32/FLOAT/STRING, key shapes, constants, absent/present/duplicated/emptied right, projection, comparisons, earlier-stratum right, linear/nonlinear/computed recursion) with probe-checkpoint CANCEL/WORK stops, retry and governor balance; fixed-right ANTI in preserved and K-fused recursive bodies; funded probe-batch retirement; C1 Source admission; distinct EOVERFLOW/ENOMEM/WORK denials over a consumed JOIN | Containing Source/carry certificate (S.FIN, #2370); typed recursive bodies and linear recursion under the configured batch are recursive-host refusals without a probe | OPEN |
 | O09 | SEMI keyed/unkeyed/projected and right filtering | Numeric explicit-IR probes and generated SIP components; 18 public-optimizer natural SEMI histories in plain/configured batch modes; the #2372 differential matrix adds explicit-IR SEMI mirrors and optimizer SIP SEMIs in three- and four-atom bodies across the same types, partitions, stops and governor checks; natural SEMI under C1 Source admission; distinct EOVERFLOW/ENOMEM/WORK denials over a consumed JOIN | Containing Source/carry certificate (S.FIN, #2370); generated final projection is separate from the SEMI leaf | OPEN |
 | O06.1 | Grouped/ungrouped COUNT and accepted numeric SUM/MIN/MAX/FLOAT AVG | `evaluation_numeric_operators`, generated serial/grouped tests | Computed operands, full type/group/result and empty/error/projection matrix | OPEN |
 | O06.2 | Accepted STRING SUM/MIN/MAX and computed operands | Generated STRING/computed literal/raw/public cases; bounded rank comparison; actual created-scalar-owner failure cleanup | Remaining type/group/result/error crossproducts and containing source/carry/representation profiles | OPEN |
-| F05 | Accepted materialized JOIN selection and its actual controlled destination | Compiler-bound K-fusion lineage selects the incrementally audited positive preserved body; natural plain/configured-batch histories verify actual whole-SCC/owned receivers, literal9→12→6, exact signed events and unchanged repeats; strict/output refusals match raw; genuine CANCEL/WORK, END7/live successor0 and earlier ENOMEM-before-END preserve cause and permit healthy retry; actual governor denial after committed selected-body preparation preserves ENOSPC, initial/prior public images and pending input, then retries the literal histories;66 typed INLINE-EDB K3 preserved-body histories add literal7→9→5, finite policy/recovery and explicit retained STEP WORK ownership;33 real ordinary/raw-DIFF cache cases repair warm inclusive/shared output and configured strict/row-fit/producer policy, with exact retained ownership and retry | Complete policy/selector/representation and tight-memory/cache-equivalence partitions, remaining interruption boundaries, containing Source/carry and parent disposal | OPEN |
-| F05a | Persistent ordinary index/cache and filtered/private destination | COMPLETE-local C01–C05/P01–P03/L01: canonical typed build/reuse/same-count invalidation, live/deferred-pin bounded private success, actual primary two-pin/LRU/reaccess and filtered hidden/owned-alternative/release/refill consumers; real differential active/pinned free/refund/rebuild; current ENOSPC versus ENOMEM and finite owned-prefix rollback/retry | Containing caller/Native/Source/carry and hosted platform certification; materialized cache equivalence remains F05 and pipeline/recursive composition remains X.P/X.R | OPEN |
+| F05 | Accepted materialized JOIN selection and its actual controlled destination | Compiler-bound K-fusion lineage selects the incrementally audited positive preserved body; natural plain/configured-batch histories verify actual whole-SCC/owned receivers, literal9→12→6, exact signed events and unchanged repeats; strict/output refusals match raw; genuine CANCEL/WORK, END7/live successor0 and earlier ENOMEM-before-END preserve cause and permit healthy retry; actual governor denial after committed selected-body preparation preserves ENOSPC, initial/prior public images and pending input, then retries the literal histories;66 typed INLINE-EDB K3 preserved-body histories add literal7→9→5, finite policy/recovery and explicit retained STEP WORK ownership;33 real ordinary/raw-DIFF cache cases repair warm inclusive/shared output and configured strict/row-fit/producer policy, with exact retained ownership and retry | The preserved, lowered, flat, configured and prepared error-path certificates cover real build, reuse, denial, signed future changes and checked disposal. | PR #2461 provider gate |
+| F05a | Persistent ordinary index/cache and filtered/private destination | COMPLETE-local C01–C05/P01–P03/L01: canonical typed build/reuse/same-count invalidation, live/deferred-pin bounded private success, actual primary two-pin/LRU/reaccess and filtered hidden/owned-alternative/release/refill consumers; real differential active/pinned free/refund/rebuild; current ENOSPC versus ENOMEM and finite owned-prefix rollback/retry | The actual persistent and private destinations have policy, pin, same-count mutation, denied build, retry, checked retirement and provider evidence. | PR #2461 provider gate |
 | X.P | Legal batch/pipeline operator intersections | Existing LFTJ, ordinary JOIN hosts, probes, aggregate batch owner, #2299 string suffix | Every newly enabled domain's producer/consumer/consume/ACK and policy/cutoff qualification | OPEN |
 | X.R | Legal recursive/frontier/deletion intersections | Existing narrow recursive routes and shared recovery contracts; typed INLINE-EDB input to K3 preserved recursive bodies with scalar INT64 heads | Actual selected operator/type/representation paths, signed changes, interruption and future-call uniqueness | OPEN |
 | X.V | Accepted empty/nullary/wide/typed/owned/borrowed/segmented and metadata representations | Existing scalar/source/row/copy components and direct cases; ordinary left/right/both INLINE public histories, typed physical lanes, signed changes and held-reader stops; configured no-tail INLINE numeric cap and malformed/SIDE/unknown descriptor controls; typed INLINE-EDB inputs to scalar recursive preserved bodies, without compound recursive-head qualification; typed INLINE LEFT consumption of actual persistent scalar-RHS indexes with private comparison and fault recovery; new cycles retain typed zero-row scalar/INLINE descriptors/maps and actual source readers | Explicit remaining other-operator/pipeline/recursive representation intersections and containing bounds; ordinary local J07/J08 completed in the linked inventory | OPEN |
@@ -868,6 +901,13 @@ successful cache insertions, retained legitimate reuse and exact intermediate
 and final heads. Remaining #2371 coverage includes signed pipeline/frontier
 behavior, representation/predicate combinations and containing lifecycle
 and whole-path accounting.
+
+The JOIN evidence through `738bc733` includes incremental streaming capacity
+retirement, original-attempt rollover, typed cold and warm result copies,
+postcommit signed K3 delivery, and configured K3 financier birth and FINISH.
+The unconfigured K3 caller's Source and Native accounting across public
+return remains open under #2371 and #2370. The tests and their coverage
+boundaries are recorded in the [JOIN qualification inventory](JOIN_DOMAIN_QUALIFICATION.md#streaming-capacity-typed-reuse-and-k3-publication).
 
 ### Sparse keyed SEMIJOIN and ANTIJOIN right predicates (#2372)
 

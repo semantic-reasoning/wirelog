@@ -1157,6 +1157,10 @@ test('ci_pr_build_timeout_contract', py3,
      args: [meson.project_source_root() / 'scripts/ci/test-ci-pr-build-timeouts.py'],
      suite: 'abi')
 
+test('ci_k3_msvc_c11_toolset', py3,
+     args: [meson.project_source_root() / 'scripts/ci/test-k3-msvc-toolset.py'],
+     suite: 'abi')
+
 # Every pull_request-triggered workflow cancels the runs a newer push to the
 # same PR supersedes, without ever cancelling push/dispatch runs.
 test('ci_pr_concurrency_contract', py3,
@@ -3570,6 +3574,28 @@ test_evaluation_join_cache_exe = executable(
   link_with: [testlib_prod],
   install: false,
 )
+foreach site : ['begin', 'entry', 'op', 'join', 'extent', 'work-op', 'roll-join']
+  test('evaluation_join_parent_index_' + site, test_evaluation_join_cache_exe,
+       args: ['ordinary-index', site], suite: ['eval-control'])
+endforeach
+# Each process exhausts the real global identity counter permanently.
+foreach caller : ['cold', 'plain', 'observed', 'snapshot']
+  foreach site : ['first', 'status', 'ack', 'native-first', 'native-status', 'native-ack',
+                  'proof-cancel-native-first', 'proof-cancel-native-status', 'proof-cancel-native-ack']
+    test('evaluation_join_permanent_' + caller + '_' + site,
+         test_evaluation_join_cache_exe, args: ['ordinary-exhaust', caller, site],
+         suite: ['eval-control'])
+  endforeach
+  foreach site : ['first', 'status', 'ack', 'roll-first', 'roll-status', 'roll-ack',
+                  'out-first', 'out-status', 'out-terminal', 'out-ack', 'out-roll-ack', 'out-work-ack',
+                  'out-roll-terminal', 'out-work-terminal', 'out-roll-status', 'out-work-status',
+                  'birth-first', 'birth-status', 'birth-ack', 'birth-work-first', 'birth-work-status', 'birth-work-ack',
+                  'ended-first', 'ended-status', 'ended-ack']
+    test('evaluation_join_parent_stop_' + caller + '_' + site,
+         test_evaluation_join_cache_exe, args: ['ordinary-exhaust', caller, 'parent-' + site],
+         suite: ['eval-control'])
+  endforeach
+endforeach
 foreach cache_representation : ['scalar', 'inline']
   foreach cache_route : ['observed', 'plain', 'snapshot']
     test('evaluation_join_cache_' + cache_representation + '_' + cache_route,
@@ -3646,6 +3672,34 @@ foreach body_inline_side : ['left', 'middle', 'right']
                  'WIRELOG_JOIN_OUTPUT_LIMIT='],
            suite: ['unit', 'tsan', 'evaluation_join_hosts'], timeout: 120)
     endforeach
+  endforeach
+endforeach
+
+foreach cut : ['cancel', 'work']
+  test('evaluation_materialized_body_configured_source_' + cut, test_evaluation_materialized_body_exe,
+       args: ['batch-source-' + cut, 'middle', 'plain'],
+       env: ['WIRELOG_JOIN_BATCH_BYTES=', 'WIRELOG_JOIN_BATCH_STRICT=', 'WIRELOG_JOIN_OUTPUT_LIMIT='],
+       suite: ['unit', 'tsan', 'evaluation_join_hosts'], timeout: 120)
+endforeach
+
+test('evaluation_materialized_body_inline_right_observed_batch_delivery',
+     test_evaluation_materialized_body_exe,
+     args: ['batch-delivery', 'right', 'observed'],
+     suite: ['unit', 'tsan', 'evaluation_join_hosts'], timeout: 120)
+
+foreach suffix : ['ended', 'successor', 'clamped', 'create', 'create-native-first', 'create-native-second', 'create-native-metadata', 'create-recovery-body', 'bank-settle-before', 'bank-settle-after', 'bank-finish-before', 'bank-finish-after', 'bank-ack-before', 'bank-ack-after']
+  test('evaluation_materialized_body_observed_batch-finance-exhaust-' + suffix,
+       test_evaluation_materialized_body_exe,
+       args: ['batch-finance-exhaust-' + suffix, 'left', 'observed'],
+       suite: ['unit', 'tsan', 'evaluation_join_hosts'], timeout: 120)
+endforeach
+
+foreach body_birth_route : ['observed', 'snapshot']
+  foreach body_birth_fault : ['batch-finance-alloc', 'batch-finance-mutex', 'batch-finance-overflow', 'batch-finance-race', 'batch-finance-exhaust', 'batch-seal', 'batch-seal-borrow']
+    test('evaluation_materialized_body_' + body_birth_route + '_' + body_birth_fault,
+         test_evaluation_materialized_body_exe,
+         args: [body_birth_fault, 'left', body_birth_route],
+         suite: ['unit', 'tsan', 'evaluation_join_hosts'], timeout: 120)
   endforeach
 endforeach
 
@@ -7275,11 +7329,17 @@ test_evaluation_observer_resources_exe = executable(
   c_args: ['-DWL_SESSION_TEST_HOOKS=1', '-DWL_COLUMNAR_MEMORY_TEST_HOOKS=1'],
   link_with: [testlib_prod_memory_hooks],
 )
-# The complete retirement/refusal matrix took 128-168 s under ASan on the
-# passing legs of PR run 43579525238 and 717 s of 720 s on the gcc TSan leg,
-# and timed out at 180 s (ASan clang) and 720 s (TSan clang) in that run.
+# Partition the independent histories; the complete matrix exceeded 2400 s
+# under GCC ThreadSanitizer. Running the executable without an argument still
+# exercises every history in its original order.
 test('evaluation_observer_resources', test_evaluation_observer_resources_exe,
-     suite: ['unit', 'tsan'], timeout: 600)
+     args: ['retirement'], suite: ['unit', 'tsan'], timeout: 600)
+foreach group : ['producer_retired', 'producer_successor',
+                 'producer_default_retired', 'producer_default_successor',
+                 'producer_ended', 'producer_retry']
+  test('evaluation_observer_resources_' + group, test_evaluation_observer_resources_exe,
+       args: [group], suite: ['unit', 'tsan'], timeout: 600)
+endforeach
 
 test('evaluation_join_prepared_auto_domains', test_evaluation_join_prepared_auto_exe,
      env: ['WIRELOG_JOIN_BATCH_BYTES=', 'WIRELOG_JOIN_BATCH_STRICT='],
@@ -7289,6 +7349,7 @@ test('evaluation_join_prepared_auto_domains', test_evaluation_join_prepared_auto
 # 361 s on the gcc TSan leg of PR run 43579525238 (275 s in run 43565866587),
 # timing out at 120 s (ASan clang) and 480 s (TSan clang) on a slow runner.
 test('evaluation_serial', test_evaluation_serial_exe,
+     args: ['--registered'],
      suite: ['unit', 'tsan'], timeout: 300)
 test('evaluation_observer_error_metadata', test_evaluation_serial_exe,
      args: ['--observer-error-metadata'],
@@ -7306,8 +7367,13 @@ test('evaluation_prepared_close_validation', test_evaluation_serial_exe,
      args: ['--staging-native-recovery'],
      env: ['WIRELOG_JOIN_BATCH_BYTES=', 'WIRELOG_JOIN_BATCH_STRICT='],
      suite: ['unit', 'tsan'], timeout: 60)
+# Each process exercises all 17 frontier phases for one stop reason.
 test('evaluation_frontier_original_stops', test_evaluation_serial_exe,
-     args: ['--frontier-original-stops'],
+     args: ['--frontier-original-stops', 'cancel'],
+     env: ['WIRELOG_JOIN_BATCH_BYTES=', 'WIRELOG_JOIN_BATCH_STRICT='],
+     suite: ['unit', 'tsan'], timeout: 120)
+test('evaluation_frontier_original_work_stops', test_evaluation_serial_exe,
+     args: ['--frontier-original-stops', 'work'],
      env: ['WIRELOG_JOIN_BATCH_BYTES=', 'WIRELOG_JOIN_BATCH_STRICT='],
      suite: ['unit', 'tsan'], timeout: 120)
 test('evaluation_frontier_main_stops', test_evaluation_serial_exe,
@@ -7341,6 +7407,25 @@ test('evaluation_recursive_successor_work', test_evaluation_serial_exe,
      args: ['--recursive-successor-work'],
      env: ['WIRELOG_JOIN_BATCH_BYTES=', 'WIRELOG_JOIN_BATCH_STRICT='],
      suite: ['unit', 'tsan'], timeout: 120)
+foreach width : ['one', 'two']
+  foreach fault : ['alloc', 'status', 'ack', 'native-status', 'native-ack']
+    test('evaluation_recursive_join_finance_' + width + '_' + fault,
+         test_evaluation_serial_exe, args: ['--recursive-join-finance', width, fault],
+         env: ['WIRELOG_JOIN_BATCH_BYTES=', 'WIRELOG_JOIN_BATCH_STRICT='],
+         suite: ['unit', 'tsan', 'evaluation_join_hosts'], timeout: 120)
+  endforeach
+  foreach site : ['first', 'roll-first', 'status', 'roll-status', 'late-status',
+                   'ack', 'roll-ack', 'late-ack', 'inner-roll-status',
+                   'out-first', 'out-status', 'out-terminal', 'out-ack', 'out-roll-ack', 'out-roll-terminal',
+                   'ended-first', 'ended-status', 'late-ended-status',
+                   'ended-ack', 'late-ended-ack', 'inner-ended-status']
+    test('evaluation_recursive_join_parent_' + width + '_' + site,
+         test_evaluation_serial_exe,
+         args: ['--recursive-join-finance', width, 'parent-' + site],
+         env: ['WIRELOG_JOIN_BATCH_BYTES=', 'WIRELOG_JOIN_BATCH_STRICT='],
+         suite: ['unit', 'tsan', 'evaluation_join_hosts'], timeout: 120)
+  endforeach
+endforeach
 test('evaluation_recursive_single_join_work', test_evaluation_serial_exe,
      args: ['--recursive-single-join-work'],
      env: ['WIRELOG_JOIN_BATCH_BYTES=', 'WIRELOG_JOIN_BATCH_STRICT='],
@@ -7362,9 +7447,10 @@ test('evaluation_completion_backend_contract', test_evaluation_serial_exe,
      args: ['--completion-contract'],
      suite: ['unit', 'tsan'], timeout: 120)
 # #2262: the fixtures must not inherit the bounded join knob.
-# Runs the whole grown evaluation_serial suite: 117 s of 120 s on the ASan
+# The earlier full aggregate took 117 s of 120 s on the ASan
 # clang leg of PR run 43579525238 and timed out at 480 s on clang TSan.
 test('evaluation_serial_join_batch_env', test_evaluation_serial_exe,
+     args: ['--registered'],
      env: ['WIRELOG_JOIN_BATCH_BYTES=224'],
      suite: ['unit'], timeout: 300)
 
@@ -7571,8 +7657,17 @@ test_evaluation_join_hosts_exe = executable(
   'test_evaluation_join_hosts', files('test_evaluation_join_hosts.c'),
   include_directories: [wirelog_inc, wirelog_src_inc],
   dependencies: [nanoarrow_dep, threads_dep, xxhash_dep, mbedtls_dep, math_dep],
-  c_args: ['-DWL_SESSION_TEST_HOOKS=1'],
+  c_args: ['-DWL_SESSION_TEST_HOOKS=1', '-DWL_TEST_RELATION_RESIZE_HOOK=1'],
   link_with: [testlib_prod],
+)
+# Keep each recovery sweep within its watchdog on the instrumented builds
+# where running all scenarios in one process can exhaust the time budget.
+linux_x64_asan_ubsan = (
+  _b_sanitize.contains('address') and _b_sanitize.contains('undefined') and
+  host_machine.system() == 'linux' and host_machine.cpu_family() == 'x86_64'
+)
+split_recovery_histories = _b_sanitize.contains('thread') or (
+  linux_x64_asan_ubsan and cc.get_id() == 'gcc'
 )
 # Each complete wide session history owns its existing watchdog. Keep every
 # domain tuple, including raw/repeat/cleanup, without a redundant aggregate.
@@ -7582,23 +7677,36 @@ foreach join_host_case : [
   'domains-kind5', 'domains-kind6', 'domains-kind7', 'domains-kind8',
   'domains-kind9', 'domains-kind11',
   'domains-wide-plain', 'domains-wide-timestamped', 'domains-capacity',
-  'recovery', 'failures', 'funding',
+  'growth-stop', 'growth-partial', 'growth-precommit', 'growth-table', 'growth-exact', 'growth-denied',
+  'recovery', 'failures', 'funding', 'sink-end',
 ]
   join_host_suites = ['unit', 'tsan', 'evaluation_join_hosts']
   if join_host_case.startswith('domains-')
     join_host_suites += ['evaluation_join_host_domains']
   endif
-  # Complete wide histories need an exclusive scheduler slot under TSan.
-  # Even with one, each took 119-239s in 16 recent PR TSan jobs, against a
-  # 240s budget (60s at --timeout-multiplier 4).
+  wide_join_host = join_host_case in ['domains-wide-plain', 'domains-wide-timestamped']
   join_host_parallel = true
   join_host_timeout = 60
-  if join_host_case in ['domains-wide-plain', 'domains-wide-timestamped']
+  if join_host_case.startswith('growth-') or wide_join_host
     join_host_parallel = false
     join_host_timeout = 120
   endif
+  # A complete 257-column, 32-batch history keeps one controlled session live
+  # through every ACK. Measured GCC TSan runs took up to 653s. CI applies a 4x
+  # multiplier to the per-test timeout.
+  if wide_join_host and get_option('b_sanitize').contains('thread')
+    join_host_timeout = 210
+  endif
+  join_host_arg = join_host_case
+  if join_host_case == 'recovery' and split_recovery_histories
+    # Each stop reason covers every checkpoint and its own mixed-ACK retry.
+    join_host_arg = 'recovery-cancel'
+    test('evaluation_join_hosts_recovery_work', test_evaluation_join_hosts_exe,
+         args: ['recovery-work'], suite: join_host_suites, timeout: join_host_timeout,
+         is_parallel: join_host_parallel)
+  endif
   test('evaluation_join_hosts_' + join_host_case,
-       test_evaluation_join_hosts_exe, args: [join_host_case],
+       test_evaluation_join_hosts_exe, args: [join_host_arg],
        suite: join_host_suites, timeout: join_host_timeout,
        is_parallel: join_host_parallel)
 endforeach
@@ -7639,8 +7747,17 @@ test_evaluation_iteration_cap_exe = executable(
   c_args: ['-DWL_SESSION_TEST_HOOKS=1'],
   link_with: [testlib_prod],
 )
-test('evaluation_iteration_cap', test_evaluation_iteration_cap_exe,
-     suite: ['unit', 'tsan'], timeout: 60)
+# The exact and one-short histories share one measured convergence bound.
+# The fixed-limit stop histories do not need that calibration.
+if split_recovery_histories
+  test('evaluation_iteration_cap', test_evaluation_iteration_cap_exe,
+       args: ['bounds'], suite: ['unit', 'tsan'], timeout: 60)
+  test('evaluation_iteration_cap_stops', test_evaluation_iteration_cap_exe,
+       args: ['stops'], suite: ['unit', 'tsan'], timeout: 60)
+else
+  test('evaluation_iteration_cap', test_evaluation_iteration_cap_exe,
+       suite: ['unit', 'tsan'], timeout: 60)
+endif
 
 # #2345: public facades report the iteration limit and deliver no rows.
 test_facade_iteration_cap_exe = executable(
@@ -7683,8 +7800,18 @@ test_controlled_recovery_exe = executable(
   c_args: ['-DWL_SESSION_TEST_HOOKS=1'],
   link_with: [testlib_prod],
 )
-test('controlled_recovery', test_controlled_recovery_exe,
-     suite: ['unit', 'tsan'], timeout: 120)
+# Each builder sweep visits every entry through its own terminal sentinel.
+if split_recovery_histories or (linux_x64_asan_ubsan and cc.get_id() == 'clang')
+  test('controlled_recovery', test_controlled_recovery_exe,
+       args: ['recovery'], suite: ['unit', 'tsan'], timeout: 120)
+  foreach phase : ['shape', 'retained']
+    test('controlled_recovery_builder_' + phase, test_controlled_recovery_exe,
+         args: ['builder-' + phase], suite: ['unit', 'tsan'], timeout: 120)
+  endforeach
+else
+  test('controlled_recovery', test_controlled_recovery_exe,
+       suite: ['unit', 'tsan'], timeout: 120)
+endif
 
 test_session_budget_refusal_exe = executable(
   'test_session_budget_refusal', files('test_session_budget_refusal.c'),
@@ -7773,8 +7900,14 @@ test('evaluation_cold_right_second_filter_sources',
      suite: ['unit', 'tsan'], timeout: 300)
 test('evaluation_cold_twice_sources', test_evaluation_cold_sources_exe,
      args: ['twice'], suite: ['unit', 'tsan'], timeout: 300)
+cold_self_args = ['self']
+if _b_sanitize.contains('thread')
+  cold_self_args += ['stops']
+  test('evaluation_cold_self_denials_sources', test_evaluation_cold_sources_exe,
+       args: ['self', 'denials'], suite: ['unit', 'tsan'], timeout: 300)
+endif
 test('evaluation_cold_self_sources', test_evaluation_cold_sources_exe,
-     args: ['self'], suite: ['unit', 'tsan'], timeout: 300)
+     args: cold_self_args, suite: ['unit', 'tsan'], timeout: 300)
 test('evaluation_cold_both_sources', test_evaluation_cold_sources_exe,
      args: ['both'], suite: ['unit', 'tsan'], timeout: 600)
 test('evaluation_cold_snapshot_sources', test_evaluation_cold_sources_exe,
@@ -7787,16 +7920,28 @@ test('evaluation_cold_turns_last_sources', test_evaluation_cold_sources_exe,
 # applies no timeout multiplier, so these sweeps have a limit of 600 seconds.
 test('evaluation_cold_third_sources', test_evaluation_cold_sources_exe,
      args: ['third'], suite: ['unit', 'tsan'], timeout: 600)
+cold_third_self_args = ['third_self']
+if _b_sanitize.contains('thread')
+  cold_third_self_args += ['sealed']
+  test('evaluation_cold_third_self_loaded_sources', test_evaluation_cold_sources_exe,
+       args: ['third_self', 'loaded'], suite: ['unit', 'tsan'], timeout: 600)
+endif
 test('evaluation_cold_third_self_sources', test_evaluation_cold_sources_exe,
-     args: ['third_self'], suite: ['unit', 'tsan'], timeout: 600)
+     args: cold_third_self_args, suite: ['unit', 'tsan'], timeout: 600)
 test('evaluation_cold_third_registry_sources',
      test_evaluation_cold_sources_exe, args: ['third_registry'],
      suite: ['unit', 'tsan'], timeout: 600)
 test('evaluation_cold_third_both_after_sources',
      test_evaluation_cold_sources_exe, args: ['third_both_after'],
      suite: ['unit', 'tsan'], timeout: 600)
+cold_third_both_mid_args = ['third_both_mid']
+if _b_sanitize.contains('thread')
+  cold_third_both_mid_args += ['sealed']
+  test('evaluation_cold_third_both_mid_loaded_sources', test_evaluation_cold_sources_exe,
+       args: ['third_both_mid', 'loaded'], suite: ['unit', 'tsan'], timeout: 600)
+endif
 test('evaluation_cold_third_both_mid_sources',
-     test_evaluation_cold_sources_exe, args: ['third_both_mid'],
+     test_evaluation_cold_sources_exe, args: cold_third_both_mid_args,
      suite: ['unit', 'tsan'], timeout: 600)
 test('evaluation_cold_third_right_two_sources',
      test_evaluation_cold_sources_exe, args: ['third_right_two'],
@@ -7810,8 +7955,14 @@ test('evaluation_cold_general_step_sources', test_evaluation_cold_sources_exe,
 foreach inline_part : ['inline', 'inline_tail', 'inline_both',
                        'inline_both_tail', 'inline_both_last',
                        'inline_both_last_tail']
+  inline_args = [inline_part]
+  if inline_part == 'inline_both_tail' and _b_sanitize.contains('thread')
+    inline_args += ['both']
+    test('evaluation_cold_inline_both_tail_rebind_sources', test_evaluation_cold_sources_exe,
+         args: [inline_part, 'rebind'], suite: ['unit', 'tsan'], timeout: 600)
+  endif
   test('evaluation_cold_' + inline_part + '_sources',
-       test_evaluation_cold_sources_exe, args: [inline_part],
+       test_evaluation_cold_sources_exe, args: inline_args,
        suite: ['unit', 'tsan'], timeout: 600)
 endforeach
 
@@ -7822,20 +7973,40 @@ test('evaluation_cold_evaluating_join_sources',
      test_evaluation_cold_sources_exe, args: ['evaluating_join'],
      suite: ['unit', 'tsan'], timeout: 300)
 
+cold_evaluating_count_args = ['evaluating_count']
+if _b_sanitize.contains('thread')
+  cold_evaluating_count_args += ['children']
+  test('evaluation_cold_evaluating_count_session_sources', test_evaluation_cold_sources_exe,
+       args: ['evaluating_count', 'session'], suite: ['unit', 'tsan'], timeout: 300)
+endif
 test('evaluation_cold_evaluating_count_sources',
-     test_evaluation_cold_sources_exe, args: ['evaluating_count'],
+     test_evaluation_cold_sources_exe, args: cold_evaluating_count_args,
      suite: ['unit', 'tsan'], timeout: 300)
 
 test('evaluation_cold_evaluating_right_sources',
      test_evaluation_cold_sources_exe, args: ['evaluating_right'],
      suite: ['unit', 'tsan'], timeout: 300)
 
+cold_twice_arg = 'evaluating_twice'
+if split_recovery_histories
+  # Run each complete publication sweep in one process to check stop ordering.
+  cold_twice_arg = 'evaluating_twice_children'
+  test('evaluation_cold_evaluating_twice_session_sources',
+       test_evaluation_cold_sources_exe, args: ['evaluating_twice_session'],
+       suite: ['unit', 'tsan'], timeout: 300)
+endif
 test('evaluation_cold_evaluating_twice_sources',
-     test_evaluation_cold_sources_exe, args: ['evaluating_twice'],
+     test_evaluation_cold_sources_exe, args: [cold_twice_arg],
      suite: ['unit', 'tsan'], timeout: 300)
 
+cold_evaluating_self_args = ['evaluating_self']
+if _b_sanitize.contains('thread')
+  cold_evaluating_self_args += ['children']
+  test('evaluation_cold_evaluating_self_session_sources', test_evaluation_cold_sources_exe,
+       args: ['evaluating_self', 'session'], suite: ['unit', 'tsan'], timeout: 300)
+endif
 test('evaluation_cold_evaluating_self_sources',
-     test_evaluation_cold_sources_exe, args: ['evaluating_self'],
+     test_evaluation_cold_sources_exe, args: cold_evaluating_self_args,
      suite: ['unit', 'tsan'], timeout: 300)
 
 test('evaluation_cold_evaluating_both_sources',
@@ -7854,8 +8025,15 @@ test('evaluation_cold_evaluating_other_self_last_sources',
      test_evaluation_cold_sources_exe, args: ['evaluating_other_self_last'],
      suite: ['unit', 'tsan'], timeout: 600)
 
+cold_alternate_arg = 'evaluating_alternate'
+if split_recovery_histories
+  cold_alternate_arg = 'evaluating_alternate_children'
+  test('evaluation_cold_evaluating_alternate_session_sources',
+       test_evaluation_cold_sources_exe, args: ['evaluating_alternate_session'],
+       suite: ['unit', 'tsan'], timeout: 600)
+endif
 test('evaluation_cold_evaluating_alternate_sources',
-     test_evaluation_cold_sources_exe, args: ['evaluating_alternate'],
+     test_evaluation_cold_sources_exe, args: [cold_alternate_arg],
      suite: ['unit', 'tsan'], timeout: 600)
 
 test('evaluation_cold_evaluating_alternate_last_sources',
@@ -7920,6 +8098,12 @@ foreach frontier_parent_mode : ['plain', 'cancel', 'work', 'ended', 'successor',
   test('session_frontier_parent_' + frontier_parent_mode,
        test_session_frontier_parent_exe, args: [frontier_parent_mode],
        suite: ['unit', 'tsan', 'evaluation_join_hosts'], timeout: 60)
+endforeach
+
+foreach route : ['join', 'snapshot']
+  test('session_frontier_parent_' + route + '_finance', test_session_frontier_parent_exe,
+       args: ['plain', route + '-finance'], suite: ['unit', 'tsan', 'evaluation_join_hosts'],
+       timeout: 60)
 endforeach
 
 test_evaluation_physical_retirement_exe = executable(
@@ -8398,8 +8582,25 @@ foreach family : ['peer', 'reader', 'prior', 'peers', 'strata', 'inferred', 'pri
   test('evaluation_recursive_scalar_fusion_cross_' + family + '_batch', recursive_scalar_carriers_exe,
     args: ['k-cross', family], env: ['WIRELOG_JOIN_BATCH_BYTES=128'], suite: ['unit', 'tsan'], timeout: 120)
 endforeach
-test('evaluation_recursive_scalar_fusion_group', recursive_scalar_carriers_exe,
-  args: ['fusion_group'], suite: ['unit', 'tsan'], timeout: 120)
+# The two expression families of shape 19 exercise independent public sessions.
+fusion_group_parts = {
+  '': ['fusion_group', '16-17'],
+  '_shape18': ['fusion_group', '18'],
+  '_shape19': ['fusion_group', '19'],
+}
+if _b_sanitize.contains('thread')
+  fusion_group_parts += {
+    '_shape19': ['fusion_group', '19', '1'],
+    '_shape19_expr2': ['fusion_group', '19', '2'],
+  }
+  foreach suffix, group_args : fusion_group_parts
+    test('evaluation_recursive_scalar_fusion_group' + suffix, recursive_scalar_carriers_exe,
+      args: group_args, suite: ['unit', 'tsan'], timeout: 120)
+  endforeach
+else
+  test('evaluation_recursive_scalar_fusion_group', recursive_scalar_carriers_exe,
+    args: ['fusion_group'], suite: ['unit', 'tsan'], timeout: 120)
+endif
 test('evaluation_recursive_scalar_flat_mixed', recursive_scalar_flat_exe,
   args: ['fusion_mixed'], suite: ['unit', 'tsan'], timeout: 120)
 test('evaluation_nonrecursive_insert_slices', recursive_scalar_carriers_exe,
@@ -8414,10 +8615,21 @@ test('evaluation_recursive_scalar_join_order_strict', recursive_scalar_carriers_
   args: ['join-order'], env: ['WIRELOG_JOIN_BATCH_BYTES=128', 'WIRELOG_JOIN_BATCH_STRICT=1'], suite: ['unit', 'tsan'], timeout: 120)
 test('evaluation_recursive_scalar_fusion_mixed', recursive_scalar_carriers_exe,
   args: ['fusion_mixed'], suite: ['unit', 'tsan'], timeout: 120)
-test('evaluation_recursive_scalar_fusion_mixed_batch', recursive_scalar_carriers_exe,
-  args: ['fusion_mixed'], env: ['WIRELOG_JOIN_BATCH_BYTES=128'], suite: ['unit', 'tsan'], timeout: 120)
-test('evaluation_recursive_scalar_fusion_group_batch', recursive_scalar_carriers_exe,
-  args: ['fusion_group'], env: ['WIRELOG_JOIN_BATCH_BYTES=128'], suite: ['unit', 'tsan'], timeout: 120)
+if split_recovery_histories
+  test('evaluation_recursive_scalar_fusion_mixed_batch', recursive_scalar_carriers_exe,
+    args: ['fusion_mixed', '20-21'], env: ['WIRELOG_JOIN_BATCH_BYTES=128'], suite: ['unit', 'tsan'], timeout: 120)
+  test('evaluation_recursive_scalar_fusion_mixed_batch_shape22', recursive_scalar_carriers_exe,
+    args: ['fusion_mixed', '22'], env: ['WIRELOG_JOIN_BATCH_BYTES=128'], suite: ['unit', 'tsan'], timeout: 120)
+  foreach suffix, group_args : fusion_group_parts
+    test('evaluation_recursive_scalar_fusion_group_batch' + suffix, recursive_scalar_carriers_exe,
+      args: group_args, env: ['WIRELOG_JOIN_BATCH_BYTES=128'], suite: ['unit', 'tsan'], timeout: 120)
+  endforeach
+else
+  test('evaluation_recursive_scalar_fusion_mixed_batch', recursive_scalar_carriers_exe,
+    args: ['fusion_mixed'], env: ['WIRELOG_JOIN_BATCH_BYTES=128'], suite: ['unit', 'tsan'], timeout: 120)
+  test('evaluation_recursive_scalar_fusion_group_batch', recursive_scalar_carriers_exe,
+    args: ['fusion_group'], env: ['WIRELOG_JOIN_BATCH_BYTES=128'], suite: ['unit', 'tsan'], timeout: 120)
+endif
 test('evaluation_recursive_scalar_fusion_batch', recursive_scalar_carriers_exe,
   args: ['nonlinear'], env: ['WIRELOG_JOIN_BATCH_BYTES=128'], suite: ['unit', 'tsan'], timeout: 120)
 test('evaluation_recursive_scalar_carriers_snapshot', recursive_scalar_carriers_exe,
@@ -8792,7 +9004,12 @@ join_acceptance_exe = executable('test_evaluation_join_acceptance',
   c_args: ['-DWL_SESSION_TEST_HOOKS=1'],
   dependencies: [nanoarrow_dep, threads_dep, xxhash_dep, mbedtls_dep, math_dep],
   link_with: [testlib_prod])
-foreach mode : ['chains', 'probe-chains', 'expressions', 'expression-faults', 'selectors', 'fallbacks', 'cache-clear-cycle']
+foreach route : ['plain', 'observed', 'snapshot']
+  test('evaluation_join_cache_scalar_' + route + '_finance-birth',
+       test_evaluation_join_cache_exe, args: ['scalar', route, 'finance-birth'],
+       suite: ['unit', 'tsan', 'evaluation_join_hosts'], timeout: 120)
+endforeach
+foreach mode : ['chains', 'probe-chains', 'expressions', 'expression-faults', 'selectors', 'fallbacks', 'cache-clear-cycle', 'running-growth']
   test('evaluation_join_acceptance_' + mode, join_acceptance_exe, args: [mode],
     suite: ['unit', 'tsan', 'evaluation_join_hosts'], timeout: 120)
 endforeach
@@ -8843,10 +9060,35 @@ test_evaluation_materialized_selectors_exe = executable(
   dependencies: [nanoarrow_dep, threads_dep, xxhash_dep, mbedtls_dep, math_dep],
   link_with: [testlib_prod],
 )
-foreach selector_case : ['hash', 'cache', 'natural']
+# The alternate generator exports the actual serial DELTA_COPIES plan.
+# It shares the production runtime with the preserved-fusion executable.
+test_evaluation_materialized_flat_selector_exe = executable(
+  'test_evaluation_materialized_flat_selector',
+  files('test_evaluation_materialized_selectors.c'),
+  include_directories: [wirelog_inc, wirelog_src_inc],
+  c_args: testlib_prod_c_args,
+  dependencies: [nanoarrow_dep, threads_dep, xxhash_dep, mbedtls_dep, math_dep],
+  link_with: [flat_planner, testlib_prod],
+)
+foreach flat_case : ['fusion-root-4-flat', 'fusion-root-4-flat-step', 'fusion-root-4-flat-ids-ack-step', 'fusion-root-4-flat-ids-native-status-snapshot']
+  test('evaluation_materialized_selectors_' + flat_case,
+       test_evaluation_materialized_flat_selector_exe, args: [flat_case],
+       suite: ['unit', 'tsan', 'evaluation_join_hosts'], timeout: 120)
+endforeach
+foreach selector_case : ['hash', 'cache', 'natural', 'root', 'root-recovery', 'root-recovery-work', 'root-recovery-loan', 'root-sticky', 'root-sticky-cancel', 'root-sticky-ended', 'root-sticky-successor', 'request-copy-step', 'request-copy-snapshot', 'request-rebegin-step', 'request-rebegin-snapshot', 'native-race-step', 'native-race-snapshot', 'native-race-cancel-step', 'native-race-cancel-snapshot', 'native-race-tail-step', 'native-race-tail-snapshot', 'native-initial-step', 'native-initial-snapshot', 'native-initial-alloc-step', 'native-initial-mutex-snapshot', 'live-alloc-step-advance', 'live-mutex-snapshot-ack', 'original-pin-step', 'original-pin-snapshot', 'root-ack-stop-out', 'root-ack-stop-in', 'root-ack-stop-roll', 'live-alloc-reserve-step-status', 'live-alloc-reserve-snapshot-status', 'live-ids-reserve-step-status', 'live-ids-reserve-snapshot-status', 'live-ids-reserve-tail-cancel-step-status', 'live-ids-reserve-tail-work-snapshot-status', 'fusion-root-1-step', 'fusion-root-1-ids-status-step', 'fusion-root-1-ids-native-ack-snapshot', 'fusion-root-2-snapshot', 'fusion-root-4-step', 'fusion-root-4-snapshot', 'fusion-root-4-raw', 'fusion-root-4-parallel', 'fusion-root-5-step', 'fusion-root-6-snapshot', 'live-ids-fusion4-reserve-step-status', 'live-ids-fusion4-reserve-snapshot-status', 'root-ack-stop-early']
   test('evaluation_materialized_selectors_' + selector_case,
        test_evaluation_materialized_selectors_exe, args: [selector_case],
        suite: ['unit', 'tsan', 'evaluation_join_hosts'], timeout: 120)
+endforeach
+foreach route : ['step', 'snapshot']
+  foreach action : ['advance', 'status', 'ack']
+    foreach fault : ['ids', 'stop', 'ids-roll', 'stop-roll']
+      mode = 'live-' + fault + '-' + route + '-' + action
+      test('evaluation_materialized_selectors_' + mode,
+           test_evaluation_materialized_selectors_exe, args: [mode],
+           suite: ['unit', 'tsan', 'evaluation_join_hosts'], timeout: 120)
+    endforeach
+  endforeach
 endforeach
 
 # Genuine END and successor recovery for every discovered fresh retirement class.

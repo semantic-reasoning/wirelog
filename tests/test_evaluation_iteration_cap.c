@@ -250,19 +250,9 @@ cap_scope(wl_plan_t *plan)
             wl_columnar_memory_governor_ref_get(governor)));
 }
 
-int main(void)
+static unsigned
+calibrate_bound(wl_plan_t *plan)
 {
-    wl_columnar_memory_resolution_t resolution = {
-        .budget_bytes = WL_COLUMNAR_MEMORY_MIN_BUDGET,
-        .usable_bytes = WL_COLUMNAR_MEMORY_MIN_BUDGET,
-        .mode = WL_COLUMNAR_MEMORY_MODE_ENFORCING
-    };
-    governor = wl_columnar_memory_governor_ref_create(&resolution);
-    CHECK(governor);
-    wirelog_error_t error;
-    wirelog_program_t *program = wirelog_parse_string(program_text, &error);
-    wl_plan_t *plan = NULL;
-    CHECK(program && !wl_plan_from_program(program, &plan));
     /* Four outer strides allow32 effective passes. The generated closure
      * needs29 rounds: interpreting the outer limit as rounds would fail. */
     wl_columnar_eval_serial_test_iteration_limit = 4;
@@ -277,13 +267,12 @@ int main(void)
     wl_columnar_eval_serial_test_iteration_limit = 0;
     unsigned bound = controlled(plan, 64, 0, false, false, false);
     CHECK(bound > 3 && bound < 64);
-    for (unsigned observed = 0; observed < 2; ++observed)
-        for (unsigned snapshot = 0; snapshot < 2; ++snapshot) {
-            controlled(plan, bound, 0, snapshot, observed, false);
-            controlled(plan, bound - 1, 0, snapshot, observed, true);
-            for (unsigned stop = 0; stop < 3; ++stop)
-                controlled(plan, 3, stop, snapshot, observed, true);
-        }
+    return bound;
+}
+
+static void
+check_raw_paths(wl_plan_t *plan)
+{
     raw_retry(plan, false, false);
     raw_retry(plan, false, true);
     raw_retry(plan, true, false);
@@ -302,6 +291,36 @@ int main(void)
     CHECK(!wl_intern_detach_memory_governor(plan->intern, governor));
     CHECK(!wl_columnar_memory_reserved(
             wl_columnar_memory_governor_ref_get(governor)));
+}
+
+int main(int argc, char **argv)
+{
+    bool run_bounds = argc == 1 || (argc == 2 && !strcmp(argv[1], "bounds"));
+    bool run_stops = argc == 1 || (argc == 2 && !strcmp(argv[1], "stops"));
+    if (!run_bounds && !run_stops) return 2;
+    wl_columnar_memory_resolution_t resolution = {
+        .budget_bytes = WL_COLUMNAR_MEMORY_MIN_BUDGET,
+        .usable_bytes = WL_COLUMNAR_MEMORY_MIN_BUDGET,
+        .mode = WL_COLUMNAR_MEMORY_MODE_ENFORCING
+    };
+    governor = wl_columnar_memory_governor_ref_create(&resolution);
+    CHECK(governor);
+    wirelog_error_t error;
+    wirelog_program_t *program = wirelog_parse_string(program_text, &error);
+    wl_plan_t *plan = NULL;
+    CHECK(program && !wl_plan_from_program(program, &plan));
+    unsigned bound = run_bounds ? calibrate_bound(plan) : 0;
+    for (unsigned observed = 0; observed < 2; ++observed)
+        for (unsigned snapshot = 0; snapshot < 2; ++snapshot) {
+            if (run_bounds) {
+                controlled(plan, bound, 0, snapshot, observed, false);
+                controlled(plan, bound - 1, 0, snapshot, observed, true);
+            }
+            if (run_stops)
+                for (unsigned stop = 0; stop < 3; ++stop)
+                    controlled(plan, 3, stop, snapshot, observed, true);
+        }
+    if (run_bounds) check_raw_paths(plan);
     wl_columnar_memory_governor_ref_release(governor);
     wl_plan_free(plan); wirelog_program_free(program);
     puts("iteration caps: real convergence, precedence and retry passed");

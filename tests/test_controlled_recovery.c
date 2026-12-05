@@ -811,48 +811,42 @@ cancel_at_builder_phase(wl_evaluation_control_t *control, unsigned phase)
  * phase during the STEP is targeted in turn.
  */
 static void
-test_cancel_inside_builder(void)
+test_cancel_inside_builder(bool later, unsigned phase)
 {
-    static const unsigned phases[] = {
-        WL_COLUMNAR_RELATION_MANAGED_BINARY_BUILD_SHAPE,
-        WL_COLUMNAR_RELATION_MANAGED_BINARY_BUILD_COMMIT_RETAINED
-    };
-    for (unsigned later = 0; later <= 1; ++later)
-        for (unsigned p = 0; p < 2; ++p)
-            for (unsigned entry = 1;; ++entry) {
-                fixture_t f;
-                open_chain(&f, 5);
-                if (later) {
-                    CHECK(drive(&f, ACT_NONE, 0, NULL) == 0);
-                    CHECK(!insert_edge(&f, 6, 7));
-                }
-                builder_target_phase = phases[p];
-                builder_target_entry = entry;
-                builder_entries = 0;
-                builder_cancelled = false;
-                builder_root = f.control;
-                wl_columnar_relation_test_builder_phase =
-                    cancel_at_builder_phase;
-                int rc;
-                builder_call = 0;
-                do {
-                    rc = wl_session_step(f.session);
-                    ++builder_call;
-                } while (rc == EAGAIN && builder_call < SLICE_CAP);
-                wl_columnar_relation_test_builder_phase = NULL;
-                if (!builder_cancelled) {
-                    /* Every builder of this phase has been targeted. */
-                    CHECK(rc == 0 && entry > 1);
-                    fixture_close(&f);
-                    break;
-                }
-                CHECK(rc == WL_EVALUATION_CONTROL_CANCELLED);
-                CHECK(receipt_slots(&f) == 0);
-                CHECK(!wl_evaluation_control_reset(f.control));
-                CHECK(drive(&f, ACT_NONE, 0, NULL) == 0);
-                CHECK(rows(&f, "path") == closure_size(&f));
-                fixture_close(&f);
-            }
+    for (unsigned entry = 1;; ++entry) {
+        fixture_t f;
+        open_chain(&f, 5);
+        if (later) {
+            CHECK(drive(&f, ACT_NONE, 0, NULL) == 0);
+            CHECK(!insert_edge(&f, 6, 7));
+        }
+        builder_target_phase = phase;
+        builder_target_entry = entry;
+        builder_entries = 0;
+        builder_cancelled = false;
+        builder_root = f.control;
+        wl_columnar_relation_test_builder_phase =
+            cancel_at_builder_phase;
+        int rc;
+        builder_call = 0;
+        do {
+            rc = wl_session_step(f.session);
+            ++builder_call;
+        } while (rc == EAGAIN && builder_call < SLICE_CAP);
+        wl_columnar_relation_test_builder_phase = NULL;
+        if (!builder_cancelled) {
+            /* Every builder of this phase has been targeted. */
+            CHECK(rc == 0 && entry > 1);
+            fixture_close(&f);
+            break;
+        }
+        CHECK(rc == WL_EVALUATION_CONTROL_CANCELLED);
+        CHECK(receipt_slots(&f) == 0);
+        CHECK(!wl_evaluation_control_reset(f.control));
+        CHECK(drive(&f, ACT_NONE, 0, NULL) == 0);
+        CHECK(rows(&f, "path") == closure_size(&f));
+        fixture_close(&f);
+    }
 }
 
 static wl_columnar_source_access_gate_t *edge_gate;
@@ -936,8 +930,20 @@ test_refused_private_growth(void)
 }
 
 int
-main(void)
+main(int argc, char **argv)
 {
+    if (argc == 2 && strcmp(argv[1], "recovery")) {
+        unsigned phase;
+        if (!strcmp(argv[1], "builder-shape"))
+            phase = WL_COLUMNAR_RELATION_MANAGED_BINARY_BUILD_SHAPE;
+        else if (!strcmp(argv[1], "builder-retained"))
+            phase = WL_COLUMNAR_RELATION_MANAGED_BINARY_BUILD_COMMIT_RETAINED;
+        else return 2;
+        test_cancel_inside_builder(false, phase);
+        test_cancel_inside_builder(true, phase);
+        return 0;
+    }
+    if (argc > 2) return 2;
     test_receipt_table_full();
     test_bootstrap_refusal();
     test_plain_receipts();
@@ -957,7 +963,14 @@ main(void)
     test_getter_poll_does_not_block();
     test_controlled_step_denial_typed();
     test_controlled_enomem_after_denial();
-    test_cancel_inside_builder();
+    if (argc == 1) {
+        for (unsigned later = 0; later <= 1; ++later) {
+            test_cancel_inside_builder(later,
+                WL_COLUMNAR_RELATION_MANAGED_BINARY_BUILD_SHAPE);
+            test_cancel_inside_builder(later,
+                WL_COLUMNAR_RELATION_MANAGED_BINARY_BUILD_COMMIT_RETAINED);
+        }
+    }
     test_cancel_inside_edge_acquire();
     test_refused_private_growth();
     puts("controlled recovery passed");

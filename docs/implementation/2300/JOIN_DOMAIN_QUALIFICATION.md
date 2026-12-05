@@ -1,8 +1,12 @@
 # JOIN domain qualification for #2371
 
-This is an evidence inventory for ordinary and materialized JOIN. It records
-what the implementation bundle actually exercises; it does not close #2371,
-#2300 or any lifecycle/accounting sibling. The earlier unconfigured INLINE increment started from main
+The [JOIN acceptance matrix](CLOSURE_MATRIX.md#join-acceptance-in-pr-2461)
+maps all six #2371 requirements to their consumers and evidence. The sections
+below preserve the results and open questions at each named revision. Later
+sections cover the configured, streamed, prepared and recursive routes. The
+matrix and the provider results on the submitted revision govern closure.
+
+The earlier unconfigured INLINE increment started from main
 `3bdf3c458bc85b91345f10d900c3fc0d94de7eea`, including merged #2377 and the
 latest #2301 source changes. That increment changed ordinary JOIN source admission through
 an existing bounded adapter; no price, quantum, public ABI or layout changes.
@@ -73,7 +77,11 @@ input baseline. Its retry produced the four expected rows.
 route. It observes an empty filtered batch followed by a nonempty one, cancels
 after an ACK or exhausts work at producer completion, checks the unpublished
 head and retries with the peer reservation still held. The retry acknowledges
-64 input batches and publishes the 28 qualifying pairs. These checks cover
+64 input batches and publishes the 28 qualifying pairs. With ThreadSanitizer
+or Linux x86-64 GCC ASan/UBSan,
+`evaluation_join_hosts_recovery` runs all cancellation histories and
+`evaluation_join_hosts_recovery_work` runs the work-limit histories.
+The executable's `recovery` argument exercises both in order. These checks cover
 the reached pipeline boundaries. Signed frontier composition, shared lifecycle
 and whole-path Native/Source/carry accounting remain open for #2371.
 
@@ -83,7 +91,15 @@ returned ENOTSUP. An intermediate stage-accounting change returned ENOSPC.
 Checking the known materializing successor before allocating execution storage
 restores ENOTSUP. A missing first probe can still decline the pipeline.
 
-## Current ordinary/cache local completion in PR #2413
+For an evaluating SNAPSHOT that reads the same cold RHS in two JOINs,
+`evaluation_cold_evaluating_twice_sources` runs the sealed scan and JOIN
+checkpoint stops under ThreadSanitizer or Linux x86-64 GCC ASan/UBSan. Its companion
+`evaluation_cold_evaluating_twice_session_sources` runs the full ordered
+publication sweep, allocation faults and memory denials for both sealed and
+loaded inputs. The `evaluating_twice` argument runs all of these histories.
+Each group compares the retried public result with its uncontrolled session.
+
+## Ordinary/cache local completion in PR #2413
 
 The complete17-item [ordinary/cache inventory](ORDINARY_JOIN_CACHE_ACCEPTANCE.md)
 is COMPLETE-local. It is the current authority for ordinary nonmaterialized
@@ -1123,7 +1139,7 @@ whole recursive qualification. The finite helper invalid/overflow tests retain
 source storage, and existing managed growth/batch-denial tests verify the precise
 errno and caller denial transfer. Other ordinary inventory items remain pending.
 
-## Reused evidence and remaining acceptance
+## Evidence and remaining acceptance at PR #2413
 
 | Obligation | Current evidence and local state | Still outstanding for complete #2371 acceptance |
 |---|---|---|
@@ -1640,3 +1656,134 @@ after the last step and requires all ten pairs on 7–11 exactly once. The
 same oracle passes with the snapshots omitted. Both sequences run at one,
 two and four requested workers, with a parallel-width assertion for the
 multiworker final step and a one-row minimum per worker.
+
+## Streaming capacity, typed reuse and K3 publication
+
+The following cases run on the integrated implementation at `738bc733`.
+Each case uses its own expected values and checks the owner that actually
+receives the result.
+
+| Consumer | Reproduction and asserted outcome |
+| --- | --- |
+| Streaming sink GROW, X.P | A compiled 257-column JOIN produces 78 distinct rows. The public fixture compares every lane and exercises doubled capacity, exact capacity, one byte short, table allocation failure, partial lane allocation and precommit failure. The sink retires one physical resource per funded action and holds overlap credit until retirement. |
+| Governed replacement grid, X.V | A five-column timestamped 4-to-9 replacement tests one-short and exact retirement grants of 191 and 192. Rolling the original control to a new generation at validation, governor claim or the commit cutoff leaves capacity 4, source stamps unchanged and successor consumption zero. |
+| Materialized ordinary and differential result caches, F05/F05a | A composite FLOAT/STRING key produces five physical rows. Cold and warm results preserve lane types and bag multiplicity. Both signed zeros match, interned text distinguishes keys, and input timestamps retain their signed multiplicities. Mutating a stack copy preserves the cached image. Mutating the source at the same row count forces a new miss and then a warm hit. |
+| Observed K3 publication, X.R | A configured insertion produces three signed callbacks over two heads. Cancelling in the first callback delivers all three once. The next dirty removal observes cancellation with no callbacks, retains the previous heads, then delivers its exact signed changes after reset. |
+| Configured K3 child birth and FINISH, S.FIN | Allocation and mutex failures at the first private financier reach public STEP and SNAPSHOT as ENOMEM before dispatch. On successful birth the final 176-unit payment precedes an owner-, generation-, limit- and consumption-checked FINISH. A surviving reference reads the frozen report and observes late cancellation on its next attempt. |
+
+The public GROW cases are registered as `evaluation_join_hosts_growth-*`.
+The timestamped boundary is in `evaluation_work`. Cache assertions run in
+`memory_admission_join`. Public publication, birth and FINISH run in
+`evaluation_materialized_body` through the generated preserved K3 body.
+
+Unconfigured numeric K3 still needs its caller accounting certificate.
+In separate diagnostic runs on the same code, ordinary non-C1 STEP selected
+no outer STEP Source observation at the child host. Its OPERATION BANK
+footer succeeded. Evaluating SNAPSHOT reached its bound outer financier
+there. The certificate must identify which owner funds each reached
+ADVANCE, STATUS and receipt acknowledgement, how much work remains owed
+through public return and the successor, and the maximum observation
+distance on each supported actor profile.
+
+## Signed JOIN publication through batches and recursive rounds
+
+The streamed INLINE cases in `test_evaluation_join_inline.c` observe one
+generated JOIN under each public caller. The fixture runs with INLINE on the
+left, right or both sides. The two-sided case has a FLOAT key and STRING and
+FLOAT physical lanes. Both policy modes run the same histories.
+
+| Actual stage | Assertion on the successful public call |
+| --- | --- |
+| Both left rows present, RHS empty | With INLINE on the RHS, the producer reaches DONE and exchanges the zero-generation terminal schema. The child consumes that schema, restores its frame and commits a zero-extent output. With INLINE only on the left, the empty JOIN advances one plan operation and produces no batches. |
+| Initial RHS, insertion and removal | Each nonzero generation passes exchange, consumer execution and restore before its sink ACK. The next generation can start only after that ACK. The cumulative output extent is monotone, including a batch that adds no output. |
+| Operator completion | The final producer work ordinal is positive. The committed JOIN advances its parent cursor over the consumed plan operations after releasing the host, governor and credit. On the observed route, the public callback history is still empty at this boundary. |
+| Public completion | The completed Original report matches the attempt observed inside the JOIN. It records positive work and successful execution and cleanup. The fixture compares the public image and signed insert/remove events with its independent row reference and checks a quiet repeated call. |
+
+The `session_frontier_parent_plain` fixture compiles the recursive rule
+`path(x,z) :- path(x,y), edge(y,z)`. For each round it inspects the previous
+relation, the candidate and the new frontier immediately after the actual set
+difference. Their independent reference is the set of reachable pairs with
+distance at most the previous bound, at most the new bound, and exactly the
+new distance, respectively. Each required pair occurs once. These scalar
+frontiers carry two INT64 columns and no timestamp lane.
+
+| Public input change | Nonempty frontier sizes in order | Terminal frontier | Published path rows |
+| --- | --- | --- | --- |
+| Insert 1→2, 2→3 and 3→4 | 3, 2, 1 | Empty in round 3 | 6 |
+| Insert 4→5 | 4, 3, 2, 1 | Empty in round 4 | 10 |
+| Remove 2→3 | 3, 1 | Empty in round 2 | 4 |
+
+Deletion rebuilds positive recursive frontiers on the remaining edges.
+Observed STEP publishes the signed difference from the prior image and checks
+both the recursive and nonrecursive heads. The failure variations interrupt
+the real frontier source END, preserve the prior heads and retry pending input.
+The nonlinear K3/K4 materialized selector cases exercise a separate execution
+path. Their independent signed-history and selector assertions are recorded
+above.
+
+The accounting and platform status for #2371 is tracked in the
+[closure matrix](CLOSURE_MATRIX.md).
+
+### Funding on the generated serial recursive JOIN
+
+The per-operation plan audit records when a lowered recursive rule or an
+expanded DELTA_COPIES body actually contains a JOIN. The session census
+provisions its failure reserves, including materialized JOINs. At dispatch
+the captured child must still own the current plan, head and Original. The
+compiler-preserved K-fusion route retains its distinct classifier and
+private generation.
+
+On the generated linear path fixture every one of the 30,740 frame calls
+with a JOIN previously reached the gateway without a private financer.
+After the change the same 30,740 calls have a funded Source. The three
+unfunded calls on this fixture have no JOIN operation. STEP and evaluating
+SNAPSHOT each refuse a real private allocation on append. Both retain the
+prior six-row path and three-row auxiliary head, deliver no partial rows
+and complete the same pending input on retry. Each successful phase checks
+the active private control and its paid balance. Public outputs have 6, 10
+and 4 paths across initial evaluation, append and removal. The STEP checks
+each signed callback, and SNAPSHOT checks all rows of both heads.
+
+On the four-operand flat compiler build, 58,892 positive-path calls with
+three JOINs previously bypassed a private Source. The expanded snapshot
+fixture also interrupts append and removal, and its 74,222 calls with three
+JOINs all have an actual private Source. The matching STEP fixture verifies
+signed delivery and a quiet repeat. Both assert the flat compiler descriptor,
+positive private charges and zero K-fusion classifier entries.
+
+### Single-head numeric recursive frames
+
+The public numeric driver keeps a dedicated signed attempt and receipt for
+its fixed seven- or eight-operation plan. It owns either one or two ordinary
+JOINs. The financed host authenticates the recursive object, its plan and
+relation, the saved operation, and the active body or pending receipt.
+Recovery checks its own private bindings and physical receipt against the
+actual frame. This preserves the established Original tariffs for the full
+computation and its successor.
+
+On the single-JOIN work oracle, all 71,568 real JOIN frame calls use the
+private host after this change. The two-JOIN oracle covers 20,643 such
+calls, and the successor oracle covers 69,392. Their exact public work
+limits are unchanged. Ten public cases deny a real Source allocation or
+exhaust the process-wide identity namespace while a Source or Native
+STATUS or ACK is pending. They compare every old path and the pending
+edge, prove writer access, and check zero governor credit after
+destruction. After temporary ENOMEM the same input succeeds on reset.
+The two-JOIN rule expects precisely odd-distance paths.
+
+The recursive driver also uses its own captured bindings and result pointer
+when its public parent stops. The mandatory Source records the five fields of
+the actual frame receipt while its 224-unit metadata check is open. The
+Native cleanup uses the saved recursive operation and its real frame. A
+stopped parent cannot start another iteration. The registered MAIN owner
+settles the closed frame's real edge reader and managed relation, then the
+prepared parent finishes its existing financier. A successor receives no
+work or cancellation.
+
+The eighteen `evaluation_recursive_join_parent` trials cover a stopped
+single- and double-JOIN STEP at prebirth, STATUS and actual receipt ACK.
+They also turn over the Original immediately before the parent refuses, after
+the first reserved physical grant has actually finished, and with a bound
+numeric child and nonempty input stack at a JOIN opcode. They validate the
+untouched prior report, zero successor spend, the complete previously
+published path relation, its pending input, free writer and clean destruction.

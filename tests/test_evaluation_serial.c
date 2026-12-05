@@ -3674,6 +3674,251 @@ test_controlled_recursive_step_after_public_edge_append(void)
     wirelog_program_free(program);
 }
 
+extern void (*wl_columnar_session_test_ordinary_finance_entry)(
+    const wl_col_session_t *, unsigned, bool, bool);
+extern void (*wl_columnar_session_test_source_tail)(const wl_col_session_t *,
+    const wl_session_source_finance_t *);
+static bool recursive_finance_fired, recursive_finance_native,
+    recursive_finance_alloc;
+static unsigned recursive_finance_action, recursive_finance_paid;
+static uint64_t recursive_finance_original;
+extern bool wl_evaluation_control_test_join_parent_cancel;
+static bool recursive_parent, recursive_roll, recursive_late, recursive_inner;
+static bool recursive_ended, recursive_rotated, recursive_outgoing,
+    recursive_out_armed,
+    recursive_out_fired, recursive_out_terminal;
+extern void (*wl_session_test_join_parent_observed)(const wl_session_t *, bool,
+    unsigned);
+static uint64_t recursive_successor;
+static unsigned recursive_reserve_grants;
+static void recursive_parent_rotate(const wl_col_session_t *sess,
+    bool already_stopped)
+{
+    wl_evaluation_control_t *control = sess->base.evaluation_control;
+    CHECK(wl_evaluation_control_finish(control, sess->base.operation_admission,
+        already_stopped ? 0 : 7,
+        0) == (already_stopped ? WL_EVALUATION_CONTROL_CANCELLED : 7));
+    recursive_rotated = true;
+    if (recursive_ended) {
+        CHECK(!wl_evaluation_control_active_attempt_id(control));
+        return;
+    }
+    CHECK(!wl_evaluation_control_begin(control,
+        sess->base.operation_admission));
+    recursive_successor = wl_evaluation_control_active_attempt_id(control);
+    CHECK(recursive_successor &&
+        recursive_successor != recursive_finance_original);
+}
+static void recursive_outgoing_cut(const wl_session_t *session, bool step,
+    unsigned cut)
+{
+    if (cut != 6 || !recursive_out_armed) return;
+    CHECK(step && !recursive_out_fired);
+    recursive_out_fired = true;
+    wl_session_test_join_parent_observed = NULL;
+    if (recursive_roll) recursive_parent_rotate(COL_SESSION(session), false);
+    wl_evaluation_control_test_join_parent_cancel = true;
+}
+
+static void recursive_parent_grant(const wl_col_session_t *sess,
+    wl_columnar_eval_serial_framed_host_action_t action,
+    wl_evaluation_control_t *grant, int protocol)
+{
+    if (recursive_outgoing && recursive_finance_fired && !recursive_out_armed &&
+        (unsigned)action == recursive_finance_action &&
+        (action != WL_COLUMNAR_EVAL_SERIAL_FRAMED_ADVANCE ||
+        (recursive_out_terminal == !sess->cleanup_active))) {
+        wl_evaluation_control_report_t report;
+        CHECK(!protocol && !wl_evaluation_control_active_attempt_id(grant) &&
+            !wl_evaluation_control_report(grant,
+            &report) && report.attempt_id &&
+            !report.result && report.consumed);
+        recursive_out_armed = true;
+    }
+    if (grant != sess->k3_emergency_grants[0] &&
+        grant != sess->k3_emergency_grants[1]) return;
+    wl_evaluation_control_report_t report;
+    CHECK(recursive_finance_fired && !wl_evaluation_control_report(grant,
+        &report) && report.attempt_id);
+    ++recursive_reserve_grants;
+    if (recursive_late && !recursive_rotated) recursive_parent_rotate(sess,
+            true);
+}
+
+static void
+recursive_finance_cut(const wl_col_session_t *sess, unsigned action,
+    bool observed, bool native)
+{
+    if (recursive_finance_fired || observed ||
+        native != recursive_finance_native ||
+        action != recursive_finance_action) return;
+    if (action == WL_COLUMNAR_EVAL_SERIAL_FRAMED_ADVANCE &&
+        sess->cleanup_active)
+        return;
+    if (recursive_inner) {
+        wl_columnar_eval_serial_framed_attempt_t *ctx = NULL;
+        if (!sess->cleanup_active ||
+            wl_columnar_eval_stack_framed_context(sess->cleanup_active,
+            (wl_col_session_t *)sess, &ctx) ||
+            !ctx || !ctx->child_bound || !ctx->child.runtime_depth ||
+            ctx->child.cursor >= ctx->plan->op_count ||
+            ctx->plan->ops[ctx->child.cursor].op != WL_PLAN_OP_JOIN) return;
+    }
+    recursive_finance_original = wl_evaluation_control_active_attempt_id(
+        sess->base.evaluation_control);
+    CHECK(recursive_finance_original &&
+        sess->base.source_ordinary_join_candidate);
+    if (recursive_parent) {
+        if (recursive_outgoing) wl_session_test_join_parent_observed =
+                recursive_outgoing_cut;
+        else {
+            if (recursive_roll) recursive_parent_rotate(sess, false);
+            wl_evaluation_control_test_join_parent_cancel = true;
+        }
+    } else if (recursive_finance_alloc)
+        wl_evaluation_control_test_finance_birth_fail =
+            1;
+    else {
+        CHECK(!wl_evaluation_control_test_seed_next_identity(UINT64_MAX - 1));
+        wl_evaluation_control_t *last = NULL;
+        CHECK(!wl_evaluation_control_create(1, &last) &&
+            wl_evaluation_control_identity(last) == UINT64_MAX - 1);
+        wl_evaluation_control_release(last);
+    }
+    recursive_finance_fired = true;
+}
+
+static void
+recursive_finance_tail(const wl_col_session_t *sess,
+    const wl_session_source_finance_t *source)
+{
+    if (!source->ordinary_join) return;
+    uint64_t used = 0;
+    CHECK(source->active && source->control != sess->base.evaluation_control &&
+        !wl_evaluation_control_test_active_consumed(source->control, source->id,
+        &used) &&
+        used && used == source->charged);
+    ++recursive_finance_paid;
+}
+
+static void
+recursive_finance_content(wl_session_t *session, unsigned end, bool two)
+{
+    col_rel_t *path = session_find_rel(COL_SESSION(session), "path");
+    bool seen[6][6] = {{false}};
+    CHECK(path && path->ncols == 2);
+    for (uint32_t row = 0; row < path->nrows; ++row) {
+        int64_t a = col_rel_get(path, row, 0), b = col_rel_get(path, row, 1);
+        CHECK(a > 0 && b > a && b <= end && !seen[a][b]);
+        seen[a][b] = true;
+    }
+    for (unsigned a = 1; a < end; ++a)
+        for (unsigned b = a + 1; b <= end; ++b)
+            CHECK(seen[a][b] == (!two || (b - a) % 2 == 1));
+}
+
+static void
+test_recursive_finance(const char *site, bool two)
+{
+    const int64_t edges[] = {1, 2, 2, 3, 3, 4};
+    wl_plan_t *plan = NULL;
+    wirelog_program_t *program = NULL;
+    wl_evaluation_control_t *control = NULL;
+    wl_session_t *session = two ?
+        controlled_recursive_two_join_session(edges, 3, &plan, &program,
+            &control) :
+        controlled_recursive_session(edges, 3, &plan, &program, &control);
+    wl_columnar_memory_governor_ref_t *budget =
+        COL_SESSION(session)->memory_governor;
+    CHECK(budget);
+    wl_columnar_memory_governor_ref_retain(budget);
+    wl_columnar_session_test_source_tail = recursive_finance_tail;
+    CHECK(!controlled_recursive_run(session,
+        control) && recursive_finance_paid);
+    recursive_finance_content(session, 4, two);
+    CHECK(!wl_session_insert(session, "edge", (int64_t[]){4, 5}, 1, 2));
+    recursive_parent = !strncmp(site, "parent-", 7);
+    if (recursive_parent) {
+        recursive_outgoing = strstr(site, "out-") != NULL;
+        recursive_out_terminal = strstr(site, "terminal") != NULL;
+        recursive_ended = strstr(site, "ended") != NULL;
+        recursive_roll = strstr(site, "roll") != NULL ||
+            (recursive_ended && !strstr(site, "late"));
+        recursive_late = strstr(site, "late") != NULL;
+        recursive_inner = strstr(site, "inner") != NULL;
+        wl_columnar_session_test_framed_grant_finished = recursive_parent_grant;
+    }
+    recursive_finance_alloc = !strcmp(site, "alloc");
+    recursive_finance_native = !strncmp(site, "native-", 7);
+    recursive_finance_action = strstr(site,
+            "ack") ? WL_COLUMNAR_EVAL_SERIAL_FRAMED_RECEIPT_ACK :
+        strstr(site,
+            "status") ? WL_COLUMNAR_EVAL_SERIAL_FRAMED_STATUS :
+        WL_COLUMNAR_EVAL_SERIAL_FRAMED_ADVANCE;
+    wl_columnar_session_test_ordinary_finance_entry = recursive_finance_cut;
+    int expected = recursive_parent ? WL_EVALUATION_CONTROL_CANCELLED :
+        recursive_finance_alloc ? ENOMEM : EOVERFLOW;
+    int rc;
+    unsigned turns = 0;
+    do {
+        rc = wl_session_step(session);
+        CHECK(++turns < 30000);
+    } while (rc == EAGAIN);
+    wl_evaluation_control_report_t report;
+    if (recursive_parent) {
+        CHECK(recursive_finance_fired && rc == expected &&
+            !wl_evaluation_control_report(control,
+            &report) && report.attempt_id == recursive_finance_original &&
+            report.result == (recursive_roll?7:expected) &&
+            !report.cleanup_status);
+        if (recursive_outgoing) CHECK(recursive_out_fired);
+        else CHECK((recursive_finance_action ==
+                WL_COLUMNAR_EVAL_SERIAL_FRAMED_ADVANCE) ==
+                !recursive_reserve_grants);
+        if (!recursive_ended && (recursive_roll || recursive_late)) {
+            uint64_t used = 1;
+            CHECK(!wl_evaluation_control_test_active_consumed(control,
+                recursive_successor, &used) && !used);
+            CHECK(!wl_evaluation_control_finish(control,
+                session->operation_admission, 0, 0));
+        } else CHECK(!wl_evaluation_control_active_attempt_id(control));
+        wl_evaluation_control_report_t bank;
+        CHECK(!wl_session_test_source_completed_ack_report(session, &bank,
+            false)
+            && bank.attempt_id &&
+            bank.result == WL_EVALUATION_CONTROL_CANCELLED);
+        wl_columnar_session_test_framed_grant_finished = NULL;
+    } else {
+        CHECK(recursive_finance_fired && rc == expected &&
+            !wl_evaluation_control_report(control, &report) &&
+            report.attempt_id == recursive_finance_original &&
+            report.result == expected &&
+            report.execution_status == expected && !report.cleanup_status &&
+            !report.stop_reason &&
+            !wl_evaluation_control_active_attempt_id(control));
+    }
+    recursive_finance_content(session, 4, two);
+    col_rel_t *edge = session_find_rel(COL_SESSION(session), "edge");
+    wl_columnar_source_access_writer_t writer = {0};
+    CHECK(edge && edge->nrows == 4 && !col_rel_source_writer_acquire(edge,
+        &writer) &&
+        !wl_columnar_source_access_writer_release(&writer));
+    wl_columnar_session_test_ordinary_finance_entry = NULL;
+    if (recursive_finance_alloc || recursive_parent) {
+        CHECK(!wl_evaluation_control_reset(control) &&
+            !controlled_recursive_run(session, control));
+        recursive_finance_content(session, 5, two);
+    }
+    wl_columnar_session_test_source_tail = NULL;
+    CHECK(!wl_session_try_destroy(&session));
+    wl_evaluation_control_release(control);
+    wl_plan_free(plan);
+    wirelog_program_free(program);
+    CHECK(!wl_columnar_memory_reserved(wl_columnar_memory_governor_ref_get(
+            budget)));
+    wl_columnar_memory_governor_ref_release(budget);
+}
+
 static void
 test_controlled_recursive_successor_work_boundaries(void)
 {
@@ -4837,14 +5082,16 @@ test_controlled_recursive_frontiers(void)
 }
 
 static void
-frontier_stop_cases(bool financial)
+frontier_stop_cases(bool financial, unsigned first_outcome,
+    unsigned end_outcome)
 {
     const unsigned phases[] = {42, 41, 40, 29, 30, 31, 32, 33, 34, 35, 36, 39,
                                21, 22, 23, 8, 14};
     for (unsigned point = 0; point < sizeof(phases)/sizeof(phases[0]);
         ++point){
         if (financial && phases[point] != 22 && phases[point] != 23) continue;
-        for (unsigned outcome = 0; outcome < 2; ++outcome) {
+        for (unsigned outcome = first_outcome; outcome < end_outcome;
+            ++outcome){
             wirelog_error_t error;
             char *source = frontier_source(3);
             wirelog_program_t *program = wirelog_parse_string(source, &error);
@@ -5018,7 +5265,7 @@ frontier_stop_cases(bool financial)
 static void
 test_controlled_recursive_frontier_stops(void)
 {
-    frontier_stop_cases(false);
+    frontier_stop_cases(false, 0, 2);
 }
 
 /* The managed-merge acknowledgement MAIN recipient. Every MERGE_ACK action
@@ -5496,7 +5743,7 @@ test_controlled_recursive_merge_ack_abort_refusal(void)
 static void
 test_controlled_recursive_frontier_main_stops(void)
 {
-    frontier_stop_cases(true);
+    frontier_stop_cases(true, 0, 2);
 }
 
 static void
@@ -21886,8 +22133,14 @@ main(int argc, char **argv)
     if (argc == 2 && !strcmp(argv[1], "--recursive-transaction-stops")) {
         test_controlled_recursive_transaction_stops(); return 0;
     }
-    if (argc == 2 && !strcmp(argv[1], "--frontier-original-stops")) {
-        test_controlled_recursive_frontier_stops(); return 0;
+    if (argc >= 2 && !strcmp(argv[1], "--frontier-original-stops")) {
+        if (argc == 2) test_controlled_recursive_frontier_stops();
+        else if (argc == 3 && !strcmp(argv[2], "cancel"))
+            frontier_stop_cases(false, 0, 1);
+        else if (argc == 3 && !strcmp(argv[2], "work"))
+            frontier_stop_cases(false, 1, 2);
+        else return 2;
+        return 0;
     }
     if (argc == 2 && !strcmp(argv[1], "--frontier-main-stops")) {
         test_controlled_recursive_frontier_main_stops(); return 0;
@@ -21918,6 +22171,10 @@ main(int argc, char **argv)
         return 0;
     }
     test_controlled_recursive_watchdog_policy();
+    if (argc == 4 && !strcmp(argv[1], "--recursive-join-finance")) {
+        test_recursive_finance(argv[3], !strcmp(argv[2], "two"));
+        return 0;
+    }
     if (argc == 2 && !strcmp(argv[1], "--recursive-single-join-work")) {
         controlled_recursive_watchdog_report = true;
         test_controlled_recursive_step_publication_and_stops(); return 0;
@@ -21963,7 +22220,9 @@ main(int argc, char **argv)
         test_completion_backend_contract();
         return 0;
     }
-    if (argc != 1) return 2;
+    /* Meson registers the three recursive stop matrices independently. */
+    bool registered = argc == 2 && !strcmp(argv[1], "--registered");
+    if (argc != 1 && !registered) return 2;
 
     test_program_append_bounds();
     /* Issue #2262: session.c reads WIRELOG_JOIN_BATCH_BYTES and _STRICT when
@@ -22003,12 +22262,14 @@ main(int argc, char **argv)
     test_controlled_session_step_resume();
     test_controlled_recursive_transaction();
     test_controlled_recursive_frontiers();
-    test_controlled_recursive_frontier_stops();
-    test_controlled_recursive_frontier_main_stops();
+    if (!registered) {
+        test_controlled_recursive_frontier_stops();
+        test_controlled_recursive_frontier_main_stops();
+    }
     test_controlled_recursive_union_heads();
     test_recursive_union_workers();
     test_controlled_recursive_transaction_successors();
-    test_controlled_recursive_transaction_stops();
+    if (!registered) test_controlled_recursive_transaction_stops();
     test_controlled_recursive_transaction_shapes();
     test_controlled_recursive_transaction_refusals();
     test_controlled_recursive_transaction_nonlinear_view();

@@ -3080,24 +3080,32 @@ wl_columnar_eval_stack_cleanup_receipt_find_frame_attempt(
 
 /* Fixed lookup is valid only after the real birth scan and owning bind.
  * Index is a location, never permission; every actual key field still matches. */
-int
-wl_columnar_eval_stack_cleanup_receipt_index_key_for_frame(
+static int
+wl_columnar_eval_stack_receipt_index_key(
     wl_columnar_eval_stack_cleanup_frame_t *frame, uint32_t index,
-    wl_columnar_eval_cleanup_receipt_key_t *out)
+    wl_columnar_eval_cleanup_receipt_key_t *out,
+    wl_session_source_finance_t *source)
 {
     if (!frame || !frame->identity || !frame->session || !out
         || index >= WL_COLUMNAR_EVAL_STACK_CLEANUP_MAX_FRAMES
-        || !frame->cleanup_receipt_id || !frame->cleanup_receipt_plan_epoch
-        || wl_columnar_eval_stack_prepared_pending(frame) ||
+        || !frame->cleanup_receipt_id ||
+        !frame->cleanup_receipt_plan_epoch) return EINVAL;
+    if (source) wl_session_source_join_return_observe(&frame->session->base,
+            source);
+    if (wl_columnar_eval_stack_prepared_pending(frame) ||
         frame->stream_dispatch) return EINVAL;
+    if (source) wl_session_source_join_return_observe(&frame->session->base,
+            source);
     const wl_columnar_eval_cleanup_receipt_t *receipt =
         &frame->session->cleanup_receipts[index];
     if (receipt->state == WL_COLUMNAR_EVAL_CLEANUP_RECEIPT_FREE
         || receipt->key.receipt_id != frame->cleanup_receipt_id
         || receipt->key.plan_epoch != frame->cleanup_receipt_plan_epoch
         || receipt->key.session_generation !=
-        frame->session->cleanup_receipt_session_generation
-        || frame->framed.identity != &frame->framed
+        frame->session->cleanup_receipt_session_generation) return EINVAL;
+    if (source) wl_session_source_join_return_observe(&frame->session->base,
+            source);
+    if (frame->framed.identity != &frame->framed
         || frame->framed.frame != frame ||
         frame->framed.session != frame->session
         || receipt->key.operation_attempt_id != frame->framed.attempt_id
@@ -3105,6 +3113,27 @@ wl_columnar_eval_stack_cleanup_receipt_index_key_for_frame(
         return EINVAL;
     *out = receipt->key;
     return 0;
+}
+
+int
+wl_columnar_eval_stack_cleanup_receipt_index_key_for_frame(
+    wl_columnar_eval_stack_cleanup_frame_t *frame, uint32_t index,
+    wl_columnar_eval_cleanup_receipt_key_t *out)
+{
+    return wl_columnar_eval_stack_receipt_index_key(frame, index, out, NULL);
+}
+
+/* The receipted frame's allocator saved this real slot before publication.
+ * Validate the present header and slot even when no lookup index was bound. */
+int
+wl_columnar_eval_stack_cleanup_receipt_frame_birth_key(
+    wl_columnar_eval_stack_cleanup_frame_t *frame,
+    wl_columnar_eval_cleanup_receipt_key_t *out,
+    wl_session_source_finance_t *source)
+{
+    if (!frame || !frame->cleanup_receipt_index_key.receipt_id) return ENOENT;
+    return wl_columnar_eval_stack_receipt_index_key(frame,
+               frame->cleanup_receipt_index, out, source);
 }
 
 int
@@ -3518,6 +3547,60 @@ wl_columnar_eval_stack_cleanup_receipt_free_target(
 }
 
 static int
+wl_columnar_eval_stack_body_receipt_find(wl_col_session_t *session,
+    const wl_columnar_eval_cleanup_receipt_key_t *key,
+    const wl_session_source_finance_t *source,
+    wl_columnar_eval_cleanup_receipt_t **out)
+{
+    int rc = wl_evaluation_control_observe_attempt(source->control, source->id);
+    if (rc) return rc;
+    if (key->session_generation != session->cleanup_receipt_session_generation)
+        return 0;
+    uint32_t index = 0;
+    int indexed = source->ordinary_join
+        ? wl_columnar_session_native_cleanup_receipt_index_observed(session,
+            key, &index, source)
+        : wl_columnar_session_native_cleanup_receipt_index(session, key,
+            &index);
+    if (indexed == WL_EVALUATION_CONTROL_CANCELLED ||
+        indexed == WL_EVALUATION_CONTROL_WORK_LIMIT) return indexed;
+    rc = wl_evaluation_control_observe_attempt(source->control, source->id);
+    if (rc) return rc;
+    if (!indexed) {
+        *out = &session->cleanup_receipts[index];
+        return 0;
+    }
+    if (indexed != ENOENT) return 0;
+    for (uint32_t i = 0; i < WL_COLUMNAR_EVAL_STACK_CLEANUP_MAX_FRAMES; ++i) {
+        wl_columnar_eval_cleanup_receipt_t *slot =
+            &session->cleanup_receipts[i];
+        rc = wl_evaluation_control_observe_attempt(source->control, source->id);
+        if (rc) return rc;
+        if (slot->state != WL_COLUMNAR_EVAL_CLEANUP_RECEIPT_FREE
+            && wl_columnar_eval_cleanup_receipt_key_equal(key, &slot->key)) {
+            *out = slot;
+            break;
+        }
+    }
+    return wl_evaluation_control_observe_attempt(source->control, source->id);
+}
+
+int
+wl_columnar_eval_stack_body_receipt_state(wl_col_session_t *session,
+    const wl_columnar_eval_cleanup_receipt_key_t *key,
+    const wl_session_source_finance_t *source,
+    wl_columnar_eval_cleanup_receipt_state_t *state)
+{
+    wl_columnar_eval_cleanup_receipt_t *slot = NULL;
+    int rc = wl_columnar_eval_stack_body_receipt_find(session, key, source,
+            &slot);
+    if (rc) return rc;
+    if (!slot) return ENOENT;
+    *state = slot->state;
+    return 0;
+}
+
+static int
 wl_columnar_eval_stack_cleanup_receipt_host_internal(
     const wl_plan_relation_t *rp,
     wl_col_session_t *session, bool recursive,
@@ -3545,6 +3628,8 @@ wl_columnar_eval_stack_cleanup_receipt_host_internal(
         request->reply->status.ready = request->reply->status.retained =
             request->reply->status.committed = false;
     }
+    source_rc = wl_session_source_finance_body_observe(source);
+    if (source_rc) return source_rc;
     if (!rp || !session) return EINVAL;
     if (!session->base.evaluation_control) return EINVAL;
     if (!request) return ENOTSUP;
@@ -3558,6 +3643,8 @@ wl_columnar_eval_stack_cleanup_receipt_host_internal(
         && request->action != WL_COLUMNAR_EVAL_SERIAL_FRAMED_RECEIPT_RETRY
         && request->action != WL_COLUMNAR_EVAL_SERIAL_FRAMED_RECEIPT_ACK))
         return EINVAL;
+    source_rc = wl_session_source_finance_body_observe(source);
+    if (source_rc) return source_rc;
     if (recursive) return ENOTSUP;
     if (session->cleanup_active) return EBUSY;
     const wl_columnar_eval_cleanup_receipt_key_t *key = &request->receipt_key;
@@ -3582,7 +3669,11 @@ wl_columnar_eval_stack_cleanup_receipt_host_internal(
     wl_columnar_eval_cleanup_receipt_t *receipt = NULL;
     int lookup_protocol = 0;
     if (!source_rc) {
-        receipt = wl_columnar_eval_cleanup_receipt_find(session, key);
+        if (source && source->observed_host) {
+            source_rc = wl_columnar_eval_stack_body_receipt_find(session, key,
+                    source, &receipt);
+            if (source_rc) return source_rc;
+        } else receipt = wl_columnar_eval_cleanup_receipt_find(session, key);
         if (!receipt) lookup_protocol = ENOENT;
         else if (!request->funding || request->funding == request->operation
             || !request->funding_id
@@ -4145,6 +4236,7 @@ wl_columnar_eval_stack_concat_context_owned(
     if (rc) return rc;
     if (!out || !wl_columnar_eval_stack_unary_frame_valid(frame)
         || frame->session->cleanup_active != frame) return EINVAL;
+    if (frame->row_debt || frame->filter.busy) return EBUSY;
     *out = &frame->concat;
     return 0;
 }
@@ -4563,6 +4655,27 @@ wl_columnar_eval_stack_copy_ranges_disjoint(const void *a, size_t a_size,
                           : second - first >= a_size;
 }
 
+/* Only the running nonstream JOIN uses the allocation's private capsule.
+ * Borrowed quiet-row components continue to own their separate storage. */
+wl_columnar_relation_row_debt_t *
+wl_columnar_eval_stack_join_row_storage(
+    wl_columnar_eval_stack_cleanup_frame_t *frame)
+{
+    if (!frame || frame->identity != frame || frame->stream_host ||
+        !frame->numeric_plan_owner || frame->concat.identity ||
+        frame->concat.phase) return NULL;
+    return &frame->concat.join_row;
+}
+
+wl_columnar_relation_row_debt_t *
+wl_columnar_eval_stack_join_row_pending(
+    wl_columnar_eval_stack_cleanup_frame_t *frame)
+{
+    if (!frame || !frame->row_debt) return NULL;
+    return frame->row_debt == wl_columnar_eval_stack_join_row_storage(frame)
+        ? frame->row_debt : NULL;
+}
+
 /* These new ROW siblings do not alter the legacy context getter or the tight
  * scalar-retirement BIND contour. A returned context is not writer authority. */
 int
@@ -4592,13 +4705,23 @@ wl_columnar_eval_stack_row_debt_bind_owned(
         frame->stream_host) return EINVAL;
     const wl_columnar_eval_plan_numeric_attempt_t *record = owner;
     wl_columnar_filter_context_t *ctx = &frame->filter;
+    bool running = debt == wl_columnar_eval_stack_join_row_storage(frame);
+    if (running &&
+        (!ctx->busy || ctx->stage != WL_COLUMNAR_FILTER_STAGE_RUNNING ||
+        !ctx->join_initialized || !ctx->join_operation ||
+        ctx->join_operation->op != WL_PLAN_OP_JOIN ||
+        !record->plan || record->cursor >= record->end ||
+        record->cursor >= record->plan->op_count ||
+        ctx->join_operation !=
+        &record->plan->ops[record->cursor])) return EINVAL;
     if (debt->identity != debt || !wl_columnar_relation_row_debt_thread(debt)
         || debt->phase != WL_COLUMNAR_RELATION_ROW_DEBT_IDLE
         || ctx->identity != ctx || ctx->frame != frame
         || ctx->session != frame->session || ctx->session != record->session
         || ctx->session->cleanup_active != frame || !ctx->pin_owned
-        || ctx->busy || (ctx->stage != WL_COLUMNAR_FILTER_STAGE_BATCH
-        && ctx->stage != WL_COLUMNAR_FILTER_STAGE_JOIN_BATCH)
+        || (!running &&
+        (ctx->busy || (ctx->stage != WL_COLUMNAR_FILTER_STAGE_BATCH
+        && ctx->stage != WL_COLUMNAR_FILTER_STAGE_JOIN_BATCH)))
         || ctx->control != record->control
         || ctx->attempt_id != record->attempt_id) return EINVAL;
     col_rel_t *target = ctx->output;
@@ -4639,7 +4762,9 @@ wl_columnar_eval_stack_row_debt_unbind_owned(
         || frame->row_debt != debt || frame->numeric_plan_owner != owner
         || debt->identity != debt || debt->frame != frame
         || debt->numeric_owner != owner || debt->context != &frame->filter
-        || !frame->filter.busy ||
+        || (!frame->filter.busy &&
+        !(debt == wl_columnar_eval_stack_join_row_pending(frame) &&
+        frame->filter.stage == WL_COLUMNAR_FILTER_STAGE_JOIN_BATCH)) ||
         debt->phase != WL_COLUMNAR_RELATION_ROW_DEBT_UNBIND
         || debt->row_ready || debt->refund_ready || debt->downsize_ready
         || debt->image_columns || debt->image_timestamps
@@ -4656,7 +4781,7 @@ wl_columnar_eval_stack_row_debt_unbind_owned(
     debt->batch_nonce = 0;
     debt->capture_ready = false; debt->intent_valid = false;
     debt->phase = WL_COLUMNAR_RELATION_ROW_DEBT_DONE;
-    ctx->busy = false;
+    ctx->busy = ctx->stage == WL_COLUMNAR_FILTER_STAGE_RUNNING;
     return 0;
 }
 
@@ -4697,6 +4822,9 @@ wl_columnar_eval_stack_row_debt_geometry_owned(
         for (unsigned j = i; j < i + 2 && j < sizeof(pairs)/sizeof(pairs[0]);
             ++j) {
             unsigned a = pairs[j][0], b = pairs[j][1];
+            if (a == 0 && b == 3 &&
+                debt == wl_columnar_eval_stack_join_row_storage(frame))
+                continue;
             if (lengths[a] && lengths[b]
                 && !wl_columnar_eval_stack_copy_ranges_disjoint(objects[a],
                 lengths[a], objects[b], lengths[b])) return EINVAL;
@@ -4800,6 +4928,66 @@ wl_columnar_eval_stack_host_geometry(const wl_col_session_t *session,
            reply, sizeof(*reply)));
 }
 
+/* The complete allocation is checked first. This includes either embedded
+ * owner; external owners get their own full extent checks afterward. */
+static int
+wl_columnar_eval_stack_body_range(
+    const wl_columnar_eval_stack_cleanup_frame_t *frame,
+    const void *out, size_t bytes, const wl_session_source_finance_t *source)
+{
+    if (!wl_columnar_eval_stack_frame_copy_output(frame, out,
+        bytes)) return EINVAL;
+    int rc = wl_session_source_finance_body_observe(source);
+    if (rc) return rc;
+    if (frame->prepared_unary && !wl_columnar_eval_stack_copy_ranges_disjoint(
+            frame->prepared_unary, sizeof(*frame->prepared_unary), out, bytes))
+        return EINVAL;
+    if (frame->numeric_plan_owner &&
+        !wl_columnar_eval_stack_copy_ranges_disjoint(
+            frame->numeric_plan_owner,
+            sizeof(wl_columnar_eval_plan_numeric_attempt_t),
+            out, bytes)) return EINVAL;
+    return 0;
+}
+
+/* Validate each live protected range before reading the reply or writing its
+ * payload. The captured Source remains independently cancellable. */
+int
+wl_columnar_eval_stack_host_geometry_observed(const wl_col_session_t *session,
+    const wl_columnar_eval_serial_framed_host_request_t *request,
+    const wl_session_source_finance_t *source)
+{
+    if (!source || !source->observed_host)
+        return wl_columnar_eval_stack_host_geometry(session,
+                   request) ? 0 : EINVAL;
+    int rc = wl_session_source_finance_body_observe(source);
+    if (rc) return rc;
+    if (!session || !session->cleanup_active)
+        return wl_columnar_eval_stack_host_geometry(session,
+                   request) ? 0 : EINVAL;
+    const wl_columnar_eval_stack_cleanup_frame_t *frame =
+        session->cleanup_active;
+    if (frame->identity != frame || frame->session != session ||
+        frame->stack.top > COL_STACK_MAX) return EINVAL;
+    rc = wl_session_source_finance_body_observe(source);
+    if (rc) return rc;
+    rc = wl_columnar_eval_stack_body_range(frame, request, sizeof(*request),
+            source);
+    if (rc) return rc;
+    rc = wl_session_source_finance_body_observe(source);
+    if (rc) return rc;
+    const wl_columnar_eval_serial_framed_host_reply_t *reply = request->reply;
+    if (!reply) return 0;
+    rc = wl_columnar_eval_stack_body_range(frame, reply, sizeof(*reply),
+            source);
+    if (rc) return rc;
+    rc = wl_session_source_finance_body_observe(source);
+    if (rc) return rc;
+    return wl_columnar_eval_stack_copy_ranges_disjoint(request,
+               sizeof(*request),
+               reply, sizeof(*reply)) ? 0 : EINVAL;
+}
+
 int
 wl_columnar_eval_stack_framed_authenticate(
     const wl_columnar_eval_stack_cleanup_frame_t *frame,
@@ -4813,6 +5001,39 @@ wl_columnar_eval_stack_framed_authenticate(
         &frame->framed != expected) return EINVAL;
     return wl_columnar_eval_serial_framed_owner_valid(expected,
                frame) ? 0 : EINVAL;
+}
+
+/* Financial admission reads only the existing immutable frame identity.
+ * The regular Native request remains responsible for all physical work. */
+int
+wl_columnar_eval_stack_join_financial_owner(const wl_col_session_t *session,
+    const wl_plan_relation_t *plan,
+    const wl_columnar_eval_private_bindings_t *bindings,
+    uint64_t attempt_id, uint64_t operation_identity,
+    wl_columnar_eval_cleanup_receipt_key_t *key,
+    wl_evaluation_control_t **source, uint64_t source_id,
+    const wl_evaluation_control_source_status_attempt_t *body)
+{
+    const wl_columnar_eval_stack_cleanup_frame_t *frame =
+        session->cleanup_active;
+    int rc = body ? wl_evaluation_control_join_proof_sample(source, source_id,
+            body) :
+        wl_evaluation_control_private_source_sample(source, source_id);
+    if (rc) return rc;
+    if (!frame || wl_columnar_eval_stack_framed_authenticate(frame, session,
+        &frame->framed)) return EBUSY;
+    rc = body ? wl_evaluation_control_join_proof_sample(source, source_id,
+            body) :
+        wl_evaluation_control_private_source_sample(source, source_id);
+    if (rc) return rc;
+    const wl_columnar_eval_serial_framed_attempt_t *ctx = &frame->framed;
+    bool owned = ctx->plan == plan && ctx->session == session &&
+        ctx->control == session->base.evaluation_control &&
+        ctx->attempt_id == attempt_id &&
+        ctx->operation_identity == operation_identity &&
+        ctx->private_bindings == bindings;
+    if (owned && key) *key = ctx->cleanup_receipt_key;
+    return owned ? 0 : EBUSY;
 }
 
 int
@@ -4843,19 +5064,30 @@ wl_columnar_eval_stack_framed_status_copy(
 }
 
 int
-wl_columnar_eval_stack_framed_inspect(
+wl_columnar_eval_stack_framed_inspect_observed(
     const wl_columnar_eval_stack_cleanup_frame_t *frame,
-    const wl_col_session_t *session, wl_columnar_eval_serial_framed_view_t *out)
+    const wl_col_session_t *session, wl_columnar_eval_serial_framed_view_t *out,
+    const wl_session_source_finance_t *source)
 {
     if (!frame || !session || !out) return EINVAL;
     if (session->cleanup_active != frame) return EBUSY;
     if (!wl_columnar_eval_stack_unary_frame_valid(frame)
         || frame->session != session) return EINVAL;
-    if (!wl_columnar_eval_stack_protocol_copy_output(frame, out,
+    int rc = wl_session_source_finance_body_observe(source);
+    if (rc) return rc;
+    if (source && source->observed_host) {
+        rc = wl_columnar_eval_stack_body_range(frame, out, sizeof(*out),
+                source);
+        if (rc) return rc;
+    } else if (!wl_columnar_eval_stack_protocol_copy_output(frame, out,
         sizeof(*out))) return EINVAL;
+    rc = wl_session_source_finance_body_observe(source);
+    if (rc) return rc;
     const wl_columnar_eval_serial_framed_attempt_t *ctx = &frame->framed;
     /* Host inspection retains the old host's invalid-owner/native mapping. */
     if (!wl_columnar_eval_serial_framed_owner_valid(ctx, frame)) return EBUSY;
+    rc = wl_session_source_finance_body_observe(source);
+    if (rc) return rc;
     out->plan = ctx->plan; out->session = ctx->session;
     out->control = ctx->control;
     out->private_bindings = ctx->private_bindings;
@@ -4866,12 +5098,25 @@ wl_columnar_eval_stack_framed_inspect(
     out->controlled_materialized_batch_fallback =
         ctx->controlled_materialized_batch_fallback;
     out->abort_supported = ctx->abort_supported;
+    rc = wl_session_source_finance_body_observe(source);
+    if (rc) return rc;
     out->prepared_unary_present = frame->prepared_unary != NULL;
     out->prepared_initializer_pending =
         wl_columnar_eval_stack_auto_initializer_pending(frame);
     out->cleanup_receipt_key = ctx->cleanup_receipt_key;
+    rc = wl_session_source_finance_body_observe(source);
+    if (rc) return rc;
     wl_columnar_eval_stack_framed_status_copy(ctx, &out->status);
-    return 0;
+    return wl_session_source_finance_body_observe(source);
+}
+
+int
+wl_columnar_eval_stack_framed_inspect(
+    const wl_columnar_eval_stack_cleanup_frame_t *frame,
+    const wl_col_session_t *session, wl_columnar_eval_serial_framed_view_t *out)
+{
+    return wl_columnar_eval_stack_framed_inspect_observed(frame, session, out,
+               NULL);
 }
 
 static bool

@@ -237,6 +237,9 @@ typedef struct {
      * closed between stopped attempts; COMPLETE rejects later mutations. */
     wl_controlled_step_state_t (*session_controlled_step_state)(
         const wl_session_t *session);
+    /* Fixed financial metadata for a failed, authenticated preserved K3 child.
+     * The caller supplies a separate Core Source payment for each action. */
+    int (*session_k3_failure_metadata)(wl_session_t *, unsigned);
     /* Canonical financial-only candidate under actual admission. A nonNULL
      * offer leaves pending_out untouched; EVERY NULL return writes both
      * fields (NONE, eligible canonical Root, or positive errno refusal).

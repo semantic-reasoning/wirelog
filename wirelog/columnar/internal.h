@@ -3199,6 +3199,11 @@ bool wl_columnar_session_controlled_batch_authorized(
     const struct wl_col_session_t *, const wl_evaluation_control_t *,
     uint64_t, uint64_t, const wl_plan_relation_t *,
     const struct wl_columnar_eval_private_bindings *);
+int wl_columnar_session_controlled_batch_authorize(
+    const struct wl_col_session_t *, const wl_evaluation_control_t *,
+    uint64_t, uint64_t, const wl_plan_relation_t *,
+    const struct wl_columnar_eval_private_bindings *,
+    wl_evaluation_control_t *, uint64_t);
 typedef struct wl_columnar_tdd_owner_lifetime {
     uint32_t worker_count;
     uint32_t relation_count;
@@ -3874,6 +3879,10 @@ typedef struct wl_col_session_t {
      * plan, and relation identities are never reused, so an entry cannot go
      * stale; a collision only costs a lookup. */
     uint64_t seed_none_identity[16];
+    /* Slots 0 and 1 rotate between the actual K3 host and its pending
+     * receipt. Slot 2 pays the enclosing native-error metadata operation
+     * while both child slots are occupied. Its session slot retains ownership. */
+    wl_evaluation_control_t *k3_emergency_grants[3];
 } wl_col_session_t;
 
 /* Distinct unpublished destination, immutable non-owning source fields.
@@ -5313,6 +5322,29 @@ extern void (*wl_columnar_relation_test_work_checkpoint)(
  * gates, allocator runtime, shared ledger atomics and mandatory cleanup are
  * excluded; this is not a whole-call bound. Scalar spare cells are unspecified.
  */
+/* A private JOIN sink owns both images across its capacity exchange. The
+ * host zero-initializes this receipt at its final address and retains exclusive
+ * access to it and the destination until target is cleared. */
+typedef struct wl_columnar_relation_capacity_retirement {
+    struct wl_columnar_relation_capacity_retirement *identity;
+    col_rel_t *target;
+    int64_t **columns;
+    col_delta_timestamp_t *timestamps;
+    uint32_t remaining;
+    bool refund;
+    uint64_t final_bytes, original_identity;
+    union {
+        wl_columnar_memory_growth_refund_attempt_t rollback;
+        wl_columnar_memory_downsize_attempt_t downsize;
+    };
+} wl_columnar_relation_capacity_retirement_t;
+
+int wl_columnar_relation_reserve_capacity_retained(col_rel_t *, uint32_t,
+    bool *, wl_evaluation_control_t *, uint64_t,
+    wl_columnar_relation_capacity_retirement_t *);
+int wl_columnar_relation_capacity_retirement_step(
+    wl_columnar_relation_capacity_retirement_t *, wl_evaluation_control_t *,
+    uint64_t);
 int
 wl_columnar_relation_reserve_capacity_admitted_controlled(col_rel_t *r,
     uint32_t requested, bool *denied, wl_evaluation_control_t *control);
@@ -8022,33 +8054,8 @@ typedef struct {
 
 #define WL_COLUMNAR_JOIN_SCRATCH_COUNT 3u
 
-/* Dedicated two-input CONCAT continuation. Original storage never moves;
- * A binary transaction owns candidate/retired entries and the control pin. */
-typedef struct wl_columnar_merge_concat_context {
-    struct wl_columnar_merge_concat_context *identity;
-    wl_columnar_eval_stack_cleanup_frame_t *frame;
-    wl_col_session_t *session;
-    wl_evaluation_control_t *control;
-    uint64_t attempt_id;
-    const void *numeric_owner;
-    unsigned phase;
-    int execution_result, cleanup_result;
-    col_rel_t *private_output; /* Borrow only; erased before binary disposal. */
-    bool committed, busy;
-#if defined(WL_HAVE_C11_THREADS)
-    thrd_t owner_thread;
-#elif defined(_WIN32) || defined(_WIN64)
-    DWORD owner_thread;
-#else
-    pthread_t owner_thread;
-#endif
-    bool thread_valid;
-    bool source_initialized[2], batch_initialized;
-    wl_columnar_relation_scalar_source_t sources[2];
-    wl_columnar_relation_append_batch_t batch;
-    wl_columnar_relation_private_batch_drain_t drain;
-    wl_columnar_join_scratch_t scratch;
-} wl_columnar_merge_concat_context_t;
+typedef struct wl_columnar_merge_concat_context
+    wl_columnar_merge_concat_context_t;
 
 int wl_columnar_eval_stack_concat_context_owned(
     wl_columnar_eval_stack_cleanup_frame_t *,
@@ -8237,7 +8244,6 @@ typedef struct wl_columnar_relation_row_debt {
 #else
     pthread_t owner_thread;
 #endif
-    bool thread_valid;
     wl_columnar_relation_row_debt_phase_t phase;
     wl_columnar_relation_row_debt_mode_t mode;
     wl_columnar_relation_row_debt_progress_t progress;
@@ -8249,7 +8255,7 @@ typedef struct wl_columnar_relation_row_debt {
     uint64_t original_id, original_control_identity, batch_nonce;
     wl_columnar_filter_stage_t origin_stage;
     int execution_result, cleanup_result;
-    bool row_published, growth_published;
+    bool thread_valid, row_published, growth_published;
     bool capture_ready, row_ready, refund_ready, downsize_ready, intent_valid;
     /* Same-call reentry exclusion; never a resource permit. */
     bool active_call;
@@ -8266,8 +8272,59 @@ typedef struct wl_columnar_relation_row_debt {
     wl_columnar_memory_downsize_attempt_t downsize;
 } wl_columnar_relation_row_debt_t;
 
+/* Dedicated two-input CONCAT continuation. Original storage never moves;
+ * A binary transaction owns candidate/retired entries and the control pin. */
+struct wl_columnar_merge_concat_context {
+    struct wl_columnar_merge_concat_context *identity;
+    wl_columnar_eval_stack_cleanup_frame_t *frame;
+    wl_col_session_t *session;
+    wl_evaluation_control_t *control;
+    uint64_t attempt_id;
+    const void *numeric_owner;
+    unsigned phase;
+    int execution_result, cleanup_result;
+    col_rel_t *private_output; /* Borrow only; erased before binary disposal. */
+    bool committed, busy;
+#if defined(WL_HAVE_C11_THREADS)
+    thrd_t owner_thread;
+#elif defined(_WIN32) || defined(_WIN64)
+    DWORD owner_thread;
+#else
+    pthread_t owner_thread;
+#endif
+    bool thread_valid;
+    bool source_initialized[2], batch_initialized;
+    /* Only one numeric child owns this frame at a time. Keep the CONCAT
+     * identity, phase and resource tags outside the overlaid storage so
+     * checking whether a new child may enter never reads inactive data. */
+    union {
+        struct {
+            wl_columnar_relation_scalar_source_t sources[2];
+            wl_columnar_relation_append_batch_t batch;
+            wl_columnar_relation_private_batch_drain_t drain;
+            wl_columnar_join_scratch_t scratch;
+        };
+        wl_columnar_relation_row_debt_t join_row;
+    };
+};
+
+/* The row continuation must fit the already admitted CONCAT payload on
+ * each ABI, including MSVC. */
+typedef char wl_columnar_join_row_fits_concat[
+        sizeof(wl_columnar_relation_row_debt_t) <=
+        2 * sizeof(wl_columnar_relation_scalar_source_t) +
+        sizeof(wl_columnar_relation_append_batch_t) +
+        sizeof(wl_columnar_relation_private_batch_drain_t) +
+        sizeof(wl_columnar_join_scratch_t) ? 1 : -1];
+
 void wl_columnar_relation_row_debt_init(wl_columnar_relation_row_debt_t *);
 int wl_columnar_relation_row_debt_reset(wl_columnar_relation_row_debt_t *);
+wl_columnar_relation_row_debt_t *wl_columnar_eval_stack_join_row_storage(
+    wl_columnar_eval_stack_cleanup_frame_t *);
+wl_columnar_relation_row_debt_t *wl_columnar_eval_stack_join_row_pending(
+    wl_columnar_eval_stack_cleanup_frame_t *);
+int wl_columnar_filter_join_row_append(wl_columnar_eval_stack_cleanup_frame_t *,
+    const void *, const int64_t *);
 int wl_columnar_filter_row_component_append_owned(
     wl_columnar_eval_stack_cleanup_frame_t *, const void *,
     wl_columnar_relation_row_debt_t *, const int64_t *,
@@ -8411,6 +8468,10 @@ int wl_columnar_join_attempt_lookup(wl_col_session_t *, const char *, bool,
 int wl_columnar_join_attempt_key(const wl_columnar_relation_scalar_source_t *,
     const char *, uint32_t *, wl_evaluation_control_t *, uint64_t);
 #ifdef WL_SESSION_TEST_HOOKS
+enum {
+    WL_COLUMNAR_JOIN_TEST_INTRINSIC = 50,
+    WL_COLUMNAR_JOIN_TEST_SCRATCH_INITIALIZED = 51
+};
 extern void (*wl_columnar_join_test_attempt_checkpoint)(
     wl_evaluation_control_t *, unsigned, uint64_t);
 extern int wl_columnar_join_test_attempt_fail_allocation;
@@ -8856,6 +8917,8 @@ typedef struct {
     bool retained;
 } wl_columnar_eval_plan_numeric_status_t;
 #ifdef WL_SESSION_TEST_HOOKS
+extern void (*wl_columnar_eval_plan_test_join_advanced)(
+    const wl_columnar_eval_plan_numeric_attempt_t *, uint32_t, uint32_t);
 extern void (*wl_columnar_eval_plan_test_after_terminal_exchange)(
     wl_evaluation_control_t *, uint64_t);
 #endif
@@ -8904,6 +8967,10 @@ const wirelog_column_type_t *wl_columnar_session_recursive_capture_union(
     bool);
 bool wl_columnar_session_recursive_observer_head(const wl_col_session_t *,
     const col_rel_t *, uint32_t);
+int wl_columnar_session_observed_bindings_financed(
+    const struct wl_col_session_t *,
+    const struct wl_columnar_eval_private_bindings *,
+    wl_evaluation_control_t *, uint64_t);
 bool wl_columnar_session_observed_bindings_authorized(
     const wl_col_session_t *, const wl_columnar_eval_private_bindings_t *);
 bool wl_columnar_session_observed_bindings_cleanup_authorized(
@@ -9086,6 +9153,7 @@ typedef enum {
     WL_COLUMNAR_FILTER_SOURCE_END_SCALAR_LEFT,
     WL_COLUMNAR_FILTER_SOURCE_END_SCALAR_RIGHT,
     WL_COLUMNAR_FILTER_SOURCE_END_PROBE_BATCH,
+    WL_COLUMNAR_FILTER_SOURCE_END_JOIN_ROW
 } wl_columnar_filter_source_end_kind_t;
 int wl_columnar_filter_source_end_pending_owned(
     wl_columnar_eval_stack_cleanup_frame_t *, const void *,
@@ -10003,6 +10071,10 @@ struct wl_columnar_eval_serial_framed_host_request {
     wl_columnar_eval_serial_framed_host_reply_t *reply;
 };
 
+int wl_columnar_eval_stack_body_receipt_state(wl_col_session_t *,
+    const wl_columnar_eval_cleanup_receipt_key_t *,
+    const wl_session_source_finance_t *,
+    wl_columnar_eval_cleanup_receipt_state_t *);
 int wl_columnar_eval_stack_cleanup_receipt_host_source(
     const wl_plan_relation_t *,
     wl_col_session_t *, bool,
@@ -10183,9 +10255,15 @@ int wl_columnar_eval_stack_cleanup_receipt_frame_birth_index_bind(
     wl_columnar_eval_stack_cleanup_frame_t *,
     const wl_columnar_eval_cleanup_receipt_key_t *);
 
+int wl_columnar_eval_stack_cleanup_receipt_frame_birth_key(
+    wl_columnar_eval_stack_cleanup_frame_t *,
+    wl_columnar_eval_cleanup_receipt_key_t *, wl_session_source_finance_t *);
 int wl_columnar_eval_stack_cleanup_receipt_index_key_for_frame(
     wl_columnar_eval_stack_cleanup_frame_t *, uint32_t,
     wl_columnar_eval_cleanup_receipt_key_t *);
+int wl_columnar_session_native_cleanup_receipt_index_observed(
+    const wl_col_session_t *, const wl_columnar_eval_cleanup_receipt_key_t *,
+    uint32_t *, const wl_session_source_finance_t *);
 int wl_columnar_session_native_cleanup_receipt_index(const wl_col_session_t *,
     const wl_columnar_eval_cleanup_receipt_key_t *, uint32_t *);
 int wl_columnar_session_filter_append_supported_attempt_controlled(
@@ -10286,6 +10364,13 @@ int wl_columnar_filter_op_native_cleanup_latch_owned(
 int wl_columnar_merge_concat_native_cleanup_latch_owned(
     wl_columnar_eval_stack_cleanup_frame_t *, const void *,
     wl_evaluation_control_t *, uint64_t);
+int wl_columnar_eval_stack_host_geometry_observed(const wl_col_session_t *,
+    const wl_columnar_eval_serial_framed_host_request_t *,
+    const wl_session_source_finance_t *);
+int wl_columnar_eval_stack_framed_inspect_observed(
+    const wl_columnar_eval_stack_cleanup_frame_t *, const wl_col_session_t *,
+    wl_columnar_eval_serial_framed_view_t *,
+    const wl_session_source_finance_t *);
 bool wl_columnar_eval_stack_host_geometry(const wl_col_session_t *,
     const wl_columnar_eval_serial_framed_host_request_t *);
 
@@ -10301,6 +10386,11 @@ bool wl_columnar_eval_stack_protocol_copy_output(
     const wl_columnar_eval_stack_cleanup_frame_t *, const void *, size_t);
 bool wl_columnar_eval_stack_marked_copy_output(const wl_col_session_t *,
     const void *, size_t);
+int wl_columnar_eval_stack_join_financial_owner(const wl_col_session_t *,
+    const wl_plan_relation_t *, const wl_columnar_eval_private_bindings_t *,
+    uint64_t, uint64_t, wl_columnar_eval_cleanup_receipt_key_t *,
+    wl_evaluation_control_t **, uint64_t,
+    const wl_evaluation_control_source_status_attempt_t *);
 int wl_columnar_eval_stack_framed_authenticate(
     const wl_columnar_eval_stack_cleanup_frame_t *, const wl_col_session_t *,
     const wl_columnar_eval_serial_framed_attempt_t *);
@@ -10411,6 +10501,8 @@ extern void (*wl_columnar_session_test_filter_append_checkpoint)(
     wl_evaluation_control_t *, unsigned, bool);
 extern void (*wl_columnar_session_test_head_scalar_checkpoint)(
     wl_evaluation_control_t *, unsigned, uint32_t);
+extern void (*wl_columnar_session_test_frontier_round)(const wl_col_session_t *,
+    uint32_t, const col_rel_t *, const col_rel_t *, const col_rel_t *);
 extern void (*wl_columnar_session_test_frontier_build_checkpoint)(
     wl_col_session_t *, bool, int);
 extern void (*wl_columnar_session_test_join_birth_checkpoint)(

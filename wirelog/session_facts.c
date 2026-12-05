@@ -227,6 +227,13 @@ wl_session_load_input_files(wl_session_t *sess,
                         sink.nrows, sink.ncols);
             wirelog_io_ctx_destroy(ctx);
             if (src != 0 || load_rc != 0) {
+                /* Preserve the operation and the original adapter result in
+                * diagnostics before mapping it to the session API error. */
+                fprintf(stderr,
+                    "error: CSV %s failed for '%s' (rc=%d, sink=%d, "
+                    "buffered_rows=%u)\n",
+                    src ? "read" : "insert", rel->name, src ? src : load_rc,
+                    sink.error, (unsigned)sink.nrows);
                 if (src != 0) {
                     int csv_rc = sink.error ? sink.error : src;
                     if (csv_rc == WL_CSV_ERR_BUDGET)

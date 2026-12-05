@@ -7,7 +7,7 @@ name: CI PR
 #   └─ lint
 #      ├─ tsan-native (ubuntu-26.04 gcc, advisory compile smoke)
 #      │  └─ sanitizer-matrix (multi-OS ASan/UBSan)
-#      └─ tsan (ubuntu-26.04 gcc+clang, gating TSan)
+#      └─ tsan-{gcc,clang} (ubuntu-26.04, six GCC shards, three Clang shards, one collector per compiler)
 #         └─ build-primary (ubuntu-26.04 gcc, SBOM/size/path-a gates)
 #            ├─ build-arm (ubuntu-26.04-arm gcc, ABI #681) ──┐
 #            └─ build-mbedtls (ubuntu-26.04 gcc, crypto) ──┼─ build-matrix
@@ -48,6 +48,7 @@ jobs:
     runs-on: ubuntu-26.04
     outputs:
       build-required: ${{ steps.scope.outputs.build-required }}
+      k3-providers: ${{ steps.scope.outputs.k3-providers }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -63,12 +64,23 @@ jobs:
           if ! changed_files="$(git diff --name-only "${BASE_SHA}...${HEAD_SHA}")"; then
             echo "Unable to determine the PR diff; running the full build as a safe fallback."
             echo "build-required=true" >> "$GITHUB_OUTPUT"
+            echo "k3-providers=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           printf '%s\n' "$changed_files"
 
           build_required=false
+          k3=false
           while IFS= read -r path; do
+            case "$path" in
+              wirelog/thread*.[ch]|wirelog/evaluation_control.[ch]|wirelog/session.[ch]|wirelog/backend.h|wirelog/exec_plan*.[ch]|\
+              wirelog/columnar/*join*.[ch]|wirelog/columnar/frontier*.[ch]|wirelog/columnar/eval_plan.[ch]|wirelog/columnar/eval_serial.[ch]|wirelog/columnar/eval_stack.[ch]|\
+              wirelog/columnar/session.[ch]|wirelog/columnar/internal.h|wirelog/columnar/expr.[ch]|wirelog/columnar/mem_ledger.[ch]|wirelog/columnar/memory_governor.[ch]|wirelog/columnar/inline.c|wirelog/columnar/cache.c|\
+              tests/test_evaluation_materialized_*.c|tests/test_evaluation_source_bank.c|tests/test_evaluation_join*.c|tests/test_evaluation_serial.c|tests/test_evaluation_recursive_scalar_carriers.c|tests/test_session_frontier_parent.c|\
+              meson.build|wirelog/meson.build|tests/meson.build|meson_options.txt|scripts/ci/check-k3-providers.py|.github/workflows/ci-pr.yml)
+                k3=true
+                ;;
+            esac
             case "$path" in
               *.md|*.markdown|*.rst)
                 continue
@@ -78,6 +90,7 @@ jobs:
                 ;;
             esac
           done <<< "$changed_files"
+          echo "k3-providers=$k3" >> "$GITHUB_OUTPUT"
 
           if [ "$build_required" = true ]; then
             echo "Build-triggering source or build-definition changes detected."
@@ -139,7 +152,7 @@ jobs:
   # ==========================================================================
   build-primary:
     name: Build / ubuntu-26.04 / gcc
-    needs: [tsan, build-scope]
+    needs: [tsan-gcc, tsan-clang, build-scope]
     if: ${{ needs.build-scope.outputs.build-required == 'true' }}
     runs-on: ubuntu-26.04
     strategy:
@@ -195,6 +208,16 @@ jobs:
 
       - name: Test
         run: meson test -C builddir --print-errorlogs
+
+      - uses: astral-sh/setup-uv@bec219d24cd3e171d82865faccec33120bb574f4 # v10.1.0
+        if: needs.build-scope.outputs.k3-providers == 'true'
+        with:
+          version: 0.12.13
+          enable-cache: false
+
+      - name: Verify K3 portable provider results
+        if: needs.build-scope.outputs.k3-providers == 'true'
+        run: uv run --isolated --no-project python scripts/ci/check-k3-providers.py linux builddir
 
       # =======================================================================
       # Issue #1100: clang-tidy ratchet CI gate
@@ -460,6 +483,8 @@ jobs:
       - name: Test (Windows / MSVC)
         if: runner.os == 'Windows'
         shell: pwsh
+        env:
+          K3_PROVIDERS: ${{ needs.build-scope.outputs.k3-providers }}
         run: |
           $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
           $vsInstallDir = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
@@ -476,7 +501,16 @@ jobs:
           Get-Command cl.exe
           $env:CC = 'cl'
           $env:CXX = 'cl'
+          if ($env:K3_PROVIDERS -eq 'true' -and $env:VCToolsRedistDir) {
+            $threadsDll = Get-ChildItem "$env:VCToolsRedistDir/x64/Microsoft.VC*.CRT/vcruntime140_threads.dll" -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($threadsDll) { $env:PATH = "$($threadsDll.DirectoryName);$env:PATH" }
+          }
           meson test -C builddir --print-errorlogs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ($env:K3_PROVIDERS -eq 'true') {
+            python scripts/ci/check-k3-providers.py windows builddir
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
 
       # Issue #1487: a shell gate that drifts from 3s to 110s still passes its
       # timeout (a hang detector, not a drift detector). Post-suite, this step
@@ -532,7 +566,10 @@ jobs:
       - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y meson ninja-build libmbedtls-dev uncrustify abigail-tools b3sum clang
+          sudo apt-get install -y ninja-build libmbedtls-dev uncrustify abigail-tools b3sum clang
+
+      - name: Install pinned Meson
+        uses: ./.github/actions/setup-meson
 
       - name: Configure
         run: meson setup builddir -Dtests=true -DmbedTLS=disabled
@@ -757,7 +794,13 @@ jobs:
         # exclusion is built from the configured test list at run time.
         run: |
           rest="$(meson introspect --tests builddir-san | jq -r '.[].name' | grep -Fxv sbom_snapshot | tr '\n' ' ')"
-          meson test -C builddir-san $rest --print-errorlogs
+          # Shared Linux x64 runners can expose 44 CPUs. Keep the same
+          # test concurrency as the four-core hosted sanitizer runs.
+          test_jobs=()
+          if [[ "$RUNNER_OS" == Linux && "$RUNNER_ARCH" == X64 ]]; then
+            test_jobs=(--num-processes 4)
+          fi
+          meson test -C builddir-san $rest --print-errorlogs "${test_jobs[@]}"
         env:
           ASAN_OPTIONS: abort_on_error=1:halt_on_error=1
           UBSAN_OPTIONS: abort_on_error=1:halt_on_error=1:print_stacktrace=1
@@ -770,19 +813,18 @@ jobs:
   # TSan only intercepts pthread calls; C11 <threads.h> functions
   # (thrd_create, mtx_lock) are uninstrumented and cause false SEGV.
   # ==========================================================================
-  tsan:
-    name: TSan / ubuntu-26.04 / ${{ matrix.compiler }}
+  # Each compiler keeps a separate full inventory and required check. Allow
+  # 30 minutes beyond the suite deadline for the build and coverage artifacts.
+  tsan-gcc-shards:
+    name: TSan / ubuntu-26.04 / gcc / shard ${{ matrix.shard }} of 6
     needs: [lint, build-scope]
     if: ${{ needs.build-scope.outputs.build-required == 'true' }}
     runs-on: ubuntu-26.04
+    timeout-minutes: 360
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - compiler: gcc
-            cc: gcc
-          - compiler: clang
-            cc: clang
+        shard: [1, 2, 3, 4, 5, 6]
 
     steps:
       - uses: actions/checkout@v5
@@ -790,10 +832,10 @@ jobs:
       - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y meson ninja-build libmbedtls-dev
-          if [ "${{ matrix.compiler }}" = "clang" ]; then
-            sudo apt-get install -y clang
-          fi
+          sudo apt-get install -y ninja-build libmbedtls-dev
+
+      - name: Install pinned Meson
+        uses: ./.github/actions/setup-meson
 
       # -Dexamples=false: skip the examples/ demos under sanitizers (each re-compiles the
       # full wirelog_sources instrumented); they are already covered by the non-sanitized legs.
@@ -808,17 +850,176 @@ jobs:
             -Dexamples=false \
             --buildtype=debug
         env:
-          CC: ${{ matrix.cc }}
+          CC: gcc
 
       - name: Build with TSan
         run: meson compile -C builddir-tsan
 
-      - name: Test with TSan
-        # TSan instrumentation makes the full suite materially slower; keep
-        # the same bounded multiplier as main and tier1 TSan jobs.
-        run: meson test -C builddir-tsan --timeout-multiplier 4 --print-errorlogs
+      - name: Plan TSan shard
+        id: plan
+        run: >-
+          python3 scripts/ci/check-test-shards.py plan --builddir builddir-tsan
+          --shard ${{ matrix.shard }} --count 6 --sha "${{ github.sha }}"
+          --compiler gcc --run-id "${{ github.run_id }}"
+          --run-attempt "${{ github.run_attempt }}" --out shard-evidence
+
+      - name: Test with TSan (shard)
+        timeout-minutes: 330
+        # The slow GCC runner in #2461 exhausted twelve individual watchdogs
+        # and the previous 300-minute step. See docs/THREADING.md.
+        # Limit Meson test processes after a shared runner scheduled 44 concurrently.
+        run: meson test -C builddir-tsan --timeout-multiplier 8 --slice ${{ matrix.shard }}/6 --print-errorlogs --num-processes 4
         env:
           TSAN_OPTIONS: halt_on_error=1:second_deadlock_stack=1
+
+      - name: Verify TSan shard coverage
+        if: ${{ always() && steps.plan.outcome == 'success' }}
+        run: >-
+          python3 scripts/ci/check-test-shards.py verify --evidence shard-evidence
+          --testlog builddir-tsan/meson-logs/testlog.json
+
+      - name: Upload TSan shard evidence
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: tsan-gcc-shard-${{ matrix.shard }}
+          path: shard-evidence
+          overwrite: true
+          retention-days: 7
+          if-no-files-found: error
+
+  tsan-clang-shards:
+    name: TSan / ubuntu-26.04 / clang / shard ${{ matrix.shard }} of 3
+    needs: [lint, build-scope]
+    if: ${{ needs.build-scope.outputs.build-required == 'true' }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 330
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build libmbedtls-dev clang
+
+      - name: Install pinned Meson
+        uses: ./.github/actions/setup-meson
+
+      # -Dexamples=false: skip the examples/ demos under sanitizers (each re-compiles the
+      # full wirelog_sources instrumented); they are already covered by the non-sanitized legs.
+      - name: Configure with TSan
+        run: |
+          meson setup builddir-tsan \
+            -Db_sanitize=thread \
+            -Db_lundef=false \
+            -Dthreads=posix \
+            -Doptimization=1 \
+            -Dtests=true \
+            -Dexamples=false \
+            --buildtype=debug
+        env:
+          CC: clang
+
+      - name: Build with TSan
+        run: meson compile -C builddir-tsan
+
+      - name: Plan TSan shard
+        id: plan
+        run: >-
+          python3 scripts/ci/check-test-shards.py plan --builddir builddir-tsan
+          --shard ${{ matrix.shard }} --count 3 --sha "${{ github.sha }}"
+          --compiler clang --run-id "${{ github.run_id }}"
+          --run-attempt "${{ github.run_attempt }}" --out shard-evidence
+
+      - name: Test with TSan (shard)
+        timeout-minutes: 300
+        # TSan instrumentation makes the full suite materially slower; keep the
+        # same bounded multiplier as main and tier1 TSan jobs.  The slice runs
+        # one of the three disjoint assignments.
+        run: meson test -C builddir-tsan --timeout-multiplier 4 --slice ${{ matrix.shard }}/3 --print-errorlogs --num-processes 4
+        env:
+          TSAN_OPTIONS: halt_on_error=1:second_deadlock_stack=1
+
+      - name: Verify TSan shard coverage
+        if: ${{ always() && steps.plan.outcome == 'success' }}
+        run: >-
+          python3 scripts/ci/check-test-shards.py verify --evidence shard-evidence
+          --testlog builddir-tsan/meson-logs/testlog.json
+
+      - name: Upload TSan shard evidence
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: tsan-clang-shard-${{ matrix.shard }}
+          path: shard-evidence
+          overwrite: true
+          retention-days: 7
+          if-no-files-found: error
+
+  tsan-gcc:
+    name: TSan / ubuntu-26.04 / gcc
+    needs: [tsan-gcc-shards, build-scope]
+    if: ${{ always() && needs.build-scope.outputs.build-required == 'true' }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    steps:
+      - name: Require every shard to succeed
+        env:
+          SHARDS_RESULT: ${{ needs.tsan-gcc-shards.result }}
+        run: |
+          if [ "$SHARDS_RESULT" != success ]; then
+            echo "::error::TSan (gcc) shard jobs concluded '$SHARDS_RESULT'; every shard must succeed"
+            exit 1
+          fi
+
+      - uses: actions/checkout@v5
+
+      - name: Download TSan shard evidence
+        uses: actions/download-artifact@v7
+        with:
+          pattern: tsan-gcc-shard-*
+          path: tsan-gcc-evidence
+
+      - name: Aggregate TSan shard coverage
+        run: >-
+          python3 scripts/ci/check-test-shards.py aggregate --count 6
+          --compiler gcc --run-id "${{ github.run_id }}" --run-attempt "${{ github.run_attempt }}"
+          --sha "${{ github.sha }}" --summary "$GITHUB_STEP_SUMMARY" tsan-gcc-evidence
+
+  tsan-clang:
+    name: TSan / ubuntu-26.04 / clang
+    needs: [tsan-clang-shards, build-scope]
+    if: ${{ always() && needs.build-scope.outputs.build-required == 'true' }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    steps:
+      - name: Require every shard to succeed
+        env:
+          SHARDS_RESULT: ${{ needs.tsan-clang-shards.result }}
+        run: |
+          if [ "$SHARDS_RESULT" != success ]; then
+            echo "::error::TSan (clang) shard jobs concluded '$SHARDS_RESULT'; every shard must succeed"
+            exit 1
+          fi
+
+      - uses: actions/checkout@v5
+
+      - name: Download TSan shard evidence
+        uses: actions/download-artifact@v7
+        with:
+          pattern: tsan-clang-shard-*
+          path: tsan-clang-evidence
+
+      - name: Aggregate TSan shard coverage
+        run: >-
+          python3 scripts/ci/check-test-shards.py aggregate --count 3
+          --compiler clang --run-id "${{ github.run_id }}" --run-attempt "${{ github.run_attempt }}"
+          --sha "${{ github.sha }}" --summary "$GITHUB_STEP_SUMMARY" tsan-clang-evidence
 
   # ==========================================================================
   # Phase 3b (advisory): TSan compile smoke with -Dthreads=native

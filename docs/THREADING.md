@@ -228,7 +228,7 @@ These exist so struct fields can be declared portably; the audit in
 
 Every `atomic_*` call site in `wirelog/` production sources. Counted
 mechanically by `scripts/ci/check-threading-doc.sh`; row count must
-match the script's count (currently **619**).
+match the script's count (currently **623**).
 
 Format: `file:function[#N]` | field | operation | order | justification.
 
@@ -667,7 +667,7 @@ concurrent alias removals cannot underflow the count.
 | `session.c:session_pool_rel_promote#3` | `src->storage_alias_borrows` | `atomic_store_explicit` | relaxed | Leave the closed pool tombstone with no child aliases |
 
 112 + 21 + 37 = **170 atomic call sites** in the summarized groups; the full
-symbol-anchored inventory below covers 619 sites.
+symbol-anchored inventory below covers 623 sites.
 
 The `#N` suffix counts all atomic sites in a symbol, regardless of operation;
 the first site remains unsuffixed. `scripts/ci/check-threading-doc.sh` uses
@@ -1364,20 +1364,50 @@ backend remains the only reliable TSan option.
 
 ### TSan test timeout policy (#1728)
 
-Every runtime POSIX TSan leg runs `meson test` with
-`--timeout-multiplier 4`.
-It multiplies each test's declared Meson timeout for that run only; no
-timeout in `tests/meson.build` is changed, so non-TSan configurations keep
-their budgets unaltered. The multiplier is applied in exactly three places
-and `scripts/ci/test-tsan-timeout-policy.py` (Meson test `tsan_timeout_policy`,
-suite `abi`) fails if any of them reverts, if they disagree, or if the number
-here stops matching the number there:
+Meson applies the following factors to the declared timeout of each test
+when it runs the suite under POSIX ThreadSanitizer.
 
-```
-.github/workflows/ci-pr.yml             tsan job
-.github/workflows/ci-main.yml           tsan job
-.github/workflows/tier1-sanitizers.yml  tsan job (4-way matrix)
-```
+| Workflow and compiler | Meson option |
+| --- | --- |
+| PR GCC | `--timeout-multiplier 8` |
+| PR Clang | `--timeout-multiplier 4` |
+| Main and Tier 1 | `--timeout-multiplier 4` |
+
+The PR GCC factor accounts for measured variation between Linux runners.
+In run 47396933919, one GCC shard hit 12 individual watchdogs and the
+300-minute step limit after 1,166 of 1,302 tests. On 202 passing tests
+that also ran on the previous revision and took at least five seconds
+there, its median elapsed time was 1.76 times the previous value. The
+other GCC shard completed all 1,302 tests and its median ratio across 203
+comparable tests was 1.01. Six GCC shards each have a 330-minute test
+step and a 360-minute job budget. Three Clang shards each have 300 minutes
+for testing and 330 minutes for the job. Each compiler's required check
+verifies all results from its own shards. [Recorded failures and timings](https://github.com/semantic-reasoning/wirelog/actions/runs/47396933919/job/145265528056)
+
+Each PR TSan shard runs up to four Meson test processes. The first GCC shard in
+run 47486189487 scheduled 44 tests concurrently on a shared runner. Both
+scalar fusion timeouts spent their full 960 seconds at that concurrency.
+Nine of 880 tests reached their individual watchdogs. The build's Ninja
+limit applies only during compilation. [GNU TSan shard results](https://github.com/semantic-reasoning/wirelog/actions/runs/47486189487/job/145584665201)
+The Clang shard on i406-d2 likewise reached eight watchdogs with 16 tests
+running concurrently. Its 1,324 registrations finished with 1,304 passes,
+12 skips and zero assertion failures. On the same host, all eight passed at
+four workers with their original deadlines. Using their measured times and
+the remaining observed timings, a two-slice projection put one slice at
+289.5 minutes of its 300-minute budget. Three slices keep the same tests
+and allow for variation between runners. [Initial Clang shard](https://github.com/semantic-reasoning/wirelog/actions/runs/47532365875/job/145712837271) · [Four-worker replay](https://github.com/semantic-reasoning/wirelog/actions/runs/47543488412/job/145746794566)
+
+Replaying those nine cases with four processes on the same machine still
+exhausted six individual deadlines. The cold-input and scalar fusion TSan
+registrations divide those sweeps at complete recovery histories. The
+six GCC slices also distribute their total runtime across more jobs.
+Clang runs the sealed COUNT child histories
+separately from the complete publication and retry sweeps.
+[GNU replay](https://github.com/semantic-reasoning/wirelog/actions/runs/47506889118/job/145633105969) · [Clang COUNT timeout](https://github.com/semantic-reasoning/wirelog/actions/runs/47486189487/job/145584665166)
+
+The ABI test `tsan_timeout_policy` checks the table against the PR, main
+and Tier 1 workflows, including the compiler, full-suite command, slice
+and runtime options in each PR job.
 
 The `tsan-native` compile-smoke leg in `ci-pr.yml` is **excluded by design**
 and the same gate fails if a multiplier is ever added to it.
@@ -1395,14 +1425,13 @@ Raising one test's budget only moves the failure to the next test: a
 per-test bump for `session` landed immediately before this policy and the
 next run still timed out at the new 180 s ceiling.
 
-The multiplier does not cover a test that runs at or near its scaled budget
-on every run. `tests/meson.build` gives the two
-`evaluation_join_hosts_domains-wide-*` cases 120 s: with 60 s (240 s under
-TSan) they took 119-239 s in PR TSan jobs and the gcc leg killed both at
-240 s. It gives `evaluation_join_host_lifecycle_strict` 120 s too: with 60 s
-it took 224-227 s on the gcc leg.
+The two `evaluation_join_hosts_domains-wide-*` cases previously exhausted
+a 240-second GCC TSan watchdog. Their complete 257-column histories now
+have a declared 210-second TSan timeout. The declared budget for
+`evaluation_join_host_lifecycle_strict` is 120 seconds following measured
+GCC runs of 224–227 seconds under instrumentation.
 
-**Why 4.** The dominant factor is run-to-run variance on identical hardware
+**Basis for the default factor of 4.** The dominant factor is run-to-run variance on identical hardware
 and compiler, not compiler choice. `cspa_correctness` took 111.83 s and
 200.12 s in two gcc runs on the same runner image, a spread of 1.79x, while
 the gcc-versus-clang spread across uncensored tests in the same run is only
@@ -1416,12 +1445,12 @@ above the floor and leaves room for the `ubuntu-24.04-arm` and
 `macos-latest` legs, whose TSan durations have never been measured because
 that workflow is not exercised by PR CI.
 
-The ceiling is bounded above by the longest budget among tests that actually
-execute under TSan -- 1800 s for the stress soak tests; the 36000 s
-`doop_w2_gate` skips there. At 4 a single hung soak costs 7200 s, still
-inside GitHub's 360-minute job limit, so a hang is always reported rather
-than truncated by the job cap. That bound is what keeps the multiplier from
-growing further.
+The longest declared timeout among tests that execute under TSan is
+1,800 seconds for the stress soak tests. The 36,000-second
+`doop_w2_gate` skips under TSan. A hung soak can consume up to 120 minutes
+at the default factor or 240 minutes on the PR GCC job. A shard that
+reaches its test-step deadline first fails the required check. Race
+diagnostics still stop the test immediately through `halt_on_error=1`.
 
 **What this does not do.** It does not mask sanitizer findings:
 `TSAN_OPTIONS=halt_on_error=1` aborts on a race immediately, independently
@@ -1812,7 +1841,7 @@ DONE. If a stop leaves the receipt holding a claim, its caller preserves that
 receipt and resumes with a fresh live maintenance attempt; it cannot abandon or
 reinitialize the receipt/token while the claim remains held.
 
-The complete current atomic-source inventory contains 619 call sites.
+The complete current atomic-source inventory contains 623 call sites.
 
 ### Caller-attempt-bound single mutation admission
 
@@ -2900,6 +2929,9 @@ performs those atomic operations.
 | `evaluation_control.c:wl_evaluation_control_lexical_finance_fresh_birth_try#5` | `control->active_attempt_id` | `atomic_init` | initialization | Claim one unique identity and initialize the actual first positive financial Source generation on a fresh unpublished allocation; no existing owner, report or cancellation is reset and pointer publication remains the caller synchronization contract |
 | `evaluation_control.c:wl_evaluation_control_lexical_finance_finish_owned` | `control->references` | `atomic_fetch_add_explicit` | relaxed | Under the controller mutex require the actual creation and attachment references before the saved-generation financial checkpoint; refusal preserves the owner and report |
 | `evaluation_control.c:wl_evaluation_control_lexical_finance_finish_owned#2` | `control->active_attempt_id` | `atomic_exchange_explicit` | release | Publish the actual completed financial generation after its final checkpoint and report; retain both references and attachment for a genuine rebegin or later disposal |
+| `evaluation_control.c:wl_evaluation_control_lexical_finance_seal` | `control->references` | `atomic_load_explicit` | relaxed | Read the reference count under the controller mutex before dropping the issuer's attachment and creation references. Any additional reference survives. |
+| `evaluation_control.c:wl_evaluation_control_lexical_finance_seal#2` | `control->active_attempt_id` | `atomic_exchange_explicit` | release | Publish the completed report and the inactive generation before detaching the private financier. |
+| `evaluation_control.c:wl_evaluation_control_lexical_finance_seal#3` | `control->cancelled` | `atomic_load_explicit` | relaxed | Sample the sticky request before choosing whether the exclusive issuer can reuse the same allocation. The completed report records the stop already observed by its paid attempt. |
 | `evaluation_control.c:wl_evaluation_control_lexical_finance_retire_status` | `control->references` | `atomic_fetch_add_explicit` | relaxed | Under the controller mutex require the actual exclusive unexposed creation and attachment pair before final financial completion and both physical releases |
 | `evaluation_control.c:wl_evaluation_control_lexical_finance_retire_status#2` | `control->active_attempt_id` | `atomic_exchange_explicit` | release | Publish the saved generation's real completed report and inactive identity before clearing its owner and dropping the private pair; copied report survives physical free |
 | `evaluation_control.c:wl_evaluation_control_lexical_finance_prove_locked` | `control->references` | `atomic_fetch_add_explicit` | relaxed | Under the actual controller mutex verify exclusive two-reference ownership and saved active or completed generation; neutral reads grant no Native authority |
@@ -2959,8 +2991,8 @@ attempt counter; it does not inherit the sealed BANK class's rearm exception.
 | `evaluation_control.c:wl_evaluation_control_private_financier_rebegin_mode` | `control->active_attempt_id` | `atomic_load_explicit` | acquire | Require no actual active publication before renewing the exact owned completed financial generation |
 | `evaluation_control.c:wl_evaluation_control_private_financier_rebegin_mode#2` | `control->references` | `atomic_load_explicit` | acquire | Require the actual private creation and attachment pair before any configure or cancellation reset |
 | `evaluation_control.c:wl_evaluation_control_private_financier_rebegin_mode#3` | `control->cancelled` | `atomic_exchange_explicit` | relaxed | Clear sticky cancellation only after the exact owned inactive generation and private lifetime have been proved |
-| `evaluation_control.c:wl_evaluation_control_private_financier_parked_owned` | `control->active_attempt_id` | `atomic_load_explicit` | acquire | Read-only proof that the exact owned completed financial generation has no active publication before callback-free adoption |
-| `evaluation_control.c:wl_evaluation_control_private_financier_parked_owned#2` | `control->references` | `atomic_load_explicit` | acquire | Require the actual creation and attachment pair without retaining, renewing or changing financial state |
+| `evaluation_control.c:wl_evaluation_control_private_financier_parked_limit` | `control->active_attempt_id` | `atomic_load_explicit` | acquire | Read-only proof that the exact owned completed financial generation has no active publication before callback-free adoption |
+| `evaluation_control.c:wl_evaluation_control_private_financier_parked_limit#2` | `control->references` | `atomic_load_explicit` | acquire | Require the actual creation and attachment pair without retaining, renewing or changing financial state |
 
 ### Financial completion publication
 
@@ -3066,8 +3098,9 @@ checks in the zero-only conversion; the closed invariant is not Native authority
 | Source anchor | Object | Atomic operation | Ordering | Rationale |
 |---|---|---|---|---|
 | `evaluation_control.c:wl_evaluation_control_source_metadata_park_locked` | `control->active_attempt_id` | `atomic_store_explicit` | release | Publish the next fixed BANK generation before its zero observation and stable context publication |
-| `evaluation_control.c:wl_evaluation_control_source_observation_open` | `control->references` | `atomic_load_explicit` | acquire | Prove the actual private creation/attachment pair before first0; MSVC uses exact-width InterlockedCompareExchange64 |
-| `evaluation_control.c:wl_evaluation_control_source_observation_open#2` | `control->active_attempt_id` | `atomic_store_explicit` | release | Publish the actual OP observation generation before its real first check; MSVC uses exact-width InterlockedExchange64 |
+| `evaluation_control.c:wl_evaluation_control_source_observation_open_from` | `control->references` | `atomic_load_explicit` | acquire | Prove the actual private creation/attachment pair before first0; MSVC uses exact-width InterlockedCompareExchange64 |
+| `evaluation_control.c:wl_evaluation_control_source_observation_open_from#2` | `control->active_attempt_id` | `atomic_store_explicit` | release | Publish the actual OP observation generation before its real first check; MSVC uses exact-width InterlockedExchange64 |
+| `evaluation_control.c:wl_evaluation_control_source_rearm_join_parent` | `control->cancelled` | `atomic_exchange_explicit` | relaxed | Clear the settled JOIN parent cancellation under its control mutex after validating its private owner, quiescent generation and frozen cancellation report |
 | `evaluation_control.c:wl_evaluation_control_source_retained_lock` | `control->references` | `atomic_load_explicit` | acquire | Authenticate the birth-slot-owned BANK and its actual private creation/attachment pair before a retained financial transition; no controller or generation is loaned |
 | `evaluation_control.c:wl_evaluation_control_source_standby_prepare_owned` | `control->active_attempt_id` | `atomic_store_explicit` | release | Publish the genuine uncharged standby generation under BANK exclusion before its first cancellation observation; report ACK precedes reuse |
 | `evaluation_control.c:wl_evaluation_control_source_metadata_enter_retained_owned` | `control->active_attempt_id` | `atomic_store_explicit` | release | Publish the actual retained metadata generation after initialization and before its initial zero; a refused zero retains its real active owner without an automatic context |

@@ -1193,8 +1193,8 @@ history(unsigned selected_stage, unsigned selected_scenario,
     active_session = NULL;
 }
 
-int
-main(void)
+static unsigned
+retirement_histories(void)
 {
     unsigned count = 0;
     for (unsigned s = 0; s < 9; ++s)
@@ -1225,20 +1225,33 @@ main(void)
             history(7, s, k, 0); ++count;
         }
     }
-    for (unsigned s = 100; s <= 103; ++s)
-        for (unsigned k = 0; k < 2; ++k) {
-            history(50, s, k, 0); ++count;
-            unsigned headers = (unsigned)((producer_header_bytes + 63) / 64);
-            for (unsigned h = 1; h <= headers; ++h) {
-                history(51, s, k, h); ++count;
-            }
-            for (unsigned a = 1; a <= 9; ++a) {
-                history(52, s, k, a); ++count;
-            }
-            for (unsigned a = 0; a < 6; ++a) {
-                history(53, s, k, a); ++count;
-            }
+    return count;
+}
+
+static unsigned
+producer_stop_histories(unsigned s)
+{
+    unsigned count = 0;
+    for (unsigned k = 0; k < 2; ++k) {
+        history(50, s, k, 0); ++count;
+        unsigned headers = (unsigned)((producer_header_bytes + 63) / 64);
+        for (unsigned h = 1; h <= headers; ++h) {
+            history(51, s, k, h); ++count;
         }
+        for (unsigned a = 1; a <= 9; ++a) {
+            history(52, s, k, a); ++count;
+        }
+        for (unsigned a = 0; a < 6; ++a) {
+            history(53, s, k, a); ++count;
+        }
+    }
+    return count;
+}
+
+static unsigned
+producer_ended_histories(void)
+{
+    unsigned count = 0;
     for (unsigned s = 100; s <= 103; ++s)
         for (unsigned k = 2; k <= 3; ++k) {
             history(50, s, k, 0); ++count;
@@ -1252,6 +1265,13 @@ main(void)
                 history(53, s, k, a); ++count;
             }
         }
+    return count;
+}
+
+static unsigned
+producer_retry_histories(void)
+{
+    unsigned count = 0;
     for (unsigned stop = 1; stop <= 5; ++stop) {
         metadata_retry_bind_stop = stop;
         history(42, 105, 2, 8); ++count;
@@ -1261,6 +1281,35 @@ main(void)
     history(51, 104, 1, 1); ++count;
     history(52, 104, 1, 4); ++count;
     history(53, 104, 1, 0); ++count;
+    return count;
+}
+
+int
+main(int argc, char **argv)
+{
+    if (argc > 2) return EXIT_FAILURE;
+    const char *group = argc == 2 ? argv[1] : NULL;
+    unsigned count = 0;
+    if (!group || !strcmp(group, "retirement"))
+        count += retirement_histories();
+    /* The stage-50 history measures the header extent for every stage-51
+     * packet in the same scenario and stop kind on this platform. */
+    static const char *const producer_stops[] = {
+        "producer_retired", "producer_successor",
+        "producer_default_retired", "producer_default_successor"
+    };
+    for (unsigned i = 0; i < sizeof(producer_stops) / sizeof(producer_stops[0]);
+        ++i)
+        if (!group || !strcmp(group, producer_stops[i]))
+            count += producer_stop_histories(100 + i);
+    if (!group || !strcmp(group, "producer_ended"))
+        count += producer_ended_histories();
+    if (!group || !strcmp(group, "producer_retry"))
+        count += producer_retry_histories();
+    if (!count) {
+        fprintf(stderr, "unknown observer resource group %s\n", group);
+        return EXIT_FAILURE;
+    }
     printf("observer resources: %u authentic public histories passed\n", count);
     return 0;
 }

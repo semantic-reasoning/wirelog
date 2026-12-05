@@ -1286,6 +1286,23 @@ fusion_implicit_lanes(bool invalid)
     wirelog_program_free(program);
 }
 
+extern void (*wl_columnar_session_test_body_financier_resumed)(
+    wl_col_session_t *,
+    const wl_session_source_finance_t *, unsigned, uint64_t);
+static unsigned scalar_body_resumes;
+static void check_scalar_body_limit(wl_col_session_t *session,
+    const wl_session_source_finance_t *source, unsigned action,
+    uint64_t generation)
+{
+    (void)action;
+    CHECK(session && generation && source->active && source->control);
+    if (source->id == 1) return;
+    wl_evaluation_control_report_t previous;
+    CHECK(!wl_evaluation_control_report(source->control, &previous));
+    CHECK(previous.attempt_id && previous.limit == source->limit);
+    if (previous.limit == 2048) ++scalar_body_resumes;
+}
+
 int main(int argc, char **argv)
 {
     if (argc == 2 && (!strcmp(argv[1],
@@ -1311,10 +1328,13 @@ int main(int argc, char **argv)
         return 0;
     }
     if (argc == 2 && !strcmp(argv[1], "named-fusion")) {
+        wl_columnar_session_test_body_financier_resumed =
+            check_scalar_body_limit;
         for (unsigned mode = 0; mode < 3; mode++)
             for (unsigned history = 0; history < 3; history++)
                 for (unsigned failure = 0; failure < 2; failure++)
                     named_head(1, 2, 0, 2, mode, history, failure != 0, true);
+        CHECK(scalar_body_resumes);
         return 0;
     }
     if (argc == 2 && !strcmp(argv[1], "named-heads")) {
@@ -1391,10 +1411,24 @@ int main(int argc, char **argv)
         }
         return 0;
     }
-    if (argc == 2 && !strcmp(argv[1], "fusion_group")){
-        invalid_fusion_rotation();
-        for (unsigned shape = 16; shape <= 19; shape++)for (unsigned expr = 1;
-                expr <= 2; expr++){
+    if (argc >= 2 && !strcmp(argv[1], "fusion_group")) {
+        unsigned first = 16, last = 19;
+        unsigned first_expr = 1, last_expr = 2;
+        if (argc != 2) {
+            if (!strcmp(argv[2], "16-17")) last = 17;
+            else if (!strcmp(argv[2], "18")) first = last = 18;
+            else if (!strcmp(argv[2], "19")) first = last = 19;
+            else return 2;
+            if (argc > 3) {
+                if (argc != 4 || first != 19) return 2;
+                if (!strcmp(argv[3], "1")) last_expr = 1;
+                else if (!strcmp(argv[3], "2")) first_expr = 2;
+                else return 2;
+            }
+        }
+        if (first == 16) invalid_fusion_rotation();
+        for (unsigned shape = first; shape <= last; ++shape)
+            for (unsigned expr = first_expr; expr <= last_expr; expr++) {
                 run(shape, expr, true, false, false);
                 run(shape, expr, false, true, false);
                 run(shape, expr, true, true, false);
@@ -1402,10 +1436,20 @@ int main(int argc, char **argv)
             }
         return 0;
     }
-    if (argc == 2 && !strcmp(argv[1], "fusion_mixed")) {
-        fusion_implicit_lanes(false); fusion_implicit_lanes(true);
-        for (unsigned shape = 20; shape <= 22; shape++)for (unsigned expr = 1;
-                expr <= 2; expr++) {
+    if (argc >= 2 && !strcmp(argv[1], "fusion_mixed")) {
+        unsigned first = 20, last = 22;
+        if (argc != 2) {
+            if (argc != 3) return 2;
+            if (!strcmp(argv[2], "20-21")) last = 21;
+            else if (!strcmp(argv[2], "22")) first = 22;
+            else return 2;
+        }
+        if (first == 20) {
+            fusion_implicit_lanes(false);
+            fusion_implicit_lanes(true);
+        }
+        for (unsigned shape = first; shape <= last; shape++)
+            for (unsigned expr = 1; expr <= 2; expr++) {
                 run(shape, expr, true, false, false);
                 run(shape, expr, false, true, false);
                 run(shape, expr, true, true, false);

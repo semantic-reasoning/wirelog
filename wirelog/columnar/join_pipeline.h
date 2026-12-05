@@ -96,12 +96,21 @@ extern void (*wl_columnar_join_pipeline_test_before_exchange)(const void *,
     uint64_t, bool);
 extern void (*wl_columnar_join_pipeline_test_after_restore)(const void *,
     wl_columnar_eval_stack_cleanup_frame_t *, const void *);
+extern void (*wl_columnar_join_pipeline_test_dispatch_observe)(
+    wl_evaluation_control_t *, uint64_t);
 extern void (*wl_columnar_join_pipeline_test_numeric_checkpoint)(
     wl_evaluation_control_t *, unsigned, uint64_t, uint32_t, uint64_t);
 extern void (*wl_columnar_join_pipeline_test_first_error)(
     wl_evaluation_control_t *, int);
 int wl_columnar_join_pipeline_test_stream_view(const void *,
     const col_rel_t **, uint64_t *, bool *, const wl_plan_op_t **);
+extern void (*wl_columnar_join_pipeline_test_capacity_checkpoint)(
+    wl_evaluation_control_t *, const col_rel_t *, uint32_t,
+    const wl_columnar_relation_capacity_retirement_t *);
+void wl_columnar_join_pipeline_test_end_view(
+    const wl_columnar_eval_plan_numeric_attempt_t *,
+    const wl_columnar_relation_scalar_source_t **,
+    const wl_columnar_relation_private_batch_drain_t **);
 int wl_columnar_join_pipeline_test_retirement_view(const void *, bool *,
     unsigned *, void *, size_t);
 int wl_columnar_join_pipeline_test_retirement_clear(void *,

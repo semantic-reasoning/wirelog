@@ -139,7 +139,7 @@ class AggregateTests(unittest.TestCase):
         summary.write_text("previous\n", encoding="utf-8")
         proc = self.aggregate(evidence, summary=summary)
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-        self.assertIn("7 tests in 3 shards", proc.stdout)
+        self.assertIn("Linux Clang shards: 7 tests in 3 shards", proc.stdout)
         self.assertIn("| 1 | 3 | 3 |", proc.stdout)
         self.assertIn("| 3 | 2 | 2 |", proc.stdout)
         text = summary.read_text(encoding="utf-8")
@@ -268,10 +268,10 @@ class PlanVerifyTests(unittest.TestCase):
         return ["--meson", sys.executable, "--meson", self.stub,
                 "--meson", self.listing]
 
-    def plan(self, k, count=3, out=None):
+    def plan(self, k, count=3, out=None, *, provenance=(), attempt="2"):
         out = out or self.tmp / f"shard-{k}"
         return run_cli("plan", "--builddir", self.tmp, "--shard", k,
-                       "--count", count, "--sha", SHA, "--run-attempt", "2",
+                       "--count", count, "--sha", SHA, "--run-attempt", attempt, *provenance,
                        "--out", out, *self.meson()), out
 
     def write_testlog(self, names, extra=None):
@@ -340,6 +340,48 @@ class PlanVerifyTests(unittest.TestCase):
         proc = run_cli("verify", "--evidence", out, "--testlog", log)
         self.assertEqual(proc.returncode, 1)
         self.assertIn("line 4", proc.stderr)
+
+    def test_tsan_rerun_and_compiler_provenance(self):
+        compiler_info = self.tmp / "meson-info" / "intro-compilers.json"
+        compiler_info.parent.mkdir()
+        compiler_info.write_text(json.dumps({"host": {"c": {"id": "gcc"}}}), encoding="utf-8")
+        flags = ["--compiler", "gcc", "--run-id", "812"]
+        wrong, _ = self.plan(1, provenance=["--compiler", "clang", "--run-id", "812"])
+        self.assertEqual(wrong.returncode, 1)
+        self.assertIn("configured compiler", wrong.stderr)
+        evidence = self.tmp / "artifacts"
+        for k in (1, 2):
+            out = evidence / f"tsan-gcc-shard-{k}"
+            plan, _ = self.plan(k, 2, out, provenance=flags, attempt=str(k))
+            self.assertEqual(plan.returncode, 0, plan.stderr)
+            names = FULL[k - 1::2]
+            statuses = ["OK"] * len(names)
+            if k == 1:
+                statuses[:2] = ["SKIP", "EXPECTEDFAIL"]
+            log = self.tmp / "testlog.json"
+            write_lines(log, [json.dumps(result_row(n, i, result=r)) for i, (n, r)
+                              in enumerate(zip(names, statuses))])
+            verify = run_cli("verify", "--evidence", out, "--testlog", log)
+            self.assertEqual(verify.returncode, 0, verify.stderr)
+
+        aggregate = ["aggregate", "--count", "2", "--sha", SHA, *flags, "--run-attempt", "2", evidence]
+        result = run_cli(*aggregate)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("5 OK, 1 SKIP, 1 EXPECTEDFAIL", result.stdout)
+        path = evidence / "tsan-gcc-shard-1" / "manifest.json"
+        original = json.loads(path.read_text(encoding="utf-8"))
+        for key, value in (("compiler", "clang"), ("run_id", "811"), ("run_attempt", "3"),
+                           ("sha", "old"), ("count", 3)):
+            with self.subTest(field=key):
+                path.write_text(json.dumps(dict(original, **{key: value})), encoding="utf-8")
+                self.assertEqual(run_cli(*aggregate).returncode, 1)
+        path.write_text(json.dumps(original), encoding="utf-8")
+        results = path.with_name("results.jsonl")
+        rows = [json.loads(line) for line in results.read_text(encoding="utf-8").splitlines()]
+        for failed in ("FAIL", "TIMEOUT", "INTERRUPT"):
+            rows[0]["result"] = failed
+            write_lines(results, [json.dumps(row) for row in rows])
+            self.assertEqual(run_cli(*aggregate).returncode, 1)
 
     def test_end_to_end_partition(self):
         evidence = self.tmp / "evidence"

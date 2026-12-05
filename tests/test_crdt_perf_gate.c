@@ -200,8 +200,10 @@ run_crdt_once_(const char *source, uint32_t num_workers,
 {
     wirelog_error_t err;
     wirelog_program_t *prog = wirelog_parse_string(source, &err);
-    if (!prog)
+    if (!prog) {
+        fprintf(stderr, "CRDT parse failed (error=%d)\n", (int)err);
         return -1;
+    }
 
     wl_fusion_apply(prog, NULL);
     wl_jpp_apply(prog, NULL);
@@ -210,6 +212,7 @@ run_crdt_once_(const char *source, uint32_t num_workers,
     wl_plan_t *plan = NULL;
     int rc = wl_plan_from_program(prog, &plan);
     if (rc != 0 || !plan) {
+        fprintf(stderr, "CRDT plan construction failed (rc=%d)\n", rc);
         wirelog_program_free(prog);
         return -1;
     }
@@ -217,6 +220,7 @@ run_crdt_once_(const char *source, uint32_t num_workers,
     wl_session_t *sess = NULL;
     rc = wl_session_create(wl_backend_columnar(), plan, num_workers, &sess);
     if (rc != 0) {
+        fprintf(stderr, "CRDT session creation failed (rc=%d)\n", rc);
         wl_plan_free(plan);
         wirelog_program_free(prog);
         return -1;
@@ -224,6 +228,7 @@ run_crdt_once_(const char *source, uint32_t num_workers,
 
     rc = wl_session_load_facts(sess, prog);
     if (rc != 0) {
+        fprintf(stderr, "CRDT fact loading failed (rc=%d)\n", rc);
         wl_session_destroy(sess);
         wl_plan_free(plan);
         wirelog_program_free(prog);
@@ -232,6 +237,7 @@ run_crdt_once_(const char *source, uint32_t num_workers,
 
     rc = wl_session_load_input_files(sess, prog);
     if (rc != 0) {
+        fprintf(stderr, "CRDT input file loading failed (rc=%d)\n", rc);
         wl_session_destroy(sess);
         wl_plan_free(plan);
         wirelog_program_free(prog);
@@ -246,8 +252,12 @@ run_crdt_once_(const char *source, uint32_t num_workers,
     wl_plan_free(plan);
     wirelog_program_free(prog);
 
-    if (rc != 0)
+    if (rc != 0) {
+        fprintf(stderr,
+            "CRDT snapshot failed (rc=%d, iterations=%" PRIu32 ")\n",
+            rc, iters);
         return -1;
+    }
 
     if (out_aggregate)
         *out_aggregate = ctx.aggregate;
