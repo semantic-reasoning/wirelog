@@ -1478,12 +1478,13 @@ was then rebased, giving run 45539317908's head.
 
 The two gating `TSan / ubuntu-26.04 / {gcc,clang}` legs ran the whole runtime
 suite in one hosted job each, under the #1728 policy's `--timeout-multiplier
-4`, and were the dominant cost of the PR lane.  They now run as six
-`tsan-{gcc,clang}-shards` jobs, each executing
-`meson test --slice K/6`, plus a `tsan-{gcc,clang}` job that keeps the
-original required-check context name.  This section records what was measured
-before the change, kept apart from what was inferred from it, the same way
-the #2397 lane above does.
+4`, and were the dominant cost of the PR lane.  They now build once in
+`tsan-{gcc,clang}-build` and run the suite as six `tsan-{gcc,clang}-shards`
+jobs, each executing `meson test --no-rebuild --slice K/6` over the shared
+build tree the build job ships as an artifact, plus a `tsan-{gcc,clang}` job
+that keeps the original required-check context name.  This section records
+what was measured before the change, kept apart from what was inferred from
+it, the same way the #2397 lane above does.
 
 ### Observed facts
 
@@ -1513,6 +1514,13 @@ rebuilds.  Only the TSan legs are test-dominated enough to shard.
   80-minute test-step budget) measured the positional skew directly: the
   heaviest slice needed about 95 minutes of test step, and 478 of its 568
   tests had run when the step limit cut it off.
+- The `ubuntu-26.04` label resolves to a mixed fleet: GitHub-hosted runners
+  and self-hosted ones (e.g. `semantic-reasoning-i401-6`) that share the
+  label but not the toolchain.  In the six-shard revalidation run
+  (47515986036), the two shards that landed on `semantic-reasoning-i401-6`
+  failed at the plan step with `meson: error: unrecognized arguments:
+  --slice` (its image's Meson predates test slicing), while every shard on
+  a GitHub-hosted runner proceeded.
 
 ### Decision: six shards, reusing the #2397 infrastructure
 
@@ -1525,16 +1533,33 @@ unchanged; sharding only moves where the wall time is spent.
 
 More than a naive even split: TSan's heavy evaluation tests skew a
 positional slice, so the worst shard is slower than suite/N and the shard
-count must buy headroom for that skew, not just split the wall time, while
-the duplicated ~7 min build per shard stays cheap.  The count started at
-four, and the first sharded run (PR #2466) showed that was not enough --
-the heaviest slice needed about 95 minutes of test step against the
-80-minute step budget.  It is now six, with the step and job budgets raised
-from 80/90 to 120/140 minutes so the heaviest slice fits with
-runner-variance headroom.  Both legs (gcc and clang) keep their original
-context names on the collecting job, so the required checks and the
-branch-protection contract are unchanged; the two shard jobs are added to
-that contract.
+count must buy headroom for that skew, not just split the wall time.  The
+count started at four, and the first sharded run (PR #2466) showed that
+was not enough -- the heaviest slice needed about 95 minutes of test step
+against the 80-minute step budget.  It is now six, with the step and job
+budgets raised from 80/90 to 120/140 minutes so the heaviest slice fits
+with runner-variance headroom.  Both legs (gcc and clang) keep their
+original context names on the collecting job, so the required checks and
+the branch-protection contract are unchanged; the build and shard jobs
+are added to that contract.
+
+The per-shard build duplication the four-shard design accepted is gone.
+A `tsan-{gcc,clang}-build` job (45-minute budget) configures and compiles
+the instrumented tree once and ships it as an artifact -- the tree minus
+its `*.o` payloads, ~1.7 GB compressed, with a 1.9 GB guard that turns a
+future 2 GB artifact-ceiling breach into a named failure instead of a
+mid-upload error.  The shard jobs download and extract it, then run
+`meson test --no-rebuild --slice K/6`; a shard never compiles (and would
+fail without the object payloads it is shipped without).  Every job in the
+lane installs the pinned Meson 1.12.0 through
+`./.github/actions/setup-meson` instead of the image-bundled one: that is
+also the fix for the 47515986036 skew, where `--slice` failed only on the
+shards that landed on a self-hosted runner whose Meson predates test
+slicing.  Build and shard jobs both pin `runs-on` to the `GitHub Actions`
+hosted label, whose runners share the
+`/home/runner/work/wirelog/wirelog` workspace path -- the precondition
+that lets a tree configured on one runner be driven from another, since
+Meson's bookkeeping records absolute paths.
 
 Hosted timings for the sharded TSan lane are to be recorded here, as in the
 "Hosted runs with the sharded lane" subsection above, after the first

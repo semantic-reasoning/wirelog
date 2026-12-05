@@ -1010,16 +1010,25 @@ def tsan_shard_nodes(graph):
 
 
 def synthetic_tsan_shard_jobs(graph):
-    """The TSan shard job rows a post-sharding run would report.
+    """The TSan build and shard job rows a post-sharding run would report.
 
     The run-success fixture was recorded before TSan was sharded, so it
-    carries the whole-suite job under each compiler and no shard row.  Each
-    synthesized shard completes after the lint sink it depends on and before
-    its collecting job started, so the critical chain still runs collector ->
-    shard -> lint sink and the shards are never the last finishers.
+    carries the whole-suite job under each compiler and no build/shard row.
+    Each synthesized build completes after the lint sink it depends on and
+    before its shards start; each shard completes before its collecting job
+    started.  The critical chain thus runs collector -> shard -> build ->
+    lint sink and the TSan legs are never the last finishers.
     """
     jobs = []
-    for offset, (node, _compiler, count) in enumerate(tsan_shard_nodes(graph)):
+    for offset, (node, compiler, count) in enumerate(tsan_shard_nodes(graph)):
+        build_node = f"TSan / ubuntu-26.04 / {compiler} / build"
+        jobs.append({
+            "name": build_node,
+            "conclusion": "success", "status": "completed", "steps": [],
+            "created_at": "2026-09-10T19:00:00Z",
+            "started_at": "2026-09-10T19:01:00Z",
+            "completed_at": f"2026-09-10T19:04:{offset:02d}Z",
+        })
         for shard in range(1, count + 1):
             jobs.append({
                 "name": node.replace("${{ matrix.shard }}", str(shard)),
@@ -1034,8 +1043,8 @@ def synthetic_tsan_shard_jobs(graph):
 
 def with_tsan_shards(jobs, graph):
     """A copy of a pre-sharding fixture's job list with the synthesized TSan
-    shard rows appended, so the run and the graph agree and a test can walk
-    the real two-tier TSan structure (shards, then collectors)."""
+    build and shard rows appended, so the run and the graph agree and a test
+    can walk the real three-tier TSan structure (build, shards, collectors)."""
     mutated = copy.deepcopy(jobs)
     have = {job["name"] for job in mutated["jobs"]}
     for job in synthetic_tsan_shard_jobs(graph):
@@ -1066,16 +1075,20 @@ class DependencyGraph(unittest.TestCase):
         self.assertEqual(self.graph["lint / EditorConfig check"],
                          ["RC changelog freeze gate"])
         # The caller's dependents attach to the callee's sink.  In the
-        # reordered graph the tsan shards are lint's direct dependents.
-        # Read the gcc shard node from the workflow so the assertion follows
-        # the declared shard count instead of pinning it.
-        self.assertIn("lint / uncrustify check",
-                      self.graph[tsan_shard_nodes(self.graph)[0][0]])
+        # reordered graph the tsan build jobs are lint's direct dependents
+        # (the shards hang off the builds).  Read the gcc shard node from the
+        # workflow so the assertion follows the declared shard count instead
+        # of pinning it.
+        build_node = (tsan_shard_nodes(self.graph)[0][0]
+                      .split(" / shard")[0] + " / build")
+        self.assertIn("lint / uncrustify check", self.graph[build_node])
 
     def test_every_job_has_an_entry_and_roots_are_explicit(self):
         # A job missing from the graph must be a gap, never mistaken for a
         # root, which is why roots carry an explicit empty list.
-        self.assertEqual(len(self.graph), 17)
+        # 16 long-lived jobs plus the two TSan shared-build jobs that sit
+        # between lint and the shard matrices.
+        self.assertEqual(len(self.graph), 19)
         self.assertEqual(self.graph["Detect build-triggering changes"], [])
         self.assertEqual(self.graph["RC changelog freeze gate"], [])
 
@@ -1088,7 +1101,7 @@ class DependencyGraph(unittest.TestCase):
                         f"{tool.DEFAULT_WORKFLOW} does not exist")
         self.assertEqual(Path(tool.DEFAULT_WORKFLOW),
                          self.WORKFLOW.resolve())
-        self.assertEqual(len(tool.extract_graph(tool.DEFAULT_WORKFLOW)), 17)
+        self.assertEqual(len(tool.extract_graph(tool.DEFAULT_WORKFLOW)), 19)
 
     def test_the_on_section_is_not_read_as_jobs(self):
         for spurious in ("pull_request", "workflow_call", "lint / workflow_call"):
@@ -1103,7 +1116,8 @@ class DependencyGraph(unittest.TestCase):
         names = [j["name"] for j in jobs["jobs"]] + [
             node.replace("${{ matrix.shard }}", str(k))
             for k in range(1, count + 1)]
-        for shard_node, _compiler, shard_count in tsan_shard_nodes(self.graph):
+        for shard_node, compiler, shard_count in tsan_shard_nodes(self.graph):
+            names += [f"TSan / ubuntu-26.04 / {compiler} / build"]
             names += [shard_node.replace("${{ matrix.shard }}", str(k))
                       for k in range(1, shard_count + 1)]
         edges, drift = tool.match_graph_to_jobs(self.graph, names)
@@ -1124,8 +1138,9 @@ class DependencyGraph(unittest.TestCase):
             root = Path(tmp)
             (root / ".github" / "workflows").mkdir(parents=True)
             source = self.WORKFLOW.read_text(encoding="utf-8").replace(
-                "    needs: [tsan-clang-shards, build-scope]",
-                "    needs:\n      - tsan-clang-shards\n      - build-scope", 1)
+                "    needs: [tsan-clang-build, tsan-clang-shards, build-scope]",
+                "    needs:\n      - tsan-clang-build\n"
+                "      - tsan-clang-shards\n      - build-scope", 1)
             (root / ".github" / "workflows" / "ci-pr.yml").write_text(
                 source, encoding="utf-8")
             (root / ".github" / "workflows" / "lint-pr.yml").write_text(
@@ -1253,6 +1268,8 @@ class CriticalPath(unittest.TestCase):
             {"name": "Build / ubuntu-26.04 / clang", **collector_row}]
         for shard_node, compiler, _count in tsan_shard_nodes(graph):
             jobs["jobs"] += [
+                {"name": f"TSan / ubuntu-26.04 / {compiler} / build",
+                 **cascade_row},
                 {"name": shard_node, **cascade_row},
                 {"name": f"TSan / ubuntu-26.04 / {compiler}", **collector_row}]
         edges, drift = tool.match_graph_to_jobs(
@@ -1332,15 +1349,16 @@ class CriticalPath(unittest.TestCase):
         self.assertIn("TSan", drift["jobs_without_node"][0])
 
     def test_a_run_missing_declared_jobs_is_flagged_not_reported_flat(self):
-        # The one-job rerun fixture walks cleanly to its root, but sixteen
-        # jobs the graph declares never appear; a bare number would read as a
-        # complete path over a complete run.
+        # The one-job rerun fixture walks cleanly to its root, but eighteen
+        # jobs the graph declares (the shards, the shared builds, the
+        # collectors and the rest of the lane) never appear; a bare number
+        # would read as a complete path over a complete run.
         report = self._analyze("run-rerun")
         observed = report["critical_path"]["observed"]
         self.assertEqual(observed["status"], "partial")
         self.assertIn("absent from this run", observed["reason"])
         self.assertEqual(len(report["critical_path"]["graph_drift"]
-                             ["nodes_without_job"]), 16)
+                             ["nodes_without_job"]), 18)
 
     def test_a_hop_the_run_did_not_time_is_not_summed_as_zero(self):
         run, jobs = fixture("run-success")

@@ -155,7 +155,14 @@ jobs:
       - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y meson ninja-build libmbedtls-dev uncrustify abigail-tools b3sum
+          sudo apt-get install -y ninja-build libmbedtls-dev uncrustify abigail-tools b3sum
+
+      # The lane must not take the runner image's Meson: the distro package
+      # lags the toolchain the #2397/TSan lanes need (--slice), and self-hosted
+      # runners in the fleet run older images.  The pinned setup-meson action
+      # (same as tier1-sanitizers) puts one known Meson on PATH.
+      - name: Set up Meson 1.12.0
+        uses: ./.github/actions/setup-meson
 
       - name: Configure
         run: meson setup builddir -Dtests=true -DmbedTLS=disabled
@@ -332,7 +339,14 @@ jobs:
       - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y meson ninja-build libmbedtls-dev uncrustify abigail-tools b3sum
+          sudo apt-get install -y ninja-build libmbedtls-dev uncrustify abigail-tools b3sum
+
+      # The lane must not take the runner image's Meson: the distro package
+      # lags the toolchain the #2397/TSan lanes need (--slice), and self-hosted
+      # runners in the fleet run older images.  The pinned setup-meson action
+      # (same as tier1-sanitizers) puts one known Meson on PATH.
+      - name: Set up Meson 1.12.0
+        uses: ./.github/actions/setup-meson
 
       - name: Configure
         run: meson setup builddir -Dtests=true -DmbedTLS=disabled
@@ -379,9 +393,13 @@ jobs:
       - name: Install dependencies (macOS)
         if: runner.os == 'macOS'
         run: |
-          brew install meson ninja mbedtls uncrustify coreutils gnu-tar
+          brew install ninja mbedtls uncrustify coreutils gnu-tar
           echo "$(brew --prefix coreutils)/libexec/gnubin" >> "$GITHUB_PATH"
           echo "$(brew --prefix gnu-tar)/libexec/gnubin" >> "$GITHUB_PATH"
+
+      - name: Set up Meson (macOS)
+        if: runner.os == 'macOS'
+        uses: ./.github/actions/setup-meson
 
       # Keep Windows build tools in RUNNER_TEMP: service-account runners
       # cannot write Chocolatey's machine-wide package/lock directories.
@@ -532,7 +550,14 @@ jobs:
       - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y meson ninja-build libmbedtls-dev uncrustify abigail-tools b3sum clang
+          sudo apt-get install -y ninja-build libmbedtls-dev uncrustify abigail-tools b3sum clang
+
+      # The lane must not take the runner image's Meson: the distro package
+      # lags the toolchain the #2397/TSan lanes need (--slice), and self-hosted
+      # runners in the fleet run older images.  The pinned setup-meson action
+      # (same as tier1-sanitizers) puts one known Meson on PATH.
+      - name: Set up Meson 1.12.0
+        uses: ./.github/actions/setup-meson
 
       - name: Configure
         run: meson setup builddir -Dtests=true -DmbedTLS=disabled
@@ -631,7 +656,10 @@ jobs:
       - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y meson ninja-build pkg-config libmbedtls-dev
+          sudo apt-get install -y ninja-build pkg-config libmbedtls-dev
+
+      - name: Set up Meson 1.12.0
+        uses: ./.github/actions/setup-meson
 
       - name: Configure with mbedTLS enabled
         run: meson setup builddir-mbedtls -Dtests=true -DmbedTLS=enabled
@@ -707,7 +735,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y meson ninja-build libmbedtls-dev abigail-tools
+          sudo apt-get install -y ninja-build libmbedtls-dev abigail-tools
           if [ "${{ matrix.compiler }}" = "clang" ]; then
             sudo apt-get install -y clang
           fi
@@ -715,9 +743,12 @@ jobs:
       - name: Install dependencies (macOS)
         if: runner.os == 'macOS'
         run: |
-          brew install meson ninja mbedtls coreutils gnu-tar
+          brew install ninja mbedtls coreutils gnu-tar
           echo "$(brew --prefix coreutils)/libexec/gnubin" >> "$GITHUB_PATH"
           echo "$(brew --prefix gnu-tar)/libexec/gnubin" >> "$GITHUB_PATH"
+
+      - name: Set up Meson 1.12.0
+        uses: ./.github/actions/setup-meson
 
       # Instrumentation coverage does not require repeated whole-program LTO;
       # production LTO and its size/profile checks remain in the build jobs.
@@ -773,27 +804,28 @@ jobs:
   # ==========================================================================
   # Issue #24xx: the runtime TSan legs used to run the whole (2300-test) suite
   # serially on one runner -- 213-297 min per compiler, the PR's critical path.
-  # Each compiler now runs the suite as 6 `meson test --slice K/6` jobs that run
-  # in parallel, so the slow instrumented suite is spread across runners.  The
-  # whole-suite guarantee is preserved and *strengthened*: check-test-shards.py
-  # proves every test ran exactly once across the slices (see the collecting
-  # jobs), which a single `meson test` could not show.  The two collecting jobs
-  # keep the stable `TSan / ubuntu-26.04 / gcc|clang` contexts build-primary
-  # gates on.  The per-shard test-step budget (120) is below the job budget (140)
-  # so plan/verify/upload still run after a test-step timeout; raise the shard
-  # count if a hosted shard job exceeds ~105 min (75% of the job budget).  The
-  # count and budgets were raised from 4 shards / 80-min step after the first
-  # sharded run (PR #2466) showed the heaviest positional slice timing out.
-  tsan-gcc-shards:
-    name: TSan / ubuntu-26.04 / gcc / shard ${{ matrix.shard }} of 6
+  # Each compiler now builds once (the *-build jobs) and runs the suite as 6
+  # `meson test --no-rebuild --slice K/6` jobs in parallel over the shared
+  # build tree, so the slow instrumented suite is spread across runners and
+  # the instrumented build happens once per compiler instead of six times.
+  # The tree is consumed by absolute path (meson rpaths and baked-in source
+  # paths), so the whole lane stays on GitHub-hosted ubuntu-26.04 runners,
+  # whose workspace path is identical; that also removes the self-hosted
+  # toolchain skew (an older Meson without --slice) a mixed fleet can show.
+  # The whole-suite guarantee is preserved and *strengthened*:
+  # check-test-shards.py proves every test ran exactly once across the slices
+  # (see the collecting jobs), which a single `meson test` could not show.
+  # The two collecting jobs keep the stable `TSan / ubuntu-26.04 / gcc|clang`
+  # contexts build-primary gates on.  The per-shard test-step budget (120) is
+  # below the job budget (140) so plan/verify/upload still run after a
+  # test-step timeout; raise the shard count if a hosted shard job exceeds
+  # ~105 min (75% of the job budget).
+  tsan-gcc-build:
+    name: TSan / ubuntu-26.04 / gcc / build
     needs: [lint, build-scope]
     if: ${{ needs.build-scope.outputs.build-required == 'true' }}
-    runs-on: ubuntu-26.04
-    timeout-minutes: 140
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [1, 2, 3, 4, 5, 6]
+    runs-on: [ubuntu-26.04, "GitHub Actions"]
+    timeout-minutes: 45
 
     steps:
       - uses: actions/checkout@v5
@@ -801,7 +833,10 @@ jobs:
       - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y meson ninja-build libmbedtls-dev
+          sudo apt-get install -y ninja-build libmbedtls-dev
+
+      - name: Set up Meson 1.12.0
+        uses: ./.github/actions/setup-meson
 
       # -Dexamples=false: skip the examples/ demos under sanitizers (each re-compiles the
       # full wirelog_sources instrumented); they are already covered by the non-sanitized legs.
@@ -819,7 +854,60 @@ jobs:
           CC: gcc
 
       - name: Build with TSan
+        timeout-minutes: 30
         run: meson compile -C builddir-tsan
+
+      # The shards run `meson test --no-rebuild`, so the archive carries the
+      # test executables, the shared libraries and meson's bookkeeping without
+      # the object payloads.  The ~1.7 GB compressed tree sits under the 2 GB
+      # artifact ceiling; the guard turns a future ceiling breach into a named
+      # failure instead of a mid-upload error.
+      - name: Package the shared build tree
+        run: |
+          tar --exclude='*.o' -czf tsan-gcc-build.tar.gz builddir-tsan
+          size=$(stat -c%s tsan-gcc-build.tar.gz)
+          if [ "$size" -gt 1900000000 ]; then
+            echo "::error::shared TSan build archive is ${size} bytes; the 2 GB artifact ceiling will reject it"
+            exit 1
+          fi
+
+      - name: Upload TSan build tree
+        uses: actions/upload-artifact@v7
+        with:
+          name: tsan-gcc-build
+          path: tsan-gcc-build.tar.gz
+          retention-days: 1
+          if-no-files-found: error
+
+  tsan-gcc-shards:
+    name: TSan / ubuntu-26.04 / gcc / shard ${{ matrix.shard }} of 6
+    needs: [tsan-gcc-build]
+    runs-on: [ubuntu-26.04, "GitHub Actions"]
+    timeout-minutes: 140
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6]
+
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build libmbedtls-dev
+
+      - name: Set up Meson 1.12.0
+        uses: ./.github/actions/setup-meson
+
+      - name: Download the shared TSan build
+        uses: actions/download-artifact@v7
+        with:
+          name: tsan-gcc-build
+          path: tsan-gcc-build
+
+      - name: Extract the shared build tree
+        run: tar -xzf tsan-gcc-build.tar.gz
 
       - name: Plan TSan shard
         id: plan
@@ -833,7 +921,10 @@ jobs:
         # TSan instrumentation makes the full suite materially slower; keep the
         # same bounded multiplier as main and tier1 TSan jobs.  The slice runs
         # 1/6 of the suite so the six shards parallelise it across runners.
-        run: meson test -C builddir-tsan --timeout-multiplier 4 --slice ${{ matrix.shard }}/6 --print-errorlogs
+        # --no-rebuild: the tree is the lane's shared build; a shard never
+        # rebuilds (and would fail without the object payloads it was shipped
+        # without).
+        run: meson test -C builddir-tsan --timeout-multiplier 4 --no-rebuild --slice ${{ matrix.shard }}/6 --print-errorlogs
         env:
           TSAN_OPTIONS: halt_on_error=1:second_deadlock_stack=1
 
@@ -853,16 +944,12 @@ jobs:
           retention-days: 7
           if-no-files-found: warn
 
-  tsan-clang-shards:
-    name: TSan / ubuntu-26.04 / clang / shard ${{ matrix.shard }} of 6
+  tsan-clang-build:
+    name: TSan / ubuntu-26.04 / clang / build
     needs: [lint, build-scope]
     if: ${{ needs.build-scope.outputs.build-required == 'true' }}
-    runs-on: ubuntu-26.04
-    timeout-minutes: 140
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [1, 2, 3, 4, 5, 6]
+    runs-on: [ubuntu-26.04, "GitHub Actions"]
+    timeout-minutes: 45
 
     steps:
       - uses: actions/checkout@v5
@@ -870,7 +957,10 @@ jobs:
       - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y meson ninja-build libmbedtls-dev clang
+          sudo apt-get install -y ninja-build libmbedtls-dev clang
+
+      - name: Set up Meson 1.12.0
+        uses: ./.github/actions/setup-meson
 
       # -Dexamples=false: skip the examples/ demos under sanitizers (each re-compiles the
       # full wirelog_sources instrumented); they are already covered by the non-sanitized legs.
@@ -888,7 +978,60 @@ jobs:
           CC: clang
 
       - name: Build with TSan
+        timeout-minutes: 30
         run: meson compile -C builddir-tsan
+
+      # The shards run `meson test --no-rebuild`, so the archive carries the
+      # test executables, the shared libraries and meson's bookkeeping without
+      # the object payloads.  The ~1.7 GB compressed tree sits under the 2 GB
+      # artifact ceiling; the guard turns a future ceiling breach into a named
+      # failure instead of a mid-upload error.
+      - name: Package the shared build tree
+        run: |
+          tar --exclude='*.o' -czf tsan-clang-build.tar.gz builddir-tsan
+          size=$(stat -c%s tsan-clang-build.tar.gz)
+          if [ "$size" -gt 1900000000 ]; then
+            echo "::error::shared TSan build archive is ${size} bytes; the 2 GB artifact ceiling will reject it"
+            exit 1
+          fi
+
+      - name: Upload TSan build tree
+        uses: actions/upload-artifact@v7
+        with:
+          name: tsan-clang-build
+          path: tsan-clang-build.tar.gz
+          retention-days: 1
+          if-no-files-found: error
+
+  tsan-clang-shards:
+    name: TSan / ubuntu-26.04 / clang / shard ${{ matrix.shard }} of 6
+    needs: [tsan-clang-build]
+    runs-on: [ubuntu-26.04, "GitHub Actions"]
+    timeout-minutes: 140
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6]
+
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build libmbedtls-dev clang
+
+      - name: Set up Meson 1.12.0
+        uses: ./.github/actions/setup-meson
+
+      - name: Download the shared TSan build
+        uses: actions/download-artifact@v7
+        with:
+          name: tsan-clang-build
+          path: tsan-clang-build
+
+      - name: Extract the shared build tree
+        run: tar -xzf tsan-clang-build.tar.gz
 
       - name: Plan TSan shard
         id: plan
@@ -902,7 +1045,10 @@ jobs:
         # TSan instrumentation makes the full suite materially slower; keep the
         # same bounded multiplier as main and tier1 TSan jobs.  The slice runs
         # 1/6 of the suite so the six shards parallelise it across runners.
-        run: meson test -C builddir-tsan --timeout-multiplier 4 --slice ${{ matrix.shard }}/6 --print-errorlogs
+        # --no-rebuild: the tree is the lane's shared build; a shard never
+        # rebuilds (and would fail without the object payloads it was shipped
+        # without).
+        run: meson test -C builddir-tsan --timeout-multiplier 4 --no-rebuild --slice ${{ matrix.shard }}/6 --print-errorlogs
         env:
           TSAN_OPTIONS: halt_on_error=1:second_deadlock_stack=1
 
@@ -924,17 +1070,22 @@ jobs:
 
   tsan-gcc:
     name: TSan / ubuntu-26.04 / gcc
-    needs: [tsan-gcc-shards, build-scope]
+    needs: [tsan-gcc-build, tsan-gcc-shards, build-scope]
     # !cancelled(): without a status function this job would be skipped when
-    # a shard fails, and a skipped context is not a failed one.
+    # a dependency fails, and a skipped context is not a failed one.
     if: ${{ !cancelled() && needs.build-scope.outputs.build-required == 'true' }}
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     steps:
-      - name: Require every shard to succeed
+      - name: Require the build and every shard to succeed
         env:
+          BUILD_RESULT: ${{ needs.tsan-gcc-build.result }}
           SHARDS_RESULT: ${{ needs.tsan-gcc-shards.result }}
         run: |
+          if [ "$BUILD_RESULT" != success ]; then
+            echo "::error::TSan (gcc) build job concluded '$BUILD_RESULT'; the shared build must succeed"
+            exit 1
+          fi
           if [ "$SHARDS_RESULT" != success ]; then
             echo "::error::TSan (gcc) shard jobs concluded '$SHARDS_RESULT'; every shard must succeed"
             exit 1
@@ -956,17 +1107,22 @@ jobs:
 
   tsan-clang:
     name: TSan / ubuntu-26.04 / clang
-    needs: [tsan-clang-shards, build-scope]
+    needs: [tsan-clang-build, tsan-clang-shards, build-scope]
     # !cancelled(): without a status function this job would be skipped when
-    # a shard fails, and a skipped context is not a failed one.
+    # a dependency fails, and a skipped context is not a failed one.
     if: ${{ !cancelled() && needs.build-scope.outputs.build-required == 'true' }}
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     steps:
-      - name: Require every shard to succeed
+      - name: Require the build and every shard to succeed
         env:
+          BUILD_RESULT: ${{ needs.tsan-clang-build.result }}
           SHARDS_RESULT: ${{ needs.tsan-clang-shards.result }}
         run: |
+          if [ "$BUILD_RESULT" != success ]; then
+            echo "::error::TSan (clang) build job concluded '$BUILD_RESULT'; the shared build must succeed"
+            exit 1
+          fi
           if [ "$SHARDS_RESULT" != success ]; then
             echo "::error::TSan (clang) shard jobs concluded '$SHARDS_RESULT'; every shard must succeed"
             exit 1
@@ -1025,7 +1181,10 @@ jobs:
       - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y meson ninja-build libmbedtls-dev
+          sudo apt-get install -y ninja-build libmbedtls-dev
+
+      - name: Set up Meson 1.12.0
+        uses: ./.github/actions/setup-meson
 
       # -Dexamples=false: skip the examples/ demos under sanitizers (each re-compiles the
       # full wirelog_sources instrumented); they are already covered by the non-sanitized legs.
