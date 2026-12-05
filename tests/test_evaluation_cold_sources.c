@@ -223,16 +223,16 @@
  * and WL_COLUMNAR_SPILL_OK uncontrolled, for a cold right input read by a
  * second JOIN, a cold right input read again by a later JOIN, after an
  * equality FILTER over the resident input and with no prefix, a head that is
- * also an EDB, with a projection and with a COUNT, and a constant or an
- * arithmetic head column after a later JOIN that reads a cold right input,
- * with no prefix. Both sessions refuse a SUM over a JOIN, a cold right input
- * after an equality FILTER on its JOIN key, a COUNT after a later JOIN that
- * reads a cold right input, a JOIN with no key, a JOIN with no key after a
- * one-key JOIN with the cold input on the left and after a two-key JOIN with
- * it on the right, and a COUNT after a two-key JOIN that follows a one-key
- * JOIN, with the cold input on either side. With a right filter and a cold
- * right input they also refuse the rule with the filter after a prefix, with
- * the filter on the JOIN that reads the cold input, with two keys at the
+ * also an EDB in a program with three EDBs and in one with two heads, and a
+ * constant or an arithmetic head column after a later JOIN that reads a cold
+ * right input, with no prefix. Both sessions refuse a SUM over a JOIN, a cold
+ * right input after an equality FILTER on its JOIN key, a COUNT after a later
+ * JOIN that reads a cold right input, a JOIN with no key, a JOIN with no key
+ * after a one-key JOIN with the cold input on the left and after a two-key
+ * JOIN with it on the right, and a COUNT after a two-key JOIN that follows a
+ * one-key JOIN, with the cold input on either side. With a right filter and a
+ * cold right input they also refuse the rule with the filter after a prefix,
+ * with the filter on the JOIN that reads the cold input, with two keys at the
  * earlier JOIN or at the cold one and with the cold input at the first JOIN,
  * and with no prefix and one key a comparison that the planner emits as a
  * FILTER after the JOINs. Of two cold inputs of one JOIN, both seals are
@@ -467,10 +467,7 @@
  * STEP succeeds, return ENOSPC; with a second rule over a resident input some
  * leave head rows, as many as a controlled STEP with every input resident
  * leaves at the same room. Over loaded inputs a cancellation inside a spill
- * read and a read fault return their codes with every reservation unchanged. A
- * head that is also an EDB stays refused at the seal under control, and a
- * controlled STEP of that program with the input resident returns ENOTSUP
- * while the uncontrolled one completes.
+ * read and a read fault return their codes with every reservation unchanged.
  *
  * Inline, run with the arguments "inline", "inline_both" and
  * "inline_both_last", each also with the suffix "_tail": a cold input with an
@@ -492,17 +489,31 @@
  * input with no compound column; the full STEP consumes the same work on both
  * routes; and an evaluating SNAPSHOT is swept as in the evaluating runs.
  *
- * EDB heads, run with the argument "edb_head": a program whose head d is also
- * an EDB holding a base fact and that the session does not route to the seed
- * route of the general observed transaction, with three EDBs, with two heads,
- * recursive, with a negated atom, with two FILTERs, with a COUNT, and with
- * two FILTERs or two same-head rules in a session created with
- * WIRELOG_JOIN_BATCH_BYTES set, is refused with ENOTSUP by the SNAPSHOT, the
- * STEP and the STEP with a delta callback, in that order and again, with
- * every reservation unchanged and the session destroyable; a projection in
- * such a session, which the narrow seed shape admits, still equals the
- * uncontrolled one. A two-EDB JOIN whose head is not an EDB passes no
- * checkpoint of the observed transaction.
+ * EDB heads, run with the arguments "edb_head" and "edb_head_stops_<program>",
+ * the latter with "_cold" for a sealed c: programs whose head d is also an EDB
+ * holding a base fact, in two-EDB programs that the seed route of the general
+ * observed transaction takes: two FILTERs, a COUNT, a MIN, a self-JOIN and a
+ * projection, resident, sealed and loaded, and two same-head rules with and
+ * without FILTERs, resident. Each STEP, and a SNAPSHOT before it, equals the
+ * uncontrolled one, and over resident inputs d is compared after each STEP of
+ * a sequence that adds a base fact equal to a derived row, retracts the c row
+ * that derives it, inserts it again and removes the base fact. A cancellation
+ * at every third checkpoint of the observed transaction and, over a sealed c,
+ * a cancellation and a work-limit stop at every cold scan and REDUCE
+ * checkpoint return the stop's code with d as it was and every reservation
+ * unchanged, or with the uncontrolled d once published; the governor denials
+ * return ENOSPC the same way; a cancellation inside a spill read and a read
+ * fault over a loaded c return their codes with d and every reservation
+ * unchanged; and after each a reset and a STEP give the uncontrolled d and a
+ * clean STEP's reservations. A program whose head is also an EDB and that the
+ * session does not route to the seed route, with three EDBs, with two heads,
+ * recursive, with a negated atom, and with two FILTERs or two same-head rules
+ * in a session created with WIRELOG_JOIN_BATCH_BYTES set, is refused with
+ * ENOTSUP by the SNAPSHOT, the STEP and the STEP with a delta callback, in
+ * that order and again, with every reservation unchanged and the session
+ * destroyable; the projection in such a session still equals the uncontrolled
+ * one. A two-EDB JOIN whose head is not an EDB passes no checkpoint of the
+ * observed transaction.
  *
  * Not checked here: more than one worker; a MAP whose lanes, or a REDUCE whose
  * group keys and operand, exceed one quantum of resolution lanes; a work-limit
@@ -3993,11 +4004,14 @@ static const refusal_t refusals[] = {
     {"join_sum", ".decl c(x:int64,y:int64)\n.decl r(y:int64,z:int64)\n"
      ".decl out(x:int64,n:int64)\nout(x,sum(z)) :- c(x,y), r(y,z).\n",
      "c", 2, true},
-    {"head_is_edb_count", ".decl c(x:int64,y:int64)\n"
-     ".decl d(x:int64,n:int64)\nd(9,9).\nd(x,count(y)) :- c(x,y).\n", "c",
-     2},
-    {"head_is_edb", ".decl c(x:int64,y:int64)\n.decl d(y:int64,x:int64)\n"
-     "d(9,9).\nd(y,x) :- c(x,y), x > 1, x < 90.\n", "c", 2},
+    /* A head that is also an EDB in a program that the seed route does not
+     * take: three EDBs, and two heads. */
+    {"head_is_edb_three", ".decl c(x:int64,y:int64)\n"
+     ".decl r(y:int64,z:int64)\n.decl d(x:int64,z:int64)\nd(9,9).\n"
+     "d(x,z) :- c(x,y), r(y,z).\n", "c", 2},
+    {"head_is_edb_two_heads", ".decl c(x:int64,y:int64)\n"
+     ".decl d(y:int64,x:int64)\n.decl e(x:int64)\nd(9,9).\n"
+     "d(y,x) :- c(x,y), x > 1.\ne(x) :- d(x,y).\n", "c", 2},
     /* Two cold inputs, refused under control only, the input named here
      * sealed second: a constant or an arithmetic head column after a later
      * JOIN of the second, with no prefix, whose MAP lane, not a plain
@@ -5554,9 +5568,7 @@ third_cases(const char *run)
 /* Argument "general_step": the seed shape, whose first STEP takes the general
  * observed transaction. Stops at every checkpoint of the transaction too; the
  * amounts held after a work-limit stop there are among those that the same
- * program holds with its inputs resident. A head that is also an EDB stays
- * refused at the seal under control, and a resident controlled STEP of it
- * returns ENOTSUP. */
+ * program holds with its inputs resident. */
 static void
 general_step_cases(void)
 {
@@ -5584,31 +5596,64 @@ general_step_cases(void)
                 (unsigned long long)retained[0][i]);
         CHECK(found);
     }
-    static const char *const edb_heads[] = {
-        ".decl c(x:int64,y:int64)\n.decl d(y:int64,x:int64)\n"
-        "d(9,9).\nd(y,x) :- c(x,y), x > 1, x < 90.\n",
-        ".decl c(x:int64,y:int64)\n.decl d(x:int64,n:int64)\n"
-        "d(9,9).\nd(x,count(y)) :- c(x,y).\n"
-    };
-    for (int i = 0; i < 2; i++) {
-        where = i ? "head_is_edb_count/resident" : "head_is_edb/resident";
-        fixture_t f;
-        fixture(&f, edb_heads[i]);
-        fill(&f, "c", 2, PROG_ROWS, true);
-        CHECK(until_done(f.s) == ENOTSUP);
-        CHECK(!until_done(f.raw));
-        fixture_destroy(&f);
-    }
     wl_columnar_session_test_observed_transaction_checkpoint = NULL;
 }
 
 /* ---- a head that is also an EDB ------------------------------------------ */
 
-/* Programs whose head d is also an EDB holding the base fact d(9,9), with c
- * filled as fill() fills it (#2301). */
+/* Programs whose head d is also an EDB holding the base fact d(9,9), each
+ * with c filled as fill() fills it (#2301). `cold` names c for the
+ * single-rule bodies that the cold rules admit, NULL for the same-head rules
+ * that both sessions refuse to seal over. */
+typedef struct {
+    const char *name, *text, *cold;
+} edb_prog_t;
+
 #define EDB_D(cols) ".decl c(x:int64,y:int64)\n.decl d(" cols ")\nd(9,9).\n"
-#define EDB_FILTERS EDB_D("y:int64,x:int64") \
-        "d(y,x) :- c(x,y), x > 1, x < 90.\n"
+
+static const edb_prog_t edb_progs[] = {
+    {"filters", EDB_D("y:int64,x:int64")
+     "d(y,x) :- c(x,y), x > 1, x < 90.\n", "c"},
+    {"count", EDB_D("x:int64,n:int64") "d(x,count(y)) :- c(x,y).\n", "c"},
+    {"min", EDB_D("x:int64,n:int64") "d(x,min(y)) :- c(x,y).\n", "c"},
+    {"self_join", EDB_D("x:int64,z:int64")
+     "d(x,z) :- c(x,y), c(y,z).\n", "c"},
+    {"swap", EDB_D("y:int64,x:int64") "d(y,x) :- c(x,y).\n", "c"},
+    {"same_head_filters", EDB_D("y:int64,x:int64")
+     "d(y,x) :- c(x,y), x > 1.\nd(x,y) :- c(x,y), y > 5.\n", NULL},
+    {"same_head", EDB_D("y:int64,x:int64")
+     "d(y,x) :- c(x,y).\nd(x,y) :- c(x,y).\n", NULL},
+};
+
+#define NEDB_PROGS (sizeof(edb_progs) / sizeof(edb_progs[0]))
+
+static const edb_prog_t *
+find_edb_prog(const char *name)
+{
+    for (size_t i = 0; i < NEDB_PROGS; i++)
+        if (!strcmp(edb_progs[i].name, name)) return &edb_progs[i];
+    CHECK(false);
+    return NULL;
+}
+
+static void
+edb_where(const edb_prog_t *p, int via, const char *what)
+{
+    snprintf(where_buf, sizeof(where_buf), "edb_head/%s/%s/%s", p->name,
+        via < 0 ? "resident" : via == VIA_SEAL ? "seal" : "load", what);
+    where = where_buf;
+}
+
+/* c filled in both sessions and, with `via` not negative, sealed or loaded
+ * in both. */
+static void
+edb_prepare(fixture_t *f, const edb_prog_t *p, int via)
+{
+    fixture(f, p->text);
+    if (via != VIA_LOAD) fill(f, "c", 2, PROG_ROWS, true);
+    if (via >= 0) cold_input(f, "c", 2, PROG_ROWS, 0, false, (via_t)via);
+    registry_hash(f);
+}
 
 static void
 edb_image(wl_session_t *s, image_t **m)
@@ -5633,6 +5678,266 @@ edb_equal(fixture_t *f)
     return same;
 }
 
+/* A STEP, or a SNAPSHOT before it, equals the uncontrolled one; the first
+ * STEP takes the general observed transaction and, over a cold c, its scan;
+ * and the SNAPSHOT of the completed STEP reads the heads. */
+static void
+edb_parity(const edb_prog_t *p, int via, bool snapshot_first)
+{
+    edb_where(p, via, snapshot_first ? "snapshot_first" : "run");
+    fixture_t f;
+    edb_prepare(&f, p, via);
+    hooks_clear();
+    tx_checkpoints = 0;
+    if (snapshot_first) {
+        capture_t a = {0, 0}, b = {0, 0};
+        CHECK(!wl_session_snapshot(f.s, capture_tuple, &a));
+        CHECK(!wl_session_snapshot(f.raw, capture_tuple, &b));
+        CHECK(tx_checkpoints > 0 && (via < 0 || checkpoints > 0));
+        CHECK(a.rows && a.rows == b.rows && a.hash == b.hash);
+        hooks_clear();
+        tx_checkpoints = 0;
+    }
+    CHECK(!until_done(f.s));
+    if (!snapshot_first)
+        CHECK(tx_checkpoints > 0 && (via < 0 || checkpoints > 0));
+    CHECK(!until_done(f.raw));
+    CHECK(edb_equal(&f));
+    snapshot_check(&f);
+    fixture_destroy(&f);
+}
+
+/* Insert or remove one row in both sessions, STEP both and compare d. */
+static void
+edb_change(fixture_t *f, const char *name, int64_t a, int64_t b, bool insert)
+{
+    int64_t row[2] = {a, b};
+    for (int i = 0; i < 2; i++) {
+        wl_session_t *s = i ? f->raw : f->s;
+        CHECK(!(insert ? wl_session_insert(s, name, row, 1, 2) :
+            wl_session_remove(s, name, row, 1, 2)));
+        CHECK(!until_done(s));
+    }
+    CHECK(edb_equal(f));
+}
+
+/* Over resident inputs, d is compared after each STEP of a sequence that
+ * adds a base fact equal to a derived row, retracts the c row that derives
+ * it and inserts it again, and removes the base fact. */
+static void
+edb_lifecycle(const edb_prog_t *p)
+{
+    edb_where(p, -1, "lifecycle");
+    fixture_t f;
+    edb_prepare(&f, p, -1);
+    CHECK(!until_done(f.s));
+    CHECK(!until_done(f.raw));
+    CHECK(edb_equal(&f));
+    edb_change(&f, "c", 3, 4, true);
+    edb_change(&f, "d", 4, 3, true);
+    edb_change(&f, "c", 3, 4, false);
+    edb_change(&f, "c", 3, 4, true);
+    edb_change(&f, "d", 4, 3, false);
+    edb_change(&f, "c", 3, 7, true);
+    snapshot_check(&f);
+    fixture_destroy(&f);
+}
+
+/* A STEP stopped at checkpoint `k` of the kind, EV_TX, EV_SCAN or
+ * EV_REDUCE, cancelled (mode 1) or at the work limit (2), returns the
+ * stop's code with d as it was before the STEP and every reservation
+ * unchanged, or, stopped after the publication, with the uncontrolled d or
+ * the STEP completed. After a reset the STEP completes with the
+ * uncontrolled d and a clean STEP's reservations. */
+static void
+edb_stop(const edb_prog_t *p, int via, ev_stop_t kind, int mode, uint64_t k,
+    uint64_t bound, uint64_t final)
+{
+    fixture_t f;
+    edb_prepare(&f, p, via);
+    CHECK(!until_done(f.raw));
+    image_t *pre, *raw;
+    edb_image(f.s, &pre);
+    edb_image(f.raw, &raw);
+    uint64_t before = reserved(&f);
+    hooks_clear();
+    tx_checkpoints = 0;
+    tx_stop_hit = false;
+    if (kind == EV_TX) {
+        tx_stop_at = k;
+        tx_stop_mode = mode;
+    } else {
+        stop_at = k;
+        stop_mode = mode;
+        stop_child = kind == EV_REDUCE ? 1 : 0;
+    }
+    tx_bound = bound;
+    int rc = until_done(f.s);
+    tx_bound = 0;
+    tx_stop_at = 0;
+    tx_stop_mode = 0;
+    stop_child = 0;
+    CHECK(kind == EV_TX ? tx_stop_hit : stop_hit);
+    image_t *post;
+    edb_image(f.s, &post);
+    uint64_t now = reserved(&f);
+    int code = mode == 1 ? WL_EVALUATION_CONTROL_CANCELLED
+        : WL_EVALUATION_CONTROL_WORK_LIMIT;
+    bool kept = image_equal(pre, post), published = image_equal(raw, post);
+    if ((rc && rc != code) || (rc && !kept && !published) ||
+        (rc && kept && now != before) || (!rc && !published))
+        fprintf(stderr, "%s: k=%llu rc=%d kept %d published %d reserved "
+            "%llu before %llu\n", where, (unsigned long long)k, rc, kept,
+            published, (unsigned long long)now, (unsigned long long)before);
+    CHECK(rc ? rc == code && (kept ? now == before : published) :
+        published);
+    CHECK(!wl_session_budget_denied(f.s));
+    hooks_clear();
+    CHECK(!wl_evaluation_control_reset(f.control));
+    if (rc) CHECK(!until_done(f.s));
+    CHECK(edb_equal(&f));
+    if (reserved(&f) != final)
+        fprintf(stderr, "%s: k=%llu after retry %llu, clean %llu\n", where,
+            (unsigned long long)k, (unsigned long long)reserved(&f),
+            (unsigned long long)final);
+    CHECK(reserved(&f) == final);
+    free(pre);
+    free(raw);
+    free(post);
+    fixture_destroy(&f);
+}
+
+/* Cancellations at every `stride`th checkpoint of the observed
+ * transaction and, over a cold c, a cancellation and a work-limit stop at
+ * every cold scan checkpoint, those of the kinds in `parts`: 1 the
+ * transaction, 2 the scan, 4 the REDUCE, whose checkpoints are stopped the
+ * same way. */
+static void
+edb_stops(const edb_prog_t *p, int via, uint64_t stride, unsigned parts)
+{
+    fixture_t f;
+    edb_prepare(&f, p, via);
+    CHECK(!until_done(f.raw));
+    hooks_clear();
+    tx_checkpoints = 0;
+    CHECK(!until_done(f.s));
+    image_t *m;
+    edb_image(f.s, &m);
+    free(m);
+    uint64_t final = reserved(&f), tx = tx_checkpoints, scans = checkpoints,
+        reduces = reduce_checkpoints;
+    fixture_destroy(&f);
+    CHECK(tx > 0 && (via < 0 || scans > 0));
+    uint64_t bound = 2 * tx + 4096;
+    edb_where(p, via, "tx_cancel");
+    for (uint64_t k = 1; (parts & 1) && k <= tx; k += stride)
+        edb_stop(p, via, EV_TX, 1, k, bound, final);
+    for (int mode = 1; via >= 0 && mode <= 2; mode++) {
+        edb_where(p, via, mode == 1 ? "cancel" : "work");
+        for (uint64_t k = 1; (parts & 2) && k <= scans; k++)
+            edb_stop(p, via, EV_SCAN, mode, k, bound, final);
+        edb_where(p, via, mode == 1 ? "reduce_cancel" : "reduce_work");
+        for (uint64_t k = 1; (parts & 4) && k <= reduces; k++)
+            edb_stop(p, via, EV_REDUCE, mode, k, bound, final);
+    }
+    CHECK(!(parts & 4) || via < 0 || reduces > 0);
+}
+
+/* Governor denials: a blocker leaves `room` bytes free before the STEP,
+ * growing by 256 until the STEP completes. Each denial returns ENOSPC with
+ * d as it was before the STEP or, denied after the publication, the
+ * uncontrolled d; after the blocker's release and a reset the STEP
+ * completes with the uncontrolled d. */
+static void
+edb_denials(const edb_prog_t *p, int via)
+{
+    edb_where(p, via, "denial");
+    unsigned denials = 0;
+    bool passed = false;
+    for (uint64_t room = 0; room <= UINT64_C(256) * 1024 && !passed;
+        room += 256) {
+        fixture_t f;
+        edb_prepare(&f, p, via);
+        CHECK(!until_done(f.raw));
+        image_t *pre, *raw;
+        edb_image(f.s, &pre);
+        edb_image(f.raw, &raw);
+        uint64_t before = reserved(&f);
+        CHECK(before + room <= BUDGET);
+        wl_columnar_memory_reservation_t blocker;
+        wl_columnar_memory_reservation_init(&blocker);
+        CHECK(wl_columnar_memory_reserve(wl_columnar_memory_governor_ref_get(
+                f.governor), BUDGET - before - room, &blocker));
+        hooks_clear();
+        int rc = until_done(f.s);
+        if (!rc) {
+            passed = true;
+        } else {
+            image_t *post;
+            edb_image(f.s, &post);
+            bool kept = image_equal(pre, post);
+            if (rc != ENOSPC || (!kept && !image_equal(raw, post)))
+                fprintf(stderr, "%s: room %llu rc %d kept %d\n", where,
+                    (unsigned long long)room, rc, kept);
+            CHECK(rc == ENOSPC && wl_session_budget_denied(f.s));
+            CHECK(kept || image_equal(raw, post));
+            free(post);
+            denials++;
+            CHECK(!wl_evaluation_control_reset(f.control));
+        }
+        CHECK(wl_columnar_memory_release(&blocker));
+        if (rc) CHECK(!until_done(f.s));
+        CHECK(edb_equal(&f));
+        free(pre);
+        free(raw);
+        fixture_destroy(&f);
+    }
+    CHECK(passed && denials > 0);
+}
+
+/* A cancellation the control first sees inside a spill read, and a fault
+ * injected into the first spill read, over a loaded c: the STEP returns the
+ * code with d and every reservation as before it. */
+static void
+edb_reads(const edb_prog_t *p)
+{
+    for (int fault = 0; fault < 2; fault++) {
+        edb_where(p, VIA_LOAD, fault ? "read_fault" : "read_cancel");
+        fixture_t f;
+        edb_prepare(&f, p, VIA_LOAD);
+        CHECK(!until_done(f.raw));
+        image_t *pre, *post;
+        edb_image(f.s, &pre);
+        uint64_t before = reserved(&f);
+        hooks_clear();
+        if (fault) {
+            read_fault = 1;
+        } else {
+            read_cancel_control = f.control;
+            read_cancel = true;
+        }
+        int rc = until_done(f.s);
+        read_cancel_control = NULL;
+        CHECK(!read_cancel && !read_fault);
+        CHECK(rc == (fault ? EIO : WL_EVALUATION_CONTROL_CANCELLED));
+        edb_image(f.s, &post);
+        CHECK(image_equal(pre, post) && reserved(&f) == before);
+        CHECK(!wl_evaluation_control_reset(f.control));
+        CHECK(!until_done(f.s));
+        CHECK(edb_equal(&f));
+        free(pre);
+        free(post);
+        fixture_destroy(&f);
+    }
+}
+
+/* A program whose head is also an EDB and that the session's general
+ * observed transaction does not route to the seed route is refused at the
+ * STEP and SNAPSHOT entries, before any attempt or retry state: a refused
+ * SNAPSHOT leaves later STEPs and SNAPSHOTs refused the same way, not busy,
+ * every reservation unchanged and the session destroyable; the
+ * uncontrolled session completes. With `join_batch` the session is created
+ * with WIRELOG_JOIN_BATCH_BYTES set. */
 static void
 edb_refused(const char *name, const char *text, bool join_batch)
 {
@@ -5662,12 +5967,22 @@ edb_refused(const char *name, const char *text, bool join_batch)
     fixture_destroy(&f);
 }
 
-/* Argument "edb_head": the refused programs, and the routes of two-EDB
+/* Argument "edb_head": the admitted programs equal the uncontrolled
+ * session, resident and, for the single-rule bodies, sealed and loaded,
+ * with a STEP first and with a SNAPSHOT first; over resident inputs also
+ * through the lifecycle. The refused programs, and the routes of two-EDB
  * programs whose head is not an EDB. */
 static void
 edb_head_cases(void)
 {
     wl_columnar_session_test_observed_transaction_checkpoint = tx_checkpoint;
+    for (size_t i = 0; i < NEDB_PROGS; i++) {
+        const edb_prog_t *p = &edb_progs[i];
+        for (int via = -1; via <= (p->cold ? (int)VIA_LOAD : -1); via++)
+            for (int first = 0; first < 2; first++)
+                edb_parity(p, via, first != 0);
+        edb_lifecycle(p);
+    }
     edb_refused("three_edbs", ".decl c(x:int64,y:int64)\n"
         ".decl r(y:int64,z:int64)\n.decl d(x:int64,z:int64)\nd(9,9).\n"
         "d(x,z) :- c(x,y), r(y,z).\n", false);
@@ -5678,19 +5993,15 @@ edb_head_cases(void)
         "d(x,z) :- d(x,y), c(y,z).\n", false);
     edb_refused("antijoin", EDB_D("y:int64,x:int64")
         "d(y,x) :- c(x,y), !c(y,x).\n", false);
-    edb_refused("filters", EDB_FILTERS, false);
-    edb_refused("count", EDB_D("x:int64,n:int64")
-        "d(x,count(y)) :- c(x,y).\n", false);
-    edb_refused("filters", EDB_FILTERS, true);
-    edb_refused("same_head", EDB_D("y:int64,x:int64")
-        "d(y,x) :- c(x,y).\nd(x,y) :- c(x,y).\n", true);
+    edb_refused("filters", find_edb_prog("filters")->text, true);
+    edb_refused("same_head", find_edb_prog("same_head")->text, true);
     /* The narrow seed shape keeps the seed route in a join-batch
      * session. */
     {
         where = "edb_head/swap/join_batch";
         CHECK(!setenv("WIRELOG_JOIN_BATCH_BYTES", "65536", 1));
         fixture_t f;
-        fixture(&f, EDB_D("y:int64,x:int64") "d(y,x) :- c(x,y).\n");
+        fixture(&f, find_edb_prog("swap")->text);
         CHECK(!unsetenv("WIRELOG_JOIN_BATCH_BYTES"));
         fill(&f, "c", 2, PROG_ROWS, true);
         tx_checkpoints = 0;
@@ -5717,6 +6028,42 @@ edb_head_cases(void)
         tx_checkpoints = 0;
         CHECK(!until_done(f.s) && tx_checkpoints > 0);
         fixture_destroy(&f);
+    }
+    wl_columnar_session_test_observed_transaction_checkpoint = NULL;
+}
+
+/* Arguments "edb_head_stops_<program>[_cold]": one program's stops,
+ * resident or over a sealed c, its denials, and over a loaded c its spill
+ * reads; the COUNT over a cold c in two runs, the second, "_reduce", with
+ * the REDUCE stops, the denials and the reads. */
+static void
+edb_stop_cases(const char *run)
+{
+    static const struct {
+        const char *run, *name;
+        bool cold;
+        unsigned parts; /* Those of edb_stops, and 8 the denials and the
+                         * reads. */
+    } runs[] = {
+        {"_filters", "filters", false, 11},
+        {"_filters_cold", "filters", true, 11},
+        {"_count", "count", false, 15},
+        {"_count_cold", "count", true, 3},
+        {"_count_cold_reduce", "count", true, 12},
+        {"_same_head_filters", "same_head_filters", false, 11},
+        {"_same_head", "same_head", false, 11},
+    };
+    size_t i = 0;
+    while (i < sizeof(runs) / sizeof(runs[0]) && strcmp(runs[i].run, run))
+        i++;
+    CHECK(i < sizeof(runs) / sizeof(runs[0]));
+    const edb_prog_t *p = find_edb_prog(runs[i].name);
+    wl_columnar_session_test_observed_transaction_checkpoint = tx_checkpoint;
+    int via = runs[i].cold ? (int)VIA_SEAL : -1;
+    edb_stops(p, via, 3, runs[i].parts & 7);
+    if (runs[i].parts & 8) {
+        edb_denials(p, via);
+        if (runs[i].cold) edb_reads(p);
     }
     wl_columnar_session_test_observed_transaction_checkpoint = NULL;
 }
@@ -5934,6 +6281,12 @@ main(int argc, char **argv)
         edb_head_cases();
         wl_columnar_join_test_attempt_checkpoint = NULL;
         printf("evaluation_cold_sources edb_head: ok\n");
+        return 0;
+    }
+    if (argc > 1 && !strncmp(argv[1], "edb_head_stops", 14)) {
+        edb_stop_cases(argv[1] + 14);
+        wl_columnar_join_test_attempt_checkpoint = NULL;
+        printf("evaluation_cold_sources %s: ok\n", argv[1]);
         return 0;
     }
     if (argc > 1 && !strcmp(argv[1], "general_step")) {

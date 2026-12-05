@@ -7814,10 +7814,21 @@ foreach inline_part : ['inline', 'inline_tail', 'inline_both',
        test_evaluation_cold_sources_exe, args: [inline_part],
        suite: ['unit', 'tsan'], timeout: 600)
 endforeach
-# A head that is also an EDB that the session does not route to the seed route
-# (#2301): refused at the STEP and SNAPSHOT entries.
-test('evaluation_cold_edb_head_sources', test_evaluation_cold_sources_exe,
-     args: ['edb_head'], suite: ['unit', 'tsan'], timeout: 600)
+# A head that is also an EDB, admitted where the seed route takes the program
+# (#2301): the parity, lifecycle and refusal run, and one run of stops,
+# denials and reads per program and route, split so that each takes at most
+# about 20 seconds in a release build. The sanitizer leg applies no timeout
+# multiplier, so these sweeps have a limit of 600 seconds.
+foreach edb_part : ['edb_head', 'edb_head_stops_filters',
+                    'edb_head_stops_filters_cold', 'edb_head_stops_count',
+                    'edb_head_stops_count_cold',
+                    'edb_head_stops_count_cold_reduce',
+                    'edb_head_stops_same_head_filters',
+                    'edb_head_stops_same_head']
+  test('evaluation_cold_' + edb_part + '_sources',
+       test_evaluation_cold_sources_exe, args: [edb_part],
+       suite: ['unit', 'tsan'], timeout: 600)
+endforeach
 
 test('evaluation_cold_evaluating_sources', test_evaluation_cold_sources_exe,
      args: ['evaluating'], suite: ['unit', 'tsan'], timeout: 300)

@@ -3049,6 +3049,9 @@ wl_columnar_session_cold_self_rule(const wl_col_session_t *sess,
     return wl_columnar_session_cold_layout(sess, name);
 }
 
+static bool wl_columnar_session_edb_head_unrouted(
+    const wl_col_session_t *sess);
+
 /* A controlled session reads a cold binding only through the composed cold
  * scan attempt: VARIABLE(name), a direct MAP/FILTER prefix holding at least
  * one MAP, then the rule's final CONSOLIDATE (#2301). The prefix may instead
@@ -3063,25 +3066,24 @@ wl_columnar_session_cold_self_rule(const wl_col_session_t *sess,
  * binding itself, under the cold self rule above, or, when it is another cold
  * input, under the cold pair rule above; a REDUCE may then follow the first. A
  * head that is also an EDB is refused here, while the source is still
- * resident: a resident controlled STEP refuses that program as well, in the
- * cases tried, and only such a head can select the seed route of the general
- * observed transaction. Other programs that a controlled STEP routes to the
- * general observed transaction pass, as its composed child scans the cold
- * inputs; after a seal the session refuses inserts and removals, so no
- * successor STEP over changed inputs follows. */
+ * resident, unless this session's general observed transaction takes the seed
+ * route for the program, which in the cases tried keeps the head's base facts
+ * apart from its derived rows; the STEP and SNAPSHOT entries refuse the others
+ * too. Other programs that a controlled STEP routes to the general observed
+ * transaction pass, as its composed child scans the cold inputs; after a seal
+ * the session refuses inserts and removals, so no successor STEP over changed
+ * inputs follows. */
 static bool
 wl_columnar_session_cold_controlled_plan(const wl_col_session_t *sess,
     const char *name)
 {
     const wl_plan_t *plan = sess->plan;
     if (!sess->base.evaluation_control) return true;
+    if (wl_columnar_session_edb_head_unrouted(sess)) return false;
     for (uint32_t si = 0; si < plan->stratum_count; si++) {
         const wl_plan_stratum_t *sp = &plan->strata[si];
         for (uint32_t ri = 0; ri < sp->relation_count; ri++) {
             const wl_plan_relation_t *rp = &sp->relations[ri];
-            for (uint32_t i = 0; i < plan->edb_count; i++)
-                if (plan->edb_relations && plan->edb_relations[i] &&
-                    !strcmp(plan->edb_relations[i], rp->name)) return false;
             bool uses = false;
             uint32_t first_join = wl_columnar_ops_cold_scan_end(rp, 0);
             uint32_t at = rp->op_count;
@@ -10878,16 +10880,54 @@ wl_columnar_session_seed_shape_metadata(const wl_plan_t *plan)
            && r->ops[r->op_count - 1].op == WL_PLAN_OP_CONSOLIDATE;
 }
 
+/* A routing hint only, as above: a two-EDB program whose single nonrecursive
+ * relation, from one rule or from several with the same head joined by a
+ * CONCAT, has a head that is one of the EDBs, and whose ops are VARIABLE,
+ * FILTER, MAP, JOIN, REDUCE, CONCAT and CONSOLIDATE only (#2301). In the cases
+ * tried the seed route keeps such a head's base facts apart from its derived
+ * rows, as the uncontrolled session does. */
+static bool
+wl_columnar_session_seed_edb_head_metadata(const wl_plan_t *plan)
+{
+    if (!plan || plan->edb_count != 2 || plan->stratum_count != 1
+        || !plan->strata || plan->strata[0].is_recursive
+        || plan->strata[0].relation_count != 1
+        || !plan->strata[0].relations || !plan->edb_relations) return false;
+    const wl_plan_relation_t *r = &plan->strata[0].relations[0];
+    if (!r->name || !r->ops || r->op_count < 2
+        || r->ops[0].op != WL_PLAN_OP_VARIABLE
+        || r->ops[r->op_count - 1].op != WL_PLAN_OP_CONSOLIDATE) return false;
+    for (uint32_t i = 0; i < r->op_count; i++)
+        switch (r->ops[i].op) {
+        case WL_PLAN_OP_VARIABLE:
+        case WL_PLAN_OP_FILTER:
+        case WL_PLAN_OP_MAP:
+        case WL_PLAN_OP_JOIN:
+        case WL_PLAN_OP_REDUCE:
+        case WL_PLAN_OP_CONCAT:
+        case WL_PLAN_OP_CONSOLIDATE:
+            break;
+        default:
+            return false;
+        }
+    for (uint32_t i = 0; i < plan->edb_count; i++)
+        if (plan->edb_relations[i] && !strcmp(plan->edb_relations[i], r->name))
+            return true;
+    return false;
+}
+
 /* Whether the general observed transaction of this session takes the seed
  * route for its plan: the condition at COUNT, and the one the STEP and
- * SNAPSHOT entries check against. A session with join batching or C1
- * admission takes it only when its creation marked the seed candidate. */
+ * SNAPSHOT entries and the cold seal check against. A session with join
+ * batching or C1 admission takes it only for the narrow seed shape and only
+ * when its creation marked the seed candidate. */
 static bool
 wl_columnar_session_seed_route_taken(const wl_col_session_t *sess)
 {
     const wl_plan_t *plan = sess->plan;
     if (!sess->base.source_c1_admission && !sess->join_batch_bytes)
-        return wl_columnar_session_seed_shape_metadata(plan);
+        return wl_columnar_session_seed_shape_metadata(plan)
+               || wl_columnar_session_seed_edb_head_metadata(plan);
     return sess->join_batch_seed_candidate
            && wl_columnar_session_seed_shape_metadata(plan);
 }
