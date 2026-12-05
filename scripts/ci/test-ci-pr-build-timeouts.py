@@ -32,15 +32,39 @@ COLLECT_TIMEOUT = 10
 SHARD_JOB = "build-linux-clang-shards"
 COLLECT_JOB = "build-linux-clang"
 
+# Issue #24xx: the runtime TSan legs (gcc and clang) build once in the
+# TSAN_LANES build jobs and then run the whole suite as
+# `meson test --no-rebuild --slice K/N` jobs each, in parallel over the shared
+# build tree, so the slow instrumented suite is spread across runners instead
+# of running serially for 213-297 min per compiler and the instrumented build
+# happens once per compiler instead of per shard.  The tree is consumed by
+# absolute path, so the lane stays on GitHub-hosted runners (identical
+# workspace path) and takes the pinned Meson, never the runner image's.
+# Raise the budgets below and the workflow's count sites together (the
+# re-sharding trigger is ~75% of the job budget).
+#
+# The shard count and step budget moved from 4 shards / 80-min step when the
+# first sharded run (PR #2466) timed out: at 4 shards the heaviest positional
+# slice needed about 95 min of test step (478 of its 568 tests ran in the
+# 80-min step before the step limit cut it off).  The final per-lane budgets
+# were then sized from the measured slices (a two-slice run put one GCC shard
+# at 237.6 test minutes and the other against the 300-minute step deadline),
+# not from the split: docs/CI_TELEMETRY.md records both.
 # (shards, per-test multiplier, test step minutes, whole job minutes)
 TSAN_BUDGETS = {
     "tsan-gcc-shards": (6, 8, 330, 360),
     "tsan-clang-shards": (3, 4, 300, 330),
 }
+TSAN_BUILD_JOB_TIMEOUT = 45
+TSAN_BUILD_STEP_TIMEOUT = 30
 TSAN_COLLECT_TIMEOUT = 10
+TSAN_ARTIFACT_CEILING_BYTES = 1900000000
+# (build job, shards job, collecting job, stable context, shard artifact)
 TSAN_LANES = (
-    ("tsan-gcc-shards", "tsan-gcc", "TSan / ubuntu-26.04 / gcc", "tsan-gcc-shard"),
-    ("tsan-clang-shards", "tsan-clang", "TSan / ubuntu-26.04 / clang", "tsan-clang-shard"),
+    ("tsan-gcc-build", "tsan-gcc-shards", "tsan-gcc",
+     "TSan / ubuntu-26.04 / gcc", "tsan-gcc-shard"),
+    ("tsan-clang-build", "tsan-clang-shards", "tsan-clang",
+     "TSan / ubuntu-26.04 / clang", "tsan-clang-shard"),
 )
 
 
@@ -135,23 +159,62 @@ def validate_linux_clang_shards(text: str) -> None:
         "collecting job must download every shard's upload into the folder it aggregates"
 
 
-def validate_tsan_shard_lane(text: str, shards_job: str, collect_job: str,
-                             context: str, artifact: str) -> None:
-    """One (shards job, collecting job) pair of the sharded runtime TSan legs.
-    Mirrors validate_linux_clang_shards, but the test step carries the
-    timeout multiplier (TSan needs it) and a positional slice instead of the
-    bare whole-suite run."""
+def validate_tsan_shard_lane(text: str, build_job: str, shards_job: str,
+                             collect_job: str, context: str, artifact: str) -> None:
+    """One (build job, shards job, collecting job) triple of the sharded
+    runtime TSan legs.  The build job owns the one instrumented build and
+    ships the tree; the shards only plan, slice-test with --no-rebuild,
+    verify and upload evidence; the collector gates the stable context on
+    both and proves the slices covered the whole suite."""
     n, multiplier, step_minutes, job_minutes = TSAN_BUDGETS[shards_job]
+    build = job_block(text, build_job)
     shards = job_block(text, shards_job)
     collect = job_block(text, collect_job)
-    for name, block in ((shards_job, shards), (collect_job, collect)):
+    for name, block in ((build_job, build), (shards_job, shards),
+                        (collect_job, collect)):
         assert "continue-on-error" not in block, \
             f"{name} must not use continue-on-error"
         assert "--repeat" not in block, f"{name} must not retry tests"
+
+    assert re.search(r"^    name: " + re.escape(context) + r" / build$", build,
+                     re.MULTILINE), \
+        "build job name must name the lane and the build"
+    assert re.search(r"^    needs: \[lint, build-scope\]$", build, re.MULTILINE), \
+        "build job must share the lint and build-scope gates"
+    for job, block in ((build_job, build), (shards_job, shards)):
+        assert 'runs-on: [ubuntu-26.04, "GitHub Actions"]' in block, \
+            (f"{job} must stay on GitHub-hosted runners: the shared tree is "
+             f"consumed by absolute path (identical workspace path)")
+    assert re.findall(r"^    timeout-minutes: (\d+)$", build, re.MULTILINE) \
+        == [str(TSAN_BUILD_JOB_TIMEOUT)], \
+        f"build job must keep a {TSAN_BUILD_JOB_TIMEOUT}-minute budget"
+    assert "setup-meson" in build and "apt-get install -y meson" not in build, \
+        "build job must take the pinned Meson, never the runner image's"
+    compile_step = step_block(build, "Build with TSan")
+    assert re.findall(r"^        timeout-minutes: (\d+)$", compile_step,
+                      re.MULTILINE) == [str(TSAN_BUILD_STEP_TIMEOUT)], \
+        "build step needs its own shorter budget"
+    assert TSAN_BUILD_STEP_TIMEOUT < TSAN_BUILD_JOB_TIMEOUT
+    package = step_block(build, "Package the shared build tree")
+    assert "tar" in package and "--exclude='*.o'" in package, \
+        ("shared tree must ship without object payloads; the shards run "
+         "--no-rebuild")
+    assert str(TSAN_ARTIFACT_CEILING_BYTES) in package, \
+        ("package step must fail with a named error before the 2 GB artifact "
+         "ceiling is reached")
+    upload = step_block(build, "Upload TSan build tree")
+    assert "upload-artifact" in upload \
+        and re.search(r"^          name: " + build_job + r"$", upload,
+                      re.MULTILINE), \
+        "build job must publish the shared tree under its artifact name"
+
     assert re.search(r"^    name: " + re.escape(context) + r" / shard "
                      r"\$\{\{ matrix\.shard \}\} of " + str(n) + r"$",
                      shards, re.MULTILINE), \
         "shard job name must state the shard count"
+    assert re.search(r"^    needs: \[" + build_job + r"\]$", shards,
+                     re.MULTILINE), \
+        "shards must consume the shared build, not build their own"
     assert re.findall(r"^    timeout-minutes: (\d+)$", shards, re.MULTILINE) \
         == [str(job_minutes)], \
         f"shard jobs must keep a {job_minutes}-minute budget"
@@ -160,30 +223,37 @@ def validate_tsan_shard_lane(text: str, shards_job: str, collect_job: str,
     assert re.findall(r"^        shard: \[([^]]*)\]$", shards, re.MULTILINE) \
         == [", ".join(str(k) for k in range(1, n + 1))], \
         f"shard matrix must be exactly 1..{n}"
+    assert "meson setup builddir" not in shards \
+        and "meson compile" not in shards, \
+        "shard jobs must not configure or build; the build job owns the tree"
+    download = step_block(shards, "Download the shared TSan build")
+    assert "download-artifact" in download and build_job in download, \
+        "shards must download the lane's shared build"
+    extract = step_block(shards, "Extract the shared build tree")
+    assert "tar -xzf" in extract, "shards must restore the tree in place"
     test = step_block(shards, "Test with TSan (shard)")
     assert re.findall(r"^        run: (.*)$", test, re.MULTILINE) == [
         f"meson test -C builddir-tsan --timeout-multiplier {multiplier} "
-        "--slice ${{ matrix.shard }}/" + str(n) + " --print-errorlogs --num-processes 4"], \
-        "shard test step must run the whole default suite sliced, with the multiplier and process limit"
+        "--no-rebuild --slice ${{ matrix.shard }}/" + str(n) +
+        " --print-errorlogs --num-processes 4"], \
+        "shard test step must run the whole default suite sliced over the shared tree, with the multiplier and process limit"
     assert re.findall(r"^        timeout-minutes: (\d+)$", test, re.MULTILINE) \
         == [str(step_minutes)], \
         "shard test step needs its own shorter budget"
     assert step_minutes < job_minutes
     for flag in ("--suite", "--no-suite", "--exclude", "--setup"):
         assert flag not in shards, f"shard job must not filter tests with {flag}"
-    assert "shell:" not in test and "if:" not in test, "TSan execution cannot be conditional or use a shell override"
-    expected_scope = "if: ${{ needs.build-scope.outputs.build-required == 'true' }}"
-    assert expected_scope in shards and "needs: [lint, build-scope]" in shards
+    assert "shell:" not in test and "if:" not in test, \
+        "TSan execution cannot be conditional or use a shell override"
+    compiler = collect_job.removeprefix("tsan-")
+    provenance = f'--compiler {compiler} --run-id "${{{{ github.run_id }}}}"'
+    attempt = '--run-attempt "${{ github.run_attempt }}"'
     plan = step_block(shards, "Plan TSan shard")
     assert re.findall(r"--count (\S+)", plan) == [str(n)] \
         and "--shard ${{ matrix.shard }}" in plan, \
         "plan step must record this shard of the same count"
-    compiler = collect_job.removeprefix("tsan-")
-    provenance = f'--compiler {compiler} --run-id "${{{{ github.run_id }}}}"'
-    attempt = '--run-attempt "${{ github.run_attempt }}"'
-    assert provenance in plan and attempt in plan, "plan must bind compiler and workflow run"
-    configure = step_block(shards, "Configure with TSan")
-    assert f"          CC: {compiler}\n" in configure, "wrong TSan compiler"
+    assert provenance in plan and attempt in plan, \
+        "plan must bind compiler and workflow run"
     verify = step_block(shards, "Verify TSan shard coverage")
     assert "check-test-shards.py verify" in verify and "always()" in verify, \
         "verify must run the checker even after a test-step failure"
@@ -191,37 +261,45 @@ def validate_tsan_shard_lane(text: str, shards_job: str, collect_job: str,
     assert "if: ${{ always() }}" in upload and "upload-artifact" in upload \
         and artifact + "-${{ matrix.shard }}" in upload, \
         "shard evidence must upload under its shard name even on failure"
+    assert "overwrite: true" in upload and "if-no-files-found: error" in upload
 
     assert re.search(r"^    name: " + re.escape(context) + r"$", collect,
                      re.MULTILINE), "collecting job must keep the stable context name"
-    assert re.search(r"^    needs: \[" + shards_job + r", build-scope\]$", collect,
-                     re.MULTILINE), "collecting job must need its shards"
+    assert re.search(r"^    needs: \[" + build_job + r", " + shards_job
+                     + r", build-scope\]$", collect, re.MULTILINE), \
+        "collecting job must need the shared build and its shards"
     condition = re.findall(r"^    if: (.*)$", collect, re.MULTILINE)
-    assert condition == ["${{ always() && needs.build-scope.outputs.build-required == 'true' }}"], \
+    assert condition == [
+        "${{ always() && needs.build-scope.outputs.build-required == 'true' }}"], \
         "collecting job must run, not skip, when a shard fails or is cancelled"
     assert re.findall(r"^    timeout-minutes: (\d+)$", collect, re.MULTILINE) \
         == [str(TSAN_COLLECT_TIMEOUT)], "collecting job needs its own budget"
-    gate = step_block(collect, "Require every shard to succeed")
-    assert "needs." + shards_job + ".result" in gate and "!= success" in gate, \
-        "collecting job must fail unless every shard succeeded"
+    gate = step_block(collect, "Require the build and every shard to succeed")
+    assert "needs." + build_job + ".result" in gate \
+        and "needs." + shards_job + ".result" in gate and "!= success" in gate, \
+        "collecting job must fail unless the build and every shard succeeded"
     aggregate = step_block(collect, "Aggregate TSan shard coverage")
     assert re.findall(r"--count (\S+)", aggregate) == [str(n)], \
         "collecting job must prove the same shard count"
-    assert provenance in aggregate and attempt in aggregate, "collector must bind compiler and workflow run"
-    assert '--sha "${{ github.sha }}"' in plan and '--sha "${{ github.sha }}"' in aggregate
-    assert "overwrite: true" in upload and "if-no-files-found: error" in upload
-    assert "if:" not in gate and collect.index(gate) < collect.index("uses: actions/checkout"), (
-        "collector must check the upstream result before using artifacts")
+    assert provenance in aggregate and attempt in aggregate, \
+        "collector must bind compiler and workflow run"
+    assert '--sha "${{ github.sha }}"' in plan and \
+        '--sha "${{ github.sha }}"' in aggregate
+    assert "if:" not in gate and \
+        collect.index(gate) < collect.index("uses: actions/checkout"), (
+            "collector must check the upstream result before using artifacts")
     download = step_block(collect, "Download TSan shard evidence")
-    assert "run-id:" not in download and "github-token:" not in download, "download must use the current run"
+    assert "run-id:" not in download and "github-token:" not in download, \
+        "download must use the current run"
     assert re.findall(r"^          pattern: (.*)$", download, re.MULTILINE) \
         == [artifact + "-*"], \
         "collecting job must download every shard's upload"
 
 
 def validate_tsan_shards(text: str) -> None:
-    for shards_job, collect_job, context, artifact in TSAN_LANES:
-        validate_tsan_shard_lane(text, shards_job, collect_job, context, artifact)
+    for build_job, shards_job, collect_job, context, artifact in TSAN_LANES:
+        validate_tsan_shard_lane(text, build_job, shards_job, collect_job,
+                                 context, artifact)
     # build-primary must gate on both TSan collectors, not the old single leg.
     primary = job_block(text, "build-primary")
     assert "needs: [tsan-gcc, tsan-clang, build-scope]" in primary, \
@@ -370,18 +448,6 @@ class CiPrBuildTimeoutTests(unittest.TestCase):
 
     def test_actual_workflow(self):
         validate(self.text)
-
-    def test_sliced_jobs_install_pinned_meson_before_configuring(self):
-        for name in (SHARD_JOB, *TSAN_BUDGETS):
-            with self.subTest(job=name):
-                job = job_block(self.text, name)
-                deps = step_block(job, "Install dependencies")
-                pin = step_block(job, "Install pinned Meson")
-                self.assertIn("ninja-build", deps)
-                self.assertIn("        uses: ./.github/actions/setup-meson\n", pin)
-                self.assertNotIn("        if:", pin)
-                self.assertLess(job.index(deps), job.index(pin))
-                self.assertLess(job.index(pin), job.index("meson setup "))
 
     def test_global_timeout_is_rejected(self):
         mutated = self.text.replace(
@@ -616,72 +682,127 @@ class TsanShardTests(unittest.TestCase):
     def test_actual_workflow(self):
         validate_tsan_shards(self.text)
 
-    def test_test_step_keeps_the_multiplier(self):
+    def test_shards_do_not_build(self):
+        for build_job, shards_job, *_rest in TSAN_LANES:
+            shards = job_block(self.text, shards_job)
+            self.assertNotIn("meson setup builddir", shards, shards_job)
+            self.assertNotIn("meson compile", shards, shards_job)
+            build = job_block(self.text, build_job)
+            self.assertIn("meson compile -C builddir-tsan", build, build_job)
+
+    def test_shards_must_download_the_shared_build(self):
+        self.rejects(self.mutate_block(
+            TSAN_LANES[0][1],
+            "      - name: Download the shared TSan build\n"
+            "        uses: actions/download-artifact@v7\n",
+            "      - name: Download the shared TSan build\n"
+            "        run: echo the shard builds nothing\n"),
+            "download the lane's shared build")
+
+    def test_build_must_ship_without_objects(self):
         self.rejects(self.mutate_block(
             TSAN_LANES[0][0],
+            "tar --exclude='*.o' -czf tsan-gcc-build.tar.gz builddir-tsan",
+            "tar -czf tsan-gcc-build.tar.gz builddir-tsan"),
+            "object payloads")
+
+    def test_build_must_guard_the_artifact_ceiling(self):
+        self.rejects(self.mutate_block(
+            TSAN_LANES[0][0],
+            'if [ "$size" -gt 1900000000 ]; then',
+            'if [ "$size" -gt 999999999 ]; then'),
+            "artifact ceiling")
+
+    def test_test_step_keeps_the_multiplier(self):
+        self.rejects(self.mutate_block(
+            TSAN_LANES[0][1],
             "meson test -C builddir-tsan --timeout-multiplier 8 "
-            "--slice ${{ matrix.shard }}/6 --print-errorlogs",
+            "--no-rebuild --slice ${{ matrix.shard }}/6 --print-errorlogs",
             "meson test -C builddir-tsan "
-            "--slice ${{ matrix.shard }}/6 --print-errorlogs"),
+            "--no-rebuild --slice ${{ matrix.shard }}/6 --print-errorlogs"),
             "multiplier")
 
     def test_shards_bound_concurrent_tests(self):
-        for job, *_ in TSAN_LANES:
+        for _build, shards_job, *_rest in TSAN_LANES:
             for replacement in ("", " --num-processes 8"):
-                with self.subTest(job=job, replacement=replacement):
-                    self.rejects(self.mutate_block(job, " --num-processes 4",
+                with self.subTest(job=shards_job, replacement=replacement):
+                    self.rejects(self.mutate_block(shards_job, " --num-processes 4",
                                                    replacement), "process limit")
 
     def test_test_step_must_slice(self):
         self.rejects(self.mutate_block(
-            TSAN_LANES[0][0],
+            TSAN_LANES[0][1],
             "meson test -C builddir-tsan --timeout-multiplier 8 "
-            "--slice ${{ matrix.shard }}/6 --print-errorlogs",
+            "--no-rebuild --slice ${{ matrix.shard }}/6 --print-errorlogs",
             "meson test -C builddir-tsan --timeout-multiplier 8 --print-errorlogs"),
             "sliced")
 
+    def test_test_step_must_not_rebuild(self):
+        self.rejects(self.mutate_block(
+            TSAN_LANES[0][1],
+            "meson test -C builddir-tsan --timeout-multiplier 8 "
+            "--no-rebuild --slice ${{ matrix.shard }}/6 --print-errorlogs",
+            "meson test -C builddir-tsan --timeout-multiplier 8 "
+            "--slice ${{ matrix.shard }}/6 --print-errorlogs"),
+            "shared tree")
+
     def test_test_step_rejects_a_suite_filter(self):
         self.rejects(self.mutate_block(
-            TSAN_LANES[0][0],
+            TSAN_LANES[0][1],
             "--slice ${{ matrix.shard }}/6 --print-errorlogs",
             "--slice ${{ matrix.shard }}/6 --suite unit --print-errorlogs"),
             "sliced")
 
     def test_lane_name_states_shard_count(self):
         self.rejects(self.mutate_block(
-            TSAN_LANES[1][0],
+            TSAN_LANES[1][1],
             "TSan / ubuntu-26.04 / clang / shard ${{ matrix.shard }} of 3",
             "TSan / ubuntu-26.04 / clang / shard ${{ matrix.shard }} of 2"),
             "state the shard count")
 
     def test_collecting_keeps_context_name(self):
         self.rejects(self.mutate_block(
-            TSAN_LANES[0][1],
+            TSAN_LANES[0][2],
             "    name: TSan / ubuntu-26.04 / gcc\n",
             "    name: TSan / ubuntu-26.04 / gcc / all\n"),
             "stable context")
 
     def test_aggregate_count_must_agree(self):
         self.rejects(self.mutate_block(
-            TSAN_LANES[1][1],
+            TSAN_LANES[1][2],
             "aggregate --count 3",
             "aggregate --count 5"),
             "same shard count")
 
     def test_collectors_run_for_required_builds_even_after_cancel(self):
-        for shards, collector, _, _ in TSAN_LANES:
+        for _build, shards, collector, *_rest in TSAN_LANES:
             self.rejects(self.mutate_block(collector, "always()", "!cancelled()"), "must run")
             self.rejects(self.mutate_block(shards, "        env:\n          TSAN_OPTIONS:",
                                            "        shell: false\n        env:\n          TSAN_OPTIONS:"),
                          "shell override")
 
     def test_collector_binds_the_manifest_and_run(self):
-        for _, collector, _, _ in TSAN_LANES:
+        for _build, _shards, collector, *_rest in TSAN_LANES:
             self.rejects(self.mutate_block(collector, "--run-id", "--unused"), "bind compiler")
+
+    def test_sliced_jobs_install_pinned_meson_before_configuring(self):
+        jobs = [(SHARD_JOB, "meson setup ")]
+        jobs += [(lane[0], "meson setup ") for lane in TSAN_LANES]
+        jobs += [(lane[1], "meson test ") for lane in TSAN_LANES]
+        for name, first_use in jobs:
+            with self.subTest(job=name):
+                job = job_block(self.text, name)
+                deps = step_block(job, "Install dependencies")
+                pin = step_block(job, "Install pinned Meson")
+                self.assertIn("ninja-build", deps)
+                self.assertIn("        uses: ./.github/actions/setup-meson\n", pin)
+                self.assertNotIn("        if:", pin)
+                self.assertLess(job.index(deps), job.index(pin))
+                self.assertLess(job.index(pin), job.index(first_use))
 
     def test_download_pattern_matches_lane(self):
         self.rejects(self.mutate_block(
-            TSAN_LANES[0][1],
+            TSAN_LANES[0][2],
             "pattern: tsan-gcc-shard-*",
             "pattern: tsan-clang-shard-*"),
             "download every shard")
