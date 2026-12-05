@@ -21,10 +21,18 @@ higher quantum. The current quantum is 256.
 The five operator rows under #2371 use the evidence above together with the
 required provider results on the tested revision. The PR records its tested
 head or merge SHA, compiler, mutex provider and actual Meson results. The
-provider gate selects the same 295 named regressions on Linux and Windows.
+provider gate selects the same 298 named regressions on Linux and Windows.
 The Windows gate verifies both MSVC mutex configurations and MinGW. The
 JOIN-specific X.P, X.R and X.V claims apply only to the consumers identified
 here. The parent tracks other operators in those shared rows.
+
+The default and flat `evaluation_join_probes_recursive-prefilter` cases
+inspect the real mixed SEMIJOIN/JOIN frame during public STEP and SNAPSHOT.
+Lowered bodies and expanded delta copies use the ordinary JOIN Source. The
+preserved fused body uses its own Source. Each case follows the frame’s
+five-field receipt from reservation through physical release and ACK. The
+pure SEMIJOIN/ANTIJOIN in `evaluation_join_probes_funded-probe` exercises its
+own funded batch retirement, including interrupted grants.
 
 ## Historical milestones before the closing JOIN bundle
 
