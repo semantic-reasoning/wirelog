@@ -7615,8 +7615,9 @@ wl_columnar_join_probe_op_attempt_start_owned(const wl_plan_op_t *op,
     if (!op || !status) return EINVAL;
     if (owner && !control) return EINVAL;
     eval_stack_t *stack = NULL;
-    int rc = wl_columnar_eval_stack_consumer_stack_owned(frame, session, &stack,
-            owner, op);
+    wl_columnar_filter_context_t *ctx = NULL;
+    int rc = wl_columnar_eval_stack_consumer_start_owned(frame, session, &stack,
+            &ctx, owner, op);
     if (rc) return rc;
     const wl_columnar_eval_private_bindings_t *private_bindings = NULL;
     if (owner) {
@@ -7644,9 +7645,6 @@ wl_columnar_join_probe_op_attempt_start_owned(const wl_plan_op_t *op,
         return 0;
     }
     rc = wl_columnar_join_attempt_guard(control, id);
-    if (rc) return rc;
-    wl_columnar_filter_context_t *ctx = NULL;
-    rc = wl_columnar_eval_stack_filter_context_owned(frame, &ctx, owner);
     if (rc) return rc;
     return wl_columnar_join_probe_op_attempt_start_owned_initialize(op, frame,
                session,

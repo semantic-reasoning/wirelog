@@ -9210,6 +9210,11 @@ int wl_columnar_eval_stack_stream_dispatch_owned(
 int wl_columnar_eval_stack_consumer_stack_owned(
     wl_columnar_eval_stack_cleanup_frame_t *, wl_col_session_t *,
     eval_stack_t **, const void *, const wl_plan_op_t *);
+/* #2370: the consumer-stack proof also yields the frame's filter context. */
+int wl_columnar_eval_stack_consumer_start_owned(
+    wl_columnar_eval_stack_cleanup_frame_t *, wl_col_session_t *,
+    eval_stack_t **, wl_columnar_filter_context_t **, const void *,
+    const wl_plan_op_t *);
 int wl_columnar_eval_stack_stream_restore_owned(
     wl_columnar_eval_stack_cleanup_frame_t *, const void *, const void *,
     eval_entry_t *);

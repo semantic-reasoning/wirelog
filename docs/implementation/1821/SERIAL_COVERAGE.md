@@ -5145,3 +5145,39 @@ transaction's checkpoints, stops inside an evaluating SNAPSHOT, and the least
 free memory at which a STEP succeeds are not checked; same-head rules over a
 cold c are refused by both sessions at the seal; and the hint's check of a
 recursive stratum is reached by no case.
+
+### Stream START dispatched proof reuse (#2370)
+
+The probe NONE START prefix previously carried a ceiling of 358 with no
+itemized expansion. The path below was recounted independently, group by
+group, under OPERATOR_SOURCE_ACCOUNTING's convention: getter80, thread20,
+guard24, returned-check4, switch6 (opcode5 plus dispatch1), and every other
+helper expanded. The branch is the streamed C1 host in CONSUMER_START, a
+SEMIJOIN or ANTIJOIN consumer, no private bindings, and a live control. The
+test-hook macro compiles to nothing in production.
+
+| Segment | Units | Main groups |
+| --- | ---: | --- |
+| Returned original1 poll through the dispatch return | 282 | Host forward/consumer prologues and call fronts 37; writable proof 77 plus returned-check; dispatch predicates 154, including the START host authorization 142 (getter80, context chain27, exchange/cursor/op15, call, local, branches and result20); stores and return 6; returned-check 4 |
+| Dispatch return through the combined stack/context proof | 279 | START test and switch 7; wrapper call and prologue 19; combined-proof call 16; writable proof 77 plus returned-check; stream-host, dispatch, op and top proof 10; scalar-busy 2; state call 6; idle-stack state 128 (four inert entries at 18, ten scalar fields 20, frame and top-entry checks 36); returns and context store 10 |
+| Record checks through the first192 charge | 88 to controller entry; 148 with front64 | Returned-check 4; binding store, owner branch and record session/control/ID 9; binding NULL and control branches 3; guard24 plus returned-check 28; initializer call 11; charge front 33 (guard24, select1, wrapper and controller call fronts 8); the second figure replaces the controller call front4 with front64 |
+| Whole prefix | 649 to controller entry; 709 with front64 | No reserve. A per-field recount of the thread predicate, getter and switches would lower it by about 30; doc-style branch/return reserves would raise it by 2 to 25 percent |
+
+Before this change the same path also ran a second START host authorization
+(142 plus its call and negation), the stack body's second pending and
+numeric-owner checks (about 77) and a separate filter-context getter (about
+90), for roughly 960 units. Both counts exceed host384, so the 358 row is
+withdrawn and the probe prefix is OPEN. The observation meter measures the
+same path (host poll to the first192 charge) at 1675 instructions before the
+change and 1311 after it (`-Os`, GCC, x86-64).
+
+The new characterization test runs at the host's CONSUMER checkpoint of a
+FILTER and a MAP START. The streamed consumer-stack proof accepts the
+dispatched op and refuses a different op, a NULL owner and a copied record
+with EBUSY, and a foreign thread with EINVAL. Dropping the op comparison makes
+the test fail.
+
+Closing the remaining excess needs either more of the repeated proof removed
+(the writable proof now runs twice, once in the dispatch and once in the
+consumer) or a separately paid admission inside the prefix. Neither is part
+of this change.
