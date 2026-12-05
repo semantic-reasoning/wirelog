@@ -4859,29 +4859,30 @@ This unit admits all of them but a head that is also an EDB.
 `wl_columnar_session_cold_controlled_plan` drops the seed-shape refusal, the
 registry bound and the count of heads not yet registered, with the helper that
 only that count used, and keeps the refusal of a head that is also an EDB: a
-controlled STEP of such a program with every input resident returns ENOTSUP,
-while the uncontrolled one completes, in the cases tried, so that refusal is
-not one of cold inputs. `wl_columnar_session_cold_pair_rule` admits, from the
-rule's first JOIN on, a right input that is not cold, which reaches the rule's
-audits as before, and refuses only a cold input other than the rule's two.
-`wl_columnar_session_cold_right_rule` is unchanged: it judges a cold right
-input at its own JOINs and does not read the right inputs of the rule's other
-JOINs, so a second cold right input of the rule, which only the registry bound
-refused, is admitted once both seals pass, the composed attempt rebinding its
-cold right slot at each change of input as the previous section describes. The
-drive's refusal of an observed route over a cold binding now applies to the
-route that is not the general one, which only a delta callback selects and
-which the STEP entry refuses first over a cold input, so that refusal is
-defensive; the general route passes for a STEP as it passed for a SNAPSHOT. The
-registry bound guarded the general route of a successor STEP over changed
-inputs; after a seal the session refuses inserts and removals, through the
-sealed-input checks of the insert, compound, incremental insert, removal,
-incremental removal and facts entry points, so no such STEP follows a cold
-input, and the general route that a STEP still takes over one, for the seed
-shape or for the retry after a stop on that route, is the one whose composed
-child an evaluating SNAPSHOT already runs over cold inputs (see "An evaluating
-controlled SNAPSHOT over a cold first input (#2301)" and "A cold right input in
-an evaluating controlled SNAPSHOT (#2301)").
+controlled STEP of such a program with every input resident returned ENOTSUP,
+while the uncontrolled one completed, in the cases tried, so that refusal was
+not one of cold inputs; "A head that is also an EDB in controlled single-worker
+sessions (#2301)" admits such a head where the seed route takes the program.
+`wl_columnar_session_cold_pair_rule` admits, from the rule's first JOIN on, a
+right input that is not cold, which reaches the rule's audits as before, and
+refuses only a cold input other than the rule's two.
+`wl_columnar_session_cold_right_rule` is unchanged: it judges a cold right input
+at its own JOINs and does not read the right inputs of the rule's other JOINs,
+so a second cold right input of the rule, which only the registry bound refused,
+is admitted once both seals pass, the composed attempt rebinding its cold right
+slot at each change of input as the previous section describes. The drive's
+refusal of an observed route over a cold binding now applies to the route that
+is not the general one, which only a delta callback selects and which the STEP
+entry refuses first over a cold input, so that refusal is defensive; the general
+route passes for a STEP as it passed for a SNAPSHOT. The registry bound guarded
+the general route of a successor STEP over changed inputs; after a seal the
+session refuses inserts and removals, through the sealed-input checks of the
+insert, compound, incremental insert, removal, incremental removal and facts
+entry points, so no such STEP follows a cold input, and the general route that a
+STEP still takes over one, for the seed shape or for the retry after a stop on
+that route, is the one whose composed child an evaluating SNAPSHOT already runs
+over cold inputs (see "An evaluating controlled SNAPSHOT over a cold first input
+(#2301)" and "A cold right input in an evaluating controlled SNAPSHOT (#2301)").
 
 In the cases tried, only the seed shape's first STEP takes the general observed
 transaction; every other program here takes the composed attempt, its resident
@@ -4889,15 +4890,16 @@ JOINs reading their inputs as in a resident rule. The seed shape does not take
 the transaction's seed route: the count phase starts the seed match, which
 compares the head's name with the names of the two EDBs, finds no match for
 `out(y,x) :- c(x,y), x > 1` over `c` and `d`, and runs the ordinary general
-transaction. The seed route is selected only by a head that is also an EDB,
-which stays refused at the seal, so it is not reached over a cold input. On the
-general route, a cancellation before the publication returns every reservation,
-and one after it may let the STEP complete with the heads published; a
-work-limit stop at a checkpoint of the observed transaction holds some bytes
-until the retry, and each amount held in the cases tried is one that the same
-program holds at such a stop with every input resident. In a probe for this
-unit the amounts were 10504 bytes over one range of checkpoints and 12719 bytes
-over two later ranges, with the cold inputs and with every input resident
+transaction. The seed route was selected only by a head that is also an EDB,
+which stayed refused at the seal, so it was not reached over a cold input until
+"A head that is also an EDB in controlled single-worker sessions (#2301)". On
+the general route, a cancellation before the publication returns every
+reservation, and one after it may let the STEP complete with the heads
+published; a work-limit stop at a checkpoint of the observed transaction holds
+some bytes until the retry, and each amount held in the cases tried is one that
+the same program holds at such a stop with every input resident. In a probe for
+this unit the amounts were 10504 bytes over one range of checkpoints and 12719
+bytes over two later ranges, with the cold inputs and with every input resident
 alike. After a SNAPSHOT before any STEP, each later STEP passes one checkpoint
 of the observed transaction and none of a cold scan or a JOIN, as in a resident
 controlled session. With a second rule over a resident input, some governor
@@ -4911,48 +4913,51 @@ with the side-compound flag that only the last used; `head_is_edb` and
 generated as 20 rows, sealed and loaded, two cold inputs in either seal order:
 the cold right input after a resident JOIN, the self-JOIN with two resident
 inputs, the second rule beside a cold projection and beside a cold JOIN, the
-declared side compound input with and without the compound made, two cold
-inputs with a resident third input after both and between them, two cold right
-inputs over a resident first input, and the seed shape. Each case checks the
-route of its first STEP, an evaluating SNAPSHOT before any STEP and a second
-STEP against the uncontrolled session, and is cancelled and stopped at the work
-limit at every cold scan checkpoint, every second one with two cold inputs, and
-at every third JOIN checkpoint, every one beside a second rule; the seed shape
-is stopped at every checkpoint of the observed transaction too, the amounts
-held after its work-limit stops there checked against those of a resident
-fixture stopped the same way. Each case is denied with room growing by 64 bytes
-until the STEP succeeds and, over loaded inputs, cancelled inside a spill read
-and faulted there; after each stop a reset and a STEP give the uncontrolled
-heads and the reservations of a clean STEP. The runs `third`, `third_self`,
-`third_registry`, `third_both_after`, `third_both_mid`, `third_right_two` and
-`general_step` hold them. A controlled STEP of each of the two programs with a
-head that is also an EDB, its input resident, returns ENOTSUP while the
-uncontrolled STEP completes. In a sandbox copy, with the unmodified build
-passing in its eight runs, the tests fail when the seed-shape refusal is
-restored, when the registry bound is restored as it was, when the drive's
-refusal applies to the general route again, when the pair rule refuses a
-resident right input, when the refusal of a head that is also an EDB is
-removed, and when the cold right rule refuses a JOIN of another cold input;
-they pass when the drive's refusal is deleted, as the STEP entry refuses the
-delta callback first. Under a local debugoptimized ASan and UBSan build with
-`MALLOC_PERTURB_` set, the new runs took 48 to 139 seconds under meson test, two
-at a time, and under a local build with the CI TSan configuration 136 to 394
-seconds, against limits of 600 and 2400 seconds; the sanitizer leg applies no
-multiplier.
+declared side compound input with and without the compound made, two cold inputs
+with a resident third input after both and between them, two cold right inputs
+over a resident first input, and the seed shape. Each case checks the route of
+its first STEP, an evaluating SNAPSHOT before any STEP and a second STEP against
+the uncontrolled session, and is cancelled and stopped at the work limit at
+every cold scan checkpoint, every second one with two cold inputs, and at every
+third JOIN checkpoint, every one beside a second rule; the seed shape is stopped
+at every checkpoint of the observed transaction too, the amounts held after its
+work-limit stops there checked against those of a resident fixture stopped the
+same way. Each case is denied with room growing by 64 bytes until the STEP
+succeeds and, over loaded inputs, cancelled inside a spill read and faulted
+there; after each stop a reset and a STEP give the uncontrolled heads and the
+reservations of a clean STEP. The runs `third`, `third_self`, `third_registry`,
+`third_both_after`, `third_both_mid`, `third_right_two` and `general_step` hold
+them. A controlled STEP of each of the two programs with a head that is also an
+EDB, its input resident, returned ENOTSUP while the uncontrolled STEP completed;
+"A head that is also an EDB in controlled single-worker sessions (#2301)" admits
+both. In a sandbox copy, with the unmodified build passing in its eight runs,
+the tests fail when the seed-shape refusal is restored, when the registry bound
+is restored as it was, when the drive's refusal applies to the general route
+again, when the pair rule refuses a resident right input, when the refusal of a
+head that is also an EDB is removed, and when the cold right rule refuses a JOIN
+of another cold input; they pass when the drive's refusal is deleted, as the
+STEP entry refuses the delta callback first. Under a local debugoptimized ASan
+and UBSan build with `MALLOC_PERTURB_` set, the new runs took 48 to 139 seconds
+under meson test, two at a time, and under a local build with the CI TSan
+configuration 136 to 394 seconds, against limits of 600 and 2400 seconds; the
+sanitizer leg applies no multiplier.
 
 Open after this unit: a single scan for both sides with no prefix, which "A cold
 input with an INLINE compound column read by a JOIN in controlled single-worker
 sessions (#2301)" closes as an optimisation; an aggregate after a later JOIN,
 which both sessions refuse; a head that is also an EDB, which a resident
-controlled STEP refuses too; and more than one worker. Limits: the amounts held
-after a work-limit stop of the observed transaction are compared with a resident
-fixture as a set, not checkpoint by checkpoint; the drive's remaining refusal is
-not told apart from its absence; stops inside an evaluating SNAPSHOT of these
-programs are not run; the scans with two cold inputs are stopped at every second
-checkpoint and the JOINs other than those beside a second rule at every third;
-and a third cold input, a filtered JOIN whose right input is a resident input
-other than the rule's first, and the seed route of the observed transaction over
-a cold input are not constructed.
+controlled STEP refused too and which "A head that is also an EDB in controlled
+single-worker sessions (#2301)" admits where the seed route takes the program;
+and more than one worker. Limits: the amounts held after a work-limit stop of
+the observed transaction are compared with a resident fixture as a set, not
+checkpoint by checkpoint; the drive's remaining refusal is not told apart from
+its absence; stops inside an evaluating SNAPSHOT of these programs are not run;
+the scans with two cold inputs are stopped at every second checkpoint and the
+JOINs other than those beside a second rule at every third; and a third cold
+input, a filtered JOIN whose right input is a resident input other than the
+rule's first, and the seed route of the observed transaction over a cold input
+were not constructed, the last of which "A head that is also an EDB in
+controlled single-worker sessions (#2301)" constructs.
 
 ### A cold input with an INLINE compound column read by a JOIN in controlled single-worker sessions (#2301)
 
@@ -5034,12 +5039,109 @@ when stopped and retries to them; the second scan adds its own work and
 reservations, and the least free memory at which a STEP succeeds is not checked.
 
 Open after this unit: an aggregate after a later JOIN, which both sessions
-refuse; a head that is also an EDB, which a resident controlled STEP refuses
-too; and more than one worker. Limits: a nested compound and a STRING lane
-inside an INLINE column are not constructed from the declarations tried; the
-check of positional names is reached by no case, as the declared and generated
-EDB names are positional; an INLINE first input with a MAP before its JOIN,
-which no program tried plans, is not constructed; an allocation failure inside
-the JOIN of a cold first input is not run, as for a source with no compound
-column; and the least free memory at which a STEP over an INLINE input succeeds
-is not checked.
+refuse; a head that is also an EDB, which a resident controlled STEP refused too
+and which "A head that is also an EDB in controlled single-worker sessions
+(#2301)" admits where the seed route takes the program; and more than one
+worker. Limits: a nested compound and a STRING lane inside an INLINE column are
+not constructed from the declarations tried; the check of positional names is
+reached by no case, as the declared and generated EDB names are positional; an
+INLINE first input with a MAP before its JOIN, which no program tried plans, is
+not constructed; an allocation failure inside the JOIN of a cold first input is
+not run, as for a source with no compound column; and the least free memory at
+which a STEP over an INLINE input succeeds is not checked.
+
+### A head that is also an EDB in controlled single-worker sessions (#2301)
+
+A rule's head that is also an EDB holds base facts, inserted or declared inline,
+beside the rows its rule derives. The uncontrolled session keeps the two apart
+from STEP to STEP: in the cases tried, removing the c row that derives a row
+retracts the derived row but not an equal base fact. Under control, a STEP of
+`d(9,9). d(y,x) :- c(x,y), x > 1, x < 90.` or of `d(9,9). d(x,count(y)) :-
+c(x,y).` with c resident returned ENOTSUP from the default preflight, whose
+expectation phase requires each head to be absent from the registry until its
+prefix commits, while the head that is also an EDB is registered before the
+STEP; the cold seal refused every program with such a head; and, in the cases
+tried, for such a program outside the seed shape, an evaluating SNAPSHOT
+returned EINVAL from the general observed transaction and, having left its retry
+pending, every later STEP EBUSY, a STEP with a delta callback returned EINVAL
+and so did every later STEP, and a plain STEP of a recursive one returned EINVAL
+on every call. In the cases tried the seed route of the general observed
+transaction keeps a head's base facts apart from its derived rows, but only the
+narrow seed shape of VARIABLE, an optional FILTER, MAP and CONSOLIDATE selected
+it.
+
+`wl_columnar_session_seed_edb_head_metadata` adds a second routing hint: a
+two-EDB program with one nonrecursive relation whose head is one of the EDBs,
+from one rule or from several with that head joined by a CONCAT, with ops from
+VARIABLE, FILTER, MAP, JOIN, REDUCE, CONCAT and CONSOLIDATE only.
+`wl_columnar_session_seed_route_taken` holds the condition under which a
+session's general observed transaction takes the seed route: in a session
+without join batching or C1 admission, either hint; in one with them, the narrow
+shape only, where its creation marked the seed candidate. The preflight's seed
+read and the count phase use it, and so does
+`wl_columnar_session_edb_head_unrouted`, true when a head is also an EDB and the
+session does not take the seed route for the program. That predicate refuses
+with ENOTSUP at the entries of `col_session_step` and `col_session_snapshot`,
+before any attempt, step record, transaction or retry state exists, and at the
+cold seal under control in place of the earlier refusal of every such program.
+Sealing the head itself stays refused by both sessions, by
+`wl_columnar_session_cold_plan`, and so does sealing c for two same-head rules.
+No change is made to `eval_plan.c`, `eval_stack.c` or `ops.c`.
+
+In the cases tried, the admitted programs, two FILTERs, a COUNT, a MIN, a
+self-JOIN and a projection over c resident, sealed and loaded, and two same-head
+rules with and without FILTERs over c resident, give the uncontrolled d on a
+STEP and on a SNAPSHOT before it, and, over resident inputs, after each STEP of
+a sequence that inserts a c row, adds a base fact equal to the row it derives,
+retracts the c row, inserts it again, removes the base fact and inserts another
+c row. The refused programs, three EDBs, two heads, a recursive rule and a
+negated atom, and two FILTERs or two same-head rules in a session created with
+`WIRELOG_JOIN_BATCH_BYTES` set, return ENOTSUP from a SNAPSHOT, a STEP, a second
+SNAPSHOT, a STEP with a delta callback and a STEP again, with every reservation
+unchanged and the session destroyable, while the uncontrolled session completes;
+the projection in a join-batch session, which its creation marks as the seed
+candidate, still equals the uncontrolled one.
+
+The new runs `edb_head`, `edb_head_stops_filters`,
+`edb_head_stops_filters_cold`, `edb_head_stops_count`,
+`edb_head_stops_count_cold`, `edb_head_stops_count_cold_reduce`,
+`edb_head_stops_same_head_filters` and `edb_head_stops_same_head` of
+`test_evaluation_cold_sources` hold these cases. The stop runs cancel the STEP
+at every third checkpoint of the observed transaction and, over a sealed c,
+cancel it and stop it at the work limit at every cold scan checkpoint and, for
+the COUNT, every REDUCE checkpoint; each stop returns its code with d's whole
+image as it was before the STEP and every reservation unchanged, or, after the
+publication, with the uncontrolled d, and after a reset the STEP completes with
+the uncontrolled d and a clean STEP's reservations. Governor denials, with room
+growing by 256 bytes until the STEP completes, return ENOSPC with d as it was or
+the uncontrolled d, and over a loaded c a cancellation inside a spill read and a
+read fault return their codes with d and every reservation unchanged. A two-EDB
+JOIN whose head is not an EDB passes no checkpoint of the observed transaction,
+as before. The refusal rows `head_is_edb` and `head_is_edb_count` are replaced
+by rows for the three-EDB and two-head programs, refused at the seal under
+control only. In a sandbox copy, with the unmodified build passing in its ten
+runs, the eight new ones, the default run and `general_step`, the tests fail
+when the second hint is removed, when the seed route's condition ignores join
+batching and C1 admission, when the hint takes any head, when the cold seal
+refuses every such program again, when it drops the refusal, when the SNAPSHOT
+entry's refusal is removed, when the refusal moves into the count phase, when
+the STEP entry's refusal is removed and when CONCAT leaves the hint's ops; they
+pass when the hint's check of a recursive stratum is deleted, as the recursive
+program tried plans an EXCHANGE after its CONSOLIDATE, which the hint refuses
+first. Under a local debugoptimized ASan and UBSan build with `MALLOC_PERTURB_`
+set, the new runs took 2 to 92 seconds under meson test, two at a time, and
+under a local build with the CI TSan configuration 7 to 276 seconds, against
+limits of 600 and 2400 seconds; the sanitizer leg applies no multiplier.
+
+Open after this unit: a head that is also an EDB in a program with more than two
+EDBs, more than one relation or a recursive stratum, or in a session with join
+batching or C1 admission outside the narrow seed shape, which the STEP and
+SNAPSHOT entries refuse; an aggregate after a later JOIN, which both sessions
+refuse; and more than one worker. Limits: the admission rests on the seed
+route's handling of the rule's output in the cases tried, two FILTERs, COUNT,
+MIN, a self-JOIN, a projection and two same-head rules; MAX and SUM are not run;
+the transaction is stopped at every third checkpoint; the work-limit stop at the
+transaction's checkpoints, stops inside an evaluating SNAPSHOT, and the least
+free memory at which a STEP succeeds are not checked; same-head rules over a
+cold c are refused by both sessions at the seal; and the hint's check of a
+recursive stratum is reached by no case.
