@@ -3969,18 +3969,20 @@ wl_columnar_filter_source_end_context(
     if (rc) return rc;
     *kind = WL_COLUMNAR_FILTER_SOURCE_END_NONE;
     bool batch = ctx->stage == WL_COLUMNAR_FILTER_STAGE_JOIN_BATCH;
-    bool row = batch && wl_columnar_eval_stack_join_row_pending(frame);
     bool right = ctx->stage == WL_COLUMNAR_FILTER_STAGE_JOIN_RIGHT_SOURCE;
-    bool probe_batch = batch && !row && r->composed_mode &&
-        ctx->batch_initialized &&
-        ctx->join_operation &&
-        (ctx->join_operation->op == WL_PLAN_OP_SEMIJOIN ||
-        ctx->join_operation->op == WL_PLAN_OP_ANTIJOIN);
-    if (!row && !probe_batch && !(right ? ctx->join_right_initialized
+    bool row = false;
+    if (batch) {
+        row = wl_columnar_eval_stack_join_row_pending(frame) != NULL;
+        if (!row && !(r->composed_mode && ctx->batch_initialized &&
+            ctx->join_operation && (ctx->join_operation->op ==
+            WL_PLAN_OP_SEMIJOIN || ctx->join_operation->op ==
+            WL_PLAN_OP_ANTIJOIN))) return 0;
+        rc = wl_evaluation_control_observe_attempt(funding, id);
+        if (rc) return rc;
+    } else if (!(right ? ctx->join_right_initialized
         : ctx->stage == WL_COLUMNAR_FILTER_STAGE_SOURCE &&
         ctx->source_initialized))
         return 0;
-    bool bare = right ? ctx->join_right_bare : ctx->source_bare;
     bool child = r->phase == WL_COLUMNAR_EVAL_PLAN_NUMERIC_CHILD
         || r->phase == WL_COLUMNAR_EVAL_PLAN_NUMERIC_COMPOSE_UNARY_CHILD
         || ((r->phase == WL_COLUMNAR_EVAL_PLAN_NUMERIC_PENDING
@@ -3993,28 +3995,29 @@ wl_columnar_filter_source_end_context(
         || !r->plan || !r->plan->ops || r->cursor >= r->end
         || r->cursor >= r->plan->op_count) return EINVAL;
     const wl_plan_op_t *op = &r->plan->ops[r->cursor];
-    if (probe_batch) {
-        if (!ctx->join_decision_pending || ctx->join_operation != op ||
-            !ctx->drain_initialized ||
-            ctx->batch_drain.identity != &ctx->batch_drain) return EINVAL;
-        *kind = WL_COLUMNAR_FILTER_SOURCE_END_PROBE_BATCH;
+    if (batch) {
+        if (!ctx->join_decision_pending || ctx->join_operation != op)
+            return EINVAL;
+        if (row) {
+            if (op->op != WL_PLAN_OP_JOIN) return EINVAL;
+            *kind = WL_COLUMNAR_FILTER_SOURCE_END_JOIN_ROW;
+        } else {
+            if (!ctx->drain_initialized ||
+                ctx->batch_drain.identity != &ctx->batch_drain) return EINVAL;
+            *kind = WL_COLUMNAR_FILTER_SOURCE_END_PROBE_BATCH;
+        }
         return 0;
     }
     if (op->op != WL_PLAN_OP_FILTER && op->op != WL_PLAN_OP_MAP
         && op->op != WL_PLAN_OP_JOIN && op->op != WL_PLAN_OP_SEMIJOIN
         && op->op != WL_PLAN_OP_ANTIJOIN && op->op != WL_PLAN_OP_REDUCE
         && op->op != WL_PLAN_OP_CONSOLIDATE) return EINVAL;
-    if (row) {
-        if (!ctx->join_decision_pending || ctx->join_operation != op ||
-            op->op != WL_PLAN_OP_JOIN) return EINVAL;
-        *kind = WL_COLUMNAR_FILTER_SOURCE_END_JOIN_ROW;
-        return 0;
-    }
     if (right) {
         if (!ctx->join_decision_pending || ctx->join_operation != op
             || (op->op != WL_PLAN_OP_JOIN && op->op != WL_PLAN_OP_SEMIJOIN
             && op->op != WL_PLAN_OP_ANTIJOIN)) return EINVAL;
     }
+    bool bare = right ? ctx->join_right_bare : ctx->source_bare;
     if (bare && !right) {
         bool joined = ctx->join_decision_pending && ctx->join_operation == op
             && (op->op == WL_PLAN_OP_JOIN || op->op == WL_PLAN_OP_SEMIJOIN

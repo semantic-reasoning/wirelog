@@ -746,6 +746,45 @@ reference is nonfinal; this qualification does not extend to an unrelated
 caller without that pin. MSVC reader/refusal packets use their full256
 local envelope. Extra ancestors require recounting.
 
+### Selecting a JOIN row or probe batch for END
+
+Only a JOIN_BATCH asks the frame for its pending ordinary row. The row must
+belong to the frame’s own storage. With no row, a composed SEMIJOIN or
+ANTIJOIN can select its initialized batch. Selection samples the saved Native
+financier before authenticating the current child, pin, owner and opcode.
+The probe also checks its initialized drain and its address. The ordinary
+row and probe dispatch to their own 192-unit retirement components.
+
+| From the first funding zero to the batch selection observation | Interior | C11/pthread | Windows mutex/C11 | Windows mutex/MSVC | C11 mutex/MSVC |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Held ordinary row, including canonical storage validation | 80 | 213 | 203 | 204 | 214 |
+| Composed probe, empty row-debt pointer, both opcode tests | 62 | 195 | 185 | 186 | 196 |
+| Full storage lookup followed by probe classification | 108 | 241 | 231 | 232 | 242 |
+
+The row interior allows 18 for selector entry, 14 for the pending-row call,
+36 for the storage lookup and 12 for matching and returning the result.
+The probe takes the 16-unit short lookup and up to 28 for its selector.
+The 108-unit row covers a nonmatching pointer followed by those probe
+checks. After the batch observation the owner/cursor/opcode and typed
+receiver proof fits 132 units within the earlier 160-unit family allowance.
+
+Scalar and empty readers take two false batch branches. The batch comparison
+and assignment cost five units, row initialization costs two, and the two
+branches cost four. Including these eleven in the original unrounded
+simple-parent refusal gives 160 + 12 + 73 + 11 = 256. The corresponding
+dispatch bounds are 235/251. The subsequent MSVC reader/CAS interval
+starts at the leaf’s own charge and retains its 256-unit bound.
+
+Forward numeric, forward composed and registered cleanup callers pay the
+one-unit dispatch before proving the selected END again. Automatic Native
+cleanup already owns its grant. It observes that grant’s saved generation
+before publishing PENDING and rechecking the selected owner. Refusal leaves
+the original phase in place and clears the busy flag on return. The
+observation return (32), caller and phase publication (24), and the next
+owner/context/alias zero (144) fit 200 units. A NONE result follows the
+existing ordinary step. ACK and the public parent’s separate Source retain
+their own funding and observations.
+
 Retained BEGIN has a real Original **forward** observation after complete
 frame/context/current-launch selection and before its source-body entry.
 It separates metadata proof from the actual BEGIN checks and acquisitions.
