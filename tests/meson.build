@@ -7814,6 +7814,10 @@ foreach inline_part : ['inline', 'inline_tail', 'inline_both',
        test_evaluation_cold_sources_exe, args: [inline_part],
        suite: ['unit', 'tsan'], timeout: 600)
 endforeach
+# A head that is also an EDB that the session does not route to the seed route
+# (#2301): refused at the STEP and SNAPSHOT entries.
+test('evaluation_cold_edb_head_sources', test_evaluation_cold_sources_exe,
+     args: ['edb_head'], suite: ['unit', 'tsan'], timeout: 600)
 
 test('evaluation_cold_evaluating_sources', test_evaluation_cold_sources_exe,
      args: ['evaluating'], suite: ['unit', 'tsan'], timeout: 300)
