@@ -2158,6 +2158,11 @@ col_op_reduce(const wl_plan_op_t *op, eval_stack_t *stack,
     const bool count = op->agg_fn == WIRELOG_AGG_COUNT;
     const bool evaluate_operand = !count && op->agg_expr.data &&
         op->agg_expr.size;
+    const bool float_agg = !count
+        && op->agg_operand_type == WL_PLAN_AGG_OPERAND_FLOAT;
+    const bool needs_count = float_agg && op->agg_fn == WIRELOG_AGG_AVG;
+    const bool needs_sum = needs_count || (float_agg &&
+        op->agg_fn == WIRELOG_AGG_SUM);
     uint32_t gc = op->group_by_count;
     if (gc == UINT32_MAX)
         return wl_columnar_ops_dispose_entry(stack, &e, EOVERFLOW);
@@ -2174,6 +2179,9 @@ col_op_reduce(const wl_plan_op_t *op, eval_stack_t *stack,
     uint64_t scratch_bytes = 0;
     uint64_t bytes = 0;
     uint32_t ocols = gc + 1;
+    uint64_t slot_bytes = sizeof(reduce_group_slot_t);
+    if (needs_sum) slot_bytes += sizeof(double);
+    if (needs_count) slot_bytes += sizeof(uint64_t);
     bool sized = wl_columnar_memory_size_mul(ocols,
             sizeof(wirelog_column_type_t), &bytes)
         && wl_columnar_memory_size_add(scratch_bytes, bytes,
@@ -2182,14 +2190,7 @@ col_op_reduce(const wl_plan_op_t *op, eval_stack_t *stack,
             sizeof(int64_t), &bytes)
         && wl_columnar_memory_size_add(scratch_bytes, bytes,
             &scratch_bytes)
-        && wl_columnar_memory_size_mul(map_cap,
-            sizeof(reduce_group_slot_t), &bytes)
-        && wl_columnar_memory_size_add(scratch_bytes, bytes,
-            &scratch_bytes)
-        && wl_columnar_memory_size_mul(map_cap, sizeof(double), &bytes)
-        && wl_columnar_memory_size_add(scratch_bytes, bytes,
-            &scratch_bytes)
-        && wl_columnar_memory_size_mul(map_cap, sizeof(uint64_t), &bytes)
+        && wl_columnar_memory_size_mul(map_cap, slot_bytes, &bytes)
         && wl_columnar_memory_size_add(scratch_bytes, bytes,
             &scratch_bytes);
     if (evaluate_operand && in->ncols > COL_STACK_MAX)
@@ -2232,9 +2233,6 @@ col_op_reduce(const wl_plan_op_t *op, eval_stack_t *stack,
         return wl_columnar_ops_admission_failure(stack, &e, sess, output_rc);
     }
 
-    /* COUNT's operand is ignored; cardinalities are always integer lanes. */
-    bool float_agg = !count
-        && op->agg_operand_type == WL_PLAN_AGG_OPERAND_FLOAT;
     if (ocols > 0) {
         wirelog_column_type_t *types = (wirelog_column_type_t *)malloc(
             (size_t)ocols * sizeof(*types));
@@ -2301,9 +2299,10 @@ col_op_reduce(const wl_plan_op_t *op, eval_stack_t *stack,
         WL_REDUCE_RELEASE_SCRATCH();
         return wl_columnar_ops_dispose_entry(stack, &e, ENOMEM);
     }
-    double *sums = (double *)calloc(map_cap, sizeof(*sums));
-    uint64_t *counts = (uint64_t *)calloc(map_cap, sizeof(*counts));
-    if (!sums || !counts) {
+    double *sums = needs_sum ? (double *)calloc(map_cap, sizeof(*sums)) : NULL;
+    uint64_t *counts = needs_count
+        ? (uint64_t *)calloc(map_cap, sizeof(*counts)) : NULL;
+    if ((needs_sum && !sums) || (needs_count && !counts)) {
         free(sums);
         free(counts);
         free(groups);
@@ -2499,12 +2498,13 @@ col_op_reduce(const wl_plan_op_t *op, eval_stack_t *stack,
             }
             tmp[agg_index] = agg_val;
             if (float_agg) {
-                sums[slot] = wl_columnar_float_from_bits(agg_val);
-                counts[slot] = 1;
-                if (op->agg_fn == WIRELOG_AGG_AVG)
+                if (needs_sum)
+                    sums[slot] = wl_columnar_float_from_bits(agg_val);
+                if (needs_count) {
+                    counts[slot] = 1;
                     tmp[agg_index] = (int64_t)wl_columnar_float_to_bits(
                         sums[slot]);
-                else
+                } else
                     tmp[agg_index] = (int64_t)
                         wl_columnar_float_canonical_bits(agg_val);
             }
