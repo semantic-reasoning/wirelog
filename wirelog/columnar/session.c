@@ -3321,9 +3321,6 @@ wl_columnar_session_cold_self_rule(const wl_col_session_t *sess,
     return wl_columnar_session_cold_layout(sess, name);
 }
 
-static bool wl_columnar_session_edb_head_unrouted(
-    const wl_col_session_t *sess);
-
 /* A controlled session reads a cold binding only through the composed cold
  * scan attempt: VARIABLE(name), a direct MAP/FILTER prefix holding at least
  * one MAP, then the rule's final CONSOLIDATE (#2301). The prefix may instead
@@ -3351,7 +3348,7 @@ wl_columnar_session_cold_controlled_plan(const wl_col_session_t *sess,
 {
     const wl_plan_t *plan = sess->plan;
     if (!sess->base.evaluation_control) return true;
-    if (wl_columnar_session_edb_head_unrouted(sess)) return false;
+    if (sess->edb_head_unrouted) return false;
     for (uint32_t si = 0; si < plan->stratum_count; si++) {
         const wl_plan_stratum_t *sp = &plan->strata[si];
         for (uint32_t ri = 0; ri < sp->relation_count; ri++) {
@@ -7426,6 +7423,9 @@ wl_columnar_session_has_preserved_fusion(const wl_plan_t *plan)
 }
 
 static bool wl_columnar_session_seed_shape_metadata(const wl_plan_t *plan);
+static bool wl_columnar_session_seed_edb_head_metadata(const wl_plan_t *plan);
+static bool wl_columnar_session_plan_has_edb_head(const wl_plan_t *plan);
+static bool wl_columnar_session_seed_route_taken(const wl_col_session_t *sess);
 
 static int
 wl_columnar_session_k3_grant_release(void *payload)
@@ -8035,20 +8035,23 @@ col_session_create_internal(const wl_plan_t *plan, uint32_t num_workers,
     sess->base.source_c1_admission = options && options->evaluation_control
         && sess->num_workers == 1 && plan->stratum_count <= MAX_STRATA
         && (sess->join_batch_bytes || wl_columnar_session_plan_has_lftj(plan));
-    /* At immutable session setup, identify a unary seed tape that cannot
-     * request a JOIN batch. This hint only selects the general transaction.
-     * Its paid name matching and source leases still establish the binding. */
-    if (sess->base.source_c1_admission && sess->join_batch_bytes
-        && wl_columnar_session_seed_shape_metadata(plan)) {
-        const char *head = plan->strata[0].relations[0].name;
-        for (uint32_t i = 0; head && i < plan->edb_count; ++i)
-            if (plan->edb_relations[i] && !strcmp(head, plan->edb_relations[i]))
-                sess->join_batch_seed_candidate = true;
-    }
     for (uint32_t si = 0; si < plan->stratum_count && si < MAX_STRATA; si++) {
         sess->stratum_is_monotone[si] = plan->strata[si].is_monotone;
         if (plan->strata[si].is_recursive)
             sess->base.source_c1_admission = false;
+    }
+
+    /* A controlled session's batch width and C1 admission are fixed here.
+     * Resolve public refusal before any attempt can hold a funded parent. */
+    if (options && options->evaluation_control) {
+        bool narrow_seed = wl_columnar_session_seed_shape_metadata(plan);
+        bool has_edb_head = wl_columnar_session_plan_has_edb_head(plan);
+        sess->plan_default_seed_route = narrow_seed ||
+            (has_edb_head && wl_columnar_session_seed_edb_head_metadata(plan));
+        sess->join_batch_seed_candidate = sess->base.source_c1_admission &&
+            sess->join_batch_bytes && narrow_seed && has_edb_head;
+        sess->edb_head_unrouted = has_edb_head &&
+            !wl_columnar_session_seed_route_taken(sess);
     }
 
     /* Issue #103: Initialize 2D frontier epoch tracking.
@@ -8640,6 +8643,7 @@ col_worker_session_create(wl_col_session_t *coordinator,
     out_worker->base.operation_admission = NULL;
     out_worker->base.owns_operation_admission = false;
     out_worker->base.source_c1_admission = false;
+    out_worker->edb_head_unrouted = false;
     out_worker->base.source_k3_failure_candidate = false;
     out_worker->base.source_ordinary_join_candidate = false;
     out_worker->k3_emergency_grants[0] = NULL;
@@ -11297,28 +11301,18 @@ wl_columnar_session_seed_edb_head_metadata(const wl_plan_t *plan)
 static bool
 wl_columnar_session_seed_route_taken(const wl_col_session_t *sess)
 {
-    const wl_plan_t *plan = sess->plan;
     if (!sess->base.source_c1_admission && !sess->join_batch_bytes)
-        return wl_columnar_session_seed_shape_metadata(plan)
-               || wl_columnar_session_seed_edb_head_metadata(plan);
-    return sess->join_batch_seed_candidate
-           && wl_columnar_session_seed_shape_metadata(plan);
+        return sess->plan_default_seed_route;
+    return sess->join_batch_seed_candidate;
 }
 
-/* A rule's head that is also an EDB, in a program whose general observed
- * transaction this session does not route to the seed route (#2301). The
- * default composed route refuses a head registered before the STEP, and in
- * the cases tried the general and recursive routes fail such a program with
- * EINVAL, so the STEP and SNAPSHOT entries refuse it first. */
 static bool
-wl_columnar_session_edb_head_unrouted(const wl_col_session_t *sess)
+wl_columnar_session_plan_has_edb_head(const wl_plan_t *plan)
 {
-    const wl_plan_t *plan = sess->plan;
     /* A stratum count past MAX_STRATA is left to the refusal by count, which
      * reads no stratum. */
     if (!plan || !plan->edb_relations || !plan->strata ||
-        plan->stratum_count > MAX_STRATA ||
-        wl_columnar_session_seed_route_taken(sess)) return false;
+        plan->stratum_count > MAX_STRATA) return false;
     for (uint32_t si = 0; si < plan->stratum_count; si++) {
         const wl_plan_stratum_t *sp = &plan->strata[si];
         for (uint32_t ri = 0; sp->relations && ri < sp->relation_count; ri++)
@@ -39474,12 +39468,10 @@ col_session_step(wl_session_t *session)
      * backend invocation has already returned. Refusal only: never lend its
      * scope or let raw reentry clear the accepted invocation provenance. */
     if (wl_session_completed_postcall_pending(session)) return EBUSY;
-    wl_col_session_t *sess = COL_SESSION(session);
     /* Refused before any attempt, step record or retry state exists, so the
      * session stays usable (#2301). */
-    if (sess->base.evaluation_control &&
-        wl_columnar_session_edb_head_unrouted(sess)) return ENOTSUP;
-    wl_columnar_controlled_step_t *step = sess->controlled_step;
+    if (COL_SESSION(session)->edb_head_unrouted) return ENOTSUP;
+    wl_columnar_controlled_step_t *step = COL_SESSION(session)->controlled_step;
     wl_columnar_session_completed_owner_t *c = step &&
         step->completed_owner.identity == &step->completed_owner ?
         &step->completed_owner : NULL;
@@ -39501,7 +39493,7 @@ col_session_step(wl_session_t *session)
         c->backend_active = true;
     }
     rc = col_session_step_invocation(session);
-    step = sess->controlled_step;
+    step = COL_SESSION(session)->controlled_step;
     if (step && step->completed_owner.identity == &step->completed_owner)
         step->completed_owner.backend_active = false;
     return rc;
@@ -41848,8 +41840,7 @@ col_session_snapshot(wl_session_t *session, wirelog_on_tuple_fn callback,
     if (cold_rc != 0) return cold_rc;
     /* As in col_session_step: refused before an evaluating attempt or its
      * retry state exists (#2301). */
-    if (session->evaluation_control &&
-        wl_columnar_session_edb_head_unrouted(sess)) return ENOTSUP;
+    if (sess->edb_head_unrouted) return ENOTSUP;
     if (session->evaluation_control)
         return col_session_snapshot_controlled(session, callback, user_data);
     const uint64_t denials = col_session_governor_denials(sess);

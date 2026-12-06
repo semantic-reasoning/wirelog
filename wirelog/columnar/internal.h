@@ -3567,6 +3567,9 @@ typedef struct wl_col_session_t {
     uint64_t join_batch_bytes;
     bool join_batch_strict;
     bool join_batch_seed_candidate;
+    /* Immutable plan facts for bounded controlled STEP and SNAPSHOT entry. */
+    bool plan_default_seed_route;
+    bool edb_head_unrouted;
     uint32_t join_batch_fallback_count;
     uint8_t join_batch_last_reason;
     /* Published, authorized controlled materializing fallback count. */
