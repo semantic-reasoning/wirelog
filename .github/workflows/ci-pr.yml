@@ -943,7 +943,9 @@ jobs:
           path: tsan-gcc-build
 
       - name: Extract the shared build tree
-        run: tar -xzf tsan-gcc-build.tar.gz
+        # download-artifact v5+ puts a name-specified artifact's files
+        # directly in the download path, under the artifact's own name.
+        run: tar -xzf tsan-gcc-build/tsan-gcc-build.tar.gz
 
       - name: Plan TSan shard
         id: plan
@@ -1068,7 +1070,9 @@ jobs:
           path: tsan-clang-build
 
       - name: Extract the shared build tree
-        run: tar -xzf tsan-clang-build.tar.gz
+        # download-artifact v5+ puts a name-specified artifact's files
+        # directly in the download path, under the artifact's own name.
+        run: tar -xzf tsan-clang-build/tsan-clang-build.tar.gz
 
       - name: Plan TSan shard
         id: plan

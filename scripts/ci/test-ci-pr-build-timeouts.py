@@ -234,7 +234,10 @@ def validate_tsan_shard_lane(text: str, build_job: str, shards_job: str,
     assert "download-artifact" in download and build_job in download, \
         "shards must download the lane's shared build"
     extract = step_block(shards, "Extract the shared build tree")
-    assert "tar -xzf" in extract, "shards must restore the tree in place"
+    assert f"tar -xzf {build_job}/{build_job}.tar.gz" in extract, \
+        ("shards must extract the tarball where download-artifact v5+ "
+         "puts it: a name-specified artifact's files land directly in the "
+         "download path, under the artifact's own name")
     test = step_block(shards, "Test with TSan (shard)")
     assert re.findall(r"^        run: (.*)$", test, re.MULTILINE) == [
         f"meson test -C builddir-tsan --timeout-multiplier {multiplier} "
