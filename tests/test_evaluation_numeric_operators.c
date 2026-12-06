@@ -4497,7 +4497,7 @@ raw_count_input(bool grouped, bool empty, unsigned poison)
  * refused attempt must preserve that entry and release all private credit. */
 static bool
 raw_reduce_fits(const wl_plan_op_t *op, col_rel_t *in, uint64_t cap,
-    int64_t expected)
+    int64_t expected, bool retry_one_short)
 {
     wl_columnar_memory_resolution_t resolution = {
         .budget_bytes = cap, .usable_bytes = cap,
@@ -4510,6 +4510,19 @@ raw_reduce_fits(const wl_plan_op_t *op, col_rel_t *in, uint64_t cap,
         wl_columnar_memory_governor_ref_get(sess.memory_governor);
     eval_stack_t stack = {0};
     CHECK(!eval_stack_push(&stack, in, false));
+    uint64_t previous_denials = 0;
+    if (retry_one_short) {
+        wl_columnar_memory_reservation_t held;
+        wl_columnar_memory_reservation_init(&held);
+        CHECK(wl_columnar_memory_reserve(gov, 1, &held));
+        CHECK(col_op_reduce(op, &stack, &sess) == ENOSPC &&
+            sess.memory_budget_denied && stack.top == 1 &&
+            stack.items[0].rel == in && !stack.items[0].owned &&
+            wl_columnar_memory_reserved(gov) == 1);
+        previous_denials = wl_columnar_memory_denials(gov);
+        CHECK(previous_denials && wl_columnar_memory_rollback(&held));
+        sess.memory_budget_denied = false;
+    }
     int rc = col_op_reduce(op, &stack, &sess);
     CHECK(stack.top == 1);
     if (rc) {
@@ -4518,7 +4531,8 @@ raw_reduce_fits(const wl_plan_op_t *op, col_rel_t *in, uint64_t cap,
             !stack.items[0].owned);
     } else {
         col_rel_t *out = stack.items[0].rel;
-        CHECK(!wl_columnar_memory_denials(gov) && stack.items[0].owned &&
+        CHECK(wl_columnar_memory_denials(gov) == previous_denials &&
+            !sess.memory_budget_denied && stack.items[0].owned &&
             out->nrows == 1 && out->ncols == op->group_by_count + 1 &&
             out->column_types[op->aggregate_index] ==
             ((op->agg_fn != WIRELOG_AGG_COUNT &&
@@ -4537,13 +4551,14 @@ raw_reduce_minimum_budget(const wl_plan_op_t *op, col_rel_t *in,
     int64_t expected)
 {
     uint64_t low = 1, high = 1u << 20;
-    CHECK(raw_reduce_fits(op, in, high, expected));
+    CHECK(raw_reduce_fits(op, in, high, expected, false));
     while (low < high) {
         uint64_t mid = low + (high - low) / 2;
-        if (raw_reduce_fits(op, in, mid, expected)) high = mid;
+        if (raw_reduce_fits(op, in, mid, expected, false)) high = mid;
         else low = mid + 1;
     }
-    CHECK(low > 1 && !raw_reduce_fits(op, in, low - 1, expected));
+    CHECK(low > 1 && !raw_reduce_fits(op, in, low - 1, expected, false));
+    CHECK(raw_reduce_fits(op, in, low, expected, true));
     return low;
 }
 
@@ -4595,15 +4610,15 @@ raw_count_operand_budget(void)
                 computed.group_by_indices = &key;
             }
             if (!wide) required = raw_reduce_minimum_budget(&plain, in, 2);
-            CHECK(raw_reduce_fits(&plain, in, required, 2));
-            CHECK(raw_reduce_fits(&computed, in, required, 2));
+            CHECK(raw_reduce_fits(&plain, in, required, 2, false));
+            CHECK(raw_reduce_fits(&computed, in, required, 2, false));
             col_rel_destroy(in);
         }
         if (!grouped) {
             int64_t dummy = 0;
             col_rel_t *in = col_rel_new_auto("unit", 0);
             CHECK(in && !col_rel_append_row(in, &dummy));
-            CHECK(raw_reduce_fits(count, in, required, 1));
+            CHECK(raw_reduce_fits(count, in, required, 1, false));
             wl_plan_op_t invalid = *count;
             invalid.group_by_count = 1;
             wl_col_session_t sess = {0};
@@ -4616,6 +4631,38 @@ raw_count_operand_budget(void)
         wl_plan_free(plan);
         wirelog_program_free(program);
     }
+}
+
+static void
+raw_reduce_accumulator_budget(void)
+{
+    col_rel_t *in = col_rel_new_auto("measurements", 2);
+    wirelog_column_type_t types[] = {WIRELOG_TYPE_INT64, WIRELOG_TYPE_FLOAT};
+    CHECK(in && !col_rel_set_column_types(in, types, 2));
+    int64_t row[] = {7, wl_columnar_float_to_bits(-2.0)};
+    CHECK(!col_rel_append_row(in, row));
+    row[1] = wl_columnar_float_to_bits(4.0);
+    CHECK(!col_rel_append_row(in, row));
+    wl_plan_op_t op = {.op = WL_PLAN_OP_REDUCE,
+                       .agg_operand_type = WL_PLAN_AGG_OPERAND_FLOAT,
+                       .group_by_count = 1, .aggregate_index = 1};
+    op.agg_fn = WIRELOG_AGG_MIN;
+    uint64_t minimum = raw_reduce_minimum_budget(&op, in,
+            wl_columnar_float_to_bits(-2.0));
+    op.agg_fn = WIRELOG_AGG_MAX;
+    CHECK(raw_reduce_minimum_budget(&op, in, wl_columnar_float_to_bits(4.0))
+        == minimum);
+    op.agg_fn = WIRELOG_AGG_SUM;
+    uint64_t sum = raw_reduce_minimum_budget(&op, in,
+            wl_columnar_float_to_bits(2.0));
+    op.agg_fn = WIRELOG_AGG_AVG;
+    uint64_t average = raw_reduce_minimum_budget(&op, in,
+            wl_columnar_float_to_bits(1.0));
+    /* Two input rows use four hash slots. Only SUM and AVG keep a sum per
+     * slot. AVG also keeps the cardinality of each group. */
+    CHECK(sum == minimum + 4 * sizeof(double));
+    CHECK(average == sum + 4 * sizeof(uint64_t));
+    col_rel_destroy(in);
 }
 
 static void
@@ -7939,7 +7986,8 @@ main(void)
     reduce_all_reached_allocations();
     reduce_expression_stops_and_ignored_count(); reduce_ignored_deep_operand();
     reduce_engine_host_refusal();
-    raw_count_operand_budget(); raw_count_result_domains();
+    raw_count_operand_budget(); raw_reduce_accumulator_budget();
+    raw_count_result_domains();
     raw_count_generated_bodies();
     printf(
         "numeric FILTER ABI descriptor=%zu frame=%zu program_owner=%zu instruction=%zu timestamp=%zu\n",
