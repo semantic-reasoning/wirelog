@@ -238,6 +238,12 @@ def validate_tsan_shard_lane(text: str, build_job: str, shards_job: str,
         ("shards must extract the tarball where download-artifact v5+ "
          "puts it: a name-specified artifact's files land directly in the "
          "download path, under the artifact's own name")
+    fetch = step_block(shards, "Fetch the wrap subprojects")
+    assert "meson subprojects download" in fetch, \
+        ("shards must fetch the wrap subprojects themselves: the shared "
+         "tree skips `meson setup`, which is what normally materializes "
+         "the subprojects/nanoarrow, xxHash-0.8.4 and packagecache sources "
+         "the abi-suite preflight contracts read out of the checkout")
     test = step_block(shards, "Test with TSan (shard)")
     assert re.findall(r"^        run: (.*)$", test, re.MULTILINE) == [
         f"meson test -C builddir-tsan --timeout-multiplier {multiplier} "
@@ -705,6 +711,15 @@ class TsanShardTests(unittest.TestCase):
             "      - name: Download the shared TSan build\n"
             "        run: echo the shard builds nothing\n"),
             "download the lane's shared build")
+
+    def test_shards_must_fetch_the_wrap_subprojects(self):
+        self.rejects(self.mutate_block(
+            TSAN_LANES[0][1],
+            "      - name: Fetch the wrap subprojects\n"
+            "        run: meson subprojects download\n",
+            "      - name: Fetch the wrap subprojects\n"
+            "        run: echo the shared tree carries them\n"),
+            "wrap subprojects")
 
     def test_build_must_ship_without_objects(self):
         self.rejects(self.mutate_block(

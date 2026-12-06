@@ -847,6 +847,9 @@ jobs:
   # paths), so the whole lane stays on GitHub-hosted ubuntu-26.04 runners,
   # whose workspace path is identical; that also removes the self-hosted
   # toolchain skew (an older Meson without --slice) a mixed fleet can show.
+  # The shards fetch the wrap subprojects themselves: the shared tree skips
+  # the `meson setup` that would otherwise materialize them, and the
+  # abi-suite preflight contracts read those sources out of the checkout.
   # The whole-suite guarantee is preserved and *strengthened*:
   # check-test-shards.py proves every test ran exactly once across the slices
   # (see the collecting jobs), which a single `meson test` could not show.
@@ -935,6 +938,16 @@ jobs:
 
       - name: Install pinned Meson
         uses: ./.github/actions/setup-meson
+
+      # The shared-tree design skips `meson setup` in the shards, but the
+      # abi-suite preflight contracts (perf_batch_append_execution_contract)
+      # read the real wrap-fetched subproject sources -- subprojects/nanoarrow,
+      # subprojects/xxHash-0.8.4, subprojects/packagecache -- out of this
+      # checkout.  `meson setup` normally materializes them on configure;
+      # fetch them explicitly so the shard workspace is as complete as the
+      # build job's was.
+      - name: Fetch the wrap subprojects
+        run: meson subprojects download
 
       - name: Download the shared TSan build
         uses: actions/download-artifact@v7
@@ -1062,6 +1075,16 @@ jobs:
 
       - name: Install pinned Meson
         uses: ./.github/actions/setup-meson
+
+      # The shared-tree design skips `meson setup` in the shards, but the
+      # abi-suite preflight contracts (perf_batch_append_execution_contract)
+      # read the real wrap-fetched subproject sources -- subprojects/nanoarrow,
+      # subprojects/xxHash-0.8.4, subprojects/packagecache -- out of this
+      # checkout.  `meson setup` normally materializes them on configure;
+      # fetch them explicitly so the shard workspace is as complete as the
+      # build job's was.
+      - name: Fetch the wrap subprojects
+        run: meson subprojects download
 
       - name: Download the shared TSan build
         uses: actions/download-artifact@v7
