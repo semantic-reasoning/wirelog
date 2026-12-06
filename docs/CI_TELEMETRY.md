@@ -1567,11 +1567,16 @@ lane installs the pinned Meson 1.12.0 through
 `./.github/actions/setup-meson` instead of the image-bundled one: that is
 also the fix for the 47515986036 skew, where `--slice` failed only on the
 shards that landed on a self-hosted runner whose Meson predates test
-slicing.  Build and shard jobs both pin `runs-on` to the `GitHub Actions`
-hosted label, whose runners share the
-`/home/runner/work/wirelog/wirelog` workspace path -- the precondition
-that lets a tree configured on one runner be driven from another, since
-Meson's bookkeeping records absolute paths.
+slicing.  Every job in the lane requests the plain `ubuntu-26.04`
+label, which the scheduler serves from the hosted fleet whose runners
+share the `/home/runner/work/wirelog/wirelog` workspace path -- the
+precondition that lets a tree configured on one runner be driven from
+another, since Meson's bookkeeping records absolute paths.  (An earlier
+revision added a `"GitHub Actions"` label to force that fleet;
+GitHub-hosted runners carry no custom labels and no self-hosted runner
+registered here does either, so the combination matched no runner and
+the build jobs queued for over twelve hours before the lane was
+corrected.)
 
 Hosted timings for the sharded TSan lane are to be recorded here, as in the
 "Hosted runs with the sharded lane" subsection above, after the first

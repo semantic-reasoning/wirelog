@@ -182,9 +182,13 @@ def validate_tsan_shard_lane(text: str, build_job: str, shards_job: str,
     assert re.search(r"^    needs: \[lint, build-scope\]$", build, re.MULTILINE), \
         "build job must share the lint and build-scope gates"
     for job, block in ((build_job, build), (shards_job, shards)):
-        assert 'runs-on: [ubuntu-26.04, "GitHub Actions"]' in block, \
-            (f"{job} must stay on GitHub-hosted runners: the shared tree is "
-             f"consumed by absolute path (identical workspace path)")
+        assert "runs-on: ubuntu-26.04" in block and \
+            '"GitHub Actions"' not in block, \
+            (f"{job} must stay on the plain ubuntu-26.04 label: every job "
+             f"in the lane needs the same workspace path (Meson records "
+             f"absolute paths), and hosted runners carry no custom labels "
+             f"-- an extra one matches no runner and queues the lane "
+             f"indeterminately")
     assert re.findall(r"^    timeout-minutes: (\d+)$", build, re.MULTILINE) \
         == [str(TSAN_BUILD_JOB_TIMEOUT)], \
         f"build job must keep a {TSAN_BUILD_JOB_TIMEOUT}-minute budget"
