@@ -4493,6 +4493,131 @@ raw_count_input(bool grouped, bool empty, unsigned poison)
     return input;
 }
 
+/* Find the exact headroom for the raw operator with borrowed input. Each
+ * refused attempt must preserve that entry and release all private credit. */
+static bool
+raw_reduce_fits(const wl_plan_op_t *op, col_rel_t *in, uint64_t cap,
+    int64_t expected)
+{
+    wl_columnar_memory_resolution_t resolution = {
+        .budget_bytes = cap, .usable_bytes = cap,
+        .mode = WL_COLUMNAR_MEMORY_MODE_ENFORCING
+    };
+    wl_col_session_t sess = {0};
+    sess.memory_governor = wl_columnar_memory_governor_ref_create(&resolution);
+    CHECK(sess.memory_governor);
+    wl_columnar_memory_governor_t *gov =
+        wl_columnar_memory_governor_ref_get(sess.memory_governor);
+    eval_stack_t stack = {0};
+    CHECK(!eval_stack_push(&stack, in, false));
+    int rc = col_op_reduce(op, &stack, &sess);
+    CHECK(stack.top == 1);
+    if (rc) {
+        CHECK(rc == ENOSPC && sess.memory_budget_denied &&
+            wl_columnar_memory_denials(gov) && stack.items[0].rel == in &&
+            !stack.items[0].owned);
+    } else {
+        col_rel_t *out = stack.items[0].rel;
+        CHECK(!wl_columnar_memory_denials(gov) && stack.items[0].owned &&
+            out->nrows == 1 && out->ncols == op->group_by_count + 1 &&
+            out->column_types[op->aggregate_index] ==
+            ((op->agg_fn != WIRELOG_AGG_COUNT &&
+            op->agg_operand_type == WL_PLAN_AGG_OPERAND_FLOAT)
+            ? WIRELOG_TYPE_FLOAT : WIRELOG_TYPE_INT64) &&
+            out->columns[op->aggregate_index][0] == expected);
+        if (op->group_by_count) CHECK(out->columns[0][0] == 7);
+    }
+    CHECK(!eval_stack_drain(&stack) && !wl_columnar_memory_reserved(gov));
+    wl_columnar_memory_governor_ref_release(sess.memory_governor);
+    return rc == 0;
+}
+
+static uint64_t
+raw_reduce_minimum_budget(const wl_plan_op_t *op, col_rel_t *in,
+    int64_t expected)
+{
+    uint64_t low = 1, high = 1u << 20;
+    CHECK(raw_reduce_fits(op, in, high, expected));
+    while (low < high) {
+        uint64_t mid = low + (high - low) / 2;
+        if (raw_reduce_fits(op, in, mid, expected)) high = mid;
+        else low = mid + 1;
+    }
+    CHECK(low > 1 && !raw_reduce_fits(op, in, low - 1, expected));
+    return low;
+}
+
+static void
+raw_count_operand_budget(void)
+{
+    for (unsigned grouped = 0; grouped < 2; ++grouped) {
+        char source[1024], expression[512] = "v";
+        for (unsigned i = 0; i < 50; ++i) strcat(expression, "+v");
+        snprintf(source, sizeof(source),
+            ".decl input(g:int64,v:int64)\n.decl output(%sn:int64)\n"
+            "output(%scount(%s)) :- input(g,v).\n",
+            grouped ? "g:int64," : "", grouped ? "g," : "", expression);
+        wirelog_error_t error;
+        wirelog_program_t *program = wirelog_parse_string(source, &error);
+        wl_plan_t *plan = NULL;
+        CHECK(program && !wl_plan_from_program(program, &plan));
+        const wl_plan_op_t *count = NULL;
+        for (uint32_t s = 0; s < plan->stratum_count; ++s) {
+            const wl_plan_stratum_t *st = &plan->strata[s];
+            for (uint32_t r = 0; r < st->relation_count; ++r) {
+                const wl_plan_relation_t *rel = &st->relations[r];
+                for (uint32_t i = 0; i < rel->op_count; ++i)
+                    if (rel->ops[i].op ==
+                        WL_PLAN_OP_REDUCE) count = &rel->ops[i];
+            }
+        }
+        CHECK(count && count->agg_fn == WIRELOG_AGG_COUNT &&
+            count->group_by_count == grouped && count->agg_expr.size > 100);
+        wl_plan_op_t plain = *count;
+        plain.agg_expr = (wl_plan_expr_buffer_t){0};
+        uint64_t required = 0;
+        for (unsigned wide = 0; wide < 2; ++wide) {
+            uint32_t width = wide ? COL_STACK_MAX + 1 : 2;
+            col_rel_t *in = col_rel_new_auto("input", width);
+            CHECK(in);
+            int64_t row[COL_STACK_MAX + 1] = {7, 3};
+            uint32_t key = wide ? width - 1 : 0;
+            if (wide && grouped) {
+                row[0] = 9;
+                row[key] = 7;
+            }
+            CHECK(!col_rel_append_row(in, row));
+            row[1] = 4;
+            CHECK(!col_rel_append_row(in, row));
+            wl_plan_op_t computed = *count;
+            if (grouped) {
+                plain.group_by_indices = &key;
+                computed.group_by_indices = &key;
+            }
+            if (!wide) required = raw_reduce_minimum_budget(&plain, in, 2);
+            CHECK(raw_reduce_fits(&plain, in, required, 2));
+            CHECK(raw_reduce_fits(&computed, in, required, 2));
+            col_rel_destroy(in);
+        }
+        if (!grouped) {
+            int64_t dummy = 0;
+            col_rel_t *in = col_rel_new_auto("unit", 0);
+            CHECK(in && !col_rel_append_row(in, &dummy));
+            CHECK(raw_reduce_fits(count, in, required, 1));
+            wl_plan_op_t invalid = *count;
+            invalid.group_by_count = 1;
+            wl_col_session_t sess = {0};
+            eval_stack_t stack = {0};
+            CHECK(!eval_stack_push(&stack, in, false));
+            CHECK(col_op_reduce(&invalid, &stack, &sess) == EINVAL &&
+                stack.top == 0 && in->nrows == 1);
+            col_rel_destroy(in);
+        }
+        wl_plan_free(plan);
+        wirelog_program_free(program);
+    }
+}
+
 static void
 raw_count_result_domains(void)
 {
@@ -7814,7 +7939,8 @@ main(void)
     reduce_all_reached_allocations();
     reduce_expression_stops_and_ignored_count(); reduce_ignored_deep_operand();
     reduce_engine_host_refusal();
-    raw_count_result_domains(); raw_count_generated_bodies();
+    raw_count_operand_budget(); raw_count_result_domains();
+    raw_count_generated_bodies();
     printf(
         "numeric FILTER ABI descriptor=%zu frame=%zu program_owner=%zu instruction=%zu timestamp=%zu\n",
         sizeof(col_rel_t), wl_columnar_eval_stack_test_frame_size(),

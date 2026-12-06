@@ -2155,9 +2155,15 @@ col_op_reduce(const wl_plan_op_t *op, eval_stack_t *stack,
     col_rel_t *in = e.rel;
     wl_columnar_memory_governor_ref_t *governor = sess->memory_governor
         ? sess->memory_governor : in->memory_governor;
+    const bool count = op->agg_fn == WIRELOG_AGG_COUNT;
+    const bool evaluate_operand = !count && op->agg_expr.data &&
+        op->agg_expr.size;
     uint32_t gc = op->group_by_count;
     if (gc == UINT32_MAX)
         return wl_columnar_ops_dispose_entry(stack, &e, EOVERFLOW);
+
+    if (gc && !in->ncols && in->nrows)
+        return wl_columnar_ops_dispose_entry(stack, &e, EINVAL);
 
     uint32_t map_cap = 1;
     uint64_t desired = (uint64_t)(in->nrows ? in->nrows : 1) * 2U;
@@ -2186,7 +2192,7 @@ col_op_reduce(const wl_plan_op_t *op, eval_stack_t *stack,
         && wl_columnar_memory_size_mul(map_cap, sizeof(uint64_t), &bytes)
         && wl_columnar_memory_size_add(scratch_bytes, bytes,
             &scratch_bytes);
-    if (in->ncols > COL_STACK_MAX)
+    if (evaluate_operand && in->ncols > COL_STACK_MAX)
         sized = sized
             && wl_columnar_memory_size_mul(in->ncols, sizeof(int64_t),
                 &bytes)
@@ -2227,7 +2233,7 @@ col_op_reduce(const wl_plan_op_t *op, eval_stack_t *stack,
     }
 
     /* COUNT's operand is ignored; cardinalities are always integer lanes. */
-    bool float_agg = op->agg_fn != WIRELOG_AGG_COUNT
+    bool float_agg = !count
         && op->agg_operand_type == WL_PLAN_AGG_OPERAND_FLOAT;
     if (ocols > 0) {
         wirelog_column_type_t *types = (wirelog_column_type_t *)malloc(
@@ -2262,7 +2268,7 @@ col_op_reduce(const wl_plan_op_t *op, eval_stack_t *stack,
     }
 
     wl_columnar_expr_compiled_t *agg_ce = NULL;
-    if (op->agg_expr.data && op->agg_expr.size > 0) {
+    if (evaluate_operand) {
         int expr_rc = ENOTSUP;
         agg_ce = wl_columnar_expr_compile_governed(op->agg_expr.data,
                 op->agg_expr.size, sess ? sess->intern : NULL,
@@ -2277,7 +2283,7 @@ col_op_reduce(const wl_plan_op_t *op, eval_stack_t *stack,
 
     /* Row scratch, hoisted out of the loop (#1000). */
     col_row_buf_t row_rb;
-    if (!col_row_buf_init(&row_rb, in->ncols)) {
+    if (!col_row_buf_init(&row_rb, evaluate_operand ? in->ncols : 0)) {
         wl_columnar_expr_compiled_free(agg_ce);
         free(tmp);
         col_rel_destroy(out);
@@ -2310,8 +2316,7 @@ col_op_reduce(const wl_plan_op_t *op, eval_stack_t *stack,
     }
     /* Interpreted aggregates can intern strings. Do not replay those effects
      * after a late refusal; COUNT never evaluates its aggregate expression. */
-    bool retry_safe = op->agg_fn == WIRELOG_AGG_COUNT
-        || !op->agg_expr.data || op->agg_expr.size == 0 || agg_ce != NULL;
+    bool retry_safe = !evaluate_operand || agg_ce != NULL;
     uint32_t map_mask = map_cap - 1;
     int set_rc = 0;
     /* One held lease covers the group appends and the aggregate updates
@@ -2334,10 +2339,9 @@ col_op_reduce(const wl_plan_op_t *op, eval_stack_t *stack,
      * input rows rather than scanning every output group. */
     int64_t *const row = row_rb.ptr;
     for (uint32_t r = 0; r < in->nrows; r++) {
-        col_rel_row_copy_out(in, r, row);
-        int64_t agg_val = (in->ncols > gc) ? row[gc] : 1;
-        if (op->agg_fn != WIRELOG_AGG_COUNT
-            && op->agg_expr.data && op->agg_expr.size > 0) {
+        int64_t agg_val = 1;
+        if (evaluate_operand) {
+            col_rel_row_copy_out(in, r, row);
             if (agg_ce) {
                 int64_t val = 0;
                 if (wl_columnar_expr_eval_compiled(agg_ce, row, in->ncols,
@@ -2358,7 +2362,8 @@ col_op_reduce(const wl_plan_op_t *op, eval_stack_t *stack,
                     goto set_failure;
                 }
             }
-        }
+        } else if (!count && in->ncols > gc)
+            agg_val = col_rel_get(in, r, gc);
         if (float_agg && !wl_columnar_float_bits_valid(agg_val)) {
             set_rc = EINVAL;
             goto set_failure;
@@ -2369,7 +2374,7 @@ col_op_reduce(const wl_plan_op_t *op, eval_stack_t *stack,
         uint64_t hash = UINT64_C(1469598103934665603);
         for (uint32_t k = 0; k < gc; k++) {
             uint32_t gi = op->group_by_indices ? op->group_by_indices[k] : k;
-            int64_t key = row[gi < in->ncols ? gi : 0];
+            int64_t key = col_rel_get(in, r, gi < in->ncols ? gi : 0);
             if (in->column_types && gi < in->ncols
                 && in->column_types[gi] == WIRELOG_TYPE_FLOAT)
                 key = (int64_t)wl_columnar_float_canonical_bits(key);
@@ -2387,7 +2392,7 @@ col_op_reduce(const wl_plan_op_t *op, eval_stack_t *stack,
                 uint32_t gi
                     = op->group_by_indices ? op->group_by_indices[k] : k;
                 uint32_t out_col = k >= agg_index ? k + 1 : k;
-                int64_t left = row[gi < in->ncols ? gi : 0];
+                int64_t left = col_rel_get(in, r, gi < in->ncols ? gi : 0);
                 int64_t right = col_rel_get(out, groups[slot].row, out_col);
                 if (in->column_types && gi < in->ncols
                     && in->column_types[gi] == WIRELOG_TYPE_FLOAT)
@@ -2490,9 +2495,9 @@ col_op_reduce(const wl_plan_op_t *op, eval_stack_t *stack,
                 uint32_t gi
                     = op->group_by_indices ? op->group_by_indices[k] : k;
                 uint32_t out_col = k >= agg_index ? k + 1 : k;
-                tmp[out_col] = row[gi < in->ncols ? gi : 0];
+                tmp[out_col] = col_rel_get(in, r, gi < in->ncols ? gi : 0);
             }
-            tmp[agg_index] = (op->agg_fn == WIRELOG_AGG_COUNT) ? 1 : agg_val;
+            tmp[agg_index] = agg_val;
             if (float_agg) {
                 sums[slot] = wl_columnar_float_from_bits(agg_val);
                 counts[slot] = 1;
