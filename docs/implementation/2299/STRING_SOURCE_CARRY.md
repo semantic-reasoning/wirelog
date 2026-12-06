@@ -418,8 +418,8 @@ selection (40), live context and kind checks (20) and the RMW front (18).
 
 The pre-backend observation follows selection of the legal STEP callback.
 The successful interval includes the setup observation return and
-admission unlock (68), STEP mode, scope and callback selection (64), and
-the direct READY call and Core observation (118). A stop takes the
+admission unlock (68), STEP mode, scope and callback selection (67), and
+the direct READY call and Core observation (118), for upper **253**. A stop takes the
 unstarted cleanup path, which restores the previous pending state while
 leaving the ready receipt intact. The tests inject that stop on all four
 STRING fixtures and consume the same result once on retry.
@@ -431,12 +431,16 @@ Stops at these boundaries return through the admitted unstarted
 cleanup. The tests retain the same completed ticket, operation identity,
 attempt ID and receipt across the stop. The selected pre-backend to
 Columnar entry interval comprises the Session return and backend call
-(57), the existing Columnar entry checks and call front (43), and the
-scoped progress observation (153), for upper **256**. On the healthy
+(51), the Columnar entry checks and call front (46), and the scoped
+progress observation (145), for upper **242**. The 46 includes at most
+three additional units for the EDB refusal bit after eliminating the
+local session-pointer binding. The
+[public entry worksheet](../2300/K3_SOURCE_RETURN.md#controlled-edb-classification-at-public-entry)
+accounts for both supported outcomes of that bit. On the healthy
 completed-owner path, the next edges are entry to completed selection
-(57 + 23 + 153 = **233**), completed selection to owner
-(57 + 46 + 153 = **256**) and owner to the first invocation observation
-(57 + 37 + 153 = **247**). Each sum includes the preceding observation's
+(57 + 23 + 145 = **225**), completed selection to owner
+(57 + 46 + 145 = **248**) and owner to the first invocation observation
+(57 + 37 + 149 = **243**). Each sum includes the preceding observation's
 return and the next full scoped observation.
 
 The second invocation observation formerly led through the full
@@ -994,7 +998,7 @@ observations.
 | --- | ---: |
 | Cursor-four outcome → completion publication → backend return | **220 / 239** |
 | Standby adoption → initialized Session observation | **235** |
-| Public dispatch → backend entry → initial invocation | **247 / 239** |
+| Public dispatch → backend entry → initial invocation | **240 / 239** |
 | Ordinary body entry → first Source observation | **255** |
 | Prepared-parent entry and exit, with the parent absent | **225 / 243** |
 | Prepared-parent exit with reserve allowed on the observed root | **247** |

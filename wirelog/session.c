@@ -627,72 +627,58 @@ wl_session_source_body_resume_checkpoint(wl_session_source_scope_t *scope)
     scope->observation_stop = rc;
 }
 
-static int
-wl_session_source_ready_progress_at(wl_session_t *session,
+int
+wl_session_source_ready_backend_progress(wl_session_t *session,
     wl_evaluation_control_source_ready_cut_t cut)
 {
     wl_session_source_scope_t *scope = wl_session_source_scope;
-    if (!scope || scope->session != session || !scope->metadata_step
-        || session->source_c1_admission) return 0;
-    if (scope->body_return && scope->observation_open &&
-        scope->metadata_mode == WL_SESSION_SOURCE_METADATA_NONE &&
-        scope->observation_state == WL_SESSION_READY_REFUSAL_NONE) {
-        wl_session_source_body_resume_checkpoint(scope);
-        return 0;
-    }
-    if (scope->observation_stop && scope->admission &&
-        scope->admission->body_ack.id) {
-        (void)wl_session_source_ack_poll(scope->admission);
-        return 0;
-    }
-    if (!scope->observation_open) {
-        if (scope->admission)
-            wl_session_source_status_observe(session, scope->admission);
-        return 0;
-    }
-    if (!scope->observation_recipe) {
-        if (scope->observation_state == WL_SESSION_READY_ORIGINAL_ENTRY
-            || scope->observation_state == WL_SESSION_READY_MAIN_REBEGIN
-            || scope->observation_state == WL_SESSION_READY_COMPLETED_REBEGIN)
-            return wl_session_source_unpaid_poll(scope, false,
-                       WL_EVALUATION_CONTROL_SOURCE_UNPAID_PROGRESS);
-        if (scope->observation_state == WL_SESSION_READY_COMPLETED_ACK) {
-            int stopped = wl_session_source_unpaid_progress(scope);
-            return stopped && !scope->completed_ack_committed ? EAGAIN : 0;
+    if (scope && scope->session == session && scope->metadata_step) {
+        if (scope->observation_open) {
+            if (scope->observation_recipe) {
+                if (session->source_c1_admission) return 0;
+                if (!wl_session_source_ready_cut(scope, cut)) return 0;
+                scope->observation_state =
+                    (cut == WL_EVALUATION_CONTROL_SOURCE_READY_PROGRESS ||
+                    cut == WL_EVALUATION_CONTROL_SOURCE_READY_FINANCIER_ENTRY) ?
+                    WL_SESSION_READY_REFUSAL_TAKE :
+                    WL_SESSION_READY_REFUSAL_BEFORE_BACKEND_WORK;
+                return ECANCELED;
+            }
+            /* A returned parent holds a generic OPERATION generation. Its first
+             * backend checkpoint precedes any change in semantic ownership. */
+            if (scope->body_return &&
+                (cut == WL_EVALUATION_CONTROL_SOURCE_READY_BACKEND_ENTRY ||
+                (!session->source_c1_admission &&
+                scope->metadata_mode == WL_SESSION_SOURCE_METADATA_NONE &&
+                scope->observation_state == WL_SESSION_READY_REFUSAL_NONE))) {
+                wl_session_source_body_resume_checkpoint(scope);
+                return 0;
+            }
+            if (session->source_c1_admission) return 0;
+            if (scope->observation_state == WL_SESSION_READY_ORIGINAL_ENTRY
+                || scope->observation_state == WL_SESSION_READY_MAIN_REBEGIN
+                || scope->observation_state ==
+                WL_SESSION_READY_COMPLETED_REBEGIN)
+                return wl_session_source_unpaid_poll(scope, false,
+                           WL_EVALUATION_CONTROL_SOURCE_UNPAID_PROGRESS);
+            if (scope->observation_state == WL_SESSION_READY_COMPLETED_ACK) {
+                int stopped = wl_session_source_unpaid_progress(scope);
+                return stopped && !scope->completed_ack_committed ? EAGAIN : 0;
+            }
+        } else if (!session->source_c1_admission && scope->admission) {
+            if (scope->observation_stop && scope->admission->body_ack.id)
+                (void)wl_session_source_ack_poll(scope->admission);
+            else wl_session_source_status_observe(session, scope->admission);
         }
-        return 0;
     }
-    if (!wl_session_source_ready_cut(scope, cut)) return 0;
-    scope->observation_state =
-        (cut == WL_EVALUATION_CONTROL_SOURCE_READY_PROGRESS
-        || cut == WL_EVALUATION_CONTROL_SOURCE_READY_FINANCIER_ENTRY) ?
-        WL_SESSION_READY_REFUSAL_TAKE :
-        WL_SESSION_READY_REFUSAL_BEFORE_BACKEND_WORK;
-    return ECANCELED;
+    return 0;
 }
 
 int
 wl_session_source_ready_progress(wl_session_t *session)
 {
-    return wl_session_source_ready_progress_at(session,
+    return wl_session_source_ready_backend_progress(session,
                WL_EVALUATION_CONTROL_SOURCE_READY_PROGRESS);
-}
-
-int
-wl_session_source_ready_backend_progress(wl_session_t *session,
-    wl_evaluation_control_source_ready_cut_t cut)
-{
-    /* This is the first backend entry on the freshly resumed generic STEP,
-     * before any semantic handoff can select a different observation role. */
-    wl_session_source_scope_t *scope = wl_session_source_scope;
-    if (cut == WL_EVALUATION_CONTROL_SOURCE_READY_BACKEND_ENTRY && scope &&
-        scope->session == session && scope->body_return &&
-        scope->metadata_step &&
-        scope->observation_open) {
-        wl_session_source_body_resume_checkpoint(scope);
-        return 0;
-    }
-    return wl_session_source_ready_progress_at(session, cut);
 }
 
 int
@@ -7053,10 +7039,12 @@ wl_session_step_run(wl_session_t *session, wl_session_source_scope_t *scope,
             if (rc) return wl_session_source_unstarted_end(scope, rc);
         }
     }
-    if (!session->backend || !session->backend->session_step
-        || session->input_load_failed)
+    int (*step)(wl_session_t *) = session->backend ?
+        session->backend->session_step : NULL;
+    if (!step || session->input_load_failed)
         rc = -1;
     else {
+        dispatched = true;
         if (controlled && scope->observation_open) {
             if (scope->body_return) wl_session_source_body_resume_checkpoint(
                     scope);
@@ -7088,8 +7076,7 @@ wl_session_step_run(wl_session_t *session, wl_session_source_scope_t *scope,
         } else if (controlled && scope->admission) {
             wl_session_source_status_observe(session, scope->admission);
         }
-        dispatched = true;
-        rc = session->backend->session_step(session);
+        rc = step(session);
         if (controlled && scope->admission)
             wl_session_source_status_observe(session, scope->admission);
     }

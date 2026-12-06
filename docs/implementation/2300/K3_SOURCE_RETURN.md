@@ -30,7 +30,7 @@ atomic implementations. The quantum is 256.
 | First fast checkpoint to inbound move into the new automatic scope | 221 | 216 | 222 | 227 |
 | Inbound move to the canonical sample before releasing admission | 240 | 230 | 240 | 250 |
 | Canonical sample before release to the ordinary STEP runner entry sample | 244 | 229 | 238 | 253 |
-| Runner entry to predispatch sample | 213 | 203 | 212 | 222 |
+| Runner entry to predispatch sample | 216 | 206 | 215 | 225 |
 
 The central row has these component caps, in table order.
 
@@ -56,9 +56,36 @@ next call add at most 44. The canonical generic tick prefix uses at most
 114/109/115/120 including the actual BANK lock and zero helper. The next
 sample in the runner uses that prefix after a 42/37/40/45 success suffix
 and 88/83/83/88 across the checked unlock, public selector and TLS binding.
-The runner-to-predispatch row allows 57 for the actual capability, role and
+The runner-to-predispatch row allows 60 for the actual capability, role and
 dispatch checks. Backend entry also performs an authentic checkpoint before
 entering the resumed Native body.
+
+## Controlled EDB classification at public entry
+
+The session classifies its immutable plan and configured policy at construction, after the final recursive C1 decision. The public STEP and evaluating SNAPSHOT read one stored rejection bit. An admitted real EDB head and an ordinary IDB head follow the same false branch. A true rejection exits before acquiring a Native frame, a new Original attempt or any new private payment. A publicly supported configuration has no setter for this session policy. The live seed routing decision at preflight/COUNT still consults the current C1/batch fields and the cached plan facts. Later paid name comparisons, actual source lookup, lease and child owner validation retain their original work and authority. The private reserve and the 248 BOOT lower credit none of the constructor's plan scan.
+
+On STEP the guard reads one pointer identifier, calculates the field address, reads the field and branches. It costs four units before any optional pointer-cast count. The old local cast-and-bind to `sess` is removed: it cost a read of `session` and a local store, plus the same optional cast. Reading the existing step pointer directly from `COL_SESSION(session)` needs only that same typed pointer view. The **net addition before the backend entry observation is at most 3**: two if the representation-preserving pointer cast is free and three if each explicit cast is charged. This delta applies to every supported mutex/atomic profile. The existing reload of the step after the invocation still reads the then-current pointer (the invocation may replace it). It has no extra pointer load, store or operation in the source accounting convention; even charging a unit to the extra type cast would add at most one on that separate exit side. The 240-unit BIND-outcome/backend-return and 239-unit ORIGINAL_ENTRY completion/backend-return allowances would then be at most 241 and 240 respectively. The reload does not occur on the incoming edge.
+
+The paid public STEP now selects the immutable backend callback once, moves `dispatched=true` before the financial predispatch sample, and calls the saved callback afterwards. On a legal route the previous callback checks cost at most 16 scalar units. Selecting/storing the callback, checking it and input state, and setting dispatched cost at most 19. Intermediate failed observations return directly. The previous successful runner-to-predispatch upper thus becomes 216/206/215/225 instead of 213/203/212/222. The existing successful adopted setup expansion of 68+64+118 = 250 becomes at most 253, still inside 256. Missing callback/input-load failures still select their original return. Core sets the const backend pointer once when construction completes. The test/source observation between selection and dispatch cannot replace the backend or an active admitted session.
+
+| Generic predispatch to first backend-entry RMW on the same returned OPERATION generation | C11/pthread | Windows mutex/C | Windows mutex/MSVC | C11 mutex/MSVC |
+|---|---:|---:|---:|---:|
+| Successful preceding canonical tick suffix | 42 | 37 | 40 | 45 |
+| Bind returned status and take successful direct return (5), call the selected callback with the session (3) | 8 | 8 | 8 | 8 |
+| Columnar control entry and busy checks, including the cached EDB classification and alias removal | 46 | 46 | 46 | 46 |
+| Lookup and store Scope (2), shared positive identity/session/metadata check (12), open check (4), recipe check (4), actual positive returned BODY and ENTRY branch (9), actual resume helper (3) | 34 | 34 | 34 | 34 |
+| Source helper’s tick call to the real BANK cancellation RMW | 118 | 113 | 117 | 122 |
+| **Total** | **248** | **238** | **245** | **255** |
+
+The final prefix allows 9 for the addressed context call and zero-observer wrapper, 31 for the context, lane, owner thread and BANK binding, and 33/28/28/33 for checked mutex acquisition. It allows 6 for lane selection, 18 for context, retained-state and generic-role checks, 3 for the zero helper, 4 for its control binding, 6 for the sticky result and 8/8/12/12 through the actual cancellation RMW.
+
+**Adopted READY.** Compared with the original READY dispatcher, the open recipe's successful selection now costs 24 units (12 for identity/session/metadata, 4 for open, 4 for recipe, 4 for the C1 guard), versus 28 for the four original qualified checks. Both count the separate TLS bind alike. The direct BACKEND cuts also remove the forwarding static-function call, including target, session, cut and call, for four further units. The historical 153 scoped front therefore applies conservatively as **145** at direct BACKEND cuts or **149** through the ordinary public progress wrapper, whose forwarding call persists. The original RMW and locked error handling are unchanged. From public dispatch to backend entry, 57−6 (the descriptor reload and dispatched store), 43+3 (EDB classification), and 153−8 yield **242**. Ignoring any smaller return cost, the following entry-to-completed selection upper is 225, completed-to-owner is 248, and owner-to-regular-invocation is 243. The separate 255 body-to-validation and subsequent validation proof are unaffected. A first public SNAPSHOT still performs the one cached read before the lexical 240; a synchronous retry in its loop does not reenter this guard.
+
+**Zero-paid ORIGINAL_ENTRY and related unpaid roles.** Open non-recipe scopes spend four units testing false BODY, which uses up the legacy guard savings. The direct BACKEND cuts still save the four-unit forwarding call. The public 247/239 pair is therefore at most **240/239** (first 247−6+3−4, second conservatively left unchanged). Ordinary, MAIN_REBEGIN, COMPLETED_REBEGIN and COMPLETED_ACK retain their own active saved generation, distinct cut, committed outcome and EAGAIN handling. For ordinary wrappers on the legacy non-recipe route the scoped selection has no net increase. The final reload of the step reads its actual current value after possible replacement; there is no extra pointer load. If a representation-preserving type cast is charged as one unit, the separate BIND and ORIGINAL_ENTRY return-to-observation bounds of 240 and 239 become at most 241 and 240.
+
+**Closed financial receipt.** Scope initialization gives `observation_stop=0` and `observation_open=false`. A failed OPEN remains closed. The authoritative generic tick and all ready/unpaid/classifier stop paths either clear open as the context loses identity or finish a stopped unpublished context; `observation_poll` refuses to reopen a stopped scope. The incoming failed parked move sets both fields as complements. Thus a real sticky receipt needing reserve ACK reaches the closed branch. The new order first proves admission and non-C1, then checks the sticky stop and the saved ACK id, and samples the same reserve with the original admission. An absent reserve or zero stop still uses status observation. The C1 closed path still returns without a poll, and a foreign or snapshot scope is still excluded by the common guard. The new closed selector traverses no added lookup or lock compared to the previous duplicate wrapper/fallback and does not enlarge the documented independent ACK settlement or reentry bounds 155/150/158/163, 227/222/231/236, 175/170/178/183, 185/185/194/194, 216/206/214/224.
+
+The BODY+recipe alternatives are disjoint on a live authentic STEP controller. The incoming generic move sets recipe NULL, a fresh scope starts with BODY false, and the ordinary classifier refuses an already open adopted/unpaid role. The checkpoint that sets BODY must match the actual generic BANK kind; a recipe-owned context cannot satisfy that proof. The C1 exception still executes only for a matching open returned BODY on the actual backend ENTRY. Other cuts on that BODY require non-C1, NONE metadata and NONE refusal state, as before. A no-work receipt earns no positive credit. No control observation is replaced by a field read.
 
 ## Separate monetary lower
 
