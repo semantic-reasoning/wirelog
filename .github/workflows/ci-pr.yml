@@ -860,7 +860,7 @@ jobs:
     name: TSan / ubuntu-26.04 / gcc / build
     needs: [lint, build-scope]
     if: ${{ needs.build-scope.outputs.build-required == 'true' }}
-    runs-on: [ubuntu-26.04, "GitHub Actions"]
+    runs-on: ubuntu-26.04
     timeout-minutes: 45
 
     steps:
@@ -918,7 +918,7 @@ jobs:
   tsan-gcc-shards:
     name: TSan / ubuntu-26.04 / gcc / shard ${{ matrix.shard }} of 6
     needs: [tsan-gcc-build]
-    runs-on: [ubuntu-26.04, "GitHub Actions"]
+    runs-on: ubuntu-26.04
     timeout-minutes: 360
     strategy:
       fail-fast: false
@@ -985,7 +985,7 @@ jobs:
     name: TSan / ubuntu-26.04 / clang / build
     needs: [lint, build-scope]
     if: ${{ needs.build-scope.outputs.build-required == 'true' }}
-    runs-on: [ubuntu-26.04, "GitHub Actions"]
+    runs-on: ubuntu-26.04
     timeout-minutes: 45
 
     steps:
@@ -1043,7 +1043,7 @@ jobs:
   tsan-clang-shards:
     name: TSan / ubuntu-26.04 / clang / shard ${{ matrix.shard }} of 3
     needs: [tsan-clang-build]
-    runs-on: [ubuntu-26.04, "GitHub Actions"]
+    runs-on: ubuntu-26.04
     timeout-minutes: 330
     strategy:
       fail-fast: false
