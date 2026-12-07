@@ -434,7 +434,14 @@ the cutover commit sets `project_version` to `1.0.0-rc1`.
     `Sanitizers / ubuntu-26.04 / gcc`,
     `Sanitizers / ubuntu-26.04 / clang`,
     `Sanitizers / macos-latest / clang`,
-    `TSan / ubuntu-26.04 / gcc`.
+    `TSan / ubuntu-26.04 / gcc`, `TSan / ubuntu-26.04 / clang`,
+    `TSan / ubuntu-26.04 / exemption proof`.
+  - `TSan / ubuntu-26.04 / clang` is the Clang lane's collecting job and
+    gates like the GCC one. `TSan / ubuntu-26.04 / exemption proof` is what
+    lets both lanes skip suite `tsan-pr-exempt` (#2473): it fails unless
+    `Build / ubuntu-26.04 / gcc` proved the suite thread-free and each lane
+    excluded exactly those tests. Requiring the lanes without it would let a
+    skipped test go unproven.
   - `Build / ubuntu-26.04 / clang` is the collecting job of the sharded
     Linux Clang lane (#2397).  Require it, not the
     `Build / ubuntu-26.04 / clang / shard K of N` contexts: their names
