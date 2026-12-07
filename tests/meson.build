@@ -2394,6 +2394,17 @@ test_recursive_agg_conformance_exe = executable(
 test('recursive_agg_conformance', test_recursive_agg_conformance_exe,
      suite: 'semantics')
 
+test_recursive_extrema_retry_exe = executable(
+  'test_recursive_extrema_retry',
+  files('test_recursive_extrema_retry.c'),
+  include_directories: [wirelog_inc, wirelog_src_inc],
+  dependencies: [nanoarrow_dep, threads_dep, xxhash_dep, mbedtls_dep, math_dep],
+  link_with: [testlib_prod],
+)
+
+test('recursive_extrema_retry', test_recursive_extrema_retry_exe,
+     suite: 'semantics')
+
 # ============================================================================
 # Plan Exchange Insertion Tests (Issue #319)
 # ============================================================================
