@@ -60,7 +60,7 @@ row_set_contains(const row_set_t *set, const int64_t *row, uint32_t ncols)
 
 static int
 run_program(const char *src, const char *relation, uint32_t workers,
-    row_set_t *out)
+    row_set_t *out, bool step_first)
 {
     wirelog_error_t err;
     wirelog_program_t *prog = wirelog_parse_string(src, &err);
@@ -87,6 +87,8 @@ run_program(const char *src, const char *relation, uint32_t workers,
     }
 
     rc = wl_session_load_facts(sess, prog);
+    if (rc == 0 && step_first)
+        rc = wl_session_step(sess);
     if (rc == 0) {
         memset(out, 0, sizeof(*out));
         out->relation = relation;
@@ -129,7 +131,7 @@ test_cc_min(uint32_t workers)
         {1, 1}, {2, 1}, {3, 1}, {4, 4}, {5, 4},
     };
     row_set_t rows;
-    return run_program(src, "Label", workers, &rows) == 0
+    return run_program(src, "Label", workers, &rows, false) == 0
            && expect_rows(&rows, expected, 5);
 }
 
@@ -146,7 +148,7 @@ test_sssp_max(uint32_t workers)
         {1, 0}, {2, 5}, {3, 12},
     };
     row_set_t rows;
-    return run_program(src, "Dist", workers, &rows) == 0
+    return run_program(src, "Dist", workers, &rows, false) == 0
            && expect_rows(&rows, expected, 3);
 }
 
@@ -162,8 +164,40 @@ test_count_stratified(uint32_t workers)
         {1, 3}, {2, 2}, {3, 1},
     };
     row_set_t rows;
-    return run_program(src, "EdgeCount", workers, &rows) == 0
+    return run_program(src, "EdgeCount", workers, &rows, false) == 0
            && expect_rows(&rows, expected, 3);
+}
+
+static int
+test_float_extrema(uint32_t workers)
+{
+    static const char *programs[] = {
+        ".decl edge(x:int64,y:int64)\n.decl base(g:int64,v:float)\n"
+        ".decl out(g:int64,v:float)\n"
+        "edge(1,2). base(1,-5.0). base(2,-2.0).\n"
+        "out(g,min(v)) :- base(g,v).\n"
+        "out(x,min(l)) :- out(y,l),edge(y,x).\n",
+        ".decl edge(x:int64,y:int64)\n.decl base(g:int64,v:float)\n"
+        ".decl out(v:float,g:int64)\n"
+        "edge(1,2). base(1,-5.0). base(2,-2.0).\n"
+        "out(max(v),g) :- base(g,v).\n"
+        "out(max(l),x) :- out(l,y),edge(y,x).\n"
+    };
+    double lower = -5.0, upper = -2.0;
+    int64_t lo, hi;
+    memcpy(&lo, &lower, sizeof(lo));
+    memcpy(&hi, &upper, sizeof(hi));
+    const int64_t expected[][2][2] = {{{1, lo}, {2, lo}},
+                                      {{lo, 1}, {hi, 2}}};
+    for (size_t i = 0; i < 2; ++i) {
+        row_set_t rows;
+        for (unsigned step = 0; step < 2; ++step) {
+            if (run_program(programs[i], "out", workers, &rows, step != 0) ||
+                !expect_rows(&rows, expected[i], 2))
+                return 0;
+        }
+    }
+    return 1;
 }
 
 int
@@ -175,6 +209,10 @@ main(void)
     for (uint32_t i = 0; i < sizeof(worker_counts) / sizeof(worker_counts[0]);
         i++) {
         uint32_t workers = worker_counts[i];
+        if (!test_float_extrema(workers)) {
+            printf("FAIL float-extrema workers=%u\n", workers);
+            failures++;
+        }
         if (!test_cc_min(workers)) {
             printf("FAIL cc-min workers=%u\n", workers);
             failures++;
