@@ -32,14 +32,14 @@ COLLECT_TIMEOUT = 10
 SHARD_JOB = "build-linux-clang-shards"
 COLLECT_JOB = "build-linux-clang"
 
-# Issue #2466: the runtime TSan legs (gcc and clang) build once in the
-# TSAN_LANES build jobs and then run the whole suite as
+# Issue #2466: the runtime TSan legs (gcc and clang) build in the TSAN_LANES
+# build jobs and then run the whole suite as
 # `meson test --no-rebuild --slice K/N` jobs each, in parallel over the shared
 # build tree, so the slow instrumented suite is spread across runners instead
-# of running serially for 213-297 min per compiler and the instrumented build
-# happens once per compiler instead of per shard.  The tree is consumed by
-# absolute path, so it runs only from the workspace path it was built in,
-# and every job in the lane takes the pinned Meson, never the runner image's.
+# of running serially for 213-297 min per compiler.  The tree is consumed by
+# absolute path, so it runs only from the workspace path it was built in; a
+# shard whose workspace differs rebuilds it with the build job's steps.
+# Every job in the lane takes the pinned Meson, never the runner image's.
 # Raise the budgets below and the workflow's count sites together (the
 # re-sharding trigger is ~75% of the job budget).
 #
@@ -59,6 +59,17 @@ TSAN_BUILD_JOB_TIMEOUT = 45
 TSAN_BUILD_STEP_TIMEOUT = 30
 TSAN_COLLECT_TIMEOUT = 10
 TSAN_ARTIFACT_CEILING_BYTES = 1900000000
+# The shards' check of the shared tree's workspace, after its extract command.
+TSAN_TREE_CHECK = """\
+          built_in=$(cat builddir-tsan/wirelog-workspace)
+          if [ "$built_in" = "$GITHUB_WORKSPACE" ]; then
+            echo "rebuild=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::the shared TSan tree was built in $built_in, not $GITHUB_WORKSPACE; rebuilding it here"
+            rm -rf builddir-tsan
+            echo "rebuild=true" >> "$GITHUB_OUTPUT"
+          fi
+"""
 # (build job, shards job, collecting job, stable context, shard artifact)
 TSAN_LANES = (
     ("tsan-gcc-build", "tsan-gcc-shards", "tsan-gcc",
@@ -86,6 +97,15 @@ def step_block(job: str, name: str) -> str:
     rest = job[starts[0]:]
     end = re.search(r"^      - ", rest[1:], re.MULTILINE)
     return rest if not end else rest[:end.start() + 1]
+
+
+def step_lines(step: str) -> str:
+    """A step's own lines, without the blank and comment lines after it,
+    which belong to the next step."""
+    lines = step.split("\n")
+    while lines and (not lines[-1].strip() or lines[-1].startswith("      #")):
+        lines.pop()
+    return "\n".join(lines) + "\n"
 
 
 def validate_linux_clang_shards(text: str) -> None:
@@ -163,9 +183,10 @@ def validate_tsan_shard_lane(text: str, build_job: str, shards_job: str,
                              collect_job: str, context: str, artifact: str) -> None:
     """One (build job, shards job, collecting job) triple of the sharded
     runtime TSan legs.  The build job owns the one instrumented build and
-    ships the tree; the shards only plan, slice-test with --no-rebuild,
-    verify and upload evidence; the collector gates the stable context on
-    both and proves the slices covered the whole suite."""
+    ships the tree; the shards plan, slice-test with --no-rebuild, verify
+    and upload evidence, and rebuild the tree first only when their
+    workspace differs from the build job's; the collector gates the stable
+    context on both and proves the slices covered the whole suite."""
     n, multiplier, step_minutes, job_minutes = TSAN_BUDGETS[shards_job]
     build = job_block(text, build_job)
     shards = job_block(text, shards_job)
@@ -200,6 +221,9 @@ def validate_tsan_shard_lane(text: str, build_job: str, shards_job: str,
         "build step needs its own shorter budget"
     assert TSAN_BUILD_STEP_TIMEOUT < TSAN_BUILD_JOB_TIMEOUT
     package = step_block(build, "Package the shared build tree")
+    assert 'echo "$GITHUB_WORKSPACE" > builddir-tsan/wirelog-workspace\n' in package \
+        and package.index("wirelog-workspace") < package.index("tar "), \
+        "the shared tree must record the workspace it was built in"
     assert "tar" in package and "--exclude='*.o'" in package, \
         ("shared tree must ship without object payloads; the shards run "
          "--no-rebuild")
@@ -227,9 +251,17 @@ def validate_tsan_shard_lane(text: str, build_job: str, shards_job: str,
     assert re.findall(r"^        shard: \[([^]]*)\]$", shards, re.MULTILINE) \
         == [", ".join(str(k) for k in range(1, n + 1))], \
         f"shard matrix must be exactly 1..{n}"
-    assert "meson setup builddir" not in shards \
-        and "meson compile" not in shards, \
-        "shard jobs must not configure or build; the build job owns the tree"
+    # A shard whose workspace differs from the build job's rebuilds the tree
+    # itself, with the build job's own configure and compile steps, and only
+    # then: Meson's bookkeeping, rpaths and source paths are absolute.
+    rebuild_if = "        if: ${{ steps.tree.outputs.rebuild == 'true' }}\n"
+    for step in ("Configure with TSan", "Build with TSan"):
+        own, shipped = (step_lines(step_block(job, step)) for job in (shards, build))
+        assert own.count(rebuild_if) == 1 and own.replace(rebuild_if, "", 1) == shipped, \
+            (f"a shard may run {step!r} only when its workspace differs, "
+             "and then exactly as the build job does")
+    assert shards.count("meson setup ") == 1 and shards.count("meson compile ") == 1, \
+        "a shard configures and builds only in its rebuild steps"
     download = step_block(shards, "Download the shared TSan build")
     assert "download-artifact" in download and build_job in download, \
         "shards must download the lane's shared build"
@@ -238,6 +270,13 @@ def validate_tsan_shard_lane(text: str, build_job: str, shards_job: str,
         ("shards must extract the tarball where download-artifact v5+ "
          "puts it: a name-specified artifact's files land directly in the "
          "download path, under the artifact's own name")
+    assert re.search(r"^        id: tree$", extract, re.MULTILINE) and "if:" not in extract
+    assert step_lines(extract).endswith(TSAN_TREE_CHECK), \
+        "a shard must rebuild the tree when its workspace is not the build job's"
+    order = [shards.index(step_block(shards, step)) for step in (
+        "Extract the shared build tree", "Configure with TSan", "Build with TSan",
+        "Plan TSan shard")]
+    assert order == sorted(order), "the rebuild must follow the extract and precede the plan"
     fetch = step_block(shards, "Fetch the wrap subprojects")
     assert "meson subprojects download" in fetch, \
         ("shards must fetch the wrap subprojects themselves: the shared "
@@ -695,13 +734,35 @@ class TsanShardTests(unittest.TestCase):
     def test_actual_workflow(self):
         validate_tsan_shards(self.text)
 
-    def test_shards_do_not_build(self):
-        for build_job, shards_job, *_rest in TSAN_LANES:
-            shards = job_block(self.text, shards_job)
-            self.assertNotIn("meson setup builddir", shards, shards_job)
-            self.assertNotIn("meson compile", shards, shards_job)
-            build = job_block(self.text, build_job)
-            self.assertIn("meson compile -C builddir-tsan", build, build_job)
+    def test_shards_build_only_when_the_workspace_differs(self):
+        rebuild_if = "        if: ${{ steps.tree.outputs.rebuild == 'true' }}\n"
+        cases = {
+            "configure always": ("      - name: Configure with TSan\n" + rebuild_if,
+                                 "      - name: Configure with TSan\n"),
+            "build always": ("      - name: Build with TSan\n" + rebuild_if,
+                             "      - name: Build with TSan\n"),
+            "other options": ("            -Doptimization=1 \\\n",
+                              "            -Doptimization=2 \\\n"),
+            "never rebuild": ('          if [ "$built_in" = "$GITHUB_WORKSPACE" ]; then\n',
+                              '          if true; then\n'),
+            "trust the tree": ("          built_in=$(cat builddir-tsan/wirelog-workspace)\n",
+                               '          built_in="$GITHUB_WORKSPACE"\n'),
+            "keep the stale tree": ("            rm -rf builddir-tsan\n", ""),
+            "second build": ("      - name: Plan TSan shard\n",
+                             "      - name: Rebuild\n        run: meson compile -C builddir-tsan\n\n"
+                             "      - name: Plan TSan shard\n"),
+        }
+        for _build, shards_job, *_rest in TSAN_LANES:
+            for change, (old, new) in cases.items():
+                with self.subTest(job=shards_job, change=change):
+                    with self.assertRaises(AssertionError):
+                        validate(self.mutate_block(shards_job, old, new))
+        for build_job, *_rest in TSAN_LANES:
+            with self.subTest(job=build_job, change="workspace not recorded"):
+                self.rejects(self.mutate_block(
+                    build_job,
+                    '          echo "$GITHUB_WORKSPACE" > builddir-tsan/wirelog-workspace\n', ""),
+                    "workspace it was built in")
 
     def test_shards_must_download_the_shared_build(self):
         self.rejects(self.mutate_block(

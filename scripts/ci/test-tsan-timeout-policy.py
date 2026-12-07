@@ -72,6 +72,16 @@ RUNTIME_LEGS = {
     "tier1-sanitizers.yml": 1,
 }
 
+# Runtime TSan configurations per gating workflow.  Each ci-pr lane
+# configures in its build job and again in its shards' rebuild steps, which
+# run only on a runner whose workspace differs from the build job's and which
+# test-ci-pr-build-timeouts.py pins identical to the build job's.
+RUNTIME_SETUPS = {
+    "ci-pr.yml": 4,
+    "ci-main.yml": 1,
+    "tier1-sanitizers.yml": 1,
+}
+
 RUNTIME_RE = re.compile(r"meson test -C builddir-tsan(?![\w-])[^\n]*")
 NATIVE_RE = re.compile(r"meson test -C builddir-tsan-native[^\n]*")
 
@@ -117,9 +127,9 @@ def validate(sources: dict, doc: str) -> None:
             assert not any("NDEBUG" in token or token in (
                 "-Ddebug=false", "-Db_ndebug=true") for token in tokens), (
                     f"{name}: runtime TSan profile must retain debug/assertions")
-    assert setup_counts == RUNTIME_LEGS, (
-        f"expected exactly one runtime TSan setup per gating workflow "
-        f"{RUNTIME_LEGS!r}, found {setup_counts!r}")
+    assert setup_counts == RUNTIME_SETUPS, (
+        f"expected the runtime TSan setups {RUNTIME_SETUPS!r} per gating "
+        f"workflow, found {setup_counts!r}")
 
     counts = {}
     for name, text in sorted(sources.items()):
