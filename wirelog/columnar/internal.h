@@ -2016,6 +2016,12 @@ col_agg_better(wirelog_agg_fn_t fn, wl_plan_agg_operand_t domain,
 {
     bool want_max = (fn == WIRELOG_AGG_MAX);
 
+    if (domain == WL_PLAN_AGG_OPERAND_FLOAT) {
+        int cmp = wl_columnar_float_compare_bits(cand, cur);
+        return cmp != WL_COLUMNAR_CMP_INCOMPATIBLE &&
+               (want_max ? cmp > 0 : cmp < 0);
+    }
+
     if (domain == WL_PLAN_AGG_OPERAND_STRING) {
         const char *a = wl_intern_reverse(intern, cand);
         const char *b = wl_intern_reverse(intern, cur);
