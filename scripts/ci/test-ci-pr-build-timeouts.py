@@ -33,13 +33,14 @@ SHARD_JOB = "build-linux-clang-shards"
 COLLECT_JOB = "build-linux-clang"
 
 # Issue #2466: the runtime TSan legs (gcc and clang) build in the TSAN_LANES
-# build jobs and then run the whole suite as
-# `meson test --no-rebuild --slice K/N` jobs each, in parallel over the shared
-# build tree, so the slow instrumented suite is spread across runners instead
-# of running serially for 213-297 min per compiler.  The tree is consumed by
-# absolute path, so it runs only from the workspace path it was built in; a
-# shard whose workspace differs rebuilds it with the build job's steps.
-# Every job in the lane takes the pinned Meson, never the runner image's.
+# build jobs and then run the suite, less tsan-pr-exempt (#2473), as
+# `meson test --no-rebuild --no-suite tsan-pr-exempt --slice K/N` jobs each,
+# in parallel over the shared build tree, so the slow instrumented suite is
+# spread across runners instead of running serially for 213-297 min per
+# compiler.  The tree is consumed by absolute path, so it runs only from the
+# workspace path it was built in; a shard whose workspace differs rebuilds it
+# with the build job's steps.  Every job in the lane takes the pinned Meson,
+# never the runner image's.
 # Raise the budgets below and the workflow's count sites together (the
 # re-sharding trigger is ~75% of the job budget).
 #
@@ -73,6 +74,10 @@ TSAN_TREE_CHECK = """\
             echo "rebuild=true" >> "$GITHUB_OUTPUT"
           fi
 """
+# #2473: the PR TSan lanes leave out exactly this suite, and build-primary
+# proves in the plain build that its tests create no thread.
+TSAN_EXCLUSION = "--no-suite tsan-pr-exempt"
+TSAN_PROBE = 'python3 ${{ github.workspace }}/scripts/ci/check-tsan-exemptions.py wrap'
 # (build job, shards job, collecting job, stable context, shard artifact)
 TSAN_LANES = (
     ("tsan-gcc-build", "tsan-gcc-shards", "tsan-gcc",
@@ -189,7 +194,7 @@ def validate_tsan_shard_lane(text: str, build_job: str, shards_job: str,
     ships the tree; the shards plan, slice-test with --no-rebuild, verify
     and upload evidence, and rebuild the tree first only when their
     workspace differs from the build job's; the collector gates the stable
-    context on both and proves the slices covered the whole suite."""
+    context on both and proves the slices covered every scheduled test."""
     n, multiplier, step_minutes, job_minutes = TSAN_BUDGETS[shards_job]
     build = job_block(text, build_job)
     shards = job_block(text, shards_job)
@@ -301,21 +306,25 @@ def validate_tsan_shard_lane(text: str, build_job: str, shards_job: str,
     test = step_block(shards, "Test with TSan (shard)")
     assert re.findall(r"^        run: (.*)$", test, re.MULTILINE) == [
         f"meson test -C builddir-tsan --timeout-multiplier {multiplier} "
-        "--no-rebuild --slice ${{ matrix.shard }}/" + str(n) +
+        "--no-rebuild " + TSAN_EXCLUSION + " --slice ${{ matrix.shard }}/" + str(n) +
         " --print-errorlogs --num-processes 4"], \
-        "shard test step must run the whole default suite sliced over the shared tree, with the multiplier and process limit"
+        "shard test step must run the default suite less the exempt suite, sliced over the shared tree, with the multiplier and process limit"
     assert re.findall(r"^        timeout-minutes: (\d+)$", test, re.MULTILINE) \
         == [str(step_minutes)], \
         "shard test step needs its own shorter budget"
     assert step_minutes < job_minutes
+    assert shards.count(TSAN_EXCLUSION) == 2, \
+        "the plan and the test step must both exclude the exempt suite, once each"
     for flag in ("--suite", "--no-suite", "--exclude", "--setup"):
-        assert flag not in shards, f"shard job must not filter tests with {flag}"
+        assert flag not in shards.replace(TSAN_EXCLUSION, ""), \
+            f"shard job must not filter tests with {flag}"
     assert "shell:" not in test and "if:" not in test, \
         "TSan execution cannot be conditional or use a shell override"
     compiler = collect_job.removeprefix("tsan-")
     provenance = f'--compiler {compiler} --run-id "${{{{ github.run_id }}}}"'
     attempt = '--run-attempt "${{ github.run_attempt }}"'
     plan = step_block(shards, "Plan TSan shard")
+    assert TSAN_EXCLUSION in plan, "plan must record the exempt suite it leaves out"
     assert re.findall(r"--count (\S+)", plan) == [str(n)] \
         and "--shard ${{ matrix.shard }}" in plan, \
         "plan step must record this shard of the same count"
@@ -403,11 +412,115 @@ def validate_build_release(text: str) -> None:
             waiting.extend(needs.get(job, []))
 
 
+def validate_tsan_exemption_probe(primary: str) -> None:
+    """build-primary runs the suite the TSan lanes skip, once, under the
+    thread probe, plus the threaded control, proves both and uploads the
+    proof.  It reads no TSan evidence: tsan-exempt-verify does the match."""
+    test = step_block(primary, "Test")
+    assert re.findall(r"^        run: (.*)$", test, re.MULTILINE) == [
+        f"meson test -C builddir --print-errorlogs {TSAN_EXCLUSION}"], \
+        "build-primary's main test step must leave the probed suite to the probe step"
+    probe = step_block(primary, "Test the TSan-exempt suite under the thread probe")
+    control = step_block(primary, "Test the threaded control under the thread probe")
+    for name, block, selector in (("exempt suite", probe, "--suite tsan-pr-exempt"),
+                                  ("control", control, "tdd_channel")):
+        assert selector in block and f'--wrapper "{TSAN_PROBE}"' in block, \
+            f"the {name} must run through the absolute probe wrapper"
+        assert "WL_TSAN_EXEMPT_PROBE_DIR: ${{ runner.temp }}/tsan-exempt-probe" in block, \
+            f"the {name} must record into the absolute probe directory"
+        assert "if:" not in block and "continue-on-error" not in block
+    assert "--logbase tsan-exempt\n" in probe and "--logbase tsan-exempt-control\n" in control, \
+        "probe runs must not overwrite the main testlog"
+    prove = step_block(primary, "Prove TSan exemptions")
+    for required in ("check-tsan-exemptions.py prove", "--suite tsan-pr-exempt",
+                     '--probe "$RUNNER_TEMP/tsan-exempt-probe"',
+                     "--control wirelog:tdd_channel",
+                     '--out "$RUNNER_TEMP/tsan-exempt-proof/proof.json"',
+                     '--sha "${{ github.sha }}"', '--run-id "${{ github.run_id }}"',
+                     '--run-attempt "${{ github.run_attempt }}"'):
+        assert required in prove, f"prove step lost {required!r}"
+    upload = step_block(primary, "Upload TSan exemption proof")
+    for required in ("uses: actions/upload-artifact@", "name: tsan-exempt-proof",
+                     "path: ${{ runner.temp }}/tsan-exempt-proof",
+                     "if-no-files-found: error", "overwrite: true"):
+        assert required in upload, f"proof upload lost {required!r}"
+    for block in (prove, upload):
+        assert "if:" not in block and "continue-on-error" not in block \
+            and "||" not in block and "set +e" not in block, \
+            "the exemption proof cannot be skipped or advisory"
+    assert "download-artifact" not in primary, \
+        "build-primary must read no TSan evidence (#2475)"
+    assert re.search(r"apt-get install -y [^\n]*\bstrace\b", primary), \
+        "build-primary must install strace for the probe"
+    order = [primary.index(step) for step in (test, probe, control, prove, upload)]
+    assert order == sorted(order), "the proof must follow both probe runs"
+
+
+EXEMPTION_GATE = (
+    '          if [ "$PRIMARY_RESULT" != success ] || [ "$GCC_RESULT" != success ] \\\n'
+    '              || [ "$CLANG_RESULT" != success ]; then\n'
+    """            echo "::error::build-primary '$PRIMARY_RESULT', TSan gcc '$GCC_RESULT', TSan clang '$CLANG_RESULT'; all three must succeed"\n"""
+    '            exit 1\n'
+    '          fi\n')
+
+
+def validate_tsan_exempt_verify(text: str) -> None:
+    """tsan-exempt-verify joins build-primary's proof with both lanes."""
+    job = job_block(text, "tsan-exempt-verify")
+    assert re.findall(r"^    needs: (.*)$", job, re.MULTILINE) == [
+        "[build-primary, tsan-gcc, tsan-clang, build-scope]"], \
+        "the exemption match needs the proof and both TSan lanes"
+    assert re.findall(r"^    if: (.*)$", job, re.MULTILINE) == [
+        "${{ always() && needs.build-scope.outputs.build-required == 'true' }}"], \
+        "the exemption match must run, and fail, when a need failed"
+    assert "continue-on-error" not in job, "the exemption match cannot be advisory"
+    gate = step_block(job, "Require the proof and both TSan lanes to succeed")
+    for need, var in (("build-primary", "PRIMARY"), ("tsan-gcc", "GCC"),
+                      ("tsan-clang", "CLANG")):
+        assert f"{var}_RESULT: ${{{{ needs.{need}.result }}}}\n" in gate, \
+            f"the gate must check {need}"
+    assert "if:" not in gate, "the gate cannot be skipped"
+    assert gate.split("        run: |\n", 1)[-1].rstrip("\n") + "\n" == EXEMPTION_GATE, \
+        "the gate must fail unless all three needs succeeded"
+    downloads = {"Download TSan exemption proof": ("tsan-exempt-proof", "tsan-exempt-proof")}
+    for compiler in ("gcc", "clang"):
+        downloads[f"Download TSan {compiler} exclusion evidence"] = (
+            f"tsan-{compiler}-shard-1", f"tsan-exempt-evidence/{compiler}")
+    fetches = re.findall(r"^\s*(?:- )?uses:\s*['\"]?actions/download-artifact@", job,
+                         re.MULTILINE)
+    assert len(fetches) == len(downloads) \
+        and not re.search(r"gh (run|api)|download-artifact|/artifacts", job.replace(
+            "uses: actions/download-artifact@", "")), \
+        "the exemption match downloads only the proof and the shard-1 evidence"
+    for step, (name, path) in downloads.items():
+        block = step_block(job, step)
+        assert f"name: {name}\n" in block and f"path: {path}\n" in block, \
+            f"{step} must fetch {name} by name"
+        for word in ("if:", "pattern:", "run-id:", "github-token:", "continue-on-error"):
+            assert word not in block, f"{step} must fetch from this run, unconditionally"
+    match = step_block(job, "Match TSan exemptions")
+    for required in ("check-tsan-exemptions.py match", "--proof tsan-exempt-proof/proof.json",
+                     "--evidence tsan-exempt-evidence/gcc",
+                     "--evidence tsan-exempt-evidence/clang",
+                     '--sha "${{ github.sha }}"', '--run-id "${{ github.run_id }}"',
+                     '--run-attempt "${{ github.run_attempt }}"'):
+        assert required in match, f"match step lost {required!r}"
+    assert "if:" not in match and "continue-on-error" not in match \
+        and "||" not in match and "set +e" not in match and ";" not in match, \
+        "the exemption match cannot be skipped or advisory"
+    order = [job.index(step_block(job, s)) for s in
+             ("Require the proof and both TSan lanes to succeed", *downloads,
+              "Match TSan exemptions")]
+    assert order == sorted(order), "the match must follow the gate and every download"
+
+
 def validate_tsan_shards(text: str) -> None:
     for build_job, shards_job, collect_job, context, artifact in TSAN_LANES:
         validate_tsan_shard_lane(text, build_job, shards_job, collect_job,
                                  context, artifact)
     validate_build_release(text)
+    validate_tsan_exemption_probe(job_block(text, "build-primary"))
+    validate_tsan_exempt_verify(text)
 
 
 def validate(text: str) -> None:
@@ -866,9 +979,9 @@ class TsanShardTests(unittest.TestCase):
         self.rejects(self.mutate_block(
             TSAN_LANES[0][1],
             "meson test -C builddir-tsan --timeout-multiplier 8 "
-            "--no-rebuild --slice ${{ matrix.shard }}/6 --print-errorlogs",
+            "--no-rebuild --no-suite tsan-pr-exempt --slice ${{ matrix.shard }}/6 --print-errorlogs",
             "meson test -C builddir-tsan "
-            "--no-rebuild --slice ${{ matrix.shard }}/6 --print-errorlogs"),
+            "--no-rebuild --no-suite tsan-pr-exempt --slice ${{ matrix.shard }}/6 --print-errorlogs"),
             "multiplier")
 
     def test_shards_bound_concurrent_tests(self):
@@ -882,17 +995,18 @@ class TsanShardTests(unittest.TestCase):
         self.rejects(self.mutate_block(
             TSAN_LANES[0][1],
             "meson test -C builddir-tsan --timeout-multiplier 8 "
-            "--no-rebuild --slice ${{ matrix.shard }}/6 --print-errorlogs",
-            "meson test -C builddir-tsan --timeout-multiplier 8 --print-errorlogs"),
+            "--no-rebuild --no-suite tsan-pr-exempt --slice ${{ matrix.shard }}/6 --print-errorlogs",
+            "meson test -C builddir-tsan --timeout-multiplier 8 "
+            "--no-suite tsan-pr-exempt --print-errorlogs"),
             "sliced")
 
     def test_test_step_must_not_rebuild(self):
         self.rejects(self.mutate_block(
             TSAN_LANES[0][1],
             "meson test -C builddir-tsan --timeout-multiplier 8 "
-            "--no-rebuild --slice ${{ matrix.shard }}/6 --print-errorlogs",
+            "--no-rebuild --no-suite tsan-pr-exempt --slice ${{ matrix.shard }}/6 --print-errorlogs",
             "meson test -C builddir-tsan --timeout-multiplier 8 "
-            "--slice ${{ matrix.shard }}/6 --print-errorlogs"),
+            "--no-suite tsan-pr-exempt --slice ${{ matrix.shard }}/6 --print-errorlogs"),
             "shared tree")
 
     def test_test_step_rejects_a_suite_filter(self):
@@ -928,6 +1042,98 @@ class TsanShardTests(unittest.TestCase):
             "    needs: [build-primary, build-scope]\n",
             "    needs:\n      - build-primary\n      - tsan-gcc\n", 1), 1)
         self.rejects(mutated, "cannot read")
+
+    def test_lanes_exclude_exactly_the_exempt_suite(self):
+        for _build, job, *_rest in TSAN_LANES:
+            with self.subTest(job=job, change="test step keeps every test"):
+                self.rejects(self.mutate_block(job, "--no-suite tsan-pr-exempt --slice",
+                                               "--slice"), "exempt suite")
+            with self.subTest(job=job, change="plan records no exclusion"):
+                self.rejects(self.mutate_block(job, '--no-suite tsan-pr-exempt\n          --out',
+                                               '\n          --out'), "exempt suite")
+            with self.subTest(job=job, change="another suite"):
+                self.rejects(self.mutate_block(job, "--no-suite tsan-pr-exempt --slice",
+                                               "--no-suite unit --slice"), "exempt suite")
+
+    def test_exemption_probe_is_pinned(self):
+        primary = "build-primary"
+        cases = {
+            "main test step": ("--print-errorlogs --no-suite tsan-pr-exempt\n",
+                               "--print-errorlogs\n"),
+            "absolute probe wrapper": ('--wrapper "python3 ${{ github.workspace }}/scripts',
+                                       '--wrapper "python3 scripts'),
+            "absolute probe directory": ("WL_TSAN_EXEMPT_PROBE_DIR: ${{ runner.temp }}/",
+                                         "WL_TSAN_EXEMPT_PROBE_DIR: "),
+            "main testlog": ("--logbase tsan-exempt\n", "\n"),
+            "advisory": ("      - name: Prove TSan exemptions\n",
+                         "      - name: Prove TSan exemptions\n        continue-on-error: true\n"),
+            "lost": ("--control wirelog:tdd_channel", "--control wirelog:other"),
+            "prove masked": ('--run-attempt "${{ github.run_attempt }}"\n',
+                             '--run-attempt "${{ github.run_attempt }}" || true\n'),
+            "upload conditional": ("          name: tsan-exempt-proof\n",
+                                   "          name: tsan-exempt-proof\n        if: success()\n"),
+            "proof renamed": ("          name: tsan-exempt-proof\n",
+                              "          name: tsan-proof\n"),
+            "evidence read": ("      - name: Prove TSan exemptions\n",
+                              "      - name: Fetch\n        uses: actions/download-artifact@v7\n"
+                              "        with:\n          name: tsan-gcc-shard-1\n\n"
+                              "      - name: Prove TSan exemptions\n"),
+            "strace": (" b3sum strace\n", " b3sum\n"),
+        }
+        for message, (old, new) in cases.items():
+            with self.subTest(message=message):
+                mutated = self.mutate_block(primary, old, new)
+                with self.assertRaises(AssertionError):
+                    validate(mutated)
+
+    def test_exemption_match_is_pinned(self):
+        job = "tsan-exempt-verify"
+        cases = {
+            "needs the proof": ("needs: [build-primary, tsan-gcc, tsan-clang, build-scope]",
+                                "needs: [tsan-gcc, tsan-clang, build-scope]"),
+            "needs a lane": ("needs: [build-primary, tsan-gcc, tsan-clang, build-scope]",
+                             "needs: [build-primary, tsan-gcc, build-scope]"),
+            "always": ("${{ always() && needs.build-scope", "${{ needs.build-scope"),
+            "gate": ('|| [ "$CLANG_RESULT" != success ]', ""),
+            "proof by name": ("          name: tsan-exempt-proof\n",
+                              "          pattern: tsan-exempt-proof*\n"),
+            "other run": ("          name: tsan-clang-shard-1\n",
+                          "          name: tsan-clang-shard-1\n          run-id: 1\n"),
+            "clang lane": ("--evidence tsan-exempt-evidence/clang\n", "\n"),
+            "attempt": ('--run-attempt "${{ github.run_attempt }}"', '--run-attempt "1"'),
+            "masked": ('--run-attempt "${{ github.run_attempt }}"',
+                       '--run-attempt "${{ github.run_attempt }}" || true'),
+            "advisory": ("      - name: Match TSan exemptions\n",
+                         "      - name: Match TSan exemptions\n        continue-on-error: true\n"),
+            "gate and": ('] \\\n              || [ "$CLANG_RESULT"', '] \\\n              && [ "$CLANG_RESULT"'),
+            "gate first or": ('[ "$PRIMARY_RESULT" != success ] ||', '[ "$PRIMARY_RESULT" != success ] &&'),
+            "gate skipped": ("      - name: Require the proof and both TSan lanes to succeed\n",
+                             "      - name: Require the proof and both TSan lanes to succeed\n        if: false\n"),
+            "gate passes": ("            exit 1\n", "            exit 0\n            exit 1\n"),
+            "shared tree": ("      - name: Match TSan exemptions\n",
+                            "      - name: Download the shared TSan build\n"
+                            "        uses: actions/download-artifact@v7\n"
+                            "        with:\n"
+                            "          name: tsan-gcc-build\n"
+                            "          path: tsan-gcc-build\n\n"
+                            "      - name: Match TSan exemptions\n"),
+            "quoted fetch": ("      - name: Match TSan exemptions\n",
+                             "      - uses: 'actions/download-artifact@v7'\n"
+                             "        with:\n"
+                             "          name: tsan-gcc-build\n\n"
+                             "      - name: Match TSan exemptions\n"),
+            "gh fetch": ("      - name: Match TSan exemptions\n",
+                         "      - name: Fetch the shared TSan build\n"
+                         "        run: gh run download ${{ github.run_id }} -n tsan-gcc-build\n\n"
+                         "      - name: Match TSan exemptions\n"),
+            "job advisory": ("    timeout-minutes: 10\n    steps:\n      - name: Require the proof",
+                             "    timeout-minutes: 10\n    continue-on-error: true\n    steps:\n      - name: Require the proof"),
+        }
+        for message, (old, new) in cases.items():
+            with self.subTest(message=message):
+                mutated = self.mutate_block(job, old, new)
+                with self.assertRaises(AssertionError):
+                    validate(mutated)
 
     def test_lane_name_states_shard_count(self):
         self.rejects(self.mutate_block(

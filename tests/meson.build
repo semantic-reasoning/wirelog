@@ -8909,6 +8909,9 @@ test('evaluation_recursive_string_failures', evaluation_recursive_string_exe,
 
 # Every reached metadata/bottom cut is assigned to exactly one modulo16 shard.
 # Existing normal watchdogs remain; focused representatives are separate tests.
+# The exhaustive cut matrices below create no thread, so the PR TSan lanes
+# skip them through suite tsan-pr-exempt (#2473): build-primary proves they
+# stay thread-free, and the focused representatives keep running under TSan.
 foreach heads : [1, 2]
   foreach observed : [0, 1]
     foreach shard : range(16)
@@ -8917,13 +8920,13 @@ foreach heads : [1, 2]
         test('evaluation_recursive_string_@0@_@1@_@2@_@3@'.format(family, heads, observed, shard),
           evaluation_recursive_string_exe,
           args: ['lifecycle', family_id, heads.to_string(), observed.to_string(), shard.to_string(), '16'],
-          suite: ['unit', 'tsan', 'evaluation_recursive_string_cuts'], timeout: 120)
+          suite: ['unit', 'tsan', 'evaluation_recursive_string_cuts', 'tsan-pr-exempt'], timeout: 120)
       endforeach
     endforeach
     test('evaluation_recursive_string_bottom_alloc_@0@_@1@'.format(heads, observed),
       evaluation_recursive_string_exe,
       args: ['lifecycle', '2', heads.to_string(), observed.to_string(), '0', '1'],
-      suite: ['unit', 'tsan', 'evaluation_recursive_string_cuts'], timeout: 120)
+      suite: ['unit', 'tsan', 'evaluation_recursive_string_cuts', 'tsan-pr-exempt'], timeout: 120)
     test('evaluation_recursive_string_focused_@0@_@1@'.format(heads, observed),
       evaluation_recursive_string_exe,
       args: ['lifecycle', '4', heads.to_string(), observed.to_string(), '0', '1'],
@@ -8940,7 +8943,8 @@ foreach heads : [1, 2]
         test('evaluation_recursive_string_@0@_@1@_@2@_@3@'.format(family, heads, observed, shard),
           evaluation_recursive_string_exe,
           args: ['public', family_id, heads.to_string(), observed.to_string(), shard.to_string(), '16'],
-          suite: ['unit', 'tsan', 'evaluation_recursive_string_@0@'.format(family)], timeout: 120)
+          suite: ['unit', 'tsan', 'evaluation_recursive_string_@0@'.format(family)]
+            + (family == 'public_cuts' ? ['tsan-pr-exempt'] : []), timeout: 120)
       endforeach
     endforeach
   endforeach
@@ -9187,7 +9191,7 @@ foreach heads : [1, 2]
       test('evaluation_recursive_string_mainowner_@0@_@1@_@2@'.format(heads, observed, shard),
         evaluation_recursive_string_exe,
         args: ['mainowner', heads.to_string(), observed.to_string(), shard.to_string(), '8'],
-        suite: ['unit', 'tsan', 'evaluation_recursive_string_mainowner'], timeout: 120)
+        suite: ['unit', 'tsan', 'evaluation_recursive_string_mainowner', 'tsan-pr-exempt'], timeout: 120)
     endforeach
   endforeach
 endforeach
@@ -9300,7 +9304,7 @@ foreach heads : [1, 2]
         test('evaluation_recursive_string_publication_@0@_@1@_@2@_@3@'.format(phase, heads, observed, shard),
           evaluation_recursive_string_exe,
           args: ['publication-' + phase, heads.to_string(), observed.to_string(), shard.to_string(), '8'],
-          suite: ['unit', 'tsan', 'evaluation_recursive_string_publication_end'], timeout: 120)
+          suite: ['unit', 'tsan', 'evaluation_recursive_string_publication_end', 'tsan-pr-exempt'], timeout: 120)
       endforeach
     endforeach
   endforeach
