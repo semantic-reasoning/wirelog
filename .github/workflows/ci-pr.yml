@@ -8,11 +8,15 @@ name: CI PR
 #      ├─ tsan-native (ubuntu-26.04 gcc, advisory compile smoke)
 #      │  └─ sanitizer-matrix (multi-OS ASan/UBSan)
 #      ├─ tsan-{gcc,clang} (ubuntu-26.04; per compiler one build, then six GCC or three Clang shards and one collector)
-#      └─ build-primary (ubuntu-26.04 gcc, SBOM/size/path-a gates)
+#      └─ build-primary (ubuntu-26.04 gcc, SBOM/size/path-a gates, TSan exemption proof)
 #         ├─ build-arm (ubuntu-26.04-arm gcc, ABI #681) ──┐
 #         └─ build-mbedtls (ubuntu-26.04 gcc, crypto) ──┼─ build-matrix
 #                                                       └─ build-linux-clang-shards
 #                                                          └─ build-linux-clang
+#
+#   tsan-exempt-verify needs build-primary, tsan-gcc and tsan-clang: it checks
+#   that both TSan lanes skipped exactly the tests build-primary proved
+#   thread-free (#2473).
 #
 # CodeQL runs in its own workflow (GitHub default-setup); not invoked from here.
 
@@ -169,7 +173,7 @@ jobs:
       - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y ninja-build libmbedtls-dev uncrustify abigail-tools b3sum
+          sudo apt-get install -y ninja-build libmbedtls-dev uncrustify abigail-tools b3sum strace
 
       # The lane must not take the runner image's Meson: the distro package
       # lags the toolchain the #2397/TSan lanes need (--slice), and self-hosted
@@ -215,7 +219,57 @@ jobs:
         run: meson compile -C builddir
 
       - name: Test
-        run: meson test -C builddir --print-errorlogs
+        run: meson test -C builddir --print-errorlogs --no-suite tsan-pr-exempt
+
+      # =======================================================================
+      # TSan exemptions (Issue #2473)
+      #
+      # The PR TSan lanes skip suite tsan-pr-exempt.  A data race needs two
+      # threads, so a test that creates none gains no race detection from
+      # TSan.  This job still runs every exempt test, once, through a wrapper
+      # that traces clone/clone3/fork/vfork, and runs the threaded control
+      # tdd_channel through the same wrapper.  The prove step fails unless no
+      # exempt test (or any child of one) created a thread and the control
+      # did; it then uploads the suite's registrations as the proof, and
+      # tsan-exempt-verify checks that both TSan lanes excluded exactly those.
+      # The proof is bounded to this job's configuration: -Dthreads=native,
+      # the runner's CPU count and the job environment.  See docs/THREADING.md.
+      # =======================================================================
+      - name: Test the TSan-exempt suite under the thread probe
+        env:
+          WL_TSAN_EXEMPT_PROBE_DIR: ${{ runner.temp }}/tsan-exempt-probe
+        run: >-
+          meson test -C builddir --print-errorlogs --suite tsan-pr-exempt
+          --logbase tsan-exempt
+          --wrapper "python3 ${{ github.workspace }}/scripts/ci/check-tsan-exemptions.py wrap"
+
+      - name: Test the threaded control under the thread probe
+        env:
+          WL_TSAN_EXEMPT_PROBE_DIR: ${{ runner.temp }}/tsan-exempt-probe
+        run: >-
+          meson test -C builddir --print-errorlogs tdd_channel
+          --logbase tsan-exempt-control
+          --wrapper "python3 ${{ github.workspace }}/scripts/ci/check-tsan-exemptions.py wrap"
+
+      - name: Prove TSan exemptions
+        run: |
+          meson introspect --tests builddir > "$RUNNER_TEMP/plain-tests.json"
+          python3 scripts/ci/check-tsan-exemptions.py prove \
+            --introspect "$RUNNER_TEMP/plain-tests.json" --builddir builddir \
+            --probe "$RUNNER_TEMP/tsan-exempt-probe" --suite tsan-pr-exempt \
+            --control wirelog:tdd_channel \
+            --out "$RUNNER_TEMP/tsan-exempt-proof/proof.json" \
+            --sha "${{ github.sha }}" --run-id "${{ github.run_id }}" \
+            --run-attempt "${{ github.run_attempt }}"
+
+      - name: Upload TSan exemption proof
+        uses: actions/upload-artifact@v7
+        with:
+          name: tsan-exempt-proof
+          path: ${{ runner.temp }}/tsan-exempt-proof
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
 
       - uses: astral-sh/setup-uv@bec219d24cd3e171d82865faccec33120bb574f4 # v10.1.0
         if: needs.build-scope.outputs.k3-providers == 'true'
@@ -839,8 +893,9 @@ jobs:
   # ==========================================================================
   # Issue #2466: the runtime TSan legs used to run the whole (2300-test) suite
   # serially on one runner -- 213-297 min per compiler, the PR's critical path.
-  # Each compiler now builds in its *-build job and runs the suite as
-  # `meson test --no-rebuild --slice K/N` jobs in parallel over the shared
+  # Each compiler now builds in its *-build job and runs the suite, less the
+  # thread-free suite tsan-pr-exempt (#2473), as `meson test --no-rebuild
+  # --no-suite tsan-pr-exempt --slice K/N` jobs in parallel over the shared
   # build tree, so the slow instrumented suite is spread across runners and
   # a shard normally skips the instrumented build.  The tree is consumed by
   # absolute path (meson rpaths and baked-in source paths), so a shard can
@@ -854,9 +909,11 @@ jobs:
   # The shards fetch the wrap subprojects themselves: the shared tree skips
   # the `meson setup` that would otherwise materialize them, and the
   # abi-suite preflight contracts read those sources out of the checkout.
-  # The whole-suite guarantee is preserved and *strengthened*:
-  # check-test-shards.py proves every test ran exactly once across the slices
-  # (see the collecting jobs), which a single `meson test` could not show.
+  # Two proofs replace the whole-suite run: check-test-shards.py proves every
+  # scheduled test ran exactly once across the slices (see the collecting
+  # jobs), which a single `meson test` could not show, and build-primary and
+  # tsan-exempt-verify prove that the tsan-pr-exempt tests the slices leave
+  # out create no thread in the plain build.
   # The two collecting jobs keep the stable `TSan / ubuntu-26.04 / gcc|clang`
   # contexts.  The per-shard test-step budget is below the job budget so, on
   # a shipped tree, plan/verify/upload still run after a test-step timeout;
@@ -1008,7 +1065,8 @@ jobs:
           python3 scripts/ci/check-test-shards.py plan --builddir builddir-tsan
           --shard ${{ matrix.shard }} --count 6 --sha "${{ github.sha }}"
           --compiler gcc --run-id "${{ github.run_id }}"
-          --run-attempt "${{ github.run_attempt }}" --out shard-evidence
+          --run-attempt "${{ github.run_attempt }}" --no-suite tsan-pr-exempt
+          --out shard-evidence
 
       - name: Test with TSan (shard)
         timeout-minutes: 330
@@ -1018,7 +1076,7 @@ jobs:
         # --no-rebuild: the tree is the lane's shared build, shipped without
         # its object payloads, or this shard's own rebuild; meson test must
         # never rebuild it.
-        run: meson test -C builddir-tsan --timeout-multiplier 8 --no-rebuild --slice ${{ matrix.shard }}/6 --print-errorlogs --num-processes 4
+        run: meson test -C builddir-tsan --timeout-multiplier 8 --no-rebuild --no-suite tsan-pr-exempt --slice ${{ matrix.shard }}/6 --print-errorlogs --num-processes 4
         env:
           TSAN_OPTIONS: halt_on_error=1:second_deadlock_stack=1
 
@@ -1183,7 +1241,8 @@ jobs:
           python3 scripts/ci/check-test-shards.py plan --builddir builddir-tsan
           --shard ${{ matrix.shard }} --count 3 --sha "${{ github.sha }}"
           --compiler clang --run-id "${{ github.run_id }}"
-          --run-attempt "${{ github.run_attempt }}" --out shard-evidence
+          --run-attempt "${{ github.run_attempt }}" --no-suite tsan-pr-exempt
+          --out shard-evidence
 
       - name: Test with TSan (shard)
         timeout-minutes: 300
@@ -1193,7 +1252,7 @@ jobs:
         # --no-rebuild: the tree is the lane's shared build, shipped without
         # its object payloads, or this shard's own rebuild; meson test must
         # never rebuild it.
-        run: meson test -C builddir-tsan --timeout-multiplier 4 --no-rebuild --slice ${{ matrix.shard }}/3 --print-errorlogs --num-processes 4
+        run: meson test -C builddir-tsan --timeout-multiplier 4 --no-rebuild --no-suite tsan-pr-exempt --slice ${{ matrix.shard }}/3 --print-errorlogs --num-processes 4
         env:
           TSAN_OPTIONS: halt_on_error=1:second_deadlock_stack=1
 
@@ -1282,6 +1341,64 @@ jobs:
           python3 scripts/ci/check-test-shards.py aggregate --count 3
           --compiler clang --run-id "${{ github.run_id }}" --run-attempt "${{ github.run_attempt }}"
           --sha "${{ github.sha }}" --summary "$GITHUB_STEP_SUMMARY" tsan-clang-evidence
+
+  # ==========================================================================
+  # TSan exemption proof (Issues #2473, #2475)
+  # The TSan lanes skip suite tsan-pr-exempt and build-primary proves in the
+  # plain build that its tests create no thread.  This job joins the two once
+  # all three have finished: each lane must have excluded exactly the
+  # registrations build-primary proved, for this commit and workflow run.
+  # Keeping the match here, rather than in build-primary or the collectors,
+  # lets build-primary start after lint and keeps a build-primary failure
+  # from turning the TSan gcc and clang lane contexts red.
+  # ==========================================================================
+  tsan-exempt-verify:
+    name: TSan / ubuntu-26.04 / exemption proof
+    needs: [build-primary, tsan-gcc, tsan-clang, build-scope]
+    if: ${{ always() && needs.build-scope.outputs.build-required == 'true' }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    steps:
+      - name: Require the proof and both TSan lanes to succeed
+        env:
+          PRIMARY_RESULT: ${{ needs.build-primary.result }}
+          GCC_RESULT: ${{ needs.tsan-gcc.result }}
+          CLANG_RESULT: ${{ needs.tsan-clang.result }}
+        run: |
+          if [ "$PRIMARY_RESULT" != success ] || [ "$GCC_RESULT" != success ] \
+              || [ "$CLANG_RESULT" != success ]; then
+            echo "::error::build-primary '$PRIMARY_RESULT', TSan gcc '$GCC_RESULT', TSan clang '$CLANG_RESULT'; all three must succeed"
+            exit 1
+          fi
+
+      - uses: actions/checkout@v5
+
+      - name: Download TSan exemption proof
+        uses: actions/download-artifact@v7
+        with:
+          name: tsan-exempt-proof
+          path: tsan-exempt-proof
+
+      - name: Download TSan gcc exclusion evidence
+        uses: actions/download-artifact@v7
+        with:
+          name: tsan-gcc-shard-1
+          path: tsan-exempt-evidence/gcc
+
+      - name: Download TSan clang exclusion evidence
+        uses: actions/download-artifact@v7
+        with:
+          name: tsan-clang-shard-1
+          path: tsan-exempt-evidence/clang
+
+      - name: Match TSan exemptions
+        run: >-
+          python3 scripts/ci/check-tsan-exemptions.py match
+          --proof tsan-exempt-proof/proof.json
+          --evidence tsan-exempt-evidence/gcc
+          --evidence tsan-exempt-evidence/clang
+          --sha "${{ github.sha }}" --run-id "${{ github.run_id }}"
+          --run-attempt "${{ github.run_attempt }}"
 
   # ==========================================================================
   # Phase 3b (advisory): TSan compile smoke with -Dthreads=native

@@ -187,6 +187,7 @@ CONCRETE_BUILD_JOBS = (
     "tsan-clang-build",
     "tsan-gcc",
     "tsan-clang",
+    "tsan-exempt-verify",
     "tsan-native",
 )
 

@@ -1313,8 +1313,10 @@ meson setup build-tsan \
 meson test -C build-tsan --timeout-multiplier 4 --suite tsan
 ```
 
-CI's gating legs run the **whole** suite, not `--suite tsan`, and
-always with the `--timeout-multiplier 4` described below.
+CI's gating legs run the **whole** suite, not `--suite tsan`, with the
+timeout multipliers described below. The PR legs leave out one suite,
+`tsan-pr-exempt`, whose tests create no thread (see below); main and
+Tier 1 run everything.
 
 The three full-runtime CI setups explicitly select `-Doptimization=1` while
 retaining debug symbols, assertions and complete thread-sanitizer compile/link
@@ -1362,6 +1364,65 @@ buildable under sanitizer flags. It is not evidence that libtsan has
 observed C11-thread happens-before edges. On all platforms the posix
 backend remains the only reliable TSan option.
 
+### PR TSan exemption for thread-free tests (#2473)
+
+A data race needs two threads. The PR TSan legs therefore run
+`meson test --no-suite tsan-pr-exempt`. The suite holds the exhaustive
+cut matrices of `test_evaluation_recursive_string`:
+
+- `metadata_cuts`, `bottom_cuts`, `bottom_alloc`;
+- `public_cuts`, `mainowner`;
+- `publication_retire` and `publication_finish`.
+
+These 292 registrations replay each cut in sessions that run one worker and
+create no thread. Their focused representatives (`focused`, `public_focused`,
+`endstage_focused`, `owner`) and every other registration of the TSan build
+still run under TSan on each PR.
+
+On every PR that runs the TSan lanes, two jobs prove the exemption. The
+`Build / ubuntu-26.04 / gcc` job starts after lint, alongside the TSan lanes
+(#2475):
+
+- It runs the suite once, under `scripts/ci/check-tsan-exemptions.py wrap`.
+  The wrapper traces `clone`, `clone3`, `fork` and `vfork` in the test and
+  every child process.
+- It runs the threaded control `tdd_channel` through the same wrapper.
+- Its `Prove TSan exemptions` step fails if an exempt test, or a child of
+  it, called `clone` or `clone3` with `CLONE_THREAD`; if an exempt test was
+  not probed exactly once or did not exit 0; or if the control created no
+  thread. Otherwise it uploads the suite's registrations, with the commit
+  and workflow run, as the `tsan-exempt-proof` artifact.
+
+The `TSan / ubuntu-26.04 / exemption proof` job runs once that job and both
+TSan collectors have finished. It fails unless all three succeeded, and
+unless each compiler's lane, in the same commit and run, recorded exactly
+the proof's registrations as excluded (`check-test-shards.py plan
+--no-suite`).
+
+Executable, arguments, environment and working directory are compared after
+the build and source roots are normalised. A test that starts creating a
+thread fails `build-primary`, and the remedy is to remove it from the suite in
+`tests/meson.build`.
+
+The proof is bounded to `build-primary`: `-Dthreads=native`, its runner's
+CPU count and its environment. On a PR the exempt tests lose the reports TSan
+can make without a second thread. These include:
+
+- lock-order inversions (`detect_deadlocks`);
+- mutex misuse, such as unlocking an unheld mutex or destroying a held one;
+- signal-unsafe calls in handlers;
+- a signal handler that clobbers `errno`.
+
+The main and Tier 1 TSan legs still run them. Main's leg runs after each
+push to main, needs the sanitizer matrix and has `continue-on-error`, so a
+finding of that kind in an exempt test surfaces only after merge and does
+not fail that workflow.
+
+In a local clang TSan run with 16 concurrent tests, the 292 registrations
+took 20,598 seconds summed and 1,332 seconds of wall time. In the plain
+build they took 2,713 seconds summed under the probe and 2,729 seconds
+without it, so the probe adds no measurable cost.
+
 ### TSan test timeout policy (#1728)
 
 Meson applies the following factors to the declared timeout of each test
@@ -1406,8 +1467,9 @@ separately from the complete publication and retry sweeps.
 [GNU replay](https://github.com/semantic-reasoning/wirelog/actions/runs/47506889118/job/145633105969) · [Clang COUNT timeout](https://github.com/semantic-reasoning/wirelog/actions/runs/47486189487/job/145584665166)
 
 The ABI test `tsan_timeout_policy` checks the table against the PR, main
-and Tier 1 workflows, including the compiler, full-suite command, slice
-and runtime options in each PR job.
+and Tier 1 workflows, including the compiler, full-suite command, the PR
+legs' single `--no-suite tsan-pr-exempt`, slice and runtime options in each
+PR job.
 
 The `tsan-native` compile-smoke leg in `ci-pr.yml` is **excluded by design**
 and the same gate fails if a multiplier is ever added to it.

@@ -1041,6 +1041,10 @@ def synthetic_tsan_shard_jobs(graph):
     return jobs
 
 
+# The #2473 job that joins build-primary's proof with both TSan lanes.
+EXEMPTION_NODE = "TSan / ubuntu-26.04 / exemption proof"
+
+
 def with_tsan_shards(jobs, graph):
     """A copy of a pre-sharding fixture's job list with the synthesized TSan
     build and shard rows appended, so the run and the graph agree and a test
@@ -1086,9 +1090,9 @@ class DependencyGraph(unittest.TestCase):
     def test_every_job_has_an_entry_and_roots_are_explicit(self):
         # A job missing from the graph must be a gap, never mistaken for a
         # root, which is why roots carry an explicit empty list.
-        # 16 long-lived jobs plus the two TSan shared-build jobs that sit
-        # between lint and the shard matrices.
-        self.assertEqual(len(self.graph), 19)
+        # 16 long-lived jobs, the two TSan shared-build jobs that sit
+        # between lint and the shard matrices, and the exemption proof join.
+        self.assertEqual(len(self.graph), 20)
         self.assertEqual(self.graph["Detect build-triggering changes"], [])
         self.assertEqual(self.graph["RC changelog freeze gate"], [])
 
@@ -1101,16 +1105,17 @@ class DependencyGraph(unittest.TestCase):
                         f"{tool.DEFAULT_WORKFLOW} does not exist")
         self.assertEqual(Path(tool.DEFAULT_WORKFLOW),
                          self.WORKFLOW.resolve())
-        self.assertEqual(len(tool.extract_graph(tool.DEFAULT_WORKFLOW)), 19)
+        self.assertEqual(len(tool.extract_graph(tool.DEFAULT_WORKFLOW)), 20)
 
     def test_the_on_section_is_not_read_as_jobs(self):
         for spurious in ("pull_request", "workflow_call", "lint / workflow_call"):
             self.assertNotIn(spurious, self.graph)
 
     def test_every_node_resolves_against_a_real_run(self):
-        # run-success was recorded before #2397 sharded Linux Clang and before
-        # TSan was sharded, so the shard job names GitHub reports are added
-        # here; the recorded fixture itself stays as captured.
+        # run-success was recorded before #2397 sharded Linux Clang, before
+        # TSan was sharded and before the #2473 exemption job, so the job
+        # names GitHub reports for them are added here; the recorded fixture
+        # itself stays as captured.
         _, jobs = fixture("run-success")
         node, count = linux_clang_shard_node(self.graph)
         names = [j["name"] for j in jobs["jobs"]] + [
@@ -1120,6 +1125,7 @@ class DependencyGraph(unittest.TestCase):
             names += [f"TSan / ubuntu-26.04 / {compiler} / build"]
             names += [shard_node.replace("${{ matrix.shard }}", str(k))
                       for k in range(1, shard_count + 1)]
+        names.append(EXEMPTION_NODE)
         edges, drift = tool.match_graph_to_jobs(self.graph, names)
         self.assertEqual(drift["nodes_without_job"], [])
         self.assertEqual(drift["jobs_without_node"], [])
@@ -1245,11 +1251,12 @@ class CriticalPath(unittest.TestCase):
         # every edge on the reported chain is known: the number is final.
         # Flagging it because some unrelated edge elsewhere was unavailable
         # would attach a caveat that does not apply to the value shown.
-        # The fixture predates the #2397 Linux Clang shards and the TSan
-        # sharding; add the rows GitHub reports for them in such a cascade
-        # (the skipped shard matrix under its unexpanded name, and the
-        # collecting job, which runs and fails under !cancelled()), so only
-        # the cascade is under test here.  The pre-sharding whole-suite TSan
+        # The fixture predates the #2397 Linux Clang shards, the TSan
+        # sharding and the #2473 exemption job; add the rows GitHub reports
+        # for them in such a cascade (the skipped shard matrix under its
+        # unexpanded name, and the collecting and exemption jobs, which run
+        # and fail under !cancelled() or always()), so only the cascade is
+        # under test here.  The pre-sharding whole-suite TSan
         # row matches no node now, so it is dropped in favour of the two.
         run, jobs = fixture("run-skip-cascade")
         jobs = copy.deepcopy(jobs)
@@ -1275,6 +1282,7 @@ class CriticalPath(unittest.TestCase):
                  **cascade_row},
                 {"name": shard_node, **cascade_row},
                 {"name": f"TSan / ubuntu-26.04 / {compiler}", **collector_row}]
+        jobs["jobs"].append({"name": EXEMPTION_NODE, **collector_row})
         edges, drift = tool.match_graph_to_jobs(
             graph, [j["name"] for j in jobs["jobs"]])
         paths = tool.analyze(run, jobs, edges, drift)["critical_path"]
@@ -1352,16 +1360,17 @@ class CriticalPath(unittest.TestCase):
         self.assertIn("TSan", drift["jobs_without_node"][0])
 
     def test_a_run_missing_declared_jobs_is_flagged_not_reported_flat(self):
-        # The one-job rerun fixture walks cleanly to its root, but eighteen
+        # The one-job rerun fixture walks cleanly to its root, but nineteen
         # jobs the graph declares (the shards, the shared builds, the
-        # collectors and the rest of the lane) never appear; a bare number
-        # would read as a complete path over a complete run.
+        # collectors, the exemption proof and the rest of the lane) never
+        # appear; a bare number would read as a complete path over a complete
+        # run.
         report = self._analyze("run-rerun")
         observed = report["critical_path"]["observed"]
         self.assertEqual(observed["status"], "partial")
         self.assertIn("absent from this run", observed["reason"])
         self.assertEqual(len(report["critical_path"]["graph_drift"]
-                             ["nodes_without_job"]), 18)
+                             ["nodes_without_job"]), 19)
 
     def test_a_hop_the_run_did_not_time_is_not_summed_as_zero(self):
         run, jobs = fixture("run-success")

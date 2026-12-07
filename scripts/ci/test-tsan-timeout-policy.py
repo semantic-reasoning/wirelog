@@ -3,7 +3,9 @@
 
 Issue #1728.  Runtime POSIX TSan legs run the whole suite under a sanitizer
 that makes some tests approach their declared Meson budget, so they run with
-an explicit timeout multiplier. This gate pins the full test command for each leg.
+an explicit timeout multiplier.  The PR legs leave out only the thread-free
+suite tsan-pr-exempt (#2473).  This gate pins the full test command for each
+leg.
 
 Like its sibling scripts/ci/test-ci-pr-build-timeouts.py this is deliberately
 a structural check rather than a general YAML parser: it keeps the abi suite
@@ -12,7 +14,8 @@ literal command text that a YAML round-trip would normalise away.
 
 Two separate build directories matter and must not be confused:
 
-  builddir-tsan          runtime POSIX TSan, whole suite, multiplier REQUIRED
+  builddir-tsan          runtime POSIX TSan, whole suite (PR: all but
+                         tsan-pr-exempt), multiplier REQUIRED
   builddir-tsan-native   compile smoke with -Dthreads=native, one test,
                          multiplier FORBIDDEN (#1728 preserves it unchanged)
 
@@ -41,18 +44,22 @@ RUNTIME_COMMAND = (
     f"meson test -C builddir-tsan --timeout-multiplier {MULTIPLIER} "
     "--print-errorlogs")
 # ci-pr's gating TSan legs run sharded over a build tree the lane's build job
-# ships once: the same whole-suite command plus one positional slice per shard
-# and `--no-rebuild` (a shard must never rebuild; the tree is shipped without
-# the object payloads), so its invocation text differs from the unsharded
-# ci-main/tier1 legs but still targets the whole list.  The fact that the
-# slices cover the whole suite is proven by check-test-shards.py (see
+# ships once: the whole suite except the thread-free suite tsan-pr-exempt
+# (#2473), plus one positional slice per shard and `--no-rebuild` (a shard
+# must never rebuild; the tree is shipped without the object payloads), so
+# its invocation text differs from the unsharded ci-main/tier1 legs, which
+# still run everything.  That the slices cover every scheduled test is proven
+# by check-test-shards.py, and that the excluded tests create no thread by
+# check-tsan-exemptions.py: prove in build-primary, match in
+# tsan-exempt-verify (see
 # scripts/ci/test-ci-pr-build-timeouts.py::validate_tsan_shards).
+PR_EXCLUSION = "--no-suite tsan-pr-exempt"
 CLANG_PR_COMMAND = (
     f"meson test -C builddir-tsan --timeout-multiplier {MULTIPLIER} "
-    "--no-rebuild --slice ${{ matrix.shard }}/3 --print-errorlogs --num-processes 4")
+    f"--no-rebuild {PR_EXCLUSION} --slice ${{{{ matrix.shard }}}}/3 --print-errorlogs --num-processes 4")
 GCC_PR_COMMAND = (
     f"meson test -C builddir-tsan --timeout-multiplier {GCC_PR_MULTIPLIER} "
-    "--no-rebuild --slice ${{ matrix.shard }}/6 --print-errorlogs --num-processes 4")
+    f"--no-rebuild {PR_EXCLUSION} --slice ${{{{ matrix.shard }}}}/6 --print-errorlogs --num-processes 4")
 PR_COMMANDS = {"gcc": GCC_PR_COMMAND, "clang": CLANG_PR_COMMAND}
 NATIVE_COMMAND = (
     "meson test -C builddir-tsan-native threading_doc --print-errorlogs")
@@ -326,6 +333,24 @@ class TsanTimeoutPolicyTests(unittest.TestCase):
     def test_native_setup_is_not_runtime(self):
         self.assertEqual(runtime_setups(
             "meson setup builddir-tsan-native -Db_sanitize=thread"), [])
+
+    def test_pr_lanes_exclude_only_the_exempt_suite(self):
+        for old, new in ((PR_EXCLUSION + " ", ""),
+                         (PR_EXCLUSION, "--no-suite tsan-pr-exempt --no-suite unit"),
+                         (PR_EXCLUSION, "--no-suite unit")):
+            with self.subTest(new=new):
+                sources = self.mutate("ci-pr.yml", CLANG_PR_COMMAND,
+                                      CLANG_PR_COMMAND.replace(old, new))
+                with self.assertRaisesRegex(AssertionError, "whole suite"):
+                    validate(sources, self.doc)
+
+    def test_exclusion_only_in_pr_lanes(self):
+        for name in ("ci-main.yml", "tier1-sanitizers.yml"):
+            with self.subTest(workflow=name):
+                sources = self.mutate(name, RUNTIME_COMMAND,
+                                      RUNTIME_COMMAND + " " + PR_EXCLUSION)
+                with self.assertRaisesRegex(AssertionError, "whole suite"):
+                    validate(sources, self.doc)
 
     def test_runtime_filters_are_rejected(self):
         for suffix in (" --suite unit", " evaluation_control", " --exclude smoke"):

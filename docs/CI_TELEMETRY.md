@@ -1526,9 +1526,12 @@ rebuilds.  Only the TSan legs are test-dominated enough to shard.
 ### Decision: sharded slices over a shared build, reusing the #2397 infrastructure
 
 The #2397 `check-test-shards.py` (plan/verify/aggregate) is already
-parameterised by `--builddir/--shard/--count`, so it is reused unchanged.
-The aggregate still proves every test ran exactly once across the slices, so
-coverage is unchanged; sharding only moves where the wall time is spent.
+parameterised by `--builddir/--shard/--count`, so it is reused, extended
+only by `--no-suite` for the exclusion below (#2473).
+The aggregate still proves every scheduled test ran exactly once across the
+slices, so sharding only moves where the wall time is spent.  What the lane
+schedules is the suite less the thread-free `tsan-pr-exempt` tests (#2473),
+described below.
 
 More than a naive even split: TSan's heavy evaluation tests skew a
 positional slice, so the worst shard is slower than suite/N and the shard
@@ -1543,6 +1546,14 @@ Each slice runs up to four concurrent tests. Each compiler check verifies
 the workflow run, tested SHA, compiler and full catalog, including skips and
 expected failures. A rerun of a failed shard can use successful sibling
 results from the same workflow run and SHA.
+
+Both compilers leave out the thread-free suite `tsan-pr-exempt` (#2473). The
+catalog check then requires that every shard records the same excluded
+registrations, and that the excluded and scheduled lists together make up
+the registered list. Build / ubuntu-26.04 / gcc probes the suite for
+threads, and TSan / ubuntu-26.04 / exemption proof checks that each lane
+excluded exactly the registrations it proved; see
+[the exemption](THREADING.md#pr-tsan-exemption-for-thread-free-tests-2473).
 
 In the first two-slice run, one GCC shard finished in 237.6 test minutes.
 The other reported twelve individual timeouts and reached the 300-minute
