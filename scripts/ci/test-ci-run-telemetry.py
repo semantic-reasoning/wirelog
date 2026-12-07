@@ -1225,16 +1225,19 @@ class CriticalPath(unittest.TestCase):
 
     def test_the_observed_path_counts_queueing_and_the_graph_path_does_not(self):
         paths = self._analyze("run-success")["critical_path"]
-        # In the reordered graph the declared path runs on through the build
-        # chain, so it is longer than the observed walk, which stops at the
-        # last finisher (TSan).  They are different measurements over
+        # The declared path sums execution only, along the graph's longest
+        # chain; the observed walk stops at the last finisher (TSan) and
+        # counts its queueing.  They are different measurements over
         # different node sets and must not be equal.
         self.assertGreater(paths["graph"]["seconds"],
                            paths["observed"]["seconds"])
-        self.assertIn("Build / ubuntu-26.04 / gcc",
-                      paths["graph"]["evidence"]["chain"])
-        self.assertNotIn("Build / ubuntu-26.04 / gcc",
-                         paths["observed"]["evidence"]["chain"])
+        self.assertEqual(paths["observed"]["evidence"]["chain"][-1],
+                         "TSan / ubuntu-26.04 / clang")
+        # #2475: lint releases the build chain; in the declared graph the
+        # first build waits on lint and on no TSan job.
+        graph = tool.extract_graph(tool.DEFAULT_WORKFLOW)
+        self.assertNotIn("TSan", " ".join(graph["Build / ubuntu-26.04 / gcc"]))
+        self.assertIn("lint / uncrustify check", graph["Build / ubuntu-26.04 / gcc"])
 
     def test_a_skip_cascade_whose_chain_avoids_it_stays_measured(self):
         # The observed walk starts at the last job that actually ran and hops

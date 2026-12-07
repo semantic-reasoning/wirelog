@@ -363,14 +363,51 @@ def validate_tsan_shard_lane(text: str, build_job: str, shards_job: str,
         "collecting job must download every shard's upload"
 
 
+def job_needs(text: str) -> dict:
+    """Each job's needs, read from the one-line `needs:` forms ci-pr.yml uses.
+    Any other form is refused rather than read as "no needs"."""
+    needs = {}
+    for match in re.finditer(r"^  ([A-Za-z0-9_-]+):\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)",
+                             text, re.MULTILINE | re.DOTALL):
+        body = match.group(2)
+        listed = re.search(r"^    needs: \[([^\]\n]*)\]$", body, re.MULTILINE)
+        single = re.search(r"^    needs: ([A-Za-z0-9_-]+)$", body, re.MULTILINE)
+        assert bool(listed or single) == ("\n    needs:" in "\n" + body), \
+            f"job {match.group(1)} declares needs in a form this check cannot read"
+        names = listed.group(1).split(",") if listed else [single.group(1)] if single else []
+        needs[match.group(1)] = [n.strip().strip("'\"") for n in names]
+    return needs
+
+
+def validate_build_release(text: str) -> None:
+    """#2475: lint releases build-primary, so the build chain runs alongside
+    the TSan lanes instead of after them; no build job reads a TSan result."""
+    primary = job_block(text, "build-primary")
+    assert re.findall(r"^    needs: (.*)$", primary, re.MULTILINE) == ["[lint, build-scope]"], \
+        "lint must release build-primary"
+    needs = job_needs(text)
+    builds = [job for job in needs if job.startswith("build-") and job != "build-scope"]
+    assert "build-primary" in builds and "build-arm" in builds
+    for build in builds:  # name the job that declares the TSan need first
+        assert not any(job.startswith("tsan") for job in needs[build]), \
+            f"{build} must not wait for any TSan job (#2475)"
+    for build in builds:
+        waiting, seen = list(needs[build]), set()
+        while waiting:
+            job = waiting.pop()
+            if job in seen:
+                continue
+            seen.add(job)
+            assert not job.startswith("tsan"), \
+                f"{build} must not wait for any TSan job (#2475)"
+            waiting.extend(needs.get(job, []))
+
+
 def validate_tsan_shards(text: str) -> None:
     for build_job, shards_job, collect_job, context, artifact in TSAN_LANES:
         validate_tsan_shard_lane(text, build_job, shards_job, collect_job,
                                  context, artifact)
-    # build-primary must gate on both TSan collectors, not the old single leg.
-    primary = job_block(text, "build-primary")
-    assert "needs: [tsan-gcc, tsan-clang, build-scope]" in primary, \
-        "build-primary must gate on both TSan collecting jobs"
+    validate_build_release(text)
 
 
 def validate(text: str) -> None:
@@ -864,6 +901,33 @@ class TsanShardTests(unittest.TestCase):
             "--slice ${{ matrix.shard }}/6 --print-errorlogs",
             "--slice ${{ matrix.shard }}/6 --suite unit --print-errorlogs"),
             "sliced")
+
+    def test_build_primary_waits_for_no_tsan_job(self):
+        anchor = "    needs: [lint, build-scope]\n    if: ${{ needs.build-scope.outputs.build-required == 'true' }}\n    runs-on: ubuntu-26.04\n    strategy:"
+        self.assertEqual(self.text.count(anchor), 1)
+        for needs in ("[tsan-gcc, lint, build-scope]", "[tsan-clang, build-scope]",
+                      "[tsan-native, build-scope]"):
+            with self.subTest(needs=needs):
+                self.rejects(self.text.replace(anchor, anchor.replace(
+                    "[lint, build-scope]", needs)), "lint must release build-primary")
+        # Any later build job: build-matrix and the Linux Clang shards need
+        # build-arm and build-mbedtls, so one of those waiting on TSan would
+        # bring back most of the chain's wait.
+        for job, own in (("build-arm", "[build-primary, build-scope]"),
+                         ("build-mbedtls", "[build-primary, build-scope]"),
+                         ("build-matrix", "[build-arm, build-mbedtls, build-scope]")):
+            with self.subTest(job=job):
+                block = job_block(self.text, job)
+                self.assertIn(f"    needs: {own}\n", block)
+                mutated = self.text.replace(block, block.replace(
+                    f"    needs: {own}\n", f"    needs: {own[:-1]}, tsan-gcc]\n", 1), 1)
+                self.rejects(mutated, f"{job} must not wait for any TSan job")
+        # A needs form the check cannot read is refused, not read as none.
+        block = job_block(self.text, "build-arm")
+        mutated = self.text.replace(block, block.replace(
+            "    needs: [build-primary, build-scope]\n",
+            "    needs:\n      - build-primary\n      - tsan-gcc\n", 1), 1)
+        self.rejects(mutated, "cannot read")
 
     def test_lane_name_states_shard_count(self):
         self.rejects(self.mutate_block(

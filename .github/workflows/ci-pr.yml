@@ -7,12 +7,12 @@ name: CI PR
 #   └─ lint
 #      ├─ tsan-native (ubuntu-26.04 gcc, advisory compile smoke)
 #      │  └─ sanitizer-matrix (multi-OS ASan/UBSan)
-#      └─ tsan-{gcc,clang} (ubuntu-26.04; per compiler one build, then six GCC or three Clang shards and one collector)
-#         └─ build-primary (ubuntu-26.04 gcc, SBOM/size/path-a gates)
-#            ├─ build-arm (ubuntu-26.04-arm gcc, ABI #681) ──┐
-#            └─ build-mbedtls (ubuntu-26.04 gcc, crypto) ──┼─ build-matrix
-#                                                          └─ build-linux-clang-shards
-#                                                             └─ build-linux-clang
+#      ├─ tsan-{gcc,clang} (ubuntu-26.04; per compiler one build, then six GCC or three Clang shards and one collector)
+#      └─ build-primary (ubuntu-26.04 gcc, SBOM/size/path-a gates)
+#         ├─ build-arm (ubuntu-26.04-arm gcc, ABI #681) ──┐
+#         └─ build-mbedtls (ubuntu-26.04 gcc, crypto) ──┼─ build-matrix
+#                                                       └─ build-linux-clang-shards
+#                                                          └─ build-linux-clang
 #
 # CodeQL runs in its own workflow (GitHub default-setup); not invoked from here.
 
@@ -147,12 +147,13 @@ jobs:
   # ==========================================================================
   # Phase 2a: Build Primary (ubuntu-26.04 + gcc)
   # Fast-path job that gates critical checks: SBOM, binary size, Path A example.
-  # Gated on the tsan leg; the first build to run and unblocks build-arm,
+  # Released by lint and runs alongside the TSan lanes (#2475): no build job
+  # reads a TSan result. The first build to run; it unblocks build-arm,
   # build-mbedtls, and build-matrix.
   # ==========================================================================
   build-primary:
     name: Build / ubuntu-26.04 / gcc
-    needs: [tsan-gcc, tsan-clang, build-scope]
+    needs: [lint, build-scope]
     if: ${{ needs.build-scope.outputs.build-required == 'true' }}
     runs-on: ubuntu-26.04
     strategy:
@@ -725,7 +726,7 @@ jobs:
   # ==========================================================================
   # Phase: Sanitizer Matrix (starts after tsan-native)
   # ASan + UBSan validation; runs after the tsan-native advisory leg and
-  # parallel with the build chain that follows the tsan leg.
+  # parallel with the build chain and the TSan lanes.
   # Linux: GCC + Clang + ARM64 GCC; macOS: Clang
   # ==========================================================================
   sanitizer-matrix:
@@ -831,8 +832,7 @@ jobs:
 
   # ==========================================================================
   # Phase 3b: TSan
-  # Runs right after lint, in parallel with tsan-native; the build chain is
-  # gated on it so the gating TSan leg lands before the plain builds.
+  # Runs right after lint, in parallel with tsan-native and the build chain.
   # TSan forces POSIX pthreads via -Dthreads=posix.
   # TSan only intercepts pthread calls; C11 <threads.h> functions
   # (thrd_create, mtx_lock) are uninstrumented and cause false SEGV.
@@ -858,9 +858,8 @@ jobs:
   # check-test-shards.py proves every test ran exactly once across the slices
   # (see the collecting jobs), which a single `meson test` could not show.
   # The two collecting jobs keep the stable `TSan / ubuntu-26.04 / gcc|clang`
-  # contexts build-primary gates on.  The per-shard test-step budget is below
-  # the job budget so, on a shipped tree, plan/verify/upload still run after
-  # a test-step timeout;
+  # contexts.  The per-shard test-step budget is below the job budget so, on
+  # a shipped tree, plan/verify/upload still run after a test-step timeout;
   # the budgets were sized from the measured slices (a slow GCC runner in
   # #2461 exhausted twelve individual watchdogs and the previous 300-minute
   # step -- docs/THREADING.md).
