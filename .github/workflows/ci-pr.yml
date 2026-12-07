@@ -839,16 +839,18 @@ jobs:
   # ==========================================================================
   # Issue #2466: the runtime TSan legs used to run the whole (2300-test) suite
   # serially on one runner -- 213-297 min per compiler, the PR's critical path.
-  # Each compiler now builds once (the *-build jobs) and runs the suite as
+  # Each compiler now builds in its *-build job and runs the suite as
   # `meson test --no-rebuild --slice K/N` jobs in parallel over the shared
   # build tree, so the slow instrumented suite is spread across runners and
-  # the instrumented build happens once per compiler instead of per shard.
-  # The tree is consumed by absolute path (meson rpaths and baked-in source
-  # paths), so a shard can drive it only from the workspace path it was
-  # built in.  The hosted runners share one; the self-hosted runners the
-  # ubuntu-26.04 label also resolves to use other paths.  The pinned Meson
-  # from setup-meson, not the label, removes the toolchain skew (an older
-  # Meson without --slice) a mixed fleet can show.
+  # a shard normally skips the instrumented build.  The tree is consumed by
+  # absolute path (meson rpaths and baked-in source paths), so a shard can
+  # drive it only from the workspace path it was built in.  The hosted
+  # runners share one path, the self-hosted runners the ubuntu-26.04 label
+  # also resolves to use others, and build and shard jobs land on either;
+  # a shard whose workspace differs from the build job's rebuilds the tree
+  # itself with the build job's configure and compile steps before it plans
+  # and tests.  The pinned Meson from setup-meson, not the label, removes the
+  # toolchain skew (an older Meson without --slice) a mixed fleet can show.
   # The shards fetch the wrap subprojects themselves: the shared tree skips
   # the `meson setup` that would otherwise materialize them, and the
   # abi-suite preflight contracts read those sources out of the checkout.
@@ -857,7 +859,8 @@ jobs:
   # (see the collecting jobs), which a single `meson test` could not show.
   # The two collecting jobs keep the stable `TSan / ubuntu-26.04 / gcc|clang`
   # contexts build-primary gates on.  The per-shard test-step budget is below
-  # the job budget so plan/verify/upload still run after a test-step timeout;
+  # the job budget so, on a shipped tree, plan/verify/upload still run after
+  # a test-step timeout;
   # the budgets were sized from the measured slices (a slow GCC runner in
   # #2461 exhausted twelve individual watchdogs and the previous 300-minute
   # step -- docs/THREADING.md).
@@ -905,6 +908,7 @@ jobs:
       # failure instead of a mid-upload error.
       - name: Package the shared build tree
         run: |
+          echo "$GITHUB_WORKSPACE" > builddir-tsan/wirelog-workspace
           tar --exclude='*.o' -czf tsan-gcc-build.tar.gz builddir-tsan
           size=$(stat -c%s tsan-gcc-build.tar.gz)
           if [ "$size" -gt 1900000000 ]; then
@@ -941,7 +945,7 @@ jobs:
       - name: Install pinned Meson
         uses: ./.github/actions/setup-meson
 
-      # The shared-tree design skips `meson setup` in the shards, but the
+      # A shard on the shared tree skips `meson setup`, but the
       # abi-suite preflight contracts (perf_batch_append_execution_contract)
       # read the real wrap-fetched subproject sources -- subprojects/nanoarrow,
       # subprojects/xxHash-0.8.4, subprojects/packagecache -- out of this
@@ -958,9 +962,42 @@ jobs:
           path: tsan-gcc-build
 
       - name: Extract the shared build tree
+        id: tree
         # download-artifact v5+ puts a name-specified artifact's files
         # directly in the download path, under the artifact's own name.
-        run: tar -xzf tsan-gcc-build/tsan-gcc-build.tar.gz
+        # The tree records the workspace it was built in.  Meson's
+        # bookkeeping, rpaths and baked-in source paths are absolute, so a
+        # shard whose workspace differs from the build job's rebuilds the
+        # tree here with the build job's own configure and compile steps.
+        run: |
+          tar -xzf tsan-gcc-build/tsan-gcc-build.tar.gz
+          built_in=$(cat builddir-tsan/wirelog-workspace)
+          if [ "$built_in" = "$GITHUB_WORKSPACE" ]; then
+            echo "rebuild=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::the shared TSan tree was built in $built_in, not $GITHUB_WORKSPACE; rebuilding it here"
+            rm -rf builddir-tsan
+            echo "rebuild=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Configure with TSan
+        if: ${{ steps.tree.outputs.rebuild == 'true' }}
+        run: |
+          meson setup builddir-tsan \
+            -Db_sanitize=thread \
+            -Db_lundef=false \
+            -Dthreads=posix \
+            -Doptimization=1 \
+            -Dtests=true \
+            -Dexamples=false \
+            --buildtype=debug
+        env:
+          CC: gcc
+
+      - name: Build with TSan
+        if: ${{ steps.tree.outputs.rebuild == 'true' }}
+        timeout-minutes: 30
+        run: meson compile -C builddir-tsan
 
       - name: Plan TSan shard
         id: plan
@@ -975,9 +1012,9 @@ jobs:
         # The slow GCC runner in #2461 exhausted twelve individual watchdogs
         # and the previous 300-minute step. See docs/THREADING.md.
         # Limit Meson test processes after a shared runner scheduled 44 concurrently.
-        # --no-rebuild: the tree is the lane's shared build; a shard never
-        # rebuilds (and would fail without the object payloads it was shipped
-        # without).
+        # --no-rebuild: the tree is the lane's shared build, shipped without
+        # its object payloads, or this shard's own rebuild; meson test must
+        # never rebuild it.
         run: meson test -C builddir-tsan --timeout-multiplier 8 --no-rebuild --slice ${{ matrix.shard }}/6 --print-errorlogs --num-processes 4
         env:
           TSAN_OPTIONS: halt_on_error=1:second_deadlock_stack=1
@@ -1042,6 +1079,7 @@ jobs:
       # failure instead of a mid-upload error.
       - name: Package the shared build tree
         run: |
+          echo "$GITHUB_WORKSPACE" > builddir-tsan/wirelog-workspace
           tar --exclude='*.o' -czf tsan-clang-build.tar.gz builddir-tsan
           size=$(stat -c%s tsan-clang-build.tar.gz)
           if [ "$size" -gt 1900000000 ]; then
@@ -1078,7 +1116,7 @@ jobs:
       - name: Install pinned Meson
         uses: ./.github/actions/setup-meson
 
-      # The shared-tree design skips `meson setup` in the shards, but the
+      # A shard on the shared tree skips `meson setup`, but the
       # abi-suite preflight contracts (perf_batch_append_execution_contract)
       # read the real wrap-fetched subproject sources -- subprojects/nanoarrow,
       # subprojects/xxHash-0.8.4, subprojects/packagecache -- out of this
@@ -1095,9 +1133,42 @@ jobs:
           path: tsan-clang-build
 
       - name: Extract the shared build tree
+        id: tree
         # download-artifact v5+ puts a name-specified artifact's files
         # directly in the download path, under the artifact's own name.
-        run: tar -xzf tsan-clang-build/tsan-clang-build.tar.gz
+        # The tree records the workspace it was built in.  Meson's
+        # bookkeeping, rpaths and baked-in source paths are absolute, so a
+        # shard whose workspace differs from the build job's rebuilds the
+        # tree here with the build job's own configure and compile steps.
+        run: |
+          tar -xzf tsan-clang-build/tsan-clang-build.tar.gz
+          built_in=$(cat builddir-tsan/wirelog-workspace)
+          if [ "$built_in" = "$GITHUB_WORKSPACE" ]; then
+            echo "rebuild=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::the shared TSan tree was built in $built_in, not $GITHUB_WORKSPACE; rebuilding it here"
+            rm -rf builddir-tsan
+            echo "rebuild=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Configure with TSan
+        if: ${{ steps.tree.outputs.rebuild == 'true' }}
+        run: |
+          meson setup builddir-tsan \
+            -Db_sanitize=thread \
+            -Db_lundef=false \
+            -Dthreads=posix \
+            -Doptimization=1 \
+            -Dtests=true \
+            -Dexamples=false \
+            --buildtype=debug
+        env:
+          CC: clang
+
+      - name: Build with TSan
+        if: ${{ steps.tree.outputs.rebuild == 'true' }}
+        timeout-minutes: 30
+        run: meson compile -C builddir-tsan
 
       - name: Plan TSan shard
         id: plan
@@ -1112,9 +1183,9 @@ jobs:
         # TSan instrumentation makes the full suite materially slower; keep the
         # same bounded multiplier as main and tier1 TSan jobs.  The slice runs
         # one of the three disjoint assignments.
-        # --no-rebuild: the tree is the lane's shared build; a shard never
-        # rebuilds (and would fail without the object payloads it was shipped
-        # without).
+        # --no-rebuild: the tree is the lane's shared build, shipped without
+        # its object payloads, or this shard's own rebuild; meson test must
+        # never rebuild it.
         run: meson test -C builddir-tsan --timeout-multiplier 4 --no-rebuild --slice ${{ matrix.shard }}/3 --print-errorlogs --num-processes 4
         env:
           TSAN_OPTIONS: halt_on_error=1:second_deadlock_stack=1

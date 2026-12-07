@@ -180,8 +180,9 @@ CONCRETE_BUILD_JOBS = (
     "build-linux-clang",
     "build-mbedtls",
     "sanitizer-matrix",
-    # The TSan lanes build once in the *-build jobs and the shards only test
-    # the shared tree, so the build-scope gate lands on the build jobs.
+    # The TSan lanes build in the *-build jobs and the shards need them
+    # (rebuilding only when their workspace differs), so the build-scope gate
+    # lands on the build jobs.
     "tsan-gcc-build",
     "tsan-clang-build",
     "tsan-gcc",

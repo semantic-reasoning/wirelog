@@ -1478,7 +1478,7 @@ was then rebased, giving run 45539317908's head.
 
 The two gating `TSan / ubuntu-26.04 / {gcc,clang}` legs ran the whole runtime
 suite in one hosted job each, under the #1728 policy's `--timeout-multiplier
-4`, and were the dominant cost of the PR lane.  They now build once in
+4`, and were the dominant cost of the PR lane.  They now build in
 `tsan-{gcc,clang}-build` and run the suite as sharded jobs -- six
 `tsan-gcc-shards` and three `tsan-clang-shards` -- each executing
 `meson test --no-rebuild --slice K/N` over the shared build tree the build
@@ -1553,29 +1553,35 @@ step and job budgets are 300 and 330 minutes. The per-test allowances are
 documented in the [TSan timeout policy](THREADING.md#tsan-test-timeout-policy-1728).
 [Measured run](https://github.com/semantic-reasoning/wirelog/actions/runs/47396933919) · [Original shard and collector changes](https://github.com/semantic-reasoning/wirelog/commit/b09964e14333f76e39f232896be1760e4467a275)
 
-The per-shard build duplication the per-compiler shard design accepted is
-gone.  A `tsan-{gcc,clang}-build` job (45-minute budget) configures and compiles
-the instrumented tree once and ships it as an artifact -- the tree minus
-its `*.o` payloads, ~1.7 GB compressed, with a 1.9 GB guard that turns a
-future 2 GB artifact-ceiling breach into a named failure instead of a
-mid-upload error.  The shard jobs download and extract it, then run
-`meson test --no-rebuild --slice K/N`; a shard never compiles (and would
-fail without the object payloads it is shipped without).  Every job in the
-lane installs the pinned Meson 1.12.0 through
+A `tsan-{gcc,clang}-build` job (45-minute budget) configures and compiles
+the instrumented tree and ships it as an artifact -- the tree minus its `*.o`
+payloads, ~1.7 GB compressed, with a 1.9 GB guard that turns a future 2 GB
+artifact-ceiling breach into a named failure instead of a mid-upload error.
+The shard jobs download and extract it, then run
+`meson test --no-rebuild --slice K/N`; a shard on the shipped tree never
+compiles (and would fail without the object payloads it is shipped without).
+Every job in the lane installs the pinned Meson 1.12.0 through
 `./.github/actions/setup-meson` instead of the image-bundled one: that is
 also the fix for the 47515986036 skew, where `--slice` failed only on the
 shards that landed on a self-hosted runner whose Meson predates test
-slicing.  Every job in the lane requests the plain `ubuntu-26.04`
-label.  Meson's bookkeeping records absolute paths, so a tree configured on
-one runner can be driven from another only if both share one workspace
-path.  The hosted runners share `/home/runner/work/wirelog/wirelog`; the
-self-hosted runners the label also resolves to use other paths
-(`/actions-runner/_work/wirelog/wirelog` on i401-6, i401-6-2 and
-i406-d2).  (An earlier revision added a `"GitHub Actions"` label to force
-the hosted fleet; GitHub-hosted runners carry no custom labels and no
-self-hosted runner registered here does either, so the combination matched
-no runner and the build jobs queued for over twelve hours before the lane
-was corrected.)
+slicing.
+
+Every job in the lane requests the plain `ubuntu-26.04` label.  Meson's
+bookkeeping records absolute paths, so a tree configured on one runner can be
+driven from another only if both share one workspace path.  The hosted
+runners share `/home/runner/work/wirelog/wirelog`; the self-hosted runners
+the label also resolves to use other paths
+(`/actions-runner/_work/wirelog/wirelog` on i401-6, i401-6-2 and i406-d2),
+and the build job and the shards each land on either.  The build job
+therefore records its workspace in the tree, and a shard whose workspace
+differs from it discards the shipped tree and rebuilds it with the build
+job's own configure and compile steps.  That shard pays the build time the
+shared tree otherwise saves, and its test step keeps less of the job budget
+for plan, verify and upload after a test-step timeout; the lane still fails
+closed.  (An earlier revision added a `"GitHub Actions"` label to force the
+hosted fleet; GitHub-hosted runners carry no custom labels and no self-hosted
+runner registered here does either, so the combination matched no runner and
+the build jobs queued for over twelve hours before the lane was corrected.)
 
 Hosted timings for the sharded TSan lane are to be recorded here, as in the
 "Hosted runs with the sharded lane" subsection above, after the first
