@@ -32,14 +32,14 @@ COLLECT_TIMEOUT = 10
 SHARD_JOB = "build-linux-clang-shards"
 COLLECT_JOB = "build-linux-clang"
 
-# Issue #24xx: the runtime TSan legs (gcc and clang) build once in the
+# Issue #2466: the runtime TSan legs (gcc and clang) build once in the
 # TSAN_LANES build jobs and then run the whole suite as
 # `meson test --no-rebuild --slice K/N` jobs each, in parallel over the shared
 # build tree, so the slow instrumented suite is spread across runners instead
 # of running serially for 213-297 min per compiler and the instrumented build
 # happens once per compiler instead of per shard.  The tree is consumed by
-# absolute path, so the lane stays on GitHub-hosted runners (identical
-# workspace path) and takes the pinned Meson, never the runner image's.
+# absolute path, so it runs only from the workspace path it was built in,
+# and every job in the lane takes the pinned Meson, never the runner image's.
 # Raise the budgets below and the workflow's count sites together (the
 # re-sharding trigger is ~75% of the job budget).
 #
