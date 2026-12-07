@@ -1175,6 +1175,13 @@ test('ci_test_shard_coverage_selftest', py3,
      args: [meson.project_source_root() / 'scripts/ci/test-check-test-shards.py'],
      suite: 'abi', timeout: 120)
 
+# The PR TSan lanes skip suite tsan-pr-exempt (#2473); check-tsan-exemptions.py
+# proves in the plain build that those tests create no thread.  Its selftest
+# rejects each way a skipped test could hide a thread or a blind probe.
+test('ci_tsan_exemption_selftest', py3,
+     args: [meson.project_source_root() / 'scripts/ci/test-check-tsan-exemptions.py'],
+     suite: 'abi', timeout: 120)
+
 # Sanitizer legs must not build the examples/ demos: each one re-compiles the
 # full wirelog_sources under instrumentation, and the example suites (golden
 # diff + demo smoke) are already covered by the non-sanitized build legs.  The
