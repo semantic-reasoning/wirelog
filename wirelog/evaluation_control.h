@@ -104,6 +104,9 @@ void wl_evaluation_control_request_cancel(wl_evaluation_control_t *control);
  */
 int wl_evaluation_control_begin(wl_evaluation_control_t *control,
     const void *owner);
+/* Publish the genuine generation into the owner's record on success. */
+int wl_evaluation_control_begin_record(wl_evaluation_control_t *control,
+    const void *owner, uint64_t *record_id);
 /*
  * NULL/inactive returns 0; every nonzero uint64_t, including UINT64_MAX, is
  * a valid active attempt ID. One atomic observation, no mutex or work charge.
@@ -113,6 +116,8 @@ int wl_evaluation_control_begin(wl_evaluation_control_t *control,
 uint64_t wl_evaluation_control_active_attempt_id(
     const wl_evaluation_control_t *control);
 #ifdef WL_SESSION_TEST_HOOKS
+bool wl_evaluation_control_test_recursive_original(
+    const wl_evaluation_control_t *, uint64_t);
 /* Active unlimited owner only: advance consumed, preserving all dispositions. */
 int wl_evaluation_control_test_seed_active_consumed(wl_evaluation_control_t *,
     const void *owner, uint64_t id, uint64_t value);
@@ -144,6 +149,178 @@ int wl_evaluation_control_host_failure(wl_evaluation_control_t *, const void *,
     uint64_t, int);
 int wl_evaluation_control_host_failure_original(wl_evaluation_control_t *,
     const void *, uint64_t, int, int *);
+/* A scoped aggregate can owe observations to its synchronous caller while
+* continuing to debit its own Original. The callback never receives it. */
+typedef struct {
+    wl_evaluation_control_t *original, *native;
+    const void *issuing_owner;
+    uint64_t original_id, native_id;
+} wl_evaluation_control_extrema_outer_native_t;
+wl_evaluation_control_extrema_outer_native_t *
+wl_evaluation_control_extrema_outer_native_exchange(
+    wl_evaluation_control_extrema_outer_native_t *);
+void wl_evaluation_control_extrema_outer_native_bind(wl_evaluation_control_t *,
+    uint64_t,
+    wl_evaluation_control_t *, const void *, uint64_t);
+void wl_evaluation_control_extrema_outer_native_sample(
+    const wl_evaluation_control_t *, uint64_t);
+
+typedef struct wl_evaluation_control_extrema_observer {
+    struct wl_evaluation_control_extrema_observer *previous;
+    wl_evaluation_control_t *original;
+    uint64_t id;
+    wl_evaluation_control_t *const *financial;
+    const uint64_t *financial_id;
+    const void *financial_owner;
+    const struct wl_evaluation_control_source_context *issued_context;
+    void (*before_sample)(void *);
+    void (*sample)(void *, uint64_t);
+    void *caller;
+} wl_evaluation_control_extrema_observer_t;
+bool wl_evaluation_control_extrema_bind(
+    wl_evaluation_control_extrema_observer_t *,
+    wl_evaluation_control_t *, uint64_t, void (*)(void *, uint64_t), void *);
+typedef struct {
+    wl_evaluation_control_t *original, *financial;
+    uint64_t original_id, financial_id;
+} wl_evaluation_control_extrema_parent_t;
+int wl_evaluation_control_extrema_parent_charge(wl_evaluation_control_t *,
+    uint64_t, uint64_t,
+    const wl_evaluation_control_extrema_parent_t *);
+void wl_evaluation_control_extrema_parent_cut(
+    const wl_evaluation_control_extrema_parent_t *);
+void wl_evaluation_control_extrema_writer_progress(wl_evaluation_control_t *,
+    uint64_t);
+void wl_evaluation_control_extrema_original_progress(wl_evaluation_control_t *,
+    uint64_t);
+int wl_evaluation_control_extrema_poll_financier(wl_evaluation_control_t *,
+    const void *, uint64_t, wl_evaluation_control_t *, uint64_t);
+void wl_evaluation_control_extrema_bound_companion(wl_evaluation_control_t *,
+    uint64_t, wl_evaluation_control_t *, uint64_t);
+void wl_evaluation_control_extrema_financial_companion(
+    wl_evaluation_control_t *,
+    const void *, uint64_t, wl_evaluation_control_t *, uint64_t);
+int wl_evaluation_control_extrema_financial_observe(wl_evaluation_control_t *,
+    const void *, uint64_t);
+typedef struct wl_evaluation_control_extrema_grant {
+    /* Only a registered gateway uses these live lexical locations.
+     * Its caller owns the record throughout the synchronous invocation. */
+    wl_evaluation_control_t *const *host_source;
+    const uint64_t *host_source_id;
+    struct wl_evaluation_control_extrema_grant *previous;
+    wl_evaluation_control_t *grant, *financial, *original;
+    uint64_t id, financial_id, original_id;
+    wl_evaluation_control_t *const *financial_slot;
+} wl_evaluation_control_extrema_grant_t;
+/* Stack-local to a verified 240-unit SNAPSHOT replacement. Each donor and
+ * recipient is exclusive until FINISH. The public Original can turn over. */
+typedef struct {
+    wl_evaluation_control_t *original, *donor, *recipient, *host_native,
+        *second_native;
+    uint64_t original_id, donor_id, recipient_id;
+} wl_evaluation_control_extrema_replacement_t;
+int wl_evaluation_control_extrema_replacement_observe(
+    const wl_evaluation_control_extrema_replacement_t *);
+void wl_evaluation_control_extrema_replacement_cut(
+    const wl_evaluation_control_extrema_replacement_t *);
+int wl_evaluation_control_extrema_replacement_mark_original(
+    const wl_evaluation_control_extrema_replacement_t *, const void *, int);
+int wl_evaluation_control_extrema_replacement_report(
+    const wl_evaluation_control_extrema_replacement_t *,
+    wl_evaluation_control_t *,
+    const void *, wl_evaluation_control_report_t *);
+void wl_evaluation_control_extrema_replacement_release(
+    const wl_evaluation_control_extrema_replacement_t *,
+    wl_evaluation_control_t *);
+int wl_evaluation_control_extrema_replacement_detach(
+    const wl_evaluation_control_extrema_replacement_t *,
+    wl_evaluation_control_t *,
+    const void *);
+int wl_evaluation_control_extrema_replacement_finish(
+    wl_evaluation_control_extrema_replacement_t *, const void *);
+int wl_evaluation_control_extrema_replacement_ready(
+    const wl_evaluation_control_extrema_replacement_t *, const void *);
+bool wl_evaluation_control_extrema_grant_begin(
+    wl_evaluation_control_extrema_grant_t *, wl_evaluation_control_t *grant,
+    const void *owner, uint64_t grant_id, wl_evaluation_control_t *original,
+    uint64_t operation_id);
+bool wl_evaluation_control_extrema_retirement_grant_begin(
+    wl_evaluation_control_extrema_grant_t *,
+    wl_evaluation_control_t *native, const void *owner, uint64_t id,
+    wl_evaluation_control_t *original, uint64_t original_id);
+/* The synchronous SNAPSHOT binding publishes only a proven live financier.
+ * Its sole writer withdraws the pointer before FINISH or physical release. */
+void wl_evaluation_control_extrema_grant_follow(
+    wl_evaluation_control_extrema_grant_t *,
+    wl_evaluation_control_t *const *);
+void wl_evaluation_control_extrema_grant_end(
+    wl_evaluation_control_extrema_grant_t *);
+const wl_evaluation_control_extrema_grant_t *
+wl_evaluation_control_extrema_host_exchange(
+    const wl_evaluation_control_extrema_grant_t *);
+const wl_evaluation_control_extrema_grant_t *
+wl_evaluation_control_extrema_recursive_exchange(
+    const wl_evaluation_control_extrema_grant_t *);
+bool wl_evaluation_control_extrema_recursive_host_progress(
+    const wl_evaluation_control_t *, uint64_t);
+bool wl_evaluation_control_extrema_recursive_progress(
+    const wl_evaluation_control_t *, uint64_t);
+/* The caller retains the lexical record through every recursive framed
+* entry and return; its control and generation may change at FINISH. */
+typedef struct {
+    wl_evaluation_control_t *original;
+    uint64_t original_id;
+    wl_evaluation_control_t *const *source;
+    const uint64_t *id;
+    const void *owner;
+    wl_evaluation_control_t *const *financial;
+    const uint64_t *financial_id;
+    wl_evaluation_control_t *const *native;
+} wl_evaluation_control_extrema_bridge_t;
+const wl_evaluation_control_extrema_bridge_t *
+wl_evaluation_control_extrema_bridge_exchange(
+    const wl_evaluation_control_extrema_bridge_t *);
+bool wl_evaluation_control_extrema_bridge_cut(wl_evaluation_control_t *,
+    uint64_t);
+void wl_evaluation_control_extrema_gateway_record(const void *owner);
+bool wl_evaluation_control_extrema_enter_source(wl_evaluation_control_t *,
+    uint64_t,
+    wl_evaluation_control_t *, const void *, uint64_t);
+bool wl_evaluation_control_extrema_host_record(wl_evaluation_control_t *,
+    const void *, uint64_t);
+void wl_evaluation_control_extrema_grant_original_progress(
+    const wl_evaluation_control_extrema_grant_t *,
+    wl_evaluation_control_t *original, uint64_t id);
+bool wl_evaluation_control_extrema_grant_cut(wl_evaluation_control_t *,
+    uint64_t);
+void wl_evaluation_control_extrema_retirement_native_cut(
+    wl_evaluation_control_t *, uint64_t);
+int wl_evaluation_control_extrema_retirement_charge(wl_evaluation_control_t *,
+    uint64_t id, uint64_t work);
+int wl_evaluation_control_extrema_peer_charge(wl_evaluation_control_t *,
+    uint64_t, uint64_t,
+    wl_evaluation_control_t *native, uint64_t native_id);
+bool wl_evaluation_control_extrema_try_peer_charge(wl_evaluation_control_t *,
+    uint64_t, uint64_t,
+    wl_evaluation_control_t *native, uint64_t native_id, int *result);
+int wl_evaluation_control_extrema_grant_charge(wl_evaluation_control_t *,
+    uint64_t id, uint64_t work);
+int wl_evaluation_control_extrema_outer_observe(wl_evaluation_control_t *,
+    uint64_t);
+void wl_evaluation_control_extrema_inspect_progress(wl_evaluation_control_t *,
+    uint64_t, bool owns_original);
+int wl_evaluation_control_extrema_retirement_finish(wl_evaluation_control_t *,
+    const void *owner, uint64_t id, wl_evaluation_control_report_t *);
+bool wl_evaluation_control_extrema_retirement_owned(const void *, uint64_t);
+bool wl_evaluation_control_extrema_retirement_status(const void *, uint64_t);
+void wl_evaluation_control_extrema_retirement_progress(
+    wl_evaluation_control_t *, uint64_t);
+void wl_evaluation_control_extrema_install_progress(wl_evaluation_control_t *,
+    uint64_t);
+void wl_evaluation_control_extrema_unbind(
+    wl_evaluation_control_extrema_observer_t *);
+int wl_evaluation_control_extrema_charge(wl_evaluation_control_t *, uint64_t,
+    uint64_t);
 int wl_evaluation_control_charge_attempt(wl_evaluation_control_t *control,
     uint64_t expected_attempt_id, uint64_t work);
 /*
@@ -154,6 +331,9 @@ int wl_evaluation_control_charge_attempt(wl_evaluation_control_t *control,
  */
 int wl_evaluation_control_finish(wl_evaluation_control_t *control,
     const void *owner, int execution_status, int cleanup_status);
+int wl_evaluation_control_finish_observe_parent(
+    wl_evaluation_control_t *, const void *owner, uint64_t grant_id,
+    const wl_evaluation_control_extrema_parent_t *);
 int wl_evaluation_control_finish_observe_original(
     wl_evaluation_control_t *grant, const void *owner, uint64_t grant_id,
     wl_evaluation_control_t *original, uint64_t original_id);
@@ -196,6 +376,10 @@ wl_evaluation_control_lexical_finance_checkpoint_result_t
     wl_evaluation_control_lexical_finance_checkpoint_owned(
     wl_evaluation_control_t *, const void *, size_t, uint64_t, uint64_t,
     uint64_t, uint64_t);
+wl_evaluation_control_lexical_finance_checkpoint_result_t
+    wl_evaluation_control_lexical_finance_checkpoint_parent(
+    wl_evaluation_control_t *, const void *, size_t, uint64_t, uint64_t,
+    uint64_t, uint64_t, const wl_evaluation_control_extrema_parent_t *);
 
 /* Financial completion keeps both real references and owner attachment.
  * Caller proves a genuine live financial record/issuer; these expected values
@@ -209,6 +393,11 @@ wl_evaluation_control_lexical_finance_finish_result_t
 wl_evaluation_control_lexical_finance_finish_owned(
     wl_evaluation_control_t *control, const void *owner, size_t owner_bytes,
     uint64_t saved_id, uint64_t limit, uint64_t charged);
+wl_evaluation_control_lexical_finance_finish_result_t
+wl_evaluation_control_lexical_finance_finish_parent(
+    wl_evaluation_control_t *control, const void *owner, size_t owner_bytes,
+    uint64_t saved_id, uint64_t limit, uint64_t charged,
+    const wl_evaluation_control_extrema_parent_t *);
 
 /* Final retirement of a private, unexposed creation/attachment pair. Caller
  * guarantees exclusive lifetime through both real releases, not merely a
@@ -266,6 +455,9 @@ wl_evaluation_control_lexical_finance_retire_status(
 /* One immutable-identity claim, no retry loop. Establishes actual creation
  * and owner-attachment references on a fresh private NORMAL control, then
  * performs real BEGIN. The paired Session issuer supplies the empty record. */
+wl_evaluation_control_lexical_finance_birth_result_t
+wl_evaluation_control_lexical_finance_birth_parent(uint64_t limit,
+    const void *owner, const wl_evaluation_control_extrema_parent_t *parent);
 wl_evaluation_control_lexical_finance_birth_result_t
 wl_evaluation_control_lexical_finance_birth_try(uint64_t limit,
     const void *owner);
@@ -441,6 +633,10 @@ enum {
 int wl_evaluation_control_source_metadata_enter_issued(
     wl_evaluation_control_source_bank_t *,
     wl_evaluation_control_source_context_t *);
+int wl_evaluation_control_source_metadata_enter_observed(
+    wl_evaluation_control_source_bank_t *,
+    wl_evaluation_control_source_context_t *,
+    wl_evaluation_control_t *original, uint64_t id);
 int wl_evaluation_control_source_metadata_enter_close_owned(
     wl_evaluation_control_source_bank_t *,
     wl_evaluation_control_source_context_t *);
@@ -459,7 +655,8 @@ int wl_evaluation_control_source_operation_observe_owned(
 int wl_evaluation_control_source_observation_open_from(
     wl_evaluation_control_source_bank_t *,
     wl_evaluation_control_source_context_t *,
-    wl_evaluation_control_t *private_control, uint64_t private_id);
+    wl_evaluation_control_t *private_control, uint64_t private_id,
+    const wl_evaluation_control_extrema_parent_t *parent);
 int wl_evaluation_control_source_observation_open(
     wl_evaluation_control_source_bank_t *,
     wl_evaluation_control_source_context_t *);
@@ -470,6 +667,11 @@ int wl_evaluation_control_source_observation_open(
 int wl_evaluation_control_source_classifier_bank(
     wl_evaluation_control_source_context_t *,
     const void *observer);
+int wl_evaluation_control_source_classifier_normal_parent(
+    wl_evaluation_control_t *,
+    const void *record, size_t record_bytes, uint64_t identity,
+    uint64_t id, uint64_t limit, uint64_t charged, const void *observer,
+    const wl_evaluation_control_extrema_parent_t *parent);
 int wl_evaluation_control_source_classifier_normal(wl_evaluation_control_t *,
     const void *record, size_t record_bytes, uint64_t identity,
     uint64_t id, uint64_t limit, uint64_t charged, const void *observer);
@@ -483,6 +685,9 @@ int wl_evaluation_control_source_observation_tick(
     wl_evaluation_control_source_context_t *);
 int wl_evaluation_control_source_observation_poll(
     wl_evaluation_control_source_context_t *);
+int wl_evaluation_control_source_observation_continue(
+    wl_evaluation_control_source_context_t *, bool finish,
+    const wl_evaluation_control_extrema_parent_t *);
 int wl_evaluation_control_source_observation_end(
     wl_evaluation_control_source_context_t *);
 
@@ -843,6 +1048,14 @@ wl_evaluation_control_source_bank_run_lexical_constructor(
     wl_evaluation_control_source_lane_t lane,
     const wl_evaluation_control_source_phase_policy_t *policy,
     wl_evaluation_control_source_action_fn action, void *payload);
+wl_evaluation_control_source_phase_result_t
+wl_evaluation_control_source_bank_run_lexical_constructor_loan(
+    wl_evaluation_control_source_bank_t *bank,
+    wl_evaluation_control_source_lane_t lane,
+    const wl_evaluation_control_source_phase_policy_t *policy,
+    wl_evaluation_control_source_action_fn action, void *payload,
+    const wl_evaluation_control_extrema_grant_t *loan,
+    const wl_evaluation_control_extrema_parent_t *parent);
 
 typedef struct {
     uint64_t bootstrap_work, first_work, second_work, close_work;
@@ -997,6 +1210,40 @@ typedef struct {
     const void *owner;
     uint64_t id;
 } wl_evaluation_control_source_status_attempt_t;
+
+/* A real admitted STEP borrows its own OP lane and Original across this
+ * single public call. The lease has no authority to issue a BANK action. */
+typedef struct wl_evaluation_control_extrema_bank {
+    struct wl_evaluation_control_extrema_bank *previous;
+    wl_evaluation_control_source_bank_t *bank;
+    wl_evaluation_control_source_status_attempt_t original;
+    wl_evaluation_control_t *operation;
+    bool retirement, operation_locked;
+    wl_evaluation_control_t *financial;
+    uint64_t financial_id;
+    wl_evaluation_control_t *native;
+    uint64_t native_id;
+} wl_evaluation_control_extrema_bank_t;
+void wl_evaluation_control_extrema_retirement_resume(
+    wl_evaluation_control_source_bank_t *bank,
+    wl_evaluation_control_t *original, uint64_t id,
+    wl_evaluation_control_t *native,
+    uint64_t native_id);
+void wl_evaluation_control_extrema_bank_begin(
+    wl_evaluation_control_extrema_bank_t *,
+    wl_evaluation_control_source_bank_t *,
+    const wl_evaluation_control_source_status_attempt_t *, bool retirement,
+    wl_evaluation_control_t *native, uint64_t native_id);
+wl_evaluation_control_t *wl_evaluation_control_extrema_replacement_native(
+    const wl_evaluation_control_extrema_bank_t *, wl_evaluation_control_t *,
+    uint64_t);
+void wl_evaluation_control_extrema_bank_end(
+    wl_evaluation_control_extrema_bank_t *);
+const wl_evaluation_control_extrema_bank_t *
+    wl_evaluation_control_extrema_retirement_borrow(
+    wl_evaluation_control_t *, uint64_t);
+bool wl_evaluation_control_extrema_bank_progress(
+    const wl_evaluation_control_extrema_bank_t *);
 
 wl_evaluation_control_source_early_result_t
     wl_evaluation_control_source_bank_run_status_constructor(
@@ -1271,6 +1518,10 @@ typedef enum {
 extern unsigned wl_evaluation_control_test_original_entry_cancel_at;
 #endif
 wl_evaluation_control_attempt_begin_result_t
+wl_evaluation_control_extrema_reserve_begin(
+    wl_evaluation_control_extrema_replacement_t *, wl_evaluation_control_t *,
+    const void *);
+wl_evaluation_control_attempt_begin_result_t
 wl_evaluation_control_private_source_begin_observed(wl_evaluation_control_t *,
     const void *);
 int wl_evaluation_control_join_proof_sample(wl_evaluation_control_t **,
@@ -1295,6 +1546,10 @@ wl_evaluation_control_attempt_begin_result_t
 wl_evaluation_control_private_financier_rebegin(wl_evaluation_control_t *,
     const void *owner, uint64_t allocation_identity, uint64_t completed_id,
     uint64_t positive_limit);
+wl_evaluation_control_attempt_begin_result_t
+wl_evaluation_control_extrema_retirement_rebegin(wl_evaluation_control_t *,
+    const void *owner, uint64_t allocation_identity, uint64_t completed_id,
+    uint64_t limit, wl_evaluation_control_t *original, uint64_t original_id);
 /* Reopen the retained K3 Native under exact ownership. Its synchronous
  * caller holds the distinct body generation until the checked return. */
 wl_evaluation_control_attempt_begin_result_t
@@ -1311,7 +1566,8 @@ wl_evaluation_control_attempt_begin_result_t
 wl_evaluation_control_private_financier_rebegin_from_unpaid(
     wl_evaluation_control_t *, const void *owner, uint64_t allocation_identity,
     uint64_t completed_id, uint64_t positive_limit,
-    wl_evaluation_control_source_context_t *, int *source_status);
+    wl_evaluation_control_source_context_t *, int *source_status,
+    bool retirement);
 
 /* Read-only financial proof of an actual inactive positive NORMAL generation
  * and its exact creation+attachment pair. Host independently owns the live
@@ -1336,6 +1592,9 @@ int wl_evaluation_control_private_source_finish_report(wl_evaluation_control_t *
     uint64_t, wl_evaluation_control_report_t *);
 int wl_evaluation_control_financier_finish_commit(wl_evaluation_control_t *,
     const void *owner, uint64_t expected_id);
+int wl_evaluation_control_financier_finish_report(wl_evaluation_control_t *,
+    const void *owner, uint64_t expected_id,
+    wl_evaluation_control_report_t *out);
 int wl_evaluation_control_financier_report_owned(wl_evaluation_control_t *,
     const void *owner, uint64_t expected_id,
     wl_evaluation_control_report_t *out);

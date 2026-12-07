@@ -5701,6 +5701,7 @@ static int
 wl_columnar_join_attempt_tail(wl_evaluation_control_t *control,
     uint64_t id, unsigned phase, uint64_t progress)
 {
+    (void)wl_evaluation_control_extrema_recursive_progress(control, id);
     int rc = wl_columnar_join_attempt_guard(control, id);
     if (rc) return rc;
 #ifdef WL_SESSION_TEST_HOOKS
@@ -5803,6 +5804,7 @@ wl_columnar_join_attempt_scratch(wl_columnar_join_scratch_t *scratch,
             WL_COLUMNAR_JOIN_ATTEMPT_WORK);
     if (rc) return rc;
     wl_columnar_memory_reservation_init(&scratch->credit);
+    (void)wl_evaluation_control_extrema_recursive_progress(control, id);
     scratch->physical = NULL; scratch->governor = NULL;
     scratch->allocated = false; scratch->admitted = false;
     scratch->committed = false; scratch->ref_held = false;
@@ -6683,8 +6685,10 @@ wl_columnar_join_op_attempt_start_owned_initialize(const wl_plan_op_t *op,
         && wl_columnar_memory_size_mul(width64, sizeof(wirelog_column_type_t),
             &type_bytes)
         && wl_columnar_memory_size_add(type_bytes, sizeof(int64_t) - 1u,
-            &padded)
-        && wl_columnar_memory_size_mul(width64, sizeof(int64_t), &row_bytes)
+            &padded);
+    (void)wl_evaluation_control_extrema_recursive_progress(control, id);
+    sized = sized && wl_columnar_memory_size_mul(width64, sizeof(int64_t),
+            &row_bytes)
         && wl_columnar_memory_size_add(padded &
             ~(uint64_t)(sizeof(int64_t) - 1u), row_bytes, &bytes)
         && bytes <= SIZE_MAX;
@@ -6728,6 +6732,8 @@ wl_columnar_join_op_attempt_start_owned_initialize(const wl_plan_op_t *op,
         !right || forced_empty ? "$join_empty" : "$join", ctx->width, types,
         governor, out_slot, control, id);
     ctx->output = *out_slot; ctx->private_output = *out_slot;
+    if (*out_slot && wl_columnar_session_recursive_intermediate(session, owner))
+        (*out_slot)->aggregate_scalar_retirement = true;
     rc = wl_columnar_join_attempt_return(control, id, rc);
     if (rc) goto done;
     if (!right || forced_empty || !left_meta.nrows ||
@@ -6735,7 +6741,7 @@ wl_columnar_join_op_attempt_start_owned_initialize(const wl_plan_op_t *op,
     rc = wl_columnar_join_attempt_charge(control, id,
             WL_COLUMNAR_JOIN_ATTEMPT_WORK);
     if (rc) goto done;
-    wl_columnar_filter_attempt_batch_init(&ctx->batch);
+    wl_columnar_filter_attempt_batch_init_observed(&ctx->batch, control, id);
     ctx->batch_initialized = true;
     wl_columnar_relation_private_batch_drain_init(&ctx->batch_drain);
     ctx->drain_initialized = true;
@@ -6748,6 +6754,7 @@ wl_columnar_join_op_attempt_start_owned_initialize(const wl_plan_op_t *op,
             ctx->output, control, id);
     rc = wl_columnar_join_attempt_return(control, id, rc);
     if (rc) goto done;
+    (void)wl_evaluation_control_extrema_recursive_progress(control, id);
     uint32_t buckets = 1;
     uint32_t *heads = NULL, *next = NULL;
     col_diff_arrangement_t *persistent = NULL;
@@ -7416,7 +7423,7 @@ wl_columnar_join_probe_op_attempt_start_owned_initialize(const wl_plan_op_t *op,
     rc = wl_columnar_join_attempt_charge(control, id,
             WL_COLUMNAR_JOIN_ATTEMPT_WORK);
     if (rc) goto done;
-    wl_columnar_filter_attempt_batch_init(&ctx->batch);
+    wl_columnar_filter_attempt_batch_init_observed(&ctx->batch, control, id);
     ctx->batch_initialized = true;
     wl_columnar_relation_private_batch_drain_init(&ctx->batch_drain);
     ctx->drain_initialized = true;

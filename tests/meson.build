@@ -246,7 +246,7 @@ testlib_prod_no_lto = testlib_prod
 
 source_access_exe = executable(
   'test_source_access',
-  files('test_source_access.c'),
+  files('test_source_access.c', '../wirelog/evaluation_control.c'),
   thread_src,
   include_directories: [wirelog_inc, wirelog_src_inc],
   dependencies: [threads_dep],
@@ -2402,16 +2402,31 @@ test_recursive_extrema_retry_exe = executable(
   link_with: [testlib_prod],
 )
 
-test('recursive_extrema_retry', test_recursive_extrema_retry_exe,
-     suite: 'semantics')
+foreach stop : ['cancel', 'work']
+  name = stop == 'cancel' ? 'recursive_extrema_retry' : 'recursive_extrema_retry_work'
+  foreach shard : range(3)
+    suffix = shard == 0 ? '' : '_' + shard.to_string()
+    test(name + suffix, test_recursive_extrema_retry_exe,
+         args: ['trailing', stop, shard.to_string(), '3'], suite: 'semantics', timeout: 120)
+  endforeach
+endforeach
 
 test('recursive_extrema_memory_retry', test_recursive_extrema_retry_exe,
      args: ['memory', 'deny'], suite: 'semantics')
 
+test('recursive_extrema_singleton_retry', test_recursive_extrema_retry_exe,
+     args: ['singleton', 'retry'], suite: 'semantics')
+
 foreach phase : ['group', 'retire']
+  # Every ordinal starts a fresh session, interrupts one transition and retries.
+  # Interleave the ordinals so each registered test has a bounded run time.
+  shards = phase == 'retire' ? 12 : 4
   foreach stop : ['cancel', 'work']
-    test('recursive_extrema_' + phase + '_' + stop, test_recursive_extrema_retry_exe,
-         args: [phase, stop], suite: 'semantics', timeout: 120)
+    foreach shard : range(shards)
+      suffix = shard == 0 ? '' : '_' + shard.to_string()
+      test('recursive_extrema_' + phase + '_' + stop + suffix, test_recursive_extrema_retry_exe,
+           args: [phase, stop, shard.to_string(), shards.to_string()], suite: 'semantics', timeout: 120)
+    endforeach
   endforeach
 endforeach
 
@@ -2424,19 +2439,39 @@ test_generated_reduce_domains_exe = executable(
   link_with: [testlib_prod],
 )
 
-test('generated_reduce_domains', test_generated_reduce_domains_exe,
-     suite: 'semantics')
+foreach domain : ['int64', 'int32', 'uint32', 'uint64', 'bool', 'float', 'symbol']
+  suffix = domain == 'int64' ? '' : '_' + domain
+  test('generated_reduce_domains' + suffix, test_generated_reduce_domains_exe,
+       args: [domain], suite: 'semantics', timeout: 120)
+endforeach
+
+test_recursive_extrema_observation_exe = executable(
+  'test_recursive_extrema_observation',
+  files('test_recursive_extrema_observation.c'),
+  include_directories: [wirelog_inc, wirelog_src_inc],
+  dependencies: [nanoarrow_dep, threads_dep, xxhash_dep, mbedtls_dep, math_dep],
+  link_with: [testlib_prod],
+)
+
+# Both aggregate matrices exercise independent sessions and cancellation histories.
+# Serial sanitizer runs take up to 68 seconds on the local GCC/Clang build host.
+test('recursive_extrema_observation', test_recursive_extrema_observation_exe,
+     timeout: 120, suite: 'semantics')
 
 test_recursive_extrema_types_exe = executable(
   'test_recursive_extrema_types',
   files('test_recursive_extrema_types.c'),
   include_directories: [wirelog_inc, wirelog_src_inc],
   dependencies: [nanoarrow_dep, threads_dep, xxhash_dep, mbedtls_dep, math_dep],
-  link_with: [testlib_prod],
+  c_args: ['-DWL_COLUMNAR_MEMORY_TEST_HOOKS=1'],
+  link_with: [testlib_prod_memory_hooks],
 )
 
-test('recursive_extrema_types', test_recursive_extrema_types_exe,
-     suite: 'semantics')
+foreach domain : ['int64', 'float', 'symbol', 'mixed']
+  suffix = domain == 'int64' ? '' : '_' + domain
+  test('recursive_extrema_types' + suffix, test_recursive_extrema_types_exe,
+       args: [domain], timeout: 120, suite: 'semantics')
+endforeach
 
 test('recursive_extrema_undeclared_empty', test_recursive_extrema_types_exe,
      args: ['empty'], suite: 'semantics')

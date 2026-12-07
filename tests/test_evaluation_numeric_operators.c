@@ -6356,6 +6356,126 @@ reduce_group_native_types(void)
     reduce_fixture_close(&f, false);
 }
 
+static struct {
+    reduce_fixture_t *fixture;
+    unsigned claims, held;
+    enum { PIN_RETRY, PIN_LIMIT, PIN_CANCEL, PIN_END, PIN_CANCEL_ACQUIRED,
+           PIN_END_ACQUIRED } action;
+} reduce_pin;
+
+static void
+reduce_entry_pin_peer(wl_evaluation_control_t *control)
+{
+    CHECK(control == reduce_pin.fixture->operation);
+    ++reduce_pin.claims;
+    if (reduce_pin.action == PIN_RETRY && reduce_pin.held == 257) {
+        wl_evaluation_control_test_retain_claim = NULL;
+        return;
+    }
+    if (reduce_pin.action == PIN_LIMIT) CHECK(reduce_pin.claims <= 3);
+    if (reduce_pin.action <= PIN_END) {
+        CHECK(!wl_evaluation_control_retain(control));
+        ++reduce_pin.held;
+    }
+    if (reduce_pin.action == PIN_CANCEL
+        || reduce_pin.action == PIN_CANCEL_ACQUIRED)
+        wl_evaluation_control_request_cancel(control);
+    if (reduce_pin.action == PIN_END || reduce_pin.action == PIN_END_ACQUIRED)
+        CHECK(!wl_evaluation_control_finish(control,
+            &reduce_pin.fixture->operation_owner, 0, 0));
+}
+
+static void
+reduce_entry_pin_retry(void)
+{
+    for (unsigned mode = PIN_RETRY; mode <= PIN_END_ACQUIRED; ++mode) {
+        reduce_fixture_t f;
+        reduce_fixture_init(&f, reduce_literal_input(false, false), false,
+            mode == PIN_LIMIT ? 194 : 0, false);
+        f.op.agg_fn = WIRELOG_AGG_COUNT;
+        f.op.group_by_count = 1;
+        reduce_pin.fixture = &f;
+        reduce_pin.action = mode;
+        reduce_pin.claims = reduce_pin.held = 0;
+        wl_evaluation_control_test_retain_claim = reduce_entry_pin_peer;
+        if (mode == PIN_RETRY) {
+            reduce_run(&f);
+            CHECK(reduce_pin.claims == 258 && f.status.committed);
+        } else {
+            int rc = reduce_start_child(&f);
+            bool ended = mode == PIN_END || mode == PIN_END_ACQUIRED;
+            CHECK(reduce_pin.claims == (mode == PIN_LIMIT ? 3u : 1u));
+            CHECK(rc == (ended ? EINVAL : 0));
+            if (!ended) {
+                int expected = mode ==
+                    PIN_LIMIT ? WL_EVALUATION_CONTROL_WORK_LIMIT
+                    : WL_EVALUATION_CONTROL_CANCELLED;
+                CHECK(f.status.progress == WL_COLUMNAR_FILTER_PROGRESS_DONE &&
+                    f.status.semantic_result == expected &&
+                    !f.status.committed);
+                CHECK(wl_evaluation_control_finish(f.operation,
+                    &f.operation_owner, 0, 0) ==
+                    expected);
+                if (mode == PIN_LIMIT) {
+                    wl_evaluation_control_report_t report;
+                    CHECK(!wl_evaluation_control_report(f.operation, &report));
+                    CHECK(report.attempt_id == f.operation_id &&
+                        report.consumed == 194);
+                }
+            }
+            CHECK(wl_columnar_eval_stack_cleanup_stack(f.frame)->items[0].rel ==
+                f.input);
+        }
+        wl_evaluation_control_test_retain_claim = NULL;
+        for (unsigned i = 0; i < reduce_pin.held; ++i)
+            wl_evaluation_control_release(f.operation);
+        if (mode != PIN_RETRY) {
+            CHECK(!wl_evaluation_control_reset(f.operation));
+            if (mode ==
+                PIN_LIMIT) CHECK(!wl_evaluation_control_configure(f.operation,
+                    0));
+            wl_evaluation_control_attempt_begin_result_t next =
+                wl_evaluation_control_begin_attempt(f.operation,
+                    &f.operation_owner);
+            CHECK(!next.protocol && next.attempt_id != f.operation_id);
+            f.operation_id = next.attempt_id;
+            reduce_run(&f);
+            CHECK(f.status.committed);
+        }
+        reduce_fixture_close(&f, false);
+    }
+    reduce_pin.fixture = NULL;
+}
+
+static void
+reduce_entry_refusals(void)
+{
+    reduce_fixture_t f;
+    reduce_fixture_init(&f, reduce_literal_input(false, false), false, 0, true);
+    f.op.agg_fn = WIRELOG_AGG_COUNT;
+    f.op.group_by_count = 1;
+    reduce_fixture_claim(&f);
+    uint64_t before, after;
+    CHECK(!wl_evaluation_control_test_active_consumed(f.operation,
+        f.operation_id, &before));
+    wl_columnar_filter_status_t status = { .execution_result = EDOM };
+    int foreign_owner = 0;
+    CHECK(wl_columnar_ops_reduce_attempt_start_owned(&f.op, f.frame, f.session,
+        f.operation, f.operation_id, &status, &foreign_owner) == EBUSY);
+    CHECK(wl_columnar_ops_reduce_attempt_start_owned(&f.op, f.frame, f.session,
+        f.operation, f.operation_id + 1, &status, f.owner) == EINVAL);
+    CHECK(wl_columnar_ops_reduce_attempt_start_owned(&f.op, f.frame, f.session,
+        f.funding, f.funding_id, &status, f.owner) == EINVAL);
+    CHECK(status.execution_result == EDOM);
+    CHECK(wl_columnar_eval_stack_cleanup_stack(f.frame)->items[0].rel ==
+        f.input);
+    CHECK(!wl_evaluation_control_test_active_consumed(f.operation,
+        f.operation_id, &after) && after == before);
+    reduce_run(&f);
+    CHECK(f.status.committed);
+    reduce_fixture_close(&f, false);
+}
+
 static void
 reduce_entry_limits(void)
 {
@@ -7982,6 +8102,8 @@ main(void)
     consol_future_graph_matrix(); consol_input_info_prices();
     consol_getter_and_source_stops();
     reduce_group_native_types(); reduce_entry_limits();
+    reduce_entry_pin_retry();
+    reduce_entry_refusals();
     reduce_batch_and_entry_stops(); reduce_quota_retry();
     reduce_all_reached_allocations();
     reduce_expression_stops_and_ignored_count(); reduce_ignored_deep_operand();

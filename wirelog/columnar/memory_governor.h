@@ -181,6 +181,9 @@ enum {
     WL_COLUMNAR_MEMORY_TEST_RELEASE_CREDIT_CAS,
     WL_COLUMNAR_MEMORY_TEST_FINISH_PREPARING,
     WL_COLUMNAR_MEMORY_TEST_FINISH_RELEASING,
+    WL_COLUMNAR_MEMORY_TEST_FRAME_REFUND,
+    WL_COLUMNAR_MEMORY_TEST_PROGRAM_REFUND,
+    WL_COLUMNAR_MEMORY_TEST_ROW_PAYLOAD_REFUND,
 };
 void
 wl_columnar_memory_test_hook(wl_columnar_memory_reservation_t *reservation,
@@ -526,6 +529,9 @@ extern void (*wl_columnar_memory_downsize_test_before_credit_cas)(
 /* Initialize a caller-owned token before its first reserve or reuse.
  * Initialization and move require exclusive access to both token objects.
  * Direct reads of non-atomic token payload require external synchronization. */
+void wl_columnar_memory_reservation_init_funded(
+    wl_columnar_memory_reservation_t *,
+    wl_evaluation_control_t *, uint64_t);
 void
 wl_columnar_memory_reservation_init(
     wl_columnar_memory_reservation_t *reservation);
@@ -536,6 +542,19 @@ bool
 wl_columnar_memory_reservation_move(
     wl_columnar_memory_reservation_t *destination,
     wl_columnar_memory_reservation_t *source);
+
+/* Split a session-owned transfer at its validated, pre-store boundary. */
+bool
+wl_columnar_memory_reservation_move_observed(
+    wl_columnar_memory_reservation_t *destination,
+    wl_columnar_memory_reservation_t *source,
+    wl_evaluation_control_t *control, uint64_t id);
+
+bool
+wl_columnar_memory_reservation_move_retirement(
+    wl_columnar_memory_reservation_t *destination,
+    wl_columnar_memory_reservation_t *source,
+    wl_evaluation_control_t *control, uint64_t id);
 
 const char *
 wl_columnar_memory_source_name(wl_columnar_memory_source_t source);
@@ -644,10 +663,18 @@ wl_columnar_memory_transfer(wl_columnar_memory_reservation_t *reservation,
  * Serialized with release/transfer/downsize; busy or invalid tokens return
  * false without mutation. This does not establish storage-reader safety or
  * admit overlapping replacement allocations. Owner and identity are retained. */
+bool wl_columnar_memory_downsize_retired_payload(
+    wl_columnar_memory_reservation_t *,
+    const void *, wl_columnar_memory_governor_t *, uint64_t, uint64_t,
+    wl_evaluation_control_t *, uint64_t);
+
 bool
 wl_columnar_memory_reservation_downsize(
     wl_columnar_memory_reservation_t *reservation, uint64_t bytes);
 
+void wl_columnar_memory_governor_refund_private(
+    wl_columnar_memory_reservation_t *,
+    const void *);
 bool
 wl_columnar_memory_rollback(
     wl_columnar_memory_reservation_t *reservation);
@@ -662,9 +689,21 @@ int
 wl_columnar_memory_reservation_finish_step(
     wl_columnar_memory_reservation_t *reservation, bool rollback,
     bool *done);
+int wl_columnar_memory_reservation_finish_step_funded(
+    wl_columnar_memory_reservation_t *, bool rollback, bool *done,
+    wl_evaluation_control_t *, uint64_t id);
 
 bool
 wl_columnar_memory_release(wl_columnar_memory_reservation_t *reservation);
+/* Refund a proven, exclusively owned frame token after its allocation is freed. */
+bool wl_columnar_memory_release_frame(
+    wl_columnar_memory_reservation_t *reservation,
+    wl_columnar_memory_governor_t *governor, uintptr_t frame, size_t bytes,
+    wl_evaluation_control_t *operation, uint64_t id);
+bool wl_columnar_memory_release_program(
+    wl_columnar_memory_reservation_t *reservation,
+    wl_columnar_memory_governor_t *governor, uintptr_t owner, size_t bytes,
+    wl_evaluation_control_t *operation, uint64_t id);
 
 /* Begin reads only immutable token identity. A funded step claims the expected
  * state before reading mutable payload; one aggregate CAS contention retains
@@ -677,6 +716,15 @@ wl_columnar_memory_retirement_begin(
     const void *expected_owner,
     wl_columnar_memory_retirement_operation_t operation,
     wl_columnar_memory_retirement_receipt_t *receipt);
+
+int
+wl_columnar_memory_retirement_begin_funded(
+    wl_columnar_memory_reservation_t *token,
+    wl_columnar_memory_governor_t *expected_governor,
+    const void *expected_owner,
+    wl_columnar_memory_retirement_operation_t operation,
+    wl_columnar_memory_retirement_receipt_t *receipt,
+    wl_evaluation_control_t *control, uint64_t id);
 
 int
 wl_columnar_memory_retirement_step(
@@ -693,6 +741,16 @@ int
 wl_columnar_memory_retirement_acknowledge(
     wl_columnar_memory_retirement_receipt_t *receipt);
 
+int
+wl_columnar_memory_retirement_acknowledge_funded(
+    wl_columnar_memory_retirement_receipt_t *receipt,
+    wl_evaluation_control_t *control, uint64_t id);
+
+/* Clear one admitted physical action in slices under its authenticated grant. */
+void
+wl_columnar_memory_clear_funded_bytes(void *destination, size_t count,
+    wl_evaluation_control_t *control, uint64_t id);
+
 /* Non-spinning release for resumable cleanup. Makes at most one token-state
  * CAS and one aggregate-credit CAS. RETRY denotes contention; INVALID and
  * OVERFLOW denote terminal token/accounting shape errors. Supports RESERVED,
@@ -701,6 +759,18 @@ wl_columnar_memory_retirement_acknowledge(
  * again later. Does not release physical storage. */
 wl_columnar_memory_release_try_status_t
 wl_columnar_memory_release_try(wl_columnar_memory_reservation_t *reservation);
+
+wl_columnar_memory_release_try_status_t
+    wl_columnar_memory_governor_release_try_observed(
+    wl_columnar_memory_reservation_t *, wl_evaluation_control_t *, uint64_t,
+    int *stopped);
+
+/* The allocation owner retains this token and phase across contention.
+ * An uncommitted allocation can roll back only a RESERVED token. */
+int wl_columnar_memory_governor_cleanup_credit(
+    wl_columnar_memory_reservation_t *, bool committed,
+    wl_evaluation_control_t *,
+    uint64_t);
 
 uint64_t
 wl_columnar_memory_reserved(const wl_columnar_memory_governor_t *governor);

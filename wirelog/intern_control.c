@@ -36,7 +36,7 @@ wl_intern_control_region(wl_evaluation_control_t *control, uint64_t attempt_id,
     if (!control || !attempt_id
         || wl_evaluation_control_active_attempt_id(control) != attempt_id)
         return EINVAL;
-    int rc = wl_evaluation_control_charge_attempt(control, attempt_id, 224);
+    int rc = wl_evaluation_control_extrema_charge(control, attempt_id, 224);
     if (rc) return rc;
 #ifdef WL_SESSION_TEST_HOOKS
     if (wl_intern_control_test_checkpoint)
@@ -45,7 +45,7 @@ wl_intern_control_region(wl_evaluation_control_t *control, uint64_t attempt_id,
     (void)phase;
     (void)progress;
 #endif
-    return wl_evaluation_control_charge_attempt(control, attempt_id, 0);
+    return wl_evaluation_control_extrema_charge(control, attempt_id, 0);
 }
 
 static int
@@ -75,8 +75,7 @@ wl_intern_control_put_attempt(wl_intern_t *intern, const char *source,
     int rc = wl_intern_control_region(control, attempt_id, 1, 0);
     if (rc) return rc;
     /* First disposal is prepaid before acquiring each local resource.
-     * Refund/release CAS retry and allocator/mutex bodies are mandatory
-     * cleanup/host boundaries, never claimed finite by this funding. */
+     * Refunds of stack-local tokens do one atomic credit. */
     rc = wl_intern_control_region(control, attempt_id, 13, 0);
     if (rc) return rc;
     size_t length = 0, copied = 0;
@@ -92,8 +91,10 @@ wl_intern_control_put_attempt(wl_intern_t *intern, const char *source,
     wl_intern_slot_t *slots = NULL;
     bool locked = false, pending_valid = false;
     wl_columnar_memory_reservation_t pending, retirement;
+    wl_evaluation_control_extrema_install_progress(control, attempt_id);
     wl_columnar_memory_reservation_init(&pending);
     wl_columnar_memory_reservation_init(&retirement);
+    wl_evaluation_control_extrema_install_progress(control, attempt_id);
     rc = wl_columnar_expr_bytes_copy_attempt_controlled((uint8_t *)copy,
             (const uint8_t *)source, length + 1u, &copied, control, attempt_id);
     if (rc) goto fail;
@@ -167,13 +168,22 @@ wl_intern_control_put_attempt(wl_intern_t *intern, const char *source,
     uint64_t segment_bytes = 0, slot_bytes = 0, retired_bytes = 0;
     rc = wl_intern_control_region(control, attempt_id, 15, 1);
     if (rc) goto fail;
-    if ((new_segment && !wl_columnar_memory_size_mul(intern_seg_size(seg),
-        sizeof(char *), &segment_bytes))
-        || (resize && (!wl_columnar_memory_size_mul(capacity,
-        sizeof(wl_intern_slot_t), &slot_bytes)
-        || !wl_columnar_memory_size_mul(old_capacity,
-        sizeof(wl_intern_slot_t), &retired_bytes)))
-        || segment_bytes > SIZE_MAX || slot_bytes > SIZE_MAX) {
+    if (new_segment && !wl_columnar_memory_size_mul(intern_seg_size(seg),
+        sizeof(char *), &segment_bytes)) {
+        rc = EOVERFLOW; goto fail;
+    }
+    if (resize) {
+        if (!wl_columnar_memory_size_mul(capacity, sizeof(wl_intern_slot_t),
+            &slot_bytes)) {
+            rc = EOVERFLOW; goto fail;
+        }
+        wl_evaluation_control_extrema_install_progress(control, attempt_id);
+        if (!wl_columnar_memory_size_mul(old_capacity, sizeof(wl_intern_slot_t),
+            &retired_bytes)) {
+            rc = EOVERFLOW; goto fail;
+        }
+    }
+    if (segment_bytes > SIZE_MAX || slot_bytes > SIZE_MAX) {
         rc = EOVERFLOW; goto fail;
     }
     rc = wl_intern_control_region(control, attempt_id, 15, 2);
@@ -192,9 +202,13 @@ wl_intern_control_put_attempt(wl_intern_t *intern, const char *source,
             || retired_bytes > intern->reserved_bytes) {
             rc = EINVAL; goto fail;
         }
+        wl_evaluation_control_extrema_install_progress(control, attempt_id);
         retained = intern->reserved_bytes - retired_bytes;
-        if (!wl_columnar_memory_size_add(retained, length + 1u, &retained)
-            || !wl_columnar_memory_size_add(retained, segment_bytes, &retained)
+        if (!wl_columnar_memory_size_add(retained, length + 1u, &retained)) {
+            rc = EOVERFLOW; goto fail;
+        }
+        wl_evaluation_control_extrema_install_progress(control, attempt_id);
+        if (!wl_columnar_memory_size_add(retained, segment_bytes, &retained)
             || !wl_columnar_memory_size_add(retained, slot_bytes, &retained)) {
             rc = EOVERFLOW; goto fail;
         }
@@ -271,9 +285,9 @@ wl_intern_control_put_attempt(wl_intern_t *intern, const char *source,
         if (rc) goto fail;
     }
     /* Two prepaid fixed regions fund ownership publication and first old
-    * retirement. The actual indivisible suffix is two straight-line moves
-    * plus metadata/count publication (<192 logical actions, no loop).
-    * Allocator/mutex bodies and mandatory refund contention remain U. */
+     * retirement. The actual indivisible suffix is two straight-line moves
+     * plus metadata/count publication (<192 logical actions, no loop).
+     * The two private token moves keep their original generation. */
     rc = wl_intern_control_region(control, attempt_id, 17, 0);
     if (rc) goto fail;
     rc = wl_intern_control_region(control, attempt_id, 17, 1);
@@ -291,10 +305,16 @@ wl_intern_control_put_attempt(wl_intern_t *intern, const char *source,
         /* Exclusivity, identities, source state and owner were validated
          * above; locals are initialized EMPTY. A failed move here is an
          * internal invariant violation, never a recoverable partial return. */
-        if (!wl_columnar_memory_reservation_move(&retirement,
-            &intern->reservation)
-            || !wl_columnar_memory_reservation_move(&intern->reservation,
-            &pending)) abort();
+        wl_evaluation_control_extrema_install_progress(control,
+            attempt_id);
+        if (!wl_columnar_memory_reservation_move_observed(&retirement,
+            &intern->reservation, control, attempt_id)) abort();
+        wl_evaluation_control_extrema_install_progress(control,
+            attempt_id);
+        if (!wl_columnar_memory_reservation_move_observed(&intern->reservation,
+            &pending, control, attempt_id)) abort();
+        wl_evaluation_control_extrema_install_progress(control,
+            attempt_id);
         intern->reserved_bytes = retained;
     }
     /* Ungoverned tables use the same preceding final guarded cutoff. */
@@ -311,17 +331,24 @@ wl_intern_control_put_attempt(wl_intern_t *intern, const char *source,
     /* Keep later writers behind the lock until the old footprint is retired,
      * as raw insertion does. Mandatory disposal itself is noncancellable. */
     free(retired_slots);
-    if (retirement.governor &&
-        !wl_columnar_memory_release(&retirement)) abort();
+    if (retirement.governor) {
+        wl_evaluation_control_extrema_install_progress(control,
+            attempt_id);
+        wl_columnar_memory_governor_refund_private(&retirement, intern);
+    }
     wl_mutex_unlock(&intern->lock);
     *out_id = count;
     return 0;
 fail:
-    /* Cleanup never polls or invokes hooks; it cannot debit a successor. */
+    /* An admitted, unpublished token belongs exclusively to this writer. */
     free(copy);
     free((void *)segment);
     free(slots);
-    if (pending_valid && !wl_columnar_memory_rollback(&pending)) abort();
+    if (pending_valid) {
+        wl_evaluation_control_extrema_install_progress(control,
+            attempt_id);
+        wl_columnar_memory_governor_refund_private(&pending, NULL);
+    }
     if (locked) wl_mutex_unlock(&intern->lock);
     return rc;
 }

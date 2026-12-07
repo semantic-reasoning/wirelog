@@ -37,6 +37,9 @@ enum {
 
 #ifdef WL_SESSION_TEST_HOOKS
 uint32_t wl_columnar_eval_serial_test_iteration_limit;
+void (*wl_columnar_eval_serial_test_scratch_refund)(
+    wl_columnar_memory_reservation_t *,
+    wl_evaluation_control_t *, uint64_t);
 void (*wl_columnar_eval_serial_test_framed_checkpoint)(
     wl_columnar_eval_serial_framed_attempt_t *);
 int wl_columnar_eval_serial_test_framed_fail_allocation = -1;
@@ -57,15 +60,29 @@ wl_columnar_eval_serial_framed_thread(
 }
 
 bool
+wl_columnar_eval_serial_framed_owner_valid_observed(
+    const wl_columnar_eval_serial_framed_attempt_t *ctx,
+    const wl_columnar_eval_stack_cleanup_frame_t *frame,
+    const wl_col_session_t *session)
+{
+    if (!ctx || ctx->identity != ctx || ctx->frame != frame ||
+        !ctx->session || !ctx->control || !ctx->attempt_id) return false;
+    if (session && session->base.source_reduce_candidate)
+        wl_session_source_reduce_frame_progress(&session->base);
+    else wl_evaluation_control_extrema_recursive_progress(ctx->control,
+            ctx->attempt_id);
+    return ctx->pin_owned && ctx->plan && ctx->phase
+           && ctx->phase <= WL_COLUMNAR_EVAL_SERIAL_FRAMED_PENDING
+           && wl_columnar_eval_serial_framed_thread(ctx);
+}
+
+bool
 wl_columnar_eval_serial_framed_owner_valid(
     const wl_columnar_eval_serial_framed_attempt_t *ctx,
     const wl_columnar_eval_stack_cleanup_frame_t *frame)
 {
-    return ctx && ctx->identity == ctx && ctx->frame == frame
-           && ctx->session && ctx->control && ctx->attempt_id
-           && ctx->pin_owned && ctx->plan && ctx->phase
-           && ctx->phase <= WL_COLUMNAR_EVAL_SERIAL_FRAMED_PENDING
-           && wl_columnar_eval_serial_framed_thread(ctx);
+    return wl_columnar_eval_serial_framed_owner_valid_observed(ctx, frame,
+               NULL);
 }
 
 static int
@@ -93,7 +110,8 @@ wl_columnar_eval_serial_framed_fund(wl_evaluation_control_t *funding,
     if (!funding || funding == operation || !id
         || wl_evaluation_control_active_attempt_id(funding) != id)
         return EINVAL;
-    return wl_evaluation_control_charge_attempt(funding, id,
+    (void)wl_evaluation_control_extrema_grant_cut(funding, id);
+    return wl_evaluation_control_extrema_grant_charge(funding, id,
                WL_COLUMNAR_EVAL_SERIAL_FRAMED_HOST_WORK);
 }
 
@@ -106,7 +124,9 @@ wl_columnar_eval_serial_framed_charge(wl_evaluation_control_t *control,
         return EINVAL;
     int rc = wl_evaluation_control_charge_attempt(control, id, work);
     if (rc) return rc;
-    return wl_evaluation_control_active_attempt_id(control) == id ? 0 : EINVAL;
+    rc = wl_evaluation_control_active_attempt_id(control) == id ? 0 : EINVAL;
+    wl_evaluation_control_extrema_recursive_progress(control, id);
+    return rc;
 }
 
 static int
@@ -139,6 +159,7 @@ wl_columnar_eval_serial_framed_pending(
     ctx->pending_funding = funding;
     ctx->pending_funding_id = id;
     ctx->phase = WL_COLUMNAR_EVAL_SERIAL_FRAMED_PENDING;
+    wl_evaluation_control_extrema_recursive_progress(funding, id);
 }
 
 static int
@@ -152,15 +173,18 @@ wl_columnar_eval_serial_framed_attempt_begin_internal(
     col_rel_t **capture_out,
     wl_evaluation_control_t *funding, uint64_t funding_id, bool *pin_contended)
 {
+    wl_evaluation_control_extrema_recursive_progress(funding, funding_id);
     if (!frame || !session || !plan || !plan->name || !plan->ops
         || !plan->op_count || !control || !id || !operation_identity)
         return EINVAL;
     if (capture_only != (private_bindings != NULL)
         || capture_only != (capture_out != NULL) ||
         (capture_out && *capture_out)) return EINVAL;
+    wl_evaluation_control_extrema_recursive_progress(funding, funding_id);
     if (wl_columnar_eval_stack_frame_mutation_blocked(frame)) return EBUSY;
     bool ordinary_capture = capture_only && private_bindings->dynamic_entries;
     int rc = 0;
+    wl_evaluation_control_extrema_recursive_progress(funding, funding_id);
     if (ordinary_capture) {
         rc = wl_columnar_session_observed_bindings_financed(session,
                 private_bindings, funding, funding_id);
@@ -176,6 +200,7 @@ wl_columnar_eval_serial_framed_attempt_begin_internal(
     wl_columnar_eval_serial_framed_attempt_t *ctx = NULL;
     rc = wl_columnar_eval_stack_framed_context(frame, session, &ctx);
     if (rc) return rc;
+    wl_evaluation_control_extrema_recursive_progress(funding, funding_id);
     uint32_t receipt_index = 0;
     bool indexed = ordinary_capture && !controlled_materialized_batch_fallback;
     rc = indexed
@@ -184,6 +209,7 @@ wl_columnar_eval_serial_framed_attempt_begin_internal(
         : wl_columnar_eval_stack_cleanup_receipt_key_for_frame(frame,
             &ctx->cleanup_receipt_key);
     if (rc) return rc;
+    wl_evaluation_control_extrema_recursive_progress(funding, funding_id);
     if (ctx->cleanup_receipt_key.operation_attempt_id != id
         || ctx->cleanup_receipt_key.operation_id != operation_identity)
         return EINVAL;
@@ -194,8 +220,10 @@ wl_columnar_eval_serial_framed_attempt_begin_internal(
                 funding_id);
         if (rc) return rc;
     }
+    wl_evaluation_control_extrema_recursive_progress(funding, funding_id);
     rc = wl_columnar_eval_stack_framed_fresh(frame, ctx);
     if (rc) return rc;
+    wl_evaluation_control_extrema_recursive_progress(funding, funding_id);
     rc = wl_columnar_eval_serial_framed_fund(funding, funding_id, control);
     if (rc) return rc;
     rc =
@@ -244,17 +272,20 @@ wl_columnar_eval_serial_framed_attempt_begin_internal(
 #endif
     ctx->thread_valid = true;
     ctx->phase = WL_COLUMNAR_EVAL_SERIAL_FRAMED_LOOKUP;
+    wl_evaluation_control_extrema_recursive_progress(funding, funding_id);
     ctx->identity = ctx;
     /* Only the complete authentic header may turn the reserve producer's
      * saved location into a fixed current slot/key binding. */
     rc = wl_columnar_eval_stack_framed_authenticate(frame, session, ctx);
     if (rc) goto fail_registered_header;
+    wl_evaluation_control_extrema_recursive_progress(funding, funding_id);
     rc = indexed ? wl_columnar_eval_stack_cleanup_receipt_frame_index_bind(
         frame, receipt_index, &ctx->cleanup_receipt_key) :
         wl_columnar_eval_stack_cleanup_receipt_frame_birth_index_bind(frame,
             &ctx->cleanup_receipt_key);
     if (rc == ENOENT && !indexed) rc = 0; /* Genuine legacy path keeps its scan. */
     if (rc) goto fail_registered_header;
+    wl_evaluation_control_extrema_recursive_progress(funding, funding_id);
     if (ordinary_capture) {
         rc = wl_columnar_session_unary_cleanup_register(session, ctx, funding,
                 funding_id, receipt_index, indexed);
@@ -352,13 +383,19 @@ wl_columnar_eval_serial_framed_scratch(
     int rc = wl_columnar_eval_serial_framed_charge(ctx->control,
             ctx->attempt_id, WL_COLUMNAR_EVAL_SERIAL_FRAMED_WORK);
     if (rc) return rc;
+    wl_evaluation_control_extrema_recursive_progress(ctx->control,
+        ctx->attempt_id);
     uint64_t bytes = 0;
     if (!wl_columnar_memory_size_mul(ctx->source.width ? ctx->source.width : 1,
         sizeof(int64_t), &bytes) || bytes > SIZE_MAX) return EOVERFLOW;
+    wl_evaluation_control_extrema_recursive_progress(ctx->control,
+        ctx->attempt_id);
     wl_columnar_memory_reservation_init(&scratch->credit);
     scratch->initialized = true;
     wl_columnar_memory_governor_ref_t *governor = ctx->session->memory_governor
         ? ctx->session->memory_governor : ctx->input.rel->memory_governor;
+    wl_evaluation_control_extrema_recursive_progress(ctx->control,
+        ctx->attempt_id);
     rc = wl_columnar_eval_serial_framed_tail(ctx);
     if (rc) return rc;
     if (governor) {
@@ -411,11 +448,14 @@ wl_columnar_eval_serial_framed_attempt_step(
     wl_columnar_eval_serial_framed_attempt_t *ctx,
     wl_evaluation_control_t *funding, uint64_t funding_id)
 {
+    (void)wl_evaluation_control_extrema_grant_cut(funding, funding_id);
     int rc = wl_columnar_eval_serial_framed_validate_writable(ctx);
     if (rc) return rc;
     if (ctx->phase == WL_COLUMNAR_EVAL_SERIAL_FRAMED_PENDING) return EBUSY;
+    (void)wl_evaluation_control_extrema_grant_cut(funding, funding_id);
     rc = wl_columnar_eval_serial_framed_fund(funding, funding_id, ctx->control);
     if (rc) return rc;
+    (void)wl_evaluation_control_extrema_grant_cut(funding, funding_id);
     switch (ctx->phase) {
     case WL_COLUMNAR_EVAL_SERIAL_FRAMED_LOOKUP:
         rc = wl_columnar_eval_serial_framed_lookup(ctx);
@@ -468,14 +508,17 @@ wl_columnar_eval_serial_framed_attempt_step(
             || (ctx->observed_native_cleanup
             && wl_columnar_eval_stack_auto_error_drain(ctx))) {
             bool selected = false;
+            (void)wl_evaluation_control_extrema_grant_cut(funding, funding_id);
             rc = wl_columnar_eval_stack_auto_select(ctx, funding, funding_id,
                     &selected);
             if (rc || selected) return rc;
         }
+        (void)wl_evaluation_control_extrema_grant_cut(funding, funding_id);
         ctx->pending_inner_consume = ctx->child.phase ==
             WL_COLUMNAR_EVAL_PLAN_NUMERIC_COMPOSE_PENDING;
         wl_columnar_eval_serial_framed_pending(ctx, ctx->phase, funding,
             funding_id);
+        (void)wl_evaluation_control_extrema_grant_cut(funding, funding_id);
         if (ctx->native_cleanup && ctx->observed_native_cleanup)
             return ctx->pending_inner_consume
                 ? wl_columnar_eval_plan_observed_native_cleanup_consume(ctx,
@@ -591,7 +634,8 @@ wl_columnar_eval_serial_framed_attempt_step(
             wl_columnar_eval_serial_framed_fail(ctx, rc);
             return 0;
         }
-        wl_columnar_filter_attempt_batch_init(&ctx->batch);
+        wl_columnar_filter_attempt_batch_init_observed(&ctx->batch,
+            ctx->control, ctx->attempt_id);
         wl_columnar_relation_private_batch_drain_init(&ctx->drain);
         ctx->batch_initialized = true;
         rc = wl_columnar_eval_serial_framed_tail(ctx);
@@ -633,6 +677,15 @@ wl_columnar_eval_serial_framed_attempt_step(
         }
         wl_columnar_eval_serial_framed_pending(ctx, ctx->phase, funding,
             funding_id);
+        if (wl_evaluation_control_extrema_recursive_progress(funding,
+            funding_id)){
+            rc =
+                wl_columnar_relation_private_batch_drain_step_funded(
+                &ctx->drain,
+                &ctx->batch, ctx->primary_result, &ctx->batch_done, funding,
+                funding_id);
+            return rc ? rc : ctx->drain.release_error;
+        }
         return wl_columnar_relation_private_batch_drain_step(&ctx->drain,
                    &ctx->batch, ctx->primary_result, &ctx->batch_done);
     case WL_COLUMNAR_EVAL_SERIAL_FRAMED_SOURCE_END:
@@ -642,6 +695,13 @@ wl_columnar_eval_serial_framed_attempt_step(
         }
         wl_columnar_eval_serial_framed_pending(ctx, ctx->phase, funding,
             funding_id);
+        if (ctx->source.phase == WL_COLUMNAR_RELATION_SCALAR_SOURCE_ENDING ||
+            wl_evaluation_control_extrema_recursive_progress(funding,
+            funding_id)){
+            bool done = false;
+            return wl_columnar_relation_scalar_source_end_step(&ctx->source,
+                       ctx->primary_result, funding, funding_id, &done);
+        }
         return wl_columnar_relation_scalar_source_end(&ctx->source,
                    ctx->primary_result);
     case WL_COLUMNAR_EVAL_SERIAL_FRAMED_ENTRY_DRAIN:
@@ -649,7 +709,11 @@ wl_columnar_eval_serial_framed_attempt_step(
             ctx->phase = WL_COLUMNAR_EVAL_SERIAL_FRAMED_SCRATCH_PHYSICAL;
             return 0;
         }
-        rc = wl_columnar_eval_stack_framed_dispose_slot(ctx, ctx->cursor);
+        (void)wl_evaluation_control_extrema_grant_cut(funding, funding_id);
+        rc = wl_columnar_eval_stack_framed_dispose_slot(ctx, ctx->cursor,
+                funding,
+                funding_id);
+        if (rc == EAGAIN) return 0;
         ctx->cleanup_result = rc;
         if (!rc) ++ctx->cursor;
         return 0;
@@ -663,11 +727,21 @@ wl_columnar_eval_serial_framed_attempt_step(
         return 0;
     case WL_COLUMNAR_EVAL_SERIAL_FRAMED_SCRATCH_CREDIT:
         if (ctx->scratch.admitted) {
-            bool released = ctx->scratch.committed
-                ? wl_columnar_memory_release(&ctx->scratch.credit)
-                : wl_columnar_memory_rollback(&ctx->scratch.credit);
-            if (!released) {
-                ctx->cleanup_result = EINVAL;
+#ifdef WL_SESSION_TEST_HOOKS
+            if (wl_columnar_eval_serial_test_scratch_refund
+                && wl_evaluation_control_extrema_recursive_progress(funding,
+                funding_id))
+                wl_columnar_eval_serial_test_scratch_refund(
+                    &ctx->scratch.credit,
+                    funding, funding_id);
+#endif
+            rc =
+                wl_columnar_memory_governor_cleanup_credit(&ctx->scratch.credit,
+                    ctx->scratch.committed, funding, funding_id);
+            if (rc < 0) return rc;
+            if (rc == EAGAIN) return 0;
+            if (rc) {
+                ctx->cleanup_result = rc;
                 return 0;
             }
             ctx->scratch.admitted = false;
@@ -739,6 +813,7 @@ wl_columnar_eval_serial_framed_attempt_step(
                 funding_id)
             : wl_columnar_eval_plan_numeric_composed_attempt_ack(&ctx->child,
                 funding, funding_id);
+        wl_evaluation_control_extrema_recursive_progress(funding, funding_id);
         if (!rc) wl_columnar_eval_stack_auto_child_acked(ctx);
         return rc;
     case WL_COLUMNAR_EVAL_SERIAL_FRAMED_SPARE_PROOF:
@@ -783,14 +858,19 @@ wl_columnar_eval_serial_framed_consume_result_internal(
     wl_columnar_eval_serial_framed_attempt_t *ctx, int child_protocol,
     wl_evaluation_control_t *funding, uint64_t funding_id, bool abort_intent)
 {
+    (void)wl_evaluation_control_extrema_grant_cut(funding, funding_id);
     int rc = wl_columnar_eval_serial_framed_validate_writable(ctx);
     if (rc) return rc;
+    wl_session_source_reduce_frame_progress(&ctx->session->base);
     if (ctx->phase != WL_COLUMNAR_EVAL_SERIAL_FRAMED_PENDING
         || !ctx->pending_funding || ctx->pending_funding == funding
         || wl_evaluation_control_active_attempt_id(ctx->pending_funding))
         return EBUSY;
+    (void)wl_evaluation_control_extrema_grant_cut(funding, funding_id);
     wl_evaluation_control_report_t report;
     rc = wl_evaluation_control_report(ctx->pending_funding, &report);
+    if (!wl_evaluation_control_extrema_grant_cut(funding, funding_id))
+        wl_session_source_reduce_frame_progress(&ctx->session->base);
     if (rc || report.attempt_id != ctx->pending_funding_id
         || report.cleanup_status || (report.execution_status
         && report.execution_status != EOVERFLOW)) return EINVAL;
@@ -799,6 +879,7 @@ wl_columnar_eval_serial_framed_consume_result_internal(
     bool consumed = false;
     rc = wl_columnar_eval_stack_auto_consume(ctx, funding, funding_id,
             abort_intent, &consumed);
+    (void)wl_evaluation_control_extrema_grant_cut(funding, funding_id);
     if (rc || consumed) return rc;
     wl_columnar_eval_serial_framed_phase_t action = ctx->pending_action;
     ctx->pending_funding = NULL; ctx->pending_funding_id = 0;
@@ -843,7 +924,9 @@ wl_columnar_eval_serial_framed_consume_result_internal(
         if (ctx->source.phase == WL_COLUMNAR_RELATION_SCALAR_SOURCE_DRAINED) {
             ctx->source_initialized = false; ctx->cleanup_result = 0;
             ctx->phase = WL_COLUMNAR_EVAL_SERIAL_FRAMED_ENTRY_DRAIN;
-        } else ctx->cleanup_result = child_protocol ? child_protocol : EBUSY;
+        } else if (!child_protocol && ctx->source.phase ==
+            WL_COLUMNAR_RELATION_SCALAR_SOURCE_ENDING) ctx->cleanup_result = 0;
+        else ctx->cleanup_result = child_protocol ? child_protocol : EBUSY;
         return 0;
     default:
         break;
@@ -915,6 +998,7 @@ wl_columnar_eval_serial_framed_attempt_discard(
     wl_columnar_eval_serial_framed_attempt_t *ctx,
     wl_evaluation_control_t *funding, uint64_t funding_id)
 {
+    wl_evaluation_control_extrema_recursive_progress(funding, funding_id);
     int rc = wl_columnar_eval_serial_framed_validate_writable(ctx);
     if (rc) return rc;
     if (ctx->phase != WL_COLUMNAR_EVAL_SERIAL_FRAMED_READY) return EBUSY;
@@ -1531,23 +1615,28 @@ wl_columnar_eval_serial_body_fund(
     const wl_columnar_eval_serial_framed_host_request_t *request,
     wl_session_source_finance_t *source)
 {
+    wl_evaluation_control_extrema_gateway_record(source);
     if (!source || !source->observed_host)
         return wl_columnar_eval_serial_framed_fund(request->funding,
                    request->funding_id, request->operation);
     int observed = wl_session_source_finance_body_observe(source);
     if (observed) return observed;
+    wl_evaluation_control_extrema_gateway_record(source);
     wl_evaluation_control_t *funding = request->funding;
     uint64_t id = request->funding_id;
     if (!funding || funding == request->operation || !id ||
         wl_evaluation_control_active_attempt_id(funding) != id) return EINVAL;
+    (void)wl_evaluation_control_extrema_grant_cut(funding, id);
     observed = wl_session_source_finance_body_observe(source);
     if (observed) return observed;
 #ifdef WL_SESSION_TEST_HOOKS
     if (source->ordinary_join && wl_columnar_eval_serial_test_body_native)
         wl_columnar_eval_serial_test_body_native(request, source);
 #endif
-    int charged = wl_evaluation_control_charge_attempt(funding, id,
+    wl_evaluation_control_extrema_gateway_record(source);
+    int charged = wl_evaluation_control_extrema_grant_charge(funding, id,
             WL_COLUMNAR_EVAL_SERIAL_FRAMED_HOST_WORK);
+    wl_evaluation_control_extrema_gateway_record(source);
     observed = wl_session_source_finance_body_observe(source);
     if (charged &&
         source->ordinary_join) source->ordinary_native_refused = true;
@@ -1567,8 +1656,22 @@ wl_columnar_eval_serial_source_body(wl_session_source_finance_t *source)
         wl_columnar_eval_serial_test_source_finish)
         wl_columnar_eval_serial_test_source_finish(source);
 #endif
+    wl_evaluation_control_extrema_gateway_record(source);
     return source &&
            source->active ? wl_session_source_finance_finish(source) : 0;
+}
+
+static int
+wl_columnar_eval_serial_host_source_cut(const wl_col_session_t *session,
+    wl_session_source_finance_t *source, uint64_t work)
+{
+    wl_evaluation_control_extrema_gateway_record(source);
+    if (!source || !source->observed_host ||
+        (session && session->base.source_reduce_candidate))
+        wl_session_source_reduce_frame_progress(session ? &session->base :
+            NULL);
+    wl_evaluation_control_extrema_gateway_record(source);
+    return wl_columnar_eval_serial_source_cut(source, work);
 }
 
 static int
@@ -1583,7 +1686,7 @@ wl_columnar_eval_serial_framed_relation_internal(const wl_plan_relation_t *rp,
         || request->action == WL_COLUMNAR_EVAL_SERIAL_FRAMED_RECEIPT_RETRY
         || request->action == WL_COLUMNAR_EVAL_SERIAL_FRAMED_RECEIPT_ACK);
     bool active_entry = sess && sess->cleanup_active;
-    int source_rc = wl_columnar_eval_serial_source_cut(source,
+    int source_rc = wl_columnar_eval_serial_host_source_cut(sess, source,
             receipt_entry ? 32 : active_entry ? 120 : 64);
     if (source_rc) return source_rc;
     /* The receipt sibling owns the complete checked no-active entry. */
@@ -1597,50 +1700,77 @@ wl_columnar_eval_serial_framed_relation_internal(const wl_plan_relation_t *rp,
     /* Check the request before reading its reply pointer, and the reply
      * before its ordinary reset can touch any live protected owner. */
     if (request) {
+        if (sess && sess->base.source_reduce_candidate)
+            wl_session_source_reduce_frame_progress(&sess->base);
         source_rc = wl_columnar_eval_stack_host_geometry_observed(sess, request,
                 source);
         if (source_rc) return source_rc;
     }
-    source_rc = wl_columnar_eval_serial_source_cut(source, 56);
+    source_rc = wl_columnar_eval_serial_host_source_cut(sess, source, 56);
     if (source_rc) return source_rc;
     if (request && request->reply) {
+        if (sess && sess->base.source_reduce_candidate)
+            wl_session_source_reduce_frame_progress(&sess->base);
         request->reply->kind = WL_COLUMNAR_EVAL_SERIAL_FRAMED_REPLY_REJECTED;
         request->reply->execution_result = EINVAL;
         request->reply->cleanup_result = 0;
         request->reply->committed = false;
-        memset(&request->reply->cleanup_receipt_key, 0,
-            sizeof(request->reply->cleanup_receipt_key));
+        if (sess && sess->base.source_reduce_candidate)
+            wl_session_source_reduce_frame_progress(&sess->base);
+        wl_columnar_eval_cleanup_receipt_key_t *key =
+            &request->reply->cleanup_receipt_key;
+        key->session_generation = 0;
+        key->receipt_id = 0;
+        wl_evaluation_control_extrema_gateway_record(source);
+        key->plan_epoch = 0;
+        key->operation_attempt_id = 0;
+        key->operation_id = 0;
+        if (sess && sess->base.source_reduce_candidate)
+            wl_session_source_reduce_frame_progress(&sess->base);
         request->reply->status.phase = WL_COLUMNAR_EVAL_SERIAL_FRAMED_INERT;
         request->reply->status.execution_result = 0;
         request->reply->status.cleanup_result = 0;
+        wl_evaluation_control_extrema_gateway_record(source);
         request->reply->status.ready = request->reply->status.retained =
             request->reply->status.committed = false;
+        if (sess && sess->base.source_reduce_candidate)
+            wl_session_source_reduce_frame_progress(&sess->base);
     }
-    source_rc = wl_session_source_finance_body_observe(source);
+    source_rc =
+        wl_session_source_finance_frame_observe(sess ? &sess->base : NULL,
+            source);
     if (source_rc) return source_rc;
     if (!rp || !sess) return EINVAL;
     if (sess->base.evaluation_control) {
         if (!request) return ENOTSUP;
         if (!request->reply) return EINVAL;
+        wl_evaluation_control_extrema_gateway_record(source);
         wl_columnar_eval_serial_framed_host_reply_t *reply = request->reply;
-        source_rc = wl_columnar_eval_serial_source_cut(source,
+        source_rc = wl_columnar_eval_serial_host_source_cut(sess, source,
                 active_entry ? 56 : 208);
         if (source_rc) return source_rc;
+        (void)wl_evaluation_control_extrema_grant_cut(request->funding,
+            request->funding_id);
         if (request->operation != sess->base.evaluation_control
             || !request->operation_id || !request->operation_identity
             || (request->capture_only
             != (request->private_bindings != NULL))
             || (request->capture_only
-            != (request->capture_out != NULL))
-            || (request->action != WL_COLUMNAR_EVAL_SERIAL_FRAMED_ADVANCE
+            != (request->capture_out != NULL))) return EINVAL;
+        if (sess->base.source_reduce_candidate)
+            wl_session_source_reduce_frame_progress(&sess->base);
+        if (request->action != WL_COLUMNAR_EVAL_SERIAL_FRAMED_ADVANCE
             && request->action != WL_COLUMNAR_EVAL_SERIAL_FRAMED_STATUS
             && request->action != WL_COLUMNAR_EVAL_SERIAL_FRAMED_ABORT
             && request->action != WL_COLUMNAR_EVAL_SERIAL_FRAMED_RECEIPT_RETRY
             && request->action != WL_COLUMNAR_EVAL_SERIAL_FRAMED_RECEIPT_ACK
             && request->action !=
-            WL_COLUMNAR_EVAL_SERIAL_FRAMED_NATIVE_CLEANUP))
+            WL_COLUMNAR_EVAL_SERIAL_FRAMED_NATIVE_CLEANUP)
             return EINVAL;
-        source_rc = wl_session_source_finance_body_observe(source);
+        wl_evaluation_control_extrema_gateway_record(source);
+        source_rc =
+            wl_session_source_finance_frame_observe(sess ? &sess->base : NULL,
+                source);
         if (source_rc) return source_rc;
         if (recursive) return ENOTSUP;
         int protocol = 0;
@@ -1648,25 +1778,37 @@ wl_columnar_eval_serial_framed_relation_internal(const wl_plan_relation_t *rp,
             wl_columnar_eval_stack_cleanup_frame_t *frame =
                 sess->cleanup_active;
             wl_columnar_eval_serial_framed_view_t view;
-            source_rc = wl_columnar_eval_serial_source_cut(source, 176);
+            source_rc = wl_columnar_eval_serial_host_source_cut(sess, source,
+                    176);
             if (source_rc) return source_rc;
+            (void)wl_evaluation_control_extrema_grant_cut(request->funding,
+                request->funding_id);
             protocol = wl_columnar_eval_stack_framed_inspect_observed(frame,
                     sess, &view, source);
             if (protocol) return protocol;
             if (view.plan != rp || view.session != sess
                 || view.control != request->operation
                 || view.attempt_id != request->operation_id
-                || view.operation_identity != request->operation_identity
-                || view.controlled_materialized_batch_fallback
+                || view.operation_identity !=
+                request->operation_identity) return EINVAL;
+            if (sess->base.source_reduce_candidate)
+                wl_session_source_reduce_frame_progress(&sess->base);
+            if (view.controlled_materialized_batch_fallback
                 != request->controlled_materialized_batch_fallback
-                || view.private_bindings != request->private_bindings
-                || view.capture_only != request->capture_only
+                || view.private_bindings !=
+                request->private_bindings) return EINVAL;
+            wl_evaluation_control_extrema_gateway_record(source);
+            if (view.capture_only != request->capture_only
                 || view.capture_out != (const void *)request->capture_out)
                 return EINVAL;
-            source_rc = wl_session_source_finance_body_observe(source);
+            source_rc =
+                wl_session_source_finance_frame_observe(sess ? &sess->base :
+                    NULL, source);
             if (source_rc) return source_rc;
-            source_rc = wl_columnar_eval_serial_source_cut(source, 40);
+            source_rc = wl_columnar_eval_serial_host_source_cut(sess, source,
+                    40);
             if (source_rc) return source_rc;
+            wl_evaluation_control_extrema_gateway_record(source);
             if (request->action == WL_COLUMNAR_EVAL_SERIAL_FRAMED_ABORT
                 && !view.abort_supported) return ENOTSUP;
             if (request->action == WL_COLUMNAR_EVAL_SERIAL_FRAMED_RECEIPT_RETRY
@@ -1674,7 +1816,8 @@ wl_columnar_eval_serial_framed_relation_internal(const wl_plan_relation_t *rp,
                 WL_COLUMNAR_EVAL_SERIAL_FRAMED_RECEIPT_ACK)
                 return EBUSY;
             if (request->action == WL_COLUMNAR_EVAL_SERIAL_FRAMED_STATUS) {
-                source_rc = wl_columnar_eval_serial_source_cut(source, 96);
+                source_rc = wl_columnar_eval_serial_host_source_cut(sess,
+                        source, 96);
                 if (source_rc) return source_rc;
                 protocol = wl_columnar_eval_serial_body_fund(request, source);
                 if (protocol) return protocol;
@@ -1683,6 +1826,8 @@ wl_columnar_eval_serial_framed_relation_internal(const wl_plan_relation_t *rp,
                 reply->kind = WL_COLUMNAR_EVAL_SERIAL_FRAMED_REPLY_STATUS;
                 wl_columnar_eval_serial_framed_status_t status;
                 wl_columnar_eval_cleanup_receipt_key_t key;
+                (void)wl_evaluation_control_extrema_grant_cut(request->funding,
+                    request->funding_id);
                 source_rc = wl_columnar_eval_serial_source_body(source);
                 if (source_rc) return source_rc;
                 protocol = wl_columnar_eval_stack_framed_status(frame, sess,
@@ -1696,6 +1841,7 @@ wl_columnar_eval_serial_framed_relation_internal(const wl_plan_relation_t *rp,
              * never lend partial target bytes to the legacy mutable host. */
             if (view.prepared_initializer_pending) return EBUSY;
             if (view.prepared_unary_present) {
+                wl_evaluation_control_extrema_gateway_record(source);
                 source_rc = source ? wl_session_source_finance_charge(source,
                         request->action ==
                         WL_COLUMNAR_EVAL_SERIAL_FRAMED_NATIVE_CLEANUP ? 80 : 96)
@@ -1714,7 +1860,8 @@ wl_columnar_eval_serial_framed_relation_internal(const wl_plan_relation_t *rp,
                         if (source_rc) return source_rc;
                         if (wl_session_source_finance_rebegin(source)) abort();
                         source_rc =
-                            wl_session_source_finance_body_observe(source);
+                            wl_session_source_finance_frame_observe(sess ?
+                                &sess->base : NULL, source);
                         if (source_rc) return source_rc;
                     }
                     int cause = 0;
@@ -1723,7 +1870,9 @@ wl_columnar_eval_serial_framed_relation_internal(const wl_plan_relation_t *rp,
                             frame, source ? source->control : request->funding,
                             source ? source->id : request->funding_id, source,
                             &cause);
-                    source_rc = wl_session_source_finance_body_observe(source);
+                    source_rc =
+                        wl_session_source_finance_frame_observe(sess ?
+                            &sess->base : NULL, source);
                     if (source_rc) return source_rc;
                     bool observed_native = false;
                     if (protocol) {
@@ -1741,18 +1890,24 @@ wl_columnar_eval_serial_framed_relation_internal(const wl_plan_relation_t *rp,
                             &request->receipt_key,
                             &view.cleanup_receipt_key)) return EINVAL;
                     if (protocol) return protocol;
-                    source_rc = wl_columnar_eval_serial_source_cut(source, 96);
+                    source_rc = wl_columnar_eval_serial_host_source_cut(sess,
+                            source, 96);
                     if (source_rc) return source_rc;
                     wl_columnar_eval_serial_framed_host_request_t cleanup =
                         *request;
                     cleanup.action = observed_native
                         ? WL_COLUMNAR_EVAL_SERIAL_FRAMED_NATIVE_CLEANUP
                         : WL_COLUMNAR_EVAL_SERIAL_FRAMED_ABORT;
+                    (void)wl_evaluation_control_extrema_grant_cut(
+                        request->funding,
+                        request->funding_id);
                     source_rc = wl_columnar_eval_serial_source_body(source);
                     if (source_rc) return source_rc;
                     return wl_columnar_eval_stack_auto_maintain(frame, sess,
                                &cleanup);
                 }
+                (void)wl_evaluation_control_extrema_grant_cut(request->funding,
+                    request->funding_id);
                 source_rc = wl_columnar_eval_serial_source_body(source);
                 if (source_rc) return source_rc;
                 return wl_columnar_eval_stack_auto_maintain(frame, sess,
@@ -1761,35 +1916,55 @@ wl_columnar_eval_serial_framed_relation_internal(const wl_plan_relation_t *rp,
             /* Ordinary mutation retains its actual mutable context loan.
              * Inspection and getter are callback-free; no observation grants
              * independent mutation authority. */
-            source_rc = wl_columnar_eval_serial_source_cut(source, 112);
+            source_rc = wl_columnar_eval_serial_host_source_cut(sess, source,
+                    112);
             if (source_rc) return source_rc;
             wl_columnar_eval_serial_framed_attempt_t *ctx = NULL;
-            protocol = wl_columnar_eval_stack_framed_context(frame, sess, &ctx);
+            if (sess->base.source_reduce_candidate)
+                wl_session_source_reduce_frame_progress(&sess->base);
+            protocol = wl_columnar_eval_stack_framed_context_source(frame, sess,
+                    &ctx, source);
+            if (sess->base.source_reduce_candidate)
+                wl_session_source_reduce_frame_progress(&sess->base);
             if (source && source->observed_host) {
                 /* The frame getter authenticates its own view. Observe the
                  * caller's saved Source before walking the owner pins. */
-                source_rc =
-                    wl_evaluation_control_observe_attempt(source->control,
-                        source->id);
+                source_rc = wl_evaluation_control_extrema_peer_charge(
+                    source->control, source->id, 0, request->funding,
+                    request->funding_id);
                 if (source_rc) return source_rc;
             }
             if (protocol) return protocol;
-            if (!wl_columnar_eval_serial_framed_owner_valid(ctx,
-                frame)) return EBUSY;
+            if (sess->base.source_reduce_candidate)
+                wl_session_source_reduce_frame_progress(&sess->base);
+            wl_evaluation_control_extrema_gateway_record(source);
+            if (!wl_columnar_eval_serial_framed_owner_valid_observed(ctx,
+                frame, sess)) return EBUSY;
+            if (sess->base.source_reduce_candidate)
+                wl_session_source_reduce_frame_progress(&sess->base);
             protocol = wl_columnar_eval_serial_body_fund(request, source);
             if (protocol) return protocol;
-            source_rc = wl_columnar_eval_serial_source_cut(source, 112);
+            source_rc = wl_columnar_eval_serial_host_source_cut(sess, source,
+                    112);
             if (source_rc) return source_rc;
+            if (sess->base.source_reduce_candidate)
+                wl_session_source_reduce_frame_progress(&sess->base);
+            wl_evaluation_control_extrema_gateway_record(source);
             reply->cleanup_receipt_key = ctx->cleanup_receipt_key;
             int cause = 0;
             bool provisional = false, observed_native = false;
             if (request->action ==
                 WL_COLUMNAR_EVAL_SERIAL_FRAMED_NATIVE_CLEANUP){
                 if (source) {
+                    (void)wl_evaluation_control_extrema_grant_cut(
+                        request->funding,
+                        request->funding_id);
                     source_rc = wl_session_source_finance_finish(source);
                     if (source_rc) return source_rc;
                     if (wl_session_source_finance_rebegin(source)) abort();
-                    source_rc = wl_session_source_finance_body_observe(source);
+                    source_rc =
+                        wl_session_source_finance_frame_observe(sess ?
+                            &sess->base : NULL, source);
                     if (source_rc) return source_rc;
                 }
                 protocol = ctx->unary_native_cleanup
@@ -1801,7 +1976,9 @@ wl_columnar_eval_serial_framed_relation_internal(const wl_plan_relation_t *rp,
                         source ? source->control : request->funding,
                         source ? source->id : request->funding_id, source,
                         &cause);
-                source_rc = wl_session_source_finance_body_observe(source);
+                source_rc =
+                    wl_session_source_finance_frame_observe(sess ? &sess->base :
+                        NULL, source);
                 if (source_rc) return source_rc;
                 if (protocol && !ctx->unary_native_cleanup) {
                     wl_columnar_session_observed_cleanup_result_t observed =
@@ -1814,7 +1991,8 @@ wl_columnar_eval_serial_framed_relation_internal(const wl_plan_relation_t *rp,
                     observed_native = !protocol;
                 }
                 if (protocol) return protocol;
-                source_rc = wl_columnar_eval_serial_source_cut(source, 96);
+                source_rc = wl_columnar_eval_serial_host_source_cut(sess,
+                        source, 96);
                 if (source_rc) return source_rc;
                 if (!cause || !wl_columnar_eval_serial_framed_key_equal(
                         &request->receipt_key,
@@ -1828,6 +2006,8 @@ wl_columnar_eval_serial_framed_relation_internal(const wl_plan_relation_t *rp,
                 request->previous_funding_id != ctx->pending_funding_id))
                 return EINVAL;
             reply->kind = WL_COLUMNAR_EVAL_SERIAL_FRAMED_REPLY_MORE;
+            (void)wl_evaluation_control_extrema_grant_cut(request->funding,
+                request->funding_id);
             source_rc = wl_columnar_eval_serial_source_body(source);
             if (source_rc) return source_rc;
             /* Finishing the private proof precedes every physical cleanup
@@ -1839,6 +2019,8 @@ wl_columnar_eval_serial_framed_relation_internal(const wl_plan_relation_t *rp,
                 if (!ctx->primary_result && (!provisional || !pending))
                     ctx->primary_result = cause;
             }
+            if (sess->base.source_reduce_candidate)
+                wl_session_source_reduce_frame_progress(&sess->base);
             if (pending) {
                 protocol =
                     wl_columnar_eval_serial_framed_consume_result_internal(ctx,
@@ -1927,6 +2109,8 @@ wl_columnar_eval_serial_framed_relation_internal(const wl_plan_relation_t *rp,
                     source ? source->control : request->funding,
                     source ? source->id : request->funding_id, source);
             if (ownership.protocol) return ownership.protocol;
+            (void)wl_evaluation_control_extrema_grant_cut(request->funding,
+                request->funding_id);
             source_rc = wl_columnar_eval_serial_source_body(source);
             if (source_rc) return source_rc;
             wl_columnar_eval_serial_framed_host_request_t cleanup = *request;
@@ -1939,6 +2123,8 @@ wl_columnar_eval_serial_framed_relation_internal(const wl_plan_relation_t *rp,
             || request->action == WL_COLUMNAR_EVAL_SERIAL_FRAMED_RECEIPT_RETRY
             || request->action == WL_COLUMNAR_EVAL_SERIAL_FRAMED_RECEIPT_ACK) {
             if (!request->receipt_key.receipt_id) return ENOENT;
+            (void)wl_evaluation_control_extrema_grant_cut(request->funding,
+                request->funding_id);
             source_rc = wl_columnar_eval_serial_source_body(source);
             if (source_rc) return source_rc;
             return wl_columnar_eval_serial_framed_receipt_action(sess, request);
@@ -1948,32 +2134,46 @@ wl_columnar_eval_serial_framed_relation_internal(const wl_plan_relation_t *rp,
         if (sess->cleanup_pending) return EBUSY;
         if (request->previous_valid && request->previous_kind ==
             WL_COLUMNAR_EVAL_SERIAL_FRAMED_REPLY_BOOTSTRAP_RECEIPT) {
+            (void)wl_evaluation_control_extrema_grant_cut(request->funding,
+                request->funding_id);
             source_rc = wl_columnar_eval_serial_source_body(source);
             if (source_rc) return source_rc;
             return wl_columnar_eval_serial_framed_bootstrap_receipt(request);
         }
+        if (source) wl_evaluation_control_extrema_gateway_record(source);
         if (wl_evaluation_control_active_attempt_id(request->operation)
             != request->operation_id) return EINVAL;
+        wl_evaluation_control_extrema_gateway_record(source);
         reply->kind = WL_COLUMNAR_EVAL_SERIAL_FRAMED_REPLY_BOOTSTRAP_RECEIPT;
-        source_rc = wl_session_source_finance_body_observe(source);
+        source_rc =
+            wl_session_source_finance_frame_observe(sess ? &sess->base : NULL,
+                source);
         if (source_rc) return source_rc;
+        wl_evaluation_control_extrema_gateway_record(source);
         if (sess->current_iteration
             || sess->retraction_seeded || sess->retraction_right_pass
             || sess->tdd_input_run || sess->tdd_subpass_active
-            || sess->tdd_outbound_only_active || sess->diff_operators_active
-            || (sess->join_batch_bytes
+            || sess->tdd_outbound_only_active ||
+            sess->diff_operators_active) return ENOTSUP;
+        wl_evaluation_control_extrema_gateway_record(source);
+        if ((sess->join_batch_bytes
             && !request->controlled_materialized_batch_fallback)
             || sess->join_output_shared_count
             || sess->coordinator || sess->num_workers > 1)
             return ENOTSUP;
-        source_rc = wl_session_source_finance_body_observe(source);
+        wl_evaluation_control_extrema_gateway_record(source);
+        source_rc =
+            wl_session_source_finance_frame_observe(sess ? &sess->base : NULL,
+                source);
         if (source_rc) return source_rc;
+        wl_evaluation_control_extrema_gateway_record(source);
         if (!rp->name || !rp->ops || !rp->op_count) return EINVAL;
         if (request->capture_only && (!request->private_bindings
             || !request->private_bindings->dynamic_entries)
             ? !wl_columnar_eval_plan_numeric_recursive_path_supported(rp)
             : rp->ops[rp->op_count - 1].op != WL_PLAN_OP_CONSOLIDATE)
             return ENOTSUP;
+        wl_evaluation_control_extrema_gateway_record(source);
         if (request->controlled_materialized_batch_fallback) {
             if (!sess->join_batch_bytes) return ENOTSUP;
             const wl_session_source_finance_t *body =
@@ -1984,7 +2184,9 @@ wl_columnar_eval_serial_framed_relation_internal(const wl_plan_relation_t *rp,
                     body ? body->control : NULL, body ? body->id : 0);
             if (source_rc) return source_rc;
         }
-        source_rc = wl_session_source_finance_body_observe(source);
+        source_rc =
+            wl_session_source_finance_frame_observe(sess ? &sess->base : NULL,
+                source);
         if (source_rc) return source_rc;
         source_rc = wl_columnar_eval_serial_source_body(source);
         if (source_rc) return source_rc;
@@ -2109,6 +2311,7 @@ wl_columnar_eval_serial_framed_relation_source(const wl_plan_relation_t *rp,
     wl_session_source_finance_t *source)
 {
     if (!source) return EINVAL;
+    wl_evaluation_control_extrema_gateway_record(source);
     return wl_columnar_eval_serial_framed_relation_internal(rp, sess, recursive,
                request, source);
 }

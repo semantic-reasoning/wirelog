@@ -192,6 +192,11 @@ typedef struct {
 wl_session_source_metadata_role_result_t
 wl_session_source_metadata_role_owned(wl_session_t *,
     const wl_session_source_metadata_recipe_t *);
+bool wl_session_source_extrema_retirement_recipe(
+    const wl_session_source_metadata_recipe_t *);
+wl_session_source_metadata_role_result_t
+wl_session_source_extrema_retirement_role_owned(wl_session_t *,
+    const wl_session_source_metadata_recipe_t *);
 int wl_session_source_metadata_bind_roles(wl_session_t *, void *, unsigned *,
     wl_evaluation_control_source_metadata_bind_fn);
 void wl_session_source_metadata_bind_checkpoint(wl_session_t *, const void *,
@@ -263,6 +268,23 @@ int wl_session_source_classifier_handoff(wl_session_t *);
 int wl_session_source_body_ack_progress(const wl_session_t *);
 int wl_session_source_body_ack_stop(wl_session_t *, bool discarding);
 int wl_session_source_snapshot_body_progress(const wl_session_t *);
+bool wl_session_source_reduce_cleanup_loan(
+    wl_evaluation_control_extrema_grant_t *,
+    wl_session_t *, wl_evaluation_control_t *, const void *, uint64_t);
+int wl_session_source_reduce_finish_grant(const wl_session_t *,
+    wl_evaluation_control_t *,
+    const void *owner, uint64_t id);
+void wl_session_source_reduce_parent_progress(const wl_session_t *);
+void wl_session_source_reduce_frame_progress(const wl_session_t *);
+void wl_session_source_reduce_cleanup_bound(wl_session_t *, uint64_t, bool,
+    const wl_evaluation_control_extrema_grant_t *);
+void wl_session_source_reduce_cleanup_done(wl_session_t *, uint64_t, bool);
+bool wl_session_source_extrema_begin(wl_evaluation_control_t *, uint64_t);
+void wl_session_source_extrema_end(bool);
+#ifdef WL_SESSION_TEST_HOOKS
+extern void (*wl_session_test_extrema_snapshot_observed)(const wl_session_t *,
+    wl_evaluation_control_t *, uint64_t, bool);
+#endif
 void wl_session_source_body_return(wl_session_t *, uint64_t,
     bool receipt_consumed);
 int wl_session_source_classifier_checkpoint(wl_session_t *, uint64_t);
@@ -277,6 +299,26 @@ typedef struct {
     bool observed_host, ordinary_join, ordinary_stop, ordinary_finish_busy;
     bool ordinary_native_refused;
 } wl_session_source_finance_t;
+
+int wl_session_source_reduce_snapshot_poll(const wl_session_t *,
+    const wl_session_source_finance_t *);
+
+typedef struct wl_session_source_reduce_host {
+    struct wl_session_source_reduce_host *previous;
+    const wl_session_source_finance_t *record;
+    wl_evaluation_control_t *native;
+    const void *native_owner;
+    uint64_t native_id;
+    wl_evaluation_control_extrema_bridge_t bridge;
+    const wl_evaluation_control_extrema_bridge_t *previous_bridge;
+    bool recursive;
+} wl_session_source_reduce_host_t;
+bool wl_session_source_reduce_host_begin(wl_session_source_reduce_host_t *,
+    const wl_session_t *, const wl_session_source_finance_t *,
+    uint64_t recursive_id);
+void wl_session_source_reduce_host_end(wl_session_source_reduce_host_t *, bool);
+int wl_session_source_finance_poll_host(const wl_session_source_finance_t *,
+    bool poll);
 void wl_session_source_join_parent_refused(wl_session_t *);
 int wl_session_source_join_parent_begin(wl_session_t *, uint64_t,
     wl_session_source_classifier_t *, const wl_session_source_finance_t *);
@@ -288,9 +330,18 @@ static inline int
 wl_session_source_finance_body_observe(
     const wl_session_source_finance_t *source)
 {
-    return source && source->observed_host ?
-           wl_evaluation_control_observe_attempt(source->control,
-               source->id) : 0;
+    return wl_session_source_finance_poll_host(source,
+               source && source->observed_host);
+}
+
+static inline int
+wl_session_source_finance_frame_observe(const wl_session_t *session,
+    const wl_session_source_finance_t *source)
+{
+    if (!source ||
+        !source->observed_host) wl_session_source_reduce_frame_progress(
+            session);
+    return wl_session_source_finance_body_observe(source);
 }
 
 /* Lexical Snapshot observation owner; never copied or exposed to Native work.
@@ -345,7 +396,8 @@ int wl_session_source_main_rebegin(wl_session_t *, const void *root,
 wl_evaluation_control_attempt_begin_result_t
 wl_session_source_rebegin_native(wl_session_t *, const void *root,
     wl_evaluation_control_t *, uint64_t allocation_identity,
-    uint64_t completed_id, uint64_t positive_limit, bool completed_owner);
+    uint64_t completed_id, uint64_t positive_limit, bool completed_owner,
+    bool retirement);
 void wl_session_source_completed_rebegin_arm(wl_session_t *, const void *root);
 bool wl_session_source_completed_rebegin_active(const wl_session_t *);
 bool wl_session_source_completed_ack_active(const wl_session_t *);
@@ -447,6 +499,8 @@ struct wl_session {
     /* Selects SOURCE finance only; actual eligibility is always rechecked. */
     bool source_c1_admission;
     bool source_k3_failure_candidate, source_ordinary_join_candidate;
+    bool source_reduce_candidate;
+    bool source_recursive_reduce_candidate;
     /* The backend publishes its canonical offer slot for the pending STEP.
      * An empty recipe denotes a binding or result receipt. This pointer
      * grants neither action nor Native permission. */
@@ -519,6 +573,12 @@ void wl_session_source_classifier_progress(const wl_session_t *,
     wl_session_source_status_cut_t, bool paid_main);
 void wl_session_source_status_progress(const wl_session_t *);
 void wl_session_source_status_begin(wl_session_t *, uint64_t);
+void wl_session_source_extrema_status_begin(wl_session_t *, uint64_t);
+void wl_session_source_extrema_retirement_handoff(wl_session_t *,
+    uint64_t original_id);
+void wl_session_source_extrema_retirement_begin(wl_session_t *, uint64_t);
+void wl_session_source_extrema_retirement_complete(wl_session_t *, uint64_t);
+void wl_session_source_extrema_return(const wl_session_t *);
 bool wl_session_source_status_pending(const wl_session_t *, uint64_t);
 void wl_session_source_status_complete(const wl_session_t *, uint64_t);
 int wl_session_source_finance_retire_status(wl_session_source_finance_t *,

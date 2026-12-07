@@ -7705,6 +7705,55 @@ test_composed_authority_and_host_funding(void)
     composed_close(&f); col_rel_destroy(b);
 }
 
+static wl_evaluation_control_t *composed_pin_control;
+static unsigned composed_pin_claims;
+
+static void
+composed_contend_pin(wl_evaluation_control_t *control)
+{
+    CHECK(control == composed_pin_control && ++composed_pin_claims <= 3);
+    CHECK(!wl_evaluation_control_retain(control));
+}
+
+static void
+test_composed_begin_pin_limit(void)
+{
+    const double value = 7;
+    wl_plan_op_t op = {.op = WL_PLAN_OP_VARIABLE, .relation_name = "a"};
+    wl_plan_relation_t body = {.ops = &op, .op_count = 1};
+    fixture_t f;
+    composed_fixture(&f, composed_source("a", 1, &value, 1, false), 1794);
+    col_rel_t *registry[] = {f.input};
+    f.session.rels = registry; f.session.nrels = f.session.rel_cap = 1;
+    f.session.base.source_reduce_candidate = true;
+    composed_pin_control = f.operation;
+    composed_pin_claims = 0;
+    wl_evaluation_control_test_retain_claim = composed_contend_pin;
+    int rc = wl_columnar_eval_plan_numeric_composed_attempt_begin(&f.record,
+            &body, 0, 1, f.frame, &f.session, 0, f.operation, f.operation_id,
+            f.funding, f.funding_id);
+    wl_evaluation_control_test_retain_claim = NULL;
+    CHECK(rc == WL_EVALUATION_CONTROL_WORK_LIMIT && composed_pin_claims == 3);
+    CHECK(!f.record.identity &&
+        !wl_columnar_eval_stack_cleanup_stack(f.frame)->top);
+    for (unsigned i = 0; i < composed_pin_claims; ++i)
+        wl_evaluation_control_release(f.operation);
+    CHECK(wl_evaluation_control_finish(f.operation, &f.operation_owner, 0,
+        0) == rc);
+    wl_evaluation_control_report_t report;
+    CHECK(!wl_evaluation_control_report(f.operation, &report));
+    CHECK(report.attempt_id == f.operation_id && report.consumed == 1794);
+    CHECK(!wl_evaluation_control_reset(f.operation));
+    CHECK(!wl_evaluation_control_configure(f.operation, 0));
+    CHECK(!wl_evaluation_control_begin(f.operation, &f.operation_owner));
+    f.operation_id = wl_evaluation_control_active_attempt_id(f.operation);
+    composed_begin(&f, &body, registry, 1, 0);
+    composed_run(&f);
+    CHECK(!f.record.semantic_result && f.record.completed == 1);
+    composed_close(&f);
+    composed_pin_control = NULL;
+}
+
 static void
 test_composed_begin_limits(void)
 {
@@ -11748,6 +11797,18 @@ prepared_guard_checkpoint(wl_columnar_eval_stack_unary_prepared_t *p)
     ++prepared_guard_hits[p->phase];
 }
 
+static wl_columnar_source_access_reader_t prepared_drain_peer;
+
+static void
+prepared_drain_contend(const wl_columnar_source_access_reader_t *reader,
+    wl_columnar_source_access_gate_t *gate, uint64_t observed)
+{
+    CHECK(reader && observed && !prepared_drain_peer.owner);
+    wl_columnar_source_access_test_before_reader_release_cas = NULL;
+    CHECK(!wl_columnar_source_access_reader_acquire(gate,
+        &prepared_drain_peer));
+}
+
 static void
 test_prepared_unary_actual_lifecycle(void)
 {
@@ -11832,6 +11893,23 @@ test_prepared_unary_actual_lifecycle(void)
             } else CHECK(!wl_columnar_eval_stack_unary_prepared_cancel(&p,
                     action == 1 ? ERANGE : 0,
                     f.funding, f.funding_id));
+            if (!owned && !action) {
+                for (unsigned turn = 0;
+                    p.phase != WL_COLUMNAR_EVAL_STACK_PREPARED_DRAIN_OUTPUT;
+                    ++turn){
+                    CHECK(turn < 3);
+                    CHECK(!wl_columnar_eval_stack_unary_prepared_drain(&p,
+                        f.funding, f.funding_id));
+                }
+                wl_columnar_source_access_test_before_reader_release_cas =
+                    prepared_drain_contend;
+                CHECK(wl_columnar_eval_stack_unary_prepared_drain(&p,
+                    f.funding, f.funding_id) == EAGAIN);
+                CHECK(p.phase == WL_COLUMNAR_EVAL_STACK_PREPARED_DRAIN_OUTPUT
+                    && p.output_held && !p.busy && prepared_drain_peer.owner);
+                CHECK(!wl_columnar_source_access_reader_release(
+                        &prepared_drain_peer));
+            }
             prepared_drain_ack(&f, &p);
             wl_columnar_eval_stack_test_unary_prepared_checkpoint = NULL;
             prepared_guard_fixture = NULL;
@@ -17650,6 +17728,7 @@ main(void)
     test_composed_source_allocation_failures();
     test_composed_later_concat_failure(); test_composed_retained_and_turnover();
     test_composed_authority_and_host_funding(); test_composed_begin_limits();
+    test_composed_begin_pin_limit();
     test_generated_reduce_plans(); test_composed_reduce_plans();
     test_reduce_later_failure(); test_generated_reduce_join_bodies();
     test_generated_probe_plans(); test_composed_probe_plans();

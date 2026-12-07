@@ -228,7 +228,7 @@ These exist so struct fields can be declared portably; the audit in
 
 Every `atomic_*` call site in `wirelog/` production sources. Counted
 mechanically by `scripts/ci/check-threading-doc.sh`; row count must
-match the script's count (currently **624**).
+match the script's count (currently **637**).
 
 Format: `file:function[#N]` | field | operation | order | justification.
 
@@ -405,7 +405,7 @@ non-atomic payload reads require external synchronization.
 | `memory_governor.c:wl_columnar_memory_governor_init#3` | `denied_admissions` | `atomic_store_explicit` | `relaxed` | Set-once before reservations are possible |
 | `memory_governor.c:wl_columnar_memory_note_denial` | `governor->denied_admissions` | `atomic_fetch_add_explicit` | `relaxed` | Count a refusal; a statistic that orders nothing else |
 | `memory_governor.c:wl_columnar_memory_denials` | `governor->denied_admissions` | `atomic_load_explicit` | `relaxed` | A coordinator reads it after joining its workers, so it sees their refusals; another session's may be missed or included |
-| `memory_governor.c:wl_columnar_memory_reservation_init` | `reservation->state` | `atomic_store_explicit` | `relaxed` | Publish the empty state before a caller can reserve or reuse the token |
+| `memory_governor.c:wl_columnar_memory_reservation_init_funded` | `reservation->state` | `atomic_store_explicit` | `relaxed` | Publish the empty state before a caller can reserve or reuse the token |
 | `memory_governor.c:wl_columnar_memory_governor_ref_create` | `references` | `atomic_store_explicit` | `relaxed` | Publish the coordinator's initial ownership reference |
 | `memory_governor.c:wl_columnar_memory_governor_ref_retain` | `references` | `atomic_fetch_add_explicit` | `relaxed` | Retain the shared governor for a worker |
 | `memory_governor.c:wl_columnar_memory_governor_ref_release` | `references` | `atomic_fetch_sub_explicit` | `release` | Release one coordinator or worker ownership reference |
@@ -448,27 +448,29 @@ non-atomic payload reads require external synchronization.
 | `memory_governor.c:wl_columnar_memory_transfer#3` | `reservation->state` | `atomic_store_explicit` | `release` | Restore the active state after owner transfer |
 | `memory_governor.c:credit_reservation` | `reserved_bytes` | `atomic_load_explicit` | `relaxed` | Read current total while holding the token claim |
 | `memory_governor.c:credit_reservation#2` | `reserved_bytes` | `atomic_compare_exchange_weak_explicit` | `release`/`relaxed` | Return the claimed token's capacity or shrink delta without underflow |
+| `memory_governor.c:wl_columnar_memory_downsize_retired_payload` | `token->owner_bits` | `atomic_load_explicit` | acquire | Verify the exclusive relation owner after claiming its committed token |
+| `memory_governor.c:wl_columnar_memory_downsize_retired_payload#2` | `token->state` | `atomic_store_explicit` | release | Publish the remaining payload bytes after returning the displaced image credit |
 | `memory_governor.c:wl_columnar_memory_reservation_downsize` | `reservation->state` | `atomic_store_explicit` | `release` | Publish updated bytes after crediting the delta, or restore committed state on failure |
 | `memory_governor.c:finish_reservation` | `reservation->state` | `atomic_load_explicit` | `acquire` | Observe an eligible stable state before claiming release; reject a busy token |
 | `memory_governor.c:finish_reservation#2` | `reservation->state` | `atomic_store_explicit` | `release` | Publish released state only after accounting, or restore the prior state on failure |
-| `memory_governor.c:wl_columnar_memory_reservation_finish_step` | `reservation->state` | `atomic_load_explicit` | `acquire` | Resume or admit a staged release using the token's current state |
-| `memory_governor.c:wl_columnar_memory_reservation_finish_step#2` | `reservation->state` | `atomic_compare_exchange_strong_explicit` | acq_rel/acquire | Claim RELEASE_PREPARING before reading mutable token payload; contention returns without touching the receipt |
-| `memory_governor.c:wl_columnar_memory_reservation_finish_step#3` | `reservation->state` | `atomic_store_explicit` | release | Restore the prior state if replacement byte arithmetic is invalid after the exclusive claim |
-| `memory_governor.c:wl_columnar_memory_reservation_finish_step#4` | `reservation->state` | `atomic_store_explicit` | release | Restore the prior state if the claimed token has no valid governor credit |
-| `memory_governor.c:wl_columnar_memory_reservation_finish_step#5` | `reservation->state` | `atomic_store_explicit` | release | Publish the complete immutable release receipt for same-thread retries |
-| `memory_governor.c:wl_columnar_memory_reservation_finish_step#6` | `governor->reserved_bytes` | `atomic_load_explicit` | relaxed | Read the aggregate before one checked credit CAS |
-| `memory_governor.c:wl_columnar_memory_reservation_finish_step#7` | `governor->reserved_bytes` | `atomic_compare_exchange_strong_explicit` | release/relaxed | Return this token's credit once; contention preserves RELEASING and the credit amount for retry |
-| `memory_governor.c:wl_columnar_memory_reservation_finish_step#8` | `reservation->owner_bits` | `atomic_store_explicit` | relaxed | Clear ownership after governor credit succeeds |
-| `memory_governor.c:wl_columnar_memory_reservation_finish_step#9` | `reservation->state` | `atomic_store_explicit` | release | Publish RELEASED only after the single accounting CAS completes |
+| `memory_governor.c:wl_columnar_memory_reservation_finish_step_funded` | `reservation->state` | `atomic_load_explicit` | `acquire` | Resume or admit a staged release using the token's current state |
+| `memory_governor.c:wl_columnar_memory_reservation_finish_step_funded#2` | `reservation->state` | `atomic_compare_exchange_strong_explicit` | acq_rel/acquire | Claim RELEASE_PREPARING before reading mutable token payload; contention returns without touching the receipt |
+| `memory_governor.c:wl_columnar_memory_reservation_finish_step_funded#3` | `reservation->state` | `atomic_store_explicit` | release | Restore the prior state if replacement byte arithmetic is invalid after the exclusive claim |
+| `memory_governor.c:wl_columnar_memory_reservation_finish_step_funded#4` | `reservation->state` | `atomic_store_explicit` | release | Restore the prior state if the claimed token has no valid governor credit |
+| `memory_governor.c:wl_columnar_memory_reservation_finish_step_funded#5` | `reservation->state` | `atomic_store_explicit` | release | Publish the complete immutable release receipt for same-thread retries |
+| `memory_governor.c:wl_columnar_memory_reservation_finish_step_funded#6` | `governor->reserved_bytes` | `atomic_load_explicit` | relaxed | Read the aggregate before one checked credit CAS |
+| `memory_governor.c:wl_columnar_memory_reservation_finish_step_funded#7` | `governor->reserved_bytes` | `atomic_compare_exchange_strong_explicit` | release/relaxed | Return this token's credit once; contention preserves RELEASING and the credit amount for retry |
+| `memory_governor.c:wl_columnar_memory_reservation_finish_step_funded#8` | `reservation->owner_bits` | `atomic_store_explicit` | relaxed | Clear ownership after governor credit succeeds |
+| `memory_governor.c:wl_columnar_memory_reservation_finish_step_funded#9` | `reservation->state` | `atomic_store_explicit` | release | Publish RELEASED only after the single accounting CAS completes |
 | `memory_governor.c:wl_columnar_memory_reserve_growth` | `reservation->state` | `atomic_load_explicit` | `acquire` | Validate the source token before creating a distinct growth reservation |
 | `memory_governor.c:wl_columnar_memory_reserved` | `reserved_bytes` | `atomic_load_explicit` | `acquire` | Read a coherent observable reservation total |
-| `memory_governor.c:wl_columnar_memory_reservation_move` | `destination->state` | `atomic_load_explicit` | `acquire` | Validate the destination token before moving ownership |
-| `memory_governor.c:wl_columnar_memory_reservation_move#2` | `source->state` | `atomic_load_explicit` | `acquire` | Validate the source token before transferring ownership |
-| `memory_governor.c:wl_columnar_memory_reservation_move#3` | `destination->owner_bits` | `atomic_store_explicit` | `relaxed` | Copy the logical owner into the destination token before publishing its state |
-| `memory_governor.c:wl_columnar_memory_reservation_move#4` | `source->owner_bits` | `atomic_load_explicit` | `relaxed` | Read the source owner while transferring the token |
-| `memory_governor.c:wl_columnar_memory_reservation_move#5` | `destination->state` | `atomic_store_explicit` | `release` | Publish the moved reservation after its owner and governor fields are initialized |
-| `memory_governor.c:wl_columnar_memory_reservation_move#6` | `source->owner_bits` | `atomic_store_explicit` | `relaxed` | Clear the source owner after ownership has moved |
-| `memory_governor.c:wl_columnar_memory_reservation_move#7` | `source->state` | `atomic_store_explicit` | `release` | Publish the empty source state after clearing its ownership |
+| `memory_governor.c:wl_columnar_memory_reservation_move_mode` | `destination->state` | `atomic_load_explicit` | `acquire` | Validate the destination token before moving ownership |
+| `memory_governor.c:wl_columnar_memory_reservation_move_mode#2` | `source->state` | `atomic_load_explicit` | `acquire` | Validate the source token before transferring ownership |
+| `memory_governor.c:wl_columnar_memory_reservation_move_mode#3` | `destination->owner_bits` | `atomic_store_explicit` | `relaxed` | Copy the logical owner into the destination token before publishing its state |
+| `memory_governor.c:wl_columnar_memory_reservation_move_mode#4` | `source->owner_bits` | `atomic_load_explicit` | `relaxed` | Read the source owner while transferring the token |
+| `memory_governor.c:wl_columnar_memory_reservation_move_mode#5` | `destination->state` | `atomic_store_explicit` | `release` | Publish the moved reservation after its owner and governor fields are initialized |
+| `memory_governor.c:wl_columnar_memory_reservation_move_mode#6` | `source->owner_bits` | `atomic_store_explicit` | `relaxed` | Clear the source owner after ownership has moved |
+| `memory_governor.c:wl_columnar_memory_reservation_move_mode#7` | `source->state` | `atomic_store_explicit` | `release` | Publish the empty source state after clearing its ownership |
 
 ### 5.9 `wirelog/columnar/arrangement.c` — reservation relocation and registry admission (9 rows)
 
@@ -604,12 +606,12 @@ those slots and arena allocations are quiescent.
 | `source_access.h:wl_columnar_source_access_cohort_validate#2` | `cohort->entries[i].gate->state` | `atomic_load_explicit` | acquire | Verify every descriptor WRITER in the same read-only snapshot |
 | `source_access.h:wl_columnar_source_access_cohort_restore` | `cohort->entries[i].gate->state` | `atomic_compare_exchange_weak_explicit` | release/relaxed | Republish each descriptor's exact reader multiplicity before reopening the source gate |
 | `source_access.h:wl_columnar_source_access_cohort_restore#2` | `cohort->source->state` | `atomic_compare_exchange_weak_explicit` | release/relaxed | Republish the source reader count after all descriptors are restored |
-| `source_access.h:wl_columnar_source_access_reader_release_step` | `gate->state` | `atomic_load_explicit` | acquire | Observe exactly the source or descriptor gate selected by the retained release cursor |
-| `source_access.h:wl_columnar_source_access_reader_release_step#2` | `gate->state` | `atomic_compare_exchange_strong_explicit` | release/relaxed | Decrement one gate reference; contention returns to the caller with the reader token and next gate intact |
+| `source_access.h:wl_columnar_source_access_reader_release_step_observed` | `gate->state` | `atomic_load_explicit` | acquire | Observe exactly the source or descriptor gate selected by the retained release cursor |
+| `source_access.h:wl_columnar_source_access_reader_release_step_observed#2` | `gate->state` | `atomic_compare_exchange_strong_explicit` | release/relaxed | Decrement one gate reference; contention returns to the caller with the reader token and next gate intact |
 | `source_access.h:wl_columnar_source_access_writer_acquire` | `gate->state` | `atomic_compare_exchange_weak_explicit` | acquire/relaxed | Linearize exclusive writer admission and retry spurious failure |
 | `source_access.h:wl_columnar_source_access_writer_validate` | `gate->state` | `atomic_load_explicit` | acquire | Validate that the address-bound, same-thread token still owns the exact writer sentinel before authorizing mutation without consuming the token |
-| `source_access.h:wl_columnar_source_access_writer_release` | `gate->state` | `atomic_load_explicit` | acquire | Validate the writer state before terminal publication |
-| `source_access.h:wl_columnar_source_access_writer_release#2` | `gate->state` | `atomic_compare_exchange_weak_explicit` | release/relaxed | Publish writer payload completion and retry spurious failure |
+| `source_access.h:wl_columnar_source_access_writer_release_observed` | `gate->state` | `atomic_load_explicit` | acquire | Validate the writer state before terminal publication |
+| `source_access.h:wl_columnar_source_access_writer_release_observed#2` | `gate->state` | `atomic_compare_exchange_strong_explicit` | release/relaxed | Publish exclusive writer completion with a single checked transition |
 | `source_access.h:wl_columnar_source_access_writer_move` | `src->owner->state` | `atomic_load_explicit` | acquire | Confirm that the source token still holds WRITER before moving its address-bound ownership to another token |
 | `source_access.h:wl_columnar_source_access_growth_gate_attempt_advance` | `attempt->source->state` | `atomic_load_explicit` | acquire | Observe source reader availability before one bounded receipt transition |
 | `source_access.h:wl_columnar_source_access_growth_gate_attempt_advance#2` | `attempt->source->state` | `atomic_compare_exchange_strong_explicit` | acquire/relaxed | Acquire one source reader without retrying a failed compare |
@@ -667,7 +669,7 @@ concurrent alias removals cannot underflow the count.
 | `session.c:session_pool_rel_promote#3` | `src->storage_alias_borrows` | `atomic_store_explicit` | relaxed | Leave the closed pool tombstone with no child aliases |
 
 112 + 21 + 37 = **170 atomic call sites** in the summarized groups; the full
-symbol-anchored inventory below covers 624 sites.
+symbol-anchored inventory below covers 637 sites.
 
 The `#N` suffix counts all atomic sites in a symbol, regardless of operation;
 the first site remains unsuffixed. `scripts/ci/check-threading-doc.sh` uses
@@ -872,7 +874,7 @@ lease validations a batch append takes.  Other builds compile neither row.
 | Anchor (`file:function[#N]`) | Field | Op | Order | Justification |
 |---|---|---|---|---|
 | `relation.c:wl_columnar_relation_test_lease_validations_peek` | `wl_lease_validations` | `atomic_load_explicit` | `relaxed` | Test-only seam reads the count of full lease validations so a single-threaded window can count the validations in it; only the delta matters, and no other state is read through it |
-| `relation.c:col_rel_mutation_lease_validate` | `wl_lease_validations` | `atomic_fetch_add_explicit` | `relaxed` | Test builds only (`WL_TEST_MUTATION_SET_HOOK`): count one full lease validation; the counter is read only as a delta and publishes no other state |
+| `relation.c:col_rel_mutation_lease_validate_counted` | `wl_lease_validations` | `atomic_fetch_add_explicit` | `relaxed` | Test builds only (`WL_TEST_MUTATION_SET_HOOK`): count one full lease validation; the counter is read only as a delta and publishes no other state |
 
 The complete source audit now contains **234 atomic call sites**.
 
@@ -895,13 +897,13 @@ starting retirement and must not use any other raw pointer afterward.
 | `relation.c:wl_columnar_relation_managed_empty_token#2` | `token->owner_bits` | `atomic_load_explicit` | acquire | Require no owner to survive an EMPTY token before moving it into the stable receipt |
 | `relation.c:wl_columnar_relation_managed_token_valid` | `token->state` | `atomic_load_explicit` | acquire | Snapshot the token state under exclusive relation authority before selecting committed release or reserved rollback |
 | `relation.c:wl_columnar_relation_managed_token_valid#2` | `token->owner_bits` | `atomic_load_explicit` | acquire | Preserve the original relation owner identity in the detached retirement receipt |
-| `relation.c:wl_columnar_relation_managed_gate_round_validate` | `request->gate->state` | `atomic_load_explicit` | acquire | Revalidate both held writer sentinels before each pre-free cleanup action; never used after descriptor free |
+| `relation.c:wl_columnar_relation_managed_gate_round_validate_funded` | `request->gate->state` | `atomic_load_explicit` | acquire | Revalidate both held writer sentinels before each pre-free cleanup action; never used after descriptor free |
 | `relation.c:wl_columnar_relation_managed_retirement_validate` | `storage_alias_borrows` | `atomic_load_explicit` | acquire | Reject aliases while descriptor and storage writers prevent a borrow from racing validation |
 | `relation.c:wl_columnar_relation_managed_retirement_detach` | `source->state` | `atomic_load_explicit` | acquire | Distinguish an explicit EMPTY slot from a live token before moving exactly one reservation |
 | `relation.c:wl_columnar_relation_managed_retirement_detach#2` | `retirement->tokens[index].owner_bits` | `atomic_load_explicit` | acquire | Capture the original token owner before the relation descriptor is eventually freed |
 | `relation.c:wl_columnar_relation_managed_retirement_credit` | `retirement->tokens[index].state` | `atomic_load_explicit` | acquire | Choose reserved rollback or committed release without rereading relation storage |
 | `relation.c:wl_columnar_relation_managed_retirement_credit#2` | `retirement->tokens[index].owner_bits` | `atomic_load_explicit` | acquire | Confirm detached owner identity immediately before the receipt begins its one-shot claim |
-| `source_access.h:wl_columnar_source_access_gate_round_arm_terminal_consume` | `request->gate->state` | `atomic_load_explicit` | acquire | Verify every writer sentinel before arming local-only receipt consumption after the protected relation is freed |
+| `source_access.h:wl_columnar_source_access_gate_round_arm_terminal_consume_observed` | `request->gate->state` | `atomic_load_explicit` | acquire | Verify every writer sentinel before arming local-only receipt consumption after the protected relation is freed |
 
 The complete source audit now contains **245 atomic call sites**.
 
@@ -1871,7 +1873,7 @@ isolated test process.
 | `evaluation_control.c:wl_evaluation_control_finish` | active_attempt_id | `atomic_exchange_explicit` | release | Clear identity after completion and before unlocking |
 | `evaluation_control.c:wl_evaluation_control_source_bank_rearm_phase_status` | references | `atomic_fetch_add_explicit` | acquire | Neutral MSVC read under BANK and controller mutexes; require the original private attached ref2 before sealed-class rearm |
 | `evaluation_control.c:wl_evaluation_control_source_bank_rearm_phase_status#2` | references | `atomic_load_explicit` | acquire | C11 counterpart of the same private ref2 check; no control or saved ID escapes the class |
-| `evaluation_control.c:wl_evaluation_control_finish_observe_original` | `grant->active_attempt_id` | `atomic_exchange_explicit` | release | Clear the private grant identity after publishing its completed report under its mutex |
+| `evaluation_control.c:wl_evaluation_control_finish_observe_parent` | `grant->active_attempt_id` | `atomic_exchange_explicit` | release | Clear the private grant identity after publishing its completed report under its mutex |
 | `evaluation_control.c:wl_evaluation_control_finish_attempt` | active_attempt_id | `atomic_exchange_explicit` | release | Clear only the matching active generation after publishing all seven completed fields under the controller mutex; stale expectations never exchange it |
 
 MSVC uses exact-width Interlocked operations for the cancellation sample,
@@ -1982,12 +1984,13 @@ and the conservative168-slot forward no-poll ceiling.
 | `memory_governor.c:wl_columnar_memory_downsize_attempt_advance#6` | governor reserved bytes | `atomic_compare_exchange_strong_explicit` | acq_rel/acquire | Reduce committed credit with one retryable aggregate CAS |
 | `memory_governor.c:wl_columnar_memory_downsize_attempt_advance#7` | token state | `atomic_store_explicit` | release | Publish the downsized token after aggregate credit succeeds |
 | `memory_governor.c:credit_reservation_try` | reserved bytes | `atomic_load_explicit` | relaxed | Read aggregate before reserving bounded credit |
-| `memory_governor.c:wl_columnar_memory_release_try` | reservation state | `atomic_load_explicit` | acquire | Observe the reservation's current owner state |
-| `memory_governor.c:wl_columnar_memory_release_try#2` | reservation state | `atomic_store_explicit` | release | Publish retryable release state after a failed refund |
-| `memory_governor.c:wl_columnar_memory_release_try#3` | reservation state | `atomic_store_explicit` | release | Restore RESERVED state when release cannot complete |
-| `memory_governor.c:wl_columnar_memory_release_try#4` | reservation state | `atomic_store_explicit` | release | Preserve retryable ownership after bounded release refusal |
-| `memory_governor.c:wl_columnar_memory_release_try#5` | reservation state | `atomic_store_explicit` | release | Restore reservation state after a stopped release attempt |
-| `memory_governor.c:wl_columnar_memory_release_try#6` | reservation state | `atomic_store_explicit` | release | Publish RELEASED after owned credit is refunded |
+| `memory_governor.c:wl_columnar_memory_release_try_mode` | reservation state | `atomic_load_explicit` | acquire | Observe the current reservation state |
+| `memory_governor.c:wl_columnar_memory_release_try_mode#2` | reservation state | `atomic_store_explicit` | release | Restore the previous state after invalid replacement metadata |
+| `memory_governor.c:wl_columnar_memory_release_try_mode#3` | reservation state | `atomic_store_explicit` | release | Restore the previous state after byte-count overflow |
+| `memory_governor.c:wl_columnar_memory_release_try_mode#4` | reservation state | `atomic_store_explicit` | release | Restore the previous state after invalid single-token metadata |
+| `memory_governor.c:wl_columnar_memory_release_try_mode#5` | reservation state | `atomic_store_explicit` | release | Restore the previous state on control refusal before credit |
+| `memory_governor.c:wl_columnar_memory_release_try_mode#6` | reservation state | `atomic_store_explicit` | release | Restore the previous state after an unsuccessful credit |
+| `memory_governor.c:wl_columnar_memory_release_try_mode#7` | reservation state | `atomic_store_explicit` | release | Publish RELEASED after successful credit |
 | `memory_governor.c:wl_columnar_memory_retirement_step` | `token->state` | `atomic_compare_exchange_strong_explicit` | acquire/release | Claim the exact original RESERVED or COMMITTED state once before reading mutable payload |
 | `memory_governor.c:wl_columnar_memory_retirement_step#2` | `governor->reserved_bytes` | `atomic_load_explicit` | acquire | Snapshot the aggregate before one separately funded credit CAS |
 | `memory_governor.c:wl_columnar_memory_retirement_step#3` | `token->state` | `atomic_store_explicit` | release | Restore original state after validation rejects a claimed token without refund |
@@ -2008,7 +2011,7 @@ DONE. If a stop leaves the receipt holding a claim, its caller preserves that
 receipt and resumes with a fresh live maintenance attempt; it cannot abandon or
 reinitialize the receipt/token while the claim remains held.
 
-The complete current atomic-source inventory contains 624 call sites.
+The complete current atomic-source inventory contains 637 call sites.
 
 ### Caller-attempt-bound single mutation admission
 
@@ -2961,9 +2964,9 @@ optional test counters. They add no session/worker field or installed API.
 | `relation.c:wl_columnar_relation_batch_single_acquire_source#6` | `descriptor writer gate.state` | `atomic_load_explicit` | acquire | Validate the original descriptor before either failure-path writer release |
 | `relation.c:wl_columnar_relation_batch_single_acquire_source#7` | `owner writer gate.state` | `atomic_load_explicit` | acquire | Validate the original owner before either failure-path writer release |
 | `relation.c:wl_columnar_relation_batch_single_acquire_source#8` | `owner writer gate.state` | `atomic_load_explicit` | acquire | Revalidate owner gate state after its actual release callback |
-| `relation.c:wl_columnar_relation_batch_single_acquire_source#9` | `owner writer gate.state` | `atomic_compare_exchange_weak_explicit` | release/relaxed | Release the original owner writer before decrementing its acquired count |
+| `relation.c:wl_columnar_relation_batch_single_acquire_source#9` | `owner writer gate.state` | `atomic_compare_exchange_strong_explicit` | release/relaxed | Release the original owner writer before decrementing its acquired count |
 | `relation.c:wl_columnar_relation_batch_single_acquire_source#10` | `descriptor writer gate.state` | `atomic_load_explicit` | acquire | Revalidate descriptor gate state after its actual release callback |
-| `relation.c:wl_columnar_relation_batch_single_acquire_source#11` | `descriptor writer gate.state` | `atomic_compare_exchange_weak_explicit` | release/relaxed | Release the original descriptor writer before clearing the original prefix |
+| `relation.c:wl_columnar_relation_batch_single_acquire_source#11` | `descriptor writer gate.state` | `atomic_compare_exchange_strong_explicit` | release/relaxed | Release the original descriptor writer before clearing the original prefix |
 
 ### Private scalar-copy construction and independent retirement
 
@@ -3006,8 +3009,18 @@ order. At the time of that repair, the inventory remained518.
 
 | Source anchor | Object | Atomic operation | Ordering | Synchronization purpose |
 |---|---|---|---|---|
-| `memory_governor.c:wl_columnar_memory_governor_source_credit_original` | `governor->reserved_bytes` | `atomic_load_explicit` | relaxed | Observe the aggregate counter before original-only restoration; CAS validates intervening peer updates |
-| `memory_governor.c:wl_columnar_memory_governor_source_credit_original#2` | `governor->reserved_bytes` | `atomic_compare_exchange_weak_explicit` | release / relaxed | Refund only the original credited bytes, preserving peer contributions and refreshing the expected counter on retry |
+| `memory_governor.c:wl_columnar_memory_governor_return_private_bytes` | governor reserved bytes | `atomic_fetch_sub_explicit` | release | Return exclusively owned bytes once while preserving concurrent peer reservations |
+| `memory_governor.c:wl_columnar_memory_release_allocation` | reservation owner | `atomic_load_explicit` | acquire | Verify that the transferred escrow belonged to the freed allocation |
+| `memory_governor.c:wl_columnar_memory_release_allocation#2` | reservation state | `atomic_load_explicit` | acquire | Match the committed fixed-size reservation before claiming its refund |
+| `memory_governor.c:wl_columnar_memory_release_allocation#3` | reservation state | `atomic_store_explicit` | release | Publish RELEASED after the successful claim and aggregate refund |
+| `memory_governor.c:wl_columnar_memory_governor_refund_private` | reservation state | `atomic_load_explicit` | relaxed | Check the exclusive token before refund |
+| `memory_governor.c:wl_columnar_memory_governor_refund_private#2` | reservation owner | `atomic_load_explicit` | relaxed | Verify the reserved or committed owner |
+| `memory_governor.c:wl_columnar_memory_governor_refund_private#3` | reservation state | `atomic_store_explicit` | release | Publish RELEASED after returning the owned bytes |
+| `relation.c:wl_columnar_relation_scalar_retirement_writers` | source gate state | `atomic_compare_exchange_strong_explicit` | acquire / relaxed | Acquire one retirement writer only when the gate is idle |
+| `relation.c:wl_columnar_relation_scalar_retirement_writers#2` | first gate state | `atomic_store_explicit` | release | Release the first writer after a failed second acquisition |
+| `evaluation_control.c:wl_evaluation_control_extrema_replacement_release` | donor references | `atomic_fetch_sub_explicit` | release | Drop the detached donor's creation reference and take final destruction only on the last reference |
+| `evaluation_control.c:wl_evaluation_control_extrema_replacement_release#2` | donor references | `atomic_fetch_add_explicit` | acquire | Synchronize the final release before destroying the mutex and allocation |
+| `evaluation_control.c:wl_evaluation_control_extrema_replacement_ready` | reserve references | `atomic_fetch_add_explicit` | relaxed | Observe the creation and attachment references before accepting the newborn generation |
 | `relation.c:wl_columnar_relation_cache_constructor_build` | `descriptor destination.state` | `atomic_load_explicit` | acquire | Require EMPTY or RELEASED final-address destination before moving the exclusive reservation in the private scalar-copy constructor |
 | `relation.c:wl_columnar_relation_cache_constructor_build#2` | `constructor token0.state` | `atomic_load_explicit` | acquire | Require RESERVED or COMMITTED source authority before reading its payload in the private scalar-copy constructor |
 | `relation.c:wl_columnar_relation_cache_constructor_build#3` | `descriptor destination.owner_bits` | `atomic_store_explicit` | relaxed | Copy exclusive source owner payload before publishing destination state in the private scalar-copy constructor |
@@ -3032,7 +3045,7 @@ order. At the time of that repair, the inventory remained518.
 
 
 Cache-copy retirement restores one token per turn through the existing
-`wl_columnar_memory_reservation_init` atomic site after its complete staged
+`wl_columnar_memory_reservation_init_funded` atomic site after its complete staged
 raw clear. It publishes the retirement header only after all four tokens are
 initialized.
 
@@ -3094,8 +3107,8 @@ performs those atomic operations.
 | `evaluation_control.c:wl_evaluation_control_lexical_finance_fresh_birth_try#3` | `control->references` | `atomic_init` | initialization | Claim one unique identity and initialize the actual first positive financial Source generation on a fresh unpublished allocation; no existing owner, report or cancellation is reset and pointer publication remains the caller synchronization contract |
 | `evaluation_control.c:wl_evaluation_control_lexical_finance_fresh_birth_try#4` | `control->cancelled` | `atomic_init` | initialization | Claim one unique identity and initialize the actual first positive financial Source generation on a fresh unpublished allocation; no existing owner, report or cancellation is reset and pointer publication remains the caller synchronization contract |
 | `evaluation_control.c:wl_evaluation_control_lexical_finance_fresh_birth_try#5` | `control->active_attempt_id` | `atomic_init` | initialization | Claim one unique identity and initialize the actual first positive financial Source generation on a fresh unpublished allocation; no existing owner, report or cancellation is reset and pointer publication remains the caller synchronization contract |
-| `evaluation_control.c:wl_evaluation_control_lexical_finance_finish_owned` | `control->references` | `atomic_fetch_add_explicit` | relaxed | Under the controller mutex require the actual creation and attachment references before the saved-generation financial checkpoint; refusal preserves the owner and report |
-| `evaluation_control.c:wl_evaluation_control_lexical_finance_finish_owned#2` | `control->active_attempt_id` | `atomic_exchange_explicit` | release | Publish the actual completed financial generation after its final checkpoint and report; retain both references and attachment for a genuine rebegin or later disposal |
+| `evaluation_control.c:wl_evaluation_control_lexical_finance_finish_parent` | `control->references` | `atomic_fetch_add_explicit` | relaxed | Under the controller mutex require the actual creation and attachment references before the saved-generation financial checkpoint; refusal preserves the owner and report |
+| `evaluation_control.c:wl_evaluation_control_lexical_finance_finish_parent#2` | `control->active_attempt_id` | `atomic_exchange_explicit` | release | Publish the actual completed financial generation after its final checkpoint and report; retain both references and attachment for a genuine rebegin or later disposal |
 | `evaluation_control.c:wl_evaluation_control_lexical_finance_seal` | `control->references` | `atomic_load_explicit` | relaxed | Read the reference count under the controller mutex before dropping the issuer's attachment and creation references. Any additional reference survives. |
 | `evaluation_control.c:wl_evaluation_control_lexical_finance_seal#2` | `control->active_attempt_id` | `atomic_exchange_explicit` | release | Publish the completed report and the inactive generation before detaching the private financier. |
 | `evaluation_control.c:wl_evaluation_control_lexical_finance_seal#3` | `control->cancelled` | `atomic_load_explicit` | relaxed | Sample the sticky request before choosing whether the exclusive issuer can reuse the same allocation. The completed report records the stop already observed by its paid attempt. |
@@ -3104,13 +3117,13 @@ performs those atomic operations.
 | `evaluation_control.c:wl_evaluation_control_lexical_finance_prove_locked` | `control->references` | `atomic_fetch_add_explicit` | relaxed | Under the actual controller mutex verify exclusive two-reference ownership and saved active or completed generation; neutral reads grant no Native authority |
 | `evaluation_control.c:wl_evaluation_control_lexical_finance_prove_locked#2` | `control->active_attempt_id` | `atomic_fetch_add_explicit` | relaxed | Under the actual controller mutex verify exclusive two-reference ownership and saved active or completed generation; neutral reads grant no Native authority |
 | `evaluation_control.c:wl_evaluation_control_lexical_finance_close_checked` | `control->active_attempt_id` | `atomic_exchange_explicit` | release | Publish inactive identity only for the authenticated active financial generation after its genuine final checkpoint and completed report |
-| `evaluation_control.c:wl_evaluation_control_source_bank_finish_constructor_phase` | `control->references` | `atomic_fetch_add_explicit` | relaxed | Under the actual BANK and controller locks verify exclusive two-reference financial ownership before the final checkpoint; no Native access follows from this count |
-| `evaluation_control.c:wl_evaluation_control_source_bank_finish_constructor_phase#2` | `control->active_attempt_id` | `atomic_exchange_explicit` | release | Publish actual constructor financial completion under the same controller lock as checkpoint and report readback; verify the exchanged saved generation before lane reuse |
+| `evaluation_control.c:wl_evaluation_control_source_bank_finish_observed_constructor_phase` | `control->references` | `atomic_fetch_add_explicit` | relaxed | Under the actual BANK and controller locks verify exclusive two-reference financial ownership before the final checkpoint; no Native access follows from this count |
+| `evaluation_control.c:wl_evaluation_control_source_bank_finish_observed_constructor_phase#2` | `control->active_attempt_id` | `atomic_exchange_explicit` | release | Publish actual constructor financial completion under the same controller lock as checkpoint and report readback; verify the exchanged saved generation before lane reuse |
 | `evaluation_control.c:wl_evaluation_control_source_final_test_closed` | `control->references` | `atomic_fetch_add_explicit` | relaxed | Test-only neutral read under BANK and controller locks requires the genuine quiescent private owner pair before and after an explicit real cancellation reset; no controller loan or Native permission |
 | `evaluation_control.c:wl_evaluation_control_source_final_test_closed#2` | `control->cancelled` | `atomic_fetch_add_explicit` | relaxed | Test-only neutral read verifies the injected cancellation before reset and its removal afterward while completed report, owner, generation and accounting remain unchanged |
 | `evaluation_control.c:wl_evaluation_control_test_source_early_report` | `control->references` | `atomic_fetch_add_explicit` | relaxed | Test-only neutral observation under BANK and control locks requires the canonical inactive two-reference financial owner before copying its genuine completed report; no state mutation, cancellation poll or handle loan |
 | `evaluation_control.c:wl_evaluation_control_source_bank_begin_checkpoint` | `control->active_attempt_id` | `atomic_exchange_explicit` | release | Publish the actual sealed private BANK generation before its same-lock zero observation; retain begun-and-stopped ownership until genuine FINISH/report, without a controller loan or Native permission |
-| `evaluation_control.c:wl_evaluation_control_lexical_finance_checkpoint_owned` | `control->references` | `atomic_fetch_add_explicit` | relaxed | Under the actual mutex require the exclusive creation and attachment pair before the same-lock financial checkpoint; no report, release or Native permission |
+| `evaluation_control.c:wl_evaluation_control_lexical_finance_checkpoint_parent` | `control->references` | `atomic_fetch_add_explicit` | relaxed | Under the actual mutex require the exclusive creation and attachment pair before the same-lock financial checkpoint; no report, release or Native permission |
 | `relation.c:wl_columnar_session_seed_credit_end` | `token->state` | `atomic_load_explicit` | acquire | Observe the actual private seed token state after physical storage retirement; distinguish empty/released, reserved rollback and committed release before starting its real retirement receipt |
 | `relation.c:wl_columnar_session_seed_credit_end#2` | `token->owner_bits` | `atomic_load_explicit` | acquire | Capture the actual committed owner address for the real retirement receipt without dereferencing the already retired physical owner; reserved tokens use no owner |
 | `relation.c:wl_columnar_session_seed_reserve_cleanup_step` | `r->retained_reservation.state` | `atomic_load_explicit` | acquire | Observe a real REPLACING retained token before beginning the private resize refund; an already live refund follows its own receipt to DONE even after token state changes |
@@ -3211,10 +3224,10 @@ Native/user code. Session integration and Source/cap proofs are separate.
 
 | Source anchor | Object | Atomic operation | Ordering | Synchronization purpose |
 | --- | --- | --- | --- | --- |
-| `evaluation_control.c:wl_evaluation_control_source_metadata_enter_issued` | `control->references` | `atomic_load_explicit` | acquire | Read the actual private Source creation/attachment pair under BANK exclusion before any counter reset; MSVC uses exact-width InterlockedCompareExchange64 with acquire-or-stronger ordering |
-| `evaluation_control.c:wl_evaluation_control_source_metadata_enter_issued#2` | `control->active_attempt_id` | `atomic_store_explicit` | release | Publish the actual initialized issued Source generation; MSVC exact-width InterlockedExchange64 supplies equivalent or stronger ordering |
-| `evaluation_control.c:wl_evaluation_control_source_metadata_enter_issued#3` | `control->cancelled` | `atomic_fetch_add_explicit` | relaxed | Observe actual sticky cancellation for the fresh zero-work check; MSVC uses exact-width InterlockedExchangeAdd64 without a non-atomic read |
-| `evaluation_control.c:wl_evaluation_control_source_metadata_enter_issued#4` | `control->active_attempt_id` | `atomic_store_explicit` | release | Publish actual inactive after the exclusive issued initial-cancel report writes under BANK; MSVC uses the same exact-width InterlockedExchange64 field and equivalent-or-stronger ordering |
+| `evaluation_control.c:wl_evaluation_control_source_metadata_enter_observed` | `control->references` | `atomic_load_explicit` | acquire | Read the actual private Source creation/attachment pair under BANK exclusion before any counter reset; MSVC uses exact-width InterlockedCompareExchange64 with acquire-or-stronger ordering |
+| `evaluation_control.c:wl_evaluation_control_source_metadata_enter_observed#2` | `control->active_attempt_id` | `atomic_store_explicit` | release | Publish the actual initialized issued Source generation; MSVC exact-width InterlockedExchange64 supplies equivalent or stronger ordering |
+| `evaluation_control.c:wl_evaluation_control_source_metadata_enter_observed#3` | `control->cancelled` | `atomic_fetch_add_explicit` | relaxed | Observe actual sticky cancellation for the fresh zero-work check; MSVC uses exact-width InterlockedExchangeAdd64 without a non-atomic read |
+| `evaluation_control.c:wl_evaluation_control_source_metadata_enter_observed#4` | `control->active_attempt_id` | `atomic_store_explicit` | release | Publish actual inactive after the exclusive issued initial-cancel report writes under BANK; MSVC uses the same exact-width InterlockedExchange64 field and equivalent-or-stronger ordering |
 
 The fixed CLOSE entry uses the same BANK-exclusive Source ownership contract
 on the actual CLOSE lane. It neither relabels an OP context nor changes generic

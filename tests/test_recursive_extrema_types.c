@@ -149,7 +149,208 @@ extern void (*wl_columnar_relation_test_work_checkpoint)(
     wl_evaluation_control_t *, uint64_t);
 static wl_columnar_relation_constructor_owner_t *building;
 static unsigned target, visits;
-static bool stop_partial, stopped;
+static bool stop_partial, stopped, physical_reduce;
+static const col_rel_t *finished_output;
+static wl_evaluation_control_t *commit_control;
+extern void (*wl_columnar_eval_stack_test_physical_publication)(
+    wl_col_session_t *,
+    const col_rel_t *, const col_rel_t *);
+static void
+cancel_published_reduce(wl_col_session_t *session, const col_rel_t *old,
+    const col_rel_t *published)
+{
+    (void)session;
+    (void)old;
+    if (stopped || !published || !published->aggregate_scalar_retirement ||
+        !published->name || strcmp(published->name, "$reduce")) return;
+    finished_output = published;
+    stopped = true;
+    wl_evaluation_control_request_cancel(commit_control);
+}
+static unsigned released_columns, released_children;
+extern void (*wl_columnar_eval_stack_test_reduce_retirement)(
+    const wl_columnar_relation_scalar_retirement_t *, wl_evaluation_control_t *,
+    uint64_t);
+static void
+physical_retirement(const wl_columnar_relation_scalar_retirement_t *r,
+    wl_evaluation_control_t *funding, uint64_t id)
+{
+    if (!finished_output || r->storage.relation != finished_output) return;
+    CHECK(id && wl_evaluation_control_active_attempt_id(funding) == id);
+    if (r->phase == 6 && r->column < 9) CHECK(released_columns++ == r->column);
+    if (r->phase == 7 && finished_output->schema.n_children > 0)
+        CHECK(9u - released_children++ ==
+            (unsigned)finished_output->schema.n_children);
+    if (r->phase == 8) finished_output = NULL;
+}
+static unsigned retired_join, retired_concat, retired_consolidation;
+
+static void
+recursive_intermediate_retirement(
+    const wl_columnar_relation_scalar_retirement_t *r,
+    wl_evaluation_control_t *funding, uint64_t id)
+{
+    if (r->phase != 8) return;
+    const col_rel_t *output = r->storage.relation;
+    CHECK(output && output->name && output->aggregate_scalar_retirement);
+    CHECK(id && wl_evaluation_control_active_attempt_id(funding) == id);
+    CHECK(output->schema.n_children == 0);
+    if (!strcmp(output->name, "$join")) {
+        CHECK(output->ncols == 11);
+        ++retired_join;
+    } else if (!strcmp(output->name, "$concat")) {
+        CHECK(output->ncols == 9);
+        ++retired_concat;
+    } else if (!strcmp(output->name, "$consol")) {
+        CHECK(output->ncols == 9);
+        ++retired_consolidation;
+    }
+}
+static wl_columnar_memory_reservation_t *refund_target;
+static wl_columnar_memory_reservation_t peer;
+static unsigned refund_attempts, credits, claims;
+static wl_evaluation_control_t *cleanup_funding;
+extern void (*wl_columnar_session_test_main_action_begun)(wl_col_session_t *,
+    wl_evaluation_control_t *, uint64_t, unsigned, unsigned, bool);
+
+extern void (*wl_columnar_filter_test_reduce_constructor_cleanup)(
+    wl_columnar_relation_constructor_owner_t *, wl_evaluation_control_t *,
+    uint64_t);
+static void
+physical_cleanup(wl_columnar_relation_constructor_owner_t *owner,
+    wl_evaluation_control_t *funding, uint64_t id)
+{
+    CHECK(owner->constructor_initialized && funding && id &&
+        wl_evaluation_control_active_attempt_id(funding) == id);
+    cleanup_funding = funding;
+}
+
+static void
+cleanup_begun(wl_col_session_t *session, wl_evaluation_control_t *control,
+    uint64_t id, unsigned recipient, unsigned action, bool live)
+{
+    (void)session;
+    (void)action;
+    (void)live;
+    if (recipient == WL_COLUMNAR_SESSION_MAIN_REDUCE_CONSTRUCTOR) {
+        CHECK(id && wl_evaluation_control_active_attempt_id(control) == id);
+        cleanup_funding = control;
+    }
+}
+
+extern void (*wl_columnar_eval_serial_test_scratch_refund)(
+    wl_columnar_memory_reservation_t *, wl_evaluation_control_t *, uint64_t);
+extern void (*wl_columnar_filter_test_recursive_scratch_refund)(
+    wl_columnar_memory_reservation_t *, wl_evaluation_control_t *, uint64_t);
+static wl_columnar_memory_reservation_t *scratch_token;
+static wl_columnar_memory_reservation_t scratch_peer;
+static wl_evaluation_control_t *scratch_funding;
+static unsigned scratch_claims, scratch_attempts, scratch_refunds;
+static uint64_t scratch_before, scratch_bytes;
+
+static void
+scratch_refund_attempt(wl_columnar_memory_reservation_t *token,
+    wl_evaluation_control_t *funding, uint64_t id)
+{
+    if (scratch_refunds) return;
+    CHECK(token->bytes &&
+        wl_evaluation_control_active_attempt_id(funding) == id);
+    if (!scratch_token) {
+        scratch_token = token;
+        scratch_bytes = token->bytes;
+        wl_columnar_memory_reservation_init(&scratch_peer);
+    }
+    if (scratch_token == token) {
+        CHECK(token->bytes == scratch_bytes);
+        scratch_funding = funding;
+    }
+}
+
+static bool check_frame_credit;
+static unsigned frame_credits, program_credits;
+static bool frame_is_program;
+static uint64_t frame_before;
+static unsigned payload_refunds;
+static uint64_t payload_before, payload_bytes;
+static wl_columnar_memory_reservation_t payload_peer;
+static wl_columnar_memory_reservation_t *payload_token;
+static wl_columnar_memory_reservation_t frame_peer;
+static wl_columnar_memory_reservation_t *frame_refund;
+
+void
+wl_columnar_memory_test_hook(wl_columnar_memory_reservation_t *token,
+    unsigned phase)
+{
+    if (token == scratch_token) {
+        if (phase == WL_COLUMNAR_MEMORY_TEST_RELEASE_CLAIMED) {
+            if (++scratch_claims == 1)
+                wl_evaluation_control_request_cancel(scratch_funding);
+        } else if (phase == WL_COLUMNAR_MEMORY_TEST_RELEASE_CREDIT_CAS) {
+            scratch_before = wl_columnar_memory_reserved(token->governor);
+            if (++scratch_attempts == 1)
+                CHECK(wl_columnar_memory_reserve(token->governor, 1,
+                    &scratch_peer));
+        } else if (phase == WL_COLUMNAR_MEMORY_TEST_RELEASE_CREDITED) {
+            CHECK(scratch_claims == 3 && scratch_attempts == 2 &&
+                !scratch_refunds);
+            CHECK(wl_columnar_memory_reserved(token->governor) ==
+                scratch_before - scratch_bytes);
+            ++scratch_refunds;
+            scratch_token = NULL;
+            CHECK(wl_columnar_memory_release(&scratch_peer));
+        }
+    }
+    if (check_frame_credit && !payload_refunds &&
+        phase == WL_COLUMNAR_MEMORY_TEST_ROW_PAYLOAD_REFUND){
+        CHECK(!payload_token && token->bytes);
+        payload_token = token;
+        payload_bytes = token->bytes;
+        payload_before = wl_columnar_memory_reserved(token->governor);
+        wl_columnar_memory_reservation_init(&payload_peer);
+        CHECK(wl_columnar_memory_reserve(token->governor, 1, &payload_peer));
+    } else if (payload_token == token &&
+        phase == WL_COLUMNAR_MEMORY_TEST_DOWNSIZE_CREDITED){
+        CHECK(token->bytes < payload_bytes && payload_before >= payload_bytes);
+        CHECK(wl_columnar_memory_reserved(token->governor) ==
+            payload_before - payload_bytes + token->bytes + 1);
+        payload_token = NULL;
+        ++payload_refunds;
+        CHECK(wl_columnar_memory_release(&payload_peer));
+    }
+    if (check_frame_credit &&
+        ((!frame_credits && phase == WL_COLUMNAR_MEMORY_TEST_FRAME_REFUND) ||
+        (!program_credits &&
+        phase == WL_COLUMNAR_MEMORY_TEST_PROGRAM_REFUND))){
+        frame_is_program = phase == WL_COLUMNAR_MEMORY_TEST_PROGRAM_REFUND;
+        CHECK(!frame_refund && token->bytes);
+        frame_refund = token;
+        frame_before = wl_columnar_memory_reserved(token->governor);
+        CHECK(frame_before >= token->bytes);
+        wl_columnar_memory_reservation_init(&frame_peer);
+        CHECK(wl_columnar_memory_reserve(token->governor, 1, &frame_peer));
+    } else if (frame_refund == token &&
+        phase == WL_COLUMNAR_MEMORY_TEST_RELEASE_CREDITED){
+        CHECK(wl_columnar_memory_reserved(token->governor) ==
+            frame_before + 1 - token->bytes);
+        frame_refund = NULL;
+        if (frame_is_program) ++program_credits;
+        else ++frame_credits;
+        CHECK(wl_columnar_memory_release(&frame_peer));
+    }
+    if (!refund_target || token != refund_target) return;
+    if (phase == WL_COLUMNAR_MEMORY_TEST_RELEASE_CLAIMED) {
+        if (++claims == 1) {
+            CHECK(cleanup_funding && !credits && !refund_attempts);
+            wl_evaluation_control_request_cancel(cleanup_funding);
+        }
+    } else if (phase == WL_COLUMNAR_MEMORY_TEST_RELEASE_CREDIT_CAS) {
+        if (++refund_attempts == 1)
+            CHECK(wl_columnar_memory_reserve(token->governor, 1, &peer));
+    } else if (phase == WL_COLUMNAR_MEMORY_TEST_RELEASE_CREDITED) {
+        ++credits;
+        refund_target = NULL;
+    }
+}
 
 static void
 inside_constructor(wl_evaluation_control_t *control, uint64_t work)
@@ -159,6 +360,8 @@ inside_constructor(wl_evaluation_control_t *control, uint64_t work)
         building->constructor.names_owned >= 5 &&
         building->constructor.columns_owned >= 5) {
         stopped = true;
+        CHECK(building->constructor.admitted[0]);
+        refund_target = &building->constructor.tokens[0];
         wl_evaluation_control_request_cancel(control);
     }
 }
@@ -168,12 +371,13 @@ constructor_boundary(wl_columnar_relation_constructor_owner_t *owner,
     wl_evaluation_control_t *control, const char *name, bool entering,
     col_rel_t *result)
 {
-    if (strcmp(name, "out")) return;
+    if (strcmp(name, physical_reduce ? "$reduce" : "out")) return;
     if (entering) {
         if (++visits == target && stop_partial) building = owner;
     } else {
         building = NULL;
-        if (!stop_partial && visits == target && result) {
+        if (!stop_partial && !commit_control && visits == target && result) {
+            if (physical_reduce) finished_output = result;
             stopped = true;
             wl_evaluation_control_request_cancel(control);
         }
@@ -194,8 +398,103 @@ check_wide_row(const char *name, const int64_t *row, uint32_t width, void *arg)
 }
 
 static void
-check_created_owner(void)
+check_detached_row(const char *name, const int64_t *row, uint32_t width,
+    void *arg)
 {
+    unsigned *seen = arg;
+    if (!strcmp(name, "detached")) {
+        CHECK(width == 2 && row[0] == 4 && row[1] == 6 && !(*seen & 4));
+        *seen |= 4;
+    } else {
+        check_wide_row(name, row, width, arg);
+    }
+}
+
+static int
+step_generation(wl_session_t *session)
+{
+    int rc;
+    do {
+        rc = wl_session_step(session);
+    } while (rc == EAGAIN);
+    return rc;
+}
+
+extern bool wl_evaluation_control_test_recursive_original(
+    const wl_evaluation_control_t *, uint64_t);
+static unsigned detached_joins, recursive_joins;
+
+static void
+check_join_enrollment(wl_col_session_t *session, const col_rel_t *input,
+    const col_rel_t *output)
+{
+    (void)input;
+    if (!output || !output->name || strcmp(output->name, "$join")) return;
+    wl_evaluation_control_t *control = session->base.evaluation_control;
+    uint64_t id = wl_evaluation_control_active_attempt_id(control);
+    CHECK(id);
+    bool enrolled = wl_evaluation_control_test_recursive_original(control, id);
+    if (output->ncols == 11) {
+        CHECK(enrolled && output->aggregate_scalar_retirement);
+        ++recursive_joins;
+    } else {
+        CHECK(!enrolled && !output->aggregate_scalar_retirement);
+        ++detached_joins;
+    }
+}
+
+static void
+check_detached_retirement(bool snapshot)
+{
+    const char *source =
+        ".decl edge(x:int64,y:int64)\n"
+        ".decl base(x:int64,a:int64,b:int64,c:int64,d:int64,e:int64,f:int64,g:int64,v:symbol)\n"
+        ".decl out(x:int64,a:int64,b:int64,c:int64,d:int64,e:int64,f:int64,g:int64,v:symbol)\n"
+        ".decl other(x:int64,y:int64)\n.decl extra(x:int64,y:int64)\n.decl detached(x:int64,y:int64)\n"
+        "edge(1,2). base(1,1,2,3,4,5,6,7,\"alpha\"). other(4,5). extra(5,6).\n"
+        "out(x,a,b,c,d,e,f,g,min(v)) :- base(x,a,b,c,d,e,f,g,v).\n"
+        "out(y,a,b,c,d,e,f,g,min(v)) :- out(x,a,b,c,d,e,f,g,v),edge(x,y).\n"
+        "detached(x,y) :- other(x,z),extra(z,y).\n";
+    wirelog_error_t error;
+    wirelog_program_t *program = wirelog_parse_string(source, &error);
+    wl_plan_t *plan = NULL;
+    CHECK(program && !wl_plan_from_program(program, &plan));
+    wl_evaluation_control_t *control = NULL;
+    CHECK(!wl_evaluation_control_create(0, &control));
+    wl_session_options_t options;
+    wl_session_options_init(&options);
+    options.evaluation_control = control;
+    wl_session_t *session = NULL;
+    CHECK(!wl_session_create_with_options(wl_backend_columnar(), plan, 1,
+        &options, &session));
+    CHECK(!wl_session_load_facts(session, program));
+    unsigned rows = 0;
+    detached_joins = recursive_joins = 0;
+    wl_columnar_eval_stack_test_physical_publication = check_join_enrollment;
+    retired_join = retired_concat = retired_consolidation = 0;
+    wl_columnar_eval_stack_test_reduce_retirement =
+        recursive_intermediate_retirement;
+    if (snapshot) CHECK(!wl_session_snapshot(session, check_detached_row,
+            &rows));
+    else CHECK(!step_generation(session));
+    wl_columnar_eval_stack_test_reduce_retirement = NULL;
+    wl_columnar_eval_stack_test_physical_publication = NULL;
+    CHECK(detached_joins && recursive_joins);
+    if (!snapshot) CHECK(!wl_session_snapshot(session, check_detached_row,
+            &rows));
+    CHECK(rows == 7 && retired_join && retired_concat && retired_consolidation);
+    CHECK(!wl_session_try_destroy(&session));
+    wl_evaluation_control_release(control);
+    wl_plan_free(plan);
+    wirelog_program_free(program);
+}
+
+static void
+check_created_owner(bool physical)
+{
+    check_frame_credit = !physical;
+    frame_credits = program_credits = payload_refunds = 0;
+    physical_reduce = physical;
     const char *source =
         ".decl edge(x:int64,y:int64)\n"
         ".decl base(x:int64,a:int64,b:int64,c:int64,d:int64,e:int64,f:int64,g:int64,v:symbol)\n"
@@ -203,8 +502,14 @@ check_created_owner(void)
         "edge(1,2). base(1,1,2,3,4,5,6,7,\"alpha\").\n"
         "out(x,a,b,c,d,e,f,g,min(v)) :- base(x,a,b,c,d,e,f,g,v).\n"
         "out(y,a,b,c,d,e,f,g,min(v)) :- out(x,a,b,c,d,e,f,g,v),edge(x,y).\n";
-    for (target = 1; target <= 2; ++target) {
-        for (unsigned partial = 0; partial < 2; ++partial) {
+    if (physical)
+        source =
+            ".decl base(x:int64,a:int64,b:int64,c:int64,d:int64,e:int64,f:int64,g:int64,v:int64)\n"
+            ".decl out(x:int64,a:int64,b:int64,c:int64,d:int64,e:int64,f:int64,g:int64,v:int64)\n"
+            "base(1,1,2,3,4,5,6,7,-1). base(1,1,2,3,4,5,6,7,1).\n"
+            "out(x,a,b,c,d,e,f,g,sum(v)) :- base(x,a,b,c,d,e,f,g,v).\n";
+    for (target = 1; target <= (physical ? 1u : 2u); ++target) {
+        for (unsigned fault = 0; fault < (physical ? 3u : 2u); ++fault) {
             wl_columnar_memory_resolution_t limit = {
                 .budget_bytes = 16u << 20, .usable_bytes = 16u << 20,
                     .mode = WL_COLUMNAR_MEMORY_MODE_ENFORCING
@@ -227,17 +532,61 @@ check_created_owner(void)
             CHECK(!wl_session_load_facts(session, program));
             unsigned rows = 0;
             stopped = false;
-            stop_partial = partial != 0;
-            visits = 0;
+            stop_partial = fault == 1;
+            commit_control = fault == 2 ? control : NULL;
+            if (commit_control) wl_columnar_eval_stack_test_physical_publication
+                    = cancel_published_reduce;
+            cleanup_funding = NULL;
+            finished_output = NULL;
+            released_columns = released_children = 0;
+            wl_columnar_eval_stack_test_reduce_retirement = physical_retirement;
+            visits = refund_attempts = credits = claims = 0;
+            wl_columnar_session_test_main_action_begun = cleanup_begun;
+            wl_columnar_filter_test_reduce_constructor_cleanup =
+                physical_cleanup;
+            wl_columnar_memory_reservation_init(&peer);
             wl_columnar_relation_test_work_checkpoint = inside_constructor;
             wl_columnar_relation_test_owned_constructor = constructor_boundary;
             int rc = wl_session_snapshot(session, check_wide_row, &rows);
+            wl_columnar_session_test_main_action_begun = NULL;
+            wl_columnar_filter_test_reduce_constructor_cleanup = NULL;
             wl_columnar_relation_test_owned_constructor = NULL;
             wl_columnar_relation_test_work_checkpoint = NULL;
+            wl_columnar_eval_stack_test_reduce_retirement = NULL;
+            wl_columnar_eval_stack_test_physical_publication = NULL;
+            commit_control = NULL;
             CHECK(stopped && rc == WL_EVALUATION_CONTROL_CANCELLED && !rows);
+            if (physical && !stop_partial)
+                CHECK(!finished_output && released_columns == 9 &&
+                    released_children == 9);
+            if (stop_partial) {
+                CHECK(claims == 3 && refund_attempts == 2 && credits == 1 &&
+                    !refund_target);
+                CHECK(wl_columnar_memory_release(&peer));
+            }
             CHECK(!wl_evaluation_control_reset(control));
+            retired_join = retired_concat = retired_consolidation = 0;
+            if (!physical)
+                wl_columnar_eval_stack_test_reduce_retirement =
+                    recursive_intermediate_retirement;
+            bool scratch_retry = !physical && fault == 0;
+            if (scratch_retry) {
+                scratch_claims = scratch_attempts = scratch_refunds = 0;
+                if (target == 1)
+                    wl_columnar_filter_test_recursive_scratch_refund =
+                        scratch_refund_attempt;
+                else
+                    wl_columnar_eval_serial_test_scratch_refund =
+                        scratch_refund_attempt;
+            }
             CHECK(!wl_session_snapshot(session, check_wide_row,
-                &rows) && rows == 3);
+                &rows) && rows == (physical ? 1u : 3u));
+            wl_columnar_filter_test_recursive_scratch_refund = NULL;
+            wl_columnar_eval_serial_test_scratch_refund = NULL;
+            if (scratch_retry) CHECK(scratch_refunds == 1 && !scratch_token);
+            wl_columnar_eval_stack_test_reduce_retirement = NULL;
+            if (!physical) CHECK(retired_join && retired_concat &&
+                    retired_consolidation);
             CHECK(!wl_session_try_destroy(&session));
             wl_evaluation_control_release(control);
             wl_plan_free(plan);
@@ -247,6 +596,9 @@ check_created_owner(void)
             wl_columnar_memory_governor_ref_release(opts.memory_governor);
         }
     }
+    if (check_frame_credit) CHECK(payload_refunds == 1 && !payload_token &&
+            frame_credits == 1 && program_credits == 1 && !frame_refund);
+    check_frame_credit = false;
 }
 
 typedef struct {
@@ -298,16 +650,6 @@ stop_removal(wl_evaluation_control_t *control, unsigned phase, uint32_t index,
         stopped = true;
         wl_evaluation_control_request_cancel(control);
     }
-}
-
-static int
-step_generation(wl_session_t *session)
-{
-    int rc;
-    do {
-        rc = wl_session_step(session);
-    } while (rc == EAGAIN);
-    return rc;
 }
 
 static void
@@ -522,7 +864,9 @@ main(int argc, char **argv)
         return 0;
     }
     if (argc == 2 && !strcmp(argv[1], "owner")) {
-        check_created_owner();
+        check_created_owner(false); check_created_owner(true);
+        check_detached_retirement(false);
+        check_detached_retirement(true);
         return 0;
     }
     if (argc == 2 && !strcmp(argv[1], "batch")) {
@@ -530,13 +874,24 @@ main(int argc, char **argv)
         run("symbol", 0, true, WIRELOG_TYPE_STRING);
         return 0;
     }
-    CHECK(argc == 1);
-    for (unsigned ai = 0; ai < 3; ++ai)
-        for (unsigned max = 0; max < 2; ++max) {
-            run("int64", ai, max != 0, WIRELOG_TYPE_INT64);
-            run("float", ai, max != 0, WIRELOG_TYPE_FLOAT);
-            run("symbol", ai, max != 0, WIRELOG_TYPE_STRING);
+    static const struct {
+        const char *name;
+        wirelog_column_type_t type;
+    } domains[] = {
+        {"int64", WIRELOG_TYPE_INT64},
+        {"float", WIRELOG_TYPE_FLOAT},
+        {"symbol", WIRELOG_TYPE_STRING},
+    };
+    CHECK(argc == 1 || argc == 2);
+    for (unsigned i = 0; i < sizeof(domains) / sizeof(domains[0]); ++i) {
+        if (argc == 2 && strcmp(argv[1], domains[i].name)) continue;
+        for (unsigned position = 0; position < 3; ++position) {
+            run(domains[i].name, position, false, domains[i].type);
+            run(domains[i].name, position, true, domains[i].type);
         }
+        if (argc == 2) return 0;
+    }
+    CHECK(argc == 1 || !strcmp(argv[1], "mixed"));
     check_mixed(
         ".decl edge(x:int64,y:int64)\n"
         ".decl out(x:int64,l:int64)\n"

@@ -4173,10 +4173,12 @@ static int
 wl_columnar_eval_delta_resource_prove(wl_col_session_t *s,
     wl_columnar_eval_delta_observer_resource_t *r)
 {
+    wl_columnar_session_extrema_resource_cut(s);
     if (r->identity != r || r->session != s ||
         !wl_columnar_eval_delta_resource_thread(r)
         || r->arena != s->compound_arena || r->build != s->delta_observer_build
         || r->prepare != s->delta_observer_prepare) return EINVAL;
+    wl_columnar_session_extrema_resource_cut(s);
     if (r->build && (r->build->identity != (uintptr_t)r->build
         || r->build->session != s
         || r->build->metadata_bytes != r->extent
@@ -4184,6 +4186,7 @@ wl_columnar_eval_delta_resource_prove(wl_col_session_t *s,
     if (r->prepare && (r->prepare->identity != (uintptr_t)r->prepare
         || r->prepare->session != s ||
         r->prepare->observer != r->observer)) return EINVAL;
+    wl_columnar_session_extrema_resource_cut(s);
     if (r->observer) {
         if (r->build_owned) {
             if (!r->build || s->delta_observer ||
@@ -4195,6 +4198,7 @@ wl_columnar_eval_delta_resource_prove(wl_col_session_t *s,
             return EINVAL;
     } else if (s->delta_observer ||
         (r->build && r->build->observer)) return EINVAL;
+    wl_columnar_session_extrema_resource_cut(s);
     return 0;
 }
 
@@ -4216,10 +4220,12 @@ wl_columnar_eval_delta_resource_observe(wl_col_session_t *s,
     if (r->phase == WL_COLUMNAR_EVAL_DELTA_RESOURCE_PREPARE_READER && r->prepare
         && wl_columnar_eval_delta_resource_relation_reader_live(
             &r->prepare->reader)) out.work = 1;
+    wl_columnar_session_extrema_resource_cut(s);
     if (r->phase == WL_COLUMNAR_EVAL_DELTA_RESOURCE_STREAM_READER &&
         r->observer && !r->partial
         && wl_columnar_eval_delta_resource_relation_reader_live(
             &r->observer->stream_reader)) out.work = 1;
+    wl_columnar_session_extrema_resource_cut(s);
     if (r->phase == WL_COLUMNAR_EVAL_DELTA_RESOURCE_ENTRY_READER &&
         r->observer && !r->partial
         && r->index < r->count
@@ -4228,6 +4234,7 @@ wl_columnar_eval_delta_resource_observe(wl_col_session_t *s,
     if (r->phase == WL_COLUMNAR_EVAL_DELTA_RESOURCE_GC &&
         s->delta_observer_retirement_gc
         && r->gc.phase == WL_ARENA_COMPOUND_ARENA_GC_SCAN) out.work = 1;
+    wl_columnar_session_extrema_resource_cut(s);
     return out;
 }
 
@@ -4246,6 +4253,7 @@ wl_columnar_eval_delta_resource_begin(wl_col_session_t *s,
 {
     wl_columnar_eval_delta_observer_resource_reply_t out = {EINVAL, 0, false,
                                                             false, false};
+    wl_columnar_session_extrema_resource_cut(s);
     if (!funding || !id || funding == s->base.evaluation_control || r->identity
         || r->phase || r->session || r->thread_valid) return out;
     wl_columnar_eval_delta_observer_build_t *b = s->delta_observer_build;
@@ -4257,9 +4265,11 @@ wl_columnar_eval_delta_resource_begin(wl_col_session_t *s,
         || (p &&
         (p->identity != (uintptr_t)p || p->session != s ||
         p->observer != o))) return out;
+    wl_columnar_session_extrema_resource_cut(s);
     if (b && (b->metadata_bytes > SIZE_MAX || b->zero > b->metadata_bytes))
         return out;
     bool partial = b && o && b->zero < b->metadata_bytes;
+    wl_columnar_session_extrema_resource_cut(s);
     size_t extent =
         b ? (size_t)b->metadata_bytes : o ? (size_t)o->metadata_bytes : 0;
     if (o && extent < sizeof(*o)) return out;
@@ -4268,7 +4278,7 @@ wl_columnar_eval_delta_resource_begin(wl_col_session_t *s,
         || (s->delta_observer_retirement_governor
         && s->delta_observer_retirement_governor != s->memory_governor))
         return out;
-    int rc = wl_evaluation_control_charge_attempt(funding, id, 0);
+    int rc = wl_evaluation_control_extrema_retirement_charge(funding, id, 0);
     if (rc) {
         out.protocol = rc; return out;
     }
@@ -4294,6 +4304,7 @@ wl_columnar_eval_delta_resource_begin(wl_col_session_t *s,
                 && prior != disposition) return out;
         }
     }
+    wl_columnar_session_extrema_resource_cut(s);
     if (disposition != WL_COLUMNAR_EVAL_DELTA_OBSERVER_RETIRE_NONE
         && s->delta_observer_retirement !=
         WL_COLUMNAR_EVAL_DELTA_OBSERVER_RETIRE_NONE
@@ -4305,7 +4316,7 @@ wl_columnar_eval_delta_resource_begin(wl_col_session_t *s,
             && s->rotation_ops != &col_rotation_standard_ops
             && s->rotation_ops != &col_rotation_pinned_ops) return out;
     }
-    rc = wl_evaluation_control_charge_attempt(funding, id,
+    rc = wl_evaluation_control_extrema_retirement_charge(funding, id,
             WL_COLUMNAR_SESSION_OBSERVER_MAIN_WORK);
     if (rc) {
         out.protocol = rc; return out;
@@ -4315,6 +4326,7 @@ wl_columnar_eval_delta_resource_begin(wl_col_session_t *s,
     r->build_owned = b != NULL; r->partial = partial; r->extent = extent;
     r->initialized_bytes = b ? b->zero : extent;
     r->count = count;
+    wl_columnar_session_extrema_resource_cut(s);
     r->disposition = disposition !=
         WL_COLUMNAR_EVAL_DELTA_OBSERVER_RETIRE_NONE ? disposition
         : o && !partial &&
@@ -4343,7 +4355,8 @@ wl_columnar_eval_delta_resource_begin(wl_col_session_t *s,
         wl_columnar_eval_delta_test_resource_prefooter(funding, id,
             WL_COLUMNAR_EVAL_DELTA_TEST_RESOURCE_BEGIN);
 #endif
-    out.protocol = wl_evaluation_control_charge_attempt(funding, id, 0);
+    out.protocol = wl_evaluation_control_extrema_retirement_charge(funding, id,
+            0);
     return out;
 }
 
@@ -4352,15 +4365,19 @@ wl_columnar_eval_delta_resource_begin(wl_col_session_t *s,
 static int
 wl_columnar_eval_delta_resource_credit(
     wl_columnar_eval_delta_observer_resource_t *r,
-    wl_columnar_memory_reservation_t *token, bool *done)
+    wl_columnar_memory_reservation_t *token, bool *done,
+    wl_evaluation_control_t *funding, uint64_t id)
 {
+    wl_evaluation_control_extrema_retirement_native_cut(funding, id);
     *done = false;
     uint64_t state = atomic_load_explicit(&token->state, memory_order_acquire);
     if (state == WL_COLUMNAR_MEMORY_RESERVATION_EMPTY) {
         *done = true; return 0;
     }
     if (state == WL_COLUMNAR_MEMORY_RESERVATION_RELEASED) {
+        wl_evaluation_control_extrema_retirement_native_cut(funding, id);
         wl_columnar_memory_reservation_init(token);
+        wl_evaluation_control_extrema_retirement_native_cut(funding, id);
         r->token_mode_set = false; *done = true; return 0;
     }
     if (!r->token_mode_set) {
@@ -4370,8 +4387,9 @@ wl_columnar_eval_delta_resource_credit(
         r->token_mode_set = true;
     }
     bool credited = false;
-    int rc = wl_columnar_memory_reservation_finish_step(token, r->rollback,
-            &credited);
+    int rc = wl_columnar_memory_reservation_finish_step_funded(token,
+            r->rollback,
+            &credited, funding, id);
     /* RELEASED is acknowledged/reset by a separate admitted action before
      * governor release or another token can reuse this continuation. */
     return rc;
@@ -4410,27 +4428,38 @@ wl_columnar_eval_delta_resource_progress(
     const wl_columnar_eval_delta_observer_resource_t *r)
 {
     wl_columnar_eval_delta_resource_progress_t p = {0};
-    if (r->phase == WL_COLUMNAR_EVAL_DELTA_RESOURCE_BUILD_READER && r->build)
-        p.relation = &r->build->reader;
-    if (r->phase == WL_COLUMNAR_EVAL_DELTA_RESOURCE_PREPARE_READER &&
-        r->prepare)
-        p.relation = &r->prepare->reader;
-    if (r->phase == WL_COLUMNAR_EVAL_DELTA_RESOURCE_STREAM_READER
-        && r->observer && !r->partial) p.relation = &r->observer->stream_reader;
-    if (p.relation) p.reader = &p.relation->token;
-    if (r->phase == WL_COLUMNAR_EVAL_DELTA_RESOURCE_ENTRY_READER
-        && r->observer && !r->partial && r->index < r->count)
-        p.reader = &r->observer->entries[r->index].reader;
-    if (r->phase == WL_COLUMNAR_EVAL_DELTA_RESOURCE_HOLD) p.hold = &r->hold;
-    if (r->phase == WL_COLUMNAR_EVAL_DELTA_RESOURCE_GC) p.gc = &r->gc;
-    if (r->phase == WL_COLUMNAR_EVAL_DELTA_RESOURCE_STAGING && r->observer)
-        p.credit = &r->observer->staging;
-    if (r->phase == WL_COLUMNAR_EVAL_DELTA_RESOURCE_PAYLOAD && r->observer)
-        p.credit = &r->observer->payload;
-    if (r->phase == WL_COLUMNAR_EVAL_DELTA_RESOURCE_METADATA)
+    switch (r->phase) {
+    case WL_COLUMNAR_EVAL_DELTA_RESOURCE_BUILD_READER:
+        if (r->build) p.relation = &r->build->reader;
+        break;
+    case WL_COLUMNAR_EVAL_DELTA_RESOURCE_PREPARE_READER:
+        if (r->prepare) p.relation = &r->prepare->reader;
+        break;
+    case WL_COLUMNAR_EVAL_DELTA_RESOURCE_STREAM_READER:
+        if (r->observer &&
+            !r->partial) p.relation = &r->observer->stream_reader;
+        break;
+    case WL_COLUMNAR_EVAL_DELTA_RESOURCE_ENTRY_READER:
+        if (r->observer && !r->partial && r->index < r->count)
+            p.reader = &r->observer->entries[r->index].reader;
+        break;
+    case WL_COLUMNAR_EVAL_DELTA_RESOURCE_HOLD: p.hold = &r->hold; break;
+    case WL_COLUMNAR_EVAL_DELTA_RESOURCE_GC: p.gc = &r->gc; break;
+    case WL_COLUMNAR_EVAL_DELTA_RESOURCE_STAGING:
+        if (r->observer) p.credit = &r->observer->staging;
+        break;
+    case WL_COLUMNAR_EVAL_DELTA_RESOURCE_PAYLOAD:
+        if (r->observer) p.credit = &r->observer->payload;
+        break;
+    case WL_COLUMNAR_EVAL_DELTA_RESOURCE_METADATA:
         p.credit = &r->session->delta_observer_retirement_metadata;
-    if (r->phase == WL_COLUMNAR_EVAL_DELTA_RESOURCE_BUILD_METADATA && r->build)
-        p.credit = &r->build->metadata;
+        break;
+    case WL_COLUMNAR_EVAL_DELTA_RESOURCE_BUILD_METADATA:
+        if (r->build) p.credit = &r->build->metadata;
+        break;
+    default: break;
+    }
+    if (p.relation) p.reader = &p.relation->token;
     if (p.credit) p.token_mode = &r->token_mode_set;
     return p;
 }
@@ -4443,7 +4472,8 @@ wl_columnar_eval_delta_resource_step(wl_col_session_t *s,
     wl_columnar_eval_delta_observer_resource_reply_t out = {0};
     wl_columnar_eval_delta_observer_resource_quote_t quote =
         wl_columnar_eval_delta_resource_observe(s, r);
-    int observed = wl_evaluation_control_charge_attempt(funding, id, 0);
+    int observed = wl_evaluation_control_extrema_retirement_charge(funding, id,
+            0);
     out.protocol = quote.protocol ? quote.protocol : observed;
     out.action = quote.action;
     out.readers_done = quote.readers_done; out.done = quote.done;
@@ -4454,6 +4484,7 @@ wl_columnar_eval_delta_resource_step(wl_col_session_t *s,
     wl_columnar_eval_delta_observer_t *o = r->observer;
     wl_columnar_eval_delta_observer_build_t *b = r->build;
     wl_columnar_eval_delta_observer_prepare_t *p = r->prepare;
+    wl_columnar_session_extrema_resource_cut(s);
     bool self_charge = (r->phase ==
         WL_COLUMNAR_EVAL_DELTA_RESOURCE_BUILD_READER && quote.work == 1)
         || (r->phase == WL_COLUMNAR_EVAL_DELTA_RESOURCE_PREPARE_READER &&
@@ -4467,8 +4498,12 @@ wl_columnar_eval_delta_resource_step(wl_col_session_t *s,
         || (r->phase == WL_COLUMNAR_EVAL_DELTA_RESOURCE_GC &&
         s->delta_observer_retirement_gc
         && r->arena && s->rotation_ops && s->rotation_ops->gc_epoch_boundary);
-    int rc = self_charge ? wl_evaluation_control_charge_attempt(funding, id, 0)
-        : wl_evaluation_control_charge_attempt(funding, id, quote.work);
+    wl_columnar_session_extrema_resource_cut(s);
+    int rc =
+        self_charge ? wl_evaluation_control_extrema_retirement_charge(funding,
+            id, 0)
+        : wl_evaluation_control_extrema_retirement_charge(funding, id,
+            quote.work);
     if (rc) {
         out.protocol = rc; return out;
     }
@@ -4476,9 +4511,10 @@ wl_columnar_eval_delta_resource_step(wl_col_session_t *s,
     unsigned old_phase = r->phase, old_index = r->index;
     wl_columnar_eval_delta_resource_progress_t progress =
         wl_columnar_eval_delta_resource_progress(r);
+    wl_columnar_session_extrema_resource_cut(s);
     uint64_t old_progress =
         wl_columnar_eval_delta_resource_progress_value(&progress);
-    rc = wl_evaluation_control_charge_attempt(funding, id, 0);
+    rc = wl_evaluation_control_extrema_retirement_charge(funding, id, 0);
     if (rc) {
         out.protocol = rc; return out;
     }
@@ -4522,7 +4558,8 @@ wl_columnar_eval_delta_resource_step(wl_col_session_t *s,
                 }
                 /* Simulate this actual reader action after its own debit,
                  * before any gate/record change. Keep the common footer. */
-                rc = wl_evaluation_control_charge_attempt(funding, id,
+                rc = wl_evaluation_control_extrema_retirement_charge(funding,
+                        id,
                         quote.work);
                 if (rc) break;
                 wl_columnar_eval_delta_test_fail_observer_stream_release_once =
@@ -4577,7 +4614,8 @@ wl_columnar_eval_delta_resource_step(wl_col_session_t *s,
         r->index = 0; r->phase = WL_COLUMNAR_EVAL_DELTA_RESOURCE_CURRENT; break;
     case WL_COLUMNAR_EVAL_DELTA_RESOURCE_STAGING:
         if (o) {
-            rc = wl_columnar_eval_delta_resource_credit(r, &o->staging, &done);
+            rc = wl_columnar_eval_delta_resource_credit(r, &o->staging, &done,
+                    funding, id);
             if (rc || !done) break; o->staging_bytes = 0;
             if (!wl_columnar_memory_size_add(o->metadata_bytes,
                 o->payload_bytes, &s->delta_observer_reserved_bytes)){
@@ -4602,7 +4640,8 @@ wl_columnar_eval_delta_resource_step(wl_col_session_t *s,
         ++r->index; r->phase = WL_COLUMNAR_EVAL_DELTA_RESOURCE_ROWS; break;
     case WL_COLUMNAR_EVAL_DELTA_RESOURCE_PAYLOAD:
         if (o) {
-            rc = wl_columnar_eval_delta_resource_credit(r, &o->payload, &done);
+            rc = wl_columnar_eval_delta_resource_credit(r, &o->payload, &done,
+                    funding, id);
             if (rc || !done) break; o->payload_bytes = 0;
             s->delta_observer_reserved_bytes = o->metadata_bytes;
         }
@@ -4620,8 +4659,9 @@ wl_columnar_eval_delta_resource_step(wl_col_session_t *s,
     case WL_COLUMNAR_EVAL_DELTA_RESOURCE_METADATA_MOVE:
         if (o) {
             if (o->governor) {
-                if (!wl_columnar_memory_reservation_move(
-                        &s->delta_observer_retirement_metadata, &o->metadata)){
+                if (!wl_columnar_memory_reservation_move_retirement(
+                        &s->delta_observer_retirement_metadata, &o->metadata,
+                        funding, id)){
                     rc = EINVAL; break;
                 }
                 s->delta_observer_retirement_governor = o->governor;
@@ -4640,7 +4680,7 @@ wl_columnar_eval_delta_resource_step(wl_col_session_t *s,
         r->phase = WL_COLUMNAR_EVAL_DELTA_RESOURCE_METADATA; break;
     case WL_COLUMNAR_EVAL_DELTA_RESOURCE_METADATA:
         rc = wl_columnar_eval_delta_resource_credit(r,
-                &s->delta_observer_retirement_metadata, &done);
+                &s->delta_observer_retirement_metadata, &done, funding, id);
         if (rc || !done) break;
         s->delta_observer_reserved_bytes = 0;
         r->token_mode_set = false;
@@ -4654,7 +4694,8 @@ wl_columnar_eval_delta_resource_step(wl_col_session_t *s,
         r->phase = WL_COLUMNAR_EVAL_DELTA_RESOURCE_BUILD_METADATA; break;
     case WL_COLUMNAR_EVAL_DELTA_RESOURCE_BUILD_METADATA:
         if (b && b->metadata_held) {
-            rc = wl_columnar_eval_delta_resource_credit(r, &b->metadata, &done);
+            rc = wl_columnar_eval_delta_resource_credit(r, &b->metadata, &done,
+                    funding, id);
             if (rc || !done) break;
             b->metadata_held = false;
         }
@@ -4689,7 +4730,8 @@ wl_columnar_eval_delta_resource_step(wl_col_session_t *s,
         wl_columnar_eval_delta_test_resource_prefooter(funding, id,
             WL_COLUMNAR_EVAL_DELTA_TEST_RESOURCE_STEP_BASE + old_phase);
 #endif
-    int progress_check = wl_evaluation_control_charge_attempt(funding, id, 0);
+    int progress_check =
+        wl_evaluation_control_extrema_retirement_charge(funding, id, 0);
     /* Native progress is already journaled. Even a stopped financier must
      * receive this fixed observation suffix; it cannot repeat the action. */
     out.progressed = !rc || r->phase != old_phase || r->index != old_index
@@ -4697,7 +4739,8 @@ wl_columnar_eval_delta_resource_step(wl_col_session_t *s,
         old_progress;
     out.readers_done = r->readers_done;
     out.done = r->phase == WL_COLUMNAR_EVAL_DELTA_RESOURCE_DONE;
-    int footer = wl_evaluation_control_charge_attempt(funding, id, 0);
+    int footer = wl_evaluation_control_extrema_retirement_charge(funding, id,
+            0);
     out.protocol = rc && rc != EAGAIN ? rc
         : progress_check ? progress_check : footer;
     return out;
@@ -4718,7 +4761,7 @@ wl_columnar_eval_delta_resource_ack(wl_col_session_t *s,
         r->build || r->prepare){
         out.protocol = EINVAL; return out;
     }
-    int rc = wl_evaluation_control_charge_attempt(funding, id,
+    int rc = wl_evaluation_control_extrema_retirement_charge(funding, id,
             WL_COLUMNAR_SESSION_OBSERVER_MAIN_WORK);
     if (rc) {
         out.protocol = rc; return out;
@@ -4737,8 +4780,7 @@ wl_columnar_eval_delta_resource_ack(wl_col_session_t *s,
         if (bytes > 16) bytes = 16;
         if (bytes) {
             size_t next = r->clear_offset - bytes;
-            for (size_t i = 0; i < bytes; ++i)
-                ((unsigned char *)r)[next + i] = 0;
+            memset((unsigned char *)r + next, 0, bytes);
             r->clear_offset = next;
         } else {
             /* A separately admitted fixed packet invalidates the inert
@@ -4757,7 +4799,8 @@ wl_columnar_eval_delta_resource_ack(wl_col_session_t *s,
         wl_columnar_eval_delta_test_resource_prefooter(funding, id,
             WL_COLUMNAR_EVAL_DELTA_TEST_RESOURCE_ACK);
 #endif
-    out.protocol = wl_evaluation_control_charge_attempt(funding, id, 0);
+    out.protocol = wl_evaluation_control_extrema_retirement_charge(funding, id,
+            0);
     return out;
 }
 
@@ -4769,6 +4812,7 @@ wl_columnar_eval_delta_resource_barrier(wl_col_session_t *s,
     if (rc) return rc;
     if (r->phase != WL_COLUMNAR_EVAL_DELTA_RESOURCE_READERS_DONE
         || !r->readers_done || r->index != r->count) return EINVAL;
+    wl_columnar_session_extrema_resource_cut(s);
     if ((r->build && wl_columnar_eval_delta_resource_relation_reader_live(
             &r->build->reader))
         || (r->prepare && wl_columnar_eval_delta_resource_relation_reader_live(
@@ -4819,12 +4863,14 @@ wl_columnar_eval_delta_observer_resource_observe_owned(wl_col_session_t *s,
     wl_columnar_eval_delta_observer_resource_quote_t out =
         wl_columnar_eval_delta_resource_observe(s, r);
     if (!out.protocol)
-        out.protocol = wl_evaluation_control_charge_attempt(funding, id, 0);
+        out.protocol = wl_evaluation_control_extrema_retirement_charge(funding,
+                id, 0);
     if (!out.protocol && out.readers_done
         && r->phase == WL_COLUMNAR_EVAL_DELTA_RESOURCE_READERS_DONE)
         out.protocol = wl_columnar_eval_delta_resource_barrier(s, r);
     if (!out.protocol)
-        out.protocol = wl_evaluation_control_charge_attempt(funding, id, 0);
+        out.protocol = wl_evaluation_control_extrema_retirement_charge(funding,
+                id, 0);
     return out;
 }
 
@@ -4862,7 +4908,9 @@ wl_columnar_eval_delta_observer_resource_ack_owned(wl_col_session_t *s,
                    .protocol = permit.protocol
         };
     if (permit.acked) return (wl_columnar_eval_delta_observer_resource_reply_t){
-                   .protocol = wl_evaluation_control_charge_attempt(funding, id,
+                   .protocol =
+                       wl_evaluation_control_extrema_retirement_charge(funding,
+                           id,
                            0),
                    .done = true, .readers_done = true
         };
@@ -4908,7 +4956,7 @@ wl_columnar_eval_delta_observer_resource_observe_main_owned(wl_col_session_t *s,
         .protocol = permit.protocol
     };
     if (permit.protocol) return out;
-    out.protocol = wl_evaluation_control_charge_attempt(funding, id,
+    out.protocol = wl_evaluation_control_extrema_retirement_charge(funding, id,
             WL_COLUMNAR_SESSION_OBSERVER_MAIN_WORK);
     if (out.protocol) return out;
     if (permit.acked) {
@@ -4919,7 +4967,8 @@ wl_columnar_eval_delta_observer_resource_observe_main_owned(wl_col_session_t *s,
             && r->phase == WL_COLUMNAR_EVAL_DELTA_RESOURCE_READERS_DONE)
             out.protocol = wl_columnar_eval_delta_resource_barrier(s, r);
     }
-    int footer = wl_evaluation_control_charge_attempt(funding, id, 0);
+    int footer = wl_evaluation_control_extrema_retirement_charge(funding, id,
+            0);
     if (!out.protocol) out.protocol = footer;
     return out;
 }
@@ -4957,7 +5006,7 @@ wl_columnar_eval_delta_observer_resource_finish_main_owned(wl_col_session_t *s,
         .protocol = permit.protocol
     };
     if (permit.protocol) return out;
-    out.protocol = wl_evaluation_control_charge_attempt(funding, id,
+    out.protocol = wl_evaluation_control_extrema_retirement_charge(funding, id,
             WL_COLUMNAR_SESSION_OBSERVER_MAIN_WORK);
     if (out.protocol) return out;
     out.protocol = wl_columnar_eval_delta_resource_prove(s, r);
@@ -4973,7 +5022,8 @@ wl_columnar_eval_delta_observer_resource_finish_main_owned(wl_col_session_t *s,
     * credit and GC action is now complete. Report that actual FINISH to its
     * owning parent; neither raw discard nor delivery is repeated here. */
     out.done = out.readers_done = true;
-    out.protocol = wl_evaluation_control_charge_attempt(funding, id, 0);
+    out.protocol = wl_evaluation_control_extrema_retirement_charge(funding, id,
+            0);
     return out;
 }
 

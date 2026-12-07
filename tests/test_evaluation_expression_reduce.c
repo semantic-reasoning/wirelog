@@ -61,6 +61,43 @@ enum {
     LATCH_SCALAR_END_DISPATCH = 1, LATCH_SCALAR_END_WRAPPER = 128,
     LATCH_SCALAR_END_LEAF = 128
 };
+/* Each new, independently dispatched physical retirement subaction adds its
+ * own exact primitive tariff to the unchanged registered cell. Derive that
+ * tariff from the receipt before execution. */
+extern void (*wl_columnar_eval_stack_test_reduce_retirement_cell)(
+    const wl_columnar_relation_scalar_retirement_initializer_t *,
+    const wl_columnar_relation_scalar_retirement_t *, bool, bool);
+static uint64_t latch_retirement_work;
+static void
+retirement_cell(const wl_columnar_relation_scalar_retirement_initializer_t *i,
+    const wl_columnar_relation_scalar_retirement_t *r, bool started,
+    bool drained)
+{
+    if (!actual_latch_cell) return;
+    CHECK(!latch_retirement_work);
+    if (drained || (!started && !i->identity) ||
+        i->phase == WL_COLUMNAR_RELATION_SCALAR_INIT_DONE)
+        latch_retirement_work = 128;
+    else if (i->identity)
+        latch_retirement_work =
+            i->phase == WL_COLUMNAR_RELATION_SCALAR_INIT_ZERO ? 256 : 192;
+    else {
+        latch_retirement_work = 1;
+        const wl_columnar_relation_managed_retirement_t *m = &r->storage;
+        if (r->committed && r->phase == 13 &&
+            m->phase >=
+            WL_COLUMNAR_RELATION_MANAGED_RETIREMENT_RETIRE_METADATA &&
+            m->phase <=
+            WL_COLUMNAR_RELATION_MANAGED_RETIREMENT_RETIRE_DESCRIPTOR) {
+            unsigned token = m->phase ==
+                WL_COLUMNAR_RELATION_MANAGED_RETIREMENT_RETIRE_DESCRIPTOR
+                ? 0u : 1u + m->phase -
+                WL_COLUMNAR_RELATION_MANAGED_RETIREMENT_RETIRE_METADATA;
+            if (m->receipt_started[token])
+                latch_retirement_work = 64;
+        }
+    }
+}
 static bool latch_scalar_end, latch_end_continues;
 static unsigned latch_end_cells, latch_plain_cells, latch_end_drained,
     latch_end_cursor;
@@ -176,6 +213,7 @@ static fixture_t create(const char *fn, bool grouped, bool mixed,
 static uint64_t grant_limit(const wl_col_session_t *session,
     wl_columnar_eval_serial_framed_host_action_t action_kind, uint64_t limit){
     actual_latch_cell = false;
+    latch_retirement_work = 0;
     if (active && session == COL_SESSION(active->bounded) &&
         action_kind == WL_COLUMNAR_EVAL_SERIAL_FRAMED_NATIVE_CLEANUP &&
         session->cleanup_active &&
@@ -221,7 +259,7 @@ static void grant_finished(const wl_col_session_t *session,
         !report.execution_status && !report.cleanup_status);
     uint64_t expected = (active->mixed?LATCH_CELL_MIXED:LATCH_CELL_UNARY) +
         (latch_scalar_end?LATCH_SCALAR_END_DISPATCH+LATCH_SCALAR_END_WRAPPER+
-        LATCH_SCALAR_END_LEAF:0u);
+        LATCH_SCALAR_END_LEAF:0u) + latch_retirement_work;
     if (report.consumed != expected)fprintf(stderr,
             "real native mixed%u end%u consumed%llu expected%llu\n",
             active->mixed, (unsigned)latch_scalar_end,
@@ -269,6 +307,7 @@ static void hook(fixture_t *f){
     latch_end_cursor = 0;
     wl_columnar_session_test_framed_grant_limit = grant_limit;
     wl_columnar_session_test_framed_grant_finished = grant_finished;
+    wl_columnar_eval_stack_test_reduce_retirement_cell = retirement_cell;
     wl_session_set_delta_cb(f->bounded, event, f);
     wl_columnar_expr_test_checkpoint = observe;
     wl_columnar_ops_test_reduce_attempt_checkpoint = reduce_observe;
@@ -318,6 +357,7 @@ static void compare(fixture_t *f){
 static void destroy(fixture_t *f){
     active = NULL; wl_columnar_session_test_framed_grant_limit = NULL;
     wl_columnar_session_test_framed_grant_finished = NULL;
+    wl_columnar_eval_stack_test_reduce_retirement_cell = NULL;
     wl_columnar_expr_test_checkpoint = NULL;
     wl_columnar_ops_test_reduce_attempt_checkpoint = NULL;
     wl_columnar_session_test_head_scalar_checkpoint = NULL;

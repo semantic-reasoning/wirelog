@@ -36,9 +36,18 @@ SELECTORS = [
     for action in ("advance", "status", "ack")
 ]
 TESTS = [f"evaluation_materialized_selectors_{mode}" for mode in SELECTORS] + [
-    "recursive_extrema_types", "recursive_extrema_retry", "recursive_extrema_batch",
+    "recursive_extrema_types", "recursive_extrema_types_float",
+    "recursive_extrema_types_symbol", "recursive_extrema_types_mixed",
+    "recursive_extrema_retry", "recursive_extrema_retry_work",
+    "recursive_extrema_batch",
     "recursive_extrema_created_owner", "recursive_extrema_signed_retry",
     "recursive_extrema_memory_retry", "recursive_extrema_retire_work",
+    "generated_reduce_domains", "generated_reduce_domains_int32",
+    "generated_reduce_domains_uint32", "generated_reduce_domains_uint64",
+    "generated_reduce_domains_bool", "generated_reduce_domains_float",
+    "generated_reduce_domains_symbol", "recursive_extrema_observation",
+    "recursive_extrema_singleton_retry",
+    "recursive_extrema_cap_retry", "recursive_extrema_strict_retry",
     "evaluation_join_inline_streamed_observed_kind2_strict0",
     "evaluation_join_inline_streamed_snapshot_kind2_strict1",
     "session_frontier_parent_plain", "session_frontier_parent_join_finance",
@@ -54,6 +63,11 @@ TESTS = [f"evaluation_materialized_selectors_{mode}" for mode in SELECTORS] + [
     "evaluation_materialized_body_observed_batch-finance-exhaust-create",
     "evaluation_materialized_body_observed_batch-finance-exhaust-create-native-first",
     "evaluation_materialized_body_observed_batch-finance-exhaust-create-native-second",
+] + [
+    f"{name}_{shard}" for name in ("recursive_extrema_retry", "recursive_extrema_retry_work")
+    for shard in range(1, 3)
+] + [
+    f"recursive_extrema_retire_work_{shard}" for shard in range(1, 12)
 ] + [
     f"evaluation_join_cache_scalar_{route}_finance-birth"
     for route in ("plain", "observed", "snapshot")
