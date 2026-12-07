@@ -31,6 +31,7 @@ FULL = ["unit - wirelog:alpha", "abi - wirelog:beta", "wirelog:gamma",
         "abi - wirelog:zeta", "unit - wirelog:eta"]
 
 STUB_MESON = r'''
+import json
 import sys
 args = sys.argv[1:]
 full = [line for line in open(sys.argv[1], encoding="utf-8").read().splitlines()]
@@ -38,11 +39,46 @@ args = args[1:]
 if "--version" in args:
     print("1.10.1")
     sys.exit(0)
+
+
+def suites(line):
+    return line.split(" - ")[0].split("+") if " - " in line else []
+
+
+import os
+here = os.path.dirname(sys.argv[1])
+
+
+def flag(name):
+    path = os.path.join(here, name)
+    return open(path, encoding="utf-8").read() if os.path.exists(path) else None
+
+
+if args[:2] == ["introspect", "--tests"]:
+    build = args[2]
+    rows = [{
+        "name": line.split(":")[-1], "suite": ["wirelog:" + s for s in suites(line)],
+        "cmd": [build + "/tests/test_" + line.split(":")[-1], "a b"]
+        + ([flag("source-arg")] if flag("source-arg") else []),
+        "env": {"LD_LIBRARY_PATH": build + "/subprojects/y:" + build + "/subprojects/x"},
+        "workdir": None,
+        "protocol": "exitcode", "timeout": 30} for line in full]
+    duplicate = flag("duplicate-introspect")
+    rows += [dict(r) for r in rows if r["name"] == duplicate]
+    print(json.dumps(rows))
+    sys.exit(0)
 assert args[:1] == ["test"] and "--list" in args, args
 names = full
+for i, arg in enumerate(args):
+    if arg == "--no-suite":
+        names = [n for n in names if args[i + 1] not in suites(n)]
+        over = flag("overexclude")
+        names = [n for n in names if not n.endswith(":" + str(over))]
+        if flag("reorder"):
+            names = names[::-1]
 if "--slice" in args:
     k, n = map(int, args[args.index("--slice") + 1].split("/"))
-    names = full[k - 1::n]
+    names = names[k - 1::n]
 for name in names:
     print(name)
 '''
@@ -256,6 +292,9 @@ class PlanVerifyTests(unittest.TestCase):
     def setUp(self):
         self._tmp = temp_directory()
         self.tmp = Path(self._tmp.name)
+        self.setUp_files()
+
+    def setUp_files(self):
         self.listing = self.tmp / "listing.txt"
         write_lines(self.listing, FULL)
         self.stub = self.tmp / "meson_stub.py"
@@ -382,6 +421,158 @@ class PlanVerifyTests(unittest.TestCase):
             rows[0]["result"] = failed
             write_lines(results, [json.dumps(row) for row in rows])
             self.assertEqual(run_cli(*aggregate).returncode, 1)
+
+    def test_no_suite_plans_the_remaining_tests_and_records_the_exclusion(self):
+        proc, out = self.plan(1, count=2, provenance=["--no-suite", "tsan"])
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        kept = [n for n in FULL if "tsan" not in n.split(" - ")[0].split("+")]
+        self.assertEqual((out / "full.txt").read_text(encoding="utf-8").splitlines(), kept)
+        self.assertEqual((out / "slice.txt").read_text(encoding="utf-8").splitlines(), kept[0::2])
+        self.assertEqual((out / "registered.txt").read_text(encoding="utf-8").splitlines(), FULL)
+        self.assertEqual((out / "excluded.txt").read_text(encoding="utf-8").splitlines(),
+                         ["unit+tsan - wirelog:delta"])
+        registrations = json.loads((out / "excluded-registrations.json").read_text(encoding="utf-8"))
+        self.assertEqual(registrations, [{
+            "name": "wirelog:delta", "exe": "test_delta", "args": ["a b"],
+            "env": {"LD_LIBRARY_PATH": "@BUILD@/subprojects/x:@BUILD@/subprojects/y"},
+            "workdir": None, "protocol": "exitcode"}])
+        manifest = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
+        self.assertEqual((manifest["no_suite"], manifest["registered_tests"],
+                          manifest["excluded_tests"], manifest["full_tests"]), (["tsan"], 7, 1, 6))
+        self.assertIn("1 of 7 registered tests excluded by --no-suite tsan", proc.stdout)
+
+    def test_no_suite_that_selects_nothing_is_rejected(self):
+        proc, _ = self.plan(1, provenance=["--no-suite", "absent"])
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("excludes no test", proc.stderr)
+
+    def excluded_evidence(self, mutate=None):
+        evidence = self.tmp / "excluded-evidence"
+        for k in (1, 2):
+            out = evidence / f"linux-clang-shard-{k}"
+            proc, _ = self.plan(k, 2, out, provenance=["--no-suite", "tsan"])
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            kept = (out / "slice.txt").read_text(encoding="utf-8").splitlines()
+            log = self.write_testlog(kept)
+            proc = run_cli("verify", "--evidence", out, "--testlog", log)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+        if mutate:
+            mutate(evidence)
+        return run_cli("aggregate", "--count", 2, "--sha", SHA, evidence)
+
+    def test_aggregate_reports_and_checks_the_exclusion(self):
+        proc = self.excluded_evidence()
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("6 tests in 2 shards", proc.stdout)
+        self.assertIn("1 registered test excluded by --no-suite tsan", proc.stdout)
+
+        def edit(name, change):
+            def mutate(evidence):
+                path = evidence / "linux-clang-shard-2" / name
+                if name.endswith(".json"):
+                    path.write_text(json.dumps(change(json.loads(path.read_text(encoding="utf-8")))),
+                                    encoding="utf-8")
+                else:
+                    write_lines(path, change(path.read_text(encoding="utf-8").splitlines()))
+            return mutate
+
+        cases = {
+            "excluded list differs": edit("excluded.txt", lambda lines: lines + ["wirelog:zeta"]),
+            "registered list differs": edit("registered.txt", lambda lines: lines[:-1]),
+            "manifest no_suite differs": edit("manifest.json", lambda m: dict(m, no_suite=[])),
+            "registrations differ": edit("excluded-registrations.json",
+                                         lambda r: [dict(r[0], args=["other"])]),
+        }
+        for message, mutate in cases.items():
+            with self.subTest(message=message):
+                self._tmp.cleanup()
+                self._tmp = temp_directory()
+                self.tmp = Path(self._tmp.name)
+                self.setUp_files()
+                proc = self.excluded_evidence(mutate)
+                self.assertEqual(proc.returncode, 1, proc.stdout)
+                self.assertIn(message, proc.stderr)
+
+    def every_shard(self, change):
+        def mutate(evidence):
+            for k in (1, 2):
+                out = evidence / f"linux-clang-shard-{k}"
+                for name, lines in change(out).items():
+                    write_lines(out / name, lines)
+        return mutate
+
+    def read(self, out, name):
+        return (out / name).read_text(encoding="utf-8").splitlines()
+
+    def test_aggregate_rejects_an_exclusion_outside_the_suite(self):
+        # Registered and excluded both gain a test without the suite: the
+        # totals still match and nothing is scheduled twice; only the suite
+        # check can tell.
+        extra = "unit - wirelog:omega"
+        proc = self.excluded_evidence(self.every_shard(lambda out: {
+            "registered.txt": self.read(out, "registered.txt") + [extra],
+            "excluded.txt": self.read(out, "excluded.txt") + [extra]}))
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("excluded tests outside --no-suite tsan", proc.stderr)
+
+    def test_aggregate_rejects_a_registration_that_vanished(self):
+        proc = self.excluded_evidence(self.every_shard(lambda out: {
+            "excluded.txt": []}))
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("not the scheduled list plus the excluded tests", proc.stderr)
+
+    def test_aggregate_rejects_a_test_both_scheduled_and_excluded(self):
+        # The registered list carries it twice so the sorted totals agree;
+        # only disjointness can tell.
+        twice = "unit - wirelog:alpha"
+        proc = self.excluded_evidence(self.every_shard(lambda out: {
+            "registered.txt": self.read(out, "registered.txt") + [twice],
+            "excluded.txt": self.read(out, "excluded.txt") + [twice]}))
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("tests both scheduled and excluded", proc.stderr)
+
+    def test_plan_rejects_an_excluded_test_without_one_registration(self):
+        (self.tmp / "duplicate-introspect").write_text("delta", encoding="utf-8")
+        proc, _ = self.plan(1, count=2, provenance=["--no-suite", "tsan"])
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("has 2 registrations", proc.stderr)
+
+    def test_plan_rejects_meson_reordering_the_scheduled_tests(self):
+        (self.tmp / "reorder").write_text("1", encoding="utf-8")
+        proc, _ = self.plan(1, count=2, provenance=["--no-suite", "tsan"])
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("reordered the remaining ones", proc.stderr)
+
+    def test_plan_names_the_source_when_it_prefixes_the_build(self):
+        # The checkout is a string prefix of the build directory (a sibling
+        # "<src>-build"); the longer root must be replaced first.
+        source = str(self.tmp.resolve())[:-3]
+        info = self.tmp / "meson-info"
+        info.mkdir()
+        (info / "meson-info.json").write_text(json.dumps(
+            {"directories": {"source": source}}), encoding="utf-8")
+        (self.tmp / "source-arg").write_text(source + "/data.csv", encoding="utf-8")
+        proc, out = self.plan(1, count=2, provenance=["--no-suite", "tsan"])
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        row = json.loads((out / "excluded-registrations.json").read_text(encoding="utf-8"))[0]
+        self.assertEqual(row["args"], ["a b", "@SOURCE@/data.csv"])
+        self.assertEqual(row["env"], {"LD_LIBRARY_PATH": "@BUILD@/subprojects/x:@BUILD@/subprojects/y"})
+
+    def test_plan_rejects_an_unreadable_source_directory(self):
+        info = self.tmp / "meson-info"
+        info.mkdir()
+        for content in ("{}", '{"directories": null}', "not json"):
+            with self.subTest(content=content):
+                (info / "meson-info.json").write_text(content, encoding="utf-8")
+                proc, _ = self.plan(1, count=2, provenance=["--no-suite", "tsan"])
+                self.assertEqual(proc.returncode, 1)
+                self.assertIn("cannot read the source directory", proc.stderr)
+
+    def test_plan_rejects_meson_excluding_outside_the_suite(self):
+        (self.tmp / "overexclude").write_text("alpha", encoding="utf-8")
+        proc, _ = self.plan(1, count=2, provenance=["--no-suite", "tsan"])
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("excluded a test outside the named suites", proc.stderr)
 
     def test_end_to_end_partition(self):
         evidence = self.tmp / "evidence"
