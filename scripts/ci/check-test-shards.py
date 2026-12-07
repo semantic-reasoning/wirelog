@@ -10,6 +10,11 @@ fails closed:
 
   plan       before the suite: record the full list, this shard's slice and a
              manifest (shard, count, commit SHA, run attempt, Meson version).
+             With ``--no-suite S`` (#2473) the full list is what
+             ``meson test --no-suite S`` schedules; the plan also records
+             every registration, the excluded tests and their normalised
+             registrations (executable name, arguments, environment, working
+             directory) for the check that they may be excluded.
   verify     after the suite: check that ``testlog.json`` names every assigned
              test exactly once and nothing else, and keep a trimmed
              ``results.jsonl`` (name/result/starttime/duration/returncode
@@ -19,7 +24,10 @@ fails closed:
              and count, identical non-empty duplicate-free full lists, each
              slice equal to ``full[K-1::N]``, pairwise-disjoint slices whose
              union is the full list, each shard's executed set equal to its
-             slice, and no failing result.  Prints a per-shard table and
+             slice, and no failing result.  With an exclusion, every shard
+             must also record the same suites, registrations and excluded
+             tests, and the excluded tests plus the full list must be exactly
+             the registrations.  Prints a per-shard table and
              appends it to ``--summary`` when given.
 
 Exit status is 0 (proven), 1 (not proven) or 2 (usage error); there is no
@@ -114,15 +122,100 @@ def run_meson(meson: list[str], args: list[str]) -> list[str]:
     return [line for line in proc.stdout.splitlines() if line.strip()]
 
 
+def suites_of(name: str) -> list[str]:
+    """Suites of a `meson test --list` name, "a+b - project:test"."""
+    return name.split(" - ", 1)[0].split("+") if " - " in name else []
+
+
+def build_roots(builddir: str) -> list[tuple[str, str]]:
+    """Absolute build and source directories of a configured build, longest
+    first, with the placeholders that replace them in registrations."""
+    roots = [(str(Path(builddir).resolve()), "@BUILD@")]
+    info_path = Path(builddir) / "meson-info" / "meson-info.json"
+    if info_path.exists():
+        try:
+            info = json.loads(info_path.read_text(encoding="utf-8"))
+            roots.append((str(Path(info["directories"]["source"]).resolve()), "@SOURCE@"))
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            raise NotProven(f"cannot read the source directory from {info_path}: {exc}") from exc
+    return sorted(roots, key=lambda root: -len(root[0]))
+
+
+def library_path(key: str, value):
+    """Meson writes the build directories of the project's shared libraries
+    into LD_LIBRARY_PATH in an order that differs between configurations.
+    Order decides only which of two same-named libraries loads; this tree
+    builds no two with one name, so the sorted list identifies the same
+    libraries."""
+    if key == "LD_LIBRARY_PATH" and isinstance(value, str):
+        return ":".join(sorted(value.split(":")))
+    return value
+
+def normalise_registration(entry: dict, roots: list[tuple[str, str]]) -> dict:
+    """The fields of a registration that decide what its process runs, with
+    the checkout and build locations replaced so two jobs compare equal."""
+    def norm(value):
+        if isinstance(value, str):
+            for path, placeholder in roots:
+                value = value.replace(path, placeholder)
+        return value
+    cmd = entry.get("cmd") or [""]
+    project = (entry.get("suite") or [":"])[0].split(":")[0]
+    return {"name": f"{project}:{entry.get('name')}",
+            "exe": Path(cmd[0]).name, "args": [norm(a) for a in cmd[1:]],
+            "env": {k: library_path(k, norm(v))
+                    for k, v in sorted((entry.get("env") or {}).items())},
+            "workdir": norm(entry.get("workdir")), "protocol": entry.get("protocol")}
+
+
+def excluded_registrations(meson: list[str], builddir: str,
+                           excluded: list[str]) -> list[dict]:
+    proc = subprocess.run(meson + ["introspect", "--tests", builddir],
+                          capture_output=True, text=True, encoding="utf-8")
+    if proc.returncode != 0:
+        raise NotProven(f"meson introspect --tests exited {proc.returncode}: "
+                        f"{proc.stderr.strip()}")
+    try:
+        entries = json.loads(proc.stdout)
+    except ValueError as exc:
+        raise NotProven(f"meson introspect --tests is not JSON: {exc}") from exc
+    roots = build_roots(builddir)
+    by_key: dict[str, list[dict]] = {}
+    for entry in entries:
+        row = normalise_registration(entry, roots)
+        by_key.setdefault(row["name"], []).append(row)
+    rows = []
+    for name in excluded:
+        key = name.split(" - ", 1)[-1]
+        found = by_key.get(key, [])
+        if len(found) != 1:
+            raise NotProven(f"excluded test {name} has {len(found)} registrations")
+        rows.append(found[0])
+    return rows
+
+
 def cmd_plan(args: argparse.Namespace) -> None:
     check_count(args.shard, args.count)
     meson = args.meson or ["meson"]
     version = run_meson(meson, ["--version"])
     base = ["test", "-C", str(args.builddir), "--no-rebuild", "--list"]
-    full = run_meson(meson, base)
+    registered = run_meson(meson, base)
+    no_suite = args.no_suite or []
+    for suite in no_suite:
+        base += ["--no-suite", suite]
+    full = run_meson(meson, base) if no_suite else registered
+    if no_suite:
+        scheduled = set(full)
+        excluded = [name for name in registered if name not in scheduled]
+        if not excluded:
+            raise NotProven(f"--no-suite {' '.join(no_suite)} excludes no test")
+        if any(not set(suites_of(name)) & set(no_suite) for name in excluded) or \
+                [n for n in registered if n in scheduled] != full:
+            raise NotProven("meson --no-suite excluded a test outside the named suites "
+                            "or reordered the remaining ones")
     if args.count > len(full):
         raise NotProven(f"shard count {args.count} exceeds the {len(full)} "
-                        "registered tests")
+                        "scheduled tests")
     assigned = run_meson(meson, base + ["--slice", f"{args.shard}/{args.count}"])
     if assigned != full[args.shard - 1::args.count]:
         raise NotProven("meson --slice no longer selects full[K-1::N]; the "
@@ -132,6 +225,9 @@ def cmd_plan(args: argparse.Namespace) -> None:
                 "run_attempt": args.run_attempt,
                 "meson_version": version[0] if version else "",
                 "full_tests": len(full), "slice_tests": len(assigned)}
+    if no_suite:
+        manifest.update(no_suite=no_suite, registered_tests=len(registered),
+                        excluded_tests=len(excluded))
     if args.compiler:
         info = Path(args.builddir) / "meson-info" / "intro-compilers.json"
         try:
@@ -144,10 +240,19 @@ def cmd_plan(args: argparse.Namespace) -> None:
     out.mkdir(parents=True, exist_ok=True)
     write_lines(out / "full.txt", full)
     write_lines(out / "slice.txt", assigned)
+    if no_suite:
+        write_lines(out / "registered.txt", registered)
+        write_lines(out / "excluded.txt", excluded)
+        rows = excluded_registrations(meson, str(args.builddir), excluded)
+        (out / "excluded-registrations.json").write_text(
+            json.dumps(rows, indent=2) + "\n", encoding="utf-8")
     (out / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n",
                                        encoding="utf-8")
     print(f"check-test-shards: shard {args.shard}/{args.count}: "
           f"{len(assigned)} of {len(full)} tests (meson {manifest['meson_version']})")
+    if no_suite:
+        print(f"check-test-shards: {len(excluded)} of {len(registered)} registered "
+              f"tests excluded by --no-suite {' '.join(no_suite)}")
 
 
 def cmd_verify(args: argparse.Namespace) -> None:
@@ -172,7 +277,19 @@ def load_shard(directory: Path) -> dict:
     suffix = re.search(r"-(\d+)$", directory.name)
     if suffix and int(suffix[1]) != shard:
         raise NotProven(f"folder {directory.name} holds manifest of shard {shard}")
+    exclusion = None
+    if manifest.get("no_suite"):
+        try:
+            registrations = json.loads((directory / "excluded-registrations.json")
+                                       .read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            raise NotProven(f"{directory}: unreadable excluded-registrations.json: {exc}") from exc
+        exclusion = {"no_suite": manifest["no_suite"],
+                     "registered": read_lines(directory / "registered.txt"),
+                     "excluded": read_lines(directory / "excluded.txt"),
+                     "registrations": registrations}
     return {"dir": directory, "manifest": manifest, "shard": shard,
+            "exclusion": exclusion,
             "full": read_lines(directory / "full.txt"),
             "slice": read_lines(directory / "slice.txt"),
             "results": read_jsonl(directory / "results.jsonl", "results.jsonl")}
@@ -195,9 +312,30 @@ def cmd_aggregate(args: argparse.Namespace) -> None:
         raise NotProven("empty full test list")
     if len(set(full)) != len(full):
         raise NotProven("duplicate names in the full test list")
+    exclusion = loaded[0]["exclusion"]
+    if exclusion:
+        registered, excluded = exclusion["registered"], exclusion["excluded"]
+        suites = " ".join(exclusion["no_suite"])
+        both = sorted(set(full) & set(excluded))
+        if both:
+            raise NotProven(f"tests both scheduled and excluded: {both[:20]}")
+        if sorted(full + excluded) != sorted(registered):
+            raise NotProven("registrations are not the scheduled list plus the excluded tests")
+        outside = [name for name in excluded
+                   if not set(suites_of(name)) & set(exclusion["no_suite"])]
+        if outside:
+            raise NotProven(f"excluded tests outside --no-suite {suites}: {outside[:20]}")
     union: list[str] = []
     for s in loaded:
         label = f"shard {s['shard']}"
+        other = s["exclusion"]
+        if bool(other) != bool(exclusion):
+            raise NotProven(f"{label}: manifest no_suite differs from shard 1")
+        if exclusion:
+            for key, what in (("no_suite", "manifest no_suite"), ("registered", "registered list"),
+                              ("excluded", "excluded list"), ("registrations", "registrations")):
+                if other[key] != exclusion[key]:
+                    raise NotProven(f"{label}: {what} differs from shard 1")
         manifest = s["manifest"]
         if manifest.get("count") != args.count:
             raise NotProven(f"{label}: manifest count {manifest.get('count')} != {args.count}")
@@ -232,6 +370,10 @@ def cmd_aggregate(args: argparse.Namespace) -> None:
     else:
         title = f"Linux Clang shards: {len(full)} tests in {args.count} shards, each executed exactly once."
         column = "executed"
+    if exclusion:
+        n = len(exclusion["excluded"])
+        title += (f" {n} registered test{'s' if n != 1 else ''} excluded by "
+                  f"--no-suite {' '.join(exclusion['no_suite'])}.")
     lines = [title, "", f"| shard | assigned | {column} | summed test s | elapsed s |",
              "| --- | --- | --- | --- | --- |"]
     for s in loaded:
@@ -260,6 +402,8 @@ def main(argv: list[str]) -> int:
     plan.add_argument("--sha", required=True)
     plan.add_argument("--run-attempt", default="")
     plan.add_argument("--out", required=True)
+    plan.add_argument("--no-suite", action="append",
+                      help="leave this suite out of the planned list (repeat)")
     plan.add_argument("--meson", action="append",
                       help="meson command token (repeat; default: meson)")
     verify = sub.add_parser("verify")
