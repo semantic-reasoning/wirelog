@@ -2415,6 +2415,18 @@ foreach phase : ['group', 'retire']
   endforeach
 endforeach
 
+test_generated_reduce_domains_exe = executable(
+  'test_generated_reduce_domains',
+  files('test_generated_reduce_domains.c'),
+  include_directories: [wirelog_inc, wirelog_src_inc],
+  dependencies: [nanoarrow_dep, threads_dep, xxhash_dep, mbedtls_dep, math_dep],
+  c_args: ['-DWL_SESSION_TEST_HOOKS=1'],
+  link_with: [testlib_prod],
+)
+
+test('generated_reduce_domains', test_generated_reduce_domains_exe,
+     suite: 'semantics')
+
 test_recursive_extrema_types_exe = executable(
   'test_recursive_extrema_types',
   files('test_recursive_extrema_types.c'),
