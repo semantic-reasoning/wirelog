@@ -242,6 +242,8 @@ typedef enum {
     WL_SESSION_RECURSIVE_REBIND = 20,
     WL_SESSION_RECURSIVE_RETIRE = 21,
     WL_SESSION_RECURSIVE_EXTREMA = 150,
+    WL_SESSION_RECURSIVE_EXTREMA_RETIRE,
+    WL_SESSION_RECURSIVE_EMPTY_EXTREMA_RETIRE,
     WL_SESSION_APPEND_AUDIT = 25,
     WL_SESSION_APPEND_COPY = 26,
     WL_SESSION_APPEND_PLAN = 27,
@@ -497,6 +499,12 @@ typedef struct wl_columnar_session_observed_transaction {
     col_rel_t **round_owner;
     bool round_active, round_changed;
     wl_columnar_source_access_growth_gate_attempt_t extrema_writer;
+    wl_columnar_relation_constructor_owner_t extrema_builder;
+    bool extrema_builder_registered;
+    enum { WL_EXTREMA_INIT, WL_EXTREMA_HASH, WL_EXTREMA_PROBE,
+           WL_EXTREMA_COMPACT } extrema_stage;
+    uint64_t extrema_hash;
+    uint32_t extrema_slot;
     wl_columnar_relation_scalar_retirement_t round_retirement;
     wl_columnar_session_retirement_progress_t round_progress;
     col_rel_t *append_delta;
@@ -1933,6 +1941,48 @@ wl_columnar_session_observed_bindings_checked(const wl_col_session_t *sess,
 #undef WL_OBSERVED_BINDING_PLAN
 #undef WL_OBSERVED_BINDING_ORIGINAL
 
+static int
+wl_columnar_session_recursive_reduce_new(wl_columnar_controlled_step_t *step,
+    const char *name, uint32_t width, const wirelog_column_type_t *types,
+    uint32_t capacity, wl_columnar_memory_governor_ref_t *governor,
+    col_rel_t **out,
+    wl_evaluation_control_t *control, uint64_t id)
+{
+    wl_columnar_session_observed_transaction_t *tx = step->transaction;
+    if (tx->extrema_builder_registered) return EBUSY;
+    int rc = wl_columnar_session_retirement_register(step);
+    if (rc) return rc;
+    tx->extrema_builder_registered = true;
+    rc = wl_columnar_relation_owned_scalar_new(&tx->extrema_builder, name,
+            width, types, capacity, governor, out, control, id);
+    if (!tx->extrema_builder.constructor_initialized) {
+        tx->extrema_builder_registered = false;
+        wl_columnar_session_retirement_unregister(step);
+    }
+    return rc;
+}
+
+int
+wl_columnar_session_recursive_extrema_capture(wl_col_session_t *sess,
+    const wl_columnar_eval_private_bindings_t *bindings,
+    const wl_plan_relation_t *plan, uint32_t width,
+    wl_columnar_memory_governor_ref_t *governor, col_rel_t **out,
+    wl_evaluation_control_t *control, uint64_t id)
+{
+    if (!wl_columnar_session_observed_bindings_authorized(sess, bindings))
+        return EINVAL;
+    wl_columnar_controlled_step_t *step = sess->controlled_step;
+    wl_columnar_session_observed_transaction_t *tx = step->transaction;
+    const wl_columnar_session_observed_head_t *head = &tx->heads[tx->head];
+    if (plan != &head->plan || !head->recursive || width != head->width ||
+        !head->preserved_body || !head->preserved_body->extrema_column_types ||
+        control != sess->base.evaluation_control || id != step->operation_id)
+        return EINVAL;
+    return wl_columnar_session_recursive_reduce_new(step, plan->name, width,
+               head->preserved_body->extrema_column_types, 1, governor, out,
+               control, id);
+}
+
 /* Bind the raw append decision to this child, head, operation and attempt. */
 const wirelog_column_type_t *
 wl_columnar_session_recursive_capture_union(wl_col_session_t *sess,
@@ -2218,6 +2268,32 @@ static bool wl_columnar_session_preserved_k_fusion(const wl_plan_body_t *,
         head->union_op == &plan->ops[plan->op_count-2])))))
 
 static bool
+wl_columnar_session_recursive_reduce_batch(const wl_col_session_t *sess,
+    const wl_columnar_session_observed_transaction_t *tx,
+    const wl_columnar_session_observed_head_t *head,
+    const wl_plan_relation_t *plan)
+{
+    const wl_plan_body_t *body = head->preserved_body;
+    /* The private frame transports the entire audited tape. The physical
+     * evaluator authorizes each selected batch operator separately. */
+    if (sess->join_batch_strict || !body || !body->recursive_reduce_width ||
+        !head->recursive || body->lineage != WL_PLAN_BODY_LINEAGE_LOWERED ||
+        plan != &head->plan || plan->ops != tx->ops + head->op_base ||
+        body->recursive_reduce_width != head->width || !body->op_count)
+        return false;
+    if (!tx->round_frontiers)
+        return plan->op_count == body->op_count;
+    if (body->op_count > UINT32_MAX - 2 ||
+        plan->op_count != body->op_count + 2) return false;
+    const wl_plan_op_t *tail = &plan->ops[body->op_count - 1];
+    return tail[0].op == WL_PLAN_OP_VARIABLE &&
+           tail[0].relation_name == head->plan.name &&
+           tail[0].delta_mode == WL_DELTA_FORCE_FULL &&
+           tail[1].op == WL_PLAN_OP_CONCAT &&
+           tail[2].op == WL_PLAN_OP_CONSOLIDATE;
+}
+
+static bool
 wl_columnar_session_observed_body_batch_current(const wl_col_session_t *sess,
     const wl_columnar_controlled_step_t *step, const wl_plan_relation_t *plan,
     const wl_columnar_eval_private_bindings_t *bindings)
@@ -2230,6 +2306,8 @@ wl_columnar_session_observed_body_batch_current(const wl_col_session_t *sess,
         return false;
     const wl_columnar_session_observed_head_t *head = &tx->heads[tx->head];
     const wl_plan_body_t *body = head->preserved_body;
+    if (wl_columnar_session_recursive_reduce_batch(sess, tx, head, plan))
+        return wl_columnar_session_observed_bindings_authorized(sess, bindings);
     /* The adjacent unary projection also runs as a private child of this
      * fused SCC. Its checked body has no JOIN requiring batch transport. */
     if (tx->round_frontiers && tx->scalar_round && head->recursive &&
@@ -2274,6 +2352,9 @@ wl_columnar_session_observed_body_batch_financed(const wl_col_session_t *sess,
     const wl_plan_body_t *body = head->preserved_body;
     rc = wl_evaluation_control_observe_attempt(funding, id);
     if (rc) return rc;
+    if (wl_columnar_session_recursive_reduce_batch(sess, tx, head, plan))
+        return wl_columnar_session_observed_bindings_financed(sess, bindings,
+                   funding, id);
     bool unary = tx->round_frontiers && tx->scalar_round && head->recursive &&
         head->stratum < MAX_STRATA && (tx->fused_strata &
         (UINT32_C(1) << head->stratum)) && !head->preserved_fusion;
@@ -11161,6 +11242,8 @@ wl_columnar_session_preflight_recursive_one(void *payload)
     p->done = true;
     if (p->plan->stratum_count == 1 && stratum->relation_count == 1
         && (!stratum->bodies || !stratum->bodies[0].declared_int64)
+        && !(stratum->has_aggregate && stratum->bodies &&
+        stratum->bodies[0].recursive_reduce_width)
         && !wl_columnar_session_string_projection_shape(p->session)) return 0;
     p->shape = true;
     return 0;
@@ -21271,14 +21354,24 @@ static bool
 wl_columnar_session_recursive_extrema_supported(const wl_plan_stratum_t *st)
 {
     if (st->relation_count != 1 || !st->relations || !st->bodies ||
-        !st->bodies[0].declared_int64 || !st->bodies[0].declared_width)
+        !st->bodies[0].recursive_reduce_width)
         return false;
     const wl_plan_agg_spec_t *spec = &st->relations[0].recursive_agg;
-    return spec->has_spec &&
-           (spec->fn == WIRELOG_AGG_MIN || spec->fn == WIRELOG_AGG_MAX) &&
-           spec->operand_type == WL_PLAN_AGG_OPERAND_SCALAR &&
-           spec->aggregate_index == spec->group_by_count &&
-           spec->aggregate_index == st->bodies[0].declared_width - 1;
+    return !spec->has_spec || (
+        (spec->fn == WIRELOG_AGG_MIN || spec->fn == WIRELOG_AGG_MAX) &&
+        spec->aggregate_index <= spec->group_by_count &&
+        spec->group_by_count == st->bodies[0].recursive_reduce_width - 1);
+}
+
+static void
+wl_columnar_session_extrema_finish(col_rel_t *src, uint32_t rows)
+{
+    if (src->nrows != rows) {
+        src->nrows = src->base_nrows = src->sorted_nrows = rows;
+        src->run_count = 0;
+        memset(src->run_ends, 0, sizeof(src->run_ends));
+        wl_columnar_relation_touch_view(src);
+    }
 }
 
 /* Advance at most one group comparison or one winning lane copy. The caller
@@ -21295,7 +21388,8 @@ wl_columnar_session_recursive_extrema_advance(
         if (!edge && !tx->new_row && tx->column < spec->group_by_count) {
             uint32_t c = tx->column++;
             uint32_t adjacent = min ? r - 1 : r + 1;
-            if (src->columns[c][r] != src->columns[c][adjacent]) {
+            if (!wl_columnar_value_equal(src, c, src->columns[c][r], src, c,
+                src->columns[c][adjacent])){
                 tx->new_row = 1;
                 tx->column = 0;
             }
@@ -21315,13 +21409,133 @@ wl_columnar_session_recursive_extrema_advance(
         tx->row++; tx->column = tx->new_row = 0;
         return false;
     }
-    if (src->nrows != tx->old_row) {
-        src->nrows = src->base_nrows = src->sorted_nrows = tx->old_row;
-        src->run_count = 0;
-        memset(src->run_ends, 0, sizeof(src->run_ends));
-        wl_columnar_relation_touch_view(src);
-    }
+    wl_columnar_session_extrema_finish(src, tx->old_row);
     return true;
+}
+
+/* Map slots hold the winning input row plus one. The second lane marks
+ * survivors by input ordinal. Never overwrite rows used for comparisons. */
+static int
+wl_columnar_session_extrema_groups(
+    wl_columnar_session_observed_transaction_t *tx,
+    wl_columnar_controlled_step_t *step, wl_col_session_t *sess,
+    wl_columnar_session_observed_head_t *head, col_rel_t *src, bool *finished)
+{
+    const wl_plan_agg_spec_t *spec = &head->plan.recursive_agg;
+    const uint32_t ai = spec->aggregate_index;
+    col_rel_t *map = head->previous;
+    uint32_t r = (uint32_t)tx->row;
+    uint32_t c = tx->column;
+    if (!map) {
+        if (!src->nrows) {
+            *finished = true;
+            return 0;
+        }
+        if (src->nrows > UINT32_MAX / 2) return EOVERFLOW;
+        int rc = wl_columnar_session_recursive_reduce_new(step,
+                "$extrema_groups", 2, NULL, src->nrows * 2,
+                sess->memory_governor,
+                &head->previous, sess->base.evaluation_control,
+                step->operation_id);
+        if (rc == ENOSPC) sess->memory_budget_denied = true;
+        return rc;
+    }
+    int64_t *slots = map->columns[0], *keep = map->columns[1];
+    switch (tx->extrema_stage) {
+    case WL_EXTREMA_INIT:
+        if (tx->row < map->capacity) {
+            slots[r] = keep[r] = 0;
+            tx->row++;
+            return 0;
+        }
+        tx->row = 0;
+        tx->extrema_hash = UINT64_C(1469598103934665603);
+        tx->extrema_stage = WL_EXTREMA_HASH;
+        return 0;
+    case WL_EXTREMA_HASH:
+        if (r == src->nrows) {
+            tx->row = tx->old_row = tx->column = 0;
+            tx->extrema_stage = WL_EXTREMA_COMPACT;
+            return 0;
+        }
+        if (c < src->ncols) {
+            if (c != ai) {
+                tx->extrema_hash ^= wl_columnar_value_key(src, c,
+                        src->columns[c][r]);
+                tx->extrema_hash *= UINT64_C(1099511628211);
+            }
+            tx->column++;
+            return 0;
+        }
+        tx->extrema_slot = (uint32_t)(tx->extrema_hash % map->capacity);
+        tx->column = 0;
+        tx->extrema_stage = WL_EXTREMA_PROBE;
+        return 0;
+    case WL_EXTREMA_PROBE: {
+        uint32_t slot = tx->extrema_slot;
+        if (slots[slot]) {
+            uint32_t winner = (uint32_t)(slots[slot] - 1);
+            if (c < src->ncols) {
+                tx->column++;
+                if (c != ai && !wl_columnar_value_equal(src, c,
+                    src->columns[c][r], src, c, src->columns[c][winner])){
+                    tx->column = 0;
+                    tx->extrema_slot = (slot + 1) % map->capacity;
+                }
+                return 0;
+            }
+            int64_t cand = src->columns[ai][r], cur = src->columns[ai][winner];
+            bool better;
+            if (spec->operand_type == WL_PLAN_AGG_OPERAND_STRING) {
+                int cmp;
+                bool a, b;
+                int rc =
+                    wl_columnar_expr_intern_rank_compare_attempt_controlled(
+                    sess->intern, cand, cur, &cmp, &a, &b,
+                    sess->base.evaluation_control, step->operation_id);
+                if (rc) return rc;
+                if (a != b) better = a;
+                else if (a) better = spec->fn == WIRELOG_AGG_MIN ? cmp <
+                        0 : cmp > 0;
+                else better = spec->fn == WIRELOG_AGG_MIN ? cand < cur : cand >
+                        cur;
+            } else better = col_agg_better(spec->fn, spec->operand_type,
+                        sess->intern, cand, cur);
+            if (better) {
+                keep[winner] = 0;
+                keep[r] = 1;
+                slots[slot] = (int64_t)r + 1;
+            }
+        } else {
+            slots[slot] = (int64_t)r + 1;
+            keep[r] = 1;
+        }
+        tx->row++; tx->column = 0;
+        tx->extrema_hash = UINT64_C(1469598103934665603);
+        tx->extrema_stage = WL_EXTREMA_HASH;
+        return 0;
+    }
+    case WL_EXTREMA_COMPACT:
+        if (r == src->nrows) {
+            wl_columnar_session_extrema_finish(src, tx->old_row);
+            *finished = true;
+            return 0;
+        }
+        if (keep[r]) {
+            if (c < src->ncols) {
+                if (tx->old_row !=
+                    r) src->columns[c][tx->old_row] = src->columns[c][r];
+                tx->column++;
+                return 0;
+            }
+            if (src->timestamps && tx->old_row != r)
+                src->timestamps[tx->old_row] = src->timestamps[r];
+            tx->old_row++;
+        }
+        tx->row++; tx->column = 0;
+        return 0;
+    }
+    return EINVAL;
 }
 
 /* The SCC bridge accepts only positive, row-local operations. Projection
@@ -23642,6 +23856,20 @@ wl_columnar_session_fused_copies_build(
             head->fusion_untyped = false;
             head->input_width = width; head->input_types = head->declared_types;
         }
+    } else if (op->op == WL_PLAN_OP_REDUCE && body->recursive_reduce_width) {
+        if (!tx->degree_depth || op->group_by_count != width - 1 ||
+            op->aggregate_index >= width ||
+            (op->agg_fn != WIRELOG_AGG_MIN && op->agg_fn != WIRELOG_AGG_MAX))
+            return ENOTSUP;
+        if (tx->column < op->group_by_count) {
+            if (!op->group_by_indices ||
+                op->group_by_indices[tx->column++] >= head->input_width)
+                return ENOTSUP;
+            return 0;
+        }
+        head->input_width = width;
+        head->input_types = head->declared_types;
+        head->fusion_untyped = false;
     } else if (op->op == WL_PLAN_OP_SEMIJOIN ||
         op->op == WL_PLAN_OP_ANTIJOIN) {
         /* PLAN matched this copy's redundant FULL prefilter against the
@@ -24072,6 +24300,64 @@ wl_columnar_session_slice_prepare(wl_col_session_t *sess,
 }
 
 static int
+wl_columnar_session_recursive_extrema_action(wl_col_session_t *sess,
+    wl_columnar_controlled_step_t *step,
+    wl_columnar_session_observed_transaction_t *tx)
+{
+    int rc;
+    wl_columnar_session_observed_head_t *h = &tx->heads[tx->round_begin];
+    col_rel_t *src = h->candidate;
+    const wl_plan_agg_spec_t *spec = &h->plan.recursive_agg;
+    wl_columnar_source_access_growth_gate_attempt_t *writer =
+        &tx->extrema_writer;
+    if (!src) return EINVAL;
+    if (!writer->identity) {
+        rc = wl_columnar_session_retirement_register(step);
+        if (rc) return rc;
+        rc = wl_columnar_source_access_growth_gate_attempt_begin(writer,
+                &src->descriptor_access, &src->source_access);
+        if (rc) wl_columnar_session_retirement_unregister(step);
+        return rc;
+    }
+    if (writer->phase != WL_COLUMNAR_SOURCE_ACCESS_GROWTH_GATE_HELD &&
+        writer->phase != WL_COLUMNAR_SOURCE_ACCESS_GROWTH_GATE_DONE)
+        return wl_columnar_source_access_growth_gate_attempt_advance(
+            writer);
+    if (writer->phase == WL_COLUMNAR_SOURCE_ACCESS_GROWTH_GATE_HELD) {
+        if (src->storage_owner != src || src->col_shared ||
+            col_rel_storage_alias_borrow_count(src)) return ENOTSUP;
+        if (spec->aggregate_index >= src->ncols ||
+            spec->group_by_count != src->ncols - 1) return EINVAL;
+        if (src->sorted_nrows != src->nrows || src->dedup_slots ||
+            src->dedup_reserved_bytes) return ENOTSUP;
+        rc =
+            wl_evaluation_control_observe_attempt(sess->base.evaluation_control,
+                step->operation_id);
+        if (rc) return rc;
+        bool finished = false;
+        if (spec->aggregate_index == spec->group_by_count &&
+            spec->operand_type != WL_PLAN_AGG_OPERAND_STRING)
+            finished = wl_columnar_session_recursive_extrema_advance(tx,
+                    src, spec);
+        else {
+            rc = wl_columnar_session_extrema_groups(tx, step, sess, h, src,
+                    &finished);
+            if (rc) return rc;
+        }
+        if (!finished) return 0;
+        return wl_columnar_source_access_growth_gate_attempt_release(
+            writer);
+    }
+    *writer = (wl_columnar_source_access_growth_gate_attempt_t){0};
+    wl_columnar_session_retirement_unregister(step);
+    uint32_t slot = sess->plan->edb_count + tx->round_begin;
+    tx->entries[slot].snapshot = wl_columnar_relation_snapshot(src);
+    tx->phase = h->previous ? WL_SESSION_RECURSIVE_EXTREMA_RETIRE :
+        WL_SESSION_OBSERVED_EVALUATE;
+    return 0;
+}
+
+static int
 wl_columnar_session_observed_action(wl_col_session_t *sess,
     wl_columnar_controlled_step_t *step)
 {
@@ -24107,6 +24393,10 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
         || tx->heads[tx->round_index].previous ||
         tx->heads[tx->round_index].frontier
         || (!tx->round_changed && tx->heads[tx->round_index].next_frontier)));
+    if (tx->phase ==
+        WL_SESSION_RECURSIVE_EXTREMA_RETIRE ||
+        tx->phase ==
+        WL_SESSION_RECURSIVE_EMPTY_EXTREMA_RETIRE) retirement_action = true;
     if ((tx->phase < WL_SESSION_OBSERVED_RETIRE
         || tx->phase >= WL_SESSION_RECURSIVE_SEED) &&
         !(tx->phase == WL_SESSION_OBSERVED_EVALUATE && tx->child_active)
@@ -24172,7 +24462,8 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
             uint32_t count = body ? body->op_count : r->op_count;
             if (!r->name || !ops || !count
                 || ops[count - 1].op != WL_PLAN_OP_CONSOLIDATE
-                || (body && !body->declared_width)) return ENOTSUP;
+                || (body && !body->declared_width &&
+                !body->recursive_reduce_width)) return ENOTSUP;
             if (!body && step->snapshot && sess->delta_cb) {
                 if (!tx->nonrecursive_slice_scalar) {
                     rc = wl_columnar_session_plan_requires_scalar(r, control,
@@ -24194,7 +24485,8 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
                 return 0;
             }
             tx->ri++; tx->op = 0;
-            if (body && !body->declared_int64) {
+            if (body && !body->declared_int64 &&
+                !body->recursive_reduce_width) {
                 if (!wl_columnar_session_string_projection_shape(sess))
                     return ENOTSUP;
                 tx->string_projection = true;
@@ -24414,8 +24706,13 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
             if (!tx->op) {
                 head->stratum = tx->si; head->ordinal = tx->ri;
                 head->recursive = stratum->is_recursive;
-                head->width = body ? body->declared_width : 0;
+                head->width = !body ? 0 : body->recursive_reduce_width ?
+                    body->recursive_reduce_width : body->declared_width;
+                if (body && body->extrema_column_types)
+                    head->declared_types = body->extrema_column_types;
                 head->plan = *source;
+                head->plan.capture_declared_reduce_types =
+                    body && body->extrema_column_types && !body->declared_int64;
                 if (!tx->audit_op) {
                     head->preserved_body = body;
                     if (!body && stratum->bodies && step->snapshot &&
@@ -24574,14 +24871,19 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
                 tx->recursive_anti_strata |= UINT64_C(1) << tx->si;
             } else if (body && !(recursive_op->op == WL_PLAN_OP_REDUCE &&
                 !recursive_op->materialized && !recursive_op->opaque_data &&
-                source->recursive_agg.has_spec &&
-                source->recursive_agg.fn == recursive_op->agg_fn &&
-                source->recursive_agg.operand_type ==
-                recursive_op->agg_operand_type &&
+                body->recursive_reduce_width &&
+                (recursive_op->agg_fn == WIRELOG_AGG_MIN ||
+                recursive_op->agg_fn == WIRELOG_AGG_MAX) &&
+                (!source->recursive_agg.has_spec ||
+                (source->recursive_agg.fn == recursive_op->agg_fn &&
+                (source->recursive_agg.operand_type ==
+                recursive_op->agg_operand_type ||
+                recursive_op->agg_operand_type ==
+                WL_PLAN_AGG_OPERAND_UNKNOWN) &&
                 source->recursive_agg.aggregate_index ==
                 recursive_op->aggregate_index &&
                 source->recursive_agg.group_by_count ==
-                recursive_op->group_by_count) &&
+                recursive_op->group_by_count))) &&
                 !wl_columnar_session_recursive_positive_op(recursive_op))
                 return ENOTSUP;
             if (recursive_op->op == WL_PLAN_OP_JOIN) {
@@ -24638,7 +24940,8 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
                 source_ops[4].op == WL_PLAN_OP_MAP));
             /* A downstream pure K group must use the same rotated copies
              * to retain raw iteration counts on an earlier-head insertion. */
-            if (binary_closure ||
+            if ((fused_context && body->recursive_reduce_width) ||
+                binary_closure ||
                 (fused_context && (recursive_op->op == WL_PLAN_OP_FILTER ||
                 (tx->si && recursive_op->op == WL_PLAN_OP_JOIN))))
                 tx->has_fused_copies = head->fused_copies = true;
@@ -25200,7 +25503,10 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
                     return ENOTSUP;
                 if (tx->column < r->ncols) {
                     uint32_t c = tx->column++;
-                    wirelog_column_type_t expected = tx->string_projection
+                    wirelog_column_type_t expected = head->preserved_body &&
+                        head->preserved_body->recursive_reduce_width &&
+                        head->declared_types
+                        ? head->declared_types[c] : tx->string_projection
                         ? WIRELOG_TYPE_STRING : WIRELOG_TYPE_INT64;
                     if ((r->column_types ? r->column_types[c] != expected
                         : expected != WIRELOG_TYPE_INT64) ||
@@ -25900,6 +26206,15 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
                     published, 0, published->nrows, sess->memory_governor,
                     &head->previous, control);
             if (rc) return rc;
+        } else if (head->preserved_body &&
+            head->preserved_body->recursive_reduce_width &&
+            head->declared_types &&
+            !head->preserved_body->declared_int64) {
+            rc = wl_columnar_session_recursive_reduce_new(step,
+                    head->plan.name, head->width, head->declared_types, 1,
+                    sess->memory_governor, &head->previous, control,
+                    step->operation_id);
+            if (rc) return rc;
         } else {
             if (tx->string_projection || tx->linear_int64_map) {
                 const wirelog_column_type_t type = tx->string_projection
@@ -25955,11 +26270,23 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
                     || !wl_columnar_session_unary_projection_relation(b,
                     WIRELOG_TYPE_STRING))
                     return ENOTSUP;
-            } else if ((b->column_types &&
-                b->column_types[tx->column] != WIRELOG_TYPE_INT64)
-                || b->timestamps ||
-                b->compound_kind != WIRELOG_COMPOUND_KIND_NONE)
-                return ENOTSUP;
+            } else {
+                bool aggregate = head->preserved_body &&
+                    head->preserved_body->recursive_reduce_width;
+                bool inferred = aggregate &&
+                    !head->preserved_body->declared_width;
+                wirelog_column_type_t type = aggregate && head->declared_types
+                    ? head->declared_types[tx->column] : WIRELOG_TYPE_INT64;
+                if (b->timestamps ||
+                    b->compound_kind != WIRELOG_COMPOUND_KIND_NONE)
+                    return ENOTSUP;
+                if (b->column_types && b->column_types[tx->column] != type) {
+                    if (!inferred) return ENOTSUP;
+                    /* Raw skips an empty recursive result before binding the
+                    * head. Appending an incompatible nonempty lane fails. */
+                    if (b->nrows) return EINVAL;
+                }
+            }
         }
         /* Even unequal cardinalities visit the output schema first. */
         if (tx->row == 0 && tx->column < head->width) {
@@ -26210,45 +26537,27 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
             tx->phase = WL_SESSION_OBSERVED_EVALUATE;
             if (tx->heads[tx->round_begin].plan.recursive_agg.has_spec) {
                 tx->phase = WL_SESSION_RECURSIVE_EXTREMA;
+                tx->extrema_stage = WL_EXTREMA_INIT;
                 tx->row = tx->old_row = tx->column = tx->new_row = 0;
             }
         }
         return 0;
     case WL_SESSION_RECURSIVE_EXTREMA: {
-        wl_columnar_session_observed_head_t *h = &tx->heads[tx->round_begin];
-        col_rel_t *src = h->candidate;
-        const wl_plan_agg_spec_t *spec = &h->plan.recursive_agg;
-        wl_columnar_source_access_growth_gate_attempt_t *writer =
-            &tx->extrema_writer;
-        if (!src) return EINVAL;
-        if (!writer->identity) {
-            rc = wl_columnar_session_retirement_register(step);
+        rc = wl_columnar_session_recursive_extrema_action(sess, step, tx);
+        if (!rc || rc == EAGAIN) {
+            int observed = wl_evaluation_control_observe_attempt(control,
+                    step->operation_id);
+            if (observed) return observed;
+        }
+        return rc;
+    }
+    case WL_SESSION_RECURSIVE_EXTREMA_RETIRE: {
+        col_rel_t **owner = &tx->heads[tx->round_begin].previous;
+        if (*owner || tx->round_owner == owner) {
+            rc = wl_columnar_session_recursive_retire(step, tx, owner, control,
+                    step->operation_id);
             if (rc) return rc;
-            rc = wl_columnar_source_access_growth_gate_attempt_begin(writer,
-                    &src->descriptor_access, &src->source_access);
-            if (rc) wl_columnar_session_retirement_unregister(step);
-            return rc;
         }
-        if (writer->phase != WL_COLUMNAR_SOURCE_ACCESS_GROWTH_GATE_HELD &&
-            writer->phase != WL_COLUMNAR_SOURCE_ACCESS_GROWTH_GATE_DONE)
-            return wl_columnar_source_access_growth_gate_attempt_advance(
-                writer);
-        if (writer->phase == WL_COLUMNAR_SOURCE_ACCESS_GROWTH_GATE_HELD) {
-            if (src->storage_owner != src || src->col_shared ||
-                col_rel_storage_alias_borrow_count(src)) return ENOTSUP;
-            if (spec->aggregate_index >= src->ncols ||
-                spec->group_by_count != src->ncols - 1) return EINVAL;
-            if (src->sorted_nrows != src->nrows || src->dedup_slots ||
-                src->dedup_reserved_bytes) return ENOTSUP;
-            if (!wl_columnar_session_recursive_extrema_advance(tx, src, spec))
-                return 0;
-            return wl_columnar_source_access_growth_gate_attempt_release(
-                writer);
-        }
-        *writer = (wl_columnar_source_access_growth_gate_attempt_t){0};
-        wl_columnar_session_retirement_unregister(step);
-        uint32_t slot = plan->edb_count + tx->round_begin;
-        tx->entries[slot].snapshot = wl_columnar_relation_snapshot(src);
         tx->phase = WL_SESSION_OBSERVED_EVALUATE;
         return 0;
     }
@@ -26301,9 +26610,34 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
         if (rc) return rc;
         if (!tx->prepare_ready) return EAGAIN;
         tx->index = 0; tx->phase = WL_SESSION_OBSERVED_REGISTRY; return 0;
+    case WL_SESSION_RECURSIVE_EMPTY_EXTREMA_RETIRE: {
+        uint32_t slot = tx->index;
+        col_rel_t **candidate = &tx->heads[slot-plan->edb_count].candidate;
+        rc = wl_columnar_session_recursive_retire(step, tx, candidate, control,
+                step->operation_id);
+        if (rc) return rc;
+        tx->entries[slot].relation = NULL;
+        tx->entries[slot].snapshot = (col_relation_snapshot_t){0};
+        tx->image[slot] = NULL;
+        tx->index++;
+        tx->phase = WL_SESSION_OBSERVED_REGISTRY;
+        return 0;
+    }
     case WL_SESSION_OBSERVED_REGISTRY:     /* Coordinated complete registry image; no independent registrations. */
         if (tx->index < tx->count) {
             uint32_t i = tx->index++;
+            if (i >= plan->edb_count && !tx->entries[i].public_relation) {
+                wl_columnar_session_observed_head_t *head = &tx->heads[i-
+                        plan->edb_count];
+                if (head->preserved_body &&
+                    head->preserved_body->recursive_reduce_width &&
+                    !head->preserved_body->declared_width && head->candidate &&
+                    !head->candidate->nrows) {
+                    tx->index = i;
+                    tx->phase = WL_SESSION_RECURSIVE_EMPTY_EXTREMA_RETIRE;
+                    return 0;
+                }
+            }
             tx->image[i] = tx->entries[i].relation;
             if (i < plan->edb_count
                 && !(tx->seed_selected && i == tx->seed_slot)) {
@@ -29669,6 +30003,11 @@ wl_columnar_session_main_native_prove(wl_col_session_t *sess,
     }
     case WL_COLUMNAR_SESSION_MAIN_DIFF:
         return tx && j->target == &tx->differential ? 0 : EINVAL;
+    case WL_COLUMNAR_SESSION_MAIN_REDUCE_CONSTRUCTOR:
+        return tx && !tx->committed && tx->extrema_builder_registered &&
+               tx->extrema_builder.constructor_initialized &&
+               j->target == &tx->extrema_builder && !j->slot && !j->action &&
+               wl_columnar_session_retirement_native_equal(step) ? 0 : EINVAL;
     case WL_COLUMNAR_SESSION_MAIN_READER:
         return tx && j->action < tx->old_count && tx->originals
                && j->target == &tx->originals[j->action].reader
@@ -29803,6 +30142,11 @@ wl_columnar_session_main_execute(wl_col_session_t *sess,
     case WL_COLUMNAR_SESSION_MAIN_DIFF:
         return wl_columnar_arrangement_diff_attempt_drain_finite(j->target,
                    sess, control, id);
+    case WL_COLUMNAR_SESSION_MAIN_REDUCE_CONSTRUCTOR:
+        rc = wl_evaluation_control_charge_attempt(control, id, 128);
+        if (rc) return rc;
+        return wl_columnar_relation_owned_constructor_cleanup(j->target,
+                   control, id);
     case WL_COLUMNAR_SESSION_MAIN_READER:
         return wl_columnar_relation_reader_step(*j->slot, j->target, true,
                    control, id);
@@ -34234,8 +34578,21 @@ wl_columnar_session_observed_drive(wl_col_session_t *sess,
     }
     wl_columnar_session_observed_transaction_t *tx = step->transaction;
     for (unsigned action = 0; action < 64; ++action) {
+        bool extrema = tx->phase == WL_SESSION_RECURSIVE_EXTREMA;
+        if (extrema)
+            (void)wl_evaluation_control_observe_attempt(
+                sess->base.evaluation_control,
+                step->operation_id);
         producer = wl_columnar_session_producer_dispatch(sess, step);
         if (producer.selected) return producer.protocol;
+        /* The selector and body each have their own physical observation
+         * interval. A stopped Original still enters the ordinary error path. */
+        int rc = 0;
+        if (extrema)
+            rc =
+                wl_evaluation_control_observe_attempt(
+                sess->base.evaluation_control,
+                step->operation_id);
         if (tx->rollback) {
             int cancel_rc = wl_columnar_session_observed_cancel_claims(step,
                     tx);
@@ -34252,7 +34609,7 @@ wl_columnar_session_observed_drive(wl_col_session_t *sess,
             }
             return col_controlled_step_finish(sess, step, tx->rollback_result);
         }
-        int rc = wl_columnar_session_observed_action(sess, step);
+        if (!rc) rc = wl_columnar_session_observed_action(sess, step);
 #ifdef WL_SESSION_TEST_HOOKS
         if (!rc && tx->phase == WL_SESSION_OBSERVED_COUNT
             && wl_columnar_session_test_observed_transaction_checkpoint)
@@ -34300,6 +34657,10 @@ wl_columnar_session_observed_drive(wl_col_session_t *sess,
         }
         if (step->complete) return col_controlled_step_finish(sess, step, 0);
     }
+    if (tx->phase == WL_SESSION_RECURSIVE_EXTREMA)
+        (void)wl_evaluation_control_observe_attempt(
+            sess->base.evaluation_control,
+            step->operation_id);
     return EAGAIN;
 }
 
@@ -34351,6 +34712,22 @@ wl_columnar_session_extrema_writer_dispose(wl_columnar_controlled_step_t *step,
 }
 
 static int
+wl_columnar_session_reduce_builder_dispose(wl_col_session_t *sess,
+    wl_columnar_controlled_step_t *step)
+{
+    wl_columnar_session_observed_transaction_t *tx = step->transaction;
+    int rc = wl_columnar_session_main_action(sess, step,
+            WL_COLUMNAR_SESSION_MAIN_REDUCE_CONSTRUCTOR, &tx->extrema_builder,
+            NULL, 0);
+    if (rc) return rc;
+    if (!tx->extrema_builder.constructor_initialized) {
+        tx->extrema_builder_registered = false;
+        wl_columnar_session_retirement_unregister(step);
+    }
+    return EAGAIN;
+}
+
+static int
 wl_columnar_session_observed_dispose(wl_col_session_t *sess,
     wl_columnar_controlled_step_t *step)
 {
@@ -34374,6 +34751,8 @@ wl_columnar_session_observed_dispose(wl_col_session_t *sess,
     if (!tx) return 0;
     if (!step->transaction_initialized)
         return wl_columnar_session_terminal_begin(sess, step, false);
+    if (tx->extrema_builder_registered)
+        return wl_columnar_session_reduce_builder_dispose(sess, step);
     if (tx->extrema_writer.identity)
         return wl_columnar_session_extrema_writer_dispose(step,
                    &tx->extrema_writer);
@@ -34387,7 +34766,10 @@ wl_columnar_session_observed_dispose(wl_col_session_t *sess,
     if (step->observed_origin.disposal_registered
         && step->observed_origin.disposal_kind ==
         WL_COLUMNAR_SESSION_PRODUCER_MATCHING_ORIGINAL_ENDED
-        && tx->phase == WL_SESSION_RECURSIVE_RETIRE && tx->round_owner
+        && (tx->phase == WL_SESSION_RECURSIVE_RETIRE ||
+        tx->phase == WL_SESSION_RECURSIVE_EXTREMA_RETIRE ||
+        tx->phase == WL_SESSION_RECURSIVE_EMPTY_EXTREMA_RETIRE) &&
+        tx->round_owner
         && packet->identity == packet
         && packet->recipient == WL_COLUMNAR_SESSION_MAIN_SCALAR
         && packet->target == &tx->round_progress) {
@@ -34562,6 +34944,8 @@ wl_columnar_session_native_error_observed_dispose(wl_col_session_t *sess,
     if (!tx) return 0;
     if (!step->transaction_initialized)
         return wl_columnar_session_terminal_begin(sess, step, true);
+    if (tx->extrema_builder_registered)
+        return wl_columnar_session_reduce_builder_dispose(sess, step);
     if (tx->extrema_writer.identity)
         return wl_columnar_session_extrema_writer_dispose(step,
                    &tx->extrema_writer);

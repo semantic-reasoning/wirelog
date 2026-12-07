@@ -2405,6 +2405,39 @@ test_recursive_extrema_retry_exe = executable(
 test('recursive_extrema_retry', test_recursive_extrema_retry_exe,
      suite: 'semantics')
 
+test('recursive_extrema_memory_retry', test_recursive_extrema_retry_exe,
+     args: ['memory', 'deny'], suite: 'semantics')
+
+foreach phase : ['group', 'retire']
+  foreach stop : ['cancel', 'work']
+    test('recursive_extrema_' + phase + '_' + stop, test_recursive_extrema_retry_exe,
+         args: [phase, stop], suite: 'semantics', timeout: 120)
+  endforeach
+endforeach
+
+test_recursive_extrema_types_exe = executable(
+  'test_recursive_extrema_types',
+  files('test_recursive_extrema_types.c'),
+  include_directories: [wirelog_inc, wirelog_src_inc],
+  dependencies: [nanoarrow_dep, threads_dep, xxhash_dep, mbedtls_dep, math_dep],
+  link_with: [testlib_prod],
+)
+
+test('recursive_extrema_types', test_recursive_extrema_types_exe,
+     suite: 'semantics')
+
+test('recursive_extrema_undeclared_empty', test_recursive_extrema_types_exe,
+     args: ['empty'], suite: 'semantics')
+
+test('recursive_extrema_signed_retry', test_recursive_extrema_types_exe,
+     args: ['history'], suite: 'semantics')
+
+test('recursive_extrema_created_owner', test_recursive_extrema_types_exe,
+     args: ['owner'], suite: 'semantics')
+
+test('recursive_extrema_batch', test_recursive_extrema_types_exe,
+     args: ['batch'], env: ['WIRELOG_JOIN_BATCH_BYTES=8192'], suite: 'semantics')
+
 # ============================================================================
 # Plan Exchange Insertion Tests (Issue #319)
 # ============================================================================

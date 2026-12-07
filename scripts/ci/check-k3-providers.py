@@ -36,6 +36,9 @@ SELECTORS = [
     for action in ("advance", "status", "ack")
 ]
 TESTS = [f"evaluation_materialized_selectors_{mode}" for mode in SELECTORS] + [
+    "recursive_extrema_types", "recursive_extrema_retry", "recursive_extrema_batch",
+    "recursive_extrema_created_owner", "recursive_extrema_signed_retry",
+    "recursive_extrema_memory_retry", "recursive_extrema_retire_work",
     "evaluation_join_inline_streamed_observed_kind2_strict0",
     "evaluation_join_inline_streamed_snapshot_kind2_strict1",
     "session_frontier_parent_plain", "session_frontier_parent_join_finance",

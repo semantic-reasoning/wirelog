@@ -592,6 +592,8 @@ typedef struct {
      * above.  Zeroed (has_spec == false) on every relation that is not a
      * recursive ordering aggregate. */
     wl_plan_agg_spec_t recursive_agg;
+    /* Only the audited private session copy requests typed capture. */
+    bool capture_declared_reduce_types;
 } wl_plan_relation_t;
 
 /* ======================================================================== */
@@ -638,6 +640,9 @@ typedef struct {
      * hand-built bodies leave declared_int64 false. No allocation ownership. */
     uint32_t declared_width;
     bool declared_int64;
+    /* Borrowed canonical IDB lane types for recursive aggregate heads. */
+    const wirelog_column_type_t *extrema_column_types;
+    uint32_t recursive_reduce_width;
     /* Compiler provenance within the existing immutable-plan contract. The
      * exact generated K-fusion object is borrowed, never freed by this body.
      * Zero/hand-built bodies claim no rewritten-body equivalence. */
