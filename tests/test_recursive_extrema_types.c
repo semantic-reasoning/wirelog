@@ -439,9 +439,79 @@ check_undeclared_empty(bool floating)
     wirelog_program_free(program);
 }
 
+static void
+policy_delta(const char *name, const int64_t *row, uint32_t width,
+    int32_t diff, void *data)
+{
+    if (strcmp(name, "out")) return;
+    CHECK(diff == 1);
+    check_row(name, row, width, data);
+}
+
+static void
+check_join_policy(bool strict)
+{
+    const char *source =
+        ".decl edge(x:int64,y:int64)\n.decl seed(x:int64,k:int64,v:int64)\n"
+        ".decl r(x:int64,v:int64,k:int64)\n.decl out(x:int64,v:int64,k:int64)\n"
+        "edge(1,2). edge(2,3). edge(4,3). seed(1,11,-7). seed(4,11,-2).\n"
+        "r(x,min(v),k) :- seed(x,k,v).\nr(y,min(v),k) :- r(x,v,k),edge(x,y).\n"
+        "out(x,v,k) :- r(x,v,k).\n";
+    wirelog_error_t error;
+    wirelog_program_t *program = wirelog_parse_string(source, &error);
+    wl_plan_t *plan = NULL;
+    CHECK(program && !wl_plan_from_program(program, &plan));
+    for (unsigned controlled = 0; controlled < 2; ++controlled)
+        for (unsigned snapshot = 0; snapshot < 2; ++snapshot) {
+            wl_session_options_t opts;
+            wl_session_options_init(&opts);
+            wl_evaluation_control_t *control = NULL;
+            if (controlled) CHECK(!wl_evaluation_control_create(0, &control));
+            opts.evaluation_control = control;
+            wl_session_t *session = NULL;
+            CHECK(!wl_session_create_with_options(wl_backend_columnar(), plan,
+                1, &opts, &session) && !wl_session_load_facts(session,
+                program));
+            wl_col_session_t *backend = COL_SESSION(session);
+            CHECK(strict ? backend->join_batch_bytes == 8192 &&
+                backend->join_batch_strict
+                : backend->join_output_limit == 1);
+            results_t rows = {1, 0, WIRELOG_TYPE_INT64, false, plan->intern};
+            results_t events = rows;
+            wl_session_set_delta_cb(session, policy_delta, &events);
+            int rc = snapshot ? wl_session_snapshot(session, check_row, &rows)
+                : step_generation(session);
+            CHECK(rc == (strict ? ENOTSUP : EOVERFLOW) && !rows.seen);
+            if (controlled) {
+                CHECK(!events.seen);
+                wl_evaluation_control_report_t report;
+                CHECK(!wl_evaluation_control_report(control, &report) &&
+                    report.result == rc && !report.stop_reason);
+                CHECK(!wl_evaluation_control_reset(control));
+                backend->join_batch_strict = false;
+                backend->join_output_limit = 64;
+                if (snapshot) CHECK(wl_session_step(session) == EBUSY);
+                else CHECK(!step_generation(session));
+                CHECK(!wl_session_snapshot(session, check_row,
+                    &rows) && rows.seen == 15 &&
+                    events.seen == 15);
+                events.seen = 0;
+                CHECK(!step_generation(session) && !events.seen);
+            }
+            CHECK(!wl_session_try_destroy(&session));
+            wl_evaluation_control_release(control);
+        }
+    wl_plan_free(plan);
+    wirelog_program_free(program);
+}
+
 int
 main(int argc, char **argv)
 {
+    if (argc == 2 && (!strcmp(argv[1], "cap") || !strcmp(argv[1], "strict"))) {
+        check_join_policy(!strcmp(argv[1], "strict"));
+        return 0;
+    }
     if (argc == 2 && !strcmp(argv[1], "empty")) {
         check_undeclared_empty(false);
         check_undeclared_empty(true);

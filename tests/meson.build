@@ -2447,6 +2447,13 @@ test('recursive_extrema_signed_retry', test_recursive_extrema_types_exe,
 test('recursive_extrema_created_owner', test_recursive_extrema_types_exe,
      args: ['owner'], suite: 'semantics')
 
+test('recursive_extrema_cap_retry', test_recursive_extrema_types_exe,
+     args: ['cap'], env: ['WIRELOG_JOIN_OUTPUT_LIMIT=1'], suite: 'semantics')
+
+test('recursive_extrema_strict_retry', test_recursive_extrema_types_exe,
+     args: ['strict'], env: ['WIRELOG_JOIN_BATCH_BYTES=8192', 'WIRELOG_JOIN_BATCH_STRICT=1'],
+     suite: 'semantics')
+
 test('recursive_extrema_batch', test_recursive_extrema_types_exe,
      args: ['batch'], env: ['WIRELOG_JOIN_BATCH_BYTES=8192'], suite: 'semantics')
 
