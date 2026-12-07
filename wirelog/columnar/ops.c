@@ -3201,14 +3201,15 @@ static int
 wl_columnar_ops_reduce_attempt_charge(wl_evaluation_control_t *control,
     uint64_t id, uint64_t work)
 {
-    int rc = wl_columnar_ops_reduce_attempt_guard(control, id);
-    return rc ? rc : wl_evaluation_control_charge(control, work);
+    return wl_evaluation_control_extrema_charge(control, id, work);
 }
 
 static int
 wl_columnar_ops_reduce_attempt_tail(wl_evaluation_control_t *control,
     uint64_t id, unsigned phase, uint64_t progress)
 {
+    /* Keep the saved-generation guard on its own side of the body cut. */
+    wl_evaluation_control_extrema_inspect_progress(control, id, true);
     int rc = wl_columnar_ops_reduce_attempt_guard(control, id);
     if (rc) return rc;
 #ifdef WL_SESSION_TEST_HOOKS
@@ -3249,7 +3250,9 @@ wl_columnar_ops_reduce_attempt_scratch(wl_columnar_join_scratch_t *scratch,
     int rc = wl_columnar_ops_reduce_attempt_charge(control, id,
             WL_COLUMNAR_OPS_REDUCE_ATTEMPT_WORK);
     if (rc) return rc;
+    (void)wl_evaluation_control_extrema_recursive_progress(control, id);
     wl_columnar_memory_reservation_init(&scratch->credit);
+    (void)wl_evaluation_control_extrema_recursive_progress(control, id);
     scratch->physical = NULL; scratch->governor = NULL;
     scratch->allocated = false; scratch->admitted = false;
     scratch->committed = false; scratch->ref_held = false;
@@ -3392,9 +3395,14 @@ wl_columnar_ops_reduce_attempt_start_owned(const wl_plan_op_t *op,
     if (!op || !status) return EINVAL;
     if (owner && !control) return EINVAL;
     eval_stack_t *stack = NULL;
-    int rc = wl_columnar_eval_stack_operator_stack_owned(frame, session, &stack,
+    int rc = control && (owner ||
+        (session && session->base.evaluation_control == control))
+        ? wl_columnar_eval_stack_reduce_stack_owned(frame, session, &stack,
+            owner, control, id)
+        : wl_columnar_eval_stack_operator_stack_owned(frame, session, &stack,
             owner);
     if (rc) return rc;
+    if (!session) return EINVAL;
     if (owner) {
         const wl_columnar_eval_plan_numeric_attempt_t *record = owner;
         if (record->control != control || record->attempt_id != id)
@@ -3415,31 +3423,25 @@ wl_columnar_ops_reduce_attempt_start_owned(const wl_plan_op_t *op,
     if (rc) return rc;
     /* Split the complete stack/owner prefix from repeated context proof.
      * A valid stopped attempt keeps the old first-admission DONE semantics. */
-    rc = wl_evaluation_control_charge_attempt(control, id, 0);
+    rc = wl_evaluation_control_extrema_charge(control, id, 0);
     if (rc == EINVAL) return rc;
-    if (rc) {
-        status->progress = WL_COLUMNAR_FILTER_PROGRESS_DONE;
-        status->execution_result = rc; status->semantic_result = rc;
-        status->cleanup_result = 0; status->committed = false;
-        return 0;
-    }
+    if (rc) goto unpinned;
     wl_columnar_filter_context_t *ctx = NULL;
-    rc = wl_columnar_eval_stack_filter_context_owned(frame, &ctx, owner);
+    rc = owner
+        ? wl_columnar_eval_stack_reduce_filter_context_owned(frame, &ctx, owner,
+            control, id)
+        : wl_columnar_eval_stack_filter_context_owned(frame, &ctx, owner);
     if (rc) return rc;
     /* Refused first admission has no live context or resource ownership. */
     rc = wl_columnar_ops_reduce_attempt_charge(control, id,
             WL_COLUMNAR_OPS_REDUCE_ATTEMPT_WORK);
-    if (rc) {
-        status->progress = WL_COLUMNAR_FILTER_PROGRESS_DONE;
-        status->execution_result = rc; status->semantic_result = rc;
-        status->cleanup_result = 0; status->committed = false;
-        return 0;
-    }
+    if (rc) goto unpinned;
     ctx->program = NULL; ctx->scalar_program = NULL; ctx->output = NULL;
     ctx->private_output = NULL;
     ctx->governor = NULL; ctx->values = ctx->inline_values;
     ctx->source_initialized = false; ctx->batch_initialized = false;
     ctx->source_bare = false; ctx->join_right_bare = false;
+    wl_evaluation_control_extrema_install_progress(control, id);
     ctx->join_metadata_busy = false;
     ctx->join_disposition = WL_COLUMNAR_JOIN_DISPOSITION_REPLACE;
     ctx->join_operation = NULL;
@@ -3447,6 +3449,7 @@ wl_columnar_ops_reduce_attempt_start_owned(const wl_plan_op_t *op,
     ctx->drain_initialized = false; ctx->heap = false; ctx->admitted = false;
     ctx->credit_committed = false; ctx->ref_held = false;
     ctx->unary_started = false; ctx->committed = false;
+    wl_evaluation_control_extrema_install_progress(control, id);
     ctx->row = 0; ctx->width = 0; ctx->nrows = 0;
     ctx->execution_result = 0; ctx->cleanup_result = 0;
     ctx->semantic_result = 0;
@@ -3456,14 +3459,30 @@ wl_columnar_ops_reduce_attempt_start_owned(const wl_plan_op_t *op,
     ctx->join_retirement_cursor = 0; ctx->join_result_is_delta = false;
     ctx->join_decision_pending = false;
     for (unsigned i = 0; i < WL_COLUMNAR_JOIN_SCRATCH_COUNT; ++i) {
+        wl_evaluation_control_extrema_install_progress(control, id);
         wl_columnar_join_scratch_t *scratch = &ctx->join_scratch[i];
         scratch->initialized = false; scratch->allocated = false;
         scratch->admitted = false; scratch->committed = false;
         scratch->ref_held = false; scratch->physical = NULL;
         scratch->governor = NULL;
     }
-    rc = wl_evaluation_control_retain(control);
+    /* No public owner exists until the real pin succeeds. Peer reference
+     * changes retry one strong claim under the same saved generation. */
+    rc = wl_evaluation_control_extrema_charge(control, id, 0);
+    if (rc == EINVAL) return rc;
+    if (rc) goto unpinned;
+    while ((rc = wl_evaluation_control_retain_try(control)) == EAGAIN) {
+        rc = wl_evaluation_control_extrema_charge(control, id, 1);
+        if (rc == EINVAL) return rc;
+        if (rc) goto unpinned;
+    }
     if (rc) return rc;
+    rc = wl_evaluation_control_extrema_charge(control, id, 0);
+    if (rc) {
+        wl_evaluation_control_release_nonfinal(control);
+        if (rc == EINVAL) return rc;
+        goto unpinned;
+    }
     ctx->control = control; ctx->pin_owned = true; ctx->identity = ctx;
 #if defined(WL_HAVE_C11_THREADS)
     ctx->owner_thread = thrd_current();
@@ -3476,6 +3495,7 @@ wl_columnar_ops_reduce_attempt_start_owned(const wl_plan_op_t *op,
     ctx->join_initialized = true; ctx->join_decision_pending = true;
     ctx->join_operation = op;
     ctx->stage = WL_COLUMNAR_FILTER_STAGE_RUNNING;
+    wl_evaluation_control_extrema_install_progress(control, id);
     bool count = op->agg_fn == WIRELOG_AGG_COUNT;
     bool floating = !count && op->agg_operand_type == WL_PLAN_AGG_OPERAND_FLOAT;
     bool domain = op->agg_operand_type >= WL_PLAN_AGG_OPERAND_UNKNOWN
@@ -3483,8 +3503,10 @@ wl_columnar_ops_reduce_attempt_start_owned(const wl_plan_op_t *op,
     bool supported = op->op == WL_PLAN_OP_REDUCE && !op->materialized
         && domain && (count || op->agg_fn == WIRELOG_AGG_SUM
         || op->agg_fn == WIRELOG_AGG_MIN || op->agg_fn == WIRELOG_AGG_MAX
-        || (op->agg_fn == WIRELOG_AGG_AVG && floating))
-        && !session->current_iteration && !session->diff_operators_active
+        || (op->agg_fn == WIRELOG_AGG_AVG && floating));
+    wl_evaluation_control_extrema_install_progress(control, id);
+    supported = supported && !session->current_iteration
+        && !session->diff_operators_active
         && !session->retraction_seeded && !session->retraction_right_pass
         && !session->tdd_input_run && !session->tdd_subpass_active
         && !session->tdd_outbound_only_active
@@ -3519,7 +3541,7 @@ wl_columnar_ops_reduce_attempt_start_owned(const wl_plan_op_t *op,
     if (rc) goto done;
     rc = wl_columnar_ops_reduce_attempt_tail(control, id, 3, 0);
     if (rc) goto done;
-    rc = wl_columnar_eval_stack_unary_begin_attempt_context_owned(frame, ctx,
+    rc = wl_columnar_eval_stack_reduce_unary_begin(frame, ctx,
             control, id, owner);
     if (rc) goto done;
     ctx->unary_started = true;
@@ -3530,13 +3552,15 @@ wl_columnar_ops_reduce_attempt_start_owned(const wl_plan_op_t *op,
     rc = wl_columnar_ops_reduce_attempt_charge(control, id,
             WL_COLUMNAR_OPS_REDUCE_ATTEMPT_WORK);
     if (rc) goto done;
-    rc = wl_columnar_eval_stack_unary_input_owned(frame, &left, owner);
+    rc = wl_columnar_eval_stack_reduce_unary_io(frame, owner, control, id,
+            &left, NULL);
     rc = wl_columnar_ops_reduce_attempt_return(control, id, rc);
     if (rc) goto done;
     rc = wl_columnar_ops_reduce_attempt_charge(control, id,
             WL_COLUMNAR_OPS_REDUCE_ATTEMPT_WORK);
     if (rc) goto done;
-    rc = wl_columnar_eval_stack_unary_output_owned(frame, &out_slot, owner);
+    rc = wl_columnar_eval_stack_reduce_unary_io(frame, owner, control, id,
+            NULL, &out_slot);
     rc = wl_columnar_ops_reduce_attempt_return(control, id, rc);
     if (rc) goto done;
     rc = wl_columnar_ops_reduce_attempt_charge(control, id,
@@ -3614,11 +3638,14 @@ wl_columnar_ops_reduce_attempt_start_owned(const wl_plan_op_t *op,
     bool sized = wl_columnar_memory_size_mul(capacity,
             sizeof(reduce_group_slot_t), &slot_bytes)
         && wl_columnar_memory_size_mul(source_rows,
-            sizeof(wl_columnar_ops_reduce_group_t), &group_bytes)
-        && wl_columnar_memory_size_mul(width, 2u, &lanes)
+            sizeof(wl_columnar_ops_reduce_group_t), &group_bytes);
+    wl_evaluation_control_extrema_install_progress(control, id);
+    sized = sized && wl_columnar_memory_size_mul(width, 2u, &lanes)
         && wl_columnar_memory_size_add(lanes,
-            expression ? source_width : 0u, &lanes)
-        && wl_columnar_memory_size_mul(lanes, sizeof(int64_t), &workspace)
+            expression ? source_width : 0u, &lanes);
+    wl_evaluation_control_extrema_install_progress(control, id);
+    sized = sized && wl_columnar_memory_size_mul(lanes, sizeof(int64_t),
+            &workspace)
         && slot_bytes <= SIZE_MAX && group_bytes <= SIZE_MAX
         && workspace <= SIZE_MAX;
     rc = wl_columnar_ops_reduce_attempt_tail(control, id, 32, workspace);
@@ -3664,9 +3691,13 @@ wl_columnar_ops_reduce_attempt_start_owned(const wl_plan_op_t *op,
     uint32_t initial = governor && source_rows < COL_REL_INIT_CAP
         ? source_rows : COL_REL_INIT_CAP;
     ctx->width = width; ctx->nrows = source_rows;
-    rc = wl_columnar_relation_new_typed_codes_operator_attempt_controlled(
+    rc = wl_columnar_relation_new_typed_codes_owned_attempt(
+        owner &&
+        session->base.source_reduce_candidate ? &ctx->reduce_builder : NULL,
         "$reduce", width, initial, types, governor, out_slot, control, id);
     ctx->output = *out_slot; ctx->private_output = *out_slot;
+    if (*out_slot && owner && session->base.source_reduce_candidate)
+        (*out_slot)->aggregate_scalar_retirement = true;
     rc = wl_columnar_ops_reduce_attempt_return(control, id, rc);
     if (rc) goto done;
     if (expression) {
@@ -3792,6 +3823,7 @@ wl_columnar_ops_reduce_attempt_start_owned(const wl_plan_op_t *op,
             uint32_t c = op->group_by_indices ? op->group_by_indices[k] : k;
             int64_t value = ctx->source.columns[c <
                     ctx->source.width ? c : 0][r];
+            wl_evaluation_control_extrema_install_progress(control, id);
             if (ctx->source.types && c < ctx->source.width
                 && ctx->source.types[c] == WIRELOG_TYPE_FLOAT)
                 value = (int64_t)wl_columnar_float_canonical_bits(value);
@@ -3825,6 +3857,7 @@ wl_columnar_ops_reduce_attempt_start_owned(const wl_plan_op_t *op,
                 uint32_t src = c < ctx->source.width ? c : 0;
                 int64_t a = ctx->source.columns[src][r];
                 int64_t b = ctx->source.columns[src][groups[gr].representative];
+                wl_evaluation_control_extrema_install_progress(control, id);
                 if (ctx->source.types && c < ctx->source.width
                     && ctx->source.types[c] == WIRELOG_TYPE_FLOAT) {
                     a = (int64_t)wl_columnar_float_canonical_bits(a);
@@ -3855,6 +3888,7 @@ wl_columnar_ops_reduce_attempt_start_owned(const wl_plan_op_t *op,
                     ? op->group_by_indices[k] : k;
                 int64_t value = c == ai ? operand
                     : ctx->source.columns[src < ctx->source.width ? src : 0][r];
+                wl_evaluation_control_extrema_install_progress(control, id);
                 valid = types[c] != WIRELOG_TYPE_FLOAT
                     || wl_columnar_float_bits_valid(value);
                 if (valid && types[c] == WIRELOG_TYPE_FLOAT)
@@ -3893,6 +3927,7 @@ wl_columnar_ops_reduce_attempt_start_owned(const wl_plan_op_t *op,
                 group->sum += wl_columnar_float_from_bits(operand);
                 ++group->count;
                 overflow = !isfinite(group->sum);
+                wl_evaluation_control_extrema_install_progress(control, id);
                 next = (int64_t)wl_columnar_float_canonical_bits(
                     wl_columnar_float_to_bits(op->agg_fn == WIRELOG_AGG_AVG
                     ? group->sum / (double)group->count : group->sum));
@@ -3912,9 +3947,13 @@ wl_columnar_ops_reduce_attempt_start_owned(const wl_plan_op_t *op,
                 if (rc) goto done;
                 if (better) next = operand;
             } else {
+                wl_evaluation_control_extrema_install_progress(control, id);
+                /* Phase 39 proved the operand finite. Phase 45 proved the
+                 * stored extremum finite before publishing this group. */
                 int comparison = floating
-                    ? wl_columnar_float_compare_bits(operand, next)
+                    ? wl_columnar_float_compare_finite_bits(operand, next)
                     : operand < next ? -1 : operand > next ? 1 : 0;
+                wl_evaluation_control_extrema_install_progress(control, id);
                 if ((op->agg_fn == WIRELOG_AGG_MIN && comparison < 0)
                     || (op->agg_fn == WIRELOG_AGG_MAX && comparison > 0))
                     next = floating ? (int64_t)
@@ -3933,8 +3972,21 @@ wl_columnar_ops_reduce_attempt_start_owned(const wl_plan_op_t *op,
     rc = wl_columnar_ops_reduce_attempt_charge(control, id,
             WL_COLUMNAR_OPS_REDUCE_ATTEMPT_WORK);
     if (rc) goto done;
-    wl_columnar_filter_attempt_batch_init(&ctx->batch);
+    /* This template has no live gate, receipt or thread-bound token. Publish
+    * batch_initialized only after the private destination is fully inert. */
+    static const wl_columnar_relation_append_batch_t empty_batch = {
+        .phase = WL_COLUMNAR_RELATION_BATCH_EMPTY
+    };
+    unsigned char *batch_bytes = (unsigned char *)&ctx->batch;
+    const unsigned char *empty_bytes = (const unsigned char *)&empty_batch;
+    for (size_t offset = 0; offset < sizeof(empty_batch); offset += 16) {
+        wl_evaluation_control_extrema_install_progress(control, id);
+        size_t length = sizeof(empty_batch) - offset;
+        if (length > 16) length = 16;
+        memcpy(batch_bytes + offset, empty_bytes + offset, length);
+    }
     ctx->batch_initialized = true;
+    wl_evaluation_control_extrema_install_progress(control, id);
     wl_columnar_relation_private_batch_drain_init(&ctx->batch_drain);
     ctx->drain_initialized = true;
     rc = wl_columnar_ops_reduce_attempt_tail(control, id, 15, 0);
@@ -3957,6 +4009,7 @@ wl_columnar_ops_reduce_attempt_start_owned(const wl_plan_op_t *op,
             int64_t value = c == ai ? groups[gr].value
                 : ctx->source.columns[src < ctx->source.width ? src : 0]
                 [groups[gr].representative];
+            wl_evaluation_control_extrema_install_progress(control, id);
             values[c] = types[c] == WIRELOG_TYPE_FLOAT
                 ? (int64_t)wl_columnar_float_canonical_bits(value) : value;
             rc = wl_columnar_ops_reduce_attempt_tail(control, id, 48, c);
@@ -3979,5 +4032,10 @@ done:
     ctx->stage = WL_COLUMNAR_FILTER_STAGE_JOIN_BATCH;
     ctx->busy = false;
     wl_columnar_ops_reduce_attempt_status(ctx, status);
+    return 0;
+unpinned:
+    status->progress = WL_COLUMNAR_FILTER_PROGRESS_DONE;
+    status->execution_result = rc; status->semantic_result = rc;
+    status->cleanup_result = 0; status->committed = false;
     return 0;
 }

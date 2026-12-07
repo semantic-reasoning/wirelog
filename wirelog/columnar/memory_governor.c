@@ -336,15 +336,25 @@ wl_columnar_memory_probe_windows_job(void *job_handle,
 }
 
 void
-wl_columnar_memory_reservation_init(
-    wl_columnar_memory_reservation_t *reservation)
+wl_columnar_memory_reservation_init_funded(
+    wl_columnar_memory_reservation_t *reservation,
+    wl_evaluation_control_t *control, uint64_t id)
 {
     if (!reservation)
         return;
-    memset(reservation, 0, sizeof(*reservation));
+    if (control) wl_columnar_memory_clear_funded_bytes(reservation,
+            sizeof(*reservation), control, id);
+    else memset(reservation, 0, sizeof(*reservation));
     reservation->identity = reservation;
     atomic_store_explicit(&reservation->state,
         WL_COLUMNAR_MEMORY_RESERVATION_EMPTY, memory_order_relaxed);
+}
+
+void
+wl_columnar_memory_reservation_init(
+    wl_columnar_memory_reservation_t *reservation)
+{
+    wl_columnar_memory_reservation_init_funded(reservation, NULL, 0);
 }
 
 wl_columnar_memory_status_t
@@ -521,10 +531,11 @@ reservation_identity_valid(const wl_columnar_memory_reservation_t *reservation)
     return reservation && reservation->identity == reservation;
 }
 
-bool
-wl_columnar_memory_reservation_move(
+static bool
+wl_columnar_memory_reservation_move_mode(
     wl_columnar_memory_reservation_t *destination,
-    wl_columnar_memory_reservation_t *source)
+    wl_columnar_memory_reservation_t *source,
+    wl_evaluation_control_t *control, uint64_t id, bool retirement)
 {
     uint64_t destination_state;
     uint64_t state;
@@ -533,6 +544,12 @@ wl_columnar_memory_reservation_move(
         || !reservation_identity_valid(destination)
         || !reservation_identity_valid(source))
         return false;
+    if (retirement) {
+        if (!wl_evaluation_control_extrema_grant_cut(control, id))
+            wl_evaluation_control_extrema_retirement_native_cut(control, id);
+    }
+    bool recursive = !retirement && control &&
+        wl_evaluation_control_extrema_recursive_progress(control, id);
     destination_state = atomic_load_explicit(&destination->state,
             memory_order_acquire);
     if (destination_state != WL_COLUMNAR_MEMORY_RESERVATION_EMPTY
@@ -542,6 +559,15 @@ wl_columnar_memory_reservation_move(
     if (state != WL_COLUMNAR_MEMORY_RESERVATION_RESERVED
         && state != WL_COLUMNAR_MEMORY_RESERVATION_COMMITTED)
         return false;
+    /* Both tokens remain exclusively owned. This neutral sample cannot
+     * invoke the financial replacement driver inside the transfer. */
+    if (retirement) {
+        if (!wl_evaluation_control_extrema_grant_cut(control, id))
+            wl_evaluation_control_extrema_retirement_native_cut(control, id);
+    }else if (recursive)wl_evaluation_control_extrema_recursive_progress(
+            control, id);
+    else if (control) wl_evaluation_control_extrema_install_progress(control,
+            id);
     destination->governor = source->governor;
     destination->bytes = source->bytes;
     destination->transition_kind = source->transition_kind;
@@ -550,6 +576,12 @@ wl_columnar_memory_reservation_move(
         memory_order_relaxed);
     atomic_store_explicit(&destination->state, state, memory_order_release);
     destination->identity = destination;
+    if (retirement) {
+        if (!wl_evaluation_control_extrema_grant_cut(control, id))
+            wl_evaluation_control_extrema_retirement_native_cut(control, id);
+    }
+    if (recursive) wl_evaluation_control_extrema_recursive_progress(control,
+            id);
     source->governor = NULL;
     source->bytes = 0;
     source->transition_kind = WL_COLUMNAR_MEMORY_TRANSITION_NONE;
@@ -558,6 +590,35 @@ wl_columnar_memory_reservation_move(
         WL_COLUMNAR_MEMORY_RESERVATION_EMPTY, memory_order_release);
     source->identity = source;
     return true;
+}
+
+bool
+wl_columnar_memory_reservation_move_observed(
+    wl_columnar_memory_reservation_t *destination,
+    wl_columnar_memory_reservation_t *source,
+    wl_evaluation_control_t *control, uint64_t id)
+{
+    return wl_columnar_memory_reservation_move_mode(destination, source,
+               control, id, false);
+}
+
+bool
+wl_columnar_memory_reservation_move_retirement(
+    wl_columnar_memory_reservation_t *destination,
+    wl_columnar_memory_reservation_t *source,
+    wl_evaluation_control_t *control, uint64_t id)
+{
+    return wl_columnar_memory_reservation_move_mode(destination, source,
+               control, id, true);
+}
+
+bool
+wl_columnar_memory_reservation_move(
+    wl_columnar_memory_reservation_t *destination,
+    wl_columnar_memory_reservation_t *source)
+{
+    return wl_columnar_memory_reservation_move_observed(destination, source,
+               NULL, 0);
 }
 
 bool
@@ -674,13 +735,17 @@ wl_columnar_memory_governor_growth_commit_valid(
     if (!pthread_equal(prepared->owner_thread, pthread_self()))
         return false;
 #endif
-    return prepared->token->identity == prepared->token
-           && prepared->token->governor == prepared->governor
-           && wl_columnar_memory_governor_growth_commit_read(
-        &prepared->token->owner_bits) == prepared->owner_bits
-           && wl_columnar_memory_governor_growth_commit_read(
-        &prepared->token->state) == state
-           && prepared->token->bytes == prepared->prior_bytes
+    wl_evaluation_control_extrema_recursive_progress(prepared->control,
+        prepared->active_attempt_id);
+    if (prepared->token->identity != prepared->token
+        || prepared->token->governor != prepared->governor
+        || wl_columnar_memory_governor_growth_commit_read(
+            &prepared->token->owner_bits) != prepared->owner_bits
+        || wl_columnar_memory_governor_growth_commit_read(
+            &prepared->token->state) != state) return false;
+    wl_evaluation_control_extrema_recursive_progress(prepared->control,
+        prepared->active_attempt_id);
+    return prepared->token->bytes == prepared->prior_bytes
            && prepared->token->replacement_bytes == prepared->additional_bytes
            && prepared->token->transition_kind
            == WL_COLUMNAR_MEMORY_TRANSITION_GROWTH
@@ -765,6 +830,8 @@ wl_columnar_memory_governor_growth_commit_finish(
         wl_evaluation_control_active_attempt_id(prepared->control);
     if (!active || active != prepared->active_attempt_id)
         return EINVAL;
+    wl_evaluation_control_extrema_recursive_progress(prepared->control,
+        prepared->active_attempt_id);
     prepared->token->bytes = prepared->final_bytes;
     prepared->token->replacement_bytes = 0;
     prepared->token->transition_kind = WL_COLUMNAR_MEMORY_TRANSITION_NONE;
@@ -847,6 +914,7 @@ wl_columnar_memory_governor_growth_commit_prepare_attempt_controlled(
         prepared->phase = WL_COLUMNAR_MEMORY_GOVERNOR_GROWTH_COMMIT_CONSUMED;
         return rc > 0 ? rc : 0;
     }
+    (void)wl_evaluation_control_extrema_recursive_progress(control, saved_id);
     uint64_t expected = WL_COLUMNAR_MEMORY_RESERVATION_REPLACING;
     if (!wl_columnar_memory_governor_strong(&token->state, &expected,
         WL_COLUMNAR_MEMORY_RESERVATION_COMMITTING)) {
@@ -1462,51 +1530,26 @@ wl_columnar_memory_governor_attempt_guard(wl_evaluation_control_t *control,
     return 0;
 }
 
-/* Mandatory original-only restoration; retain legacy restore unchanged.
- * Exchange supplies release publication on MSVC as well as C11. No hook,
- * positive admission or successor poll occurs in this cleanup.
- */
-/* Mandatory original credited-snapshot restoration only. All operands are
- * the existing uint64_t reserved_bytes field. Preserve the initial observation
- * and orders, specializing only the MSVC known-width CAS front. Complete FIRST
- * attempts are ordinary source; original caller eligibility remains required. */
-static bool
-wl_columnar_memory_governor_source_credit_original(
+/* The caller exclusively owns these already admitted bytes. Peers change
+ * their own reservations, so no compare-and-retry loop is necessary. */
+static void
+wl_columnar_memory_governor_return_private_bytes(
     wl_columnar_memory_governor_t *governor, uint64_t bytes)
 {
-    uint64_t old;
-    old = atomic_load_explicit(&governor->reserved_bytes, memory_order_relaxed);
-    for (;;) {
-        uint64_t next;
-        if (bytes > old)
-            return false;
-        next = old - bytes;
-#ifdef _MSC_VER
-        uint64_t seen = (uint64_t)_InterlockedCompareExchange64(
-            (volatile __int64 *)&governor->reserved_bytes,
-            (__int64)next, (__int64)old);
-        if (seen == old)
-            break;
-        old = seen;
-#else
-        if (atomic_compare_exchange_weak_explicit(
-                &governor->reserved_bytes, &old, next,
-                memory_order_release, memory_order_relaxed))
-            break;
-#endif
-    }
-    return true;
+    if (atomic_fetch_sub_explicit(&governor->reserved_bytes, bytes,
+        memory_order_release) < bytes) abort();
 }
 
+/* Restore only the original reservation and its already-applied credit. */
 static int
 wl_columnar_memory_governor_attempt_restore(
     wl_columnar_memory_reservation_t *token,
     const wl_columnar_memory_governor_snapshot_t *snapshot, uint64_t state,
     wl_columnar_memory_governor_t *credited_governor, uint64_t credited, int rc)
 {
-    if (credited && !wl_columnar_memory_governor_source_credit_original(
-            credited_governor, credited))
-        abort();
+    if (credited)
+        wl_columnar_memory_governor_return_private_bytes(credited_governor,
+            credited);
     token->governor = snapshot->governor;
     token->bytes = snapshot->bytes;
     token->replacement_bytes = snapshot->replacement_bytes;
@@ -1530,7 +1573,7 @@ wl_columnar_memory_governor_attempt_phase(wl_evaluation_control_t *control,
     uint64_t active = wl_evaluation_control_active_attempt_id(control);
     if (!active || active != attempt_id)
         return EINVAL;
-    return wl_evaluation_control_charge_attempt(control, attempt_id, 0);
+    return wl_evaluation_control_extrema_charge(control, attempt_id, 0);
 }
 
 static int
@@ -1546,7 +1589,7 @@ wl_columnar_memory_governor_attempt_tail(wl_evaluation_control_t *control,
     uint64_t active = wl_evaluation_control_active_attempt_id(control);
     if (!active || active != attempt_id)
         return EINVAL;
-    return wl_evaluation_control_charge_attempt(control, attempt_id, 0);
+    return wl_evaluation_control_extrema_charge(control, attempt_id, 0);
 }
 
 /* A completed typed refusal beats a negative stop; each individual seam
@@ -1577,14 +1620,18 @@ wl_columnar_memory_governor_attempt_admit(
     wl_evaluation_control_t *control, uint64_t attempt_id)
 {
     for (;;) {
-        int rc = wl_evaluation_control_charge_attempt(control, attempt_id,
+        int rc = wl_evaluation_control_extrema_charge(control, attempt_id,
                 WL_COLUMNAR_MEMORY_GOVERNOR_ATTEMPT_ROUND_WORK);
         if (rc)
             return rc;
+        (void)wl_evaluation_control_extrema_recursive_progress(control,
+            attempt_id);
         uint64_t old = wl_columnar_memory_governor_growth_commit_read(
             &governor->reserved_bytes);
         uint64_t limit = wl_columnar_memory_governor_growth_commit_read(
             &governor->usable_bytes);
+        (void)wl_evaluation_control_extrema_recursive_progress(control,
+            attempt_id);
         bool overflow = bytes > UINT64_MAX - old;
         if (!overflow && old + bytes > limit) {
             rc = wl_columnar_memory_governor_attempt_verdict(control,
@@ -1604,8 +1651,15 @@ wl_columnar_memory_governor_attempt_admit(
         rc = wl_columnar_memory_governor_attempt_guard(control, attempt_id);
         if (rc)
             return rc;
+        (void)wl_evaluation_control_extrema_recursive_progress(control,
+            attempt_id);
+        wl_evaluation_control_extrema_install_progress(control, attempt_id);
+        (void)wl_evaluation_control_extrema_recursive_progress(control,
+            attempt_id);
         bool admitted = wl_columnar_memory_governor_strong(
             &governor->reserved_bytes, &old, desired);
+        (void)wl_evaluation_control_extrema_recursive_progress(control,
+            attempt_id);
         if (admitted && !overflow) {
             *credited = true;
             WL_COLUMNAR_MEMORY_GOVERNOR_TEST_ADMITTED(governor, desired);
@@ -1656,7 +1710,7 @@ wl_columnar_memory_governor_reserve_checked_attempt_controlled(
     uint64_t active = wl_evaluation_control_active_attempt_id(control);
     if (!active || active != attempt_id)
         return EINVAL;
-    int rc = wl_evaluation_control_charge_attempt(control, attempt_id,
+    int rc = wl_evaluation_control_extrema_charge(control, attempt_id,
             WL_COLUMNAR_MEMORY_GOVERNOR_ATTEMPT_ENTRY_WORK);
     if (rc)
         return rc;
@@ -1678,6 +1732,7 @@ wl_columnar_memory_governor_reserve_checked_attempt_controlled(
         return rc;
     }
     wl_columnar_memory_governor_snapshot_t prior;
+    wl_evaluation_control_extrema_install_progress(control, attempt_id);
     wl_columnar_memory_governor_snapshot(token, &prior);
     rc = wl_columnar_memory_governor_attempt_phase(control, attempt_id,
             token, WL_COLUMNAR_MEMORY_GOVERNOR_SNAPSHOT);
@@ -1691,7 +1746,7 @@ wl_columnar_memory_governor_reserve_checked_attempt_controlled(
             WL_COLUMNAR_MEMORY_GOVERNOR_ATTEMPT_ENTRY_WORK);
     if (rc)
         return rc;
-    rc = wl_evaluation_control_charge_attempt(control, attempt_id,
+    rc = wl_evaluation_control_extrema_charge(control, attempt_id,
             WL_COLUMNAR_MEMORY_GOVERNOR_ATTEMPT_CLAIM_WORK);
     if (rc)
         return rc;
@@ -1744,7 +1799,7 @@ wl_columnar_memory_governor_reserve_checked_attempt_controlled(
     if (rc)
         return wl_columnar_memory_governor_attempt_restore(token, &prior, from,
                    governor, bytes, rc);
-    rc = wl_evaluation_control_charge_attempt(control, attempt_id,
+    rc = wl_evaluation_control_extrema_charge(control, attempt_id,
             WL_COLUMNAR_MEMORY_GOVERNOR_ATTEMPT_PUBLISH_WORK);
     if (rc)
         return wl_columnar_memory_governor_attempt_restore(token, &prior, from,
@@ -1787,6 +1842,7 @@ wl_columnar_memory_governor_begin_growth_attempt_controlled(
             *out = WL_COLUMNAR_MEMORY_ADMISSION_INVALID;
         return rc;
     }
+    (void)wl_evaluation_control_extrema_recursive_progress(control, attempt_id);
     uint64_t from =
         wl_columnar_memory_governor_growth_commit_read(&token->state);
     wl_columnar_memory_admission_status_t invalid =
@@ -1803,6 +1859,7 @@ wl_columnar_memory_governor_begin_growth_attempt_controlled(
             *out = invalid;
         return rc;
     }
+    (void)wl_evaluation_control_extrema_recursive_progress(control, attempt_id);
     wl_columnar_memory_governor_snapshot_t prior;
     wl_columnar_memory_governor_snapshot(token, &prior);
     rc = wl_columnar_memory_governor_attempt_phase(control, attempt_id,
@@ -1892,7 +1949,7 @@ wl_columnar_memory_governor_commit_attempt_controlled(
     uint64_t active = wl_evaluation_control_active_attempt_id(control);
     if (!active || active != attempt_id)
         return EINVAL;
-    int rc = wl_evaluation_control_charge_attempt(control, attempt_id,
+    int rc = wl_evaluation_control_extrema_charge(control, attempt_id,
             WL_COLUMNAR_MEMORY_GOVERNOR_ATTEMPT_ENTRY_WORK);
     if (rc)
         return rc;
@@ -1913,6 +1970,7 @@ wl_columnar_memory_governor_commit_attempt_controlled(
         return rc;
     }
     wl_columnar_memory_governor_snapshot_t prior;
+    wl_evaluation_control_extrema_install_progress(control, attempt_id);
     wl_columnar_memory_governor_snapshot(token, &prior);
     rc = wl_columnar_memory_governor_attempt_phase(control, attempt_id,
             token, WL_COLUMNAR_MEMORY_GOVERNOR_SNAPSHOT);
@@ -1926,7 +1984,7 @@ wl_columnar_memory_governor_commit_attempt_controlled(
             WL_COLUMNAR_MEMORY_GOVERNOR_ATTEMPT_ENTRY_WORK);
     if (rc)
         return rc;
-    rc = wl_evaluation_control_charge_attempt(control, attempt_id,
+    rc = wl_evaluation_control_extrema_charge(control, attempt_id,
             WL_COLUMNAR_MEMORY_GOVERNOR_ATTEMPT_CLAIM_WORK);
     if (rc)
         return rc;
@@ -1950,7 +2008,7 @@ wl_columnar_memory_governor_commit_attempt_controlled(
     if (rc)
         return wl_columnar_memory_governor_attempt_restore(token, &prior, from,
                    NULL, 0, rc);
-    rc = wl_evaluation_control_charge_attempt(control, attempt_id,
+    rc = wl_evaluation_control_extrema_charge(control, attempt_id,
             WL_COLUMNAR_MEMORY_GOVERNOR_ATTEMPT_PUBLISH_WORK);
     if (rc)
         return wl_columnar_memory_governor_attempt_restore(token, &prior, from,
@@ -1971,6 +2029,7 @@ wl_columnar_memory_governor_commit_attempt_controlled(
     (void)atomic_exchange_explicit(&token->state,
         WL_COLUMNAR_MEMORY_RESERVATION_COMMITTED, memory_order_release);
     *out = true;
+    (void)wl_evaluation_control_extrema_recursive_progress(control, attempt_id);
     return 0;
 }
 
@@ -2591,9 +2650,9 @@ void (*wl_columnar_memory_governor_test_before_finish_credit_cas)(
 #endif
 
 int
-wl_columnar_memory_reservation_finish_step(
+wl_columnar_memory_reservation_finish_step_funded(
     wl_columnar_memory_reservation_t *reservation, bool rollback,
-    bool *done)
+    bool *done, wl_evaluation_control_t *funding, uint64_t id)
 {
     if (!done)
         return EINVAL;
@@ -2601,6 +2660,8 @@ wl_columnar_memory_reservation_finish_step(
     if (!reservation_identity_valid(reservation))
         return EINVAL;
 
+    if (funding) wl_evaluation_control_extrema_retirement_native_cut(funding,
+            id);
     uint64_t state = atomic_load_explicit(&reservation->state,
             memory_order_acquire);
     uint8_t requested_mode = rollback ? WL_MEMORY_RELEASE_MODE_ROLLBACK
@@ -2614,11 +2675,15 @@ wl_columnar_memory_reservation_finish_step(
             && state != WL_COLUMNAR_MEMORY_RESERVATION_REPLACING))
             return EINVAL;
 
+        if (funding) wl_evaluation_control_extrema_retirement_native_cut(
+                funding, id);
         uint64_t expected = state;
         if (!atomic_compare_exchange_strong_explicit(&reservation->state,
             &expected, WL_COLUMNAR_MEMORY_RESERVATION_RELEASE_PREPARING,
             memory_order_acq_rel, memory_order_acquire))
             return EAGAIN;
+        if (funding) wl_evaluation_control_extrema_retirement_native_cut(
+                funding, id);
         reservation_release_thread_capture(reservation);
         WL_MEMORY_TEST_POINT(reservation,
             WL_COLUMNAR_MEMORY_TEST_FINISH_PREPARING);
@@ -2633,12 +2698,16 @@ wl_columnar_memory_reservation_finish_step(
             }
             bytes += reservation->replacement_bytes;
         }
+        if (funding) wl_evaluation_control_extrema_retirement_native_cut(
+                funding, id);
         if (!reservation->governor || !bytes) {
             reservation->release_thread_valid = false;
             atomic_store_explicit(&reservation->state, state,
                 memory_order_release);
             return EINVAL;
         }
+        if (funding) wl_evaluation_control_extrema_retirement_native_cut(
+                funding, id);
         reservation->release_bytes = bytes;
         reservation->release_from_state = (uint8_t)state;
         reservation->release_mode = requested_mode;
@@ -2649,6 +2718,8 @@ wl_columnar_memory_reservation_finish_step(
 
     WL_MEMORY_TEST_POINT(reservation,
         WL_COLUMNAR_MEMORY_TEST_FINISH_RELEASING);
+    if (funding) wl_evaluation_control_extrema_retirement_native_cut(funding,
+            id);
     if (!reservation_release_thread_equal(reservation)
         || reservation->release_mode != requested_mode
         || !reservation->release_bytes || !reservation->governor
@@ -2659,6 +2730,8 @@ wl_columnar_memory_reservation_finish_step(
         && reservation->release_from_state
         != WL_COLUMNAR_MEMORY_RESERVATION_REPLACING))
         return EBUSY;
+    if (funding) wl_evaluation_control_extrema_retirement_native_cut(funding,
+            id);
     uint64_t old = atomic_load_explicit(
         &reservation->governor->reserved_bytes, memory_order_relaxed);
     if (reservation->release_bytes > old)
@@ -2669,10 +2742,14 @@ wl_columnar_memory_reservation_finish_step(
         wl_columnar_memory_governor_test_before_finish_credit_cas(reservation,
             old);
 #endif
+    if (funding) wl_evaluation_control_extrema_retirement_native_cut(funding,
+            id);
     if (!atomic_compare_exchange_strong_explicit(
             &reservation->governor->reserved_bytes, &old, next,
             memory_order_release, memory_order_relaxed))
         return EAGAIN;
+    if (funding) wl_evaluation_control_extrema_retirement_native_cut(funding,
+            id);
     if (reservation->release_from_state
         == WL_COLUMNAR_MEMORY_RESERVATION_REPLACING)
         reservation->replacement_bytes = 0;
@@ -2681,12 +2758,23 @@ wl_columnar_memory_reservation_finish_step(
     reservation->release_bytes = 0;
     reservation->release_from_state = 0;
     reservation->release_mode = WL_MEMORY_RELEASE_MODE_NONE;
+    if (funding) wl_evaluation_control_extrema_retirement_native_cut(funding,
+            id);
     reservation->release_thread_valid = false;
     atomic_store_explicit(&reservation->owner_bits, 0, memory_order_relaxed);
     atomic_store_explicit(&reservation->state,
         WL_COLUMNAR_MEMORY_RESERVATION_RELEASED, memory_order_release);
     *done = true;
     return 0;
+}
+
+int
+wl_columnar_memory_reservation_finish_step(
+    wl_columnar_memory_reservation_t *reservation,
+    bool rollback, bool *done)
+{
+    return wl_columnar_memory_reservation_finish_step_funded(reservation,
+               rollback, done, NULL, 0);
 }
 
 static wl_columnar_memory_admission_status_t
@@ -2919,6 +3007,66 @@ wl_columnar_memory_reservation_downsize(
     return ok;
 }
 
+/* The relation's exclusive mutation lease owns the committed reservation
+ * and the caller has already retired the displaced physical columns. Other
+ * reservations cannot spend this token's admitted bytes. */
+bool
+wl_columnar_memory_downsize_retired_payload(
+    wl_columnar_memory_reservation_t *token,
+    const void *owner, wl_columnar_memory_governor_t *governor,
+    uint64_t previous, uint64_t retained, wl_evaluation_control_t *control,
+    uint64_t id)
+{
+    if (!owner || !governor || !retained || retained >= previous ||
+        !reservation_identity_valid(token)) return false;
+    (void)wl_evaluation_control_extrema_recursive_progress(control, id);
+    uint64_t state = WL_COLUMNAR_MEMORY_RESERVATION_COMMITTED;
+    if (!wl_columnar_memory_governor_strong(&token->state, &state,
+        WL_COLUMNAR_MEMORY_RESERVATION_DOWNSIZING)) return false;
+    WL_MEMORY_TEST_POINT(token, WL_COLUMNAR_MEMORY_TEST_DOWNSIZE_CLAIMED);
+    bool valid = token->governor == governor && token->bytes == previous &&
+        !token->replacement_bytes &&
+        token->transition_kind == WL_COLUMNAR_MEMORY_TRANSITION_NONE &&
+        atomic_load_explicit(&token->owner_bits,
+            memory_order_acquire) == (uint64_t)(uintptr_t)owner;
+    (void)wl_evaluation_control_extrema_recursive_progress(control, id);
+    if (valid) {
+        WL_MEMORY_TEST_POINT(token, WL_COLUMNAR_MEMORY_TEST_ROW_PAYLOAD_REFUND);
+        wl_columnar_memory_governor_return_private_bytes(governor,
+            previous - retained);
+        token->bytes = retained;
+        WL_MEMORY_TEST_POINT(token, WL_COLUMNAR_MEMORY_TEST_DOWNSIZE_CREDITED);
+    }
+    atomic_store_explicit(&token->state,
+        WL_COLUMNAR_MEMORY_RESERVATION_COMMITTED,
+        memory_order_release);
+    (void)wl_evaluation_control_extrema_recursive_progress(control, id);
+    return valid;
+}
+
+/* A stack-local token with exclusive ownership accounts for exactly this
+ * many admitted bytes. Other tokens may change the governor concurrently. */
+void
+wl_columnar_memory_governor_refund_private(
+    wl_columnar_memory_reservation_t *token, const void *owner)
+{
+    uint64_t expected_state = owner ? WL_COLUMNAR_MEMORY_RESERVATION_COMMITTED
+                                    : WL_COLUMNAR_MEMORY_RESERVATION_RESERVED;
+    if (!reservation_identity_valid(token) || !token->governor || !token->bytes
+        || token->replacement_bytes
+        || token->transition_kind != WL_COLUMNAR_MEMORY_TRANSITION_NONE
+        || atomic_load_explicit(&token->state,
+        memory_order_relaxed) != expected_state
+        || atomic_load_explicit(&token->owner_bits, memory_order_relaxed)
+        != (uint64_t)(uintptr_t)owner)
+        abort();
+    wl_columnar_memory_governor_return_private_bytes(token->governor,
+        token->bytes);
+    atomic_store_explicit(&token->state,
+        WL_COLUMNAR_MEMORY_RESERVATION_RELEASED,
+        memory_order_release);
+}
+
 static bool
 finish_reservation(wl_columnar_memory_reservation_t *reservation,
     bool rollback)
@@ -2991,13 +3139,20 @@ credit_reservation_try(wl_columnar_memory_reservation_t *reservation,
         : WL_COLUMNAR_MEMORY_RELEASE_TRY_RETRY;
 }
 
-wl_columnar_memory_release_try_status_t
-wl_columnar_memory_release_try(wl_columnar_memory_reservation_t *reservation)
+static wl_columnar_memory_release_try_status_t
+wl_columnar_memory_release_try_mode(
+    wl_columnar_memory_reservation_t *reservation,
+    wl_evaluation_control_t *control, uint64_t id, int *stopped, bool temporary,
+    bool committed)
 {
     uint64_t state;
     uint64_t bytes;
     uint64_t credit_bytes;
 
+    if (control && (!stopped || !id))
+        return WL_COLUMNAR_MEMORY_RELEASE_TRY_INVALID;
+    if (stopped) *stopped = 0;
+    if (control) (void)wl_evaluation_control_extrema_grant_cut(control, id);
     if (!reservation_identity_valid(reservation))
         return WL_COLUMNAR_MEMORY_RELEASE_TRY_INVALID;
     state = atomic_load_explicit(&reservation->state, memory_order_acquire);
@@ -3013,12 +3168,25 @@ wl_columnar_memory_release_try(wl_columnar_memory_reservation_t *reservation)
             return WL_COLUMNAR_MEMORY_RELEASE_TRY_RETRY;
         return WL_COLUMNAR_MEMORY_RELEASE_TRY_INVALID;
     }
+    if (control) (void)wl_evaluation_control_extrema_grant_cut(control, id);
+    if (temporary) {
+        if (!committed && state != WL_COLUMNAR_MEMORY_RESERVATION_RESERVED)
+            return WL_COLUMNAR_MEMORY_RELEASE_TRY_INVALID;
+#ifdef WL_TEST_RELATION_RESIZE_HOOK
+        if (committed && wl_columnar_memory_governor_test_refuse_release) {
+            wl_columnar_memory_governor_test_refuse_release = false;
+            return WL_COLUMNAR_MEMORY_RELEASE_TRY_INVALID;
+        }
+#endif
+        wl_evaluation_control_extrema_recursive_progress(control, id);
+    }
     WL_MEMORY_TEST_POINT(reservation,
         WL_COLUMNAR_MEMORY_TEST_RELEASE_BEFORE_CLAIM);
     if (!wl_columnar_memory_governor_strong(&reservation->state, &state,
         WL_COLUMNAR_MEMORY_RESERVATION_RELEASING))
         return WL_COLUMNAR_MEMORY_RELEASE_TRY_RETRY;
     WL_MEMORY_TEST_POINT(reservation, WL_COLUMNAR_MEMORY_TEST_RELEASE_CLAIMED);
+    if (control) (void)wl_evaluation_control_extrema_grant_cut(control, id);
     bytes = reservation->bytes;
     if (state == WL_COLUMNAR_MEMORY_RESERVATION_REPLACING) {
         if (!reservation->replacement_bytes
@@ -3046,8 +3214,21 @@ wl_columnar_memory_release_try(wl_columnar_memory_reservation_t *reservation)
         }
         credit_bytes = bytes;
     }
+    /* The funded owner can stop after the private claim. No bytes have
+     * been credited yet, so restore the prior token state on refusal. */
+    if (control) {
+        *stopped = wl_evaluation_control_extrema_grant_charge(control, id, 0);
+        if (*stopped) {
+            atomic_store_explicit(&reservation->state, state,
+                memory_order_release);
+            return WL_COLUMNAR_MEMORY_RELEASE_TRY_RETRY;
+        }
+    }
+    if (temporary) wl_evaluation_control_extrema_recursive_progress(control,
+            id);
     wl_columnar_memory_release_try_status_t credit_status =
         credit_reservation_try(reservation, credit_bytes);
+    if (control) (void)wl_evaluation_control_extrema_grant_cut(control, id);
     if (credit_status != WL_COLUMNAR_MEMORY_RELEASE_TRY_OK) {
         atomic_store_explicit(&reservation->state, state,
             memory_order_release);
@@ -3061,6 +3242,39 @@ wl_columnar_memory_release_try(wl_columnar_memory_reservation_t *reservation)
     WL_MEMORY_TEST_POINT(reservation,
         WL_COLUMNAR_MEMORY_TEST_RELEASE_CREDITED);
     return WL_COLUMNAR_MEMORY_RELEASE_TRY_OK;
+}
+
+wl_columnar_memory_release_try_status_t
+wl_columnar_memory_governor_release_try_observed(
+    wl_columnar_memory_reservation_t *reservation,
+    wl_evaluation_control_t *control, uint64_t id, int *stopped)
+{
+    return wl_columnar_memory_release_try_mode(reservation, control, id,
+               stopped, false, false);
+}
+
+int
+wl_columnar_memory_governor_cleanup_credit(
+    wl_columnar_memory_reservation_t *token, bool committed,
+    wl_evaluation_control_t *funding, uint64_t id)
+{
+    if (!wl_evaluation_control_extrema_recursive_progress(funding, id))
+        return (committed ? wl_columnar_memory_release(token)
+                : wl_columnar_memory_rollback(token)) ? 0 : EINVAL;
+    int stopped = 0;
+    wl_columnar_memory_release_try_status_t result =
+        wl_columnar_memory_release_try_mode(token, funding, id, &stopped, true,
+            committed);
+    if (stopped) return stopped;
+    if (result == WL_COLUMNAR_MEMORY_RELEASE_TRY_RETRY) return EAGAIN;
+    return result == WL_COLUMNAR_MEMORY_RELEASE_TRY_OK ? 0 : EINVAL;
+}
+
+wl_columnar_memory_release_try_status_t
+wl_columnar_memory_release_try(wl_columnar_memory_reservation_t *reservation)
+{
+    return wl_columnar_memory_governor_release_try_observed(reservation,
+               NULL, 0, NULL);
 }
 
 bool
@@ -3083,6 +3297,71 @@ wl_columnar_memory_release(wl_columnar_memory_reservation_t *reservation)
 }
 
 static bool
+wl_columnar_memory_release_allocation(
+    wl_columnar_memory_reservation_t *reservation,
+    wl_columnar_memory_governor_t *governor, uintptr_t owner, size_t bytes,
+    wl_evaluation_control_t *operation, uint64_t id, bool frame)
+{
+    (void)frame;
+    /* The escrow moved into this local token before free. The constructor
+     * reserved exactly the supplied size and never resizes. No other
+     * claimant can spend these bytes while the token stays committed. */
+    if (!reservation_identity_valid(reservation) || !governor || !owner ||
+        !bytes ||
+        reservation->governor != governor || reservation->bytes != bytes ||
+        reservation->replacement_bytes ||
+        reservation->transition_kind != WL_COLUMNAR_MEMORY_TRANSITION_NONE)
+        return wl_columnar_memory_release(reservation);
+    wl_evaluation_control_extrema_recursive_progress(operation, id);
+    if (atomic_load_explicit(&reservation->owner_bits,
+        memory_order_acquire) != owner ||
+        atomic_load_explicit(&reservation->state, memory_order_acquire)
+        != WL_COLUMNAR_MEMORY_RESERVATION_COMMITTED)
+        return wl_columnar_memory_release(reservation);
+#ifdef WL_TEST_RELATION_RESIZE_HOOK
+    if (wl_columnar_memory_governor_test_refuse_release)
+        return wl_columnar_memory_release(reservation);
+#endif
+    WL_MEMORY_TEST_POINT(reservation,
+        frame ? WL_COLUMNAR_MEMORY_TEST_FRAME_REFUND :
+        WL_COLUMNAR_MEMORY_TEST_PROGRAM_REFUND);
+    WL_MEMORY_TEST_POINT(reservation,
+        WL_COLUMNAR_MEMORY_TEST_RELEASE_BEFORE_CLAIM);
+    uint64_t state = WL_COLUMNAR_MEMORY_RESERVATION_COMMITTED;
+    if (!wl_columnar_memory_governor_strong(&reservation->state, &state,
+        WL_COLUMNAR_MEMORY_RESERVATION_RELEASING)) return false;
+    WL_MEMORY_TEST_POINT(reservation, WL_COLUMNAR_MEMORY_TEST_RELEASE_CLAIMED);
+    wl_evaluation_control_extrema_recursive_progress(operation, id);
+    wl_columnar_memory_governor_return_private_bytes(governor, bytes);
+    WL_MEMORY_TEST_POINT(reservation, WL_COLUMNAR_MEMORY_TEST_RELEASE_CREDITED);
+    atomic_store_explicit(&reservation->state,
+        WL_COLUMNAR_MEMORY_RESERVATION_RELEASED,
+        memory_order_release);
+    return true;
+}
+
+bool
+wl_columnar_memory_release_frame(wl_columnar_memory_reservation_t *reservation,
+    wl_columnar_memory_governor_t *governor, uintptr_t owner, size_t bytes,
+    wl_evaluation_control_t *operation, uint64_t id)
+{
+    return wl_columnar_memory_release_allocation(reservation, governor, owner,
+               bytes,
+               operation, id, true);
+}
+
+bool
+wl_columnar_memory_release_program(
+    wl_columnar_memory_reservation_t *reservation,
+    wl_columnar_memory_governor_t *governor, uintptr_t owner, size_t bytes,
+    wl_evaluation_control_t *operation, uint64_t id)
+{
+    return wl_columnar_memory_release_allocation(reservation, governor, owner,
+               bytes,
+               operation, id, false);
+}
+
+static bool
 wl_columnar_memory_retirement_thread_valid(
     const wl_columnar_memory_retirement_receipt_t *receipt)
 {
@@ -3097,6 +3376,29 @@ wl_columnar_memory_retirement_thread_valid(
 #endif
 }
 
+void
+wl_columnar_memory_clear_funded_bytes(void *destination, size_t count,
+    wl_evaluation_control_t *control, uint64_t id)
+{
+    bool grant = control && wl_evaluation_control_extrema_grant_cut(control,
+            id);
+    if (!grant && !wl_evaluation_control_extrema_recursive_progress(control,
+        id)) {
+        memset(destination, 0, count);
+        return;
+    }
+    unsigned char *target = destination;
+    while (count) {
+        size_t part = count < 16 ? count : 16;
+        memset(target, 0, part);
+        target += part;
+        count -= part;
+        if (grant) (void)wl_evaluation_control_extrema_grant_cut(control, id);
+        else (void)wl_evaluation_control_extrema_recursive_progress(control,
+                id);
+    }
+}
+
 int
 wl_columnar_memory_retirement_begin(
     wl_columnar_memory_reservation_t *token,
@@ -3104,6 +3406,19 @@ wl_columnar_memory_retirement_begin(
     const void *expected_owner,
     wl_columnar_memory_retirement_operation_t operation,
     wl_columnar_memory_retirement_receipt_t *receipt)
+{
+    return wl_columnar_memory_retirement_begin_funded(token, expected_governor,
+               expected_owner, operation, receipt, NULL, 0);
+}
+
+int
+wl_columnar_memory_retirement_begin_funded(
+    wl_columnar_memory_reservation_t *token,
+    wl_columnar_memory_governor_t *expected_governor,
+    const void *expected_owner,
+    wl_columnar_memory_retirement_operation_t operation,
+    wl_columnar_memory_retirement_receipt_t *receipt,
+    wl_evaluation_control_t *control, uint64_t id)
 {
     uintptr_t token_address = (uintptr_t)token;
     uintptr_t receipt_address = (uintptr_t)receipt;
@@ -3122,7 +3437,8 @@ wl_columnar_memory_retirement_begin(
     original_state = operation == WL_COLUMNAR_MEMORY_RETIRE_ROLLBACK_RESERVED
         ? WL_COLUMNAR_MEMORY_RESERVATION_RESERVED
         : WL_COLUMNAR_MEMORY_RESERVATION_COMMITTED;
-    memset(receipt, 0, sizeof(*receipt));
+    wl_columnar_memory_clear_funded_bytes(receipt, sizeof(*receipt), control,
+        id);
     receipt->identity = receipt;
     receipt->token = token;
     receipt->expected_governor = expected_governor;
@@ -3154,6 +3470,7 @@ wl_columnar_memory_retirement_step(
         || !receipt->token || !receipt->expected_governor
         || !expected_attempt_id)
         return EINVAL;
+    (void)wl_evaluation_control_extrema_grant_cut(control, expected_attempt_id);
     if (receipt->phase == WL_COLUMNAR_MEMORY_RETIREMENT_DONE)
         return 0;
     if (receipt->phase == WL_COLUMNAR_MEMORY_RETIREMENT_FAILED)
@@ -3164,10 +3481,12 @@ wl_columnar_memory_retirement_step(
         return EINVAL;
 
     /* The active ID check and precharge precede all receipt/token mutation. */
-    rc = wl_evaluation_control_charge_attempt(control, expected_attempt_id,
+    rc = wl_evaluation_control_extrema_retirement_charge(control,
+            expected_attempt_id,
             WL_COLUMNAR_MEMORY_RETIREMENT_STEP_WORK);
     if (rc)
         return rc;
+    (void)wl_evaluation_control_extrema_grant_cut(control, expected_attempt_id);
     token = receipt->token;
 
     if (receipt->phase == WL_COLUMNAR_MEMORY_RETIREMENT_CLAIM) {
@@ -3218,7 +3537,8 @@ wl_columnar_memory_retirement_step(
 #endif
     /* The actual credit checkpoint may finish/reset the cleanup attempt.
      * Reject its saved generation before touching credit or the successor. */
-    rc = wl_evaluation_control_charge_attempt(control, expected_attempt_id, 0);
+    rc = wl_evaluation_control_extrema_retirement_charge(control,
+            expected_attempt_id, 0);
     if (rc) return rc;
     if (!atomic_compare_exchange_strong_explicit(
             &receipt->captured_governor->reserved_bytes, &old, desired,
@@ -3254,11 +3574,20 @@ int
 wl_columnar_memory_retirement_acknowledge(
     wl_columnar_memory_retirement_receipt_t *receipt)
 {
+    return wl_columnar_memory_retirement_acknowledge_funded(receipt, NULL, 0);
+}
+
+int
+wl_columnar_memory_retirement_acknowledge_funded(
+    wl_columnar_memory_retirement_receipt_t *receipt,
+    wl_evaluation_control_t *control, uint64_t id)
+{
     if (!wl_columnar_memory_retirement_thread_valid(receipt)
         || (receipt->phase != WL_COLUMNAR_MEMORY_RETIREMENT_DONE
         && receipt->phase != WL_COLUMNAR_MEMORY_RETIREMENT_FAILED))
         return EINVAL;
-    memset(receipt, 0, sizeof(*receipt));
+    wl_columnar_memory_clear_funded_bytes(receipt, sizeof(*receipt), control,
+        id);
     return 0;
 }
 
@@ -3304,7 +3633,7 @@ wl_columnar_memory_governor_source_attempt_phase(
     uint64_t active = wl_evaluation_control_active_attempt_id(control);
     if (!active || active != attempt_id)
         return EINVAL;
-    return wl_evaluation_control_charge_attempt(control, attempt_id, 0);
+    return wl_evaluation_control_extrema_charge(control, attempt_id, 0);
 }
 
 static int
@@ -3321,7 +3650,7 @@ wl_columnar_memory_governor_source_attempt_tail(
     uint64_t active = wl_evaluation_control_active_attempt_id(control);
     if (!active || active != attempt_id)
         return EINVAL;
-    return wl_evaluation_control_charge_attempt(control, attempt_id, 0);
+    return wl_evaluation_control_extrema_charge(control, attempt_id, 0);
 }
 
 static int
@@ -3348,14 +3677,18 @@ wl_columnar_memory_governor_attempt_admit_source(
     wl_evaluation_control_t *control, uint64_t attempt_id)
 {
     for (;;) {
-        int rc = wl_evaluation_control_charge_attempt(control, attempt_id,
+        int rc = wl_evaluation_control_extrema_charge(control, attempt_id,
                 WL_COLUMNAR_MEMORY_GOVERNOR_SOURCE_ROUND_WORK);
         if (rc)
             return rc;
+        (void)wl_evaluation_control_extrema_recursive_progress(control,
+            attempt_id);
         uint64_t old = wl_columnar_memory_governor_growth_commit_read(
             &governor->reserved_bytes);
         uint64_t limit = wl_columnar_memory_governor_growth_commit_read(
             &governor->usable_bytes);
+        (void)wl_evaluation_control_extrema_recursive_progress(control,
+            attempt_id);
         bool overflow = bytes > UINT64_MAX - old;
         if (!overflow && old + bytes > limit) {
             rc = wl_columnar_memory_governor_source_attempt_verdict(control,
@@ -3375,8 +3708,12 @@ wl_columnar_memory_governor_attempt_admit_source(
         rc = wl_columnar_memory_governor_attempt_guard(control, attempt_id);
         if (rc)
             return rc;
+        (void)wl_evaluation_control_extrema_recursive_progress(control,
+            attempt_id);
         bool admitted = wl_columnar_memory_governor_strong(
             &governor->reserved_bytes, &old, desired);
+        (void)wl_evaluation_control_extrema_recursive_progress(control,
+            attempt_id);
         if (admitted && !overflow) {
             *credited = true;
             WL_COLUMNAR_MEMORY_GOVERNOR_TEST_ADMITTED(governor, desired);
@@ -3428,7 +3765,7 @@ wl_columnar_memory_governor_reserve_source_attempt_controlled(
     uint64_t active = wl_evaluation_control_active_attempt_id(control);
     if (!active || active != attempt_id)
         return EINVAL;
-    int rc = wl_evaluation_control_charge_attempt(control, attempt_id,
+    int rc = wl_evaluation_control_extrema_charge(control, attempt_id,
             WL_COLUMNAR_MEMORY_GOVERNOR_SOURCE_ENTRY_WORK);
     if (rc)
         return rc;
@@ -3440,6 +3777,7 @@ wl_columnar_memory_governor_reserve_source_attempt_controlled(
             *out = WL_COLUMNAR_MEMORY_ADMISSION_INVALID;
         return rc;
     }
+    (void)wl_evaluation_control_extrema_recursive_progress(control, attempt_id);
     uint64_t from =
         wl_columnar_memory_governor_growth_commit_read(&token->state);
     if (from != WL_COLUMNAR_MEMORY_RESERVATION_EMPTY
@@ -3451,6 +3789,7 @@ wl_columnar_memory_governor_reserve_source_attempt_controlled(
             *out = WL_COLUMNAR_MEMORY_ADMISSION_INVALID;
         return rc;
     }
+    (void)wl_evaluation_control_extrema_recursive_progress(control, attempt_id);
     wl_columnar_memory_governor_snapshot_t prior;
     wl_columnar_memory_governor_snapshot(token, &prior);
     rc = wl_columnar_memory_governor_source_attempt_phase(control, attempt_id,
@@ -3465,7 +3804,7 @@ wl_columnar_memory_governor_reserve_source_attempt_controlled(
             WL_COLUMNAR_MEMORY_GOVERNOR_ATTEMPT_ENTRY_WORK);
     if (rc)
         return rc;
-    rc = wl_evaluation_control_charge_attempt(control, attempt_id,
+    rc = wl_evaluation_control_extrema_charge(control, attempt_id,
             WL_COLUMNAR_MEMORY_GOVERNOR_SOURCE_CLAIM_WORK);
     if (rc)
         return rc;
@@ -3524,11 +3863,11 @@ wl_columnar_memory_governor_reserve_source_attempt_controlled(
     if (!admitted_active || admitted_active != attempt_id)
         return wl_columnar_memory_governor_attempt_restore(token, &prior, from,
                    governor, bytes, EINVAL);
-    rc = wl_evaluation_control_charge_attempt(control, attempt_id, 0);
+    rc = wl_evaluation_control_extrema_charge(control, attempt_id, 0);
     if (rc)
         return wl_columnar_memory_governor_attempt_restore(token, &prior, from,
                    governor, bytes, rc);
-    rc = wl_evaluation_control_charge_attempt(control, attempt_id,
+    rc = wl_evaluation_control_extrema_charge(control, attempt_id,
             WL_COLUMNAR_MEMORY_GOVERNOR_SOURCE_PUBLISH_WORK);
     if (rc)
         return wl_columnar_memory_governor_attempt_restore(token, &prior, from,
@@ -3559,7 +3898,7 @@ wl_columnar_memory_governor_commit_source_attempt_controlled(
     uint64_t active = wl_evaluation_control_active_attempt_id(control);
     if (!active || active != attempt_id)
         return EINVAL;
-    int rc = wl_evaluation_control_charge_attempt(control, attempt_id,
+    int rc = wl_evaluation_control_extrema_charge(control, attempt_id,
             WL_COLUMNAR_MEMORY_GOVERNOR_SOURCE_COMMIT_ENTRY_WORK);
     if (rc)
         return rc;
@@ -3571,6 +3910,7 @@ wl_columnar_memory_governor_commit_source_attempt_controlled(
             *out = false;
         return rc;
     }
+    (void)wl_evaluation_control_extrema_recursive_progress(control, attempt_id);
     uint64_t from =
         wl_columnar_memory_governor_growth_commit_read(&token->state);
     if (from != WL_COLUMNAR_MEMORY_RESERVATION_RESERVED) {
@@ -3581,6 +3921,7 @@ wl_columnar_memory_governor_commit_source_attempt_controlled(
             *out = false;
         return rc;
     }
+    (void)wl_evaluation_control_extrema_recursive_progress(control, attempt_id);
     wl_columnar_memory_governor_snapshot_t prior;
     wl_columnar_memory_governor_snapshot(token, &prior);
     rc = wl_columnar_memory_governor_source_attempt_phase(control, attempt_id,
@@ -3595,7 +3936,7 @@ wl_columnar_memory_governor_commit_source_attempt_controlled(
             WL_COLUMNAR_MEMORY_GOVERNOR_ATTEMPT_ENTRY_WORK);
     if (rc)
         return rc;
-    rc = wl_evaluation_control_charge_attempt(control, attempt_id,
+    rc = wl_evaluation_control_extrema_charge(control, attempt_id,
             WL_COLUMNAR_MEMORY_GOVERNOR_SOURCE_COMMIT_CLAIM_WORK);
     if (rc)
         return rc;
@@ -3620,7 +3961,7 @@ wl_columnar_memory_governor_commit_source_attempt_controlled(
     if (rc)
         return wl_columnar_memory_governor_attempt_restore(token, &prior, from,
                    NULL, 0, rc);
-    rc = wl_evaluation_control_charge_attempt(control, attempt_id,
+    rc = wl_evaluation_control_extrema_charge(control, attempt_id,
             WL_COLUMNAR_MEMORY_GOVERNOR_SOURCE_COMMIT_PUBLISH_WORK);
     if (rc)
         return wl_columnar_memory_governor_attempt_restore(token, &prior, from,

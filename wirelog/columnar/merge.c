@@ -5067,10 +5067,11 @@ static int
 wl_columnar_merge_concat_charge(wl_evaluation_control_t *control, uint64_t id,
     uint64_t work)
 {
+    wl_evaluation_control_extrema_recursive_progress(control, id);
     if (!control || !id
         || wl_evaluation_control_active_attempt_id(control) != id)
         return EINVAL;
-    return wl_evaluation_control_charge_attempt(control, id,
+    return wl_evaluation_control_extrema_grant_charge(control, id,
                work);
 }
 
@@ -5078,6 +5079,7 @@ static int
 wl_columnar_merge_concat_tail(wl_evaluation_control_t *control, uint64_t id,
     unsigned phase, uint64_t progress)
 {
+    (void)wl_evaluation_control_extrema_recursive_progress(control, id);
     if (!control || !id
         || wl_evaluation_control_active_attempt_id(control) != id)
         return EINVAL;
@@ -5236,6 +5238,7 @@ wl_columnar_merge_concat_scratch(wl_columnar_join_scratch_t *scratch,
         rc = wl_columnar_memory_governor_commit_attempt_controlled(
             &scratch->credit, scratch->physical, &scratch->committed, control,
             id);
+        (void)wl_evaluation_control_extrema_recursive_progress(control, id);
         rc = wl_columnar_merge_concat_return(control, id, rc);
     }
     return rc;
@@ -5452,13 +5455,15 @@ wl_columnar_merge_concat_attempt_start_owned(const wl_plan_op_t *op,
         wl_columnar_relation_scalar_source_new_like_typed_operator_attempt_controlled
         (
         left, "$concat", governor, types, out_slot);
+    if (*out_slot && wl_columnar_session_recursive_intermediate(session, owner))
+        (*out_slot)->aggregate_scalar_retirement = true;
     rc = wl_columnar_merge_concat_return(control, id, rc);
     if (rc) goto done;
     ctx->private_output = *out_slot;
     rc = wl_columnar_merge_concat_charge(control, id,
             WL_COLUMNAR_MERGE_CONCAT_WORK);
     if (rc) goto done;
-    wl_columnar_filter_attempt_batch_init(&ctx->batch);
+    wl_columnar_filter_attempt_batch_init_observed(&ctx->batch, control, id);
     wl_columnar_relation_private_batch_drain_init(&ctx->drain);
     ctx->batch_initialized = true;
     rc = wl_columnar_merge_concat_tail(control, id, 24, 0);
@@ -5503,6 +5508,7 @@ done:
         || ctx->batch_initialized || ctx->scratch.initialized;
     ctx->phase = resources ? WL_COLUMNAR_MERGE_CONCAT_BATCH
         : WL_COLUMNAR_MERGE_CONCAT_BINARY;
+    wl_evaluation_control_extrema_recursive_progress(funding, funding_id);
     wl_columnar_merge_concat_status(ctx, status);
     return 0;
 inert:
@@ -5561,21 +5567,39 @@ wl_columnar_merge_concat_attempt_step_owned(
     wl_columnar_filter_status_t *status, wl_evaluation_control_t *funding,
     uint64_t funding_id, const void *owner)
 {
+    (void)wl_evaluation_control_extrema_grant_cut(funding, funding_id);
     if (!status) return EINVAL;
     wl_columnar_merge_concat_context_t *ctx = NULL;
     int rc = wl_columnar_eval_stack_concat_context_owned(frame, &ctx, owner);
     if (rc) return rc;
+    (void)wl_evaluation_control_extrema_grant_cut(funding, funding_id);
     rc = wl_columnar_merge_concat_valid(ctx, frame, owner);
     if (rc) return rc;
+    (void)wl_evaluation_control_extrema_grant_cut(funding, funding_id);
     rc = wl_columnar_merge_concat_fund(ctx->control, funding, funding_id);
     if (rc) return rc;
+    (void)wl_evaluation_control_extrema_grant_cut(funding, funding_id);
     ctx->busy = true;
     switch (ctx->phase) {
     case WL_COLUMNAR_MERGE_CONCAT_BATCH:
         if (ctx->batch_initialized) {
             bool done = false;
-            rc = wl_columnar_relation_private_batch_drain_step(&ctx->drain,
-                    &ctx->batch, ctx->execution_result, &done);
+            if (wl_evaluation_control_extrema_recursive_progress(funding,
+                funding_id)){
+                rc =
+                    wl_columnar_relation_private_batch_drain_step_funded(
+                    &ctx->drain,
+                    &ctx->batch, ctx->execution_result, &done, funding,
+                    funding_id);
+                if (rc) {
+                    ctx->busy = false;
+                    return rc;
+                }
+                rc = ctx->drain.release_error;
+            } else {
+                rc = wl_columnar_relation_private_batch_drain_step(&ctx->drain,
+                        &ctx->batch, ctx->execution_result, &done);
+            }
             if (rc) {
                 ctx->cleanup_result = rc; break;
             }
@@ -5589,11 +5613,24 @@ wl_columnar_merge_concat_attempt_step_owned(
     case WL_COLUMNAR_MERGE_CONCAT_RIGHT: {
         unsigned side = ctx->phase == WL_COLUMNAR_MERGE_CONCAT_LEFT ? 0 : 1;
         if (ctx->source_initialized[side]) {
-            (void)wl_columnar_relation_scalar_source_end(&ctx->sources[side],
-                ctx->execution_result);
-            if (ctx->sources[side].phase !=
-                WL_COLUMNAR_RELATION_SCALAR_SOURCE_DRAINED)
-                abort();
+            wl_columnar_relation_scalar_source_t *source = &ctx->sources[side];
+            if (source->phase == WL_COLUMNAR_RELATION_SCALAR_SOURCE_ENDING ||
+                wl_evaluation_control_extrema_recursive_progress(funding,
+                funding_id)){
+                bool done = false;
+                rc = wl_columnar_relation_scalar_source_end_step(source,
+                        ctx->execution_result, funding, funding_id, &done);
+                if (rc) {
+                    ctx->busy = false;
+                    return rc;
+                }
+                if (!done) break;
+            } else {
+                (void)wl_columnar_relation_scalar_source_end(source,
+                    ctx->execution_result);
+                if (source->phase !=
+                    WL_COLUMNAR_RELATION_SCALAR_SOURCE_DRAINED) abort();
+            }
             ctx->source_initialized[side] = false;
         }
         ++ctx->phase;
@@ -5609,11 +5646,16 @@ wl_columnar_merge_concat_attempt_step_owned(
         break;
     case WL_COLUMNAR_MERGE_CONCAT_CREDIT:
         if (ctx->scratch.admitted) {
-            bool released = ctx->scratch.committed
-                ? wl_columnar_memory_release(&ctx->scratch.credit)
-                : wl_columnar_memory_rollback(&ctx->scratch.credit);
-            if (!released) {
-                ctx->cleanup_result = EINVAL; break;
+            rc =
+                wl_columnar_memory_governor_cleanup_credit(&ctx->scratch.credit,
+                    ctx->scratch.committed, funding, funding_id);
+            if (rc < 0) {
+                ctx->busy = false;
+                return rc;
+            }
+            if (rc == EAGAIN) break;
+            if (rc) {
+                ctx->cleanup_result = rc; break;
             }
             ctx->scratch.admitted = false;
         }
@@ -5624,7 +5666,11 @@ wl_columnar_merge_concat_attempt_step_owned(
         if (ctx->scratch.ref_held) {
             wl_columnar_memory_governor_ref_t *governor = ctx->scratch.governor;
             ctx->scratch.governor = NULL; ctx->scratch.ref_held = false;
+            wl_evaluation_control_extrema_recursive_progress(funding,
+                funding_id);
             wl_columnar_memory_governor_ref_release(governor);
+            wl_evaluation_control_extrema_recursive_progress(funding,
+                funding_id);
         }
         ctx->phase = WL_COLUMNAR_MERGE_CONCAT_CLEAR;
         break;
@@ -5648,9 +5694,12 @@ wl_columnar_merge_concat_attempt_step_owned(
          * child or disposal occurs after its return in this dispatch. */
         wl_columnar_filter_status_t child;
         ctx->busy = false;
+        if (ctx->session->base.source_reduce_candidate)
+            wl_session_source_reduce_frame_progress(&ctx->session->base);
         rc = wl_columnar_eval_stack_binary_finish_owned(frame,
                 ctx->execution_result, &child, funding, funding_id, owner);
         if (rc) return rc;
+        (void)wl_evaluation_control_extrema_grant_cut(funding, funding_id);
         ctx->cleanup_result = child.cleanup_result;
         if (!ctx->execution_result) ctx->execution_result =
                 child.execution_result;
@@ -5659,6 +5708,8 @@ wl_columnar_merge_concat_attempt_step_owned(
         if (child.progress == WL_COLUMNAR_FILTER_PROGRESS_DONE)
             ctx->phase = WL_COLUMNAR_MERGE_CONCAT_DONE;
         *status = child;
+        if (ctx->session->base.source_reduce_candidate)
+            wl_session_source_reduce_frame_progress(&ctx->session->base);
         return 0;
     }
     case WL_COLUMNAR_MERGE_CONCAT_DONE:

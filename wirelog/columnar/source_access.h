@@ -9,6 +9,7 @@
 #define WL_COLUMNAR_SOURCE_ACCESS_H
 
 #include "columnar/mem_ledger.h"
+#include "evaluation_control.h"
 #include "wirelog/thread.h"
 
 #include <errno.h>
@@ -673,19 +674,31 @@ wl_columnar_source_access_gate_round_thread_equal(
 #endif
 }
 
+typedef void (*wl_columnar_source_access_gate_progress_fn)(void *context);
+
 static inline void
-wl_columnar_source_access_gate_round_clear(
-    wl_columnar_source_access_gate_round_t *round)
+wl_columnar_source_access_gate_round_clear_observed(
+    wl_columnar_source_access_gate_round_t *round,
+    wl_columnar_source_access_gate_progress_fn progress, void *context)
 {
     round->identity = 0;
     round->thread_valid = false;
     round->terminal_consume_armed = false;
     round->request_count = 0;
     round->acquired_count = 0;
+    if (progress) progress(context);
     for (size_t i = 0; i < WL_COLUMNAR_SOURCE_ACCESS_GATE_ROUND_MAX; i++) {
+        if (progress) progress(context);
         round->requests[i].gate = NULL;
         round->requests[i].mode = 0;
     }
+}
+
+static inline void
+wl_columnar_source_access_gate_round_clear(
+    wl_columnar_source_access_gate_round_t *round)
+{
+    wl_columnar_source_access_gate_round_clear_observed(round, NULL, NULL);
 }
 
 static inline int
@@ -852,9 +865,11 @@ wl_columnar_source_access_gate_round_release(
  * must invoke this before freeing any gate. The matching consume operation
  * below is local-only and never dereferences the recorded gate pointers. */
 static inline int
-wl_columnar_source_access_gate_round_arm_terminal_consume(
-    wl_columnar_source_access_gate_round_t *round)
+wl_columnar_source_access_gate_round_arm_terminal_consume_observed(
+    wl_columnar_source_access_gate_round_t *round,
+    wl_columnar_source_access_gate_progress_fn progress, void *context)
 {
+    if (progress) progress(context);
     if (!round || round->identity != (uintptr_t)round
         || !wl_columnar_source_access_gate_round_thread_equal(round)
         || !round->request_count
@@ -863,6 +878,7 @@ wl_columnar_source_access_gate_round_arm_terminal_consume(
         || round->terminal_consume_armed)
         return EINVAL;
     for (size_t i = 0; i < round->request_count; i++) {
+        if (progress) progress(context);
         const wl_columnar_source_access_gate_request_t *request
             = &round->requests[i];
         if (!request->gate
@@ -872,16 +888,27 @@ wl_columnar_source_access_gate_round_arm_terminal_consume(
             return EINVAL;
     }
     round->terminal_consume_armed = true;
+    if (progress) progress(context);
     return 0;
+}
+
+static inline int
+wl_columnar_source_access_gate_round_arm_terminal_consume(
+    wl_columnar_source_access_gate_round_t *round)
+{
+    return wl_columnar_source_access_gate_round_arm_terminal_consume_observed(
+        round, NULL, NULL);
 }
 
 /* Consume a previously armed writer-only round after its protected relation
  * was freed. This intentionally validates and clears receipt-local fields
  * only; the gate addresses in requests may already be dangling. */
 static inline int
-wl_columnar_source_access_gate_round_consume_terminal(
-    wl_columnar_source_access_gate_round_t *round)
+wl_columnar_source_access_gate_round_consume_terminal_observed(
+    wl_columnar_source_access_gate_round_t *round,
+    wl_columnar_source_access_gate_progress_fn progress, void *context)
 {
+    if (progress) progress(context);
     if (!round || round->identity != (uintptr_t)round
         || !wl_columnar_source_access_gate_round_thread_equal(round)
         || !round->terminal_consume_armed
@@ -889,13 +916,25 @@ wl_columnar_source_access_gate_round_consume_terminal(
         || round->request_count > WL_COLUMNAR_SOURCE_ACCESS_GATE_ROUND_MAX
         || round->acquired_count != round->request_count)
         return EINVAL;
-    for (size_t i = 0; i < round->request_count; i++)
+    for (size_t i = 0; i < round->request_count; i++) {
+        if (progress) progress(context);
         if (!round->requests[i].gate
             || round->requests[i].mode
             != WL_COLUMNAR_SOURCE_ACCESS_GATE_WRITER)
             return EINVAL;
-    wl_columnar_source_access_gate_round_clear(round);
+    }
+    wl_columnar_source_access_gate_round_clear_observed(round, progress,
+        context);
+    if (progress) progress(context);
     return 0;
+}
+
+static inline int
+wl_columnar_source_access_gate_round_consume_terminal(
+    wl_columnar_source_access_gate_round_t *round)
+{
+    return wl_columnar_source_access_gate_round_consume_terminal_observed(round,
+               NULL, NULL);
 }
 
 static inline int
@@ -1162,8 +1201,9 @@ extern void (*wl_columnar_source_access_test_before_reader_release_cas)(
 /* Perform at most one source-gate reference decrement. Contention returns
  * EAGAIN with the token retaining its remaining release stage. */
 static inline int
-wl_columnar_source_access_reader_release_step(
-    wl_columnar_source_access_reader_t *token, bool *done)
+wl_columnar_source_access_reader_release_step_observed(
+    wl_columnar_source_access_reader_t *token, bool *done,
+    wl_evaluation_control_t *control, uint64_t id)
 {
     wl_columnar_source_access_gate_t *gate;
     uint64_t observed;
@@ -1178,6 +1218,8 @@ wl_columnar_source_access_reader_release_step(
         && !wl_columnar_source_access_reader_thread_equal(token))
         || (token->transferable && token->thread_valid))
         return EINVAL;
+    if (control) (void)wl_evaluation_control_extrema_recursive_progress(control,
+            id);
     gate = token->release_stage == 0 ? token->owner
         : token->secondary_owner;
     if (!gate)
@@ -1193,9 +1235,13 @@ wl_columnar_source_access_reader_release_step(
         wl_columnar_source_access_test_before_reader_release_cas(token, gate,
             observed);
 #endif
+    if (control) (void)wl_evaluation_control_extrema_recursive_progress(control,
+            id);
     if (!atomic_compare_exchange_strong_explicit(&gate->state, &observed,
         observed - 1u, memory_order_release, memory_order_relaxed))
         return EAGAIN;
+    if (control) (void)wl_evaluation_control_extrema_recursive_progress(control,
+            id);
     if (token->release_stage == 0 && token->secondary_owner) {
         token->release_stage = 1;
         return 0;
@@ -1203,6 +1249,14 @@ wl_columnar_source_access_reader_release_step(
     wl_columnar_source_access_reader_clear(token);
     *done = true;
     return 0;
+}
+
+static inline int
+wl_columnar_source_access_reader_release_step(
+    wl_columnar_source_access_reader_t *token, bool *done)
+{
+    return wl_columnar_source_access_reader_release_step_observed(token, done,
+               NULL, 0);
 }
 
 static inline int
@@ -1273,34 +1327,48 @@ wl_columnar_source_access_writer_validate(
 }
 
 static inline int
-wl_columnar_source_access_writer_release(
-    wl_columnar_source_access_writer_t *token)
+wl_columnar_source_access_writer_release_observed(
+    wl_columnar_source_access_writer_t *token, wl_evaluation_control_t *control,
+    uint64_t id)
 {
     wl_columnar_source_access_gate_t *gate;
     uint64_t observed;
     if (!token || token->identity != (uintptr_t)token || !token->owner
         || !wl_columnar_source_access_writer_thread_equal(token))
         return EINVAL;
+    if (control) (void)wl_evaluation_control_extrema_recursive_progress(control,
+            id);
     gate = token->owner;
     observed = atomic_load_explicit(&gate->state, memory_order_acquire);
     if (observed != WL_COLUMNAR_SOURCE_ACCESS_WRITER)
         return EINVAL;
-    for (;;) {
-        if (atomic_compare_exchange_weak_explicit(&gate->state, &observed, 0,
-            memory_order_release, memory_order_relaxed))
-            break;
-        if (observed != WL_COLUMNAR_SOURCE_ACCESS_WRITER)
-            return EBUSY;
-    }
+    /* The validated writer is exclusive. Only a changed gate can reject a
+    * strong compare-exchange, so completion requires a single attempt. */
+    if (control) (void)wl_evaluation_control_extrema_recursive_progress(control,
+            id);
+    if (!atomic_compare_exchange_strong_explicit(&gate->state, &observed, 0,
+        memory_order_release, memory_order_relaxed))
+        return EBUSY;
+    if (control) (void)wl_evaluation_control_extrema_recursive_progress(control,
+            id);
     if (token->secondary_owner
         && wl_columnar_source_access_gate_reader_release(
             token->secondary_owner) != 0)
         return EINVAL;
+    if (control) (void)wl_evaluation_control_extrema_recursive_progress(control,
+            id);
     token->owner = NULL;
     token->secondary_owner = NULL;
     token->identity = 0;
     token->thread_valid = false;
     return 0;
+}
+
+static inline int
+wl_columnar_source_access_writer_release(
+    wl_columnar_source_access_writer_t *token)
+{
+    return wl_columnar_source_access_writer_release_observed(token, NULL, 0);
 }
 
 /* Relocate an exclusive writer without reopening its gate. Tokens are bound

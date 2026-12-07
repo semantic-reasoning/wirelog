@@ -76,7 +76,7 @@ esac
 comment_root="$tmp_root/comment-only"
 make_fixture "$comment_root"
 sed -i.bak \
-    '/^[[:space:]]*wl_columnar_source_access_writer_release[[:space:]]*([[:space:]]*$/d' \
+    '/^[[:space:]]*wl_columnar_source_access_writer_release[[:space:]]*(/d' \
     "$comment_root/wirelog/columnar/source_access.h"
 rm "$comment_root/wirelog/columnar/source_access.h.bak"
 printf '%s\n' \

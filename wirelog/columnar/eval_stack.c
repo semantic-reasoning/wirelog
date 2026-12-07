@@ -360,6 +360,7 @@ struct wl_columnar_eval_stack_cleanup_frame {
     wl_columnar_relation_scalar_retirement_initializer_t
         unary_scalar_initializer;
     col_rel_t *unary_scalar_init_target;
+    eval_entry_t *reduce_retiring_entry;
     bool unary_scalar_cancel_clear, unary_scalar_drained, unary_scalar_busy;
     uint8_t unary_scalar_clear_chunk;
     wl_columnar_filter_context_t filter;
@@ -706,6 +707,7 @@ static int
 wl_columnar_eval_stack_attempt_guard(wl_evaluation_control_t *control,
     uint64_t id)
 {
+    wl_evaluation_control_extrema_recursive_progress(control, id);
     return !control || !id
            || wl_evaluation_control_active_attempt_id(control) != id
         ? EINVAL : 0;
@@ -716,7 +718,7 @@ wl_columnar_eval_stack_attempt_charge(wl_evaluation_control_t *control,
     uint64_t id, uint64_t work)
 {
     int rc = wl_columnar_eval_stack_attempt_guard(control, id);
-    return rc ? rc : wl_evaluation_control_charge_attempt(control, id,
+    return rc ? rc : wl_evaluation_control_extrema_charge(control, id,
                work);
 }
 
@@ -770,10 +772,12 @@ wl_columnar_eval_stack_cleanup_begin_attempt_controlled(wl_col_session_t *sess,
     if (rc)
         return rc;
     wl_columnar_memory_reservation_t admission;
+    wl_evaluation_control_extrema_recursive_progress(control, attempt_id);
     wl_columnar_memory_reservation_init(&admission);
     wl_columnar_eval_stack_cleanup_frame_t *frame = NULL;
     wl_columnar_memory_governor_ref_t *retained_ref = sess->memory_governor;
     bool local_held = false, frame_held = false, committed = false;
+    wl_evaluation_control_extrema_recursive_progress(control, attempt_id);
     if (retained_ref)
         wl_columnar_memory_governor_ref_retain(retained_ref);
     rc = wl_columnar_eval_stack_attempt_tail(control, attempt_id,
@@ -831,6 +835,8 @@ wl_columnar_eval_stack_cleanup_begin_attempt_controlled(wl_col_session_t *sess,
         rc = verdict;
         goto fail;
     }
+    bool recursive = wl_evaluation_control_extrema_recursive_progress(control,
+            attempt_id);
     for (size_t offset =
         0; offset < sizeof(wl_columnar_eval_stack_allocation_t);
         ) {
@@ -841,9 +847,16 @@ wl_columnar_eval_stack_cleanup_begin_attempt_controlled(wl_col_session_t *sess,
         size_t count = sizeof(wl_columnar_eval_stack_allocation_t) - offset;
         if (count > 16)
             count = 16;
-        for (size_t i = 0; i < count; i++)
-            ((unsigned char *)frame)[offset + i] = 0;
+        size_t i = 0;
+        if (recursive) {
+            for (; i < count / 2; ++i) ((unsigned char *)frame)[offset + i] = 0;
+            wl_evaluation_control_extrema_recursive_progress(control,
+                attempt_id);
+        }
+        for (; i < count; ++i) ((unsigned char *)frame)[offset + i] = 0;
         offset += count;
+        if (recursive) wl_evaluation_control_extrema_recursive_progress(control,
+                attempt_id);
         rc = wl_columnar_eval_stack_attempt_tail(control, attempt_id,
                 WL_COLUMNAR_EVAL_STACK_ZERO_PHASE, offset);
         if (rc)
@@ -853,7 +866,9 @@ wl_columnar_eval_stack_cleanup_begin_attempt_controlled(wl_col_session_t *sess,
             WL_COLUMNAR_EVAL_STACK_TOKEN_WORK);
     if (rc)
         goto fail;
+    wl_evaluation_control_extrema_recursive_progress(control, attempt_id);
     wl_columnar_memory_reservation_init(&frame->reservation);
+    wl_evaluation_control_extrema_recursive_progress(control, attempt_id);
     frame->identity = frame;
     frame->unary_phase = WL_COLUMNAR_EVAL_STACK_UNARY_IDLE;
     frame->numeric_plan_owner = NULL;
@@ -867,8 +882,8 @@ wl_columnar_eval_stack_cleanup_begin_attempt_controlled(wl_col_session_t *sess,
     if (rc)
         goto fail;
     if (local_held) {
-        if (!wl_columnar_memory_reservation_move(&frame->reservation,
-            &admission))
+        if (!wl_columnar_memory_reservation_move_observed(&frame->reservation,
+            &admission, control, attempt_id))
             abort();
         frame_held = true;
         local_held = false;
@@ -1024,6 +1039,24 @@ wl_columnar_eval_stack_unary_entry_copy(eval_entry_t *out,
     out->continuation = in->continuation;
 }
 
+/* The framed owner lends the saved Original through the synchronous host
+ * action. Manual and inactive frames have no registered recursive loan. */
+static bool
+wl_columnar_eval_stack_recursive_progress(
+    const wl_columnar_eval_stack_cleanup_frame_t *frame)
+{
+    if (!frame) return false;
+    if (frame->framed.identity == &frame->framed)
+        return wl_evaluation_control_extrema_recursive_progress(
+            frame->framed.control,
+            frame->framed.attempt_id);
+    if (frame->cleanup_receipt_index_key.receipt_id && frame->session)
+        return wl_evaluation_control_extrema_recursive_progress(
+            frame->session->base.evaluation_control,
+            frame->cleanup_receipt_index_key.operation_attempt_id);
+    return false;
+}
+
 static bool
 wl_columnar_eval_stack_unary_entry_inert(const eval_entry_t *entry)
 {
@@ -1042,14 +1075,23 @@ wl_columnar_eval_stack_unary_frame_valid(
 }
 
 int
-wl_columnar_eval_stack_numeric_owner(
-    wl_columnar_eval_stack_cleanup_frame_t *frame, const void *owner)
+wl_columnar_eval_stack_numeric_owner_funded(
+    wl_columnar_eval_stack_cleanup_frame_t *frame, const void *owner,
+    wl_evaluation_control_t *funding, uint64_t id)
 {
     if (!wl_columnar_eval_stack_unary_frame_valid(frame)) return EINVAL;
     if (frame->numeric_plan_owner != owner) return EBUSY;
-    if (owner && !wl_columnar_eval_plan_numeric_owner_valid(owner, frame))
+    if (owner && !wl_columnar_eval_plan_numeric_owner_valid_funded(owner, frame,
+        funding, id, NULL))
         return EINVAL;
     return 0;
+}
+
+int
+wl_columnar_eval_stack_numeric_owner(
+    wl_columnar_eval_stack_cleanup_frame_t *frame, const void *owner)
+{
+    return wl_columnar_eval_stack_numeric_owner_funded(frame, owner, NULL, 0);
 }
 
 int
@@ -1076,10 +1118,16 @@ wl_columnar_eval_stack_numeric_writable(
     wl_columnar_eval_stack_cleanup_frame_t *frame, const void *owner)
 {
     if (!wl_columnar_eval_stack_unary_frame_valid(frame)) return EINVAL;
+    if (frame->session->base.source_reduce_candidate)
+        wl_session_source_reduce_frame_progress(&frame->session->base);
     if (wl_columnar_eval_stack_prepared_pending(frame)) return EBUSY;
     if (frame->numeric_plan_owner != owner) return EBUSY;
-    if (owner && !wl_columnar_eval_plan_numeric_owner_valid(owner,
-        frame)) return EINVAL;
+    if (frame->session->base.source_reduce_candidate)
+        wl_session_source_reduce_frame_progress(&frame->session->base);
+    if (owner && !wl_columnar_eval_plan_numeric_owner_valid_funded(owner,
+        frame, NULL, 0, frame->session)) return EINVAL;
+    if (frame->session->base.source_reduce_candidate)
+        wl_session_source_reduce_frame_progress(&frame->session->base);
     return 0;
 }
 
@@ -1131,13 +1179,16 @@ wl_columnar_eval_stack_unary_forward(
     wl_columnar_eval_stack_cleanup_frame_t *frame)
 {
     if (!wl_columnar_eval_stack_unary_frame_valid(frame)) return EINVAL;
+    wl_columnar_eval_stack_recursive_progress(frame);
     if (frame->filter.join_metadata_busy ||
         wl_columnar_eval_stack_prepared_pending(frame)) return EBUSY;
+    wl_columnar_eval_stack_recursive_progress(frame);
     if (frame->unary_phase != WL_COLUMNAR_EVAL_STACK_UNARY_ACTIVE
         || frame->session->cleanup_active != frame
         || !wl_columnar_eval_stack_unary_thread_valid(frame))
         return EINVAL;
     if (frame->stream_host && !frame->stream_dispatch) return EBUSY;
+    wl_columnar_eval_stack_recursive_progress(frame);
     return wl_columnar_eval_stack_attempt_guard(frame->unary_control,
                frame->unary_attempt_id);
 }
@@ -1162,9 +1213,23 @@ wl_columnar_eval_stack_unary_begin_attempt_controlled(
 }
 
 static int
+wl_columnar_eval_stack_unary_begin_tail(wl_evaluation_control_t *control,
+    uint64_t id, unsigned phase, uint64_t progress, bool reduce)
+{
+    if (!reduce)
+        return wl_columnar_eval_stack_attempt_tail(control, id, phase,
+                   progress);
+    int rc = wl_columnar_eval_stack_attempt_guard(control, id);
+    if (rc) return rc;
+    wl_columnar_eval_stack_attempt_checkpoint(control, phase, progress);
+    wl_evaluation_control_extrema_inspect_progress(control, id, true);
+    return wl_columnar_eval_stack_attempt_charge(control, id, 0);
+}
+
+static int
 wl_columnar_eval_stack_unary_begin_attempt_body(
     wl_columnar_eval_stack_cleanup_frame_t *frame,
-    wl_evaluation_control_t *control, uint64_t attempt_id);
+    wl_evaluation_control_t *control, uint64_t attempt_id, bool reduce);
 
 int
 wl_columnar_eval_stack_unary_begin_attempt_owned(
@@ -1177,24 +1242,37 @@ wl_columnar_eval_stack_unary_begin_attempt_owned(
     if (frame->stream_host) return EBUSY;
     if (frame->filter.stage != WL_COLUMNAR_FILTER_STAGE_INERT) return EBUSY;
     return wl_columnar_eval_stack_unary_begin_attempt_body(frame, control,
-               attempt_id);
+               attempt_id, false);
 }
 
-int
-wl_columnar_eval_stack_unary_begin_attempt_context_owned(
+static int
+wl_columnar_eval_stack_unary_begin_context(
     wl_columnar_eval_stack_cleanup_frame_t *frame,
     wl_columnar_filter_context_t *context, wl_evaluation_control_t *control,
-    uint64_t attempt_id, const void *owner)
+    uint64_t attempt_id, const void *owner, bool reduce)
 {
-    int authority = wl_columnar_eval_stack_numeric_writable(frame, owner);
+    wl_columnar_filter_context_t *installed = NULL;
+    int authority = reduce
+        ? wl_columnar_eval_stack_reduce_filter_context_owned(frame, &installed,
+            owner, control, attempt_id)
+        : wl_columnar_eval_stack_numeric_writable(frame, owner);
     if (authority) return authority;
+    wl_columnar_eval_stack_recursive_progress(frame);
+    if (reduce) {
+        if (installed != context) return EINVAL;
+        wl_evaluation_control_extrema_inspect_progress(control, attempt_id,
+            context->pin_owned && context->control == control
+            && context->attempt_id == attempt_id);
+    }
     if (!wl_columnar_eval_stack_unary_frame_valid(frame)) return EINVAL;
     if (context != &frame->filter) return EINVAL;
     if (context->identity != context || context->frame != frame
         || context->session != frame->session
         || frame->session->cleanup_active != frame
-        || context->stage != WL_COLUMNAR_FILTER_STAGE_RUNNING
-        || !context->busy || !context->thread_valid || !context->pin_owned
+        || context->stage != WL_COLUMNAR_FILTER_STAGE_RUNNING) return EINVAL;
+    if (reduce) wl_evaluation_control_extrema_inspect_progress(control,
+            attempt_id, context->pin_owned && context->control == control);
+    if (!context->busy || !context->thread_valid || !context->pin_owned
         || context->unary_started || !control || !attempt_id
         || context->control != control || context->attempt_id != attempt_id)
         return EINVAL;
@@ -1205,14 +1283,37 @@ wl_columnar_eval_stack_unary_begin_attempt_context_owned(
 #else
     if (!pthread_equal(context->owner_thread, pthread_self())) return EINVAL;
 #endif
+    if (reduce) wl_evaluation_control_extrema_inspect_progress(control,
+            attempt_id, true);
+    wl_columnar_eval_stack_recursive_progress(frame);
     return wl_columnar_eval_stack_unary_begin_attempt_body(frame, control,
-               attempt_id);
+               attempt_id, reduce);
+}
+
+int
+wl_columnar_eval_stack_unary_begin_attempt_context_owned(
+    wl_columnar_eval_stack_cleanup_frame_t *frame,
+    wl_columnar_filter_context_t *context, wl_evaluation_control_t *control,
+    uint64_t attempt_id, const void *owner)
+{
+    return wl_columnar_eval_stack_unary_begin_context(frame, context, control,
+               attempt_id, owner, false);
+}
+
+int
+wl_columnar_eval_stack_reduce_unary_begin(
+    wl_columnar_eval_stack_cleanup_frame_t *frame,
+    wl_columnar_filter_context_t *context, wl_evaluation_control_t *control,
+    uint64_t id, const void *owner)
+{
+    return wl_columnar_eval_stack_unary_begin_context(frame, context, control,
+               id, owner, true);
 }
 
 static int
 wl_columnar_eval_stack_unary_begin_attempt_body(
     wl_columnar_eval_stack_cleanup_frame_t *frame,
-    wl_evaluation_control_t *control, uint64_t attempt_id)
+    wl_evaluation_control_t *control, uint64_t attempt_id, bool reduce)
 {
     if (frame->unary_scalar_busy || frame->unary_scalar_init_target
         || frame->unary_scalar_cancel_clear ||
@@ -1222,18 +1323,33 @@ wl_columnar_eval_stack_unary_begin_attempt_body(
     if (rc)
         return rc;
     int verdict = frame->session->cleanup_active != frame
-        || frame->unary_phase != WL_COLUMNAR_EVAL_STACK_UNARY_IDLE
-        || !wl_columnar_eval_stack_unary_entry_inert(&frame->unary_output)
-        || !wl_columnar_eval_stack_unary_entry_inert(&frame->unary_retired)
-        ? EBUSY : !frame->stack.top ? EINVAL : 0;
+        || frame->unary_phase != WL_COLUMNAR_EVAL_STACK_UNARY_IDLE ? EBUSY : 0;
+    if (reduce) wl_evaluation_control_extrema_inspect_progress(control,
+            attempt_id, true);
+    else wl_evaluation_control_extrema_recursive_progress(control, attempt_id);
+    if (!verdict && !wl_columnar_eval_stack_unary_entry_inert(
+            &frame->unary_output)) verdict = EBUSY;
+    if (reduce) wl_evaluation_control_extrema_inspect_progress(control,
+            attempt_id, true);
+    else wl_evaluation_control_extrema_recursive_progress(control, attempt_id);
+    if (!verdict && !wl_columnar_eval_stack_unary_entry_inert(
+            &frame->unary_retired)) verdict = EBUSY;
+    if (reduce) wl_evaluation_control_extrema_inspect_progress(control,
+            attempt_id, true);
+    else wl_evaluation_control_extrema_recursive_progress(control, attempt_id);
+    if (!verdict && !frame->stack.top) verdict = EINVAL;
     if (!verdict) {
         const eval_entry_t *entry = &frame->stack.items[frame->stack.top - 1];
         verdict = entry->kind == WL_COLUMNAR_EVAL_ENTRY_CONTINUATION
             ? ENOTSUP : entry->kind != WL_COLUMNAR_EVAL_ENTRY_RELATION
             || !entry->rel || entry->continuation ? EINVAL : 0;
     }
-    rc = wl_columnar_eval_stack_attempt_tail(control, attempt_id,
-            WL_COLUMNAR_EVAL_STACK_UNARY_BEGIN_VALID_PHASE, frame->stack.top);
+    if (reduce) wl_evaluation_control_extrema_inspect_progress(control,
+            attempt_id, true);
+    else wl_evaluation_control_extrema_recursive_progress(control, attempt_id);
+    rc = wl_columnar_eval_stack_unary_begin_tail(control, attempt_id,
+            WL_COLUMNAR_EVAL_STACK_UNARY_BEGIN_VALID_PHASE, frame->stack.top,
+            reduce);
     if (rc > 0 || !verdict) {
         if (rc)
             return rc;
@@ -1252,8 +1368,14 @@ wl_columnar_eval_stack_unary_begin_attempt_body(
         return rc;
     frame->unary_top = frame->stack.top;
     frame->unary_index = frame->unary_top - 1;
+    if (reduce) wl_evaluation_control_extrema_install_progress(control,
+            attempt_id);
+    else wl_evaluation_control_extrema_recursive_progress(control, attempt_id);
     wl_columnar_eval_stack_unary_entry_copy(&frame->unary_snapshot,
         &frame->stack.items[frame->unary_index]);
+    if (reduce) wl_evaluation_control_extrema_install_progress(control,
+            attempt_id);
+    else wl_evaluation_control_extrema_recursive_progress(control, attempt_id);
     frame->unary_control = control;
     frame->unary_attempt_id = attempt_id;
 #if defined(WL_HAVE_C11_THREADS)
@@ -1264,18 +1386,22 @@ wl_columnar_eval_stack_unary_begin_attempt_body(
     frame->unary_owner_thread = pthread_self();
 #endif
     frame->unary_thread_valid = true;
+    if (reduce) wl_evaluation_control_extrema_install_progress(control,
+            attempt_id);
+    else wl_evaluation_control_extrema_recursive_progress(control, attempt_id);
     frame->unary_committed = false;
     frame->unary_result_saved = false;
     frame->unary_first_result = 0;
     frame->unary_cleanup_result = 0;
     frame->unary_alias_rejected = false;
-    rc = wl_columnar_eval_stack_attempt_tail(control, attempt_id,
+    rc = wl_columnar_eval_stack_unary_begin_tail(control, attempt_id,
             WL_COLUMNAR_EVAL_STACK_UNARY_BEGIN_PREPARED_PHASE,
-            frame->unary_top);
+            frame->unary_top, reduce);
     if (rc)
         goto fail;
-    rc = wl_columnar_eval_stack_attempt_tail(control, attempt_id,
-            WL_COLUMNAR_EVAL_STACK_UNARY_ACTIVE_CUTOFF_PHASE, frame->unary_top);
+    rc = wl_columnar_eval_stack_unary_begin_tail(control, attempt_id,
+            WL_COLUMNAR_EVAL_STACK_UNARY_ACTIVE_CUTOFF_PHASE, frame->unary_top,
+            reduce);
     if (rc)
         goto fail;
     frame->unary_phase = WL_COLUMNAR_EVAL_STACK_UNARY_ACTIVE;
@@ -1334,6 +1460,58 @@ wl_columnar_eval_stack_unary_output(
     return wl_columnar_eval_stack_unary_output_owned(frame, out_slot, NULL);
 }
 
+static int
+wl_columnar_eval_stack_unary_output_slot(
+    wl_columnar_eval_stack_cleanup_frame_t *frame, col_rel_t ***out_slot)
+{
+    if (frame->unary_output.rel)
+        return EINVAL;
+    frame->unary_output.owned = true;
+    frame->unary_output.is_delta = false;
+    frame->unary_output.seg_boundaries = NULL;
+    frame->unary_output.seg_count = 0;
+    frame->unary_output.kind = WL_COLUMNAR_EVAL_ENTRY_RELATION;
+    frame->unary_output.continuation = NULL;
+    *out_slot = &frame->unary_output.rel;
+    return 0;
+}
+
+/* The REDUCE input and output calls retain their separate caller payments.
+ * The context getter has already verified the actual frame, pending metadata,
+ * owner, creator thread and stream guard on this same synchronous call. */
+int
+wl_columnar_eval_stack_reduce_unary_io(
+    wl_columnar_eval_stack_cleanup_frame_t *frame, const void *owner,
+    wl_evaluation_control_t *control, uint64_t id, const col_rel_t **input,
+    col_rel_t ***output)
+{
+    wl_columnar_filter_context_t *ctx = NULL;
+    int rc = wl_columnar_eval_stack_reduce_filter_context_owned(frame, &ctx,
+            owner, control, id);
+    if (rc) return rc;
+    if ((input == NULL) == (output == NULL) || ctx->identity != ctx
+        || !ctx->pin_owned
+        || !ctx->unary_started || ctx->control != control ||
+        ctx->attempt_id != id)
+        return EINVAL;
+    wl_evaluation_control_extrema_inspect_progress(control, id, true);
+    if (output && (frame->unary_scalar_busy || frame->unary_scalar_init_target
+        || frame->unary_scalar_cancel_clear || frame->unary_scalar_drained))
+        return EBUSY;
+    if (frame->filter.join_metadata_busy) return EBUSY;
+    if (frame->unary_phase != WL_COLUMNAR_EVAL_STACK_UNARY_ACTIVE
+        || frame->session->cleanup_active != frame
+        || !wl_columnar_eval_stack_unary_thread_valid(frame)
+        || frame->unary_control != control || frame->unary_attempt_id != id)
+        return EINVAL;
+    wl_evaluation_control_extrema_inspect_progress(control, id, true);
+    rc = wl_columnar_eval_stack_attempt_guard(control, id);
+    if (rc) return rc;
+    if (output) return wl_columnar_eval_stack_unary_output_slot(frame, output);
+    *input = frame->unary_snapshot.rel;
+    return 0;
+}
+
 int
 wl_columnar_eval_stack_unary_output_owned(
     wl_columnar_eval_stack_cleanup_frame_t *frame, col_rel_t ***out_slot,
@@ -1349,16 +1527,7 @@ wl_columnar_eval_stack_unary_output_owned(
     int rc = wl_columnar_eval_stack_unary_forward(frame);
     if (rc)
         return rc;
-    if (frame->unary_output.rel)
-        return EINVAL;
-    frame->unary_output.owned = true;
-    frame->unary_output.is_delta = false;
-    frame->unary_output.seg_boundaries = NULL;
-    frame->unary_output.seg_count = 0;
-    frame->unary_output.kind = WL_COLUMNAR_EVAL_ENTRY_RELATION;
-    frame->unary_output.continuation = NULL;
-    *out_slot = &frame->unary_output.rel;
-    return 0;
+    return wl_columnar_eval_stack_unary_output_slot(frame, out_slot);
 }
 
 static bool
@@ -1368,13 +1537,16 @@ wl_columnar_eval_stack_unary_original_matches(
     if (frame->stack.top != frame->unary_top || !frame->unary_top
         || frame->unary_index != frame->unary_top - 1)
         return false;
+    wl_columnar_eval_stack_recursive_progress(frame);
     const eval_entry_t *entry = &frame->stack.items[frame->unary_index];
     const eval_entry_t *saved = &frame->unary_snapshot;
-    return entry->rel == saved->rel && entry->owned == saved->owned
-           && entry->is_delta == saved->is_delta
-           && entry->seg_boundaries == saved->seg_boundaries
-           && entry->seg_count == saved->seg_count && entry->kind == saved->kind
-           && entry->continuation == saved->continuation;
+    if (entry->rel != saved->rel || entry->owned != saved->owned ||
+        entry->is_delta != saved->is_delta) return false;
+    wl_columnar_eval_stack_recursive_progress(frame);
+    return entry->seg_boundaries == saved->seg_boundaries &&
+           entry->seg_count == saved->seg_count &&
+           entry->kind == saved->kind &&
+           entry->continuation == saved->continuation;
 }
 
 static void
@@ -1474,13 +1646,17 @@ wl_columnar_eval_stack_unary_commit_join_attempt_context_owned(
     if (authority) return authority;
     if (!wl_columnar_eval_stack_unary_frame_valid(frame)) return EINVAL;
     if (context != &frame->filter) return EINVAL;
+    wl_columnar_eval_stack_recursive_progress(frame);
     if (context->identity != context || context->frame != frame
         || context->session != frame->session
-        || frame->session->cleanup_active != frame
-        || context->stage != WL_COLUMNAR_FILTER_STAGE_JOIN_DECIDE
+        || frame->session->cleanup_active != frame) return EINVAL;
+    wl_columnar_eval_stack_recursive_progress(frame);
+    if (context->stage != WL_COLUMNAR_FILTER_STAGE_JOIN_DECIDE
         || !context->busy || !context->thread_valid || !context->pin_owned
-        || !context->unary_started || !context->join_decision_pending
-        || !context->control || !context->attempt_id
+        || !context->unary_started ||
+        !context->join_decision_pending) return EINVAL;
+    wl_columnar_eval_stack_recursive_progress(frame);
+    if (!context->control || !context->attempt_id
         || context->control != frame->unary_control
         || context->attempt_id != frame->unary_attempt_id)
         return EINVAL;
@@ -1654,10 +1830,12 @@ wl_columnar_eval_stack_unary_commit_attempt_body(
         wl_columnar_eval_stack_prepared_pending(frame))) return EBUSY;
     if (!committed)
         return EINVAL;
+    wl_columnar_eval_stack_recursive_progress(frame);
     *committed = false;
     if (frame->unary_scalar_busy || frame->unary_scalar_init_target ||
         frame->unary_scalar_cancel_clear
         || frame->unary_scalar_drained) return EBUSY;
+    wl_columnar_eval_stack_recursive_progress(frame);
     int rc = wl_columnar_eval_stack_unary_forward(frame);
     if (rc)
         return rc;
@@ -1668,6 +1846,7 @@ wl_columnar_eval_stack_unary_commit_attempt_body(
     if (rc)
         return rc;
     eval_entry_t *output = &frame->unary_output;
+    wl_columnar_eval_stack_recursive_progress(frame);
     int verdict = !wl_columnar_eval_stack_unary_original_matches(frame)
         || !output->rel || !output->owned || output->is_delta
         || output->seg_boundaries || output->seg_count
@@ -1736,12 +1915,16 @@ wl_columnar_eval_stack_unary_commit_attempt_body(
         || frame->unary_scalar_retirement.storage.relation
         != frame->unary_snapshot.rel)) return EBUSY;
     eval_entry_t *entry = &frame->stack.items[frame->unary_index];
+    wl_columnar_eval_stack_recursive_progress(frame);
     wl_columnar_eval_stack_unary_entry_copy(&frame->unary_retired, entry);
+    wl_columnar_eval_stack_recursive_progress(frame);
     wl_columnar_eval_stack_unary_entry_copy(entry, output);
     entry->is_delta = publication_is_delta;
+    wl_columnar_eval_stack_recursive_progress(frame);
     wl_columnar_eval_stack_unary_entry_clear(output);
     frame->unary_committed = true;
     frame->unary_phase = WL_COLUMNAR_EVAL_STACK_UNARY_COMMITTED;
+    wl_columnar_eval_stack_recursive_progress(frame);
     *committed = true;
 #ifdef WL_SESSION_TEST_HOOKS
     if (wl_columnar_eval_stack_test_physical_publication)
@@ -1766,6 +1949,7 @@ wl_columnar_eval_stack_unary_finish_body(
 {
     if (!wl_columnar_eval_stack_unary_frame_valid(frame))
         return EINVAL;
+    wl_columnar_eval_stack_recursive_progress(frame);
     if (frame->filter.join_metadata_busy || frame->unary_scalar_mode)
         return EBUSY;
     if (frame->unary_phase == WL_COLUMNAR_EVAL_STACK_UNARY_IDLE)
@@ -1776,6 +1960,7 @@ wl_columnar_eval_stack_unary_finish_body(
         || frame->unary_phase == WL_COLUMNAR_EVAL_STACK_UNARY_COMMITTED;
     if (first && !wl_columnar_eval_stack_unary_thread_valid(frame))
         return EINVAL;
+    wl_columnar_eval_stack_recursive_progress(frame);
     if (!first && frame->unary_phase != WL_COLUMNAR_EVAL_STACK_UNARY_RETAINED)
         return EINVAL;
     if (!frame->unary_result_saved) {
@@ -1786,12 +1971,15 @@ wl_columnar_eval_stack_unary_finish_body(
         && wl_columnar_eval_stack_unary_output_sanitize(frame);
     eval_entry_t *entry = frame->unary_committed ? &frame->unary_retired
         : &frame->unary_output;
+    wl_columnar_eval_stack_recursive_progress(frame);
     int rc = alias ? EINVAL : eval_entry_dispose(entry);
     if (rc == 0)
         wl_columnar_eval_stack_unary_entry_clear(entry);
+    wl_columnar_eval_stack_recursive_progress(frame);
     frame->unary_cleanup_result = rc;
     if (first)
         wl_columnar_eval_stack_unary_binding_clear(frame);
+    wl_columnar_eval_stack_recursive_progress(frame);
     frame->unary_phase = alias || rc == 0 ? WL_COLUMNAR_EVAL_STACK_UNARY_DONE
         : WL_COLUMNAR_EVAL_STACK_UNARY_RETAINED;
     return wl_columnar_eval_stack_unary_result(frame);
@@ -1830,13 +2018,19 @@ wl_columnar_eval_stack_unary_scalar_initialize(
     wl_columnar_relation_scalar_retirement_initializer_t *i =
         &frame->unary_scalar_initializer;
     if (i->busy) return EBUSY;
+    if (frame->reduce_retiring_entry)
+        (void)wl_evaluation_control_extrema_grant_cut(control, id);
+    else wl_evaluation_control_extrema_recursive_progress(control, id);
     if (!frame->unary_scalar_init_target) {
         if (!target || frame->unary_scalar_started) return EINVAL;
         frame->unary_scalar_init_target = target;
         frame->unary_scalar_for_old = for_old;
     }
+    wl_evaluation_control_extrema_recursive_progress(control, id);
     if (frame->unary_scalar_init_target != target
         || frame->unary_scalar_for_old != for_old) return EINVAL;
+    if (frame->reduce_retiring_entry)
+        (void)wl_evaluation_control_extrema_grant_cut(control, id);
     if (!i->identity)
         return wl_columnar_relation_scalar_retirement_init_begin(i, frame,
                    &frame->unary_scalar_retirement, target, control, id);
@@ -1848,7 +2042,10 @@ wl_columnar_eval_stack_unary_scalar_initialize(
         return rc;
     }
     bool begun = false;
-    int rc = wl_columnar_relation_scalar_retirement_init_step(i, frame,
+    int rc = frame->reduce_retiring_entry ?
+        wl_columnar_relation_scalar_retirement_init_step_observed(i, frame,
+            &frame->unary_scalar_retirement, target, control, id, &begun) :
+        wl_columnar_relation_scalar_retirement_init_step(i, frame,
             &frame->unary_scalar_retirement, target, control, id, &begun);
     /* Actual begun handoff precedes any future RESET hook/refusal. */
     if (begun) frame->unary_scalar_started = true;
@@ -2081,30 +2278,134 @@ wl_columnar_eval_stack_unary_reset_owned(
     if (frame->numeric_plan_owner != owner) return EBUSY;
     if (owner && !wl_columnar_eval_plan_numeric_owner_valid(owner, frame))
         return EINVAL;
+    wl_columnar_eval_stack_recursive_progress(frame);
     if (frame->stream_host
         && (frame->stream_dispatch != WL_COLUMNAR_JOIN_STREAM_STEP
         || frame->filter.stage != WL_COLUMNAR_FILTER_STAGE_RESET
         || !frame->filter.busy)) return EBUSY;
-    if (frame->unary_phase != WL_COLUMNAR_EVAL_STACK_UNARY_DONE
-        || !wl_columnar_eval_stack_unary_entry_inert(&frame->unary_output)
-        || !wl_columnar_eval_stack_unary_entry_inert(&frame->unary_retired)
-        || frame->unary_scalar_started || frame->unary_scalar_committed
+    if (frame->unary_phase != WL_COLUMNAR_EVAL_STACK_UNARY_DONE) return EBUSY;
+    wl_columnar_eval_stack_recursive_progress(frame);
+    if (!wl_columnar_eval_stack_unary_entry_inert(
+            &frame->unary_output)) return EBUSY;
+    wl_columnar_eval_stack_recursive_progress(frame);
+    if (!wl_columnar_eval_stack_unary_entry_inert(
+            &frame->unary_retired)) return EBUSY;
+    wl_columnar_eval_stack_recursive_progress(frame);
+    if (frame->unary_scalar_started || frame->unary_scalar_committed
         || frame->unary_scalar_init_target ||
         frame->unary_scalar_initializer.identity
         || frame->unary_scalar_cancel_clear || frame->unary_scalar_drained)
         return EBUSY;
+    wl_columnar_eval_stack_recursive_progress(frame);
     wl_columnar_eval_stack_unary_binding_clear(frame);
     frame->unary_index = 0;
     frame->unary_top = 0;
     frame->unary_committed = false;
     frame->unary_result_saved = false;
     frame->unary_first_result = 0;
+    wl_columnar_eval_stack_recursive_progress(frame);
     frame->unary_cleanup_result = 0;
     frame->unary_alias_rejected = false;
     frame->unary_scalar_mode = frame->unary_scalar_prepared = false;
     frame->unary_scalar_for_old = false;
     frame->unary_phase = WL_COLUMNAR_EVAL_STACK_UNARY_IDLE;
     return 0;
+}
+
+/* Unary and binary consumers may retire a private scalar output from REDUCE
+ * or its recursive inputs. Each owner holds its slot through FINISH. Transfer
+ * the physical pointer to the frame receipt only after both writers are held. */
+static bool
+wl_columnar_eval_stack_reduce_entry(
+    const wl_columnar_eval_stack_cleanup_frame_t *f,
+    const eval_entry_t *entry)
+{
+    if (f->reduce_retiring_entry) return true;
+    return entry->owned && entry->kind == WL_COLUMNAR_EVAL_ENTRY_RELATION &&
+           entry->rel && entry->rel->aggregate_scalar_retirement;
+}
+
+#ifdef WL_SESSION_TEST_HOOKS
+void (*wl_columnar_eval_stack_test_reduce_retirement_cell)(
+    const wl_columnar_relation_scalar_retirement_initializer_t *,
+    const wl_columnar_relation_scalar_retirement_t *, bool, bool);
+void (*wl_columnar_eval_stack_test_reduce_retirement)(
+    const wl_columnar_relation_scalar_retirement_t *,
+    wl_evaluation_control_t *, uint64_t);
+#endif
+
+static int
+wl_columnar_eval_stack_reduce_entry_drive(
+    wl_columnar_eval_stack_cleanup_frame_t *f,
+    eval_entry_t *entry, wl_evaluation_control_t *funding, uint64_t id)
+{
+    if (f->reduce_retiring_entry && f->reduce_retiring_entry != entry)
+        return EBUSY;
+    int rc = wl_evaluation_control_extrema_grant_charge(funding, id, 0);
+    if (rc) return rc;
+    if (!f->reduce_retiring_entry) {
+        if (f->unary_scalar_mode || f->unary_scalar_started ||
+            f->unary_scalar_initializer.identity) return EBUSY;
+        f->reduce_retiring_entry = entry;
+        /* Denial was already latched on the owning operator/session. */
+        entry->rel->memory_budget_denial_pending = false;
+    }
+#ifdef WL_SESSION_TEST_HOOKS
+    if (wl_columnar_eval_stack_test_reduce_retirement_cell)
+        wl_columnar_eval_stack_test_reduce_retirement_cell(
+            &f->unary_scalar_initializer, &f->unary_scalar_retirement,
+            f->unary_scalar_started, f->unary_scalar_drained);
+#endif
+    if (!f->unary_scalar_started || f->unary_scalar_init_target) {
+        rc = wl_columnar_eval_stack_unary_scalar_initialize(f, entry->rel,
+                false, funding, id);
+        return rc ? rc : EAGAIN;
+    }
+    wl_columnar_relation_scalar_retirement_t *r = &f->unary_scalar_retirement;
+    if (f->unary_scalar_drained) {
+        bool cleared = false;
+        rc = wl_evaluation_control_extrema_grant_charge(funding, id, 128);
+        if (rc) return rc;
+        rc = wl_columnar_relation_scalar_retirement_clear_chunk_funded(r,
+                &f->unary_scalar_clear_chunk, &cleared, funding, id);
+        if (rc || !cleared) return rc ? rc : EAGAIN;
+        f->unary_scalar_drained = f->unary_scalar_started = false;
+        f->reduce_retiring_entry = NULL;
+        return 0;
+    }
+    if (!r->committed) {
+        rc = wl_columnar_relation_scalar_retirement_prepare(r, funding, id);
+        if (rc) return rc;
+        (void)wl_evaluation_control_extrema_grant_cut(funding, id);
+        rc = wl_columnar_relation_scalar_retirement_commit(r);
+        if (rc) return rc;
+        entry->rel = NULL;
+        entry->owned = false;
+        return EAGAIN;
+    }
+#ifdef WL_SESSION_TEST_HOOKS
+    if (wl_columnar_eval_stack_test_reduce_retirement)
+        wl_columnar_eval_stack_test_reduce_retirement(r, funding, id);
+#endif
+    (void)wl_evaluation_control_extrema_grant_cut(funding, id);
+    rc = wl_columnar_relation_scalar_retirement_step(r, funding, id);
+    if (!rc) f->unary_scalar_drained = true;
+    return rc ? rc : EAGAIN;
+}
+
+static int
+wl_columnar_eval_stack_reduce_entry_step(
+    wl_columnar_eval_stack_cleanup_frame_t *frame,
+    eval_entry_t *entry, wl_evaluation_control_t *funding, uint64_t id)
+{
+    wl_columnar_session_reduce_cleanup_grant_t cut;
+    bool installed = wl_columnar_session_reduce_cleanup_grant_begin(&cut,
+            frame->session, frame, funding, id, false);
+    int rc = wl_columnar_eval_stack_reduce_entry_drive(frame, entry, funding,
+            id);
+    wl_columnar_session_reduce_cleanup_grant_end(&cut, installed,
+        frame->reduce_retiring_entry != NULL);
+    return rc;
 }
 
 /* Private continuation bridge: protocol refusal does not consume output.
@@ -2123,13 +2424,27 @@ wl_columnar_eval_stack_filter_finish_owned(
     wl_columnar_eval_stack_cleanup_frame_t *frame, int result, int *semantic,
     bool *retained, const void *owner)
 {
+    return wl_columnar_eval_stack_filter_finish_funded(frame, result, semantic,
+               retained, owner, NULL, 0);
+}
+
+int
+wl_columnar_eval_stack_filter_finish_funded(
+    wl_columnar_eval_stack_cleanup_frame_t *frame, int result, int *semantic,
+    bool *retained, const void *owner, wl_evaluation_control_t *funding,
+    uint64_t id)
+{
+    (void)wl_evaluation_control_extrema_grant_cut(funding, id);
     if (!semantic || !retained
         || !wl_columnar_eval_stack_unary_frame_valid(frame))
         return EINVAL;
     if (wl_columnar_eval_stack_prepared_pending(frame)) return EBUSY;
+    (void)wl_evaluation_control_extrema_grant_cut(funding, id);
     if (frame->numeric_plan_owner != owner) return EBUSY;
-    if (owner && !wl_columnar_eval_plan_numeric_owner_valid(owner, frame))
+    if (owner && !wl_columnar_eval_plan_numeric_owner_valid_funded(owner, frame,
+        funding, id, NULL))
         return EINVAL;
+    (void)wl_evaluation_control_extrema_grant_cut(funding, id);
     wl_columnar_filter_context_t *ctx = &frame->filter;
     if (ctx->identity != ctx || ctx->frame != frame
         || ctx->session != frame->session
@@ -2144,6 +2459,7 @@ wl_columnar_eval_stack_filter_finish_owned(
 #else
     if (!pthread_equal(ctx->owner_thread, pthread_self())) return EINVAL;
 #endif
+    (void)wl_evaluation_control_extrema_grant_cut(funding, id);
     switch (frame->unary_phase) {
     case WL_COLUMNAR_EVAL_STACK_UNARY_ACTIVE:
         if (!wl_columnar_eval_stack_unary_thread_valid(frame)
@@ -2163,8 +2479,23 @@ wl_columnar_eval_stack_filter_finish_owned(
     default:
         return EINVAL;
     }
+    (void)wl_evaluation_control_extrema_grant_cut(funding, id);
     /* No evaluation of the borrowed marker after physical disposal, even if
      * the original entry is retained and will require another host turn. */
+    eval_entry_t *entry = frame->unary_committed ? &frame->unary_retired
+        : &frame->unary_output;
+    if (funding && owner && wl_columnar_eval_stack_reduce_entry(frame, entry)) {
+        wl_session_source_reduce_frame_progress(&frame->session->base);
+        int rc = wl_columnar_eval_stack_reduce_entry_step(frame, entry, funding,
+                id);
+        if (!entry->rel && !frame->unary_committed) ctx->private_output = NULL;
+        if (rc == EAGAIN || rc == EBUSY) {
+            *semantic = result;
+            *retained = true;
+            return 0;
+        }
+        if (rc) return rc;
+    }
     ctx->private_output = NULL;
     *semantic = wl_columnar_eval_stack_unary_finish_body(frame, result, false);
     ctx->cleanup_result = frame->unary_cleanup_result;
@@ -2196,10 +2527,41 @@ wl_columnar_eval_stack_filter_context_owned(
 {
     if (!out || !wl_columnar_eval_stack_unary_frame_valid(frame))
         return EINVAL;
+    if (frame->session->base.source_reduce_candidate)
+        wl_session_source_reduce_frame_progress(&frame->session->base);
     if (wl_columnar_eval_stack_prepared_pending(frame)) return EBUSY;
     if (frame->numeric_plan_owner != owner) return EBUSY;
+    if (frame->session->base.source_reduce_candidate)
+        wl_session_source_reduce_frame_progress(&frame->session->base);
+    if (owner && !wl_columnar_eval_plan_numeric_owner_valid_funded(owner, frame,
+        NULL, 0, frame->session))
+        return EINVAL;
+    if (frame->session->base.source_reduce_candidate)
+        wl_session_source_reduce_frame_progress(&frame->session->base);
+    if (frame->stream_host && !frame->stream_dispatch) return EBUSY;
+    *out = &frame->filter;
+    return 0;
+}
+
+/* Pre-admission observations authenticate through the lexical Original.
+ * A malformed frame or foreign owner retains its original refusal priority. */
+int
+wl_columnar_eval_stack_reduce_filter_context_owned(
+    wl_columnar_eval_stack_cleanup_frame_t *frame,
+    wl_columnar_filter_context_t **out, const void *owner,
+    wl_evaluation_control_t *control, uint64_t id)
+{
+    wl_evaluation_control_extrema_inspect_progress(control, id, false);
+    if (!out || !wl_columnar_eval_stack_unary_frame_valid(frame))
+        return EINVAL;
+    bool attached = frame->session->base.evaluation_control == control;
+    wl_evaluation_control_extrema_inspect_progress(control, id, attached);
+    if (wl_columnar_eval_stack_prepared_pending(frame)) return EBUSY;
+    if (frame->numeric_plan_owner != owner) return EBUSY;
+    wl_evaluation_control_extrema_inspect_progress(control, id, attached);
     if (owner && !wl_columnar_eval_plan_numeric_owner_valid(owner, frame))
         return EINVAL;
+    wl_evaluation_control_extrema_inspect_progress(control, id, attached);
     if (frame->stream_host && !frame->stream_dispatch) return EBUSY;
     *out = &frame->filter;
     return 0;
@@ -2222,10 +2584,23 @@ wl_columnar_eval_stack_scalar_source_admit_owned(
     const col_rel_t *relation, bool timestamps, uint32_t admit)
 {
     wl_columnar_filter_context_t *ctx = NULL;
-    int rc = wl_columnar_eval_stack_filter_context_owned(frame, &ctx, owner);
+    bool installed_reduce = frame && owner && op && op->op == WL_PLAN_OP_REDUCE
+        && frame->identity == frame && frame->filter.identity == &frame->filter
+        && frame->filter.join_operation == op && frame->filter.pin_owned;
+    int rc = installed_reduce
+        ? wl_columnar_eval_stack_reduce_filter_context_owned(frame, &ctx, owner,
+            frame->filter.control, frame->filter.attempt_id)
+        : wl_columnar_eval_stack_filter_context_owned(frame, &ctx, owner);
     if (rc) return rc;
+    wl_columnar_eval_stack_recursive_progress(frame);
     if (!op ||
         (source != &ctx->source && source != &ctx->join_right)) return EINVAL;
+    /* Only the installed REDUCE context has retained the Original across
+     * this call. Leave independent scalar BEGIN and stream leases alone. */
+    bool reduce = installed_reduce && !frame->stream_host;
+    if (reduce)
+        wl_evaluation_control_extrema_install_progress(ctx->control,
+            ctx->attempt_id);
     if (frame->stream_host) {
         if (frame->stream_dispatch != WL_COLUMNAR_JOIN_STREAM_START
             || !wl_columnar_join_pipeline_stream_authorized(owner, frame,
@@ -2242,14 +2617,21 @@ wl_columnar_eval_stack_scalar_source_admit_owned(
             wl_columnar_relation_scalar_source_admit_attempt_controlled(
             source, relation, timestamps, admit);
     const wl_columnar_eval_plan_numeric_attempt_t *r = owner;
+    wl_columnar_eval_stack_recursive_progress(frame);
     if (ctx->identity != ctx || ctx->frame != frame ||
         ctx->session != r->session
         || ctx->control != r->control || ctx->attempt_id != r->attempt_id)
         return EINVAL;
+    if (reduce)
+        wl_evaluation_control_extrema_install_progress(r->control,
+            r->attempt_id);
+    else wl_evaluation_control_extrema_recursive_progress(r->control,
+            r->attempt_id);
     bool pending_start = (r->phase == WL_COLUMNAR_EVAL_PLAN_NUMERIC_PENDING
         && r->pending_action == WL_COLUMNAR_EVAL_PLAN_NUMERIC_READY)
         || (r->phase == WL_COLUMNAR_EVAL_PLAN_NUMERIC_COMPOSE_PENDING
         && r->pending_action == WL_COLUMNAR_EVAL_PLAN_NUMERIC_COMPOSE_READY);
+    wl_evaluation_control_extrema_recursive_progress(r->control, r->attempt_id);
     bool selected = pending_start && r->plan && r->plan->ops
         && r->cursor < r->end && r->cursor < r->plan->op_count
         && op == &r->plan->ops[r->cursor];
@@ -2260,7 +2642,10 @@ wl_columnar_eval_stack_scalar_source_admit_owned(
             source, relation, timestamps, admit);
     /* This is forward BEGIN, after complete actual ownership and launch
      * selection. Separate its metadata proof from the source's first body. */
-    rc = wl_evaluation_control_charge_attempt(r->control, r->attempt_id, 0);
+    wl_evaluation_control_extrema_recursive_progress(r->control, r->attempt_id);
+    rc = reduce
+        ? wl_evaluation_control_extrema_charge(r->control, r->attempt_id, 0)
+        : wl_evaluation_control_charge_attempt(r->control, r->attempt_id, 0);
     if (rc) return rc;
     return wl_columnar_relation_scalar_source_admit_retained_attempt_controlled(
         source, relation, timestamps, admit);
@@ -2279,7 +2664,8 @@ wl_columnar_eval_stack_operator_stack(
 static int
 wl_columnar_eval_stack_operator_stack_state(
     wl_columnar_eval_stack_cleanup_frame_t *frame, wl_col_session_t *sess,
-    eval_stack_t **out, const void *owner, bool consumer)
+    eval_stack_t **out, const void *owner, bool consumer,
+    wl_evaluation_control_t *control, uint64_t id)
 {
     if (frame->stream_host && !consumer) return EBUSY;
     if (!out || !frame || !sess || frame->identity != frame
@@ -2287,17 +2673,29 @@ wl_columnar_eval_stack_operator_stack_state(
         return EINVAL;
     if (frame->filter.stage != WL_COLUMNAR_FILTER_STAGE_INERT
         || sess->cleanup_active != frame
-        || frame->unary_phase != WL_COLUMNAR_EVAL_STACK_UNARY_IDLE
-        || !wl_columnar_eval_stack_unary_entry_inert(&frame->unary_output)
-        || !wl_columnar_eval_stack_unary_entry_inert(&frame->unary_retired)
-        || !wl_columnar_eval_stack_unary_entry_inert(&frame->unary_snapshot)
-        || !wl_columnar_eval_stack_unary_entry_inert(&frame->result)
-        || frame->unary_control || frame->unary_attempt_id
+        || frame->unary_phase != WL_COLUMNAR_EVAL_STACK_UNARY_IDLE)
+        return EBUSY;
+    const eval_entry_t *entries[] = { &frame->unary_output,
+                                      &frame->unary_retired,
+                                      &frame->unary_snapshot, &frame->result };
+    for (unsigned i = 0; i < sizeof(entries) / sizeof(entries[0]); ++i) {
+        if (control) wl_evaluation_control_extrema_inspect_progress(control, id,
+                true);
+        else wl_columnar_eval_stack_recursive_progress(frame);
+        if (!wl_columnar_eval_stack_unary_entry_inert(entries[i])) return EBUSY;
+    }
+    if (control) wl_evaluation_control_extrema_inspect_progress(control, id,
+            true);
+    else wl_columnar_eval_stack_recursive_progress(frame);
+    if (frame->unary_control || frame->unary_attempt_id
         || frame->unary_index || frame->unary_top || frame->unary_thread_valid
         || frame->unary_committed || frame->unary_result_saved
         || frame->unary_alias_rejected || frame->unary_first_result
         || frame->unary_cleanup_result)
         return EBUSY;
+    if (control) wl_evaluation_control_extrema_inspect_progress(control, id,
+            true);
+    wl_columnar_eval_stack_recursive_progress(frame);
     if (!frame->stack.top) {
         const wl_columnar_eval_plan_numeric_attempt_t *record = owner;
         if (!record || !record->composed_mode
@@ -2307,6 +2705,7 @@ wl_columnar_eval_stack_operator_stack_state(
         *out = &frame->stack;
         return 0;
     }
+    wl_columnar_eval_stack_recursive_progress(frame);
     const eval_entry_t *entry = &frame->stack.items[frame->stack.top - 1];
     if (entry->kind == WL_COLUMNAR_EVAL_ENTRY_CONTINUATION)
         return ENOTSUP;
@@ -2322,12 +2721,44 @@ wl_columnar_eval_stack_operator_stack_body(
     wl_columnar_eval_stack_cleanup_frame_t *frame, wl_col_session_t *sess,
     eval_stack_t **out, const void *owner, bool consumer)
 {
+    wl_columnar_eval_stack_recursive_progress(frame);
     if (wl_columnar_eval_stack_prepared_pending(frame)) return EBUSY;
     if (frame && frame->unary_scalar_busy) return EBUSY;
+    wl_columnar_eval_stack_recursive_progress(frame);
     int authority = wl_columnar_eval_stack_numeric_owner(frame, owner);
     if (authority) return authority;
     return wl_columnar_eval_stack_operator_stack_state(frame, sess, out, owner,
-               consumer);
+               consumer, NULL, 0);
+}
+
+/* The session attachment or validated numeric owner supplies the Original.
+ * A pre-admission observation keeps the ordinary refusal ordering intact. */
+int
+wl_columnar_eval_stack_reduce_stack_owned(
+    wl_columnar_eval_stack_cleanup_frame_t *frame, wl_col_session_t *sess,
+    eval_stack_t **out, const void *owner, wl_evaluation_control_t *control,
+    uint64_t id)
+{
+    bool attached = frame && frame->identity == frame && sess
+        && frame->session == sess && sess->base.evaluation_control == control;
+    wl_evaluation_control_extrema_inspect_progress(control, id, attached);
+    if (wl_columnar_eval_stack_prepared_pending(frame)) return EBUSY;
+    if (frame && frame->unary_scalar_busy) return EBUSY;
+    wl_evaluation_control_extrema_inspect_progress(control, id, attached);
+    if (!wl_columnar_eval_stack_unary_frame_valid(frame)) return EINVAL;
+    if (frame->numeric_plan_owner != owner) return EBUSY;
+    wl_evaluation_control_extrema_inspect_progress(control, id, attached);
+    if (owner && !wl_columnar_eval_plan_numeric_owner_valid(owner, frame))
+        return EINVAL;
+    wl_evaluation_control_extrema_inspect_progress(control, id, attached);
+    const wl_columnar_eval_plan_numeric_attempt_t *r = owner;
+    if (r ? r->control != control || r->attempt_id != id : !attached) {
+        return wl_columnar_eval_stack_operator_stack_state(frame, sess, out,
+                   owner, false, NULL, 0);
+    }
+    wl_evaluation_control_extrema_inspect_progress(control, id, true);
+    return wl_columnar_eval_stack_operator_stack_state(frame, sess, out,
+               owner, false, control, id);
 }
 
 int
@@ -2361,7 +2792,7 @@ wl_columnar_eval_stack_consumer_stack_owned(
         || frame->stack.top != frame->stream_top) return EBUSY;
     if (frame->unary_scalar_busy) return EBUSY;
     return wl_columnar_eval_stack_operator_stack_state(frame, sess, out,
-               owner, true);
+               owner, true, NULL, 0);
 }
 
 /* The consumer-stack proof covers every condition of the filter-context
@@ -2554,17 +2985,28 @@ wl_columnar_eval_stack_numeric_source_frame(
         return EINVAL;
     if (sess->cleanup_active != frame || frame->stack.top
         || frame->filter.stage != WL_COLUMNAR_FILTER_STAGE_INERT
-        || frame->unary_phase != WL_COLUMNAR_EVAL_STACK_UNARY_IDLE
-        || !wl_columnar_eval_stack_unary_entry_inert(&frame->unary_output)
-        || !wl_columnar_eval_stack_unary_entry_inert(&frame->unary_retired)
-        || !wl_columnar_eval_stack_unary_entry_inert(&frame->unary_snapshot)
-        || !wl_columnar_eval_stack_unary_entry_inert(&frame->stack.items[0])
-        || frame->unary_control || frame->unary_attempt_id
+        || frame->unary_phase !=
+        WL_COLUMNAR_EVAL_STACK_UNARY_IDLE) return EBUSY;
+    wl_columnar_eval_stack_recursive_progress(frame);
+    if (!wl_columnar_eval_stack_unary_entry_inert(
+            &frame->unary_output)) return EBUSY;
+    wl_columnar_eval_stack_recursive_progress(frame);
+    if (!wl_columnar_eval_stack_unary_entry_inert(
+            &frame->unary_retired)) return EBUSY;
+    wl_columnar_eval_stack_recursive_progress(frame);
+    if (!wl_columnar_eval_stack_unary_entry_inert(
+            &frame->unary_snapshot)) return EBUSY;
+    wl_columnar_eval_stack_recursive_progress(frame);
+    if (!wl_columnar_eval_stack_unary_entry_inert(
+            &frame->stack.items[0])) return EBUSY;
+    wl_columnar_eval_stack_recursive_progress(frame);
+    if (frame->unary_control || frame->unary_attempt_id
         || frame->unary_index || frame->unary_top || frame->unary_thread_valid
         || frame->unary_committed || frame->unary_result_saved
         || frame->unary_alias_rejected || frame->unary_first_result
         || frame->unary_cleanup_result)
         return EBUSY;
+    wl_columnar_eval_stack_recursive_progress(frame);
     if (!prepared) {
         if (!wl_columnar_eval_stack_unary_entry_inert(&frame->result))
             return EBUSY;
@@ -2576,6 +3018,7 @@ wl_columnar_eval_stack_numeric_source_frame(
         || owner->source_output != &frame->result.rel) {
         return EBUSY;
     }
+    wl_columnar_eval_stack_recursive_progress(frame);
     return 0;
 }
 
@@ -2586,12 +3029,14 @@ wl_columnar_eval_stack_numeric_source_claim(
 {
     int admission = wl_columnar_eval_stack_framed_admit(frame, owner);
     if (admission) return admission;
+    wl_columnar_eval_stack_recursive_progress(frame);
     int rc = wl_columnar_eval_stack_numeric_source_frame(frame, sess, owner,
             false);
     if (rc) return rc;
     if (frame->numeric_plan_owner
         || !wl_columnar_eval_stack_unary_entry_inert(&frame->cold_right))
         return EBUSY;
+    wl_columnar_eval_stack_recursive_progress(frame);
     frame->numeric_plan_owner = owner;
     return 0;
 }
@@ -2709,15 +3154,19 @@ wl_columnar_eval_stack_cleanup_continuations(
 {
     if (frame->row_debt ||
         wl_columnar_eval_stack_prepared_pending(frame)) return;
+    wl_columnar_eval_stack_recursive_progress(frame);
     if (frame->result.kind == WL_COLUMNAR_EVAL_ENTRY_CONTINUATION)
         (void)eval_entry_dispose(&frame->result);
     if (frame->unary_output.kind == WL_COLUMNAR_EVAL_ENTRY_CONTINUATION)
         (void)eval_entry_dispose(&frame->unary_output);
+    wl_columnar_eval_stack_recursive_progress(frame);
     if (frame->unary_retired.kind == WL_COLUMNAR_EVAL_ENTRY_CONTINUATION)
         (void)eval_entry_dispose(&frame->unary_retired);
-    for (uint32_t i = 0; i < frame->stack.top; i++)
+    for (uint32_t i = 0; i < frame->stack.top; i++) {
+        wl_columnar_eval_stack_recursive_progress(frame);
         if (frame->stack.items[i].kind == WL_COLUMNAR_EVAL_ENTRY_CONTINUATION)
             (void)eval_entry_dispose(&frame->stack.items[i]);
+    }
 }
 
 static int
@@ -2733,19 +3182,24 @@ wl_columnar_eval_stack_cleanup_dispose(
         return EBUSY;
     }
 #endif
+    wl_columnar_eval_stack_recursive_progress(frame);
     int result = eval_entry_dispose(&frame->result);
+    wl_columnar_eval_stack_recursive_progress(frame);
     int output_rc = eval_entry_dispose(&frame->unary_output);
     if (result == 0)
         result = output_rc;
+    wl_columnar_eval_stack_recursive_progress(frame);
     int retired_rc = eval_entry_dispose(&frame->unary_retired);
     if (result == 0)
         result = retired_rc;
+    wl_columnar_eval_stack_recursive_progress(frame);
     int cold_rc = eval_entry_dispose(&frame->cold_right);
     if (result == 0)
         result = cold_rc;
     /* Visit lower entries even if a higher one refuses. Their destruction
      * can release dependencies needed by other pending frames. */
     for (uint32_t i = frame->stack.top; i > 0; i--) {
+        wl_columnar_eval_stack_recursive_progress(frame);
         int rc = eval_entry_dispose(&frame->stack.items[i - 1]);
         if (result == 0)
             result = rc;
@@ -2759,8 +3213,10 @@ static int
 wl_columnar_eval_stack_cleanup_free(
     wl_columnar_eval_stack_cleanup_frame_t *frame)
 {
+    bool recursive = wl_columnar_eval_stack_recursive_progress(frame);
     if (frame->row_debt) return EBUSY;
     if (wl_columnar_eval_stack_prepared_pending(frame)) return EBUSY;
+    if (recursive) wl_columnar_eval_stack_recursive_progress(frame);
     if (frame->stream_host) return EBUSY;
     const wl_columnar_eval_stack_auto_t *automatic =
         wl_columnar_eval_stack_automatic(frame);
@@ -2774,6 +3230,7 @@ wl_columnar_eval_stack_cleanup_free(
             frame->session->cleanup_receipt_session_generation;
         key.receipt_id = frame->cleanup_receipt_id;
         key.plan_epoch = frame->cleanup_receipt_plan_epoch;
+        if (recursive) wl_columnar_eval_stack_recursive_progress(frame);
         if (frame->cleanup_receipt_index_valid) {
             uint32_t index = frame->cleanup_receipt_index;
             if (index >=
@@ -2784,8 +3241,10 @@ wl_columnar_eval_stack_cleanup_free(
                 &frame->cleanup_receipt_index_key;
             if (saved->receipt_id != key.receipt_id ||
                 saved->plan_epoch != key.plan_epoch
-                || saved->session_generation != key.session_generation
-                || candidate->state == WL_COLUMNAR_EVAL_CLEANUP_RECEIPT_FREE
+                || saved->session_generation !=
+                key.session_generation) return EINVAL;
+            if (recursive) wl_columnar_eval_stack_recursive_progress(frame);
+            if (candidate->state == WL_COLUMNAR_EVAL_CLEANUP_RECEIPT_FREE
                 || candidate->key.receipt_id != saved->receipt_id
                 || candidate->key.plan_epoch != saved->plan_epoch
                 || candidate->key.session_generation !=
@@ -2798,6 +3257,7 @@ wl_columnar_eval_stack_cleanup_free(
         } else {
             for (unsigned i = 0;
                 i < WL_COLUMNAR_EVAL_STACK_CLEANUP_MAX_FRAMES; ++i) {
+                if (recursive) wl_columnar_eval_stack_recursive_progress(frame);
                 wl_columnar_eval_cleanup_receipt_t *candidate
                     = &frame->session->cleanup_receipts[i];
                 if (candidate->state != WL_COLUMNAR_EVAL_CLEANUP_RECEIPT_FREE
@@ -2815,10 +3275,20 @@ wl_columnar_eval_stack_cleanup_free(
             && receipt->state != WL_COLUMNAR_EVAL_CLEANUP_RECEIPT_TRANSFERRED))
             return EINVAL;
     }
+    wl_evaluation_control_t *operation =
+        recursive ? frame->session->base.evaluation_control : NULL;
+    uint64_t id = recursive && receipt ? receipt->key.operation_attempt_id : 0;
+    uintptr_t owner = (uintptr_t)frame;
+    if (recursive) wl_evaluation_control_extrema_recursive_progress(operation,
+            id);
     wl_columnar_memory_reservation_init(&reservation);
-    if (governor && !wl_columnar_memory_reservation_move(&reservation,
-        &frame->reservation))
+    if (recursive) wl_evaluation_control_extrema_recursive_progress(operation,
+            id);
+    if (governor && !wl_columnar_memory_reservation_move_observed(&reservation,
+        &frame->reservation, operation, id))
         return EINVAL;
+    if (recursive) wl_evaluation_control_extrema_recursive_progress(operation,
+            id);
     if (receipt) {
         receipt->state = WL_COLUMNAR_EVAL_CLEANUP_RECEIPT_FREED;
         receipt->cleanup_result = 0;
@@ -2829,7 +3299,14 @@ wl_columnar_eval_stack_cleanup_free(
         sizeof(wl_columnar_eval_stack_allocation_t);
     free(frame);
     if (governor) {
-        bool released = wl_columnar_memory_release(&reservation);
+        if (recursive) wl_evaluation_control_extrema_recursive_progress(
+                operation, id);
+        bool released = recursive
+            ? wl_columnar_memory_release_frame(&reservation,
+                wl_columnar_memory_governor_ref_get(governor),
+                owner, sizeof(wl_columnar_eval_stack_allocation_t), operation,
+                id)
+            : wl_columnar_memory_release(&reservation);
         assert(released);
         (void)released;
         wl_columnar_memory_governor_ref_release(governor);
@@ -2838,18 +3315,30 @@ wl_columnar_eval_stack_cleanup_free(
 }
 
 static bool
-wl_columnar_eval_cleanup_receipt_key_equal(
+wl_columnar_eval_cleanup_receipt_key_equal_observed(
     const wl_columnar_eval_cleanup_receipt_key_t *left,
-    const wl_columnar_eval_cleanup_receipt_key_t *right)
+    const wl_columnar_eval_cleanup_receipt_key_t *right,
+    const wl_session_source_finance_t *source)
 {
-    return left && right && left->session_generation
-           && left->receipt_id && left->plan_epoch
-           && left->operation_attempt_id && left->operation_id
-           && left->session_generation == right->session_generation
+    if (!left || !right || !left->session_generation || !left->receipt_id
+        || !left->plan_epoch || !left->operation_attempt_id ||
+        !left->operation_id)
+        return false;
+    if (source) wl_evaluation_control_extrema_gateway_record(source);
+    return left->session_generation == right->session_generation
            && left->receipt_id == right->receipt_id
            && left->plan_epoch == right->plan_epoch
            && left->operation_attempt_id == right->operation_attempt_id
            && left->operation_id == right->operation_id;
+}
+
+static bool
+wl_columnar_eval_cleanup_receipt_key_equal(
+    const wl_columnar_eval_cleanup_receipt_key_t *left,
+    const wl_columnar_eval_cleanup_receipt_key_t *right)
+{
+    return wl_columnar_eval_cleanup_receipt_key_equal_observed(left, right,
+               NULL);
 }
 
 static wl_columnar_eval_cleanup_receipt_t *
@@ -2862,11 +3351,28 @@ wl_columnar_eval_cleanup_receipt_find(wl_col_session_t *session,
         || key->session_generation !=
         session->cleanup_receipt_session_generation)
         return NULL;
+    bool recursive = wl_evaluation_control_extrema_recursive_progress(
+        session->base.evaluation_control, key->operation_attempt_id);
     uint32_t index = 0;
     int indexed = wl_columnar_session_native_cleanup_receipt_index(session, key,
             &index);
+    if (recursive) wl_evaluation_control_extrema_recursive_progress(
+            session->base.evaluation_control, key->operation_attempt_id);
     if (!indexed) return &session->cleanup_receipts[index];
     if (indexed != ENOENT) return NULL; /* Protected owner never rescans on refusal. */
+    if (recursive) {
+        for (uint32_t i = 0; i < WL_COLUMNAR_EVAL_STACK_CLEANUP_MAX_FRAMES;
+            ++i){
+            wl_columnar_eval_cleanup_receipt_t *slot =
+                &session->cleanup_receipts[i];
+            wl_evaluation_control_extrema_recursive_progress(
+                session->base.evaluation_control, key->operation_attempt_id);
+            if (slot->state != WL_COLUMNAR_EVAL_CLEANUP_RECEIPT_FREE &&
+                wl_columnar_eval_cleanup_receipt_key_equal(key, &slot->key))
+                return slot;
+        }
+        return NULL;
+    }
     /* Fixed source extent, including a refused first receipt debit. The ID
      * is only a rejection filter; every candidate retains full key proof. */
 #if WL_COLUMNAR_EVAL_STACK_CLEANUP_MAX_FRAMES != 32u
@@ -2928,8 +3434,12 @@ wl_columnar_eval_stack_cleanup_receipt_reserve_indexed_core(
 {
     if (!session || !operation_attempt_id || !operation_id || !out)
         return EINVAL;
-    memset(out, 0, sizeof(*out));
-    for (unsigned i = 0; i < WL_COLUMNAR_EVAL_STACK_CLEANUP_MAX_FRAMES; ++i)
+    wl_evaluation_control_t *operation = session->base.evaluation_control;
+    wl_columnar_memory_clear_funded_bytes(out, sizeof(*out), operation,
+        operation_attempt_id);
+    for (unsigned i = 0; i < WL_COLUMNAR_EVAL_STACK_CLEANUP_MAX_FRAMES; ++i) {
+        wl_evaluation_control_extrema_recursive_progress(operation,
+            operation_attempt_id);
         if (session->cleanup_receipts[i].state ==
             WL_COLUMNAR_EVAL_CLEANUP_RECEIPT_FREE) {
             if (!session->cleanup_receipt_session_generation) {
@@ -2941,6 +3451,8 @@ wl_columnar_eval_stack_cleanup_receipt_reserve_indexed_core(
                 if (rc) return rc;
                 session->cleanup_receipt_session_generation = generation;
             }
+            wl_evaluation_control_extrema_recursive_progress(operation,
+                operation_attempt_id);
             if (!session->cleanup_receipt_next_id)
                 session->cleanup_receipt_next_id = 1;
             if (!session->cleanup_receipt_next_plan_epoch)
@@ -2948,6 +3460,8 @@ wl_columnar_eval_stack_cleanup_receipt_reserve_indexed_core(
             if (session->cleanup_receipt_next_id == UINT64_MAX
                 || session->cleanup_receipt_next_plan_epoch == UINT64_MAX)
                 return EOVERFLOW;
+            wl_evaluation_control_extrema_recursive_progress(operation,
+                operation_attempt_id);
             wl_columnar_eval_cleanup_receipt_key_t key = {
                 .session_generation =
                     session->cleanup_receipt_session_generation,
@@ -2959,15 +3473,20 @@ wl_columnar_eval_stack_cleanup_receipt_reserve_indexed_core(
             wl_columnar_eval_cleanup_receipt_t *receipt
                 = &session->cleanup_receipts[i];
             session->cleanup_pending_owners[i] = NULL;
+            wl_evaluation_control_extrema_recursive_progress(operation,
+                operation_attempt_id);
             receipt->key = key;
             receipt->state = WL_COLUMNAR_EVAL_CLEANUP_RECEIPT_RESERVED;
             receipt->result = 0;
             receipt->cleanup_result = 0;
             receipt->committed = false;
+            wl_evaluation_control_extrema_recursive_progress(operation,
+                operation_attempt_id);
             *out = key;
             if (chosen) *chosen = i;
             return 0;
         }
+    }
     return ENOBUFS;
 }
 
@@ -2992,7 +3511,12 @@ wl_columnar_eval_stack_cleanup_begin_receipted_attempt_controlled(
     if (session->cleanup_active &&
         (wl_columnar_eval_stack_prepared_pending(session->cleanup_active) ||
         session->cleanup_active->stream_dispatch)) return EBUSY;
-    memset(key, 0, sizeof(*key));
+    wl_evaluation_control_extrema_recursive_progress(control,
+        operation_attempt_id);
+    if (!operation_attempt_id) {
+        memset(key, 0, sizeof(*key));
+        return EINVAL;
+    }
     uint32_t birth_index;
     int rc =
         wl_columnar_eval_stack_cleanup_receipt_reserve_indexed_core(session,
@@ -3130,10 +3654,12 @@ wl_columnar_eval_stack_receipt_index_key(
         !frame->cleanup_receipt_plan_epoch) return EINVAL;
     if (source) wl_session_source_join_return_observe(&frame->session->base,
             source);
+    else wl_columnar_eval_stack_recursive_progress(frame);
     if (wl_columnar_eval_stack_prepared_pending(frame) ||
         frame->stream_dispatch) return EINVAL;
     if (source) wl_session_source_join_return_observe(&frame->session->base,
             source);
+    else wl_columnar_eval_stack_recursive_progress(frame);
     const wl_columnar_eval_cleanup_receipt_t *receipt =
         &frame->session->cleanup_receipts[index];
     if (receipt->state == WL_COLUMNAR_EVAL_CLEANUP_RECEIPT_FREE
@@ -3143,12 +3669,14 @@ wl_columnar_eval_stack_receipt_index_key(
         frame->session->cleanup_receipt_session_generation) return EINVAL;
     if (source) wl_session_source_join_return_observe(&frame->session->base,
             source);
+    else wl_columnar_eval_stack_recursive_progress(frame);
     if (frame->framed.identity != &frame->framed
         || frame->framed.frame != frame ||
         frame->framed.session != frame->session
         || receipt->key.operation_attempt_id != frame->framed.attempt_id
         || receipt->key.operation_id != frame->framed.operation_identity)
         return EINVAL;
+    wl_columnar_eval_stack_recursive_progress(frame);
     *out = receipt->key;
     return 0;
 }
@@ -3181,8 +3709,9 @@ wl_columnar_eval_stack_cleanup_receipt_frame_index_bind(
 {
     wl_columnar_eval_cleanup_receipt_key_t actual;
     if (wl_columnar_eval_stack_cleanup_receipt_index_key_for_frame(frame, index,
-        &actual)
-        || !wl_columnar_eval_cleanup_receipt_key_equal(key,
+        &actual)) return EINVAL;
+    wl_columnar_eval_stack_recursive_progress(frame);
+    if (!wl_columnar_eval_cleanup_receipt_key_equal(key,
         &actual)) return EINVAL;
     frame->cleanup_receipt_index_key = actual;
     frame->cleanup_receipt_index = index;
@@ -3325,14 +3854,17 @@ wl_columnar_eval_stack_cleanup_receipt_prepare(
         || frame->cleanup_receipt_plan_epoch != (key ? key->plan_epoch : 0))
         return EINVAL;
     if (wl_columnar_eval_stack_prepared_pending(frame)) return EBUSY;
+    wl_columnar_eval_stack_recursive_progress(frame);
     wl_columnar_eval_cleanup_receipt_t *receipt
         = wl_columnar_eval_cleanup_receipt_find(frame->session, key);
     if (!receipt) return ENOENT;
+    wl_columnar_eval_stack_recursive_progress(frame);
     if (receipt->state == WL_COLUMNAR_EVAL_CLEANUP_RECEIPT_PREPARED)
         return receipt->result == result && receipt->committed == committed
             ? 0 : EINVAL;
     if (receipt->state != WL_COLUMNAR_EVAL_CLEANUP_RECEIPT_RESERVED)
         return EBUSY;
+    wl_columnar_eval_stack_recursive_progress(frame);
     receipt->result = result;
     receipt->committed = committed;
     receipt->cleanup_result = 0;
@@ -3351,12 +3883,14 @@ wl_columnar_eval_stack_cleanup_finish_internal(
     wl_columnar_eval_stack_cleanup_frame_t *frame = *handle;
     if (!wl_columnar_eval_stack_unary_frame_valid(frame))
         return EINVAL;
+    wl_columnar_eval_stack_recursive_progress(frame);
     if (wl_columnar_eval_stack_prepared_pending(frame)) return EBUSY;
     wl_columnar_eval_cleanup_receipt_t *receipt = NULL;
     if (frame->cleanup_receipt_id) {
         if (!key || frame->cleanup_receipt_id != key->receipt_id
             || frame->cleanup_receipt_plan_epoch != key->plan_epoch)
             return EBUSY;
+        wl_columnar_eval_stack_recursive_progress(frame);
         receipt = wl_columnar_eval_cleanup_receipt_find(frame->session, key);
         if (!receipt || receipt->state !=
             WL_COLUMNAR_EVAL_CLEANUP_RECEIPT_PREPARED)
@@ -3364,6 +3898,7 @@ wl_columnar_eval_stack_cleanup_finish_internal(
         if (outcome)
             *outcome = WL_COLUMNAR_EVAL_CLEANUP_OUTCOME_RETAINED_ACTIVE;
     } else if (key) return EINVAL;
+    wl_columnar_eval_stack_recursive_progress(frame);
     if (frame->framed.identity || frame->numeric_plan_owner
         || frame->filter.stage != WL_COLUMNAR_FILTER_STAGE_INERT
         || frame->unary_phase == WL_COLUMNAR_EVAL_STACK_UNARY_ACTIVE
@@ -3375,7 +3910,9 @@ wl_columnar_eval_stack_cleanup_finish_internal(
     sess->cleanup_active = frame->next;
     sess->cleanup_active_count--;
     *handle = NULL;
+    wl_columnar_eval_stack_recursive_progress(frame);
     wl_columnar_eval_stack_cleanup_continuations(frame);
+    wl_columnar_eval_stack_recursive_progress(frame);
     int rc = wl_columnar_eval_stack_cleanup_dispose(frame);
     if (rc == 0)
         rc = wl_columnar_eval_stack_cleanup_free(frame);
@@ -3590,11 +4127,15 @@ wl_columnar_eval_stack_body_receipt_find(wl_col_session_t *session,
     const wl_session_source_finance_t *source,
     wl_columnar_eval_cleanup_receipt_t **out)
 {
+    wl_evaluation_control_extrema_gateway_record(source);
     int rc = wl_evaluation_control_observe_attempt(source->control, source->id);
     if (rc) return rc;
+    wl_evaluation_control_extrema_recursive_progress(source->control,
+        source->id);
     if (key->session_generation != session->cleanup_receipt_session_generation)
         return 0;
     uint32_t index = 0;
+    wl_evaluation_control_extrema_gateway_record(source);
     int indexed = source->ordinary_join
         ? wl_columnar_session_native_cleanup_receipt_index_observed(session,
             key, &index, source)
@@ -3602,6 +4143,7 @@ wl_columnar_eval_stack_body_receipt_find(wl_col_session_t *session,
             &index);
     if (indexed == WL_EVALUATION_CONTROL_CANCELLED ||
         indexed == WL_EVALUATION_CONTROL_WORK_LIMIT) return indexed;
+    wl_evaluation_control_extrema_gateway_record(source);
     rc = wl_evaluation_control_observe_attempt(source->control, source->id);
     if (rc) return rc;
     if (!indexed) {
@@ -3612,14 +4154,21 @@ wl_columnar_eval_stack_body_receipt_find(wl_col_session_t *session,
     for (uint32_t i = 0; i < WL_COLUMNAR_EVAL_STACK_CLEANUP_MAX_FRAMES; ++i) {
         wl_columnar_eval_cleanup_receipt_t *slot =
             &session->cleanup_receipts[i];
+        wl_evaluation_control_extrema_gateway_record(source);
         rc = wl_evaluation_control_observe_attempt(source->control, source->id);
         if (rc) return rc;
+        wl_evaluation_control_extrema_gateway_record(source);
+        wl_evaluation_control_extrema_recursive_progress(source->control,
+            source->id);
         if (slot->state != WL_COLUMNAR_EVAL_CLEANUP_RECEIPT_FREE
-            && wl_columnar_eval_cleanup_receipt_key_equal(key, &slot->key)) {
+            && wl_columnar_eval_cleanup_receipt_key_equal_observed(key,
+            &slot->key, source)){
+            wl_evaluation_control_extrema_gateway_record(source);
             *out = slot;
             break;
         }
     }
+    wl_evaluation_control_extrema_gateway_record(source);
     return wl_evaluation_control_observe_attempt(source->control, source->id);
 }
 
@@ -3645,11 +4194,13 @@ wl_columnar_eval_stack_cleanup_receipt_host_internal(
     const wl_columnar_eval_serial_framed_host_request_t *request,
     wl_session_source_finance_t *source)
 {
+    if (source) wl_evaluation_control_extrema_gateway_record(source);
     int source_rc = source ? wl_session_source_finance_charge(source,
             48) : 0;
     if (source_rc) return source_rc;
     if (request && !wl_columnar_eval_stack_host_geometry(session, request))
         return EINVAL;
+    if (source) wl_evaluation_control_extrema_gateway_record(source);
     source_rc = source ? wl_session_source_finance_charge(source,
             72) : 0;
     if (source_rc) return source_rc;
@@ -3658,29 +4209,37 @@ wl_columnar_eval_stack_cleanup_receipt_host_internal(
         request->reply->execution_result = EINVAL;
         request->reply->cleanup_result = 0;
         request->reply->committed = false;
+        if (source) wl_evaluation_control_extrema_gateway_record(source);
         memset(&request->reply->cleanup_receipt_key, 0,
             sizeof(request->reply->cleanup_receipt_key));
+        if (source) wl_evaluation_control_extrema_gateway_record(source);
         request->reply->status.phase = WL_COLUMNAR_EVAL_SERIAL_FRAMED_INERT;
         request->reply->status.execution_result = 0;
         request->reply->status.cleanup_result = 0;
         request->reply->status.ready = request->reply->status.retained =
             request->reply->status.committed = false;
     }
+    if (source) wl_evaluation_control_extrema_gateway_record(source);
     source_rc = wl_session_source_finance_body_observe(source);
     if (source_rc) return source_rc;
     if (!rp || !session) return EINVAL;
     if (!session->base.evaluation_control) return EINVAL;
     if (!request) return ENOTSUP;
     if (!request->reply) return EINVAL;
+    if (source) wl_evaluation_control_extrema_gateway_record(source);
     if (request->operation != session->base.evaluation_control
         || !request->operation_id || !request->operation_identity
         || (request->capture_only != (request->private_bindings != NULL))
-        || (request->capture_only != (request->capture_out != NULL))
-        || (request->action != WL_COLUMNAR_EVAL_SERIAL_FRAMED_STATUS
+        || (request->capture_only !=
+        (request->capture_out != NULL))) return EINVAL;
+    if (source) wl_evaluation_control_extrema_gateway_record(source);
+    if (request->action != WL_COLUMNAR_EVAL_SERIAL_FRAMED_STATUS
         && request->action != WL_COLUMNAR_EVAL_SERIAL_FRAMED_ABORT
         && request->action != WL_COLUMNAR_EVAL_SERIAL_FRAMED_RECEIPT_RETRY
-        && request->action != WL_COLUMNAR_EVAL_SERIAL_FRAMED_RECEIPT_ACK))
+        && request->action != WL_COLUMNAR_EVAL_SERIAL_FRAMED_RECEIPT_ACK)
         return EINVAL;
+    wl_evaluation_control_extrema_recursive_progress(request->operation,
+        request->operation_id);
     source_rc = wl_session_source_finance_body_observe(source);
     if (source_rc) return source_rc;
     if (recursive) return ENOTSUP;
@@ -3688,6 +4247,7 @@ wl_columnar_eval_stack_cleanup_receipt_host_internal(
     const wl_columnar_eval_cleanup_receipt_key_t *key = &request->receipt_key;
     /* The old no-active selector gives receipt ID zero its own ENOENT. */
     if (!key->receipt_id) return ENOENT;
+    if (source) wl_evaluation_control_extrema_gateway_record(source);
     if (!key->session_generation || !key->plan_epoch
         || key->operation_attempt_id != request->operation_id
         || key->operation_id != request->operation_identity)
@@ -3712,6 +4272,7 @@ wl_columnar_eval_stack_cleanup_receipt_host_internal(
                     source, &receipt);
             if (source_rc) return source_rc;
         } else receipt = wl_columnar_eval_cleanup_receipt_find(session, key);
+        if (source) wl_evaluation_control_extrema_gateway_record(source);
         if (!receipt) lookup_protocol = ENOENT;
         else if (!request->funding || request->funding == request->operation
             || !request->funding_id
@@ -3720,9 +4281,14 @@ wl_columnar_eval_stack_cleanup_receipt_host_internal(
             lookup_protocol = EINVAL;
         /* A missing/invalid lookup also reaches the real post-lookup check.
          * Fresh224+32 has outstanding at most256, without assumed progress. */
+        if (source) wl_evaluation_control_extrema_gateway_record(source);
         if (source) source_rc = wl_session_source_finance_charge(source, 32);
     }
+    wl_evaluation_control_extrema_recursive_progress(request->operation,
+        request->operation_id);
     if (source && source->active) {
+        wl_evaluation_control_extrema_recursive_progress(request->operation,
+            request->operation_id);
         int finish_rc = wl_session_source_finance_finish(source);
         if (!source_rc) source_rc = finish_rc;
     }
@@ -3856,6 +4422,7 @@ static int
 wl_columnar_eval_stack_binary_tail(wl_evaluation_control_t *control,
     uint64_t id, unsigned phase, uint64_t progress)
 {
+    wl_evaluation_control_extrema_recursive_progress(control, id);
     int rc = wl_columnar_eval_stack_attempt_guard(control, id);
     if (rc) return rc;
 #ifdef WL_SESSION_TEST_HOOKS
@@ -3864,6 +4431,7 @@ wl_columnar_eval_stack_binary_tail(wl_evaluation_control_t *control,
 #else
     (void)phase; (void)progress;
 #endif
+    wl_evaluation_control_extrema_recursive_progress(control, id);
     return wl_columnar_eval_stack_attempt_charge(control, id, 0);
 }
 
@@ -3887,15 +4455,23 @@ wl_columnar_eval_stack_binary_validate(
 {
     int rc = wl_columnar_eval_stack_numeric_writable(frame, owner);
     if (rc) return rc;
+    if (frame->session->base.source_reduce_candidate)
+        wl_session_source_reduce_frame_progress(&frame->session->base);
     if (!wl_columnar_eval_stack_unary_frame_valid(frame)) return EINVAL;
+    if (frame->session->base.source_reduce_candidate)
+        wl_session_source_reduce_frame_progress(&frame->session->base);
     wl_columnar_eval_stack_binary_context_t *ctx = &frame->binary;
     if (ctx->identity != ctx || ctx->frame != frame
         || ctx->session != frame->session
-        || frame->session->cleanup_active != frame || !ctx->control
-        || !ctx->attempt_id || !ctx->pin_owned || !ctx->phase
+        || frame->session->cleanup_active != frame ||
+        !ctx->control) return EINVAL;
+    if (frame->session->base.source_reduce_candidate)
+        wl_session_source_reduce_frame_progress(&frame->session->base);
+    if (!ctx->attempt_id || !ctx->pin_owned || !ctx->phase
         || frame->unary_phase != WL_COLUMNAR_EVAL_STACK_UNARY_ACTIVE
         || frame->unary_thread_valid
         || !wl_columnar_eval_stack_binary_thread(ctx)) return EINVAL;
+    wl_columnar_eval_stack_recursive_progress(frame);
     return 0;
 }
 
@@ -3907,7 +4483,7 @@ wl_columnar_eval_stack_binary_fund(
     if (!funding || funding == ctx->control || !id
         || wl_evaluation_control_active_attempt_id(funding) != id)
         return EINVAL;
-    return wl_evaluation_control_charge_attempt(funding, id,
+    return wl_evaluation_control_extrema_grant_charge(funding, id,
                WL_COLUMNAR_EVAL_STACK_BINARY_HOST_WORK);
 }
 
@@ -3985,10 +4561,15 @@ wl_columnar_eval_stack_binary_begin_owned(
             WL_COLUMNAR_EVAL_STACK_BINARY_WORK);
     if (rc) return rc;
     wl_columnar_eval_stack_binary_context_t *ctx = &frame->binary;
-    if (ctx->phase || ctx->identity || ctx->pin_owned || ctx->control
-        || !wl_columnar_eval_stack_unary_entry_inert(&ctx->output)
-        || !wl_columnar_eval_stack_unary_entry_inert(&ctx->retired[0])
-        || !wl_columnar_eval_stack_unary_entry_inert(&ctx->retired[1]))
+    if (ctx->phase || ctx->identity || ctx->pin_owned ||
+        ctx->control) return EBUSY;
+    wl_columnar_eval_stack_recursive_progress(frame);
+    if (!wl_columnar_eval_stack_unary_entry_inert(&ctx->output)) return EBUSY;
+    wl_columnar_eval_stack_recursive_progress(frame);
+    if (!wl_columnar_eval_stack_unary_entry_inert(
+            &ctx->retired[0])) return EBUSY;
+    wl_columnar_eval_stack_recursive_progress(frame);
+    if (!wl_columnar_eval_stack_unary_entry_inert(&ctx->retired[1]))
         return EBUSY;
     if (stack->top < 2) return ENOTSUP;
     uint32_t top = stack->top;
@@ -4044,11 +4625,13 @@ wl_columnar_eval_stack_binary_begin_owned(
     if (rc) {
         wl_evaluation_control_release(control); return rc;
     }
+    wl_evaluation_control_extrema_recursive_progress(control, id);
     ctx->identity = ctx; ctx->frame = frame; ctx->session = session;
     ctx->control = control; ctx->attempt_id = id; ctx->top = top;
     ctx->phase = 1; ctx->cursor = 0;
     ctx->committed = false; ctx->result_saved = false;
     ctx->execution_result = 0; ctx->cleanup_result = 0;
+    wl_evaluation_control_extrema_recursive_progress(control, id);
     ctx->alias_rejected = false; ctx->pin_owned = true;
 #if defined(WL_HAVE_C11_THREADS)
     ctx->owner_thread = thrd_current();
@@ -4058,11 +4641,14 @@ wl_columnar_eval_stack_binary_begin_owned(
     ctx->owner_thread = pthread_self();
 #endif
     ctx->thread_valid = true;
+    wl_evaluation_control_extrema_recursive_progress(control, id);
     wl_columnar_eval_stack_unary_entry_copy(&ctx->snapshot[0],
         &stack->items[top - 2]);
+    wl_evaluation_control_extrema_recursive_progress(control, id);
     wl_columnar_eval_stack_unary_entry_copy(&ctx->snapshot[1],
         &stack->items[top - 1]);
     frame->unary_phase = WL_COLUMNAR_EVAL_STACK_UNARY_ACTIVE;
+    wl_columnar_eval_stack_recursive_progress(frame);
     return 0;
 }
 
@@ -4132,6 +4718,7 @@ wl_columnar_eval_stack_binary_commit_owned(
             ? input->storage_owner : input;
         bool storage_alias = candidate_owner == input_owner;
         if (alias) {
+            wl_columnar_eval_stack_recursive_progress(frame);
             wl_columnar_eval_stack_unary_entry_clear(&ctx->output);
             ctx->alias_rejected = true;
         }
@@ -4145,21 +4732,27 @@ wl_columnar_eval_stack_binary_commit_owned(
             WL_COLUMNAR_EVAL_STACK_BINARY_WORK);
     if (rc) return rc;
     bool matches = wl_columnar_eval_stack_binary_entry_matches(
-        &frame->stack.items[ctx->top - 2], &ctx->snapshot[0])
-        && wl_columnar_eval_stack_binary_entry_matches(
+        &frame->stack.items[ctx->top - 2], &ctx->snapshot[0]);
+    wl_columnar_eval_stack_recursive_progress(frame);
+    matches = matches && wl_columnar_eval_stack_binary_entry_matches(
         &frame->stack.items[ctx->top - 1], &ctx->snapshot[1]);
     rc = wl_columnar_eval_stack_binary_tail(ctx->control, ctx->attempt_id,
             7, ctx->top);
     if (rc) return rc;
     if (!matches) return EINVAL;
+    wl_columnar_eval_stack_recursive_progress(frame);
     wl_columnar_eval_stack_unary_entry_copy(&ctx->retired[0],
         &ctx->snapshot[0]);
+    wl_columnar_eval_stack_recursive_progress(frame);
     wl_columnar_eval_stack_unary_entry_copy(&ctx->retired[1],
         &ctx->snapshot[1]);
+    wl_columnar_eval_stack_recursive_progress(frame);
     wl_columnar_eval_stack_unary_entry_copy(
         &frame->stack.items[ctx->top - 2], &ctx->output);
+    wl_columnar_eval_stack_recursive_progress(frame);
     wl_columnar_eval_stack_unary_entry_clear(
         &frame->stack.items[ctx->top - 1]);
+    wl_columnar_eval_stack_recursive_progress(frame);
     wl_columnar_eval_stack_unary_entry_clear(&ctx->output);
     frame->stack.top = ctx->top - 1;
     ctx->committed = true;
@@ -4195,15 +4788,19 @@ wl_columnar_eval_stack_binary_finish_owned(
 {
     int rc = wl_columnar_eval_stack_binary_validate(frame, owner);
     if (rc) return rc;
+    if (frame->session->base.source_reduce_candidate)
+        wl_session_source_reduce_frame_progress(&frame->session->base);
     if (!status) return EINVAL;
     wl_columnar_eval_stack_binary_context_t *ctx = &frame->binary;
     rc = wl_columnar_eval_stack_binary_fund(ctx, funding, funding_id);
     if (rc) return rc;
+    (void)wl_evaluation_control_extrema_grant_cut(funding, funding_id);
     if (!ctx->result_saved) {
         ctx->execution_result = result;
         ctx->result_saved = true; ctx->phase = 2;
     }
     if (ctx->phase == 3) {
+        (void)wl_evaluation_control_extrema_grant_cut(funding, funding_id);
         wl_columnar_eval_stack_binary_status(ctx, status); return 0;
     }
     eval_entry_t *entry = ctx->committed
@@ -4224,12 +4821,26 @@ wl_columnar_eval_stack_binary_finish_owned(
         wl_columnar_eval_stack_binary_status(ctx, status);
         return 0;
     }
+    if (owner && wl_columnar_eval_stack_reduce_entry(frame, entry)) {
+        (void)wl_evaluation_control_extrema_grant_cut(funding, funding_id);
+        rc = wl_columnar_eval_stack_reduce_entry_step(frame, entry, funding,
+                funding_id);
+        if (rc == EAGAIN || rc == EBUSY) {
+            wl_session_source_reduce_frame_progress(&frame->session->base);
+            wl_columnar_eval_stack_binary_status(ctx, status);
+            wl_session_source_reduce_frame_progress(&frame->session->base);
+            return 0;
+        }
+        if (rc) return rc;
+    }
+    wl_evaluation_control_extrema_recursive_progress(funding, funding_id);
     rc = eval_entry_dispose(entry);
     ctx->cleanup_result = rc;
     if (!rc) {
         wl_columnar_eval_stack_unary_entry_clear(entry);
         if (!ctx->committed || ++ctx->cursor == 2) ctx->phase = 3;
     }
+    (void)wl_evaluation_control_extrema_grant_cut(funding, funding_id);
     wl_columnar_eval_stack_binary_status(ctx, status);
     return 0;
 }
@@ -4243,18 +4854,25 @@ wl_columnar_eval_stack_binary_ack_owned(
     if (rc) return rc;
     wl_columnar_eval_stack_binary_context_t *ctx = &frame->binary;
     if (ctx->phase != 3
-        || !wl_columnar_eval_stack_unary_entry_inert(&ctx->output)
-        || !wl_columnar_eval_stack_unary_entry_inert(&ctx->retired[0])
-        || !wl_columnar_eval_stack_unary_entry_inert(&ctx->retired[1]))
+        || !wl_columnar_eval_stack_unary_entry_inert(
+            &ctx->output)) return EBUSY;
+    wl_evaluation_control_extrema_recursive_progress(funding, funding_id);
+    if (!wl_columnar_eval_stack_unary_entry_inert(
+            &ctx->retired[0])) return EBUSY;
+    wl_evaluation_control_extrema_recursive_progress(funding, funding_id);
+    if (!wl_columnar_eval_stack_unary_entry_inert(&ctx->retired[1]))
         return EBUSY;
+    wl_evaluation_control_extrema_recursive_progress(funding, funding_id);
     rc = wl_columnar_eval_stack_binary_fund(ctx, funding, funding_id);
     if (rc) return rc;
     wl_evaluation_control_t *control = ctx->control;
     wl_columnar_eval_stack_unary_entry_clear(&ctx->snapshot[0]);
+    wl_evaluation_control_extrema_recursive_progress(funding, funding_id);
     wl_columnar_eval_stack_unary_entry_clear(&ctx->snapshot[1]);
     ctx->identity = NULL; ctx->frame = NULL; ctx->session = NULL;
     ctx->control = NULL; ctx->attempt_id = 0; ctx->top = 0;
     ctx->phase = 0; ctx->cursor = 0; ctx->thread_valid = false;
+    wl_evaluation_control_extrema_recursive_progress(funding, funding_id);
     ctx->pin_owned = false; ctx->committed = false; ctx->result_saved = false;
     ctx->execution_result = 0; ctx->cleanup_result = 0;
     ctx->alias_rejected = false;
@@ -4272,9 +4890,13 @@ wl_columnar_eval_stack_concat_context_owned(
 {
     int rc = wl_columnar_eval_stack_numeric_writable(frame, owner);
     if (rc) return rc;
+    if (frame->session->base.source_reduce_candidate)
+        wl_session_source_reduce_frame_progress(&frame->session->base);
     if (!out || !wl_columnar_eval_stack_unary_frame_valid(frame)
         || frame->session->cleanup_active != frame) return EINVAL;
     if (frame->row_debt || frame->filter.busy) return EBUSY;
+    if (frame->session->base.source_reduce_candidate)
+        wl_session_source_reduce_frame_progress(&frame->session->base);
     *out = &frame->concat;
     return 0;
 }
@@ -4289,7 +4911,9 @@ wl_columnar_eval_stack_composed_source_frame(
 {
     if (wl_columnar_eval_stack_prepared_pending(frame)) return EBUSY;
     if (!frame || !sess || frame->identity != frame || frame->session != sess
-        || !owner || !wl_columnar_eval_plan_numeric_owner_valid(owner, frame)
+        || !owner) return EINVAL;
+    wl_columnar_eval_stack_recursive_progress(frame);
+    if (!wl_columnar_eval_plan_numeric_owner_valid(owner, frame)
         || !owner->composed_mode || owner->runtime_depth > COL_STACK_MAX)
         return EINVAL;
     if (frame->stream_host
@@ -4297,19 +4921,28 @@ wl_columnar_eval_stack_composed_source_frame(
         || frame->stack.top != owner->runtime_depth
         || frame->filter.stage != WL_COLUMNAR_FILTER_STAGE_INERT
         || frame->unary_phase != WL_COLUMNAR_EVAL_STACK_UNARY_IDLE
-        || frame->binary.phase || frame->concat.identity
-        || !wl_columnar_eval_stack_unary_entry_inert(&frame->unary_output)
-        || !wl_columnar_eval_stack_unary_entry_inert(&frame->unary_retired)
-        || !wl_columnar_eval_stack_unary_entry_inert(&frame->unary_snapshot)
-        || frame->unary_control || frame->unary_attempt_id
+        || frame->binary.phase || frame->concat.identity) return EBUSY;
+    wl_columnar_eval_stack_recursive_progress(frame);
+    if (!wl_columnar_eval_stack_unary_entry_inert(
+            &frame->unary_output)) return EBUSY;
+    wl_columnar_eval_stack_recursive_progress(frame);
+    if (!wl_columnar_eval_stack_unary_entry_inert(
+            &frame->unary_retired)) return EBUSY;
+    wl_columnar_eval_stack_recursive_progress(frame);
+    if (!wl_columnar_eval_stack_unary_entry_inert(
+            &frame->unary_snapshot)) return EBUSY;
+    wl_columnar_eval_stack_recursive_progress(frame);
+    if (frame->unary_control || frame->unary_attempt_id
         || frame->unary_index || frame->unary_top || frame->unary_thread_valid
         || frame->unary_committed || frame->unary_result_saved
         || frame->unary_alias_rejected || frame->unary_first_result
         || frame->unary_cleanup_result)
         return EBUSY;
+    wl_columnar_eval_stack_recursive_progress(frame);
     if (target && (frame->stack.top == COL_STACK_MAX
         || !wl_columnar_eval_stack_unary_entry_inert(
             &frame->stack.items[frame->stack.top]))) return EBUSY;
+    wl_columnar_eval_stack_recursive_progress(frame);
     if (!prepared) {
         if (!wl_columnar_eval_stack_unary_entry_inert(&frame->result))
             return EBUSY;
@@ -4319,6 +4952,7 @@ wl_columnar_eval_stack_composed_source_frame(
         || frame->result.kind != WL_COLUMNAR_EVAL_ENTRY_RELATION
         || frame->result.continuation
         || owner->source_output != &frame->result.rel) return EBUSY;
+    wl_columnar_eval_stack_recursive_progress(frame);
     return 0;
 }
 
@@ -4396,6 +5030,8 @@ wl_columnar_eval_stack_composed_source_install(
     entry->seg_boundaries = NULL; entry->seg_count = 0;
     entry->kind = WL_COLUMNAR_EVAL_ENTRY_RELATION;
     entry->continuation = NULL;
+    wl_evaluation_control_extrema_recursive_progress(owner->control,
+        owner->attempt_id);
     wl_columnar_eval_stack_unary_entry_clear(&frame->result);
     ++frame->stack.top;
     owner->source_slot_borrowed = false; owner->source_output = NULL;
@@ -4670,16 +5306,36 @@ wl_columnar_eval_stack_composed_source_release(
 }
 
 int
+wl_columnar_eval_stack_framed_context_source(
+    wl_columnar_eval_stack_cleanup_frame_t *frame, wl_col_session_t *session,
+    wl_columnar_eval_serial_framed_attempt_t **out,
+    const wl_session_source_finance_t *source)
+{
+    wl_evaluation_control_extrema_gateway_record(source);
+    if (frame && session && frame->session == session &&
+        session->base.source_reduce_candidate)
+        wl_session_source_reduce_frame_progress(&session->base);
+    if (!out || !wl_columnar_eval_stack_unary_frame_valid(frame)
+        || frame->session != session) return EINVAL;
+    if (session && session->base.source_reduce_candidate)
+        wl_session_source_reduce_frame_progress(&session->base);
+    if (frame->prepared_unary) return EBUSY;
+    wl_evaluation_control_extrema_gateway_record(source);
+    if (wl_columnar_eval_stack_auto_initializer_pending(frame)) return EBUSY;
+    if (session->cleanup_active != frame) return EBUSY;
+    if (session->base.source_reduce_candidate)
+        wl_session_source_reduce_frame_progress(&session->base);
+    *out = &frame->framed;
+    return 0;
+}
+
+int
 wl_columnar_eval_stack_framed_context(
     wl_columnar_eval_stack_cleanup_frame_t *frame, wl_col_session_t *session,
     wl_columnar_eval_serial_framed_attempt_t **out)
 {
-    if (!out || !wl_columnar_eval_stack_unary_frame_valid(frame)
-        || frame->session != session) return EINVAL;
-    if (wl_columnar_eval_stack_prepared_pending(frame)) return EBUSY;
-    if (session->cleanup_active != frame) return EBUSY;
-    *out = &frame->framed;
-    return 0;
+    return wl_columnar_eval_stack_framed_context_source(frame, session, out,
+               NULL);
 }
 
 /* Output storage is caller owned. These arithmetic predicates inspect no
@@ -4878,14 +5534,15 @@ wl_columnar_eval_stack_frame_copy_output(
 {
     const wl_columnar_eval_stack_prepared_initializer_t *i =
         &((const wl_columnar_eval_stack_allocation_t *)frame)->initializer;
-    return out && (uintptr_t)out <= UINTPTR_MAX - bytes
-           && (!i->target || wl_columnar_eval_stack_copy_ranges_disjoint(
-               i->target, sizeof(*i->target), out, bytes))
-           && (!i->owner || wl_columnar_eval_stack_copy_ranges_disjoint(
+    if (!out || (uintptr_t)out > UINTPTR_MAX - bytes) return false;
+    wl_columnar_eval_stack_recursive_progress(frame);
+    if (i->target && !wl_columnar_eval_stack_copy_ranges_disjoint(
+            i->target, sizeof(*i->target), out, bytes)) return false;
+    wl_columnar_eval_stack_recursive_progress(frame);
+    return (!i->owner || wl_columnar_eval_stack_copy_ranges_disjoint(
                i->owner, sizeof(*i->owner), out, bytes))
            && wl_columnar_eval_stack_copy_ranges_disjoint(frame,
-               sizeof(wl_columnar_eval_stack_allocation_t),
-               out, bytes);
+               sizeof(wl_columnar_eval_stack_allocation_t), out, bytes);
 }
 
 bool
@@ -4928,12 +5585,60 @@ wl_columnar_eval_stack_marked_copy_output(const wl_col_session_t *session,
     return wl_columnar_eval_stack_protocol_copy_output(frame, out, bytes);
 }
 
+/* Tagged frame inspections can have an initializer, a prepared unary and a
+ * numeric owner alive at once. Each comparison covers one complete extent. */
+static int
+wl_columnar_eval_stack_reduce_range(
+    const wl_columnar_eval_stack_cleanup_frame_t *frame,
+    const void *out, size_t bytes, const wl_session_source_finance_t *source)
+{
+    const wl_session_t *session = &frame->session->base;
+    const wl_columnar_eval_stack_allocation_t *allocation = (const void *)frame;
+    const wl_columnar_eval_stack_prepared_initializer_t *i =
+        &allocation->initializer;
+    wl_session_source_reduce_frame_progress(session);
+    if (!out || (uintptr_t)out > UINTPTR_MAX - bytes) return EINVAL;
+    if (i->target && !wl_columnar_eval_stack_copy_ranges_disjoint(
+            i->target, sizeof(*i->target), out, bytes)) return EINVAL;
+    wl_session_source_reduce_frame_progress(session);
+    if (i->owner && !wl_columnar_eval_stack_copy_ranges_disjoint(
+            i->owner, sizeof(*i->owner), out, bytes)) return EINVAL;
+    wl_session_source_reduce_frame_progress(session);
+    if (!wl_columnar_eval_stack_copy_ranges_disjoint(frame,
+        sizeof(*allocation), out, bytes)) return EINVAL;
+    wl_session_source_reduce_frame_progress(session);
+    if (source && source->observed_host) {
+        int rc = wl_session_source_finance_body_observe(source);
+        if (rc) return rc;
+        wl_session_source_reduce_frame_progress(session);
+    }
+    if (frame->prepared_unary &&
+        frame->prepared_unary != &allocation->automatic.receipt
+        && !wl_columnar_eval_stack_copy_ranges_disjoint(frame->prepared_unary,
+        sizeof(*frame->prepared_unary), out, bytes)) return EINVAL;
+    wl_session_source_reduce_frame_progress(session);
+    if (frame->numeric_plan_owner &&
+        frame->numeric_plan_owner != &frame->framed.child
+        && !wl_columnar_eval_stack_copy_ranges_disjoint(
+            frame->numeric_plan_owner,
+            sizeof(wl_columnar_eval_plan_numeric_attempt_t), out,
+            bytes)) return EINVAL;
+    wl_session_source_reduce_frame_progress(session);
+    return 0;
+}
+
 static bool
 wl_columnar_eval_stack_host_range(
     const wl_columnar_eval_stack_cleanup_frame_t *frame,
-    const void *out, size_t bytes)
+    const void *out, size_t bytes, const wl_session_source_finance_t *source)
 {
+    if (frame->session->base.source_reduce_candidate) {
+        if (source) wl_evaluation_control_extrema_gateway_record(source);
+        else wl_session_source_reduce_frame_progress(&frame->session->base);
+        return !wl_columnar_eval_stack_reduce_range(frame, out, bytes, NULL);
+    }
     const wl_columnar_eval_stack_allocation_t *allocation = (const void *)frame;
+    wl_session_source_reduce_frame_progress(&frame->session->base);
     return wl_columnar_eval_stack_frame_copy_output(frame, out, bytes)
            && (!frame->prepared_unary
            || frame->prepared_unary == &allocation->automatic.receipt
@@ -4947,23 +5652,31 @@ wl_columnar_eval_stack_host_range(
                sizeof(wl_columnar_eval_plan_numeric_attempt_t), out, bytes));
 }
 
-bool
-wl_columnar_eval_stack_host_geometry(const wl_col_session_t *session,
-    const wl_columnar_eval_serial_framed_host_request_t *request)
+static bool
+wl_columnar_eval_stack_host_geometry_source(const wl_col_session_t *session,
+    const wl_columnar_eval_serial_framed_host_request_t *request,
+    const wl_session_source_finance_t *source)
 {
     const wl_columnar_eval_stack_cleanup_frame_t *frame = session
         ? session->cleanup_active : NULL;
     if (frame && (frame->identity != frame || frame->session != session
         || frame->stack.top > COL_STACK_MAX
         || !wl_columnar_eval_stack_host_range(frame, request,
-        sizeof(*request))))
+        sizeof(*request), source)))
         return false;
     const wl_columnar_eval_serial_framed_host_reply_t *reply = request->reply;
     return !reply || ((!frame || wl_columnar_eval_stack_host_range(frame,
-           reply, sizeof(*reply)))
+           reply, sizeof(*reply), source))
            && wl_columnar_eval_stack_copy_ranges_disjoint(request,
            sizeof(*request),
            reply, sizeof(*reply)));
+}
+
+bool
+wl_columnar_eval_stack_host_geometry(const wl_col_session_t *session,
+    const wl_columnar_eval_serial_framed_host_request_t *request)
+{
+    return wl_columnar_eval_stack_host_geometry_source(session, request, NULL);
 }
 
 /* The complete allocation is checked first. This includes either embedded
@@ -4973,6 +5686,8 @@ wl_columnar_eval_stack_body_range(
     const wl_columnar_eval_stack_cleanup_frame_t *frame,
     const void *out, size_t bytes, const wl_session_source_finance_t *source)
 {
+    if (frame->session->base.source_reduce_candidate)
+        return wl_columnar_eval_stack_reduce_range(frame, out, bytes, source);
     if (!wl_columnar_eval_stack_frame_copy_output(frame, out,
         bytes)) return EINVAL;
     int rc = wl_session_source_finance_body_observe(source);
@@ -4995,18 +5710,20 @@ wl_columnar_eval_stack_host_geometry_observed(const wl_col_session_t *session,
     const wl_columnar_eval_serial_framed_host_request_t *request,
     const wl_session_source_finance_t *source)
 {
+    wl_evaluation_control_extrema_gateway_record(source);
     if (!source || !source->observed_host)
-        return wl_columnar_eval_stack_host_geometry(session,
-                   request) ? 0 : EINVAL;
+        return wl_columnar_eval_stack_host_geometry_source(session,
+                   request, source) ? 0 : EINVAL;
     int rc = wl_session_source_finance_body_observe(source);
     if (rc) return rc;
     if (!session || !session->cleanup_active)
-        return wl_columnar_eval_stack_host_geometry(session,
-                   request) ? 0 : EINVAL;
+        return wl_columnar_eval_stack_host_geometry_source(session,
+                   request, source) ? 0 : EINVAL;
     const wl_columnar_eval_stack_cleanup_frame_t *frame =
         session->cleanup_active;
     if (frame->identity != frame || frame->session != session ||
         frame->stack.top > COL_STACK_MAX) return EINVAL;
+    wl_evaluation_control_extrema_gateway_record(source);
     rc = wl_session_source_finance_body_observe(source);
     if (rc) return rc;
     rc = wl_columnar_eval_stack_body_range(frame, request, sizeof(*request),
@@ -5021,6 +5738,7 @@ wl_columnar_eval_stack_host_geometry_observed(const wl_col_session_t *session,
     if (rc) return rc;
     rc = wl_session_source_finance_body_observe(source);
     if (rc) return rc;
+    wl_evaluation_control_extrema_gateway_record(source);
     return wl_columnar_eval_stack_copy_ranges_disjoint(request,
                sizeof(*request),
                reply, sizeof(*reply)) ? 0 : EINVAL;
@@ -5034,11 +5752,15 @@ wl_columnar_eval_stack_framed_authenticate(
 {
     if (!frame || !session || !expected) return EINVAL;
     if (session->cleanup_active != frame) return EBUSY;
+    if (session->base.source_reduce_candidate)
+        wl_session_source_reduce_frame_progress(&session->base);
     if (!wl_columnar_eval_stack_unary_frame_valid(frame)
         || frame->session != session ||
         &frame->framed != expected) return EINVAL;
-    return wl_columnar_eval_serial_framed_owner_valid(expected,
-               frame) ? 0 : EINVAL;
+    if (session->base.source_reduce_candidate)
+        wl_session_source_reduce_frame_progress(&session->base);
+    return wl_columnar_eval_serial_framed_owner_valid_observed(expected,
+               frame, session) ? 0 : EINVAL;
 }
 
 /* Financial admission reads only the existing immutable frame identity.
@@ -5082,12 +5804,18 @@ wl_columnar_eval_stack_framed_writable(
 {
     if (!frame || !session || !expected) return EINVAL;
     if (session->cleanup_active != frame) return EBUSY;
+    if (session->base.source_reduce_candidate)
+        wl_session_source_reduce_frame_progress(&session->base);
     if (!wl_columnar_eval_stack_unary_frame_valid(frame)
         || frame->session != session ||
         &frame->framed != expected) return EINVAL;
+    if (session->base.source_reduce_candidate)
+        wl_session_source_reduce_frame_progress(&session->base);
     if (wl_columnar_eval_stack_prepared_pending(frame)) return EBUSY;
-    return wl_columnar_eval_serial_framed_owner_valid(expected,
-               frame) ? 0 : EINVAL;
+    if (session->base.source_reduce_candidate)
+        wl_session_source_reduce_frame_progress(&session->base);
+    return wl_columnar_eval_serial_framed_owner_valid_observed(expected,
+               frame, session) ? 0 : EINVAL;
 }
 
 static void
@@ -5097,6 +5825,8 @@ wl_columnar_eval_stack_framed_status_copy(
 {
     out->phase = ctx->phase; out->execution_result = ctx->primary_result;
     out->cleanup_result = ctx->cleanup_result;
+    if (ctx->session->base.source_reduce_candidate)
+        wl_session_source_reduce_frame_progress(&ctx->session->base);
     out->ready = ctx->phase == WL_COLUMNAR_EVAL_SERIAL_FRAMED_READY;
     out->retained = ctx->cleanup_result != 0; out->committed = ctx->committed;
 }
@@ -5109,43 +5839,71 @@ wl_columnar_eval_stack_framed_inspect_observed(
 {
     if (!frame || !session || !out) return EINVAL;
     if (session->cleanup_active != frame) return EBUSY;
+    wl_evaluation_control_extrema_gateway_record(source);
     if (!wl_columnar_eval_stack_unary_frame_valid(frame)
         || frame->session != session) return EINVAL;
-    int rc = wl_session_source_finance_body_observe(source);
+    if (session->base.source_reduce_candidate)
+        wl_session_source_reduce_frame_progress(&session->base);
+    int rc =
+        wl_session_source_finance_frame_observe(session ? &session->base : NULL,
+            source);
     if (rc) return rc;
-    if (source && source->observed_host) {
+    if ((source && source->observed_host) ||
+        session->base.source_reduce_candidate){
         rc = wl_columnar_eval_stack_body_range(frame, out, sizeof(*out),
                 source);
         if (rc) return rc;
     } else if (!wl_columnar_eval_stack_protocol_copy_output(frame, out,
         sizeof(*out))) return EINVAL;
-    rc = wl_session_source_finance_body_observe(source);
+    rc =
+        wl_session_source_finance_frame_observe(session ? &session->base : NULL,
+            source);
     if (rc) return rc;
     const wl_columnar_eval_serial_framed_attempt_t *ctx = &frame->framed;
+    if (session->base.source_reduce_candidate)
+        wl_session_source_reduce_frame_progress(&session->base);
+    wl_evaluation_control_extrema_gateway_record(source);
     /* Host inspection retains the old host's invalid-owner/native mapping. */
-    if (!wl_columnar_eval_serial_framed_owner_valid(ctx, frame)) return EBUSY;
-    rc = wl_session_source_finance_body_observe(source);
+    if (!wl_columnar_eval_serial_framed_owner_valid_observed(ctx, frame,
+        session)) return EBUSY;
+    if (session->base.source_reduce_candidate)
+        wl_session_source_reduce_frame_progress(&session->base);
+    rc =
+        wl_session_source_finance_frame_observe(session ? &session->base : NULL,
+            source);
     if (rc) return rc;
     out->plan = ctx->plan; out->session = ctx->session;
     out->control = ctx->control;
     out->private_bindings = ctx->private_bindings;
     out->capture_out = (const void *)ctx->capture_out;
+    if (session->base.source_reduce_candidate)
+        wl_session_source_reduce_frame_progress(&session->base);
     out->attempt_id = ctx->attempt_id;
     out->operation_identity = ctx->operation_identity;
     out->capture_only = ctx->capture_only;
     out->controlled_materialized_batch_fallback =
         ctx->controlled_materialized_batch_fallback;
     out->abort_supported = ctx->abort_supported;
-    rc = wl_session_source_finance_body_observe(source);
+    wl_evaluation_control_extrema_gateway_record(source);
+    rc =
+        wl_session_source_finance_frame_observe(session ? &session->base : NULL,
+            source);
     if (rc) return rc;
     out->prepared_unary_present = frame->prepared_unary != NULL;
+    wl_evaluation_control_extrema_gateway_record(source);
     out->prepared_initializer_pending =
         wl_columnar_eval_stack_auto_initializer_pending(frame);
+    if (session->base.source_reduce_candidate)
+        wl_session_source_reduce_frame_progress(&session->base);
     out->cleanup_receipt_key = ctx->cleanup_receipt_key;
-    rc = wl_session_source_finance_body_observe(source);
+    rc =
+        wl_session_source_finance_frame_observe(session ? &session->base : NULL,
+            source);
     if (rc) return rc;
     wl_columnar_eval_stack_framed_status_copy(ctx, &out->status);
-    return wl_session_source_finance_body_observe(source);
+    wl_evaluation_control_extrema_gateway_record(source);
+    return wl_session_source_finance_frame_observe(session ? &session->base :
+               NULL, source);
 }
 
 int
@@ -5164,13 +5922,19 @@ wl_columnar_eval_stack_framed_key_matches(
     const wl_columnar_eval_serial_framed_attempt_t *ctx,
     const wl_columnar_eval_cleanup_receipt_key_t *key)
 {
-    return key->session_generation ==
-           session->cleanup_receipt_session_generation
-           && key->receipt_id == frame->cleanup_receipt_id
-           && key->plan_epoch == frame->cleanup_receipt_plan_epoch
-           && key->operation_attempt_id == ctx->attempt_id
-           && key->operation_id == ctx->operation_identity
-           && wl_columnar_eval_cleanup_receipt_key_equal(key,
+    bool fields = key->session_generation ==
+        session->cleanup_receipt_session_generation
+        && key->receipt_id == frame->cleanup_receipt_id
+        && key->plan_epoch == frame->cleanup_receipt_plan_epoch;
+    if (!fields) return false;
+    if (session->base.source_reduce_candidate)
+        wl_session_source_reduce_frame_progress(&session->base);
+    fields = key->operation_attempt_id == ctx->attempt_id
+        && key->operation_id == ctx->operation_identity;
+    if (!fields) return false;
+    if (session->base.source_reduce_candidate)
+        wl_session_source_reduce_frame_progress(&session->base);
+    return wl_columnar_eval_cleanup_receipt_key_equal(key,
                &ctx->cleanup_receipt_key);
 }
 
@@ -5186,28 +5950,43 @@ wl_columnar_eval_stack_framed_status(
     wl_columnar_eval_cleanup_receipt_key_t *key_out,
     wl_evaluation_control_t *funding, uint64_t funding_id)
 {
+    (void)wl_evaluation_control_extrema_grant_cut(funding, funding_id);
     if (!frame || !session) return EINVAL;
     if (session->cleanup_active != frame) return EBUSY;
     const wl_columnar_eval_serial_framed_attempt_t *ctx = &frame->framed;
     int rc = wl_columnar_eval_stack_framed_authenticate(frame, session, ctx);
     if (rc) return rc;
-    if (!wl_columnar_eval_stack_protocol_copy_output(frame, out, sizeof(*out))
+    (void)wl_evaluation_control_extrema_grant_cut(funding, funding_id);
+    if (session->base.source_reduce_candidate) {
+        if (wl_columnar_eval_stack_reduce_range(frame, out, sizeof(*out),
+            NULL) ||
+            wl_columnar_eval_stack_reduce_range(frame, key_out,
+            sizeof(*key_out), NULL))
+            return EINVAL;
+    } else if (!wl_columnar_eval_stack_protocol_copy_output(frame, out,
+        sizeof(*out))
         || !wl_columnar_eval_stack_protocol_copy_output(frame, key_out,
-        sizeof(*key_out))
-        || !wl_columnar_eval_stack_copy_ranges_disjoint(out, sizeof(*out),
-        key_out, sizeof(*key_out)))
+        sizeof(*key_out)))
         return EINVAL;
+    if (!wl_columnar_eval_stack_copy_ranges_disjoint(out, sizeof(*out), key_out,
+        sizeof(*key_out))) return EINVAL;
+    (void)wl_evaluation_control_extrema_grant_cut(funding, funding_id);
     wl_evaluation_control_t *control = ctx->control;
     uint64_t identity = wl_evaluation_control_identity(control);
     uint64_t id = ctx->attempt_id, operation = ctx->operation_identity;
     wl_columnar_eval_cleanup_receipt_key_t key = ctx->cleanup_receipt_key;
-    if (!wl_columnar_eval_stack_framed_key_matches(frame, session, ctx, &key)
-        || !funding || funding == control || !funding_id
+    (void)wl_evaluation_control_extrema_grant_cut(funding, funding_id);
+    if (!wl_columnar_eval_stack_framed_key_matches(frame, session, ctx, &key))
+        return EINVAL;
+    (void)wl_evaluation_control_extrema_grant_cut(funding, funding_id);
+    if (!funding || funding == control || !funding_id
         || wl_evaluation_control_active_attempt_id(funding) !=
         funding_id) return EINVAL;
-    rc = wl_evaluation_control_charge_attempt(funding, funding_id,
+    (void)wl_evaluation_control_extrema_grant_cut(funding, funding_id);
+    rc = wl_evaluation_control_extrema_grant_charge(funding, funding_id,
             WL_COLUMNAR_EVAL_SERIAL_FRAMED_HOST_WORK);
     if (rc) return rc;
+    (void)wl_evaluation_control_extrema_grant_cut(funding, funding_id);
 #ifdef WL_SESSION_TEST_HOOKS
     if (wl_columnar_eval_stack_test_framed_status_checkpoint)
         wl_columnar_eval_stack_test_framed_status_checkpoint(frame, session);
@@ -5215,17 +5994,32 @@ wl_columnar_eval_stack_framed_status(
     /* The checkpoint can genuinely retire/recreate the frame. Prove live
      * lineage before ANY saved frame/context access, then prove generation. */
     if (session->cleanup_active != frame) return EBUSY;
+    (void)wl_evaluation_control_extrema_grant_cut(funding, funding_id);
     rc = wl_columnar_eval_stack_framed_authenticate(frame, session, ctx);
     if (rc) return rc;
+    (void)wl_evaluation_control_extrema_grant_cut(funding, funding_id);
     if (ctx->control != control ||
         wl_evaluation_control_identity(control) != identity
-        || ctx->attempt_id != id || ctx->operation_identity != operation
-        || !wl_columnar_eval_stack_framed_key_matches(frame, session, ctx, &key)
-        || wl_evaluation_control_active_attempt_id(funding) !=
+        || ctx->attempt_id != id ||
+        ctx->operation_identity != operation) return EINVAL;
+    (void)wl_evaluation_control_extrema_grant_cut(funding, funding_id);
+    if (!wl_columnar_eval_stack_framed_key_matches(frame, session, ctx, &key))
+        return EINVAL;
+    (void)wl_evaluation_control_extrema_grant_cut(funding, funding_id);
+    if (wl_evaluation_control_active_attempt_id(funding) !=
         funding_id) return EINVAL;
-    if (!wl_columnar_eval_stack_protocol_copy_output(frame, out, sizeof(*out))
+    (void)wl_evaluation_control_extrema_grant_cut(funding, funding_id);
+    if (session->base.source_reduce_candidate) {
+        if (wl_columnar_eval_stack_reduce_range(frame, out, sizeof(*out),
+            NULL) ||
+            wl_columnar_eval_stack_reduce_range(frame, key_out,
+            sizeof(*key_out), NULL))
+            return EINVAL;
+    } else if (!wl_columnar_eval_stack_protocol_copy_output(frame, out,
+        sizeof(*out))
         || !wl_columnar_eval_stack_protocol_copy_output(frame, key_out,
         sizeof(*key_out))) return EINVAL;
+    (void)wl_evaluation_control_extrema_grant_cut(funding, funding_id);
     wl_columnar_eval_stack_framed_status_copy(ctx, out);
     *key_out = key;
     return 0;
@@ -5364,38 +6158,51 @@ wl_columnar_eval_stack_prepared_reader_inert(
 
 static bool
 wl_columnar_eval_stack_prepared_work_inert(
-    const wl_columnar_eval_stack_unary_prepared_t *p)
+    const wl_columnar_eval_stack_unary_prepared_t *p,
+    const wl_columnar_eval_stack_cleanup_frame_t *frame)
 {
     const wl_columnar_eval_stack_unary_prepared_work_t *w = &p->work;
-    return wl_columnar_eval_stack_unary_entry_inert(&w->original)
-           && wl_columnar_eval_stack_unary_entry_inert(&w->output)
-           && wl_columnar_eval_stack_prepared_reader_inert(&w->old_reader)
-           && wl_columnar_eval_stack_prepared_reader_inert(&w->output_reader)
-           && !w->old_snapshot.relation_identity &&
-           !w->old_snapshot.view_generation
-           && !w->old_snapshot.storage_generation &&
-           !w->output_snapshot.relation_identity
-           && !w->output_snapshot.view_generation &&
-           !w->output_snapshot.storage_generation
-           && !w->old_canonical && !w->output_canonical
-           && !w->old_identity && !w->old_generation && !w->output_identity &&
+    wl_columnar_eval_stack_recursive_progress(frame);
+    if (!wl_columnar_eval_stack_unary_entry_inert(&w->original)) return false;
+    wl_columnar_eval_stack_recursive_progress(frame);
+    if (!wl_columnar_eval_stack_unary_entry_inert(&w->output)) return false;
+    wl_columnar_eval_stack_recursive_progress(frame);
+    if (!wl_columnar_eval_stack_prepared_reader_inert(
+            &w->old_reader)) return false;
+    wl_columnar_eval_stack_recursive_progress(frame);
+    if (!wl_columnar_eval_stack_prepared_reader_inert(
+            &w->output_reader)) return false;
+    wl_columnar_eval_stack_recursive_progress(frame);
+    if (w->old_snapshot.relation_identity || w->old_snapshot.view_generation
+        || w->old_snapshot.storage_generation ||
+        w->output_snapshot.relation_identity
+        || w->output_snapshot.view_generation ||
+        w->output_snapshot.storage_generation)
+        return false;
+    wl_columnar_eval_stack_recursive_progress(frame);
+    return !w->old_canonical && !w->output_canonical && !w->old_identity
+           && !w->old_generation && !w->output_identity &&
            !w->output_generation;
 }
 
 static bool
 wl_columnar_eval_stack_prepared_terminal_inert(
-    const wl_columnar_eval_stack_unary_prepared_t *p)
+    const wl_columnar_eval_stack_unary_prepared_t *p,
+    const wl_columnar_eval_stack_cleanup_frame_t *frame)
 {
-    return !p->frame && !p->session && !p->numeric_owner && !p->plan &&
-           !p->operation
-           && !p->control && !p->control_identity && !p->attempt_id &&
-           !p->control_ref
-           && !p->old_held && !p->output_held && !p->commit_prepaid &&
-           !p->scalar_ready
-           && !p->top && !p->index && !p->numeric_cursor && !p->numeric_phase &&
-           !p->alias_cursor
-           && !p->alias_complete && !p->needs_sanitize && !p->disposition
-           && wl_columnar_eval_stack_prepared_work_inert(p);
+    wl_columnar_eval_stack_recursive_progress(frame);
+    if (p->frame || p->session || p->numeric_owner || p->plan || p->operation)
+        return false;
+    wl_columnar_eval_stack_recursive_progress(frame);
+    if (p->control || p->control_identity || p->attempt_id || p->control_ref ||
+        p->old_held || p->output_held || p->commit_prepaid || p->scalar_ready)
+        return false;
+    wl_columnar_eval_stack_recursive_progress(frame);
+    if (p->top || p->index || p->numeric_cursor || p->numeric_phase ||
+        p->alias_cursor || p->alias_complete || p->needs_sanitize ||
+        p->disposition)
+        return false;
+    return wl_columnar_eval_stack_prepared_work_inert(p, frame);
 }
 
 /* Marker lifetime, not a recursive full parent validator, protects this
@@ -5407,16 +6214,20 @@ wl_columnar_eval_stack_prepared_validate(
     if (!p || p->identity != p ||
         !wl_columnar_eval_stack_prepared_thread(p)) return EINVAL;
     if (p->busy) return EBUSY;
+    wl_evaluation_control_extrema_recursive_progress(p->control, p->attempt_id);
     if (p->frame &&
         wl_columnar_eval_stack_auto_initializer_pending(p->frame)) return EBUSY;
     if (!p->session || !p->frame || !p->numeric_owner || !p->control ||
         !p->control_ref) return EINVAL;
+    wl_evaluation_control_extrema_recursive_progress(p->control, p->attempt_id);
     if (p->session->cleanup_active != p->frame) return EBUSY;
     const wl_columnar_eval_stack_cleanup_frame_t *f = p->frame;
     const wl_columnar_eval_plan_numeric_attempt_t *n = p->numeric_owner;
     if (f->identity != f || f->session != p->session || f->prepared_unary != p
-        || f->numeric_plan_owner != n || f->unary_control != p->control
-        || f->unary_attempt_id != p->attempt_id || n->identity != n
+        || f->numeric_plan_owner != n ||
+        f->unary_control != p->control) return EINVAL;
+    wl_columnar_eval_stack_recursive_progress(f);
+    if (f->unary_attempt_id != p->attempt_id || n->identity != n
         || n->control != p->control || n->attempt_id != p->attempt_id
         || n->phase != p->numeric_phase || n->cursor != p->numeric_cursor
         || n->plan != p->plan) return EINVAL;
@@ -5428,6 +6239,7 @@ wl_columnar_eval_stack_prepared_funding_check(
     const wl_columnar_eval_stack_unary_prepared_t *p,
     wl_evaluation_control_t *funding, uint64_t id)
 {
+    wl_evaluation_control_extrema_recursive_progress(funding, id);
     if (!funding || !id || funding == p->control
         || wl_evaluation_control_identity(funding) == p->control_identity
         || wl_evaluation_control_active_attempt_id(funding) !=
@@ -5466,12 +6278,15 @@ wl_columnar_eval_stack_prepared_entries(
     if (f->stack.top != p->top || f->unary_top != p->top ||
         f->unary_index != p->index
         || !p->top || p->index != p->top - 1 ||
-        f->unary_phase != WL_COLUMNAR_EVAL_STACK_UNARY_ACTIVE
-        || !wl_columnar_eval_stack_prepared_entry_equal(
-            &f->stack.items[p->index], &p->work.original)
-        || !wl_columnar_eval_stack_prepared_entry_equal(&f->unary_snapshot,
-        &p->work.original)
-        || !wl_columnar_eval_stack_prepared_entry_equal(&f->unary_output,
+        f->unary_phase != WL_COLUMNAR_EVAL_STACK_UNARY_ACTIVE) return EINVAL;
+    wl_columnar_eval_stack_recursive_progress(f);
+    if (!wl_columnar_eval_stack_prepared_entry_equal(
+            &f->stack.items[p->index], &p->work.original)) return EINVAL;
+    wl_columnar_eval_stack_recursive_progress(f);
+    if (!wl_columnar_eval_stack_prepared_entry_equal(&f->unary_snapshot,
+        &p->work.original)) return EINVAL;
+    wl_columnar_eval_stack_recursive_progress(f);
+    if (!wl_columnar_eval_stack_prepared_entry_equal(&f->unary_output,
         &p->work.output)) return EINVAL;
     return 0;
 }
@@ -5488,30 +6303,36 @@ wl_columnar_eval_stack_prepared_scalar_ready(
         || f->unary_scalar_busy || f->unary_scalar_cancel_clear ||
         f->unary_scalar_drained)
         return EINVAL;
-    return wl_columnar_relation_scalar_retirement_ready_validate(
-        &f->unary_scalar_retirement,
-        p->work.original.rel, p->work.old_snapshot);
+    return wl_columnar_relation_scalar_retirement_ready_validate_funded(
+        &f->unary_scalar_retirement, p->work.original.rel,
+        p->work.old_snapshot, p->control, p->attempt_id);
 }
 
 static int
 wl_columnar_eval_stack_prepared_reader_valid(const col_rel_t *rel,
     const wl_columnar_source_access_reader_t *reader,
     col_relation_snapshot_t snapshot,
-    const col_rel_t *canonical, uint64_t identity, uint64_t generation)
+    const col_rel_t *canonical, uint64_t identity, uint64_t generation,
+    const wl_columnar_eval_stack_cleanup_frame_t *frame)
 {
     if (!rel || !canonical || reader->identity != (uintptr_t)reader
         || reader->acquire_stage || reader->release_stage ||
-        reader->transferable
-        || !wl_columnar_source_access_reader_thread_equal(reader)
-        || reader->secondary_owner != &rel->descriptor_access
-        || !wl_columnar_relation_snapshot_equal(snapshot,
+        reader->transferable) return EINVAL;
+    wl_columnar_eval_stack_recursive_progress(frame);
+    if (!wl_columnar_source_access_reader_thread_equal(reader)
+        || reader->secondary_owner != &rel->descriptor_access) return EINVAL;
+    wl_columnar_eval_stack_recursive_progress(frame);
+    if (!wl_columnar_relation_snapshot_equal(snapshot,
         wl_columnar_relation_snapshot(rel))) return EINVAL;
+    wl_columnar_eval_stack_recursive_progress(frame);
     col_rel_t *actual = NULL;
     int rc = col_rel_storage_owner_resolve(rel, &actual);
     if (rc) return rc;
+    wl_columnar_eval_stack_recursive_progress(frame);
     if (actual != canonical || actual->relation_identity != identity
         || actual->storage_generation != generation ||
         reader->owner != &actual->source_access) return EINVAL;
+    wl_columnar_eval_stack_recursive_progress(frame);
     uint64_t descriptor = atomic_load_explicit(&reader->secondary_owner->state,
             memory_order_acquire);
     uint64_t storage = atomic_load_explicit(&reader->owner->state,
@@ -5546,10 +6367,12 @@ wl_columnar_eval_stack_prepared_init_register(
     if (i->identity != i || i->frame != frame ||
         i->session != frame->session) return EINVAL;
     if (i->target || i->action_pending) return EBUSY;
+    wl_columnar_eval_stack_recursive_progress(frame);
     i->identity = i; i->frame = frame; i->session = frame->session;
     i->target = target; i->owner = owner;
     i->original = owner->control; i->original_id = owner->attempt_id;
     i->original_identity = wl_evaluation_control_identity(owner->control);
+    wl_columnar_eval_stack_recursive_progress(frame);
     i->binding = NULL; i->binding_generation = 0;
     i->plan = owner->plan; i->cursor = owner->cursor;
     i->numeric_phase = owner->phase;
@@ -5564,15 +6387,18 @@ wl_columnar_eval_stack_prepared_init_register(
     i->prior_target_phase = target->phase;
     i->prior_target_committed = target->committed;
     i->join = join; i->scalar_ready = !join && frame->unary_snapshot.owned;
+    wl_columnar_eval_stack_recursive_progress(frame);
     i->key = frame->framed.cleanup_receipt_key;
     i->clear_cursor = i->restore_cursor = i->cancel_cursor = 0;
     i->cause = i->action_result = 0;
     i->acquired_ref = i->admitted = i->busy = false;
     i->action_pending = i->performed = i->ack_prepaid = false;
+    wl_columnar_eval_stack_recursive_progress(frame);
     i->original_frozen = i->original_report_valid = false;
     i->published = i->cancelled = i->launch_consumed = false;
     i->phase = WL_COLUMNAR_EVAL_STACK_PREPARED_INIT_CAPTURE;
     i->before_phase = WL_COLUMNAR_EVAL_STACK_PREPARED_INIT_INERT;
+    wl_columnar_eval_stack_recursive_progress(frame);
     *selected = true;
     return 0;
 }
@@ -5883,10 +6709,12 @@ wl_columnar_eval_stack_unary_prepared_begin(
     if (p->busy) return EBUSY;
     if (p->identity && (p->phase != WL_COLUMNAR_EVAL_STACK_PREPARED_ACKED
         || !wl_columnar_eval_stack_prepared_thread(p)
-        || !wl_columnar_eval_stack_prepared_terminal_inert(p))) return EBUSY;
+        || !wl_columnar_eval_stack_prepared_terminal_inert(p,
+        frame))) return EBUSY;
     if (!p->identity && (p->phase != WL_COLUMNAR_EVAL_STACK_PREPARED_INERT
         || p->thread_valid ||
-        !wl_columnar_eval_stack_prepared_terminal_inert(p))) return EINVAL;
+        !wl_columnar_eval_stack_prepared_terminal_inert(p,
+        frame))) return EINVAL;
     if (wl_columnar_eval_stack_prepared_pending(frame) || frame->stream_host ||
         frame->filter.stage != WL_COLUMNAR_FILTER_STAGE_INERT
         || frame->unary_phase != WL_COLUMNAR_EVAL_STACK_UNARY_ACTIVE
@@ -5921,15 +6749,19 @@ wl_columnar_eval_stack_prepared_join_begin_core(
     wl_columnar_eval_stack_cleanup_frame_t *frame,
     const wl_columnar_eval_plan_numeric_attempt_t *owner, bool *selected)
 {
+    wl_columnar_eval_stack_recursive_progress(frame);
     if (!selected || !frame || !p || !owner
         || !wl_columnar_eval_stack_unary_frame_valid(frame)
         || frame->session->cleanup_active != frame) return EINVAL;
     if (!wl_columnar_eval_stack_protocol_copy_output(frame, selected,
-        sizeof(*selected))
-        || !wl_columnar_eval_stack_copy_ranges_disjoint(p, sizeof(*p), selected,
-        sizeof(*selected))
-        || !wl_columnar_eval_stack_copy_ranges_disjoint(owner, sizeof(*owner),
+        sizeof(*selected))) return EINVAL;
+    wl_columnar_eval_stack_recursive_progress(frame);
+    if (!wl_columnar_eval_stack_copy_ranges_disjoint(p, sizeof(*p), selected,
+        sizeof(*selected))) return EINVAL;
+    wl_columnar_eval_stack_recursive_progress(frame);
+    if (!wl_columnar_eval_stack_copy_ranges_disjoint(owner, sizeof(*owner),
         selected, sizeof(*selected))) return EINVAL;
+    wl_columnar_eval_stack_recursive_progress(frame);
     *selected = false;
     if (wl_columnar_eval_stack_auto_initializer_pending(frame)) return EBUSY;
 
@@ -5938,28 +6770,38 @@ wl_columnar_eval_stack_prepared_join_begin_core(
     if (p->busy) return EBUSY;
     if (p->identity && (p->phase != WL_COLUMNAR_EVAL_STACK_PREPARED_ACKED
         || !wl_columnar_eval_stack_prepared_thread(p)
-        || !wl_columnar_eval_stack_prepared_terminal_inert(p))) return EBUSY;
+        || !wl_columnar_eval_stack_prepared_terminal_inert(p,
+        frame))) return EBUSY;
     if (!p->identity && (p->phase != WL_COLUMNAR_EVAL_STACK_PREPARED_INERT
         || p->thread_valid ||
-        !wl_columnar_eval_stack_prepared_terminal_inert(p))) return EINVAL;
+        !wl_columnar_eval_stack_prepared_terminal_inert(p,
+        frame))) return EINVAL;
     if (wl_columnar_eval_stack_prepared_pending(frame) || frame->stream_host ||
         ctx->identity != ctx || ctx->frame != frame ||
         ctx->session != frame->session
-        || ctx->stage != WL_COLUMNAR_FILTER_STAGE_JOIN_DECIDE || ctx->busy
-        || !ctx->thread_valid || !ctx->pin_owned || !ctx->unary_started
+        || ctx->stage != WL_COLUMNAR_FILTER_STAGE_JOIN_DECIDE ||
+        ctx->busy) return EBUSY;
+    wl_columnar_eval_stack_recursive_progress(frame);
+    if (!ctx->thread_valid || !ctx->pin_owned || !ctx->unary_started
         || !ctx->join_decision_pending || ctx->control != owner->control
-        || ctx->attempt_id != owner->attempt_id
-        || frame->unary_phase != WL_COLUMNAR_EVAL_STACK_UNARY_ACTIVE
+        || ctx->attempt_id != owner->attempt_id) return EBUSY;
+    wl_columnar_eval_stack_recursive_progress(frame);
+    if (frame->unary_phase != WL_COLUMNAR_EVAL_STACK_UNARY_ACTIVE
         || !wl_columnar_eval_stack_unary_thread_valid(frame) ||
-        frame->unary_control != owner->control
-        || frame->unary_attempt_id != owner->attempt_id || !owner->plan ||
+        frame->unary_control != owner->control) return EBUSY;
+    wl_columnar_eval_stack_recursive_progress(frame);
+    if (frame->unary_attempt_id != owner->attempt_id || !owner->plan ||
         !owner->plan->ops
-        || owner->cursor >= owner->end || owner->end > owner->plan->op_count
-        || !frame->unary_top || frame->unary_top != frame->stack.top
+        || owner->cursor >= owner->end ||
+        owner->end > owner->plan->op_count) return EBUSY;
+    wl_columnar_eval_stack_recursive_progress(frame);
+    if (!frame->unary_top || frame->unary_top != frame->stack.top
         || frame->unary_index != frame->unary_top - 1
         || frame->unary_scalar_busy || frame->unary_scalar_init_target
-        || frame->unary_scalar_cancel_clear || frame->unary_scalar_drained
-        || !wl_columnar_eval_stack_unary_entry_inert(
+        || frame->unary_scalar_cancel_clear ||
+        frame->unary_scalar_drained) return EBUSY;
+    wl_columnar_eval_stack_recursive_progress(frame);
+    if (!wl_columnar_eval_stack_unary_entry_inert(
             &frame->unary_retired)) return EBUSY;
     return wl_columnar_eval_stack_prepared_init_register(p, frame, owner,
                true, selected);
@@ -6015,18 +6857,23 @@ wl_columnar_eval_stack_prepared_join_confirm(
     const wl_columnar_eval_stack_cleanup_frame_t *f = p->frame;
     const wl_columnar_eval_plan_numeric_attempt_t *n = p->numeric_owner;
     const wl_columnar_filter_context_t *ctx = &f->filter;
+    wl_columnar_eval_stack_recursive_progress(f);
     if (ctx->identity != ctx || ctx->frame != f || ctx->session != p->session
         || p->session->cleanup_active != f
         || ctx->stage != WL_COLUMNAR_FILTER_STAGE_JOIN_DECIDE
         || ctx->busy || !ctx->thread_valid
-        || !wl_columnar_eval_stack_prepared_join_thread(ctx)
-        || !ctx->pin_owned || !ctx->unary_started || !ctx->join_decision_pending
-        || ctx->control != p->control || ctx->attempt_id != p->attempt_id
-        || ctx->committed || ctx->execution_result || ctx->semantic_result
+        || !wl_columnar_eval_stack_prepared_join_thread(ctx)) return EINVAL;
+    wl_columnar_eval_stack_recursive_progress(f);
+    if (!ctx->pin_owned || !ctx->unary_started || !ctx->join_decision_pending
+        || ctx->control != p->control ||
+        ctx->attempt_id != p->attempt_id) return EINVAL;
+    wl_columnar_eval_stack_recursive_progress(f);
+    if (ctx->committed || ctx->execution_result || ctx->semantic_result
         || ctx->cleanup_result || ctx->join_metadata_busy
         || f->unary_control != p->control ||
         f->unary_attempt_id != p->attempt_id)
         return EINVAL;
+    wl_columnar_eval_stack_recursive_progress(f);
     bool child = n->phase == WL_COLUMNAR_EVAL_PLAN_NUMERIC_CHILD
         || n->phase == WL_COLUMNAR_EVAL_PLAN_NUMERIC_COMPOSE_UNARY_CHILD
         || ((n->phase == WL_COLUMNAR_EVAL_PLAN_NUMERIC_PENDING
@@ -6034,18 +6881,22 @@ wl_columnar_eval_stack_prepared_join_confirm(
         && (n->pending_action == WL_COLUMNAR_EVAL_PLAN_NUMERIC_CHILD
         || n->pending_action ==
         WL_COLUMNAR_EVAL_PLAN_NUMERIC_COMPOSE_UNARY_CHILD));
+    wl_columnar_eval_stack_recursive_progress(f);
     if (!child || !p->plan || !p->plan->ops || n->cursor >= n->end
         || n->end > p->plan->op_count
         || &p->plan->ops[n->cursor] != p->operation
         || ctx->join_operation != p->operation ||
-        p->operation->op != WL_PLAN_OP_JOIN
-        || ctx->join_disposition != WL_COLUMNAR_JOIN_DISPOSITION_REPLACE
+        p->operation->op != WL_PLAN_OP_JOIN) return EINVAL;
+    wl_columnar_eval_stack_recursive_progress(f);
+    if (ctx->join_disposition != WL_COLUMNAR_JOIN_DISPOSITION_REPLACE
         || ctx->join_input_snapshot.relation_identity
         || ctx->join_input_snapshot.view_generation
-        || ctx->join_input_snapshot.storage_generation
-        || ctx->private_output != f->unary_output.rel
-        || ctx->output != f->unary_output.rel
-        || f->unary_scalar_mode || f->unary_scalar_started ||
+        || ctx->join_input_snapshot.storage_generation) return EINVAL;
+    wl_columnar_eval_stack_recursive_progress(f);
+    if (ctx->private_output != f->unary_output.rel
+        || ctx->output != f->unary_output.rel) return EINVAL;
+    wl_columnar_eval_stack_recursive_progress(f);
+    if (f->unary_scalar_mode || f->unary_scalar_started ||
         f->unary_scalar_prepared
         || f->unary_scalar_committed || f->unary_scalar_for_old
         || f->unary_scalar_initializer.identity ||
@@ -6068,19 +6919,23 @@ wl_columnar_eval_stack_prepared_empty_source_inert(
 
 static int
 wl_columnar_eval_stack_prepared_context_state(
-    const wl_columnar_filter_context_t *ctx)
+    const wl_columnar_eval_stack_cleanup_frame_t *frame)
 {
+    const wl_columnar_filter_context_t *ctx = &frame->filter;
     if (ctx->source_initialized || ctx->join_right_initialized
         || ctx->source_bare || ctx->join_right_bare || ctx->join_initialized
         || ctx->batch_initialized || ctx->program || ctx->scalar_program
-        || ctx->heap || ctx->admitted || ctx->ref_held || ctx->governor
-        || ctx->table.programs || ctx->table.scalars ||
+        || ctx->heap || ctx->admitted || ctx->ref_held ||
+        ctx->governor) return EINVAL;
+    wl_columnar_eval_stack_recursive_progress(frame);
+    if (ctx->table.programs || ctx->table.scalars ||
         ctx->table.scalar_allocated
         || ctx->table.scalar_admitted || ctx->table.scalar_initialized_slots
         || ctx->table.scalar_committed || ctx->table.allocated ||
         ctx->table.admitted
-        || ctx->table.ref_held || ctx->table.governor
-        || !wl_columnar_eval_stack_prepared_empty_source_inert(
+        || ctx->table.ref_held || ctx->table.governor) return EINVAL;
+    wl_columnar_eval_stack_recursive_progress(frame);
+    if (!wl_columnar_eval_stack_prepared_empty_source_inert(
             &ctx->source_empty_reader)
         || !wl_columnar_eval_stack_prepared_empty_source_inert(
             &ctx->join_empty_reader))
@@ -6092,7 +6947,7 @@ static int
 wl_columnar_eval_stack_prepared_join_state(
     const wl_columnar_eval_stack_unary_prepared_t *p)
 {
-    return wl_columnar_eval_stack_prepared_context_state(&p->frame->filter);
+    return wl_columnar_eval_stack_prepared_context_state(p->frame);
 }
 
 static int
@@ -6133,11 +6988,12 @@ wl_columnar_eval_stack_prepared_old_validate(
 {
     int rc = wl_columnar_eval_stack_prepared_entries(p);
     if (rc) return rc;
+    wl_columnar_eval_stack_recursive_progress(p->frame);
     if (p->scalar_ready) return wl_columnar_eval_stack_prepared_scalar_ready(p);
     if (!p->old_held) return EINVAL;
     return wl_columnar_eval_stack_prepared_reader_valid(p->work.original.rel,
                &p->work.old_reader, p->work.old_snapshot, p->work.old_canonical,
-               p->work.old_identity, p->work.old_generation);
+               p->work.old_identity, p->work.old_generation, p->frame);
 }
 
 static int
@@ -6147,10 +7003,11 @@ wl_columnar_eval_stack_prepared_output_validate(
     int rc = wl_columnar_eval_stack_prepared_entries(p);
     if (rc) return rc;
     if (!p->output_held) return EINVAL;
+    wl_columnar_eval_stack_recursive_progress(p->frame);
     return wl_columnar_eval_stack_prepared_reader_valid(p->work.output.rel,
                &p->work.output_reader, p->work.output_snapshot,
                p->work.output_canonical,
-               p->work.output_identity, p->work.output_generation);
+               p->work.output_identity, p->work.output_generation, p->frame);
 }
 
 /* Enum order is private. All actual action indices are checked after the
@@ -6227,10 +7084,13 @@ wl_columnar_eval_stack_prepared_step_body(
             || f->unary_output.seg_count ||
             f->unary_output.kind != WL_COLUMNAR_EVAL_ENTRY_RELATION
             || f->unary_output.continuation) return EINVAL;
+        wl_columnar_eval_stack_recursive_progress(f);
         wl_columnar_eval_stack_unary_entry_copy(&p->work.original,
             &f->unary_snapshot);
+        wl_columnar_eval_stack_recursive_progress(f);
         wl_columnar_eval_stack_unary_entry_copy(&p->work.output,
             &f->unary_output);
+        wl_columnar_eval_stack_recursive_progress(f);
         p->needs_sanitize = true;
         p->phase = WL_COLUMNAR_EVAL_STACK_PREPARED_ALIAS_FIXED; return 0;
     case WL_COLUMNAR_EVAL_STACK_PREPARED_ALIAS_FIXED:
@@ -6257,8 +7117,11 @@ wl_columnar_eval_stack_prepared_step_body(
             p->phase = WL_COLUMNAR_EVAL_STACK_PREPARED_ACQUIRE_OUTPUT; return 0;
         }
         bool done = false;
-        rc = col_rel_source_reader_acquire_step(p->work.original.rel,
-                &p->work.old_reader, &done);
+        rc =
+            wl_columnar_relation_source_reader_acquire_step_observed(
+            p->work.original.rel,
+            &p->work.old_reader, &done, p->control, p->attempt_id);
+        wl_columnar_eval_stack_recursive_progress(f);
         if (!rc && done) {
             p->old_held = true;
             p->work.old_snapshot =
@@ -6272,8 +7135,11 @@ wl_columnar_eval_stack_prepared_step_body(
     }
     case WL_COLUMNAR_EVAL_STACK_PREPARED_ACQUIRE_OUTPUT: {
         bool done = false;
-        rc = col_rel_source_reader_acquire_step(p->work.output.rel,
-                &p->work.output_reader, &done);
+        rc =
+            wl_columnar_relation_source_reader_acquire_step_observed(
+            p->work.output.rel,
+            &p->work.output_reader, &done, p->control, p->attempt_id);
+        wl_columnar_eval_stack_recursive_progress(f);
         if (!rc && done) {
             p->output_held = true;
             p->work.output_snapshot =
@@ -6342,14 +7208,17 @@ wl_columnar_eval_stack_unary_commit_prepared_nofail(
     wl_columnar_eval_stack_cleanup_frame_t *f = p->frame;
     eval_entry_t *entry = &f->stack.items[p->index];
     wl_columnar_eval_stack_unary_entry_copy(&f->unary_retired, entry);
+    wl_columnar_eval_stack_recursive_progress(f);
     wl_columnar_eval_stack_unary_entry_copy(entry, &f->unary_output);
     entry->is_delta = p->publication_is_delta;
     wl_columnar_eval_stack_unary_entry_clear(&f->unary_output);
+    wl_columnar_eval_stack_recursive_progress(f);
     f->unary_committed = true;
     f->unary_phase = WL_COLUMNAR_EVAL_STACK_UNARY_COMMITTED;
     p->committed = true; p->result_saved = true; p->first_result = 0;
     p->commit_prepaid = false;
     p->phase = WL_COLUMNAR_EVAL_STACK_PREPARED_COMMITTED_DRAIN;
+    wl_columnar_eval_stack_recursive_progress(f);
     if (p->join_mode) {
         wl_columnar_filter_context_t *ctx = &f->filter;
         ctx->committed = true; ctx->execution_result = 0;
@@ -6416,7 +7285,9 @@ wl_columnar_eval_stack_prepared_clear_work(
     size_t count = sizeof(p->work)-p->alias_cursor;
     if (count > WL_COLUMNAR_EVAL_STACK_PREPARED_CLEAR_CHUNK)
         count = WL_COLUMNAR_EVAL_STACK_PREPARED_CLEAR_CHUNK;
-    memset((unsigned char *)&p->work+p->alias_cursor, 0, count);
+    wl_columnar_memory_clear_funded_bytes((unsigned char *)&p->work +
+        p->alias_cursor,
+        count, p->control, p->attempt_id);
     p->alias_cursor += (uint32_t)count;
     if (p->alias_cursor == sizeof(p->work)) {
         p->alias_cursor = 0; p->alias_complete = false;
@@ -6441,6 +7312,7 @@ wl_columnar_eval_stack_unary_prepared_drain(
     rc = wl_evaluation_control_charge_attempt(funding, id,
             p->phase ==
             WL_COLUMNAR_EVAL_STACK_PREPARED_CANCEL_SANITIZE ? 256 : 128);
+    wl_evaluation_control_extrema_recursive_progress(funding, id);
     if (!rc) switch (p->phase) {
         case WL_COLUMNAR_EVAL_STACK_PREPARED_COMMITTED_DRAIN:
             p->phase = WL_COLUMNAR_EVAL_STACK_PREPARED_DRAIN_OUTPUT; break;
@@ -6455,9 +7327,11 @@ wl_columnar_eval_stack_unary_prepared_drain(
             wl_columnar_source_access_reader_t *reader =
                 output ? &p->work.output_reader : &p->work.old_reader;
             bool done = wl_columnar_eval_stack_prepared_reader_inert(reader);
+            wl_evaluation_control_extrema_recursive_progress(funding, id);
             if (!done) rc =
-                    wl_columnar_source_access_reader_release_step(reader,
-                        &done);
+                    wl_columnar_source_access_reader_release_step_observed(
+                    reader, &done, funding, id);
+            wl_evaluation_control_extrema_recursive_progress(funding, id);
             if (!rc && done) {
                 if (output) {
                     p->output_held = false;
@@ -6486,7 +7360,8 @@ wl_columnar_eval_stack_unary_prepared_ack(
     int rc = wl_columnar_eval_stack_prepared_validate(p);
     if (rc) return rc;
     if (p->phase != WL_COLUMNAR_EVAL_STACK_PREPARED_ACK_READY
-        || !wl_columnar_eval_stack_prepared_work_inert(p) || p->old_held ||
+        || !wl_columnar_eval_stack_prepared_work_inert(p,
+        p->frame) || p->old_held ||
         p->output_held) return EBUSY;
     rc = wl_columnar_eval_stack_prepared_funding_check(p, funding, id);
     if (rc) return rc;
@@ -6504,7 +7379,9 @@ wl_columnar_eval_stack_unary_prepared_ack(
         p->commit_prepaid = false;
         p->disposition = WL_COLUMNAR_EVAL_STACK_PREPARED_NONE;
         p->phase = WL_COLUMNAR_EVAL_STACK_PREPARED_ACKED;
+        wl_evaluation_control_extrema_recursive_progress(funding, id);
         wl_evaluation_control_release(control);
+        wl_evaluation_control_extrema_recursive_progress(funding, id);
     }
     p->busy = false; return rc;
 }
@@ -6521,7 +7398,8 @@ wl_columnar_eval_stack_unary_prepared_query(
         !wl_columnar_eval_stack_prepared_thread(p)) return EINVAL;
     if (p->busy) return EBUSY;
     if (p->phase == WL_COLUMNAR_EVAL_STACK_PREPARED_ACKED) {
-        if (!wl_columnar_eval_stack_prepared_terminal_inert(p)) return EINVAL;
+        if (!wl_columnar_eval_stack_prepared_terminal_inert(p,
+            NULL)) return EINVAL;
     } else {
         int rc = wl_columnar_eval_stack_prepared_validate(p);
         if (rc) return rc;
@@ -6553,25 +7431,33 @@ wl_columnar_eval_stack_prepared_join_finish_begin_core(
     if (p->identity != p || !wl_columnar_eval_stack_prepared_thread(p))
         return EINVAL;
     if (p->busy || p->phase != WL_COLUMNAR_EVAL_STACK_PREPARED_ACKED
-        || !wl_columnar_eval_stack_prepared_terminal_inert(p)) return EBUSY;
+        || !wl_columnar_eval_stack_prepared_terminal_inert(p,
+        frame)) return EBUSY;
     const wl_columnar_filter_context_t *ctx = &frame->filter;
     if (wl_columnar_eval_stack_prepared_pending(frame) || frame->stream_host
         || ctx->identity != ctx || ctx->frame != frame ||
-        ctx->session != frame->session
-        || ctx->stage != WL_COLUMNAR_FILTER_STAGE_FINISH || ctx->busy
+        ctx->session != frame->session) return EBUSY;
+    wl_columnar_eval_stack_recursive_progress(frame);
+    if (ctx->stage != WL_COLUMNAR_FILTER_STAGE_FINISH || ctx->busy
         || !ctx->thread_valid || !ctx->unary_started || ctx->control ||
-        ctx->pin_owned
-        || ctx->output ||
+        ctx->pin_owned) return EBUSY;
+    wl_columnar_eval_stack_recursive_progress(frame);
+    if (ctx->output ||
         (frame->unary_phase != WL_COLUMNAR_EVAL_STACK_UNARY_ACTIVE
-        && frame->unary_phase != WL_COLUMNAR_EVAL_STACK_UNARY_COMMITTED)
-        || !wl_columnar_eval_stack_unary_thread_valid(frame)
+        && frame->unary_phase !=
+        WL_COLUMNAR_EVAL_STACK_UNARY_COMMITTED)) return EBUSY;
+    wl_columnar_eval_stack_recursive_progress(frame);
+    if (!wl_columnar_eval_stack_unary_thread_valid(frame)
         || frame->unary_control != owner->control
-        || frame->unary_attempt_id != owner->attempt_id || !owner->plan
-        || !owner->plan->ops || owner->cursor >= owner->end
+        || frame->unary_attempt_id != owner->attempt_id ||
+        !owner->plan) return EBUSY;
+    wl_columnar_eval_stack_recursive_progress(frame);
+    if (!owner->plan->ops || owner->cursor >= owner->end
         || owner->end > owner->plan->op_count
         || !frame->unary_top || frame->unary_top != frame->stack.top
-        || frame->unary_index != frame->unary_top - 1
-        || frame->unary_scalar_busy || frame->unary_scalar_init_target
+        || frame->unary_index != frame->unary_top - 1) return EBUSY;
+    wl_columnar_eval_stack_recursive_progress(frame);
+    if (frame->unary_scalar_busy || frame->unary_scalar_init_target
         || frame->unary_scalar_cancel_clear || frame->unary_scalar_drained)
         return EBUSY;
     if (!funding || !id || funding == owner->control
@@ -6585,10 +7471,12 @@ wl_columnar_eval_stack_prepared_join_finish_begin_core(
     if (rc) return rc;
     /* Work is genuinely inert; preserve native final-address provenance.
      * No whole receipt clear and no copied live resource is introduced. */
+    wl_columnar_eval_stack_recursive_progress(frame);
     p->frame = frame; p->session = frame->session; p->numeric_owner = owner;
     p->plan = owner->plan; p->operation = &owner->plan->ops[owner->cursor];
     p->numeric_cursor = owner->cursor; p->numeric_phase = owner->phase;
     p->control = owner->control;
+    wl_columnar_eval_stack_recursive_progress(frame);
     p->control_identity = wl_evaluation_control_identity(owner->control);
     p->attempt_id = owner->attempt_id; p->control_ref = true;
     p->top = frame->unary_top; p->index = frame->unary_index;
@@ -6716,7 +7604,7 @@ wl_columnar_eval_stack_unary_prepared_operator_finish_begin(
     if (rc) return rc;
     rc = wl_evaluation_control_charge_attempt(funding, id, 0);
     if (rc) return rc;
-    rc = wl_columnar_eval_stack_prepared_context_state(&frame->filter);
+    rc = wl_columnar_eval_stack_prepared_context_state(frame);
     if (rc) return rc;
     rc = wl_evaluation_control_charge_attempt(funding, id, 0);
     if (rc) return rc;
@@ -6741,7 +7629,7 @@ wl_columnar_eval_stack_unary_prepared_operator_finish_begin(
         || !wl_columnar_eval_stack_prepared_thread(p)))) return EBUSY;
     if (!p->identity && (p->phase != WL_COLUMNAR_EVAL_STACK_PREPARED_INERT
         || p->thread_valid)) return EINVAL;
-    if (!wl_columnar_eval_stack_prepared_terminal_inert(p)) return EBUSY;
+    if (!wl_columnar_eval_stack_prepared_terminal_inert(p, frame)) return EBUSY;
     rc = wl_evaluation_control_charge_attempt(funding, id, 0);
     if (rc) return rc;
     /* No callback occurred. Recheck canonical lineage before publishing the
@@ -6798,26 +7686,32 @@ wl_columnar_eval_stack_prepared_finish_head(
         && (n->pending_action == WL_COLUMNAR_EVAL_PLAN_NUMERIC_CHILD
         || n->pending_action ==
         WL_COLUMNAR_EVAL_PLAN_NUMERIC_COMPOSE_UNARY_CHILD));
+    wl_columnar_eval_stack_recursive_progress(f);
     if (!child || ctx->identity != ctx || ctx->frame != f ||
         ctx->session != p->session
         || ctx->stage != WL_COLUMNAR_FILTER_STAGE_FINISH || ctx->busy
         || !ctx->thread_valid ||
-        !wl_columnar_eval_stack_prepared_join_thread(ctx)
-        || !ctx->unary_started || ctx->control || ctx->pin_owned || ctx->output
+        !wl_columnar_eval_stack_prepared_join_thread(ctx)) return EINVAL;
+    wl_columnar_eval_stack_recursive_progress(f);
+    if (!ctx->unary_started || ctx->control || ctx->pin_owned || ctx->output
         || ctx->attempt_id != p->attempt_id ||
         ctx->committed != f->unary_committed
         || ctx->semantic_result != ctx->execution_result ||
-        ctx->join_metadata_busy
-        || ctx->join_operation || ctx->join_decision_pending ||
+        ctx->join_metadata_busy) return EINVAL;
+    wl_columnar_eval_stack_recursive_progress(f);
+    if (ctx->join_operation || ctx->join_decision_pending ||
         ctx->join_result_is_delta
         || ctx->join_disposition != WL_COLUMNAR_JOIN_DISPOSITION_REPLACE
         || ctx->join_input_snapshot.relation_identity
         || ctx->join_input_snapshot.view_generation ||
-        ctx->join_input_snapshot.storage_generation
-        || p->operation->op != WL_PLAN_OP_JOIN
+        ctx->join_input_snapshot.storage_generation) return EINVAL;
+    wl_columnar_eval_stack_recursive_progress(f);
+    if (p->operation->op != WL_PLAN_OP_JOIN
         || ctx->private_output != (f->unary_committed
-            ? f->stack.items[p->index].rel : f->unary_output.rel)
-        || f->unary_scalar_mode || f->unary_scalar_started ||
+            ? f->stack.items[p->index].rel :
+        f->unary_output.rel)) return EINVAL;
+    wl_columnar_eval_stack_recursive_progress(f);
+    if (f->unary_scalar_mode || f->unary_scalar_started ||
         f->unary_scalar_prepared
         || f->unary_scalar_committed || f->unary_scalar_for_old
         || f->unary_scalar_initializer.identity ||
@@ -6828,16 +7722,19 @@ wl_columnar_eval_stack_prepared_finish_head(
         f->unary_committed ? &f->unary_retired : &f->unary_output;
     if (entry->kind != WL_COLUMNAR_EVAL_ENTRY_RELATION || entry->continuation)
         return ENOTSUP;
+    wl_columnar_eval_stack_recursive_progress(f);
     wl_columnar_eval_stack_unary_entry_copy(&p->work.original, entry);
     p->work.output.rel = ctx->private_output;
     if (entry->rel) p->work.old_snapshot =
             wl_columnar_relation_snapshot(entry->rel);
+    wl_columnar_eval_stack_recursive_progress(f);
     p->first_result =
         f->unary_result_saved ? f->unary_first_result : ctx->execution_result;
     p->result_saved = true; p->committed = f->unary_committed;
     if (!f->unary_result_saved) {
         f->unary_first_result = p->first_result; f->unary_result_saved = true;
     }
+    wl_columnar_eval_stack_recursive_progress(f);
     p->join_mode = true;
     ctx->private_output = NULL;
     f->unary_scalar_mode = true;
@@ -6869,7 +7766,7 @@ wl_columnar_eval_stack_prepared_operator_finish_head(
         || ctx->join_input_snapshot.storage_generation) return EINVAL;
     rc = wl_evaluation_control_charge_attempt(funding, id, 0);
     if (rc) return rc;
-    rc = wl_columnar_eval_stack_prepared_context_state(ctx);
+    rc = wl_columnar_eval_stack_prepared_context_state(f);
     if (rc) return rc;
     rc = wl_evaluation_control_charge_attempt(funding, id, 0);
     if (rc) return rc;
@@ -7020,15 +7917,18 @@ wl_columnar_eval_stack_prepared_finish_body(
         if (!wl_columnar_eval_stack_prepared_entry_equal(entry,
             &p->work.original))
             return EINVAL;
-        int rc = wl_columnar_relation_scalar_retirement_ready_validate(s,
-                entry->rel, p->work.old_snapshot);
+        wl_evaluation_control_extrema_recursive_progress(funding, id);
+        int rc = wl_columnar_relation_scalar_retirement_ready_validate_funded(s,
+                entry->rel, p->work.old_snapshot, funding, id);
         if (rc) return rc;
+        wl_evaluation_control_extrema_recursive_progress(funding, id);
         rc = wl_columnar_relation_scalar_retirement_commit(s);
         if (rc) return rc;
         /* Real destruction authority has moved, but no physical free occurs
          * until a later funded action. Keep only immutable control binding. */
         wl_columnar_eval_stack_unary_entry_clear(entry);
         wl_columnar_eval_stack_unary_entry_clear(&p->work.original);
+        wl_evaluation_control_extrema_recursive_progress(funding, id);
         wl_columnar_eval_stack_unary_entry_clear(&p->work.output);
         wl_columnar_eval_stack_unary_entry_clear(&f->unary_snapshot);
         f->unary_scalar_committed = true;
@@ -7055,8 +7955,9 @@ wl_columnar_eval_stack_prepared_finish_body(
             return EBUSY;
         {
             bool cleared = false;
-            int rc = wl_columnar_relation_scalar_retirement_clear_chunk(s,
-                    &f->unary_scalar_clear_chunk, &cleared);
+            int rc =
+                wl_columnar_relation_scalar_retirement_clear_chunk_funded(s,
+                    &f->unary_scalar_clear_chunk, &cleared, funding, id);
             if (rc || !cleared) return rc;
         }
         f->unary_scalar_mode = f->unary_scalar_started =
@@ -7131,7 +8032,11 @@ wl_columnar_eval_stack_unary_prepared_join_finish_step(
     p->busy = true; wl_columnar_eval_stack_prepared_checkpoint(p);
     rc = wl_evaluation_control_charge_attempt(funding, id,
             wl_columnar_eval_stack_prepared_finish_fee(p));
-    if (!rc) rc = wl_columnar_eval_stack_prepared_finish_body(p, funding, id);
+    if (!rc) {
+        wl_evaluation_control_extrema_recursive_progress(funding, id);
+        rc = wl_columnar_eval_stack_prepared_finish_body(p, funding, id);
+        wl_evaluation_control_extrema_recursive_progress(funding, id);
+    }
     if (rc && rc != EAGAIN
         && (p->disposition != WL_COLUMNAR_EVAL_STACK_PREPARED_FINISH_DECLINED
         || !p->cleanup_result)) p->cleanup_result = rc;
@@ -7244,13 +8149,17 @@ wl_columnar_eval_stack_auto_bind(
     if (rc) return rc;
     wl_columnar_eval_stack_cleanup_frame_t *f = ctx->frame;
     const wl_columnar_eval_plan_numeric_attempt_t *n = &ctx->child;
+    wl_evaluation_control_extrema_recursive_progress(ctx->control,
+        ctx->attempt_id);
     if (a->identity != a || a->frame != f || &f->framed != ctx
         || f->identity != f || f->session != ctx->session
-        || ctx->session->cleanup_active != f
-        || !wl_columnar_eval_serial_framed_owner_valid(ctx, f)
+        || ctx->session->cleanup_active != f) return EINVAL;
+    wl_columnar_eval_stack_recursive_progress(f);
+    if (!wl_columnar_eval_serial_framed_owner_valid(ctx, f)
         || f->numeric_plan_owner != n
-        || !wl_columnar_eval_plan_numeric_owner_valid(n, f)
-        || n->session != ctx->session || n->control != ctx->control
+        || !wl_columnar_eval_plan_numeric_owner_valid(n, f)) return EINVAL;
+    wl_columnar_eval_stack_recursive_progress(f);
+    if (n->session != ctx->session || n->control != ctx->control
         || n->attempt_id != ctx->attempt_id || n->plan != ctx->plan
         || n->private_bindings != ctx->private_bindings
         || !n->plan || !n->plan->ops || n->cursor >= n->end
@@ -7310,6 +8219,7 @@ wl_columnar_eval_stack_auto_select(
     bool finish = same && a->phase == WL_COLUMNAR_EVAL_STACK_AUTO_WAIT_FINISH
         && c->stage == WL_COLUMNAR_FILTER_STAGE_FINISH
         && !c->control && !c->pin_owned && !c->output;
+    wl_columnar_eval_stack_recursive_progress(f);
     bool publication = (!same || a->phase == WL_COLUMNAR_EVAL_STACK_AUTO_UNUSED)
         && c->stage == WL_COLUMNAR_FILTER_STAGE_JOIN_DECIDE
         && c->join_disposition == WL_COLUMNAR_JOIN_DISPOSITION_REPLACE
@@ -7319,8 +8229,9 @@ wl_columnar_eval_stack_auto_select(
     rc = wl_columnar_eval_stack_auto_fund(funding, id, ctx->control, 128);
     if (rc) return rc;
     if (!wl_columnar_eval_stack_copy_ranges_disjoint(f, sizeof(*f),
-        &a->receipt, sizeof(a->receipt))
-        || !wl_columnar_eval_stack_copy_ranges_disjoint(n, sizeof(*n),
+        &a->receipt, sizeof(a->receipt))) return EINVAL;
+    wl_columnar_eval_stack_recursive_progress(f);
+    if (!wl_columnar_eval_stack_copy_ranges_disjoint(n, sizeof(*n),
         &a->receipt, sizeof(a->receipt))) return EINVAL;
     /* Acquire the actual immutable receipt slot/key before any initializer
     * marker can freeze generic key mutation/lookup. Lookup and bind retain
@@ -7331,6 +8242,7 @@ wl_columnar_eval_stack_auto_select(
         rc = wl_columnar_eval_stack_cleanup_receipt_find_frame_attempt(f,
                 &index, &actual_key, funding, id);
         if (rc) return rc;
+        wl_columnar_eval_stack_recursive_progress(f);
         if (!wl_columnar_eval_cleanup_receipt_key_equal(&actual_key,
             &ctx->cleanup_receipt_key)) return EINVAL;
         rc = wl_columnar_eval_stack_cleanup_receipt_frame_index_bind(f,
@@ -7341,14 +8253,17 @@ wl_columnar_eval_stack_auto_select(
                 f->cleanup_receipt_index, &actual_key);
         if (rc) return rc;
     }
+    wl_columnar_eval_stack_recursive_progress(f);
     if (!wl_columnar_eval_cleanup_receipt_key_equal(&actual_key,
         &ctx->cleanup_receipt_key)) return EINVAL;
     rc = wl_evaluation_control_retain(funding);
     if (rc) return rc;
     a->launch = funding; a->launch_id = id;
+    wl_columnar_eval_stack_recursive_progress(f);
     a->launch_identity = wl_evaluation_control_identity(funding);
     a->operation = op; a->cursor = n->cursor;
     a->abort_requested = finish && a->abort_requested;
+    wl_columnar_eval_stack_recursive_progress(f);
     a->finish = finish; a->declined = false;
     a->stop_result = 0;
     a->busy = true;
@@ -7607,19 +8522,23 @@ wl_columnar_eval_stack_auto_maintain(
         WL_COLUMNAR_EVAL_SERIAL_FRAMED_REPLY_MORE
         || request->previous_funding != a->launch
         || request->previous_funding_id != a->launch_id
-        || request->previous_protocol != a->launch_protocol
-        || ctx->phase != WL_COLUMNAR_EVAL_SERIAL_FRAMED_PENDING
+        || request->previous_protocol != a->launch_protocol) return EINVAL;
+    wl_columnar_eval_stack_recursive_progress(f);
+    if (ctx->phase != WL_COLUMNAR_EVAL_SERIAL_FRAMED_PENDING
         || ctx->pending_action != WL_COLUMNAR_EVAL_SERIAL_FRAMED_CHILD
         || ctx->pending_funding != a->launch
         || ctx->pending_funding_id != a->launch_id
-        || request->funding == a->launch
-        || wl_evaluation_control_identity(a->launch) != a->launch_identity
-        || wl_evaluation_control_active_attempt_id(a->launch)
-        || wl_evaluation_control_report(a->launch, &report)
+        || request->funding == a->launch) return EINVAL;
+    wl_columnar_eval_stack_recursive_progress(f);
+    if (wl_evaluation_control_identity(a->launch) != a->launch_identity
+        || wl_evaluation_control_active_attempt_id(a->launch)) return EINVAL;
+    wl_columnar_eval_stack_recursive_progress(f);
+    if (wl_evaluation_control_report(a->launch, &report)
         || report.attempt_id != a->launch_id || report.cleanup_status
         || (report.execution_status && report.execution_status != EOVERFLOW)
         || ctx->child.cursor != a->cursor
         || &ctx->child.plan->ops[a->cursor] != a->operation) return EINVAL;
+    wl_columnar_eval_stack_recursive_progress(f);
     request->reply->kind = WL_COLUMNAR_EVAL_SERIAL_FRAMED_REPLY_PREPARED_MORE;
     rc = wl_columnar_eval_stack_auto_fund(request->funding,
             request->funding_id, request->operation, 128);
@@ -7645,6 +8564,7 @@ wl_columnar_eval_stack_auto_maintain(
             ? ctx->primary_result : ctx->child.semantic_result
             ? ctx->child.semantic_result : observed.cause;
     }
+    wl_columnar_eval_stack_recursive_progress(f);
     a->busy = true;
     if (request->action == WL_COLUMNAR_EVAL_SERIAL_FRAMED_ABORT) {
         a->abort_requested = true;
@@ -7762,8 +8682,12 @@ wl_columnar_eval_stack_auto_consume(
     ctx->inner_protocol = 0;
     ctx->pending_funding = NULL; ctx->pending_funding_id = 0;
     ctx->phase = WL_COLUMNAR_EVAL_SERIAL_FRAMED_CHILD;
+    wl_evaluation_control_extrema_recursive_progress(ctx->control,
+        ctx->attempt_id);
     wl_evaluation_control_release(launch);
     *consumed = true;
+    wl_evaluation_control_extrema_recursive_progress(ctx->control,
+        ctx->attempt_id);
     return 0;
 }
 
@@ -7777,12 +8701,16 @@ wl_columnar_eval_stack_auto_error_drain(
     const wl_columnar_eval_stack_allocation_t *allocation =
         (const void *)ctx->frame;
     const wl_columnar_eval_stack_auto_t *a = &allocation->automatic;
+    wl_evaluation_control_extrema_recursive_progress(ctx->control,
+        ctx->attempt_id);
     if (a->identity != a || a->frame != ctx->frame || !a->abort_requested
         || !ctx->primary_result || !ctx->plan ||
         a->cursor >= ctx->plan->op_count
         || a->operation != &ctx->plan->ops[a->cursor]
         || a->operation->op != WL_PLAN_OP_JOIN || a->launch || a->busy)
         return false;
+    wl_evaluation_control_extrema_recursive_progress(ctx->control,
+        ctx->attempt_id);
     if (!((a->receipt.identity == &a->receipt
         && a->receipt.phase == WL_COLUMNAR_EVAL_STACK_PREPARED_ACKED)
         || (a->phase == WL_COLUMNAR_EVAL_STACK_AUTO_SKIPPED &&
@@ -8115,7 +9043,8 @@ wl_columnar_eval_stack_auto_close_ready(
                WL_COLUMNAR_EVAL_STACK_PREPARED_INERT ? 0 : EINVAL;
     return a->receipt.identity == &a->receipt
            && a->receipt.phase == WL_COLUMNAR_EVAL_STACK_PREPARED_ACKED
-           && wl_columnar_eval_stack_prepared_terminal_inert(&a->receipt)
+           && wl_columnar_eval_stack_prepared_terminal_inert(&a->receipt,
+               ctx->frame)
         ? 0 : EBUSY;
 }
 
@@ -8183,21 +9112,32 @@ wl_columnar_eval_stack_framed_fresh(
 {
     if (!ctx || !wl_columnar_eval_stack_unary_frame_valid(frame)
         || &frame->framed != ctx) return EINVAL;
+    wl_columnar_eval_stack_recursive_progress(frame);
     if (wl_columnar_eval_stack_prepared_pending(frame)) return EBUSY;
     if (ctx->identity || ctx->phase || frame->numeric_plan_owner
         || frame->stack.top || frame->unary_phase !=
         WL_COLUMNAR_EVAL_STACK_UNARY_IDLE
         || frame->filter.stage != WL_COLUMNAR_FILTER_STAGE_INERT
-        || frame->binary.phase || frame->concat.phase
-        || frame->unary_control || frame->unary_attempt_id
+        || frame->binary.phase || frame->concat.phase) return EBUSY;
+    wl_columnar_eval_stack_recursive_progress(frame);
+    if (frame->unary_control || frame->unary_attempt_id
         || frame->unary_thread_valid || frame->unary_committed
         || frame->unary_result_saved || frame->unary_first_result
-        || frame->unary_cleanup_result || frame->unary_alias_rejected
-        || !wl_columnar_eval_stack_unary_entry_inert(&frame->result)
-        || !wl_columnar_eval_stack_unary_entry_inert(&frame->cold_right)
-        || !wl_columnar_eval_stack_unary_entry_inert(&frame->unary_output)
-        || !wl_columnar_eval_stack_unary_entry_inert(&frame->unary_retired)
-        || !wl_columnar_eval_stack_unary_entry_inert(&frame->unary_snapshot))
+        || frame->unary_cleanup_result ||
+        frame->unary_alias_rejected) return EBUSY;
+    wl_columnar_eval_stack_recursive_progress(frame);
+    if (!wl_columnar_eval_stack_unary_entry_inert(&frame->result)) return EBUSY;
+    wl_columnar_eval_stack_recursive_progress(frame);
+    if (!wl_columnar_eval_stack_unary_entry_inert(
+            &frame->cold_right)) return EBUSY;
+    wl_columnar_eval_stack_recursive_progress(frame);
+    if (!wl_columnar_eval_stack_unary_entry_inert(
+            &frame->unary_output)) return EBUSY;
+    wl_columnar_eval_stack_recursive_progress(frame);
+    if (!wl_columnar_eval_stack_unary_entry_inert(
+            &frame->unary_retired)) return EBUSY;
+    wl_columnar_eval_stack_recursive_progress(frame);
+    if (!wl_columnar_eval_stack_unary_entry_inert(&frame->unary_snapshot))
         return EBUSY;
     return 0;
 }
@@ -8206,26 +9146,47 @@ static int
 wl_columnar_eval_stack_framed_workspace(
     wl_columnar_eval_serial_framed_attempt_t *ctx)
 {
-    if (!ctx || !wl_columnar_eval_serial_framed_owner_valid(ctx, ctx->frame))
-        return EINVAL;
+    if (!ctx) return EINVAL;
+    if (ctx->identity == ctx && ctx->session)
+        wl_session_source_reduce_frame_progress(&ctx->session->base);
+    if (!wl_columnar_eval_serial_framed_owner_valid_observed(ctx, ctx->frame,
+        ctx->session)) return EINVAL;
+    wl_session_source_reduce_frame_progress(&ctx->session->base);
     wl_columnar_eval_stack_cleanup_frame_t *frame = ctx->frame;
     if (!wl_columnar_eval_stack_unary_frame_valid(frame)
         || &frame->framed != ctx) return EINVAL;
     if (frame->session != ctx->session
         || ctx->session->cleanup_active != frame) return EBUSY;
+    if (frame->session->base.source_reduce_candidate)
+        wl_session_source_reduce_frame_progress(&frame->session->base);
     if (wl_columnar_eval_stack_prepared_pending(frame)) return EBUSY;
+    if (frame->session->base.source_reduce_candidate)
+        wl_session_source_reduce_frame_progress(&frame->session->base);
     if (frame->stream_host
         || frame->numeric_plan_owner != (ctx->child_bound ? &ctx->child : NULL)
         || frame->filter.stage != WL_COLUMNAR_FILTER_STAGE_INERT
-        || frame->binary.phase || frame->concat.phase
-        || frame->unary_control || frame->unary_attempt_id
+        || frame->binary.phase || frame->concat.phase) return EBUSY;
+    if (frame->session->base.source_reduce_candidate)
+        wl_session_source_reduce_frame_progress(&frame->session->base);
+    if (frame->unary_control || frame->unary_attempt_id
         || frame->unary_thread_valid || frame->unary_committed
         || frame->unary_result_saved || frame->unary_first_result
-        || frame->unary_cleanup_result || frame->unary_alias_rejected
-        || !wl_columnar_eval_stack_unary_entry_inert(&frame->unary_output)
-        || !wl_columnar_eval_stack_unary_entry_inert(&frame->unary_retired)
-        || !wl_columnar_eval_stack_unary_entry_inert(&frame->unary_snapshot))
+        || frame->unary_cleanup_result ||
+        frame->unary_alias_rejected) return EBUSY;
+    if (frame->session->base.source_reduce_candidate)
+        wl_session_source_reduce_frame_progress(&frame->session->base);
+    if (!wl_columnar_eval_stack_unary_entry_inert(
+            &frame->unary_output)) return EBUSY;
+    if (frame->session->base.source_reduce_candidate)
+        wl_session_source_reduce_frame_progress(&frame->session->base);
+    if (!wl_columnar_eval_stack_unary_entry_inert(
+            &frame->unary_retired)) return EBUSY;
+    if (frame->session->base.source_reduce_candidate)
+        wl_session_source_reduce_frame_progress(&frame->session->base);
+    if (!wl_columnar_eval_stack_unary_entry_inert(&frame->unary_snapshot))
         return EBUSY;
+    if (frame->session->base.source_reduce_candidate)
+        wl_session_source_reduce_frame_progress(&frame->session->base);
     return 0;
 }
 
@@ -8240,6 +9201,7 @@ wl_columnar_eval_stack_framed_claim(
     wl_columnar_eval_stack_cleanup_frame_t *frame = ctx->frame;
     if (ctx->gate_owned || frame->unary_phase !=
         WL_COLUMNAR_EVAL_STACK_UNARY_IDLE) return EBUSY;
+    wl_columnar_eval_stack_recursive_progress(frame);
     if (ctx->child_bound && (ctx->child.phase !=
         WL_COLUMNAR_EVAL_PLAN_NUMERIC_COMPOSE_DONE
         || frame->stack.top != ctx->child.runtime_depth)) return EBUSY;
@@ -8248,6 +9210,7 @@ wl_columnar_eval_stack_framed_claim(
             || frame->stack.top != 1
             || !wl_columnar_eval_stack_unary_entry_inert(&frame->result))
             return EINVAL;
+        wl_columnar_eval_stack_recursive_progress(frame);
         eval_entry_t *entry = &frame->stack.items[0];
         if (entry->kind != WL_COLUMNAR_EVAL_ENTRY_RELATION
             || !entry->owned || !entry->rel || entry->is_delta
@@ -8255,6 +9218,7 @@ wl_columnar_eval_stack_framed_claim(
             return ENOTSUP;
         ctx->input = *entry;
     }
+    wl_columnar_eval_stack_recursive_progress(frame);
     frame->unary_phase = WL_COLUMNAR_EVAL_STACK_UNARY_ACTIVE;
     ctx->gate_owned = true;
     return 0;
@@ -8262,21 +9226,32 @@ wl_columnar_eval_stack_framed_claim(
 
 int
 wl_columnar_eval_stack_framed_dispose_slot(
-    wl_columnar_eval_serial_framed_attempt_t *ctx, uint32_t slot)
+    wl_columnar_eval_serial_framed_attempt_t *ctx, uint32_t slot,
+    wl_evaluation_control_t *funding, uint64_t id)
 {
     int rc = wl_columnar_eval_stack_framed_workspace(ctx);
     if (rc) return rc;
+    (void)wl_evaluation_control_extrema_grant_cut(funding, id);
     if (ctx->phase != WL_COLUMNAR_EVAL_SERIAL_FRAMED_ENTRY_DRAIN)
         return EBUSY;
     wl_columnar_eval_stack_cleanup_frame_t *frame = ctx->frame;
     if (slot > COL_STACK_MAX || !ctx->gate_owned
         || frame->unary_phase != WL_COLUMNAR_EVAL_STACK_UNARY_ACTIVE)
         return EINVAL;
+    (void)wl_evaluation_control_extrema_grant_cut(funding, id);
     eval_entry_t *entry = slot == COL_STACK_MAX ? &frame->result
         : &frame->stack.items[slot];
     if (entry->kind != WL_COLUMNAR_EVAL_ENTRY_RELATION || entry->continuation)
         return ENOTSUP;
     bool input = slot == 0 && ctx->input.rel == entry->rel;
+    (void)wl_evaluation_control_extrema_grant_cut(funding, id);
+    if (wl_columnar_eval_stack_reduce_entry(frame, entry)) {
+        rc = wl_columnar_eval_stack_reduce_entry_step(frame, entry, funding,
+                id);
+        if (input && !entry->rel) ctx->input = (eval_entry_t){0};
+        if (rc) return rc;
+    }
+    wl_evaluation_control_extrema_recursive_progress(funding, id);
     rc = eval_entry_dispose(entry);
     if (rc) return rc;
     *entry = (eval_entry_t){0};
@@ -8341,17 +9316,23 @@ wl_columnar_eval_stack_framed_close_proof(
         return EBUSY;
     wl_columnar_eval_stack_cleanup_frame_t *frame = ctx->frame;
     if (frame->stack.top ||
-        !wl_columnar_eval_stack_unary_entry_inert(&frame->result)
-        || !wl_columnar_eval_stack_unary_entry_inert(&frame->cold_right)
+        !wl_columnar_eval_stack_unary_entry_inert(&frame->result)) return EBUSY;
+    wl_columnar_eval_stack_recursive_progress(frame);
+    if (!wl_columnar_eval_stack_unary_entry_inert(&frame->cold_right)
         || frame->unary_phase != WL_COLUMNAR_EVAL_STACK_UNARY_IDLE
-        || ctx->child_bound || ctx->child.identity || ctx->gate_owned
-        || ctx->source_initialized || ctx->batch_initialized
-        || ctx->candidate || ctx->candidate_owned || ctx->pending_funding
-        || ctx->scratch.allocated || ctx->scratch.admitted
+        || ctx->child_bound || ctx->child.identity ||
+        ctx->gate_owned) return EBUSY;
+    wl_columnar_eval_stack_recursive_progress(frame);
+    if (ctx->source_initialized || ctx->batch_initialized
+        || ctx->candidate || ctx->candidate_owned ||
+        ctx->pending_funding) return EBUSY;
+    wl_columnar_eval_stack_recursive_progress(frame);
+    if (ctx->scratch.allocated || ctx->scratch.admitted
         || ctx->scratch.ref_held || ctx->input.rel
         || (ctx->publication.identity && !ctx->publication.drained)
         || ctx->cursor != COL_STACK_MAX+1)
         return EBUSY;
+    wl_columnar_eval_stack_recursive_progress(frame);
     if (frame->governor && (frame->reservation.identity != &frame->reservation
         || atomic_load_explicit(&frame->reservation.state,
         memory_order_acquire) != WL_COLUMNAR_MEMORY_RESERVATION_COMMITTED))

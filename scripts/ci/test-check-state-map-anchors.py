@@ -434,11 +434,9 @@ def main() -> int:
                  " `col_diff_arrangement_reset_delta`,"
                  " `col_rel_compact_impl`,")
         row_edit("an arrangement function is not a col_rel_t reader",
-                 "`wl_retraction_restore`, `col_controlled_step_staging_finish`,"
-                 " `wl_columnar_session_observed_action` | `col_rel_compact_impl`,",
-                 "`wl_retraction_restore`, `col_controlled_step_staging_finish`,"
-                 " `wl_columnar_session_observed_action` |"
-                 " `col_diff_arrangement_has_delta`, `col_rel_compact_impl`,")
+                 "| `col_rel_compact_impl`, `wl_columnar_session_seed_compact_final_step`,",
+                 "| `col_diff_arrangement_has_delta`, `col_rel_compact_impl`,"
+                 " `wl_columnar_session_seed_compact_final_step`,")
 
         # Completeness: dropping a real writer must fail.  Soundness alone would
         # let a cell be trimmed to whatever is convenient.

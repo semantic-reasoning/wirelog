@@ -2002,17 +2002,20 @@ wl_columnar_expr_attempt_charge(wl_evaluation_control_t *control,
     uint64_t attempt_id, uint64_t work)
 {
     int rc = wl_columnar_expr_attempt_guard(control, attempt_id);
-    return rc ? rc : wl_session_source_classifier_charge(control, attempt_id,
-               work);
+    if (rc) return rc;
+    wl_evaluation_control_extrema_inspect_progress(control, attempt_id, false);
+    return wl_session_source_classifier_charge(control, attempt_id, work);
 }
 
 static int
 wl_columnar_expr_attempt_tail(wl_evaluation_control_t *control,
     uint64_t attempt_id, unsigned phase, uint64_t progress)
 {
+    (void)wl_evaluation_control_extrema_recursive_progress(control, attempt_id);
     int rc = wl_columnar_expr_attempt_guard(control, attempt_id);
     if (rc)
         return rc;
+    wl_evaluation_control_extrema_install_progress(control, attempt_id);
     wl_columnar_expr_checkpoint(control, phase, progress, false);
     return wl_columnar_expr_attempt_charge(control, attempt_id, 0);
 }
@@ -2251,6 +2254,7 @@ wl_columnar_expr_attempt_bytes(const uint8_t *buf, uint32_t size,
     uint32_t *pos, uint8_t *out, uint32_t count, unsigned pass,
     wl_evaluation_control_t *control, uint64_t attempt_id)
 {
+    (void)wl_evaluation_control_extrema_recursive_progress(control, attempt_id);
     if (*pos > size || count > size - *pos)
         return ENOTSUP;
     for (uint32_t i = 0; i < count; i++) {
@@ -2369,8 +2373,26 @@ wl_columnar_expr_attempt_decode(const uint8_t *buf, uint32_t size,
     return wl_columnar_expr_attempt_charge(control, attempt_id, 0);
 }
 
+static void
+wl_columnar_expr_program_refund(wl_columnar_memory_reservation_t *reservation,
+    wl_columnar_memory_governor_ref_t *governor, uintptr_t identity,
+    size_t size,
+    bool committed, bool recursive, wl_evaluation_control_t *control,
+    uint64_t id)
+{
+    bool ok;
+    if (!committed) ok = wl_columnar_memory_rollback(reservation);
+    else if (recursive) ok = wl_columnar_memory_release_program(reservation,
+                wl_columnar_memory_governor_ref_get(governor), identity, size,
+                control, id);
+    else ok = wl_columnar_memory_release(reservation);
+    if (!ok) abort();
+}
+
 void
-wl_columnar_expr_attempt_numeric_free(wl_columnar_expr_attempt_numeric_t *owner)
+wl_columnar_expr_attempt_numeric_free_observed(
+    wl_columnar_expr_attempt_numeric_t *owner,
+    wl_evaluation_control_t *control, uint64_t id)
 {
     if (!owner)
         return;
@@ -2379,22 +2401,40 @@ wl_columnar_expr_attempt_numeric_free(wl_columnar_expr_attempt_numeric_t *owner)
     wl_columnar_memory_governor_ref_t *saved_ref = owner->governor_ref;
     expr_instr_t *instructions = owner->instrs;
     wl_columnar_memory_reservation_t retirement;
+    bool recursive = wl_evaluation_control_extrema_recursive_progress(control,
+            id);
+    uintptr_t identity = (uintptr_t)owner;
+    size_t size = sizeof(*owner) + owner->ninstr * sizeof(expr_instr_t);
     if (held) {
         wl_columnar_memory_reservation_init(&retirement);
-        if (!wl_columnar_memory_reservation_move(&retirement, &owner->token))
+        if (recursive) wl_evaluation_control_extrema_recursive_progress(control,
+                id);
+        if (!wl_columnar_memory_reservation_move_observed(&retirement,
+            &owner->token, control, id))
             abort();
     }
     free(instructions);
+    if (recursive) wl_evaluation_control_extrema_recursive_progress(control,
+            id);
     free(owner);
     wl_columnar_expr_checkpoint(NULL, 8, 0, false);
-    if (held) {
-        bool retired = committed ? wl_columnar_memory_release(&retirement)
-            : wl_columnar_memory_rollback(&retirement);
-        if (!retired)
-            abort();
-    }
+    if (recursive) wl_evaluation_control_extrema_recursive_progress(control,
+            id);
+    if (held) wl_columnar_expr_program_refund(&retirement, saved_ref, identity,
+            size,
+            committed, recursive, control, id);
+    if (recursive) wl_evaluation_control_extrema_recursive_progress(control,
+            id);
     if (saved_ref)
         wl_columnar_memory_governor_ref_release(saved_ref);
+    if (recursive) wl_evaluation_control_extrema_recursive_progress(control,
+            id);
+}
+
+void
+wl_columnar_expr_attempt_numeric_free(wl_columnar_expr_attempt_numeric_t *owner)
+{
+    wl_columnar_expr_attempt_numeric_free_observed(owner, NULL, 0);
 }
 
 static int
@@ -2444,15 +2484,18 @@ wl_columnar_expr_compile_attempt_mode(const uint8_t *buf, uint32_t size,
         return rc;
     uint64_t instr_bytes = 0, total = 0;
     wl_columnar_memory_reservation_t admission;
+    (void)wl_evaluation_control_extrema_recursive_progress(control, attempt_id);
     wl_columnar_memory_reservation_init(&admission);
     wl_columnar_expr_attempt_numeric_t *owner = NULL;
     wl_columnar_memory_governor_ref_t *retained_ref = NULL;
     bool admitted = false;
+    (void)wl_evaluation_control_extrema_recursive_progress(control, attempt_id);
     verdict = !wl_columnar_memory_size_mul(count, sizeof(expr_instr_t),
             &instr_bytes)
         || !wl_columnar_memory_size_add(
         sizeof(wl_columnar_expr_attempt_numeric_t), instr_bytes,
         &total) || total > SIZE_MAX ? EOVERFLOW : 0;
+    (void)wl_evaluation_control_extrema_recursive_progress(control, attempt_id);
     if (governor) {
         wl_columnar_memory_governor_ref_retain(governor);
         retained_ref = governor;
@@ -2509,6 +2552,8 @@ wl_columnar_expr_compile_attempt_mode(const uint8_t *buf, uint32_t size,
         owner->governor_ref = NULL;
         owner->credit_held = false;
         owner->committed = false;
+        (void)wl_evaluation_control_extrema_recursive_progress(control,
+            attempt_id);
         wl_columnar_memory_reservation_init(&owner->token);
     }
     verdict = owner ? 0 : ENOMEM;
@@ -2568,7 +2613,8 @@ wl_columnar_expr_compile_attempt_mode(const uint8_t *buf, uint32_t size,
     if (rc)
         goto fail;
     if (admitted) {
-        if (!wl_columnar_memory_reservation_move(&owner->token, &admission))
+        if (!wl_columnar_memory_reservation_move_observed(&owner->token,
+            &admission, control, attempt_id))
             abort();
         owner->credit_held = true;
         admitted = false;
@@ -2776,6 +2822,7 @@ static int
 wl_columnar_expr_attempt_eval_tail(wl_evaluation_control_t *control,
     uint64_t attempt_id, unsigned phase, uint64_t progress, bool failed)
 {
+    (void)wl_evaluation_control_extrema_recursive_progress(control, attempt_id);
     int rc = wl_columnar_expr_attempt_guard(control, attempt_id);
     if (rc)
         return rc;
@@ -3007,7 +3054,7 @@ wl_columnar_expr_attempt_numeric_step(expr_stack_t *stack,
 #else
 #define WL_COLUMNAR_EXPR_CRC_CHECKPOINT(PHASE, PROGRESS) ((void)0)
 #endif
-        rc = wl_evaluation_control_charge_attempt(control, attempt_id, 16);
+        rc = wl_evaluation_control_extrema_charge(control, attempt_id, 16);
         if (rc) return rc;
         int64_t operand = expr_pop(stack);
         uint8_t native[sizeof(operand)];
@@ -3016,20 +3063,20 @@ wl_columnar_expr_attempt_numeric_step(expr_stack_t *stack,
             ? wl_columnar_expr_crc_eth_bytes
             : wl_columnar_expr_crc_cast_bytes;
         WL_COLUMNAR_EXPR_CRC_CHECKPOINT(24, 0);
-        rc = wl_evaluation_control_charge_attempt(control, attempt_id, 0);
+        rc = wl_evaluation_control_extrema_charge(control, attempt_id, 0);
         if (rc) return rc;
-        rc = wl_evaluation_control_charge_attempt(control, attempt_id, 8);
+        rc = wl_evaluation_control_extrema_charge(control, attempt_id, 8);
         if (rc) return rc;
         uint32_t crc = UINT32_MAX;
         WL_COLUMNAR_EXPR_CRC_CHECKPOINT(24, 0);
-        rc = wl_evaluation_control_charge_attempt(control, attempt_id, 0);
+        rc = wl_evaluation_control_extrema_charge(control, attempt_id, 0);
         if (rc) return rc;
 #define WL_COLUMNAR_EXPR_CRC_BYTE_AT(N, PROGRESS) { \
-            rc = wl_evaluation_control_charge_attempt(control, attempt_id, 17); \
+            rc = wl_evaluation_control_extrema_charge(control, attempt_id, 17); \
             if (rc) return rc; \
             crc = (crc >> 8) ^ table[(crc ^ native[(N)]) & (UINT32_C(0xff))]; \
             WL_COLUMNAR_EXPR_CRC_CHECKPOINT(25, PROGRESS); \
-            rc = wl_evaluation_control_charge_attempt(control, attempt_id, 0); \
+            rc = wl_evaluation_control_extrema_charge(control, attempt_id, 0); \
             if (rc) return rc; \
 }
         WL_COLUMNAR_EXPR_CRC_BYTE_AT(0, 1);
@@ -3041,11 +3088,11 @@ wl_columnar_expr_attempt_numeric_step(expr_stack_t *stack,
         WL_COLUMNAR_EXPR_CRC_BYTE_AT(6, 7);
         WL_COLUMNAR_EXPR_CRC_BYTE_AT(7, 8);
 #undef WL_COLUMNAR_EXPR_CRC_BYTE_AT
-        rc = wl_evaluation_control_charge_attempt(control, attempt_id, 8);
+        rc = wl_evaluation_control_extrema_charge(control, attempt_id, 8);
         if (rc) return rc;
         int64_t result = (int64_t)(crc ^ UINT32_MAX);
         WL_COLUMNAR_EXPR_CRC_CHECKPOINT(24, 1);
-        rc = wl_evaluation_control_charge_attempt(control, attempt_id, 0);
+        rc = wl_evaluation_control_extrema_charge(control, attempt_id, 0);
         if (rc) return rc;
 #undef WL_COLUMNAR_EXPR_CRC_CHECKPOINT
         expr_push(stack, result);
@@ -3857,22 +3904,46 @@ wl_columnar_expr_scalar_admit(wl_columnar_memory_governor_ref_t *governor,
 }
 
 void
-wl_columnar_expr_attempt_scalar_free(wl_columnar_expr_attempt_scalar_t *owner)
+wl_columnar_expr_attempt_scalar_free_observed(
+    wl_columnar_expr_attempt_scalar_t *owner,
+    wl_evaluation_control_t *control, uint64_t id)
 {
     if (!owner) return;
     wl_columnar_memory_reservation_t retirement;
     bool held = owner->held, committed = owner->committed;
     wl_columnar_memory_governor_ref_t *governor = owner->governor;
+    bool recursive = wl_evaluation_control_extrema_recursive_progress(control,
+            id);
+    uintptr_t identity = (uintptr_t)owner;
+    size_t size = sizeof(*owner) + owner->size;
     if (held) {
         wl_columnar_memory_reservation_init(&retirement);
-        if (!wl_columnar_memory_reservation_move(&retirement,
-            &owner->credit)) abort();
+        if (recursive) wl_evaluation_control_extrema_recursive_progress(control,
+                id);
+        if (!wl_columnar_memory_reservation_move_observed(&retirement,
+            &owner->credit, control, id)) abort();
     }
-    free(owner->bytes); free(owner);
+    free(owner->bytes);
+    if (recursive) wl_evaluation_control_extrema_recursive_progress(control,
+            id);
+    free(owner);
     wl_columnar_expr_checkpoint(NULL, 8, 0, false);
-    if (held && !(committed ? wl_columnar_memory_release(&retirement)
-        : wl_columnar_memory_rollback(&retirement))) abort();
+    if (recursive) wl_evaluation_control_extrema_recursive_progress(control,
+            id);
+    if (held) wl_columnar_expr_program_refund(&retirement, governor, identity,
+            size,
+            committed, recursive, control, id);
+    if (recursive) wl_evaluation_control_extrema_recursive_progress(control,
+            id);
     if (governor) wl_columnar_memory_governor_ref_release(governor);
+    if (recursive) wl_evaluation_control_extrema_recursive_progress(control,
+            id);
+}
+
+void
+wl_columnar_expr_attempt_scalar_free(wl_columnar_expr_attempt_scalar_t *owner)
+{
+    wl_columnar_expr_attempt_scalar_free_observed(owner, NULL, 0);
 }
 
 int
@@ -3990,8 +4061,8 @@ wl_columnar_expr_compile_scalar_attempt_controlled(const uint8_t *bytes,
         if (!committed) {
             rc = ENOMEM; goto fail;
         }
-        if (!wl_columnar_memory_reservation_move(&owner->credit,
-            &credit)) abort();
+        if (!wl_columnar_memory_reservation_move_observed(&owner->credit,
+            &credit, control, id)) abort();
         owner->held = true; owner->committed = true; held = false;
     }
     owner->governor = governor;
@@ -4417,7 +4488,7 @@ wl_columnar_expr_scalar_intern(wl_intern_t *intern, const char *text,
         int identity = wl_columnar_expr_attempt_guard(control, id);
         if (identity) return identity;
         wl_columnar_expr_checkpoint(control, 150, (uint64_t)rc, true);
-        int tail = wl_evaluation_control_charge_attempt(control, id, 0);
+        int tail = wl_evaluation_control_extrema_charge(control, id, 0);
         rc = tail > 0 ? tail : ENOMEM;
     }
     return rc;

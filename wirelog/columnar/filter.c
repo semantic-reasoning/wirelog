@@ -1771,6 +1771,7 @@ int wl_columnar_filter_test_attempt_fail_allocation = -1;
 static int
 wl_columnar_filter_attempt_guard(wl_evaluation_control_t *control, uint64_t id)
 {
+    wl_evaluation_control_extrema_recursive_progress(control, id);
     return !control || !id
            || wl_evaluation_control_active_attempt_id(control) != id
         ? EINVAL : 0;
@@ -1797,6 +1798,7 @@ static int
 wl_columnar_filter_attempt_tail(wl_evaluation_control_t *control,
     uint64_t id, unsigned phase, uint64_t progress)
 {
+    (void)wl_evaluation_control_extrema_recursive_progress(control, id);
     int rc = wl_columnar_filter_attempt_guard(control, id);
     if (rc)
         return rc;
@@ -1833,77 +1835,30 @@ wl_columnar_filter_attempt_allocate(size_t bytes)
     return malloc(bytes);
 }
 
-static void
-wl_columnar_filter_attempt_single_init(
-    wl_columnar_relation_mutation_single_t *single)
-{
-    single->set.identity = 0;
-    single->set.acquisition_nonce = 0;
-    single->set.roles = 0;
-    single->set.descriptors = 0;
-    single->set.owners = 0;
-    single->set.leases = 0;
-    single->set.initializations = 0;
-    single->set.descriptor_count = 0;
-    single->set.owner_count = 0;
-    single->set.lease_count = 0;
-    single->set.initialization_count = 0;
-    single->set.descriptors_acquired = 0;
-    single->set.owners_acquired = 0;
-    single->set.terminal_sequence = 0;
-    single->set.terminal_expected_events = 0;
-    single->set.terminal_observed_events = 0;
-    single->set.terminal_sequence_consumed = 0;
-    single->set.published = 0;
-    single->role.relation = 0;
-    single->role.role_flags = 0;
-    single->descriptor.relation = 0;
-    single->owners[0].owner = 0;
-    single->owners[1].owner = 0;
-    single->lease.identity = 0;
-    single->lease.acquisition_nonce = 0;
-    single->lease.set = 0;
-    single->lease.relation = 0;
-    single->lease.owner = 0;
-    single->lease.descriptor_slot = 0;
-    single->lease.owner_slot = 0;
-    single->lease.self_owner_slot = 0;
-    single->lease.relation_identity = 0;
-    single->lease.relation_generation = 0;
-    single->lease.owner_identity = 0;
-    single->lease.owner_generation = 0;
-    single->lease.role_flags = 0;
-    single->lease.detached = 0;
-    single->lease.storage_transitioned = 0;
-    single->initialization.relation = 0;
-    single->initialization.owner_identity = 0;
-    single->initialization.owner_generation = 0;
-    single->initialization.borrows = 0;
-    single->descriptor.writer.owner = 0;
-    single->descriptor.writer.secondary_owner = 0;
-    single->descriptor.writer.identity = 0;
-    single->descriptor.writer.thread_valid = 0;
-    single->owners[0].writer.owner = 0;
-    single->owners[0].writer.secondary_owner = 0;
-    single->owners[0].writer.identity = 0;
-    single->owners[0].writer.thread_valid = 0;
-    single->owners[1].writer.owner = 0;
-    single->owners[1].writer.secondary_owner = 0;
-    single->owners[1].writer.identity = 0;
-    single->owners[1].writer.thread_valid = 0;
-}
-
 void
-wl_columnar_filter_attempt_batch_init(
-    wl_columnar_relation_append_batch_t *batch)
+wl_columnar_filter_attempt_batch_init_observed(
+    wl_columnar_relation_append_batch_t *batch,
+    wl_evaluation_control_t *control, uint64_t id)
 {
+    bool recursive = wl_evaluation_control_extrema_recursive_progress(control,
+            id);
     batch->identity = NULL; batch->control = NULL; batch->attempt_id = 0;
     batch->phase = WL_COLUMNAR_RELATION_BATCH_EMPTY;
     batch->raw_mode = false; batch->result_saved = false;
     batch->saved_result = 0;
     batch->raw.relation = NULL; batch->raw.active = false;
     batch->raw.verified_generation = 0;
-    wl_columnar_filter_attempt_single_init(&batch->raw.single);
+    wl_columnar_relation_row_single_init_observed(&batch->raw.single,
+        recursive ? control : NULL, id);
+    if (recursive) (void)wl_evaluation_control_extrema_recursive_progress(
+            control, id);
+}
+
+void
+wl_columnar_filter_attempt_batch_init(
+    wl_columnar_relation_append_batch_t *batch)
+{
+    wl_columnar_filter_attempt_batch_init_observed(batch, NULL, 0);
 }
 
 static bool
@@ -2364,7 +2319,8 @@ wl_columnar_filter_op_attempt_start_owned(const wl_plan_op_t *op,
             WL_COLUMNAR_FILTER_ATTEMPT_BATCH_INIT_WORK);
     if (rc)
         goto done;
-    wl_columnar_filter_attempt_batch_init(&ctx->batch);
+    wl_columnar_filter_attempt_batch_init_observed(&ctx->batch, control,
+        attempt_id);
     ctx->batch_initialized = true;
     wl_columnar_relation_private_batch_drain_init(&ctx->batch_drain);
     ctx->drain_initialized = true;
@@ -2528,12 +2484,14 @@ wl_columnar_filter_consolidate_attempt_start_owned(const wl_plan_op_t *op,
     int rc = wl_columnar_eval_stack_operator_stack_owned(frame, sess, &stack,
             owner);
     if (rc) return rc;
+    (void)wl_evaluation_control_extrema_recursive_progress(control, attempt_id);
     if (owner) {
         const wl_columnar_eval_plan_numeric_attempt_t *record = owner;
         if (record->control != control || record->attempt_id != attempt_id
             || wl_evaluation_control_active_attempt_id(control) != attempt_id)
             return EINVAL;
     }
+    (void)wl_evaluation_control_extrema_recursive_progress(control, attempt_id);
     wl_columnar_filter_attempt_status_init(status);
     if (!control) {
         int result = col_op_consolidate(stack, sess);
@@ -2541,6 +2499,7 @@ wl_columnar_filter_consolidate_attempt_start_owned(const wl_plan_op_t *op,
         status->execution_result = result; status->semantic_result = result;
         return 0;
     }
+    (void)wl_evaluation_control_extrema_recursive_progress(control, attempt_id);
     wl_columnar_filter_context_t *ctx = NULL;
     rc = wl_columnar_eval_stack_filter_context_owned(frame, &ctx, owner);
     if (rc) return rc;
@@ -2558,23 +2517,31 @@ wl_columnar_filter_consolidate_attempt_start_owned(const wl_plan_op_t *op,
     ctx->private_output = NULL;
     ctx->governor = NULL;
     ctx->values = ctx->inline_values;
+    (void)wl_evaluation_control_extrema_recursive_progress(control, attempt_id);
     ctx->source_initialized = false; ctx->batch_initialized = false;
     ctx->source_bare = false; ctx->join_right_bare = false;
     ctx->join_metadata_busy = false;
     ctx->join_disposition = WL_COLUMNAR_JOIN_DISPOSITION_REPLACE;
+    (void)wl_evaluation_control_extrema_recursive_progress(control, attempt_id);
     ctx->join_operation = NULL;
     ctx->join_input_snapshot = (col_relation_snapshot_t){0};
     ctx->drain_initialized = false;
     ctx->heap = false; ctx->admitted = false; ctx->credit_committed = false;
     ctx->ref_held = false; ctx->unary_started = false;
     ctx->committed = false;
+    (void)wl_evaluation_control_extrema_recursive_progress(control, attempt_id);
     ctx->row = 0; ctx->width = 0; ctx->nrows = 0;
     ctx->execution_result = 0; ctx->cleanup_result = 0;
     ctx->semantic_result = 0; ctx->control = NULL; ctx->pin_owned = false;
     ctx->thread_valid = false; ctx->busy = false;
+    (void)wl_evaluation_control_extrema_recursive_progress(control, attempt_id);
     ctx->frame = frame; ctx->session = sess; ctx->attempt_id = attempt_id;
-    /* Existing control/reference interior has no finite CAS or time claim. */
-    rc = wl_evaluation_control_retain(control);
+    if (wl_evaluation_control_extrema_recursive_progress(control, attempt_id)) {
+        while ((rc = wl_evaluation_control_retain_try(control)) == EAGAIN) {
+            rc = wl_evaluation_control_extrema_charge(control, attempt_id, 1);
+            if (rc) return rc;
+        }
+    } else rc = wl_evaluation_control_retain(control);
     if (rc) return rc;
     ctx->control = control; ctx->pin_owned = true; ctx->identity = ctx;
 #if defined(WL_HAVE_C11_THREADS)
@@ -2815,6 +2782,9 @@ wl_columnar_filter_consolidate_attempt_start_owned(const wl_plan_op_t *op,
             wl_columnar_relation_scalar_source_new_like_operator_attempt_controlled
             (
             &ctx->source, "$consol", ctx->governor, out_slot);
+    if (*out_slot && wl_columnar_session_recursive_intermediate(sess, owner) &&
+        !ctx->source.has_graph_column)
+        (*out_slot)->aggregate_scalar_retirement = true;
     /* Original frame slot ownership bookkeeping precedes stale-ID arbitration. */
     ctx->output = *out_slot;
     ctx->private_output = *out_slot;
@@ -2923,7 +2893,8 @@ wl_columnar_filter_consolidate_attempt_start_owned(const wl_plan_op_t *op,
             WL_COLUMNAR_FILTER_ATTEMPT_BATCH_INIT_WORK);
     if (rc)
         goto done;
-    wl_columnar_filter_attempt_batch_init(&ctx->batch);
+    wl_columnar_filter_attempt_batch_init_observed(&ctx->batch, control,
+        attempt_id);
     ctx->batch_initialized = true;
     wl_columnar_relation_private_batch_drain_init(&ctx->batch_drain);
     ctx->drain_initialized = true;
@@ -3701,7 +3672,8 @@ wl_columnar_filter_map_attempt_start_owned(const wl_plan_op_t *op,
             WL_COLUMNAR_FILTER_ATTEMPT_BATCH_INIT_WORK);
     if (rc)
         goto done;
-    wl_columnar_filter_attempt_batch_init(&ctx->batch);
+    wl_columnar_filter_attempt_batch_init_observed(&ctx->batch, control,
+        attempt_id);
     ctx->batch_initialized = true;
     wl_columnar_relation_private_batch_drain_init(&ctx->batch_drain);
     ctx->drain_initialized = true;
@@ -3952,10 +3924,12 @@ wl_columnar_filter_source_end_context(
     wl_columnar_filter_context_t **out,
     wl_columnar_filter_source_end_kind_t *kind)
 {
+    (void)wl_evaluation_control_extrema_grant_cut(funding, id);
     if (!owner || !out || !kind) return EINVAL;
     int rc = wl_columnar_eval_stack_filter_context_nonstream_owned(frame, out,
             owner);
     if (rc) return rc;
+    (void)wl_evaluation_control_extrema_grant_cut(funding, id);
     wl_columnar_filter_context_t *ctx = *out;
     rc = wl_columnar_filter_attempt_context_valid(frame, ctx);
     if (rc) return rc;
@@ -3963,10 +3937,12 @@ wl_columnar_filter_source_end_context(
     * it neither supplies resource permission nor refunds another promise. */
     /* The numeric owner retains Original through ACK even after CONTROL
      * clears ctx->control on a late no-END query. */
+    (void)wl_evaluation_control_extrema_grant_cut(funding, id);
     const wl_columnar_eval_plan_numeric_attempt_t *r = owner;
     if (!funding || funding == r->control || !id) return EINVAL;
-    rc = wl_evaluation_control_charge_attempt(funding, id, 0);
+    rc = wl_evaluation_control_extrema_grant_charge(funding, id, 0);
     if (rc) return rc;
+    (void)wl_evaluation_control_extrema_grant_cut(funding, id);
     *kind = WL_COLUMNAR_FILTER_SOURCE_END_NONE;
     bool batch = ctx->stage == WL_COLUMNAR_FILTER_STAGE_JOIN_BATCH;
     bool right = ctx->stage == WL_COLUMNAR_FILTER_STAGE_JOIN_RIGHT_SOURCE;
@@ -3983,6 +3959,7 @@ wl_columnar_filter_source_end_context(
         : ctx->stage == WL_COLUMNAR_FILTER_STAGE_SOURCE &&
         ctx->source_initialized))
         return 0;
+    (void)wl_evaluation_control_extrema_recursive_progress(funding, id);
     bool child = r->phase == WL_COLUMNAR_EVAL_PLAN_NUMERIC_CHILD
         || r->phase == WL_COLUMNAR_EVAL_PLAN_NUMERIC_COMPOSE_UNARY_CHILD
         || ((r->phase == WL_COLUMNAR_EVAL_PLAN_NUMERIC_PENDING
@@ -3990,10 +3967,12 @@ wl_columnar_filter_source_end_context(
         && (r->pending_action == WL_COLUMNAR_EVAL_PLAN_NUMERIC_CHILD
         || r->pending_action ==
         WL_COLUMNAR_EVAL_PLAN_NUMERIC_COMPOSE_UNARY_CHILD));
+    (void)wl_evaluation_control_extrema_recursive_progress(funding, id);
     if (!child || !ctx->pin_owned || r->session != ctx->session
         || r->control != ctx->control || r->attempt_id != ctx->attempt_id
         || !r->plan || !r->plan->ops || r->cursor >= r->end
         || r->cursor >= r->plan->op_count) return EINVAL;
+    (void)wl_evaluation_control_extrema_recursive_progress(funding, id);
     const wl_plan_op_t *op = &r->plan->ops[r->cursor];
     if (batch) {
         if (!ctx->join_decision_pending || ctx->join_operation != op)
@@ -4008,6 +3987,7 @@ wl_columnar_filter_source_end_context(
         }
         return 0;
     }
+    (void)wl_evaluation_control_extrema_recursive_progress(funding, id);
     if (op->op != WL_PLAN_OP_FILTER && op->op != WL_PLAN_OP_MAP
         && op->op != WL_PLAN_OP_JOIN && op->op != WL_PLAN_OP_SEMIJOIN
         && op->op != WL_PLAN_OP_ANTIJOIN && op->op != WL_PLAN_OP_REDUCE
@@ -4017,6 +3997,7 @@ wl_columnar_filter_source_end_context(
             || (op->op != WL_PLAN_OP_JOIN && op->op != WL_PLAN_OP_SEMIJOIN
             && op->op != WL_PLAN_OP_ANTIJOIN)) return EINVAL;
     }
+    (void)wl_evaluation_control_extrema_recursive_progress(funding, id);
     bool bare = right ? ctx->join_right_bare : ctx->source_bare;
     if (bare && !right) {
         bool joined = ctx->join_decision_pending && ctx->join_operation == op
@@ -4027,6 +4008,7 @@ wl_columnar_filter_source_end_context(
             && (op->op == WL_PLAN_OP_MAP || op->op == WL_PLAN_OP_FILTER);
         if (!joined && !unary) return EINVAL;
     }
+    (void)wl_evaluation_control_extrema_recursive_progress(funding, id);
     if (bare) {
         const wl_columnar_relation_empty_source_t *source = right
             ? &ctx->join_empty_reader : &ctx->source_empty_reader;
@@ -4035,6 +4017,7 @@ wl_columnar_filter_source_end_context(
             || source->attempt_id != ctx->attempt_id
             || source->control_identity !=
             wl_evaluation_control_identity(ctx->control)) return EINVAL;
+        (void)wl_evaluation_control_extrema_recursive_progress(funding, id);
         *kind =
             right ? WL_COLUMNAR_FILTER_SOURCE_END_EMPTY_RIGHT :
             WL_COLUMNAR_FILTER_SOURCE_END_EMPTY_LEFT;
@@ -4046,6 +4029,7 @@ wl_columnar_filter_source_end_context(
             || source->control_identity !=
             wl_evaluation_control_identity(ctx->control)
             || (right && !ctx->join_initialized)) return EINVAL;
+        (void)wl_evaluation_control_extrema_recursive_progress(funding, id);
         *kind =
             right ? WL_COLUMNAR_FILTER_SOURCE_END_SCALAR_RIGHT :
             WL_COLUMNAR_FILTER_SOURCE_END_SCALAR_LEFT;
@@ -4066,6 +4050,7 @@ wl_columnar_filter_source_end_pending_owned(
     int rc = wl_columnar_filter_source_end_context(frame, owner, funding, id,
             &ctx,
             &selected);
+    (void)wl_evaluation_control_extrema_recursive_progress(funding, id);
     if (!rc) *kind = selected;
     return rc;
 }
@@ -4749,10 +4734,71 @@ wl_columnar_filter_op_attempt_step_owned(
     wl_columnar_eval_stack_cleanup_frame_t *frame,
     wl_columnar_filter_status_t *status, const void *owner)
 {
+    return wl_columnar_filter_op_attempt_step_funded(frame, status, owner,
+               NULL, 0);
+}
+
+#ifdef WL_SESSION_TEST_HOOKS
+void (*wl_columnar_filter_test_reduce_constructor_cleanup)(
+    wl_columnar_relation_constructor_owner_t *, wl_evaluation_control_t *,
+    uint64_t);
+#endif
+
+static int
+wl_columnar_filter_cleanup_batch_step(wl_columnar_filter_context_t *ctx,
+    wl_evaluation_control_t *funding, uint64_t id, bool *done,
+    int *release_error)
+{
+    *release_error = 0;
+    if (wl_evaluation_control_extrema_recursive_progress(funding, id)) {
+        int rc = wl_columnar_relation_private_batch_drain_step_funded(
+            &ctx->batch_drain, &ctx->batch, ctx->execution_result, done,
+            funding, id);
+        if (!rc) *release_error = ctx->batch_drain.release_error;
+        return rc;
+    }
+    int rc = wl_columnar_relation_private_batch_drain_step(
+        &ctx->batch_drain, &ctx->batch, ctx->execution_result, done);
+    if (rc && rc == ctx->batch_drain.release_error) {
+        *release_error = rc;
+        return 0;
+    }
+    return rc;
+}
+
+static int
+wl_columnar_filter_cleanup_source_step(
+    wl_columnar_relation_scalar_source_t *source,
+    int result, wl_evaluation_control_t *funding, uint64_t id, bool *done)
+{
+    if (source->phase == WL_COLUMNAR_RELATION_SCALAR_SOURCE_ENDING ||
+        wl_evaluation_control_extrema_recursive_progress(funding, id))
+        return wl_columnar_relation_scalar_source_end_step(source, result,
+                   funding, id, done);
+    (void)wl_columnar_relation_scalar_source_end(source, result);
+    if (source->phase != WL_COLUMNAR_RELATION_SCALAR_SOURCE_DRAINED) abort();
+    *done = true;
+    return 0;
+}
+
+#ifdef WL_SESSION_TEST_HOOKS
+void (*wl_columnar_filter_test_recursive_scratch_refund)(
+    wl_columnar_memory_reservation_t *,
+    wl_evaluation_control_t *, uint64_t);
+#endif
+
+int
+wl_columnar_filter_op_attempt_step_funded(
+    wl_columnar_eval_stack_cleanup_frame_t *frame,
+    wl_columnar_filter_status_t *status, const void *owner,
+    wl_evaluation_control_t *funding, uint64_t id)
+{
+    (void)wl_evaluation_control_extrema_grant_cut(funding, id);
     if (!status) return EINVAL;
     wl_columnar_filter_context_t *ctx = NULL;
     int rc = wl_columnar_eval_stack_filter_context_owned(frame, &ctx, owner);
     if (rc) return rc;
+    (void)wl_evaluation_control_extrema_grant_cut(funding, id);
     rc = wl_columnar_filter_attempt_context_valid(frame, ctx);
     if (rc) {
         wl_columnar_filter_attempt_status_init(status);
@@ -4767,6 +4813,7 @@ wl_columnar_filter_op_attempt_step_owned(
             WL_COLUMNAR_FILTER_PROGRESS_DONE);
         return 0;
     }
+    (void)wl_evaluation_control_extrema_grant_cut(funding, id);
     ctx->busy = true;
     switch (ctx->stage) {
     case WL_COLUMNAR_FILTER_STAGE_TABLE_PROGRAM:
@@ -4781,9 +4828,11 @@ wl_columnar_filter_op_attempt_step_owned(
                 wl_columnar_expr_attempt_scalar_t *scalar =
                     ctx->table.scalars[slot];
                 ctx->table.scalars[slot] = NULL;
-                wl_columnar_expr_attempt_scalar_free(scalar);
+                wl_columnar_expr_attempt_scalar_free_observed(scalar, funding,
+                    id);
             }
-            wl_columnar_expr_attempt_numeric_free(program);
+            wl_columnar_expr_attempt_numeric_free_observed(program, funding,
+                id);
             break;
         }
         ctx->stage = ctx->table.scalar_allocated || ctx->table.scalar_admitted
@@ -4802,12 +4851,11 @@ wl_columnar_filter_op_attempt_step_owned(
         break;
     case WL_COLUMNAR_FILTER_STAGE_SCALAR_TABLE_CREDIT:
         if (ctx->table.scalar_admitted) {
-            bool released = ctx->table.scalar_committed
-                ? wl_columnar_memory_release(&ctx->table.scalar_credit)
-                : wl_columnar_memory_rollback(&ctx->table.scalar_credit);
-            if (!released) {
-                ctx->cleanup_result = EINVAL; goto retained;
-            }
+            rc =
+                wl_columnar_memory_governor_cleanup_credit(
+                &ctx->table.scalar_credit, ctx->table.scalar_committed, funding,
+                id);
+            if (rc) goto credit_refused;
             ctx->table.scalar_admitted = false;
         }
         ctx->table.scalar_committed = false;
@@ -4825,13 +4873,9 @@ wl_columnar_filter_op_attempt_step_owned(
         break;
     case WL_COLUMNAR_FILTER_STAGE_TABLE_CREDIT:
         if (ctx->table.admitted) {
-            bool released = ctx->table.committed
-                ? wl_columnar_memory_release(&ctx->table.credit)
-                : wl_columnar_memory_rollback(&ctx->table.credit);
-            if (!released) {
-                ctx->cleanup_result = EINVAL;
-                goto retained;
-            }
+            rc = wl_columnar_memory_governor_cleanup_credit(&ctx->table.credit,
+                    ctx->table.committed, funding, id);
+            if (rc) goto credit_refused;
             ctx->table.admitted = false;
         }
         ctx->cleanup_result = 0;
@@ -4842,7 +4886,9 @@ wl_columnar_filter_op_attempt_step_owned(
             wl_columnar_memory_governor_ref_t *ref = ctx->table.governor;
             ctx->table.governor = NULL;
             ctx->table.ref_held = false;
+            wl_evaluation_control_extrema_recursive_progress(funding, id);
             wl_columnar_memory_governor_ref_release(ref);
+            wl_evaluation_control_extrema_recursive_progress(funding, id);
         }
         ctx->stage = WL_COLUMNAR_FILTER_STAGE_TABLE_CLEAR;
         break;
@@ -4854,6 +4900,30 @@ wl_columnar_filter_op_attempt_step_owned(
         ctx->stage = WL_COLUMNAR_FILTER_STAGE_BATCH;
         break;
     case WL_COLUMNAR_FILTER_STAGE_JOIN_BATCH:
+        if (ctx->reduce_builder.constructor_initialized) {
+            if (!funding || funding == ctx->control || !id) {
+                rc = EINVAL;
+                goto protocol_error;
+            }
+#ifdef WL_SESSION_TEST_HOOKS
+            if (wl_columnar_filter_test_reduce_constructor_cleanup)
+                wl_columnar_filter_test_reduce_constructor_cleanup(
+                    &ctx->reduce_builder, funding, id);
+#endif
+            wl_columnar_session_reduce_cleanup_grant_t cut;
+            bool installed = wl_columnar_session_reduce_cleanup_grant_begin(
+                &cut, ctx->session, frame, funding, id, true);
+            rc = wl_evaluation_control_observe_attempt(funding, id);
+            if (installed) (void)wl_evaluation_control_extrema_grant_cut(
+                    funding, id);
+            if (!rc)
+                rc = wl_columnar_relation_owned_constructor_cleanup(
+                    &ctx->reduce_builder, funding, id);
+            wl_columnar_session_reduce_cleanup_grant_end(&cut, installed,
+                ctx->reduce_builder.constructor_initialized);
+            if (rc) goto protocol_error;
+            break;
+        }
         if (wl_columnar_eval_stack_join_row_pending(frame)) {
             rc = EBUSY; goto protocol_error;
         }
@@ -4864,15 +4934,12 @@ wl_columnar_filter_op_attempt_step_owned(
                 goto protocol_error;
             }
             bool done;
-            rc = wl_columnar_relation_private_batch_drain_step(
-                &ctx->batch_drain, &ctx->batch, ctx->execution_result, &done);
-            if (rc) {
-                if (ctx->batch_drain.release_error != rc)
-                    goto protocol_error;
-                ctx->cleanup_result = rc;
-                goto retained;
-            }
-            ctx->cleanup_result = 0;
+            int release_error;
+            rc = wl_columnar_filter_cleanup_batch_step(ctx, funding, id, &done,
+                    &release_error);
+            if (rc) goto protocol_error;
+            ctx->cleanup_result = release_error;
+            if (release_error) goto retained;
             if (!done) break;
             ctx->batch_initialized = false;
         }
@@ -4883,11 +4950,11 @@ wl_columnar_filter_op_attempt_step_owned(
             rc = EBUSY; goto protocol_error;
         }
         if (ctx->join_right_initialized) {
-            (void)wl_columnar_relation_scalar_source_end(&ctx->join_right,
-                ctx->execution_result);
-            if (ctx->join_right.phase !=
-                WL_COLUMNAR_RELATION_SCALAR_SOURCE_DRAINED)
-                abort();
+            bool done;
+            rc = wl_columnar_filter_cleanup_source_step(&ctx->join_right,
+                    ctx->execution_result, funding, id, &done);
+            if (rc) goto protocol_error;
+            if (!done) break;
             ctx->join_right_initialized = false;
         }
         ctx->stage = WL_COLUMNAR_FILTER_STAGE_JOIN_PHYSICAL;
@@ -4915,12 +4982,15 @@ wl_columnar_filter_op_attempt_step_owned(
         wl_columnar_join_scratch_t *scratch =
             &ctx->join_scratch[ctx->join_retirement_cursor];
         if (scratch->initialized && scratch->admitted) {
-            bool released = scratch->committed
-                ? wl_columnar_memory_release(&scratch->credit)
-                : wl_columnar_memory_rollback(&scratch->credit);
-            if (!released) {
-                ctx->cleanup_result = EINVAL; goto retained;
-            }
+#ifdef WL_SESSION_TEST_HOOKS
+            if (wl_columnar_filter_test_recursive_scratch_refund &&
+                wl_evaluation_control_extrema_recursive_progress(funding, id))
+                wl_columnar_filter_test_recursive_scratch_refund(
+                    &scratch->credit, funding, id);
+#endif
+            rc = wl_columnar_memory_governor_cleanup_credit(&scratch->credit,
+                    scratch->committed, funding, id);
+            if (rc) goto credit_refused;
             scratch->admitted = false;
         }
         ctx->cleanup_result = 0;
@@ -4937,7 +5007,9 @@ wl_columnar_filter_op_attempt_step_owned(
         if (scratch->initialized && scratch->ref_held) {
             wl_columnar_memory_governor_ref_t *ref = scratch->governor;
             scratch->governor = NULL; scratch->ref_held = false;
+            wl_evaluation_control_extrema_recursive_progress(funding, id);
             wl_columnar_memory_governor_ref_release(ref);
+            wl_evaluation_control_extrema_recursive_progress(funding, id);
         }
         ctx->stage = WL_COLUMNAR_FILTER_STAGE_JOIN_CLEAR;
         break;
@@ -4966,15 +5038,12 @@ wl_columnar_filter_op_attempt_step_owned(
                 goto protocol_error;
             }
             bool done;
-            rc = wl_columnar_relation_private_batch_drain_step(
-                &ctx->batch_drain, &ctx->batch, ctx->execution_result, &done);
-            if (rc) {
-                if (ctx->batch_drain.release_error != rc)
-                    goto protocol_error;
-                ctx->cleanup_result = rc;
-                goto retained;
-            }
-            ctx->cleanup_result = 0;
+            int release_error;
+            rc = wl_columnar_filter_cleanup_batch_step(ctx, funding, id, &done,
+                    &release_error);
+            if (rc) goto protocol_error;
+            ctx->cleanup_result = release_error;
+            if (release_error) goto retained;
             if (!done) break;
             ctx->batch_initialized = false;
         }
@@ -4985,8 +5054,8 @@ wl_columnar_filter_op_attempt_step_owned(
         ctx->program = NULL;
         wl_columnar_expr_attempt_scalar_t *scalar = ctx->scalar_program;
         ctx->scalar_program = NULL;
-        wl_columnar_expr_attempt_scalar_free(scalar);
-        wl_columnar_expr_attempt_numeric_free(program);
+        wl_columnar_expr_attempt_scalar_free_observed(scalar, funding, id);
+        wl_columnar_expr_attempt_numeric_free_observed(program, funding, id);
         ctx->stage = WL_COLUMNAR_FILTER_STAGE_PHYSICAL;
         break;
     }
@@ -5001,13 +5070,9 @@ wl_columnar_filter_op_attempt_step_owned(
         break;
     case WL_COLUMNAR_FILTER_STAGE_CREDIT:
         if (ctx->admitted) {
-            bool released = ctx->credit_committed
-                ? wl_columnar_memory_release(&ctx->credit)
-                : wl_columnar_memory_rollback(&ctx->credit);
-            if (!released) {
-                ctx->cleanup_result = EINVAL;
-                goto retained;
-            }
+            rc = wl_columnar_memory_governor_cleanup_credit(&ctx->credit,
+                    ctx->credit_committed, funding, id);
+            if (rc) goto credit_refused;
             ctx->admitted = false;
         }
         ctx->cleanup_result = 0;
@@ -5017,7 +5082,9 @@ wl_columnar_filter_op_attempt_step_owned(
         if (ctx->ref_held) {
             wl_columnar_memory_governor_ref_t *ref = ctx->governor;
             ctx->governor = NULL; ctx->ref_held = false;
+            wl_evaluation_control_extrema_recursive_progress(funding, id);
             wl_columnar_memory_governor_ref_release(ref);
+            wl_evaluation_control_extrema_recursive_progress(funding, id);
         }
         ctx->stage = WL_COLUMNAR_FILTER_STAGE_SOURCE;
         break;
@@ -5026,10 +5093,11 @@ wl_columnar_filter_op_attempt_step_owned(
             rc = EBUSY; goto protocol_error;
         }
         if (ctx->source_initialized) {
-            (void)wl_columnar_relation_scalar_source_end(&ctx->source,
-                ctx->execution_result);
-            if (ctx->source.phase != WL_COLUMNAR_RELATION_SCALAR_SOURCE_DRAINED)
-                abort();
+            bool done;
+            rc = wl_columnar_filter_cleanup_source_step(&ctx->source,
+                    ctx->execution_result, funding, id, &done);
+            if (rc) goto protocol_error;
+            if (!done) break;
             ctx->source_initialized = false;
         }
         ctx->stage = ctx->join_decision_pending
@@ -5099,9 +5167,9 @@ wl_columnar_filter_op_attempt_step_owned(
     case WL_COLUMNAR_FILTER_STAGE_FINISH:
         if (ctx->unary_started) {
             bool finish_retained = false;
-            rc = wl_columnar_eval_stack_filter_finish_owned(frame,
+            rc = wl_columnar_eval_stack_filter_finish_funded(frame,
                     ctx->execution_result, &ctx->semantic_result,
-                    &finish_retained, owner);
+                    &finish_retained, owner, funding, id);
             if (rc) goto protocol_error;
             if (finish_retained) goto retained;
         }
@@ -5122,11 +5190,16 @@ wl_columnar_filter_op_attempt_step_owned(
         rc = EINVAL;
         goto protocol_error;
     }
+yield:
     ctx->busy = false;
     wl_columnar_filter_attempt_status(ctx, status,
         ctx->stage == WL_COLUMNAR_FILTER_STAGE_DONE
         ? WL_COLUMNAR_FILTER_PROGRESS_DONE : WL_COLUMNAR_FILTER_PROGRESS_YIELD);
     return 0;
+credit_refused:
+    if (rc == EAGAIN) goto yield;
+    if (rc < 0) goto protocol_error;
+    ctx->cleanup_result = rc;
 retained:
     ctx->busy = false;
     wl_columnar_filter_attempt_status(ctx, status,
@@ -5156,33 +5229,50 @@ wl_columnar_filter_op_attempt_ack_owned(
         return ctx->join_metadata_busy ? EBUSY : 0;
     rc = wl_columnar_filter_attempt_context_valid(frame, ctx);
     if (rc) return rc;
+    wl_evaluation_control_t *control = ctx->session->base.evaluation_control;
+    uint64_t id = ctx->attempt_id;
+    bool recursive = wl_evaluation_control_extrema_recursive_progress(control,
+            id);
     if (ctx->stage != WL_COLUMNAR_FILTER_STAGE_DONE ||
         ctx->join_metadata_busy || ctx->pin_owned
         || ctx->unary_started || ctx->source_bare || ctx->join_right_bare
         || ctx->source_initialized ||
-        ctx->batch_initialized || ctx->join_initialized
-        || ctx->join_decision_pending || ctx->join_result_is_delta
+        ctx->batch_initialized || ctx->join_initialized) return EBUSY;
+    if (recursive) (void)wl_evaluation_control_extrema_recursive_progress(
+            control, id);
+    if (ctx->join_decision_pending || ctx->join_result_is_delta
         || ctx->join_disposition != WL_COLUMNAR_JOIN_DISPOSITION_REPLACE
         || ctx->join_operation || ctx->join_input_snapshot.relation_identity
         || ctx->join_input_snapshot.view_generation ||
-        ctx->join_input_snapshot.storage_generation
-        || ctx->heap || ctx->admitted || ctx->ref_held || ctx->program ||
+        ctx->join_input_snapshot.storage_generation) return EBUSY;
+    if (recursive) (void)wl_evaluation_control_extrema_recursive_progress(
+            control, id);
+    if (ctx->heap || ctx->admitted || ctx->ref_held || ctx->program ||
         ctx->scalar_program ||
         ctx->output || ctx->private_output || ctx->table.programs
-        || ctx->table.initialized_slots || ctx->table.retirement_cursor
-        || ctx->table.allocated || ctx->table.admitted || ctx->table.ref_held
+        || ctx->table.initialized_slots ||
+        ctx->table.retirement_cursor) return EBUSY;
+    if (recursive) (void)wl_evaluation_control_extrema_recursive_progress(
+            control, id);
+    if (ctx->table.allocated || ctx->table.admitted || ctx->table.ref_held
         || ctx->table.governor || ctx->table.committed ||
         ctx->table.initialized || ctx->table.scalars
         || ctx->table.scalar_initialized_slots || ctx->table.scalar_allocated
         || ctx->table.scalar_admitted || ctx->table.scalar_committed)
         return EBUSY;
+    if (recursive) (void)wl_evaluation_control_extrema_recursive_progress(
+            control, id);
     ctx->thread_valid = false; ctx->frame = NULL; ctx->session = NULL;
     ctx->values = ctx->inline_values; ctx->governor = NULL;
     ctx->attempt_id = 0;
     ctx->execution_result = 0; ctx->cleanup_result = 0;
+    if (recursive) (void)wl_evaluation_control_extrema_recursive_progress(
+            control, id);
     ctx->semantic_result = 0; ctx->committed = false;
     ctx->credit_committed = false; ctx->drain_initialized = false;
     ctx->row = 0; ctx->width = 0; ctx->nrows = 0;
+    if (recursive) (void)wl_evaluation_control_extrema_recursive_progress(
+            control, id);
     ctx->stage = WL_COLUMNAR_FILTER_STAGE_INERT;
     return 0;
 }

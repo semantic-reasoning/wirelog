@@ -985,18 +985,36 @@ wl_columnar_eval_plan_numeric_thread(
 }
 
 bool
+wl_columnar_eval_plan_numeric_owner_valid_funded(const void *owner,
+    const wl_columnar_eval_stack_cleanup_frame_t *frame,
+    wl_evaluation_control_t *funding, uint64_t id,
+    const wl_col_session_t *session)
+{
+    const wl_columnar_eval_plan_numeric_attempt_t *record = owner;
+    if (!record || record->identity != record || record->frame != frame ||
+        !record->session) return false;
+    if (funding) (void)wl_evaluation_control_extrema_grant_cut(funding, id);
+    else if (session && session->base.source_reduce_candidate)
+        wl_session_source_reduce_frame_progress(&session->base);
+    else wl_evaluation_control_extrema_recursive_progress(record->control,
+            record->attempt_id);
+    bool valid = ((record->phase > WL_COLUMNAR_EVAL_PLAN_NUMERIC_INERT
+        && record->phase <= WL_COLUMNAR_EVAL_PLAN_NUMERIC_DONE)
+        || (record->phase >=
+        WL_COLUMNAR_EVAL_PLAN_NUMERIC_COMPOSE_INPUTS
+        && record->phase <= WL_COLUMNAR_EVAL_PLAN_NUMERIC_COMPOSE_DONE))
+        && wl_columnar_eval_plan_numeric_thread(record);
+    wl_evaluation_control_extrema_recursive_progress(record->control,
+        record->attempt_id);
+    return valid;
+}
+
+bool
 wl_columnar_eval_plan_numeric_owner_valid(const void *owner,
     const wl_columnar_eval_stack_cleanup_frame_t *frame)
 {
-    const wl_columnar_eval_plan_numeric_attempt_t *record = owner;
-    return record && record->identity == record && record->frame == frame
-           && record->session
-           && ((record->phase > WL_COLUMNAR_EVAL_PLAN_NUMERIC_INERT
-           && record->phase <= WL_COLUMNAR_EVAL_PLAN_NUMERIC_DONE)
-           || (record->phase >=
-           WL_COLUMNAR_EVAL_PLAN_NUMERIC_COMPOSE_INPUTS
-           && record->phase <= WL_COLUMNAR_EVAL_PLAN_NUMERIC_COMPOSE_DONE))
-           && wl_columnar_eval_plan_numeric_thread(record);
+    return wl_columnar_eval_plan_numeric_owner_valid_funded(owner, frame, NULL,
+               0, NULL);
 }
 
 bool
@@ -1019,7 +1037,7 @@ wl_columnar_eval_plan_numeric_fund(wl_evaluation_control_t *funding,
     if (!funding || funding == operation || !id
         || wl_evaluation_control_active_attempt_id(funding) != id)
         return EINVAL;
-    int rc = wl_evaluation_control_charge_attempt(funding, id,
+    int rc = wl_evaluation_control_extrema_grant_charge(funding, id,
             WL_COLUMNAR_EVAL_PLAN_NUMERIC_HOST_WORK);
     if (rc) return rc;
     return wl_evaluation_control_active_attempt_id(funding) == id ? 0 : EINVAL;
@@ -1102,6 +1120,7 @@ wl_columnar_eval_private_binding_get(
         *name = entry->name;
         *relation = entry->relation;
         snapshot = entry->snapshot;
+        wl_session_source_reduce_frame_progress(&bindings->session->base);
     } else {
         if (index >= WL_COLUMNAR_EVAL_PRIVATE_BINDING_MAX) return EINVAL;
         *name = bindings->entries[index].name;
@@ -1254,13 +1273,15 @@ wl_columnar_eval_plan_numeric_private_bindings_get_funded(const void *owner,
     const wl_columnar_eval_plan_numeric_attempt_t *record = owner;
     if (!out || (uintptr_t)out > UINTPTR_MAX - sizeof(*out)
         || (record && !wl_columnar_eval_stack_copy_ranges_disjoint(record,
-        sizeof(*record), out, sizeof(*out)))
-        || !wl_columnar_eval_stack_marked_copy_output(session, out,
+        sizeof(*record), out, sizeof(*out)))) goto invalid;
+    wl_evaluation_control_extrema_recursive_progress(funding, funding_id);
+    if (!wl_columnar_eval_stack_marked_copy_output(session, out,
         sizeof(*out))) goto invalid;
     if (!record || record->identity != owner) goto invalid;
     if (record->session != session
         && !wl_columnar_eval_stack_marked_copy_output(record->session, out,
         sizeof(*out))) goto invalid;
+    wl_evaluation_control_extrema_recursive_progress(funding, funding_id);
     if (!funding || funding == control || !funding_id
         || funding == record->control)
         return (wl_columnar_join_setup_result_t){ EINVAL,
@@ -1343,14 +1364,21 @@ static int
 wl_columnar_eval_plan_numeric_forward(
     wl_columnar_eval_plan_numeric_attempt_t *record)
 {
+    wl_evaluation_control_extrema_recursive_progress(record->control,
+        record->attempt_id);
     if (!record->control || wl_evaluation_control_active_attempt_id(
             record->control) != record->attempt_id) return EINVAL;
+    wl_evaluation_control_extrema_recursive_progress(record->control,
+        record->attempt_id);
     int rc = wl_evaluation_control_charge_attempt(record->control,
             record->attempt_id,
             WL_COLUMNAR_EVAL_PLAN_NUMERIC_FORWARD_WORK);
     if (rc) return rc;
-    return wl_evaluation_control_active_attempt_id(record->control)
-           == record->attempt_id ? 0 : EINVAL;
+    rc = wl_evaluation_control_active_attempt_id(record->control) ==
+        record->attempt_id ? 0 : EINVAL;
+    wl_evaluation_control_extrema_recursive_progress(record->control,
+        record->attempt_id);
+    return rc;
 }
 
 wl_columnar_join_setup_result_t
@@ -1993,6 +2021,18 @@ wl_columnar_eval_plan_numeric_source_attempt_begin(
     return rc;
 }
 
+static int
+wl_columnar_eval_plan_reduce(wl_columnar_eval_plan_numeric_attempt_t *record)
+{
+    bool scoped = record->session->base.source_reduce_candidate &&
+        wl_session_source_extrema_begin(record->control, record->attempt_id);
+    int rc = wl_columnar_ops_reduce_attempt_start_owned(
+        &record->plan->ops[record->cursor], record->frame, record->session,
+        record->control, record->attempt_id, &record->child_status, record);
+    wl_session_source_extrema_end(scoped);
+    return rc;
+}
+
 int
 wl_columnar_eval_plan_numeric_attempt_step(
     wl_columnar_eval_plan_numeric_attempt_t *record,
@@ -2090,10 +2130,7 @@ wl_columnar_eval_plan_numeric_attempt_step(
                 record->session, record->control, record->attempt_id,
                 &record->child_status, record);
         case WL_PLAN_OP_REDUCE:
-            return wl_columnar_ops_reduce_attempt_start_owned(
-                &record->plan->ops[record->cursor], record->frame,
-                record->session, record->control, record->attempt_id,
-                &record->child_status, record);
+            return wl_columnar_eval_plan_reduce(record);
         case WL_PLAN_OP_CONSOLIDATE:
             return wl_columnar_filter_consolidate_attempt_start_owned(
                 &record->plan->ops[record->cursor], record->frame,
@@ -2107,8 +2144,8 @@ wl_columnar_eval_plan_numeric_attempt_step(
     case WL_COLUMNAR_EVAL_PLAN_NUMERIC_CHILD:
         record->pending_action = record->phase;
         record->phase = WL_COLUMNAR_EVAL_PLAN_NUMERIC_PENDING;
-        return wl_columnar_filter_op_attempt_step_owned(record->frame,
-                   &record->child_status, record);
+        return wl_columnar_filter_op_attempt_step_funded(record->frame,
+                   &record->child_status, record, funding, funding_id);
     case WL_COLUMNAR_EVAL_PLAN_NUMERIC_ACK_CHILD:
         record->pending_action = record->phase;
         record->phase = WL_COLUMNAR_EVAL_PLAN_NUMERIC_PENDING;
@@ -2304,7 +2341,7 @@ wl_columnar_eval_plan_composed_fund(wl_evaluation_control_t *funding,
     if (!funding || funding == operation || !id
         || wl_evaluation_control_active_attempt_id(funding) != id)
         return EINVAL;
-    return wl_evaluation_control_charge_attempt(funding, id,
+    return wl_evaluation_control_extrema_grant_charge(funding, id,
                WL_COLUMNAR_EVAL_PLAN_NUMERIC_HOST_WORK);
 }
 
@@ -2336,23 +2373,29 @@ wl_columnar_eval_plan_composed_validate_funded(
     const wl_columnar_eval_plan_numeric_attempt_t *record,
     wl_evaluation_control_t *funding, uint64_t funding_id)
 {
-    if (!record || !wl_columnar_eval_plan_numeric_owner_valid(record,
-        record->frame)) return EINVAL;
+    (void)wl_evaluation_control_extrema_grant_cut(funding, funding_id);
+    if (!record || !wl_columnar_eval_plan_numeric_owner_valid_funded(record,
+        record->frame, funding, funding_id, NULL)) return EINVAL;
     if (record->session->cleanup_active != record->frame) return EBUSY;
+    (void)wl_evaluation_control_extrema_grant_cut(funding, funding_id);
     if (record->private_bindings) {
         const wl_columnar_eval_private_bindings_t *bindings =
             record->private_bindings;
         if (bindings->identity != (uintptr_t)bindings
             || bindings->session != record->session
             || bindings->plan != record->plan
-            || bindings->control != record->control
-            || bindings->attempt_id != record->attempt_id
+            || bindings->control != record->control) return EINVAL;
+        (void)wl_evaluation_control_extrema_grant_cut(funding, funding_id);
+        if (record->session->base.source_reduce_candidate)
+            wl_session_source_reduce_frame_progress(&record->session->base);
+        if (bindings->attempt_id != record->attempt_id
             || !bindings->count
             || (!bindings->dynamic_entries
             && bindings->count > WL_COLUMNAR_EVAL_PRIVATE_BINDING_MAX)
             || wl_evaluation_control_active_attempt_id(record->control)
             != record->attempt_id)
             return EINVAL;
+        (void)wl_evaluation_control_extrema_grant_cut(funding, funding_id);
         if (bindings->dynamic_entries) {
             if (!wl_columnar_session_observed_bindings_authorized(
                     record->session, bindings)) return EINVAL;
@@ -2384,7 +2427,9 @@ wl_columnar_eval_plan_composed_validate_funded(
                 UINT32_MAX, UINT32_MAX);
         if (rc) return rc;
     }
-    return wl_columnar_eval_stack_numeric_owner(record->frame, record);
+    (void)wl_evaluation_control_extrema_grant_cut(funding, funding_id);
+    return wl_columnar_eval_stack_numeric_owner_funded(record->frame, record,
+               funding, funding_id);
 }
 
 static int
@@ -2396,11 +2441,13 @@ wl_columnar_eval_plan_composed_validate(
     int rc = wl_columnar_eval_plan_composed_validate_funded(record, funding,
             funding_id);
     if (rc) return rc;
+    (void)wl_evaluation_control_extrema_grant_cut(funding, funding_id);
     if (!record->composed_mode || record->runtime_depth > COL_STACK_MAX
         || record->preflight_depth > COL_STACK_MAX
         || record->phase < WL_COLUMNAR_EVAL_PLAN_NUMERIC_COMPOSE_INPUTS
         || record->phase > WL_COLUMNAR_EVAL_PLAN_NUMERIC_COMPOSE_DONE)
         return EINVAL;
+    (void)wl_evaluation_control_extrema_grant_cut(funding, funding_id);
     return 0;
 }
 
@@ -2414,10 +2461,13 @@ wl_columnar_eval_plan_numeric_composed_attempt_begin_internal(
     bool controlled_materialized_batch_fallback,
     const wl_columnar_eval_private_bindings_t *private_bindings)
 {
+    wl_evaluation_control_extrema_recursive_progress(control, id);
     if (!record || record->identity || record->phase || !plan || !plan->ops
         || begin >= end || end > plan->op_count || !frame || !session
         || !control || !id || initial_depth > COL_STACK_MAX
         || (session->nrels && !session->rels)) return EINVAL;
+    if (session->base.source_reduce_candidate)
+        wl_session_source_reduce_frame_progress(&session->base);
     if (private_bindings && (private_bindings->identity
         != (uintptr_t)private_bindings || private_bindings->session != session
         || private_bindings->plan != plan
@@ -2427,6 +2477,8 @@ wl_columnar_eval_plan_numeric_composed_attempt_begin_internal(
         || (!private_bindings->dynamic_entries
         && private_bindings->count > WL_COLUMNAR_EVAL_PRIVATE_BINDING_MAX)))
         return EINVAL;
+    if (session->base.source_reduce_candidate)
+        wl_session_source_reduce_frame_progress(&session->base);
     if (private_bindings
         && session->nrels > UINT32_MAX - private_bindings->count)
         return EOVERFLOW;
@@ -2435,18 +2487,24 @@ wl_columnar_eval_plan_numeric_composed_attempt_begin_internal(
         private_bindings)) return EINVAL;
     if (private_bindings && !private_bindings->dynamic_entries) {
         for (uint32_t i = 0; i < private_bindings->count; ++i) {
+            if (session->base.source_reduce_candidate)
+                wl_session_source_reduce_frame_progress(&session->base);
             const wl_columnar_eval_private_binding_t *entry =
                 &private_bindings->entries[i];
             if (!wl_columnar_eval_plan_private_entry_valid(
                     entry)) return EINVAL;
         }
     }
+    if (session->base.source_reduce_candidate)
+        wl_session_source_reduce_frame_progress(&session->base);
     if (controlled_materialized_batch_fallback) {
         if (!session->join_batch_bytes
             || begin != 0 || end != plan->op_count || initial_depth != 0
             )
             return ENOTSUP;
     }
+    if (session->base.source_reduce_candidate)
+        wl_session_source_reduce_frame_progress(&session->base);
     if (session->current_iteration || session->retraction_seeded
         || session->retraction_right_pass || session->tdd_input_run
         || session->tdd_subpass_active || session->tdd_outbound_only_active
@@ -2455,56 +2513,103 @@ wl_columnar_eval_plan_numeric_composed_attempt_begin_internal(
         && !controlled_materialized_batch_fallback)
         || session->join_output_shared_count || session->coordinator
         || session->num_workers > 1) return ENOTSUP;
+    if (session->base.source_reduce_candidate)
+        wl_session_source_reduce_frame_progress(&session->base);
     if (wl_columnar_eval_stack_frame_mutation_blocked(frame)) return EBUSY;
+    if (session->base.source_reduce_candidate)
+        wl_session_source_reduce_frame_progress(&session->base);
     int rc = wl_columnar_eval_plan_composed_fund(funding, funding_id, control);
     if (rc) return rc;
     /* Two independently named first256 capacities: original pin retirement
      * and composed record reset/ACK. No parent ownership on a partial prefix. */
     for (unsigned i = 0; i < 8; ++i) {
+        if (session->base.source_reduce_candidate)
+            wl_session_source_reduce_frame_progress(&session->base);
         rc = wl_columnar_eval_plan_composed_charge(control, id, 192);
         if (rc) return rc;
     }
+    if (session->base.source_reduce_candidate)
+        wl_session_source_reduce_frame_progress(&session->base);
     rc = wl_columnar_eval_plan_composed_charge(control, id, 256);
     if (rc) return rc;
-    rc = wl_evaluation_control_retain(control);
+    if (session->base.source_reduce_candidate) {
+        wl_session_source_reduce_frame_progress(&session->base);
+        rc = wl_columnar_eval_plan_composed_charge(control, id, 0);
+        if (rc) return rc;
+        while ((rc = wl_evaluation_control_retain_try(control)) == EAGAIN) {
+            wl_session_source_reduce_frame_progress(&session->base);
+            rc = wl_columnar_eval_plan_composed_charge(control, id, 1);
+            if (rc) return rc;
+        }
+    } else {
+        rc = wl_evaluation_control_retain(control);
+    }
     if (rc) return rc;
+    if (session->base.source_reduce_candidate)
+        wl_session_source_reduce_frame_progress(&session->base);
     record->identity = record; record->frame = frame;
     record->session = session; record->plan = plan;
     record->control = control; record->attempt_id = id;
     record->private_bindings = private_bindings;
+    if (session->base.source_reduce_candidate)
+        wl_session_source_reduce_frame_progress(&session->base);
     record->begin = begin; record->end = end; record->cursor = begin;
     record->completed = 0; record->semantic_result = 0;
     record->protocol_result = 0;
+    if (session->base.source_reduce_candidate)
+        wl_session_source_reduce_frame_progress(&session->base);
     record->source_mode = true; record->source_installed = false;
     record->abort_supported = true; record->abort_requested = false;
     record->composed_busy = record->lftj_cleanup_authorized = false;
-    memset(&record->lftj_metadata, 0, sizeof(record->lftj_metadata));
+    if (session->base.source_reduce_candidate) {
+        unsigned char *metadata = (unsigned char *)&record->lftj_metadata;
+        for (size_t off = 0; off < sizeof(record->lftj_metadata); off += 16) {
+            wl_session_source_reduce_frame_progress(&session->base);
+            size_t left = sizeof(record->lftj_metadata) - off;
+            memset(metadata + off, 0, left < 16 ? left : 16);
+        }
+        wl_session_source_reduce_frame_progress(&session->base);
+    } else {
+        memset(&record->lftj_metadata, 0, sizeof(record->lftj_metadata));
+    }
     record->lftj_metadata_ended = record->lftj_metadata_dispatch = false;
     record->source_empty = false; record->source_is_delta = false;
     record->source_initialized = false; record->source_slot_borrowed = false;
     record->source_bare = false;
     record->source_empty_reader.identity = NULL;
     record->source_empty_reader.phase = WL_COLUMNAR_RELATION_EMPTY_SOURCE_INERT;
+    if (session->base.source_reduce_candidate)
+        wl_session_source_reduce_frame_progress(&session->base);
     record->source_registry = session->rels;
     record->source_count = private_bindings ? private_bindings->count
         : session->nrels;
     if (private_bindings) record->source_count += session->nrels;
     record->source_slot = 0; record->source_byte = 0;
     record->source_begin = begin;
+    if (session->base.source_reduce_candidate)
+        wl_session_source_reduce_frame_progress(&session->base);
     record->source_full = NULL; record->source_delta = NULL;
     record->source_selected = NULL; record->source_output = NULL;
     record->cold_right_held = false; record->cold_right_output = NULL;
     record->cold_right_cursor = 0;
+    if (session->base.source_reduce_candidate)
+        wl_session_source_reduce_frame_progress(&session->base);
     record->composed_mode = true;
     record->controlled_materialized_batch_fallback =
         controlled_materialized_batch_fallback;
     record->join_host = NULL; record->join_host_initialized_bytes = 0;
     record->join_host_tail_count = 0;
     record->join_host_governor = NULL;
+    if (session->base.source_reduce_candidate)
+        wl_session_source_reduce_frame_progress(&session->base);
     record->join_host_admitted = record->join_host_committed = false;
     record->join_host_terminal = record->join_host_declined = false;
     record->join_host_busy = false;
+    wl_evaluation_control_extrema_recursive_progress(control, id);
     wl_columnar_memory_reservation_init(&record->join_host_credit);
+    wl_evaluation_control_extrema_recursive_progress(control, id);
+    if (session->base.source_reduce_candidate)
+        wl_session_source_reduce_frame_progress(&session->base);
     record->preflight_depth = initial_depth;
     record->runtime_depth = initial_depth;
     record->phase = initial_depth ? WL_COLUMNAR_EVAL_PLAN_NUMERIC_COMPOSE_INPUTS
@@ -2516,6 +2621,8 @@ wl_columnar_eval_plan_numeric_composed_attempt_begin_internal(
 #else
     record->owner_thread = pthread_self();
 #endif
+    if (session->base.source_reduce_candidate)
+        wl_session_source_reduce_frame_progress(&session->base);
     record->thread_valid = true;
     rc = initial_depth
         ? wl_columnar_eval_stack_numeric_stack_claim(frame, session, record,
@@ -2598,6 +2705,8 @@ wl_columnar_eval_plan_composed_source_lookup(
 {
     bool delta = record->phase ==
         WL_COLUMNAR_EVAL_PLAN_NUMERIC_COMPOSE_SOURCE_DELTA;
+    wl_evaluation_control_extrema_recursive_progress(record->control,
+        record->attempt_id);
     if (record->source_slot == record->source_count) {
         if (!delta) {
             record->semantic_result = ENOENT;
@@ -2610,6 +2719,8 @@ wl_columnar_eval_plan_composed_source_lookup(
     const char *actual_name = NULL;
     col_rel_t *candidate = wl_columnar_eval_plan_numeric_source_candidate(
         record, record->source_slot, &actual_name);
+    wl_evaluation_control_extrema_recursive_progress(record->control,
+        record->attempt_id);
     if (record->semantic_result) return;
     if (!actual_name) {
         ++record->source_slot;
@@ -2667,8 +2778,12 @@ wl_columnar_eval_plan_composed_source_select(
     }
     col_rel_t *append_delta = NULL;
     bool empty_edb;
+    wl_evaluation_control_extrema_recursive_progress(record->control,
+        record->attempt_id);
     int rc = wl_columnar_session_select_delta_source(record->session,
             record->private_bindings, op, full, &empty_edb, &append_delta);
+    wl_evaluation_control_extrema_recursive_progress(record->control,
+        record->attempt_id);
     if (rc) {
         record->semantic_result = rc;
         record->phase = WL_COLUMNAR_EVAL_PLAN_NUMERIC_COMPOSE_RELEASE;
@@ -2691,6 +2806,8 @@ wl_columnar_eval_plan_composed_source_select(
         record->source_empty = append_delta->nrows == 0;
     }
     record->phase = WL_COLUMNAR_EVAL_PLAN_NUMERIC_COMPOSE_SOURCE_INIT;
+    wl_evaluation_control_extrema_recursive_progress(record->control,
+        record->attempt_id);
 }
 
 static int
@@ -3259,7 +3376,9 @@ wl_columnar_eval_plan_numeric_lftj_metadata_cleanup_ended(
     if (!rc) rc = wl_evaluation_control_charge_attempt(funding, funding_id,
                 192);
     if (!rc) {
-        memset(&r->lftj_metadata, 0, sizeof(r->lftj_metadata));
+        wl_columnar_memory_clear_funded_bytes(&r->lftj_metadata,
+            sizeof(r->lftj_metadata),
+            r->control, r->attempt_id);
         r->semantic_result = report.result;
         r->abort_requested = false;
         r->lftj_metadata_dispatch = false;
@@ -3379,6 +3498,7 @@ wl_columnar_eval_plan_numeric_composed_attempt_step_validated_body(
     wl_columnar_eval_plan_numeric_attempt_t *record,
     wl_evaluation_control_t *funding, uint64_t funding_id)
 {
+    (void)wl_evaluation_control_extrema_grant_cut(funding, funding_id);
     int rc = 0;
     if (record->phase == WL_COLUMNAR_EVAL_PLAN_NUMERIC_COMPOSE_RELEASE
         && (record->join_host || record->join_host_admitted
@@ -3390,7 +3510,7 @@ wl_columnar_eval_plan_numeric_composed_attempt_step_validated_body(
         if (!funding || funding == record->control || !funding_id
             || wl_evaluation_control_active_attempt_id(funding) != funding_id)
             return EINVAL;
-        rc = wl_evaluation_control_charge_attempt(funding, funding_id,
+        rc = wl_evaluation_control_extrema_grant_charge(funding, funding_id,
                 WL_COLUMNAR_EVAL_PLAN_NUMERIC_HOST_WORK);
         if (rc) return rc;
         if (!record->join_host || record->join_host_initialized_bytes
@@ -3429,14 +3549,17 @@ wl_columnar_eval_plan_numeric_composed_attempt_step_validated_body(
         return wl_columnar_eval_plan_composed_source_step(record, funding,
                    funding_id);
     }
+    (void)wl_evaluation_control_extrema_grant_cut(funding, funding_id);
     bool scalar_cleanup = false;
     rc = wl_columnar_eval_plan_lftj_retirement_class(record, &scalar_cleanup);
     if (rc) return rc;
+    (void)wl_evaluation_control_extrema_grant_cut(funding, funding_id);
     rc = scalar_cleanup ? wl_columnar_eval_plan_lftj_retirement_fund(funding,
             funding_id, record->control)
         : wl_columnar_eval_plan_composed_fund(funding, funding_id,
             record->control);
     if (rc) return rc;
+    (void)wl_evaluation_control_extrema_grant_cut(funding, funding_id);
     bool retained_lftj = record->lftj.identity == &record->lftj
         && (record->lftj.phase == WL_COLUMNAR_LFTJ_ATTEMPT_RELEASE
         || record->lftj.phase == WL_COLUMNAR_LFTJ_ATTEMPT_DONE)
@@ -3446,6 +3569,7 @@ wl_columnar_eval_plan_numeric_composed_attempt_step_validated_body(
             != record->attempt_id) return EINVAL;
         wl_evaluation_control_request_cancel(record->control);
     }
+    (void)wl_evaluation_control_extrema_grant_cut(funding, funding_id);
     switch (record->phase) {
     case WL_COLUMNAR_EVAL_PLAN_NUMERIC_COMPOSE_INPUTS: {
         rc = wl_columnar_eval_plan_composed_charge(record->control,
@@ -3562,6 +3686,8 @@ wl_columnar_eval_plan_numeric_composed_attempt_step_validated_body(
             record->phase = WL_COLUMNAR_EVAL_PLAN_NUMERIC_COMPOSE_RELEASE;
             return 0;
         }
+        wl_evaluation_control_extrema_recursive_progress(record->control,
+            record->attempt_id);
         if (record->plan->ops[record->cursor].op == WL_PLAN_OP_VARIABLE) {
             record->source_begin = record->cursor;
             record->source_slot = 0; record->source_byte = 0;
@@ -3660,6 +3786,8 @@ wl_columnar_eval_plan_numeric_composed_attempt_step_validated_body(
          * prefix's rows in the same way. Under that rule a JOIN may read
          * either input; at one whose input is not the held copy's, the slot
          * is dropped and scanned again, so it holds one copy at a time. */
+        wl_evaluation_control_extrema_recursive_progress(record->control,
+            record->attempt_id);
         if (wl_columnar_eval_plan_cold_right_needed(record)) {
             if (record->cursor < wl_columnar_ops_cold_scan_end(record->plan,
                 0) || record->begin
@@ -3680,6 +3808,8 @@ wl_columnar_eval_plan_numeric_composed_attempt_step_validated_body(
         }
         record->pending_action = record->phase;
         record->phase = WL_COLUMNAR_EVAL_PLAN_NUMERIC_COMPOSE_PENDING;
+        wl_evaluation_control_extrema_recursive_progress(record->control,
+            record->attempt_id);
         switch (record->plan->ops[record->cursor].op) {
         case WL_PLAN_OP_FILTER:
             return wl_columnar_filter_op_attempt_start_owned(
@@ -3703,10 +3833,7 @@ wl_columnar_eval_plan_numeric_composed_attempt_step_validated_body(
                 record->session, record->control, record->attempt_id,
                 &record->child_status, record);
         case WL_PLAN_OP_REDUCE:
-            return wl_columnar_ops_reduce_attempt_start_owned(
-                &record->plan->ops[record->cursor], record->frame,
-                record->session, record->control, record->attempt_id,
-                &record->child_status, record);
+            return wl_columnar_eval_plan_reduce(record);
         case WL_PLAN_OP_CONSOLIDATE:
             return wl_columnar_filter_consolidate_attempt_start_owned(
                 &record->plan->ops[record->cursor], record->frame,
@@ -3802,8 +3929,8 @@ wl_columnar_eval_plan_numeric_composed_attempt_step_validated_body(
     case WL_COLUMNAR_EVAL_PLAN_NUMERIC_COMPOSE_UNARY_CHILD:
         record->pending_action = record->phase;
         record->phase = WL_COLUMNAR_EVAL_PLAN_NUMERIC_COMPOSE_PENDING;
-        return wl_columnar_filter_op_attempt_step_owned(record->frame,
-                   &record->child_status, record);
+        return wl_columnar_filter_op_attempt_step_funded(record->frame,
+                   &record->child_status, record, funding, funding_id);
     case WL_COLUMNAR_EVAL_PLAN_NUMERIC_COMPOSE_UNARY_ACK:
         record->pending_action = record->phase;
         record->phase = WL_COLUMNAR_EVAL_PLAN_NUMERIC_COMPOSE_PENDING;
@@ -3914,7 +4041,9 @@ wl_columnar_eval_plan_numeric_composed_attempt_step_validated_body(
                 record->semantic_result = record->lftj.semantic_result;
         }
         if (record->lftj_metadata.phase != WL_COLUMNAR_LFTJ_METADATA_INERT) {
-            memset(&record->lftj_metadata, 0, sizeof(record->lftj_metadata));
+            wl_columnar_memory_clear_funded_bytes(&record->lftj_metadata,
+                sizeof(record->lftj_metadata),
+                record->control, record->attempt_id);
             record->lftj_metadata_dispatch = false;
             return 0;
         }
@@ -4154,18 +4283,24 @@ wl_columnar_eval_plan_numeric_composed_consume_result(
     wl_columnar_eval_plan_numeric_attempt_t *record, int child_protocol,
     wl_evaluation_control_t *funding, uint64_t funding_id)
 {
+    (void)wl_evaluation_control_extrema_grant_cut(funding, funding_id);
     if (record && (record->composed_busy
         || wl_columnar_eval_stack_frame_mutation_blocked(
             record->frame))) return EBUSY;
     int rc = wl_columnar_eval_plan_composed_validate(record, funding,
             funding_id);
     if (rc) return rc;
+    (void)wl_evaluation_control_extrema_grant_cut(funding, funding_id);
     if (record->phase != WL_COLUMNAR_EVAL_PLAN_NUMERIC_COMPOSE_PENDING)
         return EBUSY;
+    (void)wl_evaluation_control_extrema_grant_cut(funding, funding_id);
     rc = wl_columnar_eval_plan_composed_fund(funding, funding_id,
             record->control);
     if (rc) return rc;
-    return wl_columnar_eval_plan_composed_consume_body(record, child_protocol);
+    (void)wl_evaluation_control_extrema_grant_cut(funding, funding_id);
+    rc = wl_columnar_eval_plan_composed_consume_body(record, child_protocol);
+    (void)wl_evaluation_control_extrema_grant_cut(funding, funding_id);
+    return rc;
 }
 
 int
@@ -4233,15 +4368,19 @@ wl_columnar_eval_plan_composed_ack_clear(
     wl_columnar_eval_plan_numeric_attempt_t *record)
 {
     wl_evaluation_control_t *control = record->control;
+    uint64_t id = record->attempt_id;
+    wl_evaluation_control_extrema_recursive_progress(control, id);
     record->control = NULL; record->identity = NULL;
     record->frame = NULL; record->session = NULL; record->plan = NULL;
     record->source_registry = NULL; record->source_mode = false;
     record->source_output = NULL; record->source_installed = false;
+    wl_evaluation_control_extrema_recursive_progress(control, id);
     record->thread_valid = false; record->attempt_id = 0;
     record->composed_mode = false; record->preflight_depth = 0;
     record->runtime_depth = 0;
     record->controlled_materialized_batch_fallback = false;
     record->join_host_terminal = record->join_host_declined = false;
+    wl_evaluation_control_extrema_recursive_progress(control, id);
     record->join_host_busy = false;
     record->private_bindings = NULL;
     record->cold_right_output = NULL; record->cold_right_cursor = 0;
@@ -4249,6 +4388,7 @@ wl_columnar_eval_plan_composed_ack_clear(
     record->abort_supported = false; record->abort_requested = false;
     record->composed_busy = record->lftj_cleanup_authorized = false;
     record->phase = WL_COLUMNAR_EVAL_PLAN_NUMERIC_INERT;
+    wl_evaluation_control_extrema_recursive_progress(control, id);
     wl_evaluation_control_release(control);
 }
 
@@ -4302,7 +4442,11 @@ wl_columnar_eval_plan_composed_ack_body(
         if (rc) break;
         size_t count = sizeof(record->lftj) - offset;
         if (count > 1024u) count = 1024u;
-        memset((unsigned char *)&record->lftj + offset, 0, count);
+        /* Keep the established ACK poll offsets and refusal result. The
+        * recursive gateway owns an independent observation interval. */
+        wl_columnar_memory_clear_funded_bytes((unsigned char *)&record->lftj +
+            offset,
+            count, record->control, record->attempt_id);
         offset += count;
     }
     if (!rc) rc = wl_columnar_eval_plan_composed_ack_poll(record, funding, id,
@@ -4322,6 +4466,7 @@ wl_columnar_eval_plan_numeric_composed_attempt_ack(
     if (record && (record->composed_busy
         || wl_columnar_eval_stack_frame_mutation_blocked(
             record->frame))) return EBUSY;
+    wl_evaluation_control_extrema_recursive_progress(funding, funding_id);
     int rc = wl_columnar_eval_plan_composed_validate(record, funding,
             funding_id);
     if (rc) return rc;
@@ -4671,8 +4816,8 @@ wl_columnar_eval_plan_registered_cleanup_step(
         n->phase = WL_COLUMNAR_EVAL_PLAN_NUMERIC_COMPOSE_PENDING;
         rc = ending ? wl_columnar_filter_source_end_step_owned(n->frame,
                 &n->child_status, n, funding, id)
-            : wl_columnar_filter_op_attempt_step_owned(n->frame,
-                &n->child_status, n);
+            : wl_columnar_filter_op_attempt_step_funded(n->frame,
+                &n->child_status, n, funding, id);
         break;
     }
     case WL_COLUMNAR_EVAL_PLAN_NUMERIC_COMPOSE_UNARY_ACK:
@@ -4734,7 +4879,9 @@ wl_columnar_eval_plan_registered_cleanup_step(
         } else if (n->lftj_metadata.phase != WL_COLUMNAR_LFTJ_METADATA_INERT) {
             rc = wl_evaluation_control_charge_attempt(funding, id, 128);
             if (rc) break;
-            memset(&n->lftj_metadata, 0, sizeof(n->lftj_metadata));
+            wl_columnar_memory_clear_funded_bytes(&n->lftj_metadata,
+                sizeof(n->lftj_metadata),
+                n->control, n->attempt_id);
             n->lftj_metadata_dispatch = false;
         }else n->phase = WL_COLUMNAR_EVAL_PLAN_NUMERIC_COMPOSE_DONE;
         break;
@@ -4895,8 +5042,8 @@ wl_columnar_eval_plan_numeric_native_cleanup_step(
         rc = source_kind != WL_COLUMNAR_FILTER_SOURCE_END_NONE
             ? wl_columnar_filter_source_end_step_owned(n->frame,
                 &n->child_status, n, funding, id)
-            : wl_columnar_filter_op_attempt_step_owned(n->frame,
-                &n->child_status, n);
+            : wl_columnar_filter_op_attempt_step_funded(n->frame,
+                &n->child_status, n, funding, id);
         break;
     }
     case WL_COLUMNAR_EVAL_PLAN_NUMERIC_COMPOSE_UNARY_ACK:
@@ -4972,11 +5119,13 @@ wl_columnar_eval_plan_numeric_composed_attempt_step(
     wl_columnar_eval_plan_numeric_attempt_t *record,
     wl_evaluation_control_t *funding, uint64_t funding_id)
 {
+    (void)wl_evaluation_control_extrema_grant_cut(funding, funding_id);
     if (record && (record->composed_busy
         || wl_columnar_eval_stack_frame_mutation_blocked(
             record->frame))) return EBUSY;
     int rc = wl_columnar_eval_plan_composed_validate(record, funding,
             funding_id);
+    (void)wl_evaluation_control_extrema_grant_cut(funding, funding_id);
     if (rc) return rc;
     if (record->composed_busy) return EBUSY;
     bool setup = record->phase == WL_COLUMNAR_EVAL_PLAN_NUMERIC_COMPOSE_READY
@@ -4989,12 +5138,14 @@ wl_columnar_eval_plan_numeric_composed_attempt_step(
         && (!record->controlled_materialized_batch_fallback
         || record->join_host_declined)));
     /* A cold right input is scanned into its slot at READY first. */
+    wl_evaluation_control_extrema_recursive_progress(funding, funding_id);
     if (setup && wl_columnar_eval_plan_cold_right_needed(record))
         setup = false;
+    wl_evaluation_control_extrema_recursive_progress(funding, funding_id);
     if (setup) {
         if (!funding || funding == record->control || !funding_id)
             return EINVAL;
-        rc = wl_evaluation_control_charge_attempt(funding, funding_id,
+        rc = wl_evaluation_control_extrema_grant_charge(funding, funding_id,
                 WL_COLUMNAR_EVAL_PLAN_NUMERIC_HOST_WORK);
         if (rc) return rc;
     }
@@ -5015,7 +5166,10 @@ wl_columnar_eval_plan_numeric_composed_attempt_step(
     } else rc =
             wl_columnar_eval_plan_numeric_composed_attempt_step_validated_body(
             record, funding, funding_id);
-    record->composed_busy = false; return rc;
+    wl_evaluation_control_extrema_recursive_progress(funding, funding_id);
+    record->composed_busy = false;
+    (void)wl_evaluation_control_extrema_grant_cut(funding, funding_id);
+    return rc;
 }
 
 int

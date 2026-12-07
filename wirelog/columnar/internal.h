@@ -89,11 +89,8 @@ wl_columnar_float_bits_zero(int64_t bits)
 }
 
 static inline int
-wl_columnar_float_compare_bits(int64_t left_bits, int64_t right_bits)
+wl_columnar_float_compare_finite_bits(int64_t left_bits, int64_t right_bits)
 {
-    if (!wl_columnar_float_bits_valid(left_bits)
-        || !wl_columnar_float_bits_valid(right_bits))
-        return WL_COLUMNAR_CMP_INCOMPATIBLE;
     if (wl_columnar_float_bits_zero(left_bits)
         && wl_columnar_float_bits_zero(right_bits))
         return 0;
@@ -104,6 +101,15 @@ wl_columnar_float_compare_bits(int64_t left_bits, int64_t right_bits)
     left = (left & sign) ? ~left : left ^ sign;
     right = (right & sign) ? ~right : right ^ sign;
     return left < right ? -1 : left > right ? 1 : 0;
+}
+
+static inline int
+wl_columnar_float_compare_bits(int64_t left_bits, int64_t right_bits)
+{
+    if (!wl_columnar_float_bits_valid(left_bits)
+        || !wl_columnar_float_bits_valid(right_bits))
+        return WL_COLUMNAR_CMP_INCOMPATIBLE;
+    return wl_columnar_float_compare_finite_bits(left_bits, right_bits);
 }
 
 #ifdef _MSC_VER
@@ -351,6 +357,7 @@ typedef struct col_rel {
     char **col_names;          /* owned array of ncols owned strings    */
     struct ArrowSchema schema; /* owned Arrow schema (lazy-inited)      */
     bool schema_ok;            /* true after schema is initialised      */
+    bool aggregate_scalar_retirement; /* private scalar result on an aggregate route */
     /* Sorted-prefix tracking for incremental consolidation (issue #94).
      * After consolidation, sorted_nrows == nrows (all rows sorted+unique).
      * Appending new rows leaves sorted_nrows unchanged: rows [0..sorted_nrows)
@@ -883,6 +890,9 @@ typedef char wl_columnar_relation_scalar_clear_steps_fit_t[
         / WL_COLUMNAR_RELATION_SCALAR_CLEAR_CHUNK <= UINT8_MAX ? 1 : -1];
 int wl_columnar_relation_scalar_retirement_clear_chunk(
     wl_columnar_relation_scalar_retirement_t *, uint8_t *, bool *);
+int wl_columnar_relation_scalar_retirement_clear_chunk_funded(
+    wl_columnar_relation_scalar_retirement_t *, uint8_t *, bool *,
+    wl_evaluation_control_t *, uint64_t);
 int wl_columnar_relation_scalar_retirement_begin(
     wl_columnar_relation_scalar_retirement_t *, col_rel_t *);
 int wl_columnar_relation_scalar_retirement_prepare(
@@ -975,6 +985,9 @@ int wl_columnar_relation_scalar_retirement_init_reset(
 int wl_columnar_relation_scalar_retirement_ready_validate(
     const wl_columnar_relation_scalar_retirement_t *, const col_rel_t *,
     col_relation_snapshot_t);
+int wl_columnar_relation_scalar_retirement_ready_validate_funded(
+    const wl_columnar_relation_scalar_retirement_t *, const col_rel_t *,
+    col_relation_snapshot_t, wl_evaluation_control_t *, uint64_t);
 int wl_columnar_relation_scalar_retirement_release_claims_controlled(
     wl_columnar_relation_scalar_retirement_t *, wl_evaluation_control_t *,
     uint64_t);
@@ -2937,6 +2950,18 @@ enum wl_columnar_plain_step_completion_phase {
 
 typedef struct wl_columnar_eval_stack_cleanup_frame
     wl_columnar_eval_stack_cleanup_frame_t;
+
+typedef struct {
+    wl_evaluation_control_extrema_grant_t grant;
+    wl_session_t *session;
+    bool snapshot_installed, constructor;
+} wl_columnar_session_reduce_cleanup_grant_t;
+bool wl_columnar_session_reduce_cleanup_grant_begin(
+    wl_columnar_session_reduce_cleanup_grant_t *, struct wl_col_session_t *,
+    wl_columnar_eval_stack_cleanup_frame_t *, wl_evaluation_control_t *,
+    uint64_t, bool);
+void wl_columnar_session_reduce_cleanup_grant_end(
+    wl_columnar_session_reduce_cleanup_grant_t *, bool, bool);
 #define WL_COLUMNAR_EVAL_STACK_CLEANUP_MAX_FRAMES 32u
 
 typedef enum {
@@ -3023,6 +3048,7 @@ wl_columnar_session_observed_observer_permit_t
     wl_columnar_controlled_step_t *, wl_columnar_eval_delta_resource_call_t,
     wl_columnar_eval_delta_observer_resource_t *, wl_evaluation_control_t *,
     uint64_t);
+void wl_columnar_session_extrema_resource_cut(const struct wl_col_session_t *);
 bool wl_columnar_session_observed_observer_pending(
     const struct wl_col_session_t *);
 
@@ -5437,6 +5463,10 @@ int wl_columnar_relation_new_typed_one_operator_attempt_controlled(
  * before native conversion. Borrowed only until synchronous return; output
  * owns independent native types/Arrow metadata. NULL codes allowed at width0.
  * No int64 scratch is aliased through an enum pointer. */
+int wl_columnar_relation_new_typed_codes_owned_attempt(
+    wl_columnar_relation_constructor_owner_t *, const char *, uint32_t,
+    uint32_t, const int64_t *, wl_columnar_memory_governor_ref_t *,
+    col_rel_t **, wl_evaluation_control_t *, uint64_t);
 int wl_columnar_relation_new_typed_codes_operator_attempt_controlled(
     const char *, uint32_t, uint32_t, const int64_t *,
     wl_columnar_memory_governor_ref_t *, col_rel_t **,
@@ -5984,6 +6014,9 @@ int col_rel_replacement_cohort_validate(
 int col_rel_storage_owner_destroy_status(const col_rel_t *owner);
 int col_rel_source_reader_acquire(const col_rel_t *,
     wl_columnar_source_access_reader_t *);
+int wl_columnar_relation_source_reader_acquire_step_observed(const col_rel_t *,
+    wl_columnar_source_access_reader_t *, bool *, wl_evaluation_control_t *,
+    uint64_t);
 int col_rel_source_reader_acquire_step(const col_rel_t *,
     wl_columnar_source_access_reader_t *, bool *);
 int col_rel_source_reader_acquire_transferable(const col_rel_t *,
@@ -6826,6 +6859,9 @@ int wl_columnar_expr_scalar_map_schema_attempt_controlled(
     uint64_t);
 int wl_columnar_expr_recursive_string_map_attempt_controlled(
     const wl_plan_expr_buffer_t *, wl_evaluation_control_t *, uint64_t);
+void wl_columnar_expr_attempt_scalar_free_observed(
+    wl_columnar_expr_attempt_scalar_t *,
+    wl_evaluation_control_t *, uint64_t);
 void wl_columnar_expr_attempt_scalar_free(wl_columnar_expr_attempt_scalar_t *);
 #ifdef WL_SESSION_TEST_HOOKS
 size_t wl_columnar_expr_test_scalar_owner_size(void);
@@ -6885,6 +6921,9 @@ int wl_columnar_expr_compile_empty_filter_attempt_controlled(const uint8_t *,
     wl_evaluation_control_t *, uint64_t);
 int wl_columnar_expr_simple_filter_attempt_controlled(const uint8_t *,
     uint32_t, bool *, wl_evaluation_control_t *, uint64_t);
+void wl_columnar_expr_attempt_numeric_free_observed(
+    wl_columnar_expr_attempt_numeric_t *,
+    wl_evaluation_control_t *, uint64_t);
 void wl_columnar_expr_attempt_numeric_free(
     wl_columnar_expr_attempt_numeric_t *);
 
@@ -8161,6 +8200,8 @@ typedef struct wl_columnar_filter_context {
     bool source_bare, join_right_bare;
     wl_columnar_relation_empty_source_t source_empty_reader, join_empty_reader;
     wl_columnar_join_scratch_t join_scratch[WL_COLUMNAR_JOIN_SCRATCH_COUNT];
+    /* Partial REDUCE output, retained across independently funded cleanup. */
+    wl_columnar_relation_constructor_owner_t reduce_builder;
 } wl_columnar_filter_context_t;
 
 /* Address-bound ROW resources. Local legacy records and the selected
@@ -8424,6 +8465,11 @@ extern void (*wl_columnar_eval_stack_test_anti_metadata_committed)(
 #endif
 /* Meaningful-field initializer: new or proven ENDED/inert storage only,
  * never a live/retained/DRAINING batch. No live authority may be erased. */
+void wl_columnar_relation_row_single_init_observed(
+    wl_columnar_relation_mutation_single_t *, wl_evaluation_control_t *,
+    uint64_t);
+void wl_columnar_filter_attempt_batch_init_observed(
+    wl_columnar_relation_append_batch_t *, wl_evaluation_control_t *, uint64_t);
 void wl_columnar_filter_attempt_batch_init(
     wl_columnar_relation_append_batch_t *);
 
@@ -8985,6 +9031,8 @@ int wl_columnar_session_recursive_extrema_capture(
     wl_col_session_t *, const wl_columnar_eval_private_bindings_t *,
     const wl_plan_relation_t *, uint32_t, wl_columnar_memory_governor_ref_t *,
     col_rel_t **, wl_evaluation_control_t *, uint64_t);
+bool wl_columnar_session_recursive_intermediate(const wl_col_session_t *session,
+    const wl_columnar_eval_plan_numeric_attempt_t *owner);
 const wirelog_column_type_t *wl_columnar_session_recursive_capture_union(
     wl_col_session_t *,
     const wl_columnar_eval_private_bindings_t *, const wl_plan_op_t *, uint32_t,
@@ -9067,6 +9115,12 @@ int wl_columnar_eval_private_binding_get(
 
 void wl_columnar_eval_plan_numeric_attempt_init(
     wl_columnar_eval_plan_numeric_attempt_t *);
+bool
+wl_columnar_eval_plan_numeric_owner_valid_funded(const void *owner,
+    const wl_columnar_eval_stack_cleanup_frame_t *frame,
+    wl_evaluation_control_t *funding, uint64_t id,
+    const wl_col_session_t *session);
+
 bool wl_columnar_eval_plan_numeric_owner_valid(const void *,
     const wl_columnar_eval_stack_cleanup_frame_t *);
 bool wl_columnar_eval_plan_numeric_batch_fallback_authorized(const void *,
@@ -9124,6 +9178,11 @@ int wl_columnar_eval_stack_test_stream_original(
 
 /* Exact segment authority routes; NULL denotes an unbound standalone frame.
  * Owner arguments are original stable records, not transferable capabilities. */
+int
+wl_columnar_eval_stack_numeric_owner_funded(
+    wl_columnar_eval_stack_cleanup_frame_t *frame, const void *owner,
+    wl_evaluation_control_t *funding, uint64_t id);
+
 int wl_columnar_eval_stack_numeric_owner(
     wl_columnar_eval_stack_cleanup_frame_t *, const void *);
 /* Fixed status-only shape observation AFTER the caller's actual native/frame
@@ -9136,6 +9195,16 @@ int wl_columnar_eval_stack_numeric_claim(
     wl_columnar_eval_stack_cleanup_frame_t *, wl_col_session_t *, const void *);
 int wl_columnar_eval_stack_numeric_unbind(
     wl_columnar_eval_stack_cleanup_frame_t *, wl_col_session_t *, const void *);
+int wl_columnar_eval_stack_reduce_unary_io(
+    wl_columnar_eval_stack_cleanup_frame_t *, const void *,
+    wl_evaluation_control_t *, uint64_t, const col_rel_t **, col_rel_t ***);
+int wl_columnar_eval_stack_reduce_unary_begin(
+    wl_columnar_eval_stack_cleanup_frame_t *, wl_columnar_filter_context_t *,
+    wl_evaluation_control_t *, uint64_t, const void *);
+int wl_columnar_eval_stack_reduce_stack_owned(
+    wl_columnar_eval_stack_cleanup_frame_t *, wl_col_session_t *,
+    eval_stack_t **,
+    const void *, wl_evaluation_control_t *, uint64_t);
 int wl_columnar_eval_stack_operator_stack_owned(
     wl_columnar_eval_stack_cleanup_frame_t *, wl_col_session_t *,
     eval_stack_t **, const void *);
@@ -9144,6 +9213,9 @@ int wl_columnar_eval_stack_unary_begin_attempt_owned(
     uint64_t, const void *);
 int wl_columnar_eval_stack_unary_reset_owned(
     wl_columnar_eval_stack_cleanup_frame_t *, const void *);
+int wl_columnar_eval_stack_filter_finish_funded(
+    wl_columnar_eval_stack_cleanup_frame_t *, int, int *, bool *, const void *,
+    wl_evaluation_control_t *, uint64_t);
 int wl_columnar_eval_stack_filter_finish_owned(
     wl_columnar_eval_stack_cleanup_frame_t *, int, int *, bool *, const void *);
 int wl_columnar_filter_op_attempt_start_owned(const wl_plan_op_t *,
@@ -9154,6 +9226,9 @@ int wl_columnar_filter_map_attempt_start_owned(const wl_plan_op_t *,
     wl_columnar_eval_stack_cleanup_frame_t *, wl_col_session_t *,
     wl_evaluation_control_t *, uint64_t, wl_columnar_filter_status_t *,
     const void *);
+int wl_columnar_filter_op_attempt_step_funded(
+    wl_columnar_eval_stack_cleanup_frame_t *, wl_columnar_filter_status_t *,
+    const void *, wl_evaluation_control_t *, uint64_t);
 int wl_columnar_filter_op_attempt_step_owned(
     wl_columnar_eval_stack_cleanup_frame_t *, wl_columnar_filter_status_t *,
     const void *);
@@ -9256,6 +9331,9 @@ int wl_columnar_eval_stack_unary_finish_scalar_funded_owned(
     wl_columnar_eval_stack_cleanup_frame_t *, int initiating_result,
     const void *, wl_evaluation_control_t *, uint64_t funding_id,
     int *semantic_result, bool *done);
+int wl_columnar_eval_stack_reduce_filter_context_owned(
+    wl_columnar_eval_stack_cleanup_frame_t *, wl_columnar_filter_context_t **,
+    const void *, wl_evaluation_control_t *, uint64_t);
 int wl_columnar_eval_stack_filter_context_owned(
     wl_columnar_eval_stack_cleanup_frame_t *, wl_columnar_filter_context_t **,
     const void *);
@@ -10435,6 +10513,10 @@ int wl_columnar_eval_stack_framed_status(
 extern void (*wl_columnar_eval_stack_test_framed_status_checkpoint)(
     wl_columnar_eval_stack_cleanup_frame_t *, wl_col_session_t *);
 #endif
+int wl_columnar_eval_stack_framed_context_source(
+    wl_columnar_eval_stack_cleanup_frame_t *, wl_col_session_t *,
+    wl_columnar_eval_serial_framed_attempt_t **,
+    const wl_session_source_finance_t *);
 int wl_columnar_eval_stack_framed_context(
     wl_columnar_eval_stack_cleanup_frame_t *, wl_col_session_t *,
     wl_columnar_eval_serial_framed_attempt_t **);
@@ -10444,7 +10526,8 @@ int wl_columnar_eval_stack_framed_fresh(
 int wl_columnar_eval_stack_framed_claim(
     wl_columnar_eval_serial_framed_attempt_t *, bool);
 int wl_columnar_eval_stack_framed_dispose_slot(
-    wl_columnar_eval_serial_framed_attempt_t *, uint32_t);
+    wl_columnar_eval_serial_framed_attempt_t *, uint32_t,
+    wl_evaluation_control_t *, uint64_t);
 int wl_columnar_eval_stack_framed_prove_slot(
     wl_columnar_eval_serial_framed_attempt_t *, uint32_t);
 int wl_columnar_eval_stack_framed_release_gate(
@@ -10455,6 +10538,12 @@ int wl_columnar_eval_stack_framed_close_proof(
     wl_columnar_eval_serial_framed_attempt_t *);
 int wl_columnar_eval_stack_framed_close_ready(
     wl_columnar_eval_serial_framed_attempt_t *);
+bool
+wl_columnar_eval_serial_framed_owner_valid_observed(
+    const wl_columnar_eval_serial_framed_attempt_t *ctx,
+    const wl_columnar_eval_stack_cleanup_frame_t *frame,
+    const wl_col_session_t *session);
+
 bool wl_columnar_eval_serial_framed_owner_valid(
     const wl_columnar_eval_serial_framed_attempt_t *,
     const wl_columnar_eval_stack_cleanup_frame_t *);

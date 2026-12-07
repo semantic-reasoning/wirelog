@@ -59,6 +59,22 @@ collect(const char *name, const int64_t *row, uint32_t width, void *data)
     *seen |= bit;
 }
 
+static void
+attach_governor(wl_session_options_t *options)
+{
+    wl_columnar_memory_resolution_t resolution = {
+        .usable_bytes = TEST_BYTES, .budget_bytes = TEST_BYTES,
+        .mode = WL_COLUMNAR_MEMORY_MODE_ENFORCING,
+        .source = WL_COLUMNAR_MEMORY_SOURCE_ENV,
+        .status = WL_COLUMNAR_MEMORY_OK
+    };
+    governor_ref = wl_columnar_memory_governor_ref_create(&resolution);
+    options->memory_governor = governor_ref;
+    CHECK(options->memory_governor);
+    governor = wl_columnar_memory_governor_ref_get(options->memory_governor);
+    wl_columnar_memory_reservation_init(&peer);
+}
+
 static unsigned
 run(wl_plan_t *plan, wirelog_program_t *prog, unsigned stop)
 {
@@ -68,19 +84,7 @@ run(wl_plan_t *plan, wirelog_program_t *prog, unsigned stop)
     CHECK(!wl_evaluation_control_create(exhaust_budget ? (UINT64_MAX / 2) : 0,
         &control));
     options.evaluation_control = control;
-    if (deny_memory) {
-        wl_columnar_memory_resolution_t resolution = {
-            .usable_bytes = TEST_BYTES, .budget_bytes = TEST_BYTES,
-            .mode = WL_COLUMNAR_MEMORY_MODE_ENFORCING,
-            .source = WL_COLUMNAR_MEMORY_SOURCE_ENV,
-            .status = WL_COLUMNAR_MEMORY_OK
-        };
-        governor_ref = wl_columnar_memory_governor_ref_create(&resolution);
-        options.memory_governor = governor_ref;
-        CHECK(options.memory_governor);
-        governor = wl_columnar_memory_governor_ref_get(options.memory_governor);
-        wl_columnar_memory_reservation_init(&peer);
-    }
+    if (deny_memory) attach_governor(&options);
     wl_session_t *session = NULL;
     CHECK(!wl_session_create_with_options(wl_backend_columnar(), plan, 1,
         &options, &session));
@@ -110,6 +114,119 @@ run(wl_plan_t *plan, wirelog_program_t *prog, unsigned stop)
     CHECK(seen == 3 && !wl_session_try_destroy(&session));
     wl_evaluation_control_release(control);
     return observed;
+}
+
+/* Hold all free bytes during terminal grouping. Release them on its next
+ * phase so unrelated downstream allocations retain their ordinary budget. */
+static bool singleton_pressure;
+static unsigned singleton_rounds;
+
+static void
+press_singleton(wl_evaluation_control_t *control, unsigned phase,
+    uint32_t index,
+    const wl_columnar_eval_private_bindings_t *bindings)
+{
+    (void)control;
+    (void)index;
+    (void)bindings;
+    if (phase == 150 && !singleton_pressure) {
+        uint64_t used = wl_columnar_memory_reserved(governor);
+        CHECK(used && used < TEST_BYTES);
+        CHECK(wl_columnar_memory_reserve(governor, TEST_BYTES - used, &peer));
+        singleton_pressure = true;
+        singleton_rounds++;
+    } else if (phase != 150 && singleton_pressure) {
+        CHECK(wl_columnar_memory_rollback(&peer));
+        singleton_pressure = false;
+    }
+}
+
+typedef struct { unsigned plus, minus; } singleton_deltas_t;
+
+static void
+collect_singleton_delta(const char *name, const int64_t *row, uint32_t width,
+    int32_t diff, void *data)
+{
+    if (strcmp(name, "out")) return;
+    singleton_deltas_t *seen = data;
+    CHECK(diff == 1 || diff == -1);
+    collect(name, row, width, diff == 1 ? &seen->plus : &seen->minus);
+}
+
+static int
+singleton_step(wl_session_t *session)
+{
+    int rc;
+    do {
+        rc = wl_session_step(session);
+    } while (rc == EAGAIN);
+    return rc;
+}
+
+static void
+check_singleton(bool snapshot)
+{
+    const char *source =
+        ".decl edge(x:int64,y:int64)\n.decl seed(g:int64,v:int64)\n"
+        ".decl out(v:int64,g:int64)\nedge(8,9). seed(1,-5).\n"
+        "out(min(v),g) :- seed(g,v).\n"
+        "out(min(v),y) :- out(v,x),edge(x,y).\n";
+    wirelog_error_t error;
+    wirelog_program_t *program = wirelog_parse_string(source, &error);
+    wl_plan_t *plan = NULL;
+    CHECK(program && !wl_plan_from_program(program, &plan));
+    wl_session_options_t options;
+    wl_session_options_init(&options);
+    attach_governor(&options);
+    wl_evaluation_control_t *control = NULL;
+    CHECK(!wl_evaluation_control_create(0, &control));
+    options.evaluation_control = control;
+    wl_session_t *session = NULL;
+    CHECK(!wl_session_create_with_options(wl_backend_columnar(), plan, 1,
+        &options, &session));
+    singleton_deltas_t delta = {0};
+    wl_session_set_delta_cb(session, collect_singleton_delta, &delta);
+    CHECK(!wl_session_load_facts(session, program));
+    value_first = true;
+    unsigned rows = 0;
+    singleton_rounds = observed = 0;
+    interrupt_at = 1;
+    wl_columnar_session_test_observed_transaction_checkpoint = checkpoint;
+    int rc = snapshot ? wl_session_snapshot(session, collect, &rows) :
+        singleton_step(session);
+    CHECK(rc == WL_EVALUATION_CONTROL_CANCELLED);
+    CHECK(observed == 1 && !rows && !delta.plus && !delta.minus);
+    CHECK(!wl_evaluation_control_reset(control));
+
+    uint64_t denials = wl_columnar_memory_denials(governor);
+    wl_columnar_session_test_observed_transaction_checkpoint = press_singleton;
+    rc = snapshot ? wl_session_snapshot(session, collect, &rows) :
+        singleton_step(session);
+    CHECK(!rc);
+    wl_columnar_session_test_observed_transaction_checkpoint = NULL;
+    CHECK(singleton_rounds);
+    CHECK(!singleton_pressure);
+    CHECK(wl_columnar_memory_denials(governor) == denials);
+    if (!snapshot) CHECK(!wl_session_snapshot(session, collect, &rows));
+    CHECK(rows == 1 && delta.plus == 1 && !delta.minus);
+    delta = (singleton_deltas_t){0};
+    const int64_t seed[] = {1, -5};
+    CHECK(!wl_session_remove(session, "seed", seed, 1, 2));
+    rows = 0;
+    unsigned rounds = singleton_rounds;
+    wl_columnar_session_test_observed_transaction_checkpoint = press_singleton;
+    if (!snapshot) CHECK(!singleton_step(session));
+    CHECK(!wl_session_snapshot(session, collect, &rows));
+    wl_columnar_session_test_observed_transaction_checkpoint = NULL;
+    CHECK(singleton_rounds > rounds && !singleton_pressure);
+    CHECK(wl_columnar_memory_denials(governor) == denials);
+    CHECK(!rows && !delta.plus && delta.minus == 1);
+    CHECK(!wl_session_try_destroy(&session));
+    wl_evaluation_control_release(control);
+    wl_plan_free(plan);
+    wirelog_program_free(program);
+    CHECK(!wl_columnar_memory_reserved(governor));
+    wl_columnar_memory_governor_ref_release(governor_ref);
 }
 
 typedef struct {
@@ -160,7 +277,8 @@ check_writer_thread(wl_plan_t *plan, wirelog_program_t *program)
 }
 
 static void
-check_layout(const char *source, bool group_budget)
+check_layout(const char *source, bool work, bool both, unsigned shard,
+    unsigned shard_count)
 {
     wirelog_error_t error;
     wirelog_program_t *program = wirelog_parse_string(source, &error);
@@ -179,12 +297,12 @@ check_layout(const char *source, bool group_budget)
     unsigned total = run(plan, program, 0);
     CHECK(total > 4);
     for (unsigned mode = 0; mode < 2; ++mode) {
-        if (value_first && (mode != 0) != group_budget) continue;
+        if (!both && (mode != 0) != work) continue;
         exhaust_budget = mode != 0;
-        for (unsigned stop = 1; stop <= total; ++stop)
+        for (unsigned stop = 1 + shard; stop <= total; stop += shard_count)
             run(plan, program, stop);
     }
-    if (!group_budget && target_phase == 150)
+    if (!shard && !work && target_phase == 150)
         check_writer_thread(plan, program);
     wl_plan_free(plan);
     wirelog_program_free(program);
@@ -199,11 +317,24 @@ main(int argc, char **argv)
         "edge(1,2). base(1,-5). base(2,-2).\n"
         "out(g,min(v)) :- base(g,v).\n"
         "out(x,min(l)) :- out(y,l),edge(y,x).\n";
-    if (argc == 1) {
-        check_layout(trailing, false);
+    CHECK(argc == 1 || argc == 3 || argc == 5);
+    if (argc == 3 && !strcmp(argv[1], "singleton")) {
+        check_singleton(false);
+        check_singleton(true);
         return 0;
     }
-    CHECK(argc == 3);
+    unsigned shard = 0, shard_count = 1;
+    if (argc == 5) {
+        int index = atoi(argv[3]), count = atoi(argv[4]);
+        CHECK(index >= 0 && index < count && count <= 32);
+        shard = (unsigned)index;
+        shard_count = (unsigned)count;
+    }
+    if (argc == 1 || !strcmp(argv[1], "trailing")) {
+        check_layout(trailing, argc >= 3 && !strcmp(argv[2], "work"), argc == 1,
+            shard, shard_count);
+        return 0;
+    }
     deny_memory = !strcmp(argv[1], "memory");
     target_phase = !strcmp(argv[1], "retire") ? 151 : 150;
     value_first = true;
@@ -211,6 +342,8 @@ main(int argc, char **argv)
         ".decl out(v:int64,g:int64)\n"
         "edge(1,2). base(1,-5). base(2,-2).\n"
         "out(min(v),g) :- base(g,v).\n"
-        "out(min(l),x) :- out(l,y),edge(y,x).\n", !strcmp(argv[2], "work"));
+        "out(min(l),x) :- out(l,y),edge(y,x).\n", !strcmp(argv[2], "work"),
+        false,
+        shard, shard_count);
     return 0;
 }
