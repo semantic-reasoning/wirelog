@@ -877,7 +877,7 @@ jobs:
       - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y ninja-build libmbedtls-dev
+          sudo apt-get install -y ninja-build libmbedtls-dev zstd
 
       - name: Install pinned Meson
         uses: ./.github/actions/setup-meson
@@ -903,14 +903,17 @@ jobs:
 
       # The shards run `meson test --no-rebuild`, so the archive carries the
       # test executables, the shared libraries and meson's bookkeeping without
-      # the object payloads.  The ~1.7 GB compressed tree sits under the 2 GB
-      # artifact ceiling; the guard turns a future ceiling breach into a named
+      # the object payloads.  Each test executable compiles in the same
+      # instrumented sources, debug information included, and zstd's 2 GB
+      # long-distance window finds that repetition: GCC's 4.18 GB tree from
+      # run 47650080996 took 1.85 GB as gzip and 0.76 GB this way.  The guard
+      # turns a future breach of the 2 GB artifact ceiling into a named
       # failure instead of a mid-upload error.
       - name: Package the shared build tree
         run: |
           echo "$GITHUB_WORKSPACE" > builddir-tsan/wirelog-workspace
-          tar --exclude='*.o' -czf tsan-gcc-build.tar.gz builddir-tsan
-          size=$(stat -c%s tsan-gcc-build.tar.gz)
+          tar --exclude='*.o' -I 'zstd -T0 -12 --long=31' -cf tsan-gcc-build.tar.zst builddir-tsan
+          size=$(stat -c%s tsan-gcc-build.tar.zst)
           if [ "$size" -gt 1900000000 ]; then
             echo "::error::shared TSan build archive is ${size} bytes; the 2 GB artifact ceiling will reject it"
             exit 1
@@ -920,8 +923,9 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: tsan-gcc-build
-          path: tsan-gcc-build.tar.gz
-          retention-days: 1
+          path: tsan-gcc-build.tar.zst
+          overwrite: true
+          retention-days: 7
           if-no-files-found: error
 
   tsan-gcc-shards:
@@ -940,7 +944,7 @@ jobs:
       - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y ninja-build libmbedtls-dev
+          sudo apt-get install -y ninja-build libmbedtls-dev zstd
 
       - name: Install pinned Meson
         uses: ./.github/actions/setup-meson
@@ -970,7 +974,7 @@ jobs:
         # shard whose workspace differs from the build job's rebuilds the
         # tree here with the build job's own configure and compile steps.
         run: |
-          tar -xzf tsan-gcc-build/tsan-gcc-build.tar.gz
+          tar -I 'zstd -d --long=31' -xf tsan-gcc-build/tsan-gcc-build.tar.zst
           built_in=$(cat builddir-tsan/wirelog-workspace)
           if [ "$built_in" = "$GITHUB_WORKSPACE" ]; then
             echo "rebuild=false" >> "$GITHUB_OUTPUT"
@@ -1048,7 +1052,7 @@ jobs:
       - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y ninja-build libmbedtls-dev clang
+          sudo apt-get install -y ninja-build libmbedtls-dev clang zstd
 
       - name: Install pinned Meson
         uses: ./.github/actions/setup-meson
@@ -1074,14 +1078,17 @@ jobs:
 
       # The shards run `meson test --no-rebuild`, so the archive carries the
       # test executables, the shared libraries and meson's bookkeeping without
-      # the object payloads.  The ~1.7 GB compressed tree sits under the 2 GB
-      # artifact ceiling; the guard turns a future ceiling breach into a named
+      # the object payloads.  Each test executable compiles in the same
+      # instrumented sources, debug information included, and zstd's 2 GB
+      # long-distance window finds that repetition: GCC's 4.18 GB tree from
+      # run 47650080996 took 1.85 GB as gzip and 0.76 GB this way.  The guard
+      # turns a future breach of the 2 GB artifact ceiling into a named
       # failure instead of a mid-upload error.
       - name: Package the shared build tree
         run: |
           echo "$GITHUB_WORKSPACE" > builddir-tsan/wirelog-workspace
-          tar --exclude='*.o' -czf tsan-clang-build.tar.gz builddir-tsan
-          size=$(stat -c%s tsan-clang-build.tar.gz)
+          tar --exclude='*.o' -I 'zstd -T0 -12 --long=31' -cf tsan-clang-build.tar.zst builddir-tsan
+          size=$(stat -c%s tsan-clang-build.tar.zst)
           if [ "$size" -gt 1900000000 ]; then
             echo "::error::shared TSan build archive is ${size} bytes; the 2 GB artifact ceiling will reject it"
             exit 1
@@ -1091,8 +1098,9 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: tsan-clang-build
-          path: tsan-clang-build.tar.gz
-          retention-days: 1
+          path: tsan-clang-build.tar.zst
+          overwrite: true
+          retention-days: 7
           if-no-files-found: error
 
   tsan-clang-shards:
@@ -1111,7 +1119,7 @@ jobs:
       - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y ninja-build libmbedtls-dev clang
+          sudo apt-get install -y ninja-build libmbedtls-dev clang zstd
 
       - name: Install pinned Meson
         uses: ./.github/actions/setup-meson
@@ -1141,7 +1149,7 @@ jobs:
         # shard whose workspace differs from the build job's rebuilds the
         # tree here with the build job's own configure and compile steps.
         run: |
-          tar -xzf tsan-clang-build/tsan-clang-build.tar.gz
+          tar -I 'zstd -d --long=31' -xf tsan-clang-build/tsan-clang-build.tar.zst
           built_in=$(cat builddir-tsan/wirelog-workspace)
           if [ "$built_in" = "$GITHUB_WORKSPACE" ]; then
             echo "rebuild=false" >> "$GITHUB_OUTPUT"

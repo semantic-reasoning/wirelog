@@ -59,6 +59,9 @@ TSAN_BUILD_JOB_TIMEOUT = 45
 TSAN_BUILD_STEP_TIMEOUT = 30
 TSAN_COLLECT_TIMEOUT = 10
 TSAN_ARTIFACT_CEILING_BYTES = 1900000000
+# zstd's 2 GB window (--long=31) must be given to the decoder as well.
+TSAN_PACK = "-I 'zstd -T0 -12 --long=31'"
+TSAN_UNPACK = "-I 'zstd -d --long=31'"
 # The shards' check of the shared tree's workspace, after its extract command.
 TSAN_TREE_CHECK = """\
           built_in=$(cat builddir-tsan/wirelog-workspace)
@@ -227,10 +230,22 @@ def validate_tsan_shard_lane(text: str, build_job: str, shards_job: str,
     assert "tar" in package and "--exclude='*.o'" in package, \
         ("shared tree must ship without object payloads; the shards run "
          "--no-rebuild")
+    assert f"tar --exclude='*.o' {TSAN_PACK} -cf {build_job}.tar.zst builddir-tsan\n" \
+        in package, \
+        ("shared tree must ship as one zstd archive with a long window, which "
+         "finds the sources and debug information every test executable repeats")
     assert str(TSAN_ARTIFACT_CEILING_BYTES) in package, \
         ("package step must fail with a named error before the 2 GB artifact "
          "ceiling is reached")
     upload = step_block(build, "Upload TSan build tree")
+    assert f"path: {build_job}.tar.zst\n" in upload and "overwrite: true\n" in upload, \
+        "a re-run of the build job must replace its tree, not collide with it"
+    assert re.findall(r"^          retention-days: (\d+)$", upload, re.MULTILINE) == ["7"], \
+        "the shared tree must outlive a day, so a failed shard can be re-run alone"
+    for job, block in ((build_job, build), (shards_job, shards)):
+        install = step_block(block, "Install dependencies")
+        assert re.search(r"apt-get install -y [^\n]* zstd$", install, re.MULTILINE), \
+            f"{job} must install zstd for the shared tree"
     assert "upload-artifact" in upload \
         and re.search(r"^          name: " + build_job + r"$", upload,
                       re.MULTILINE), \
@@ -266,7 +281,7 @@ def validate_tsan_shard_lane(text: str, build_job: str, shards_job: str,
     assert "download-artifact" in download and build_job in download, \
         "shards must download the lane's shared build"
     extract = step_block(shards, "Extract the shared build tree")
-    assert f"tar -xzf {build_job}/{build_job}.tar.gz" in extract, \
+    assert f"tar {TSAN_UNPACK} -xf {build_job}/{build_job}.tar.zst\n" in extract, \
         ("shards must extract the tarball where download-artifact v5+ "
          "puts it: a name-specified artifact's files land directly in the "
          "download path, under the artifact's own name")
@@ -785,9 +800,23 @@ class TsanShardTests(unittest.TestCase):
     def test_build_must_ship_without_objects(self):
         self.rejects(self.mutate_block(
             TSAN_LANES[0][0],
-            "tar --exclude='*.o' -czf tsan-gcc-build.tar.gz builddir-tsan",
-            "tar -czf tsan-gcc-build.tar.gz builddir-tsan"),
+            "tar --exclude='*.o' -I 'zstd",
+            "tar -I 'zstd"),
             "object payloads")
+
+    def test_shared_tree_keeps_its_archive_format(self):
+        cases = (
+            (TSAN_LANES[0][0], "-I 'zstd -T0 -12 --long=31'", "-z", "zstd archive"),
+            (TSAN_LANES[0][0], "-12 --long=31'", "-12'", "zstd archive"),
+            (TSAN_LANES[0][1], "-I 'zstd -d --long=31'", "-I 'zstd -d'", "extract"),
+            (TSAN_LANES[1][0], "          overwrite: true\n", "", "re-run"),
+            (TSAN_LANES[0][0], "          retention-days: 7\n", "          retention-days: 1\n",
+             "outlive a day"),
+            (TSAN_LANES[1][1], " clang zstd\n", " clang\n", "install zstd"),
+        )
+        for job, old, new, message in cases:
+            with self.subTest(job=job, old=old):
+                self.rejects(self.mutate_block(job, old, new), message)
 
     def test_build_must_guard_the_artifact_ceiling(self):
         self.rejects(self.mutate_block(

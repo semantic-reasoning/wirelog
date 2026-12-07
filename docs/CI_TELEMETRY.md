@@ -1555,8 +1555,13 @@ documented in the [TSan timeout policy](THREADING.md#tsan-test-timeout-policy-17
 
 A `tsan-{gcc,clang}-build` job (45-minute budget) configures and compiles
 the instrumented tree and ships it as an artifact -- the tree minus its `*.o`
-payloads, ~1.7 GB compressed, with a 1.9 GB guard that turns a future 2 GB
-artifact-ceiling breach into a named failure instead of a mid-upload error.
+payloads, compressed by zstd with a 2 GB long-distance window, with a 1.9 GB
+guard that turns a future 2 GB artifact-ceiling breach into a named failure
+instead of a mid-upload error.  Each test executable compiles in the same
+instrumented sources, debug information included, and the window finds that
+repetition: GCC's 4.18 GB tree from run 47650080996 took 1.85 GB as gzip, 97%
+of the guard, and 0.76 GB this way.  The tree is kept seven days and a re-run
+of the build job replaces it, so a failed shard can be re-run on its own.
 The shard jobs download and extract it, then run
 `meson test --no-rebuild --slice K/N`; a shard on the shipped tree never
 compiles (and would fail without the object payloads it is shipped without).
