@@ -1537,14 +1537,12 @@ count started at four, and the first sharded run (PR #2466) showed that
 was not enough -- the heaviest slice needed about 95 minutes of test step
 against the 80-minute step budget.  GCC now uses six positional slices of
 its default Meson list and Clang three, and the step and job budgets were
-then sized from the measured slices, not from the split:
+then sized from the measured slices, not from the split.
 
-GCC uses six positional slices of its default Meson list and up to four
-concurrent tests per slice. Clang uses three slices with the same four-process
-limit. Each compiler check verifies the workflow run, tested SHA, compiler
-and full catalog, including skips and expected failures.
-A rerun of a failed shard can use successful sibling results from the same
-workflow run and SHA.
+Each slice runs up to four concurrent tests. Each compiler check verifies
+the workflow run, tested SHA, compiler and full catalog, including skips and
+expected failures. A rerun of a failed shard can use successful sibling
+results from the same workflow run and SHA.
 
 In the first two-slice run, one GCC shard finished in 237.6 test minutes.
 The other reported twelve individual timeouts and reached the 300-minute
@@ -1568,15 +1566,16 @@ lane installs the pinned Meson 1.12.0 through
 also the fix for the 47515986036 skew, where `--slice` failed only on the
 shards that landed on a self-hosted runner whose Meson predates test
 slicing.  Every job in the lane requests the plain `ubuntu-26.04`
-label, which the scheduler serves from the hosted fleet whose runners
-share the `/home/runner/work/wirelog/wirelog` workspace path -- the
-precondition that lets a tree configured on one runner be driven from
-another, since Meson's bookkeeping records absolute paths.  (An earlier
-revision added a `"GitHub Actions"` label to force that fleet;
-GitHub-hosted runners carry no custom labels and no self-hosted runner
-registered here does either, so the combination matched no runner and
-the build jobs queued for over twelve hours before the lane was
-corrected.)
+label.  Meson's bookkeeping records absolute paths, so a tree configured on
+one runner can be driven from another only if both share one workspace
+path.  The hosted runners share `/home/runner/work/wirelog/wirelog`; the
+self-hosted runners the label also resolves to use other paths
+(`/actions-runner/_work/wirelog/wirelog` on i401-6, i401-6-2 and
+i406-d2).  (An earlier revision added a `"GitHub Actions"` label to force
+the hosted fleet; GitHub-hosted runners carry no custom labels and no
+self-hosted runner registered here does either, so the combination matched
+no runner and the build jobs queued for over twelve hours before the lane
+was corrected.)
 
 Hosted timings for the sharded TSan lane are to be recorded here, as in the
 "Hosted runs with the sharded lane" subsection above, after the first
