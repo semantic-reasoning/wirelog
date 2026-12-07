@@ -1153,7 +1153,8 @@ typedef enum {
     WL_COLUMNAR_SESSION_MAIN_CLOSE_VALIDATE_BEGIN,
     WL_COLUMNAR_SESSION_MAIN_CLOSE_VALIDATE_STEP,
     WL_COLUMNAR_SESSION_MAIN_CLOSE_LEASE_PUBLISH,
-    WL_COLUMNAR_SESSION_MAIN_BOOTSTRAP_RECEIPT
+    WL_COLUMNAR_SESSION_MAIN_BOOTSTRAP_RECEIPT,
+    WL_COLUMNAR_SESSION_MAIN_REDUCE_CONSTRUCTOR
 } wl_columnar_session_main_recipient_t;
 
 /* Work of the session's private MAIN actions. Each MAIN action runs under one
@@ -2291,11 +2292,21 @@ typedef enum {
     WL_COLUMNAR_RELATION_CACHE_CTOR_DONE
 } wl_columnar_relation_cache_constructor_cleanup_t;
 
-#define WL_COLUMNAR_RELATION_CACHE_CONSTRUCTOR_OWNER_FIELDS \
-        bool constructor_initialized; \
-        wl_columnar_relation_cache_constructor_cleanup_t constructor_cleanup; \
-        unsigned constructor_cleanup_index; \
-        wl_columnar_relation_constructor_attempt_t constructor
+typedef struct {
+    bool constructor_initialized;
+    wl_columnar_relation_cache_constructor_cleanup_t constructor_cleanup;
+    unsigned constructor_cleanup_index;
+    wl_columnar_relation_constructor_attempt_t constructor;
+} wl_columnar_relation_constructor_owner_t;
+
+int wl_columnar_relation_owned_scalar_new(
+    wl_columnar_relation_constructor_owner_t *, const char *, uint32_t,
+    const wirelog_column_type_t *, uint32_t,
+    wl_columnar_memory_governor_ref_t *,
+    col_rel_t **, wl_evaluation_control_t *, uint64_t);
+int wl_columnar_relation_owned_constructor_cleanup(
+    wl_columnar_relation_constructor_owner_t *, wl_evaluation_control_t *,
+    uint64_t);
 
 typedef enum {
     WL_COLUMNAR_RELATION_CACHE_COPY_INERT,
@@ -2352,7 +2363,7 @@ typedef struct wl_columnar_relation_cache_scalar_copy_attempt {
     /* Lazy initialization is separately funded; ACK leaves only inert historic
      * bytes here. No terminal retirement pointer is dereferenced on reuse. */
     wl_columnar_relation_scalar_retirement_t retirement;
-    WL_COLUMNAR_RELATION_CACHE_CONSTRUCTOR_OWNER_FIELDS;
+    wl_columnar_relation_constructor_owner_t builder;
 } wl_columnar_relation_cache_scalar_copy_attempt_t;
 
 typedef struct {
@@ -8970,6 +8981,10 @@ typedef struct wl_columnar_eval_private_bindings {
 
 } wl_columnar_eval_private_bindings_t;
 
+int wl_columnar_session_recursive_extrema_capture(
+    wl_col_session_t *, const wl_columnar_eval_private_bindings_t *,
+    const wl_plan_relation_t *, uint32_t, wl_columnar_memory_governor_ref_t *,
+    col_rel_t **, wl_evaluation_control_t *, uint64_t);
 const wirelog_column_type_t *wl_columnar_session_recursive_capture_union(
     wl_col_session_t *,
     const wl_columnar_eval_private_bindings_t *, const wl_plan_op_t *, uint32_t,

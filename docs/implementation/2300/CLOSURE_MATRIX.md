@@ -122,6 +122,7 @@ still require correct bounds and ownership; unrelated global redesign is not
 a prerequisite for this operator issue.
 
 ## Required domains
+Aggregate test selectors, literal oracles and terminal work bounds are recorded in the [recursive aggregate qualification](RECURSIVE_AGGREGATES.md).
 
 | Row | Accepted domain and actual destination | Existing evidence | Remaining closure evidence | State |
 |---|---|---|---|---|

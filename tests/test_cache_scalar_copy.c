@@ -388,10 +388,11 @@ test_failures(void)
         wl_columnar_relation_test_constructor_fail_allocation = 0;
         if (rc) {
             CHECK(rc == ENOMEM && !complete && !a.output
-                && a.constructor_initialized);
+                && a.builder.constructor_initialized);
             ++allocation_failures;
-            if (a.constructor.schema_initialized && a.constructor.relation
-                && a.constructor.relation->schema.n_children > 0)
+            if (a.builder.constructor.schema_initialized &&
+                a.builder.constructor.relation
+                && a.builder.constructor.relation->schema.n_children > 0)
                 saw_partial_schema = true;
         } else {
             CHECK(complete && a.output);
@@ -645,41 +646,45 @@ test_constructor_refund_boundaries(bool allocation_failure)
         CHECK(turn(&a, 4, 191, NULL, &done,
             &consumed) == WL_EVALUATION_CONTROL_WORK_LIMIT
             && !consumed && !done);
-        if (a.constructor_cleanup >= WL_COLUMNAR_RELATION_CACHE_CTOR_TOKEN0
-            && a.constructor_cleanup <= WL_COLUMNAR_RELATION_CACHE_CTOR_TOKEN2
-            && a.constructor.admitted[a.constructor_cleanup
+        if (a.builder.constructor_cleanup >=
+            WL_COLUMNAR_RELATION_CACHE_CTOR_TOKEN0
+            && a.builder.constructor_cleanup <=
+            WL_COLUMNAR_RELATION_CACHE_CTOR_TOKEN2
+            && a.builder.constructor.admitted[a.builder.constructor_cleanup
             - WL_COLUMNAR_RELATION_CACHE_CTOR_TOKEN0]) {
             /* Real allocator failure leaves RESERVED tokens; a late stop
              * leaves COMMITTED tokens. Both reach this stage only after
              * their actual physical storage has been retired. */
-            unsigned index = a.constructor_cleanup
+            unsigned index = a.builder.constructor_cleanup
                 - WL_COLUMNAR_RELATION_CACHE_CTOR_TOKEN0;
             wl_columnar_memory_reservation_t *token =
-                &a.constructor.tokens[index];
+                &a.builder.constructor.tokens[index];
             uint64_t state = atomic_load_explicit(&token->state,
                     memory_order_acquire);
             uint64_t owner_bits = atomic_load_explicit(&token->owner_bits,
                     memory_order_relaxed);
             uint64_t bytes = token->bytes;
             uint64_t reserved = wl_columnar_memory_reserved(governor);
-            bool committed = a.constructor.committed[index];
+            bool committed = a.builder.constructor.committed[index];
             wl_columnar_relation_cache_constructor_cleanup_t stage =
-                a.constructor_cleanup;
+                a.builder.constructor_cleanup;
             CHECK(state == (allocation_failure
                 ? WL_COLUMNAR_MEMORY_RESERVATION_RESERVED
                 : WL_COLUMNAR_MEMORY_RESERVATION_COMMITTED));
             CHECK(committed == !allocation_failure && bytes);
-            CHECK(!a.constructor.relation && !a.constructor.name
-                && !a.constructor.columns && !a.constructor.scratch
-                && !a.constructor.names && !a.constructor.types
-                && !a.constructor.timestamps && a.constructor.ref_held);
+            CHECK(!a.builder.constructor.relation && !a.builder.constructor.name
+                && !a.builder.constructor.columns &&
+                !a.builder.constructor.scratch
+                && !a.builder.constructor.names && !a.builder.constructor.types
+                && !a.builder.constructor.timestamps &&
+                a.builder.constructor.ref_held);
             CHECK(turn(&a, 4, 312, NULL, &done,
                 &consumed) == WL_EVALUATION_CONTROL_WORK_LIMIT
                 && consumed == 192 && !done);
-            CHECK(a.constructor_cleanup == stage
-                && a.constructor.admitted[index]
-                && a.constructor.committed[index] == committed
-                && a.constructor.ref_held
+            CHECK(a.builder.constructor_cleanup == stage
+                && a.builder.constructor.admitted[index]
+                && a.builder.constructor.committed[index] == committed
+                && a.builder.constructor.ref_held
                 && token->identity == token && token->bytes == bytes
                 && atomic_load_explicit(&token->state,
                 memory_order_acquire) == state
@@ -688,9 +693,9 @@ test_constructor_refund_boundaries(bool allocation_failure)
                 && wl_columnar_memory_reserved(governor) == reserved);
             CHECK(!turn(&a, 4, 313, NULL, &done, &consumed)
                 && consumed == 313 && !done);
-            CHECK(!a.constructor.admitted[index]
-                && !a.constructor.committed[index]
-                && a.constructor.ref_held
+            CHECK(!a.builder.constructor.admitted[index]
+                && !a.builder.constructor.committed[index]
+                && a.builder.constructor.ref_held
                 && atomic_load_explicit(&token->state,
                 memory_order_acquire)
                 == WL_COLUMNAR_MEMORY_RESERVATION_RELEASED
@@ -708,7 +713,7 @@ test_constructor_refund_boundaries(bool allocation_failure)
      * cancellation after the last commit owns all three real reservations. */
     CHECK(retired_turns > 1
         && refunded_tokens == (allocation_failure ? 1u : 3u)
-        && !a.constructor.ref_held
+        && !a.builder.constructor.ref_held
         && wl_columnar_memory_reserved(governor) == 17);
     drain(&a, true);
     wl_columnar_relation_cache_scalar_copy_result_t result;

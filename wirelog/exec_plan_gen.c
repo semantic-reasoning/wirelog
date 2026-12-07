@@ -4372,7 +4372,8 @@ plan_bodies_free(wl_plan_body_t *bodies, uint32_t count)
  * Returns 0 on success, -1 on allocation failure with @st->bodies left NULL.
  */
 static int
-plan_stratum_record_bodies(wl_plan_stratum_t *st, const wirelog_program_t *prog)
+plan_stratum_record_bodies(wl_plan_stratum_t *st, const wirelog_program_t *prog,
+    const wl_plan_t *plan)
 {
     if (st->relation_count == 0 || !st->relations)
         return 0;
@@ -4414,7 +4415,32 @@ plan_stratum_record_bodies(wl_plan_stratum_t *st, const wirelog_program_t *prog)
                     && info->columns[c].compound_kind ==
                     WIRELOG_COMPOUND_KIND_NONE;
             bodies[r].declared_int64 = scalar;
+            if (!info->has_decl && !info->has_graph_column &&
+                st->is_recursive && st->has_aggregate &&
+                st->relation_count == 1) {
+                for (uint32_t j = 0; j < rel->op_count; ++j) {
+                    const wl_plan_op_t *op = &rel->ops[j];
+                    if (op->op == WL_PLAN_OP_REDUCE &&
+                        op->group_by_count < UINT32_MAX) {
+                        bodies[r].recursive_reduce_width = op->group_by_count +
+                            1;
+                        break;
+                    }
+                }
+            }
             break;
+        }
+        if (st->is_recursive && st->has_aggregate && st->relation_count == 1) {
+            for (uint32_t i = 0; i < plan->idb_schema_count; ++i) {
+                const wl_plan_idb_schema_t *schema = &plan->idb_schemas[i];
+                if (schema->declared && schema->width &&
+                    schema->width == bodies[r].declared_width &&
+                    !strcmp(schema->name, rel->name)) {
+                    bodies[r].recursive_reduce_width = schema->width;
+                    bodies[r].extrema_column_types = schema->column_types;
+                    break;
+                }
+            }
         }
         bodies[r].lineage = WL_PLAN_BODY_LINEAGE_LOWERED;
     }
@@ -5398,7 +5424,7 @@ wl_plan_from_program_with_snapshot(struct wirelog_program *prog,
          * path does not have to unwind rels[] by hand.  Still ahead of all four
          * rewrites below, which is what the record is for. */
         if (plan_stratum_record_refs(dst) != 0
-            || plan_stratum_record_bodies(dst, prog) != 0) {
+            || plan_stratum_record_bodies(dst, prog, plan) != 0) {
             wl_plan_free(plan);
             return -1;
         }

@@ -89,7 +89,7 @@ wl_columnar_radix_admission_test_hook_t
 #define WL_RELATION_TIMESTAMP_TEST_THREAD_LOCAL _Thread_local
 #endif
 static WL_RELATION_TIMESTAMP_TEST_THREAD_LOCAL bool
-    wl_columnar_relation_fail_next_governed_timestamp_alloc;
+wl_columnar_relation_fail_next_governed_timestamp_alloc;
 #undef WL_RELATION_TIMESTAMP_TEST_THREAD_LOCAL
 
 void
@@ -179,7 +179,7 @@ wl_columnar_relation_test_rollback_cleanup_was_ordered(void)
 #define WL_RELATION_TEST_THREAD_LOCAL _Thread_local
 #endif
 static WL_RELATION_TEST_THREAD_LOCAL bool
-    wl_columnar_relation_fail_governed_copy_payload_alloc;
+wl_columnar_relation_fail_governed_copy_payload_alloc;
 #undef WL_RELATION_TEST_THREAD_LOCAL
 static bool wl_columnar_relation_fail_mutable_image_overflow;
 void (*wl_columnar_relation_test_after_governed_copy_admission)(
@@ -17790,7 +17790,7 @@ wl_columnar_relation_cache_constructor_reserve_source(
 
 static int
 wl_columnar_relation_cache_constructor_build(
-    wl_columnar_relation_cache_scalar_copy_attempt_t *a, const char *name,
+    wl_columnar_relation_constructor_owner_t *a, const char *name,
     uint32_t ncols, uint32_t initial_capacity, bool timestamps,
     wl_columnar_memory_governor_ref_t *governor,
     const wl_columnar_relation_constructor_recipe_t *recipe,
@@ -18375,13 +18375,234 @@ wl_columnar_relation_cache_constructor_build(
     }
     ctx->ref_held = false;
     *local_out = r;
-    a->phase = WL_COLUMNAR_RELATION_CACHE_COPY_CELL;
+    a->constructor_initialized = false;
 #undef WL_COLUMNAR_RELATION_CONSTRUCTOR_ALLOC
 #undef WL_COLUMNAR_RELATION_CONSTRUCTOR_ATTEMPT_ADD
 #undef WL_COLUMNAR_RELATION_CONSTRUCTOR_ATTEMPT_MUL
     return 0;
 done:
     return rc;
+}
+
+#ifdef WL_SESSION_TEST_HOOKS
+void (*wl_columnar_relation_test_owned_constructor)(
+    wl_columnar_relation_constructor_owner_t *, wl_evaluation_control_t *,
+    const char *, bool, col_rel_t *);
+#endif
+/* The caller retains the partial builder on any failed allocation or stop.
+* A complete descriptor is transferred immediately to its private owner. */
+int
+wl_columnar_relation_owned_scalar_new(
+    wl_columnar_relation_constructor_owner_t *owner,
+    const char *name, uint32_t width, const wirelog_column_type_t *types,
+    uint32_t capacity, wl_columnar_memory_governor_ref_t *governor,
+    col_rel_t **out, wl_evaluation_control_t *control, uint64_t id)
+{
+    if (!owner || owner->constructor_initialized || !name || !out || *out ||
+        !control || !id || !capacity) return EINVAL;
+    wl_columnar_relation_constructor_recipe_t recipe = {
+        .types = types, .view_generation = 2u + (types != NULL),
+        .storage_generation = 1
+    };
+#ifdef WL_SESSION_TEST_HOOKS
+    if (wl_columnar_relation_test_owned_constructor)
+        wl_columnar_relation_test_owned_constructor(owner, control, name, true,
+            NULL);
+#endif
+    int rc = wl_columnar_relation_cache_constructor_build(owner, name, width,
+            capacity, false, governor, &recipe, out, control, id);
+#ifdef WL_SESSION_TEST_HOOKS
+    if (wl_columnar_relation_test_owned_constructor)
+        wl_columnar_relation_test_owned_constructor(owner, control, name, false,
+            *out);
+#endif
+    return rc;
+}
+
+enum { WL_COLUMNAR_RELATION_CACHE_COPY_CONSTRUCTOR_CREDIT_WORK = 121 };
+
+int
+wl_columnar_relation_owned_constructor_cleanup(
+    wl_columnar_relation_constructor_owner_t *a,
+    wl_evaluation_control_t *funding, uint64_t id)
+{
+    int rc;
+    switch (a->constructor_cleanup) {
+    case WL_COLUMNAR_RELATION_CACHE_CTOR_SCHEMA_FORMAT:
+        if (a->constructor.schema_initialized &&
+            a->constructor.relation->schema.format){
+            ArrowFree((void *)a->constructor.relation->schema.format);
+            a->constructor.relation->schema.format = NULL;
+        }
+        a->constructor_cleanup_index = 0;
+        a->constructor_cleanup =
+            WL_COLUMNAR_RELATION_CACHE_CTOR_SCHEMA_CHILD;
+        return 0;
+    case WL_COLUMNAR_RELATION_CACHE_CTOR_SCHEMA_CHILD:
+        if (!a->constructor.schema_initialized ||
+            a->constructor_cleanup_index ==
+            (uint64_t)a->constructor.relation->schema.n_children) {
+            if (a->constructor.schema_initialized) a->constructor.
+                relation->schema.
+                n_children = 0;
+            a->constructor_cleanup_index = 0;
+            a->constructor_cleanup =
+                WL_COLUMNAR_RELATION_CACHE_CTOR_SCHEMA_ROOT;
+            return 0;
+        } else {
+            struct ArrowSchema *schema =
+                &a->constructor.relation->schema;
+            uint32_t index = a->constructor_cleanup_index;
+            struct ArrowSchema *child = schema->children[index];
+            /* Exact constructor-created scalar child: no children/dictionary/
+             * metadata/private_data ever installed, no published mutable output.
+             * Full pinned release body is counted, not a variable-loop waiver. */
+            if (child) {
+                ArrowSchemaRelease(child);
+                ArrowFree(child);
+                schema->children[index] = NULL;
+            }
+            ++a->constructor_cleanup_index;
+            return 0;
+        }
+    case WL_COLUMNAR_RELATION_CACHE_CTOR_SCHEMA_ROOT:
+        if (a->constructor.schema_initialized) {
+            /* All actual children already physically retired. The standard
+             * release sees n_children0, frees the real pointer table/format. */
+            ArrowSchemaRelease(&a->constructor.relation->schema);
+            a->constructor.schema_initialized = false;
+        }
+        a->constructor_cleanup = WL_COLUMNAR_RELATION_CACHE_CTOR_NAME;
+        return 0;
+    case WL_COLUMNAR_RELATION_CACHE_CTOR_NAME:
+        if (a->constructor.names_owned) {
+            uint32_t index = a->constructor_cleanup_index;
+            free(a->constructor.names[index]);
+            a->constructor.names[index] = NULL;
+            --a->constructor.names_owned;
+            ++a->constructor_cleanup_index;
+        } else {
+            a->constructor_cleanup_index = 0;
+            a->constructor_cleanup =
+                WL_COLUMNAR_RELATION_CACHE_CTOR_NAMES_TABLE;
+        }
+        return 0;
+    case WL_COLUMNAR_RELATION_CACHE_CTOR_NAMES_TABLE:
+        free((void *)a->constructor.names); a->constructor.names = NULL;
+        a->constructor_cleanup = WL_COLUMNAR_RELATION_CACHE_CTOR_TYPES;
+        return 0;
+    case WL_COLUMNAR_RELATION_CACHE_CTOR_TYPES:
+        free(a->constructor.types); a->constructor.types = NULL;
+        a->constructor_cleanup =
+            WL_COLUMNAR_RELATION_CACHE_CTOR_TIMESTAMPS;
+        return 0;
+    case WL_COLUMNAR_RELATION_CACHE_CTOR_TIMESTAMPS:
+        free(a->constructor.timestamps);
+        a->constructor.timestamps = NULL;
+        a->constructor_cleanup =
+            WL_COLUMNAR_RELATION_CACHE_CTOR_SCRATCH;
+        return 0;
+    case WL_COLUMNAR_RELATION_CACHE_CTOR_SCRATCH:
+        free(a->constructor.scratch); a->constructor.scratch = NULL;
+        a->constructor_cleanup = WL_COLUMNAR_RELATION_CACHE_CTOR_COLUMN;
+        return 0;
+    case WL_COLUMNAR_RELATION_CACHE_CTOR_COLUMN:
+        if (a->constructor.columns_owned) {
+            uint32_t index = a->constructor_cleanup_index;
+            free(a->constructor.columns[index]);
+            a->constructor.columns[index] = NULL;
+            --a->constructor.columns_owned;
+            ++a->constructor_cleanup_index;
+        } else {
+            a->constructor_cleanup_index = 0;
+            a->constructor_cleanup =
+                WL_COLUMNAR_RELATION_CACHE_CTOR_COLUMNS_TABLE;
+        }
+        return 0;
+    case WL_COLUMNAR_RELATION_CACHE_CTOR_COLUMNS_TABLE:
+        free((void *)a->constructor.columns);
+        a->constructor.columns = NULL;
+        a->constructor_cleanup =
+            WL_COLUMNAR_RELATION_CACHE_CTOR_NAME_STRING;
+        return 0;
+    case WL_COLUMNAR_RELATION_CACHE_CTOR_NAME_STRING:
+        free(a->constructor.name); a->constructor.name = NULL;
+        a->constructor_cleanup =
+            WL_COLUMNAR_RELATION_CACHE_CTOR_DESCRIPTOR;
+        return 0;
+    case WL_COLUMNAR_RELATION_CACHE_CTOR_DESCRIPTOR:
+        free(a->constructor.relation); a->constructor.relation = NULL;
+        a->constructor_cleanup =
+            WL_COLUMNAR_RELATION_CACHE_CTOR_RETIRED_HOOK;
+        return 0;
+    case WL_COLUMNAR_RELATION_CACHE_CTOR_RETIRED_HOOK:
+        #ifdef WL_SESSION_TEST_HOOKS
+        if (wl_columnar_relation_test_constructor_retired)
+            wl_columnar_relation_test_constructor_retired();
+        #endif
+        a->constructor_cleanup = WL_COLUMNAR_RELATION_CACHE_CTOR_TOKEN0;
+        return 0;
+    case WL_COLUMNAR_RELATION_CACHE_CTOR_TOKEN0:
+        if (a->constructor.admitted[0]) {
+            rc = wl_evaluation_control_charge_attempt(funding, id,
+                    WL_COLUMNAR_RELATION_CACHE_COPY_CONSTRUCTOR_CREDIT_WORK);
+            if (rc) return rc;
+            if (a->constructor.committed[0])
+                col_rel_release_reservation_or_abort(
+                    &a->constructor.tokens[0]);
+            else col_rel_reservation_rollback(
+                    &a->constructor.tokens[0]);
+            a->constructor.admitted[0] = false;
+            a->constructor.committed[0] = false;
+        }
+        a->constructor_cleanup = WL_COLUMNAR_RELATION_CACHE_CTOR_TOKEN1;
+        return 0;
+    case WL_COLUMNAR_RELATION_CACHE_CTOR_TOKEN1:
+        if (a->constructor.admitted[1]) {
+            rc = wl_evaluation_control_charge_attempt(funding, id,
+                    WL_COLUMNAR_RELATION_CACHE_COPY_CONSTRUCTOR_CREDIT_WORK);
+            if (rc) return rc;
+            if (a->constructor.committed[1])
+                col_rel_release_reservation_or_abort(
+                    &a->constructor.tokens[1]);
+            else col_rel_reservation_rollback(
+                    &a->constructor.tokens[1]);
+            a->constructor.admitted[1] = false;
+            a->constructor.committed[1] = false;
+        }
+        a->constructor_cleanup = WL_COLUMNAR_RELATION_CACHE_CTOR_TOKEN2;
+        return 0;
+    case WL_COLUMNAR_RELATION_CACHE_CTOR_TOKEN2:
+        if (a->constructor.admitted[2]) {
+            rc = wl_evaluation_control_charge_attempt(funding, id,
+                    WL_COLUMNAR_RELATION_CACHE_COPY_CONSTRUCTOR_CREDIT_WORK);
+            if (rc) return rc;
+            if (a->constructor.committed[2])
+                col_rel_release_reservation_or_abort(
+                    &a->constructor.tokens[2]);
+            else col_rel_reservation_rollback(
+                    &a->constructor.tokens[2]);
+            a->constructor.admitted[2] = false;
+            a->constructor.committed[2] = false;
+        }
+        a->constructor_cleanup = WL_COLUMNAR_RELATION_CACHE_CTOR_REF;
+        return 0;
+    case WL_COLUMNAR_RELATION_CACHE_CTOR_REF:
+        if (a->constructor.ref_held) {
+            wl_columnar_memory_governor_ref_release(
+                a->constructor.saved_ref);
+            a->constructor.ref_held = false;
+        }
+        a->constructor.saved_ref = NULL;
+        a->constructor_cleanup = WL_COLUMNAR_RELATION_CACHE_CTOR_DONE;
+        a->constructor_initialized = false;
+
+        return 0;
+    case WL_COLUMNAR_RELATION_CACHE_CTOR_DONE:
+
+        return 0;
+    default: return EINVAL;
+    }
 }
 
 /* Attempt ID is caller supplied and remains immutable across nested readers,
@@ -20352,7 +20573,6 @@ enum {
     WL_COLUMNAR_RELATION_CACHE_COPY_INIT_WORK = 256,
     WL_COLUMNAR_RELATION_CACHE_COPY_ACTION_WORK = 128,
     WL_COLUMNAR_RELATION_CACHE_COPY_VALIDATE_WORK = 192,
-    WL_COLUMNAR_RELATION_CACHE_COPY_CONSTRUCTOR_CREDIT_WORK = 121,
     WL_COLUMNAR_RELATION_CACHE_COPY_RETIRE_ZERO_WORK = 256,
     WL_COLUMNAR_RELATION_CACHE_COPY_RETIRE_BEGIN_WORK = 256
 };
@@ -20446,7 +20666,7 @@ wl_columnar_relation_cache_scalar_copy_begin(
     if (a->identity || a->phase != WL_COLUMNAR_RELATION_CACHE_COPY_INERT
         || a->control_ref || a->control || a->thread_valid || a->source
         || a->output || a->held || a->retirement_started
-        || a->constructor_initialized
+        || a->builder.constructor_initialized
         || !wl_columnar_relation_cache_copy_reader_inert(
             &a->reader)) return EBUSY;
     if (!source || !control || !id) return EINVAL;
@@ -20480,7 +20700,7 @@ wl_columnar_relation_cache_scalar_copy_begin(
     a->retirement_offset = 0; a->retirement_token_index = 0;
     a->output = NULL; a->width = a->rows = a->capacity = 0;
     a->column = a->row = a->run = a->previous_end = 0;
-    a->constructor_initialized = false;
+    a->builder.constructor_initialized = false;
     a->semantic_result = 0; a->phase = WL_COLUMNAR_RELATION_CACHE_COPY_ACQUIRE;
     return wl_columnar_relation_cache_copy_leave(a, 0);
 }
@@ -20587,9 +20807,11 @@ wl_columnar_relation_cache_copy_action(
             .view_generation = 2u + (s->column_types != NULL),
             .storage_generation = 1
         };
-        return wl_columnar_relation_cache_constructor_build(a,
-                   s->name, a->width, a->capacity, false, a->governor, &recipe,
-                   &a->output, a->control, a->attempt_id);
+        int rc = wl_columnar_relation_cache_constructor_build(&a->builder,
+                s->name, a->width, a->capacity, false, a->governor, &recipe,
+                &a->output, a->control, a->attempt_id);
+        if (!rc) a->phase = WL_COLUMNAR_RELATION_CACHE_COPY_CELL;
+        return rc;
     }
     case WL_COLUMNAR_RELATION_CACHE_COPY_CELL:
         if (a->column == a->width || !a->rows) {
@@ -20917,183 +21139,12 @@ wl_columnar_relation_cache_copy_end(
     }
     switch (a->phase) {
     case WL_COLUMNAR_RELATION_CACHE_COPY_CONSTRUCTOR_END: {
-        if (!a->output && a->constructor_initialized) {
-            switch (a->constructor_cleanup) {
-            case WL_COLUMNAR_RELATION_CACHE_CTOR_SCHEMA_FORMAT:
-                if (a->constructor.schema_initialized &&
-                    a->constructor.relation->schema.format){
-                    ArrowFree((void *)a->constructor.relation->schema.format);
-                    a->constructor.relation->schema.format = NULL;
-                }
-                a->constructor_cleanup_index = 0;
-                a->constructor_cleanup =
-                    WL_COLUMNAR_RELATION_CACHE_CTOR_SCHEMA_CHILD;
-                return 0;
-            case WL_COLUMNAR_RELATION_CACHE_CTOR_SCHEMA_CHILD:
-                if (!a->constructor.schema_initialized ||
-                    a->constructor_cleanup_index ==
-                    (uint64_t)a->constructor.relation->schema.n_children) {
-                    if (a->constructor.schema_initialized) a->constructor.
-                        relation->schema.
-                        n_children = 0;
-                    a->constructor_cleanup_index = 0;
-                    a->constructor_cleanup =
-                        WL_COLUMNAR_RELATION_CACHE_CTOR_SCHEMA_ROOT;
-                    return 0;
-                } else {
-                    struct ArrowSchema *schema =
-                        &a->constructor.relation->schema;
-                    uint32_t index = a->constructor_cleanup_index;
-                    struct ArrowSchema *child = schema->children[index];
-                    /* Exact constructor-created scalar child: no children/dictionary/
-                     * metadata/private_data ever installed, no published mutable output.
-                     * Full pinned release body is counted, not a variable-loop waiver. */
-                    if (child) {
-                        ArrowSchemaRelease(child);
-                        ArrowFree(child);
-                        schema->children[index] = NULL;
-                    }
-                    ++a->constructor_cleanup_index;
-                    return 0;
-                }
-            case WL_COLUMNAR_RELATION_CACHE_CTOR_SCHEMA_ROOT:
-                if (a->constructor.schema_initialized) {
-                    /* All actual children already physically retired. The standard
-                     * release sees n_children0, frees the real pointer table/format. */
-                    ArrowSchemaRelease(&a->constructor.relation->schema);
-                    a->constructor.schema_initialized = false;
-                }
-                a->constructor_cleanup = WL_COLUMNAR_RELATION_CACHE_CTOR_NAME;
-                return 0;
-            case WL_COLUMNAR_RELATION_CACHE_CTOR_NAME:
-                if (a->constructor.names_owned) {
-                    uint32_t index = a->constructor_cleanup_index;
-                    free(a->constructor.names[index]);
-                    a->constructor.names[index] = NULL;
-                    --a->constructor.names_owned;
-                    ++a->constructor_cleanup_index;
-                } else {
-                    a->constructor_cleanup_index = 0;
-                    a->constructor_cleanup =
-                        WL_COLUMNAR_RELATION_CACHE_CTOR_NAMES_TABLE;
-                }
-                return 0;
-            case WL_COLUMNAR_RELATION_CACHE_CTOR_NAMES_TABLE:
-                free((void *)a->constructor.names); a->constructor.names = NULL;
-                a->constructor_cleanup = WL_COLUMNAR_RELATION_CACHE_CTOR_TYPES;
-                return 0;
-            case WL_COLUMNAR_RELATION_CACHE_CTOR_TYPES:
-                free(a->constructor.types); a->constructor.types = NULL;
-                a->constructor_cleanup =
-                    WL_COLUMNAR_RELATION_CACHE_CTOR_TIMESTAMPS;
-                return 0;
-            case WL_COLUMNAR_RELATION_CACHE_CTOR_TIMESTAMPS:
-                free(a->constructor.timestamps);
-                a->constructor.timestamps = NULL;
-                a->constructor_cleanup =
-                    WL_COLUMNAR_RELATION_CACHE_CTOR_SCRATCH;
-                return 0;
-            case WL_COLUMNAR_RELATION_CACHE_CTOR_SCRATCH:
-                free(a->constructor.scratch); a->constructor.scratch = NULL;
-                a->constructor_cleanup = WL_COLUMNAR_RELATION_CACHE_CTOR_COLUMN;
-                return 0;
-            case WL_COLUMNAR_RELATION_CACHE_CTOR_COLUMN:
-                if (a->constructor.columns_owned) {
-                    uint32_t index = a->constructor_cleanup_index;
-                    free(a->constructor.columns[index]);
-                    a->constructor.columns[index] = NULL;
-                    --a->constructor.columns_owned;
-                    ++a->constructor_cleanup_index;
-                } else {
-                    a->constructor_cleanup_index = 0;
-                    a->constructor_cleanup =
-                        WL_COLUMNAR_RELATION_CACHE_CTOR_COLUMNS_TABLE;
-                }
-                return 0;
-            case WL_COLUMNAR_RELATION_CACHE_CTOR_COLUMNS_TABLE:
-                free((void *)a->constructor.columns);
-                a->constructor.columns = NULL;
-                a->constructor_cleanup =
-                    WL_COLUMNAR_RELATION_CACHE_CTOR_NAME_STRING;
-                return 0;
-            case WL_COLUMNAR_RELATION_CACHE_CTOR_NAME_STRING:
-                free(a->constructor.name); a->constructor.name = NULL;
-                a->constructor_cleanup =
-                    WL_COLUMNAR_RELATION_CACHE_CTOR_DESCRIPTOR;
-                return 0;
-            case WL_COLUMNAR_RELATION_CACHE_CTOR_DESCRIPTOR:
-                free(a->constructor.relation); a->constructor.relation = NULL;
-                a->constructor_cleanup =
-                    WL_COLUMNAR_RELATION_CACHE_CTOR_RETIRED_HOOK;
-                return 0;
-            case WL_COLUMNAR_RELATION_CACHE_CTOR_RETIRED_HOOK:
-        #ifdef WL_SESSION_TEST_HOOKS
-                if (wl_columnar_relation_test_constructor_retired)
-                    wl_columnar_relation_test_constructor_retired();
-        #endif
-                a->constructor_cleanup = WL_COLUMNAR_RELATION_CACHE_CTOR_TOKEN0;
-                return 0;
-            case WL_COLUMNAR_RELATION_CACHE_CTOR_TOKEN0:
-                if (a->constructor.admitted[0]) {
-                    rc = wl_evaluation_control_charge_attempt(funding, id,
-                            WL_COLUMNAR_RELATION_CACHE_COPY_CONSTRUCTOR_CREDIT_WORK);
-                    if (rc) return rc;
-                    if (a->constructor.committed[0])
-                        col_rel_release_reservation_or_abort(
-                            &a->constructor.tokens[0]);
-                    else col_rel_reservation_rollback(
-                            &a->constructor.tokens[0]);
-                    a->constructor.admitted[0] = false;
-                    a->constructor.committed[0] = false;
-                }
-                a->constructor_cleanup = WL_COLUMNAR_RELATION_CACHE_CTOR_TOKEN1;
-                return 0;
-            case WL_COLUMNAR_RELATION_CACHE_CTOR_TOKEN1:
-                if (a->constructor.admitted[1]) {
-                    rc = wl_evaluation_control_charge_attempt(funding, id,
-                            WL_COLUMNAR_RELATION_CACHE_COPY_CONSTRUCTOR_CREDIT_WORK);
-                    if (rc) return rc;
-                    if (a->constructor.committed[1])
-                        col_rel_release_reservation_or_abort(
-                            &a->constructor.tokens[1]);
-                    else col_rel_reservation_rollback(
-                            &a->constructor.tokens[1]);
-                    a->constructor.admitted[1] = false;
-                    a->constructor.committed[1] = false;
-                }
-                a->constructor_cleanup = WL_COLUMNAR_RELATION_CACHE_CTOR_TOKEN2;
-                return 0;
-            case WL_COLUMNAR_RELATION_CACHE_CTOR_TOKEN2:
-                if (a->constructor.admitted[2]) {
-                    rc = wl_evaluation_control_charge_attempt(funding, id,
-                            WL_COLUMNAR_RELATION_CACHE_COPY_CONSTRUCTOR_CREDIT_WORK);
-                    if (rc) return rc;
-                    if (a->constructor.committed[2])
-                        col_rel_release_reservation_or_abort(
-                            &a->constructor.tokens[2]);
-                    else col_rel_reservation_rollback(
-                            &a->constructor.tokens[2]);
-                    a->constructor.admitted[2] = false;
-                    a->constructor.committed[2] = false;
-                }
-                a->constructor_cleanup = WL_COLUMNAR_RELATION_CACHE_CTOR_REF;
-                return 0;
-            case WL_COLUMNAR_RELATION_CACHE_CTOR_REF:
-                if (a->constructor.ref_held) {
-                    wl_columnar_memory_governor_ref_release(
-                        a->constructor.saved_ref);
-                    a->constructor.ref_held = false;
-                }
-                a->constructor.saved_ref = NULL;
-                a->constructor_cleanup = WL_COLUMNAR_RELATION_CACHE_CTOR_DONE;
-                a->constructor_initialized = false;
+        if (!a->output && a->builder.constructor_initialized) {
+            rc = wl_columnar_relation_owned_constructor_cleanup(&a->builder,
+                    funding, id);
+            if (!rc && !a->builder.constructor_initialized)
                 a->phase = WL_COLUMNAR_RELATION_CACHE_COPY_END;
-                return 0;
-            case WL_COLUMNAR_RELATION_CACHE_CTOR_DONE:
-                a->phase = WL_COLUMNAR_RELATION_CACHE_COPY_END;
-                return 0;
-            default: return EINVAL;
-            }
+            return rc;
         }
         a->phase = WL_COLUMNAR_RELATION_CACHE_COPY_END;
         return 0;
@@ -21345,7 +21396,7 @@ wl_columnar_relation_cache_scalar_copy_ack(
     a->width = a->rows = a->capacity = 0;
     a->column = a->row = a->run = a->previous_end = 0;
     a->snapshot = (col_relation_snapshot_t){0};
-    a->constructor_initialized = false;
+    a->builder.constructor_initialized = false;
     a->retirement_offset = 0; a->retirement_token_index = 0;
     a->phase = WL_COLUMNAR_RELATION_CACHE_COPY_INERT;
     wl_evaluation_control_release(owned);

@@ -566,6 +566,14 @@ wl_columnar_eval_serial_framed_attempt_step(
         ctx->candidate_owned = true;
         wl_columnar_eval_serial_framed_pending(ctx, ctx->phase, funding,
             funding_id);
+        if (ctx->capture_only && ctx->plan->capture_declared_reduce_types)
+            return wl_columnar_session_recursive_extrema_capture(ctx->session,
+                       ctx->private_bindings, ctx->plan, ctx->source.width,
+                       ctx->session->memory_governor ?
+                       ctx->session->memory_governor :
+                       ctx->input.rel->memory_governor, &ctx->candidate,
+                       ctx->control,
+                       ctx->attempt_id);
         return
             wl_columnar_relation_scalar_source_new_like_operator_attempt_controlled
                 (&ctx->source, ctx->plan->name, ctx->session->memory_governor
@@ -681,6 +689,14 @@ wl_columnar_eval_serial_framed_attempt_step(
     case WL_COLUMNAR_EVAL_SERIAL_FRAMED_IMAGE:
         return wl_columnar_session_hash_registry_attempt_step(ctx);
     case WL_COLUMNAR_EVAL_SERIAL_FRAMED_CANDIDATE_ABORT:
+        if (ctx->candidate && ctx->capture_only &&
+            ctx->plan->capture_declared_reduce_types) {
+            /* Keep the unpublished descriptor with the transaction for its
+             * normal, independently funded scalar retirement. */
+            if (!ctx->capture_out || *ctx->capture_out) return EBUSY;
+            *ctx->capture_out = ctx->candidate;
+            ctx->candidate = NULL;
+        }
         if (ctx->candidate) {
             rc = col_rel_destroy_checked(ctx->candidate);
             if (rc) {
