@@ -8,24 +8,37 @@ from the plain build, which still runs every exempt test:
 
   wrap    a ``meson test --wrapper``: run the test under
           ``strace -f -e trace=clone,clone3,fork,vfork`` and record its
-          argv, exit status and trace in $WL_TSAN_EXEMPT_PROBE_DIR.
+          argv, exit status, trace, and SHA-256 hashes of process environment
+          values (``env_sha256``) in local $WL_TSAN_EXEMPT_PROBE_DIR
+          ($RUNNER_TEMP, never uploaded as a workflow artifact).
   prove   fail unless
-          - the suite is non-empty and no two of its tests share a command
-            line (a probe record must name exactly one registration);
-          - every test in the suite was probed, exited 0, has a trace that
-            records its own exit, and no traced process in it, the test or
-            any child, called clone or clone3 with CLONE_THREAD;
+          - the suite is non-empty, canonical test names are unique, and no
+            two probed registrations share the same ``(cmd, env)`` signature
+            (shared-``cmd`` variants are matched by distinguishing
+            non-``LD_LIBRARY_PATH`` ``env_sha256`` hashes, keeping unset
+            distinct from ``""`` and failing closed on ambient leakage);
+          - ``--allow-missing-suite`` does not overlap the exempt suite, any
+            exempt test, or the control registration;
+          - every test in the suite was probed once with matching declared
+            environment, exited 0, has a trace that records its own exit, and
+            no traced process in it (the test or any child) called ``clone``
+            or ``clone3`` with ``CLONE_THREAD``;
           - the threaded control registration, which is outside the suite,
-            was probed through the same wrapper and did create a thread (a
-            probe that cannot see threads proves nothing);
-          then write a proof file: the suite, the commit, the workflow run
-          and the normalised registrations (executable name, arguments,
-          environment, working directory) of its tests.  A failed prove
-          leaves no proof file.
-  match   fail unless the proof belongs to this commit and workflow run, and
-          each TSan lane's shard evidence, from the same commit and run,
-          excluded the proof's suite and recorded exactly its registrations,
-          so the tests the lane skipped are the tests that were probed.
+            was probed once through the same wrapper with matching declared
+            environment, exited 0, and did create a thread (a probe that
+            cannot see threads proves nothing);
+          then write a ``wirelog-tsan-exemption-proof/2`` proof file carrying
+          the suite, commit, workflow run, ``allow_missing_suites``, the
+          plain-build canonical ``catalog`` (minus allowed missing suites),
+          and the normalised registrations of the exempt tests.  A failed
+          prove leaves no proof file.
+  match   fail unless the proof uses ``wirelog-tsan-exemption-proof/2`` and
+          belongs to this commit and workflow run, and each TSan lane's shard
+          evidence, from the same commit and run, excluded the proof's suite,
+          recorded exactly its registrations, and recorded a valid duplicate-
+          free ``registered.txt`` whose canonical test names are a superset
+          of the proof's plain-build ``catalog`` (preventing silent TSan-only
+          test omissions).
 
 What this proves is bounded: the exempt tests created no thread in the plain
 build's configuration and environment.  Exit status is 0 (proven), 1 (not
@@ -56,7 +69,7 @@ def sha256_str(value: str) -> str:
 
 
 def entry_suites(entry: dict) -> set[str]:
-    return {s.split(":", 1)[-1] for s in entry.get("suite") or []}
+    return {s.split(":", 1)[1] for s in entry.get("suite") or [] if ":" in s}
 
 
 def valid_env_sha256(record: dict) -> dict[str, str] | None:
@@ -224,6 +237,7 @@ def cmd_prove(args: argparse.Namespace) -> None:
     catalog = sorted(
         normalise(e, builddir)["name"] for e in entries
         if not (entry_suites(e) & allow_missing_suites))
+    # Defensive invariant guard: non-empty exempt tests cannot overlap allow_missing_suites.
     if not catalog:
         raise NotProven("plain build catalog is empty after --allow-missing-suite")
 
@@ -257,10 +271,17 @@ def cmd_prove(args: argparse.Namespace) -> None:
         sigs_seen: set[tuple] = set()
         for entry in group:
             e_env = entry.get("env") or {}
-            entry_sig = tuple(
-                (k, sha256_str(e_env[k]) if k in e_env else None)
-                for k in distinguishing_keys
-            )
+            sig_parts = []
+            for k in distinguishing_keys:
+                if k in e_env:
+                    if not isinstance(e_env[k], str):
+                        name = normalise(entry, builddir)["name"]
+                        raise NotProven(
+                            f"registration {name} has non-string env value for {k}")
+                    sig_parts.append((k, sha256_str(e_env[k])))
+                else:
+                    sig_parts.append((k, None))
+            entry_sig = tuple(sig_parts)
             if entry_sig in sigs_seen:
                 raise NotProven(
                     "two probed registrations share a command line and environment")
@@ -383,7 +404,7 @@ def cmd_match(args: argparse.Namespace) -> None:
             continue
         rows = load_json(directory / "excluded-registrations.json",
                          "TSan excluded registrations")
-        if not isinstance(rows, list) or \
+        if not isinstance(rows, list) or not all(isinstance(r, dict) for r in rows) or \
                 sorted(rows, key=lambda r: str(r.get("name", ""))) != expected:
             problems.append(f"{compiler} TSan excluded registrations differ from the "
                             "plain build's suite")
