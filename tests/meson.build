@@ -2419,8 +2419,10 @@ test('recursive_extrema_singleton_retry', test_recursive_extrema_retry_exe,
 
 foreach phase : ['group', 'retire']
   # Every ordinal starts a fresh session, interrupts one transition and retries.
-  # Interleave the ordinals so each registered test has a bounded run time.
-  shards = phase == 'retire' ? 12 : 4
+  # Interleave the ordinals so each registered test has a bounded run time: a
+  # release shard takes about 4 s locally, leaving room for the MSVC leg's 120 s
+  # timeout. The test accepts at most 32 shards.
+  shards = phase == 'retire' ? 24 : 8
   foreach stop : ['cancel', 'work']
     foreach shard : range(shards)
       suffix = shard == 0 ? '' : '_' + shard.to_string()
