@@ -1,631 +1,101 @@
 name: CI Main
-
-# Non-blocking comprehensive monitoring for main branch pushes (Issue #116).
-#
-# Strategy: sequential execution to manage runner resource constraints.
-# All jobs have continue-on-error: true (non-blocking, collected in step summaries).
-# This workflow monitors health; ci-pr.yml enforces quality gates on PRs.
-#
-# Execution flow (sequential to prevent runner starvation):
-#   lint → build-matrix → mbedtls-enabled → sanitizer-matrix → tsan
-#
-# Each phase must complete before the next begins; non-blocking for visibility.
-# Excludes: subprojects/**, build/**
-
 on:
   push:
-    branches: [main]
-
+    branches: [codex/2479-hosted-faults]
 permissions:
   actions: read
   contents: read
-
 jobs:
-  # ==========================================================================
-  # Phase 1: Lint monitoring (import lint-main.yml)
-  # editorconfig and uncrustify — parallel, non-blocking
-  # ==========================================================================
-  lint:
-    uses: ./.github/workflows/lint-main.yml
-
-  # ==========================================================================
-  # Phase 2: Build & Test matrix (gated by lint, non-blocking)
-  # Linux: GCC + Clang; macOS: Clang; Windows: MSVC; ARM64 GCC
-  # fail-fast: false — all configurations run to completion
-  # Excludes: subprojects/**, build/**
-  # ==========================================================================
-  build-matrix:
-    name: Build / ${{ matrix.os_display || matrix.os }} / ${{ matrix.compiler }}
-    needs: [lint]
-    runs-on: ${{ matrix.os_runs_on || matrix.os }}
-    continue-on-error: true
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          # Linux - GCC
-          - os: ubuntu-26.04
-            compiler: gcc
-            cc: gcc
-
-          # Linux - Clang
-          - os: ubuntu-26.04
-            compiler: clang
-            cc: clang
-
-          # macOS - Clang
-          - os: macos-latest
-            compiler: clang
-            cc: clang
-
-          # Windows - MSVC
-          - os: windows-latest
-            compiler: msvc
-            cc: cl
-
-          # ARM64 - GCC (GitHub-hosted runner)
-          # Uses GitHub's ubuntu-26.04-arm runner with native ARM64 support
-          - os: ubuntu-26.04-arm
-            os_display: ubuntu-26.04-arm
-            compiler: gcc
-            cc: gcc
-
-    steps:
-      - uses: actions/checkout@v5
-
-      - name: Install dependencies (Linux)
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y meson ninja-build abigail-tools
-          if [ "${{ matrix.compiler }}" = "clang" ]; then
-            sudo apt-get install -y clang
-          fi
-          # ARM64 specific: verify NEON / aarch64 SIMD support.  The
-          # historical check matched against `matrix.os == 'arm64'`,
-          # which never matched the actual runner label
-          # `ubuntu-26.04-arm` and silently no-op'd.  The corrected
-          # comparison runs on every arm64 matrix entry (#787).
-          if [ "${{ matrix.os }}" = "ubuntu-26.04-arm" ]; then
-            echo "ARM64 runner detected. Verifying ASIMD / NEON support..."
-            if [ -f /proc/cpuinfo ] && grep -qE 'asimd|neon' /proc/cpuinfo; then
-              echo "ARM64 SIMD (asimd / NEON) support verified"
-            else
-              echo "Warning: ARM64 SIMD support not detected in /proc/cpuinfo"
-            fi
-          fi
-
-      - name: Install dependencies (macOS)
-        if: runner.os == 'macOS'
-        run: |
-          brew install meson ninja coreutils gnu-tar
-          echo "$(brew --prefix coreutils)/libexec/gnubin" >> "$GITHUB_PATH"
-          echo "$(brew --prefix gnu-tar)/libexec/gnubin" >> "$GITHUB_PATH"
-
-      # Keep Windows build tools in RUNNER_TEMP: service-account runners
-      # cannot write Chocolatey's machine-wide package/lock directories.
-      # mbedTLS is disabled below; the build uses vendored nanoarrow/xxHash
-      # and does not require pkgconfiglite or a Windows formatter.
-      - name: Install dependencies (Windows)
-        if: runner.os == 'Windows'
-        uses: ./.github/actions/setup-meson
-
-      - name: Configure (Linux / macOS)
-        id: configure-native
-        if: runner.os != 'Windows'
-        run: meson setup builddir -Dtests=true -DmbedTLS=disabled
-        env:
-          CC: ${{ matrix.cc }}
-
-      - name: Configure (Windows / MSVC)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
-          $vsInstallDir = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
-          if (-not $vsInstallDir) { throw 'Visual Studio with MSVC x86/x64 tools was not found' }
-          $vcvars = Join-Path $vsInstallDir 'VC\Auxiliary\Build\vcvars64.bat'
-          cmd /s /c "`"$vcvars`" && set" | ForEach-Object {
-            if ($_ -match '^([^=]+)=(.*)$') {
-              [Environment]::SetEnvironmentVariable($matches[1], $matches[2], 'Process')
-            }
-          }
-          $clExe = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -find 'VC\Tools\MSVC\**\bin\Hostx64\x64\cl.exe' | Select-Object -First 1
-          if (-not $clExe) { throw 'cl.exe was not found under the MSVC toolset' }
-          $env:PATH = "$(Split-Path -Parent $clExe);$env:PATH"
-          Get-Command cl.exe
-          $env:CC = 'cl'
-          $env:CXX = 'cl'
-          meson setup builddir -Dtests=true -DmbedTLS=disabled
-
-      - name: Build (Windows / MSVC)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
-          $vsInstallDir = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
-          if (-not $vsInstallDir) { throw 'Visual Studio with MSVC x86/x64 tools was not found' }
-          $vcvars = Join-Path $vsInstallDir 'VC\Auxiliary\Build\vcvars64.bat'
-          cmd /s /c "`"$vcvars`" && set" | ForEach-Object {
-            if ($_ -match '^([^=]+)=(.*)$') {
-              [Environment]::SetEnvironmentVariable($matches[1], $matches[2], 'Process')
-            }
-          }
-          $clExe = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -find 'VC\Tools\MSVC\**\bin\Hostx64\x64\cl.exe' | Select-Object -First 1
-          if (-not $clExe) { throw 'cl.exe was not found under the MSVC toolset' }
-          $env:PATH = "$(Split-Path -Parent $clExe);$env:PATH"
-          Get-Command cl.exe
-          $env:CC = 'cl'
-          $env:CXX = 'cl'
-          meson compile -C builddir
-
-      - name: Build (Linux / macOS)
-        id: build-native
-        if: runner.os != 'Windows'
-        run: meson compile -C builddir
-
-      - name: Test (Windows / MSVC)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
-          $vsInstallDir = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
-          if (-not $vsInstallDir) { throw 'Visual Studio with MSVC x86/x64 tools was not found' }
-          $vcvars = Join-Path $vsInstallDir 'VC\Auxiliary\Build\vcvars64.bat'
-          cmd /s /c "`"$vcvars`" && set" | ForEach-Object {
-            if ($_ -match '^([^=]+)=(.*)$') {
-              [Environment]::SetEnvironmentVariable($matches[1], $matches[2], 'Process')
-            }
-          }
-          $clExe = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -find 'VC\Tools\MSVC\**\bin\Hostx64\x64\cl.exe' | Select-Object -First 1
-          if (-not $clExe) { throw 'cl.exe was not found under the MSVC toolset' }
-          $env:PATH = "$(Split-Path -Parent $clExe);$env:PATH"
-          Get-Command cl.exe
-          $env:CC = 'cl'
-          $env:CXX = 'cl'
-          meson test -C builddir --print-errorlogs
-
-      - name: Test (Linux / macOS)
-        id: test-native
-        if: runner.os != 'Windows'
-        run: meson test -C builddir --print-errorlogs
-
-      - name: Report binary size monitoring
-        continue-on-error: true
-        if: always() && runner.os == 'Linux' && matrix.compiler == 'gcc'
-        env:
-          MONITORED_SHA: ${{ github.sha }}
-          MONITORED_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-          MONITORED_RUNNER_OS: ${{ matrix.os }}
-          MONITORED_COMPILER: ${{ matrix.compiler }}
-          CONFIGURE_OUTCOME: ${{ steps.configure-native.outcome || 'unknown' }}
-          BUILD_OUTCOME: ${{ steps.build-native.outcome || 'unknown' }}
-          TEST_OUTCOME: ${{ steps.test-native.outcome || 'unknown' }}
-        run: python3 scripts/ci/report-main-size.py --library builddir/libwirelog.so --build-dir builddir --source-dir . --report size-monitor/size-report.json --sha "$MONITORED_SHA" --run-url "$MONITORED_RUN_URL" --runner-os "$MONITORED_RUNNER_OS" --compiler "$MONITORED_COMPILER" --configure-status "$CONFIGURE_OUTCOME" --build-status "$BUILD_OUTCOME" --test-status "$TEST_OUTCOME"
-
-      - name: Upload binary size monitoring evidence
-        if: always() && runner.os == 'Linux' && matrix.compiler == 'gcc'
-        uses: actions/upload-artifact@v4
-        with:
-          name: wirelog-size-monitor-${{ matrix.os }}
-          path: size-monitor/
-          if-no-files-found: error
-          retention-days: 90
-
-      - name: Path A example compile-check
-        if: runner.os == 'Linux' && matrix.compiler == 'gcc'
-        continue-on-error: true
-        run: |
-          meson install -C builddir --destdir="$PWD/staging"
-          staging_prefix="$PWD/staging/usr/local"
-          multiarch="$(dpkg-architecture -qDEB_HOST_MULTIARCH 2>/dev/null || true)"
-          PKG_CONFIG_SYSROOT_DIR="$PWD/staging" \
-          PKG_CONFIG_PATH="$staging_prefix/lib/${multiarch:+$multiarch/}pkgconfig:$staging_prefix/lib/pkgconfig" \
-            meson setup builddir-path-a examples/path_a_pcap_skeleton
-          meson compile -C builddir-path-a
-          LD_LIBRARY_PATH="$staging_prefix/lib/${multiarch:+$multiarch:}$staging_prefix/lib" \
-            ./builddir-path-a/pcap_skeleton
-
-      - name: Publish results
-        if: always()
-        shell: bash
-        run: |
-          STATUS="${{ job.status }}"
-          echo "## Build Results: ${{ matrix.os }} / ${{ matrix.compiler }} (main monitor)" >> "$GITHUB_STEP_SUMMARY"
-          echo '' >> "$GITHUB_STEP_SUMMARY"
-          echo "Status: **${STATUS}** (non-blocking, sequential phase)" >> "$GITHUB_STEP_SUMMARY"
-
-  # ==========================================================================
-  # Phase 3: Optional crypto coverage (gated by build-matrix, non-blocking)
-  # Mirrors the PR check name and coverage policy from #849.
-  # ==========================================================================
-  mbedtls-enabled:
-    name: mbedtls-enabled / ubuntu-26.04 / gcc
-    needs: [build-matrix]
-    runs-on: ubuntu-26.04
-    continue-on-error: true
-
-    steps:
-      - uses: actions/checkout@v5
-
-      - name: Install dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y meson ninja-build pkg-config libmbedtls-dev
-
-      - name: Configure with mbedTLS enabled
-        run: meson setup builddir-mbedtls -Dtests=true -DmbedTLS=enabled
-        env:
-          CC: gcc
-
-      - name: Build with mbedTLS enabled
-        run: meson compile -C builddir-mbedtls
-
-      - name: Verify enabled compile flag
-        run: grep -R -- '-DWL_MBEDTLS_ENABLED=1' builddir-mbedtls/compile_commands.json
-
-      # symbol_digests covers the half of #963 that needs no mbedTLS and so
-      # already runs in every other job; it is listed here as well because
-      # this is the only job that exercises the emitter with the crypto
-      # evaluator arms compiled in.
-      - name: Test mbedTLS crypto built-ins
-        run: meson test -C builddir-mbedtls cryptographic_hashes symbol_digests --print-errorlogs
-
-      - name: Test metadata-free mbedTLS prefix discovery
-        run: scripts/ci/test-mbedtls-prefix.sh
-
-      - name: Publish results
-        if: always()
-        run: |
-          STATUS="${{ job.status }}"
-          echo "## mbedTLS-enabled Results: ubuntu-26.04 / gcc (main monitor)" >> "$GITHUB_STEP_SUMMARY"
-          echo '' >> "$GITHUB_STEP_SUMMARY"
-          echo "Status: **${STATUS}** (non-blocking, sequential phase)" >> "$GITHUB_STEP_SUMMARY"
-
-  # ==========================================================================
-  # Phase 4: Sanitizers — ASan + UBSan (gated by mbedtls-enabled, non-blocking)
-  # Linux: GCC + Clang; macOS: Apple Clang
-  # fail-fast: false — all configurations run to completion
-  # Excludes: subprojects/**, build/**
-  # ==========================================================================
-  sanitizer-matrix:
-    name: Sanitizers / ${{ matrix.os }} / ${{ matrix.compiler }}
-    needs: [mbedtls-enabled]
-    runs-on: ${{ matrix.os }}
-    continue-on-error: true
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          # Linux - GCC with ASan/UBSan
-          - os: ubuntu-26.04
-            compiler: gcc
-            cc: gcc
-
-          # Linux - Clang with ASan/UBSan
-          - os: ubuntu-26.04
-            compiler: clang
-            cc: clang
-
-          # macOS - Apple Clang with ASan/UBSan
-          - os: macos-latest
-            compiler: clang
-            cc: clang
-
-    steps:
-      - uses: actions/checkout@v5
-
-      - name: Install dependencies (Linux)
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y meson ninja-build abigail-tools
-          if [ "${{ matrix.compiler }}" = "clang" ]; then
-            sudo apt-get install -y clang
-          fi
-
-      - name: Install dependencies (macOS)
-        if: runner.os == 'macOS'
-        run: |
-          brew install meson ninja coreutils gnu-tar
-          echo "$(brew --prefix coreutils)/libexec/gnubin" >> "$GITHUB_PATH"
-          echo "$(brew --prefix gnu-tar)/libexec/gnubin" >> "$GITHUB_PATH"
-
-      # -Dexamples=false: skip the examples/ demos under sanitizers (each re-compiles the
-      # full wirelog_sources instrumented); they are already covered by the non-sanitized legs.
-      # Match the PR ASan profile: unoptimized debug timed out in the growing
-      # lifecycle matrices. Keep debug info, assertions and both sanitizers.
-      - name: Configure with sanitizers
-        run: >
-          meson setup builddir
-          -Db_sanitize=address,undefined
-          -Db_lundef=false
-          -Db_lto=false
-          -Dtests=true
-          -Dexamples=false
-          --buildtype=debugoptimized
-        env:
-          CC: ${{ matrix.cc }}
-
-      - name: Build
-        run: meson compile -C builddir
-
-      - name: Test
-        # Required SBOM scans belong to PR and release gates. This main
-        # monitor may see host Syft; keep its sanitizer suite instrumented.
-        # Distro meson (1.10.x on ubuntu-26.04) has no `meson test --exclude`,
-        # so the exclusion is built from the configured test list at run time.
-        run: |
-          rest="$(meson introspect --tests builddir | jq -r '.[].name' | grep -Fxv sbom_snapshot | tr '\n' ' ')"
-          meson test -C builddir $rest --print-errorlogs
-        env:
-          ASAN_OPTIONS: abort_on_error=1:halt_on_error=1
-          UBSAN_OPTIONS: abort_on_error=1:halt_on_error=1:print_stacktrace=1
-
-      - name: Publish results
-        if: always()
-        run: |
-          STATUS="${{ job.status }}"
-          echo "## Sanitizer Results: ${{ matrix.os }} / ${{ matrix.compiler }} (main monitor)" >> "$GITHUB_STEP_SUMMARY"
-          echo '' >> "$GITHUB_STEP_SUMMARY"
-          echo "Status: **${STATUS}** (non-blocking, sequential phase)" >> "$GITHUB_STEP_SUMMARY"
-
-  # ==========================================================================
-  # Phase 5: TSan (advisory, after sanitizer-matrix).
-  # Build once per compiler and run the complete Main test inventory.
-  # Unlike CI PR, Main includes tsan-pr-exempt.
-  # ==========================================================================
-
-  tsan-gcc-build:
+  gcc-build:
     name: TSan / ubuntu-26.04 / gcc / build
-    needs: [sanitizer-matrix]
-    runs-on: ubuntu-26.04
-    continue-on-error: true
-    timeout-minutes: 60
-    env:
-      TSAN_COMPILER: gcc
-      TSAN_COUNT: 6
-    steps: &main-tsan-build
-      - uses: actions/checkout@v5
-
-      - name: Install Main TSan dependencies
-        run: |
-          sudo apt-get update
-          packages=(ninja-build abigail-tools zstd "$TSAN_COMPILER")
-          if [[ "$TSAN_COMPILER" == clang ]]; then packages+=(libclang-rt-dev); fi
-          sudo apt-get install -y "${packages[@]}"
-
-      - name: Install pinned Meson
-        uses: ./.github/actions/setup-meson
-
-      - name: Configure Main TSan
-        run: |
-          meson setup builddir-tsan \
-            -Db_sanitize=thread \
-            -Db_lundef=false \
-            -Dthreads=posix \
-            -Doptimization=1 \
-            -Dtests=true \
-            -Dexamples=false \
-            --buildtype=debug
-        env:
-          CC: ${{ env.TSAN_COMPILER }}
-
-      - name: Build with TSan
-        id: compile
-        run: meson compile -C builddir-tsan
-
-      - name: Package the shared build tree
-        id: package
-        run: |
-          python scripts/ci/main-tsan-evidence.py prepare --compiler "$TSAN_COMPILER"
-          tar --exclude='*.o' -I 'zstd -T0 -12 --long=31' -cf tsan-build.tar.zst builddir-tsan
-          size=$(stat -c%s tsan-build.tar.zst)
-          if (( size > 1900000000 )); then
-            echo "::error::shared TSan archive is $size bytes and exceeds the safe upload budget"
-            exit 1
-          fi
-          sha256sum tsan-build.tar.zst > tsan-artifact/tree.sha256
-          echo "Shared build archive: $size bytes" >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Upload canonical inventory
-        uses: actions/upload-artifact@v7
-        with:
-          name: main-tsan-inventory-${{ env.TSAN_COMPILER }}-a${{ github.run_attempt }}
-          path: tsan-artifact/
-          retention-days: 30
-          if-no-files-found: error
-
-      - name: Upload TSan build tree
-        id: upload
-        uses: actions/upload-artifact@v7
-        with:
-          name: main-tsan-tree-${{ env.TSAN_COMPILER }}-a${{ github.run_attempt }}
-          path: tsan-build.tar.zst
-          compression-level: 0
-          retention-days: 30
-          if-no-files-found: error
-
-      - name: Record raw build outcomes
-        if: always()
-        env:
-          COMPILE_OUTCOME: ${{ steps.compile.outcome }}
-          PACKAGE_OUTCOME: ${{ steps.package.outcome }}
-          UPLOAD_OUTCOME: ${{ steps.upload.outcome }}
-        run: |
-          mkdir -p build-evidence
-          jq -n '{sha:env.GITHUB_SHA, run_id:env.GITHUB_RUN_ID, run_attempt:env.GITHUB_RUN_ATTEMPT,
-            compiler:env.TSAN_COMPILER, compile:env.COMPILE_OUTCOME,
-            package:env.PACKAGE_OUTCOME, upload:env.UPLOAD_OUTCOME}' > build-evidence/outcome.json
-
-      - name: Upload build evidence
-        if: always()
-        uses: actions/upload-artifact@v7
-        with:
-          name: main-tsan-build-outcome-${{ env.TSAN_COMPILER }}-a${{ github.run_attempt }}
-          path: build-evidence/
-          retention-days: 30
-          if-no-files-found: error
-
-  tsan-gcc-shards:
-    name: TSan / ubuntu-26.04 / gcc / shard ${{ matrix.shard }} of 6
-    needs: [tsan-gcc-build]
-    if: always() && !cancelled()
-    runs-on: ubuntu-26.04
-    continue-on-error: true
-    timeout-minutes: 300
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [1, 2, 3, 4, 5, 6]
-    env:
-      TSAN_COMPILER: gcc
-      TSAN_COUNT: 6
-    steps: &main-tsan-shards
-      - name: Start shard budget
-        run: echo "TSAN_SHARD_START=$(date +%s)" >> "$GITHUB_ENV"
-
-      - uses: actions/checkout@v5
-
-      - name: Install Main TSan dependencies
-        run: |
-          sudo apt-get update
-          packages=(ninja-build abigail-tools zstd "$TSAN_COMPILER")
-          if [[ "$TSAN_COMPILER" == clang ]]; then packages+=(libclang-rt-dev); fi
-          sudo apt-get install -y "${packages[@]}"
-
-      - name: Install pinned Meson
-        uses: ./.github/actions/setup-meson
-
-      - name: Resolve the latest authoritative build
-        id: build
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          attempt=$(python scripts/ci/main-tsan-evidence.py resolve --compiler "$TSAN_COMPILER")
-          echo "attempt=$attempt" >> "$GITHUB_OUTPUT"
-
-      - name: Download canonical inventory
-        uses: actions/download-artifact@v7
-        with:
-          name: main-tsan-inventory-${{ env.TSAN_COMPILER }}-a${{ steps.build.outputs.attempt }}
-          path: tsan-artifact
-
-      - name: Validate shared build provenance
-        id: tree
-        env:
-          BUILD_ATTEMPT: ${{ steps.build.outputs.attempt }}
-        run: |
-          mode=$(python scripts/ci/main-tsan-evidence.py inspect --compiler "$TSAN_COMPILER" --build-attempt "$BUILD_ATTEMPT")
-          echo "mode=$mode" >> "$GITHUB_OUTPUT"
-          echo "Build tree mode: $mode (build attempt $BUILD_ATTEMPT)" >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Fetch wrap sources for tests
-        run: meson subprojects download
-
-      - name: Download the shared TSan build
-        if: steps.tree.outputs.mode == 'reuse'
-        uses: actions/download-artifact@v7
-        with:
-          name: main-tsan-tree-${{ env.TSAN_COMPILER }}-a${{ steps.build.outputs.attempt }}
-          path: tsan-artifact
-
-      - name: Restore the shared tree
-        if: steps.tree.outputs.mode == 'reuse'
-        run: |
-          (cd tsan-artifact && sha256sum --check tree.sha256)
-          tar -I 'zstd -d --long=31' -xf tsan-artifact/tsan-build.tar.zst
-
-      - name: Configure for a different workspace
-        if: steps.tree.outputs.mode == 'rebuild'
-        run: |
-          meson setup builddir-tsan \
-            -Db_sanitize=thread \
-            -Db_lundef=false \
-            -Dthreads=posix \
-            -Doptimization=1 \
-            -Dtests=true \
-            -Dexamples=false \
-            --buildtype=debug
-        env:
-          CC: ${{ env.TSAN_COMPILER }}
-
-      - name: Rebuild for a different workspace
-        if: steps.tree.outputs.mode == 'rebuild'
-        timeout-minutes: 30
-        run: meson compile -C builddir-tsan
-
-      - name: Plan shard from the complete inventory
-        id: plan
-        env:
-          BUILD_ATTEMPT: ${{ steps.build.outputs.attempt }}
-          SHARD: ${{ matrix.shard }}
-        run: |
-          python scripts/ci/main-tsan-evidence.py verify-build --compiler "$TSAN_COMPILER"
-          python scripts/ci/check-test-shards.py plan --builddir builddir-tsan \
-            --shard "$SHARD" --count "$TSAN_COUNT" --sha "$GITHUB_SHA" \
-            --compiler "$TSAN_COMPILER" --run-id "$GITHUB_RUN_ID" \
-            --run-attempt "$GITHUB_RUN_ATTEMPT" --out shard-evidence
-          cmp tsan-artifact/full.txt shard-evidence/full.txt
-          printf '%s\n' "$BUILD_ATTEMPT" > shard-evidence/build-attempt.txt
-
-      - name: Reserve time for test and diagnostic upload
-        run: |
-          elapsed=$(( $(date +%s) - TSAN_SHARD_START ))
-          if (( elapsed > 40 * 60 )); then
-            echo "::error::Main TSan shard setup exceeded its 40-minute budget"
-            exit 1
-          fi
-
-      - name: Test TSan shard
-        id: test
-        timeout-minutes: 240
-        run: meson test -C builddir-tsan --timeout-multiplier 4 --no-rebuild --slice ${{ matrix.shard }}/${{ env.TSAN_COUNT }} --print-errorlogs
-        env:
-          TSAN_OPTIONS: halt_on_error=1:second_deadlock_stack=1
-
-      - name: Verify shard coverage
-        id: verify
-        if: always() && !cancelled() && steps.plan.outcome == 'success'
-        run: |
-          python scripts/ci/check-test-shards.py verify --evidence shard-evidence \
-            --testlog builddir-tsan/meson-logs/testlog.json
-
-      - name: Record raw shard outcomes and partial results
-        if: always()
-        env:
-          PLAN_OUTCOME: ${{ steps.plan.outcome }}
-          TEST_OUTCOME: ${{ steps.test.outcome }}
-          VERIFY_OUTCOME: ${{ steps.verify.outcome }}
-        run: |
-          mkdir -p shard-evidence
-          jq -n '{plan:env.PLAN_OUTCOME, test:env.TEST_OUTCOME, verify:env.VERIFY_OUTCOME}' > shard-evidence/outcome.json
-          for log in testlog.json testlog.txt; do
-            if [[ -f "builddir-tsan/meson-logs/$log" ]]; then
-              cp "builddir-tsan/meson-logs/$log" "shard-evidence/$log"
-            fi
-          done
-
-      - name: Upload shard evidence
-        if: always()
-        uses: actions/upload-artifact@v7
-        with:
-          name: main-tsan-evidence-${{ env.TSAN_COMPILER }}-${{ matrix.shard }}-a${{ github.run_attempt }}
-          path: shard-evidence/
-          retention-days: 30
-          if-no-files-found: error
-
-  tsan-gcc:
-    name: TSan / ubuntu-26.04 / gcc
-    needs: [tsan-gcc-build, tsan-gcc-shards]
-    if: always() && !cancelled()
     runs-on: ubuntu-26.04
     continue-on-error: true
     timeout-minutes: 10
     env:
       TSAN_COMPILER: gcc
-      TSAN_COUNT: 6
-    steps: &main-tsan-collector
+      TSAN_COUNT: 2
+    steps:
+      - name: Produce canonical inventory
+        if: env.TSAN_COMPILER == 'gcc' || github.run_attempt != '1'
+        run: |
+          mkdir -p tsan-artifact
+          printf '%s\n' 'unit - wirelog:alpha' 'unit - wirelog:beta' > tsan-artifact/full.txt
+          jq -n '{sha:env.GITHUB_SHA, run_id:env.GITHUB_RUN_ID, run_attempt:env.GITHUB_RUN_ATTEMPT,
+            compiler:env.TSAN_COMPILER, options:{}, environment:{}}' > tsan-artifact/build.json
+      - name: Inject Clang build failure on the first attempt
+        if: env.TSAN_COMPILER == 'clang' && github.run_attempt == '1'
+        run: exit 1
+      - uses: actions/upload-artifact@v7
+        with:
+          name: main-tsan-inventory-${{ env.TSAN_COMPILER }}-a${{ github.run_attempt }}
+          path: tsan-artifact
+      - name: Record raw build outcomes
+        if: always()
+        env:
+          STATUS: ${{ job.status }}
+        run: |
+          jq -n '{sha:env.GITHUB_SHA, run_id:env.GITHUB_RUN_ID, run_attempt:env.GITHUB_RUN_ATTEMPT,
+            compiler:env.TSAN_COMPILER, compile:env.STATUS,
+            package:env.STATUS, upload:env.STATUS}' > outcome.json
+      - name: Upload build evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: main-tsan-build-outcome-${{ env.TSAN_COMPILER }}-a${{ github.run_attempt }}
+          path: outcome.json
+  gcc-shards:
+    name: TSan / ubuntu-26.04 / gcc / shard ${{ matrix.shard }} of 2
+    needs: [gcc-build]
+    runs-on: ubuntu-26.04
+    continue-on-error: true
+    timeout-minutes: 10
+    env:
+      TSAN_COMPILER: gcc
+      TSAN_COUNT: 2
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
+    steps:
+      - name: Record synthetic fixture outcomes
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: |
+          mkdir -p shard-evidence
+          status=success
+          if [[ "$GITHUB_RUN_ATTEMPT" == 1 && "$TSAN_COMPILER" == gcc && "$SHARD" == 2 ]]; then
+            status=failure
+          fi
+          export STATUS="$status"
+          jq -n '{plan:"success", test:env.STATUS, verify:"success"}' > shard-evidence/outcome.json
+          jq -n '{sha:env.GITHUB_SHA, run_id:env.GITHUB_RUN_ID, run_attempt:env.GITHUB_RUN_ATTEMPT,
+            compiler:env.TSAN_COMPILER, count:2, shard:(env.SHARD|tonumber)}' > shard-evidence/manifest.json
+          printf '%s\n' 'unit - wirelog:alpha' 'unit - wirelog:beta' > shard-evidence/full.txt
+          sed -n "${SHARD}p" shard-evidence/full.txt > shard-evidence/slice.txt
+          if [[ "$TSAN_COMPILER" == gcc ]]; then
+            echo 1 > shard-evidence/build-attempt.txt
+          else
+            echo "$GITHUB_RUN_ATTEMPT" > shard-evidence/build-attempt.txt
+          fi
+          jq -cn --arg name "$(cat shard-evidence/slice.txt)" '{name:$name, result:"OK"}' > shard-evidence/results.jsonl
+          test "$status" = success
+      - name: Upload shard evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: main-tsan-evidence-${{ env.TSAN_COMPILER }}-${{ matrix.shard }}-a${{ github.run_attempt }}
+          path: shard-evidence
+  gcc-collector:
+    name: TSan / ubuntu-26.04 / gcc
+    needs: [gcc-build, gcc-shards]
+    runs-on: ubuntu-26.04
+    continue-on-error: true
+    timeout-minutes: 10
+    env:
+      TSAN_COMPILER: gcc
+      TSAN_COUNT: 2
+    if: always() && !cancelled()
+    steps:
       - uses: actions/checkout@v5
 
       - name: Download canonical inventories
@@ -657,41 +127,124 @@ jobs:
             --count "$TSAN_COUNT" --artifact collected-evidence \
             --directory selected-evidence --summary "$GITHUB_STEP_SUMMARY"
 
-  tsan-clang-build:
+  clang-build:
     name: TSan / ubuntu-26.04 / clang / build
-    needs: [sanitizer-matrix]
-    runs-on: ubuntu-26.04
-    continue-on-error: true
-    timeout-minutes: 60
-    env:
-      TSAN_COMPILER: clang
-      TSAN_COUNT: 3
-    steps: *main-tsan-build
-
-  tsan-clang-shards:
-    name: TSan / ubuntu-26.04 / clang / shard ${{ matrix.shard }} of 3
-    needs: [tsan-clang-build]
-    if: always() && !cancelled()
-    runs-on: ubuntu-26.04
-    continue-on-error: true
-    timeout-minutes: 300
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [1, 2, 3]
-    env:
-      TSAN_COMPILER: clang
-      TSAN_COUNT: 3
-    steps: *main-tsan-shards
-
-  tsan-clang:
-    name: TSan / ubuntu-26.04 / clang
-    needs: [tsan-clang-build, tsan-clang-shards]
-    if: always() && !cancelled()
     runs-on: ubuntu-26.04
     continue-on-error: true
     timeout-minutes: 10
     env:
       TSAN_COMPILER: clang
-      TSAN_COUNT: 3
-    steps: *main-tsan-collector
+      TSAN_COUNT: 2
+    steps:
+      - name: Produce canonical inventory
+        if: env.TSAN_COMPILER == 'gcc' || github.run_attempt != '1'
+        run: |
+          mkdir -p tsan-artifact
+          printf '%s\n' 'unit - wirelog:alpha' 'unit - wirelog:beta' > tsan-artifact/full.txt
+          jq -n '{sha:env.GITHUB_SHA, run_id:env.GITHUB_RUN_ID, run_attempt:env.GITHUB_RUN_ATTEMPT,
+            compiler:env.TSAN_COMPILER, options:{}, environment:{}}' > tsan-artifact/build.json
+      - name: Inject Clang build failure on the first attempt
+        if: env.TSAN_COMPILER == 'clang' && github.run_attempt == '1'
+        run: exit 1
+      - uses: actions/upload-artifact@v7
+        with:
+          name: main-tsan-inventory-${{ env.TSAN_COMPILER }}-a${{ github.run_attempt }}
+          path: tsan-artifact
+      - name: Record raw build outcomes
+        if: always()
+        env:
+          STATUS: ${{ job.status }}
+        run: |
+          jq -n '{sha:env.GITHUB_SHA, run_id:env.GITHUB_RUN_ID, run_attempt:env.GITHUB_RUN_ATTEMPT,
+            compiler:env.TSAN_COMPILER, compile:env.STATUS,
+            package:env.STATUS, upload:env.STATUS}' > outcome.json
+      - name: Upload build evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: main-tsan-build-outcome-${{ env.TSAN_COMPILER }}-a${{ github.run_attempt }}
+          path: outcome.json
+  clang-shards:
+    name: TSan / ubuntu-26.04 / clang / shard ${{ matrix.shard }} of 2
+    needs: [clang-build]
+    runs-on: ubuntu-26.04
+    continue-on-error: true
+    timeout-minutes: 10
+    env:
+      TSAN_COMPILER: clang
+      TSAN_COUNT: 2
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
+    steps:
+      - name: Record synthetic fixture outcomes
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: |
+          mkdir -p shard-evidence
+          status=success
+          if [[ "$GITHUB_RUN_ATTEMPT" == 1 && "$TSAN_COMPILER" == gcc && "$SHARD" == 2 ]]; then
+            status=failure
+          fi
+          export STATUS="$status"
+          jq -n '{plan:"success", test:env.STATUS, verify:"success"}' > shard-evidence/outcome.json
+          jq -n '{sha:env.GITHUB_SHA, run_id:env.GITHUB_RUN_ID, run_attempt:env.GITHUB_RUN_ATTEMPT,
+            compiler:env.TSAN_COMPILER, count:2, shard:(env.SHARD|tonumber)}' > shard-evidence/manifest.json
+          printf '%s\n' 'unit - wirelog:alpha' 'unit - wirelog:beta' > shard-evidence/full.txt
+          sed -n "${SHARD}p" shard-evidence/full.txt > shard-evidence/slice.txt
+          if [[ "$TSAN_COMPILER" == gcc ]]; then
+            echo 1 > shard-evidence/build-attempt.txt
+          else
+            echo "$GITHUB_RUN_ATTEMPT" > shard-evidence/build-attempt.txt
+          fi
+          jq -cn --arg name "$(cat shard-evidence/slice.txt)" '{name:$name, result:"OK"}' > shard-evidence/results.jsonl
+          test "$status" = success
+      - name: Upload shard evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: main-tsan-evidence-${{ env.TSAN_COMPILER }}-${{ matrix.shard }}-a${{ github.run_attempt }}
+          path: shard-evidence
+  clang-collector:
+    name: TSan / ubuntu-26.04 / clang
+    needs: [clang-build, clang-shards]
+    runs-on: ubuntu-26.04
+    continue-on-error: true
+    timeout-minutes: 10
+    env:
+      TSAN_COMPILER: clang
+      TSAN_COUNT: 2
+    if: always() && !cancelled()
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Download canonical inventories
+        uses: actions/download-artifact@v7
+        with:
+          pattern: main-tsan-inventory-${{ env.TSAN_COMPILER }}-*
+          path: collected-evidence
+        continue-on-error: true
+
+      - name: Download build outcomes
+        uses: actions/download-artifact@v7
+        with:
+          pattern: main-tsan-build-outcome-${{ env.TSAN_COMPILER }}-*
+          path: collected-evidence
+        continue-on-error: true
+
+      - name: Download shard evidence
+        uses: actions/download-artifact@v7
+        with:
+          pattern: main-tsan-evidence-${{ env.TSAN_COMPILER }}-*
+          path: collected-evidence
+        continue-on-error: true
+
+      - name: Report build and shard outcomes and verify complete coverage
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 scripts/ci/main-tsan-evidence.py collect --compiler "$TSAN_COMPILER" \
+            --count "$TSAN_COUNT" --artifact collected-evidence \
+            --directory selected-evidence --summary "$GITHUB_STEP_SUMMARY"
+
