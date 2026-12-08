@@ -846,6 +846,14 @@ check_gateway_source_lifetime(void)
     CHECK(wl_evaluation_control_extrema_bridge_exchange(&foreign) == &bridge);
     CHECK(!wl_evaluation_control_extrema_bridge_cut(original, id));
     CHECK(wl_evaluation_control_extrema_bridge_exchange(&bridge) == &foreign);
+    /* A saved id without a Source allocation is not a live bridge. */
+    wl_evaluation_control_t *absent = NULL;
+    wl_evaluation_control_extrema_bridge_t vacant = bridge;
+    vacant.source = &absent;
+    CHECK(wl_evaluation_control_extrema_bridge_exchange(&vacant) == &bridge);
+    CHECK(!wl_evaluation_control_extrema_bridge_cut(original, id));
+    CHECK(wl_evaluation_control_extrema_bridge_exchange(&bridge) == &vacant);
+    CHECK(wl_evaluation_control_extrema_bridge_cut(original, id));
     CHECK(!wl_evaluation_control_finish(source.control, &source, 0, 0));
     CHECK(!wl_evaluation_control_extrema_bridge_cut(original, id));
     CHECK(!wl_evaluation_control_begin(source.control, &source));
