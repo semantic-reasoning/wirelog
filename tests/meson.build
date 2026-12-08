@@ -7897,6 +7897,11 @@ test_evaluation_cold_sources_exe = executable(
   link_with: [testlib_prod],
   override_options: ['b_lto=false'],
 )
+# Every build registers the same sweeps with the same arguments (#2478).
+# Where a sanitizer leg needs a sweep in two parts, every build runs it in
+# those parts.  The two parts together run exactly the cases of the whole,
+# so the split adds only a process start and, for a `children`/`session`
+# pair, a second calibration run.
 test('evaluation_cold_sources', test_evaluation_cold_sources_exe,
      suite: ['unit', 'tsan'], timeout: 300)
 test('evaluation_cold_right_sources', test_evaluation_cold_sources_exe,
@@ -7911,20 +7916,14 @@ test('evaluation_cold_right_second_filter_sources',
      suite: ['unit', 'tsan'], timeout: 300)
 test('evaluation_cold_twice_sources', test_evaluation_cold_sources_exe,
      args: ['twice'], suite: ['unit', 'tsan'], timeout: 300)
-cold_self_args = ['self']
-if _b_sanitize.contains('thread')
-  cold_self_args += ['stops']
-  test('evaluation_cold_self_denials_sources', test_evaluation_cold_sources_exe,
-       args: ['self', 'denials'], suite: ['unit', 'tsan'], timeout: 300)
-endif
+test('evaluation_cold_self_denials_sources', test_evaluation_cold_sources_exe,
+     args: ['self', 'denials'], suite: ['unit', 'tsan'], timeout: 300)
 test('evaluation_cold_self_sources', test_evaluation_cold_sources_exe,
-     args: cold_self_args, suite: ['unit', 'tsan'], timeout: 300)
-cold_both_args = ['both']
-if split_clang_tsan_join_histories
-  cold_both_args += ['left-first']
-endif
+     args: ['self', 'stops'], suite: ['unit', 'tsan'], timeout: 300)
 test('evaluation_cold_both_sources', test_evaluation_cold_sources_exe,
-     args: cold_both_args, suite: ['unit', 'tsan'], timeout: 600)
+     args: ['both', 'left-first'], suite: ['unit', 'tsan'], timeout: 600)
+test('evaluation_cold_both_right_first_sources', test_evaluation_cold_sources_exe,
+     args: ['both', 'right-first'], suite: ['unit', 'tsan'], timeout: 600)
 test('evaluation_cold_snapshot_sources', test_evaluation_cold_sources_exe,
      args: ['snapshot'], suite: ['unit', 'tsan'], timeout: 300)
 test('evaluation_cold_turns_sources', test_evaluation_cold_sources_exe,
@@ -7935,28 +7934,20 @@ test('evaluation_cold_turns_last_sources', test_evaluation_cold_sources_exe,
 # applies no timeout multiplier, so these sweeps have a limit of 600 seconds.
 test('evaluation_cold_third_sources', test_evaluation_cold_sources_exe,
      args: ['third'], suite: ['unit', 'tsan'], timeout: 600)
-cold_third_self_args = ['third_self']
-if _b_sanitize.contains('thread')
-  cold_third_self_args += ['sealed']
-  test('evaluation_cold_third_self_loaded_sources', test_evaluation_cold_sources_exe,
-       args: ['third_self', 'loaded'], suite: ['unit', 'tsan'], timeout: 600)
-endif
+test('evaluation_cold_third_self_loaded_sources', test_evaluation_cold_sources_exe,
+     args: ['third_self', 'loaded'], suite: ['unit', 'tsan'], timeout: 600)
 test('evaluation_cold_third_self_sources', test_evaluation_cold_sources_exe,
-     args: cold_third_self_args, suite: ['unit', 'tsan'], timeout: 600)
+     args: ['third_self', 'sealed'], suite: ['unit', 'tsan'], timeout: 600)
 test('evaluation_cold_third_registry_sources',
      test_evaluation_cold_sources_exe, args: ['third_registry'],
      suite: ['unit', 'tsan'], timeout: 600)
 test('evaluation_cold_third_both_after_sources',
      test_evaluation_cold_sources_exe, args: ['third_both_after'],
      suite: ['unit', 'tsan'], timeout: 600)
-cold_third_both_mid_args = ['third_both_mid']
-if _b_sanitize.contains('thread')
-  cold_third_both_mid_args += ['sealed']
-  test('evaluation_cold_third_both_mid_loaded_sources', test_evaluation_cold_sources_exe,
-       args: ['third_both_mid', 'loaded'], suite: ['unit', 'tsan'], timeout: 600)
-endif
+test('evaluation_cold_third_both_mid_loaded_sources', test_evaluation_cold_sources_exe,
+     args: ['third_both_mid', 'loaded'], suite: ['unit', 'tsan'], timeout: 600)
 test('evaluation_cold_third_both_mid_sources',
-     test_evaluation_cold_sources_exe, args: cold_third_both_mid_args,
+     test_evaluation_cold_sources_exe, args: ['third_both_mid', 'sealed'],
      suite: ['unit', 'tsan'], timeout: 600)
 test('evaluation_cold_third_right_two_sources',
      test_evaluation_cold_sources_exe, args: ['third_right_two'],
@@ -7971,7 +7962,7 @@ foreach inline_part : ['inline', 'inline_tail', 'inline_both',
                        'inline_both_tail', 'inline_both_last',
                        'inline_both_last_tail']
   inline_args = [inline_part]
-  if inline_part == 'inline_both_tail' and _b_sanitize.contains('thread')
+  if inline_part == 'inline_both_tail'
     inline_args += ['both']
     test('evaluation_cold_inline_both_tail_rebind_sources', test_evaluation_cold_sources_exe,
          args: [inline_part, 'rebind'], suite: ['unit', 'tsan'], timeout: 600)
@@ -8003,52 +7994,38 @@ test('evaluation_cold_evaluating_join_sources',
      test_evaluation_cold_sources_exe, args: ['evaluating_join'],
      suite: ['unit', 'tsan'], timeout: 300)
 
-cold_evaluating_count_args = ['evaluating_count']
-if _b_sanitize.contains('thread')
-  cold_evaluating_count_args += ['children']
-  test('evaluation_cold_evaluating_count_session_sources', test_evaluation_cold_sources_exe,
-       args: ['evaluating_count', 'session'], suite: ['unit', 'tsan'], timeout: 300)
-endif
+test('evaluation_cold_evaluating_count_session_sources', test_evaluation_cold_sources_exe,
+     args: ['evaluating_count', 'session'], suite: ['unit', 'tsan'], timeout: 300)
 test('evaluation_cold_evaluating_count_sources',
-     test_evaluation_cold_sources_exe, args: cold_evaluating_count_args,
+     test_evaluation_cold_sources_exe, args: ['evaluating_count', 'children'],
      suite: ['unit', 'tsan'], timeout: 300)
 
 test('evaluation_cold_evaluating_right_sources',
      test_evaluation_cold_sources_exe, args: ['evaluating_right'],
      suite: ['unit', 'tsan'], timeout: 300)
 
-cold_twice_arg = 'evaluating_twice'
-if split_recovery_histories
-  # Run each complete publication sweep in one process to check stop ordering.
-  cold_twice_arg = 'evaluating_twice_children'
-  test('evaluation_cold_evaluating_twice_session_sources',
-       test_evaluation_cold_sources_exe, args: ['evaluating_twice_session'],
-       suite: ['unit', 'tsan'], timeout: 300)
-endif
+# Run each complete publication sweep in one process to check stop ordering.
+test('evaluation_cold_evaluating_twice_session_sources',
+     test_evaluation_cold_sources_exe, args: ['evaluating_twice_session'],
+     suite: ['unit', 'tsan'], timeout: 300)
 test('evaluation_cold_evaluating_twice_sources',
-     test_evaluation_cold_sources_exe, args: [cold_twice_arg],
+     test_evaluation_cold_sources_exe, args: ['evaluating_twice_children'],
      suite: ['unit', 'tsan'], timeout: 300)
 
-cold_evaluating_self_args = ['evaluating_self']
-if _b_sanitize.contains('thread')
-  cold_evaluating_self_args += ['children']
-  test('evaluation_cold_evaluating_self_session_sources', test_evaluation_cold_sources_exe,
-       args: ['evaluating_self', 'session'], suite: ['unit', 'tsan'], timeout: 300)
-endif
+test('evaluation_cold_evaluating_self_session_sources', test_evaluation_cold_sources_exe,
+     args: ['evaluating_self', 'session'], suite: ['unit', 'tsan'], timeout: 300)
 test('evaluation_cold_evaluating_self_sources',
-     test_evaluation_cold_sources_exe, args: cold_evaluating_self_args,
+     test_evaluation_cold_sources_exe, args: ['evaluating_self', 'children'],
      suite: ['unit', 'tsan'], timeout: 300)
 
 test('evaluation_cold_evaluating_both_sources',
      test_evaluation_cold_sources_exe, args: ['evaluating_both'],
      suite: ['unit', 'tsan'], timeout: 300)
 
-cold_evaluating_both_last_args = ['evaluating_both_last']
-if split_clang_tsan_join_histories
-  cold_evaluating_both_last_args += ['children']
-endif
+test('evaluation_cold_evaluating_both_last_session_sources', test_evaluation_cold_sources_exe,
+     args: ['evaluating_both_last', 'session'], suite: ['unit', 'tsan'], timeout: 300)
 test('evaluation_cold_evaluating_both_last_sources',
-     test_evaluation_cold_sources_exe, args: cold_evaluating_both_last_args,
+     test_evaluation_cold_sources_exe, args: ['evaluating_both_last', 'children'],
      suite: ['unit', 'tsan'], timeout: 300)
 
 test('evaluation_cold_evaluating_other_self_sources',
@@ -8059,28 +8036,18 @@ test('evaluation_cold_evaluating_other_self_last_sources',
      test_evaluation_cold_sources_exe, args: ['evaluating_other_self_last'],
      suite: ['unit', 'tsan'], timeout: 600)
 
-cold_alternate_arg = 'evaluating_alternate'
-if split_recovery_histories
-  cold_alternate_arg = 'evaluating_alternate_children'
-  test('evaluation_cold_evaluating_alternate_session_sources',
-       test_evaluation_cold_sources_exe, args: ['evaluating_alternate_session'],
-       suite: ['unit', 'tsan'], timeout: 600)
-endif
+test('evaluation_cold_evaluating_alternate_session_sources',
+     test_evaluation_cold_sources_exe, args: ['evaluating_alternate_session'],
+     suite: ['unit', 'tsan'], timeout: 600)
 test('evaluation_cold_evaluating_alternate_sources',
-     test_evaluation_cold_sources_exe, args: [cold_alternate_arg],
+     test_evaluation_cold_sources_exe, args: ['evaluating_alternate_children'],
      suite: ['unit', 'tsan'], timeout: 600)
 
-cold_alternate_last_args = ['evaluating_alternate_last']
-if split_clang_tsan_join_histories
-  cold_alternate_last_args += ['children']
-  # Place the additional session sweep last in Meson's ordered catalog so the
-  # existing Clang TSan tests keep their three-way shard assignments.
-  test('evaluation_cold_evaluating_alternate_last_session_sources',
-       test_evaluation_cold_sources_exe, args: ['evaluating_alternate_last', 'session'],
-       suite: ['unit', 'tsan'], timeout: 600, priority: -1)
-endif
+test('evaluation_cold_evaluating_alternate_last_session_sources',
+     test_evaluation_cold_sources_exe, args: ['evaluating_alternate_last', 'session'],
+     suite: ['unit', 'tsan'], timeout: 600)
 test('evaluation_cold_evaluating_alternate_last_sources',
-     test_evaluation_cold_sources_exe, args: cold_alternate_last_args,
+     test_evaluation_cold_sources_exe, args: ['evaluating_alternate_last', 'children'],
      suite: ['unit', 'tsan'], timeout: 600)
 
 test_evaluation_empty_edb_sources_exe = executable(
@@ -8317,13 +8284,9 @@ foreach join_lifecycle_case : ['successors', 'snapshots', 'recovery', 'funding',
        timeout: join_lifecycle_timeout)
 endforeach
 
-# Register the three continuations together to preserve the three-way TSan
-# shard assignment of every existing test.
+# Register the continuation last to preserve the three-way TSan shard
+# assignment of every existing test.
 if split_clang_tsan_join_histories
-  test('evaluation_cold_both_right_first_sources', test_evaluation_cold_sources_exe,
-       args: ['both', 'right-first'], suite: ['unit', 'tsan'], timeout: 600)
-  test('evaluation_cold_evaluating_both_last_session_sources', test_evaluation_cold_sources_exe,
-       args: ['evaluating_both_last', 'session'], suite: ['unit', 'tsan'], timeout: 300)
   test('evaluation_join_host_lifecycle_native-end-successor', test_evaluation_join_host_lifecycle_exe,
        args: ['native-end-successor'], suite: ['unit', 'tsan', 'evaluation_join_hosts'], timeout: 60)
 endif
