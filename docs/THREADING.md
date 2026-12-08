@@ -228,7 +228,7 @@ These exist so struct fields can be declared portably; the audit in
 
 Every `atomic_*` call site in `wirelog/` production sources. Counted
 mechanically by `scripts/ci/check-threading-doc.sh`; row count must
-match the script's count (currently **637**).
+match the script's count (currently **638**).
 
 Format: `file:function[#N]` | field | operation | order | justification.
 
@@ -669,7 +669,7 @@ concurrent alias removals cannot underflow the count.
 | `session.c:session_pool_rel_promote#3` | `src->storage_alias_borrows` | `atomic_store_explicit` | relaxed | Leave the closed pool tombstone with no child aliases |
 
 112 + 21 + 37 = **170 atomic call sites** in the summarized groups; the full
-symbol-anchored inventory below covers 637 sites.
+symbol-anchored inventory below covers 638 sites.
 
 The `#N` suffix counts all atomic sites in a symbol, regardless of operation;
 the first site remains unsuffixed. `scripts/ci/check-threading-doc.sh` uses
@@ -1836,12 +1836,15 @@ pointer. Reset is quiescent relative to evaluation; a request racing reset is
 ordered by the atomic exchange, and hosts must coordinate reset if that request
 must not be cleared.
 
-The twenty-one sites below extend the existing exact inventory. RMW reads use the
-existing MSVC Interlocked shim instead of assuming volatile loads publish state.
-Cancellation carries no payload, so relaxed ordering suffices. References use
-release decrement plus acquire RMW at last release before destruction. The
-reference count is capped at `UINT32_MAX` so the shim's signed arithmetic cannot
-overflow. Ownership/charge state publication is through the mutex, not the flag.
+The twenty-two sites below extend the existing exact inventory. RMW reads use
+the existing MSVC Interlocked shim instead of assuming volatile loads publish
+state. A neutral read discards its value, so it publishes and decides nothing;
+outside observation-meter builds it is a relaxed load, which the MSVC shim maps
+to a volatile read, and meter builds keep the sampling RMW. Cancellation carries
+no payload, so relaxed ordering suffices. References use release decrement plus
+acquire RMW at last release before destruction. The reference count is capped at
+`UINT32_MAX` so the shim's signed arithmetic cannot overflow. Ownership/charge
+state publication is through the mutex, not the flag.
 
 The active attempt ID is separately release-published after successful begin
 and cleared at finish. Its acquire observation uses a C11 load or a neutral
@@ -1865,6 +1868,7 @@ isolated test process.
 | `evaluation_control.c:wl_evaluation_control_reset` | cancelled | `atomic_exchange_explicit` | relaxed | Quiescent reset serialized with requests by atomic modification order |
 | `evaluation_control.c:wl_evaluation_control_request_cancel` | cancelled | `atomic_exchange_explicit` | relaxed | Sticky request, no payload or session lock dependency |
 | `evaluation_control.c:WL_EVALUATION_CONTROL_SAMPLE_CANCEL` | `control->cancelled` | `atomic_fetch_add_explicit` | relaxed | Observe sticky cancellation in the locked charge, exact Original zero and fixed BANK observation paths |
+| `evaluation_control.c:WL_EVALUATION_CONTROL_NEUTRAL_READ` | `control->cancelled` | `atomic_load_explicit` | relaxed | Discarded neutral read outside observation-meter builds; decides no stop and orders nothing (#2477) |
 | `evaluation_control.c:wl_evaluation_control_next_identity` | next_evaluation_control_identity | `atomic_load_explicit` | relaxed | Read the next process-unique control identity before checked allocation |
 | `evaluation_control.c:wl_evaluation_control_next_identity#2` | next_evaluation_control_identity | `atomic_compare_exchange_weak_explicit` | relaxed/relaxed | Allocate one identity without reuse or wrap; retry with the observed next value |
 | `evaluation_control.c:wl_evaluation_control_test_seed_next_identity` | next_evaluation_control_identity | `atomic_store_explicit` | relaxed | Isolated test-only exhaustion setup after concurrent identity tests complete |
@@ -2011,7 +2015,7 @@ DONE. If a stop leaves the receipt holding a claim, its caller preserves that
 receipt and resumes with a fresh live maintenance attempt; it cannot abandon or
 reinitialize the receipt/token while the claim remains held.
 
-The complete current atomic-source inventory contains 637 call sites.
+The complete current atomic-source inventory contains 638 call sites.
 
 ### Caller-attempt-bound single mutation admission
 
