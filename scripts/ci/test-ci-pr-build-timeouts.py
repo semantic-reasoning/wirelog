@@ -457,6 +457,12 @@ def validate_tsan_exemption_probe(primary: str) -> None:
         "build-primary must install strace for the probe"
     order = [primary.index(step) for step in (test, probe, control, prove, upload)]
     assert order == sorted(order), "the proof must follow both probe runs"
+    k3 = step_block(primary, "Verify K3 portable provider results")
+    assert "--extra-log tsan-exempt" in k3, \
+        "K3 provider check must read tsan-exempt.json alongside testlog.json"
+    tidy = step_block(primary, "clang-tidy ratchet gate")
+    assert primary.index(probe) < primary.index(k3) < primary.index(tidy), \
+        "K3 provider check must run after the exempt probe and before clang-tidy overwrites testlog.json"
 
 
 EXEMPTION_GATE = (
@@ -1089,12 +1095,24 @@ class TsanShardTests(unittest.TestCase):
                               "        with:\n          name: tsan-gcc-shard-1\n\n"
                               "      - name: Prove TSan exemptions\n"),
             "strace": (" b3sum strace\n", " b3sum\n"),
+            "k3 extra-log": ("check-k3-providers.py linux builddir --extra-log tsan-exempt\n",
+                             "check-k3-providers.py linux builddir\n"),
         }
         for message, (old, new) in cases.items():
             with self.subTest(message=message):
                 mutated = self.mutate_block(primary, old, new)
                 with self.assertRaises(AssertionError):
                     validate(mutated)
+        # Reordering K3 after clang-tidy ratchet gate must fail.
+        with self.subTest(message="k3 after clang-tidy"):
+            block = job_block(self.text, primary)
+            k3_step = step_block(block, "Verify K3 portable provider results")
+            tidy_step = step_block(block, "clang-tidy ratchet gate")
+            reordered = block.replace(k3_step, "", 1).replace(
+                tidy_step, tidy_step + "\n" + k3_step, 1)
+            mutated = self.text.replace(block, reordered, 1)
+            with self.assertRaisesRegex(AssertionError, "before clang-tidy"):
+                validate(mutated)
 
     def test_exemption_match_is_pinned(self):
         job = "tsan-exempt-verify"
