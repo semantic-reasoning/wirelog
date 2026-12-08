@@ -137,6 +137,29 @@ class CheckExtraLogTests(unittest.TestCase):
                     check_k3(builddir, {("linux", "gcc", "thread_posix.c")},
                              extra_logs=("tsan-exempt",))
 
+    def test_duplicate_extra_log_names_fail_closed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            builddir = self.make_builddir(tmp)
+            self.write_log(builddir / "meson-logs" / "testlog.json", K3_TESTS)
+            self.write_log(builddir / "meson-logs" / "tsan-exempt.json", [])
+            with patch.dict(os.environ, {}, clear=True):
+                for extra in (("testlog",), ("tsan-exempt", "tsan-exempt")):
+                    with self.subTest(extra=extra):
+                        with self.assertRaisesRegex(SystemExit, "duplicate test log"):
+                            check_k3(builddir, {("linux", "gcc", "thread_posix.c")},
+                                     extra_logs=extra)
+
+    def test_invalid_extra_log_paths_fail_closed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            builddir = self.make_builddir(tmp)
+            self.write_log(builddir / "meson-logs" / "testlog.json", K3_TESTS)
+            with patch.dict(os.environ, {}, clear=True):
+                for bad in ("", "../testlog", "sub/tsan-exempt", "sub\\tsan-exempt", ".."):
+                    with self.subTest(bad=bad):
+                        with self.assertRaisesRegex(SystemExit, "invalid extra log name"):
+                            check_k3(builddir, {("linux", "gcc", "thread_posix.c")},
+                                     extra_logs=(bad,))
+
 
 if __name__ == "__main__":
     unittest.main()

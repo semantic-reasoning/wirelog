@@ -132,12 +132,15 @@ def check(builddir, expected, extra_logs=()):
         raise SystemExit(f"{builddir}: compiled {actual}, expected one of {sorted(expected)}")
     logs_dir = builddir / "meson-logs"
     log_paths = [logs_dir / "testlog.json"]
-    seen_logs = {log_paths[0].name}
+    seen_logs = {os.path.normcase(log_paths[0].name)}
     for logbase in extra_logs:
+        if not logbase or "/" in logbase or "\\" in logbase or ".." in logbase:
+            raise SystemExit(f"{builddir}: invalid extra log name {logbase!r}")
         path = logs_dir / f"{logbase}.json"
-        if path.name in seen_logs:
+        norm_name = os.path.normcase(path.name)
+        if norm_name in seen_logs:
             raise SystemExit(f"{builddir}: duplicate test log {path.name}")
-        seen_logs.add(path.name)
+        seen_logs.add(norm_name)
         if not path.is_file():
             raise SystemExit(f"{builddir}: missing test log {path}")
         log_paths.append(path)

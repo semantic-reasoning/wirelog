@@ -87,7 +87,7 @@ def run_cli(*args, env=None):
 
 
 def registered_line(test):
-    suites = [s.split(":", 1)[-1] for s in test.get("suite") or []]
+    suites = [s.split(":", 1)[1] for s in test.get("suite") or [] if ":" in s]
     prefix = "+".join(suites)
     name = f"wirelog:{test['name']}"
     return f"{prefix} - {name}" if prefix else name
@@ -161,7 +161,8 @@ class Fixture:
             out.mkdir(parents=True, exist_ok=True)
             reg_lines = self.tsan_registered.get(compiler, default_registered)
             manifest = {"compiler": compiler, "no_suite": self.no_suite,
-                        "registered_tests": len(reg_lines),
+                        "registered_tests": (
+                            len(default_registered) if reg_lines is None else len(reg_lines)),
                         "sha": SHA, "run_id": RUN_ID, "run_attempt": "1"}
             manifest.update(self.manifest.get(compiler, {}))
             (out / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
@@ -353,9 +354,38 @@ class VerifyTests(VerifyBase):
         self.fixture.allow_missing_suites = ["examples"]
         self.assert_rejected("control wirelog:threaded_control carries --allow-missing-suite")
 
-    def test_allow_missing_suite_rejects_empty_catalog(self):
+    def test_allow_missing_suite_rejects_suite_covering_exempt_and_control(self):
         self.fixture.allow_missing_suites = ["unit"]
         self.assert_rejected("carries --allow-missing-suite")
+
+    def test_unsuited_meson_test_does_not_match_project_name_as_suite(self):
+        # Meson writes ["wirelog"] for tests with no explicit suite; entry_suites
+        # must ignore project-only entries without ':'.
+        unsuited = registration(self.fixture.build, "plain_default", ["plain"], ())
+        unsuited["suite"] = ["wirelog"]
+        self.fixture.tests.append(unsuited)
+        self.fixture.allow_missing_suites = ["wirelog"]
+        proc = self.fixture.verify()
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        proof = json.loads(self.fixture.proof.read_text(encoding="utf-8"))
+        self.assertIn("wirelog:plain_default", proof["catalog"])
+
+    def test_non_string_env_value_in_shared_cmd_fails_closed(self):
+        self.fixture.tests[1]["cmd"] = list(self.fixture.tests[0]["cmd"])
+        self.fixture.tests[1]["env"]["WIRELOG_JOIN_BATCH_BYTES"] = 128
+        self.fixture.probe_envs["cuts_1"] = {
+            **self.fixture.tests[0]["env"],
+            "WIRELOG_JOIN_BATCH_BYTES": "128",
+        }
+        self.assert_rejected("has non-string env value for WIRELOG_JOIN_BATCH_BYTES")
+
+    def test_non_dict_excluded_registration_fails_closed(self):
+        self.fixture.tsan["gcc"] = ["not-a-dict"]
+        self.assert_rejected("gcc TSan excluded registrations differ", stage="match")
+
+    def test_missing_tsan_registered_file_is_rejected(self):
+        self.fixture.tsan_registered["gcc"] = None
+        self.assert_rejected("cannot read gcc TSan registered list", stage="match")
 
     def test_silent_tsan_catalog_omission_is_rejected(self):
         # TSan omits 'other' (not in allow_missing_suites) while matching excluded suite.

@@ -770,7 +770,7 @@ jobs:
   # ==========================================================================
   # Phase: Sanitizer Matrix (starts after tsan-native)
   # ASan + UBSan validation; runs after the tsan-native advisory leg and
-  # parallel with the build chain and the TSan lanes.
+  # parallel with the plain builds and the TSan lanes.
   # Linux: GCC + Clang + ARM64 GCC; macOS: Clang
   # ==========================================================================
   sanitizer-matrix:
@@ -876,7 +876,7 @@ jobs:
 
   # ==========================================================================
   # Phase 3b: TSan
-  # Runs right after lint, in parallel with tsan-native and the build chain.
+  # Runs right after lint, in parallel with tsan-native and the plain builds.
   # TSan forces POSIX pthreads via -Dthreads=posix.
   # TSan only intercepts pthread calls; C11 <threads.h> functions
   # (thrd_create, mtx_lock) are uninstrumented and cause false SEGV.
