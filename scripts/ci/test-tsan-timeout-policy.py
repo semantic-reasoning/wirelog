@@ -47,8 +47,7 @@ RUNTIME_COMMAND = (
 # ships once: the whole suite except the thread-free suite tsan-pr-exempt
 # (#2473), plus one positional slice per shard and `--no-rebuild` (a shard
 # must never rebuild; the tree is shipped without the object payloads), so
-# its invocation text differs from the unsharded ci-main/tier1 legs, which
-# still run everything.  That the slices cover every scheduled test is proven
+# Main slices its complete inventory while Tier 1 still runs unsliced.  That the slices cover every scheduled test is proven
 # by check-test-shards.py, and that the excluded tests create no thread by
 # check-tsan-exemptions.py: prove in build-primary, match in
 # tsan-exempt-verify (see
@@ -60,6 +59,9 @@ CLANG_PR_COMMAND = (
 GCC_PR_COMMAND = (
     f"meson test -C builddir-tsan --timeout-multiplier {GCC_PR_MULTIPLIER} "
     f"--no-rebuild {PR_EXCLUSION} --slice ${{{{ matrix.shard }}}}/6 --print-errorlogs --num-processes 4")
+MAIN_COMMAND = (
+    f"meson test -C builddir-tsan --timeout-multiplier {MULTIPLIER} "
+    "--no-rebuild --slice ${{ matrix.shard }}/${{ env.TSAN_COUNT }} --print-errorlogs")
 PR_COMMANDS = {"gcc": GCC_PR_COMMAND, "clang": CLANG_PR_COMMAND}
 NATIVE_COMMAND = (
     "meson test -C builddir-tsan-native threading_doc --print-errorlogs")
@@ -85,7 +87,7 @@ RUNTIME_LEGS = {
 # test-ci-pr-build-timeouts.py pins identical to the build job's.
 RUNTIME_SETUPS = {
     "ci-pr.yml": 4,
-    "ci-main.yml": 1,
+    "ci-main.yml": 2,
     "tier1-sanitizers.yml": 1,
 }
 
@@ -165,7 +167,8 @@ def validate(sources: dict, doc: str) -> None:
                     f"{name}: runtime TSan invocation lost {required!r}: "
                     f"{command!r}")
 
-            expected = PR_COMMANDS.values() if name == "ci-pr.yml" else (RUNTIME_COMMAND,)
+            expected = {"ci-pr.yml": PR_COMMANDS.values(),
+                        "ci-main.yml": (MAIN_COMMAND,)}.get(name, (RUNTIME_COMMAND,))
             normalized = MULTIPLIER_RE.sub(f"--timeout-multiplier {multiplier[1]}", command)
             assert normalized in expected, f"{name}: runtime TSan must run the whole suite: {command!r}"
             step = "run: " + command + "\n        env:\n          TSAN_OPTIONS: halt_on_error=1:second_deadlock_stack=1\n"
@@ -232,8 +235,8 @@ class TsanTimeoutPolicyTests(unittest.TestCase):
             validate(sources, self.doc)
 
     def test_partial_revert_in_one_workflow_is_rejected(self):
-        sources = self.mutate("ci-main.yml", RUNTIME_COMMAND,
-                              RUNTIME_COMMAND.replace(f" --timeout-multiplier {MULTIPLIER}", ""))
+        sources = self.mutate("ci-main.yml", MAIN_COMMAND,
+                              MAIN_COMMAND.replace(f" --timeout-multiplier {MULTIPLIER}", ""))
         with self.assertRaisesRegex(AssertionError, "unscaled"):
             validate(sources, self.doc)
 
@@ -250,17 +253,18 @@ class TsanTimeoutPolicyTests(unittest.TestCase):
                 with self.assertRaisesRegex(AssertionError, "inside its PR runtime"):
                     validate(self.mutate("ci-pr.yml", original, wrong), self.doc)
 
-    def test_unsharded_workflows_reject_the_gcc_pr_allowance(self):
+    def test_main_and_tier1_reject_the_gcc_pr_allowance(self):
         for name in ("ci-main.yml", "tier1-sanitizers.yml"):
             with self.subTest(workflow=name):
-                wrong = RUNTIME_COMMAND.replace("--timeout-multiplier 4", "--timeout-multiplier 8")
+                original = MAIN_COMMAND if name == "ci-main.yml" else RUNTIME_COMMAND
+                wrong = original.replace("--timeout-multiplier 4", "--timeout-multiplier 8")
                 with self.assertRaisesRegex(AssertionError, "exactly"):
-                    validate(self.mutate(name, RUNTIME_COMMAND, wrong), self.doc)
+                    validate(self.mutate(name, original, wrong), self.doc)
 
-    def test_slice_only_in_pr_lanes(self):
+    def test_unexpected_slice_or_filter_is_rejected(self):
         for name in ("ci-main.yml", "tier1-sanitizers.yml", "ci-pr.yml"):
-            original = CLANG_PR_COMMAND if name == "ci-pr.yml" else RUNTIME_COMMAND
-            for addition in (" --slice 1/2", " --slice 1/2 --slice 1/2", " || true"):
+            original = {"ci-main.yml": MAIN_COMMAND, "ci-pr.yml": CLANG_PR_COMMAND}.get(name, RUNTIME_COMMAND)
+            for addition in (" --slice 1/2", " --slice 1/2 --slice 1/2", " --no-suite tsan-pr-exempt", " || true"):
                 with self.subTest(name=name, addition=addition):
                     with self.assertRaisesRegex(AssertionError, "whole suite"):
                         validate(self.mutate(name, original, original + addition), self.doc)
@@ -272,7 +276,7 @@ class TsanTimeoutPolicyTests(unittest.TestCase):
                 validate(self.mutate("ci-pr.yml", old, new), self.doc)
 
     def test_missing_leg_is_rejected(self):
-        sources = self.mutate("ci-main.yml", RUNTIME_COMMAND, "true")
+        sources = self.mutate("ci-main.yml", MAIN_COMMAND, "true")
         with self.assertRaisesRegex(AssertionError, "one runtime TSan"):
             validate(sources, self.doc)
 
@@ -347,8 +351,8 @@ class TsanTimeoutPolicyTests(unittest.TestCase):
     def test_exclusion_only_in_pr_lanes(self):
         for name in ("ci-main.yml", "tier1-sanitizers.yml"):
             with self.subTest(workflow=name):
-                sources = self.mutate(name, RUNTIME_COMMAND,
-                                      RUNTIME_COMMAND + " " + PR_EXCLUSION)
+                original = MAIN_COMMAND if name == "ci-main.yml" else RUNTIME_COMMAND
+                sources = self.mutate(name, original, original + " " + PR_EXCLUSION)
                 with self.assertRaisesRegex(AssertionError, "whole suite"):
                     validate(sources, self.doc)
 
