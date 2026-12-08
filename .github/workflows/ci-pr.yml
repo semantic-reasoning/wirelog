@@ -219,7 +219,8 @@ jobs:
         run: meson compile -C builddir
 
       - name: Test
-        run: meson test -C builddir --print-errorlogs --no-suite tsan-pr-exempt
+        # Bound Meson independently of the Ninja cap on shared runners.
+        run: meson test -C builddir --print-errorlogs --no-suite tsan-pr-exempt --num-processes 4
 
       # =======================================================================
       # TSan exemptions (Issue #2473)

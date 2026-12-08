@@ -61,7 +61,7 @@ GCC_PR_COMMAND = (
     f"--no-rebuild {PR_EXCLUSION} --slice ${{{{ matrix.shard }}}}/6 --print-errorlogs --num-processes 4")
 MAIN_COMMAND = (
     f"meson test -C builddir-tsan --timeout-multiplier {MULTIPLIER} "
-    "--no-rebuild --slice ${{ matrix.shard }}/${{ env.TSAN_COUNT }} --print-errorlogs")
+    "--no-rebuild --slice ${{ matrix.shard }}/${{ env.TSAN_COUNT }} --print-errorlogs --num-processes 4")
 PR_COMMANDS = {"gcc": GCC_PR_COMMAND, "clang": CLANG_PR_COMMAND}
 NATIVE_COMMAND = (
     "meson test -C builddir-tsan-native threading_doc --print-errorlogs")

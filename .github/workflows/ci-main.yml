@@ -483,7 +483,10 @@ jobs:
       TSAN_COUNT: 6
     steps: &main-tsan-shards
       - name: Start shard budget
-        run: echo "TSAN_SHARD_START=$(date +%s)" >> "$GITHUB_ENV"
+        run: |
+          echo "TSAN_SHARD_START=$(date +%s)" >> "$GITHUB_ENV"
+          echo "Available CPUs: $(nproc)"
+          uptime
 
       - uses: actions/checkout@v5
 
@@ -581,7 +584,7 @@ jobs:
       - name: Test TSan shard
         id: test
         timeout-minutes: 240
-        run: meson test -C builddir-tsan --timeout-multiplier 4 --no-rebuild --slice ${{ matrix.shard }}/${{ env.TSAN_COUNT }} --print-errorlogs
+        run: meson test -C builddir-tsan --timeout-multiplier 4 --no-rebuild --slice ${{ matrix.shard }}/${{ env.TSAN_COUNT }} --print-errorlogs --num-processes 4
         env:
           TSAN_OPTIONS: halt_on_error=1:second_deadlock_stack=1
 
