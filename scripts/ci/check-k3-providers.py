@@ -126,19 +126,33 @@ def provider(builddir):
     return system, compiler, threads.pop()
 
 
-def check(builddir, expected):
+def check(builddir, expected, extra_logs=()):
     actual = provider(builddir)
     if actual not in expected:
         raise SystemExit(f"{builddir}: compiled {actual}, expected one of {sorted(expected)}")
+    logs_dir = builddir / "meson-logs"
+    log_paths = [logs_dir / "testlog.json"]
+    seen_logs = {log_paths[0].name}
+    for logbase in extra_logs:
+        path = logs_dir / f"{logbase}.json"
+        if path.name in seen_logs:
+            raise SystemExit(f"{builddir}: duplicate test log {path.name}")
+        seen_logs.add(path.name)
+        if not path.is_file():
+            raise SystemExit(f"{builddir}: missing test log {path}")
+        log_paths.append(path)
     results = {}
-    with (builddir / "meson-logs" / "testlog.json").open(encoding="utf-8") as log:
-        for line in log:
-            result = json.loads(line)
-            name = result["name"].rsplit(":", 1)[-1]
-            if name in TESTS:
-                if name in results:
-                    raise SystemExit(f"{builddir}: duplicate result for {name}")
-                results[name] = result["result"]
+    for path in log_paths:
+        if not path.is_file():
+            raise SystemExit(f"{builddir}: missing test log {path}")
+        with path.open(encoding="utf-8") as log:
+            for line in log:
+                result = json.loads(line)
+                name = result["name"].rsplit(":", 1)[-1]
+                if name in TESTS:
+                    if name in results:
+                        raise SystemExit(f"{builddir}: duplicate result for {name}")
+                    results[name] = result["result"]
     failures = {name: results.get(name, "MISSING") for name in TESTS if results.get(name) != "OK"}
     if failures:
         raise SystemExit(f"{builddir}: {failures}")
@@ -192,15 +206,18 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("system", choices=("linux", "windows"))
     parser.add_argument("builddir", type=Path)
+    parser.add_argument("--extra-log", action="append", default=[],
+                        help="additional Meson logbase under meson-logs/ to read alongside testlog.json")
     args = parser.parse_args()
     if args.system == "linux":
         check(args.builddir, {("linux", cc, threads) for cc in ("gcc", "clang")
-                              for threads in ("thread_c11.c", "thread_posix.c")})
+                              for threads in ("thread_c11.c", "thread_posix.c")},
+              extra_logs=args.extra_log)
         return
 
     c11 = ("windows", "msvc", "thread_c11.c")
     win32 = ("windows", "msvc", "thread_msvc.c")
-    current = check(args.builddir, {c11, win32})
+    current = check(args.builddir, {c11, win32}, extra_logs=args.extra_log)
     # Use the opposite mutex provider once. /std:c11 enables MSVC's C11
     # headers when the unqualified default build selected Win32 instead.
     if current == c11:

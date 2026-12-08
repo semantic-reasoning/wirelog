@@ -281,7 +281,7 @@ jobs:
 
       - name: Verify K3 portable provider results
         if: needs.build-scope.outputs.k3-providers == 'true'
-        run: uv run --isolated --no-project python scripts/ci/check-k3-providers.py linux builddir
+        run: uv run --isolated --no-project python scripts/ci/check-k3-providers.py linux builddir --extra-log tsan-exempt
 
       # =======================================================================
       # Issue #1100: clang-tidy ratchet CI gate

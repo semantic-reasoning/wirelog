@@ -1,5 +1,6 @@
 """Exercise the compiler search path used by the Windows C11 JOIN provider."""
 
+import json
 import os
 from pathlib import Path
 import runpy
@@ -9,8 +10,10 @@ import unittest
 from unittest.mock import patch
 
 
-environment = runpy.run_path(str(Path(__file__).with_name("check-k3-providers.py")))[
-    "msvc_c11_environment"]
+k3 = runpy.run_path(str(Path(__file__).with_name("check-k3-providers.py")))
+environment = k3["msvc_c11_environment"]
+check_k3 = k3["check"]
+K3_TESTS = k3["TESTS"]
 
 
 class MsvcC11ToolsetTests(unittest.TestCase):
@@ -78,6 +81,61 @@ class MsvcC11ToolsetTests(unittest.TestCase):
             os.environ["GITHUB_ACTIONS"] = "true"
             with self.assertRaisesRegex(SystemExit, "VCToolsInstallDir"):
                 environment()
+
+
+class CheckExtraLogTests(unittest.TestCase):
+    def make_builddir(self, root):
+        builddir = Path(root) / "builddir"
+        info = builddir / "meson-info"
+        logs = builddir / "meson-logs"
+        info.mkdir(parents=True)
+        logs.mkdir(parents=True)
+        (info / "intro-compilers.json").write_text(
+            json.dumps({"host": {"c": {"id": "gcc"}}}), encoding="utf-8")
+        (info / "intro-machines.json").write_text(
+            json.dumps({"host": {"system": "linux"}}), encoding="utf-8")
+        (info / "intro-targets.json").write_text(json.dumps([
+            {"name": "testlib_prod", "target_sources": [
+                {"language": "c", "sources": ["thread_posix.c", "evaluation_control.c"]}]},
+            {"name": "testlib_prod_memory_hooks", "target_sources": [
+                {"language": "c", "sources": ["evaluation_control.c"]}]},
+        ]), encoding="utf-8")
+        return builddir
+
+    def write_log(self, path, names):
+        path.write_text(
+            "".join(json.dumps({"name": f"wirelog:{n}", "result": "OK"}) + "\n" for n in names),
+            encoding="utf-8")
+
+    def test_split_logs_aggregate_cleanly(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            builddir = self.make_builddir(tmp)
+            split = len(K3_TESTS) // 2
+            self.write_log(builddir / "meson-logs" / "testlog.json", K3_TESTS[:split])
+            self.write_log(builddir / "meson-logs" / "tsan-exempt.json", K3_TESTS[split:])
+            with patch.dict(os.environ, {}, clear=True):
+                actual = check_k3(builddir, {("linux", "gcc", "thread_posix.c")},
+                                  extra_logs=("tsan-exempt",))
+            self.assertEqual(actual, ("linux", "gcc", "thread_posix.c"))
+
+    def test_missing_extra_log_fails_closed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            builddir = self.make_builddir(tmp)
+            self.write_log(builddir / "meson-logs" / "testlog.json", K3_TESTS)
+            with patch.dict(os.environ, {}, clear=True):
+                with self.assertRaisesRegex(SystemExit, "missing test log"):
+                    check_k3(builddir, {("linux", "gcc", "thread_posix.c")},
+                             extra_logs=("tsan-exempt",))
+
+    def test_duplicate_test_across_logs_fails_closed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            builddir = self.make_builddir(tmp)
+            self.write_log(builddir / "meson-logs" / "testlog.json", K3_TESTS)
+            self.write_log(builddir / "meson-logs" / "tsan-exempt.json", [K3_TESTS[0]])
+            with patch.dict(os.environ, {}, clear=True):
+                with self.assertRaisesRegex(SystemExit, "duplicate result"):
+                    check_k3(builddir, {("linux", "gcc", "thread_posix.c")},
+                             extra_logs=("tsan-exempt",))
 
 
 if __name__ == "__main__":
