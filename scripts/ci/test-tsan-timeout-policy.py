@@ -58,7 +58,7 @@ CLANG_PR_COMMAND = (
     f"--no-rebuild {PR_EXCLUSION} --slice ${{{{ matrix.shard }}}}/3 --print-errorlogs --num-processes 4")
 GCC_PR_COMMAND = (
     f"meson test -C builddir-tsan --timeout-multiplier {GCC_PR_MULTIPLIER} "
-    f"--no-rebuild {PR_EXCLUSION} --slice ${{{{ matrix.shard }}}}/6 --print-errorlogs --num-processes 4")
+    f"--no-rebuild {PR_EXCLUSION} --slice ${{{{ matrix.shard }}}}/3 --print-errorlogs --num-processes 4")
 MAIN_COMMAND = (
     f"meson test -C builddir-tsan --timeout-multiplier {MULTIPLIER} "
     "--no-rebuild --slice ${{ matrix.shard }}/${{ env.TSAN_COUNT }} --print-errorlogs --num-processes 4")

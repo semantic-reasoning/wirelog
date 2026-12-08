@@ -1364,48 +1364,89 @@ buildable under sanitizer flags. It is not evidence that libtsan has
 observed C11-thread happens-before edges. On all platforms the posix
 backend remains the only reliable TSan option.
 
-### PR TSan exemption for thread-free tests (#2473)
+### PR TSan exemption for thread-free tests (#2473, #2478, #2482)
 
 A data race needs two threads. The PR TSan legs therefore run
-`meson test --no-suite tsan-pr-exempt`. The suite holds 345 registrations:
+`meson test --no-suite tsan-pr-exempt`. The suite holds 1,307 registrations
+across seven thread-free evaluation families:
 
-- the 292 exhaustive cut matrices of `test_evaluation_recursive_string`
-  (#2473): `metadata_cuts`, `bottom_cuts`, `bottom_alloc`, `public_cuts`,
-  `mainowner`, `publication_retire` and `publication_finish`, which replay
-  each cut in sessions that run one worker;
-- 53 cold-input sweeps of `test_evaluation_cold_sources` (#2478), every
-  registration but `snapshot` and `edb_head`, which step their sessions from
-  the test thread.
+- 491 single-worker sweeps of `test_evaluation_recursive_string` (#2473,
+  #2482): the 292 exhaustive cut matrices (`metadata_cuts`, `bottom_cuts`,
+  `bottom_alloc`, `public_cuts`, `mainowner`, `publication_retire`,
+  `publication_finish`), 60 `endstage` shards `1..15` (registered uniformly
+  across all builds), and 139 remaining single-worker sweeps (`public_focused`
+  shards `1..15`, `retirement`, `owner`, `stops`, `ended`, `unbound`,
+  `cleared`, `receipt`, `partition`, `owner_audit`, `observer_*`,
+  `readers_end`, `claims_end`, `prepublication_audit`, `cutoff_*`,
+  `publication_audit`, `delivery_*`);
+- 56 cold-input sweeps of `test_evaluation_cold_sources` (#2478);
+- 46 scalar carrier sweeps across `test_evaluation_recursive_scalar_carriers`
+  (37) and `test_evaluation_recursive_scalar_flat` (9) (#2482), with unified
+  `fusion_group*`, `fusion_mixed_batch*`, and `fusion_group_batch*` splits
+  registered identically in every build;
+- 254 single-worker sweeps of `test_evaluation_seed_hosts` (#2482);
+- 295 single-worker sweeps of `test_evaluation_join_cache` (#2482), including
+  142 `eval-control` registrations that retain suite `eval-control`;
+- 58 single-worker sweeps of `test_evaluation_join_inline` (#2482);
+- 107 single-worker sweeps of `test_evaluation_materialized_body` (#2482).
 
-None of them creates a thread. Their representatives still run under TSan
-on each PR, as does every other registration of the TSan build: `focused`,
-`public_focused`, `endstage_focused` and `owner` for the cut matrices, and
-`snapshot` and `edb_head` for the cold sweeps.
+None of them creates a thread. Fast representatives from every family remain
+outside `tsan-pr-exempt` and keep running under PR TSan:
+
+- `test_evaluation_recursive_string`: `host_pairs` and `refusals` (which use
+  two workers), the 11 other fast feature/failure tests, all four `focused_*`,
+  all four `endstage_focused_*`, `public_focused_*_0`, `retirement` modes 0
+  and 1 at `(1, 1)`, `owner` shard 0 at `(1, 1)`, and the `(1, 1)` case of
+  each four-element sweep;
+- `test_evaluation_cold_sources`: `snapshot` and `edb_head`;
+- scalar carriers: `evaluation_recursive_scalar_union`,
+  `evaluation_recursive_scalar_carriers`, and `evaluation_recursive_scalar_flat`;
+- `test_evaluation_seed_hosts`: `evaluation_seed_hosts_positives` and
+  `evaluation_seed_hosts_inactive_destructor`;
+- `test_evaluation_join_cache`: `evaluation_join_cache_scalar_observed` and
+  `evaluation_join_parent_index_begin`;
+- `test_evaluation_join_inline`: `evaluation_join_inline_observed` and
+  `evaluation_join_inline_streamed_observed_kind0_strict0`;
+- `test_evaluation_materialized_body`: `evaluation_materialized_body_plain`
+  and `evaluation_materialized_body_inline_left_observed_batch`.
 
 The proof matches each skipped registration to a probed plain one, so every
-build registers the cold sweeps with the same arguments. A sweep that a
-sanitizer leg needs in two parts runs in those parts in every build; the two
-parts together run exactly the cases of the whole.
+build registers the exempt sweeps with the same arguments. A sweep that a
+sanitizer leg needs split runs in those parts in every build; the parts
+together run the exact cases of the whole.
 
-On every PR that runs the TSan lanes, two jobs prove the exemption. The
+On every PR that runs the TSan lanes, two jobs prove the exemption using
+proof format `wirelog-tsan-exemption-proof/2`. The
 `Build / ubuntu-26.04 / gcc` job starts after lint, alongside the TSan lanes
 (#2475):
 
 - It runs the suite once, under `scripts/ci/check-tsan-exemptions.py wrap`.
   The wrapper traces `clone`, `clone3`, `fork` and `vfork` in the test and
-  every child process.
+  every child process, and records SHA-256 hashes of the test process's
+  environment values (`env_sha256`) inside local `$RUNNER_TEMP` (never
+  uploaded as a workflow artifact).
 - It runs the threaded control `tdd_channel` through the same wrapper.
 - Its `Prove TSan exemptions` step fails if an exempt test, or a child of
   it, called `clone` or `clone3` with `CLONE_THREAD`; if an exempt test was
-  not probed exactly once or did not exit 0; or if the control created no
-  thread. Otherwise it uploads the suite's registrations, with the commit
-  and workflow run, as the `tsan-exempt-proof` artifact.
+  not probed exactly once, had a declared environment mismatch, or did not
+  exit 0; if two probed registrations share the same `(cmd, env)` signature;
+  if the control did not exit 0 or created no thread; or if any exempt test
+  or the control carries a suite listed in `--allow-missing-suite`. Shared
+  command lines are matched by their distinguishing non-`LD_LIBRARY_PATH`
+  environment hashes so absent keys stay distinct from empty strings and
+  ambient environment leakage fails closed. Otherwise it uploads the
+  `wirelog-tsan-exemption-proof/2` proof (recording the excluded
+  registrations, the `--allow-missing-suite examples` allowlist, and the
+  remaining plain-build test catalog) as the `tsan-exempt-proof` artifact.
 
 The `TSan / ubuntu-26.04 / exemption proof` job runs once that job and both
-TSan collectors have finished. It fails unless all three succeeded, and
-unless each compiler's lane, in the same commit and run, recorded exactly
-the proof's registrations as excluded (`check-test-shards.py plan
---no-suite`).
+TSan collectors have finished. It fails unless all three succeeded, unless
+the proof uses `wirelog-tsan-exemption-proof/2`, unless each compiler's lane
+in the same commit and run recorded exactly the proof's registrations as
+excluded (`check-test-shards.py plan --no-suite`), and unless each TSan
+lane's `registered.txt` has unique canonical test names matching
+`manifest.json` and is a superset of the proof's plain-build catalog (so
+TSan-only configuration branches cannot silently drop tests).
 
 Executable, arguments, environment and working directory are compared after
 the build and source roots are normalised. A test that starts creating a
@@ -1500,10 +1541,12 @@ In run 47396933919, one GCC shard hit 12 individual watchdogs and the
 that also ran on the previous revision and took at least five seconds
 there, its median elapsed time was 1.76 times the previous value. The
 other GCC shard completed all 1,302 tests and its median ratio across 203
-comparable tests was 1.01. Six GCC shards each have a 330-minute test
-step and a 360-minute job budget. Three Clang shards each have 300 minutes
-for testing and 330 minutes for the job. Each compiler's required check
-verifies all results from its own shards. [Recorded failures and timings](https://github.com/semantic-reasoning/wirelog/actions/runs/47396933919/job/145265528056)
+comparable tests was 1.01. After #2482 exempted the remaining verified
+thread-free evaluation sweeps, GCC was reduced from six shards to three;
+three GCC shards each keep a 330-minute test step and a 360-minute job
+budget. Three Clang shards each have 300 minutes for testing and 330 minutes
+for the job. Each compiler's required check verifies all results from its
+own shards. [Recorded failures and timings](https://github.com/semantic-reasoning/wirelog/actions/runs/47396933919/job/145265528056)
 
 Each PR TSan shard runs up to four Meson test processes. The first GCC shard in
 run 47486189487 scheduled 44 tests concurrently on a shared runner. Both
@@ -1519,9 +1562,11 @@ the remaining observed timings, a two-slice projection put one slice at
 and allow for variation between runners. [Initial Clang shard](https://github.com/semantic-reasoning/wirelog/actions/runs/47532365875/job/145712837271) · [Four-worker replay](https://github.com/semantic-reasoning/wirelog/actions/runs/47543488412/job/145746794566)
 
 Replaying those nine cases with four processes on the same machine still
-exhausted six individual deadlines. The cold-input and scalar fusion TSan
-registrations divide those sweeps at complete recovery histories. The
-six GCC slices also distribute their total runtime across more jobs.
+exhausted six individual deadlines. The cold-input and scalar fusion
+registrations divide those sweeps at complete recovery histories uniformly
+across all builds, and #2482 moved the verified single-worker sweeps into
+`tsan-pr-exempt` so three GCC slices cover the remaining threaded suite
+within budget.
 Clang runs the sealed COUNT child histories
 separately from the complete publication and retry sweeps.
 [GNU replay](https://github.com/semantic-reasoning/wirelog/actions/runs/47506889118/job/145633105969) · [Clang COUNT timeout](https://github.com/semantic-reasoning/wirelog/actions/runs/47486189487/job/145584665166)

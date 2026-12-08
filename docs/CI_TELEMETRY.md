@@ -1479,8 +1479,9 @@ was then rebased, giving run 45539317908's head.
 The two gating `TSan / ubuntu-26.04 / {gcc,clang}` legs ran the whole runtime
 suite in one hosted job each, under the #1728 policy's `--timeout-multiplier
 4`, and were the dominant cost of the PR lane.  They now build in
-`tsan-{gcc,clang}-build` and run the suite as sharded jobs -- six
-`tsan-gcc-shards` and three `tsan-clang-shards` -- each executing
+`tsan-{gcc,clang}-build` and run the suite as sharded jobs -- three
+`tsan-gcc-shards` and three `tsan-clang-shards` (GCC reduced from six to
+three in #2482 after expanding `tsan-pr-exempt`) -- each executing
 `meson test --no-rebuild --slice K/N` over the shared build tree the build
 job ships as an artifact, plus a `tsan-{gcc,clang}` job that keeps the
 original required-check context name.  This section records what was measured
@@ -1538,26 +1539,33 @@ positional slice, so the worst shard is slower than suite/N and the shard
 count must buy headroom for that skew, not just split the wall time.  The
 count started at four, and the first sharded run (PR #2466) showed that
 was not enough -- the heaviest slice needed about 95 minutes of test step
-against the 80-minute step budget.  GCC now uses six positional slices of
-its default Meson list and Clang three, and the step and job budgets were
-then sized from the measured slices, not from the split.
+against the 80-minute step budget.  GCC ran with six positional slices until
+#2482 exempted the remaining verified single-worker evaluation sweeps and
+reduced GCC back to three slices alongside Clang's three; the existing step
+and job budgets (330/360 min GCC, 300/330 min Clang) remain unchanged.
 
 Each slice runs up to four concurrent tests. Each compiler check verifies
 the workflow run, tested SHA, compiler and full catalog, including skips and
 expected failures. A rerun of a failed shard can use successful sibling
 results from the same workflow run and SHA.
 
-Both compilers leave out the thread-free suite `tsan-pr-exempt`: the
-exhaustive cut matrices of #2473 and, since #2478, all cold-input sweeps of
-`test_evaluation_cold_sources` but two short representatives. In run
-47813559784 those sweeps took 41,039 of GCC's 79,975 summed test seconds and
-46,442 of Clang's 91,320, 51.3% and 50.9% of each lane. The catalog check
-then requires that every shard records the same excluded registrations, and
-that the excluded and scheduled lists together make up the registered list.
-Build / ubuntu-26.04 / gcc probes the suite for threads, and
-TSan / ubuntu-26.04 / exemption proof checks that each lane excluded exactly
-the registrations it proved; see
-[the exemption](THREADING.md#pr-tsan-exemption-for-thread-free-tests-2473).
+Both compilers leave out the thread-free suite `tsan-pr-exempt`: 1,307
+registrations across seven evaluation families (491 in
+`test_evaluation_recursive_string`, 56 in `test_evaluation_cold_sources`,
+46 across `test_evaluation_recursive_scalar_carriers` and `flat`, 254 in
+`test_evaluation_seed_hosts`, 295 in `test_evaluation_join_cache` including
+142 `eval-control` registrations, 58 in `test_evaluation_join_inline`, and
+107 in `test_evaluation_materialized_body`), while retaining fast
+representatives from every family in PR TSan. In run 47813559784 the cold
+sweeps alone took 41,039 of GCC's 79,975 summed test seconds and 46,442 of
+Clang's 91,320, 51.3% and 50.9% of each lane. Under
+`wirelog-tsan-exemption-proof/2` (#2482), `Build / ubuntu-26.04 / gcc`
+probes the exempt suite with env-aware matching (`env_sha256` in local
+`$RUNNER_TEMP`) and records the plain-build catalog minus
+`--allow-missing-suite examples`; `TSan / ubuntu-26.04 / exemption proof`
+checks both exact excluded-registration equality and that each TSan lane's
+`registered.txt` is a superset of that plain-build catalog; see
+[the exemption](THREADING.md#pr-tsan-exemption-for-thread-free-tests-2473-2478-2482).
 
 In the first two-slice run, one GCC shard finished in 237.6 test minutes.
 The other reported twelve individual timeouts and reached the 300-minute
