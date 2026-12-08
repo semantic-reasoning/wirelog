@@ -388,15 +388,22 @@ def job_needs(text: str) -> dict:
     return needs
 
 
+PARALLEL_BUILD_JOBS = (
+    "build-primary",
+    "build-arm",
+    "build-mbedtls",
+    "build-matrix",
+    "build-linux-clang-shards",
+)
+
+
 def validate_build_release(text: str) -> None:
-    """#2475: lint releases build-primary, so the build chain runs alongside
-    the TSan lanes instead of after them; no build job reads a TSan result."""
-    primary = job_block(text, "build-primary")
-    assert re.findall(r"^    needs: (.*)$", primary, re.MULTILINE) == ["[lint, build-scope]"], \
-        "lint must release build-primary"
+    """#2475/#2482: lint releases all five build jobs in parallel alongside
+    the TSan lanes; no build job reads a TSan result."""
     needs = job_needs(text)
     builds = [job for job in needs if job.startswith("build-") and job != "build-scope"]
-    assert "build-primary" in builds and "build-arm" in builds
+    for job in PARALLEL_BUILD_JOBS:
+        assert job in builds, f"missing {job} build job"
     for build in builds:  # name the job that declares the TSan need first
         assert not any(job.startswith("tsan") for job in needs[build]), \
             f"{build} must not wait for any TSan job (#2475)"
@@ -410,6 +417,10 @@ def validate_build_release(text: str) -> None:
             assert not job.startswith("tsan"), \
                 f"{build} must not wait for any TSan job (#2475)"
             waiting.extend(needs.get(job, []))
+    for job in PARALLEL_BUILD_JOBS:
+        block = job_block(text, job)
+        assert re.findall(r"^    needs: (.*)$", block, re.MULTILINE) == ["[lint, build-scope]"], \
+            f"lint must release {job} in parallel (#2482)"
 
 
 def validate_tsan_exemption_probe(primary: str) -> None:
@@ -418,8 +429,8 @@ def validate_tsan_exemption_probe(primary: str) -> None:
     proof.  It reads no TSan evidence: tsan-exempt-verify does the match."""
     test = step_block(primary, "Test")
     assert re.findall(r"^        run: (.*)$", test, re.MULTILINE) == [
-        f"meson test -C builddir --print-errorlogs {TSAN_EXCLUSION} --num-processes 4"], \
-        "build-primary's main test step must leave the probed suite to the probe step"
+        f"meson test -C builddir --print-errorlogs {TSAN_EXCLUSION} --no-suite tidy --num-processes 4"], \
+        "build-primary's main test step must leave the probed suite to the probe step and tidy to the ratchet gate"
     probe = step_block(primary, "Test the TSan-exempt suite under the thread probe")
     control = step_block(primary, "Test the threaded control under the thread probe")
     for name, block, selector in (("exempt suite", probe, "--suite tsan-pr-exempt"),
@@ -461,6 +472,12 @@ def validate_tsan_exemption_probe(primary: str) -> None:
     assert "--extra-log tsan-exempt" in k3, \
         "K3 provider check must read tsan-exempt.json alongside testlog.json"
     tidy = step_block(primary, "clang-tidy ratchet gate")
+    assert "if:" not in tidy and "continue-on-error" not in tidy, \
+        "clang-tidy ratchet gate must run unconditionally"
+    assert 'WIRELOG_TIDY_REQUIRED: "1"' in tidy, \
+        "clang-tidy ratchet gate must set WIRELOG_TIDY_REQUIRED=1"
+    assert "meson test -C builddir --suite tidy --print-errorlogs" in tidy, \
+        "clang-tidy ratchet gate must run the tidy suite"
     assert primary.index(probe) < primary.index(k3) < primary.index(tidy), \
         "K3 provider check must run after the exempt probe and before clang-tidy overwrites testlog.json"
 
@@ -1026,29 +1043,28 @@ class TsanShardTests(unittest.TestCase):
             "sliced")
 
     def test_build_primary_waits_for_no_tsan_job(self):
-        anchor = "    needs: [lint, build-scope]\n    if: ${{ needs.build-scope.outputs.build-required == 'true' }}\n    runs-on: ubuntu-26.04\n    strategy:"
-        self.assertEqual(self.text.count(anchor), 1)
-        for needs in ("[tsan-gcc, lint, build-scope]", "[tsan-clang, build-scope]",
-                      "[tsan-native, build-scope]"):
-            with self.subTest(needs=needs):
-                self.rejects(self.text.replace(anchor, anchor.replace(
-                    "[lint, build-scope]", needs)), "lint must release build-primary")
-        # Any later build job: build-matrix and the Linux Clang shards need
-        # build-arm and build-mbedtls, so one of those waiting on TSan would
-        # bring back most of the chain's wait.
-        for job, own in (("build-arm", "[build-primary, build-scope]"),
-                         ("build-mbedtls", "[build-primary, build-scope]"),
-                         ("build-matrix", "[build-arm, build-mbedtls, build-scope]")):
-            with self.subTest(job=job):
-                block = job_block(self.text, job)
-                self.assertIn(f"    needs: {own}\n", block)
-                mutated = self.text.replace(block, block.replace(
-                    f"    needs: {own}\n", f"    needs: {own[:-1]}, tsan-gcc]\n", 1), 1)
-                self.rejects(mutated, f"{job} must not wait for any TSan job")
+        for job in PARALLEL_BUILD_JOBS:
+            for needs in ("[tsan-gcc, lint, build-scope]", "[tsan-clang, build-scope]",
+                          "[tsan-native, build-scope]"):
+                with self.subTest(job=job, needs=needs):
+                    self.rejects(self.mutate_block(
+                        job, "    needs: [lint, build-scope]\n", f"    needs: {needs}\n"),
+                        f"{job} must not wait for any TSan job")
+        # Re-serializing any build job behind build-primary or build-arm/build-mbedtls must fail.
+        for job, serial in (
+            ("build-arm", "[build-primary, build-scope]"),
+            ("build-mbedtls", "[build-primary, build-scope]"),
+            ("build-matrix", "[build-arm, build-mbedtls, build-scope]"),
+            ("build-linux-clang-shards", "[build-arm, build-mbedtls, build-scope]"),
+        ):
+            with self.subTest(job=job, serial=serial):
+                self.rejects(self.mutate_block(
+                    job, "    needs: [lint, build-scope]\n", f"    needs: {serial}\n"),
+                    f"lint must release {job} in parallel")
         # A needs form the check cannot read is refused, not read as none.
         block = job_block(self.text, "build-arm")
         mutated = self.text.replace(block, block.replace(
-            "    needs: [build-primary, build-scope]\n",
+            "    needs: [lint, build-scope]\n",
             "    needs:\n      - build-primary\n      - tsan-gcc\n", 1), 1)
         self.rejects(mutated, "cannot read")
 
@@ -1067,10 +1083,12 @@ class TsanShardTests(unittest.TestCase):
     def test_exemption_probe_is_pinned(self):
         primary = "build-primary"
         cases = {
-            "main test step": ("--print-errorlogs --no-suite tsan-pr-exempt --num-processes 4\n",
-                               "--print-errorlogs --num-processes 4\n"),
-            "main test workers": ("--no-suite tsan-pr-exempt --num-processes 4\n",
-                                  "--no-suite tsan-pr-exempt\n"),
+            "main test step": ("--print-errorlogs --no-suite tsan-pr-exempt --no-suite tidy --num-processes 4\n",
+                               "--print-errorlogs --no-suite tidy --num-processes 4\n"),
+            "main test workers": ("--no-suite tsan-pr-exempt --no-suite tidy --num-processes 4\n",
+                                  "--no-suite tsan-pr-exempt --no-suite tidy\n"),
+            "drop no-suite tidy": ("--print-errorlogs --no-suite tsan-pr-exempt --no-suite tidy --num-processes 4\n",
+                                   "--print-errorlogs --no-suite tsan-pr-exempt --num-processes 4\n"),
             "absolute probe wrapper": ('--wrapper "python3 ${{ github.workspace }}/scripts',
                                        '--wrapper "python3 scripts'),
             "absolute probe directory": ("WL_TSAN_EXEMPT_PROBE_DIR: ${{ runner.temp }}/",
@@ -1097,6 +1115,14 @@ class TsanShardTests(unittest.TestCase):
             "strace": (" b3sum strace\n", " b3sum\n"),
             "k3 extra-log": ("check-k3-providers.py linux builddir --extra-log tsan-exempt\n",
                              "check-k3-providers.py linux builddir\n"),
+            "tidy conditional": ("      - name: clang-tidy ratchet gate\n",
+                                 "      - name: clang-tidy ratchet gate\n        if: false\n"),
+            "tidy advisory": ("      - name: clang-tidy ratchet gate\n",
+                              "      - name: clang-tidy ratchet gate\n        continue-on-error: true\n"),
+            "tidy required env": ('          WIRELOG_TIDY_REQUIRED: "1"\n',
+                                  '          WIRELOG_TIDY_REQUIRED: "0"\n'),
+            "tidy suite command": ("meson test -C builddir --suite tidy --print-errorlogs",
+                                   "meson test -C builddir --suite unit --print-errorlogs"),
         }
         for message, (old, new) in cases.items():
             with self.subTest(message=message):

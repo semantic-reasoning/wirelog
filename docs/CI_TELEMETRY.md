@@ -1614,3 +1614,20 @@ the build jobs queued for over twelve hours before the lane was corrected.)
 Hosted timings for the sharded TSan lane are to be recorded here, as in the
 "Hosted runs with the sharded lane" subsection above, after the first
 post-change PR run.
+
+## Parallel PR build-chain release (#2482)
+
+In #2482, `build-primary`, `build-arm`, `build-mbedtls`, `build-matrix`
+(macOS Clang and Windows MSVC), and `build-linux-clang-shards` all release
+directly from `[lint, build-scope]` in parallel instead of chaining
+`build-primary -> {build-arm, build-mbedtls} -> {build-matrix,
+build-linux-clang-shards}`, and `build-primary`'s main `Test` step passes
+`--no-suite tidy` so `clang-tidy` runs once in the dedicated
+`clang-tidy ratchet gate` step against the pinned toolchain.
+
+Releasing the Linux Clang shards alongside `tsan-{gcc,clang}-build` and
+`build-primary` increases simultaneous `ubuntu-26.04` demand immediately
+after `lint`.  Post-merge hosted runs should therefore verify `queue_delay`
+on the `ubuntu-26.04` jobs (`tsan-*-build`, `build-linux-clang-shards`) using
+`scripts/ci/ci-run-telemetry.py` to confirm that parallel fan-out does not
+introduce runner-queue contention that erases the critical-path savings.
