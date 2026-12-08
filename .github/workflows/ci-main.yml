@@ -371,69 +371,307 @@ jobs:
           echo "Status: **${STATUS}** (non-blocking, sequential phase)" >> "$GITHUB_STEP_SUMMARY"
 
   # ==========================================================================
-  # Phase 5: TSan — Thread Sanitizer (gated by sanitizer-matrix, non-blocking)
-  # Linux GCC + Clang only (TSan/ASan mutually exclusive)
-  # Monitors mutex safety in I/O adapter registry and workqueue.
-  # fail-fast: false — all configurations run to completion
+  # Phase 5: TSan (advisory, after sanitizer-matrix).
+  # Build once per compiler and run the complete Main test inventory.
+  # Unlike CI PR, Main includes tsan-pr-exempt.
   # ==========================================================================
-  tsan:
-    name: TSan / ${{ matrix.os }} / ${{ matrix.compiler }}
+
+  tsan-gcc-build:
+    name: TSan / ubuntu-26.04 / gcc / build
     needs: [sanitizer-matrix]
-    runs-on: ${{ matrix.os }}
+    runs-on: ubuntu-26.04
     continue-on-error: true
+    timeout-minutes: 60
+    env:
+      TSAN_COMPILER: gcc
+      TSAN_COUNT: 6
+    steps: &main-tsan-build
+      - uses: actions/checkout@v5
+
+      - name: Install Main TSan dependencies
+        run: |
+          sudo apt-get update
+          packages=(ninja-build abigail-tools zstd "$TSAN_COMPILER")
+          if [[ "$TSAN_COMPILER" == clang ]]; then packages+=(libclang-rt-dev); fi
+          sudo apt-get install -y "${packages[@]}"
+
+      - name: Install pinned Meson
+        uses: ./.github/actions/setup-meson
+
+      - name: Configure Main TSan
+        run: |
+          meson setup builddir-tsan \
+            -Db_sanitize=thread \
+            -Db_lundef=false \
+            -Dthreads=posix \
+            -Doptimization=1 \
+            -Dtests=true \
+            -Dexamples=false \
+            --buildtype=debug
+        env:
+          CC: ${{ env.TSAN_COMPILER }}
+
+      - name: Build with TSan
+        id: compile
+        run: meson compile -C builddir-tsan
+
+      - name: Package the shared build tree
+        id: package
+        run: |
+          python scripts/ci/main-tsan-evidence.py prepare --compiler "$TSAN_COMPILER"
+          tar --exclude='*.o' -I 'zstd -T0 -12 --long=31' -cf tsan-build.tar.zst builddir-tsan
+          size=$(stat -c%s tsan-build.tar.zst)
+          if (( size > 1900000000 )); then
+            echo "::error::shared TSan archive is $size bytes and exceeds the safe upload budget"
+            exit 1
+          fi
+          sha256sum tsan-build.tar.zst > tsan-artifact/tree.sha256
+          echo "Shared build archive: $size bytes" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload canonical inventory
+        uses: actions/upload-artifact@v7
+        with:
+          name: main-tsan-inventory-${{ env.TSAN_COMPILER }}-a${{ github.run_attempt }}
+          path: tsan-artifact/
+          retention-days: 30
+          if-no-files-found: error
+
+      - name: Upload TSan build tree
+        id: upload
+        uses: actions/upload-artifact@v7
+        with:
+          name: main-tsan-tree-${{ env.TSAN_COMPILER }}-a${{ github.run_attempt }}
+          path: tsan-build.tar.zst
+          compression-level: 0
+          retention-days: 30
+          if-no-files-found: error
+
+      - name: Record raw build outcomes
+        if: always()
+        env:
+          COMPILE_OUTCOME: ${{ steps.compile.outcome }}
+          PACKAGE_OUTCOME: ${{ steps.package.outcome }}
+          UPLOAD_OUTCOME: ${{ steps.upload.outcome }}
+        run: |
+          mkdir -p build-evidence
+          jq -n '{sha:env.GITHUB_SHA, run_id:env.GITHUB_RUN_ID, run_attempt:env.GITHUB_RUN_ATTEMPT,
+            compiler:env.TSAN_COMPILER, compile:env.COMPILE_OUTCOME,
+            package:env.PACKAGE_OUTCOME, upload:env.UPLOAD_OUTCOME}' > build-evidence/outcome.json
+
+      - name: Upload build evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: main-tsan-build-outcome-${{ env.TSAN_COMPILER }}-a${{ github.run_attempt }}
+          path: build-evidence/
+          retention-days: 30
+          if-no-files-found: error
+
+  tsan-gcc-shards:
+    name: TSan / ubuntu-26.04 / gcc / shard ${{ matrix.shard }} of 6
+    needs: [tsan-gcc-build]
+    if: always() && !cancelled()
+    runs-on: ubuntu-26.04
+    continue-on-error: true
+    timeout-minutes: 300
     strategy:
       fail-fast: false
       matrix:
-        include:
-          # Linux - GCC with TSan
-          - os: ubuntu-26.04
-            compiler: gcc
-            cc: gcc
+        shard: [1, 2, 3, 4, 5, 6]
+    env:
+      TSAN_COMPILER: gcc
+      TSAN_COUNT: 6
+    steps: &main-tsan-shards
+      - name: Start shard budget
+        run: echo "TSAN_SHARD_START=$(date +%s)" >> "$GITHUB_ENV"
 
-          # Linux - Clang with TSan
-          - os: ubuntu-26.04
-            compiler: clang
-            cc: clang
-
-    steps:
       - uses: actions/checkout@v5
 
-      - name: Install dependencies (Linux)
+      - name: Install Main TSan dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y meson ninja-build abigail-tools
-          if [ "${{ matrix.compiler }}" = "clang" ]; then
-            sudo apt-get install -y clang
-          fi
+          packages=(ninja-build abigail-tools zstd "$TSAN_COMPILER")
+          if [[ "$TSAN_COMPILER" == clang ]]; then packages+=(libclang-rt-dev); fi
+          sudo apt-get install -y "${packages[@]}"
 
-      # Force POSIX pthreads for TSan (C11 threads.h is uninstrumented)
-      # -Dexamples=false: skip the examples/ demos under sanitizers (each re-compiles the
-      # full wirelog_sources instrumented); they are already covered by the non-sanitized legs.
-      - name: Configure with TSan
-        run: >
-          meson setup builddir-tsan
-          -Db_sanitize=thread
-          -Db_lundef=false
-          -Dthreads=posix
-          -Doptimization=1
-          -Dtests=true
-          -Dexamples=false
-          --buildtype=debug
+      - name: Install pinned Meson
+        uses: ./.github/actions/setup-meson
+
+      - name: Resolve the latest authoritative build
+        id: build
         env:
-          CC: ${{ matrix.cc }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          attempt=$(python scripts/ci/main-tsan-evidence.py resolve --compiler "$TSAN_COMPILER")
+          echo "attempt=$attempt" >> "$GITHUB_OUTPUT"
 
-      - name: Build
+      - name: Download canonical inventory
+        uses: actions/download-artifact@v7
+        with:
+          name: main-tsan-inventory-${{ env.TSAN_COMPILER }}-a${{ steps.build.outputs.attempt }}
+          path: tsan-artifact
+
+      - name: Validate shared build provenance
+        id: tree
+        env:
+          BUILD_ATTEMPT: ${{ steps.build.outputs.attempt }}
+        run: |
+          mode=$(python scripts/ci/main-tsan-evidence.py inspect --compiler "$TSAN_COMPILER" --build-attempt "$BUILD_ATTEMPT")
+          echo "mode=$mode" >> "$GITHUB_OUTPUT"
+          echo "Build tree mode: $mode (build attempt $BUILD_ATTEMPT)" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Fetch wrap sources for tests
+        run: meson subprojects download
+
+      - name: Download the shared TSan build
+        if: steps.tree.outputs.mode == 'reuse'
+        uses: actions/download-artifact@v7
+        with:
+          name: main-tsan-tree-${{ env.TSAN_COMPILER }}-a${{ steps.build.outputs.attempt }}
+          path: tsan-artifact
+
+      - name: Restore the shared tree
+        if: steps.tree.outputs.mode == 'reuse'
+        run: |
+          (cd tsan-artifact && sha256sum --check tree.sha256)
+          tar -I 'zstd -d --long=31' -xf tsan-artifact/tsan-build.tar.zst
+
+      - name: Configure for a different runner environment
+        if: steps.tree.outputs.mode == 'rebuild'
+        run: |
+          meson setup builddir-tsan \
+            -Db_sanitize=thread \
+            -Db_lundef=false \
+            -Dthreads=posix \
+            -Doptimization=1 \
+            -Dtests=true \
+            -Dexamples=false \
+            --buildtype=debug
+        env:
+          CC: ${{ env.TSAN_COMPILER }}
+
+      - name: Rebuild for a different runner environment
+        if: steps.tree.outputs.mode == 'rebuild'
+        timeout-minutes: 30
         run: meson compile -C builddir-tsan
 
-      - name: Test
-        run: meson test -C builddir-tsan --timeout-multiplier 4 --print-errorlogs
+      - name: Plan shard from the complete inventory
+        id: plan
+        env:
+          BUILD_ATTEMPT: ${{ steps.build.outputs.attempt }}
+          BUILD_MODE: ${{ steps.tree.outputs.mode }}
+          SHARD: ${{ matrix.shard }}
+        run: |
+          python scripts/ci/main-tsan-evidence.py verify-build --compiler "$TSAN_COMPILER" --mode "$BUILD_MODE"
+          python scripts/ci/check-test-shards.py plan --builddir builddir-tsan \
+            --shard "$SHARD" --count "$TSAN_COUNT" --sha "$GITHUB_SHA" \
+            --compiler "$TSAN_COMPILER" --run-id "$GITHUB_RUN_ID" \
+            --run-attempt "$GITHUB_RUN_ATTEMPT" --out shard-evidence
+          cmp tsan-artifact/full.txt shard-evidence/full.txt
+          printf '%s\n' "$BUILD_ATTEMPT" > shard-evidence/build-attempt.txt
+
+      - name: Reserve time for test and diagnostic upload
+        run: |
+          elapsed=$(( $(date +%s) - TSAN_SHARD_START ))
+          if (( elapsed > 40 * 60 )); then
+            echo "::error::Main TSan shard setup exceeded its 40-minute budget"
+            exit 1
+          fi
+
+      - name: Test TSan shard
+        id: test
+        timeout-minutes: 240
+        run: meson test -C builddir-tsan --timeout-multiplier 4 --no-rebuild --slice ${{ matrix.shard }}/${{ env.TSAN_COUNT }} --print-errorlogs
         env:
           TSAN_OPTIONS: halt_on_error=1:second_deadlock_stack=1
 
-      - name: Publish results
-        if: always()
+      - name: Verify shard coverage
+        id: verify
+        if: always() && !cancelled() && steps.plan.outcome == 'success'
         run: |
-          STATUS="${{ job.status }}"
-          echo "## TSan Results: ${{ matrix.os }} / ${{ matrix.compiler }} (main monitor)" >> "$GITHUB_STEP_SUMMARY"
-          echo '' >> "$GITHUB_STEP_SUMMARY"
-          echo "Status: **${STATUS}** (non-blocking, final phase)" >> "$GITHUB_STEP_SUMMARY"
+          python scripts/ci/check-test-shards.py verify --evidence shard-evidence \
+            --testlog builddir-tsan/meson-logs/testlog.json
+
+      - name: Record raw shard outcomes and partial results
+        if: always()
+        env:
+          PLAN_OUTCOME: ${{ steps.plan.outcome }}
+          TEST_OUTCOME: ${{ steps.test.outcome }}
+          VERIFY_OUTCOME: ${{ steps.verify.outcome }}
+        run: |
+          mkdir -p shard-evidence
+          jq -n '{plan:env.PLAN_OUTCOME, test:env.TEST_OUTCOME, verify:env.VERIFY_OUTCOME}' > shard-evidence/outcome.json
+          for log in testlog.json testlog.txt; do
+            if [[ -f "builddir-tsan/meson-logs/$log" ]]; then
+              cp "builddir-tsan/meson-logs/$log" "shard-evidence/$log"
+            fi
+          done
+
+      - name: Upload shard evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: main-tsan-evidence-${{ env.TSAN_COMPILER }}-${{ matrix.shard }}-a${{ github.run_attempt }}
+          path: shard-evidence/
+          retention-days: 30
+          if-no-files-found: error
+
+  tsan-gcc:
+    name: TSan / ubuntu-26.04 / gcc
+    needs: [tsan-gcc-build, tsan-gcc-shards]
+    if: always() && !cancelled()
+    runs-on: ubuntu-26.04
+    continue-on-error: true
+    timeout-minutes: 10
+    env:
+      TSAN_COMPILER: gcc
+      TSAN_COUNT: 6
+    steps: &main-tsan-collector
+      - uses: actions/checkout@v5
+
+      - name: Report build and shard outcomes and verify complete coverage
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 scripts/ci/main-tsan-evidence.py collect --compiler "$TSAN_COMPILER" \
+            --download --count "$TSAN_COUNT" --artifact collected-evidence \
+            --directory selected-evidence --summary "$GITHUB_STEP_SUMMARY"
+
+  tsan-clang-build:
+    name: TSan / ubuntu-26.04 / clang / build
+    needs: [sanitizer-matrix]
+    runs-on: ubuntu-26.04
+    continue-on-error: true
+    timeout-minutes: 60
+    env:
+      TSAN_COMPILER: clang
+      TSAN_COUNT: 3
+    steps: *main-tsan-build
+
+  tsan-clang-shards:
+    name: TSan / ubuntu-26.04 / clang / shard ${{ matrix.shard }} of 3
+    needs: [tsan-clang-build]
+    if: always() && !cancelled()
+    runs-on: ubuntu-26.04
+    continue-on-error: true
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    env:
+      TSAN_COMPILER: clang
+      TSAN_COUNT: 3
+    steps: *main-tsan-shards
+
+  tsan-clang:
+    name: TSan / ubuntu-26.04 / clang
+    needs: [tsan-clang-build, tsan-clang-shards]
+    if: always() && !cancelled()
+    runs-on: ubuntu-26.04
+    continue-on-error: true
+    timeout-minutes: 10
+    env:
+      TSAN_COMPILER: clang
+      TSAN_COUNT: 3
+    steps: *main-tsan-collector
