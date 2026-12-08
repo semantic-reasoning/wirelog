@@ -7,7 +7,7 @@ name: CI PR
 #   └─ lint
 #      ├─ tsan-native (ubuntu-26.04 gcc, advisory compile smoke)
 #      │  └─ sanitizer-matrix (multi-OS ASan/UBSan)
-#      ├─ tsan-{gcc,clang} (ubuntu-26.04; per compiler one build, then six GCC or three Clang shards and one collector)
+#      ├─ tsan-{gcc,clang} (ubuntu-26.04; per compiler one build, then three GCC or three Clang shards and one collector)
 #      └─ build-primary (ubuntu-26.04 gcc, SBOM/size/path-a gates, TSan exemption proof)
 #         ├─ build-arm (ubuntu-26.04-arm gcc, ABI #681) ──┐
 #         └─ build-mbedtls (ubuntu-26.04 gcc, crypto) ──┼─ build-matrix
@@ -987,14 +987,14 @@ jobs:
           if-no-files-found: error
 
   tsan-gcc-shards:
-    name: TSan / ubuntu-26.04 / gcc / shard ${{ matrix.shard }} of 6
+    name: TSan / ubuntu-26.04 / gcc / shard ${{ matrix.shard }} of 3
     needs: [tsan-gcc-build]
     runs-on: ubuntu-26.04
     timeout-minutes: 360
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6]
+        shard: [1, 2, 3]
 
     steps:
       - uses: actions/checkout@v5
@@ -1065,7 +1065,7 @@ jobs:
         id: plan
         run: >-
           python3 scripts/ci/check-test-shards.py plan --builddir builddir-tsan
-          --shard ${{ matrix.shard }} --count 6 --sha "${{ github.sha }}"
+          --shard ${{ matrix.shard }} --count 3 --sha "${{ github.sha }}"
           --compiler gcc --run-id "${{ github.run_id }}"
           --run-attempt "${{ github.run_attempt }}" --no-suite tsan-pr-exempt
           --out shard-evidence
@@ -1078,7 +1078,7 @@ jobs:
         # --no-rebuild: the tree is the lane's shared build, shipped without
         # its object payloads, or this shard's own rebuild; meson test must
         # never rebuild it.
-        run: meson test -C builddir-tsan --timeout-multiplier 8 --no-rebuild --no-suite tsan-pr-exempt --slice ${{ matrix.shard }}/6 --print-errorlogs --num-processes 4
+        run: meson test -C builddir-tsan --timeout-multiplier 8 --no-rebuild --no-suite tsan-pr-exempt --slice ${{ matrix.shard }}/3 --print-errorlogs --num-processes 4
         env:
           TSAN_OPTIONS: halt_on_error=1:second_deadlock_stack=1
 
@@ -1305,7 +1305,7 @@ jobs:
 
       - name: Aggregate TSan shard coverage
         run: >-
-          python3 scripts/ci/check-test-shards.py aggregate --count 6
+          python3 scripts/ci/check-test-shards.py aggregate --count 3
           --compiler gcc --run-id "${{ github.run_id }}" --run-attempt "${{ github.run_attempt }}"
           --sha "${{ github.sha }}" --summary "$GITHUB_STEP_SUMMARY" tsan-gcc-evidence
 

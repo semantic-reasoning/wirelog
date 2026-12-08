@@ -53,7 +53,7 @@ COLLECT_JOB = "build-linux-clang"
 # not from the split: docs/CI_TELEMETRY.md records both.
 # (shards, per-test multiplier, test step minutes, whole job minutes)
 TSAN_BUDGETS = {
-    "tsan-gcc-shards": (6, 8, 330, 360),
+    "tsan-gcc-shards": (3, 8, 330, 360),
     "tsan-clang-shards": (3, 4, 300, 330),
 }
 TSAN_BUILD_JOB_TIMEOUT = 45
@@ -988,9 +988,9 @@ class TsanShardTests(unittest.TestCase):
         self.rejects(self.mutate_block(
             TSAN_LANES[0][1],
             "meson test -C builddir-tsan --timeout-multiplier 8 "
-            "--no-rebuild --no-suite tsan-pr-exempt --slice ${{ matrix.shard }}/6 --print-errorlogs",
+            "--no-rebuild --no-suite tsan-pr-exempt --slice ${{ matrix.shard }}/3 --print-errorlogs",
             "meson test -C builddir-tsan "
-            "--no-rebuild --no-suite tsan-pr-exempt --slice ${{ matrix.shard }}/6 --print-errorlogs"),
+            "--no-rebuild --no-suite tsan-pr-exempt --slice ${{ matrix.shard }}/3 --print-errorlogs"),
             "multiplier")
 
     def test_shards_bound_concurrent_tests(self):
@@ -1004,7 +1004,7 @@ class TsanShardTests(unittest.TestCase):
         self.rejects(self.mutate_block(
             TSAN_LANES[0][1],
             "meson test -C builddir-tsan --timeout-multiplier 8 "
-            "--no-rebuild --no-suite tsan-pr-exempt --slice ${{ matrix.shard }}/6 --print-errorlogs",
+            "--no-rebuild --no-suite tsan-pr-exempt --slice ${{ matrix.shard }}/3 --print-errorlogs",
             "meson test -C builddir-tsan --timeout-multiplier 8 "
             "--no-suite tsan-pr-exempt --print-errorlogs"),
             "sliced")
@@ -1013,16 +1013,16 @@ class TsanShardTests(unittest.TestCase):
         self.rejects(self.mutate_block(
             TSAN_LANES[0][1],
             "meson test -C builddir-tsan --timeout-multiplier 8 "
-            "--no-rebuild --no-suite tsan-pr-exempt --slice ${{ matrix.shard }}/6 --print-errorlogs",
+            "--no-rebuild --no-suite tsan-pr-exempt --slice ${{ matrix.shard }}/3 --print-errorlogs",
             "meson test -C builddir-tsan --timeout-multiplier 8 "
-            "--no-suite tsan-pr-exempt --slice ${{ matrix.shard }}/6 --print-errorlogs"),
+            "--no-suite tsan-pr-exempt --slice ${{ matrix.shard }}/3 --print-errorlogs"),
             "shared tree")
 
     def test_test_step_rejects_a_suite_filter(self):
         self.rejects(self.mutate_block(
             TSAN_LANES[0][1],
-            "--slice ${{ matrix.shard }}/6 --print-errorlogs",
-            "--slice ${{ matrix.shard }}/6 --suite unit --print-errorlogs"),
+            "--slice ${{ matrix.shard }}/3 --print-errorlogs",
+            "--slice ${{ matrix.shard }}/3 --suite unit --print-errorlogs"),
             "sliced")
 
     def test_build_primary_waits_for_no_tsan_job(self):
