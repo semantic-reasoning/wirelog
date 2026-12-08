@@ -280,9 +280,10 @@ jobs:
           version: 0.12.13
           enable-cache: false
 
+      # Meson appends '-python3' to --logbase when --wrapper "python3 ..." is set.
       - name: Verify K3 portable provider results
         if: needs.build-scope.outputs.k3-providers == 'true'
-        run: uv run --isolated --no-project python scripts/ci/check-k3-providers.py linux builddir --extra-log tsan-exempt
+        run: uv run --isolated --no-project python scripts/ci/check-k3-providers.py linux builddir --extra-log tsan-exempt-python3
 
       # =======================================================================
       # Issue #1100: clang-tidy ratchet CI gate

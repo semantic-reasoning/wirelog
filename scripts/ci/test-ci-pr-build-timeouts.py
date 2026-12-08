@@ -469,8 +469,8 @@ def validate_tsan_exemption_probe(primary: str) -> None:
     order = [primary.index(step) for step in (test, probe, control, prove, upload)]
     assert order == sorted(order), "the proof must follow both probe runs"
     k3 = step_block(primary, "Verify K3 portable provider results")
-    assert "--extra-log tsan-exempt" in k3, \
-        "K3 provider check must read tsan-exempt.json alongside testlog.json"
+    assert re.findall(r"--extra-log\s+\S+", k3) == ["--extra-log tsan-exempt-python3"], \
+        "K3 provider check must read tsan-exempt-python3.json alongside testlog.json"
     tidy = step_block(primary, "clang-tidy ratchet gate")
     assert "if:" not in tidy and "continue-on-error" not in tidy, \
         "clang-tidy ratchet gate must run unconditionally"
@@ -1113,8 +1113,10 @@ class TsanShardTests(unittest.TestCase):
                               "        with:\n          name: tsan-gcc-shard-1\n\n"
                               "      - name: Prove TSan exemptions\n"),
             "strace": (" b3sum strace\n", " b3sum\n"),
-            "k3 extra-log": ("check-k3-providers.py linux builddir --extra-log tsan-exempt\n",
+            "k3 extra-log": ("check-k3-providers.py linux builddir --extra-log tsan-exempt-python3\n",
                              "check-k3-providers.py linux builddir\n"),
+            "tsan-exempt-python3.json": ("--extra-log tsan-exempt-python3\n",
+                                         "--extra-log tsan-exempt\n"),
             "tidy conditional": ("      - name: clang-tidy ratchet gate\n",
                                  "      - name: clang-tidy ratchet gate\n        if: false\n"),
             "tidy advisory": ("      - name: clang-tidy ratchet gate\n",
