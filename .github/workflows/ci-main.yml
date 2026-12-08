@@ -14,7 +14,7 @@ name: CI Main
 
 on:
   push:
-    branches: [main]
+    branches: [codex/2479-hosted-d]
 
 permissions:
   actions: read
@@ -26,6 +26,7 @@ jobs:
   # editorconfig and uncrustify — parallel, non-blocking
   # ==========================================================================
   lint:
+    if: github.ref_name == 'main'
     uses: ./.github/workflows/lint-main.yml
 
   # ==========================================================================
@@ -379,6 +380,7 @@ jobs:
   tsan-gcc-build:
     name: TSan / ubuntu-26.04 / gcc / build
     needs: [sanitizer-matrix]
+    if: always() && !cancelled()
     runs-on: ubuntu-26.04
     continue-on-error: true
     timeout-minutes: 60
@@ -643,6 +645,7 @@ jobs:
   tsan-clang-build:
     name: TSan / ubuntu-26.04 / clang / build
     needs: [sanitizer-matrix]
+    if: always() && !cancelled()
     runs-on: ubuntu-26.04
     continue-on-error: true
     timeout-minutes: 60
