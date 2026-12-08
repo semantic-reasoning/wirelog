@@ -12,6 +12,7 @@ shebang, and fixtures are .txt/.json files, so the test runs on every leg.
 """
 
 from pathlib import Path
+import hashlib
 import json
 import os
 import signal
@@ -25,6 +26,10 @@ SCRIPT = Path(__file__).resolve().parent / "check-tsan-exemptions.py"
 SUITE = "tsan-pr-exempt"
 CONTROL = "wirelog:threaded_control"
 SHA, RUN_ID, ATTEMPT = "0123abcd", "4747", "2"
+
+
+def sha256_str(value):
+    return hashlib.sha256(value.encode("utf-8", "surrogateescape")).hexdigest()
 
 THREAD_CLONE3 = ("100 clone3({flags=CLONE_VM|CLONE_FS|CLONE_FILES|CLONE_SIGHAND|"
                  "CLONE_THREAD|CLONE_SYSVSEM|CLONE_SETTLS, child_tid=0x1, "
@@ -56,16 +61,22 @@ def temp_directory():
     return tempfile.TemporaryDirectory(prefix="ci-tsan-exempt-", dir=parent)
 
 
-def registration(build, name, args, suites=("unit",)):
+def registration(build, name, args, suites=("unit",), extra_env=None):
+    env = {"LD_LIBRARY_PATH": f"{build}/subprojects/x"}
+    if extra_env:
+        env.update(extra_env)
     return {"name": name, "cmd": [f"{build}/tests/test_x", *args],
-            "env": {"LD_LIBRARY_PATH": f"{build}/subprojects/x"},
+            "env": env,
             "workdir": None, "protocol": "exitcode", "timeout": 30,
             "suite": [f"wirelog:{s}" for s in suites]}
 
 
-def normalised(name, args):
+def normalised(name, args, extra_env=None):
+    env = {"LD_LIBRARY_PATH": "@BUILD@/subprojects/x"}
+    if extra_env:
+        env.update(extra_env)
     return {"name": f"wirelog:{name}", "exe": "test_x", "args": list(args),
-            "env": {"LD_LIBRARY_PATH": "@BUILD@/subprojects/x"},
+            "env": dict(sorted(env.items())),
             "workdir": None, "protocol": "exitcode"}
 
 
@@ -73,6 +84,13 @@ def run_cli(*args, env=None):
     return subprocess.run([sys.executable, str(SCRIPT), *map(str, args)],
                           capture_output=True, text=True, encoding="utf-8",
                           env=env)
+
+
+def registered_line(test):
+    suites = [s.split(":", 1)[-1] for s in test.get("suite") or []]
+    prefix = "+".join(suites)
+    name = f"wirelog:{test['name']}"
+    return f"{prefix} - {name}" if prefix else name
 
 
 class Fixture:
@@ -92,12 +110,16 @@ class Fixture:
         self.traces = {"cuts_0": [FORK, EXITED], "cuts_1": [EXITED],
                        "threaded_control": [THREAD_CLONE3, EXITED]}
         self.rcs = {}
+        self.probe_envs = {}  # name -> dict of raw env values (or explicit override)
+        self.raw_env_sha256 = {}  # name -> raw value for env_sha256 field (may omit/corrupt)
         self.tsan = {"gcc": [normalised("cuts_0", ["cuts", "0"]),
                              normalised("cuts_1", ["cuts", "1"])],
                      "clang": [normalised("cuts_0", ["cuts", "0"]),
                                normalised("cuts_1", ["cuts", "1"])]}
+        self.tsan_registered = {}  # compiler -> custom list of registered.txt lines
         self.no_suite = [SUITE]
-        # Further probe records: (registration name, trace lines).
+        self.allow_missing_suites = []
+        # Further probe records: (registration name, trace lines[, env dict]).
         self.extra = []
         self.manifest = {}
         self.proof = self.root / "proof" / "proof.json"
@@ -113,34 +135,53 @@ class Fixture:
                              encoding="utf-8")
             record = {"argv": test["cmd"], "returncode": self.rcs.get(test["name"], 0),
                       "trace": trace.name}
+            if test["name"] in self.raw_env_sha256:
+                val = self.raw_env_sha256[test["name"]]
+                if val is not None:
+                    record["env_sha256"] = val
+            else:
+                raw_env = self.probe_envs.get(test["name"], test.get("env") or {})
+                record["env_sha256"] = {k: sha256_str(v) for k, v in raw_env.items()}
             (self.probe / f"r{index}.json").write_text(json.dumps(record),
                                                        encoding="utf-8")
-        for index, (name, lines) in enumerate(self.extra):
+        for index, item in enumerate(self.extra):
+            name, lines = item[0], item[1]
             test = next(t for t in self.tests if t["name"] == name)
+            raw_env = item[2] if len(item) > 2 else (test.get("env") or {})
             trace = self.probe / f"x{index}.trace.txt"
             trace.write_text("".join(line + "\n" for line in lines), encoding="utf-8")
             (self.probe / f"x{index}.json").write_text(json.dumps(
-                {"argv": test["cmd"], "returncode": 0, "trace": trace.name}),
+                {"argv": test["cmd"], "returncode": 0, "trace": trace.name,
+                 "env_sha256": {k: sha256_str(v) for k, v in raw_env.items()}}),
                 encoding="utf-8")
+        default_registered = [registered_line(t) for t in self.tests]
         dirs = []
         for compiler, rows in self.tsan.items():
             out = self.root / "evidence" / f"tsan-{compiler}-shard-1"
             out.mkdir(parents=True, exist_ok=True)
+            reg_lines = self.tsan_registered.get(compiler, default_registered)
             manifest = {"compiler": compiler, "no_suite": self.no_suite,
+                        "registered_tests": len(reg_lines),
                         "sha": SHA, "run_id": RUN_ID, "run_attempt": "1"}
             manifest.update(self.manifest.get(compiler, {}))
             (out / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
             (out / "excluded-registrations.json").write_text(json.dumps(rows),
                                                              encoding="utf-8")
+            if reg_lines is not None:
+                (out / "registered.txt").write_text(
+                    "".join(line + "\n" for line in reg_lines), encoding="utf-8")
             dirs.append(out)
         return dirs
 
     def prove(self, sha=SHA, run_id=RUN_ID, attempt=ATTEMPT):
         self.dirs = self.write()
-        return run_cli("prove", "--introspect", self.root / "introspect.json",
-                       "--builddir", self.build, "--probe", self.probe,
-                       "--suite", SUITE, "--control", CONTROL, "--out", self.proof,
-                       "--sha", sha, "--run-id", run_id, "--run-attempt", attempt)
+        args = ["prove", "--introspect", self.root / "introspect.json",
+                "--builddir", self.build, "--probe", self.probe,
+                "--suite", SUITE, "--control", CONTROL, "--out", self.proof,
+                "--sha", sha, "--run-id", run_id, "--run-attempt", attempt]
+        for s in self.allow_missing_suites:
+            args += ["--allow-missing-suite", s]
+        return run_cli(*args)
 
     def match(self, lanes=True, sha=SHA, run_id=RUN_ID, attempt=ATTEMPT):
         args = ["match", "--proof", self.proof, "--sha", sha, "--run-id", run_id,
@@ -234,7 +275,111 @@ class VerifyTests(VerifyBase):
 
     def test_shared_command_line_is_rejected(self):
         self.fixture.tests[1]["cmd"] = list(self.fixture.tests[0]["cmd"])
-        self.assert_rejected("share a command line")
+        self.assert_rejected("share a command line and environment")
+
+    def test_shared_command_line_with_distinct_env_passes(self):
+        self.fixture.tests[1]["cmd"] = list(self.fixture.tests[0]["cmd"])
+        self.fixture.tests[1]["env"]["WIRELOG_JOIN_BATCH_BYTES"] = "128"
+        for compiler in ("gcc", "clang"):
+            self.fixture.tsan[compiler][1] = normalised(
+                "cuts_1", ["cuts", "0"], {"WIRELOG_JOIN_BATCH_BYTES": "128"})
+        proc = self.fixture.verify()
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+
+    def test_shared_command_line_distinguishes_absent_from_empty_env(self):
+        self.fixture.tests[1]["cmd"] = list(self.fixture.tests[0]["cmd"])
+        self.fixture.tests[1]["env"]["WIRELOG_MODE"] = ""
+        for compiler in ("gcc", "clang"):
+            self.fixture.tsan[compiler][1] = normalised(
+                "cuts_1", ["cuts", "0"], {"WIRELOG_MODE": ""})
+        proc = self.fixture.verify()
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+
+    def test_ambient_env_leakage_into_unset_variant_fails_closed(self):
+        self.fixture.tests[1]["cmd"] = list(self.fixture.tests[0]["cmd"])
+        self.fixture.tests[1]["env"]["WIRELOG_JOIN_BATCH_BYTES"] = "128"
+        # Ambient env leaks WIRELOG_JOIN_BATCH_BYTES="" into cuts_0's probe run.
+        self.fixture.probe_envs["cuts_0"] = {
+            **self.fixture.tests[0]["env"],
+            "WIRELOG_JOIN_BATCH_BYTES": "",
+        }
+        self.assert_rejected("wirelog:cuts_0 was not probed")
+
+    def test_non_shared_command_env_mismatch_is_rejected(self):
+        self.fixture.tests[0]["env"]["WIRELOG_JOIN_BATCH_BYTES"] = "128"
+        self.fixture.probe_envs["cuts_0"] = {
+            "LD_LIBRARY_PATH": self.fixture.tests[0]["env"]["LD_LIBRARY_PATH"],
+            "WIRELOG_JOIN_BATCH_BYTES": "256",
+        }
+        self.assert_rejected("wirelog:cuts_0 probe environment mismatch for WIRELOG_JOIN_BATCH_BYTES")
+
+    def test_control_nonzero_exit_is_rejected(self):
+        self.fixture.rcs["threaded_control"] = 1
+        self.assert_rejected("control wirelog:threaded_control exited 1")
+
+    def test_missing_or_malformed_probe_env_sha256_is_rejected(self):
+        for bad in (None, "not-a-dict", {"KEY": 123}):
+            with self.subTest(bad=bad):
+                self.fixture.raw_env_sha256["cuts_0"] = bad
+                self.assert_rejected("missing a valid env_sha256 map")
+
+    def test_duplicate_canonical_name_in_introspect_is_rejected(self):
+        self.fixture.tests.append(
+            registration(self.fixture.build, "other", ["other", "2"], ("unit",)))
+        self.assert_rejected("duplicate canonical test name in introspection: wirelog:other")
+
+    def test_allow_missing_suite_excludes_only_named_suite_from_catalog(self):
+        ex = registration(self.fixture.build, "example_smoke", ["ex"], ("examples",))
+        self.fixture.tests.append(ex)
+        self.fixture.allow_missing_suites = ["examples"]
+        # TSan omits the example test; match must still pass.
+        tsan_lines = [registered_line(t) for t in self.fixture.tests if t["name"] != "example_smoke"]
+        self.fixture.tsan_registered = {"gcc": tsan_lines, "clang": tsan_lines}
+        proc = self.fixture.verify()
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        proof = json.loads(self.fixture.proof.read_text(encoding="utf-8"))
+        self.assertEqual(proof["allow_missing_suites"], ["examples"])
+        self.assertNotIn("wirelog:example_smoke", proof["catalog"])
+        self.assertEqual(proof["catalog_tests"], len(proof["catalog"]))
+
+    def test_allow_missing_suite_rejects_exempt_suite_or_test_or_control(self):
+        self.fixture.allow_missing_suites = [SUITE]
+        self.assert_rejected("must not include exempt suite")
+
+        self.fixture.allow_missing_suites = ["tsan"]
+        self.assert_rejected("exempt test wirelog:cuts_1 carries --allow-missing-suite")
+
+        self.fixture.tests[2]["suite"].append("wirelog:examples")
+        self.fixture.allow_missing_suites = ["examples"]
+        self.assert_rejected("control wirelog:threaded_control carries --allow-missing-suite")
+
+    def test_allow_missing_suite_rejects_empty_catalog(self):
+        self.fixture.allow_missing_suites = ["unit"]
+        self.assert_rejected("carries --allow-missing-suite")
+
+    def test_silent_tsan_catalog_omission_is_rejected(self):
+        # TSan omits 'other' (not in allow_missing_suites) while matching excluded suite.
+        omitted = [registered_line(t) for t in self.fixture.tests if t["name"] != "other"]
+        self.fixture.tsan_registered["clang"] = omitted
+        self.assert_rejected("clang TSan lane omitted 1 catalog test(s): ['wirelog:other']",
+                             stage="match")
+
+    def test_tsan_catalog_superset_passes(self):
+        extra = [registered_line(t) for t in self.fixture.tests] + [
+            "unit+tsan - wirelog:tsan_extra_split"]
+        self.fixture.tsan_registered["gcc"] = extra
+        proc = self.fixture.verify()
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+
+    def test_tsan_registered_duplicate_or_count_mismatch_is_rejected(self):
+        base = [registered_line(t) for t in self.fixture.tests]
+        self.fixture.tsan_registered["gcc"] = base + ["tsan - wirelog:other"]
+        self.assert_rejected("gcc TSan registered.txt contains duplicate canonical test names",
+                             stage="match")
+
+        self.fixture.tsan_registered.clear()
+        self.fixture.manifest["gcc"] = {"registered_tests": 99}
+        self.assert_rejected("gcc TSan registered_tests count 99 !=", stage="match")
 
     def test_empty_suite_is_rejected(self):
         for test in self.fixture.tests:
@@ -304,12 +449,16 @@ class ProofTests(VerifyBase):
 
     def test_proof_records_the_suite_registrations(self):
         proof = self.proven()
-        self.assertEqual(proof["format"], "wirelog-tsan-exemption-proof/1")
+        self.assertEqual(proof["format"], "wirelog-tsan-exemption-proof/2")
         self.assertEqual((proof["result"], proof["suite"], proof["control"]),
                          ("proven", SUITE, CONTROL))
         self.assertEqual((proof["sha"], proof["run_id"], proof["run_attempt"]),
                          (SHA, RUN_ID, ATTEMPT))
         self.assertEqual(proof["tests"], 2)
+        self.assertEqual(proof["allow_missing_suites"], [])
+        self.assertEqual(proof["catalog_tests"], 4)
+        self.assertEqual(proof["catalog"], [
+            "wirelog:cuts_0", "wirelog:cuts_1", "wirelog:other", "wirelog:threaded_control"])
         self.assertEqual(proof["registrations"], [normalised("cuts_0", ["cuts", "0"]),
                                                   normalised("cuts_1", ["cuts", "1"])])
 
@@ -330,8 +479,27 @@ class ProofTests(VerifyBase):
         self.assert_match_rejected("no exemption proof")
 
     def test_wrong_format_is_rejected(self):
-        self.rewrite(format="wirelog-tsan-exemption-proof/0")
-        self.assert_match_rejected("exemption proof is not")
+        for fmt in ("wirelog-tsan-exemption-proof/0", "wirelog-tsan-exemption-proof/1"):
+            with self.subTest(format=fmt):
+                self.rewrite(format=fmt)
+                self.assert_match_rejected("exemption proof is not wirelog-tsan-exemption-proof/2")
+
+    def test_invalid_catalog_or_allow_missing_suites_in_proof_is_rejected(self):
+        for changes, message in (
+            ({"allow_missing_suites": [SUITE]}, "invalid allow_missing_suites"),
+            ({"allow_missing_suites": "examples"}, "invalid allow_missing_suites"),
+            ({"catalog": []}, "invalid catalog"),
+            ({"catalog_tests": 99}, "invalid catalog"),
+            ({"catalog": ["wirelog:other", "wirelog:cuts_0", "wirelog:cuts_1", "wirelog:threaded_control"]},
+             "invalid catalog"),
+            ({"catalog": ["wirelog:cuts_0", "wirelog:other", "wirelog:threaded_control"], "catalog_tests": 3},
+             "registrations are not contained in its catalog"),
+            ({"catalog": ["wirelog:cuts_0", "wirelog:cuts_1", "wirelog:other"], "catalog_tests": 3},
+             "control is not contained in its catalog"),
+        ):
+            with self.subTest(**changes):
+                self.rewrite(**changes)
+                self.assert_match_rejected(message)
 
     def test_unproven_result_is_rejected(self):
         self.rewrite(result="failed")
@@ -448,7 +616,8 @@ class WrapTests(unittest.TestCase):
             stub = tmp / "strace_stub.py"
             stub.write_text(STUB_STRACE, encoding="utf-8")
             probe = tmp / "probe"
-            env = dict(os.environ, WL_TSAN_EXEMPT_PROBE_DIR=str(probe))
+            env = dict(os.environ, WL_TSAN_EXEMPT_PROBE_DIR=str(probe),
+                       WL_PROBE_TEST_KEY="probe-value")
             command = [sys.executable, "-c", "import sys; sys.exit(3)"]
             proc = run_cli("wrap", "--strace", sys.executable, "--strace", stub,
                            "--", *command, env=env)
@@ -458,6 +627,8 @@ class WrapTests(unittest.TestCase):
             record = json.loads(records[0].read_text(encoding="utf-8"))
             self.assertEqual(record["argv"], command)
             self.assertEqual(record["returncode"], 3)
+            self.assertEqual(record["env_sha256"]["WL_PROBE_TEST_KEY"],
+                             sha256_str("probe-value"))
             trace = probe / record["trace"]
             self.assertEqual(trace.read_text(encoding="utf-8"), "100 +++ exited with 3 +++\n")
 

@@ -259,6 +259,7 @@ jobs:
             --introspect "$RUNNER_TEMP/plain-tests.json" --builddir builddir \
             --probe "$RUNNER_TEMP/tsan-exempt-probe" --suite tsan-pr-exempt \
             --control wirelog:tdd_channel \
+            --allow-missing-suite examples \
             --out "$RUNNER_TEMP/tsan-exempt-proof/proof.json" \
             --sha "${{ github.sha }}" --run-id "${{ github.run_id }}" \
             --run-attempt "${{ github.run_attempt }}"

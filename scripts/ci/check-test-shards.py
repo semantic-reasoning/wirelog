@@ -194,12 +194,21 @@ def excluded_registrations(meson: list[str], builddir: str,
     return rows
 
 
+def canonical_name(name: str) -> str:
+    """Canonical project:test identifier from a `meson test --list` line."""
+    return name.split(" - ", 1)[-1]
+
+
 def cmd_plan(args: argparse.Namespace) -> None:
     check_count(args.shard, args.count)
     meson = args.meson or ["meson"]
     version = run_meson(meson, ["--version"])
     base = ["test", "-C", str(args.builddir), "--no-rebuild", "--list"]
     registered = run_meson(meson, base)
+    if len(set(registered)) != len(registered):
+        raise NotProven("duplicate lines in registered test list")
+    if len({canonical_name(n) for n in registered}) != len(registered):
+        raise NotProven("duplicate canonical test names in registered test list")
     no_suite = args.no_suite or []
     for suite in no_suite:
         base += ["--no-suite", suite]
@@ -325,6 +334,10 @@ def cmd_aggregate(args: argparse.Namespace) -> None:
                    if not set(suites_of(name)) & set(exclusion["no_suite"])]
         if outside:
             raise NotProven(f"excluded tests outside --no-suite {suites}: {outside[:20]}")
+        if len(set(registered)) != len(registered):
+            raise NotProven("duplicate lines in registered test list")
+        if len({canonical_name(n) for n in registered}) != len(registered):
+            raise NotProven("duplicate canonical test names in registered test list")
     union: list[str] = []
     for s in loaded:
         label = f"shard {s['shard']}"
@@ -351,6 +364,19 @@ def cmd_aggregate(args: argparse.Namespace) -> None:
             raise NotProven(f"{label}: full test list differs from shard 1")
         if s["slice"] != full[s["shard"] - 1::args.count]:
             raise NotProven(f"{label}: slice is not full[{s['shard'] - 1}::{args.count}]")
+        if manifest.get("full_tests") != len(full):
+            raise NotProven(f"{label}: manifest full_tests {manifest.get('full_tests')} != {len(full)}")
+        if manifest.get("slice_tests") != len(s["slice"]):
+            raise NotProven(f"{label}: manifest slice_tests {manifest.get('slice_tests')} != {len(s['slice'])}")
+        if exclusion:
+            if manifest.get("registered_tests") != len(exclusion["registered"]):
+                raise NotProven(
+                    f"{label}: manifest registered_tests {manifest.get('registered_tests')} "
+                    f"!= {len(exclusion['registered'])}")
+            if manifest.get("excluded_tests") != len(exclusion["excluded"]):
+                raise NotProven(
+                    f"{label}: manifest excluded_tests {manifest.get('excluded_tests')} "
+                    f"!= {len(exclusion['excluded'])}")
         check_execution(label, s["slice"], [r["name"] for r in s["results"]])
         bad = sorted(f"{r['name']}={r.get('result')}" for r in s["results"]
                      if r.get("result") not in PASSING_RESULTS)
