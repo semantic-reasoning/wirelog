@@ -8642,21 +8642,13 @@ endforeach
 fusion_group_parts = {
   '': ['fusion_group', '16-17'],
   '_shape18': ['fusion_group', '18'],
-  '_shape19': ['fusion_group', '19'],
+  '_shape19': ['fusion_group', '19', '1'],
+  '_shape19_expr2': ['fusion_group', '19', '2'],
 }
-if _b_sanitize.contains('thread')
-  fusion_group_parts += {
-    '_shape19': ['fusion_group', '19', '1'],
-    '_shape19_expr2': ['fusion_group', '19', '2'],
-  }
-  foreach suffix, group_args : fusion_group_parts
-    test('evaluation_recursive_scalar_fusion_group' + suffix, recursive_scalar_carriers_exe,
-      args: group_args, suite: ['unit', 'tsan'], timeout: 120)
-  endforeach
-else
-  test('evaluation_recursive_scalar_fusion_group', recursive_scalar_carriers_exe,
-    args: ['fusion_group'], suite: ['unit', 'tsan'], timeout: 120)
-endif
+foreach suffix, group_args : fusion_group_parts
+  test('evaluation_recursive_scalar_fusion_group' + suffix, recursive_scalar_carriers_exe,
+    args: group_args, suite: ['unit', 'tsan'], timeout: 120)
+endforeach
 test('evaluation_recursive_scalar_flat_mixed', recursive_scalar_flat_exe,
   args: ['fusion_mixed'], suite: ['unit', 'tsan'], timeout: 120)
 test('evaluation_nonrecursive_insert_slices', recursive_scalar_carriers_exe,
@@ -8671,21 +8663,14 @@ test('evaluation_recursive_scalar_join_order_strict', recursive_scalar_carriers_
   args: ['join-order'], env: ['WIRELOG_JOIN_BATCH_BYTES=128', 'WIRELOG_JOIN_BATCH_STRICT=1'], suite: ['unit', 'tsan'], timeout: 120)
 test('evaluation_recursive_scalar_fusion_mixed', recursive_scalar_carriers_exe,
   args: ['fusion_mixed'], suite: ['unit', 'tsan'], timeout: 120)
-if split_recovery_histories
-  test('evaluation_recursive_scalar_fusion_mixed_batch', recursive_scalar_carriers_exe,
-    args: ['fusion_mixed', '20-21'], env: ['WIRELOG_JOIN_BATCH_BYTES=128'], suite: ['unit', 'tsan'], timeout: 120)
-  test('evaluation_recursive_scalar_fusion_mixed_batch_shape22', recursive_scalar_carriers_exe,
-    args: ['fusion_mixed', '22'], env: ['WIRELOG_JOIN_BATCH_BYTES=128'], suite: ['unit', 'tsan'], timeout: 120)
-  foreach suffix, group_args : fusion_group_parts
-    test('evaluation_recursive_scalar_fusion_group_batch' + suffix, recursive_scalar_carriers_exe,
-      args: group_args, env: ['WIRELOG_JOIN_BATCH_BYTES=128'], suite: ['unit', 'tsan'], timeout: 120)
-  endforeach
-else
-  test('evaluation_recursive_scalar_fusion_mixed_batch', recursive_scalar_carriers_exe,
-    args: ['fusion_mixed'], env: ['WIRELOG_JOIN_BATCH_BYTES=128'], suite: ['unit', 'tsan'], timeout: 120)
-  test('evaluation_recursive_scalar_fusion_group_batch', recursive_scalar_carriers_exe,
-    args: ['fusion_group'], env: ['WIRELOG_JOIN_BATCH_BYTES=128'], suite: ['unit', 'tsan'], timeout: 120)
-endif
+test('evaluation_recursive_scalar_fusion_mixed_batch', recursive_scalar_carriers_exe,
+  args: ['fusion_mixed', '20-21'], env: ['WIRELOG_JOIN_BATCH_BYTES=128'], suite: ['unit', 'tsan'], timeout: 120)
+test('evaluation_recursive_scalar_fusion_mixed_batch_shape22', recursive_scalar_carriers_exe,
+  args: ['fusion_mixed', '22'], env: ['WIRELOG_JOIN_BATCH_BYTES=128'], suite: ['unit', 'tsan'], timeout: 120)
+foreach suffix, group_args : fusion_group_parts
+  test('evaluation_recursive_scalar_fusion_group_batch' + suffix, recursive_scalar_carriers_exe,
+    args: group_args, env: ['WIRELOG_JOIN_BATCH_BYTES=128'], suite: ['unit', 'tsan'], timeout: 120)
+endforeach
 test('evaluation_recursive_scalar_fusion_batch', recursive_scalar_carriers_exe,
   args: ['nonlinear'], env: ['WIRELOG_JOIN_BATCH_BYTES=128'], suite: ['unit', 'tsan'], timeout: 120)
 test('evaluation_recursive_scalar_carriers_snapshot', recursive_scalar_carriers_exe,
@@ -8953,17 +8938,15 @@ foreach heads : [1, 2]
   endforeach
 endforeach
 
-# All-tests TSan CI registers only focused shard0/16; native/ASan retain all16.
+# Register shards 1..15 in every build as tsan-pr-exempt; focused shard 0/16 stays in PR TSan.
 foreach heads : [1, 2]
   foreach observed : [0, 1]
-    if not get_option('b_sanitize').contains('thread')
-      foreach shard : range(16)
-        test('evaluation_recursive_string_endstage_@0@_@1@_@2@'.format(heads, observed, shard),
-          evaluation_recursive_string_exe,
-          args: ['endstage', heads.to_string(), observed.to_string(), shard.to_string(), '16'],
-          suite: ['unit', 'evaluation_recursive_string_endstage'], timeout: 120)
-      endforeach
-    endif
+    foreach shard : range(1, 16)
+      test('evaluation_recursive_string_endstage_@0@_@1@_@2@'.format(heads, observed, shard),
+        evaluation_recursive_string_exe,
+        args: ['endstage', heads.to_string(), observed.to_string(), shard.to_string(), '16'],
+        suite: ['unit', 'tsan', 'evaluation_recursive_string_endstage', 'tsan-pr-exempt'], timeout: 120)
+    endforeach
     test('evaluation_recursive_string_endstage_focused_@0@_@1@'.format(heads, observed),
       evaluation_recursive_string_exe,
       args: ['endstage', heads.to_string(), observed.to_string(), '0', '16'],
