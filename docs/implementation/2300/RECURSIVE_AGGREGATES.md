@@ -68,7 +68,18 @@ reads, so it decides no stop. In observation-meter builds (#2370) it is the
 relaxed fetch-add cancellation RMW the meter marks; in other builds it is a
 relaxed load (`WL_EVALUATION_CONTROL_NEUTRAL_READ`). Below, a cancellation RMW
 whose value is discarded means that neutral read, and the unit counts price it
-as the RMW, which is no cheaper than the load.
+as the RMW, which is no cheaper than the load. Without the meter, these
+observation-only extrema helpers in `evaluation_control.c` skip their neutral
+reads: `outer_native_sample`, `host_tail`, `public_sample`, `bound_companion`,
+`financial_companion`, `registered_sample`, `sealed_payment_cut`,
+`writer_progress`, `gateway_record` and `sample_host_peers` do no work,
+`bridge_cut` and `recursive_progress` compute only the verdict they return,
+exactly as before, apart from the reads in `recursive_payer`, which
+`recursive_progress` still calls. `bridge_source` and `bridge_record_source`
+exist only in meter builds. The intervals between neutral reads and their unit
+counts in this document therefore describe the meter build. The skipped reads
+decide nothing. Other neutral reads, such as those in `retirement_resume` and
+`replacement_cut`, remain in every build.
 
 An evaluating SNAPSHOT owns a finite 240-unit account as well as the public
 operation's Original. The session provisions a replacement for a lowered

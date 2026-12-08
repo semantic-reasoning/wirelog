@@ -1840,8 +1840,10 @@ The twenty-two sites below extend the existing exact inventory. RMW reads use
 the existing MSVC Interlocked shim instead of assuming volatile loads publish
 state. A neutral read discards its value, so it publishes and decides nothing;
 outside observation-meter builds it is a relaxed load, which the MSVC shim maps
-to a volatile read, and meter builds keep the sampling RMW. Cancellation carries
-no payload, so relaxed ordering suffices. References use release decrement plus
+to a volatile read, and meter builds keep the sampling RMW. The observation-only
+extrema helpers listed in `docs/implementation/2300/RECURSIVE_AGGREGATES.md`
+perform their neutral reads only in meter builds. Cancellation carries no
+payload, so relaxed ordering suffices. References use release decrement plus
 acquire RMW at last release before destruction. The reference count is capped at
 `UINT32_MAX` so the shim's signed arithmetic cannot overflow. Ownership/charge
 state publication is through the mutex, not the flag.
