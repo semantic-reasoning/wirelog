@@ -1467,6 +1467,14 @@ phase. Rebalance the compiler's shards if tests dominate. Track aggregate
 runner-minutes, artifact transfer and rebuilds as well as the longest shard
 to avoid hiding increased runner usage.
 
+In the four-worker canary, GCC shard 2 finished in about 128 minutes.
+Its combined third-input cold-source sweep reached the 40-minute
+per-test watchdog. The registrations now run each sealed/loaded route and
+left/right input order separately. Each part keeps its complete recovery
+histories and the same budget. Plain, sanitizer, and TSan builds register
+the same four parts so the PR exemption proof still matches.
+[GCC shard 2 log](https://github.com/semantic-reasoning/wirelog/actions/runs/48026009646/job/147342200602)
+
 The successful unsliced baseline used 305 GCC and 295 Clang job minutes
 on December 6, 2026. Replaying the recorded test times over the ordered
 full inventories projects a slowest GCC shard of about 71 minutes and a
