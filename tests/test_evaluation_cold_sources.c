@@ -5547,9 +5547,11 @@ prog_reads(const prog_t *p, bool swap)
 
 /* One route of a program, in both orders when there are two cold inputs. */
 static void
-prog_case(const prog_t *p, via_t via)
+prog_case(const prog_t *p, via_t via, const char *order)
 {
-    for (int o = 0; o < (p->cold2 ? 2 : 1); o++) {
+    int first = order && !strcmp(order, "right-first") ? 1 : 0;
+    int end = order ? first + 1 : (p->cold2 ? 2 : 1);
+    for (int o = first; o < end; o++) {
         bool swap = o != 0;
         prog_parity(p, via, swap, false);
         prog_parity(p, via, swap, true);
@@ -5566,9 +5568,10 @@ prog_case(const prog_t *p, via_t via)
 }
 
 /* Arguments "third<run>": a third input, and a registry larger than three
- * relations, one run per group of programs. */
+ * relations, one run per group of programs. The after-both sweep can also
+ * select a single route and input order. */
 static void
-third_cases(const char *run, const char *part)
+third_cases(const char *run, const char *part, const char *order)
 {
     static const struct {
         const char *run, *name;
@@ -5581,17 +5584,22 @@ third_cases(const char *run, const char *part)
         {"_both_mid", "both_third_mid"},
         {"_right_two", "right_two_cold"}
     };
+    if (order) {
+        CHECK(!strcmp(run, "_both_after") && part);
+        CHECK(!strcmp(order, "left-first") || !strcmp(order, "right-first"));
+    }
     size_t ran = 0;
     wl_columnar_session_test_observed_transaction_checkpoint = tx_checkpoint;
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
         if (strcmp(cases[i].run, run)) continue;
         const prog_t *p = find_prog(cases[i].name);
         if (part) {
-            CHECK(!strcmp(run, "_self") || !strcmp(run, "_both_mid"));
+            CHECK(!strcmp(run, "_self") || !strcmp(run, "_both_mid")
+                || !strcmp(run, "_both_after"));
             CHECK(!strcmp(part, "sealed") || !strcmp(part, "loaded"));
         }
-        if (!part || !strcmp(part, "sealed")) prog_case(p, VIA_SEAL);
-        if (!part || !strcmp(part, "loaded")) prog_case(p, VIA_LOAD);
+        if (!part || !strcmp(part, "sealed")) prog_case(p, VIA_SEAL, order);
+        if (!part || !strcmp(part, "loaded")) prog_case(p, VIA_LOAD, order);
         ran++;
     }
     CHECK(ran > 0);
@@ -6311,8 +6319,9 @@ main(int argc, char **argv)
         return 0;
     }
     if (argc > 1 && !strncmp(argv[1], "third", 5)) {
-        CHECK(argc <= 3);
-        third_cases(argv[1] + 5, argc == 3 ? argv[2] : NULL);
+        CHECK(argc <= 4);
+        third_cases(argv[1] + 5, argc >= 3 ? argv[2] : NULL,
+            argc == 4 ? argv[3] : NULL);
         wl_columnar_join_test_attempt_checkpoint = NULL;
         printf("evaluation_cold_sources %s: ok\n", argv[1]);
         return 0;
