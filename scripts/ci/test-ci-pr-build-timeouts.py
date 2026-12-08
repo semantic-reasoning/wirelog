@@ -439,6 +439,9 @@ def validate_tsan_exemption_probe(primary: str) -> None:
                      '--sha "${{ github.sha }}"', '--run-id "${{ github.run_id }}"',
                      '--run-attempt "${{ github.run_attempt }}"'):
         assert required in prove, f"prove step lost {required!r}"
+    assert re.findall(r"--allow-missing-suite\s+\S+", prove) == [
+        "--allow-missing-suite examples"], \
+        "prove step must allow only the examples suite to be absent from TSan"
     upload = step_block(primary, "Upload TSan exemption proof")
     for required in ("uses: actions/upload-artifact@", "name: tsan-exempt-proof",
                      "path: ${{ runner.temp }}/tsan-exempt-proof",
@@ -1070,6 +1073,11 @@ class TsanShardTests(unittest.TestCase):
             "advisory": ("      - name: Prove TSan exemptions\n",
                          "      - name: Prove TSan exemptions\n        continue-on-error: true\n"),
             "lost": ("--control wirelog:tdd_channel", "--control wirelog:other"),
+            "missing allow-missing-suite": ("            --allow-missing-suite examples \\\n", ""),
+            "extra allow-missing-suite": (
+                "            --allow-missing-suite examples \\\n",
+                "            --allow-missing-suite examples \\\n"
+                "            --allow-missing-suite unit \\\n"),
             "prove masked": ('--run-attempt "${{ github.run_attempt }}"\n',
                              '--run-attempt "${{ github.run_attempt }}" || true\n'),
             "upload conditional": ("          name: tsan-exempt-proof\n",

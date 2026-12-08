@@ -574,6 +574,44 @@ class PlanVerifyTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 1)
         self.assertIn("excluded a test outside the named suites", proc.stderr)
 
+    def test_plan_rejects_duplicate_registered_lines_and_canonical_names(self):
+        write_lines(self.listing, FULL + [FULL[0]])
+        proc, _ = self.plan(1, count=2)
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("duplicate lines in registered test list", proc.stderr)
+
+        write_lines(self.listing, FULL + ["tsan - wirelog:alpha"])
+        proc, _ = self.plan(1, count=2)
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("duplicate canonical test names in registered test list", proc.stderr)
+
+    def test_aggregate_rejects_duplicate_canonical_name_in_registered(self):
+        # unit - wirelog:alpha is in full; add tsan - wirelog:alpha to registered & excluded.
+        dup_canon = "tsan - wirelog:alpha"
+        proc = self.excluded_evidence(self.every_shard(lambda out: {
+            "registered.txt": self.read(out, "registered.txt") + [dup_canon],
+            "excluded.txt": self.read(out, "excluded.txt") + [dup_canon]}))
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("duplicate canonical test names in registered test list", proc.stderr)
+
+    def test_aggregate_rejects_manifest_count_mismatches(self):
+        for field in ("full_tests", "slice_tests", "registered_tests", "excluded_tests"):
+            with self.subTest(field=field):
+                self._tmp.cleanup()
+                self._tmp = temp_directory()
+                self.tmp = Path(self._tmp.name)
+                self.setUp_files()
+
+                def mutate(evidence, key=field):
+                    path = evidence / "linux-clang-shard-1" / "manifest.json"
+                    data = json.loads(path.read_text(encoding="utf-8"))
+                    data[key] = 999
+                    path.write_text(json.dumps(data), encoding="utf-8")
+
+                proc = self.excluded_evidence(mutate)
+                self.assertEqual(proc.returncode, 1, proc.stdout)
+                self.assertIn(f"manifest {field}", proc.stderr)
+
     def test_end_to_end_partition(self):
         evidence = self.tmp / "evidence"
         for k in (1, 2, 3):

@@ -35,6 +35,7 @@ proven) or 2 (usage error).
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import signal
@@ -48,6 +49,33 @@ PROBE_ENV = "WL_TSAN_EXEMPT_PROBE_DIR"
 
 class NotProven(Exception):
     pass
+
+
+def sha256_str(value: str) -> str:
+    return hashlib.sha256(value.encode("utf-8", "surrogateescape")).hexdigest()
+
+
+def entry_suites(entry: dict) -> set[str]:
+    return {s.split(":", 1)[-1] for s in entry.get("suite") or []}
+
+
+def valid_env_sha256(record: dict) -> dict[str, str] | None:
+    env_sha = record.get("env_sha256")
+    if not isinstance(env_sha, dict):
+        return None
+    if not all(isinstance(k, str) and isinstance(v, str) for k, v in env_sha.items()):
+        return None
+    return env_sha
+
+
+def check_declared_env(entry: dict, record: dict, label: str) -> str | None:
+    env_sha = record["env_sha256"]
+    for key, value in sorted((entry.get("env") or {}).items()):
+        if key == "LD_LIBRARY_PATH":
+            continue
+        if not isinstance(value, str) or env_sha.get(key) != sha256_str(value):
+            return f"{label} probe environment mismatch for {key}"
+    return None
 
 
 def cmd_wrap(args: argparse.Namespace) -> int:
@@ -68,7 +96,12 @@ def cmd_wrap(args: argparse.Namespace) -> int:
                                     "-e", "trace=clone,clone3,fork,vfork",
                                     "-e", "signal=none", "-o", str(trace),
                                     "--", *command])
-    record = {"argv": command, "returncode": proc.returncode, "trace": trace.name}
+    # $WL_TSAN_EXEMPT_PROBE_DIR lives only under local $RUNNER_TEMP and is never
+    # uploaded as a workflow artifact; store SHA-256 hashes of env values so
+    # prove can distinguish shared-cmd env variants without persisting raw values.
+    env_sha256 = {k: sha256_str(v) for k, v in os.environ.items()}
+    record = {"argv": command, "returncode": proc.returncode,
+              "trace": trace.name, "env_sha256": env_sha256}
     (probe / f"{stem}.json").write_text(json.dumps(record), encoding="utf-8")
     if proc.returncode < 0 and hasattr(signal, "SIGKILL"):
         # strace re-raises the test's fatal signal; do the same, so meson
@@ -146,7 +179,7 @@ def created_thread(lines: list[str]) -> bool:
                for line in lines)
 
 
-PROOF_FORMAT = "wirelog-tsan-exemption-proof/1"
+PROOF_FORMAT = "wirelog-tsan-exemption-proof/2"
 
 
 def cmd_prove(args: argparse.Namespace) -> None:
@@ -154,10 +187,23 @@ def cmd_prove(args: argparse.Namespace) -> None:
     out.unlink(missing_ok=True)  # a failed run must not leave an older proof
     builddir = build_roots(args.builddir)
     entries = load_json(Path(args.introspect), "introspection")
+    if not isinstance(entries, list):
+        raise NotProven("introspection is not a JSON list")
     suite = args.suite
-    keyed = {normalise(e, builddir)["name"]: e for e in entries}
-    exempt = [e for e in entries
-              if any(s.split(":", 1)[-1] == suite for s in e.get("suite") or [])]
+    allow_missing_suites = set(args.allow_missing_suite or [])
+    if any(not s for s in allow_missing_suites):
+        raise NotProven("empty suite name in --allow-missing-suite")
+    if suite in allow_missing_suites:
+        raise NotProven(f"--allow-missing-suite must not include exempt suite {suite}")
+
+    keyed: dict[str, dict] = {}
+    for entry in entries:
+        name = normalise(entry, builddir)["name"]
+        if name in keyed:
+            raise NotProven(f"duplicate canonical test name in introspection: {name}")
+        keyed[name] = entry
+
+    exempt = [e for e in entries if suite in entry_suites(e)]
     if not exempt:
         raise NotProven(f"no test is in suite {suite}")
     control = keyed.get(args.control)
@@ -165,25 +211,75 @@ def cmd_prove(args: argparse.Namespace) -> None:
         raise NotProven(f"control {args.control} is not registered")
     if control in exempt:
         raise NotProven(f"control {args.control} is in suite {suite}")
+    for entry in exempt:
+        overlap = sorted(entry_suites(entry) & allow_missing_suites)
+        if overlap:
+            name = normalise(entry, builddir)["name"]
+            raise NotProven(
+                f"exempt test {name} carries --allow-missing-suite {overlap}")
+    control_overlap = sorted(entry_suites(control) & allow_missing_suites)
+    if control_overlap:
+        raise NotProven(
+            f"control {args.control} carries --allow-missing-suite {control_overlap}")
+    catalog = sorted(
+        normalise(e, builddir)["name"] for e in entries
+        if not (entry_suites(e) & allow_missing_suites))
+    if not catalog:
+        raise NotProven("plain build catalog is empty after --allow-missing-suite")
 
     probe = Path(args.probe)
     records = [load_json(p, "probe record") for p in sorted(probe.glob("*.json"))]
     by_argv: dict[tuple, list[dict]] = {}
     for record in records:
+        if not isinstance(record, dict) or valid_env_sha256(record) is None:
+            raise NotProven("probe record is missing a valid env_sha256 map")
         by_argv.setdefault(tuple(record.get("argv") or []), []).append(record)
-    commands = [tuple(e["cmd"]) for e in exempt + [control]]
-    if len(set(commands)) != len(commands):
-        raise NotProven("two probed registrations share a command line")
+
+    groups: dict[tuple, list[dict]] = {}
+    for entry in exempt + [control]:
+        groups.setdefault(tuple(entry["cmd"]), []).append(entry)
+
+    matched_records: dict[str, list[dict]] = {}
+    for cmd, group in groups.items():
+        cand = by_argv.get(cmd, [])
+        if len(group) == 1:
+            entry = group[0]
+            matched_records[normalise(entry, builddir)["name"]] = cand
+            continue
+        distinguishing_keys = sorted({
+            k for e in group for k in (e.get("env") or {}) if k != "LD_LIBRARY_PATH"
+        })
+        by_sig: dict[tuple, list[dict]] = {}
+        for record in cand:
+            env_sha = record["env_sha256"]
+            rec_sig = tuple((k, env_sha.get(k)) for k in distinguishing_keys)
+            by_sig.setdefault(rec_sig, []).append(record)
+        sigs_seen: set[tuple] = set()
+        for entry in group:
+            e_env = entry.get("env") or {}
+            entry_sig = tuple(
+                (k, sha256_str(e_env[k]) if k in e_env else None)
+                for k in distinguishing_keys
+            )
+            if entry_sig in sigs_seen:
+                raise NotProven(
+                    "two probed registrations share a command line and environment")
+            sigs_seen.add(entry_sig)
+            matched_records[normalise(entry, builddir)["name"]] = by_sig.get(entry_sig, [])
 
     problems = []
     for entry in exempt:
         name = normalise(entry, builddir)["name"]
-        found = by_argv.get(tuple(entry["cmd"]), [])
+        found = matched_records[name]
         if len(found) != 1:
             problems.append(f"{name} was not probed" if not found
                             else f"{name} was probed {len(found)} times")
             continue
         record = found[0]
+        env_problem = check_declared_env(entry, record, name)
+        if env_problem:
+            problems.append(env_problem)
+            continue
         if record.get("returncode") != 0:
             problems.append(f"{name} exited {record.get('returncode')}")
             continue
@@ -192,19 +288,34 @@ def cmd_prove(args: argparse.Namespace) -> None:
                 problems.append(f"{name} created a thread; remove it from suite {suite}")
         except NotProven as exc:
             problems.append(str(exc))
-    found = by_argv.get(tuple(control["cmd"]), [])
+
+    control_name = normalise(control, builddir)["name"]
+    found = matched_records[control_name]
     if len(found) != 1:
         problems.append(f"control {args.control} was not probed" if not found else
                         f"control {args.control} was not probed exactly once")
-    elif not created_thread(read_trace(probe, found[0], f"control {args.control}")):
-        problems.append(f"control {args.control} created no thread; the probe cannot "
-                        "see threads")
+    else:
+        record = found[0]
+        env_problem = check_declared_env(control, record, f"control {args.control}")
+        if env_problem:
+            problems.append(env_problem)
+        elif record.get("returncode") != 0:
+            problems.append(f"control {args.control} exited {record.get('returncode')}")
+        else:
+            try:
+                if not created_thread(read_trace(probe, record, f"control {args.control}")):
+                    problems.append(f"control {args.control} created no thread; the probe cannot "
+                                    "see threads")
+            except NotProven as exc:
+                problems.append(str(exc))
     if problems:
         raise NotProven("; ".join(problems))
 
     proof = {"format": PROOF_FORMAT, "result": "proven", "suite": suite,
              "control": args.control, "sha": args.sha, "run_id": args.run_id,
              "run_attempt": args.run_attempt, "tests": len(exempt),
+             "allow_missing_suites": sorted(allow_missing_suites),
+             "catalog_tests": len(catalog), "catalog": catalog,
              "registrations": sorted((normalise(e, builddir) for e in exempt),
                                      key=lambda r: r["name"])}
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -235,6 +346,24 @@ def cmd_match(args: argparse.Namespace) -> None:
     if not suite or not isinstance(expected, list) or not expected \
             or len(expected) != proof.get("tests"):
         raise NotProven("exemption proof records no suite or registrations")
+    allow_missing = proof.get("allow_missing_suites")
+    if not isinstance(allow_missing, list) \
+            or not all(isinstance(s, str) and s for s in allow_missing) \
+            or suite in allow_missing:
+        raise NotProven("exemption proof has invalid allow_missing_suites")
+    catalog = proof.get("catalog")
+    if not isinstance(catalog, list) or not catalog \
+            or not all(isinstance(name, str) and name for name in catalog) \
+            or catalog != sorted(set(catalog)) \
+            or len(catalog) != proof.get("catalog_tests"):
+        raise NotProven("exemption proof has invalid catalog")
+    catalog_set = set(catalog)
+    expected_names = {r["name"] for r in expected
+                      if isinstance(r, dict) and isinstance(r.get("name"), str)}
+    if len(expected_names) != len(expected) or not expected_names <= catalog_set:
+        raise NotProven("exemption proof registrations are not contained in its catalog")
+    if proof.get("control") not in catalog_set:
+        raise NotProven("exemption proof control is not contained in its catalog")
 
     problems, lanes = [], []
     for directory in args.evidence or []:
@@ -258,6 +387,28 @@ def cmd_match(args: argparse.Namespace) -> None:
                 sorted(rows, key=lambda r: str(r.get("name", ""))) != expected:
             problems.append(f"{compiler} TSan excluded registrations differ from the "
                             "plain build's suite")
+            continue
+        try:
+            reg_text = (directory / "registered.txt").read_text(encoding="utf-8")
+        except OSError as exc:
+            problems.append(f"cannot read {compiler} TSan registered list: {exc}")
+            continue
+        registered_lines = [line for line in reg_text.splitlines() if line]
+        if manifest.get("registered_tests") != len(registered_lines):
+            problems.append(
+                f"{compiler} TSan registered_tests count "
+                f"{manifest.get('registered_tests')!r} != {len(registered_lines)}")
+            continue
+        tsan_names = [line.split(" - ", 1)[-1] for line in registered_lines]
+        if len(set(tsan_names)) != len(tsan_names):
+            problems.append(
+                f"{compiler} TSan registered.txt contains duplicate canonical test names")
+            continue
+        missing = sorted(catalog_set - set(tsan_names))
+        if missing:
+            problems.append(
+                f"{compiler} TSan lane omitted {len(missing)} catalog test(s): "
+                f"{missing[:20]}")
     if not lanes:
         problems.append("no TSan lane evidence given")
     if problems:
@@ -282,6 +433,8 @@ def main(argv: list[str]) -> int:
     prove.add_argument("--suite", required=True)
     prove.add_argument("--control", required=True,
                        help="project:name of a registration that creates a thread")
+    prove.add_argument("--allow-missing-suite", action="append", default=[],
+                       help="suite allowed to be absent from TSan catalog (repeat)")
     prove.add_argument("--out", required=True, help="proof file to write")
     match = sub.add_parser("match")
     match.add_argument("--proof", required=True)
