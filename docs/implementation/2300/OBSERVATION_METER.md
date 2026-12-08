@@ -34,7 +34,10 @@ count and the sum of the instructions between them, minus one counter read.
 The report is written at exit to `WL_OBSERVATION_METER_OUT`. Allocator and
 library interiors are included, so a measured interval can only be larger
 than the work the documents count, never smaller. With the option off,
-every hook expands to nothing.
+every hook expands to nothing. A cancellation sample whose value is
+discarded (`WL_EVALUATION_CONTROL_NEUTRAL_READ`) keeps its fetch-add only
+with the option on, so a measured interval still ends there; with the
+option off it is a relaxed load, whose cost the meter does not see.
 
 `tests/test_observation_meter.c` (`meson test --suite observation_meter`)
 drives nine controlled, single-worker histories on the C1 Source admission

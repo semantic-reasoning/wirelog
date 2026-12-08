@@ -63,6 +63,13 @@ and the public successor/return on each supported atomic and mutex profile.
 
 ## Financial cancellation and private storage
 
+A neutral read or neutral sample of a cancellation flag discards the value it
+reads, so it decides no stop. In observation-meter builds (#2370) it is the
+relaxed fetch-add cancellation RMW the meter marks; in other builds it is a
+relaxed load (`WL_EVALUATION_CONTROL_NEUTRAL_READ`). Below, a cancellation RMW
+whose value is discarded means that neutral read, and the unit counts price it
+as the RMW, which is no cheaper than the load.
+
 An evaluating SNAPSHOT owns a finite 240-unit account as well as the public
 operation's Original. The session provisions a replacement for a lowered
 aggregate stratum, including when its rules have no JOIN. A stop on the saved
@@ -227,7 +234,7 @@ loop copy. The refusal path observes after clearing each request. A failed
 second CAS never needs to unwind two writers.
 
 The enclosing role-2 observer checks the public Original's published id
-before its first neutral cancellation RMW. It samples the loaned Native and
+before its first neutral cancellation read. It samples the loaned Native and
 financier, then the issued OPERATION. A BANK issuer can supply the already
 held OPERATION. Otherwise the observer takes the leased operation, checking
 its published generation (1) unless the issuer already holds it. The return

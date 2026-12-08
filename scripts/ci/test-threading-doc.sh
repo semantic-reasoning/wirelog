@@ -62,6 +62,36 @@ cat >"$fixture/docs/THREADING.md" <<'EOF'
 EOF
 run_checker >/dev/null
 
+# #2477: a cancellation sample whose value is discarded must be a neutral read.
+# Only the meter-build definition of the neutral read passes; a discarded sample
+# fails whether it is cast bare, cast in parentheses or written as a statement.
+printf '%s\n' \
+    '#define WL_EVALUATION_CONTROL_NEUTRAL_READ(control) \' \
+    '        ((void)(WL_EVALUATION_CONTROL_SAMPLE_CANCEL(control)))' \
+    >"$fixture/wirelog/evaluation_control.c"
+run_checker >/dev/null
+for discarded in \
+    '    (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(control);' \
+    '    (void)(WL_EVALUATION_CONTROL_SAMPLE_CANCEL(control));' \
+    '    WL_EVALUATION_CONTROL_SAMPLE_CANCEL(control);' \
+    '    if (native) WL_EVALUATION_CONTROL_SAMPLE_CANCEL(native);'; do
+    printf '%s\n' 'void f(void) {' "$discarded" '}' \
+        >"$fixture/wirelog/columnar/neutral.h"
+    expect_failure 'discarded cancellation sample' run_checker
+done
+printf '%s\n' 'void f(void) {' \
+    '        ((void)(WL_EVALUATION_CONTROL_SAMPLE_CANCEL(control)))' '}' \
+    >"$fixture/wirelog/columnar/neutral.h"
+expect_failure 'discarded cancellation sample' run_checker
+printf '%s\n' 'bool f(void) {' \
+    '    if (WL_EVALUATION_CONTROL_SAMPLE_CANCEL(control) != 0) return true;' \
+    '    return WL_EVALUATION_CONTROL_SAMPLE_CANCEL(control);' '}' \
+    >"$fixture/wirelog/columnar/neutral.h"
+run_checker >/dev/null
+rm -f "$fixture/wirelog/evaluation_control.c" \
+    "$fixture/wirelog/columnar/neutral.h"
+run_checker >/dev/null
+
 # A header-like cell is not an audit row, while the macro continuation is.
 grep -q '3 audit rows' <(WIRELOG_THREADING_DOC_ROOT="$fixture" \
     WIRELOG_THREADING_EXPECTED_ROWS=3 "$BASH" "$checker" 2>/dev/null) || exit 1

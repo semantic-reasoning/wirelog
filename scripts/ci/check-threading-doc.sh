@@ -10,6 +10,24 @@ tmp_dir=$(mktemp -d)
 trap 'rm -rf "$tmp_dir"' EXIT
 
 [ -f "$doc" ] || { echo "check-threading-doc: FAIL: docs/THREADING.md missing" >&2; exit 1; }
+# A cancellation sample whose value is discarded is a neutral read: outside
+# observation-meter builds it must not pay for the sampling RMW (#2477). The
+# scan matches, on one line, a (void) cast, parenthesised or not, and a sample
+# statement that starts the line or follows ';', '{', '}', 'else' or ')'. Only
+# the meter-build definition of the neutral read is exempt.
+neutral=$(grep -rEn --include='*.c' --include='*.h' \
+    -e '\(void\)[[:space:]]*\(*[[:space:]]*WL_EVALUATION_CONTROL_SAMPLE_CANCEL\b' \
+    -e '(^|[;{}]|\belse|\))[[:space:]]*WL_EVALUATION_CONTROL_SAMPLE_CANCEL[[:space:]]*\([^;]*\)[[:space:]]*;' \
+    "$repo_root/wirelog" |
+    grep -vxF "$repo_root/wirelog/evaluation_control.c:$(grep -nxF \
+        '        ((void)(WL_EVALUATION_CONTROL_SAMPLE_CANCEL(control)))' \
+        "$repo_root/wirelog/evaluation_control.c" 2>/dev/null | head -1)" ||
+    true)
+[ -z "$neutral" ] || {
+    echo "check-threading-doc: FAIL: discarded cancellation sample; use WL_EVALUATION_CONTROL_NEUTRAL_READ" >&2
+    printf '%s\n' "$neutral" >&2
+    exit 1
+}
 if command -v uv >/dev/null 2>&1; then
     uv run python "$helper" "$repo_root" --dump >"$tmp_dir/inventory"
 else
@@ -19,7 +37,7 @@ fi
 rows="$tmp_dir/rows"
 sed -nE 's/^\| `([^`]+:[A-Za-z_][A-Za-z0-9_]*(#[0-9]+)?)` \| [^|]* \| `([^`]*)` \|.*/\1\t\3/p' "$doc" >"$rows"
 row_count=$(wc -l <"$rows")
-expected_rows="${WIRELOG_THREADING_EXPECTED_ROWS:-637}"
+expected_rows="${WIRELOG_THREADING_EXPECTED_ROWS:-638}"
 [ "$row_count" -eq "$expected_rows" ] || {
     echo "check-threading-doc: FAIL: expected $expected_rows audit rows, found $row_count" >&2
     exit 1

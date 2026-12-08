@@ -72,6 +72,19 @@ static _Thread_local int wl_observation_meter_in_charge;
         (control)->attempt_id, memory_order_release))
 #endif
 
+/* A neutral read discards the value it reads, so it decides no stop and
+ * orders nothing. Observation-meter builds (#2370) keep the sampling RMW and
+ * its mark, so a measured interval still ends at it; other builds read with a
+ * relaxed load and no lock-prefixed RMW. */
+#ifdef WL_OBSERVATION_METER
+#define WL_EVALUATION_CONTROL_NEUTRAL_READ(control) \
+        ((void)(WL_EVALUATION_CONTROL_SAMPLE_CANCEL(control)))
+#else
+#define WL_EVALUATION_CONTROL_NEUTRAL_READ(control) \
+        ((void)atomic_load_explicit(&(control)->cancelled, \
+        memory_order_relaxed))
+#endif
+
 #if defined(_MSC_VER)
 #define WL_EVALUATION_CONTROL_SOURCE_THREAD_LOCAL __declspec(thread)
 #else
@@ -113,7 +126,7 @@ wl_evaluation_control_extrema_outer_native_published(
     if (record && record->issuing_owner == owner) {
         record->native = native;
         record->native_id = native->attempt_id;
-        (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(native);
+        WL_EVALUATION_CONTROL_NEUTRAL_READ(native);
         if (wl_evaluation_control_extrema_bridge)
             wl_evaluation_control_extrema_bridge_cut(record->original,
                 record->original_id);
@@ -131,7 +144,7 @@ wl_evaluation_control_extrema_outer_native_bind(
         record->original_id != operation_id ||
         !native || !native_id || native->owner != owner ||
         wl_evaluation_control_active_attempt_id(native) != native_id) return;
-    (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(native);
+    WL_EVALUATION_CONTROL_NEUTRAL_READ(native);
     record->native = native;
     record->native_id = native_id;
 }
@@ -144,7 +157,7 @@ wl_evaluation_control_extrema_outer_native_sample(
         wl_evaluation_control_extrema_outer_native;
     if (record && record->original == original && record->original_id == id &&
         record->native)
-        (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(record->native);
+        WL_EVALUATION_CONTROL_NEUTRAL_READ(record->native);
 }
 
 static void
@@ -154,7 +167,7 @@ wl_evaluation_control_extrema_outer_native_finish(
     wl_evaluation_control_extrema_outer_native_t *record =
         wl_evaluation_control_extrema_outer_native;
     if (record && record->native == native && record->native_id == id) {
-        (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(native);
+        WL_EVALUATION_CONTROL_NEUTRAL_READ(native);
         record->native = NULL;
     }
 }
@@ -409,21 +422,21 @@ wl_evaluation_control_begin_record(wl_evaluation_control_t *control,
                 owner);
         /* The successful locked publication starts this Source interval. */
         if (lexical ||
-            source_birth) (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(control);
+            source_birth) WL_EVALUATION_CONTROL_NEUTRAL_READ(control);
     }
     if (scoped) wl_evaluation_control_extrema_bridge_cut(issuer->original,
             issuer->original_id);
     wl_mutex_unlock(&control->mutex);
-    if (source_birth && !rc) (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(control);
+    if (source_birth && !rc) WL_EVALUATION_CONTROL_NEUTRAL_READ(control);
     if (scoped) wl_evaluation_control_extrema_bridge_cut(issuer->original,
             issuer->original_id);
     if (lexical) {
-        if (!rc) (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(control);
+        if (!rc) WL_EVALUATION_CONTROL_NEUTRAL_READ(control);
         (void)wl_evaluation_control_extrema_recursive_progress(host->grant,
             host->id);
-        if (!rc) (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(control);
+        if (!rc) WL_EVALUATION_CONTROL_NEUTRAL_READ(control);
     }
-    if (source_birth && !rc) (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(control);
+    if (source_birth && !rc) WL_EVALUATION_CONTROL_NEUTRAL_READ(control);
     return rc;
 }
 
@@ -594,16 +607,16 @@ wl_evaluation_control_extrema_sample_host_peers(
     if (source && *host->host_source_id &&
         wl_evaluation_control_active_attempt_id(source) ==
         *host->host_source_id)
-        (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(source);
+        WL_EVALUATION_CONTROL_NEUTRAL_READ(source);
     else source = NULL;
     wl_evaluation_control_t *financial =
         host->financial_slot ? *host->financial_slot : host->financial;
-    if (financial) (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(financial);
-    (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(host->grant);
+    if (financial) WL_EVALUATION_CONTROL_NEUTRAL_READ(financial);
+    WL_EVALUATION_CONTROL_NEUTRAL_READ(host->grant);
     if (wl_evaluation_control_active_attempt_id(host->original) ==
         host->original_id)
-        (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(host->original);
-    if (source) (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(source);
+        WL_EVALUATION_CONTROL_NEUTRAL_READ(host->original);
+    if (source) WL_EVALUATION_CONTROL_NEUTRAL_READ(source);
     return source;
 }
 
@@ -659,7 +672,7 @@ wl_evaluation_control_extrema_attempt(wl_evaluation_control_t *control,
                      : wl_evaluation_control_charge_locked(control, work);
     if (recursive && control->active &&
         control->attempt_id == expected_attempt_id)
-        (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(control);
+        WL_EVALUATION_CONTROL_NEUTRAL_READ(control);
     if (recursive) wl_evaluation_control_extrema_sample_host_peers(
             wl_evaluation_control_extrema_recursive_host);
     if (outer) wl_evaluation_control_extrema_bridge_cut(outer->original,
@@ -1122,7 +1135,7 @@ wl_evaluation_control_lexical_finance_finish_parent(
     if (parent) wl_evaluation_control_extrema_parent_cut(parent);
     bool live = parent && control->owner == owner && control->active &&
         control->attempt_id == saved_id;
-    if (live) (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(control);
+    if (live) WL_EVALUATION_CONTROL_NEUTRAL_READ(control);
     if (control->source_bank_class || control->owner != owner
         || control->configured_limit != limit ||
         control->attempt_limit != limit)
@@ -1137,7 +1150,7 @@ wl_evaluation_control_lexical_finance_finish_parent(
         && control->stop != WL_EVALUATION_CONTROL_CANCELLED
         && control->stop != WL_EVALUATION_CONTROL_WORK_LIMIT)) goto refused;
     if (parent) wl_evaluation_control_extrema_parent_cut(parent);
-    if (live) (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(control);
+    if (live) WL_EVALUATION_CONTROL_NEUTRAL_READ(control);
     if (references != 2) {
         out.protocol = EBUSY; goto refused;
     }
@@ -1155,7 +1168,7 @@ wl_evaluation_control_lexical_finance_finish_parent(
         .execution_status = 0, .cleanup_status = 0, .result = out.result,
     };
     if (parent) wl_evaluation_control_extrema_parent_cut(parent);
-    if (live) (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(control);
+    if (live) WL_EVALUATION_CONTROL_NEUTRAL_READ(control);
     control->active = false;
     uint64_t previous = (uint64_t)atomic_exchange_explicit(
         &control->active_attempt_id, 0, memory_order_release);
@@ -1668,13 +1681,13 @@ wl_evaluation_control_extrema_host_sample(
     if (!host || host->original != original ||
         host->original_id != id) return peers;
     peers.native = host->grant;
-    (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(peers.native);
+    WL_EVALUATION_CONTROL_NEUTRAL_READ(peers.native);
     if (host->host_source) {
         wl_evaluation_control_t *source = *host->host_source;
         uint64_t saved = *host->host_source_id;
         if (source && saved &&
             wl_evaluation_control_active_attempt_id(source) == saved){
-            (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(source);
+            WL_EVALUATION_CONTROL_NEUTRAL_READ(source);
             peers.source = source;
         }
     }
@@ -1685,8 +1698,8 @@ static void
 wl_evaluation_control_extrema_host_tail(
     wl_evaluation_control_gateway_peers_t peers)
 {
-    if (peers.native) (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(peers.native);
-    if (peers.source) (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(peers.source);
+    if (peers.native) WL_EVALUATION_CONTROL_NEUTRAL_READ(peers.native);
+    if (peers.source) WL_EVALUATION_CONTROL_NEUTRAL_READ(peers.source);
 }
 
 /* A gateway retains the public allocation even if its attempt turns over.
@@ -1703,9 +1716,9 @@ wl_evaluation_control_extrema_bridge_record_source(
     if (!source || source->owner != bridge->owner) return NULL;
     /* The registered owner retains this allocation through the packet. A
      * generation mismatch discards the neutral read and the borrowed slot. */
-    (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(source);
+    WL_EVALUATION_CONTROL_NEUTRAL_READ(source);
     if (wl_evaluation_control_active_attempt_id(source) == saved) {
-        (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(source);
+        WL_EVALUATION_CONTROL_NEUTRAL_READ(source);
         return source;
     }
     return NULL;
@@ -1737,7 +1750,7 @@ wl_evaluation_control_extrema_public_sample(wl_evaluation_control_t *original,
         wl_evaluation_control_extrema_outer_native_sample(original, id);
     if (original && id &&
         wl_evaluation_control_active_attempt_id(original) == id)
-        (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(original);
+        WL_EVALUATION_CONTROL_NEUTRAL_READ(original);
 }
 
 const wl_evaluation_control_extrema_bridge_t *
@@ -1761,31 +1774,31 @@ wl_evaluation_control_extrema_bridge_cut(wl_evaluation_control_t *original,
         return false;
     }
     wl_evaluation_control_t *native = bridge->native ? *bridge->native : NULL;
-    if (native) (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(native);
+    if (native) WL_EVALUATION_CONTROL_NEUTRAL_READ(native);
     /* The scoped frame retains Original. A neutral read may span turnover;
      * only its matching generation contributes to the enclosing interval. */
-    (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(original);
+    WL_EVALUATION_CONTROL_NEUTRAL_READ(original);
     uint64_t source_id = *bridge->id;
     wl_evaluation_control_t *source = source_id ? *bridge->source : NULL;
-    if (source) (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(source);
+    if (source) WL_EVALUATION_CONTROL_NEUTRAL_READ(source);
     wl_evaluation_control_t *financial =
         bridge->financial ? *bridge->financial : NULL;
-    if (financial) (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(financial);
-    if (native) (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(native);
+    if (financial) WL_EVALUATION_CONTROL_NEUTRAL_READ(financial);
+    if (native) WL_EVALUATION_CONTROL_NEUTRAL_READ(native);
     if (source && source->owner == bridge->owner &&
         wl_evaluation_control_active_attempt_id(source) == source_id)
-        (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(source);
+        WL_EVALUATION_CONTROL_NEUTRAL_READ(source);
     else source = NULL;
     if (financial && *bridge->financial_id &&
         wl_evaluation_control_active_attempt_id(financial) ==
         *bridge->financial_id)
-        (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(financial);
+        WL_EVALUATION_CONTROL_NEUTRAL_READ(financial);
     else financial = NULL;
     if (wl_evaluation_control_active_attempt_id(original) == id)
-        (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(original);
-    if (native) (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(native);
-    if (source) (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(source);
-    if (financial) (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(financial);
+        WL_EVALUATION_CONTROL_NEUTRAL_READ(original);
+    if (native) WL_EVALUATION_CONTROL_NEUTRAL_READ(native);
+    if (source) WL_EVALUATION_CONTROL_NEUTRAL_READ(source);
+    if (financial) WL_EVALUATION_CONTROL_NEUTRAL_READ(financial);
     return source != NULL;
 }
 
@@ -1804,27 +1817,27 @@ wl_evaluation_control_extrema_bound_companion(wl_evaluation_control_t *source,
         host->original == original && host->original_id == id &&
         host->financial_slot && *host->financial_slot == source && source &&
         source_id){
-        (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(source);
+        WL_EVALUATION_CONTROL_NEUTRAL_READ(source);
         if (wl_evaluation_control_active_attempt_id(original) == id)
-            (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(original);
-        (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(host->grant);
+            WL_EVALUATION_CONTROL_NEUTRAL_READ(original);
+        WL_EVALUATION_CONTROL_NEUTRAL_READ(host->grant);
         wl_evaluation_control_t *lexical =
             wl_evaluation_control_extrema_sample_host_peers(host);
         if (source &&
             wl_evaluation_control_active_attempt_id(source) == source_id)
-            (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(source);
+            WL_EVALUATION_CONTROL_NEUTRAL_READ(source);
         if (wl_evaluation_control_active_attempt_id(original) == id)
-            (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(original);
-        if (lexical) (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(lexical);
-        (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(host->grant);
-        (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(source);
+            WL_EVALUATION_CONTROL_NEUTRAL_READ(original);
+        if (lexical) WL_EVALUATION_CONTROL_NEUTRAL_READ(lexical);
+        WL_EVALUATION_CONTROL_NEUTRAL_READ(host->grant);
+        WL_EVALUATION_CONTROL_NEUTRAL_READ(source);
         return;
     }
     if (!host) {
         if (wl_evaluation_control_extrema_bridge)
             wl_evaluation_control_extrema_bridge_cut(original, id);
         else if (id && wl_evaluation_control_active_attempt_id(original) == id)
-            (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(original);
+            WL_EVALUATION_CONTROL_NEUTRAL_READ(original);
         const wl_evaluation_control_extrema_bank_t *lease =
             wl_evaluation_control_extrema_bank;
         /* MAIN owns its native until synchronous observer registration returns.
@@ -1834,17 +1847,17 @@ wl_evaluation_control_extrema_bound_companion(wl_evaluation_control_t *source,
             ? lease->native : NULL;
         if (wl_evaluation_control_extrema_bridge)
             wl_evaluation_control_extrema_bridge_cut(original, id);
-        if (native) (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(native);
+        if (native) WL_EVALUATION_CONTROL_NEUTRAL_READ(native);
         if (source &&
-            source_id) (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(source);
+            source_id) WL_EVALUATION_CONTROL_NEUTRAL_READ(source);
         wl_evaluation_control_extrema_public_sample(original, id);
-        if (native) (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(native);
+        if (native) WL_EVALUATION_CONTROL_NEUTRAL_READ(native);
         bool funded = source_id &&
             wl_evaluation_control_active_attempt_id(source) == source_id;
-        if (funded) (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(source);
+        if (funded) WL_EVALUATION_CONTROL_NEUTRAL_READ(source);
         wl_evaluation_control_extrema_public_sample(original, id);
-        if (native) (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(native);
-        if (funded) (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(source);
+        if (native) WL_EVALUATION_CONTROL_NEUTRAL_READ(native);
+        if (funded) WL_EVALUATION_CONTROL_NEUTRAL_READ(source);
         if (wl_evaluation_control_extrema_bridge)
             wl_evaluation_control_extrema_bridge_cut(original, id);
         return;
@@ -1852,11 +1865,11 @@ wl_evaluation_control_extrema_bound_companion(wl_evaluation_control_t *source,
     wl_evaluation_control_t *native = NULL;
     if (host->original == original && host->original_id == id) {
         native = host->grant;
-        (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(native);
+        WL_EVALUATION_CONTROL_NEUTRAL_READ(native);
     }
     if (wl_evaluation_control_extrema_bridge)
         (void)wl_evaluation_control_extrema_bridge_source(original, id);
-    if (source && source_id) (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(source);
+    if (source && source_id) WL_EVALUATION_CONTROL_NEUTRAL_READ(source);
     wl_evaluation_control_extrema_public_sample(original, id);
     bool funded = source_id &&
         wl_evaluation_control_active_attempt_id(source) == source_id;
@@ -1865,15 +1878,15 @@ wl_evaluation_control_extrema_bound_companion(wl_evaluation_control_t *source,
         lexical = *host->host_source;
         uint64_t saved = *host->host_source_id;
         if (lexical && saved) {
-            (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(lexical);
+            WL_EVALUATION_CONTROL_NEUTRAL_READ(lexical);
             if (wl_evaluation_control_active_attempt_id(lexical) !=
                 saved) lexical = NULL;
         } else lexical = NULL;
     }
-    if (native) (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(native);
+    if (native) WL_EVALUATION_CONTROL_NEUTRAL_READ(native);
     wl_evaluation_control_extrema_public_sample(original, id);
-    if (funded) (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(source);
-    if (lexical) (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(lexical);
+    if (funded) WL_EVALUATION_CONTROL_NEUTRAL_READ(source);
+    if (lexical) WL_EVALUATION_CONTROL_NEUTRAL_READ(lexical);
 }
 
 void
@@ -1952,7 +1965,7 @@ wl_evaluation_control_extrema_original_progress(
     wl_evaluation_control_t *native = NULL;
     if (host && host->original == control && host->original_id == id) {
         native = host->grant;
-        (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(native);
+        WL_EVALUATION_CONTROL_NEUTRAL_READ(native);
     }
     if (!id || wl_evaluation_control_active_attempt_id(control) != id) return;
     bool bridged = wl_evaluation_control_extrema_bridge &&
@@ -2023,20 +2036,20 @@ wl_evaluation_control_extrema_replacement_cut(
     if (wl_mutex_lock(&original->mutex)) abort();
     bool live = original->active &&
         original->attempt_id == handoff->original_id;
-    if (live) (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(original);
+    if (live) WL_EVALUATION_CONTROL_NEUTRAL_READ(original);
     wl_evaluation_control_t *old = handoff->donor, *fresh = handoff->recipient;
     wl_evaluation_control_t *native = handoff->host_native,
         *second = handoff->second_native;
-    if (old) (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(old);
-    if (fresh) (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(fresh);
-    if (native) (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(native);
-    if (second) (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(second);
-    if (live) (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(original);
-    if (old) (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(old);
-    if (fresh) (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(fresh);
-    if (native) (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(native);
-    if (second) (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(second);
-    if (live) (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(original);
+    if (old) WL_EVALUATION_CONTROL_NEUTRAL_READ(old);
+    if (fresh) WL_EVALUATION_CONTROL_NEUTRAL_READ(fresh);
+    if (native) WL_EVALUATION_CONTROL_NEUTRAL_READ(native);
+    if (second) WL_EVALUATION_CONTROL_NEUTRAL_READ(second);
+    if (live) WL_EVALUATION_CONTROL_NEUTRAL_READ(original);
+    if (old) WL_EVALUATION_CONTROL_NEUTRAL_READ(old);
+    if (fresh) WL_EVALUATION_CONTROL_NEUTRAL_READ(fresh);
+    if (native) WL_EVALUATION_CONTROL_NEUTRAL_READ(native);
+    if (second) WL_EVALUATION_CONTROL_NEUTRAL_READ(second);
+    if (live) WL_EVALUATION_CONTROL_NEUTRAL_READ(original);
     if (wl_mutex_unlock(&original->mutex)) abort();
 }
 
@@ -2073,16 +2086,16 @@ wl_evaluation_control_extrema_replacement_mark_original(
         || !original->active || original->attempt_id != handoff->original_id) {
         rc = EBUSY;
     } else {
-        (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(original);
+        WL_EVALUATION_CONTROL_NEUTRAL_READ(original);
         if (handoff->host_native)
-            (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(handoff->host_native);
+            WL_EVALUATION_CONTROL_NEUTRAL_READ(handoff->host_native);
         if (handoff->second_native)
-            (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(handoff->second_native);
-        (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(handoff->donor);
-        (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(handoff->recipient);
+            WL_EVALUATION_CONTROL_NEUTRAL_READ(handoff->second_native);
+        WL_EVALUATION_CONTROL_NEUTRAL_READ(handoff->donor);
+        WL_EVALUATION_CONTROL_NEUTRAL_READ(handoff->recipient);
         if (!original->accounting_error && !original->stop)
             original->stop = (wl_evaluation_control_stop_t)stopped;
-        (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(original);
+        WL_EVALUATION_CONTROL_NEUTRAL_READ(original);
     }
     if (wl_mutex_unlock(&original->mutex)) abort();
     return rc;
@@ -2186,7 +2199,7 @@ wl_evaluation_control_extrema_grant_begin(
         outer->original_id == operation_id){
         wl_evaluation_control_t *financial =
             outer->financial_slot ? *outer->financial_slot : outer->financial;
-        if (financial) (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(financial);
+        if (financial) WL_EVALUATION_CONTROL_NEUTRAL_READ(financial);
         wl_evaluation_control_extrema_public_sample(original, operation_id);
     }
     if (wl_evaluation_control_extrema_bridge)
@@ -2263,7 +2276,7 @@ wl_evaluation_control_extrema_host_record(wl_evaluation_control_t *control,
 {
     if (!control || !owner || !id || control->owner != owner ||
         wl_evaluation_control_active_attempt_id(control) != id) return false;
-    (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(control);
+    WL_EVALUATION_CONTROL_NEUTRAL_READ(control);
     return true;
 }
 
@@ -2277,10 +2290,10 @@ wl_evaluation_control_extrema_enter_source(wl_evaluation_control_t *original,
     if (!operation || !original ||
         wl_evaluation_control_active_attempt_id(original) != operation)
         return false;
-    (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(original);
+    WL_EVALUATION_CONTROL_NEUTRAL_READ(original);
     if (source && id && source->owner == owner &&
         wl_evaluation_control_active_attempt_id(source) == id)
-        (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(source);
+        WL_EVALUATION_CONTROL_NEUTRAL_READ(source);
     return true;
 }
 
@@ -2297,7 +2310,7 @@ wl_evaluation_control_extrema_writer_progress(wl_evaluation_control_t *original,
         return;
     }
     wl_evaluation_control_t *financial = *observer->financial;
-    if (financial) (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(financial);
+    if (financial) WL_EVALUATION_CONTROL_NEUTRAL_READ(financial);
     (void)wl_evaluation_control_extrema_enter_source(original, id, financial,
         observer->financial_owner, *observer->financial_id);
 }
@@ -2319,21 +2332,21 @@ wl_evaluation_control_extrema_gateway_record(const void *owner)
         return;
     }
     wl_evaluation_control_t *native = host->grant, *original = host->original;
-    (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(native);
+    WL_EVALUATION_CONTROL_NEUTRAL_READ(native);
     /* The registered record retains this allocation. FINISH can retire its
      * generation, so only an unchanged published id earns this observation. */
     uint64_t id = *host->host_source_id;
-    if (id) (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(source);
+    if (id) WL_EVALUATION_CONTROL_NEUTRAL_READ(source);
     if (!id ||
         wl_evaluation_control_active_attempt_id(source) != id) source = NULL;
     wl_evaluation_control_extrema_public_sample(original, host->original_id);
     wl_evaluation_control_t *financial =
         host->financial_slot ? *host->financial_slot : NULL;
-    if (financial) (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(financial);
-    (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(native);
+    if (financial) WL_EVALUATION_CONTROL_NEUTRAL_READ(financial);
+    WL_EVALUATION_CONTROL_NEUTRAL_READ(native);
     wl_evaluation_control_extrema_public_sample(original, host->original_id);
-    if (source) (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(source);
-    if (financial) (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(financial);
+    if (source) WL_EVALUATION_CONTROL_NEUTRAL_READ(source);
+    if (financial) WL_EVALUATION_CONTROL_NEUTRAL_READ(financial);
 }
 
 typedef struct {
@@ -2350,8 +2363,8 @@ wl_evaluation_control_extrema_open_payment(
 {
     wl_evaluation_control_payment_peers_t peers;
     wl_evaluation_control_t *original = g->original;
-    (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(g->grant);
-    if (original) (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(original);
+    WL_EVALUATION_CONTROL_NEUTRAL_READ(g->grant);
+    if (original) WL_EVALUATION_CONTROL_NEUTRAL_READ(original);
     peers.host.native = NULL;
     peers.host.source = NULL;
     const wl_evaluation_control_extrema_grant_t *host =
@@ -2359,13 +2372,13 @@ wl_evaluation_control_extrema_open_payment(
     if (!host && !wl_evaluation_control_extrema_bridge &&
         !wl_evaluation_control_extrema_outer_native) {
         peers.financial = g->financial_slot ? *g->financial_slot : g->financial;
-        if (peers.financial) (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(
+        if (peers.financial) WL_EVALUATION_CONTROL_NEUTRAL_READ(
                 peers.financial);
-        (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(g->grant);
+        WL_EVALUATION_CONTROL_NEUTRAL_READ(g->grant);
         if (original &&
             wl_evaluation_control_active_attempt_id(original) == g->original_id)
-            (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(original);
-        if (peers.financial) (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(
+            WL_EVALUATION_CONTROL_NEUTRAL_READ(original);
+        if (peers.financial) WL_EVALUATION_CONTROL_NEUTRAL_READ(
                 peers.financial);
         return peers;
     }
@@ -2377,14 +2390,14 @@ wl_evaluation_control_extrema_open_payment(
             if (source && id) {
                 /* The host owns this attachment across both reads. A retired
                  * id supplies no credit and cannot escape this packet. */
-                (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(source);
+                WL_EVALUATION_CONTROL_NEUTRAL_READ(source);
                 if (wl_evaluation_control_active_attempt_id(source) == id)
                     peers.host.source = source;
             }
         }
     }
     peers.financial = g->financial_slot ? *g->financial_slot : g->financial;
-    if (peers.financial) (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(
+    if (peers.financial) WL_EVALUATION_CONTROL_NEUTRAL_READ(
             peers.financial);
     wl_evaluation_control_extrema_public_sample(original, g->original_id);
     if (host && host != g) {
@@ -2392,12 +2405,12 @@ wl_evaluation_control_extrema_open_payment(
                 g->original_id);
     }
     if (host && host != g && peers.host.native)
-        (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(peers.host.native);
-    (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(g->grant);
+        WL_EVALUATION_CONTROL_NEUTRAL_READ(peers.host.native);
+    WL_EVALUATION_CONTROL_NEUTRAL_READ(g->grant);
     wl_evaluation_control_extrema_public_sample(original, g->original_id);
-    if (peers.host.source) (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(
+    if (peers.host.source) WL_EVALUATION_CONTROL_NEUTRAL_READ(
             peers.host.source);
-    if (peers.financial) (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(
+    if (peers.financial) WL_EVALUATION_CONTROL_NEUTRAL_READ(
             peers.financial);
     return peers;
 }
@@ -2433,16 +2446,16 @@ wl_evaluation_control_extrema_recursive_payer(
         (host->grant == control && host->id == id)) return true;
     if (host->host_source && *host->host_source == control &&
         *host->host_source_id == id){
-        (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(host->original);
-        (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(host->grant);
+        WL_EVALUATION_CONTROL_NEUTRAL_READ(host->original);
+        WL_EVALUATION_CONTROL_NEUTRAL_READ(host->grant);
         if (wl_evaluation_control_active_attempt_id(control) == id) {
-            (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(*host->host_source);
+            WL_EVALUATION_CONTROL_NEUTRAL_READ(*host->host_source);
             return true;
         }
     }
     if (host->financial_slot && *host->financial_slot == control &&
         wl_evaluation_control_active_attempt_id(control) == id) {
-        (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(*host->financial_slot);
+        WL_EVALUATION_CONTROL_NEUTRAL_READ(*host->financial_slot);
         return true;
     }
     const wl_evaluation_control_extrema_grant_t *child =
@@ -2458,22 +2471,22 @@ static void
 wl_evaluation_control_extrema_registered_sample(
     const wl_evaluation_control_extrema_grant_t *host)
 {
-    (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(host->grant);
-    (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(host->original);
+    WL_EVALUATION_CONTROL_NEUTRAL_READ(host->grant);
+    WL_EVALUATION_CONTROL_NEUTRAL_READ(host->original);
     wl_evaluation_control_t *financial =
         host->financial_slot ? *host->financial_slot : host->financial;
-    if (financial) (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(financial);
+    if (financial) WL_EVALUATION_CONTROL_NEUTRAL_READ(financial);
     wl_evaluation_control_t *source =
         host->host_source ? *host->host_source : NULL;
     uint64_t source_id = source ? *host->host_source_id : 0;
-    if (source_id) (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(source);
+    if (source_id) WL_EVALUATION_CONTROL_NEUTRAL_READ(source);
     if (!source_id ||
         wl_evaluation_control_active_attempt_id(source) !=
         source_id) source = NULL;
-    (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(host->original);
-    if (source) (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(source);
-    if (financial) (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(financial);
-    (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(host->grant);
+    WL_EVALUATION_CONTROL_NEUTRAL_READ(host->original);
+    if (source) WL_EVALUATION_CONTROL_NEUTRAL_READ(source);
+    if (financial) WL_EVALUATION_CONTROL_NEUTRAL_READ(financial);
+    WL_EVALUATION_CONTROL_NEUTRAL_READ(host->grant);
 }
 
 /* Only the currently executing gateway may use this shortcut. A nested
@@ -2504,10 +2517,10 @@ wl_evaluation_control_extrema_recursive_progress(
         return true;
     }
     if (control == host->grant && id == host->id) {
-        (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(host->grant);
+        WL_EVALUATION_CONTROL_NEUTRAL_READ(host->grant);
         if (wl_evaluation_control_active_attempt_id(host->original) ==
             host->original_id)
-            (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(host->original);
+            WL_EVALUATION_CONTROL_NEUTRAL_READ(host->original);
     } else if (!wl_evaluation_control_extrema_recursive_payer(host, control,
         id)){
         return false;
@@ -2515,41 +2528,41 @@ wl_evaluation_control_extrema_recursive_progress(
     /* The gateway owns its Native until exchange restores the prior host.
      * The only mutable borrowed peers are the two lexical slots. Load them
      * anew at each boundary. No action in this packet can run user code. */
-    (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(host->grant);
+    WL_EVALUATION_CONTROL_NEUTRAL_READ(host->grant);
     wl_evaluation_control_t *financial =
         host->financial_slot ? *host->financial_slot : host->financial;
-    if (financial) (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(financial);
+    if (financial) WL_EVALUATION_CONTROL_NEUTRAL_READ(financial);
     bool original_live =
         wl_evaluation_control_active_attempt_id(host->original) ==
         host->original_id;
     if (original_live)
-        (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(host->original);
+        WL_EVALUATION_CONTROL_NEUTRAL_READ(host->original);
     wl_evaluation_control_t *source =
         host->host_source ? *host->host_source : NULL;
     if (source && *host->host_source_id &&
         wl_evaluation_control_active_attempt_id(source) ==
         *host->host_source_id)
-        (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(source);
+        WL_EVALUATION_CONTROL_NEUTRAL_READ(source);
     else source = NULL;
     const wl_evaluation_control_extrema_grant_t *child =
         wl_evaluation_control_extrema_grant;
     if (child && child != host && child->original == host->original &&
         child->original_id == host->original_id) {
-        (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(child->grant);
+        WL_EVALUATION_CONTROL_NEUTRAL_READ(child->grant);
         wl_evaluation_control_t *payer =
             child->financial_slot ? *child->financial_slot : child->financial;
         if (payer &&
             payer !=
-            financial) (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(payer);
+            financial) WL_EVALUATION_CONTROL_NEUTRAL_READ(payer);
     }
-    (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(host->grant);
+    WL_EVALUATION_CONTROL_NEUTRAL_READ(host->grant);
     if (original_live)
-        (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(host->original);
-    if (source) (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(source);
-    if (financial) (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(financial);
-    (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(host->grant);
+        WL_EVALUATION_CONTROL_NEUTRAL_READ(host->original);
+    if (source) WL_EVALUATION_CONTROL_NEUTRAL_READ(source);
+    if (financial) WL_EVALUATION_CONTROL_NEUTRAL_READ(financial);
+    WL_EVALUATION_CONTROL_NEUTRAL_READ(host->grant);
     if (original_live)
-        (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(host->original);
+        WL_EVALUATION_CONTROL_NEUTRAL_READ(host->original);
     return true;
 }
 
@@ -2564,10 +2577,10 @@ wl_evaluation_control_extrema_grant_original_progress(
     if (grant && grant == wl_evaluation_control_extrema_grant &&
         grant->original == original && grant->original_id == id) {
         native = grant->grant;
-        (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(native);
+        WL_EVALUATION_CONTROL_NEUTRAL_READ(native);
     }
     wl_evaluation_control_extrema_original_progress(original, id);
-    if (native) (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(native);
+    if (native) WL_EVALUATION_CONTROL_NEUTRAL_READ(native);
 }
 
 bool
@@ -2589,12 +2602,12 @@ wl_evaluation_control_extrema_sealed_payment_cut(
     const wl_evaluation_control_extrema_grant_t *g,
     wl_evaluation_control_payment_peers_t peers)
 {
-    if (peers.financial) (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(
+    if (peers.financial) WL_EVALUATION_CONTROL_NEUTRAL_READ(
             peers.financial);
-    (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(g->grant);
+    WL_EVALUATION_CONTROL_NEUTRAL_READ(g->grant);
     wl_evaluation_control_extrema_public_sample(g->original, g->original_id);
     if (peers.host.native) wl_evaluation_control_extrema_host_tail(peers.host);
-    if (peers.financial) (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(
+    if (peers.financial) WL_EVALUATION_CONTROL_NEUTRAL_READ(
             peers.financial);
 }
 
@@ -2679,25 +2692,25 @@ wl_evaluation_control_extrema_neutral(wl_evaluation_control_t *control,
         abort();
     /* Both authorities stay pinned. Inspection before admission may read
      * cancellation, but only an admitted transfer can publish a stop. */
-    (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(source);
+    WL_EVALUATION_CONTROL_NEUTRAL_READ(source);
     if (wl_mutex_lock(&control->mutex)) abort();
     if (control->active && control->attempt_id == id) {
         if (admitted) (void)wl_evaluation_control_observe_locked(control);
-        else (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(control);
+        else WL_EVALUATION_CONTROL_NEUTRAL_READ(control);
         if (recursive)
             wl_evaluation_control_extrema_sample_host_peers(
                 wl_evaluation_control_extrema_recursive_host);
         else (void)wl_evaluation_control_extrema_host_sample(control, id);
-        (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(source);
+        WL_EVALUATION_CONTROL_NEUTRAL_READ(source);
         if (recursive)
             wl_evaluation_control_extrema_sample_host_peers(
                 wl_evaluation_control_extrema_recursive_host);
         else (void)wl_evaluation_control_extrema_host_sample(control, id);
         if (admitted) (void)wl_evaluation_control_observe_locked(control);
-        else (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(control);
+        else WL_EVALUATION_CONTROL_NEUTRAL_READ(control);
     }
     if (wl_mutex_unlock(&control->mutex)) abort();
-    (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(source);
+    WL_EVALUATION_CONTROL_NEUTRAL_READ(source);
     if (recursive) (void)wl_evaluation_control_extrema_recursive_progress(
             control, id);
 }
@@ -2729,9 +2742,9 @@ wl_evaluation_control_extrema_retirement_sample(
     bool live = wl_evaluation_control_active_attempt_id(original) == id;
     bool cancelled = live && WL_EVALUATION_CONTROL_SAMPLE_CANCEL(original);
     wl_evaluation_control_t *native = lease->native;
-    if (native) (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(native);
+    if (native) WL_EVALUATION_CONTROL_NEUTRAL_READ(native);
     wl_evaluation_control_t *source = lease->financial;
-    if (source) (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(source);
+    if (source) WL_EVALUATION_CONTROL_NEUTRAL_READ(source);
     wl_evaluation_control_t *bank = observed_bank;
     if (!bank) {
         bank = lease->operation;
@@ -2739,9 +2752,9 @@ wl_evaluation_control_extrema_retirement_sample(
             wl_evaluation_control_active_attempt_id(bank) != 1)
             bank = NULL;
     }
-    if (bank) (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(bank);
-    if (source) (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(source);
-    if (native) (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(native);
+    if (bank) WL_EVALUATION_CONTROL_NEUTRAL_READ(bank);
+    if (source) WL_EVALUATION_CONTROL_NEUTRAL_READ(source);
+    if (native) WL_EVALUATION_CONTROL_NEUTRAL_READ(native);
     if (live && wl_evaluation_control_active_attempt_id(original) == id) {
         bool last = WL_EVALUATION_CONTROL_SAMPLE_CANCEL(original) != 0;
         if (last || cancelled) {
@@ -2749,14 +2762,14 @@ wl_evaluation_control_extrema_retirement_sample(
             if (original->active && original->attempt_id == id) {
                 if (!original->accounting_error && !original->stop)
                     original->stop = WL_EVALUATION_CONTROL_CANCELLED;
-                (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(original);
+                WL_EVALUATION_CONTROL_NEUTRAL_READ(original);
             }
             if (wl_mutex_unlock(&original->mutex)) abort();
         }
     }
-    if (bank) (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(bank);
-    if (source) (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(source);
-    if (native) (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(native);
+    if (bank) WL_EVALUATION_CONTROL_NEUTRAL_READ(bank);
+    if (source) WL_EVALUATION_CONTROL_NEUTRAL_READ(source);
+    if (native) WL_EVALUATION_CONTROL_NEUTRAL_READ(native);
 }
 
 /* A live role-2 MAIN may lend its other subjects to this exact BANK.
@@ -2820,17 +2833,17 @@ wl_evaluation_control_extrema_retirement_progress(
         wl_evaluation_control_active_attempt_id(source) !=
         *observer->financial_id)
         abort();
-    (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(source);
+    WL_EVALUATION_CONTROL_NEUTRAL_READ(source);
     if (wl_mutex_lock(&original->mutex)) abort();
     if (original->active && original->attempt_id == id) {
         bool first = WL_EVALUATION_CONTROL_SAMPLE_CANCEL(original) != 0;
-        (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(source);
+        WL_EVALUATION_CONTROL_NEUTRAL_READ(source);
         bool last = WL_EVALUATION_CONTROL_SAMPLE_CANCEL(original) != 0;
         if ((first || last) && !original->stop && !original->accounting_error)
             original->stop = WL_EVALUATION_CONTROL_CANCELLED;
     }
     if (wl_mutex_unlock(&original->mutex)) abort();
-    (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(source);
+    WL_EVALUATION_CONTROL_NEUTRAL_READ(source);
 }
 
 void
@@ -3018,16 +3031,16 @@ wl_evaluation_control_extrema_retirement_resume(
     uint64_t native_id)
 {
     if (wl_evaluation_control_active_attempt_id(original) == id && id)
-        (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(original);
+        WL_EVALUATION_CONTROL_NEUTRAL_READ(original);
     if (native &&
         wl_evaluation_control_active_attempt_id(native) == native_id &&
         native_id)
-        (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(native);
+        WL_EVALUATION_CONTROL_NEUTRAL_READ(native);
     wl_evaluation_control_t *op =
         bank ? bank->lanes[WL_EVALUATION_CONTROL_SOURCE_OPERATION].control :
         NULL;
     if (op && wl_evaluation_control_active_attempt_id(op) == 1)
-        (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(op);
+        WL_EVALUATION_CONTROL_NEUTRAL_READ(op);
 }
 
 void
@@ -3042,7 +3055,7 @@ wl_evaluation_control_extrema_bank_begin(
         lease == wl_evaluation_control_extrema_bank) return;
     if (native && native_id &&
         wl_evaluation_control_active_attempt_id(native) == native_id)
-        (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(native);
+        WL_EVALUATION_CONTROL_NEUTRAL_READ(native);
     else native = NULL;
     wl_evaluation_control_t *op =
         bank->lanes[WL_EVALUATION_CONTROL_SOURCE_OPERATION].control;
@@ -3050,15 +3063,15 @@ wl_evaluation_control_extrema_bank_begin(
         wl_evaluation_control_t *parent = original->control;
         if (wl_mutex_lock(&parent->mutex)) abort();
         bool live = parent->active && parent->attempt_id == original->id;
-        if (live) (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(parent);
+        if (live) WL_EVALUATION_CONTROL_NEUTRAL_READ(parent);
         bool active = op && wl_evaluation_control_active_attempt_id(op) == 1;
-        if (active) (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(op);
+        if (active) WL_EVALUATION_CONTROL_NEUTRAL_READ(op);
         if (wl_evaluation_control_extrema_observer)
             (void)wl_evaluation_control_extrema_outer_observe(parent,
                 original->id);
-        if (live) (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(parent);
-        if (native) (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(native);
-        if (active) (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(op);
+        if (live) WL_EVALUATION_CONTROL_NEUTRAL_READ(parent);
+        if (native) WL_EVALUATION_CONTROL_NEUTRAL_READ(native);
+        if (active) WL_EVALUATION_CONTROL_NEUTRAL_READ(op);
         if (wl_mutex_unlock(&parent->mutex)) abort();
     }
     lease->bank = bank;
@@ -3088,7 +3101,7 @@ wl_evaluation_control_extrema_replacement_native(
         || wl_evaluation_control_active_attempt_id(lease->native) !=
         lease->native_id)
         return NULL;
-    (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(lease->native);
+    WL_EVALUATION_CONTROL_NEUTRAL_READ(lease->native);
     return lease->native;
 }
 
@@ -3754,7 +3767,7 @@ wl_evaluation_control_extrema_replacement_finish(
         .execution_status = 0, .cleanup_status = 0, .result = (int)old->stop
     };
     wl_evaluation_control_extrema_replacement_cut(handoff);
-    (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(old);
+    WL_EVALUATION_CONTROL_NEUTRAL_READ(old);
     wl_evaluation_control_financier_publish_inactive(old);
     handoff->donor = NULL;
     if (wl_mutex_unlock(&old->mutex)) abort();
@@ -3951,7 +3964,7 @@ wl_evaluation_control_source_metadata_enter_observed(
         return WL_EVALUATION_CONTROL_SOURCE_METADATA_INITIAL_CANCELLED;
     }
     if (original) {
-        (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(control);
+        WL_EVALUATION_CONTROL_NEUTRAL_READ(control);
         const wl_evaluation_control_extrema_bank_t *lease =
             wl_evaluation_control_extrema_bank;
         if (lease && lease->retirement && lease->bank == bank)
@@ -3959,7 +3972,7 @@ wl_evaluation_control_source_metadata_enter_observed(
                 control);
         else
             wl_evaluation_control_extrema_retirement_progress(original, id);
-        (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(control);
+        WL_EVALUATION_CONTROL_NEUTRAL_READ(control);
     }
     context->identity = context; context->bank = bank;
     context->lane = WL_EVALUATION_CONTROL_SOURCE_OPERATION;
@@ -4007,10 +4020,10 @@ wl_evaluation_control_source_observation_zero_locked(
         bool live = original->owner == lease->original.owner &&
             original->active &&
             original->attempt_id == lease->original.id;
-        if (live) (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(original);
+        if (live) WL_EVALUATION_CONTROL_NEUTRAL_READ(original);
         if (WL_EVALUATION_CONTROL_SAMPLE_CANCEL(control))
             control->stop = WL_EVALUATION_CONTROL_CANCELLED;
-        if (live) (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(original);
+        if (live) WL_EVALUATION_CONTROL_NEUTRAL_READ(original);
         if (wl_mutex_unlock(&original->mutex)) abort();
     }
     if (WL_EVALUATION_CONTROL_SAMPLE_CANCEL(control))
@@ -8753,7 +8766,7 @@ wl_evaluation_control_extrema_reserve_begin(
         fresh->stop = WL_EVALUATION_CONTROL_NONE;
         fresh->accounting_error = 0;
         WL_EVALUATION_CONTROL_PUBLISH_ACTIVE(fresh);
-        (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(fresh);
+        WL_EVALUATION_CONTROL_NEUTRAL_READ(fresh);
         result.attempt_id = fresh->attempt_id;
         handoff->recipient = fresh;
         handoff->recipient_id = result.attempt_id;
@@ -9087,7 +9100,7 @@ wl_evaluation_control_private_financier_rebegin_mode(
         if (lease->native) abort();
         lease->native = control;
         lease->native_id = control->attempt_id;
-        (void)WL_EVALUATION_CONTROL_SAMPLE_CANCEL(control);
+        WL_EVALUATION_CONTROL_NEUTRAL_READ(control);
         wl_evaluation_control_extrema_retirement_sample(lease, NULL);
     }
     /* A real observation of this newly active Native generation. Its sticky
