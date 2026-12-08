@@ -7897,63 +7897,70 @@ test_evaluation_cold_sources_exe = executable(
   link_with: [testlib_prod],
   override_options: ['b_lto=false'],
 )
-# Every build registers the same sweeps with the same arguments (#2478).
+# None of these sweeps creates a thread, so the PR TSan lanes skip them
+# through suite tsan-pr-exempt (#2478): build-primary proves on every PR that
+# they stay thread-free, and the main and Tier 1 TSan legs still run them.
+# The two shortest, `snapshot` and `edb_head`, stay in the PR TSan lanes as
+# representatives, for the reports TSan makes without a second thread.
+cold_sources_suite = ['unit', 'tsan', 'tsan-pr-exempt']
+# Every build registers the same sweeps with the same arguments, which the
+# proof needs: it matches each skipped registration to a probed plain one.
 # Where a sanitizer leg needs a sweep in two parts, every build runs it in
 # those parts.  The two parts together run exactly the cases of the whole,
 # so the split adds only a process start and, for a `children`/`session`
 # pair, a second calibration run.
 test('evaluation_cold_sources', test_evaluation_cold_sources_exe,
-     suite: ['unit', 'tsan'], timeout: 300)
+     suite: cold_sources_suite, timeout: 300)
 test('evaluation_cold_right_sources', test_evaluation_cold_sources_exe,
-     args: ['right'], suite: ['unit', 'tsan'], timeout: 300)
+     args: ['right'], suite: cold_sources_suite, timeout: 300)
 test('evaluation_cold_right_after_filter_sources',
      test_evaluation_cold_sources_exe, args: ['right_after_filter'],
-     suite: ['unit', 'tsan'], timeout: 300)
+     suite: cold_sources_suite, timeout: 300)
 test('evaluation_cold_right_second_sources', test_evaluation_cold_sources_exe,
-     args: ['right_second'], suite: ['unit', 'tsan'], timeout: 300)
+     args: ['right_second'], suite: cold_sources_suite, timeout: 300)
 test('evaluation_cold_right_second_filter_sources',
      test_evaluation_cold_sources_exe, args: ['right_second_filter'],
-     suite: ['unit', 'tsan'], timeout: 300)
+     suite: cold_sources_suite, timeout: 300)
 test('evaluation_cold_twice_sources', test_evaluation_cold_sources_exe,
-     args: ['twice'], suite: ['unit', 'tsan'], timeout: 300)
+     args: ['twice'], suite: cold_sources_suite, timeout: 300)
 test('evaluation_cold_self_denials_sources', test_evaluation_cold_sources_exe,
-     args: ['self', 'denials'], suite: ['unit', 'tsan'], timeout: 300)
+     args: ['self', 'denials'], suite: cold_sources_suite, timeout: 300)
 test('evaluation_cold_self_sources', test_evaluation_cold_sources_exe,
-     args: ['self', 'stops'], suite: ['unit', 'tsan'], timeout: 300)
+     args: ['self', 'stops'], suite: cold_sources_suite, timeout: 300)
 test('evaluation_cold_both_sources', test_evaluation_cold_sources_exe,
-     args: ['both', 'left-first'], suite: ['unit', 'tsan'], timeout: 600)
+     args: ['both', 'left-first'], suite: cold_sources_suite, timeout: 600)
 test('evaluation_cold_both_right_first_sources', test_evaluation_cold_sources_exe,
-     args: ['both', 'right-first'], suite: ['unit', 'tsan'], timeout: 600)
+     args: ['both', 'right-first'], suite: cold_sources_suite, timeout: 600)
 test('evaluation_cold_snapshot_sources', test_evaluation_cold_sources_exe,
      args: ['snapshot'], suite: ['unit', 'tsan'], timeout: 300)
 test('evaluation_cold_turns_sources', test_evaluation_cold_sources_exe,
-     args: ['turns'], suite: ['unit', 'tsan'], timeout: 600)
+     args: ['turns'], suite: cold_sources_suite, timeout: 600)
 test('evaluation_cold_turns_last_sources', test_evaluation_cold_sources_exe,
-     args: ['turns_last'], suite: ['unit', 'tsan'], timeout: 600)
+     args: ['turns_last'], suite: cold_sources_suite, timeout: 600)
 # The sixth bundle's program refusals, admitted (#2301). The sanitizer leg
 # applies no timeout multiplier, so these sweeps have a limit of 600 seconds.
 test('evaluation_cold_third_sources', test_evaluation_cold_sources_exe,
-     args: ['third'], suite: ['unit', 'tsan'], timeout: 600)
+     args: ['third'], suite: cold_sources_suite, timeout: 600)
 test('evaluation_cold_third_self_loaded_sources', test_evaluation_cold_sources_exe,
-     args: ['third_self', 'loaded'], suite: ['unit', 'tsan'], timeout: 600)
+     args: ['third_self', 'loaded'], suite: cold_sources_suite, timeout: 600)
 test('evaluation_cold_third_self_sources', test_evaluation_cold_sources_exe,
-     args: ['third_self', 'sealed'], suite: ['unit', 'tsan'], timeout: 600)
+     args: ['third_self', 'sealed'], suite: cold_sources_suite, timeout: 600)
 test('evaluation_cold_third_registry_sources',
      test_evaluation_cold_sources_exe, args: ['third_registry'],
-     suite: ['unit', 'tsan'], timeout: 600)
+     suite: cold_sources_suite, timeout: 600)
 test('evaluation_cold_third_both_after_sources',
      test_evaluation_cold_sources_exe, args: ['third_both_after'],
-     suite: ['unit', 'tsan'], timeout: 600)
+     suite: cold_sources_suite, timeout: 600)
 test('evaluation_cold_third_both_mid_loaded_sources', test_evaluation_cold_sources_exe,
-     args: ['third_both_mid', 'loaded'], suite: ['unit', 'tsan'], timeout: 600)
+     args: ['third_both_mid', 'loaded'], suite: cold_sources_suite, timeout: 600)
 test('evaluation_cold_third_both_mid_sources',
      test_evaluation_cold_sources_exe, args: ['third_both_mid', 'sealed'],
-     suite: ['unit', 'tsan'], timeout: 600)
+     suite: cold_sources_suite, timeout: 600)
 test('evaluation_cold_third_right_two_sources',
      test_evaluation_cold_sources_exe, args: ['third_right_two'],
-     suite: ['unit', 'tsan'], timeout: 600)
+     suite: cold_sources_suite, timeout: 600)
 test('evaluation_cold_general_step_sources', test_evaluation_cold_sources_exe,
-     args: ['general_step'], suite: ['unit', 'tsan'], timeout: 600)
+     args: ['general_step'], suite: cold_sources_suite, timeout: 600)
 # A cold input with an INLINE compound column read by a JOIN, admitted
 # (#2301). The sanitizer leg applies no timeout multiplier, so these sweeps
 # have a limit of 600 seconds; each is split in two, its second part named
@@ -7965,11 +7972,11 @@ foreach inline_part : ['inline', 'inline_tail', 'inline_both',
   if inline_part == 'inline_both_tail'
     inline_args += ['both']
     test('evaluation_cold_inline_both_tail_rebind_sources', test_evaluation_cold_sources_exe,
-         args: [inline_part, 'rebind'], suite: ['unit', 'tsan'], timeout: 600)
+         args: [inline_part, 'rebind'], suite: cold_sources_suite, timeout: 600)
   endif
   test('evaluation_cold_' + inline_part + '_sources',
        test_evaluation_cold_sources_exe, args: inline_args,
-       suite: ['unit', 'tsan'], timeout: 600)
+       suite: cold_sources_suite, timeout: 600)
 endforeach
 # A head that is also an EDB, admitted where the seed route takes the program
 # (#2301): the parity, lifecycle and refusal run, and one run of stops,
@@ -7984,71 +7991,72 @@ foreach edb_part : ['edb_head', 'edb_head_stops_filters',
                     'edb_head_stops_same_head']
   test('evaluation_cold_' + edb_part + '_sources',
        test_evaluation_cold_sources_exe, args: [edb_part],
-       suite: ['unit', 'tsan'], timeout: 600)
+       suite: edb_part == 'edb_head' ? ['unit', 'tsan'] : cold_sources_suite,
+       timeout: 600)
 endforeach
 
 test('evaluation_cold_evaluating_sources', test_evaluation_cold_sources_exe,
-     args: ['evaluating'], suite: ['unit', 'tsan'], timeout: 300)
+     args: ['evaluating'], suite: cold_sources_suite, timeout: 300)
 
 test('evaluation_cold_evaluating_join_sources',
      test_evaluation_cold_sources_exe, args: ['evaluating_join'],
-     suite: ['unit', 'tsan'], timeout: 300)
+     suite: cold_sources_suite, timeout: 300)
 
 test('evaluation_cold_evaluating_count_session_sources', test_evaluation_cold_sources_exe,
-     args: ['evaluating_count', 'session'], suite: ['unit', 'tsan'], timeout: 300)
+     args: ['evaluating_count', 'session'], suite: cold_sources_suite, timeout: 300)
 test('evaluation_cold_evaluating_count_sources',
      test_evaluation_cold_sources_exe, args: ['evaluating_count', 'children'],
-     suite: ['unit', 'tsan'], timeout: 300)
+     suite: cold_sources_suite, timeout: 300)
 
 test('evaluation_cold_evaluating_right_sources',
      test_evaluation_cold_sources_exe, args: ['evaluating_right'],
-     suite: ['unit', 'tsan'], timeout: 300)
+     suite: cold_sources_suite, timeout: 300)
 
 # Run each complete publication sweep in one process to check stop ordering.
 test('evaluation_cold_evaluating_twice_session_sources',
      test_evaluation_cold_sources_exe, args: ['evaluating_twice_session'],
-     suite: ['unit', 'tsan'], timeout: 300)
+     suite: cold_sources_suite, timeout: 300)
 test('evaluation_cold_evaluating_twice_sources',
      test_evaluation_cold_sources_exe, args: ['evaluating_twice_children'],
-     suite: ['unit', 'tsan'], timeout: 300)
+     suite: cold_sources_suite, timeout: 300)
 
 test('evaluation_cold_evaluating_self_session_sources', test_evaluation_cold_sources_exe,
-     args: ['evaluating_self', 'session'], suite: ['unit', 'tsan'], timeout: 300)
+     args: ['evaluating_self', 'session'], suite: cold_sources_suite, timeout: 300)
 test('evaluation_cold_evaluating_self_sources',
      test_evaluation_cold_sources_exe, args: ['evaluating_self', 'children'],
-     suite: ['unit', 'tsan'], timeout: 300)
+     suite: cold_sources_suite, timeout: 300)
 
 test('evaluation_cold_evaluating_both_sources',
      test_evaluation_cold_sources_exe, args: ['evaluating_both'],
-     suite: ['unit', 'tsan'], timeout: 300)
+     suite: cold_sources_suite, timeout: 300)
 
 test('evaluation_cold_evaluating_both_last_session_sources', test_evaluation_cold_sources_exe,
-     args: ['evaluating_both_last', 'session'], suite: ['unit', 'tsan'], timeout: 300)
+     args: ['evaluating_both_last', 'session'], suite: cold_sources_suite, timeout: 300)
 test('evaluation_cold_evaluating_both_last_sources',
      test_evaluation_cold_sources_exe, args: ['evaluating_both_last', 'children'],
-     suite: ['unit', 'tsan'], timeout: 300)
+     suite: cold_sources_suite, timeout: 300)
 
 test('evaluation_cold_evaluating_other_self_sources',
      test_evaluation_cold_sources_exe, args: ['evaluating_other_self'],
-     suite: ['unit', 'tsan'], timeout: 600)
+     suite: cold_sources_suite, timeout: 600)
 
 test('evaluation_cold_evaluating_other_self_last_sources',
      test_evaluation_cold_sources_exe, args: ['evaluating_other_self_last'],
-     suite: ['unit', 'tsan'], timeout: 600)
+     suite: cold_sources_suite, timeout: 600)
 
 test('evaluation_cold_evaluating_alternate_session_sources',
      test_evaluation_cold_sources_exe, args: ['evaluating_alternate_session'],
-     suite: ['unit', 'tsan'], timeout: 600)
+     suite: cold_sources_suite, timeout: 600)
 test('evaluation_cold_evaluating_alternate_sources',
      test_evaluation_cold_sources_exe, args: ['evaluating_alternate_children'],
-     suite: ['unit', 'tsan'], timeout: 600)
+     suite: cold_sources_suite, timeout: 600)
 
 test('evaluation_cold_evaluating_alternate_last_session_sources',
      test_evaluation_cold_sources_exe, args: ['evaluating_alternate_last', 'session'],
-     suite: ['unit', 'tsan'], timeout: 600)
+     suite: cold_sources_suite, timeout: 600)
 test('evaluation_cold_evaluating_alternate_last_sources',
      test_evaluation_cold_sources_exe, args: ['evaluating_alternate_last', 'children'],
-     suite: ['unit', 'tsan'], timeout: 600)
+     suite: cold_sources_suite, timeout: 600)
 
 test_evaluation_empty_edb_sources_exe = executable(
   'test_evaluation_empty_edb_sources', files('test_evaluation_empty_edb_sources.c'),

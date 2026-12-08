@@ -1367,17 +1367,25 @@ backend remains the only reliable TSan option.
 ### PR TSan exemption for thread-free tests (#2473)
 
 A data race needs two threads. The PR TSan legs therefore run
-`meson test --no-suite tsan-pr-exempt`. The suite holds the exhaustive
-cut matrices of `test_evaluation_recursive_string`:
+`meson test --no-suite tsan-pr-exempt`. The suite holds 345 registrations:
 
-- `metadata_cuts`, `bottom_cuts`, `bottom_alloc`;
-- `public_cuts`, `mainowner`;
-- `publication_retire` and `publication_finish`.
+- the 292 exhaustive cut matrices of `test_evaluation_recursive_string`
+  (#2473): `metadata_cuts`, `bottom_cuts`, `bottom_alloc`, `public_cuts`,
+  `mainowner`, `publication_retire` and `publication_finish`, which replay
+  each cut in sessions that run one worker;
+- 53 cold-input sweeps of `test_evaluation_cold_sources` (#2478), every
+  registration but `snapshot` and `edb_head`, which step their sessions from
+  the test thread.
 
-These 292 registrations replay each cut in sessions that run one worker and
-create no thread. Their focused representatives (`focused`, `public_focused`,
-`endstage_focused`, `owner`) and every other registration of the TSan build
-still run under TSan on each PR.
+None of them creates a thread. Their representatives still run under TSan
+on each PR, as does every other registration of the TSan build: `focused`,
+`public_focused`, `endstage_focused` and `owner` for the cut matrices, and
+`snapshot` and `edb_head` for the cold sweeps.
+
+The proof matches each skipped registration to a probed plain one, so every
+build registers the cold sweeps with the same arguments. A sweep that a
+sanitizer leg needs in two parts runs in those parts in every build; the two
+parts together run exactly the cases of the whole.
 
 On every PR that runs the TSan lanes, two jobs prove the exemption. The
 `Build / ubuntu-26.04 / gcc` job starts after lint, alongside the TSan lanes
@@ -1422,6 +1430,15 @@ In a local clang TSan run with 16 concurrent tests, the 292 registrations
 took 20,598 seconds summed and 1,332 seconds of wall time. In the plain
 build they took 2,713 seconds summed under the probe and 2,729 seconds
 without it, so the probe adds no measurable cost.
+
+The cold sweeps other than the two representatives took 41,039 of GCC's and
+46,442 of Clang's summed TSan test seconds in run 47813559784, 51.3% and
+50.9% of each lane; that run registered them as 50 GCC and 53 Clang tests,
+the same cases as the 53 here. In the plain build, run back to back on one
+machine, the 55 cold-source registrations took 2,545 seconds summed against
+2,648 for main's 44 unsplit ones, so the split costs nothing measurable. In
+another, busier period they took 3,000 seconds under the probe and 3,020
+without it.
 
 ### TSan test timeout policy (#1728)
 

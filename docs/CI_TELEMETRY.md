@@ -1547,12 +1547,16 @@ the workflow run, tested SHA, compiler and full catalog, including skips and
 expected failures. A rerun of a failed shard can use successful sibling
 results from the same workflow run and SHA.
 
-Both compilers leave out the thread-free suite `tsan-pr-exempt` (#2473). The
-catalog check then requires that every shard records the same excluded
-registrations, and that the excluded and scheduled lists together make up
-the registered list. Build / ubuntu-26.04 / gcc probes the suite for
-threads, and TSan / ubuntu-26.04 / exemption proof checks that each lane
-excluded exactly the registrations it proved; see
+Both compilers leave out the thread-free suite `tsan-pr-exempt`: the
+exhaustive cut matrices of #2473 and, since #2478, all cold-input sweeps of
+`test_evaluation_cold_sources` but two short representatives. In run
+47813559784 those sweeps took 41,039 of GCC's 79,975 summed test seconds and
+46,442 of Clang's 91,320, 51.3% and 50.9% of each lane. The catalog check
+then requires that every shard records the same excluded registrations, and
+that the excluded and scheduled lists together make up the registered list.
+Build / ubuntu-26.04 / gcc probes the suite for threads, and
+TSan / ubuntu-26.04 / exemption proof checks that each lane excluded exactly
+the registrations it proved; see
 [the exemption](THREADING.md#pr-tsan-exemption-for-thread-free-tests-2473).
 
 In the first two-slice run, one GCC shard finished in 237.6 test minutes.
