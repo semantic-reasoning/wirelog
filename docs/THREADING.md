@@ -1423,6 +1423,40 @@ took 20,598 seconds summed and 1,332 seconds of wall time. In the plain
 build they took 2,713 seconds summed under the probe and 2,729 seconds
 without it, so the probe adds no measurable cost.
 
+### Main TSan sharding (#2479)
+
+The advisory Main TSan phase starts after the sanitizer matrix. GCC uses
+six shards and Clang uses three, each over the complete Meson inventory.
+Each compiler builds once, publishes the ordered unsliced inventory, and
+shares the same build tree with its shards. A workspace path mismatch
+triggers a logged rebuild with the same configuration. A mismatched
+compiler, runner environment, or inventory leaves coverage unverified.
+
+The collector uses the latest job attempt for each shard and build from the
+Actions jobs ledger. Earlier successful shards may contribute when they
+were not rerun and their build configuration and inventory match. A newer
+failed or cancelled job supersedes an older success even without an upload.
+A partial rerun can reuse artifacts from the same run for 30 days. If a
+needed artifact expires, start a new run. Inspect the actual test and
+coverage outcomes in the compiler summary when a monitored job fails.
+
+The hard job limit is 300 minutes. Setup must complete within 40 minutes
+of the early shard timestamp, and the test step has a 240-minute limit to
+leave time for verification and upload. Compare the longest actual job
+against the operational target of 240 minutes. If it exceeds the target,
+use the collector's queue, execution and test times to identify the slow
+phase. Rebalance the compiler's shards if tests dominate. Track aggregate
+runner-minutes, artifact transfer and rebuilds as well as the longest shard
+to avoid hiding increased runner usage.
+
+The successful unsliced baseline used 305 GCC and 295 Clang job minutes
+on December 6, 2026. Replaying the recorded test times over the ordered
+full inventories projects a slowest GCC shard of about 71 minutes and a
+slowest Clang shard of about 111 minutes, before setup and artifact transfer.
+Those estimates are for initial sizing. Two hosted Main-equivalent runs
+are needed to measure the new topology.
+[Unsliced baseline](https://github.com/semantic-reasoning/wirelog/actions/runs/47598466837)
+
 ### TSan test timeout policy (#1728)
 
 Meson applies the following factors to the declared timeout of each test
