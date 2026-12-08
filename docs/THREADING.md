@@ -1457,7 +1457,8 @@ A partial rerun can reuse artifacts from the same run for 30 days. If a
 needed artifact expires, start a new run. Inspect the actual test and
 coverage outcomes in the compiler summary when a monitored job fails.
 
-The hard job limit is 300 minutes. Setup must complete within 40 minutes
+Each shard runs at most four Meson test processes to limit contention on
+shared runners. The hard job limit is 300 minutes. Setup must complete within 40 minutes
 of the early shard timestamp, and the test step has a 240-minute limit to
 leave time for verification and upload. Compare the longest actual job
 against the operational target of 240 minutes. If it exceeds the target,

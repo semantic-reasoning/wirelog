@@ -418,7 +418,7 @@ def validate_tsan_exemption_probe(primary: str) -> None:
     proof.  It reads no TSan evidence: tsan-exempt-verify does the match."""
     test = step_block(primary, "Test")
     assert re.findall(r"^        run: (.*)$", test, re.MULTILINE) == [
-        f"meson test -C builddir --print-errorlogs {TSAN_EXCLUSION}"], \
+        f"meson test -C builddir --print-errorlogs {TSAN_EXCLUSION} --num-processes 4"], \
         "build-primary's main test step must leave the probed suite to the probe step"
     probe = step_block(primary, "Test the TSan-exempt suite under the thread probe")
     control = step_block(primary, "Test the threaded control under the thread probe")
@@ -1058,8 +1058,10 @@ class TsanShardTests(unittest.TestCase):
     def test_exemption_probe_is_pinned(self):
         primary = "build-primary"
         cases = {
-            "main test step": ("--print-errorlogs --no-suite tsan-pr-exempt\n",
-                               "--print-errorlogs\n"),
+            "main test step": ("--print-errorlogs --no-suite tsan-pr-exempt --num-processes 4\n",
+                               "--print-errorlogs --num-processes 4\n"),
+            "main test workers": ("--no-suite tsan-pr-exempt --num-processes 4\n",
+                                  "--no-suite tsan-pr-exempt\n"),
             "absolute probe wrapper": ('--wrapper "python3 ${{ github.workspace }}/scripts',
                                        '--wrapper "python3 scripts'),
             "absolute probe directory": ("WL_TSAN_EXEMPT_PROBE_DIR: ${{ runner.temp }}/",
