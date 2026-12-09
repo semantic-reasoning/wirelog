@@ -56,7 +56,8 @@ class MainTsanEvidenceTests(unittest.TestCase):
         directory.mkdir()
         assigned = INVENTORY.splitlines()[shard - 1]
         evidence.write_json(directory / "manifest.json",
-                            dict(evidence.identity(self.args, attempt), shard=shard, count=2))
+                            dict(evidence.identity(self.args, attempt), shard=shard, count=2,
+                                 full_tests=len(INVENTORY.splitlines()), slice_tests=1))
         evidence.write_json(directory / "outcome.json",
                             dict(plan="success", test="success", verify="success"))
         (directory / "full.txt").write_text(INVENTORY, encoding="utf-8")
