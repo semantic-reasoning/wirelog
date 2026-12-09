@@ -503,6 +503,10 @@ def collect(args):
         return collect_campaign(args)
 
 
+def read_host_id():
+    return Path('/etc/machine-id').read_text(encoding='utf-8').strip()
+
+
 def collect_campaign(args):
     args.qualify_aa = bool(getattr(args, 'qualify_aa', False))
     args.qualify_bm = bool(getattr(args, 'qualify_bm', False))
@@ -556,7 +560,7 @@ def collect_campaign(args):
         if records['base']['timer_contract_sha256'][name] != records['candidate']['timer_contract_sha256'][name]:
             raise ValueError(f'timer/benchmark contract differs: {name}')
     profiles = {s: {k: profile_value(v) for k, v in records[s]['profile'].items()} for s in SIDES}
-    host_id = Path('/etc/machine-id').read_text(encoding='utf-8').strip()
+    host_id = read_host_id()
     planned = schedule()
     shared_paths = (sources['base'] == sources['candidate'] and builds['base'] == builds['candidate']
                     and logs['base'] == logs['candidate'])

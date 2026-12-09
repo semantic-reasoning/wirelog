@@ -549,13 +549,15 @@ class PairedBMTests(unittest.TestCase):
                 builds[attempt][side] = build
                 logs[attempt][side] = build_log
 
-        machine_id = Path('/etc/machine-id').read_text(encoding='utf-8').strip()
+        machine_id = 'test-host'
         host = host_snapshot()
         host['machine_id'] = entry(machine_id)
         collector_globals = C['collect_campaign'].__globals__
         original_plan_guard = collector_globals['require_committed_bm_plan']
         original_execute = collector_globals['execute']
+        original_read_host_id = collector_globals['read_host_id']
         collector_globals['require_committed_bm_plan'] = lambda _path: None
+        collector_globals['read_host_id'] = lambda: machine_id
 
         def execute(binary, workload, data_root, cpu, timeout, *, qualify_bm=False, **kwargs):
             side = 'candidate' if 'candidate-build' in str(binary) else 'base'
@@ -600,6 +602,7 @@ class PairedBMTests(unittest.TestCase):
         finally:
             collector_globals['require_committed_bm_plan'] = original_plan_guard
             collector_globals['execute'] = original_execute
+            collector_globals['read_host_id'] = original_read_host_id
         report = Q.qualify(plan_path, outputs[0], outputs[1])
         self.assertEqual(report['status'], 'ELIGIBLE', report)
         preflight = json.loads((outputs[0] / 'preflight.json').read_text(encoding='utf-8'))
