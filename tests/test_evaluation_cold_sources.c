@@ -6143,9 +6143,16 @@ inline_exact(const char *name, bool both, int order)
 static void
 inline_cases(const char *run, const char *part)
 {
+    /* A "_both" tail splits into its "both" shape and two halves of its
+     * "rebind" shape: the second takes the session stops of the sealed
+     * evaluating case and the loaded one. */
     bool both_shape = !part || !strcmp(part, "both");
-    bool rebind_shape = !part || !strcmp(part, "rebind");
-    if (part) CHECK(!strcmp(run, "_both_tail") && (both_shape || rebind_shape));
+    bool rebind_children = !part || !strcmp(part, "rebind");
+    bool rebind_session = !part || !strcmp(part, "rebind_session");
+    bool rebind_shape = rebind_children || rebind_session;
+    if (part) CHECK((!strcmp(run, "_both_tail")
+            || !strcmp(run, "_both_last_tail"))
+            && (both_shape || rebind_shape));
     size_t len = strlen(run);
     bool tail = len >= 5 && !strcmp(run + len - 5, "_tail");
     bool last = !strncmp(run, "_both_last", 10);
@@ -6246,20 +6253,21 @@ inline_cases(const char *run, const char *part)
             bool late = i + 1 == sizeof(reads) / sizeof(reads[0]);
             if (!tail) denial_case(find_qcase(reads[i]), VIA_SEAL);
             both_order(!order, VIA_LOAD);
-            if (tail == late && rebind_shape)
+            if (tail == late && rebind_children)
                 denial_case(find_qcase(reads[i]), VIA_LOAD);
             both_order(!order, VIA_SEAL);
         }
         if (!tail) continue;
         if (both_shape) inline_exact("both_inline_both", true, order);
-        if (rebind_shape) inline_exact("rebind_inline", true, order);
+        if (rebind_children) inline_exact("rebind_inline", true, order);
         both_order(!order, VIA_SEAL);
         if (both_shape)
             evaluating_case(find_qcase("both_inline_both_few"), VIA_SEAL, 1,
                 true, true);
-        if (rebind_shape) {
+        if (rebind_shape)
             evaluating_case(find_qcase("rebind_inline_few"), VIA_SEAL, 1,
-                true, true);
+                rebind_children, rebind_session);
+        if (rebind_session) {
             both_order(!order, VIA_LOAD);
             evaluating_case(find_qcase("rebind_inline_few"), VIA_LOAD, 7,
                 false, true);
