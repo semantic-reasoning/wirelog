@@ -7470,9 +7470,11 @@ test('evaluation_join_prepared_auto_domains', test_evaluation_join_prepared_auto
 # The suite grew with the retained cleanup matrices: 54-90 s under ASan and
 # 361 s on the gcc TSan leg of PR run 43579525238 (275 s in run 43565866587),
 # timing out at 120 s (ASan clang) and 480 s (TSan clang) on a slow runner.
+# The recursive extrema protocol of PR #2477 took it to 111 s on the arm ASan
+# leg and past 300 s on a slow x86 ASan runner.
 test('evaluation_serial', test_evaluation_serial_exe,
      args: ['--registered'],
-     suite: ['unit', 'tsan'], timeout: 300)
+     suite: ['unit', 'tsan'], timeout: 600)
 test('evaluation_observer_error_metadata', test_evaluation_serial_exe,
      args: ['--observer-error-metadata'],
      env: ['WIRELOG_JOIN_BATCH_BYTES=', 'WIRELOG_JOIN_BATCH_STRICT='],
@@ -7874,15 +7876,16 @@ test_evaluation_iteration_cap_exe = executable(
   link_with: [testlib_prod],
 )
 # The exact and one-short histories share one measured convergence bound.
-# The fixed-limit stop histories do not need that calibration.
+# The fixed-limit stop histories do not need that calibration. The bounds
+# took 40 s on the arm ASan leg of PR #2477 and passed 60 s on a slow runner.
 if split_recovery_histories or (linux_x64_asan_ubsan and cc.get_id() == 'clang')
   test('evaluation_iteration_cap', test_evaluation_iteration_cap_exe,
-       args: ['bounds'], suite: ['unit', 'tsan'], timeout: 60)
+       args: ['bounds'], suite: ['unit', 'tsan'], timeout: 180)
   test('evaluation_iteration_cap_stops', test_evaluation_iteration_cap_exe,
-       args: ['stops'], suite: ['unit', 'tsan'], timeout: 60)
+       args: ['stops'], suite: ['unit', 'tsan'], timeout: 180)
 else
   test('evaluation_iteration_cap', test_evaluation_iteration_cap_exe,
-       suite: ['unit', 'tsan'], timeout: 60)
+       suite: ['unit', 'tsan'], timeout: 180)
 endif
 
 # #2345: public facades report the iteration limit and deliver no rows.
@@ -8024,8 +8027,10 @@ cold_sources_suite = ['unit', 'tsan', 'tsan-pr-exempt']
 # those parts.  The two parts together run exactly the cases of the whole,
 # so the split adds only a process start and, for a `children`/`session`
 # pair, a second calibration run.
+# PR #2477 took this sweep to 154 s on the arm ASan leg, which applies no
+# timeout multiplier.
 test('evaluation_cold_sources', test_evaluation_cold_sources_exe,
-     suite: cold_sources_suite, timeout: 300)
+     suite: cold_sources_suite, timeout: 600)
 test('evaluation_cold_right_sources', test_evaluation_cold_sources_exe,
      args: ['right'], suite: cold_sources_suite, timeout: 300)
 test('evaluation_cold_right_after_filter_sources',
@@ -8085,14 +8090,19 @@ test('evaluation_cold_general_step_sources', test_evaluation_cold_sources_exe,
 # (#2301). The sanitizer leg applies no timeout multiplier, so these sweeps
 # have a limit of 600 seconds; each is split in two, its second part named
 # with "_tail", so that each part takes about half the time of the whole.
+# The two "_both" tails are split again into their "both" shape and two
+# halves of their "rebind" shape.
 foreach inline_part : ['inline', 'inline_tail', 'inline_both',
                        'inline_both_tail', 'inline_both_last',
                        'inline_both_last_tail']
   inline_args = [inline_part]
-  if inline_part == 'inline_both_tail'
+  if inline_part in ['inline_both_tail', 'inline_both_last_tail']
     inline_args += ['both']
-    test('evaluation_cold_inline_both_tail_rebind_sources', test_evaluation_cold_sources_exe,
-         args: [inline_part, 'rebind'], suite: cold_sources_suite, timeout: 600)
+    foreach rebind_part : ['rebind', 'rebind_session']
+      test('evaluation_cold_' + inline_part + '_' + rebind_part + '_sources',
+           test_evaluation_cold_sources_exe, args: [inline_part, rebind_part],
+           suite: cold_sources_suite, timeout: 600)
+    endforeach
   endif
   test('evaluation_cold_' + inline_part + '_sources',
        test_evaluation_cold_sources_exe, args: inline_args,
@@ -8115,15 +8125,17 @@ foreach edb_part : ['edb_head', 'edb_head_stops_filters',
        timeout: 600)
 endforeach
 
+# PR #2477 took this sweep to 143 s on the arm ASan leg.
 test('evaluation_cold_evaluating_sources', test_evaluation_cold_sources_exe,
-     args: ['evaluating'], suite: cold_sources_suite, timeout: 300)
+     args: ['evaluating'], suite: cold_sources_suite, timeout: 600)
 
 test('evaluation_cold_evaluating_join_sources',
      test_evaluation_cold_sources_exe, args: ['evaluating_join'],
      suite: cold_sources_suite, timeout: 300)
 
+# PR #2477 took this sweep to 156 s on the arm ASan leg.
 test('evaluation_cold_evaluating_count_session_sources', test_evaluation_cold_sources_exe,
-     args: ['evaluating_count', 'session'], suite: cold_sources_suite, timeout: 300)
+     args: ['evaluating_count', 'session'], suite: cold_sources_suite, timeout: 600)
 test('evaluation_cold_evaluating_count_sources',
      test_evaluation_cold_sources_exe, args: ['evaluating_count', 'children'],
      suite: cold_sources_suite, timeout: 300)
