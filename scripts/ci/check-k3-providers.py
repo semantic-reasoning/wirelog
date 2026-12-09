@@ -205,6 +205,27 @@ def msvc_c11_environment():
     return env
 
 
+MINGW_FALLBACK_DIRS = (
+    Path(r"C:\msys64\ucrt64\bin"),
+    Path(r"C:\msys64\mingw64\bin"),
+    Path(r"C:\ProgramData\mingw64\mingw64\bin"),
+    Path(r"C:\mingw64\bin"),
+)
+
+
+def find_mingw_gcc(path_env=None, fallback_dirs=MINGW_FALLBACK_DIRS):
+    """Locate gcc on PATH or in standard Windows MinGW installation directories."""
+    gcc = shutil.which("gcc", path=path_env)
+    if gcc:
+        return gcc
+    for directory in fallback_dirs:
+        for name in ("gcc.exe", "gcc"):
+            candidate = Path(directory) / name
+            if candidate.is_file():
+                return str(candidate)
+    return None
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("system", choices=("linux", "windows"))
@@ -236,13 +257,16 @@ def main():
         else:
             run_focused(builddir, c11, options, env)
 
-    gcc = shutil.which("gcc")
+    gcc = find_mingw_gcc()
     if not gcc:
         raise SystemExit("Missing native Windows MinGW GCC")
     triple = subprocess.check_output([gcc, "-dumpmachine"], encoding="utf-8").strip()
     if not triple.startswith("x86_64-") or "mingw32" not in triple:
         raise SystemExit(f"{gcc}: expected native x64 MinGW GCC, got {triple}")
-    env = dict(os.environ, CC="gcc", CXX="g++")
+    gcc_dir = str(Path(gcc).parent)
+    path_entries = os.environ.get("PATH", "").split(os.pathsep) if os.environ.get("PATH") else []
+    updated_path = os.pathsep.join([gcc_dir, *path_entries]) if (not path_entries or path_entries[0] != gcc_dir) else os.environ["PATH"]
+    env = dict(os.environ, PATH=updated_path, CC="gcc", CXX="g++")
     run_focused(Path("builddir-k3-gcc-win32"), ("windows", "gcc", "thread_msvc.c"),
                 ["-Dthreads=posix"], env)
 

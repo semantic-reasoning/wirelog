@@ -13,6 +13,7 @@ from unittest.mock import patch
 k3 = runpy.run_path(str(Path(__file__).with_name("check-k3-providers.py")))
 environment = k3["msvc_c11_environment"]
 check_k3 = k3["check"]
+find_mingw_gcc = k3["find_mingw_gcc"]
 K3_TESTS = k3["TESTS"]
 
 
@@ -159,6 +160,21 @@ class CheckExtraLogTests(unittest.TestCase):
                         with self.assertRaisesRegex(SystemExit, "invalid extra log name"):
                             check_k3(builddir, {("linux", "gcc", "thread_posix.c")},
                                      extra_logs=(bad,))
+
+    def test_find_mingw_gcc_prefers_path_then_fallbacks_then_none(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path_dir = Path(tmp) / "on-path"
+            fallback_dir = Path(tmp) / "fallback"
+            for directory in (path_dir, fallback_dir):
+                directory.mkdir(parents=True)
+                exe = directory / ("gcc.exe" if os.name == "nt" else "gcc")
+                exe.touch()
+                exe.chmod(0o755)
+            path_gcc = find_mingw_gcc(path_env=str(path_dir), fallback_dirs=(fallback_dir,))
+            self.assertEqual(Path(path_gcc).parent, path_dir)
+            fallback_gcc = find_mingw_gcc(path_env="", fallback_dirs=(fallback_dir,))
+            self.assertEqual(Path(fallback_gcc).parent, fallback_dir)
+            self.assertIsNone(find_mingw_gcc(path_env="", fallback_dirs=(Path(tmp) / "missing",)))
 
 
 if __name__ == "__main__":
