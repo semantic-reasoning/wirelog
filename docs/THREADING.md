@@ -1477,11 +1477,11 @@ without it, so the probe adds no measurable cost.
 The cold sweeps other than the two representatives took 41,039 of GCC's and
 46,442 of Clang's summed TSan test seconds in run 47813559784, 51.3% and
 50.9% of each lane; that run registered them as 50 GCC and 53 Clang tests,
-the same cases as the 53 here. In the plain build, run back to back on one
-machine, the 55 cold-source registrations took 2,545 seconds summed against
-2,648 for main's 44 unsplit ones, so the split costs nothing measurable. In
-another, busier period they took 3,000 seconds under the probe and 3,020
-without it.
+the same cases as the 53 registered then. In the plain build, run back to
+back on one machine, the 55 cold-source registrations took 2,545 seconds
+summed against 2,648 for main's 44 unsplit ones, so the split costs nothing
+measurable. In another, busier period they took 3,000 seconds under the
+probe and 3,020 without it.
 
 ### Main TSan sharding (#2479)
 
