@@ -967,9 +967,11 @@ wl_session_source_reduce_cleanup_loan(wl_evaluation_control_extrema_grant_t *g,
     wl_session_source_scope_t *scope = wl_session_source_scope;
     if (!scope || scope->session != session || !scope->reduce_cleanup_id ||
         subject == session->evaluation_control) return false;
+#ifdef WL_OBSERVATION_METER
     if (scope->reduce_host && scope->reduce_host->recursive)
         wl_evaluation_control_extrema_bridge_cut(session->evaluation_control,
             scope->reduce_cleanup_id);
+#endif
     wl_session_source_reduce_cleanup_original(scope);
     if (!wl_evaluation_control_extrema_grant_begin(g, subject, owner, id,
         session->evaluation_control, scope->reduce_cleanup_id)) return false;
@@ -986,9 +988,11 @@ wl_session_source_reduce_cleanup_loan(wl_evaluation_control_extrema_grant_t *g,
     g->original = session->evaluation_control;
     g->original_id = scope->reduce_cleanup_id;
     (void)wl_evaluation_control_extrema_grant_cut(subject, id);
+#ifdef WL_OBSERVATION_METER
     if (scope->reduce_host && scope->reduce_host->recursive)
         wl_evaluation_control_extrema_bridge_cut(session->evaluation_control,
             scope->reduce_cleanup_id);
+#endif
     return true;
 }
 
@@ -997,6 +1001,13 @@ wl_session_source_reduce_cleanup_original(
     const wl_session_source_scope_t *scope)
 {
     if (!scope || !scope->reduce_cleanup_id) return;
+#ifndef WL_OBSERVATION_METER
+    /* Without the meter the bridge verdicts are discarded and the companion
+     * is empty, so only the unbound Original progress remains. */
+    if (!scope->snapshot_observation)
+        wl_evaluation_control_extrema_original_progress(
+            scope->session->evaluation_control, scope->reduce_cleanup_id);
+#else
     /* Only SNAPSHOT bind publishes this pointer, after it proves the record.
      * Unbind removes it before clearing the record. The companion checks the
      * current owner and saved generation on each use. */
@@ -1015,6 +1026,7 @@ wl_session_source_reduce_cleanup_original(
             scope->reduce_cleanup_id);
     if (lexical) wl_evaluation_control_extrema_bridge_cut(
             scope->session->evaluation_control, scope->reduce_cleanup_id);
+#endif
 }
 
 /* Between framed actions the session still owns its public attempt and any
@@ -1033,9 +1045,11 @@ wl_session_source_reduce_parent(const wl_session_source_scope_t *scope,
     wl_evaluation_control_extrema_parent_t *parent)
 {
     if (!scope || !scope->reduce_cleanup_id) return false;
+#ifdef WL_OBSERVATION_METER
     if (scope->reduce_host && scope->reduce_host->recursive)
         wl_evaluation_control_extrema_bridge_cut(
             scope->session->evaluation_control, scope->reduce_cleanup_id);
+#endif
     parent->original = scope->session->evaluation_control;
     parent->original_id = scope->reduce_cleanup_id;
     parent->financial = NULL;
@@ -1072,6 +1086,31 @@ wl_session_source_reduce_frame_progress(const wl_session_t *session)
 {
     wl_session_source_scope_t *scope = wl_session_source_scope;
     if (!scope || scope->session != session) return;
+#ifndef WL_OBSERVATION_METER
+    /* Without the meter the bridge verdicts and host records are discarded,
+     * and a bound cleanup does nothing. The retirement bank, the verdicts
+     * that end this progress and each unbound Original progress remain. */
+    const wl_evaluation_control_extrema_bank_t *lease =
+        scope->retirement_lease;
+    if (lease && lease->retirement)
+        wl_evaluation_control_extrema_bank_progress(lease);
+    if (!scope->reduce_cleanup_id || scope->snapshot_observation) return;
+    const wl_session_source_reduce_host_t *host = scope->reduce_host;
+    if (host && host->native) {
+        if (host->recursive &&
+            (!lease || (!lease->retirement && !lease->bank)) &&
+            wl_evaluation_control_extrema_recursive_host_progress(host->native,
+            host->native_id))
+            return;
+        if (wl_evaluation_control_extrema_grant_cut(host->native,
+            host->native_id)) return;
+    }
+    wl_evaluation_control_extrema_original_progress(
+        session->evaluation_control, scope->reduce_cleanup_id);
+    if (host && host->record && host->record->active)
+        wl_evaluation_control_extrema_original_progress(
+            session->evaluation_control, scope->reduce_cleanup_id);
+#else
     const wl_session_source_reduce_host_t *host = scope->reduce_host;
     if (host && host->recursive && host->native &&
         (!scope->retirement_lease || (!scope->retirement_lease->retirement &&
@@ -1108,6 +1147,7 @@ wl_session_source_reduce_frame_progress(const wl_session_t *session)
             source->id);
         wl_session_source_reduce_cleanup_original(scope);
     }
+#endif
 }
 
 bool
@@ -1196,12 +1236,14 @@ wl_session_source_finance_poll_host(const wl_session_source_finance_t *source,
     wl_session_source_scope_t *scope = wl_session_source_scope;
     if (scope && scope->reduce_cleanup_id && source->active && source->id) {
         const wl_session_source_reduce_host_t *host = scope->reduce_host;
+#ifdef WL_OBSERVATION_METER
         if (host && host->record == source && host->recursive &&
             !(host->native &&
             wl_evaluation_control_extrema_recursive_host_progress(host->native,
             host->native_id)))
             wl_evaluation_control_extrema_bridge_cut(
                 scope->session->evaluation_control, scope->reduce_cleanup_id);
+#endif
         if (host && host->record == source && host->native) {
             if (!poll) {
                 wl_session_source_finance_progress(scope, host);
@@ -4233,12 +4275,14 @@ wl_session_source_finance_charge(wl_session_source_finance_t *record,
     wl_session_source_scope_t *scope = wl_session_source_scope;
     const wl_session_source_reduce_host_t *host =
         scope ? scope->reduce_host : NULL;
+#ifdef WL_OBSERVATION_METER
     if (host && host->recursive && host->record == record &&
         !(host->native &&
         wl_evaluation_control_extrema_recursive_host_progress(host->native,
         host->native_id)))
         wl_evaluation_control_extrema_bridge_cut(
             scope->session->evaluation_control, scope->reduce_cleanup_id);
+#endif
     if (host && host->record != record) host = NULL;
     bool related = scope && scope->reduce_cleanup_id &&
         (host ||
@@ -4273,6 +4317,7 @@ wl_session_source_finance_finish(wl_session_source_finance_t *record)
         || !record->id || !record->limit || record->charged > record->limit)
         return EINVAL;
     wl_session_source_scope_t *scope = wl_session_source_scope;
+#ifdef WL_OBSERVATION_METER
     if (scope && scope->reduce_host && scope->reduce_host->recursive &&
         scope->reduce_host->record == record) {
         wl_evaluation_control_extrema_bridge_cut(
@@ -4285,6 +4330,7 @@ wl_session_source_finance_finish(wl_session_source_finance_t *record)
             wl_evaluation_control_extrema_bridge_cut(
                 scope->session->evaluation_control, scope->reduce_cleanup_id);
     }
+#endif
     wl_evaluation_control_extrema_parent_t parent;
     bool related = scope && scope->reduce_cleanup_id &&
         ((scope->reduce_host && scope->reduce_host->record == record) ||
@@ -4302,10 +4348,12 @@ wl_session_source_finance_finish(wl_session_source_finance_t *record)
     bool observed = related && wl_session_source_reduce_parent(scope, &parent);
     if (observed) wl_evaluation_control_extrema_parent_cut(&parent);
     if (observed && parent.financial == record->control) observed = false;
+#ifdef WL_OBSERVATION_METER
     if (related && scope->reduce_host && scope->reduce_host->recursive &&
         scope->reduce_host->record == record)
         wl_evaluation_control_extrema_bridge_cut(
             scope->session->evaluation_control, scope->reduce_cleanup_id);
+#endif
     wl_evaluation_control_lexical_finance_finish_result_t finished =
         wl_evaluation_control_lexical_finance_finish_parent(record->control,
             record, sizeof(*record), record->id, record->limit,
@@ -4396,6 +4444,7 @@ wl_session_source_finance_rebegin(wl_session_source_finance_t *record)
         if (tagged) wl_session_source_reduce_cleanup_original(scope);
         return rc;
     }
+#ifdef WL_OBSERVATION_METER
     if (tagged && scope->reduce_host->recursive)
         wl_evaluation_control_extrema_bridge_cut(
             scope->session->evaluation_control, scope->reduce_cleanup_id);
@@ -4409,6 +4458,9 @@ wl_session_source_finance_rebegin(wl_session_source_finance_t *record)
     if (tagged && scope->reduce_host->recursive)
         wl_evaluation_control_extrema_bridge_cut(
             scope->session->evaluation_control, scope->reduce_cleanup_id);
+#else
+    if (tagged) wl_session_source_reduce_cleanup_original(scope);
+#endif
     record->charged = 0; record->active = true;
     (void)wl_evaluation_control_extrema_recursive_progress(record->control,
         record->id);

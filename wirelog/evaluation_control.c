@@ -1690,6 +1690,12 @@ wl_evaluation_control_extrema_host_sample(
     uint64_t id)
 {
     wl_evaluation_control_gateway_peers_t peers = {0};
+#ifndef WL_OBSERVATION_METER
+    /* Observation-only: every effect is a discarded neutral read. */
+    (void)original;
+    (void)id;
+    return peers;
+#else
     const wl_evaluation_control_extrema_grant_t *host =
         wl_evaluation_control_extrema_host;
     if (!host || host->original != original ||
@@ -1706,21 +1712,18 @@ wl_evaluation_control_extrema_host_sample(
         }
     }
     return peers;
+#endif
 }
 
+#ifdef WL_OBSERVATION_METER
 static void
 wl_evaluation_control_extrema_host_tail(
     wl_evaluation_control_gateway_peers_t peers)
 {
-#ifndef WL_OBSERVATION_METER
-    /* Observation-only: every effect is a discarded neutral read. */
-    (void)peers;
-    return;
-#else
     if (peers.native) WL_EVALUATION_CONTROL_NEUTRAL_READ(peers.native);
     if (peers.source) WL_EVALUATION_CONTROL_NEUTRAL_READ(peers.source);
-#endif
 }
+#endif
 
 /* A gateway retains the public allocation even if its attempt turns over.
  * This read-only checkpoint observes the sticky bit on that allocation.
@@ -1970,6 +1973,13 @@ wl_evaluation_control_extrema_parent_cut(
     const wl_evaluation_control_extrema_parent_t *parent)
 {
     if (!parent) return;
+#ifndef WL_OBSERVATION_METER
+    /* Without the meter the companion is empty and the bridge verdicts are
+     * discarded; only the unfunded Original progress remains. */
+    if (!parent->financial)
+        wl_evaluation_control_extrema_original_progress(parent->original,
+            parent->original_id);
+#else
     if (parent->financial)
         wl_evaluation_control_extrema_bound_companion(parent->financial,
             parent->financial_id, parent->original, parent->original_id);
@@ -1983,6 +1993,7 @@ wl_evaluation_control_extrema_parent_cut(
             wl_evaluation_control_extrema_bridge_cut(parent->original,
                 parent->original_id);
     }
+#endif
 }
 
 /* The caller owns this private payer and the parent belongs to its active
@@ -2029,35 +2040,50 @@ wl_evaluation_control_extrema_original_progress(
     wl_evaluation_control_t *native = NULL;
     if (host && host->original == control && host->original_id == id) {
         native = host->grant;
+#ifdef WL_OBSERVATION_METER
         WL_EVALUATION_CONTROL_NEUTRAL_READ(native);
+#endif
     }
     if (!id || wl_evaluation_control_active_attempt_id(control) != id) return;
+    /* Without the meter the bridge verdicts, the host sample and its tail
+     * are skipped: they decide nothing. All three cancellation samples
+     * remain. */
+#ifdef WL_OBSERVATION_METER
     bool bridged = wl_evaluation_control_extrema_bridge &&
         !wl_evaluation_control_extrema_recursive_host;
     if (bridged) (void)wl_evaluation_control_extrema_bridge_cut(control, id);
     else if (wl_evaluation_control_extrema_outer_native &&
         !wl_evaluation_control_extrema_recursive_host)
         wl_evaluation_control_extrema_outer_native_sample(control, id);
+#endif
     bool cancelled = WL_EVALUATION_CONTROL_SAMPLE_CANCEL(control) != 0;
     if (!native && !cancelled) return;
+#ifdef WL_OBSERVATION_METER
     wl_evaluation_control_gateway_peers_t peers;
+#endif
     if (native) {
+#ifdef WL_OBSERVATION_METER
         peers = wl_evaluation_control_extrema_host_sample(control, id);
+#endif
         if (wl_evaluation_control_active_attempt_id(control) == id &&
             WL_EVALUATION_CONTROL_SAMPLE_CANCEL(control)) cancelled = true;
     }
     if (cancelled) {
         if (wl_mutex_lock(&control->mutex)) abort();
+#ifdef WL_OBSERVATION_METER
         if (bridged) (void)wl_evaluation_control_extrema_bridge_cut(control,
                 id);
+#endif
         if (control->active && control->attempt_id == id &&
             WL_EVALUATION_CONTROL_SAMPLE_CANCEL(control) &&
             !control->stop && !control->accounting_error)
             control->stop = WL_EVALUATION_CONTROL_CANCELLED;
         if (wl_mutex_unlock(&control->mutex)) abort();
     }
+#ifdef WL_OBSERVATION_METER
     if (native) wl_evaluation_control_extrema_host_tail(peers);
     wl_evaluation_control_extrema_public_sample(control, id);
+#endif
 }
 
 /* Only the private financier reports a refusal. Its locked verdict has
@@ -2340,7 +2366,9 @@ wl_evaluation_control_extrema_host_record(wl_evaluation_control_t *control,
 {
     if (!control || !owner || !id || control->owner != owner ||
         wl_evaluation_control_active_attempt_id(control) != id) return false;
+#ifdef WL_OBSERVATION_METER
     WL_EVALUATION_CONTROL_NEUTRAL_READ(control);
+#endif
     return true;
 }
 
@@ -2439,6 +2467,14 @@ wl_evaluation_control_extrema_open_payment(
     const wl_evaluation_control_extrema_grant_t *g)
 {
     wl_evaluation_control_payment_peers_t peers;
+#ifndef WL_OBSERVATION_METER
+    /* Observation-only: every effect is a discarded neutral read. */
+    (void)g;
+    peers.financial = NULL;
+    peers.host.native = NULL;
+    peers.host.source = NULL;
+    return peers;
+#else
     wl_evaluation_control_t *original = g->original;
     WL_EVALUATION_CONTROL_NEUTRAL_READ(g->grant);
     if (original) WL_EVALUATION_CONTROL_NEUTRAL_READ(original);
@@ -2490,6 +2526,7 @@ wl_evaluation_control_extrema_open_payment(
     if (peers.financial) WL_EVALUATION_CONTROL_NEUTRAL_READ(
             peers.financial);
     return peers;
+#endif
 }
 
 const wl_evaluation_control_extrema_grant_t *
