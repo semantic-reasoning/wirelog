@@ -64,6 +64,9 @@ class CollectorTests(unittest.TestCase):
         subprocess.run(['git', '-C', str(args['candidate_source']), 'reset', '--hard', '-q', args['base_sha']], check=True)
         args['candidate_sha'] = args['base_sha']
         self.args = argparse.Namespace(**args)
+        original_read_host_id = G['read_host_id']
+        G['read_host_id'] = lambda: 'test-host'
+        self.addCleanup(G.__setitem__, 'read_host_id', original_read_host_id)
 
     def read(self, name):
         return json.loads((self.args.out_dir / name).read_text(encoding='utf-8'))
@@ -92,7 +95,22 @@ class CollectorTests(unittest.TestCase):
         self.assertEqual(M['collect'](self.args), 0)
 
     def test_explicit_v1_cli_dispatch(self):
-        command = [sys.executable,
+        wrapper = self.root / 'explicit-v1-cli.py'
+        wrapper.write_text('''import pathlib, runpy, sys
+original_read_text = pathlib.Path.read_text
+def read_text(self, *args, **kwargs):
+    if str(self) == '/etc/machine-id':
+        try:
+            text = original_read_text(self, *args, **kwargs)
+        except FileNotFoundError:
+            return 'test-host\\n'
+        return text if text.strip() else 'test-host\\n'
+    return original_read_text(self, *args, **kwargs)
+pathlib.Path.read_text = read_text
+sys.argv = sys.argv[1:]
+runpy.run_path(sys.argv[0], run_name='__main__')
+''', encoding='utf-8')
+        command = [sys.executable, str(wrapper),
                    str(Path(__file__).with_name('paired-benchmark.py')), 'v1']
         for key, value in vars(self.args).items():
             command += ['--' + key.replace('_', '-'), str(value)]
