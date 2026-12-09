@@ -94,9 +94,11 @@ class CollectorTests(unittest.TestCase):
         self.args.mode = 'comparison'
         self.assertEqual(M['collect'](self.args), 0)
 
-    def test_explicit_v1_cli_dispatch(self):
+    def cli_v1_command(self):
+        """Run paired-benchmark.py v1 while stubbing an empty/missing /etc/machine-id."""
         wrapper = self.root / 'explicit-v1-cli.py'
-        wrapper.write_text('''import pathlib, runpy, sys
+        if not wrapper.exists():
+            wrapper.write_text('''import pathlib, runpy, sys
 original_read_text = pathlib.Path.read_text
 def read_text(self, *args, **kwargs):
     if str(self) == '/etc/machine-id':
@@ -114,7 +116,10 @@ runpy.run_path(sys.argv[0], run_name='__main__')
                    str(Path(__file__).with_name('paired-benchmark.py')), 'v1']
         for key, value in vars(self.args).items():
             command += ['--' + key.replace('_', '-'), str(value)]
-        result = subprocess.run(command, capture_output=True, text=True, encoding='utf-8')
+        return command
+
+    def test_explicit_v1_cli_dispatch(self):
+        result = subprocess.run(self.cli_v1_command(), capture_output=True, text=True, encoding='utf-8')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.read('collection-status.json')['status'], 'COMPLETE_VALID')
 
@@ -484,9 +489,7 @@ with open(os.environ['WIRELOG_TEST_READY'], 'w') as stream:
     stream.write(str(os.getpid()) + ' ' + str(child.pid) + '\\n')
 signal.pause()
 ''', encoding='utf-8')
-                command = [sys.executable, str(Path(__file__).with_name('paired-benchmark.py')), 'v1']
-                for key, value in vars(self.args).items():
-                    command += ['--' + key.replace('_', '-'), str(value)]
+                command = self.cli_v1_command()
                 environment = dict(os.environ, WIRELOG_TEST_READY=str(ready))
                 collector = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                              text=True, env=environment, encoding='utf-8')
@@ -739,6 +742,7 @@ os._exit(0)
         wrapper = self.root / 'cleanup-signal-cli.py'
         wrapper.write_text('''import runpy, signal, subprocess, os
 module = runpy.run_path(''' + repr(str(Path(__file__).with_name('paired-collector-v1.py'))) + ''')
+module['collect_campaign'].__globals__['read_host_id'] = lambda: 'test-host'
 original = subprocess.Popen.wait
 counts = {}
 def wait(process, *args, **kwargs):
