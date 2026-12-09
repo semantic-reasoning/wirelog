@@ -70,16 +70,32 @@ relaxed load (`WL_EVALUATION_CONTROL_NEUTRAL_READ`). Below, a cancellation RMW
 whose value is discarded means that neutral read, and the unit counts price it
 as the RMW, which is no cheaper than the load. Without the meter, these
 observation-only extrema helpers in `evaluation_control.c` skip their neutral
-reads: `outer_native_sample`, `host_tail`, `public_sample`, `bound_companion`,
+reads: `outer_native_sample`, `public_sample`, `bound_companion`,
 `financial_companion`, `registered_sample`, `sealed_payment_cut`,
-`writer_progress`, `gateway_record` and `sample_host_peers` do no work,
-`bridge_cut` and `recursive_progress` compute only the verdict they return,
-exactly as before, apart from the reads in `recursive_payer`, which
-`recursive_progress` still calls. `bridge_source` and `bridge_record_source`
-exist only in meter builds. The intervals between neutral reads and their unit
-counts in this document therefore describe the meter build. The skipped reads
-decide nothing. Other neutral reads, such as those in `retirement_resume` and
-`replacement_cut`, remain in every build.
+`writer_progress`, `gateway_record`, `sample_host_peers`, `host_sample` and
+`open_payment` do no work, and `bridge_cut`, `recursive_progress` and
+`host_record` compute only the verdict they return, exactly as before, apart
+from the reads in `recursive_payer`, which `recursive_progress` still calls.
+`original_progress` skips its bridge verdicts, its host sample and the neutral
+read of the host's Native, and keeps all three of its cancellation samples and
+the stop they record; `parent_cut` keeps only the `original_progress` of a
+parent with no financier. `bridge_source`, `bridge_record_source` and
+`host_tail` exist only in meter builds.
+
+The same holds in `session.c`. Without the meter, `reduce_cleanup_original`
+keeps only the `original_progress` it makes when no SNAPSHOT observation is
+bound, and `reduce_frame_progress` keeps the retirement bank progress, the
+`recursive_host_progress` and `grant_cut` verdicts that end it early, and its
+`original_progress` calls. The discarded bridge verdicts and host records in
+`reduce_cleanup_loan`, `reduce_parent`, `finance_poll_host`, `finance_charge`,
+`finance_finish` and `finance_rebegin` are skipped. The skipped loads read
+slot pointers, attempt ids and the relaxed cancellation flags of the controls
+they name, and discard what they read; every cancellation sample that can
+record a stop is still the RMW, which reads the latest value of the flag. The
+intervals between neutral reads and their unit counts in this document
+therefore describe the meter build. The skipped reads decide nothing. Other
+neutral reads, such as those in `retirement_resume` and `replacement_cut`,
+remain in every build.
 
 An evaluating SNAPSHOT owns a finite 240-unit account as well as the public
 operation's Original. The session provisions a replacement for a lowered
