@@ -139,7 +139,7 @@ def validate_linux_clang_shards(text: str) -> None:
         f"shard matrix must be exactly 1..{n}"
     test = step_block(shards, "Test (Linux Clang shard)")
     assert re.findall(r"^        run: (.*)$", test, re.MULTILINE) == [
-        "meson test -C builddir --print-errorlogs --slice ${{ matrix.shard }}/" + str(n)], \
+        "meson test -C builddir --print-errorlogs --slice ${{ matrix.shard }}/" + str(n) + " --num-processes 4"], \
         "shard test step must run the whole default suite sliced, nothing else"
     assert re.findall(r"^        timeout-minutes: (\d+)$", test, re.MULTILINE) \
         == [str(SHARD_TEST_STEP_TIMEOUT)], "shard test step needs its own shorter budget"
@@ -775,7 +775,8 @@ class LinuxClangShardTests(unittest.TestCase):
                      re.escape("exactly 1.." + N))
 
     def test_slice_count_must_agree(self):
-        self.rejects(self.mutate(SLICE + N + "\n", SLICE + FEWER + "\n"),
+        self.rejects(self.mutate(SLICE + N + " --num-processes 4\n",
+                                 SLICE + FEWER + " --num-processes 4\n"),
                      "sliced")
 
     def test_plan_count_must_agree(self):

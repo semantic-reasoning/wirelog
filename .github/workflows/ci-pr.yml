@@ -553,7 +553,7 @@ jobs:
           }
           foreach ($dir in @('C:\msys64\ucrt64\bin', 'C:\msys64\mingw64\bin', 'C:\ProgramData\mingw64\mingw64\bin', 'C:\mingw64\bin')) {
             if (Test-Path (Join-Path $dir 'gcc.exe')) {
-              Add-Content -Path $env:GITHUB_PATH -Value $dir
+              Add-Content -Path $env:GITHUB_ENV -Value "WL_K3_MINGW_BIN=$dir"
               exit 0
             }
           }
@@ -573,7 +573,7 @@ jobs:
           if (-not (Test-Path (Join-Path $bin 'gcc.exe'))) {
             throw "Expected gcc.exe under $bin"
           }
-          Add-Content -Path $env:GITHUB_PATH -Value $bin
+          Add-Content -Path $env:GITHUB_ENV -Value "WL_K3_MINGW_BIN=$bin"
 
       - name: Test (Windows / MSVC)
         if: runner.os == 'Windows'
@@ -603,6 +603,7 @@ jobs:
           meson test -C builddir --print-errorlogs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if ($env:K3_PROVIDERS -eq 'true') {
+            if ($env:WL_K3_MINGW_BIN) { $env:PATH = "$env:PATH;$env:WL_K3_MINGW_BIN" }
             python scripts/ci/check-k3-providers.py windows builddir
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
@@ -686,7 +687,8 @@ jobs:
 
       - name: Test (Linux Clang shard)
         timeout-minutes: 40
-        run: meson test -C builddir --print-errorlogs --slice ${{ matrix.shard }}/5
+        # Bound Meson independently of the Ninja cap on shared runners.
+        run: meson test -C builddir --print-errorlogs --slice ${{ matrix.shard }}/5 --num-processes 4
 
       - name: Verify shard coverage
         if: ${{ always() && steps.plan.outcome == 'success' }}
