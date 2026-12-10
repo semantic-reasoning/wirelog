@@ -12144,157 +12144,6 @@ test_prepared_initializer_external_journal(void)
     initializer_case = NULL;
 }
 
-/* One INIT turn as in test_prepared_construct_staged: a fresh support
- * generation, the real step, its FINISH/report and the one-use prepaid ACK.
- * With refuse, a fresh one-short support is offered first; the action fee
- * charge precedes every mutation, so it must leave the owner bytes untouched,
- * consume nothing and leave no ACK to take. */
-static int
-prepared_init_chunk_turn(prepared_case_t *m, bool refuse, bool *published,
-    uint64_t *consumed)
-{
-    wl_columnar_eval_stack_cleanup_frame_t *frame = m->fixture.frame;
-    const wl_columnar_eval_plan_numeric_attempt_t *owner = &m->fixture.record;
-    if (refuse) {
-        wl_columnar_eval_stack_unary_prepared_t before;
-        memcpy(&before, &m->prepared, sizeof(before));
-        int short_owner = 0;
-        wl_evaluation_control_t *s = control_new(
-            WL_COLUMNAR_EVAL_STACK_PREPARED_INIT_ACTION_WORK - 1u,
-            &short_owner);
-        uint64_t sid = wl_evaluation_control_active_attempt_id(s);
-        bool done = false;
-        CHECK(wl_columnar_eval_stack_unary_prepared_init_step_owned(frame,
-            owner, s, sid, &done) == WL_EVALUATION_CONTROL_WORK_LIMIT
-            && !done);
-        CHECK(!memcmp(&before, &m->prepared, sizeof(before)));
-        (void)wl_evaluation_control_finish(s, &short_owner, 0, 0);
-        wl_evaluation_control_report_t short_report;
-        CHECK(!wl_evaluation_control_report(s, &short_report)
-            && short_report.attempt_id == sid && short_report.consumed == 0);
-        /* With the refused generation finished, a pending action would be
-         * ACKable here; none was recorded. */
-        CHECK(wl_columnar_eval_stack_unary_prepared_init_action_ack_owned(
-                frame, owner, s, sid) != 0);
-        CHECK(!wl_evaluation_control_detach(s, &short_owner));
-        wl_evaluation_control_release(s);
-    }
-    int support_owner = 0;
-    wl_evaluation_control_t *support = control_new(
-        WL_COLUMNAR_EVAL_STACK_PREPARED_INIT_ACTION_WORK, &support_owner);
-    uint64_t id = wl_evaluation_control_active_attempt_id(support);
-    *published = false;
-    int rc = wl_columnar_eval_stack_unary_prepared_init_step_owned(frame,
-            owner, support, id, published);
-    CHECK(wl_columnar_eval_stack_unary_prepared_init_action_ack_owned(
-            frame, owner, support, id) == EBUSY);
-    (void)wl_evaluation_control_finish(support, &support_owner, 0, 0);
-    wl_evaluation_control_report_t report;
-    CHECK(!wl_evaluation_control_report(support, &report)
-        && report.attempt_id == id
-        && report.consumed == WL_COLUMNAR_EVAL_STACK_PREPARED_INIT_ACTION_WORK);
-    *consumed += report.consumed;
-    CHECK(!wl_columnar_eval_stack_unary_prepared_init_action_ack_owned(
-            frame, owner, support, id));
-    CHECK(!wl_evaluation_control_detach(support, &support_owner));
-    wl_evaluation_control_release(support);
-    return rc;
-}
-
-/* The owner is cleared and cancelled in CHUNK-byte steps under one INIT action
- * each, at the fixed action fee, so the step count, not the price of a step,
- * follows the target layout. Construction is CAPTURE, ADMIT, STEPS CLEAR,
- * three RESTORE and PUBLISH; a cancellation after ADMIT restarts the clear
- * from byte zero and one before ADMIT owns no target bytes. Every count below
- * is derived from those named stages and the compiled sizeof. */
-static void
-test_prepared_init_chunk_exact(void)
-{
-    const unsigned chunk = WL_COLUMNAR_EVAL_STACK_PREPARED_CLEAR_CHUNK;
-    const unsigned steps = (unsigned)
-        ((sizeof(wl_columnar_eval_stack_unary_prepared_t) + chunk - 1u)
-        / chunk);
-    const unsigned work_steps = (unsigned)
-        ((sizeof(wl_columnar_eval_stack_unary_prepared_work_t) + chunk - 1u)
-        / chunk);
-    const unsigned capture = 1u, admit = 1u, restore = 3u, publish = 1u;
-    const unsigned construct = capture + admit + steps + restore + publish;
-    const unsigned first_clear = capture + admit;
-    const unsigned clears[] = {
-        first_clear, first_clear + steps / 2u, first_clear + steps - 1u
-    };
-    const wl_columnar_eval_stack_unary_prepared_t *layout = NULL;
-    CHECK(chunk == 64u && steps >= 2u);
-    printf("prepared owner %u B (%u steps), work %u B (%u steps), "
-        "owner thread id %u B\n",
-        (unsigned)sizeof(wl_columnar_eval_stack_unary_prepared_t), steps,
-        (unsigned)sizeof(wl_columnar_eval_stack_unary_prepared_work_t),
-        work_steps, (unsigned)sizeof(layout->owner_thread));
-
-    for (unsigned refuse = 0; refuse != 2; ++refuse) {
-        prepared_case_t m; prepared_case_init(&m, false, 0);
-        bool selected = false;
-        (void)wl_columnar_eval_stack_unary_prepared_begin(&m.prepared,
-            m.fixture.frame, &m.fixture.record, &selected);
-        CHECK(selected);
-        unsigned turns = 0;
-        uint64_t total = 0;
-        bool published = false;
-        while (!published && turns != construct) {
-            bool r = refuse && (turns == clears[0] || turns == clears[1]
-                || turns == clears[2]);
-            CHECK(!prepared_init_chunk_turn(&m, r, &published, &total));
-            ++turns;
-        }
-        CHECK(published && turns == construct
-            && total == WL_COLUMNAR_EVAL_STACK_PREPARED_INIT_ACTION_WORK
-            * (uint64_t)construct
-            && m.prepared.identity == &m.prepared
-            && !wl_columnar_eval_stack_auto_initializer_pending(
-                m.fixture.frame));
-        /* A published owner retires only through its own cancellation. */
-        prepared_case_close(&m, ERANGE);
-    }
-
-    const unsigned stops[] = {
-        0u, admit, clears[0], clears[1], clears[2]
-    };
-    for (unsigned k = 0; k != sizeof(stops) / sizeof(stops[0]); ++k) {
-        const unsigned stop = stops[k];
-        const unsigned cancel = stop == 0u ? 1u : steps;
-        prepared_case_t m; prepared_case_init(&m, false, 0);
-        bool selected = false;
-        (void)wl_columnar_eval_stack_unary_prepared_begin(&m.prepared,
-            m.fixture.frame, &m.fixture.record, &selected);
-        CHECK(selected);
-        unsigned turns = 0;
-        uint64_t total = 0;
-        bool published = false;
-        int cause = 0;
-        while (turns != stop + 1u + cancel && !published
-            && (turns <= stop
-            || wl_columnar_eval_stack_auto_initializer_pending(
-                m.fixture.frame))) {
-            int rc = prepared_init_chunk_turn(&m,
-                    stop != 0u && turns == stop + 1u, &published, &total);
-            if (rc && !cause) cause = rc;
-            if (turns == stop)
-                wl_evaluation_control_request_cancel(m.fixture.operation);
-            ++turns;
-        }
-        CHECK(!published && turns == stop + 1u + cancel
-            && total == WL_COLUMNAR_EVAL_STACK_PREPARED_INIT_ACTION_WORK
-            * (uint64_t)(stop + 1u + cancel)
-            && cause == WL_EVALUATION_CONTROL_CANCELLED
-            && !m.prepared.identity
-            && !wl_columnar_eval_stack_auto_initializer_pending(
-                m.fixture.frame));
-        const unsigned char *bytes = (const void *)&m.prepared;
-        for (size_t i = 0; i != sizeof(m.prepared); ++i) CHECK(!bytes[i]);
-        prepared_case_close(&m, cause);
-    }
-}
-
 /* The count hooks read and seed the reference count without a retain or a
  * release of their own: a retain moves the read by one, a retain over a
  * seeded UINT32_MAX is refused without a change, and the restore returns the
@@ -13453,6 +13302,318 @@ prepared_join_cancel_turn(wl_columnar_eval_stack_unary_prepared_t *p,
     CHECK(!wl_evaluation_control_detach(funding, &owner));
     wl_evaluation_control_release(funding);
     return rc;
+}
+
+/* A prepared-initializer case on either BEGIN entry point: the unary BEGIN
+ * over prepared_case_t, or the JOIN BEGIN over prepared_join_case_t at its
+ * JOIN_DECIDE decision, with a separate receipt as the target. */
+typedef struct {
+    bool join;
+    prepared_case_t unary;
+    prepared_join_case_t joined;
+    wl_columnar_eval_stack_unary_prepared_t receipt;
+} init_case_t;
+
+static fixture_t *
+init_case_fixture(init_case_t *c)
+{
+    return c->join ? &c->joined.f : &c->unary.fixture;
+}
+
+static wl_columnar_eval_stack_unary_prepared_t *
+init_case_target(init_case_t *c)
+{
+    return c->join ? &c->receipt : &c->unary.prepared;
+}
+
+static void
+init_case_open(init_case_t *c, bool join)
+{
+    memset(c, 0, sizeof(*c));
+    c->join = join;
+    bool selected = false;
+    if (join) {
+        prepared_join_case_init(&c->joined, false, false, 0);
+        CHECK(c->joined.context->stage
+            == WL_COLUMNAR_FILTER_STAGE_JOIN_DECIDE);
+        (void)wl_columnar_eval_stack_unary_prepared_join_begin(&c->receipt,
+            c->joined.f.frame, &c->joined.f.record, &selected);
+    } else {
+        prepared_case_init(&c->unary, false, 0);
+        (void)wl_columnar_eval_stack_unary_prepared_begin(&c->unary.prepared,
+            c->unary.fixture.frame, &c->unary.fixture.record, &selected);
+    }
+    CHECK(selected);
+}
+
+/* A published target retires through its own cancellation with error; a
+ * target the initializer cancelled holds nothing to retire. */
+static void
+init_case_close(init_case_t *c, int error)
+{
+    if (!c->join) {
+        prepared_case_close(&c->unary, error);
+        return;
+    }
+    wl_columnar_eval_stack_unary_prepared_t *p = &c->receipt;
+    if (p->identity) {
+        uint64_t spent = 0;
+        CHECK(!prepared_join_cancel_turn(p, 0, error, &spent));
+        int owner = 0;
+        wl_evaluation_control_t *funding = control_new(0, &owner);
+        prepared_join_drain_ack(p, funding,
+            wl_evaluation_control_active_attempt_id(funding));
+        CHECK(!wl_evaluation_control_finish(funding, &owner, 0, 0));
+        CHECK(!wl_evaluation_control_detach(funding, &owner));
+        wl_evaluation_control_release(funding);
+    }
+    run(&c->joined.f);
+    prepared_join_case_close(&c->joined);
+}
+
+static uint64_t
+init_case_references(init_case_t *c)
+{
+    uint64_t count = 0;
+    CHECK(!wl_evaluation_control_test_references(
+            init_case_fixture(c)->operation, &count));
+    return count;
+}
+
+static uint64_t
+init_case_original_consumed(init_case_t *c)
+{
+    fixture_t *f = init_case_fixture(c);
+    uint64_t consumed = 0;
+    CHECK(!wl_evaluation_control_test_active_consumed(f->operation,
+        f->operation_id, &consumed));
+    return consumed;
+}
+
+/* One INIT turn as in test_prepared_construct_staged: a fresh support
+ * generation, the real step, its FINISH/report and the one-use prepaid ACK.
+ * With refuse, a fresh one-short support is offered first; the action fee
+ * charge precedes every mutation, so it must leave the target bytes
+ * untouched, consume nothing and leave no ACK to take. */
+static int
+prepared_init_chunk_turn(init_case_t *c, bool refuse, bool *published,
+    uint64_t *consumed)
+{
+    fixture_t *f = init_case_fixture(c);
+    wl_columnar_eval_stack_cleanup_frame_t *frame = f->frame;
+    const wl_columnar_eval_plan_numeric_attempt_t *owner = &f->record;
+    wl_columnar_eval_stack_unary_prepared_t *target = init_case_target(c);
+    if (refuse) {
+        wl_columnar_eval_stack_unary_prepared_t before;
+        memcpy(&before, target, sizeof(before));
+        int short_owner = 0;
+        wl_evaluation_control_t *s = control_new(
+            WL_COLUMNAR_EVAL_STACK_PREPARED_INIT_ACTION_WORK - 1u,
+            &short_owner);
+        uint64_t sid = wl_evaluation_control_active_attempt_id(s);
+        bool done = false;
+        CHECK(wl_columnar_eval_stack_unary_prepared_init_step_owned(frame,
+            owner, s, sid, &done) == WL_EVALUATION_CONTROL_WORK_LIMIT
+            && !done);
+        CHECK(!memcmp(&before, target, sizeof(before)));
+        (void)wl_evaluation_control_finish(s, &short_owner, 0, 0);
+        wl_evaluation_control_report_t short_report;
+        CHECK(!wl_evaluation_control_report(s, &short_report)
+            && short_report.attempt_id == sid && short_report.consumed == 0);
+        /* With the refused generation finished, a pending action would be
+         * ACKable here; none was recorded. */
+        CHECK(wl_columnar_eval_stack_unary_prepared_init_action_ack_owned(
+                frame, owner, s, sid) != 0);
+        CHECK(!wl_evaluation_control_detach(s, &short_owner));
+        wl_evaluation_control_release(s);
+    }
+    int support_owner = 0;
+    wl_evaluation_control_t *support = control_new(
+        WL_COLUMNAR_EVAL_STACK_PREPARED_INIT_ACTION_WORK, &support_owner);
+    uint64_t id = wl_evaluation_control_active_attempt_id(support);
+    *published = false;
+    int rc = wl_columnar_eval_stack_unary_prepared_init_step_owned(frame,
+            owner, support, id, published);
+    CHECK(wl_columnar_eval_stack_unary_prepared_init_action_ack_owned(
+            frame, owner, support, id) == EBUSY);
+    (void)wl_evaluation_control_finish(support, &support_owner, 0, 0);
+    wl_evaluation_control_report_t report;
+    CHECK(!wl_evaluation_control_report(support, &report)
+        && report.attempt_id == id
+        && report.consumed == WL_COLUMNAR_EVAL_STACK_PREPARED_INIT_ACTION_WORK);
+    *consumed += report.consumed;
+    CHECK(!wl_columnar_eval_stack_unary_prepared_init_action_ack_owned(
+            frame, owner, support, id));
+    CHECK(!wl_evaluation_control_detach(support, &support_owner));
+    wl_evaluation_control_release(support);
+    return rc;
+}
+
+/* The owner is cleared and cancelled in CHUNK-byte steps under one INIT action
+ * each, at the fixed action fee, so the step count, not the price of a step,
+ * follows the target layout. Construction is CAPTURE, ADMIT, STEPS CLEAR,
+ * three RESTORE and PUBLISH; a cancellation after ADMIT restarts the clear
+ * from byte zero and one before ADMIT owns no target bytes. Every count below
+ * is derived from those named stages and the compiled sizeof, and both BEGIN
+ * entry points run the same matrix:
+ *
+ * - construction with a one-short support refused before every stage;
+ * - an Original cancellation after every stage but PUBLISH, with a one-short
+ *   support refused before the first, middle and last cancellation step;
+ * - the Original reference count: unchanged before ADMIT, one more from ADMIT
+ *   until a cancellation's last step releases it, and still one more once
+ *   PUBLISH has moved it to the target;
+ * - the Original ADMIT charge, spent exactly once and only by ADMIT. */
+static void
+test_prepared_init_chunk_exact(void)
+{
+    const unsigned chunk = WL_COLUMNAR_EVAL_STACK_PREPARED_CLEAR_CHUNK;
+    const unsigned steps = (unsigned)
+        ((sizeof(wl_columnar_eval_stack_unary_prepared_t) + chunk - 1u)
+        / chunk);
+    const unsigned work_steps = (unsigned)
+        ((sizeof(wl_columnar_eval_stack_unary_prepared_work_t) + chunk - 1u)
+        / chunk);
+    const unsigned capture = 1u, admit = 1u, restore = 3u, publish = 1u;
+    const unsigned construct = capture + admit + steps + restore + publish;
+    /* The Original's own ADMIT charge, separate from the support fee. */
+    const uint64_t admit_charge = 256u;
+    const uint64_t fee = WL_COLUMNAR_EVAL_STACK_PREPARED_INIT_ACTION_WORK;
+    const wl_columnar_eval_stack_unary_prepared_t *layout = NULL;
+    CHECK(chunk == 64u && steps >= 2u);
+    printf("prepared owner %u B (%u steps), work %u B (%u steps), "
+        "owner thread id %u B\n",
+        (unsigned)sizeof(wl_columnar_eval_stack_unary_prepared_t), steps,
+        (unsigned)sizeof(wl_columnar_eval_stack_unary_prepared_work_t),
+        work_steps, (unsigned)sizeof(layout->owner_thread));
+
+    for (unsigned join = 0; join != 2; ++join) {
+        for (unsigned refuse = 0; refuse != 2; ++refuse) {
+            init_case_t c;
+            init_case_open(&c, join);
+            const uint64_t refs = init_case_references(&c);
+            const uint64_t original = init_case_original_consumed(&c);
+            unsigned turns = 0;
+            uint64_t total = 0;
+            bool published = false;
+            while (!published && turns != construct) {
+                CHECK(!prepared_init_chunk_turn(&c, refuse, &published,
+                    &total));
+                ++turns;
+                CHECK(init_case_references(&c) == refs + (turns > capture));
+                CHECK(init_case_original_consumed(&c)
+                    == original + (turns > capture ? admit_charge : 0u));
+            }
+            CHECK(published && turns == construct
+                && total == fee * (uint64_t)construct
+                && init_case_target(&c)->identity == init_case_target(&c)
+                && !wl_columnar_eval_stack_auto_initializer_pending(
+                    init_case_fixture(&c)->frame));
+            /* A published owner retires only through its own cancellation. */
+            init_case_close(&c, ERANGE);
+        }
+
+        for (unsigned stop = 0; stop + 1u < construct; ++stop) {
+            const unsigned cancel = stop == 0u ? 1u : steps;
+            const unsigned first = stop + 1u, last = stop + cancel;
+            const unsigned middle = first + (cancel - 1u) / 2u;
+            init_case_t c;
+            init_case_open(&c, join);
+            const uint64_t refs = init_case_references(&c);
+            const uint64_t original = init_case_original_consumed(&c);
+            unsigned turns = 0;
+            uint64_t total = 0;
+            bool published = false;
+            int cause = 0;
+            while (turns != last + 1u && !published
+                && (turns <= stop
+                || wl_columnar_eval_stack_auto_initializer_pending(
+                    init_case_fixture(&c)->frame))) {
+                bool r = turns == first || turns == middle || turns == last;
+                int rc = prepared_init_chunk_turn(&c, r, &published, &total);
+                if (rc && !cause) cause = rc;
+                if (turns == stop)
+                    wl_evaluation_control_request_cancel(
+                        init_case_fixture(&c)->operation);
+                const bool held = stop != 0u && turns >= capture
+                    && turns != last;
+                CHECK(init_case_references(&c) == refs + held);
+                CHECK(init_case_original_consumed(&c) == original
+                    + (stop != 0u && turns >= admit ? admit_charge : 0u));
+                ++turns;
+            }
+            CHECK(!published && turns == last + 1u
+                && total == fee * (uint64_t)(last + 1u)
+                && cause == WL_EVALUATION_CONTROL_CANCELLED
+                && !init_case_target(&c)->identity
+                && !wl_columnar_eval_stack_auto_initializer_pending(
+                    init_case_fixture(&c)->frame));
+            CHECK(init_case_original_consumed(&c)
+                == original + (stop != 0u ? admit_charge : 0u));
+            const unsigned char *bytes = (const void *)init_case_target(&c);
+            for (size_t i = 0; i != sizeof(*init_case_target(&c)); ++i)
+                CHECK(!bytes[i]);
+            init_case_close(&c, cause);
+        }
+    }
+}
+
+/* A refused reference at ADMIT: the Original's ADMIT charge is spent, no
+* reference is taken, and the one cancellation action that follows owns no
+* target bytes, so the initializer lets go of the target after exactly three
+* actions (CAPTURE, ADMIT, CANCEL) with the target as BEGIN found it. A fresh
+* BEGIN on the same target is then selected and constructs it in full. */
+static void
+test_prepared_init_admit_reference_overflow(void)
+{
+    const uint64_t admit_charge = 256u;
+    const uint64_t fee = WL_COLUMNAR_EVAL_STACK_PREPARED_INIT_ACTION_WORK;
+    for (unsigned join = 0; join != 2; ++join) {
+        init_case_t c;
+        init_case_open(&c, join);
+        fixture_t *f = init_case_fixture(&c);
+        wl_columnar_eval_stack_unary_prepared_t before;
+        memcpy(&before, init_case_target(&c), sizeof(before));
+        const uint64_t original = init_case_original_consumed(&c);
+        uint64_t total = 0, saved = 0, seeded = 0;
+        bool published = false;
+        CHECK(!prepared_init_chunk_turn(&c, false, &published, &total));
+        CHECK(!wl_evaluation_control_test_seed_references(f->operation,
+            UINT32_MAX, &saved));
+        CHECK(prepared_init_chunk_turn(&c, false, &published, &total)
+            == EOVERFLOW && !published);
+        CHECK(init_case_references(&c) == UINT32_MAX);
+        CHECK(!wl_evaluation_control_test_seed_references(f->operation, saved,
+            &seeded) && seeded == UINT32_MAX);
+        CHECK(init_case_original_consumed(&c) == original + admit_charge);
+        CHECK(wl_columnar_eval_stack_auto_initializer_pending(f->frame));
+        CHECK(prepared_init_chunk_turn(&c, false, &published, &total)
+            == EOVERFLOW && !published);
+        CHECK(total == 3u * fee && init_case_references(&c) == saved
+            && init_case_original_consumed(&c) == original + admit_charge
+            && !wl_columnar_eval_stack_auto_initializer_pending(f->frame));
+        CHECK(!memcmp(&before, init_case_target(&c), sizeof(before)));
+        bool selected = false;
+        (void)(join ? wl_columnar_eval_stack_unary_prepared_join_begin(
+            init_case_target(&c), f->frame, &f->record, &selected)
+            : wl_columnar_eval_stack_unary_prepared_begin(
+            init_case_target(&c), f->frame, &f->record, &selected));
+        CHECK(selected);
+        const unsigned chunk = WL_COLUMNAR_EVAL_STACK_PREPARED_CLEAR_CHUNK;
+        const unsigned construct = 6u + (unsigned)
+            ((sizeof(wl_columnar_eval_stack_unary_prepared_t) + chunk - 1u)
+            / chunk);
+        total = 0;
+        for (unsigned turn = 0; turn != construct; ++turn) {
+            CHECK(!published);
+            CHECK(!prepared_init_chunk_turn(&c, false, &published, &total));
+        }
+        CHECK(published && total == fee * (uint64_t)construct
+            && init_case_references(&c) == saved + 1u
+            && init_case_original_consumed(&c)
+            == original + 2u * admit_charge);
+        init_case_close(&c, ERANGE);
+    }
 }
 
 static void
@@ -17693,8 +17854,9 @@ main(void)
     test_prepared_join_finish_foreign_context();
     test_prepared_join_finish_wide();
     test_prepared_initializer_external_journal();
-    test_prepared_init_chunk_exact();
     test_control_reference_hooks();
+    test_prepared_init_chunk_exact();
+    test_prepared_init_admit_reference_overflow();
     test_scalar_retirement_clear_chunk_exact();
     test_prepared_unary_actual_lifecycle();
     test_prepared_unary_original_boundaries();
