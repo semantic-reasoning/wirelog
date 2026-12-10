@@ -7775,7 +7775,7 @@ test_evaluation_iteration_cap_exe = executable(
 )
 # The exact and one-short histories share one measured convergence bound.
 # The fixed-limit stop histories do not need that calibration.
-if split_recovery_histories
+if split_recovery_histories or (linux_x64_asan_ubsan and cc.get_id() == 'clang')
   test('evaluation_iteration_cap', test_evaluation_iteration_cap_exe,
        args: ['bounds'], suite: ['unit', 'tsan'], timeout: 60)
   test('evaluation_iteration_cap_stops', test_evaluation_iteration_cap_exe,
