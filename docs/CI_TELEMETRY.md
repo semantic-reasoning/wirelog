@@ -1650,5 +1650,8 @@ test step at 62 minutes, and at 65 with the 94 new tests the cancelled run
 reached; the tests it did not reach add more. With the compile, the job
 needs more than 75 minutes.
 
-The macOS budget is therefore 120 minutes, the same as Windows MSVC.
-`scripts/ci/test-ci-pr-build-timeouts.py` pins both values.
+The macOS budget was raised to 120 minutes. In PR run 48504150383, the
+job hit that limit after 2,670 of 2,810 tests. macOS now has 150 minutes
+and Windows MSVC has 120 minutes. The individual test watchdogs remain
+in force. `scripts/ci/test-ci-pr-build-timeouts.py` pins both job budgets.
+[macOS job log](https://github.com/semantic-reasoning/wirelog/actions/runs/48504150383/job/149007329930)

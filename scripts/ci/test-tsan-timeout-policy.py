@@ -35,7 +35,7 @@ WORKFLOW_DIR = REPO / ".github/workflows"
 THREADING_DOC = REPO / "docs/THREADING.md"
 
 MULTIPLIER = 4
-GCC_PR_MULTIPLIER = 8
+PR_MULTIPLIER = 8
 # Meson accepts both spellings.  main uses the long one; accept either so a
 # maintainer who reaches for `-t` is not blocked, but pin the VALUE so the
 # legs cannot drift apart or away from the documented number.
@@ -53,16 +53,12 @@ RUNTIME_COMMAND = (
 # tsan-exempt-verify (see
 # scripts/ci/test-ci-pr-build-timeouts.py::validate_tsan_shards).
 PR_EXCLUSION = "--no-suite tsan-pr-exempt"
-CLANG_PR_COMMAND = (
-    f"meson test -C builddir-tsan --timeout-multiplier {MULTIPLIER} "
-    f"--no-rebuild {PR_EXCLUSION} --slice ${{{{ matrix.shard }}}}/3 --print-errorlogs --num-processes 4")
-GCC_PR_COMMAND = (
-    f"meson test -C builddir-tsan --timeout-multiplier {GCC_PR_MULTIPLIER} "
+PR_COMMAND = (
+    f"meson test -C builddir-tsan --timeout-multiplier {PR_MULTIPLIER} "
     f"--no-rebuild {PR_EXCLUSION} --slice ${{{{ matrix.shard }}}}/3 --print-errorlogs --num-processes 4")
 MAIN_COMMAND = (
     f"meson test -C builddir-tsan --timeout-multiplier {MULTIPLIER} "
     "--no-rebuild --slice ${{ matrix.shard }}/${{ env.TSAN_COUNT }} --print-errorlogs --num-processes 4")
-PR_COMMANDS = {"gcc": GCC_PR_COMMAND, "clang": CLANG_PR_COMMAND}
 NATIVE_COMMAND = (
     "meson test -C builddir-tsan-native threading_doc --print-errorlogs")
 
@@ -154,12 +150,10 @@ def validate(sources: dict, doc: str) -> None:
             assert multiplier, (
                 f"{name}: unscaled runtime TSan invocation, every leg must "
                 f"carry its timeout multiplier: {command!r}")
-            allowed = {str(MULTIPLIER)}
-            if name == "ci-pr.yml":
-                allowed.add(str(GCC_PR_MULTIPLIER))
-            assert multiplier[1] in allowed, (
+            factor = PR_MULTIPLIER if name == "ci-pr.yml" else MULTIPLIER
+            assert multiplier[1] == str(factor), (
                 f"{name}: runtime TSan multiplier must be exactly "
-                f"one of {sorted(allowed)}, found {multiplier[1]!r}; update "
+                f"{factor}, found {multiplier[1]!r}; update "
                 f"docs/THREADING.md together with the workflows")
 
             for required in ("-C builddir-tsan", "--print-errorlogs"):
@@ -167,10 +161,10 @@ def validate(sources: dict, doc: str) -> None:
                     f"{name}: runtime TSan invocation lost {required!r}: "
                     f"{command!r}")
 
-            expected = {"ci-pr.yml": PR_COMMANDS.values(),
-                        "ci-main.yml": (MAIN_COMMAND,)}.get(name, (RUNTIME_COMMAND,))
+            expected = {"ci-pr.yml": PR_COMMAND,
+                        "ci-main.yml": MAIN_COMMAND}.get(name, RUNTIME_COMMAND)
             normalized = MULTIPLIER_RE.sub(f"--timeout-multiplier {multiplier[1]}", command)
-            assert normalized in expected, f"{name}: runtime TSan must run the whole suite: {command!r}"
+            assert normalized == expected, f"{name}: runtime TSan must run the whole suite: {command!r}"
             step = "run: " + command + "\n        env:\n          TSAN_OPTIONS: halt_on_error=1:second_deadlock_stack=1\n"
             start = text.rfind("\n", 0, match.start()) + 1
             assert text[start:].startswith("        " + step), f"{name}: runtime command and TSan options must remain intact"
@@ -182,7 +176,7 @@ def validate(sources: dict, doc: str) -> None:
     for compiler in ("gcc", "clang"):
         job = re.search(rf"^  tsan-{compiler}-shards:\n(.*?)(?=^  \S|\Z)",
                         sources["ci-pr.yml"], re.MULTILINE | re.DOTALL)
-        assert job and runtime_invocations(job[1]) == [PR_COMMANDS[compiler]], (
+        assert job and runtime_invocations(job[1]) == [PR_COMMAND], (
             f"{compiler}: expected the matrix slice only inside its PR runtime shard job")
 
     native = [command
@@ -202,7 +196,7 @@ def validate(sources: dict, doc: str) -> None:
         f"{native[0]!r}")
 
     # Require the documented factor to match its specific lane.
-    for lane, factor in (("PR GCC", GCC_PR_MULTIPLIER), ("PR Clang", MULTIPLIER),
+    for lane, factor in (("PR GCC", PR_MULTIPLIER), ("PR Clang", PR_MULTIPLIER),
                          ("Main and Tier 1", MULTIPLIER)):
         assert f"| {lane} | `--timeout-multiplier {factor}` |" in doc, (
             f"docs/THREADING.md must document the {lane} multiplier")
@@ -251,19 +245,14 @@ class TsanTimeoutPolicyTests(unittest.TestCase):
             validate(sources, self.doc)
 
     def test_different_multiplier_is_rejected(self):
-        sources = self.mutate("ci-pr.yml", CLANG_PR_COMMAND,
-                              CLANG_PR_COMMAND.replace(f"--timeout-multiplier {MULTIPLIER}", "-t 5"))
-        with self.assertRaisesRegex(AssertionError, "exactly"):
-            validate(sources, self.doc)
+        for factor in (MULTIPLIER, 5):
+            with self.subTest(factor=factor):
+                sources = self.mutate("ci-pr.yml", PR_COMMAND, PR_COMMAND.replace(
+                    f"--timeout-multiplier {PR_MULTIPLIER}", f"-t {factor}"))
+                with self.assertRaisesRegex(AssertionError, "exactly"):
+                    validate(sources, self.doc)
 
-    def test_gcc_allowance_is_bound_to_its_own_pr_job(self):
-        for original, wrong in ((GCC_PR_COMMAND, CLANG_PR_COMMAND),
-                                (CLANG_PR_COMMAND, GCC_PR_COMMAND)):
-            with self.subTest(original=original):
-                with self.assertRaisesRegex(AssertionError, "inside its PR runtime"):
-                    validate(self.mutate("ci-pr.yml", original, wrong), self.doc)
-
-    def test_main_and_tier1_reject_the_gcc_pr_allowance(self):
+    def test_main_and_tier1_reject_the_pr_allowance(self):
         for name in ("ci-main.yml", "tier1-sanitizers.yml"):
             with self.subTest(workflow=name):
                 original = MAIN_COMMAND if name == "ci-main.yml" else RUNTIME_COMMAND
@@ -273,14 +262,14 @@ class TsanTimeoutPolicyTests(unittest.TestCase):
 
     def test_unexpected_slice_or_filter_is_rejected(self):
         for name in ("ci-main.yml", "tier1-sanitizers.yml", "ci-pr.yml"):
-            original = {"ci-main.yml": MAIN_COMMAND, "ci-pr.yml": CLANG_PR_COMMAND}.get(name, RUNTIME_COMMAND)
+            original = {"ci-main.yml": MAIN_COMMAND, "ci-pr.yml": PR_COMMAND}.get(name, RUNTIME_COMMAND)
             for addition in (" --slice 1/2", " --slice 1/2 --slice 1/2", " --no-suite tsan-pr-exempt", " || true"):
                 with self.subTest(name=name, addition=addition):
                     with self.assertRaisesRegex(AssertionError, "whole suite"):
                         validate(self.mutate(name, original, original + addition), self.doc)
 
     def test_pr_runtime_options_and_shell_are_bound_to_each_compiler(self):
-        for old, new in (("run: " + CLANG_PR_COMMAND, "run: false || " + CLANG_PR_COMMAND),
+        for old, new in (("run: " + PR_COMMAND, "run: false || " + PR_COMMAND),
                          ("TSAN_OPTIONS: halt_on_error=1", "TSAN_OPTIONS: halt_on_error=0")):
             with self.subTest(change=new), self.assertRaisesRegex(AssertionError, "intact"):
                 validate(self.mutate("ci-pr.yml", old, new), self.doc)
@@ -353,8 +342,8 @@ class TsanTimeoutPolicyTests(unittest.TestCase):
                          (PR_EXCLUSION, "--no-suite tsan-pr-exempt --no-suite unit"),
                          (PR_EXCLUSION, "--no-suite unit")):
             with self.subTest(new=new):
-                sources = self.mutate("ci-pr.yml", CLANG_PR_COMMAND,
-                                      CLANG_PR_COMMAND.replace(old, new))
+                sources = self.mutate("ci-pr.yml", PR_COMMAND,
+                                      PR_COMMAND.replace(old, new))
                 with self.assertRaisesRegex(AssertionError, "whole suite"):
                     validate(sources, self.doc)
 
@@ -369,8 +358,8 @@ class TsanTimeoutPolicyTests(unittest.TestCase):
     def test_runtime_filters_are_rejected(self):
         for suffix in (" --suite unit", " evaluation_control", " --exclude smoke"):
             with self.subTest(filter=suffix):
-                sources = self.mutate("ci-pr.yml", CLANG_PR_COMMAND,
-                                      CLANG_PR_COMMAND + suffix)
+                sources = self.mutate("ci-pr.yml", PR_COMMAND,
+                                      PR_COMMAND + suffix)
                 with self.assertRaisesRegex(AssertionError, "whole suite"):
                     validate(sources, self.doc)
 
@@ -381,7 +370,7 @@ class TsanTimeoutPolicyTests(unittest.TestCase):
             validate(sources, self.doc)
 
     def test_doc_drift_is_rejected(self):
-        for original in (MULTIPLIER, GCC_PR_MULTIPLIER):
+        for original in (MULTIPLIER, PR_MULTIPLIER):
             with self.subTest(factor=original):
                 with self.assertRaisesRegex(AssertionError, "must document"):
                     validate(self.sources, self.doc.replace(
