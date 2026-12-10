@@ -910,6 +910,9 @@ enum {
 int wl_columnar_relation_scalar_retirement_prepare_finite(
     wl_columnar_relation_scalar_retirement_t *, wl_evaluation_control_t *,
     uint64_t);
+int wl_columnar_relation_scalar_retirement_prepare_running(
+    wl_columnar_relation_scalar_retirement_t *, wl_evaluation_control_t *,
+    uint64_t);
 int wl_columnar_relation_scalar_retirement_ledger_step_finite(
     wl_columnar_relation_scalar_retirement_t *, wl_evaluation_control_t *,
     uint64_t);
