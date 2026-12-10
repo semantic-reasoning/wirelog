@@ -16,7 +16,7 @@ WORKFLOW = Path(__file__).resolve().parents[2] / ".github/workflows/ci-pr.yml"
 TEST_MESON = WORKFLOW.parents[2] / "tests/meson.build"
 PROJECT_MESON = WORKFLOW.parents[2] / "meson.build"
 EXPECTED_TIMEOUTS = {
-    "macos-latest": 60,
+    "macos-latest": 120,
     "windows-latest": 120,
 }
 # Issue #2397: Linux Clang runs as SHARD_COUNT `meson test --slice K/N` jobs
@@ -707,9 +707,8 @@ class CiPrBuildTimeoutTests(unittest.TestCase):
         with self.assertRaisesRegex(AssertionError, "lacks a timeout"):
             validate(mutated)
 
-    def test_windows_budget_must_remain_distinct(self):
-        mutated = self.text.replace("timeout_minutes: 120", "timeout_minutes: 60")
-        self.assertNotEqual(mutated, self.text)
+    def test_windows_budget_remains_120(self):
+        mutated = self.change_platform_budget("windows-latest", 120, 60)
         with self.assertRaisesRegex(AssertionError, "unexpected"):
             validate(mutated)
 
@@ -733,8 +732,8 @@ class CiPrBuildTimeoutTests(unittest.TestCase):
         self.assertNotEqual(mutated, self.text)
         return mutated
 
-    def test_macos_budget_remains_60(self):
-        mutated = self.change_platform_budget("macos-latest", 60, 90)
+    def test_macos_budget_remains_120(self):
+        mutated = self.change_platform_budget("macos-latest", 120, 60)
         with self.assertRaisesRegex(AssertionError, "unexpected"):
             validate(mutated)
 

@@ -1631,3 +1631,24 @@ after `lint`.  Post-merge hosted runs should therefore verify `queue_delay`
 on the `ubuntu-26.04` jobs (`tsan-*-build`, `build-linux-clang-shards`) using
 `scripts/ci/ci-run-telemetry.py` to confirm that parallel fan-out does not
 introduce runner-queue contention that erases the critical-path savings.
+
+## macOS build budget (#2477)
+
+`Build / macos-latest / clang` runs the whole suite in one job on a hosted
+runner. Its budget was 60 minutes. On #2482's head 618e3110 (run
+48294694957) the job took 54.4 minutes: 12.1 to compile and 41.4 to run
+2,701 tests. Of the other `CI PR` runs created from 6 to 9 December, ten ran
+the job successfully in 45.9 to 57.5 minutes and an eleventh in 23.2.
+
+On #2477's head d3603fc8 (run 48428872849) the job compiled in 13.1 minutes
+and was cancelled at 60 minutes after 1,564 of 2,795 tests. Against the same
+tests of the #2482 run, the tests outside `evaluation_*` took 0.92x their
+time, so the runner was not slower; the cold sweeps took 1.47x and the other
+`evaluation_*` tests 1.65x, the cost of the recursive aggregates #2477 adds.
+Scaling the #2482 run by those factors at its parallelism of 2.77 puts the
+test step at 62 minutes, and at 65 with the 94 new tests the cancelled run
+reached; the tests it did not reach add more. With the compile, the job
+needs more than 75 minutes.
+
+The macOS budget is therefore 120 minutes, the same as Windows MSVC.
+`scripts/ci/test-ci-pr-build-timeouts.py` pins both values.
