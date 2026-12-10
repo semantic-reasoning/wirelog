@@ -1207,6 +1207,15 @@ typedef char wl_columnar_session_main_grant_bound[
         + WL_COLUMNAR_MEM_LEDGER_PUBLICATION_ROUND_WORK
         <= WL_EVALUATION_CONTROL_QUANTUM) ? 1 : -1];
 
+/* Work of one prepared-initializer action. Each constructor, cancellation
+* and launch-consume action charges this fee to its own support attempt, and
+* its ACK requires that attempt to have consumed exactly the fee. The
+* session rebegins each action's terminal funding with the same amount. */
+enum { WL_COLUMNAR_EVAL_STACK_PREPARED_INIT_ACTION_WORK = 256 };
+typedef char wl_columnar_eval_stack_prepared_init_action_bound[
+        (WL_COLUMNAR_EVAL_STACK_PREPARED_INIT_ACTION_WORK
+        == WL_EVALUATION_CONTROL_QUANTUM) ? 1 : -1];
+
 /* A resumable, private incremental consolidation. Initialize the object with
  * { 0 } before begin. The object and its writer are address- and thread-bound;
  * keep it in one frame and pass by pointer.
