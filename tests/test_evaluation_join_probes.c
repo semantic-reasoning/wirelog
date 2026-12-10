@@ -2617,6 +2617,38 @@ inline_left_map_checkpoint(wl_evaluation_control_t *control, unsigned phase,
         wl_evaluation_control_request_cancel(control);
 }
 
+static struct {
+    wl_plan_op_type_t op;
+    wl_evaluation_control_t *original;
+    bool published, refused;
+    unsigned cleanup;
+} inline_probe_row;
+
+static void
+inline_probe_row_checkpoint(wl_columnar_relation_row_debt_t *debt,
+    wl_evaluation_control_t *funding, unsigned action)
+{
+    if (!debt->context->join_operation
+        || debt->context->join_operation->op != inline_probe_row.op) return;
+    if (action == WL_COLUMNAR_FILTER_ROW_DEBT_TEST_RETIRE &&
+        !inline_probe_row.published && debt->growth_published &&
+        debt->row_published) {
+        CHECK(debt->image_columns && funding == inline_probe_row.original
+            && debt->context->batch_initialized);
+        inline_probe_row.published = true;
+        wl_evaluation_control_request_cancel(funding);
+    }
+    if (action == WL_COLUMNAR_FILTER_ROW_DEBT_TEST_CLEANUP) {
+        CHECK(inline_probe_row.published && funding != inline_probe_row.original
+            && debt->context->batch_initialized);
+        ++inline_probe_row.cleanup;
+        if (!inline_probe_row.refused) {
+            inline_probe_row.refused = true;
+            wl_evaluation_control_request_cancel(funding);
+        }
+    }
+}
+
 static void
 inline_left_probe(bool semi, bool both, unsigned presence)
 {
@@ -2655,9 +2687,9 @@ inline_left_probe(bool semi, bool both, unsigned presence)
     CHECK(tag >= 0);
     const int64_t left[] = {tag, scalar, 4, tag, scalar, 7};
     const int64_t right[] = {tag, scalar, 4};
-    unsigned expected = presence == 0 ? 3 : semi ? (presence == 2 ? 1 : 0)
-                                                  : (presence == 2 ? 2 : 3);
-    bool growth = !semi && both && presence == 1;
+    unsigned expected = presence == 0 || presence == 3 ? 3 :
+        semi ? (presence == 2 ? 1 : 0) : (presence == 2 ? 2 : 3);
+    bool growth = both && (semi ? presence == 3 : presence == 1);
     int64_t extra[(COL_REL_INIT_CAP + 1) * 3];
     for (uint32_t r = 0; r <= COL_REL_INIT_CAP; r++) {
         extra[3*r] = tag;
@@ -2684,6 +2716,11 @@ inline_left_probe(bool semi, bool both, unsigned presence)
         else if (presence == 2)
             CHECK(!wl_session_insert(session, "right", both ? right : right+2,
                 1, both ? 3 : 1));
+        else if (presence == 3)
+            CHECK(semi && both && !wl_session_insert(session, "right", left, 2,
+                3)
+                && !wl_session_insert(session, "right", extra,
+                COL_REL_INIT_CAP + 1, 3));
         if (controlled) {
             active_session = session;
             inline_left_semi = semi; inline_left_missing = presence == 0;
@@ -2691,7 +2728,21 @@ inline_left_probe(bool semi, bool both, unsigned presence)
             inline_left_stop = presence == 2;
             wl_columnar_filter_test_attempt_checkpoint =
                 inline_left_map_checkpoint;
-            if (inline_left_stop) {
+            if (growth) {
+                memset(&inline_probe_row, 0, sizeof(inline_probe_row));
+                inline_probe_row.original = control;
+                inline_probe_row.op =
+                    semi ? WL_PLAN_OP_SEMIJOIN : WL_PLAN_OP_ANTIJOIN;
+                wl_columnar_filter_row_debt_test_checkpoint =
+                    inline_probe_row_checkpoint;
+                CHECK(finish(session) == WL_EVALUATION_CONTROL_CANCELLED
+                    && inline_probe_row.published && inline_probe_row.refused
+                    && inline_probe_row.cleanup > 1
+                    && !session_find_rel(COL_SESSION(session), "output"));
+                wl_columnar_filter_row_debt_test_checkpoint = NULL;
+                CHECK(!wl_evaluation_control_reset(control));
+                inline_left_maps = 0;
+            } else if (inline_left_stop) {
                 CHECK(finish(session) == WL_EVALUATION_CONTROL_CANCELLED
                     && inline_left_maps == 1
                     && !session_find_rel(COL_SESSION(session), "output")
@@ -3764,6 +3815,58 @@ probe_denial_checkpoint(wl_evaluation_control_t *control, unsigned phase,
     }
 }
 
+static struct {
+    const wl_columnar_filter_context_t *context;
+    wl_evaluation_control_t *original, *funding;
+    wl_plan_op_type_t operation;
+    unsigned owners, descriptors;
+} streamed_probe_end;
+
+static void
+streamed_probe_funding(const wl_columnar_filter_context_t *ctx,
+    wl_evaluation_control_t *funding, uint64_t id)
+{
+    if (streamed_probe_end.descriptors) return;
+    if (!streamed_probe_end.context) {
+        if (ctx->stage != WL_COLUMNAR_FILTER_STAGE_JOIN_BATCH
+            || !ctx->batch_initialized || !ctx->join_operation
+            || ctx->join_operation->op != streamed_probe_end.operation)
+            return;
+        wl_columnar_eval_serial_framed_attempt_t *host = NULL;
+        CHECK(!wl_columnar_eval_stack_framed_context(ctx->frame, ctx->session,
+            &host) && host->child.phase ==
+            WL_COLUMNAR_EVAL_PLAN_NUMERIC_COMPOSE_PENDING
+            && host->child.pending_action ==
+            WL_COLUMNAR_EVAL_PLAN_NUMERIC_COMPOSE_JOIN_BATCH);
+        CHECK(ctx->source_initialized && ctx->join_right_initialized
+            && ctx->source.nrows && ctx->join_right.nrows);
+        streamed_probe_end.context = ctx;
+    }
+    if (streamed_probe_end.context != ctx) return;
+    CHECK(funding != streamed_probe_end.original
+        && wl_evaluation_control_active_attempt_id(funding) == id);
+    streamed_probe_end.funding = funding;
+}
+
+static int
+streamed_probe_release(wl_columnar_relation_mutation_single_t *single,
+    unsigned slot)
+{
+    const wl_columnar_filter_context_t *ctx = streamed_probe_end.context;
+    if (!ctx || single != &ctx->batch.raw.single ||
+        streamed_probe_end.descriptors) return 0;
+    CHECK(ctx->batch_initialized && single->set.descriptors_acquired == 1);
+    if (slot == 1) {
+        CHECK(!streamed_probe_end.owners++ && single->set.owners_acquired == 1);
+        wl_evaluation_control_request_cancel(streamed_probe_end.funding);
+    } else {
+        CHECK(!slot && !single->set.owners_acquired &&
+            streamed_probe_end.owners == 1);
+        ++streamed_probe_end.descriptors;
+    }
+    return 0;
+}
+
 static void
 probe_denials(bool semi, bool batch)
 {
@@ -3875,7 +3978,21 @@ probe_denials(bool semi, bool batch)
             !wl_evaluation_control_reset(control));
     }
     unsigned visits = matrix_probe_visits;
+    if (batch) {
+        memset(&streamed_probe_end, 0, sizeof(streamed_probe_end));
+        streamed_probe_end.original = control;
+        streamed_probe_end.operation = semi ? WL_PLAN_OP_SEMIJOIN
+            : WL_PLAN_OP_ANTIJOIN;
+        wl_columnar_filter_test_batch_end_funding = streamed_probe_funding;
+        wl_columnar_relation_test_single_release = streamed_probe_release;
+    }
     CHECK(!finish(controlled) && matrix_probe_visits > visits);
+    if (batch) {
+        wl_columnar_filter_test_batch_end_funding = NULL;
+        wl_columnar_relation_test_single_release = NULL;
+        CHECK(streamed_probe_end.owners == 1 &&
+            streamed_probe_end.descriptors == 1);
+    }
     CHECK(!wl_session_snapshot(controlled, matrix_tuple, actual));
     matrix_set_sort(&expected->tuples);
     matrix_set_sort(&actual->tuples);
@@ -3989,6 +4106,7 @@ main(int argc, char **argv)
             for (unsigned both = 0; both < 2; both++)
                 for (unsigned presence = 0; presence < 3; presence++)
                     inline_left_probe(semi != 0, both != 0, presence);
+        inline_left_probe(true, true, 3);
         return 0;
     }
     if (argc == 2 && !strcmp(argv[1], "probe-denials")) {

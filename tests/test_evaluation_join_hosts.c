@@ -45,8 +45,9 @@ static bool public_finishing;
 
 static struct {
     const wl_columnar_relation_scalar_source_t *source;
+    const wl_columnar_filter_context_t *consumer;
     unsigned cut, end_actions;
-    bool enabled, stopped, resumed;
+    bool enabled, stopped, resumed, partial_hold;
 } stream_end;
 
 static int
@@ -231,12 +232,16 @@ checkpoint(wl_evaluation_control_t *control, unsigned event,
             public_retirement_work = 128;
         if (stream_end.enabled && consumer->stage ==
             WL_COLUMNAR_FILTER_STAGE_SOURCE && consumer->source_initialized) {
-            if (!stream_end.source && consumer->source.nrows
-                && consumer->source.owner_reader.owner)
+            if (!stream_end.source && consumer->source.owner_reader.owner
+                && (stream_end.cut == 6
+                    ? !consumer->source.nrows : consumer->source.nrows != 0))
                 stream_end.source = &consumer->source;
             if (stream_end.source == &consumer->source && stream_end.stopped)
                 stream_end.resumed = true;
         }
+        if (stream_end.enabled && stream_end.cut == 5
+            && consumer->stage == WL_COLUMNAR_FILTER_STAGE_INERT
+            && !stream_end.consumer) stream_end.consumer = consumer;
         if (consumer->stage ==
             WL_COLUMNAR_FILTER_STAGE_INERT) ++consumer_ordinal;
         if (stop_consumer_stage
@@ -2299,14 +2304,28 @@ stream_end_checkpoint(const wl_columnar_relation_scalar_source_t *source,
     if (source != stream_end.source) return;
     CHECK(id == wl_evaluation_control_active_attempt_id(grant)
         && grant != active->control && source->first_result_saved
-        && !source->first_result);
+        && source->first_result == (stream_end.partial_hold
+            ? WL_EVALUATION_CONTROL_CANCELLED : 0));
     if (!stage) ++stream_end.end_actions;
     if (stream_end.stopped) return;
+    if (stream_end.partial_hold && !stage && !source->end_cursor) {
+        CHECK(source->descriptor_reader.owner && !source->owner_reader.owner
+            && !source->nrows);
+        stream_end.stopped = true;
+        wl_evaluation_control_request_cancel(grant);
+        return;
+    }
     if ((!stream_end.cut && !stage)
         || ((stream_end.cut == 1 || stream_end.cut == 3) && stage
         && source->end_cursor == 1)
+        || ((stream_end.cut == 4 || stream_end.cut == 6) && stage
+        && source->end_cursor == 2)
         || (stream_end.cut == 2 && stage
         && source->phase == WL_COLUMNAR_RELATION_SCALAR_SOURCE_DRAINED)){
+        if (stream_end.cut == 4 || stream_end.cut == 6)
+            CHECK(!source->descriptor_reader.owner &&
+                !source->owner_reader.owner
+                && !hits[WL_COLUMNAR_JOIN_PIPELINE_TEST_AFTER_ACK]);
         stream_end.stopped = true;
         wl_evaluation_control_request_cancel(grant);
         if (stream_end.cut == 3)
@@ -2315,29 +2334,48 @@ stream_end_checkpoint(const wl_columnar_relation_scalar_source_t *source,
 }
 
 static void
+stream_source_hold(wl_evaluation_control_t *control,
+    wl_columnar_source_access_gate_t *gate, bool acquired)
+{
+    const wl_columnar_filter_context_t *consumer = stream_end.consumer;
+    if (!consumer || !acquired || stream_end.source ||
+        control != active->control
+        || consumer->source.descriptor_reader.owner != gate)
+        return;
+    CHECK(!consumer->source.owner_reader.owner);
+    stream_end.source = &consumer->source;
+    stream_end.partial_hold = true;
+    wl_evaluation_control_request_cancel(control);
+}
+
+static void
 funding_stream_end(void)
 {
-    for (unsigned cut = 0; cut < 4; ++cut) {
+    for (unsigned cut = 0; cut < 7; ++cut) {
         fixture_t f;
-        init(&f, 0, true, 2);
+        init(&f, cut == 6 ? 5 : 0, true, 2);
         observe(&f);
         memset(&stream_end, 0, sizeof(stream_end));
         stream_end.enabled = true;
         stream_end.cut = cut;
         wl_columnar_relation_test_scalar_end_checkpoint = stream_end_checkpoint;
+        if (cut == 5)
+            wl_columnar_relation_test_after_reader_cas = stream_source_hold;
         int rc = finish(f.session);
         wl_columnar_relation_test_scalar_end_checkpoint = NULL;
+        wl_columnar_relation_test_after_reader_cas = NULL;
         CHECK(stream_end.stopped && stream_end.resumed &&
             stream_end.end_actions);
         stream_end.enabled = false;
-        if (cut == 3) {
+        if (cut == 3 || cut == 5) {
             CHECK(rc == WL_EVALUATION_CONTROL_CANCELLED && !f.events
                 && !hits[WL_COLUMNAR_JOIN_PIPELINE_TEST_AFTER_ACK]);
             CHECK(!wl_evaluation_control_reset(f.control));
             observe(&f);
             rc = finish(f.session);
         }
-        CHECK(!rc && hits[WL_COLUMNAR_JOIN_PIPELINE_TEST_AFTER_ACK] == 32);
+        CHECK(!rc && hits[WL_COLUMNAR_JOIN_PIPELINE_TEST_AFTER_ACK] ==
+            (cut == 6 ? 0u : 32u));
         verify(&f, f.session);
         destroy(&f);
     }
