@@ -29546,7 +29546,8 @@ wl_columnar_session_seed_step(wl_columnar_session_seed_t *a)
                     a->id));
         case 2:
             WL_COLUMNAR_SESSION_SEED_CHILD(4,
-                wl_columnar_relation_scalar_source_begin_attempt_controlled(
+                wl_columnar_relation_scalar_source_begin_retained_attempt_controlled
+                (
                     &a->sources[0], a->target, true));
         case 4:
             if (!a->shadow) {
@@ -29567,7 +29568,8 @@ wl_columnar_session_seed_step(wl_columnar_session_seed_t *a)
                     a->id));
         case 6:
             WL_COLUMNAR_SESSION_SEED_CHILD(8,
-                wl_columnar_relation_scalar_source_begin_attempt_controlled(
+                wl_columnar_relation_scalar_source_begin_retained_attempt_controlled
+                (
                     &a->sources[1], a->shadow, true));
         default:
             a->width = a->target->ncols;
@@ -29732,7 +29734,8 @@ wl_columnar_session_seed_step(wl_columnar_session_seed_t *a)
                     a->id));
         case 2:
             WL_COLUMNAR_SESSION_SEED_CHILD(3,
-                wl_columnar_relation_scalar_source_begin_attempt_controlled(
+                wl_columnar_relation_scalar_source_begin_retained_attempt_controlled
+                (
                     &a->sources[2], a->rule, true));
         case 3:
             if (a->column < a->width) {
@@ -29765,7 +29768,8 @@ wl_columnar_session_seed_step(wl_columnar_session_seed_t *a)
                     a->id));
         case 11:
             WL_COLUMNAR_SESSION_SEED_CHILD(12,
-                wl_columnar_relation_scalar_source_begin_attempt_controlled(
+                wl_columnar_relation_scalar_source_begin_retained_attempt_controlled
+                (
                     &a->sources[2], a->rule, true));
         case 12: {
             /* insert_merge gives a bare head the actual result's width and
@@ -29891,7 +29895,8 @@ wl_columnar_session_seed_step(wl_columnar_session_seed_t *a)
                     a->id));
         case 1:
             WL_COLUMNAR_SESSION_SEED_CHILD(2,
-                wl_columnar_relation_scalar_source_begin_attempt_controlled(
+                wl_columnar_relation_scalar_source_begin_retained_attempt_controlled
+                (
                     &a->sources[3], a->working, true));
         case 2:
             a->rows = a->working->nrows; a->width = a->working->ncols;
@@ -30227,11 +30232,10 @@ wl_columnar_session_seed_drain(wl_columnar_session_seed_t *a,
     if (a->cleanup_stage <= 4) {
         unsigned k = a->cleanup_stage-1;
         if (a->source_initialized[k]) {
-            if (a->sources[k].phase !=
-                WL_COLUMNAR_RELATION_SCALAR_SOURCE_DRAINED) {
-                rc = wl_columnar_relation_scalar_source_end(&a->sources[k], 0);
-                if (rc) return rc;
-            }
+            bool ended = false;
+            rc = wl_columnar_relation_scalar_source_end_step(&a->sources[k],
+                    a->result_saved ? a->first_result : 0, funding, id, &ended);
+            if (rc || !ended) return rc;
             a->source_initialized[k] = false;
         }
         a->cleanup_stage++; return 0;
