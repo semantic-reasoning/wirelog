@@ -234,8 +234,8 @@ wl_columnar_eval_serial_framed_attempt_begin_internal(
     /* 392*192 = current50176 + future25088 = 98 named256 capacities:
      * stack/result disposal33, later inert proof33, B2drain18, workspace4,
      * candidate1, pin1, finalreset/emptyclose1, gate1, childACKparent1,
-     * normalization1, sourceclear1, completedgrant borrow1, outcome latch1,
-     * closeproof1.
+     * normalization1, source bookkeeping1, completedgrant borrow1, outcome
+     * latch1, closeproof1. Each source END action also pays its own grant.
      * All finish before the parent pin/marker; unused shares are forfeited. */
     for (unsigned i = 0; i < WL_COLUMNAR_EVAL_SERIAL_FRAMED_BOOTSTRAP; ++i) {
         rc = wl_columnar_eval_serial_framed_charge(control, id,
@@ -582,7 +582,9 @@ wl_columnar_eval_serial_framed_attempt_step(
     case WL_COLUMNAR_EVAL_SERIAL_FRAMED_SOURCE_HOLD:
         wl_columnar_eval_serial_framed_pending(ctx, ctx->phase, funding,
             funding_id);
-        return wl_columnar_relation_scalar_source_begin_attempt_controlled(
+        return
+            wl_columnar_relation_scalar_source_begin_retained_attempt_controlled
+            (
             &ctx->source, ctx->input.rel, false);
     case WL_COLUMNAR_EVAL_SERIAL_FRAMED_VALIDATE: {
         rc = wl_columnar_eval_serial_framed_charge(ctx->control,
@@ -688,22 +690,17 @@ wl_columnar_eval_serial_framed_attempt_step(
         }
         return wl_columnar_relation_private_batch_drain_step(&ctx->drain,
                    &ctx->batch, ctx->primary_result, &ctx->batch_done);
-    case WL_COLUMNAR_EVAL_SERIAL_FRAMED_SOURCE_END:
+    case WL_COLUMNAR_EVAL_SERIAL_FRAMED_SOURCE_END: {
         if (!ctx->source_initialized) {
             ctx->phase = WL_COLUMNAR_EVAL_SERIAL_FRAMED_ENTRY_DRAIN;
             return 0;
         }
         wl_columnar_eval_serial_framed_pending(ctx, ctx->phase, funding,
             funding_id);
-        if (ctx->source.phase == WL_COLUMNAR_RELATION_SCALAR_SOURCE_ENDING ||
-            wl_evaluation_control_extrema_recursive_progress(funding,
-            funding_id)){
-            bool done = false;
-            return wl_columnar_relation_scalar_source_end_step(&ctx->source,
-                       ctx->primary_result, funding, funding_id, &done);
-        }
-        return wl_columnar_relation_scalar_source_end(&ctx->source,
-                   ctx->primary_result);
+        bool done = false;
+        return wl_columnar_relation_scalar_source_end_step(&ctx->source,
+                   ctx->primary_result, funding, funding_id, &done);
+    }
     case WL_COLUMNAR_EVAL_SERIAL_FRAMED_ENTRY_DRAIN:
         if (ctx->cursor == COL_STACK_MAX+1) {
             ctx->phase = WL_COLUMNAR_EVAL_SERIAL_FRAMED_SCRATCH_PHYSICAL;

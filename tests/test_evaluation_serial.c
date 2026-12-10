@@ -13495,6 +13495,238 @@ static const char entry_simple[] =
     "output(x) :- input(x).\n";
 static const int64_t entry_rows[] = {3, 1, 3, 2};
 
+typedef enum {
+    SOURCE_END_HEALTHY, SOURCE_END_SHORT, SOURCE_END_CANCEL_BEFORE,
+    SOURCE_END_CANCEL_AFTER, SOURCE_END_CANCEL_DRAINED, SOURCE_END_CONTENTION,
+    SOURCE_END_CANCEL_HOLD
+} source_end_fault_t;
+
+static struct {
+    wl_col_session_t *session;
+    source_end_fault_t fault;
+    bool injected, refused, consumed;
+    unsigned actions, releases, terminal_receipts;
+    wl_columnar_source_access_reader_t peer;
+} running_source_end;
+
+static wl_columnar_eval_serial_framed_attempt_t *
+running_source_context(const wl_col_session_t *session)
+{
+    wl_columnar_eval_serial_framed_attempt_t *ctx = NULL;
+    if (session->cleanup_active)
+        (void)wl_columnar_eval_stack_framed_context(session->cleanup_active,
+            (wl_col_session_t *)session, &ctx);
+    return ctx;
+}
+
+static uint64_t
+running_source_limit(const wl_col_session_t *session,
+    wl_columnar_eval_serial_framed_host_action_t action, uint64_t limit)
+{
+    wl_columnar_eval_serial_framed_attempt_t *ctx =
+        running_source_context(session);
+    if (running_source_end.fault != SOURCE_END_SHORT
+        || running_source_end.injected || !ctx
+        || action != WL_COLUMNAR_EVAL_SERIAL_FRAMED_ADVANCE
+        || ctx->phase != WL_COLUMNAR_EVAL_SERIAL_FRAMED_SOURCE_END)
+        return limit;
+    CHECK(limit >= 896 && ctx->source.phase ==
+        WL_COLUMNAR_RELATION_SCALAR_SOURCE_HELD);
+    running_source_end.injected = true;
+    return 895; /* Two 384-unit host payments and one 128-unit leaf. */
+}
+
+static void
+running_source_checkpoint(const wl_columnar_relation_scalar_source_t *source,
+    wl_evaluation_control_t *grant, uint64_t id, unsigned stage)
+{
+    wl_columnar_eval_serial_framed_attempt_t *ctx =
+        running_source_context(running_source_end.session);
+    if (!ctx || source != &ctx->source) return;
+    CHECK(ctx->source_initialized && ctx->phase ==
+        WL_COLUMNAR_EVAL_SERIAL_FRAMED_PENDING
+        && ctx->pending_action == WL_COLUMNAR_EVAL_SERIAL_FRAMED_SOURCE_END
+        && ctx->pending_funding == grant && ctx->pending_funding_id == id
+        && grant != ctx->control && !ctx->private_bindings);
+    if (running_source_end.injected) return;
+    source_end_fault_t fault = running_source_end.fault;
+    if ((fault == SOURCE_END_CANCEL_BEFORE && !stage)
+        || (fault == SOURCE_END_CANCEL_AFTER && stage &&
+        source->end_cursor == 1)
+        || (fault == SOURCE_END_CANCEL_DRAINED && stage
+        && source->phase == WL_COLUMNAR_RELATION_SCALAR_SOURCE_DRAINED)){
+        running_source_end.injected = true;
+        wl_evaluation_control_request_cancel(grant);
+    }
+}
+
+static void
+running_source_hold(wl_evaluation_control_t *control,
+    wl_columnar_source_access_gate_t *gate, bool acquired)
+{
+    wl_columnar_eval_serial_framed_attempt_t *ctx =
+        running_source_context(running_source_end.session);
+    if (!ctx || running_source_end.injected || !acquired
+        || control != ctx->control || ctx->phase !=
+        WL_COLUMNAR_EVAL_SERIAL_FRAMED_PENDING || ctx->pending_action !=
+        WL_COLUMNAR_EVAL_SERIAL_FRAMED_SOURCE_HOLD
+        || ctx->source.descriptor_reader.owner != gate)
+        return;
+    CHECK(!ctx->source.owner_reader.owner);
+    running_source_end.injected = true;
+    wl_evaluation_control_request_cancel(control);
+}
+
+static void
+running_source_release(const wl_columnar_source_access_reader_t *reader,
+    wl_columnar_source_access_gate_t *gate, uint64_t count)
+{
+    wl_columnar_eval_serial_framed_attempt_t *ctx =
+        running_source_context(running_source_end.session);
+    if (!ctx || (reader != &ctx->source.owner_reader &&
+        reader != &ctx->source.descriptor_reader)) return;
+    CHECK(ctx->phase == WL_COLUMNAR_EVAL_SERIAL_FRAMED_PENDING
+        && ctx->pending_action == WL_COLUMNAR_EVAL_SERIAL_FRAMED_SOURCE_END);
+    ++running_source_end.releases;
+    if (running_source_end.fault == SOURCE_END_CONTENTION
+        && !running_source_end.injected) {
+        CHECK(!wl_columnar_source_access_reader_acquire(gate,
+            &running_source_end.peer));
+        CHECK(atomic_load_explicit(&gate->state, memory_order_acquire)
+            == count + 1);
+        running_source_end.injected = true;
+    }
+}
+
+static void
+running_source_finished(const wl_col_session_t *session,
+    wl_columnar_eval_serial_framed_host_action_t action,
+    wl_evaluation_control_t *grant, int protocol)
+{
+    wl_columnar_eval_serial_framed_attempt_t *ctx =
+        running_source_context(session);
+    if (!ctx || action != WL_COLUMNAR_EVAL_SERIAL_FRAMED_ADVANCE) return;
+    if (ctx->phase == WL_COLUMNAR_EVAL_SERIAL_FRAMED_ENTRY_DRAIN
+        && running_source_end.terminal_receipts &&
+        !running_source_end.consumed) {
+        CHECK(!protocol && !ctx->source_initialized && !ctx->pending_funding
+            && ctx->source.phase == WL_COLUMNAR_RELATION_SCALAR_SOURCE_DRAINED);
+        running_source_end.consumed = true;
+    }
+    if (ctx->phase != WL_COLUMNAR_EVAL_SERIAL_FRAMED_PENDING
+        || ctx->pending_action != WL_COLUMNAR_EVAL_SERIAL_FRAMED_SOURCE_END)
+        return;
+    wl_evaluation_control_report_t report;
+    CHECK(ctx->source_initialized && ctx->pending_funding == grant
+        && !wl_evaluation_control_active_attempt_id(grant)
+        && !wl_evaluation_control_report(grant, &report)
+        && ctx->pending_funding_id == report.attempt_id
+        && !report.cleanup_status && !report.execution_status
+        && !session_find_rel((wl_col_session_t *)session, "output"));
+    source_end_fault_t fault = running_source_end.fault;
+    bool drained = ctx->source.phase ==
+        WL_COLUMNAR_RELATION_SCALAR_SOURCE_DRAINED;
+    ++running_source_end.actions;
+    if (fault == SOURCE_END_CANCEL_HOLD)
+        CHECK(!ctx->row && ctx->source.first_result ==
+            WL_EVALUATION_CONTROL_CANCELLED);
+    else CHECK(ctx->row == 3 && !ctx->source.first_result);
+    if (report.result) {
+        CHECK(running_source_end.injected && !running_source_end.refused
+            && protocol == report.result);
+        running_source_end.refused = true;
+        if (fault == SOURCE_END_SHORT)
+            CHECK(protocol == WL_EVALUATION_CONTROL_WORK_LIMIT
+                && report.limit == 895 && report.consumed == 768
+                && ctx->source.phase == WL_COLUMNAR_RELATION_SCALAR_SOURCE_HELD
+                && !running_source_end.releases);
+        else {
+            CHECK(protocol == WL_EVALUATION_CONTROL_CANCELLED
+                && report.consumed == 896);
+            if (fault == SOURCE_END_CANCEL_BEFORE)
+                CHECK(!ctx->source.end_cursor && !running_source_end.releases);
+            if (fault == SOURCE_END_CANCEL_AFTER)
+                CHECK(ctx->source.end_cursor == 1
+                    && running_source_end.releases == 1);
+            if (fault == SOURCE_END_CANCEL_DRAINED)
+                CHECK(drained && running_source_end.releases == 2);
+        }
+        return;
+    }
+    CHECK(!protocol && report.consumed ==
+        (fault == SOURCE_END_CANCEL_DRAINED && running_source_end.refused
+        ? 768u : 896u));
+    if (running_source_end.peer.owner) {
+        CHECK(!ctx->source.end_cursor
+            && ctx->source.owner_reader.owner == running_source_end.peer.owner);
+        CHECK(!wl_columnar_source_access_reader_release(
+                &running_source_end.peer));
+    }
+    if (drained) ++running_source_end.terminal_receipts;
+}
+
+static void
+test_running_framed_source_end(void)
+{
+    uint64_t healthy_reserved = 0;
+    for (source_end_fault_t fault = SOURCE_END_HEALTHY;
+        fault <= SOURCE_END_CANCEL_HOLD; ++fault) {
+        entry_fixture_t f;
+        entry_init(&f, entry_simple, entry_rows, 4, 1, 0);
+        CHECK(!wl_evaluation_control_finish(f.operation,
+            f.session->base.operation_admission, 0, 0));
+        memset(&running_source_end, 0, sizeof(running_source_end));
+        running_source_end.session = f.session;
+        running_source_end.fault = fault;
+        wl_columnar_session_test_framed_grant_limit = running_source_limit;
+        wl_columnar_session_test_framed_grant_finished =
+            running_source_finished;
+        wl_columnar_relation_test_scalar_end_checkpoint =
+            running_source_checkpoint;
+        wl_columnar_source_access_test_before_reader_release_cas =
+            running_source_release;
+        if (fault == SOURCE_END_CANCEL_HOLD)
+            wl_columnar_relation_test_after_reader_cas = running_source_hold;
+        int rc = observed_multi_step(&f.session->base);
+        wl_columnar_session_test_framed_grant_limit = NULL;
+        wl_columnar_session_test_framed_grant_finished = NULL;
+        wl_columnar_relation_test_scalar_end_checkpoint = NULL;
+        wl_columnar_source_access_test_before_reader_release_cas = NULL;
+        wl_columnar_relation_test_after_reader_cas = NULL;
+        CHECK(running_source_end.injected == (fault != SOURCE_END_HEALTHY)
+            && running_source_end.refused == (fault > SOURCE_END_HEALTHY
+            && fault < SOURCE_END_CONTENTION)
+            && running_source_end.actions ==
+            (fault == SOURCE_END_SHORT || fault == SOURCE_END_CANCEL_BEFORE
+            || fault == SOURCE_END_CANCEL_DRAINED
+            || fault == SOURCE_END_CONTENTION ? 6u : 5u)
+            && running_source_end.terminal_receipts == 1
+            && running_source_end.consumed && running_source_end.releases ==
+            (fault == SOURCE_END_CANCEL_HOLD ? 1u
+                : fault == SOURCE_END_CONTENTION ? 3u : 2u));
+        CHECK(!f.session->cleanup_active && !f.session->cleanup_pending
+            && !f.session->cleanup_reserved_bytes);
+        if (fault == SOURCE_END_CANCEL_HOLD) {
+            CHECK(rc == WL_EVALUATION_CONTROL_CANCELLED
+                && !session_find_rel(f.session, "output"));
+            CHECK(!wl_evaluation_control_reset(f.operation));
+            rc = observed_multi_step(&f.session->base);
+        }
+        const col_rel_t *output = session_find_rel(f.session, "output");
+        CHECK(!rc && output && output->ncols == 1 && output->nrows == 3
+            && output->columns[0][0] == 1 && output->columns[0][1] == 2
+            && output->columns[0][2] == 3);
+        const wl_columnar_memory_governor_t *governor =
+            wl_columnar_memory_governor_ref_get(f.governor);
+        uint64_t reserved = wl_columnar_memory_reserved(governor);
+        if (fault == SOURCE_END_HEALTHY) healthy_reserved = reserved;
+        CHECK(reserved == healthy_reserved);
+        CHECK(!observed_multi_step(&f.session->base));
+        CHECK(wl_columnar_memory_reserved(governor) == healthy_reserved);
+        entry_destroy(&f);
+    }
+}
+
 static void
 test_entry_active_owner_without_root(void)
 {
@@ -22206,6 +22438,9 @@ main(int argc, char **argv)
     }
     if (argc == 2 && !strcmp(argv[1], "--observed-source-begin-recovery")) {
         test_observed_owner_recovery_range(10, 14, 3); return 0;
+    }
+    if (argc == 2 && !strcmp(argv[1], "--running-framed-source-end")) {
+        test_running_framed_source_end(); return 0;
     }
     if (argc == 2 && !strcmp(argv[1], "--observed-source-end-recovery")) {
         test_observed_owner_recovery_range(7, 10, 7); return 0;

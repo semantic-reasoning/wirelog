@@ -7575,6 +7575,8 @@ test('evaluation_observed_owner_recovery', test_evaluation_serial_exe,
      args: ['--observed-owner-recovery'], suite: ['unit', 'tsan'], timeout: 60)
 test('evaluation_observed_source_end_recovery', test_evaluation_serial_exe,
      args: ['--observed-source-end-recovery'], suite: ['unit', 'tsan'], timeout: 60)
+test('evaluation_running_framed_source_end', test_evaluation_serial_exe,
+     args: ['--running-framed-source-end'], suite: ['unit', 'tsan'], timeout: 60)
 test('evaluation_observed_source_begin_recovery', test_evaluation_serial_exe,
      args: ['--observed-source-begin-recovery'], suite: ['unit', 'tsan'], timeout: 60)
 test('evaluation_metadata_backend_contract', test_evaluation_serial_exe,
