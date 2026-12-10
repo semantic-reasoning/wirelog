@@ -2681,6 +2681,9 @@ void (*wl_columnar_session_test_join_birth_checkpoint)(
 uint64_t (*wl_columnar_session_test_framed_grant_limit)(
     const wl_col_session_t *, wl_columnar_eval_serial_framed_host_action_t,
     uint64_t);
+uint64_t (*wl_columnar_session_test_prepared_init_limit)(
+    const wl_col_session_t *,
+    const wl_columnar_session_test_prepared_init_route_t *, uint64_t);
 void (*wl_columnar_session_test_framed_grant_finished)(
     const wl_col_session_t *, wl_columnar_eval_serial_framed_host_action_t,
     wl_evaluation_control_t *, int);
@@ -32851,10 +32854,23 @@ wl_columnar_session_prepared_parent_drive(wl_col_session_t *sess,
             || f->metadata.ready || f->metadata.scheduled ||
             f->outer_source.ready)
             return EINVAL;
+        uint64_t init_work = WL_COLUMNAR_EVAL_STACK_PREPARED_INIT_ACTION_WORK;
+#ifdef WL_SESSION_TEST_HOOKS
+        if (wl_columnar_session_test_prepared_init_limit) {
+            const wl_columnar_session_test_prepared_init_route_t route = {
+                .recursive_route = step->recursive_route,
+                .general_observed = step->general_observed,
+                .origin_owned = p->origin_owned,
+                .adopted = p->phase ==
+                    WL_COLUMNAR_SESSION_PREPARED_PARENT_ADOPTED
+            };
+            init_work = wl_columnar_session_test_prepared_init_limit(sess,
+                    &route, init_work);
+        }
+#endif
         wl_evaluation_control_attempt_begin_result_t next =
             wl_evaluation_control_private_financier_rebegin(f->control, step,
-                f->allocation_identity, f->id,
-                WL_COLUMNAR_EVAL_STACK_PREPARED_INIT_ACTION_WORK);
+                f->allocation_identity, f->id, init_work);
         if (next.protocol) return next.protocol;
         f->id = next.attempt_id;
         wl_columnar_session_financier_outer_start(f);

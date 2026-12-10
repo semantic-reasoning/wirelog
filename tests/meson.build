@@ -7468,8 +7468,17 @@ foreach group : ['producer_retired', 'producer_successor',
 endforeach
 
 test('evaluation_join_prepared_auto_domains', test_evaluation_join_prepared_auto_exe,
+     args: ['--domains'],
      env: ['WIRELOG_JOIN_BATCH_BYTES=', 'WIRELOG_JOIN_BATCH_STRICT='],
      suite: ['unit', 'tsan'], timeout: 120)
+# The session parent's prepared initializer, one registration per route.
+foreach route : ['default', 'recursive', 'observed', 'snapshot']
+  test('evaluation_join_prepared_init_' + route,
+       test_evaluation_join_prepared_auto_exe,
+       args: ['--prepared-init-' + route],
+       env: ['WIRELOG_JOIN_BATCH_BYTES=', 'WIRELOG_JOIN_BATCH_STRICT='],
+       suite: ['unit', 'tsan'], timeout: 120)
+endforeach
 
 # The suite grew with the retained cleanup matrices: 54-90 s under ASan and
 # 361 s on the gcc TSan leg of PR run 43579525238 (275 s in run 43565866587),
