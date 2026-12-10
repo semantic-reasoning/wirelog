@@ -228,6 +228,16 @@ class TsanTimeoutPolicyTests(unittest.TestCase):
     def test_actual_workflows(self):
         validate(self.sources, self.doc)
 
+    def test_main_builds_wait_for_advisory_sanitizers(self):
+        for compiler in ("gcc", "clang"):
+            with self.subTest(compiler=compiler):
+                job_name = f"tsan-{compiler}-build"
+                job = re.search(rf"^  {job_name}:\n(.*?)(?=^  \S|\Z)",
+                                self.sources["ci-main.yml"], re.MULTILINE | re.DOTALL)
+                self.assertIsNotNone(job)
+                self.assertIn("\n    needs: [sanitizer-matrix]\n", job[1])
+                self.assertIn("\n    if: always() && !cancelled()\n", job[1])
+
     def test_unscaled_revert_is_rejected(self):
         sources = self.mutate("tier1-sanitizers.yml", RUNTIME_COMMAND,
                               RUNTIME_COMMAND.replace(f" --timeout-multiplier {MULTIPLIER}", ""))
