@@ -336,8 +336,15 @@ check the resulting signed delivery and producer ACKs.
 CONCAT and recursive seed now retain partially acquired sources and drive
 their source END with their existing independent cleanup funding.
 
-Remaining #2369 work includes Snapshot payload source retirement, RUNNING
-row debt, and the remaining nonstream generic FINISH carriers.
+The RUNNING operators retain row resources when appending would grow the
+destination or acquire wide-row capture storage. Selected FILTER rows stage
+their signed timestamp before the publication boundary. The ordinary unary
+and stream consumers retire row debt before the batch, reader, or stream
+ACK can advance. Public histories stop after actual row publication and
+check unpublished results, funded cleanup, and healthy retry.
+
+Remaining #2369 work includes Snapshot payload source retirement, the JOIN
+pipeline sink's row debt, and nonstream generic FINISH qualification.
 #2370 owns the containing Source issuance and Native/Source carry certificates.
 
 The second #2368 bundle (Refs #2368 only) delivers:

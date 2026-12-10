@@ -2454,6 +2454,55 @@ funding_stream_finish(void)
     }
 }
 
+static bool consumer_row_cancelled, consumer_row_refused;
+static unsigned consumer_row_cleanup;
+
+static void
+consumer_row_checkpoint(wl_columnar_relation_row_debt_t *d,
+    wl_evaluation_control_t *grant, unsigned action)
+{
+    const wl_columnar_eval_plan_numeric_attempt_t *r = d->numeric_owner;
+    if (!r || d->context->join_operation ||
+        r->plan->ops[r->cursor].op != WL_PLAN_OP_JOIN) return;
+    CHECK(d->target->ncols > 16 && d->original_control == active->control
+        && d->context->source_initialized && d->context->batch_initialized);
+    if (action == WL_COLUMNAR_FILTER_ROW_DEBT_TEST_RETIRE
+        && d->row_published && !consumer_row_cancelled) {
+        CHECK(grant == active->control && d->capture.allocated);
+        consumer_row_cancelled = true;
+        wl_evaluation_control_request_cancel(grant);
+    }
+    if (action == WL_COLUMNAR_FILTER_ROW_DEBT_TEST_CLEANUP) {
+        CHECK(consumer_row_cancelled && grant != active->control);
+        ++consumer_row_cleanup;
+        if (!consumer_row_refused) {
+            consumer_row_refused = true;
+            wl_evaluation_control_request_cancel(grant);
+        }
+    }
+}
+
+static void
+funding_stream_row(void)
+{
+    fixture_t f;
+    init(&f, 1, true, 2);
+    observe(&f);
+    consumer_row_cancelled = consumer_row_refused = false;
+    consumer_row_cleanup = 0;
+    wl_columnar_filter_row_debt_test_checkpoint = consumer_row_checkpoint;
+    CHECK(finish(f.session) == WL_EVALUATION_CONTROL_CANCELLED);
+    wl_columnar_filter_row_debt_test_checkpoint = NULL;
+    CHECK(consumer_row_cancelled && consumer_row_refused
+        && consumer_row_cleanup > 1 && !f.events);
+    CHECK(!wl_evaluation_control_reset(f.control));
+    observe(&f);
+    CHECK(!finish(f.session));
+    verify(&f, f.session);
+    CHECK(hits[WL_COLUMNAR_JOIN_PIPELINE_TEST_AFTER_ACK] == 32);
+    destroy(&f);
+}
+
 static unsigned ack_boundary_case, ack_before, ack_after;
 static bool ack_boundary_selected, ack_boundary_finished, ack_cancelled;
 static bool ack_report_rechecked, ack_outer_consumed, ack_inner_consumed;
@@ -2654,6 +2703,7 @@ main(int argc, char **argv)
     else if (!strcmp(argv[1], "stream-end")) funding_stream_end();
     else if (!strcmp(argv[1], "stream-batch-end")) funding_stream_batch_end();
     else if (!strcmp(argv[1], "stream-finish")) funding_stream_finish();
+    else if (!strcmp(argv[1], "stream-row")) funding_stream_row();
     else {
         static const struct { const char *name; unsigned kind; } cases[] = {
             {"domains-kind0", 0}, {"domains-kind2", 2},

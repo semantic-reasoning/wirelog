@@ -7577,6 +7577,8 @@ test('evaluation_observed_source_end_recovery', test_evaluation_serial_exe,
      args: ['--observed-source-end-recovery'], suite: ['unit', 'tsan'], timeout: 60)
 test('evaluation_running_framed_source_end', test_evaluation_serial_exe,
      args: ['--running-framed-source-end'], suite: ['unit', 'tsan'], timeout: 60)
+test('evaluation_running_filter_map_row', test_evaluation_serial_exe,
+     args: ['--running-filter-map-row'], suite: ['unit', 'tsan'], timeout: 60)
 test('evaluation_observed_source_begin_recovery', test_evaluation_serial_exe,
      args: ['--observed-source-begin-recovery'], suite: ['unit', 'tsan'], timeout: 60)
 test('evaluation_metadata_backend_contract', test_evaluation_serial_exe,
@@ -7823,6 +7825,7 @@ foreach join_host_case : [
   'growth-stop', 'growth-partial', 'growth-precommit', 'growth-table', 'growth-exact', 'growth-denied',
   'recovery', 'failures', 'funding', 'sink-end', 'stream-end', 'stream-batch-end',
   'stream-finish',
+  'stream-row',
 ]
   join_host_suites = ['unit', 'tsan', 'evaluation_join_hosts']
   if join_host_case.startswith('domains-')

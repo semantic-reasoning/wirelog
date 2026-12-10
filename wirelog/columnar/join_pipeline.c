@@ -1724,7 +1724,8 @@ wl_columnar_join_host_consumer(wl_columnar_join_host_t *h, unsigned action,
         && h->phase != WL_COLUMNAR_JOIN_HOST_ABORT) {
         wl_columnar_filter_context_t *ctx = NULL;
         rc = wl_columnar_eval_stack_filter_context_owned(r->frame, &ctx, r);
-        if (!rc && ctx->stage != WL_COLUMNAR_FILTER_STAGE_SOURCE
+        if (!rc && !wl_columnar_eval_stack_join_row_pending(r->frame)
+            && ctx->stage != WL_COLUMNAR_FILTER_STAGE_SOURCE
             && ctx->stage != WL_COLUMNAR_FILTER_STAGE_BATCH
             && ctx->stage != WL_COLUMNAR_FILTER_STAGE_JOIN_BATCH
             && ctx->stage != WL_COLUMNAR_FILTER_STAGE_FINISH
