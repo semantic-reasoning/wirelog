@@ -48,9 +48,13 @@ def latest_jobs(jobs, names, sha, run, attempt):
         completed = job.get("completed_at")
         if completed and datetime.fromisoformat(completed) < datetime.fromisoformat(job["created_at"]):
             fields = ("started_at", "completed_at", "conclusion", "steps")
-            if not previous or any(job[key] != previous[key] for key in fields):
+            if previous and all(job[key] == previous[key] for key in fields):
+                continue
+            # Actions can finish evaluating a skipped job before publishing
+            # its check row. Its start timestamp then matches creation.
+            if not (job["status"] == "completed" and job["conclusion"] == "skipped"
+                    and job["steps"] == [] and job["started_at"] == job["created_at"]):
                 raise ValueError(f"{name}: copied Actions check has no matching execution")
-            continue
         latest[name] = job
     return latest
 
@@ -230,10 +234,13 @@ def collect(args):
             lines.append(f"| {name} | | Missing or incomplete | | |")
             problems.append(f"{name}: missing or incomplete job")
             continue
-        duration = minutes(job, "started_at", "completed_at")
+        if job["conclusion"] == "skipped":
+            duration = queued = None
+        else:
+            duration = minutes(job, "started_at", "completed_at")
+            queued = minutes(job, "created_at", "started_at")
         if duration is not None:
             elapsed.append(duration)
-        queued = minutes(job, "created_at", "started_at")
         lines.append(f"| {name} | {job['run_attempt']} | {job['conclusion']} | "
                      f"{duration_text(queued)} | {duration_text(duration)} |")
         attempt = job["run_attempt"]

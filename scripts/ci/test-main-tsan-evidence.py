@@ -29,6 +29,13 @@ def job(name, attempt, outcome="success"):
     }
 
 
+def skipped_build(attempt):
+    return dict(job(BUILD, attempt, "skipped"), steps=[],
+                created_at="2026-12-09T21:17:12Z",
+                started_at="2026-12-09T21:17:12Z",
+                completed_at="2026-12-09T21:17:11Z")
+
+
 class MainTsanEvidenceTests(unittest.TestCase):
     def setUp(self):
         fixture = tempfile.TemporaryDirectory()
@@ -90,6 +97,21 @@ class MainTsanEvidenceTests(unittest.TestCase):
         copy = dict(job(BUILD, 2), created_at="2026-12-06T01:00:00Z")
         with self.assertRaisesRegex(ValueError, "no matching execution"):
             evidence.latest_jobs([copy], [BUILD], SHA, "42", 2)
+
+    def test_skipped_build_before_check_creation_is_reported(self):
+        self.history[0] = skipped_build(1)
+        with self.assertRaisesRegex(ValueError, r"build: skipped"):
+            self.collect()
+        summary = evidence.read(self.args.summary)
+        self.assertIn(f"| {BUILD} | 1 | skipped | unavailable | unavailable |", summary)
+        self.assertIn("Partial total build and shard execution minutes: 2.0.", summary)
+
+    def test_newer_skipped_build_supersedes_old_success(self):
+        self.history.append(skipped_build(2))
+        with self.assertRaisesRegex(ValueError, r"build: skipped"):
+            self.collect()
+        self.assertIn(f"| {BUILD} | 2 | skipped | unavailable | unavailable |",
+                      evidence.read(self.args.summary))
 
     def test_missing_current_receipt_does_not_reuse_old_success(self):
         self.fresh.rename(self.root / "lost")
