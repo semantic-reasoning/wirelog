@@ -5366,7 +5366,9 @@ wl_columnar_merge_concat_attempt_start_owned(const wl_plan_op_t *op,
         rc = wl_columnar_merge_concat_charge(control, id,
                 WL_COLUMNAR_MERGE_CONCAT_WORK);
         if (rc) goto done;
-        rc = wl_columnar_relation_scalar_source_begin_attempt_controlled(
+        rc =
+            wl_columnar_relation_scalar_source_begin_retained_attempt_controlled
+            (
             &ctx->sources[side], inputs[side], false);
         rc = wl_columnar_merge_concat_return(control, id, rc);
         if (rc) goto done;
@@ -5613,24 +5615,15 @@ wl_columnar_merge_concat_attempt_step_owned(
     case WL_COLUMNAR_MERGE_CONCAT_RIGHT: {
         unsigned side = ctx->phase == WL_COLUMNAR_MERGE_CONCAT_LEFT ? 0 : 1;
         if (ctx->source_initialized[side]) {
-            wl_columnar_relation_scalar_source_t *source = &ctx->sources[side];
-            if (source->phase == WL_COLUMNAR_RELATION_SCALAR_SOURCE_ENDING ||
-                wl_evaluation_control_extrema_recursive_progress(funding,
-                funding_id)){
-                bool done = false;
-                rc = wl_columnar_relation_scalar_source_end_step(source,
-                        ctx->execution_result, funding, funding_id, &done);
-                if (rc) {
-                    ctx->busy = false;
-                    return rc;
-                }
-                if (!done) break;
-            } else {
-                (void)wl_columnar_relation_scalar_source_end(source,
-                    ctx->execution_result);
-                if (source->phase !=
-                    WL_COLUMNAR_RELATION_SCALAR_SOURCE_DRAINED) abort();
+            bool done = false;
+            rc = wl_columnar_relation_scalar_source_end_step(
+                &ctx->sources[side], ctx->execution_result, funding, funding_id,
+                &done);
+            if (rc) {
+                ctx->busy = false;
+                return rc;
             }
+            if (!done) break;
             ctx->source_initialized[side] = false;
         }
         ++ctx->phase;
