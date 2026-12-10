@@ -8443,10 +8443,14 @@ int wl_columnar_relation_row_debt_prove_batch(
     const wl_columnar_relation_append_batch_t *, wl_evaluation_control_t *,
     uint64_t, bool *);
 int wl_columnar_relation_row_debt_append_private(
-    wl_columnar_relation_row_debt_t *, const int64_t *,
+    wl_columnar_relation_row_debt_t *, wl_columnar_relation_append_batch_t *,
+    const int64_t *,
     const col_delta_timestamp_t *);
+void wl_columnar_relation_row_debt_select_retirement(
+    wl_columnar_relation_row_debt_t *);
 int wl_columnar_relation_row_debt_retire_one(
-    wl_columnar_relation_row_debt_t *, wl_evaluation_control_t *, uint64_t,
+    wl_columnar_relation_row_debt_t *, wl_columnar_relation_append_batch_t *,
+    wl_evaluation_control_t *, uint64_t,
     bool *);
 bool wl_columnar_relation_row_debt_thread(
     const wl_columnar_relation_row_debt_t *);

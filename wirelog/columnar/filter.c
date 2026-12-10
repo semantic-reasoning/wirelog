@@ -4490,15 +4490,6 @@ wl_columnar_filter_row_debt_leave(wl_columnar_relation_row_debt_t *d, int rc)
 
 /* The selected intent is fresh bookkeeping for every actual attempt,
  * including a retry of the same CAS phase. It never authorizes resources. */
-static void
-wl_columnar_filter_row_debt_intent(wl_columnar_relation_row_debt_t *d)
-{
-    d->selected_phase = d->phase;
-    d->selected_cursor = d->image_cursor;
-    ++d->action;
-    d->intent_valid = true;
-}
-
 static int
 wl_columnar_filter_row_debt_forward_drain(wl_columnar_relation_row_debt_t *d,
     wl_columnar_relation_row_debt_status_t *status)
@@ -4520,7 +4511,7 @@ wl_columnar_filter_row_debt_forward_drain(wl_columnar_relation_row_debt_t *d,
         rc = wl_columnar_filter_row_debt_tuple(d, d->frame,
                 d->numeric_owner, ctx);
         if (rc) return wl_columnar_filter_row_debt_leave(d, rc);
-        wl_columnar_filter_row_debt_intent(d);
+        wl_columnar_relation_row_debt_select_retirement(d);
         rc = wl_evaluation_control_charge_attempt(d->original_control,
                 d->original_id, WL_COLUMNAR_RELATION_ROW_RETIRE_ACTION_WORK);
         if (rc) {
@@ -4544,7 +4535,8 @@ wl_columnar_filter_row_debt_forward_drain(wl_columnar_relation_row_debt_t *d,
         }
         bool financial = false;
         int previous_cleanup = d->cleanup_result;
-        rc = wl_columnar_relation_row_debt_retire_one(d, d->original_control,
+        rc = wl_columnar_relation_row_debt_retire_one(d, &ctx->batch,
+                d->original_control,
                 d->original_id, &financial);
         if (rc) {
             if (!financial) {
@@ -4639,7 +4631,8 @@ wl_columnar_filter_row_append(
     }
     WL_COLUMNAR_FILTER_ROW_DEBT_HOOK(d, control,
         WL_COLUMNAR_FILTER_ROW_DEBT_TEST_FORWARD);
-    (void)wl_columnar_relation_row_debt_append_private(d, values, stamp);
+    (void)wl_columnar_relation_row_debt_append_private(d, &ctx->batch, values,
+        stamp);
     return wl_columnar_filter_row_debt_forward_drain(d, status);
 }
 
@@ -4719,7 +4712,7 @@ wl_columnar_filter_row_debt_step_owned(
     if (!rc) rc = wl_columnar_filter_row_debt_tuple(d, frame, owner, ctx);
     if (!rc) rc = wl_evaluation_control_charge_attempt(funding, id, 0);
     if (rc) return wl_columnar_filter_row_debt_leave(d, rc);
-    wl_columnar_filter_row_debt_intent(d);
+    wl_columnar_relation_row_debt_select_retirement(d);
     if (d->phase == WL_COLUMNAR_RELATION_ROW_DEBT_UNBIND) {
         rc = wl_evaluation_control_charge_attempt(funding, id, 0);
         if (!rc) rc = wl_columnar_eval_stack_row_debt_unbind_owned(frame, owner,
@@ -4727,7 +4720,8 @@ wl_columnar_filter_row_debt_step_owned(
     } else {
         bool financial = false;
         int previous_cleanup = d->cleanup_result;
-        rc = wl_columnar_relation_row_debt_retire_one(d, funding, id,
+        rc = wl_columnar_relation_row_debt_retire_one(d, &ctx->batch, funding,
+                id,
                 &financial);
         if (rc && financial) d->cleanup_result = previous_cleanup;
         else if (rc) d->cleanup_result = rc;

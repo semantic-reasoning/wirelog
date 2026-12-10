@@ -343,8 +343,13 @@ and stream consumers retire row debt before the batch, reader, or stream
 ACK can advance. Public histories stop after actual row publication and
 check unpublished results, funded cleanup, and healthy retry.
 
-Remaining #2369 work includes Snapshot payload source retirement, the JOIN
-pipeline sink's row debt, and nonstream generic FINISH qualification.
+The JOIN pipeline sink retains wide output capture under its own writer and
+retires that row before advancing the retained input or ending the batch.
+The configured sink test interrupts append and Native retirement, then
+verifies healthy delivery on retry.
+
+Remaining #2369 work includes Snapshot payload source retirement and
+nonstream generic FINISH qualification.
 #2370 owns the containing Source issuance and Native/Source carry certificates.
 
 The second #2368 bundle (Refs #2368 only) delivers:

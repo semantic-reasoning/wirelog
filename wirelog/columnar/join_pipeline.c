@@ -1232,6 +1232,8 @@ typedef struct {
         wl_columnar_relation_capacity_retirement_t capacity_retirement;
     };
     wl_columnar_relation_private_batch_drain_t writer_drain;
+    wl_columnar_relation_row_debt_t sink_row;
+    bool sink_row_pending;
     bool writer_initialized, unary_finished, capacity_pending;
     bool streaming, schema_exchange, exchange_active, producer_done;
     bool consumer_live, consumer_pending, output_in_frame;
@@ -2024,6 +2026,115 @@ wl_columnar_join_host_forward_end(wl_columnar_join_host_t *h,
     return rc;
 }
 
+static bool
+wl_columnar_join_host_sink_row_valid(const wl_columnar_join_host_t *h)
+{
+    const wl_columnar_eval_plan_numeric_attempt_t *r = h->parent;
+    return h->busy && r->composed_busy
+           && wl_columnar_join_host_valid(r, r->frame) == h
+           && r->phase == WL_COLUMNAR_EVAL_PLAN_NUMERIC_COMPOSE_PENDING
+           && r->pending_action ==
+           WL_COLUMNAR_EVAL_PLAN_NUMERIC_COMPOSE_JOIN_BATCH
+           && !h->exchange_active && !h->capacity_pending
+           && h->writer_initialized && h->source_initialized
+           && h->output && h->writer.identity == &h->writer
+           && h->writer.raw.relation == h->output
+           && h->writer.control == r->control
+           && h->writer.attempt_id == r->attempt_id
+           && h->source.identity == &h->source
+           && h->source.control == r->control
+           && h->source.attempt_id == r->attempt_id
+           && h->source.phase == WL_COLUMNAR_RELATION_SCALAR_SOURCE_HELD;
+}
+
+#ifdef WL_SESSION_TEST_HOOKS
+void (*wl_columnar_join_pipeline_test_sink_row)(
+    const wl_columnar_relation_row_debt_t *, wl_evaluation_control_t *, bool);
+#endif
+
+static int
+wl_columnar_join_host_sink_row_append(wl_columnar_join_host_t *h,
+    const int64_t *values)
+{
+    if (!wl_columnar_join_host_sink_row_valid(h) || h->sink_row_pending
+        || h->row >= h->source.nrows || h->source.width != h->output->ncols
+        || (uint64_t)h->base + h->row != h->output->nrows
+        || h->output->nrows >= h->output->capacity
+        || h->output == h->source.descriptor || h->output == h->source.owner)
+        return EINVAL;
+    wl_columnar_eval_plan_numeric_attempt_t *r = h->parent;
+    int rc = wl_columnar_relation_scalar_source_validate_attempt_controlled(
+        &h->source, r->control, r->attempt_id);
+    if (rc) return rc;
+    rc = wl_columnar_join_host_original(h, 128);
+    if (rc) return rc;
+    rc = wl_columnar_relation_row_debt_prove_batch(&h->writer, r->control,
+            r->attempt_id, NULL);
+    if (rc) return rc;
+    col_delta_timestamp_t stamp = {0};
+    bool stamped = h->source.preserve_timestamps && h->source.timestamps;
+    if (stamped) {
+        if (!h->output->timestamps) return EINVAL;
+        stamp = h->source.timestamps[h->row];
+    }
+    rc = wl_columnar_join_host_original(h, 0);
+    if (rc) return rc;
+    wl_columnar_relation_row_debt_t *d = &h->sink_row;
+    wl_columnar_relation_row_debt_init(d);
+    d->target = h->output;
+    d->original_control = r->control;
+    d->original_id = r->attempt_id;
+    d->original_control_identity = wl_evaluation_control_identity(r->control);
+    d->batch_nonce = h->writer.raw.single.set.acquisition_nonce;
+    d->phase = WL_COLUMNAR_RELATION_ROW_DEBT_FORWARD;
+    h->sink_row_pending = true;
+    rc = wl_columnar_relation_row_debt_append_private(d, &h->writer,
+            values, stamped ? &stamp : NULL);
+    if (rc == ENOMEM && h->output->memory_budget_denial_pending) rc = ENOSPC;
+#ifdef WL_SESSION_TEST_HOOKS
+    if (wl_columnar_join_pipeline_test_sink_row)
+        wl_columnar_join_pipeline_test_sink_row(d, r->control, false);
+#endif
+    int observed = wl_columnar_join_host_original(h, 0);
+    return rc ? rc : observed;
+}
+
+static int
+wl_columnar_join_host_sink_row_retire(wl_columnar_join_host_t *h,
+    wl_evaluation_control_t *funding, uint64_t id)
+{
+    wl_columnar_relation_row_debt_t *d = &h->sink_row;
+    if (!wl_columnar_join_host_sink_row_valid(h) || d->identity != d
+        || !wl_columnar_relation_row_debt_thread(d)
+        || d->target != h->output || d->original_control != h->parent->control
+        || d->original_id != h->parent->attempt_id
+        || d->original_control_identity !=
+        wl_evaluation_control_identity(h->parent->control)
+        || d->batch_nonce != h->writer.raw.single.set.acquisition_nonce)
+        return EINVAL;
+    int rc = wl_evaluation_control_charge_attempt(funding, id,
+            WL_COLUMNAR_RELATION_ROW_RETIRE_ACTION_WORK);
+    if (rc) return rc;
+    if (d->phase != WL_COLUMNAR_RELATION_ROW_DEBT_UNBIND) {
+        wl_columnar_relation_row_debt_select_retirement(d);
+        rc = wl_columnar_relation_row_debt_retire_one(d, &h->writer, funding,
+                id, NULL);
+        if (rc) return rc;
+#ifdef WL_SESSION_TEST_HOOKS
+        if (wl_columnar_join_pipeline_test_sink_row)
+            wl_columnar_join_pipeline_test_sink_row(d, funding, true);
+#endif
+        return wl_evaluation_control_charge_attempt(funding, id, 0);
+    }
+    if (d->row_ready || d->image_columns || d->image_timestamps
+        || d->capture.allocated || d->capture.credit_held ||
+        d->capture.ref_held)
+        return EBUSY;
+    d->target = NULL;
+    h->sink_row_pending = false;
+    return wl_evaluation_control_charge_attempt(funding, id, 0);
+}
+
 static int
 wl_columnar_join_host_forward(wl_columnar_join_host_t *h,
     wl_evaluation_control_t *funding, uint64_t id)
@@ -2673,12 +2784,16 @@ wl_columnar_join_host_forward(wl_columnar_join_host_t *h,
         return 0;
     case WL_COLUMNAR_JOIN_HOST_APPEND:
         WL_COLUMNAR_JOIN_HOST_HOOK(h, WL_COLUMNAR_JOIN_PIPELINE_TEST_SINK);
-        rc =
-            wl_columnar_relation_append_batch_selected_source_row_operator_controlled
-            (
-            &h->writer, &h->source, h->row,
-            h->streaming ? h->row_buffer : h->prepare.types, h->source.width);
-        if (!rc) {
+        if (h->source.width > 16)
+            rc = wl_columnar_join_host_sink_row_append(h,
+                    h->streaming ? h->row_buffer : h->prepare.types);
+        else rc =
+                wl_columnar_relation_append_batch_selected_source_row_operator_controlled
+                (
+                &h->writer, &h->source, h->row,
+                h->streaming ? h->row_buffer : h->prepare.types,
+                h->source.width);
+        if (!rc || (h->sink_row_pending && h->sink_row.row_published)) {
             ++h->row; h->column = 0; h->phase = WL_COLUMNAR_JOIN_HOST_GATHER;
         }
         return rc;
@@ -3232,6 +3347,8 @@ wl_columnar_join_pipeline_numeric_step_body(
     }
     if (r->semantic_result && !h->result)
         wl_columnar_join_host_fail(h, r->semantic_result);
+    if (h->sink_row_pending)
+        return wl_columnar_join_host_sink_row_retire(h, funding, funding_id);
     if (h->capacity_pending) {
 #ifdef WL_SESSION_TEST_HOOKS
         if (wl_columnar_join_pipeline_test_capacity_checkpoint)

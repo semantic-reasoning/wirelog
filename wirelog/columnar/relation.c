@@ -23192,10 +23192,11 @@ wl_columnar_relation_row_debt_prove_batch(
 
 int
 wl_columnar_relation_row_debt_append_private(
-    wl_columnar_relation_row_debt_t *d, const int64_t *values,
+    wl_columnar_relation_row_debt_t *d,
+    wl_columnar_relation_append_batch_t *batch,
+    const int64_t *values,
     const col_delta_timestamp_t *stamp)
 {
-    wl_columnar_relation_append_batch_t *batch = &d->context->batch;
     wl_evaluation_control_t *control = d->original_control;
     uint64_t id = d->original_id;
     int rc = wl_columnar_relation_batch_check(batch);
@@ -23231,26 +23232,27 @@ failed:
  * proofs split native ownership from the following action with real checks. */
 static int
 wl_columnar_relation_row_debt_action_proof(
-    wl_columnar_relation_row_debt_t *d, wl_evaluation_control_t *funding,
+    wl_columnar_relation_row_debt_t *d,
+    wl_columnar_relation_append_batch_t *batch,
+    wl_evaluation_control_t *funding,
     uint64_t id, bool *financial)
 {
     int rc = wl_columnar_relation_row_debt_check(funding, id, financial);
     if (rc) return rc;
     if (d->progress == WL_COLUMNAR_RELATION_ROW_DEBT_ROW_RESOURCES) {
         if (!d->row_ready) return EINVAL;
-        if (d->context->batch.control != d->original_control
-            || d->context->batch.attempt_id != d->original_id
-            || d->context->batch.raw.single.set.acquisition_nonce !=
+        if (batch->control != d->original_control
+            || batch->attempt_id != d->original_id
+            || batch->raw.single.set.acquisition_nonce !=
             d->batch_nonce)
             return EINVAL;
-        rc = wl_columnar_relation_row_debt_prove_batch(&d->context->batch,
+        rc = wl_columnar_relation_row_debt_prove_batch(batch,
                 funding, id, financial);
         if (rc) return rc;
-        if (d->context->batch.raw.relation != d->target
+        if (batch->raw.relation != d->target
             || d->image_cursor > d->image_extent
             || (d->image_extent && !d->image_columns)) return EINVAL;
     } else {
-        const wl_columnar_relation_append_batch_t *batch = &d->context->batch;
         if (d->row_ready || d->row_published || d->growth_published
             || d->image_columns || d->image_timestamps || d->image_extent
             || d->image_cursor || d->refund_ready || d->downsize_ready)
@@ -23273,15 +23275,27 @@ wl_columnar_relation_row_debt_row_drained(wl_columnar_relation_row_debt_t *d)
     d->phase = WL_COLUMNAR_RELATION_ROW_DEBT_CAPTURE_BUFFER;
 }
 
+void
+wl_columnar_relation_row_debt_select_retirement(
+    wl_columnar_relation_row_debt_t *d)
+{
+    d->selected_phase = d->phase;
+    d->selected_cursor = d->image_cursor;
+    ++d->action;
+    d->intent_valid = true;
+}
+
 int
 wl_columnar_relation_row_debt_retire_one(
-    wl_columnar_relation_row_debt_t *d, wl_evaluation_control_t *funding,
+    wl_columnar_relation_row_debt_t *d,
+    wl_columnar_relation_append_batch_t *batch,
+    wl_evaluation_control_t *funding,
     uint64_t id, bool *financial)
 {
     if (financial) *financial = false;
     if (!d->intent_valid || d->selected_phase != d->phase
         || d->selected_cursor != d->image_cursor) return EINVAL;
-    int rc = wl_columnar_relation_row_debt_action_proof(d, funding, id,
+    int rc = wl_columnar_relation_row_debt_action_proof(d, batch, funding, id,
             financial);
     if (rc) return rc;
     wl_columnar_relation_row_t *row = &d->row;
