@@ -2521,6 +2521,16 @@ wl_columnar_eval_stack_filter_context_nonstream_owned(
 }
 
 int
+wl_columnar_eval_stack_filter_context_stream_step_owned(
+    wl_columnar_eval_stack_cleanup_frame_t *frame,
+    wl_columnar_filter_context_t **out, const void *owner)
+{
+    if (!frame || frame->stream_dispatch != WL_COLUMNAR_JOIN_STREAM_STEP)
+        return EBUSY;
+    return wl_columnar_eval_stack_filter_context_owned(frame, out, owner);
+}
+
+int
 wl_columnar_eval_stack_filter_context_owned(
     wl_columnar_eval_stack_cleanup_frame_t *frame,
     wl_columnar_filter_context_t **out, const void *owner)
@@ -2608,8 +2618,9 @@ wl_columnar_eval_stack_scalar_source_admit_owned(
             frame->stream_input, frame->stream_generation,
             frame->stream_schema))
             return EBUSY;
-        /* The actual stream lease retains its separate legacy BEGIN contract. */
-        return wl_columnar_relation_scalar_source_admit_attempt_controlled(
+        return
+            wl_columnar_relation_scalar_source_admit_retained_attempt_controlled
+            (
             source,
             relation, timestamps, admit);
     }

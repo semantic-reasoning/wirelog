@@ -4738,6 +4738,24 @@ wl_columnar_filter_op_attempt_step_owned(
                NULL, 0);
 }
 
+int
+wl_columnar_filter_stream_source_step_owned(
+    wl_columnar_eval_stack_cleanup_frame_t *frame,
+    wl_columnar_filter_status_t *status, const void *owner,
+    wl_evaluation_control_t *funding, uint64_t id)
+{
+    wl_columnar_filter_context_t *ctx = NULL;
+    int rc = wl_columnar_eval_stack_filter_context_stream_step_owned(frame,
+            &ctx, owner);
+    if (rc) return rc;
+    if (ctx->stage != WL_COLUMNAR_FILTER_STAGE_SOURCE
+        && ctx->stage != WL_COLUMNAR_FILTER_STAGE_JOIN_RIGHT_SOURCE)
+        return wl_columnar_filter_op_attempt_step_owned(frame, status, owner);
+    if (!funding || funding == ctx->control || !id) return EINVAL;
+    return wl_columnar_filter_op_attempt_step_funded(frame, status, owner,
+               funding, id);
+}
+
 #ifdef WL_SESSION_TEST_HOOKS
 void (*wl_columnar_filter_test_reduce_constructor_cleanup)(
     wl_columnar_relation_constructor_owner_t *, wl_evaluation_control_t *,
@@ -4771,8 +4789,7 @@ wl_columnar_filter_cleanup_source_step(
     wl_columnar_relation_scalar_source_t *source,
     int result, wl_evaluation_control_t *funding, uint64_t id, bool *done)
 {
-    if (source->phase == WL_COLUMNAR_RELATION_SCALAR_SOURCE_ENDING ||
-        wl_evaluation_control_extrema_recursive_progress(funding, id))
+    if (funding || source->phase == WL_COLUMNAR_RELATION_SCALAR_SOURCE_ENDING)
         return wl_columnar_relation_scalar_source_end_step(source, result,
                    funding, id, done);
     (void)wl_columnar_relation_scalar_source_end(source, result);
@@ -4946,16 +4963,21 @@ wl_columnar_filter_op_attempt_step_funded(
         ctx->stage = WL_COLUMNAR_FILTER_STAGE_JOIN_RIGHT_SOURCE;
         break;
     case WL_COLUMNAR_FILTER_STAGE_JOIN_RIGHT_SOURCE:
-        if (ctx->join_right_bare) {
-            rc = EBUSY; goto protocol_error;
-        }
         if (ctx->join_right_initialized) {
             bool done;
-            rc = wl_columnar_filter_cleanup_source_step(&ctx->join_right,
-                    ctx->execution_result, funding, id, &done);
+            if (ctx->join_right_bare) {
+                if (!funding) {
+                    rc = EBUSY; goto protocol_error;
+                }
+                rc = wl_columnar_relation_empty_source_end(
+                    &ctx->join_empty_reader, funding, id, &done);
+                if (rc == EAGAIN) break;
+            } else rc = wl_columnar_filter_cleanup_source_step(&ctx->join_right,
+                        ctx->execution_result, funding, id, &done);
             if (rc) goto protocol_error;
             if (!done) break;
             ctx->join_right_initialized = false;
+            ctx->join_right_bare = false;
         }
         ctx->stage = WL_COLUMNAR_FILTER_STAGE_JOIN_PHYSICAL;
         break;
@@ -5089,16 +5111,21 @@ wl_columnar_filter_op_attempt_step_funded(
         ctx->stage = WL_COLUMNAR_FILTER_STAGE_SOURCE;
         break;
     case WL_COLUMNAR_FILTER_STAGE_SOURCE:
-        if (ctx->source_bare) {
-            rc = EBUSY; goto protocol_error;
-        }
         if (ctx->source_initialized) {
             bool done;
-            rc = wl_columnar_filter_cleanup_source_step(&ctx->source,
-                    ctx->execution_result, funding, id, &done);
+            if (ctx->source_bare) {
+                if (!funding) {
+                    rc = EBUSY; goto protocol_error;
+                }
+                rc = wl_columnar_relation_empty_source_end(
+                    &ctx->source_empty_reader, funding, id, &done);
+                if (rc == EAGAIN) break;
+            } else rc = wl_columnar_filter_cleanup_source_step(&ctx->source,
+                        ctx->execution_result, funding, id, &done);
             if (rc) goto protocol_error;
             if (!done) break;
             ctx->source_initialized = false;
+            ctx->source_bare = false;
         }
         ctx->stage = ctx->join_decision_pending
             ? WL_COLUMNAR_FILTER_STAGE_JOIN_DECIDE :

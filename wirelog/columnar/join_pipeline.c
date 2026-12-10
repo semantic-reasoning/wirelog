@@ -1700,13 +1700,39 @@ wl_columnar_join_pipeline_numeric_funding_work(
 }
 
 static int
-wl_columnar_join_host_consumer(wl_columnar_join_host_t *h, unsigned action)
+wl_columnar_join_host_consumer_step(wl_columnar_join_host_t *h,
+    wl_evaluation_control_t *funding, uint64_t id)
+{
+    wl_columnar_eval_plan_numeric_attempt_t *r = h->parent;
+    wl_columnar_filter_status_t status;
+    int rc = wl_columnar_filter_stream_source_step_owned(r->frame, &status,
+            r, funding, id);
+    if (!rc) h->consumer_status = status;
+    return rc;
+}
+
+static int
+wl_columnar_join_host_consumer(wl_columnar_join_host_t *h, unsigned action,
+    wl_evaluation_control_t *funding, uint64_t id)
 {
     wl_columnar_eval_plan_numeric_attempt_t *r = h->parent;
     const wl_plan_op_t *op = &r->plan->ops[h->consumer_cursor];
     int rc = wl_columnar_eval_stack_stream_dispatch_owned(r->frame, r, h, op,
             action, true);
     if (rc) return rc;
+    if (action == WL_COLUMNAR_JOIN_STREAM_STEP
+        && h->phase != WL_COLUMNAR_JOIN_HOST_ABORT) {
+        wl_columnar_filter_context_t *ctx = NULL;
+        rc = wl_columnar_eval_stack_filter_context_owned(r->frame, &ctx, r);
+        if (!rc && ctx->stage != WL_COLUMNAR_FILTER_STAGE_SOURCE
+            && ctx->stage != WL_COLUMNAR_FILTER_STAGE_JOIN_RIGHT_SOURCE)
+            rc = wl_columnar_join_host_original(h, 1);
+        if (rc) {
+            int closed = wl_columnar_eval_stack_stream_dispatch_owned(
+                r->frame, r, h, op, action, false);
+            return closed ? closed : rc;
+        }
+    }
     WL_COLUMNAR_JOIN_HOST_HOOK(h, WL_COLUMNAR_JOIN_PIPELINE_TEST_CONSUMER);
     if (action == WL_COLUMNAR_JOIN_STREAM_START) {
         switch (op->op) {
@@ -1729,8 +1755,7 @@ wl_columnar_join_host_consumer(wl_columnar_join_host_t *h, unsigned action)
         default: rc = EINVAL; break;
         }
     } else if (action == WL_COLUMNAR_JOIN_STREAM_STEP) {
-        rc = wl_columnar_filter_op_attempt_step_owned(r->frame,
-                &h->consumer_status, r);
+        rc = wl_columnar_join_host_consumer_step(h, funding, id);
     } else rc = wl_columnar_filter_op_attempt_ack_owned(r->frame, r);
     bool done = false;
     int state = wl_columnar_eval_stack_stream_consumer_state_owned(r->frame,
@@ -1781,8 +1806,8 @@ wl_columnar_join_host_consumer_cleanup(wl_columnar_join_host_t *h,
     unsigned action = h->consumer_status.progress ==
         WL_COLUMNAR_FILTER_PROGRESS_DONE
         ? WL_COLUMNAR_JOIN_STREAM_ACK : WL_COLUMNAR_JOIN_STREAM_STEP;
-    if (!parent->native_cleanup) return wl_columnar_join_host_consumer(h,
-                   action);
+    if (!parent->native_cleanup)
+        return wl_columnar_join_host_consumer(h, action, funding, id);
     const wl_plan_op_t *op = &r->plan->ops[h->consumer_cursor];
     rc = wl_columnar_eval_stack_stream_dispatch_owned(r->frame, r, h, op,
             action, true);
@@ -1792,8 +1817,7 @@ wl_columnar_join_host_consumer_cleanup(wl_columnar_join_host_t *h,
             id, NULL);
     if (!rc) rc = wl_evaluation_control_charge_attempt(funding, id, 0);
     if (!rc) rc = action == WL_COLUMNAR_JOIN_STREAM_STEP
-        ? wl_columnar_filter_op_attempt_step_owned(r->frame,
-                &h->consumer_status, r)
+        ? wl_columnar_join_host_consumer_step(h, funding, id)
         : wl_columnar_filter_op_attempt_ack_owned(r->frame, r);
     int paid = wl_evaluation_control_charge_attempt(funding, id, 0);
     if (!rc) rc = paid;
@@ -1997,7 +2021,8 @@ wl_columnar_join_host_forward_end(wl_columnar_join_host_t *h,
 }
 
 static int
-wl_columnar_join_host_forward(wl_columnar_join_host_t *h)
+wl_columnar_join_host_forward(wl_columnar_join_host_t *h,
+    wl_evaluation_control_t *funding, uint64_t id)
 {
     wl_columnar_eval_plan_numeric_attempt_t *r = h->parent;
     const wl_plan_op_t *op = h->op;
@@ -2025,7 +2050,9 @@ wl_columnar_join_host_forward(wl_columnar_join_host_t *h)
         if (!rc) h->phase = WL_COLUMNAR_JOIN_HOST_LEFT_HOLD;
         return rc;
     case WL_COLUMNAR_JOIN_HOST_LEFT_HOLD:
-        rc = wl_columnar_relation_scalar_source_admit_attempt_controlled(
+        rc =
+            wl_columnar_relation_scalar_source_admit_retained_attempt_controlled
+            (
             &h->left_source, h->left, false,
             WL_COLUMNAR_RELATION_SOURCE_ADMIT_INLINE);
         if (!rc) h->phase = WL_COLUMNAR_JOIN_HOST_FULL;
@@ -2102,7 +2129,9 @@ wl_columnar_join_host_forward(wl_columnar_join_host_t *h)
         if (!rc) h->phase = WL_COLUMNAR_JOIN_HOST_RIGHT_HOLD;
         return rc;
     case WL_COLUMNAR_JOIN_HOST_RIGHT_HOLD: {
-        rc = wl_columnar_relation_scalar_source_admit_attempt_controlled(
+        rc =
+            wl_columnar_relation_scalar_source_admit_retained_attempt_controlled
+            (
             &h->right_source, h->right, false,
             WL_COLUMNAR_RELATION_SOURCE_ADMIT_INLINE);
         if (rc) return rc;
@@ -2261,7 +2290,9 @@ wl_columnar_join_host_forward(wl_columnar_join_host_t *h)
     case WL_COLUMNAR_JOIN_HOST_STAGE_RIGHT_HOLD: {
         wl_columnar_join_host_stage_t *stage =
             &h->stages[h->stage_cursor - r->cursor - 1u];
-        rc = wl_columnar_relation_scalar_source_admit_attempt_controlled(
+        rc =
+            wl_columnar_relation_scalar_source_admit_retained_attempt_controlled
+            (
             &stage->source, stage->right, false,
             WL_COLUMNAR_RELATION_SOURCE_ADMIT_INLINE);
         if (!rc) {
@@ -2276,7 +2307,9 @@ wl_columnar_join_host_forward(wl_columnar_join_host_t *h)
         if (!rc) h->phase = WL_COLUMNAR_JOIN_HOST_STAGE_LEFT_HOLD;
         return rc;
     case WL_COLUMNAR_JOIN_HOST_STAGE_LEFT_HOLD:
-        rc = wl_columnar_relation_scalar_source_begin_attempt_controlled(
+        rc =
+            wl_columnar_relation_scalar_source_begin_retained_attempt_controlled
+            (
             &h->shape_source, h->shape_current, false);
         if (!rc) h->phase = WL_COLUMNAR_JOIN_HOST_STAGE_KEYS_ALLOC;
         return rc;
@@ -2508,11 +2541,14 @@ wl_columnar_join_host_forward(wl_columnar_join_host_t *h)
         }
         return rc;
     case WL_COLUMNAR_JOIN_HOST_CONSUMER_START:
-        return wl_columnar_join_host_consumer(h, WL_COLUMNAR_JOIN_STREAM_START);
+        return wl_columnar_join_host_consumer(h, WL_COLUMNAR_JOIN_STREAM_START,
+                   funding, id);
     case WL_COLUMNAR_JOIN_HOST_CONSUMER_STEP:
-        return wl_columnar_join_host_consumer(h, WL_COLUMNAR_JOIN_STREAM_STEP);
+        return wl_columnar_join_host_consumer(h, WL_COLUMNAR_JOIN_STREAM_STEP,
+                   funding, id);
     case WL_COLUMNAR_JOIN_HOST_CONSUMER_ACK:
-        return wl_columnar_join_host_consumer(h, WL_COLUMNAR_JOIN_STREAM_ACK);
+        return wl_columnar_join_host_consumer(h, WL_COLUMNAR_JOIN_STREAM_ACK,
+                   funding, id);
     case WL_COLUMNAR_JOIN_HOST_RESTORE:
         rc = wl_columnar_join_host_original(h, 128);
         if (rc) return rc;
@@ -2533,7 +2569,9 @@ wl_columnar_join_host_forward(wl_columnar_join_host_t *h)
         if (!rc) h->phase = WL_COLUMNAR_JOIN_HOST_SOURCE_HOLD;
         return rc;
     case WL_COLUMNAR_JOIN_HOST_SOURCE_HOLD:
-        rc = wl_columnar_relation_scalar_source_begin_attempt_controlled(
+        rc =
+            wl_columnar_relation_scalar_source_begin_retained_attempt_controlled
+            (
             &h->source, h->streaming ? h->transformed.rel : h->pending,
             (h->streaming ? h->transformed.rel : h->pending)->timestamps !=
             NULL);
@@ -3211,7 +3249,8 @@ wl_columnar_join_pipeline_numeric_step_body(
         bool consumer = h->phase == WL_COLUMNAR_JOIN_HOST_CONSUMER_START
             || h->phase == WL_COLUMNAR_JOIN_HOST_CONSUMER_STEP
             || h->phase == WL_COLUMNAR_JOIN_HOST_CONSUMER_ACK;
-        rc = wl_columnar_join_host_original(h, 1);
+        rc = wl_columnar_join_host_original(h,
+                h->phase == WL_COLUMNAR_JOIN_HOST_CONSUMER_STEP ? 0 : 1);
         if (!rc) {
             if (h->phase == WL_COLUMNAR_JOIN_HOST_ACK) {
                 wl_columnar_join_batch_sink_ack_result_t result =
@@ -3225,7 +3264,7 @@ wl_columnar_join_pipeline_numeric_step_body(
                 if (rc && wl_evaluation_control_charge_attempt(funding,
                     funding_id, 0))
                     return rc;
-            } else rc = wl_columnar_join_host_forward(h);
+            } else rc = wl_columnar_join_host_forward(h, funding, funding_id);
             if (consumer && h->consumer_pending) return rc;
         }
         if (rc) wl_columnar_join_host_fail(h, rc);

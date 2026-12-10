@@ -9241,6 +9241,9 @@ int wl_columnar_filter_op_attempt_step_funded(
 int wl_columnar_filter_op_attempt_step_owned(
     wl_columnar_eval_stack_cleanup_frame_t *, wl_columnar_filter_status_t *,
     const void *);
+int wl_columnar_filter_stream_source_step_owned(
+    wl_columnar_eval_stack_cleanup_frame_t *, wl_columnar_filter_status_t *,
+    const void *, wl_evaluation_control_t *, uint64_t);
 /* Nonstream BATCH/JOIN_BATCH only; other lifecycle stages return EBUSY.
  * One invocation per fresh dedicated financier generation, no incoming SOURCE
  * promise. The caller owns this precondition; the helper does not inspect the
@@ -9284,6 +9287,9 @@ int wl_columnar_eval_stack_scalar_source_admit_owned(
     const wl_plan_op_t *,
     wl_columnar_relation_scalar_source_t *, const col_rel_t *, bool, uint32_t);
 int wl_columnar_eval_stack_filter_context_nonstream_owned(
+    wl_columnar_eval_stack_cleanup_frame_t *, wl_columnar_filter_context_t **,
+    const void *);
+int wl_columnar_eval_stack_filter_context_stream_step_owned(
     wl_columnar_eval_stack_cleanup_frame_t *, wl_columnar_filter_context_t **,
     const void *);
 int wl_columnar_filter_op_attempt_ack_owned(
