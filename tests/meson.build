@@ -7835,11 +7835,7 @@ foreach join_host_case : [
   if join_host_case.startswith('domains-')
     join_host_suites += ['evaluation_join_host_domains']
   endif
-  # Wide ROW recovery took 83–86 s under Clang ASan. Give it the same
-  # scheduling and watchdog as the other 257-column histories.
-  wide_join_host = join_host_case in [
-    'domains-wide-plain', 'domains-wide-timestamped', 'stream-row', 'sink-row',
-  ]
+  wide_join_host = join_host_case in ['domains-wide-plain', 'domains-wide-timestamped']
   join_host_parallel = true
   join_host_timeout = 60
   if join_host_case.startswith('growth-') or wide_join_host
