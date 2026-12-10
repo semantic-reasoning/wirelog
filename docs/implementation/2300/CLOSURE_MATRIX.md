@@ -306,11 +306,17 @@ It does not close #2368, L.PARENT or L.END. Still open within #2368:
 - the sourced inventories above;
 - whole caller/registration/ACK bounds.
 
-Handoffs: #2369 moves the legacy synchronous `scalar_source_end` callers,
-including framed serial SOURCE_END, to the finite END step under its RUNNING
-and FINISH adapters, and drives the recursive step; the recursive drive
-holds no maintenance control. #2370 owns the containing Source issuance and
-Native/Source carry certificates.
+The framed serial materializer retains readers acquired by a refused
+`SOURCE_HOLD` and runs one finite `SOURCE_END` action per Native grant on
+ordinary and recursive routes. The grant funds the reader release or metadata
+chunk. The frame keeps ownership until it consumes the terminal receipt.
+The nonrecursive public STEP fixture witnesses appended rows, one-short
+funding, a failed release CAS, cancellation before and after release, and
+replay of a cancelled terminal receipt without a second release.
+
+Remaining #2369 work includes the other legacy synchronous source callers,
+RUNNING row debt, stream input and output adapters, and generic FINISH.
+#2370 owns the containing Source issuance and Native/Source carry certificates.
 
 The second #2368 bundle (Refs #2368 only) delivers:
 
