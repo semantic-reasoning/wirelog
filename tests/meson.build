@@ -7963,22 +7963,21 @@ test('evaluation_cold_third_self_sources', test_evaluation_cold_sources_exe,
 test('evaluation_cold_third_registry_sources',
      test_evaluation_cold_sources_exe, args: ['third_registry'],
      suite: cold_sources_suite, timeout: 600)
-# The combined route/order sweep exceeded the Main TSan watchdog (#2479).
+# The combined route/order sweeps exceeded the Main TSan watchdog (#2479).
 # Keep each complete history, with identical registration on every build.
-foreach route : ['sealed', 'loaded']
-  foreach order : ['left-first', 'right-first']
-    test('evaluation_cold_third_both_after_' + route + '_' + order + '_sources',
-         test_evaluation_cold_sources_exe, args: ['third_both_after', route, order],
-         suite: cold_sources_suite, timeout: 600)
+foreach third_case : ['third_both_after', 'third_right_two']
+  foreach route : ['sealed', 'loaded']
+    foreach order : ['left-first', 'right-first']
+      test('evaluation_cold_' + third_case + '_' + route + '_' + order + '_sources',
+           test_evaluation_cold_sources_exe, args: [third_case, route, order],
+           suite: cold_sources_suite, timeout: 600)
+    endforeach
   endforeach
 endforeach
 test('evaluation_cold_third_both_mid_loaded_sources', test_evaluation_cold_sources_exe,
      args: ['third_both_mid', 'loaded'], suite: cold_sources_suite, timeout: 600)
 test('evaluation_cold_third_both_mid_sources',
      test_evaluation_cold_sources_exe, args: ['third_both_mid', 'sealed'],
-     suite: cold_sources_suite, timeout: 600)
-test('evaluation_cold_third_right_two_sources',
-     test_evaluation_cold_sources_exe, args: ['third_right_two'],
      suite: cold_sources_suite, timeout: 600)
 test('evaluation_cold_general_step_sources', test_evaluation_cold_sources_exe,
      args: ['general_step'], suite: cold_sources_suite, timeout: 600)

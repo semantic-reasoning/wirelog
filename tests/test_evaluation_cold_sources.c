@@ -5568,8 +5568,8 @@ prog_case(const prog_t *p, via_t via, const char *order)
 }
 
 /* Arguments "third<run>": a third input, and a registry larger than three
- * relations, one run per group of programs. The after-both sweep can also
- * select a single route and input order. */
+ * relations, one run per group of programs. The after-both and right-two
+ * sweeps can also select a single route and input order. */
 static void
 third_cases(const char *run, const char *part, const char *order)
 {
@@ -5584,8 +5584,10 @@ third_cases(const char *run, const char *part, const char *order)
         {"_both_mid", "both_third_mid"},
         {"_right_two", "right_two_cold"}
     };
+    bool split_route_order = !strcmp(run, "_both_after")
+        || !strcmp(run, "_right_two");
     if (order) {
-        CHECK(!strcmp(run, "_both_after") && part);
+        CHECK(split_route_order && part);
         CHECK(!strcmp(order, "left-first") || !strcmp(order, "right-first"));
     }
     size_t ran = 0;
@@ -5595,7 +5597,7 @@ third_cases(const char *run, const char *part, const char *order)
         const prog_t *p = find_prog(cases[i].name);
         if (part) {
             CHECK(!strcmp(run, "_self") || !strcmp(run, "_both_mid")
-                || !strcmp(run, "_both_after"));
+                || split_route_order);
             CHECK(!strcmp(part, "sealed") || !strcmp(part, "loaded"));
         }
         if (!part || !strcmp(part, "sealed")) prog_case(p, VIA_SEAL, order);
