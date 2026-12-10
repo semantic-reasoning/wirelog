@@ -2663,7 +2663,6 @@ wl_columnar_eval_stack_filter_context_stream_step_owned(
 {
     if (!frame || frame->stream_dispatch != WL_COLUMNAR_JOIN_STREAM_STEP)
         return EBUSY;
-    if (frame->row_debt) return EBUSY;
     return wl_columnar_eval_stack_filter_context_owned(frame, out, owner);
 }
 
@@ -3021,7 +3020,9 @@ wl_columnar_eval_stack_stream_dispatch_owned(
         action, op, frame->stream_input, frame->stream_generation,
         frame->stream_schema)) return EINVAL;
     if (begin) {
-        if (frame->stream_dispatch) return EBUSY;
+        if (frame->stream_dispatch
+            || (action == WL_COLUMNAR_JOIN_STREAM_ACK && frame->row_debt))
+            return EBUSY;
         frame->stream_dispatch = action;
         frame->stream_dispatch_op = op;
     } else {
@@ -3063,7 +3064,7 @@ wl_columnar_eval_stack_stream_restore_owned(
         || frame->stack.top != frame->stream_top || !frame->stream_top
         || frame->filter.stage != WL_COLUMNAR_FILTER_STAGE_INERT
         || frame->unary_phase != WL_COLUMNAR_EVAL_STACK_UNARY_IDLE
-        || frame->binary.phase || frame->concat.phase
+        || frame->binary.phase || frame->concat.phase || frame->row_debt
         || !wl_columnar_eval_stack_unary_entry_inert(&frame->unary_output)
         || !wl_columnar_eval_stack_unary_entry_inert(&frame->unary_retired)
         || !wl_columnar_eval_stack_unary_entry_inert(&frame->unary_snapshot)
@@ -5497,13 +5498,13 @@ wl_columnar_eval_stack_copy_ranges_disjoint(const void *a, size_t a_size,
                           : second - first >= a_size;
 }
 
-/* Only the running nonstream JOIN uses the allocation's private capsule.
- * Borrowed quiet-row components continue to own their separate storage. */
+/* The nonstream numeric child and CONCAT share this private capsule.
+ * Quiet-row components retain their own separate storage. */
 wl_columnar_relation_row_debt_t *
 wl_columnar_eval_stack_join_row_storage(
     wl_columnar_eval_stack_cleanup_frame_t *frame)
 {
-    if (!frame || frame->identity != frame || frame->stream_host ||
+    if (!frame || frame->identity != frame ||
         !frame->numeric_plan_owner || frame->concat.identity ||
         frame->concat.phase) return NULL;
     return &frame->concat.join_row;
@@ -5518,6 +5519,30 @@ wl_columnar_eval_stack_join_row_pending(
         ? frame->row_debt : NULL;
 }
 
+bool
+wl_columnar_eval_stack_running_row_available(
+    wl_columnar_eval_stack_cleanup_frame_t *frame, const void *owner,
+    const wl_plan_op_t *op)
+{
+    if (!owner || !op || !wl_columnar_eval_stack_join_row_storage(frame)
+        || frame->numeric_plan_owner != owner) return false;
+    const wl_columnar_eval_plan_numeric_attempt_t *r = owner;
+    if (frame->stream_host)
+        return frame->stream_dispatch == WL_COLUMNAR_JOIN_STREAM_START
+               && frame->stream_dispatch_op == op
+               && wl_columnar_join_pipeline_stream_authorized(owner, frame,
+                   frame->stream_host, WL_COLUMNAR_JOIN_STREAM_START, op,
+                   frame->stream_input, frame->stream_generation,
+                   frame->stream_schema);
+    if (!r->plan || !r->plan->ops || r->cursor >= r->end
+        || r->cursor >= r->plan->op_count || &r->plan->ops[r->cursor] != op)
+        return false;
+    return (r->phase == WL_COLUMNAR_EVAL_PLAN_NUMERIC_PENDING
+           && r->pending_action == WL_COLUMNAR_EVAL_PLAN_NUMERIC_READY)
+           || (r->phase == WL_COLUMNAR_EVAL_PLAN_NUMERIC_COMPOSE_PENDING
+           && r->pending_action == WL_COLUMNAR_EVAL_PLAN_NUMERIC_COMPOSE_READY);
+}
+
 /* These new ROW siblings do not alter the legacy context getter or the tight
  * scalar-retirement BIND contour. A returned context is not writer authority. */
 int
@@ -5526,36 +5551,42 @@ wl_columnar_eval_stack_row_debt_context_owned(
     const wl_columnar_relation_row_debt_t *debt,
     wl_columnar_filter_context_t **out)
 {
-    int rc = wl_columnar_eval_stack_filter_context_nonstream_owned(frame, out,
-            owner);
+    int rc = wl_columnar_eval_stack_filter_context_owned(frame, out, owner);
     if (rc) return rc;
     if (!debt || frame->row_debt != debt) return EBUSY;
+    if (frame->stream_host
+        && (debt != wl_columnar_eval_stack_join_row_pending(frame)
+        || (frame->stream_dispatch != WL_COLUMNAR_JOIN_STREAM_START
+        && frame->stream_dispatch != WL_COLUMNAR_JOIN_STREAM_STEP)))
+        return EBUSY;
     return 0;
 }
 
 int
 wl_columnar_eval_stack_row_debt_bind_owned(
     wl_columnar_eval_stack_cleanup_frame_t *frame, const void *owner,
-    wl_columnar_relation_row_debt_t *debt, uint64_t expected_nonce,
+    wl_columnar_relation_row_debt_t *debt, const wl_plan_op_t *op,
+    uint64_t expected_nonce,
     wl_columnar_filter_context_t **out)
 {
     /* Same-call terminal bind after full context/native/range proof. Direct
     * lineage is rechecked; no cached permission is accepted by ROW work. */
     if (!frame || frame->identity != frame || !owner || !debt || !out
         || frame->numeric_plan_owner != owner || frame->row_debt
-        || wl_columnar_eval_stack_prepared_pending(frame) ||
-        frame->stream_host) return EINVAL;
+        || wl_columnar_eval_stack_prepared_pending(frame)) return EINVAL;
     const wl_columnar_eval_plan_numeric_attempt_t *record = owner;
     wl_columnar_filter_context_t *ctx = &frame->filter;
     bool running = debt == wl_columnar_eval_stack_join_row_storage(frame);
+    if (!running && frame->stream_host) return EINVAL;
     if (running &&
         (!ctx->busy || ctx->stage != WL_COLUMNAR_FILTER_STAGE_RUNNING ||
-        !ctx->join_initialized || !ctx->join_operation ||
-        ctx->join_operation->op != WL_PLAN_OP_JOIN ||
-        !record->plan || record->cursor >= record->end ||
-        record->cursor >= record->plan->op_count ||
-        ctx->join_operation !=
-        &record->plan->ops[record->cursor])) return EINVAL;
+        !wl_columnar_eval_stack_running_row_available(frame, owner, op)
+        || (op->op == WL_PLAN_OP_JOIN || op->op == WL_PLAN_OP_SEMIJOIN
+        || op->op == WL_PLAN_OP_ANTIJOIN || op->op == WL_PLAN_OP_REDUCE
+            ? !ctx->join_initialized || ctx->join_operation != op
+            : ctx->join_initialized || ctx->join_operation
+        || (op->op != WL_PLAN_OP_FILTER && op->op != WL_PLAN_OP_MAP))))
+        return EINVAL;
     if (debt->identity != debt || !wl_columnar_relation_row_debt_thread(debt)
         || debt->phase != WL_COLUMNAR_RELATION_ROW_DEBT_IDLE
         || ctx->identity != ctx || ctx->frame != frame
@@ -5606,7 +5637,7 @@ wl_columnar_eval_stack_row_debt_unbind_owned(
         || debt->numeric_owner != owner || debt->context != &frame->filter
         || (!frame->filter.busy &&
         !(debt == wl_columnar_eval_stack_join_row_pending(frame) &&
-        frame->filter.stage == WL_COLUMNAR_FILTER_STAGE_JOIN_BATCH)) ||
+        wl_columnar_filter_running_row_retirement(frame->filter.stage))) ||
         debt->phase != WL_COLUMNAR_RELATION_ROW_DEBT_UNBIND
         || debt->row_ready || debt->refund_ready || debt->downsize_ready
         || debt->image_columns || debt->image_timestamps

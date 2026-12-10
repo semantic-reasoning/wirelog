@@ -13495,6 +13495,121 @@ static const char entry_simple[] =
     "output(x) :- input(x).\n";
 static const int64_t entry_rows[] = {3, 1, 3, 2};
 
+static struct {
+    wl_plan_op_type_t op;
+    wl_evaluation_control_t *original;
+    bool published, native_refused, stamped;
+    unsigned actions;
+} running_row;
+
+static col_delta_timestamp_t
+running_filter_stamp(uint32_t row)
+{
+    return (col_delta_timestamp_t){
+               .iteration = 17 + row, .stratum = 5, .worker = 3, ._reserved = 9,
+               .multiplicity = -(INT64_C(1) << 35) - row
+    };
+}
+
+static void
+running_row_checkpoint(wl_columnar_relation_row_debt_t *debt,
+    wl_evaluation_control_t *funding, unsigned action)
+{
+    const wl_columnar_eval_plan_numeric_attempt_t *owner = debt->numeric_owner;
+    CHECK(owner && owner->plan->ops[owner->cursor].op == running_row.op
+        && debt->original_control == running_row.original
+        && debt->target == debt->context->output
+        && debt->context->frame == debt->frame);
+    if (action == WL_COLUMNAR_FILTER_ROW_DEBT_TEST_RETIRE
+        && !running_row.published && debt->row_published
+        && (running_row.op == WL_PLAN_OP_MAP || debt->growth_published)) {
+        CHECK(funding == running_row.original && debt->target->nrows
+            && debt->context->batch_initialized);
+        if (running_row.op == WL_PLAN_OP_FILTER) CHECK(debt->image_columns);
+        else CHECK(debt->capture.allocated && debt->capture.credit_held);
+        if (running_row.stamped) {
+            const col_rel_t *target = debt->target;
+            CHECK(target->timestamps);
+            uint32_t last = target->nrows - 1;
+            col_delta_timestamp_t expected =
+                running_filter_stamp((uint32_t)target->columns[0][last]);
+            const col_delta_timestamp_t *actual = &target->timestamps[last];
+            CHECK(actual->iteration == expected.iteration
+                && actual->stratum == expected.stratum
+                && actual->worker == expected.worker
+                && actual->_reserved == expected._reserved
+                && actual->multiplicity == expected.multiplicity);
+        }
+        running_row.published = true;
+        wl_evaluation_control_request_cancel(funding);
+    }
+    if (action == WL_COLUMNAR_FILTER_ROW_DEBT_TEST_CLEANUP) {
+        CHECK(funding != running_row.original && running_row.published
+            && debt->context->batch_initialized
+            && debt->context->source_initialized);
+        ++running_row.actions;
+        if (!running_row.native_refused) {
+            running_row.native_refused = true;
+            wl_evaluation_control_request_cancel(funding);
+        }
+    }
+}
+
+static void
+test_running_filter_map_row(void)
+{
+    static const char *programs[] = {
+        ".decl input(x:int64)\n.decl output(x:int64)\n"
+        "output(x) :- input(x), x >= 0.\n",
+        ".decl input(x:int64)\n"
+        ".decl output(a:int64,b:int64,c:int64,d:int64,e:int64,f:int64,"
+        "g:int64,h:int64,i:int64,j:int64,k:int64,l:int64,m:int64,n:int64,"
+        "o:int64,p:int64,q:int64)\n"
+        "output(x+1,x+2,x+3,x+4,x+5,x+6,x+7,x+8,x+9,x+10,x+11,x+12,"
+        "x+13,x+14,x+15,x+16,x+17) :- input(x).\n"
+    };
+    int64_t rows[2048];
+    for (unsigned i = 0; i < 2048; ++i) rows[i] = (int64_t)i;
+    for (unsigned mode = 0; mode < 3; ++mode) {
+        unsigned i = mode == 1;
+        entry_fixture_t f;
+        entry_init(&f, programs[i], rows, 2048, 1, 0);
+        CHECK(!wl_evaluation_control_finish(f.operation,
+            f.session->base.operation_admission, 0, 0));
+        memset(&running_row, 0, sizeof(running_row));
+        running_row.op = i ? WL_PLAN_OP_MAP : WL_PLAN_OP_FILTER;
+        running_row.original = f.operation;
+        running_row.stamped = mode == 2;
+        if (running_row.stamped) {
+            col_rel_t *input = session_find_rel(f.session, "input");
+            CHECK(input && !col_rel_enable_timestamps(input) &&
+                input->timestamps);
+            for (uint32_t row = 0; row < input->nrows; ++row)
+                input->timestamps[row] = running_filter_stamp(row);
+            wl_columnar_relation_touch_storage(input);
+        }
+        wl_columnar_filter_row_debt_test_checkpoint = running_row_checkpoint;
+        int rc = observed_multi_step(&f.session->base);
+        CHECK(rc == WL_EVALUATION_CONTROL_CANCELLED);
+        wl_columnar_filter_row_debt_test_checkpoint = NULL;
+        CHECK(running_row.published && running_row.native_refused
+            && running_row.actions > 1 && !session_find_rel(f.session, "output")
+            && !f.session->cleanup_active && !f.session->cleanup_pending);
+        if (running_row.stamped) {
+            entry_destroy(&f);
+            continue;
+        }
+        CHECK(!wl_evaluation_control_reset(f.operation));
+        CHECK(!observed_multi_step(&f.session->base));
+        const col_rel_t *out = session_find_rel(f.session, "output");
+        CHECK(out && out->ncols == (i ? 17u : 1u) && out->nrows == 2048);
+        for (unsigned row = 0; row < 2048; ++row)
+            for (unsigned col = 0; col < out->ncols; ++col)
+                CHECK(out->columns[col][row] == (int64_t)row + i + col);
+        entry_destroy(&f);
+    }
+}
+
 typedef enum {
     SOURCE_END_HEALTHY, SOURCE_END_SHORT, SOURCE_END_CANCEL_BEFORE,
     SOURCE_END_CANCEL_AFTER, SOURCE_END_CANCEL_DRAINED, SOURCE_END_CONTENTION,
@@ -22441,6 +22556,9 @@ main(int argc, char **argv)
     }
     if (argc == 2 && !strcmp(argv[1], "--running-framed-source-end")) {
         test_running_framed_source_end(); return 0;
+    }
+    if (argc == 2 && !strcmp(argv[1], "--running-filter-map-row")) {
+        test_running_filter_map_row(); return 0;
     }
     if (argc == 2 && !strcmp(argv[1], "--observed-source-end-recovery")) {
         test_observed_owner_recovery_range(7, 10, 7); return 0;

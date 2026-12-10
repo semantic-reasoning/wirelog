@@ -6973,8 +6973,9 @@ wl_columnar_join_op_attempt_start_owned_initialize(const wl_plan_op_t *op,
             rc = wl_columnar_join_attempt_charge(control, id,
                     WL_COLUMNAR_JOIN_ATTEMPT_WORK);
             if (rc) goto done;
-            if (ctx->output->nrows >= ctx->output->capacity &&
-                wl_columnar_eval_stack_join_row_storage(frame))
+            if ((ctx->width > 16 ||
+                ctx->output->nrows >= ctx->output->capacity) &&
+                wl_columnar_eval_stack_running_row_available(frame, owner, op))
                 rc = wl_columnar_filter_join_row_append(frame, owner, values);
             else
                 rc =
@@ -7590,8 +7591,14 @@ wl_columnar_join_probe_op_attempt_start_owned_initialize(const wl_plan_op_t *op,
         rc = wl_columnar_join_attempt_charge(control, id,
                 WL_COLUMNAR_JOIN_ATTEMPT_WORK);
         if (rc) goto done;
-        rc = wl_columnar_relation_append_batch_numeric_row_operator_controlled(
-            &ctx->batch, values, control, id);
+        if ((ctx->width > 16 || ctx->output->nrows >= ctx->output->capacity)
+            && wl_columnar_eval_stack_running_row_available(frame, owner, op))
+            rc = wl_columnar_filter_running_row_append(frame, owner, op, values,
+                    NULL);
+        else rc =
+                wl_columnar_relation_append_batch_numeric_row_operator_controlled
+                (
+                &ctx->batch, values, control, id);
         rc = wl_columnar_join_attempt_return(control, id, rc);
         if (rc) goto done;
         rc = wl_columnar_join_attempt_charge(control, id,

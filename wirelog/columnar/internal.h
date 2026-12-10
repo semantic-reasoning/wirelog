@@ -8088,6 +8088,14 @@ typedef enum {
     WL_COLUMNAR_FILTER_STAGE_DONE
 } wl_columnar_filter_stage_t;
 
+static inline bool
+wl_columnar_filter_running_row_retirement(wl_columnar_filter_stage_t stage)
+{
+    return stage == WL_COLUMNAR_FILTER_STAGE_JOIN_BATCH
+           || stage == WL_COLUMNAR_FILTER_STAGE_BATCH
+           || stage == WL_COLUMNAR_FILTER_STAGE_TABLE_PROGRAM;
+}
+
 /* Original, nonmovable owner of a compiled MAP table. Only initialized_slots
 * are discoverable. Each slot's first retirement is admitted before it enters
 * that prefix; fixed physical/credit/reference retirement precedes allocation.
@@ -8393,8 +8401,14 @@ wl_columnar_relation_row_debt_t *wl_columnar_eval_stack_join_row_storage(
     wl_columnar_eval_stack_cleanup_frame_t *);
 wl_columnar_relation_row_debt_t *wl_columnar_eval_stack_join_row_pending(
     wl_columnar_eval_stack_cleanup_frame_t *);
+bool wl_columnar_eval_stack_running_row_available(
+    wl_columnar_eval_stack_cleanup_frame_t *, const void *,
+    const wl_plan_op_t *);
 int wl_columnar_filter_join_row_append(wl_columnar_eval_stack_cleanup_frame_t *,
     const void *, const int64_t *);
+int wl_columnar_filter_running_row_append(
+    wl_columnar_eval_stack_cleanup_frame_t *, const void *,
+    const wl_plan_op_t *, const int64_t *, const col_delta_timestamp_t *);
 int wl_columnar_filter_row_component_append_owned(
     wl_columnar_eval_stack_cleanup_frame_t *, const void *,
     wl_columnar_relation_row_debt_t *, const int64_t *,
@@ -8412,7 +8426,7 @@ int wl_columnar_filter_row_debt_status_owned(
     wl_columnar_relation_row_debt_status_t *);
 int wl_columnar_eval_stack_row_debt_bind_owned(
     wl_columnar_eval_stack_cleanup_frame_t *, const void *,
-    wl_columnar_relation_row_debt_t *, uint64_t,
+    wl_columnar_relation_row_debt_t *, const wl_plan_op_t *, uint64_t,
     wl_columnar_filter_context_t **);
 int wl_columnar_eval_stack_row_debt_context_owned(
     wl_columnar_eval_stack_cleanup_frame_t *, const void *,
@@ -8429,7 +8443,8 @@ int wl_columnar_relation_row_debt_prove_batch(
     const wl_columnar_relation_append_batch_t *, wl_evaluation_control_t *,
     uint64_t, bool *);
 int wl_columnar_relation_row_debt_append_private(
-    wl_columnar_relation_row_debt_t *, const int64_t *);
+    wl_columnar_relation_row_debt_t *, const int64_t *,
+    const col_delta_timestamp_t *);
 int wl_columnar_relation_row_debt_retire_one(
     wl_columnar_relation_row_debt_t *, wl_evaluation_control_t *, uint64_t,
     bool *);

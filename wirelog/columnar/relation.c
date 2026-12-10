@@ -22386,7 +22386,7 @@ wl_columnar_relation_row_body_operator(col_rel_t *r, const int64_t *input,
     wl_evaluation_control_t *control, uint64_t attempt_id,
     wl_columnar_relation_mutation_single_t *single, bool borrowed,
     uint32_t captured_width, bool nongrowth,
-    wl_columnar_relation_row_debt_t *debt)
+    wl_columnar_relation_row_debt_t *debt, const col_delta_timestamp_t *stamp)
 {
     wl_columnar_relation_row_t local_row;
     wl_columnar_relation_row_t *row = debt ? &debt->row : &local_row;
@@ -22573,7 +22573,8 @@ wl_columnar_relation_row_body_operator(col_rel_t *r, const int64_t *input,
         }
         if (r->timestamps) {
             rc = wl_columnar_relation_row_bytes_operator(
-                (unsigned char *)&r->timestamps[r->nrows], NULL,
+                (unsigned char *)&r->timestamps[r->nrows],
+                (const unsigned char *)stamp,
                 sizeof(*r->timestamps), control, attempt_id);
             if (rc)
                 goto done;
@@ -22791,7 +22792,8 @@ wl_columnar_relation_row_body_operator(col_rel_t *r, const int64_t *input,
         if (rc)
             goto done;
         rc = wl_columnar_relation_row_bytes_operator(
-            (unsigned char *)&row->timestamps[r->nrows], NULL,
+            (unsigned char *)&row->timestamps[r->nrows],
+            (const unsigned char *)stamp,
             sizeof(*row->timestamps), control, attempt_id);
         if (rc)
             goto done;
@@ -23056,7 +23058,7 @@ wl_columnar_relation_append_batch_row_operator_controlled(
     rc = wl_columnar_relation_row_body_operator(r, capture.values,
             batch->control,
             batch->attempt_id, &batch->raw.single, true, capture.width, false,
-            NULL);
+            NULL, NULL);
 done:
     wl_columnar_relation_batch_capture_dispose(&capture);
     return rc;
@@ -23190,7 +23192,8 @@ wl_columnar_relation_row_debt_prove_batch(
 
 int
 wl_columnar_relation_row_debt_append_private(
-    wl_columnar_relation_row_debt_t *d, const int64_t *values)
+    wl_columnar_relation_row_debt_t *d, const int64_t *values,
+    const col_delta_timestamp_t *stamp)
 {
     wl_columnar_relation_append_batch_t *batch = &d->context->batch;
     wl_evaluation_control_t *control = d->original_control;
@@ -23210,7 +23213,8 @@ wl_columnar_relation_row_debt_append_private(
     }
     d->batch_nonce = batch->raw.single.set.acquisition_nonce;
     rc = wl_columnar_relation_row_body_operator(d->target, d->capture.values,
-            control, id, &batch->raw.single, true, d->capture.width, false, d);
+            control, id, &batch->raw.single, true, d->capture.width, false, d,
+            stamp);
 failed:
     if (rc && !d->execution_result) d->execution_result = rc;
     if (!d->row_ready) {
@@ -23533,7 +23537,7 @@ wl_columnar_relation_append_lftj_owned_row_operator_controlled(
         return EINVAL;
     r->memory_budget_denial_pending = false;
     rc = wl_columnar_relation_row_body_operator(r, a->row, control, id,
-            &a->writer.raw.single, true, a->total_columns, true, NULL);
+            &a->writer.raw.single, true, a->total_columns, true, NULL, NULL);
     if (rc) return rc;
     /* Private nrows may precede output_written on a refused tail. Caller
      * aborts/retire this attempt; it must not repeat the forward append. */
