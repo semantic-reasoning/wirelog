@@ -2503,6 +2503,54 @@ funding_stream_row(void)
     destroy(&f);
 }
 
+extern void (*wl_columnar_join_pipeline_test_sink_row)(
+    const wl_columnar_relation_row_debt_t *, wl_evaluation_control_t *, bool);
+static bool sink_row_cancelled, sink_row_refused;
+static unsigned sink_row_retirement;
+
+static void
+sink_row_checkpoint(const wl_columnar_relation_row_debt_t *d,
+    wl_evaluation_control_t *grant, bool retiring)
+{
+    CHECK(d->target && d->target->ncols > 16 && !d->growth_published
+        && d->original_control == active->control);
+    if (!retiring) {
+        CHECK(grant == active->control && d->row_published
+            && d->capture.allocated && d->capture.credit_held);
+        CHECK(!sink_row_cancelled);
+        sink_row_cancelled = true;
+        wl_evaluation_control_request_cancel(grant);
+    } else {
+        CHECK(sink_row_cancelled && grant != active->control);
+        ++sink_row_retirement;
+        if (!sink_row_refused) {
+            sink_row_refused = true;
+            wl_evaluation_control_request_cancel(grant);
+        }
+    }
+}
+
+static void
+funding_sink_row(void)
+{
+    fixture_t f;
+    init(&f, 1, true, 2);
+    observe(&f);
+    sink_row_cancelled = sink_row_refused = false;
+    sink_row_retirement = 0;
+    wl_columnar_join_pipeline_test_sink_row = sink_row_checkpoint;
+    CHECK(finish(f.session) == WL_EVALUATION_CONTROL_CANCELLED);
+    wl_columnar_join_pipeline_test_sink_row = NULL;
+    CHECK(sink_row_cancelled && sink_row_refused && sink_row_retirement > 1
+        && !hits[WL_COLUMNAR_JOIN_PIPELINE_TEST_AFTER_ACK] && !f.events);
+    CHECK(!wl_evaluation_control_reset(f.control));
+    observe(&f);
+    CHECK(!finish(f.session));
+    verify(&f, f.session);
+    CHECK(hits[WL_COLUMNAR_JOIN_PIPELINE_TEST_AFTER_ACK] == 32);
+    destroy(&f);
+}
+
 static unsigned ack_boundary_case, ack_before, ack_after;
 static bool ack_boundary_selected, ack_boundary_finished, ack_cancelled;
 static bool ack_report_rechecked, ack_outer_consumed, ack_inner_consumed;
@@ -2704,6 +2752,7 @@ main(int argc, char **argv)
     else if (!strcmp(argv[1], "stream-batch-end")) funding_stream_batch_end();
     else if (!strcmp(argv[1], "stream-finish")) funding_stream_finish();
     else if (!strcmp(argv[1], "stream-row")) funding_stream_row();
+    else if (!strcmp(argv[1], "sink-row")) funding_sink_row();
     else {
         static const struct { const char *name; unsigned kind; } cases[] = {
             {"domains-kind0", 0}, {"domains-kind2", 2},
