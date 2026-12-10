@@ -9288,8 +9288,11 @@ typedef enum {
     WL_COLUMNAR_FILTER_SOURCE_END_SCALAR_LEFT,
     WL_COLUMNAR_FILTER_SOURCE_END_SCALAR_RIGHT,
     WL_COLUMNAR_FILTER_SOURCE_END_PROBE_BATCH,
-    WL_COLUMNAR_FILTER_SOURCE_END_JOIN_ROW
+    WL_COLUMNAR_FILTER_SOURCE_END_JOIN_ROW,
+    WL_COLUMNAR_FILTER_SOURCE_END_UNARY_FINISH
 } wl_columnar_filter_source_end_kind_t;
+bool wl_columnar_eval_stack_filter_finish_pending(
+    const wl_columnar_eval_stack_cleanup_frame_t *);
 int wl_columnar_filter_source_end_pending_owned(
     wl_columnar_eval_stack_cleanup_frame_t *, const void *,
     wl_evaluation_control_t *, uint64_t,

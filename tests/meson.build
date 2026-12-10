@@ -7488,6 +7488,8 @@ endforeach
 test('evaluation_serial', test_evaluation_serial_exe,
      args: ['--registered'],
      suite: ['unit', 'tsan'], timeout: 600)
+test('evaluation_running_numeric_finish', test_evaluation_serial_exe,
+     args: ['--running-numeric-finish'], suite: ['unit', 'tsan'])
 test('evaluation_observer_error_metadata', test_evaluation_serial_exe,
      args: ['--observer-error-metadata'],
      env: ['WIRELOG_JOIN_BATCH_BYTES=', 'WIRELOG_JOIN_BATCH_STRICT='],

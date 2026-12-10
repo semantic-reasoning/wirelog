@@ -3981,6 +3981,11 @@ wl_columnar_filter_source_end_context(
     if (rc) return rc;
     (void)wl_evaluation_control_extrema_grant_cut(funding, id);
     *kind = WL_COLUMNAR_FILTER_SOURCE_END_NONE;
+    if (r->composed_mode && ctx->stage == WL_COLUMNAR_FILTER_STAGE_FINISH) {
+        if (wl_columnar_eval_stack_filter_finish_pending(frame))
+            *kind = WL_COLUMNAR_FILTER_SOURCE_END_UNARY_FINISH;
+        return 0;
+    }
     bool row = wl_columnar_eval_stack_join_row_pending(frame) != NULL;
     bool batch = row || ctx->stage == WL_COLUMNAR_FILTER_STAGE_JOIN_BATCH;
     bool right = ctx->stage == WL_COLUMNAR_FILTER_STAGE_JOIN_RIGHT_SOURCE;
@@ -4111,6 +4116,9 @@ wl_columnar_filter_source_end_step_owned(
     if (kind == WL_COLUMNAR_FILTER_SOURCE_END_NONE) return EBUSY;
     rc = wl_evaluation_control_charge_attempt(funding, id, 0);
     if (rc) return rc;
+    if (kind == WL_COLUMNAR_FILTER_SOURCE_END_UNARY_FINISH)
+        return wl_columnar_filter_op_attempt_step_funded(frame, status, owner,
+                   funding, id);
     if (kind == WL_COLUMNAR_FILTER_SOURCE_END_PROBE_BATCH)
         return wl_columnar_filter_batch_end_step_owned_funded(frame, status,
                    owner, funding, id);

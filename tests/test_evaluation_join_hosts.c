@@ -50,14 +50,20 @@ static struct {
 } stream_end;
 
 static int
-finish(wl_session_t *session)
+finish_with_limit(wl_session_t *session, unsigned turns)
 {
-    for (unsigned i = 0; i < 1000000; ++i) {
+    for (unsigned i = 0; i < turns; ++i) {
         int rc = wl_session_step(session);
         if (rc != EAGAIN) return rc;
     }
     CHECK(false);
     return EIO;
+}
+
+static int
+finish(wl_session_t *session)
+{
+    return finish_with_limit(session, 1000000);
 }
 
 static void
@@ -692,7 +698,10 @@ growth_domain(unsigned fault, unsigned pressure)
     growth.pressure = pressure;
     wl_columnar_memory_reservation_init(&growth.peer);
     wl_columnar_join_pipeline_test_capacity_checkpoint = growth_checkpoint;
-    int rc = finish(f.session);
+    /* These 257-wide histories take 1,005,739 STEP turns including the
+     * bounded retirement of nonstream and stream intermediates. */
+    const unsigned turns = 1250000;
+    int rc = finish_with_limit(f.session, turns);
     wl_columnar_join_pipeline_test_capacity_checkpoint = NULL;
     if (pressure == 1) {
         CHECK(!rc && growth.retired && growth.need && growth.events == 78);
@@ -710,7 +719,8 @@ growth_domain(unsigned fault, unsigned pressure)
         CHECK(!wl_evaluation_control_report(f.control,
             &report) && report.result == rc
             && !report.cleanup_status);
-        CHECK(!wl_evaluation_control_reset(f.control) && !finish(f.session));
+        CHECK(!wl_evaluation_control_reset(f.control)
+            && !finish_with_limit(f.session, turns));
     }
     CHECK(growth.events == 78);
     CHECK(!finish(f.session) && growth.events == 78);
@@ -2407,7 +2417,7 @@ funding_stream_batch_end(void)
     }
 }
 
-extern void (*wl_columnar_eval_stack_test_stream_finish)(
+extern void (*wl_columnar_eval_stack_test_unary_finish)(
     const wl_columnar_relation_scalar_retirement_t *,
     wl_evaluation_control_t *, bool);
 static bool stream_finish_after, stream_finish_stopped;
@@ -2443,9 +2453,9 @@ funding_stream_finish(void)
         stream_finish_stopped = false;
         stream_finish_transfers = stream_finish_replayed = 0;
         stream_finish_selected = NULL;
-        wl_columnar_eval_stack_test_stream_finish = stream_finish_checkpoint;
+        wl_columnar_eval_stack_test_unary_finish = stream_finish_checkpoint;
         CHECK(!finish(f.session));
-        wl_columnar_eval_stack_test_stream_finish = NULL;
+        wl_columnar_eval_stack_test_unary_finish = NULL;
         CHECK(stream_finish_stopped && stream_finish_replayed
             && stream_finish_transfers
             && hits[WL_COLUMNAR_JOIN_PIPELINE_TEST_AFTER_ACK] == 32);

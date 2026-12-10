@@ -361,7 +361,7 @@ struct wl_columnar_eval_stack_cleanup_frame {
         unary_scalar_initializer;
     col_rel_t *unary_scalar_init_target;
     eval_entry_t *reduce_retiring_entry;
-    col_relation_snapshot_t stream_retirement_snapshot;
+    col_relation_snapshot_t unary_finish_snapshot;
     bool unary_scalar_cancel_clear, unary_scalar_drained, unary_scalar_busy;
     uint8_t unary_scalar_clear_chunk;
     wl_columnar_filter_context_t filter;
@@ -2430,47 +2430,60 @@ wl_columnar_eval_stack_filter_finish_owned(
 }
 
 #ifdef WL_SESSION_TEST_HOOKS
-void (*wl_columnar_eval_stack_test_stream_finish)(
+void (*wl_columnar_eval_stack_test_unary_finish)(
     const wl_columnar_relation_scalar_retirement_t *,
     wl_evaluation_control_t *, bool);
 #endif
 
 static unsigned
-wl_columnar_eval_stack_stream_finish_work(
+wl_columnar_eval_stack_numeric_finish_work(
     const wl_columnar_eval_stack_cleanup_frame_t *frame)
 {
     if (!frame->unary_scalar_mode) return 192;
+    /* The initializer pays its own bounded action (at most 256).
+     * Reserve the surrounding proof and status turn in the same grant. */
     if (!frame->unary_scalar_started || frame->unary_scalar_init_target)
-        return frame->unary_scalar_initializer.phase ==
-               WL_COLUMNAR_RELATION_SCALAR_INIT_DONE ? 128 : 192;
+        return 96;
     const wl_columnar_relation_scalar_retirement_t *r =
         &frame->unary_scalar_retirement;
     if (!frame->unary_scalar_committed) {
+        if (r->phase == WL_COLUMNAR_RELATION_SCALAR_FINITE_PAYLOAD) return 63;
         if (r->ready || r->phase == 1 || r->phase == 2 || r->phase == 3)
             return 192;
-        return r->phase == 0 ? 256 : 128;
+        return r->phase == 0 ? 254 : 128;
     }
-    return !frame->unary_scalar_drained && r->phase == 12 ? 128 : 256;
+    return !frame->unary_scalar_drained && r->phase == 12 ? 128 : 254;
 }
 
-/* A live stream STEP retains the selected entry until the finite receipt
- * takes authority. A completed receipt is observed again if its footer stops. */
+bool
+wl_columnar_eval_stack_filter_finish_pending(
+    const wl_columnar_eval_stack_cleanup_frame_t *frame)
+{
+    const eval_entry_t *entry = frame->unary_committed ? &frame->unary_retired
+        : &frame->unary_output;
+    return frame->filter.unary_started
+           && !wl_columnar_eval_stack_reduce_entry(frame, entry);
+}
+
+/* The active child retains the selected entry until the finite receipt takes
+ * authority. A completed receipt is observed again if its footer stops. */
 static int
-wl_columnar_eval_stack_stream_finish_step(
+wl_columnar_eval_stack_numeric_finish_step(
     wl_columnar_eval_stack_cleanup_frame_t *frame, eval_entry_t *entry,
     int initiating_result, wl_evaluation_control_t *funding, uint64_t id)
 {
     if (frame->unary_phase == WL_COLUMNAR_EVAL_STACK_UNARY_DONE) return 0;
     if (!funding || funding == frame->unary_control || !id
-        || frame->stream_dispatch != WL_COLUMNAR_JOIN_STREAM_STEP
+        || (frame->stream_host
+        && frame->stream_dispatch != WL_COLUMNAR_JOIN_STREAM_STEP)
         || frame->row_debt || frame->reduce_retiring_entry
         || !wl_columnar_eval_stack_unary_thread_valid(frame)) return EINVAL;
     int rc = wl_evaluation_control_charge_attempt(funding, id,
-            wl_columnar_eval_stack_stream_finish_work(frame));
+            wl_columnar_eval_stack_numeric_finish_work(frame));
     if (rc) return rc;
     if (!frame->unary_scalar_mode) {
         if (frame->unary_index >= frame->stack.top
-            || entry->seg_boundaries || entry->seg_count || entry->continuation
+            || entry->continuation
             || entry->kind != WL_COLUMNAR_EVAL_ENTRY_RELATION) return EINVAL;
         const eval_entry_t *live = &frame->stack.items[frame->unary_index];
         if (entry->owned && entry->rel && (entry->rel == live->rel
@@ -2481,8 +2494,22 @@ wl_columnar_eval_stack_stream_finish_step(
                 || !frame->session->memory_budget_denied) return EINVAL;
             entry->rel->memory_budget_denial_pending = false;
         }
-        frame->unary_first_result = initiating_result;
-        frame->unary_result_saved = true;
+        if (!frame->unary_result_saved) {
+            frame->unary_first_result = initiating_result;
+            frame->unary_result_saved = true;
+        }
+        if (entry->seg_boundaries || entry->seg_count) {
+            if (entry->seg_boundaries
+                && entry->seg_boundaries == live->seg_boundaries) return EINVAL;
+            if (frame->unary_snapshot.seg_boundaries == entry->seg_boundaries) {
+                frame->unary_snapshot.seg_boundaries = NULL;
+                frame->unary_snapshot.seg_count = 0;
+            }
+            free(entry->seg_boundaries);
+            entry->seg_boundaries = NULL;
+            entry->seg_count = 0;
+            return EAGAIN;
+        }
         frame->filter.private_output = NULL;
         if (!entry->owned || !entry->rel) {
             wl_columnar_eval_stack_unary_entry_clear(entry);
@@ -2490,7 +2517,7 @@ wl_columnar_eval_stack_stream_finish_step(
             frame->unary_phase = WL_COLUMNAR_EVAL_STACK_UNARY_DONE;
             return wl_evaluation_control_charge_attempt(funding, id, 0);
         }
-        frame->stream_retirement_snapshot =
+        frame->unary_finish_snapshot =
             wl_columnar_relation_snapshot(entry->rel);
         frame->unary_scalar_mode = true;
         frame->unary_phase = WL_COLUMNAR_EVAL_STACK_UNARY_RETAINED;
@@ -2511,7 +2538,7 @@ wl_columnar_eval_stack_stream_finish_step(
         }
         if (!entry->owned || !entry->rel) return EINVAL;
         rc = wl_columnar_relation_scalar_retirement_ready_validate_funded(r,
-                entry->rel, frame->stream_retirement_snapshot, funding, id);
+                entry->rel, frame->unary_finish_snapshot, funding, id);
         if (rc) return rc;
         rc = wl_evaluation_control_charge_attempt(funding, id, 0);
         if (rc) return rc;
@@ -2601,27 +2628,15 @@ wl_columnar_eval_stack_filter_finish_funded(
      * the original entry is retained and will require another host turn. */
     eval_entry_t *entry = frame->unary_committed ? &frame->unary_retired
         : &frame->unary_output;
-    if (frame->stream_host) {
-#ifdef WL_SESSION_TEST_HOOKS
-        if (wl_columnar_eval_stack_test_stream_finish)
-            wl_columnar_eval_stack_test_stream_finish(
-                &frame->unary_scalar_retirement, funding, false);
-#endif
-        int rc = wl_columnar_eval_stack_stream_finish_step(frame, entry,
-                result, funding, id);
-        if (rc && rc != EAGAIN && rc != EBUSY) return rc;
-#ifdef WL_SESSION_TEST_HOOKS
-        if (wl_columnar_eval_stack_test_stream_finish)
-            wl_columnar_eval_stack_test_stream_finish(
-                &frame->unary_scalar_retirement, funding, true);
-#endif
-        int paid = wl_evaluation_control_charge_attempt(funding, id, 0);
-        if (paid) return paid;
-        *semantic = wl_columnar_eval_stack_unary_result(frame);
-        *retained = rc != 0;
-        return 0;
-    }
-    if (funding && owner && wl_columnar_eval_stack_reduce_entry(frame, entry)) {
+    const wl_columnar_eval_plan_numeric_attempt_t *numeric = owner;
+    bool hosted = numeric && numeric->composed_mode
+        && funding && funding != numeric->control
+        && numeric->phase == WL_COLUMNAR_EVAL_PLAN_NUMERIC_COMPOSE_PENDING
+        && numeric->pending_action ==
+        WL_COLUMNAR_EVAL_PLAN_NUMERIC_COMPOSE_UNARY_CHILD;
+    bool reduce = funding && owner &&
+        wl_columnar_eval_stack_reduce_entry(frame, entry);
+    if (reduce) {
         wl_session_source_reduce_frame_progress(&frame->session->base);
         int rc = wl_columnar_eval_stack_reduce_entry_step(frame, entry, funding,
                 id);
@@ -2632,6 +2647,30 @@ wl_columnar_eval_stack_filter_finish_funded(
             return 0;
         }
         if (rc) return rc;
+    }
+    if (frame->stream_host || (hosted && !reduce)) {
+        if (hosted && frame->unary_phase != WL_COLUMNAR_EVAL_STACK_UNARY_DONE
+            && (numeric->control != frame->unary_control
+            || numeric->attempt_id != frame->unary_attempt_id
+            || numeric->attempt_id != ctx->attempt_id)) return EINVAL;
+#ifdef WL_SESSION_TEST_HOOKS
+        if (wl_columnar_eval_stack_test_unary_finish)
+            wl_columnar_eval_stack_test_unary_finish(
+                &frame->unary_scalar_retirement, funding, false);
+#endif
+        int rc = wl_columnar_eval_stack_numeric_finish_step(frame, entry,
+                result, funding, id);
+        if (rc && rc != EAGAIN && rc != EBUSY) return rc;
+#ifdef WL_SESSION_TEST_HOOKS
+        if (wl_columnar_eval_stack_test_unary_finish)
+            wl_columnar_eval_stack_test_unary_finish(
+                &frame->unary_scalar_retirement, funding, true);
+#endif
+        int paid = wl_evaluation_control_charge_attempt(funding, id, 0);
+        if (paid) return paid;
+        *semantic = wl_columnar_eval_stack_unary_result(frame);
+        *retained = rc != 0;
+        return 0;
     }
     ctx->private_output = NULL;
     *semantic = wl_columnar_eval_stack_unary_finish_body(frame, result, false);
