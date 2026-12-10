@@ -274,12 +274,12 @@ observe(fixture_t *f)
 
 static void
 init_with_filter(fixture_t *f, unsigned kind, bool timestamps,
-    unsigned budget_rows, unsigned comparisons)
+    unsigned budget_rows, unsigned comparisons, unsigned wide_left_width)
 {
     memset(f, 0, sizeof(*f));
     f->kind = kind;
-    f->width[0] = kind == 1 ? 128 : 2;
-    f->width[1] = kind == 1 ? 129 : 2;
+    f->width[0] = kind == 1 ? wide_left_width : 2;
+    f->width[1] = kind == 1 ? wide_left_width + 1 : 2;
     f->rows[0] = kind == 4 || kind == 9 ? 0 : 8;
     f->rows[1] = kind == 3 ? 0 : 8;
     f->output_width = kind == 8 || kind == 9 ? 2 : f->width[0] + f->width[1];
@@ -417,7 +417,7 @@ init_with_filter(fixture_t *f, unsigned kind, bool timestamps,
 static void
 init(fixture_t *f, unsigned kind, bool timestamps, unsigned budget_rows)
 {
-    init_with_filter(f, kind, timestamps, budget_rows, 0);
+    init_with_filter(f, kind, timestamps, budget_rows, 0, 128);
 }
 
 static void
@@ -916,7 +916,8 @@ funding_composed(void)
 {
     uint64_t measured = 0, setup_measured = 0;
     for (unsigned trial = 0; trial < 3; ++trial) {
-        fixture_t f; init_with_filter(&f, 0, true, 2, trial == 2 ? 1000 : 0);
+        fixture_t f;
+        init_with_filter(&f, 0, true, 2, trial == 2 ? 1000 : 0, 128);
         wl_col_session_t *session = (wl_col_session_t *)f.session;
         CHECK(!wl_evaluation_control_begin(f.control,
             f.session->operation_admission));
@@ -2534,7 +2535,7 @@ static void
 funding_stream_row(void)
 {
     fixture_t f;
-    init(&f, 1, true, 2);
+    init_with_filter(&f, 1, true, 2, 0, 17);
     observe(&f);
     consumer_row_cancelled = consumer_row_refused = false;
     consumer_row_cleanup = 0;
@@ -2582,7 +2583,7 @@ static void
 funding_sink_row(void)
 {
     fixture_t f;
-    init(&f, 1, true, 2);
+    init_with_filter(&f, 1, true, 2, 0, 17);
     observe(&f);
     sink_row_cancelled = sink_row_refused = false;
     sink_row_retirement = 0;
