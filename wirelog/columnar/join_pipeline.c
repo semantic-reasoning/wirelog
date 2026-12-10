@@ -1705,7 +1705,7 @@ wl_columnar_join_host_consumer_step(wl_columnar_join_host_t *h,
 {
     wl_columnar_eval_plan_numeric_attempt_t *r = h->parent;
     wl_columnar_filter_status_t status;
-    int rc = wl_columnar_filter_stream_source_step_owned(r->frame, &status,
+    int rc = wl_columnar_filter_stream_step_owned(r->frame, &status,
             r, funding, id);
     if (!rc) h->consumer_status = status;
     return rc;
@@ -1725,6 +1725,8 @@ wl_columnar_join_host_consumer(wl_columnar_join_host_t *h, unsigned action,
         wl_columnar_filter_context_t *ctx = NULL;
         rc = wl_columnar_eval_stack_filter_context_owned(r->frame, &ctx, r);
         if (!rc && ctx->stage != WL_COLUMNAR_FILTER_STAGE_SOURCE
+            && ctx->stage != WL_COLUMNAR_FILTER_STAGE_BATCH
+            && ctx->stage != WL_COLUMNAR_FILTER_STAGE_JOIN_BATCH
             && ctx->stage != WL_COLUMNAR_FILTER_STAGE_JOIN_RIGHT_SOURCE)
             rc = wl_columnar_join_host_original(h, 1);
         if (rc) {
