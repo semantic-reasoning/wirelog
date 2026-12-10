@@ -364,6 +364,17 @@ The generated FILTER/MAP public STEP fixture stops on either side of the
 ownership transfer, observes one transfer and resumed cleanup, and verifies
 the final output.
 
+The public retry histories also cover descriptor-only stream acquisition,
+typed empty-terminal streams, refusal after descriptor END, and writer END
+in streamed SEMI and ANTI. Generated numeric JOIN, FILTER, MAP, SEMI, ANTI
+and REDUCE histories grow or capture a real destination and retry after
+private append and Native cleanup refusal. The FINISH histories cover a
+borrowed input, the discarded output of cancelled FILTER/MAP appends and
+the ANTI keep-all metadata path.
+Controlled CONCAT materializes its results. Segment-bearing entries use
+the raw evaluator and the numeric primitive fixtures cover their retained
+metadata and the existing pool-owned path.
+
 #2370 owns the containing Source issuance and Native/Source carry certificates.
 
 The second #2368 bundle (Refs #2368 only) delivers:

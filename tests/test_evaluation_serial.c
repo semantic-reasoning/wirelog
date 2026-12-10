@@ -4412,11 +4412,52 @@ static const wl_columnar_relation_scalar_retirement_t *finish_selected;
 static bool finish_stop_after, finish_refused, finish_was_committed,
     finish_selection_closed;
 static unsigned finish_commits, finish_resumes;
+static wl_col_session_t *finish_borrowed_session;
+static const col_rel_t *finish_borrowed_input;
+static unsigned finish_borrowed_actions;
+static unsigned finish_anti_kept;
+
+static void
+running_finish_anti_kept(const eval_entry_t *retired, const eval_entry_t *live)
+{
+    CHECK(!retired->rel && !retired->owned && !retired->seg_boundaries
+        && live->rel && live->rel->nrows == 2 && !live->is_delta);
+    ++finish_anti_kept;
+}
+
+static void
+running_finish_borrowed(wl_evaluation_control_t *funding, bool after)
+{
+    if (finish_borrowed_actions == 3) return;
+    wl_col_session_t *session = finish_borrowed_session;
+    wl_columnar_eval_stack_cleanup_frame_t *frame = session->cleanup_active;
+    wl_columnar_eval_serial_framed_attempt_t *host = NULL;
+    wl_columnar_eval_stack_test_unary_observation_t selected;
+    CHECK(!wl_columnar_eval_stack_framed_context(frame, session, &host)
+        && !wl_columnar_eval_stack_test_unary_observe(frame, &host->child,
+        &selected));
+    if (selected.relation != finish_borrowed_input
+        && (!finish_borrowed_actions || selected.relation)) return;
+    CHECK(selected.committed && !selected.owned && !selected.scalar_started
+        && !selected.segments && funding != finish_original);
+    if (!after && selected.relation) {
+        if (!finish_borrowed_actions)
+            wl_evaluation_control_request_cancel(funding);
+        ++finish_borrowed_actions;
+    } else if (after && !selected.relation) {
+        CHECK(finish_borrowed_actions == 2);
+        ++finish_borrowed_actions;
+    }
+}
 
 static void
 running_finish_check(const wl_columnar_relation_scalar_retirement_t *receipt,
     wl_evaluation_control_t *funding, bool after)
 {
+    if (finish_borrowed_session) {
+        running_finish_borrowed(funding, after);
+        return;
+    }
     if (after && finish_selected == receipt && !receipt->ready)
         finish_selection_closed = true;
     if (finish_selection_closed) return;
@@ -4442,7 +4483,7 @@ test_running_numeric_finish(void)
         ".decl input(x:int64)\n.decl output(x:int64)\n"
         "output(x+1) :- input(x), x >= 0.\n";
     const int64_t rows[] = {-1, 2, 8};
-    for (unsigned mode = 0; mode < 2; ++mode) {
+    for (unsigned mode = 0; mode < 3; ++mode) {
         entry_fixture_t f;
         entry_init(&f, program, rows, 3, 1, 0);
         CHECK(!wl_evaluation_control_finish(f.operation,
@@ -4453,20 +4494,51 @@ test_running_numeric_finish(void)
         finish_stop_after = mode != 0;
         finish_refused = false;
         finish_commits = finish_resumes = 0;
+        const col_rel_t *input = session_find_rel(f.session, "input");
+        CHECK(input);
+        col_relation_snapshot_t input_version =
+            wl_columnar_relation_snapshot(input);
+        finish_borrowed_session = mode == 2 ? f.session : NULL;
+        finish_borrowed_input = input;
+        finish_borrowed_actions = 0;
         wl_columnar_eval_stack_test_unary_finish = running_finish_check;
         CHECK(!observed_multi_step(&f.session->base));
         wl_columnar_eval_stack_test_unary_finish = NULL;
-        if (!finish_refused || finish_commits != 1 || !finish_resumes)
-            fprintf(stderr,
-                "running FINISH trial %u: stopped=%d commits=%u resumes=%u\n",
-                mode, finish_refused, finish_commits, finish_resumes);
-        CHECK(finish_refused && finish_commits == 1 && finish_resumes);
+        if (finish_borrowed_session) {
+            CHECK(finish_borrowed_actions == 3
+                && session_find_rel(f.session, "input") == input
+                && wl_columnar_relation_snapshot_equal(input_version,
+                wl_columnar_relation_snapshot(input)));
+            finish_borrowed_session = NULL;
+        } else CHECK(finish_refused && finish_commits == 1 && finish_resumes);
         const col_rel_t *out = session_find_rel(f.session, "output");
         CHECK(out && out->nrows == 2 && out->ncols == 1
             && out->columns[0][0] == 3 && out->columns[0][1] == 9
             && !f.session->cleanup_active && !f.session->cleanup_pending);
         entry_destroy(&f);
     }
+    static const char anti[] = ".decl input(k:int64,x:int64)\n"
+        ".decl right(k:int64)\n.decl output(x:int64)\n"
+        "output(x) :- input(k,x),!right(k).\n";
+    const int64_t left[] = {1, 10, 2, 20}, right[] = {9};
+    const entry_input_t inputs[] = {
+        {"input", left, 2, 2}, {"right", right, 1, 1}
+    };
+    entry_fixture_t f;
+    entry_init_inputs(&f, anti, inputs, 2, 0);
+    CHECK(!wl_evaluation_control_finish(f.operation,
+        f.session->base.operation_admission, 0, 0));
+    CHECK(!wl_session_remove(&f.session->base, "right", right, 1, 1)
+        && session_find_rel(f.session, "right"));
+    finish_anti_kept = 0;
+    wl_columnar_eval_stack_test_anti_metadata_committed =
+        running_finish_anti_kept;
+    CHECK(!observed_multi_step(&f.session->base));
+    wl_columnar_eval_stack_test_anti_metadata_committed = NULL;
+    const col_rel_t *out = session_find_rel(f.session, "output");
+    CHECK(finish_anti_kept == 1 && out && out->nrows == 2 && out->ncols == 1
+        && out->columns[0][0] == 10 && out->columns[0][1] == 20);
+    entry_destroy(&f);
 }
 
 static const char recursive_transaction_source[] =
@@ -13564,8 +13636,10 @@ static const int64_t entry_rows[] = {3, 1, 3, 2};
 static struct {
     wl_plan_op_type_t op;
     wl_evaluation_control_t *original;
+    uintptr_t private_output;
     bool published, native_refused, stamped;
-    unsigned actions;
+    bool finish_refused, finish_return;
+    unsigned actions, finish_transfers;
 } running_row;
 
 static col_delta_timestamp_t
@@ -13591,8 +13665,9 @@ running_row_checkpoint(wl_columnar_relation_row_debt_t *debt,
         && (running_row.op == WL_PLAN_OP_MAP || debt->growth_published)) {
         CHECK(funding == running_row.original && debt->target->nrows
             && debt->context->batch_initialized);
-        if (running_row.op == WL_PLAN_OP_FILTER) CHECK(debt->image_columns);
-        else CHECK(debt->capture.allocated && debt->capture.credit_held);
+        if (running_row.op == WL_PLAN_OP_MAP)
+            CHECK(debt->capture.allocated && debt->capture.credit_held);
+        else CHECK(debt->image_columns);
         if (running_row.stamped) {
             const col_rel_t *target = debt->target;
             CHECK(target->timestamps);
@@ -13606,6 +13681,7 @@ running_row_checkpoint(wl_columnar_relation_row_debt_t *debt,
                 && actual->_reserved == expected._reserved
                 && actual->multiplicity == expected.multiplicity);
         }
+        running_row.private_output = (uintptr_t)debt->target;
         running_row.published = true;
         wl_evaluation_control_request_cancel(funding);
     }
@@ -13618,6 +13694,81 @@ running_row_checkpoint(wl_columnar_relation_row_debt_t *debt,
             running_row.native_refused = true;
             wl_evaluation_control_request_cancel(funding);
         }
+    }
+}
+
+static void
+running_row_aborted_finish(
+    const wl_columnar_relation_scalar_retirement_t *receipt,
+    wl_evaluation_control_t *funding, bool after)
+{
+    if (!receipt->ready || !receipt->storage.relation ||
+        (uintptr_t)receipt->storage.relation != running_row.private_output)
+        return;
+    CHECK(running_row.published && running_row.native_refused
+        && funding != running_row.original);
+    if (!after && !receipt->committed && !running_row.finish_refused) {
+        running_row.finish_refused = true;
+        wl_evaluation_control_request_cancel(funding);
+    } else if (!after && receipt->committed) {
+        running_row.finish_return = true;
+    } else if (after && receipt->committed && !running_row.finish_return) {
+        ++running_row.finish_transfers;
+    }
+}
+
+static void
+test_running_join_reduce_rows(void)
+{
+    static const char join_program[] =
+        ".decl input(k:int64,x:int64)\n.decl other(k:int64,z:int64)\n"
+        ".decl output(x:int64,z:int64)\n"
+        "output(x,z) :- input(k,x),other(k,z).\n";
+    static const char reduce_program[] =
+        ".decl input(k:int64,x:int64)\n.decl output(k:int64,n:int64)\n"
+        "output(k,count(x)) :- input(k,x).\n";
+    for (unsigned mode = 0; mode < 2; ++mode) {
+        int64_t left[2 * 80], right[2 * 9];
+        for (unsigned i = 0; i < 80; ++i) {
+            left[2 * i] = mode ? i : 1;
+            left[2 * i + 1] = i;
+        }
+        for (unsigned i = 0; i < 9; ++i) {
+            right[2 * i] = 1;
+            right[2 * i + 1] = i + 100;
+        }
+        const entry_input_t inputs[] = {
+            {"input", left, mode ? 80u : 9u, 2}, {"other", right, 9, 2}
+        };
+        entry_fixture_t f;
+        entry_init_inputs(&f, mode ? reduce_program : join_program, inputs,
+            mode ? 1 : 2, 0);
+        CHECK(!wl_evaluation_control_finish(f.operation,
+            f.session->base.operation_admission, 0, 0));
+        memset(&running_row, 0, sizeof(running_row));
+        running_row.op = mode ? WL_PLAN_OP_REDUCE : WL_PLAN_OP_JOIN;
+        running_row.original = f.operation;
+        wl_columnar_filter_row_debt_test_checkpoint = running_row_checkpoint;
+        CHECK(observed_multi_step(&f.session->base) ==
+            WL_EVALUATION_CONTROL_CANCELLED);
+        wl_columnar_filter_row_debt_test_checkpoint = NULL;
+        CHECK(running_row.published && running_row.native_refused
+            && running_row.actions > 1 && !session_find_rel(f.session,
+            "output"));
+        CHECK(!wl_evaluation_control_reset(f.operation)
+            && !observed_multi_step(&f.session->base));
+        const col_rel_t *out = session_find_rel(f.session, "output");
+        CHECK(out && out->ncols == 2 && out->nrows == (mode ? 80u : 81u));
+        bool seen[81] = {false};
+        for (unsigned i = 0; i < out->nrows; ++i) {
+            int64_t a = out->columns[0][i], b = out->columns[1][i];
+            CHECK(mode ? a >= 0 && a < 80 && b == 1
+                : a >= 0 && a < 9 && b >= 100 && b < 109);
+            unsigned index = (unsigned)(mode ? a : a * 9 + b - 100);
+            CHECK(!seen[index]);
+            seen[index] = true;
+        }
+        entry_destroy(&f);
     }
 }
 
@@ -13655,11 +13806,15 @@ test_running_filter_map_row(void)
             wl_columnar_relation_touch_storage(input);
         }
         wl_columnar_filter_row_debt_test_checkpoint = running_row_checkpoint;
+        wl_columnar_eval_stack_test_unary_finish = running_row_aborted_finish;
         int rc = observed_multi_step(&f.session->base);
         CHECK(rc == WL_EVALUATION_CONTROL_CANCELLED);
         wl_columnar_filter_row_debt_test_checkpoint = NULL;
+        wl_columnar_eval_stack_test_unary_finish = NULL;
         CHECK(running_row.published && running_row.native_refused
             && running_row.actions > 1 && !session_find_rel(f.session, "output")
+            && running_row.finish_refused && running_row.finish_return
+            && running_row.finish_transfers == 1
             && !f.session->cleanup_active && !f.session->cleanup_pending);
         if (running_row.stamped) {
             entry_destroy(&f);
@@ -22628,6 +22783,9 @@ main(int argc, char **argv)
     }
     if (argc == 2 && !strcmp(argv[1], "--running-filter-map-row")) {
         test_running_filter_map_row(); return 0;
+    }
+    if (argc == 2 && !strcmp(argv[1], "--running-join-reduce-row")) {
+        test_running_join_reduce_rows(); return 0;
     }
     if (argc == 2 && !strcmp(argv[1], "--observed-source-end-recovery")) {
         test_observed_owner_recovery_range(7, 10, 7); return 0;

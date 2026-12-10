@@ -7581,6 +7581,8 @@ test('evaluation_running_framed_source_end', test_evaluation_serial_exe,
      args: ['--running-framed-source-end'], suite: ['unit', 'tsan'], timeout: 60)
 test('evaluation_running_filter_map_row', test_evaluation_serial_exe,
      args: ['--running-filter-map-row'], suite: ['unit', 'tsan'], timeout: 60)
+test('evaluation_running_join_reduce_row', test_evaluation_serial_exe,
+     args: ['--running-join-reduce-row'], suite: ['unit', 'tsan'], timeout: 60)
 test('evaluation_observed_source_begin_recovery', test_evaluation_serial_exe,
      args: ['--observed-source-begin-recovery'], suite: ['unit', 'tsan'], timeout: 60)
 test('evaluation_metadata_backend_contract', test_evaluation_serial_exe,
@@ -7833,7 +7835,11 @@ foreach join_host_case : [
   if join_host_case.startswith('domains-')
     join_host_suites += ['evaluation_join_host_domains']
   endif
-  wide_join_host = join_host_case in ['domains-wide-plain', 'domains-wide-timestamped']
+  # Wide ROW recovery took 83–86 s under Clang ASan. Give it the same
+  # scheduling and watchdog as the other 257-column histories.
+  wide_join_host = join_host_case in [
+    'domains-wide-plain', 'domains-wide-timestamped', 'stream-row', 'sink-row',
+  ]
   join_host_parallel = true
   join_host_timeout = 60
   if join_host_case.startswith('growth-') or wide_join_host
@@ -7845,6 +7851,10 @@ foreach join_host_case : [
   # multiplier to the per-test timeout.
   if wide_join_host and get_option('b_sanitize').contains('thread')
     join_host_timeout = 210
+  endif
+  if join_host_case.startswith('growth-') and _b_sanitize.contains('address')
+    # The precommit failure and retry took 130 s under local ASan load.
+    join_host_timeout = 180
   endif
   join_host_arg = join_host_case
   if join_host_case == 'recovery' and split_recovery_histories
