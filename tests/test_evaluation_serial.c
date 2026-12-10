@@ -2920,8 +2920,9 @@ controlled_recursive_run(wl_session_t *session,
              * a Native action observed by the real hook is never discounted. */
             CHECK(++financial_turns <= 2 * 3 + 2);
         } else {
-            /* Preserve the original evaluation/Native turn bound. */
-            if (++native_turns >= 10000) break;
+            /* A successor can retire an owned input for each unary child.
+             * The watchdog also covers those bounded FINISH turns. */
+            if (++native_turns >= 20000) break;
         }
     }
     if (ended.selected) {
@@ -4401,6 +4402,71 @@ observed_multi_step(wl_session_t *session)
     }
     CHECK(false);
     return EINVAL;
+}
+
+extern void (*wl_columnar_eval_stack_test_unary_finish)(
+    const wl_columnar_relation_scalar_retirement_t *, wl_evaluation_control_t *,
+    bool);
+static wl_evaluation_control_t *finish_original;
+static const wl_columnar_relation_scalar_retirement_t *finish_selected;
+static bool finish_stop_after, finish_refused, finish_was_committed,
+    finish_selection_closed;
+static unsigned finish_commits, finish_resumes;
+
+static void
+running_finish_check(const wl_columnar_relation_scalar_retirement_t *receipt,
+    wl_evaluation_control_t *funding, bool after)
+{
+    if (after && finish_selected == receipt && !receipt->ready)
+        finish_selection_closed = true;
+    if (finish_selection_closed) return;
+    if (!receipt->ready || !receipt->storage.relation) return;
+    if (!finish_selected) finish_selected = receipt;
+    if (receipt != finish_selected) return;
+    CHECK(funding != finish_original &&
+        wl_evaluation_control_active_attempt_id(funding));
+    if (!after) finish_was_committed = receipt->committed;
+    if (after && receipt->committed && !finish_was_committed) ++finish_commits;
+    if (!after && finish_refused && receipt->committed) ++finish_resumes;
+    if (!finish_refused && after == finish_stop_after
+        && receipt->committed == after && (!after || receipt->phase == 4)) {
+        finish_refused = true;
+        wl_evaluation_control_request_cancel(funding);
+    }
+}
+
+static void
+test_running_numeric_finish(void)
+{
+    static const char program[] =
+        ".decl input(x:int64)\n.decl output(x:int64)\n"
+        "output(x+1) :- input(x), x >= 0.\n";
+    const int64_t rows[] = {-1, 2, 8};
+    for (unsigned mode = 0; mode < 2; ++mode) {
+        entry_fixture_t f;
+        entry_init(&f, program, rows, 3, 1, 0);
+        CHECK(!wl_evaluation_control_finish(f.operation,
+            f.session->base.operation_admission, 0, 0));
+        finish_original = f.operation;
+        finish_selected = NULL;
+        finish_selection_closed = false;
+        finish_stop_after = mode != 0;
+        finish_refused = false;
+        finish_commits = finish_resumes = 0;
+        wl_columnar_eval_stack_test_unary_finish = running_finish_check;
+        CHECK(!observed_multi_step(&f.session->base));
+        wl_columnar_eval_stack_test_unary_finish = NULL;
+        if (!finish_refused || finish_commits != 1 || !finish_resumes)
+            fprintf(stderr,
+                "running FINISH trial %u: stopped=%d commits=%u resumes=%u\n",
+                mode, finish_refused, finish_commits, finish_resumes);
+        CHECK(finish_refused && finish_commits == 1 && finish_resumes);
+        const col_rel_t *out = session_find_rel(f.session, "output");
+        CHECK(out && out->nrows == 2 && out->ncols == 1
+            && out->columns[0][0] == 3 && out->columns[0][1] == 9
+            && !f.session->cleanup_active && !f.session->cleanup_pending);
+        entry_destroy(&f);
+    }
 }
 
 static const char recursive_transaction_source[] =
@@ -22472,6 +22538,9 @@ test_observed_owner_recovery(void)
 int
 main(int argc, char **argv)
 {
+    if (argc == 2 && !strcmp(argv[1], "--running-numeric-finish")) {
+        test_running_numeric_finish(); return 0;
+    }
     if (argc == 2 && !strcmp(argv[1], "--observer-error-metadata")) {
         CHECK(!unsetenv("WIRELOG_JOIN_BATCH_BYTES"));
         CHECK(!unsetenv("WIRELOG_JOIN_BATCH_STRICT"));
