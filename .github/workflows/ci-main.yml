@@ -372,6 +372,7 @@ jobs:
 
   # ==========================================================================
   # Phase 5: TSan (advisory, after sanitizer-matrix).
+  # Run after the matrix even if a sanitizer job fails or loses its runner.
   # Build once per compiler and run the complete Main test inventory.
   # Unlike CI PR, Main includes tsan-pr-exempt.
   # ==========================================================================
@@ -379,6 +380,7 @@ jobs:
   tsan-gcc-build:
     name: TSan / ubuntu-26.04 / gcc / build
     needs: [sanitizer-matrix]
+    if: always() && !cancelled()
     runs-on: ubuntu-26.04
     continue-on-error: true
     timeout-minutes: 60
@@ -643,6 +645,7 @@ jobs:
   tsan-clang-build:
     name: TSan / ubuntu-26.04 / clang / build
     needs: [sanitizer-matrix]
+    if: always() && !cancelled()
     runs-on: ubuntu-26.04
     continue-on-error: true
     timeout-minutes: 60
