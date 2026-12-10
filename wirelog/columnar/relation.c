@@ -5375,10 +5375,10 @@ wl_columnar_relation_scalar_retirement_prepare(
 
 /* Finite sibling: one managed token per real turn. Old prepare phases and
  * callers keep their original protocol; 16..20 belong only to this sibling. */
-int
-wl_columnar_relation_scalar_retirement_prepare_finite(
+static int
+wl_columnar_relation_scalar_retirement_prepare_finite_mode(
     wl_columnar_relation_scalar_retirement_t *s,
-    wl_evaluation_control_t *control, uint64_t id)
+    wl_evaluation_control_t *control, uint64_t id, unsigned pairs)
 {
     if (!s || s->storage.identity != (uintptr_t)&s->storage || s->committed)
         return EINVAL;
@@ -5556,18 +5556,43 @@ wl_columnar_relation_scalar_retirement_prepare_finite(
         s->phase = 3;
     } else if (s->phase == 3) {
         /* Reject duplicate backing pointers before any irreversible free. */
-        if (s->prior_column < s->column) {
-            uint32_t a = s->prior_column++, b = s->column;
-            if ((r->columns && r->columns[a]
-                && r->columns[a] == r->columns[b])
-                || (r->merge_columns && r->merge_columns[a]
-                && r->merge_columns[a] == r->merge_columns[b])) return EINVAL;
-        } else {
+        if (s->prior_column >= s->column) {
             s->column++; s->phase = 2;
+        } else {
+            for (unsigned i = 0; i < pairs && s->prior_column < s->column;
+                ++i){
+                uint32_t a = s->prior_column, b = s->column;
+                if ((r->columns && r->columns[a]
+                    && r->columns[a] == r->columns[b])
+                    || (r->merge_columns && r->merge_columns[a]
+                    && r->merge_columns[a] ==
+                    r->merge_columns[b])) return EINVAL;
+                ++s->prior_column;
+            }
         }
     } else return EINVAL;
     rc = wl_evaluation_control_charge_attempt(control, id, 0);
     return rc ? rc : EAGAIN;
+}
+
+int
+wl_columnar_relation_scalar_retirement_prepare_finite(
+    wl_columnar_relation_scalar_retirement_t *s,
+    wl_evaluation_control_t *control, uint64_t id)
+{
+    return wl_columnar_relation_scalar_retirement_prepare_finite_mode(
+        s, control, id, 1);
+}
+
+int
+wl_columnar_relation_scalar_retirement_prepare_running(
+    wl_columnar_relation_scalar_retirement_t *s,
+    wl_evaluation_control_t *control, uint64_t id)
+{
+    /* The RUNNING host prepays at most four pairs together, without changing
+     * the single-pair schedule or tariff of the finite primitive. */
+    return wl_columnar_relation_scalar_retirement_prepare_finite_mode(
+        s, control, id, 4);
 }
 
 int

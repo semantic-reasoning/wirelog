@@ -2446,7 +2446,8 @@ wl_columnar_eval_stack_stream_finish_work(
     const wl_columnar_relation_scalar_retirement_t *r =
         &frame->unary_scalar_retirement;
     if (!frame->unary_scalar_committed) {
-        if (r->ready || r->phase == 1 || r->phase == 2) return 192;
+        if (r->ready || r->phase == 1 || r->phase == 2 || r->phase == 3)
+            return 192;
         return r->phase == 0 ? 256 : 128;
     }
     return !frame->unary_scalar_drained && r->phase == 12 ? 128 : 256;
@@ -2504,7 +2505,7 @@ wl_columnar_eval_stack_stream_finish_step(
         &frame->unary_scalar_retirement;
     if (!frame->unary_scalar_committed) {
         if (!r->ready) {
-            rc = wl_columnar_relation_scalar_retirement_prepare_finite(r,
+            rc = wl_columnar_relation_scalar_retirement_prepare_running(r,
                     funding, id);
             return rc ? rc : EAGAIN;
         }
