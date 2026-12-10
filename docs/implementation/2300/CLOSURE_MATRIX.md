@@ -19,12 +19,13 @@ higher quantum. The current quantum is 256.
 | Lifecycle and whole-path accounting | [Classifier and first Source](K3_FIRST_SOURCE.md), [framed caller](K3_FRAME_ACCOUNTING.md), [Native issuance and permanent recovery](K3_NATIVE_ACCOUNTING.md), [physical ACK and caller return](K3_SOURCE_RETURN.md), [ordinary private JOIN](ORDINARY_JOIN_PRIVATE_FINANCE.md) and [pipeline Native dispatch](JOIN_PIPELINE_NATIVE_DISPATCH.md) identify the actual controls and monetary boundaries. The [ordinary public parent](ORDINARY_JOIN_PARENT.md) follows the application call through construction, the physical Native reply, private FINISH, custody of the receipt, OPERATION rearm and the public return. The provider gate verifies these paths against the compiled mutex and atomic implementation. |
 
 The five operator rows under #2371 use the evidence above together with the
-required provider results on the tested revision. The PR records its tested
-head or merge SHA, compiler, mutex provider and actual Meson results. The
-provider gate selects the same 298 named regressions on Linux and Windows.
-The Windows gate verifies both MSVC mutex configurations and MinGW. The
-JOIN-specific X.P, X.R and X.V claims apply only to the consumers identified
-here. The parent tracks other operators in those shared rows.
+required provider results on the tested revision. The PR records its tested head
+or merge SHA, compiler, mutex provider and actual Meson results. The provider
+gate selects the same named regressions, the `TESTS` list of
+`scripts/ci/check-k3-providers.py`, on Linux and Windows. The Windows gate
+verifies both MSVC mutex configurations and MinGW. The JOIN-specific X.P, X.R
+and X.V claims apply only to the consumers identified here. The parent tracks
+other operators in those shared rows.
 
 The default and flat `evaluation_join_probes_recursive-prefilter` cases
 inspect the real mixed SEMIJOIN/JOIN frame during public STEP and SNAPSHOT.
@@ -220,6 +221,51 @@ record are in
 That record does not close #2367. Thread identity across the 16-byte
 `thrd_t` and the other handoff items remain open; the scalar retirement
 one-shot clears moved to #2368.
+
+The #2367 prepared-initializer bundle (Refs #2367 only) delivers:
+
+- a named fee, `WL_COLUMNAR_EVAL_STACK_PREPARED_INIT_ACTION_WORK` (256, guarded
+  equal to the quantum), for each initializer support charge, its ACK check, the
+  launch-consume charge and the session's rebegin of the action's support;
+- the component matrix of `evaluation_prepared_lifecycle` on both BEGIN entry
+  points, the unary BEGIN and the JOIN BEGIN at JOIN_DECIDE: a one-short support
+  refused before every construction action; an Original cancellation after every
+  action but PUBLISH, with one-short refusals at the first, middle and last
+  cancellation step; the Original reference count and ADMIT charge after every
+  action; a refused reference at ADMIT, which takes three actions, leaves the
+  target untouched and is followed by a fresh BEGIN that constructs in full; and
+  a peer thread whose step, cancellation and ACK are refused with EBUSY before
+  every action;
+- the session parent's initializer on four routes,
+  `evaluation_join_prepared_init_{default,recursive,observed,snapshot}`, each
+  asserted by the branch the step takes at every action. A healthy run takes
+  STEPS+6 actions per construction. MAIN is born once: before the Original BEGIN
+  on the default and recursive routes, after it on the observed and snapshot
+  routes. Checked destruction is refused while an initializer is pending between
+  STEP calls. At CAPTURE, ADMIT, the first and last CLEAR and the last RESTORE,
+  a one-short support costs one extra action and leaves the Original's
+  consumption unchanged, and an Original cancellation takes the derived
+  cancellation count plus the launch-consume action, publishes nothing and,
+  after a control reset, completes with the reference result;
+- all five registrations in the K3 provider list, so the Windows MSVC legs
+  (native and C11 threads) and the MinGW leg run them.
+
+It does not close #2367. Still open within #2367:
+
+- the unary BEGIN has no production caller; wiring it enables a new route;
+- the adoption of a PARKED parent by a STEP that is not generally observed is
+  not reached: a delta callback makes the step generally observed, and its
+  parent is born adopted;
+- CLOSE and reset cannot run during construction (checked destruction is refused
+  and reset needs a finished attempt), so the rows reset only after the stop
+  resolves;
+- thread identity across the 16-byte C11 `thrd_t` and the prepared Native
+  initialization items of the Windows handoff;
+- for #2370: the session initializer interval (rebegin, action, settle, ACK and
+  launch consume) has no whole-call bound; the four-profile cost and carry
+  qualification named at the support charge in `eval_stack.c` is not done; and
+  the Native/Source carry across a retained launch (PREPARED_MORE) is
+  unqualified.
 
 The #2368 bundle in PR #2386 (Refs #2368 only) delivers:
 
