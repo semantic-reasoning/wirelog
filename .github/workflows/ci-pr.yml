@@ -82,7 +82,7 @@ jobs:
               wirelog/thread*.[ch]|wirelog/evaluation_control.[ch]|wirelog/session.[ch]|wirelog/backend.h|wirelog/exec_plan*.[ch]|\
               wirelog/columnar/*join*.[ch]|wirelog/columnar/frontier*.[ch]|wirelog/columnar/eval_plan.[ch]|wirelog/columnar/eval_serial.[ch]|wirelog/columnar/eval_stack.[ch]|\
               wirelog/columnar/session.[ch]|wirelog/columnar/internal.h|wirelog/columnar/expr.[ch]|wirelog/columnar/mem_ledger.[ch]|wirelog/columnar/memory_governor.[ch]|wirelog/columnar/inline.c|wirelog/columnar/cache.c|\
-              tests/test_evaluation_materialized_*.c|tests/test_evaluation_source_bank.c|tests/test_evaluation_join*.c|tests/test_evaluation_serial.c|tests/test_evaluation_recursive_scalar_carriers.c|tests/test_session_frontier_parent.c|\
+              tests/test_evaluation_materialized_*.c|tests/test_evaluation_numeric_plan.c|tests/test_evaluation_source_bank.c|tests/test_evaluation_join*.c|tests/test_evaluation_serial.c|tests/test_evaluation_recursive_scalar_carriers.c|tests/test_session_frontier_parent.c|\
               meson.build|wirelog/meson.build|tests/meson.build|meson_options.txt|scripts/ci/check-k3-providers.py|.github/workflows/ci-pr.yml)
                 k3=true
                 ;;
