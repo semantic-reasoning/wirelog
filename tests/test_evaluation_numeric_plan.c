@@ -12295,6 +12295,43 @@ test_prepared_init_chunk_exact(void)
     }
 }
 
+/* The count hooks read and seed the reference count without a retain or a
+ * release of their own: a retain moves the read by one, a retain over a
+ * seeded UINT32_MAX is refused without a change, and the restore returns the
+ * seeded value and leaves the count as it was before the seed. */
+static void
+test_control_reference_hooks(void)
+{
+    int owner = 0;
+    wl_evaluation_control_t *control = control_new(1, &owner);
+    uint64_t base = 0, now = 0, saved = 0, seeded = 0;
+    CHECK(!wl_evaluation_control_test_references(control, &base) && base);
+    CHECK(!wl_evaluation_control_retain(control));
+    CHECK(!wl_evaluation_control_test_references(control, &now)
+        && now == base + 1u);
+    wl_evaluation_control_release(control);
+    CHECK(!wl_evaluation_control_test_references(control, &now)
+        && now == base);
+    CHECK(wl_evaluation_control_test_seed_references(control, 0, &saved)
+        == EINVAL);
+    CHECK(wl_evaluation_control_test_seed_references(control,
+        (uint64_t)UINT32_MAX + 1u, &saved) == EINVAL);
+    CHECK(!wl_evaluation_control_test_references(control, &now)
+        && now == base);
+    CHECK(!wl_evaluation_control_test_seed_references(control, UINT32_MAX,
+        &saved) && saved == base);
+    CHECK(wl_evaluation_control_retain(control) == EOVERFLOW);
+    CHECK(!wl_evaluation_control_test_references(control, &now)
+        && now == UINT32_MAX);
+    CHECK(!wl_evaluation_control_test_seed_references(control, saved,
+        &seeded) && seeded == UINT32_MAX);
+    CHECK(!wl_evaluation_control_test_references(control, &now)
+        && now == base);
+    (void)wl_evaluation_control_finish(control, &owner, 0, 0);
+    CHECK(!wl_evaluation_control_detach(control, &owner));
+    wl_evaluation_control_release(control);
+}
+
 static void
 test_prepared_unary_original_boundaries(void)
 {
@@ -17657,6 +17694,7 @@ main(void)
     test_prepared_join_finish_wide();
     test_prepared_initializer_external_journal();
     test_prepared_init_chunk_exact();
+    test_control_reference_hooks();
     test_scalar_retirement_clear_chunk_exact();
     test_prepared_unary_actual_lifecycle();
     test_prepared_unary_original_boundaries();
