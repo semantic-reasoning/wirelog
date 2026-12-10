@@ -7506,15 +7506,17 @@ test('evaluation_prepared_close_validation', test_evaluation_serial_exe,
      args: ['--staging-native-recovery'],
      env: ['WIRELOG_JOIN_BATCH_BYTES=', 'WIRELOG_JOIN_BATCH_STRICT='],
      suite: ['unit', 'tsan'], timeout: 60)
-# Each process exercises all 17 frontier phases for one stop reason.
+# Work stops cover all 17 frontier phases in two processes to bound TSan time.
 test('evaluation_frontier_original_stops', test_evaluation_serial_exe,
      args: ['--frontier-original-stops', 'cancel'],
      env: ['WIRELOG_JOIN_BATCH_BYTES=', 'WIRELOG_JOIN_BATCH_STRICT='],
      suite: ['unit', 'tsan'], timeout: 120)
-test('evaluation_frontier_original_work_stops', test_evaluation_serial_exe,
-     args: ['--frontier-original-stops', 'work'],
-     env: ['WIRELOG_JOIN_BATCH_BYTES=', 'WIRELOG_JOIN_BATCH_STRICT='],
-     suite: ['unit', 'tsan'], timeout: 120)
+foreach part : ['first', 'second']
+  test('evaluation_frontier_original_work_stops_' + part, test_evaluation_serial_exe,
+       args: ['--frontier-original-stops', 'work-' + part],
+       env: ['WIRELOG_JOIN_BATCH_BYTES=', 'WIRELOG_JOIN_BATCH_STRICT='],
+       suite: ['unit', 'tsan'], timeout: 120)
+endforeach
 test('evaluation_frontier_main_stops', test_evaluation_serial_exe,
      args: ['--frontier-main-stops'],
      env: ['WIRELOG_JOIN_BATCH_BYTES=', 'WIRELOG_JOIN_BATCH_STRICT='],
@@ -7957,17 +7959,12 @@ test_controlled_recovery_exe = executable(
   link_with: [testlib_prod],
 )
 # Each builder sweep visits every entry through its own terminal sentinel.
-if split_recovery_histories or (linux_x64_asan_ubsan and cc.get_id() == 'clang')
-  test('controlled_recovery', test_controlled_recovery_exe,
-       args: ['recovery'], suite: ['unit', 'tsan'], timeout: 120)
-  foreach phase : ['shape', 'retained']
-    test('controlled_recovery_builder_' + phase, test_controlled_recovery_exe,
-         args: ['builder-' + phase], suite: ['unit', 'tsan'], timeout: 120)
-  endforeach
-else
-  test('controlled_recovery', test_controlled_recovery_exe,
-       suite: ['unit', 'tsan'], timeout: 120)
-endif
+test('controlled_recovery', test_controlled_recovery_exe,
+     args: ['recovery'], suite: ['unit', 'tsan'], timeout: 120)
+foreach phase : ['shape', 'retained']
+  test('controlled_recovery_builder_' + phase, test_controlled_recovery_exe,
+       args: ['builder-' + phase], suite: ['unit', 'tsan'], timeout: 120)
+endforeach
 
 test_session_budget_refusal_exe = executable(
   'test_session_budget_refusal', files('test_session_budget_refusal.c'),

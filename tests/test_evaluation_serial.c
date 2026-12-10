@@ -5221,11 +5221,12 @@ test_controlled_recursive_frontiers(void)
 
 static void
 frontier_stop_cases(bool financial, unsigned first_outcome,
-    unsigned end_outcome)
+    unsigned end_outcome, unsigned first_point, unsigned end_point)
 {
     const unsigned phases[] = {42, 41, 40, 29, 30, 31, 32, 33, 34, 35, 36, 39,
                                21, 22, 23, 8, 14};
-    for (unsigned point = 0; point < sizeof(phases)/sizeof(phases[0]);
+    for (unsigned point = first_point;
+        point < end_point && point < sizeof(phases)/sizeof(phases[0]);
         ++point){
         if (financial && phases[point] != 22 && phases[point] != 23) continue;
         for (unsigned outcome = first_outcome; outcome < end_outcome;
@@ -5403,7 +5404,7 @@ frontier_stop_cases(bool financial, unsigned first_outcome,
 static void
 test_controlled_recursive_frontier_stops(void)
 {
-    frontier_stop_cases(false, 0, 2);
+    frontier_stop_cases(false, 0, 2, 0, UINT_MAX);
 }
 
 /* The managed-merge acknowledgement MAIN recipient. Every MERGE_ACK action
@@ -5881,7 +5882,7 @@ test_controlled_recursive_merge_ack_abort_refusal(void)
 static void
 test_controlled_recursive_frontier_main_stops(void)
 {
-    frontier_stop_cases(true, 0, 2);
+    frontier_stop_cases(true, 0, 2, 0, UINT_MAX);
 }
 
 static void
@@ -22707,9 +22708,13 @@ main(int argc, char **argv)
     if (argc >= 2 && !strcmp(argv[1], "--frontier-original-stops")) {
         if (argc == 2) test_controlled_recursive_frontier_stops();
         else if (argc == 3 && !strcmp(argv[2], "cancel"))
-            frontier_stop_cases(false, 0, 1);
+            frontier_stop_cases(false, 0, 1, 0, UINT_MAX);
         else if (argc == 3 && !strcmp(argv[2], "work"))
-            frontier_stop_cases(false, 1, 2);
+            frontier_stop_cases(false, 1, 2, 0, UINT_MAX);
+        else if (argc == 3 && !strcmp(argv[2], "work-first"))
+            frontier_stop_cases(false, 1, 2, 0, 8);
+        else if (argc == 3 && !strcmp(argv[2], "work-second"))
+            frontier_stop_cases(false, 1, 2, 8, UINT_MAX);
         else return 2;
         return 0;
     }

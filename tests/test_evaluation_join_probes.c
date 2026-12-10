@@ -27,6 +27,8 @@ static wl_session_t *active_session;
 static bool funding_test, short_grant, ordinary_decline, bare_gate_case;
 static unsigned bare_gate_starts;
 static uint64_t selected_limit, selected_id;
+static uint64_t retirement_work, retry_limit, normal_capacity;
+static bool finishing;
 static unsigned selected_consumers, refused_grants, paid_grants, probe_starts;
 static unsigned prepared, consumers, indexes, schemas, stop_schema, stop_event;
 static bool stopped, work_stop;
@@ -126,6 +128,20 @@ host_checkpoint(wl_evaluation_control_t *control, unsigned event,
         wl_columnar_eval_serial_framed_attempt_t *root = NULL;
         CHECK(!wl_columnar_eval_stack_framed_context(session->cleanup_active,
             session, &root));
+        if (funding_test && selected_limit) {
+            wl_columnar_filter_context_t *ctx = NULL;
+            CHECK(!wl_columnar_eval_stack_filter_context_owned(
+                    session->cleanup_active, &ctx, &root->child));
+            finishing = ctx->stage == WL_COLUMNAR_FILTER_STAGE_FINISH;
+            if (ctx->stage == WL_COLUMNAR_FILTER_STAGE_BATCH
+                || ctx->stage == WL_COLUMNAR_FILTER_STAGE_JOIN_BATCH)
+                retirement_work = 192;
+            else if ((ctx->stage == WL_COLUMNAR_FILTER_STAGE_SOURCE
+                && ctx->source_initialized) || (ctx->stage ==
+                WL_COLUMNAR_FILTER_STAGE_JOIN_RIGHT_SOURCE
+                && ctx->join_right_initialized))
+                retirement_work = 128;
+        }
         const col_rel_t *batch = NULL; const wl_plan_op_t *op = NULL;
         uint64_t gen = 0; bool schema = false;
         if (!wl_columnar_join_pipeline_test_stream_view(&root->child, &batch,
@@ -189,6 +205,9 @@ funding_limit(const wl_col_session_t *session,
     wl_columnar_eval_serial_framed_host_action_t action, uint64_t proposed)
 {
     selected_limit = 0;
+    retirement_work = 0;
+    finishing = false;
+    normal_capacity = proposed;
     if (action != WL_COLUMNAR_EVAL_SERIAL_FRAMED_ADVANCE ||
         !session->cleanup_active)
         return proposed;
@@ -205,7 +224,7 @@ funding_limit(const wl_col_session_t *session,
         root->attempt_id, root->operation_identity, root->plan,
         root->private_bindings));
     selected_id = root->attempt_id; selected_consumers = consumers;
-    selected_limit = short_grant ? 1791 : 1792;
+    selected_limit = retry_limit ? retry_limit : short_grant ? 1791 : 1792;
     return selected_limit;
 }
 
@@ -227,9 +246,25 @@ funding_finished(const wl_col_session_t *session,
             report.result == protocol
             && report.consumed == 1408 && consumers == selected_consumers);
         ++refused_grants;
-    } else {
-        CHECK(!protocol && !report.result && report.consumed == 1792
+    } else if (protocol == WL_EVALUATION_CONTROL_WORK_LIMIT) {
+        CHECK(report.result == protocol && report.consumed == 1792
             && consumers == selected_consumers + 1);
+        if (finishing) {
+            CHECK(selected_limit == 1792 && normal_capacity > selected_limit);
+            retry_limit = normal_capacity;
+        } else {
+            CHECK(retirement_work == 128 || retirement_work == 192);
+            const uint64_t exact = 1792 + retirement_work;
+            CHECK(selected_limit == 1792 || selected_limit == exact - 1);
+            retry_limit = selected_limit == 1792 ? exact - 1 : exact;
+        }
+        return;
+    } else {
+        CHECK(!protocol && !report.result && consumers == selected_consumers + 1
+            && (finishing ? report.consumed >= 1792
+            && report.consumed <= selected_limit :
+            report.consumed == selected_limit));
+        retry_limit = 0;
         ++paid_grants;
     }
     short_grant = !short_grant;
@@ -390,6 +425,7 @@ run(unsigned kind, unsigned schema_stop, unsigned event_stop, bool work)
     active_session = controlled; ordinary_decline = kind == 10;
     bare_gate_case = kind == 17; bare_gate_starts = 0;
     probe_starts = refused_grants = paid_grants = 0; short_grant = true;
+    selected_limit = retry_limit = 0;
     first_probe_found = first_probe_inert_start = false;
     first_probe_followups = first_probe_acks = 0;
     if (funding_test) {

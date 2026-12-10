@@ -2229,7 +2229,11 @@ run_retirement(unsigned mode, unsigned heads, bool observed)
     unsigned selected_turn = 0;
     uint64_t original = 0;
     int rc = EAGAIN;
-    for (unsigned turn = 0; rc == EAGAIN && turn < 10000; turn++) {
+    /* The healthy observed two-head run took 11,321 turns with funded
+     * composed FINISH. Keep the stopped and smaller histories at 10,000. */
+    const unsigned turn_limit = !mode && heads == 2 && observed ? 12500 : 10000;
+    unsigned turn = 0;
+    for (; rc == EAGAIN && turn < turn_limit; turn++) {
         rc = wl_session_step(f.session);
         public_key_t key;
         CHECK(!wl_columnar_session_test_string_custody(col, &key));
@@ -2261,8 +2265,9 @@ run_retirement(unsigned mode, unsigned heads, bool observed)
     int wanted = mode ? WL_EVALUATION_CONTROL_WORK_LIMIT : 0;
     if (!state.selected || rc != wanted)
         fprintf(stderr,
-            "retirement mode%u heads%u observer%d selected%d turn%u rc%d wanted%d advances%u reports%u\n",
-            mode, heads, observed, state.selected, selected_turn, rc, wanted,
+            "retirement mode%u heads%u observer%d selected%d turn%u/%u rc%d wanted%d advances%u reports%u\n",
+            mode, heads, observed, state.selected, selected_turn, turn, rc,
+            wanted,
             state.advances, state.reports);
     CHECK(state.selected && rc == wanted);
     if (mode) {
