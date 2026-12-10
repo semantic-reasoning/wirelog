@@ -488,6 +488,27 @@ wl_evaluation_control_test_active_consumed(wl_evaluation_control_t *control,
     return rc;
 }
 
+int
+wl_evaluation_control_test_references(wl_evaluation_control_t *control,
+    uint64_t *out)
+{
+    if (!control || !out) return EINVAL;
+    /* RMW read, as in retain, so MSVC also reads through Interlocked. */
+    *out = (uint64_t)atomic_fetch_add_explicit(&control->references, 0,
+            memory_order_relaxed);
+    return 0;
+}
+
+int
+wl_evaluation_control_test_seed_references(wl_evaluation_control_t *control,
+    uint64_t value, uint64_t *saved)
+{
+    if (!control || !saved || !value || value > UINT32_MAX) return EINVAL;
+    *saved = (uint64_t)atomic_exchange_explicit(&control->references, value,
+            memory_order_relaxed);
+    return 0;
+}
+
 /* Accelerate a reachable accounting history without changing the active
  * generation, owner, stop, report, reference count or accounting disposition. */
 int

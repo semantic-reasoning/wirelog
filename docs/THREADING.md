@@ -228,7 +228,7 @@ These exist so struct fields can be declared portably; the audit in
 
 Every `atomic_*` call site in `wirelog/` production sources. Counted
 mechanically by `scripts/ci/check-threading-doc.sh`; row count must
-match the script's count (currently **638**).
+match the script's count (currently **640**).
 
 Format: `file:function[#N]` | field | operation | order | justification.
 
@@ -669,7 +669,7 @@ concurrent alias removals cannot underflow the count.
 | `session.c:session_pool_rel_promote#3` | `src->storage_alias_borrows` | `atomic_store_explicit` | relaxed | Leave the closed pool tombstone with no child aliases |
 
 112 + 21 + 37 = **170 atomic call sites** in the summarized groups; the full
-symbol-anchored inventory below covers 638 sites.
+symbol-anchored inventory below covers 640 sites.
 
 The `#N` suffix counts all atomic sites in a symbol, regardless of operation;
 the first site remains unsuffixed. `scripts/ci/check-threading-doc.sh` uses
@@ -1874,6 +1874,8 @@ isolated test process.
 | `evaluation_control.c:wl_evaluation_control_next_identity` | next_evaluation_control_identity | `atomic_load_explicit` | relaxed | Read the next process-unique control identity before checked allocation |
 | `evaluation_control.c:wl_evaluation_control_next_identity#2` | next_evaluation_control_identity | `atomic_compare_exchange_weak_explicit` | relaxed/relaxed | Allocate one identity without reuse or wrap; retry with the observed next value |
 | `evaluation_control.c:wl_evaluation_control_test_seed_next_identity` | next_evaluation_control_identity | `atomic_store_explicit` | relaxed | Isolated test-only exhaustion setup after concurrent identity tests complete |
+| `evaluation_control.c:wl_evaluation_control_test_references` | references | `atomic_fetch_add_explicit` | relaxed | Test-only neutral RMW read of the count, as in retain; the caller holds a live reference |
+| `evaluation_control.c:wl_evaluation_control_test_seed_references` | references | `atomic_exchange_explicit` | relaxed | Test-only count seed and restore; the caller holds a live reference and no other thread retains or releases the control in between |
 | `evaluation_control.c:WL_EVALUATION_CONTROL_PUBLISH_ACTIVE` | `control->active_attempt_id` | `atomic_exchange_explicit` | release | Publish the active generation after initialization under the controller mutex for begin and financier rebegin |
 | `evaluation_control.c:wl_evaluation_control_active_attempt_id` | active_attempt_id | `atomic_load_explicit` | acquire | C11 observation of active identity without mutex or attempt pin |
 | `evaluation_control.c:wl_evaluation_control_finish` | active_attempt_id | `atomic_exchange_explicit` | release | Clear identity after completion and before unlocking |
@@ -2017,7 +2019,7 @@ DONE. If a stop leaves the receipt holding a claim, its caller preserves that
 receipt and resumes with a fresh live maintenance attempt; it cannot abandon or
 reinitialize the receipt/token while the claim remains held.
 
-The complete current atomic-source inventory contains 638 call sites.
+The complete current atomic-source inventory contains 640 call sites.
 
 ### Caller-attempt-bound single mutation admission
 

@@ -130,6 +130,14 @@ int wl_evaluation_control_test_active_consumed(wl_evaluation_control_t *control,
     uint64_t expected_attempt_id, uint64_t *out);
 /* Isolated test process only; seeds the next process-wide control identity. */
 int wl_evaluation_control_test_seed_next_identity(uint64_t value);
+/* Caller holds a live reference. Reads the reference count unchanged. */
+int wl_evaluation_control_test_references(wl_evaluation_control_t *control,
+    uint64_t *out);
+/* Caller holds a live reference, and no other thread retains or releases the
+ * control until the caller restores *saved through a second call. Stores a
+ * count in [1, UINT32_MAX] and returns the replaced count in *saved. */
+int wl_evaluation_control_test_seed_references(
+    wl_evaluation_control_t *control, uint64_t value, uint64_t *saved);
 #endif
 /*
  * Charge before work; charge(0) is a poll. Denial does not consume work.
