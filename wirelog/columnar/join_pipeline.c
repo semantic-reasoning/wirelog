@@ -1727,6 +1727,7 @@ wl_columnar_join_host_consumer(wl_columnar_join_host_t *h, unsigned action,
         if (!rc && ctx->stage != WL_COLUMNAR_FILTER_STAGE_SOURCE
             && ctx->stage != WL_COLUMNAR_FILTER_STAGE_BATCH
             && ctx->stage != WL_COLUMNAR_FILTER_STAGE_JOIN_BATCH
+            && ctx->stage != WL_COLUMNAR_FILTER_STAGE_FINISH
             && ctx->stage != WL_COLUMNAR_FILTER_STAGE_JOIN_RIGHT_SOURCE)
             rc = wl_columnar_join_host_original(h, 1);
         if (rc) {

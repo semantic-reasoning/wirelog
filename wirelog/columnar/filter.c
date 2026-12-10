@@ -4765,7 +4765,8 @@ wl_columnar_filter_stream_step_owned(
         return wl_columnar_filter_batch_end_step_funded(frame, status,
                    owner, funding, id, true);
     if (ctx->stage != WL_COLUMNAR_FILTER_STAGE_SOURCE
-        && ctx->stage != WL_COLUMNAR_FILTER_STAGE_JOIN_RIGHT_SOURCE)
+        && ctx->stage != WL_COLUMNAR_FILTER_STAGE_JOIN_RIGHT_SOURCE
+        && ctx->stage != WL_COLUMNAR_FILTER_STAGE_FINISH)
         return wl_columnar_filter_op_attempt_step_owned(frame, status, owner);
     if (!funding || funding == ctx->control || !id) return EINVAL;
     return wl_columnar_filter_op_attempt_step_funded(frame, status, owner,

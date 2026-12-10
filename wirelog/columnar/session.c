@@ -13035,12 +13035,11 @@ col_controlled_step_grant_begin(wl_col_session_t *sess,
     if (action == WL_COLUMNAR_EVAL_SERIAL_FRAMED_NATIVE_CLEANUP
         && limit < 3072)
         limit = 3072;
-    /* Registered streaming JOIN cleanup can spend 1984 on host dispatch and
-     * one batch END, 128 on composed cleanup, 456 on the consumer latch,
-     * and up to three 360-unit JOIN owner proofs. Scalar END costs less. */
+    /* A streaming FINISH cell may pay a 256-unit retirement action and
+     * separately funded receipt work before the registered JOIN return. */
     if (action == WL_COLUMNAR_EVAL_SERIAL_FRAMED_NATIVE_CLEANUP
-        && step->join_cleanup.kind && sess->join_batch_bytes && limit < 3648)
-        limit = 3648;
+        && step->join_cleanup.kind && sess->join_batch_bytes && limit < 4096)
+        limit = 4096;
     /* One unary retirement cell: two independent1088 owner proofs plus
      * facade384, framed384, child128, latch456 and dispatch32 =3560. A cell
      * that also performs one funded scalar-reader END action adds plan
