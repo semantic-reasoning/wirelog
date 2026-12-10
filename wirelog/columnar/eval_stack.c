@@ -6510,7 +6510,8 @@ wl_columnar_eval_stack_prepared_init_action(
     /* This genuine positive admission owns this action AND its one-use
      * delayed fixed ACK proof/stores/call/return suffix. Actual four-profile
      * cost and carry qualification must precede automatic activation. */
-    rc = wl_evaluation_control_charge_attempt(support, id, 256);
+    rc = wl_evaluation_control_charge_attempt(support, id,
+            WL_COLUMNAR_EVAL_STACK_PREPARED_INIT_ACTION_WORK);
     if (rc) return rc;
     rc = wl_columnar_eval_stack_prepared_init_original(i);
     if (rc) return rc;
@@ -6659,7 +6660,9 @@ wl_columnar_eval_stack_unary_prepared_init_action_ack_owned(
     wl_evaluation_control_report_t report;
     rc = wl_evaluation_control_report(support, &report);
     if (rc || report.attempt_id != id || report.execution_status
-        || report.cleanup_status || report.consumed != 256) return EINVAL;
+        || report.cleanup_status
+        || report.consumed != WL_COLUMNAR_EVAL_STACK_PREPARED_INIT_ACTION_WORK)
+        return EINVAL;
     /* Discharge only the fixed one-use obligation prepaid by that action.
      * No target/ref/Original/finance action occurs after its real FINISH. */
     i->action_pending = i->performed = i->ack_prepaid = false;
@@ -8442,7 +8445,8 @@ wl_columnar_eval_stack_auto_initializer_action_owned(wl_col_session_t *session,
     if (i->action_pending) return EBUSY;
     if (i->cancelled) {
         if (i->launch_consumed) return EBUSY;
-        int admitted = wl_evaluation_control_charge_attempt(support, id, 256);
+        int admitted = wl_evaluation_control_charge_attempt(support, id,
+                WL_COLUMNAR_EVAL_STACK_PREPARED_INIT_ACTION_WORK);
         if (admitted) return admitted;
         wl_columnar_eval_stack_auto_t *a = wl_columnar_eval_stack_automatic(f);
         wl_columnar_eval_serial_framed_attempt_t *ctx = &f->framed;

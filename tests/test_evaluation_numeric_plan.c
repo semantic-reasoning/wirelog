@@ -72,7 +72,8 @@ test_prepared_construct_staged(wl_columnar_eval_stack_unary_prepared_t *p,
         CHECK(turn < 1000);
         int support_owner = 0;
         /* This fixture's control_new already begins its real generation. */
-        wl_evaluation_control_t *support = control_new(256, &support_owner);
+        wl_evaluation_control_t *support = control_new(
+            WL_COLUMNAR_EVAL_STACK_PREPARED_INIT_ACTION_WORK, &support_owner);
         uint64_t id = wl_evaluation_control_active_attempt_id(support);
         bool published = false;
         rc = wl_columnar_eval_stack_unary_prepared_init_step_owned(frame,
@@ -85,7 +86,8 @@ test_prepared_construct_staged(wl_columnar_eval_stack_unary_prepared_t *p,
         (void)wl_evaluation_control_finish(support, &support_owner, 0, 0);
         wl_evaluation_control_report_t report;
         CHECK(!wl_evaluation_control_report(support, &report)
-            && report.attempt_id == id && report.consumed == 256);
+            && report.attempt_id == id && report.consumed
+            == WL_COLUMNAR_EVAL_STACK_PREPARED_INIT_ACTION_WORK);
         CHECK(wl_columnar_eval_stack_unary_prepared_init_action_ack_owned(
                 frame, owner, support, id + 1) == EBUSY);
         CHECK(!wl_columnar_eval_stack_unary_prepared_init_action_ack_owned(
@@ -12144,9 +12146,9 @@ test_prepared_initializer_external_journal(void)
 
 /* One INIT turn as in test_prepared_construct_staged: a fresh support
  * generation, the real step, its FINISH/report and the one-use prepaid ACK.
- * With refuse, a fresh one-short support is offered first; the 256 charge
- * precedes every mutation, so it must leave the owner bytes untouched, consume
- * nothing and leave no ACK to take. */
+ * With refuse, a fresh one-short support is offered first; the action fee
+ * charge precedes every mutation, so it must leave the owner bytes untouched,
+ * consume nothing and leave no ACK to take. */
 static int
 prepared_init_chunk_turn(prepared_case_t *m, bool refuse, bool *published,
     uint64_t *consumed)
@@ -12157,7 +12159,9 @@ prepared_init_chunk_turn(prepared_case_t *m, bool refuse, bool *published,
         wl_columnar_eval_stack_unary_prepared_t before;
         memcpy(&before, &m->prepared, sizeof(before));
         int short_owner = 0;
-        wl_evaluation_control_t *s = control_new(255, &short_owner);
+        wl_evaluation_control_t *s = control_new(
+            WL_COLUMNAR_EVAL_STACK_PREPARED_INIT_ACTION_WORK - 1u,
+            &short_owner);
         uint64_t sid = wl_evaluation_control_active_attempt_id(s);
         bool done = false;
         CHECK(wl_columnar_eval_stack_unary_prepared_init_step_owned(frame,
@@ -12176,7 +12180,8 @@ prepared_init_chunk_turn(prepared_case_t *m, bool refuse, bool *published,
         wl_evaluation_control_release(s);
     }
     int support_owner = 0;
-    wl_evaluation_control_t *support = control_new(256, &support_owner);
+    wl_evaluation_control_t *support = control_new(
+        WL_COLUMNAR_EVAL_STACK_PREPARED_INIT_ACTION_WORK, &support_owner);
     uint64_t id = wl_evaluation_control_active_attempt_id(support);
     *published = false;
     int rc = wl_columnar_eval_stack_unary_prepared_init_step_owned(frame,
@@ -12186,7 +12191,8 @@ prepared_init_chunk_turn(prepared_case_t *m, bool refuse, bool *published,
     (void)wl_evaluation_control_finish(support, &support_owner, 0, 0);
     wl_evaluation_control_report_t report;
     CHECK(!wl_evaluation_control_report(support, &report)
-        && report.attempt_id == id && report.consumed == 256);
+        && report.attempt_id == id
+        && report.consumed == WL_COLUMNAR_EVAL_STACK_PREPARED_INIT_ACTION_WORK);
     *consumed += report.consumed;
     CHECK(!wl_columnar_eval_stack_unary_prepared_init_action_ack_owned(
             frame, owner, support, id));
@@ -12195,12 +12201,12 @@ prepared_init_chunk_turn(prepared_case_t *m, bool refuse, bool *published,
     return rc;
 }
 
-/* The owner is cleared and cancelled in CHUNK-byte steps under one 256 INIT
- * action each, so the step count, not the price of a step, follows the
- * target layout. Construction is CAPTURE, ADMIT, STEPS CLEAR, three RESTORE
- * and PUBLISH; a cancellation after ADMIT restarts the clear from byte zero
- * and one before ADMIT owns no target bytes. Every count below is derived
- * from those named stages and the compiled sizeof. */
+/* The owner is cleared and cancelled in CHUNK-byte steps under one INIT action
+ * each, at the fixed action fee, so the step count, not the price of a step,
+ * follows the target layout. Construction is CAPTURE, ADMIT, STEPS CLEAR,
+ * three RESTORE and PUBLISH; a cancellation after ADMIT restarts the clear
+ * from byte zero and one before ADMIT owns no target bytes. Every count below
+ * is derived from those named stages and the compiled sizeof. */
 static void
 test_prepared_init_chunk_exact(void)
 {
@@ -12241,7 +12247,8 @@ test_prepared_init_chunk_exact(void)
             ++turns;
         }
         CHECK(published && turns == construct
-            && total == 256u * (uint64_t)construct
+            && total == WL_COLUMNAR_EVAL_STACK_PREPARED_INIT_ACTION_WORK
+            * (uint64_t)construct
             && m.prepared.identity == &m.prepared
             && !wl_columnar_eval_stack_auto_initializer_pending(
                 m.fixture.frame));
@@ -12276,7 +12283,8 @@ test_prepared_init_chunk_exact(void)
             ++turns;
         }
         CHECK(!published && turns == stop + 1u + cancel
-            && total == 256u * (uint64_t)(stop + 1u + cancel)
+            && total == WL_COLUMNAR_EVAL_STACK_PREPARED_INIT_ACTION_WORK
+            * (uint64_t)(stop + 1u + cancel)
             && cause == WL_EVALUATION_CONTROL_CANCELLED
             && !m.prepared.identity
             && !wl_columnar_eval_stack_auto_initializer_pending(

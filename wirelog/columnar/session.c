@@ -32853,7 +32853,8 @@ wl_columnar_session_prepared_parent_drive(wl_col_session_t *sess,
             return EINVAL;
         wl_evaluation_control_attempt_begin_result_t next =
             wl_evaluation_control_private_financier_rebegin(f->control, step,
-                f->allocation_identity, f->id, 256);
+                f->allocation_identity, f->id,
+                WL_COLUMNAR_EVAL_STACK_PREPARED_INIT_ACTION_WORK);
         if (next.protocol) return next.protocol;
         f->id = next.attempt_id;
         wl_columnar_session_financier_outer_start(f);
