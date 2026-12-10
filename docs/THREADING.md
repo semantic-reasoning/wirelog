@@ -1367,7 +1367,7 @@ backend remains the only reliable TSan option.
 ### PR TSan exemption for thread-free tests (#2473, #2478, #2482)
 
 A data race needs two threads. The PR TSan legs therefore run
-`meson test --no-suite tsan-pr-exempt`. The suite holds 1,307 registrations
+`meson test --no-suite tsan-pr-exempt`. The suite holds 1,310 registrations
 across seven thread-free evaluation families:
 
 - 491 single-worker sweeps of `test_evaluation_recursive_string` (#2473,
@@ -1379,7 +1379,7 @@ across seven thread-free evaluation families:
   `cleared`, `receipt`, `partition`, `owner_audit`, `observer_*`,
   `readers_end`, `claims_end`, `prepublication_audit`, `cutoff_*`,
   `publication_audit`, `delivery_*`);
-- 56 cold-input sweeps of `test_evaluation_cold_sources` (#2478);
+- 59 cold-input sweeps of `test_evaluation_cold_sources` (#2478, #2479);
 - 46 scalar carrier sweeps across `test_evaluation_recursive_scalar_carriers`
   (37) and `test_evaluation_recursive_scalar_flat` (9) (#2482), with unified
   `fusion_group*`, `fusion_mixed_batch*`, and `fusion_group_batch*` splits
