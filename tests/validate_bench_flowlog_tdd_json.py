@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+import argparse
 import json
 import os
 import subprocess
@@ -48,9 +49,13 @@ def validate_exchange_phases(row):
 
 
 def main():
-    if len(sys.argv) != 3:
-        print("usage: validate_bench_flowlog_tdd_json.py BENCH_FLOWLOG DATA")
-        return 2
+    parser = argparse.ArgumentParser()
+    parser.add_argument("benchmark")
+    parser.add_argument("data")
+    parser.add_argument("--timeout", type=int, default=20, help="seconds per benchmark run")
+    args = parser.parse_args()
+    if args.timeout <= 0:
+        parser.error("--timeout must be positive")
 
     env = os.environ.copy()
     for key in list(env):
@@ -62,11 +67,11 @@ def main():
 
     proc = subprocess.run(
         [
-            sys.argv[1],
+            args.benchmark,
             "--workload",
             "tdd-bdx",
             "--data",
-            sys.argv[2],
+            args.data,
             "--workers",
             "8",
             "--repeat",
@@ -79,7 +84,7 @@ def main():
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         env=env,
-        timeout=20,
+        timeout=args.timeout,
         encoding="utf-8",
     )
     if proc.returncode != 0:
@@ -108,14 +113,16 @@ def main():
     quiet_env = env.copy()
     del quiet_env["WIRELOG_TDD_STRATUM_PROFILE"]
     quiet = subprocess.run(proc.args, capture_output=True, text=True,
-                           env=quiet_env, timeout=20, check=True, encoding="utf-8")
+                           env=quiet_env, timeout=args.timeout, check=True,
+                           encoding="utf-8")
     assert "TDD stratum " not in quiet.stderr, quiet.stderr
     assert extract_json(quiet.stdout)["tuples"] == 4950
 
     adaptive_env = env.copy()
     adaptive_env["WIRELOG_TDD_MIN_ROWS_PER_WORKER"] = "1000000000"
     adaptive = subprocess.run(proc.args, capture_output=True, text=True,
-                              env=adaptive_env, timeout=20, check=True, encoding="utf-8")
+                              env=adaptive_env, timeout=args.timeout, check=True,
+                              encoding="utf-8")
     assert extract_json(adaptive.stdout)["tuples"] == 4950
     assert "selected_workers=1 submitted_tasks=0 completed_rounds=0" in adaptive.stderr
     validate_exchange_phases(row)
