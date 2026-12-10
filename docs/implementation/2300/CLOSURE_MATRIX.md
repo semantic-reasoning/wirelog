@@ -314,8 +314,15 @@ The nonrecursive public STEP fixture witnesses appended rows, one-short
 funding, a failed release CAS, cancellation before and after release, and
 replay of a cancelled terminal receipt without a second release.
 
+An authenticated JOIN stream consumer retains its source through a refused
+`START` and uses the current Native grant for each source END action.
+The live stream dispatch is closed each turn. The consumer stays selected
+until END succeeds, including when its terminal action has taken effect
+before a refusing footer. Original cancellation and the Native retry remain
+independent.
+
 Remaining #2369 work includes the other legacy synchronous source callers,
-RUNNING row debt, stream input and output adapters, and generic FINISH.
+RUNNING row debt, stream batch END, and generic FINISH.
 #2370 owns the containing Source issuance and Native/Source carry certificates.
 
 The second #2368 bundle (Refs #2368 only) delivers:
