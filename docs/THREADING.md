@@ -1534,7 +1534,7 @@ when it runs the suite under POSIX ThreadSanitizer.
 | Workflow and compiler | Meson option |
 | --- | --- |
 | PR GCC | `--timeout-multiplier 8` |
-| PR Clang | `--timeout-multiplier 4` |
+| PR Clang | `--timeout-multiplier 8` |
 | Main and Tier 1 | `--timeout-multiplier 4` |
 
 The PR GCC factor accounts for measured variation between Linux runners.
@@ -1549,6 +1549,15 @@ three GCC shards each keep a 330-minute test step and a 360-minute job
 budget. Three Clang shards each have 300 minutes for testing and 330 minutes
 for the job. Each compiler's required check verifies all results from its
 own shards. [Recorded failures and timings](https://github.com/semantic-reasoning/wirelog/actions/runs/47396933919/job/145265528056)
+
+PR run 48504150383 hit nine Clang TSan test watchdogs across two shards.
+Among passing tests that took at least five seconds on the previous PR
+revision and passed on both revisions, the median elapsed times were 2.05
+times the previous value for 51 tests in shard 1 and 1.97 times for 150 in
+shard 2. The Clang PR factor now matches GCC's allowance and retains the
+existing shard and job deadlines.
+[Clang shard 1](https://github.com/semantic-reasoning/wirelog/actions/runs/48504150383/job/149011957048)
+[Clang shard 2](https://github.com/semantic-reasoning/wirelog/actions/runs/48504150383/job/149011957011)
 
 Each PR TSan shard runs up to four Meson test processes. The first GCC shard in
 run 47486189487 scheduled 44 tests concurrently on a shared runner. Both

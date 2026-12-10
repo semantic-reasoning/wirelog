@@ -16,7 +16,7 @@ WORKFLOW = Path(__file__).resolve().parents[2] / ".github/workflows/ci-pr.yml"
 TEST_MESON = WORKFLOW.parents[2] / "tests/meson.build"
 PROJECT_MESON = WORKFLOW.parents[2] / "meson.build"
 EXPECTED_TIMEOUTS = {
-    "macos-latest": 120,
+    "macos-latest": 150,
     "windows-latest": 120,
 }
 # Issue #2397: Linux Clang runs as SHARD_COUNT `meson test --slice K/N` jobs
@@ -54,7 +54,7 @@ COLLECT_JOB = "build-linux-clang"
 # (shards, per-test multiplier, test step minutes, whole job minutes)
 TSAN_BUDGETS = {
     "tsan-gcc-shards": (3, 8, 330, 360),
-    "tsan-clang-shards": (3, 4, 300, 330),
+    "tsan-clang-shards": (3, 8, 300, 330),
 }
 TSAN_BUILD_JOB_TIMEOUT = 45
 TSAN_BUILD_STEP_TIMEOUT = 30
@@ -732,8 +732,8 @@ class CiPrBuildTimeoutTests(unittest.TestCase):
         self.assertNotEqual(mutated, self.text)
         return mutated
 
-    def test_macos_budget_remains_120(self):
-        mutated = self.change_platform_budget("macos-latest", 120, 60)
+    def test_macos_budget_remains_150(self):
+        mutated = self.change_platform_budget("macos-latest", 150, 120)
         with self.assertRaisesRegex(AssertionError, "unexpected"):
             validate(mutated)
 

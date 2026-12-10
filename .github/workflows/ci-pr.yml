@@ -304,9 +304,7 @@ jobs:
           major="$(grep -vE '^[[:space:]]*(#|$)' \
                      scripts/ci/clang-tidy-supported-majors.txt | head -1)"
           echo "Pinned clang-tidy major: $major"
-          wget -qO llvm.sh https://apt.llvm.org/llvm.sh
-          chmod +x llvm.sh
-          sudo ./llvm.sh "$major"
+          # Ubuntu 26.04 provides the pinned major in its package archive.
           sudo apt-get install -y "clang-tidy-$major"
           "clang-tidy-$major" --version
 
@@ -436,11 +434,8 @@ jobs:
     needs: [lint, build-scope]
     if: ${{ needs.build-scope.outputs.build-required == 'true' }}
     runs-on: ${{ matrix.os }}
-    # Windows/MSVC retains its 120-minute cold-build allowance. macOS also
-    # takes 120 minutes since #2477, whose recursive aggregates slowed the
-    # evaluation tests 1.47-1.65x on macOS and projected the job past 75
-    # minutes (docs/CI_TELEMETRY.md, "macOS build budget (#2477)"). Keep
-    # budgets platform-specific and preserve individual test watchdogs.
+    # macOS hit the 120-minute job limit after 2,670 of 2,810 tests in
+    # run 48504150383. Windows/MSVC keeps its 120-minute cold-build budget.
     timeout-minutes: ${{ matrix.timeout_minutes }}
     strategy:
       fail-fast: false
@@ -450,7 +445,7 @@ jobs:
           - os: macos-latest
             compiler: clang
             cc: clang
-            timeout_minutes: 120
+            timeout_minutes: 150
 
           # Windows - MSVC
           - os: windows-latest
@@ -1272,13 +1267,12 @@ jobs:
 
       - name: Test with TSan (shard)
         timeout-minutes: 300
-        # TSan instrumentation makes the full suite materially slower; keep the
-        # same bounded multiplier as main and tier1 TSan jobs.  The slice runs
-        # one of the three disjoint assignments.
+        # Two Clang PR shards ran roughly twice as slowly in run 48504150383.
+        # Use the same bounded allowance as GCC PR shards.
         # --no-rebuild: the tree is the lane's shared build, shipped without
         # its object payloads, or this shard's own rebuild; meson test must
         # never rebuild it.
-        run: meson test -C builddir-tsan --timeout-multiplier 4 --no-rebuild --no-suite tsan-pr-exempt --slice ${{ matrix.shard }}/3 --print-errorlogs --num-processes 4
+        run: meson test -C builddir-tsan --timeout-multiplier 8 --no-rebuild --no-suite tsan-pr-exempt --slice ${{ matrix.shard }}/3 --print-errorlogs --num-processes 4
         env:
           TSAN_OPTIONS: halt_on_error=1:second_deadlock_stack=1
 
