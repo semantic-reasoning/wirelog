@@ -53,6 +53,7 @@ TESTS = [f"evaluation_materialized_selectors_{mode}" for mode in SELECTORS] + [
     "session_frontier_parent_plain", "session_frontier_parent_join_finance",
     "session_frontier_parent_snapshot_finance",
     "evaluation_source_fresh_birth_exhaustion",
+    "evaluation_prepared_lifecycle",
     "evaluation_join_acceptance_running-growth", "evaluation_join_hosts_funding",
     "evaluation_join_probes_recursive-prefilter",
     "evaluation_join_probes_recursive-prefilter-flat",

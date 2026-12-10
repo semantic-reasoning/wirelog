@@ -7400,8 +7400,12 @@ test_evaluation_numeric_plan_exe = executable(
            '-DWL_COLUMNAR_MEM_LEDGER_PUBLICATION_TEST_HOOKS=1'],
   link_with: [testlib_prod_memory_hooks],
 )
+# --main runs every test but the prepared-initializer lifecycle group, which
+# has its own registration so the K3 provider gate can select it by name.
 test('evaluation_numeric_plan', test_evaluation_numeric_plan_exe,
-     suite: ['unit', 'tsan'], timeout: 120)
+     args: ['--main'], suite: ['unit', 'tsan'], timeout: 120)
+test('evaluation_prepared_lifecycle', test_evaluation_numeric_plan_exe,
+     args: ['--prepared-lifecycle'], suite: ['unit', 'tsan'], timeout: 120)
 
 test_evaluation_join_exe = executable(
   'test_evaluation_join', files('test_evaluation_join.c'),

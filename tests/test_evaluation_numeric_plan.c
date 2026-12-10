@@ -13616,6 +13616,109 @@ test_prepared_init_admit_reference_overflow(void)
     }
 }
 
+/* A peer thread's calls into another thread's initializer. Each is refused
+ * by the actor check before its support charge, so it writes nothing and
+ * spends nothing. With ack_only the peer calls only the ACK. */
+typedef struct {
+    init_case_t *c;
+    wl_evaluation_control_t *support;
+    uint64_t id;
+    bool ack_only;
+    int step, cancel, ack;
+    bool step_done, cancel_done;
+} init_foreign_call_t;
+
+static void *
+init_foreign_thread(void *data)
+{
+    init_foreign_call_t *call = data;
+    fixture_t *f = init_case_fixture(call->c);
+    if (!call->ack_only) {
+        call->step = wl_columnar_eval_stack_unary_prepared_init_step_owned(
+            f->frame, &f->record, call->support, call->id, &call->step_done);
+        call->cancel = wl_columnar_eval_stack_unary_prepared_init_cancel_owned(
+            f->frame, &f->record, call->support, call->id,
+            &call->cancel_done);
+    }
+    call->ack = wl_columnar_eval_stack_unary_prepared_init_action_ack_owned(
+        f->frame, &f->record, call->support, call->id);
+    return NULL;
+}
+
+/* Before every construction action of both BEGIN entry points, while the
+ * owner thread is idle, a peer thread offers a full-fee support to the step,
+ * the cancellation and the ACK. All three are refused with EBUSY; the target
+ * bytes and the peer's support are untouched. The owner thread then performs
+ * the action and finishes its support, so the action awaits its ACK; the
+ * peer's ACK of that action with the owner's support is refused with EBUSY,
+ * and the owner's own ACK then succeeds. Construction completes with the
+ * healthy action count. */
+static void
+test_prepared_init_foreign_thread(void)
+{
+    const unsigned chunk = WL_COLUMNAR_EVAL_STACK_PREPARED_CLEAR_CHUNK;
+    const unsigned construct = 6u + (unsigned)
+        ((sizeof(wl_columnar_eval_stack_unary_prepared_t) + chunk - 1u)
+        / chunk);
+    const uint64_t fee = WL_COLUMNAR_EVAL_STACK_PREPARED_INIT_ACTION_WORK;
+    for (unsigned join = 0; join != 2; ++join) {
+        init_case_t c;
+        init_case_open(&c, join);
+        uint64_t total = 0;
+        bool published = false;
+        for (unsigned turn = 0; turn != construct; ++turn) {
+            CHECK(!published);
+            wl_columnar_eval_stack_unary_prepared_t before;
+            memcpy(&before, init_case_target(&c), sizeof(before));
+            int support_owner = 0;
+            wl_evaluation_control_t *support = control_new(fee,
+                    &support_owner);
+            init_foreign_call_t call = {
+                .c = &c, .support = support,
+                .id = wl_evaluation_control_active_attempt_id(support)
+            };
+            wl_thread_t thread;
+            CHECK(!wl_thread_create(&thread, init_foreign_thread, &call));
+            CHECK(!wl_thread_join(&thread));
+            CHECK(call.step == EBUSY && call.cancel == EBUSY
+                && call.ack == EBUSY && !call.step_done
+                && !call.cancel_done);
+            CHECK(!memcmp(&before, init_case_target(&c), sizeof(before)));
+            (void)wl_evaluation_control_finish(support, &support_owner, 0, 0);
+            wl_evaluation_control_report_t report;
+            CHECK(!wl_evaluation_control_report(support, &report)
+                && report.attempt_id == call.id && !report.consumed);
+            CHECK(!wl_evaluation_control_detach(support, &support_owner));
+            wl_evaluation_control_release(support);
+            fixture_t *f = init_case_fixture(&c);
+            int own_owner = 0;
+            wl_evaluation_control_t *own = control_new(fee, &own_owner);
+            const uint64_t own_id = wl_evaluation_control_active_attempt_id(
+                own);
+            CHECK(!wl_columnar_eval_stack_unary_prepared_init_step_owned(
+                    f->frame, &f->record, own, own_id, &published));
+            (void)wl_evaluation_control_finish(own, &own_owner, 0, 0);
+            CHECK(!wl_evaluation_control_report(own, &report)
+                && report.attempt_id == own_id && report.consumed == fee);
+            total += report.consumed;
+            memcpy(&before, init_case_target(&c), sizeof(before));
+            init_foreign_call_t ack = {
+                .c = &c, .support = own, .id = own_id, .ack_only = true
+            };
+            CHECK(!wl_thread_create(&thread, init_foreign_thread, &ack));
+            CHECK(!wl_thread_join(&thread));
+            CHECK(ack.ack == EBUSY);
+            CHECK(!memcmp(&before, init_case_target(&c), sizeof(before)));
+            CHECK(!wl_columnar_eval_stack_unary_prepared_init_action_ack_owned(
+                    f->frame, &f->record, own, own_id));
+            CHECK(!wl_evaluation_control_detach(own, &own_owner));
+            wl_evaluation_control_release(own);
+        }
+        CHECK(published && total == fee * (uint64_t)construct);
+        init_case_close(&c, ERANGE);
+    }
+}
+
 static void
 test_prepared_join_early_stop_turnover(void)
 {
@@ -17829,9 +17932,35 @@ long_delta_variable_sources(void)
         "paid numeric/composed exact long delta/leases/late CANCEL+WORK/retry passed");
 }
 
-int
-main(void)
+/* The prepared-initializer lifecycle group, also registered on its own so the
+ * platform provider gate can select it. */
+static void
+prepared_lifecycle_tests(void)
 {
+    test_control_reference_hooks();
+    test_prepared_init_chunk_exact();
+    test_prepared_init_admit_reference_overflow();
+    test_prepared_init_foreign_thread();
+}
+
+/* No argument runs every test. --prepared-lifecycle runs only the lifecycle
+ * group and --main runs every other test, so the two registrations together
+ * run each test once. */
+int
+main(int argc, char **argv)
+{
+    const bool lifecycle = argc == 2
+        && !strcmp(argv[1], "--prepared-lifecycle");
+    const bool rest = argc == 2 && !strcmp(argv[1], "--main");
+    if (argc > 2 || (argc == 2 && !lifecycle && !rest)) {
+        fprintf(stderr, "usage: %s [--main | --prepared-lifecycle]\n",
+            argv[0]);
+        return 2;
+    }
+    if (lifecycle) {
+        prepared_lifecycle_tests();
+        return 0;
+    }
     long_delta_variable_sources();
     test_abort_scan_semantics_and_boundaries();
     test_abort_scan_probe_boundaries();
@@ -17854,9 +17983,7 @@ main(void)
     test_prepared_join_finish_foreign_context();
     test_prepared_join_finish_wide();
     test_prepared_initializer_external_journal();
-    test_control_reference_hooks();
-    test_prepared_init_chunk_exact();
-    test_prepared_init_admit_reference_overflow();
+    if (!rest) prepared_lifecycle_tests();
     test_scalar_retirement_clear_chunk_exact();
     test_prepared_unary_actual_lifecycle();
     test_prepared_unary_original_boundaries();
