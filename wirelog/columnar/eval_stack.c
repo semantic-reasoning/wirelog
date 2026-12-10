@@ -361,6 +361,7 @@ struct wl_columnar_eval_stack_cleanup_frame {
         unary_scalar_initializer;
     col_rel_t *unary_scalar_init_target;
     eval_entry_t *reduce_retiring_entry;
+    col_relation_snapshot_t stream_retirement_snapshot;
     bool unary_scalar_cancel_clear, unary_scalar_drained, unary_scalar_busy;
     uint8_t unary_scalar_clear_chunk;
     wl_columnar_filter_context_t filter;
@@ -2428,6 +2429,121 @@ wl_columnar_eval_stack_filter_finish_owned(
                retained, owner, NULL, 0);
 }
 
+#ifdef WL_SESSION_TEST_HOOKS
+void (*wl_columnar_eval_stack_test_stream_finish)(
+    const wl_columnar_relation_scalar_retirement_t *,
+    wl_evaluation_control_t *, bool);
+#endif
+
+static unsigned
+wl_columnar_eval_stack_stream_finish_work(
+    const wl_columnar_eval_stack_cleanup_frame_t *frame)
+{
+    if (!frame->unary_scalar_mode) return 192;
+    if (!frame->unary_scalar_started || frame->unary_scalar_init_target)
+        return frame->unary_scalar_initializer.phase ==
+               WL_COLUMNAR_RELATION_SCALAR_INIT_DONE ? 128 : 192;
+    const wl_columnar_relation_scalar_retirement_t *r =
+        &frame->unary_scalar_retirement;
+    if (!frame->unary_scalar_committed) {
+        if (r->ready || r->phase == 1 || r->phase == 2) return 192;
+        return r->phase == 0 ? 256 : 128;
+    }
+    return !frame->unary_scalar_drained && r->phase == 12 ? 128 : 256;
+}
+
+/* A live stream STEP retains the selected entry until the finite receipt
+ * takes authority. A completed receipt is observed again if its footer stops. */
+static int
+wl_columnar_eval_stack_stream_finish_step(
+    wl_columnar_eval_stack_cleanup_frame_t *frame, eval_entry_t *entry,
+    int initiating_result, wl_evaluation_control_t *funding, uint64_t id)
+{
+    if (frame->unary_phase == WL_COLUMNAR_EVAL_STACK_UNARY_DONE) return 0;
+    if (!funding || funding == frame->unary_control || !id
+        || frame->stream_dispatch != WL_COLUMNAR_JOIN_STREAM_STEP
+        || frame->row_debt || frame->reduce_retiring_entry
+        || !wl_columnar_eval_stack_unary_thread_valid(frame)) return EINVAL;
+    int rc = wl_evaluation_control_charge_attempt(funding, id,
+            wl_columnar_eval_stack_stream_finish_work(frame));
+    if (rc) return rc;
+    if (!frame->unary_scalar_mode) {
+        if (frame->unary_index >= frame->stack.top
+            || entry->seg_boundaries || entry->seg_count || entry->continuation
+            || entry->kind != WL_COLUMNAR_EVAL_ENTRY_RELATION) return EINVAL;
+        const eval_entry_t *live = &frame->stack.items[frame->unary_index];
+        if (entry->owned && entry->rel && (entry->rel == live->rel
+            || entry->rel == frame->stream_input)) return EINVAL;
+        if (entry->owned && entry->rel &&
+            entry->rel->memory_budget_denial_pending) {
+            if (initiating_result != ENOSPC
+                || !frame->session->memory_budget_denied) return EINVAL;
+            entry->rel->memory_budget_denial_pending = false;
+        }
+        frame->unary_first_result = initiating_result;
+        frame->unary_result_saved = true;
+        frame->filter.private_output = NULL;
+        if (!entry->owned || !entry->rel) {
+            wl_columnar_eval_stack_unary_entry_clear(entry);
+            wl_columnar_eval_stack_unary_binding_clear(frame);
+            frame->unary_phase = WL_COLUMNAR_EVAL_STACK_UNARY_DONE;
+            return wl_evaluation_control_charge_attempt(funding, id, 0);
+        }
+        frame->stream_retirement_snapshot =
+            wl_columnar_relation_snapshot(entry->rel);
+        frame->unary_scalar_mode = true;
+        frame->unary_phase = WL_COLUMNAR_EVAL_STACK_UNARY_RETAINED;
+        return EAGAIN;
+    }
+    if (!frame->unary_scalar_started || frame->unary_scalar_init_target) {
+        rc = wl_columnar_eval_stack_unary_scalar_initialize(frame, entry->rel,
+                false, funding, id);
+        return rc ? rc : EAGAIN;
+    }
+    wl_columnar_relation_scalar_retirement_t *r =
+        &frame->unary_scalar_retirement;
+    if (!frame->unary_scalar_committed) {
+        if (!r->ready) {
+            rc = wl_columnar_relation_scalar_retirement_prepare_finite(r,
+                    funding, id);
+            return rc ? rc : EAGAIN;
+        }
+        if (!entry->owned || !entry->rel) return EINVAL;
+        rc = wl_columnar_relation_scalar_retirement_ready_validate_funded(r,
+                entry->rel, frame->stream_retirement_snapshot, funding, id);
+        if (rc) return rc;
+        rc = wl_evaluation_control_charge_attempt(funding, id, 0);
+        if (rc) return rc;
+        rc = wl_columnar_relation_scalar_retirement_commit(r);
+        if (rc) return rc;
+        wl_columnar_eval_stack_unary_entry_clear(entry);
+        wl_columnar_eval_stack_unary_entry_clear(&frame->unary_snapshot);
+        frame->unary_scalar_committed = true;
+        return EAGAIN;
+    }
+    if (!frame->unary_scalar_drained) {
+        rc = r->phase == 12
+            ? wl_columnar_relation_scalar_retirement_ledger_step_finite(r,
+                funding, id)
+            : wl_columnar_relation_scalar_retirement_step(r, funding, id);
+        if (!rc &&
+            r->storage.phase == WL_COLUMNAR_RELATION_MANAGED_RETIREMENT_DONE)
+            frame->unary_scalar_drained = true;
+        return rc ? rc : EAGAIN;
+    }
+    bool cleared = false;
+    rc = wl_columnar_relation_scalar_retirement_clear_chunk_funded(r,
+            &frame->unary_scalar_clear_chunk, &cleared, funding, id);
+    if (rc || !cleared) return rc ? rc : EAGAIN;
+    frame->unary_scalar_mode = false;
+    frame->unary_scalar_started = false;
+    frame->unary_scalar_committed = false;
+    frame->unary_scalar_drained = false;
+    wl_columnar_eval_stack_unary_binding_clear(frame);
+    frame->unary_phase = WL_COLUMNAR_EVAL_STACK_UNARY_DONE;
+    return wl_evaluation_control_charge_attempt(funding, id, 0);
+}
+
 int
 wl_columnar_eval_stack_filter_finish_funded(
     wl_columnar_eval_stack_cleanup_frame_t *frame, int result, int *semantic,
@@ -2484,6 +2600,26 @@ wl_columnar_eval_stack_filter_finish_funded(
      * the original entry is retained and will require another host turn. */
     eval_entry_t *entry = frame->unary_committed ? &frame->unary_retired
         : &frame->unary_output;
+    if (frame->stream_host) {
+#ifdef WL_SESSION_TEST_HOOKS
+        if (wl_columnar_eval_stack_test_stream_finish)
+            wl_columnar_eval_stack_test_stream_finish(
+                &frame->unary_scalar_retirement, funding, false);
+#endif
+        int rc = wl_columnar_eval_stack_stream_finish_step(frame, entry,
+                result, funding, id);
+        if (rc && rc != EAGAIN && rc != EBUSY) return rc;
+#ifdef WL_SESSION_TEST_HOOKS
+        if (wl_columnar_eval_stack_test_stream_finish)
+            wl_columnar_eval_stack_test_stream_finish(
+                &frame->unary_scalar_retirement, funding, true);
+#endif
+        int paid = wl_evaluation_control_charge_attempt(funding, id, 0);
+        if (paid) return paid;
+        *semantic = wl_columnar_eval_stack_unary_result(frame);
+        *retained = rc != 0;
+        return 0;
+    }
     if (funding && owner && wl_columnar_eval_stack_reduce_entry(frame, entry)) {
         wl_session_source_reduce_frame_progress(&frame->session->base);
         int rc = wl_columnar_eval_stack_reduce_entry_step(frame, entry, funding,

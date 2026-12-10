@@ -7822,6 +7822,7 @@ foreach join_host_case : [
   'domains-wide-plain', 'domains-wide-timestamped', 'domains-capacity',
   'growth-stop', 'growth-partial', 'growth-precommit', 'growth-table', 'growth-exact', 'growth-denied',
   'recovery', 'failures', 'funding', 'sink-end', 'stream-end', 'stream-batch-end',
+  'stream-finish',
 ]
   join_host_suites = ['unit', 'tsan', 'evaluation_join_hosts']
   if join_host_case.startswith('domains-')

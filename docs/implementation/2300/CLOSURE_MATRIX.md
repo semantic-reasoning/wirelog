@@ -327,8 +327,17 @@ release and its footer. A refused release retains the actual writer. A
 cancelled footer after a successful release resumes from the remaining
 writer without repeating the first release.
 
-Remaining #2369 work includes the other legacy synchronous source callers,
-RUNNING row debt and generic FINISH.
+The live stream unary FINISH holds the selected retired or aborted entry.
+It transfers ownership only after proving both writers and the saved
+generation, then runs bounded disposal and clears the receipt before RESET
+and ACK. Public pipeline tests interrupt both sides of this transfer and
+check the resulting signed delivery and producer ACKs.
+
+CONCAT and recursive seed now retain partially acquired sources and drive
+their source END with their existing independent cleanup funding.
+
+Remaining #2369 work includes Snapshot payload source retirement, RUNNING
+row debt, and the remaining nonstream generic FINISH carriers.
 #2370 owns the containing Source issuance and Native/Source carry certificates.
 
 The second #2368 bundle (Refs #2368 only) delivers:
