@@ -1,6 +1,11 @@
 # tests/meson.build
 # Test configuration for wirelog
 
+linux_x64_asan_ubsan = (
+  _b_sanitize.contains('address') and _b_sanitize.contains('undefined') and
+  host_machine.system() == 'linux' and host_machine.cpu_family() == 'x86_64'
+)
+
 # ============================================================================
 # Parser source files (compiled directly into test executables)
 # ============================================================================
@@ -771,6 +776,12 @@ test_bench_argv_exe = executable(
 test('bench_argv', test_bench_argv_exe,
      suite: 'bench')
 
+# The GCC ASan/UBSan runner reported a 20 s benchmark watchdog at 72 s.
+# Give these functional smoke checks room for runner stalls.
+gcc_sanitizer_bench = linux_x64_asan_ubsan and cc.get_id() == 'gcc'
+bench_smoke_timeout = gcc_sanitizer_bench ? 90 : 30
+bench_flowlog_run_timeout = gcc_sanitizer_bench ? '75' : '20'
+
 test('bench_flowlog_tdd_bdx_smoke', bench_flowlog,
      args: [
        '--workload', 'tdd-bdx',
@@ -780,7 +791,7 @@ test('bench_flowlog_tdd_bdx_smoke', bench_flowlog,
        '--format', 'json',
      ],
      suite: 'bench',
-     timeout: 30)
+     timeout: bench_smoke_timeout)
 
 bench_flowlog_json_py3 = find_program('python3', 'python', required: true)
 bench_flowlog_tdd_json_validator = files('validate_bench_flowlog_tdd_json.py')
@@ -792,17 +803,19 @@ test('bench_flowlog_tdd_bdx_json', bench_flowlog_json_py3,
        bench_flowlog_tdd_json_validator[0],
        bench_flowlog.full_path(),
        meson.project_source_root() / 'bench/data/graph_100.csv',
+       '--timeout', bench_flowlog_run_timeout,
      ],
      depends: bench_flowlog,
      suite: 'bench',
-     timeout: 120)
+     timeout: gcc_sanitizer_bench ? 240 : 120)
 
 test('bench_flowlog_tdd_bdx_json_nofusion', bench_flowlog_json_py3,
      args: [bench_flowlog_tdd_json_validator[0], bench_flowlog_seq.full_path(),
-            meson.project_source_root() / 'bench/data/graph_100.csv'],
+            meson.project_source_root() / 'bench/data/graph_100.csv',
+            '--timeout', bench_flowlog_run_timeout],
      depends: bench_flowlog_seq,
      suite: 'bench',
-     timeout: 90)
+     timeout: gcc_sanitizer_bench ? 240 : 90)
 
 # Issue #2114: a snapshot after an incremental insert must equal a fresh
 # full evaluation on CSPA, for disjoint and for overlapping inserts.  One
@@ -7065,6 +7078,7 @@ test_bench_compound_smoke_exe = executable(
 test('bench_compound_smoke', test_bench_compound_smoke_exe,
   args: [bench_compound_exe.full_path()],
   depends: [bench_compound_exe],
+  timeout: bench_smoke_timeout,
 )
 
 # ======================================================================
@@ -7084,6 +7098,7 @@ test_bench_intern_smoke_exe = executable(
 test('bench_intern_smoke', test_bench_intern_smoke_exe,
   args: [bench_intern_exe.full_path()],
   depends: [bench_intern_exe],
+  timeout: bench_smoke_timeout,
 )
 
 # Batch-append benchmark smoke (Issue #2036). Timing values are never gated.
@@ -7096,6 +7111,7 @@ test_bench_batch_append_smoke_exe = executable(
 test('bench_batch_append_smoke', test_bench_batch_append_smoke_exe,
   args: [bench_batch_append_exe.full_path()],
   depends: [bench_batch_append_exe],
+  timeout: bench_smoke_timeout,
 )
 
 # GC-only ownership of compound handle IDs during retained cleanup.
@@ -7809,10 +7825,6 @@ test_evaluation_join_hosts_exe = executable(
 )
 # Keep each recovery sweep within its watchdog on the instrumented builds
 # where running all scenarios in one process can exhaust the time budget.
-linux_x64_asan_ubsan = (
-  _b_sanitize.contains('address') and _b_sanitize.contains('undefined') and
-  host_machine.system() == 'linux' and host_machine.cpu_family() == 'x86_64'
-)
 split_clang_tsan_join_histories = (
   _b_sanitize.contains('thread') and cc.get_id() == 'clang' and
   host_machine.system() == 'linux' and host_machine.cpu_family() == 'x86_64'
