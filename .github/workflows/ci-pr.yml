@@ -436,9 +436,11 @@ jobs:
     needs: [lint, build-scope]
     if: ${{ needs.build-scope.outputs.build-required == 'true' }}
     runs-on: ${{ matrix.os }}
-    # Windows/MSVC retains its 120-minute cold-build allowance; macOS retains
-    # 60 minutes. Keep budgets platform-specific and preserve individual test
-    # watchdogs.
+    # Windows/MSVC retains its 120-minute cold-build allowance. macOS also
+    # takes 120 minutes since #2477, whose recursive aggregates slowed the
+    # evaluation tests 1.47-1.65x on macOS and projected the job past 75
+    # minutes (docs/CI_TELEMETRY.md, "macOS build budget (#2477)"). Keep
+    # budgets platform-specific and preserve individual test watchdogs.
     timeout-minutes: ${{ matrix.timeout_minutes }}
     strategy:
       fail-fast: false
@@ -448,7 +450,7 @@ jobs:
           - os: macos-latest
             compiler: clang
             cc: clang
-            timeout_minutes: 60
+            timeout_minutes: 120
 
           # Windows - MSVC
           - os: windows-latest
