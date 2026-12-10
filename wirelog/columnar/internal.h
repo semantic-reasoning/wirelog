@@ -10638,6 +10638,16 @@ extern void (*wl_columnar_session_test_join_birth_checkpoint)(
 extern uint64_t (*wl_columnar_session_test_framed_grant_limit)(
     const wl_col_session_t *, wl_columnar_eval_serial_framed_host_action_t,
     uint64_t);
+/* The route of the controlled step whose prepared parent funds an automatic
+ * initializer action, copied when that action's support is rebegun. */
+typedef struct {
+    bool recursive_route, general_observed, origin_owned, adopted;
+} wl_columnar_session_test_prepared_init_route_t;
+/* Returns the support limit of the next initializer action; the default is
+ * WL_COLUMNAR_EVAL_STACK_PREPARED_INIT_ACTION_WORK. */
+extern uint64_t (*wl_columnar_session_test_prepared_init_limit)(
+    const wl_col_session_t *,
+    const wl_columnar_session_test_prepared_init_route_t *, uint64_t);
 int wl_columnar_session_test_host_abort(wl_col_session_t *);
 extern void (*wl_columnar_session_test_framed_grant_finished)(
     const wl_col_session_t *, wl_columnar_eval_serial_framed_host_action_t,
