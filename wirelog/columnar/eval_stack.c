@@ -2527,6 +2527,7 @@ wl_columnar_eval_stack_filter_context_stream_step_owned(
 {
     if (!frame || frame->stream_dispatch != WL_COLUMNAR_JOIN_STREAM_STEP)
         return EBUSY;
+    if (frame->row_debt) return EBUSY;
     return wl_columnar_eval_stack_filter_context_owned(frame, out, owner);
 }
 

@@ -40,6 +40,7 @@ static unsigned denial_event, denial_phase;
 static bool sink_allocation_fault;
 static wl_columnar_memory_reservation_t peer;
 static uint64_t attempt, last_generation;
+static uint64_t public_retirement_work;
 
 static struct {
     const wl_columnar_relation_scalar_source_t *source;
@@ -212,6 +213,14 @@ checkpoint(wl_evaluation_control_t *control, unsigned event,
         wl_columnar_filter_context_t *consumer = NULL;
         CHECK(!wl_columnar_eval_stack_filter_context_owned(active->frame,
             &consumer, &ctx->child));
+        if (consumer->stage == WL_COLUMNAR_FILTER_STAGE_BATCH
+            || consumer->stage == WL_COLUMNAR_FILTER_STAGE_JOIN_BATCH)
+            public_retirement_work = 192;
+        else if ((consumer->stage == WL_COLUMNAR_FILTER_STAGE_SOURCE
+            && consumer->source_initialized) || (consumer->stage ==
+            WL_COLUMNAR_FILTER_STAGE_JOIN_RIGHT_SOURCE
+            && consumer->join_right_initialized))
+            public_retirement_work = 128;
         if (stream_end.enabled && consumer->stage ==
             WL_COLUMNAR_FILTER_STAGE_SOURCE && consumer->source_initialized) {
             if (!stream_end.source && consumer->source.nrows
@@ -931,7 +940,7 @@ funding_composed(void)
             }
             CHECK(!wl_evaluation_control_reset(grant));
             CHECK(!wl_evaluation_control_configure(grant,
-                underfund ? 1023 : consumer ? 1152 : setup
+                underfund ? 1023 : consumer ? 1216 : setup
                 || (started && record.phase ==
                 WL_COLUMNAR_EVAL_PLAN_NUMERIC_COMPOSE_JOIN_BATCH)
                 ? WL_COLUMNAR_JOIN_PIPELINE_SETUP_MAX_WORK : 384));
@@ -1008,7 +1017,7 @@ funding_composed(void)
             if (underfund) CHECK(report.consumed == 640);
             else if (consumer)
                 CHECK(!report.result && (report.consumed == 1024
-                    || report.consumed == 1152));
+                    || report.consumed == 1152 || report.consumed == 1216));
         }
         CHECK(setup_counted && paid > 64 && refusals == (trial ? paid : 0));
         if (trial == 2) CHECK(setup_turns > 2000);
@@ -1796,7 +1805,8 @@ funding_metadata(void)
         setup_consume(&s);
         if (rc) {
             CHECK(rc == WL_EVALUATION_CONTROL_WORK_LIMIT);
-            CHECK(!setup_turn(&s, 1152) && s.consumed == 1152);
+            CHECK(!setup_turn(&s, 1216)
+                && (s.consumed == 1152 || s.consumed == 1216));
             setup_consume(&s);
         }
         ++consumers;
@@ -2122,6 +2132,7 @@ static uint64_t selected_limit;
 static uint64_t selected_original, selected_original_work;
 static unsigned selected_hits, public_refusals, public_paid;
 static unsigned public_source_short, public_source_paid;
+static unsigned public_batch_short, public_batch_paid;
 static bool short_public;
 static uint64_t source_retry_limit;
 
@@ -2130,6 +2141,7 @@ public_grant_limit(const wl_col_session_t *session,
     wl_columnar_eval_serial_framed_host_action_t action, uint64_t proposed)
 {
     selected_limit = 0;
+    public_retirement_work = 0;
     CHECK(active && session == (wl_col_session_t *)active->session);
     if (stopped || action != WL_COLUMNAR_EVAL_SERIAL_FRAMED_ADVANCE
         || !session->cleanup_active) return proposed;
@@ -2185,15 +2197,21 @@ public_grant_finished(const wl_col_session_t *session,
         CHECK(!wl_evaluation_control_test_active_consumed(active->control,
             selected_original, &original_work)
             && original_work == selected_original_work);
-        CHECK(selected_limit == 1792 || selected_limit == 1919);
-        if (selected_limit == 1919) ++public_source_short;
-        source_retry_limit = selected_limit == 1792 ? 1919 : 1920;
+        CHECK(public_retirement_work == 128 || public_retirement_work == 192);
+        uint64_t exact = 1792 + public_retirement_work;
+        CHECK(selected_limit == 1792 || selected_limit == exact - 1);
+        if (selected_limit == exact - 1) {
+            if (public_retirement_work == 128) ++public_source_short;
+            else ++public_batch_short;
+        }
+        source_retry_limit = selected_limit == 1792 ? exact - 1 : exact;
         return;
     } else {
         CHECK(!protocol && !report.result && report.consumed == selected_limit
             && hits[WL_COLUMNAR_JOIN_PIPELINE_TEST_CONSUMER] ==
             selected_hits + 1);
         if (selected_limit == 1920) ++public_source_paid;
+        if (selected_limit == 1984) ++public_batch_paid;
         source_retry_limit = 0;
         ++public_paid;
     }
@@ -2215,6 +2233,7 @@ funding_public(void)
         public_refusals = public_paid = 0; short_public = true;
         source_retry_limit = 0;
         public_source_short = public_source_paid = 0;
+        public_batch_short = public_batch_paid = 0;
         if (mode) {
             wl_columnar_session_test_framed_grant_limit = public_grant_limit;
             wl_columnar_session_test_framed_grant_finished =
@@ -2242,6 +2261,8 @@ funding_public(void)
             else CHECK(public_refusals == public_paid && public_paid > 64
                     && public_source_short
                     && public_source_short == public_source_paid
+                    && public_batch_short
+                    && public_batch_short == public_batch_paid
                     && report.consumed == measured);
         }
         verify(&f, f.session);
@@ -2295,6 +2316,80 @@ funding_stream_end(void)
             rc = finish(f.session);
         }
         CHECK(!rc && hits[WL_COLUMNAR_JOIN_PIPELINE_TEST_AFTER_ACK] == 32);
+        verify(&f, f.session);
+        destroy(&f);
+    }
+}
+
+static struct {
+    const wl_columnar_filter_context_t *ctx;
+    wl_evaluation_control_t *grant;
+    unsigned owners, descriptors;
+    bool stop_grant, faulted;
+} stream_batch_end;
+
+static void
+stream_batch_funding(const wl_columnar_filter_context_t *ctx,
+    wl_evaluation_control_t *grant, uint64_t id)
+{
+    if (!stream_batch_end.ctx && ctx->stage == WL_COLUMNAR_FILTER_STAGE_BATCH
+        && ctx->source.nrows && ctx->batch_initialized
+        && ctx->batch_drain.phase == WL_COLUMNAR_RELATION_PRIVATE_BATCH_OWNER)
+        stream_batch_end.ctx = ctx;
+    if (stream_batch_end.ctx != ctx) return;
+    CHECK(id == wl_evaluation_control_active_attempt_id(grant)
+        && grant != active->control);
+    stream_batch_end.grant = grant;
+}
+
+static int
+stream_batch_release(wl_columnar_relation_mutation_single_t *single,
+    unsigned slot)
+{
+    const wl_columnar_filter_context_t *ctx = stream_batch_end.ctx;
+    if (!ctx || single != &ctx->batch.raw.single ||
+        stream_batch_end.descriptors)
+        return 0;
+    CHECK(ctx->stage == WL_COLUMNAR_FILTER_STAGE_BATCH && ctx->source.nrows
+        && ctx->source_initialized && ctx->batch_initialized);
+    if (slot == 1) {
+        CHECK(single->set.owners_acquired == 1
+            && single->set.descriptors_acquired == 1
+            && ctx->batch_drain.phase ==
+            WL_COLUMNAR_RELATION_PRIVATE_BATCH_OWNER);
+        ++stream_batch_end.owners;
+        if (!stream_batch_end.faulted) {
+            stream_batch_end.faulted = true;
+            if (!stream_batch_end.stop_grant) return EBUSY;
+            wl_evaluation_control_request_cancel(stream_batch_end.grant);
+        }
+    } else {
+        CHECK(!slot && !single->set.owners_acquired
+            && single->set.descriptors_acquired == 1
+            && ctx->batch_drain.phase ==
+            WL_COLUMNAR_RELATION_PRIVATE_BATCH_DESCRIPTOR);
+        ++stream_batch_end.descriptors;
+    }
+    return 0;
+}
+
+static void
+funding_stream_batch_end(void)
+{
+    for (unsigned mode = 0; mode < 2; ++mode) {
+        fixture_t f;
+        init(&f, 0, true, 2);
+        observe(&f);
+        memset(&stream_batch_end, 0, sizeof(stream_batch_end));
+        stream_batch_end.stop_grant = mode != 0;
+        wl_columnar_filter_test_batch_end_funding = stream_batch_funding;
+        wl_columnar_relation_test_single_release = stream_batch_release;
+        CHECK(!finish(f.session));
+        wl_columnar_filter_test_batch_end_funding = NULL;
+        wl_columnar_relation_test_single_release = NULL;
+        CHECK(stream_batch_end.faulted && stream_batch_end.descriptors == 1
+            && stream_batch_end.owners == (mode ? 1u : 2u)
+            && hits[WL_COLUMNAR_JOIN_PIPELINE_TEST_AFTER_ACK] == 32);
         verify(&f, f.session);
         destroy(&f);
     }
@@ -2498,6 +2593,7 @@ main(int argc, char **argv)
     else if (!strcmp(argv[1], "funding")) funding();
     else if (!strcmp(argv[1], "sink-end")) funding_sink_end();
     else if (!strcmp(argv[1], "stream-end")) funding_stream_end();
+    else if (!strcmp(argv[1], "stream-batch-end")) funding_stream_batch_end();
     else {
         static const struct { const char *name; unsigned kind; } cases[] = {
             {"domains-kind0", 0}, {"domains-kind2", 2},

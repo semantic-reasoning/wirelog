@@ -321,8 +321,14 @@ until END succeeds, including when its terminal action has taken effect
 before a refusing footer. Original cancellation and the Native retry remain
 independent.
 
+Stream FILTER, MAP and existence-probe consumers use the same finite batch
+retirement cell as the nonstream route. The Native grant covers each writer
+release and its footer. A refused release retains the actual writer. A
+cancelled footer after a successful release resumes from the remaining
+writer without repeating the first release.
+
 Remaining #2369 work includes the other legacy synchronous source callers,
-RUNNING row debt, stream batch END, and generic FINISH.
+RUNNING row debt and generic FINISH.
 #2370 owns the containing Source issuance and Native/Source carry certificates.
 
 The second #2368 bundle (Refs #2368 only) delivers:

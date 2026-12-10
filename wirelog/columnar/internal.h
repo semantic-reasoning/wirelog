@@ -9241,7 +9241,7 @@ int wl_columnar_filter_op_attempt_step_funded(
 int wl_columnar_filter_op_attempt_step_owned(
     wl_columnar_eval_stack_cleanup_frame_t *, wl_columnar_filter_status_t *,
     const void *);
-int wl_columnar_filter_stream_source_step_owned(
+int wl_columnar_filter_stream_step_owned(
     wl_columnar_eval_stack_cleanup_frame_t *, wl_columnar_filter_status_t *,
     const void *, wl_evaluation_control_t *, uint64_t);
 /* Nonstream BATCH/JOIN_BATCH only; other lifecycle stages return EBUSY.
