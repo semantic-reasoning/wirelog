@@ -7715,10 +7715,11 @@ wl_session_snapshot_source_funding_init(wl_col_session_t *sess)
     wl_evaluation_control_lexical_finance_birth_result_t born;
     do {
         born = wl_evaluation_control_private_financier_birth_try(
-            WL_COLUMNAR_SESSION_SNAPSHOT_SOURCE_END_WORK, slot);
+            WL_COLUMNAR_SESSION_SNAPSHOT_SOURCE_END_WORK, (const void *)slot);
     } while (born.protocol == EAGAIN);
     if (born.protocol) return born.protocol;
-    if (wl_evaluation_control_financier_finish_commit(born.control, slot,
+    if (wl_evaluation_control_financier_finish_commit(born.control,
+        (const void *)slot,
         born.id)) abort();
     *slot = born.control;
     sess->snapshot_source_funding_id = born.id;
@@ -7730,7 +7731,7 @@ wl_session_snapshot_source_funding_close(wl_col_session_t *sess)
 {
     wl_evaluation_control_t **slot = &sess->snapshot_source_funding;
     if (!*slot) return 0;
-    int rc = wl_evaluation_control_detach_attempt(*slot, slot,
+    int rc = wl_evaluation_control_detach_attempt(*slot, (const void *)slot,
             sess->snapshot_source_funding_id);
     if (rc) return rc;
     wl_evaluation_control_release(*slot);
@@ -42576,7 +42577,8 @@ wl_session_snapshot_source_end(wl_col_session_t *sess,
     const uint64_t identity = wl_evaluation_control_identity(funding);
     while (entry->source.phase != WL_COLUMNAR_RELATION_SCALAR_SOURCE_DRAINED) {
         wl_evaluation_control_attempt_begin_result_t next =
-            wl_evaluation_control_private_financier_rebegin(funding, slot,
+            wl_evaluation_control_private_financier_rebegin(funding,
+                (const void *)slot,
                 identity, sess->snapshot_source_funding_id,
                 WL_COLUMNAR_SESSION_SNAPSHOT_SOURCE_END_WORK);
         if (next.protocol) abort();
@@ -42591,7 +42593,7 @@ wl_session_snapshot_source_end(wl_col_session_t *sess,
                 result, funding, id, &done);
         wl_evaluation_control_report_t report;
         if (wl_evaluation_control_financier_finish_report(funding,
-            slot, id, &report)) abort();
+            (const void *)slot, id, &report)) abort();
         sess->snapshot_source_funding_id = id;
 #ifdef WL_SESSION_TEST_HOOKS
         if (wl_columnar_session_test_snapshot_source_end)
