@@ -586,6 +586,106 @@ snapshot_recovery(void)
     destroy(&f);
 }
 
+extern void (*wl_columnar_session_test_snapshot_source_end)(
+    const wl_columnar_relation_scalar_source_t *, wl_evaluation_control_t *,
+    uint64_t, const wl_evaluation_control_report_t *);
+extern void (*wl_columnar_relation_test_scalar_end_checkpoint)(
+    const wl_columnar_relation_scalar_source_t *, wl_evaluation_control_t *,
+    uint64_t, unsigned);
+
+static const wl_columnar_relation_scalar_source_t *snapshot_payload_end_source;
+static unsigned snapshot_payload_end_mode, snapshot_payload_end_calls;
+static bool snapshot_payload_end_stopped;
+static void constructor_peer(void);
+
+static void
+snapshot_payload_end_turn(const wl_columnar_relation_scalar_source_t *source,
+    wl_evaluation_control_t *funding, uint64_t id,
+    const wl_evaluation_control_report_t *report)
+{
+    if (!snapshot_payload_end_source) snapshot_payload_end_source = source;
+    if (source != snapshot_payload_end_source) return;
+    if (!report) {
+        CHECK(source->control != funding);
+        if (snapshot_payload_end_calls++ == 0) {
+            CHECK(source->phase == WL_COLUMNAR_RELATION_SCALAR_SOURCE_HELD
+                && source->descriptor_reader.owner &&
+                source->owner_reader.owner);
+            if (snapshot_payload_end_mode == 0)
+                CHECK(!wl_evaluation_control_charge_attempt(funding, id, 1));
+        }
+    } else {
+        CHECK(report->attempt_id == id && report->limit == 128);
+        if (snapshot_payload_end_calls == 1 && snapshot_payload_end_mode == 0) {
+            CHECK(report->stop_reason == WL_EVALUATION_CONTROL_WORK_LIMIT
+                && report->consumed == 1 && !source->end_cursor
+                && source->descriptor_reader.owner &&
+                source->owner_reader.owner);
+        } else CHECK(report->consumed == 128);
+    }
+}
+
+static void
+snapshot_payload_end_checkpoint(
+    const wl_columnar_relation_scalar_source_t *source,
+    wl_evaluation_control_t *funding, uint64_t id, unsigned after)
+{
+    (void)id;
+    if (source != snapshot_payload_end_source || snapshot_payload_end_stopped
+        || !after) return;
+    if (snapshot_payload_end_mode == 1 && source->end_cursor == 1) {
+        CHECK(!source->owner_reader.owner && source->descriptor_reader.owner);
+        wl_evaluation_control_request_cancel(source->control);
+        snapshot_payload_end_stopped = true;
+    } else if (snapshot_payload_end_mode == 2 && source->phase ==
+        WL_COLUMNAR_RELATION_SCALAR_SOURCE_DRAINED) {
+        CHECK(!source->descriptor_reader.owner && !source->owner_reader.owner);
+        wl_evaluation_control_request_cancel(funding);
+        snapshot_payload_end_stopped = true;
+    }
+}
+
+static void
+snapshot_payload_end(void)
+{
+    for (unsigned mode = 0; mode < 3; ++mode) {
+        if (mode == 0)
+            wl_evaluation_control_test_finance_birth_claim = constructor_peer;
+        fixture_t f; init(&f, false);
+        CHECK(!wl_evaluation_control_test_finance_birth_claim);
+        state_t empty = {0};
+        wl_session_t *session = f.sessions[0];
+        capture_t rows = {0};
+        if (mode == 2) {
+            CHECK(!wl_session_snapshot(session, snapshot, &rows));
+            expect_events(&rows, &empty, &f.state);
+            memset(&rows, 0, sizeof(rows));
+        }
+        snapshot_payload_end_source = NULL;
+        snapshot_payload_end_mode = mode;
+        snapshot_payload_end_calls = 0;
+        snapshot_payload_end_stopped = false;
+        wl_columnar_session_test_snapshot_source_end =
+            snapshot_payload_end_turn;
+        wl_columnar_relation_test_scalar_end_checkpoint =
+            snapshot_payload_end_checkpoint;
+        int rc = wl_session_snapshot(session, snapshot, &rows);
+        wl_columnar_session_test_snapshot_source_end = NULL;
+        wl_columnar_relation_test_scalar_end_checkpoint = NULL;
+        CHECK(snapshot_payload_end_calls >= 5);
+        if (mode) {
+            CHECK(rc == WL_EVALUATION_CONTROL_CANCELLED
+                && snapshot_payload_end_stopped);
+            expect_events(&rows, &empty, &empty);
+            CHECK(!wl_evaluation_control_reset(f.control));
+            CHECK(!wl_session_snapshot(session, snapshot, &rows));
+        } else CHECK(!rc && snapshot_payload_end_calls >= 6);
+        expect_events(&rows, &empty, &f.state);
+        verify(session, &f.state);
+        destroy(&f);
+    }
+}
+
 static void
 append_capture(const char *name, const int64_t *row, uint32_t width, int diff,
     void *userdata)
@@ -2772,6 +2872,7 @@ main(int argc, char **argv)
         native_end(NATIVE_SUCCESSOR);
     else if (!strcmp(argv[1], "bootstrap-end")) native_bootstrap_end();
     else if (!strcmp(argv[1], "snapshot-end")) native_snapshot_end();
+    else if (!strcmp(argv[1], "snapshot-payload-end")) snapshot_payload_end();
     else if (!strcmp(argv[1], "constructor-faults")) constructor_faults();
     else if (!strcmp(argv[1],
         "snapshot-finish-refusal")) snapshot_finish_refusals();

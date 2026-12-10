@@ -8419,7 +8419,7 @@ test_evaluation_join_host_lifecycle_exe = executable(
   c_args: ['-DWL_SESSION_TEST_HOOKS=1'],
   link_with: [testlib_prod],
 )
-foreach join_lifecycle_case : ['successors', 'snapshots', 'recovery', 'funding', 'snapshot-recovery', 'appends', 'strict', 'native-end', 'snapshot-end', 'bootstrap-end', 'constructor-faults', 'snapshot-finish-refusal', 'snapshot-no-begin-prior', 'metadata-binding', 'metadata-head', 'snapshot-retained-overflow', 'constructor-exhaust-step', 'constructor-exhaust-snapshot', 'snapshot-finance-birth', 'snapshot-exhaust-evaluating-end', 'snapshot-exhaust-evaluating-successor', 'snapshot-exhaust-completed-end', 'snapshot-exhaust-completed-successor', 'admission-strata-step', 'admission-strata-snapshot', 'admission-strata-refusal', 'admission-read-failure', 'private-cap']
+foreach join_lifecycle_case : ['successors', 'snapshots', 'recovery', 'funding', 'snapshot-recovery', 'appends', 'strict', 'native-end', 'snapshot-end', 'snapshot-payload-end', 'bootstrap-end', 'constructor-faults', 'snapshot-finish-refusal', 'snapshot-no-begin-prior', 'metadata-binding', 'metadata-head', 'snapshot-retained-overflow', 'constructor-exhaust-step', 'constructor-exhaust-snapshot', 'snapshot-finance-birth', 'snapshot-exhaust-evaluating-end', 'snapshot-exhaust-evaluating-successor', 'snapshot-exhaust-completed-end', 'snapshot-exhaust-completed-successor', 'admission-strata-step', 'admission-strata-snapshot', 'admission-strata-refusal', 'admission-read-failure', 'private-cap']
   # With the former 60 s the strict case took 224-227 s of the 240 s it had
   # on the gcc TSan leg (60 s x 4), on main e5b753fb and on PR #2352.
   # In PR run 43579525238 constructor-faults timed out at 60 s (ASan clang)

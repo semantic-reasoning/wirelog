@@ -3373,6 +3373,8 @@ typedef struct wl_col_session_t {
     /* Framed controlled initial STEP continuation; opaque to the session
      * layout so its host protocol types remain declared below. */
     wl_columnar_controlled_step_t *controlled_step;
+    wl_evaluation_control_t *snapshot_source_funding;
+    uint64_t snapshot_source_funding_id;
     wl_columnar_session_step_reset_t controlled_step_reset;
     bool destroy_prepared;
     bool destroy_controlled_prepared;

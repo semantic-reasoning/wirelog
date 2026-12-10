@@ -344,12 +344,19 @@ ACK can advance. Public histories stop after actual row publication and
 check unpublished results, funded cleanup, and healthy retry.
 
 The JOIN pipeline sink retains wide output capture under its own writer and
-retires that row before advancing the retained input or ending the batch.
+retires that row before gathering the next row or ending the batch.
 The configured sink test interrupts append and Native retirement, then
 verifies healthy delivery on retry.
 
-Remaining #2369 work includes Snapshot payload source retirement and
-nonstream generic FINISH qualification.
+Evaluating and already complete controlled Snapshots use the callback payload
+to retain each scalar source until its bounded END settles. The session
+provisions a reusable private financier during creation. Each END has a
+distinct 128-unit generation and settles its release and report before the
+next generation or callback cutoff. Public fixtures exercise a one-unit
+shortage, cancellation between reader releases and after the final effect,
+reference delivery, and stable delivery after global identity exhaustion.
+
+Remaining #2369 work includes qualification of nonstream generic FINISH.
 #2370 owns the containing Source issuance and Native/Source carry certificates.
 
 The second #2368 bundle (Refs #2368 only) delivers:

@@ -27,12 +27,15 @@ snapshot_capture(const char *name, const int64_t *row, uint32_t width,
 {
     (void)payload;
     if (strcmp(name, "path") && strcmp(name, "plain")) return;
-    CHECK(!snapshot_source_live && snapshot_drained && width == 2
+    CHECK(!snapshot_source_live && (snapshot_drained || snapshot_mode == 9)
+        && width == 2
         && row[0] > 0 && row[0] < 6 && row[1] > 0 && row[1] < 6);
     unsigned which = !strcmp(name, "plain");
     CHECK(!snapshot_seen[which][row[0]][row[1]]++);
-    CHECK(contains(which ? edge2 : snapshot_expected_path,
-        which ? 3 : snapshot_expected_count, row[0], row[1]));
+    const pair_t *plain = snapshot_mode == 9 ? edge1 : edge2;
+    size_t plain_count = snapshot_mode == 9 ? 4 : 3;
+    CHECK(contains(which ? plain : snapshot_expected_path,
+        which ? plain_count : snapshot_expected_count, row[0], row[1]));
     ++snapshot_rows;
 }
 
@@ -135,6 +138,18 @@ snapshot_case(unsigned selected, unsigned boundary)
     CHECK(!wl_session_insert(controlled, "edge",
         (int64_t[]){1, 2, 2, 3, 3, 4, 4, 5}, 4, 2));
     CHECK(!finish(controlled)); content(controlled, "path", inserted, 10);
+    if (selected == 9) {
+        CHECK(!controlled->source_c1_admission
+            && controlled->backend->session_controlled_step_state(controlled)
+            == WL_CONTROLLED_STEP_COMPLETE);
+        snapshot_expected_path = inserted;
+        snapshot_expected_count = 10;
+        /* Stable, nonempty Snapshot still works after process IDs run out. */
+        CHECK(!wl_evaluation_control_test_seed_next_identity(UINT64_MAX));
+        CHECK(!wl_session_snapshot(controlled, snapshot_capture, NULL)
+            && snapshot_rows == 14);
+        goto destroy;
+    }
     memset(&actual, 0, sizeof(actual));
     CHECK(!wl_session_remove(controlled, "edge", (int64_t[]){2, 3}, 1, 2));
     snapshot_armed = true;
@@ -193,6 +208,7 @@ snapshot_case(unsigned selected, unsigned boundary)
     content(controlled, "path", seed, 6);
     events_match(&actual, 0, inserted, 10, seed, 6);
     events_match(&actual, 1, edge1, 4, edge0, 3);
+destroy:
     CHECK(!wl_session_try_destroy(&controlled));
     wl_evaluation_control_release(original);
     wl_plan_free(plan); wirelog_program_free(program);
@@ -209,6 +225,7 @@ int main(void)
             snapshot_case(selected, boundary); ++cases;
         }
     CHECK(cases == 23);
+    snapshot_case(9, 0);
     puts("Snapshot frontier: 23 real ownership/stop/retry histories passed");
     return 0;
 }

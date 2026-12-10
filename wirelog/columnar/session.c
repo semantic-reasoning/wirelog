@@ -7706,6 +7706,38 @@ static bool wl_columnar_session_seed_edb_head_metadata(const wl_plan_t *plan);
 static bool wl_columnar_session_plan_has_edb_head(const wl_plan_t *plan);
 static bool wl_columnar_session_seed_route_taken(const wl_col_session_t *sess);
 
+enum { WL_COLUMNAR_SESSION_SNAPSHOT_SOURCE_END_WORK = 128 };
+
+static int
+wl_session_snapshot_source_funding_init(wl_col_session_t *sess)
+{
+    wl_evaluation_control_t **slot = &sess->snapshot_source_funding;
+    wl_evaluation_control_lexical_finance_birth_result_t born;
+    do {
+        born = wl_evaluation_control_private_financier_birth_try(
+            WL_COLUMNAR_SESSION_SNAPSHOT_SOURCE_END_WORK, slot);
+    } while (born.protocol == EAGAIN);
+    if (born.protocol) return born.protocol;
+    if (wl_evaluation_control_financier_finish_commit(born.control, slot,
+        born.id)) abort();
+    *slot = born.control;
+    sess->snapshot_source_funding_id = born.id;
+    return 0;
+}
+
+static int
+wl_session_snapshot_source_funding_close(wl_col_session_t *sess)
+{
+    wl_evaluation_control_t **slot = &sess->snapshot_source_funding;
+    if (!*slot) return 0;
+    int rc = wl_evaluation_control_detach_attempt(*slot, slot,
+            sess->snapshot_source_funding_id);
+    if (rc) return rc;
+    wl_evaluation_control_release(*slot);
+    *slot = NULL;
+    return 0;
+}
+
 static int
 wl_columnar_session_k3_grant_release(void *payload)
 {
@@ -8359,6 +8391,8 @@ col_session_create_internal(const wl_plan_t *plan, uint32_t num_workers,
         relation_create_rc = wl_plan_scalar_view_create(plan, &allocator,
                 &sess->controlled_scalar_view);
         if (relation_create_rc) goto oom;
+        relation_create_rc = wl_session_snapshot_source_funding_init(sess);
+        if (relation_create_rc) goto oom;
     }
 
     /* Last fallible initialization: no store-owning early return follows.
@@ -8391,6 +8425,7 @@ col_session_create_internal(const wl_plan_t *plan, uint32_t num_workers,
     return 0;
 
 oom:
+    if (wl_session_snapshot_source_funding_close(sess)) abort();
     if (wl_columnar_session_k3_grants_close(sess)) abort();
     (void)col_session_free_diff_arrangements(sess);
     (void)session_destroy_relation_array_pass(sess->rels, sess->nrels, true);
@@ -8477,6 +8512,8 @@ col_session_destroy_prepare(wl_session_t *session)
         sess->destroy_controlled_prepared = true;
     }
     int grants = wl_columnar_session_k3_grants_close(sess);
+    if (grants) return grants;
+    grants = wl_session_snapshot_source_funding_close(sess);
     if (grants) return grants;
     sess->destroy_prepared = true;
     return 0;
@@ -8937,6 +8974,8 @@ col_worker_session_create(wl_col_session_t *coordinator,
     out_worker->k3_emergency_grants[0] = NULL;
     out_worker->k3_emergency_grants[1] = NULL;
     out_worker->k3_emergency_grants[2] = NULL;
+    out_worker->snapshot_source_funding = NULL;
+    out_worker->snapshot_source_funding_id = 0;
     out_worker->base.owns_evaluation_control = false;
 
     /* Step 3: NULL all owned pointers (safe for cleanup on early abort) */
@@ -42518,6 +42557,60 @@ struct wl_columnar_session_snapshot_payload {
     void *user_data;
 };
 
+#ifdef WL_SESSION_TEST_HOOKS
+void (*wl_columnar_session_test_snapshot_source_end)(
+    const wl_columnar_relation_scalar_source_t *, wl_evaluation_control_t *,
+    uint64_t, const wl_evaluation_control_report_t *);
+#endif
+
+/* A synchronous Snapshot keeps advancing the same entry through finite END
+ * actions. The private funding remains usable even if Original has stopped. */
+static int
+wl_session_snapshot_source_end(wl_col_session_t *sess,
+    const wl_columnar_session_snapshot_payload_t *payload,
+    wl_session_snapshot_entry_t *entry, int result)
+{
+    wl_evaluation_control_t **slot = &sess->snapshot_source_funding;
+    wl_evaluation_control_t *funding = *slot;
+    wl_evaluation_control_t *original = sess->base.evaluation_control;
+    const uint64_t identity = wl_evaluation_control_identity(funding);
+    while (entry->source.phase != WL_COLUMNAR_RELATION_SCALAR_SOURCE_DRAINED) {
+        wl_evaluation_control_attempt_begin_result_t next =
+            wl_evaluation_control_private_financier_rebegin(funding, slot,
+                identity, sess->snapshot_source_funding_id,
+                WL_COLUMNAR_SESSION_SNAPSHOT_SOURCE_END_WORK);
+        if (next.protocol) abort();
+        const uint64_t id = next.attempt_id;
+#ifdef WL_SESSION_TEST_HOOKS
+        if (wl_columnar_session_test_snapshot_source_end)
+            wl_columnar_session_test_snapshot_source_end(&entry->source,
+                funding, id, NULL);
+#endif
+        bool done;
+        int step = wl_columnar_relation_scalar_source_end_step(&entry->source,
+                result, funding, id, &done);
+        wl_evaluation_control_report_t report;
+        if (wl_evaluation_control_financier_finish_report(funding,
+            slot, id, &report)) abort();
+        sess->snapshot_source_funding_id = id;
+#ifdef WL_SESSION_TEST_HOOKS
+        if (wl_columnar_session_test_snapshot_source_end)
+            wl_columnar_session_test_snapshot_source_end(&entry->source,
+                funding, id, &report);
+#endif
+        if (step && step != EAGAIN && step != report.stop_reason)
+            abort();
+        if (!result) {
+            result = wl_evaluation_control_charge_attempt(original,
+                    payload->attempt_id, 0);
+            if (!result && report.stop_reason ==
+                WL_EVALUATION_CONTROL_CANCELLED) result = report.stop_reason;
+        }
+    }
+    entry->initialized = false;
+    return result;
+}
+
 static uint64_t
 wl_columnar_session_snapshot_attempt_get(
     const wl_columnar_session_snapshot_payload_t *payload)
@@ -42700,10 +42793,16 @@ wl_session_snapshot_prepare(wl_col_session_t *sess,
                 if (relation) break;
             }
             if (!relation || !relation->nrows) continue;
+            if (!sess->snapshot_source_funding) {
+                rc = EINVAL;
+                goto cleanup;
+            }
             rc = wl_columnar_relation_scalar_source_init_attempt_controlled(
                 &entry->source, &entry->initialized, control, id);
             if (rc) goto cleanup;
-            rc = wl_columnar_relation_scalar_source_begin_attempt_controlled(
+            rc =
+                wl_columnar_relation_scalar_source_begin_retained_attempt_controlled
+                (
                 &entry->source, relation, false);
             if (rc) goto cleanup;
             bool timestamped;
@@ -42754,23 +42853,20 @@ wl_session_snapshot_prepare(wl_col_session_t *sess,
             if (rc) goto cleanup;
         }
         if (entry->initialized) {
-            rc = wl_columnar_relation_scalar_source_end(&entry->source, 0);
-            entry->initialized = false;
+            rc = wl_session_snapshot_source_end(sess, payload, entry, 0);
             if (rc) goto cleanup;
         }
     }
-cutoff:
-    rc = wl_session_snapshot_checkpoint(control, id, 3, count);
-    if (!rc) payload->count = count;
 cleanup:
     for (size_t i = 0; i < initialized_entries; ++i) {
         if (entries[i].initialized) {
-            int end_rc = wl_columnar_relation_scalar_source_end(
-                &entries[i].source, rc);
-            entries[i].initialized = false;
-            if (!rc) rc = end_rc;
+            rc = wl_session_snapshot_source_end(sess, payload, &entries[i],
+                    rc);
         }
     }
+cutoff:
+    if (!rc) rc = wl_session_snapshot_checkpoint(control, id, 3, count);
+    if (!rc) payload->count = count;
     return rc;
 }
 
