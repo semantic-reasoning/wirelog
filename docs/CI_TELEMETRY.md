@@ -1655,3 +1655,20 @@ job hit that limit after 2,670 of 2,810 tests. macOS now has 150 minutes
 and Windows MSVC has 120 minutes. The individual test watchdogs remain
 in force. `scripts/ci/test-ci-pr-build-timeouts.py` pins both job budgets.
 [macOS job log](https://github.com/semantic-reasoning/wirelog/actions/runs/48504150383/job/149007329930)
+
+## Linux x64 PR sanitizer budget
+
+In run 48553629023, the Linux x64 GCC ASan/UBSan lane reached GitHub's
+six-hour cap before completing its catalog. It now runs two disjoint
+Meson slices, each with a 250-minute test deadline. Each runner builds
+the same instrumented configuration in its own checkout. The existing
+GCC sanitizer check requires both slices to pass and compares their ordered
+test catalog digests. Each slice omits only
+the duplicate SBOM snapshot, which build-primary still requires.
+
+Linux x64 GCC and Clang PR ASan/UBSan use a twofold per-test timeout
+multiplier. In the same run, the Linux x64 Clang lane finished the suite
+with three individual test timeouts. The multiplier provides headroom
+for those tests while keeping the lane and shard deadlines bounded.
+[GCC job log](https://github.com/semantic-reasoning/wirelog/actions/runs/48553629023/job/149178612048)
+[Clang job log](https://github.com/semantic-reasoning/wirelog/actions/runs/48553629023/job/149178612261)
