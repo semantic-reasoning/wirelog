@@ -989,6 +989,19 @@ def linux_clang_shard_node(graph):
     return found[0]
 
 
+GCC_SANITIZER_NODE = "Sanitizers / ubuntu-26.04 / gcc"
+
+
+def gcc_sanitizer_shard_node(graph):
+    """Read the GCC sanitizer shard name and count from ci-pr.yml."""
+    found = [(name, int(match[1])) for name in graph
+             for match in [re.fullmatch(
+                 re.escape(GCC_SANITIZER_NODE) + r" / shard "
+                 r"\$\{\{ matrix\.shard \}\} of (\d+)", name)] if match]
+    assert len(found) == 1, f"expected one GCC sanitizer shard node, got {found}"
+    return found[0]
+
+
 def tsan_shard_nodes(graph):
     """The TSan shard matrix nodes, one per compiler, with their shard count.
 
@@ -1087,14 +1100,12 @@ class DependencyGraph(unittest.TestCase):
                       .split(" / shard")[0] + " / build")
         self.assertIn("lint / uncrustify check", self.graph[build_node])
 
-    def test_every_job_has_an_entry_and_roots_are_explicit(self):
+    def test_roots_are_explicit(self):
         # A job missing from the graph must be a gap, never mistaken for a
         # root, which is why roots carry an explicit empty list.
-        # 16 long-lived jobs, the two TSan shared-build jobs that sit
-        # between lint and the shard matrices, and the exemption proof join.
-        self.assertEqual(len(self.graph), 20)
-        self.assertEqual(self.graph["Detect build-triggering changes"], [])
-        self.assertEqual(self.graph["RC changelog freeze gate"], [])
+        self.assertEqual({name for name, needs in self.graph.items() if not needs},
+                         {"Detect build-triggering changes", "Docs / policy validation",
+                          "RC changelog freeze gate"})
 
     def test_the_default_workflow_path_resolves_from_any_directory(self):
         # It is anchored to the script, not the working directory, because the
@@ -1105,17 +1116,15 @@ class DependencyGraph(unittest.TestCase):
                         f"{tool.DEFAULT_WORKFLOW} does not exist")
         self.assertEqual(Path(tool.DEFAULT_WORKFLOW),
                          self.WORKFLOW.resolve())
-        self.assertEqual(len(tool.extract_graph(tool.DEFAULT_WORKFLOW)), 20)
+        self.assertEqual(tool.extract_graph(tool.DEFAULT_WORKFLOW), self.graph)
 
     def test_the_on_section_is_not_read_as_jobs(self):
         for spurious in ("pull_request", "workflow_call", "lint / workflow_call"):
             self.assertNotIn(spurious, self.graph)
 
     def test_every_node_resolves_against_a_real_run(self):
-        # run-success was recorded before #2397 sharded Linux Clang, before
-        # TSan was sharded and before the #2473 exemption job, so the job
-        # names GitHub reports for them are added here; the recorded fixture
-        # itself stays as captured.
+        # The captured run predates the Linux Clang, TSan and GCC sanitizer
+        # shards and the #2473 exemption job. Add their current names.
         _, jobs = fixture("run-success")
         node, count = linux_clang_shard_node(self.graph)
         names = [j["name"] for j in jobs["jobs"]] + [
@@ -1126,10 +1135,19 @@ class DependencyGraph(unittest.TestCase):
             names += [shard_node.replace("${{ matrix.shard }}", str(k))
                       for k in range(1, shard_count + 1)]
         names.append(EXEMPTION_NODE)
+        sanitizer_node, sanitizer_count = gcc_sanitizer_shard_node(self.graph)
+        sanitizer_shards = [sanitizer_node.replace("${{ matrix.shard }}", str(k))
+                            for k in range(1, sanitizer_count + 1)]
+        names.extend(sanitizer_shards)
         edges, drift = tool.match_graph_to_jobs(self.graph, names)
         self.assertEqual(drift["nodes_without_job"], [])
         self.assertEqual(drift["jobs_without_node"], [])
         self.assertEqual(set(edges), set(names))
+        self.assertEqual(set(edges[GCC_SANITIZER_NODE]),
+                         {"Detect build-triggering changes", *sanitizer_shards})
+        for shard in sanitizer_shards:
+            self.assertEqual(set(edges[shard]), {
+                "Detect build-triggering changes", "TSan-native / ubuntu-26.04 / gcc"})
 
     def test_matrix_placeholders_match_expanded_names(self):
         pattern = tool.name_pattern("Build / ${{ matrix.os }} / ${{ m }}")
@@ -1251,18 +1269,14 @@ class CriticalPath(unittest.TestCase):
         # every edge on the reported chain is known: the number is final.
         # Flagging it because some unrelated edge elsewhere was unavailable
         # would attach a caveat that does not apply to the value shown.
-        # The fixture predates the #2397 Linux Clang shards, the TSan
-        # sharding and the #2473 exemption job; add the rows GitHub reports
-        # for them in such a cascade (the skipped shard matrix under its
-        # unexpanded name, and the collecting and exemption jobs, which run
-        # and fail under !cancelled() or always()), so only the cascade is
-        # under test here.  The pre-sharding whole-suite TSan
-        # row matches no node now, so it is dropped in favour of the two.
+        # The capture predates the Linux Clang, TSan and GCC sanitizer shards
+        # and the #2473 exemption check. GitHub reports each skipped matrix
+        # under its unexpanded name. The collectors run and fail.
         run, jobs = fixture("run-skip-cascade")
         jobs = copy.deepcopy(jobs)
         graph = tool.extract_graph(self.WORKFLOW)
-        jobs["jobs"] = [j for j in jobs["jobs"]
-                        if j["name"] != "TSan / ubuntu-26.04 / ${{ matrix.compiler }}"]
+        jobs["jobs"] = [j for j in jobs["jobs"] if j["name"] not in {
+            "TSan / ubuntu-26.04 / ${{ matrix.compiler }}", GCC_SANITIZER_NODE}]
         cascade_row = {
             "conclusion": "skipped", "status": "completed", "steps": [],
             "created_at": "2026-09-11T07:14:47Z",
@@ -1275,7 +1289,9 @@ class CriticalPath(unittest.TestCase):
             "completed_at": "2026-09-11T07:15:01Z"}
         jobs["jobs"] += [
             {"name": linux_clang_shard_node(graph)[0], **cascade_row},
-            {"name": "Build / ubuntu-26.04 / clang", **collector_row}]
+            {"name": "Build / ubuntu-26.04 / clang", **collector_row},
+            {"name": gcc_sanitizer_shard_node(graph)[0], **cascade_row},
+            {"name": GCC_SANITIZER_NODE, **collector_row}]
         for shard_node, compiler, _count in tsan_shard_nodes(graph):
             jobs["jobs"] += [
                 {"name": f"TSan / ubuntu-26.04 / {compiler} / build",
@@ -1360,17 +1376,15 @@ class CriticalPath(unittest.TestCase):
         self.assertIn("TSan", drift["jobs_without_node"][0])
 
     def test_a_run_missing_declared_jobs_is_flagged_not_reported_flat(self):
-        # The one-job rerun fixture walks cleanly to its root, but nineteen
-        # jobs the graph declares (the shards, the shared builds, the
-        # collectors, the exemption proof and the rest of the lane) never
-        # appear; a bare number would read as a complete path over a complete
-        # run.
+        # The one-job rerun fixture walks cleanly to its root. The rest of the
+        # graph is absent, so the report must flag the execution as incomplete.
         report = self._analyze("run-rerun")
         observed = report["critical_path"]["observed"]
         self.assertEqual(observed["status"], "partial")
         self.assertIn("absent from this run", observed["reason"])
-        self.assertEqual(len(report["critical_path"]["graph_drift"]
-                             ["nodes_without_job"]), 19)
+        self.assertEqual(set(report["critical_path"]["graph_drift"]
+                             ["nodes_without_job"]),
+                         set(tool.extract_graph(self.WORKFLOW)) - {"Detect build-triggering changes"})
 
     def test_a_hop_the_run_did_not_time_is_not_summed_as_zero(self):
         run, jobs = fixture("run-success")
