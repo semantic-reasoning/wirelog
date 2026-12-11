@@ -54,24 +54,14 @@ for phase_timeout in "$MATRIX_DOWNLOAD_TIMEOUT_SECONDS" "$MATRIX_EXTRACTION_TIME
         exit 2
     }
 done
-command -v sha256sum >/dev/null || { echo 'sha256sum is required' >&2; exit 2; }
-command -v meson >/dev/null || { echo 'meson is required' >&2; exit 2; }
-command -v ninja >/dev/null || { echo 'ninja is required' >&2; exit 2; }
-command -v tar >/dev/null || { echo 'tar is required' >&2; exit 2; }
-command -v gzip >/dev/null || { echo 'gzip is required' >&2; exit 2; }
-command -v git >/dev/null || { echo 'git is required' >&2; exit 2; }
-command -v curl >/dev/null || { echo 'curl is required' >&2; exit 2; }
-command -v unzip >/dev/null || { echo 'unzip is required' >&2; exit 2; }
-command -v realpath >/dev/null || { echo 'realpath is required' >&2; exit 2; }
-
 mkdir -p "$output_dir"
 printf 'phase\tstatus\ttimeout_seconds\treturn_code\tlog\n' > "$output_dir/phases.tsv"
-root=$(mktemp -d "${TMPDIR:-/tmp}/wirelog-downstream.XXXXXX")
+root=''
 run_status=FAILED
 finish() {
     printf 'status=%s\ncompleted_at=%s\n' "$run_status" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
         > "$output_dir/run-status.txt"
-    rm -rf "$root"
+    [[ -z "$root" ]] || rm -rf "$root"
 }
 trap finish EXIT
 
@@ -84,6 +74,12 @@ run_phase() {
 
 run_phase archive-validate "$MATRIX_EXTRACTION_TIMEOUT_SECONDS" "$output_dir/archive-validate.log" \
     "$script_dir/validate-downstream-tarball.sh" "$tarball" "$output_dir/archive-members.tsv"
+
+# Invalid archives stop before checking build tools or allocating a workspace.
+for tool in sha256sum meson ninja gzip git curl unzip realpath; do
+    command -v "$tool" >/dev/null || { echo "$tool is required" >&2; exit 2; }
+done
+root=$(mktemp -d "${TMPDIR:-/tmp}/wirelog-downstream.XXXXXX")
 run_phase archive-extract "$MATRIX_EXTRACTION_TIMEOUT_SECONDS" "$output_dir/archive-extract.log" \
     tar --no-same-owner --no-same-permissions -xzf "$tarball" -C "$root"
 candidate_root=$(find "$root" -mindepth 1 -maxdepth 1 -type d -print -quit)
