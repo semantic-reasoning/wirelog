@@ -8779,8 +8779,17 @@ recursive_scalar_flat_exe = executable('test_evaluation_recursive_scalar_flat',
   link_with: [flat_planner, testlib_prod])
 test('evaluation_recursive_scalar_flat', recursive_scalar_flat_exe,
   args: ['nonlinear'], suite: ['unit', 'tsan'], timeout: 120)
-test('evaluation_recursive_scalar_flat_group', recursive_scalar_flat_exe,
-  args: ['fusion_group'], suite: ['unit', 'tsan', 'tsan-pr-exempt'], timeout: 120)
+# The two expression families of shape 19 exercise independent public sessions.
+fusion_group_parts = {
+  '': ['fusion_group', '16-17'],
+  '_shape18': ['fusion_group', '18'],
+  '_shape19': ['fusion_group', '19', '1'],
+  '_shape19_expr2': ['fusion_group', '19', '2'],
+}
+foreach suffix, group_args : fusion_group_parts
+  test('evaluation_recursive_scalar_flat_group' + suffix, recursive_scalar_flat_exe,
+    args: group_args, suite: ['unit', 'tsan', 'tsan-pr-exempt'], timeout: 120)
+endforeach
 test('evaluation_recursive_scalar_named_fusion', recursive_scalar_carriers_exe,
   args: ['named-fusion'], suite: ['unit', 'tsan', 'tsan-pr-exempt'], timeout: 120)
 test('evaluation_recursive_scalar_named_heads', recursive_scalar_carriers_exe,
@@ -8800,13 +8809,6 @@ foreach family : ['peer', 'reader', 'prior', 'peers', 'strata', 'inferred', 'pri
   test('evaluation_recursive_scalar_fusion_cross_' + family + '_batch', recursive_scalar_carriers_exe,
     args: ['k-cross', family], env: ['WIRELOG_JOIN_BATCH_BYTES=128'], suite: ['unit', 'tsan', 'tsan-pr-exempt'], timeout: 120)
 endforeach
-# The two expression families of shape 19 exercise independent public sessions.
-fusion_group_parts = {
-  '': ['fusion_group', '16-17'],
-  '_shape18': ['fusion_group', '18'],
-  '_shape19': ['fusion_group', '19', '1'],
-  '_shape19_expr2': ['fusion_group', '19', '2'],
-}
 foreach suffix, group_args : fusion_group_parts
   test('evaluation_recursive_scalar_fusion_group' + suffix, recursive_scalar_carriers_exe,
     args: group_args, suite: ['unit', 'tsan', 'tsan-pr-exempt'], timeout: 120)
