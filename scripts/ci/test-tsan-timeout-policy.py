@@ -238,6 +238,22 @@ class TsanTimeoutPolicyTests(unittest.TestCase):
                 self.assertIn("\n    needs: [sanitizer-matrix]\n", job[1])
                 self.assertIn("\n    if: always() && !cancelled()\n", job[1])
 
+    def test_main_shard_matrix_matches_build_and_collector(self):
+        workflow = self.sources["ci-main.yml"]
+        for compiler, count in (("gcc", 6), ("clang", 4)):
+            for suffix in ("-build", "-shards", ""):
+                job_id = f"tsan-{compiler}{suffix}"
+                with self.subTest(job=job_id):
+                    job = re.search(rf"^  {job_id}:\n(.*?)(?=^  \S|\Z)",
+                                    workflow, re.MULTILINE | re.DOTALL)
+                    self.assertIsNotNone(job)
+                    self.assertEqual(re.findall(r"^      TSAN_COUNT: (\d+)$",
+                                                job[1], re.MULTILINE), [str(count)])
+                    if suffix == "-shards":
+                        display = f"TSan / ubuntu-26.04 / {compiler} / shard ${{{{ matrix.shard }}}} of {count}"
+                        self.assertTrue(job[1].startswith(f"    name: {display}\n"))
+                        self.assertIn(f"\n        shard: {list(range(1, count + 1))}\n", job[1])
+
     def test_unscaled_revert_is_rejected(self):
         sources = self.mutate("tier1-sanitizers.yml", RUNTIME_COMMAND,
                               RUNTIME_COMMAND.replace(f" --timeout-multiplier {MULTIPLIER}", ""))

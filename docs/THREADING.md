@@ -1486,7 +1486,7 @@ probe and 3,020 without it.
 ### Main TSan sharding (#2479)
 
 The advisory Main TSan phase starts after the sanitizer matrix. GCC uses
-six shards and Clang uses three, each over the complete Meson inventory.
+six shards and Clang uses four, each over the complete Meson inventory.
 Each compiler builds once, publishes the ordered unsliced inventory, and
 shares the same build tree with its shards. A workspace or runner environment mismatch
 triggers a logged rebuild. The rebuilt tree must use the same compiler
@@ -1525,6 +1525,14 @@ slowest Clang shard of about 111 minutes, before setup and artifact transfer.
 Those estimates are for initial sizing. Two hosted Main-equivalent runs
 are needed to measure the new topology.
 [Unsliced baseline](https://github.com/semantic-reasoning/wirelog/actions/runs/47598466837)
+
+On December 10, 2026, Clang shard 2 of 3 reached the 240-minute test
+deadline with 43 tests unrecorded. A replay of that run's recorded
+durations and the preceding run's timings for those 43 tests estimated
+240 minutes for the longest of three slices and 165 minutes for the
+longest of four with four test workers and Meson's serial-test barriers.
+The replay excludes queue and setup time. The layout still needs hosted measurement.
+[Clang shard deadline](https://github.com/semantic-reasoning/wirelog/actions/runs/48474166925/job/149048185269)
 
 ### TSan test timeout policy (#1728)
 
