@@ -752,9 +752,11 @@ wirelog_session_set_delta_cb(wirelog_session_t *session,
         return WIRELOG_ERR_EXEC;
     if (callback && session_has_float_relation(session))
         return WIRELOG_ERR_EXEC;
+    /* A refused registration keeps the previous callback, typed or not. */
+    if (wl_session_set_delta_cb(session->inner, callback, user_data) != 0)
+        return WIRELOG_ERR_EXEC;
     session->typed_delta_cb = NULL;
     session->typed_delta_data = NULL;
-    wl_session_set_delta_cb(session->inner, callback, user_data);
     return WIRELOG_OK;
 }
 
@@ -822,18 +824,22 @@ wirelog_session_set_typed_delta_cb(wirelog_session_t *session,
 {
     if (!session)
         return WIRELOG_ERR_EXEC;
-    session->typed_callback_failed = false;
-    if (!callback) {
-        session->typed_delta_cb = NULL;
-        session->typed_delta_data = NULL;
-        wl_session_set_delta_cb(session->inner, NULL, NULL);
-        return WIRELOG_OK;
-    }
+    /* The bridge reads the typed fields, so set them before registering it
+     * and restore them if the session refuses the registration: a refused
+     * call leaves the previous callback, and its failure flag, as they
+     * were. */
+    wirelog_on_typed_tuple_fn prior_cb = session->typed_delta_cb;
+    void *prior_data = session->typed_delta_data;
     session->typed_delta_cb = callback;
-    session->typed_delta_data = user_data;
-    wl_session_set_delta_cb(session->inner,
+    session->typed_delta_data = callback ? user_data : NULL;
+    if (wl_session_set_delta_cb(session->inner,
         callback ? typed_delta_bridge : NULL,
-        callback ? session : NULL);
+        callback ? session : NULL) != 0) {
+        session->typed_delta_cb = prior_cb;
+        session->typed_delta_data = prior_data;
+        return WIRELOG_ERR_EXEC;
+    }
+    session->typed_callback_failed = false;
     return WIRELOG_OK;
 }
 

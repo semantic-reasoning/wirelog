@@ -478,7 +478,8 @@ wirelog_easy_set_delta_cb(wirelog_easy_session_t *s, wirelog_on_delta_fn cb,
     wirelog_error_t err = ensure_plan_built(s, s->num_workers);
     if (err != WIRELOG_OK)
         return err;
-    wl_session_set_delta_cb(s->session, cb, user_data);
+    if (wl_session_set_delta_cb(s->session, cb, user_data) != 0)
+        return WIRELOG_ERR_EXEC;
     return WIRELOG_OK;
 }
 

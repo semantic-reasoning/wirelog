@@ -1056,8 +1056,13 @@ wl_session_step(wl_session_t *session);
  * wl_session_snapshot between the two to get a baseline. Callback row/name
  * pointers are valid only for the callback invocation. Destruction from a
  * callback remains unsupported.
+ *
+ * Returns: 0 when the callback was registered, EINVAL for a NULL @session,
+ * and the admission error (EBUSY, EIO) when the session refused the change,
+ * for example from a snapshot callback or while another operation runs.  A
+ * refusal leaves the previous callback registered.
  */
-void
+int
 wl_session_set_delta_cb(wl_session_t *session, wirelog_on_delta_fn callback,
     void *user_data);
 

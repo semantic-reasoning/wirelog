@@ -32,6 +32,12 @@ All notable changes to wirelog are documented in this file.
   step after one whose typed delta could not be delivered (found in #2345).
 - A watch-mode CLI run no longer succeeds when the step for a final input
   line without a newline fails (found in #2345).
+- `wirelog_session_set_delta_cb()`, `wirelog_session_set_typed_delta_cb()`
+  and `wirelog_easy_set_delta_cb()` return `WIRELOG_ERR_EXEC` when the
+  session refuses the registration, for example from a snapshot callback,
+  instead of `WIRELOG_OK`.  A refused call now leaves the previous callback
+  registered; the advanced calls used to clear or replace the typed callback
+  first (found in #2487).
 
 ### Performance
 

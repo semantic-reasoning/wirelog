@@ -8880,23 +8880,25 @@ wl_session_operation_begin_callback(wl_session_t *session)
     return rc;
 }
 
-void
+int
 wl_session_set_delta_cb(wl_session_t *session, wirelog_on_delta_fn callback,
     void *user_data)
 {
     if (!session)
-        return;
+        return EINVAL;
     if (wl_session_delta_callback_is_current(session)) {
         if (session->backend && session->backend->session_set_delta_cb)
             session->backend->session_set_delta_cb(session, callback,
                 user_data);
-        return;
+        return 0;
     }
-    if (wl_session_operation_begin_callback(session) != 0)
-        return;
+    int rc = wl_session_operation_begin_callback(session);
+    if (rc != 0)
+        return rc;
     if (session->backend && session->backend->session_set_delta_cb)
         session->backend->session_set_delta_cb(session, callback, user_data);
     wl_session_operation_end(session);
+    return 0;
 }
 
 static int
