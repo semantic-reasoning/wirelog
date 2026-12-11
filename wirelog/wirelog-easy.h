@@ -336,8 +336,12 @@ wirelog_easy_step(wirelog_easy_session_t *s);
  * evaluated: the next snapshot or step evaluates them as it would in a
  * session that never had a callback.
  *
+ * The session refuses a registration made from a snapshot callback; that
+ * call returns WIRELOG_ERR_EXEC and leaves the previous callback registered.
+ *
  * Returns: WIRELOG_OK on success, or a wirelog_error_t describing the
- * plan/session build failure.  A NULL @s returns WIRELOG_ERR_EXEC.
+ * plan/session build failure.  A NULL @s or a refused registration returns
+ * WIRELOG_ERR_EXEC.
  */
 WIRELOG_API wirelog_error_t
 wirelog_easy_set_delta_cb(wirelog_easy_session_t *s, wirelog_on_delta_fn cb,

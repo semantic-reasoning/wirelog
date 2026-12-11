@@ -414,6 +414,10 @@ wirelog_session_remove_typed(wirelog_session_t *session,
     const char *relation, const wirelog_typed_row_v1_t *rows,
     uint32_t num_rows, wirelog_typed_error_v1_t *error);
 
+/** Register a typed delta callback, or clear it with NULL.  The session
+ * refuses a registration as wirelog_session_set_delta_cb() does; a refused
+ * call returns WIRELOG_ERR_EXEC and leaves the previous callback registered.
+ */
 WIRELOG_API wirelog_error_t
 wirelog_session_set_typed_delta_cb(wirelog_session_t *session,
     wirelog_on_typed_tuple_fn callback, void *user_data);
@@ -461,7 +465,14 @@ wirelog_session_step(wirelog_session_t *session);
  * runs, so the first wirelog_session_step() after registration does
  * NOT emit synthetic deltas for static rows.
  *
- * Returns: WIRELOG_OK on success, WIRELOG_ERR_EXEC on NULL @session.
+ * The session refuses a registration made from a snapshot callback or
+ * while another operation on it is running.  A refused call returns
+ * WIRELOG_ERR_EXEC and leaves the previous callback, plain or typed,
+ * registered.  A registration from inside a delta callback is accepted and
+ * affects the remaining events.
+ *
+ * Returns: WIRELOG_OK on success, WIRELOG_ERR_EXEC on NULL @session or a
+ * refused registration.
  */
 WIRELOG_API wirelog_error_t
 wirelog_session_set_delta_cb(wirelog_session_t *session,

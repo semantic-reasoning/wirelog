@@ -6762,6 +6762,18 @@ test_easy_callback_snapshot_exe = executable(
 
 test('easy_callback_snapshot', test_easy_callback_snapshot_exe)
 
+# #2487: a refused delta callback registration is reported and changes
+# nothing, in both facades.
+test_delta_cb_refusal_exe = executable(
+  'test_delta_cb_refusal',
+  files('test_delta_cb_refusal.c'),
+  include_directories: [wirelog_inc, wirelog_src_inc],
+  dependencies: [nanoarrow_dep, threads_dep, xxhash_dep, mbedtls_dep, math_dep],
+  link_with: [testlib_prod],
+)
+
+test('delta_cb_refusal', test_delta_cb_refusal_exe)
+
 test_easy_callback_cleared_exe = executable(
   'test_easy_callback_cleared',
   files('test_easy_callback_cleared.c'),
