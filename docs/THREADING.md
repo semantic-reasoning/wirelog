@@ -2634,7 +2634,8 @@ no load to act on, since a visit does not start while one is pending; and
 `wl_session_destroy()` aborts the process instead of waiting forever for a
 reservation its own caller holds. The flag belongs to the session, not the
 thread, so a callback that visits a second session cannot lift the guard on the
-first. The window during which the owner contract must hold now includes
+first. An easy session that is not built has no row to visit, so its visit runs
+no callback. The window during which the owner contract must hold now includes
 callback time. Destroying a session from its delta or snapshot callback is still
 unsupported and still waits; only the visit guard turns it into an abort.
 

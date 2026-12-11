@@ -369,9 +369,9 @@ memory floor. A copied raw ID alone does not extend that lifetime.
 ## Host source inspection (Status: Current, #2321)
 
 `wirelog_session_source_count()`, `wirelog_session_source_key_exists()`,
-`wirelog_session_source_validate()`, `wirelog_session_lookup_symbol()` and
-their `wirelog_easy_*` counterparts, and `wirelog_session_source_visit()`
-(#2487), read the *source*, not the model.
+`wirelog_session_source_validate()`, `wirelog_session_source_visit()`
+(#2487), `wirelog_session_lookup_symbol()` and their `wirelog_easy_*`
+counterparts read the *source*, not the model.
 
 - **Source.** The source of a relation is the multiset of rows the host has
   inserted into it and not removed, under the Z-set rules above: every

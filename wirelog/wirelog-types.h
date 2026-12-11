@@ -284,10 +284,13 @@ typedef struct {
  *
  * Feature macro for the non-evaluating host source inspection entry points
  * (Issue #2321).  Its presence means wirelog_source_query_status_t and the
- * source-inspection functions of this release are declared.  A consumer that
+ * source-inspection functions of this release are declared.  Version 2 adds
+ * wirelog_source_row_fn, wirelog_session_source_visit() and
+ * wirelog_easy_source_visit() (Issue #2487); test
+ * `WIRELOG_SOURCE_QUERY_VERSION >= 2` before using them.  A consumer that
  * links a system package should also check that the symbols resolve.
  */
-#define WIRELOG_SOURCE_QUERY_VERSION 1
+#define WIRELOG_SOURCE_QUERY_VERSION 2
 
 /**
  * wirelog_source_query_status_t:
