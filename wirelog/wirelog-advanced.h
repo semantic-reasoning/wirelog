@@ -534,7 +534,8 @@ wirelog_session_make_compound_typed(wirelog_session_t *session,
     uint64_t *handle_out);
 
 /*
- * Host source inspection (Issue #2321, WIRELOG_SOURCE_QUERY_VERSION 1).
+ * Host source inspection (Issue #2321, WIRELOG_SOURCE_QUERY_VERSION 1; the
+ * visit call, Issue #2487, needs version 2).
  *
  * These calls report what the host has put into a relation through
  * wirelog_session_insert() and not yet taken out through

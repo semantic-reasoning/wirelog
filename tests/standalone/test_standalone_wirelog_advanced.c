@@ -7,11 +7,12 @@
  * declaration leaking into its visible API. */
 #include "wirelog/wirelog-advanced.h"
 
-/* Issue #2321: the source-inspection feature macro and declarations come
- * with this header alone.  sizeof does not evaluate its operand, so this
- * stays a compile-only check with no link dependency. */
-#if !defined(WIRELOG_SOURCE_QUERY_VERSION) || WIRELOG_SOURCE_QUERY_VERSION < 1
-#error "wirelog-advanced.h must declare WIRELOG_SOURCE_QUERY_VERSION >= 1"
+/* Issues #2321 and #2487: the source-inspection feature macro and
+ * declarations, the visit call of version 2 included, come with this header
+ * alone.  sizeof does not evaluate its operand, so this stays a compile-only
+ * check with no link dependency. */
+#if !defined(WIRELOG_SOURCE_QUERY_VERSION) || WIRELOG_SOURCE_QUERY_VERSION < 2
+#error "wirelog-advanced.h must declare WIRELOG_SOURCE_QUERY_VERSION >= 2"
 #endif
 
 int
