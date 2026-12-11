@@ -46,6 +46,10 @@ All notable changes to wirelog are documented in this file.
   instead of `WIRELOG_OK`.  A refused call now leaves the previous callback
   registered; the advanced calls used to clear or replace the typed callback
   first (found in #2487).
+- A step, typed snapshot or typed delta callback registration called from a
+  typed delta callback no longer erases the typed delivery failure the
+  running step has recorded, so that step returns `WIRELOG_ERR_EXEC` instead
+  of `WIRELOG_OK` (found in #2487).
 
 ### Performance
 

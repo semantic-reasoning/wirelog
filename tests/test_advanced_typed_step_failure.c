@@ -7,6 +7,11 @@
  * recording it was never cleared by a later step, so every following
  * successful step also returned WIRELOG_ERR_EXEC.
  *
+ * A step or typed snapshot called from a typed delta callback is refused,
+ * and the refused call must not clear the failure the running step has
+ * already recorded.  A typed callback registration from a delta callback is
+ * accepted, and must not clear it either (both found in #2487).
+ *
  * Linux only: the failure is injected with -Wl,--wrap=calloc.
  */
 
@@ -43,6 +48,25 @@ __wrap_calloc(size_t count, size_t size)
 
 static unsigned deltas;
 static bool arm_on_first;
+static bool nest_after_failure;
+static unsigned nest_fail_base;
+static wirelog_session_t *nest_session;
+static wirelog_error_t nested_step_rc = WIRELOG_OK;
+static wirelog_error_t nested_snapshot_rc = WIRELOG_OK;
+static unsigned nested_rows;
+static bool register_after_failure;
+static wirelog_error_t nested_register_rc = WIRELOG_ERR_EXEC;
+
+static void
+nested_row(const char *relation, const wirelog_typed_row_v1_t *row,
+    int32_t diff, void *data)
+{
+    (void)relation;
+    (void)row;
+    (void)diff;
+    (void)data;
+    nested_rows++;
+}
 
 static void
 typed_delta(const char *relation, const wirelog_typed_row_v1_t *row,
@@ -54,6 +78,20 @@ typed_delta(const char *relation, const wirelog_typed_row_v1_t *row,
     (void)data;
     if (deltas++ == 0 && arm_on_first)
         fail_next_layout = true;
+    /* First delta delivered after the failed one: call the refused
+     * operations once each. */
+    if (nest_after_failure && failed_layouts > nest_fail_base) {
+        nest_after_failure = false;
+        nested_snapshot_rc = wirelog_session_snapshot_typed(nest_session,
+                nested_row, NULL);
+        nested_step_rc = wirelog_session_step(nest_session);
+    }
+    /* Same, re-registering this callback, which the session accepts. */
+    if (register_after_failure && failed_layouts > nest_fail_base) {
+        register_after_failure = false;
+        nested_register_rc = wirelog_session_set_typed_delta_cb(nest_session,
+                typed_delta, NULL);
+    }
 }
 
 int
@@ -84,6 +122,49 @@ main(void)
     deltas = 0;
     CHECK(wirelog_session_step(s) == WIRELOG_OK);
     CHECK(deltas >= 1 && failed_layouts == 1);
+
+    /* A failed delta followed by refused nested calls still fails the
+     * running step. */
+    int64_t three[] = { 10, 11, 12 };
+    CHECK(wirelog_session_insert(s, "a", three, 3, 1) == WIRELOG_OK);
+    deltas = 0;
+    nest_session = s;
+    nest_fail_base = failed_layouts;
+    arm_on_first = true;
+    nest_after_failure = true;
+    wirelog_error_t outer = wirelog_session_step(s);
+    arm_on_first = false;
+    CHECK(failed_layouts == 2 && !nest_after_failure);
+    CHECK(nested_snapshot_rc != WIRELOG_OK && nested_step_rc != WIRELOG_OK);
+    CHECK(nested_rows == 0);
+    CHECK(outer == WIRELOG_ERR_EXEC);
+
+    /* Positive control: the same calls succeed once the step returned. */
+    nested_rows = 0;
+    CHECK(wirelog_session_snapshot_typed(s, nested_row, NULL) == WIRELOG_OK);
+    CHECK(nested_rows > 0);
+    CHECK(wirelog_session_step(s) == WIRELOG_OK);
+
+    /* An accepted registration from the next delta's callback still leaves
+     * the running step failed. */
+    int64_t four[] = { 20, 21, 22 };
+    CHECK(wirelog_session_insert(s, "a", four, 3, 1) == WIRELOG_OK);
+    deltas = 0;
+    nest_fail_base = failed_layouts;
+    arm_on_first = true;
+    register_after_failure = true;
+    outer = wirelog_session_step(s);
+    arm_on_first = false;
+    CHECK(failed_layouts == 3 && !register_after_failure);
+    CHECK(nested_register_rc == WIRELOG_OK);
+    CHECK(outer == WIRELOG_ERR_EXEC);
+
+    /* The callback is still registered and the next step succeeds. */
+    int64_t five = 30;
+    CHECK(wirelog_session_insert(s, "a", &five, 1, 1) == WIRELOG_OK);
+    deltas = 0;
+    CHECK(wirelog_session_step(s) == WIRELOG_OK);
+    CHECK(deltas >= 1 && failed_layouts == 3);
 
     wirelog_session_destroy(s);
     wirelog_program_free(program);
