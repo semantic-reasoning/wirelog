@@ -7790,10 +7790,18 @@ linux_x64_asan_ubsan = (
   _b_sanitize.contains('address') and _b_sanitize.contains('undefined') and
   host_machine.system() == 'linux' and host_machine.cpu_family() == 'x86_64'
 )
-split_clang_tsan_join_histories = (
-  _b_sanitize.contains('thread') and cc.get_id() == 'clang' and
-  host_machine.system() == 'linux' and host_machine.cpu_family() == 'x86_64'
+split_gcc_tsan_native_end = (
+  _b_sanitize.contains('thread') and cc.get_id() == 'gcc' and
+  host_machine.system() == 'linux' and host_machine.cpu_family() == 'x86_64' and
+  threads_option == 'posix'
 )
+split_join_native_end = (
+  split_gcc_tsan_native_end or (linux_x64_asan_ubsan and cc.get_id() == 'clang') or
+  (_b_sanitize.contains('thread') and cc.get_id() == 'clang' and
+    host_machine.system() == 'linux' and host_machine.cpu_family() == 'x86_64')
+)
+# GCC POSIX TSan exhausted the original 60 s x 4 watchdog in each split case.
+join_native_end_timeout = split_gcc_tsan_native_end ? 120 : 60
 split_recovery_histories = _b_sanitize.contains('thread') or (
   linux_x64_asan_ubsan and cc.get_id() == 'gcc'
 )
@@ -8415,8 +8423,9 @@ foreach join_lifecycle_case : ['successors', 'snapshots', 'recovery', 'funding',
     join_lifecycle_timeout = 120
   endif
   join_lifecycle_arg = join_lifecycle_case
-  if split_clang_tsan_join_histories and join_lifecycle_case == 'native-end'
+  if split_join_native_end and join_lifecycle_case == 'native-end'
     join_lifecycle_arg = 'native-end-prior'
+    join_lifecycle_timeout = join_native_end_timeout
   endif
   test('evaluation_join_host_lifecycle_' + join_lifecycle_case,
        test_evaluation_join_host_lifecycle_exe, args: [join_lifecycle_arg],
@@ -8424,11 +8433,11 @@ foreach join_lifecycle_case : ['successors', 'snapshots', 'recovery', 'funding',
        timeout: join_lifecycle_timeout)
 endforeach
 
-# Register the continuation last to preserve the three-way TSan shard
-# assignment of every existing test.
-if split_clang_tsan_join_histories
+# Keep the successor after the existing lifecycle registrations.
+if split_join_native_end
   test('evaluation_join_host_lifecycle_native-end-successor', test_evaluation_join_host_lifecycle_exe,
-       args: ['native-end-successor'], suite: ['unit', 'tsan', 'evaluation_join_hosts'], timeout: 60)
+       args: ['native-end-successor'], suite: ['unit', 'tsan', 'evaluation_join_hosts'],
+       timeout: join_native_end_timeout)
 endif
 
 # #2298 actual composed aggregate admission under configured JOIN batches.
