@@ -661,11 +661,11 @@ jobs:
     timeout-minutes: 60
     env:
       TSAN_COMPILER: clang
-      TSAN_COUNT: 3
+      TSAN_COUNT: 4
     steps: *main-tsan-build
 
   tsan-clang-shards:
-    name: TSan / ubuntu-26.04 / clang / shard ${{ matrix.shard }} of 3
+    name: TSan / ubuntu-26.04 / clang / shard ${{ matrix.shard }} of 4
     needs: [tsan-clang-build]
     if: always() && !cancelled()
     runs-on: ubuntu-26.04
@@ -674,10 +674,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3]
+        shard: [1, 2, 3, 4]
     env:
       TSAN_COMPILER: clang
-      TSAN_COUNT: 3
+      TSAN_COUNT: 4
     steps: *main-tsan-shards
 
   tsan-clang:
@@ -689,5 +689,5 @@ jobs:
     timeout-minutes: 10
     env:
       TSAN_COMPILER: clang
-      TSAN_COUNT: 3
+      TSAN_COUNT: 4
     steps: *main-tsan-collector
