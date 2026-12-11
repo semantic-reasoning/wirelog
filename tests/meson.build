@@ -6398,6 +6398,30 @@ test_source_inspection_exe = executable(
 
 test('source_inspection', test_source_inspection_exe)
 
+# #2487: bounded host source-row visit, its endings, refusals and the
+# re-entry guard.
+test_source_visit_exe = executable(
+  'test_source_visit',
+  files('test_source_visit.c'),
+  parser_src,
+  ir_src,
+  optimizer_src,
+  backend_src,
+  io_src,
+  arena_src,
+  thread_src,
+  workqueue_src,
+  '../wirelog/wirelog-easy.c',
+  '../wirelog/api_facade.c',
+  '../wirelog/wirelog_advanced.c',
+  c_args: ['-DWL_SESSION_TEST_HOOKS=1'],
+  include_directories: [wirelog_inc, wirelog_src_inc],
+  dependencies: [nanoarrow_dep, threads_dep, xxhash_dep, mbedtls_dep, math_dep],
+)
+
+test('source_visit', test_source_visit_exe,
+  env: ['WIRELOG_TDD_MIN_ROWS_PER_WORKER=1'])
+
 test_easy_source_inspection_exe = executable(
   'test_easy_source_inspection',
   files('test_easy_source_inspection.c'),

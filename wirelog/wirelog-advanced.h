@@ -539,7 +539,8 @@ wirelog_session_make_compound_typed(wirelog_session_t *session,
  * These calls report what the host has put into a relation through
  * wirelog_session_insert() and not yet taken out through
  * wirelog_session_remove() -- the source, not the model.  They never
- * evaluate, invoke a callback, intern a symbol, or change the session.
+ * evaluate, intern a symbol, or change the session, and invoke no callback
+ * other than the caller's own row callback of wirelog_session_source_visit().
  *
  * Source: for a rule head, the rows the host inserted into it (never the
  * rows rules derived); for any other relation, its stored rows.  Inserts not
@@ -579,9 +580,11 @@ wirelog_session_make_compound_typed(wirelog_session_t *session,
  * default.  0 allows only answers that need no row (an empty source); a
  * nonempty source then gives WORK_LIMIT.  UINT64_MAX is effectively
  * unbounded.  Finishing on the last permitted row is OK.  WORK_LIMIT
- * publishes nothing; the call is not resumable.  Cost is
+ * publishes nothing, except a visit's visited count: its callbacks for the
+ * permitted rows have already run.  The call is not resumable.  Cost is
  * O(min(rows, max_rows) * width) plus metadata lookups, with O(1) auxiliary
- * memory; @max_rows is not a time deadline.
+ * memory, except that a visit of rows wider than 64 lanes allocates one
+ * buffer of their width; @max_rows is not a time deadline.
  *
  * Values use the representation of wirelog_session_insert(): INT64 lanes
  * as-is, STRING lanes as this session's intern IDs.  IDs are not portable
@@ -661,6 +664,65 @@ wirelog_session_source_key_exists(wirelog_session_t *session,
 WIRELOG_API wirelog_source_query_status_t
 wirelog_session_source_validate(wirelog_session_t *session,
     const char *relation, uint32_t expected_ncols);
+
+/**
+ * wirelog_session_source_visit:
+ * @session:      Session.
+ * @relation:     Relation name.
+ * @ncols:        The relation's declared width.
+ * @max_rows:     Maximum source rows to visit.
+ * @visit:        Called once per source row; see wirelog_source_row_fn.
+ * @user_data:    Passed to @visit.
+ * @out_visited:  (out) Number of times @visit was called.  Reset to 0 on
+ *                entry and set on every return, failures included.
+ * @out_complete: (out) True when every source row was passed to @visit and
+ *                no call returned false.  Reset to false on entry;
+ *                meaningful only on WIRELOG_SOURCE_QUERY_OK.
+ *
+ * Pass every host source row of @relation to @visit (Issue #2487), with the
+ * source, admission, precedence and value contract of the section comment
+ * above, without evaluating.  Rows arrive in storage order, which is
+ * unspecified; each stored copy is one call, so a row inserted twice is
+ * visited twice.
+ *
+ * Endings:
+ *
+ * - Completed: WIRELOG_SOURCE_QUERY_OK with *@out_complete true.  An empty
+ *   source completes with no call.
+ * - Stopped: WIRELOG_SOURCE_QUERY_OK with *@out_complete false, when @visit
+ *   returned false; *@out_visited includes that call.  A stop on the last
+ *   permitted row wins over the row limit.
+ * - Exhausted: WIRELOG_SOURCE_QUERY_WORK_LIMIT, when rows remain after
+ *   @max_rows calls that all returned true; *@out_visited is @max_rows.  The
+ *   visit is not resumable; call again with a larger bound.
+ *
+ * Every other status is returned before the first call, with *@out_visited
+ * 0.
+ *
+ * Work: at most @max_rows rows are read and at most @max_rows calls made;
+ * cost is O(min(rows, max_rows) * width) plus the callbacks.  Memory: a row
+ * of up to 64 lanes is passed from the stack and nothing is allocated; a
+ * wider row uses one buffer of @ncols lanes for the call, and failing to
+ * allocate it is WIRELOG_SOURCE_QUERY_MEMORY before any call.
+ *
+ * Re-entry: while @visit runs, the session stays reserved by this call.  Every
+ * source inspection call on it with valid arguments, a nested visit included,
+ * is WIRELOG_SOURCE_QUERY_BUSY; invalid arguments are still INVALID_ARGUMENT,
+ * by the section's precedence rule.  Step, snapshot, insert, remove, the typed
+ * variants, compound allocation, delta callback registration, cold input and
+ * sealing are refused with an error and change no source row;
+ * wirelog_session_destroy() on it aborts the process.  Calls on other
+ * sessions, a visit of another session included, are unaffected, and the guard
+ * on this session holds throughout them.  The owner contract of the section
+ * comment covers the whole call, callbacks included.
+ *
+ * Returns: WIRELOG_SOURCE_QUERY_OK, or the failure status; a failure is
+ * never absence.
+ */
+WIRELOG_API wirelog_source_query_status_t
+wirelog_session_source_visit(wirelog_session_t *session, const char *relation,
+    uint32_t ncols, uint64_t max_rows, wirelog_source_row_fn visit,
+    void *user_data, uint64_t *out_visited, bool *out_complete);
 
 /**
  * wirelog_session_lookup_symbol:

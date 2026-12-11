@@ -370,7 +370,8 @@ memory floor. A copied raw ID alone does not extend that lifetime.
 
 `wirelog_session_source_count()`, `wirelog_session_source_key_exists()`,
 `wirelog_session_source_validate()`, `wirelog_session_lookup_symbol()` and
-their `wirelog_easy_*` counterparts read the *source*, not the model.
+their `wirelog_easy_*` counterparts, and `wirelog_session_source_visit()`
+(#2487), read the *source*, not the model.
 
 - **Source.** The source of a relation is the multiset of rows the host has
   inserted into it and not removed, under the Z-set rules above: every
@@ -386,11 +387,20 @@ their `wirelog_easy_*` counterparts read the *source*, not the model.
   every fact is removed; facts on other relations do not matter. The set of
   host-only relations is captured by name at creation, before facts are
   loaded, and later edits to a borrowed program cannot widen it.
-- **No evaluation.** The calls never evaluate, never invoke a callback, never
-  intern, and never change pending input, generations or caches. An easy
-  session that has not been built yet answers from program metadata alone.
+- **No evaluation.** The calls never evaluate, never intern, never change
+  pending input, generations or caches, and invoke no callback other than
+  the caller's own row callback of a visit. An easy session that has not been
+  built yet answers from program metadata alone.
+- **Visit.** A visit passes each source occurrence to the caller's callback
+  once, in unspecified storage order, as the session-native lanes. It ends
+  completed (every row passed), stopped (the callback returned false) or
+  exhausted (`WORK_LIMIT` after `max_rows` rows, not resumable); the visited
+  count tells how many rows were passed in each case. While the callback
+  runs, the session refuses inserts, removals, steps, snapshots and cold
+  loads; `docs/THREADING.md` lists the calls the guard covers.
 - **Refusal is never absence.** Every status other than `OK` leaves the
-  outputs reset and must not be read as "not present".
+  outputs reset, apart from a visit's visited count, and must not be read as
+  "not present".
 
 ## Recursive aggregation residue (Status: Implemented for MIN/MAX outside a shared SCC)
 
