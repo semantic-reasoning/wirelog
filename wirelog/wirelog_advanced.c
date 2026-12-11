@@ -43,6 +43,10 @@ struct wirelog_session {
     wl_session_t *inner;     /* owned */
     wirelog_on_typed_tuple_fn typed_delta_cb;
     void *typed_delta_data;
+    /* Set when a typed row could not be delivered.  Step and typed snapshot
+     * clear it on entry, report the value they find on return, and merge
+     * the earlier value back, so once set it stays set; only the value a
+     * call reads for itself is ever reported. */
     bool typed_callback_failed;
     /* Relations whose source rows only host calls wrote (Issue #2321). */
     wl_source_origin_t source_origin;
@@ -728,12 +732,18 @@ wirelog_session_step(wirelog_session_t *session)
     if (!session)
         return WIRELOG_ERR_EXEC;
     /* Report a typed delta failure of this step only, as
-     * wirelog_session_snapshot_typed() does for its rows (#2345). */
+     * wirelog_session_snapshot_typed() does for its rows (#2345).  A call
+     * the session refuses from a callback of a running step or snapshot
+     * must not erase a failure that operation has already recorded, so
+     * the earlier value is merged back once this call has read its own. */
+    bool outer_failed = session->typed_callback_failed;
     session->typed_callback_failed = false;
     col_session_cap_scope_t cap_scope;
     col_session_cap_scope_open(session->inner, &cap_scope);
     int rc = wl_session_step(session->inner);
     bool capped = col_session_cap_scope_close(session->inner, &cap_scope);
+    bool failed = session->typed_callback_failed;
+    session->typed_callback_failed = outer_failed || failed;
     wirelog_error_t error = (wirelog_error_t)
         wl_facade_session_error_code_with_cap(rc,
             COL_SESSION(session->inner)->extension_expr_status,
@@ -741,7 +751,7 @@ wirelog_session_step(wirelog_session_t *session)
             capped);
     if (error != WIRELOG_OK)
         return error;
-    return session->typed_callback_failed ? WIRELOG_ERR_EXEC : WIRELOG_OK;
+    return failed ? WIRELOG_ERR_EXEC : WIRELOG_OK;
 }
 
 wirelog_error_t
@@ -826,8 +836,11 @@ wirelog_session_set_typed_delta_cb(wirelog_session_t *session,
         return WIRELOG_ERR_EXEC;
     /* The bridge reads the typed fields, so set them before registering it
      * and restore them if the session refuses the registration: a refused
-     * call leaves the previous callback, and its failure flag, as they
-     * were. */
+     * call leaves the previous callback as it was.  Registration leaves the
+     * failure flag alone: wirelog_session_step() and
+     * wirelog_session_snapshot_typed() each report their own failure, and
+     * a registration accepted from a delta callback must not erase the
+     * failure the running step has recorded. */
     wirelog_on_typed_tuple_fn prior_cb = session->typed_delta_cb;
     void *prior_data = session->typed_delta_data;
     session->typed_delta_cb = callback;
@@ -839,7 +852,6 @@ wirelog_session_set_typed_delta_cb(wirelog_session_t *session,
         session->typed_delta_data = prior_data;
         return WIRELOG_ERR_EXEC;
     }
-    session->typed_callback_failed = false;
     return WIRELOG_OK;
 }
 
@@ -864,12 +876,17 @@ wirelog_session_snapshot_typed(wirelog_session_t *session,
 {
     if (!session || !callback)
         return WIRELOG_ERR_EXEC;
+    /* As in wirelog_session_step(): report this call's failure only, and
+     * keep one an enclosing step or snapshot has already recorded. */
+    bool outer_failed = session->typed_callback_failed;
     session->typed_callback_failed = false;
     struct typed_snapshot_context ctx = { session, callback, user_data };
     col_session_cap_scope_t cap_scope;
     col_session_cap_scope_open(session->inner, &cap_scope);
     int rc = wl_session_snapshot(session->inner, typed_snapshot_bridge, &ctx);
     bool capped = col_session_cap_scope_close(session->inner, &cap_scope);
+    bool failed = session->typed_callback_failed;
+    session->typed_callback_failed = outer_failed || failed;
     wirelog_error_t error = (wirelog_error_t)
         wl_facade_session_error_code_with_cap(rc,
             COL_SESSION(session->inner)->extension_expr_status,
@@ -877,7 +894,7 @@ wirelog_session_snapshot_typed(wirelog_session_t *session,
             capped);
     if (error != WIRELOG_OK)
         return error;
-    return session->typed_callback_failed ? WIRELOG_ERR_EXEC : WIRELOG_OK;
+    return failed ? WIRELOG_ERR_EXEC : WIRELOG_OK;
 }
 
 wirelog_error_t
