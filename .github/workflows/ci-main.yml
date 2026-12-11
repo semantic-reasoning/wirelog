@@ -188,7 +188,13 @@ jobs:
       - name: Test (Linux / macOS)
         id: test-native
         if: runner.os != 'Windows'
-        run: meson test -C builddir --print-errorlogs
+        run: |
+          # Match the four test workers used by CI PR on shared Linux x64 runners.
+          test_jobs=()
+          if [[ "$RUNNER_OS" == Linux && "$RUNNER_ARCH" == X64 ]]; then
+            test_jobs=(--num-processes 4)
+          fi
+          meson test -C builddir --print-errorlogs "${test_jobs[@]}"
 
       - name: Report binary size monitoring
         continue-on-error: true
@@ -357,7 +363,11 @@ jobs:
         # so the exclusion is built from the configured test list at run time.
         run: |
           rest="$(meson introspect --tests builddir | jq -r '.[].name' | grep -Fxv sbom_snapshot | tr '\n' ' ')"
-          meson test -C builddir $rest --print-errorlogs
+          test_jobs=()
+          if [[ "$RUNNER_OS" == Linux && "$RUNNER_ARCH" == X64 ]]; then
+            test_jobs=(--num-processes 4)
+          fi
+          meson test -C builddir $rest --print-errorlogs "${test_jobs[@]}"
         env:
           ASAN_OPTIONS: abort_on_error=1:halt_on_error=1
           UBSAN_OPTIONS: abort_on_error=1:halt_on_error=1:print_stacktrace=1
