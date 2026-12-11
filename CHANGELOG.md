@@ -10,6 +10,11 @@ All notable changes to wirelog are documented in this file.
   `WIRELOG_ITERATION_LIMIT_VERSION`.  A host can check the library it loaded
   by testing that `wirelog_error_string(WIRELOG_ERR_ITERATION_LIMIT)` is not
   the text of an unknown code (#2345).
+- `wirelog_session_source_visit()` passes each host source row of a
+  relation to a caller callback without evaluating, with a row bound, early
+  stop, and the source-inspection statuses.  It reports whether the visit
+  completed, stopped or exhausted its bound, and refuses inserts, removals,
+  steps and snapshots on the session while its callback runs (#2487).
 
 ### Changed
 

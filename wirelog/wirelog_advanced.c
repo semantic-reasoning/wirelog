@@ -1047,6 +1047,35 @@ wirelog_session_source_validate(wirelog_session_t *session,
 }
 
 wirelog_source_query_status_t
+wirelog_session_source_visit(wirelog_session_t *session, const char *relation,
+    uint32_t ncols, uint64_t max_rows, wirelog_source_row_fn visit,
+    void *user_data, uint64_t *out_visited, bool *out_complete)
+{
+    if (out_visited)
+        *out_visited = 0;
+    if (out_complete)
+        *out_complete = false;
+    if (!session || !session->inner || !relation || !visit || !out_visited
+        || !out_complete || ncols == 0)
+        return WIRELOG_SOURCE_QUERY_INVALID_ARGUMENT;
+    wl_source_query_t q = {
+        .mode = WL_SOURCE_QUERY_VISIT,
+        .relation = relation,
+        .max_rows = max_rows,
+        .visit = visit,
+        .user_data = user_data,
+    };
+    wl_source_query_result_t result = { 0 };
+    wirelog_source_query_status_t st = session_source_query(session, &q,
+            ncols, 0, &result);
+    /* Callbacks that ran are reported whatever the status. */
+    *out_visited = result.visited;
+    if (st == WIRELOG_SOURCE_QUERY_OK)
+        *out_complete = result.complete;
+    return st;
+}
+
+wirelog_source_query_status_t
 wirelog_session_lookup_symbol(wirelog_session_t *session, const char *symbol,
     int64_t *out_id, bool *out_found)
 {

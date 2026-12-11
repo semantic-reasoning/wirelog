@@ -3846,6 +3846,10 @@ wl_columnar_session_cold_free(wl_columnar_session_cold_relation_t *c)
 static bool
 wl_columnar_session_cold_busy(const wl_col_session_t *s, const char *name)
 {
+    /* A source visit callback must not seal or stream into the session it
+     * is reading (Issue #2487). */
+    if (wl_session_source_visit_active((wl_session_t *)&s->base))
+        return true;
     return s->base.input_load_failed || wl_columnar_session_cold_find(s,
                name) ||
            s->cold_seal_closed ||
@@ -4864,6 +4868,61 @@ col_session_source_admit(const wl_col_session_t *sess)
     return WIRELOG_SOURCE_QUERY_OK;
 }
 
+/* Rows of this width or fewer are copied into a stack buffer, so a visit
+ * allocates nothing; a wider row takes one width-sized buffer per call. */
+#define COL_SOURCE_VISIT_STACK_LANES 64u
+
+/* Pass each row of the validated, nonempty source @src to q->visit
+ * (Issue #2487).  Storage is column-major, so a row is copied lane by lane
+ * into a buffer the callback may read until it returns.  The session-level
+ * visit guard keeps every operation that could change or free @src out of
+ * the callbacks; the reservation the caller holds keeps other inspections
+ * out. */
+static wirelog_source_query_status_t
+col_session_source_visit(wl_session_t *session, const col_rel_t *src,
+    const wl_source_query_t *q, wl_source_query_result_t *out)
+{
+    int64_t stack_lanes[COL_SOURCE_VISIT_STACK_LANES];
+    int64_t *lanes = stack_lanes;
+    const uint32_t nrows = src->nrows;
+    const uint32_t ncols = src->ncols;
+    wirelog_source_query_status_t st = WIRELOG_SOURCE_QUERY_OK;
+    uint64_t visited = 0;
+    bool complete = true;
+
+    if (!q->visit)
+        return WIRELOG_SOURCE_QUERY_INVALID_ARGUMENT;
+    if (ncols > COL_SOURCE_VISIT_STACK_LANES) {
+        /* calloc checks the size product for overflow. */
+        lanes = calloc(ncols, sizeof(*lanes));
+        if (!lanes)
+            return WIRELOG_SOURCE_QUERY_MEMORY;
+    }
+    wl_session_source_visit_enter(session);
+    for (uint32_t ri = 0; ri < nrows; ri++) {
+        /* Count the visit before reading the row, as the count scan does:
+         * max_rows == 0 permits no row. */
+        if (visited == q->max_rows) {
+            st = WIRELOG_SOURCE_QUERY_WORK_LIMIT;
+            complete = false;
+            break;
+        }
+        visited++;
+        for (uint32_t c = 0; c < ncols; c++)
+            lanes[c] = col_rel_get(src, ri, c);
+        if (!q->visit(lanes, ncols, q->user_data)) {
+            complete = false;
+            break;
+        }
+    }
+    wl_session_source_visit_leave(session);
+    if (lanes != stack_lanes)
+        free(lanes);
+    out->visited = visited;
+    out->complete = st == WIRELOG_SOURCE_QUERY_OK && complete;
+    return st;
+}
+
 static wirelog_source_query_status_t
 col_session_source_query(wl_session_t *session, const wl_source_query_t *q,
     wl_source_query_result_t *out)
@@ -4900,8 +4959,12 @@ col_session_source_query(wl_session_t *session, const wl_source_query_t *q,
     if (!src || src->nrows == 0) {
         if (src && src->ncols != 0 && src->ncols != q->ncols)
             return WIRELOG_SOURCE_QUERY_UNSUPPORTED;
-        return src && wl_columnar_source_access_gate_busy(&src->source_access)
-               ? WIRELOG_SOURCE_QUERY_BUSY : WIRELOG_SOURCE_QUERY_OK;
+        if (src && wl_columnar_source_access_gate_busy(&src->source_access))
+            return WIRELOG_SOURCE_QUERY_BUSY;
+        /* An empty source is a completed visit of no rows. */
+        if (q->mode == WL_SOURCE_QUERY_VISIT)
+            out->complete = true;
+        return WIRELOG_SOURCE_QUERY_OK;
     }
 
     /* Storage checks, still without reading a row. */
@@ -4926,6 +4989,8 @@ col_session_source_query(wl_session_t *session, const wl_source_query_t *q,
                 return WIRELOG_SOURCE_QUERY_UNSUPPORTED;
     if (q->mode == WL_SOURCE_QUERY_VALIDATE)
         return WIRELOG_SOURCE_QUERY_OK;
+    if (q->mode == WL_SOURCE_QUERY_VISIT)
+        return col_session_source_visit(session, src, q, out);
 
 #ifdef WL_SESSION_TEST_HOOKS
     count = wl_columnar_source_query_testhook_count_bias;

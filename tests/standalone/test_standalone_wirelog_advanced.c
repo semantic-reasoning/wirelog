@@ -21,6 +21,7 @@ main(void)
     (void)sizeof(&wirelog_session_source_count);
     (void)sizeof(&wirelog_session_source_key_exists);
     (void)sizeof(&wirelog_session_source_validate);
+    (void)sizeof(&wirelog_session_source_visit);
     (void)sizeof(&wirelog_session_lookup_symbol);
     return (int)st;
 }
