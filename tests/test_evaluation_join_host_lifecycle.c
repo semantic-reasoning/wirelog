@@ -1786,27 +1786,30 @@ constructor_history(unsigned fault, bool snapshot_mode, unsigned target,
 }
 
 static void
-constructor_faults(void)
+constructor_faults(bool snap)
 {
-    for (unsigned snap = 0; snap < 2; ++snap) {
-        constructor_history(0, snap, 0, false, false);
-        for (unsigned fault = 1; fault <= 2; ++fault)
-            for (unsigned target = 0; target <= 7; ++target) {
-                if (snap && (target == WL_COLUMNAR_SESSION_CONSTRUCTOR_FINISH
-                    || target == WL_COLUMNAR_SESSION_CONSTRUCTOR_REPORT))
-                    continue;
-                for (unsigned late = 0; late < 2; ++late)
-                    constructor_history(fault, snap, target, late,
-                        target == WL_COLUMNAR_SESSION_CONSTRUCTOR_REPORT
-                        ? false : target % 2);
-            }
-    }
-    constructor_late_turnover = true;
+    const unsigned previous = constructor_histories;
+    constructor_history(0, snap, 0, false, false);
     for (unsigned fault = 1; fault <= 2; ++fault)
-        for (unsigned late = 0; late < 2; ++late)
-            constructor_history(fault, false,
-                WL_COLUMNAR_SESSION_CONSTRUCTOR_REPORT, late, false);
-    constructor_late_turnover = false;
+        for (unsigned target = 0; target <= 7; ++target) {
+            if (snap && (target == WL_COLUMNAR_SESSION_CONSTRUCTOR_FINISH
+                || target == WL_COLUMNAR_SESSION_CONSTRUCTOR_REPORT))
+                continue;
+            for (unsigned late = 0; late < 2; ++late)
+                constructor_history(fault, snap, target, late,
+                    target == WL_COLUMNAR_SESSION_CONSTRUCTOR_REPORT
+                    ? false : target % 2);
+        }
+    if (!snap) {
+        constructor_late_turnover = true;
+        for (unsigned fault = 1; fault <= 2; ++fault)
+            for (unsigned late = 0; late < 2; ++late)
+                constructor_history(fault, false,
+                    WL_COLUMNAR_SESSION_CONSTRUCTOR_REPORT, late, false);
+        constructor_late_turnover = false;
+        CHECK(constructor_histories - previous == 37);
+        return;
+    }
     constructor_keep_bank_cancelled = true;
     const unsigned phases[] = {WL_COLUMNAR_SESSION_CONSTRUCTOR_GUARD,
                                WL_COLUMNAR_SESSION_CONSTRUCTOR_QUIET,
@@ -1821,9 +1824,7 @@ constructor_faults(void)
         constructor_history(1, true, WL_COLUMNAR_SESSION_CONSTRUCTOR_QUIET,
             late, false);
     constructor_without_c1 = constructor_keep_bank_cancelled = false;
-    CHECK(constructor_histories == 74);
-    printf("constructor failures: %u authentic public histories passed\n",
-        constructor_histories);
+    CHECK(constructor_histories - previous == 37);
 }
 
 static fixture_t *snapshot_finish_fixture;
@@ -2873,7 +2874,13 @@ main(int argc, char **argv)
     else if (!strcmp(argv[1], "bootstrap-end")) native_bootstrap_end();
     else if (!strcmp(argv[1], "snapshot-end")) native_snapshot_end();
     else if (!strcmp(argv[1], "snapshot-payload-end")) snapshot_payload_end();
-    else if (!strcmp(argv[1], "constructor-faults")) constructor_faults();
+    else if (!strcmp(argv[1], "constructor-faults")) {
+        constructor_faults(false);
+        constructor_faults(true);
+    } else if (!strcmp(argv[1], "constructor-faults-step"))
+        constructor_faults(false);
+    else if (!strcmp(argv[1], "constructor-faults-snapshot"))
+        constructor_faults(true);
     else if (!strcmp(argv[1],
         "snapshot-finish-refusal")) snapshot_finish_refusals();
     else if (!strcmp(argv[1], "metadata-binding")) metadata_binding();
