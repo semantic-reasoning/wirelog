@@ -22691,6 +22691,146 @@ test_observed_owner_recovery(void)
     test_observed_owner_recovery_range(0, 7, 5);
 }
 
+static void
+test_registered_recursive(bool registered)
+{
+    test_entry_bound_automatic_turnover();
+    test_entry_automatic_prepared_funding(0);
+    test_entry_automatic_prepared_funding(15);
+    test_entry_automatic_prepared_funding(31);
+    test_entry_automatic_first_cause_turnover();
+    test_entry_automatic_begin_failure_turnover();
+    test_retirement_retained_work_native_owner();
+    test_staging_native_pending_admission();
+    test_session_retirement_initialization_stops();
+    test_framed_lftj_retirement_funding();
+    test_framed_actual_prepared_exclusion();
+    test_framed_copied_observations();
+    test_framed_observation_native_and_turnover();
+    test_framed_status_real_retirement();
+    test_entry_streaming_requires_session_authorization();
+    test_recursive_reachability_plan_manifest();
+    test_recursive_two_join_plan_manifest();
+    test_controlled_recursive_two_join_step();
+    test_controlled_recursive_two_join_successor_stop();
+    test_controlled_recursive_step_publication_and_stops();
+    test_controlled_recursive_step_after_public_edge_append();
+    test_controlled_recursive_successor_work_boundaries();
+    test_controlled_recursive_successor_stop_preserves_published_path();
+    test_controlled_recursive_snapshot_rejects_prelease_mutation();
+    test_controlled_recursive_step_requires_edge_before_attempt();
+    test_controlled_recursive_step_general_join_chain();
+    test_controlled_session_step_resume();
+    test_controlled_recursive_transaction();
+    test_controlled_recursive_frontiers();
+    if (!registered) {
+        test_controlled_recursive_frontier_stops();
+        test_controlled_recursive_frontier_main_stops();
+    }
+    test_controlled_recursive_union_heads();
+    test_recursive_union_workers();
+    test_controlled_recursive_transaction_successors();
+    if (!registered) test_controlled_recursive_transaction_stops();
+    test_controlled_recursive_transaction_shapes();
+    test_controlled_recursive_transaction_refusals();
+    test_controlled_recursive_transaction_nonlinear_view();
+}
+
+static void
+test_registered_session(void)
+{
+    test_controlled_observed_multi();
+    test_controlled_persistent_join();
+    test_controlled_append_successors();
+    test_controlled_frontier_map_failures();
+    test_controlled_persistent_stops();
+    test_controlled_persistent_refusals();
+    test_controlled_incremental_consolidate_step();
+    test_controlled_observed_wide_public();
+    test_controlled_observed_transaction_budget();
+    test_controlled_observed_missing_private_head();
+    test_controlled_observed_step();
+    test_observer_error_metadata();
+    test_scalar_retirement_receipt();
+    test_controlled_observed_filter_successors();
+    test_controlled_observed_filter_stops();
+    test_controlled_observed_preflight_rejections();
+    test_controlled_observed_large_output();
+    test_controlled_observed_admission_work();
+    test_controlled_session_join_step();
+    test_controlled_join_setup_exact_retry();
+    test_framed_join_setup_bindings_need_capture();
+    test_framed_join_setup_static_capture();
+    test_controlled_step_preflight_byte_cursor();
+    test_controlled_step_preflight_work_limit_boundary();
+    test_controlled_step_scheduler_empty_strata();
+    test_controlled_batch_join_filter_map_step();
+    test_controlled_batch_delta_selectors();
+    test_controlled_batch_child_domain_rejection();
+    test_controlled_session_step_prefix_resume();
+    test_controlled_session_step_destroy_refusal();
+#if !defined(_WIN32)
+    test_controlled_session_step_void_destroy_precondition();
+#endif
+    test_controlled_session_snapshot_publication();
+    test_controlled_snapshot_preparation();
+    test_controlled_session_admission_matrix();
+}
+
+static void
+test_registered_entry(void)
+{
+    test_entry_active_owner_without_root();
+    test_entry_shapes(); test_entry_generated_operators();
+    test_entry_generated_right_filter_large();
+    test_entry_generated_join_abort_cleanup_retry();
+    test_entry_generated_right_filter_collisions_and_stop();
+    test_entry_generated_right_filter_product_work_boundary();
+    test_entry_receipts(); test_entry_abort_and_unsupported_abort();
+    test_entry_abort_publication_cutoff();
+    test_entry_receipt_only_continuation();
+    test_entry_receipt_pool_position(0);
+    test_entry_receipt_pool_position(15);
+    test_entry_receipt_pool_position(31);
+    test_generic_receipt_pending32(0);
+    test_generic_receipt_pending32(15);
+    test_generic_receipt_pending32(31);
+    test_generic_receipt_entry_rejections();
+    test_generic_receipt_mixed_unlink();
+    test_generic_receipt_crossframe_continuation();
+    test_cleanup_receipt_transfer_retry();
+    test_entry_bootstrap_failures();
+    test_entry_refuses_join_batch_knob();
+    test_entry_retained_publication(); test_entry_reverse();
+    test_entry_authority(); test_entry_generated_lftj();
+    test_entry_generated_lftj_output_policy();
+    test_entry_generated_lftj_float_nonleading_duplicate_keys();
+    test_entry_generated_lftj_bounded_source_resolution();
+    test_entry_generated_lftj_empty_sources();
+    test_entry_generated_lftj_duplicate_names_rejected();
+    test_entry_generated_lftj_invalid_source_rows_rejected();
+    test_entry_generated_lftj_widest_output_row();
+    test_entry_generated_lftj_writer_end_retry();
+    test_entry_generated_lftj_successful_writer_end_retry();
+    test_entry_generated_lftj_resumable_reader_acquire();
+    test_entry_generated_lftj_partial_reader_acquire_abort();
+    test_entry_generated_lftj_abort_cleanup_retry();
+    test_entry_generated_lftj_stops_inside_child();
+    test_entry_generated_lftj_allocation_precharge();
+    test_entry_generated_filter_work_boundary();
+
+    test_operator_finish_excludes_real_framed_child();
+    test_shapes(); test_generated_union();
+    test_generated_abort_scan_captures(); test_abort_scan_framed_error_order();
+    test_refusal_and_identity();
+    test_failures(); test_retained_and_consume_refusal();
+    test_growth_quota_and_retry(); test_bootstrap_limits();
+    test_cleanup_receipt_attempt_identity();
+    test_publication_shapes(); test_publication_reverse();
+    test_publication_failures();
+    test_cleanup_receipt_generation_overflow();
+}
+
 int
 main(int argc, char **argv)
 {
@@ -22806,10 +22946,13 @@ main(int argc, char **argv)
         return 0;
     }
     /* Meson registers the three recursive stop matrices independently. */
-    bool registered = argc == 2 && !strcmp(argv[1], "--registered");
-    if (argc != 1 && !registered) return 2;
+    bool all = argc == 1 || (argc == 2 && !strcmp(argv[1], "--registered"));
+    bool recursive = argc == 2 && !strcmp(argv[1], "--registered-recursive");
+    bool session = argc == 2 && !strcmp(argv[1], "--registered-session");
+    bool entry = argc == 2 && !strcmp(argv[1], "--registered-entry");
+    if (!all && !recursive && !session && !entry) return 2;
 
-    test_program_append_bounds();
+    if (all || recursive) test_program_append_bounds();
     /* Issue #2262: session.c reads WIRELOG_JOIN_BATCH_BYTES and _STRICT when
      * a session is created, and controlled STEP refuses strict mode and the
      * batch-configured shapes other than the one in SEMANTICS.md (#1821).
@@ -22818,131 +22961,9 @@ main(int argc, char **argv)
      * process exists. */
     CHECK(!unsetenv("WIRELOG_JOIN_BATCH_BYTES"));
     CHECK(!unsetenv("WIRELOG_JOIN_BATCH_STRICT"));
-    test_entry_bound_automatic_turnover();
-    test_entry_automatic_prepared_funding(0);
-    test_entry_automatic_prepared_funding(15);
-    test_entry_automatic_prepared_funding(31);
-    test_entry_automatic_first_cause_turnover();
-    test_entry_automatic_begin_failure_turnover();
-    test_retirement_retained_work_native_owner();
-    test_staging_native_pending_admission();
-    test_session_retirement_initialization_stops();
-    test_framed_lftj_retirement_funding();
-    test_framed_actual_prepared_exclusion();
-    test_framed_copied_observations();
-    test_framed_observation_native_and_turnover();
-    test_framed_status_real_retirement();
-    test_entry_streaming_requires_session_authorization();
-    test_recursive_reachability_plan_manifest();
-    test_recursive_two_join_plan_manifest();
-    test_controlled_recursive_two_join_step();
-    test_controlled_recursive_two_join_successor_stop();
-    test_controlled_recursive_step_publication_and_stops();
-    test_controlled_recursive_step_after_public_edge_append();
-    test_controlled_recursive_successor_work_boundaries();
-    test_controlled_recursive_successor_stop_preserves_published_path();
-    test_controlled_recursive_snapshot_rejects_prelease_mutation();
-    test_controlled_recursive_step_requires_edge_before_attempt();
-    test_controlled_recursive_step_general_join_chain();
-    test_controlled_session_step_resume();
-    test_controlled_recursive_transaction();
-    test_controlled_recursive_frontiers();
-    if (!registered) {
-        test_controlled_recursive_frontier_stops();
-        test_controlled_recursive_frontier_main_stops();
-    }
-    test_controlled_recursive_union_heads();
-    test_recursive_union_workers();
-    test_controlled_recursive_transaction_successors();
-    if (!registered) test_controlled_recursive_transaction_stops();
-    test_controlled_recursive_transaction_shapes();
-    test_controlled_recursive_transaction_refusals();
-    test_controlled_recursive_transaction_nonlinear_view();
-    test_controlled_observed_multi();
-    test_controlled_persistent_join();
-    test_controlled_append_successors();
-    test_controlled_frontier_map_failures();
-    test_controlled_persistent_stops();
-    test_controlled_persistent_refusals();
-    test_controlled_incremental_consolidate_step();
-    test_controlled_observed_wide_public();
-    test_controlled_observed_transaction_budget();
-    test_controlled_observed_missing_private_head();
-    test_controlled_observed_step();
-    test_observer_error_metadata();
-    test_scalar_retirement_receipt();
-    test_controlled_observed_filter_successors();
-    test_controlled_observed_filter_stops();
-    test_controlled_observed_preflight_rejections();
-    test_controlled_observed_large_output();
-    test_controlled_observed_admission_work();
-    test_controlled_session_join_step();
-    test_controlled_join_setup_exact_retry();
-    test_framed_join_setup_bindings_need_capture();
-    test_framed_join_setup_static_capture();
-    test_controlled_step_preflight_byte_cursor();
-    test_controlled_step_preflight_work_limit_boundary();
-    test_controlled_step_scheduler_empty_strata();
-    test_controlled_batch_join_filter_map_step();
-    test_controlled_batch_delta_selectors();
-    test_controlled_batch_child_domain_rejection();
-    test_controlled_session_step_prefix_resume();
-    test_controlled_session_step_destroy_refusal();
-#if !defined(_WIN32)
-    test_controlled_session_step_void_destroy_precondition();
-#endif
-    test_controlled_session_snapshot_publication();
-    test_controlled_snapshot_preparation();
-    test_controlled_session_admission_matrix();
-    test_entry_active_owner_without_root();
-    test_entry_shapes(); test_entry_generated_operators();
-    test_entry_generated_right_filter_large();
-    test_entry_generated_join_abort_cleanup_retry();
-    test_entry_generated_right_filter_collisions_and_stop();
-    test_entry_generated_right_filter_product_work_boundary();
-    test_entry_receipts(); test_entry_abort_and_unsupported_abort();
-    test_entry_abort_publication_cutoff();
-    test_entry_receipt_only_continuation();
-    test_entry_receipt_pool_position(0);
-    test_entry_receipt_pool_position(15);
-    test_entry_receipt_pool_position(31);
-    test_generic_receipt_pending32(0);
-    test_generic_receipt_pending32(15);
-    test_generic_receipt_pending32(31);
-    test_generic_receipt_entry_rejections();
-    test_generic_receipt_mixed_unlink();
-    test_generic_receipt_crossframe_continuation();
-    test_cleanup_receipt_transfer_retry();
-    test_entry_bootstrap_failures();
-    test_entry_refuses_join_batch_knob();
-    test_entry_retained_publication(); test_entry_reverse();
-    test_entry_authority(); test_entry_generated_lftj();
-    test_entry_generated_lftj_output_policy();
-    test_entry_generated_lftj_float_nonleading_duplicate_keys();
-    test_entry_generated_lftj_bounded_source_resolution();
-    test_entry_generated_lftj_empty_sources();
-    test_entry_generated_lftj_duplicate_names_rejected();
-    test_entry_generated_lftj_invalid_source_rows_rejected();
-    test_entry_generated_lftj_widest_output_row();
-    test_entry_generated_lftj_writer_end_retry();
-    test_entry_generated_lftj_successful_writer_end_retry();
-    test_entry_generated_lftj_resumable_reader_acquire();
-    test_entry_generated_lftj_partial_reader_acquire_abort();
-    test_entry_generated_lftj_abort_cleanup_retry();
-    test_entry_generated_lftj_stops_inside_child();
-    test_entry_generated_lftj_allocation_precharge();
-    test_entry_generated_filter_work_boundary();
-
-    test_operator_finish_excludes_real_framed_child();
-    test_shapes(); test_generated_union();
-    test_generated_abort_scan_captures(); test_abort_scan_framed_error_order();
-    test_refusal_and_identity();
-    test_failures(); test_retained_and_consume_refusal();
-    test_growth_quota_and_retry(); test_bootstrap_limits();
-    test_cleanup_receipt_attempt_identity();
-    test_publication_shapes(); test_publication_reverse();
-    test_publication_failures();
-    test_cleanup_receipt_generation_overflow();
+    if (all || recursive) test_registered_recursive(argc != 1);
+    if (all || session) test_registered_session();
+    if (all || entry) test_registered_entry();
     puts("evaluation_serial: real result bridge, publication and drain passed");
     return 0;
 }

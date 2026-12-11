@@ -7609,13 +7609,15 @@ test('evaluation_metadata_backend_contract', test_evaluation_serial_exe,
 test('evaluation_completion_backend_contract', test_evaluation_serial_exe,
      args: ['--completion-contract'],
      suite: ['unit', 'tsan'], timeout: 120)
-# #2262: the fixtures must not inherit the bounded join knob.
-# The earlier full aggregate took 117 s of 120 s on the ASan
-# clang leg of PR run 43579525238 and timed out at 480 s on clang TSan.
-test('evaluation_serial_join_batch_env', test_evaluation_serial_exe,
-     args: ['--registered'],
-     env: ['WIRELOG_JOIN_BATCH_BYTES=224'],
-     suite: ['unit'], timeout: 300)
+# #2262: each group must clear the inherited bounded join knob.
+# Run the independent groups under separate watchdogs.
+foreach part : ['recursive', 'session', 'entry']
+  suffix = part == 'recursive' ? '' : '_' + part
+  test('evaluation_serial_join_batch_env' + suffix, test_evaluation_serial_exe,
+       args: ['--registered-' + part],
+       env: ['WIRELOG_JOIN_BATCH_BYTES=224'],
+       suite: ['unit'], timeout: 300)
+endforeach
 
 # #1372 primitive spill I/O faults stay out of the production library.
 test_spill_segments_exe = executable(
@@ -7780,9 +7782,12 @@ test_session_retained_bridge_exe = executable(
   c_args: ['-DWL_SESSION_TEST_HOOKS=1'],
   link_with: [testlib_prod],
 )
-# 190 s of 240 s on the clang TSan leg of PR run 43579525238.
-test('session_retained_bridge', test_session_retained_bridge_exe,
-     suite: ['unit', 'tsan'], timeout: 120)
+# Each group keeps the same retained history and owns its watchdog.
+foreach part : ['role', 'bind-early', 'bind-late']
+  suffix = part == 'role' ? '' : '_' + part
+  test('session_retained_bridge' + suffix, test_session_retained_bridge_exe,
+       args: [part], suite: ['unit', 'tsan'], timeout: 120)
+endforeach
 
 test_session_snapshot_frontier_exe = executable(
   'test_session_snapshot_frontier', files('test_session_snapshot_frontier.c'),
@@ -8451,6 +8456,9 @@ foreach join_lifecycle_case : ['successors', 'snapshots', 'recovery', 'funding',
     join_lifecycle_timeout = 120
   endif
   join_lifecycle_arg = join_lifecycle_case
+  if join_lifecycle_case == 'constructor-faults'
+    join_lifecycle_arg = 'constructor-faults-step'
+  endif
   if split_clang_tsan_join_histories and join_lifecycle_case == 'native-end'
     join_lifecycle_arg = 'native-end-prior'
   endif
@@ -8459,6 +8467,9 @@ foreach join_lifecycle_case : ['successors', 'snapshots', 'recovery', 'funding',
        suite: ['unit', 'tsan', 'evaluation_join_hosts'],
        timeout: join_lifecycle_timeout)
 endforeach
+test('evaluation_join_host_lifecycle_constructor-faults-snapshot',
+     test_evaluation_join_host_lifecycle_exe, args: ['constructor-faults-snapshot'],
+     suite: ['unit', 'tsan', 'evaluation_join_hosts'], timeout: 240)
 
 # Register the continuation last to preserve the three-way TSan shard
 # assignment of every existing test.

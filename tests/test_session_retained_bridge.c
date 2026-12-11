@@ -272,15 +272,28 @@ retained_bind(unsigned cursor, unsigned stop)
     destroy(&f);
 }
 
-int
-main(void)
+static void
+retained_bind_histories(unsigned first, unsigned end)
 {
-    for (unsigned stop = 0; stop != 7; ++stop) retained_role(stop);
-    for (unsigned cursor = 0; cursor != 5; ++cursor) {
+    for (unsigned cursor = first; cursor != end; ++cursor) {
         retained_bind(cursor, 0);
         for (unsigned stop = 1; stop <= 4; ++stop)
             if (cursor != 4 || stop != 4) retained_bind(cursor, stop);
     }
+}
+
+int
+main(int argc, char **argv)
+{
+    bool all = argc == 1;
+    bool role = argc == 2 && !strcmp(argv[1], "role");
+    bool bind_early = argc == 2 && !strcmp(argv[1], "bind-early");
+    bool bind_late = argc == 2 && !strcmp(argv[1], "bind-late");
+    if (!all && !role && !bind_early && !bind_late) return 2;
+    if (all || role)
+        for (unsigned stop = 0; stop != 7; ++stop) retained_role(stop);
+    if (all || bind_early) retained_bind_histories(0, 3);
+    if (all || bind_late) retained_bind_histories(3, 5);
     puts(
         "Session retained bridge: canonical role/BIND packet histories passed");
     return 0;
