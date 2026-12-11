@@ -160,6 +160,19 @@ with tarfile.open(archive, "w:gz") as t:
     tar -czf "$malicious_archive" -C "$malicious_root" meson.build escape-link
 }
 sha256sum "$malicious_archive" > "$malicious_archive.sha256"
+
+assert_archive_rejection() {
+    local rc=$1 output=$2 runner_log=$3 expected=$4
+    local phase_log="$output/archive-validate.log"
+    if [[ "$rc" != 1 || ! -f "$phase_log" || -e "$output/archive-extract.log" ]] ||
+        ! grep -Fq -- "$expected" "$phase_log"; then
+        echo "expected archive validation to reject the fixture (runner exit $rc)" >&2
+        cat "$runner_log" >&2
+        if [[ -f "$phase_log" ]]; then cat "$phase_log" >&2; fi
+        return 1
+    fi
+}
+
 set +e
 "$runner" --tarball "$malicious_archive" \
     --candidate-sha 0000000000000000000000000000000000000000 \
@@ -167,8 +180,7 @@ set +e
     --output-dir "$malicious_output" >"$malicious_log" 2>&1
 malicious_rc=$?
 set -e
-test "$malicious_rc" -ne 0
-grep -Fq 'archive contains symlink' "$malicious_output/archive-validate.log"
+assert_archive_rejection "$malicious_rc" "$malicious_output" "$malicious_log" 'archive contains symlink'
 
 tar --transform='s#meson.build#../escape#' -czf "$traversal_archive" -C "$malicious_root" meson.build
 set +e
@@ -178,8 +190,7 @@ set +e
     --output-dir "$traversal_output" >"$traversal_log" 2>&1
 traversal_rc=$?
 set -e
-test "$traversal_rc" -ne 0
-grep -Fq 'unsafe archive member path' "$traversal_output/archive-validate.log"
+assert_archive_rejection "$traversal_rc" "$traversal_output" "$traversal_log" 'unsafe archive member path'
 
 phase_root=$(mktemp -d)
 phase_tsv="$phase_root/phases.tsv"
