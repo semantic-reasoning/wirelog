@@ -5,6 +5,7 @@ import ctypes
 import hashlib
 import json
 import os
+from os import fsync
 from os import open as open_fd  # File-descriptor open; no text encoding applies.
 from pathlib import Path
 import runpy
@@ -26,6 +27,11 @@ TEST_TMP.mkdir(parents=True, exist_ok=True)
 
 class CollectorTests(unittest.TestCase):
     def setUp(self):
+        # Synthetic campaigns check journal contents and order. The
+        # interruption test also exercises the real durability calls.
+        sync = patch('os.fsync')
+        self.sync = sync.start()
+        self.addCleanup(sync.stop)
         self.tmp = tempfile.TemporaryDirectory(dir=TEST_TMP)
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
@@ -170,9 +176,10 @@ runpy.run_path(sys.argv[0], run_name='__main__')
             if count == 3:
                 raise KeyboardInterrupt
             return original(*args)
-        with patch.dict(G, execute=execute), patch('os.fsync', wraps=os.fsync) as sync, self.assertRaises(KeyboardInterrupt):
+        self.sync.side_effect = fsync
+        with patch.dict(G, execute=execute), self.assertRaises(KeyboardInterrupt):
             M['collect'](self.args)
-        self.assertGreaterEqual(sync.call_count, 4)
+        self.assertGreaterEqual(self.sync.call_count, 4)
         self.assertEqual(len((self.args.out_dir / 'raw-attempts.jsonl').read_text(encoding='utf-8').splitlines()), 2)
         self.assertFalse((self.args.out_dir / 'campaign-v1.json').exists())
 

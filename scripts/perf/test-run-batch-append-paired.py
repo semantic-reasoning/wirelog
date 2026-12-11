@@ -6,6 +6,7 @@ import runpy
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 
 PERF = Path(__file__).parent
 RUN = runpy.run_path(str(PERF / 'run-batch-append-paired.py'))
@@ -67,6 +68,11 @@ def same(side, case, order, *_):
 
 class PairedRunTests(unittest.TestCase):
     def setUp(self):
+        # The fake launcher tests captured evidence, including complete
+        # files and their ordering. Avoid syncing every synthetic write.
+        sync = patch('os.fsync')
+        sync.start()
+        self.addCleanup(sync.stop)
         home_tmp = Path.home() / '.tmp'
         home_tmp.mkdir(mode=0o700, exist_ok=True)
         self.tmp = tempfile.TemporaryDirectory(dir=home_tmp)
