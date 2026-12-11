@@ -6,7 +6,8 @@ name: CI PR
 #   rc-changelog-freeze
 #   └─ lint
 #      ├─ tsan-native (ubuntu-26.04 gcc, advisory compile smoke)
-#      │  └─ sanitizer-matrix (multi-OS ASan/UBSan)
+#      │  ├─ sanitizer-matrix (multi-OS ASan/UBSan)
+#      │  └─ sanitizer-gcc-shards (Linux x64 ASan/UBSan) -> sanitizer-gcc
 #      ├─ tsan-{gcc,clang} (ubuntu-26.04; per compiler one build, then three GCC or three Clang shards and one collector)
 #      ├─ build-primary (ubuntu-26.04 gcc, SBOM/size/path-a/clang-tidy gates, TSan exemption proof)
 #      ├─ build-arm (ubuntu-26.04-arm gcc, ABI #681)
@@ -813,11 +814,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # Linux - GCC
-          - os: ubuntu-26.04
-            compiler: gcc
-            cc: gcc
-
           # Linux - Clang
           - os: ubuntu-26.04
             compiler: clang
@@ -860,7 +856,7 @@ jobs:
       # -Dexamples=false: skip the examples/ demos under sanitizers (each re-compiles the
       # full wirelog_sources instrumented); they are already covered by the non-sanitized legs.
       - name: Configure with sanitizers
-        run: >
+        run: &configure_asan_ubsan >
           meson setup builddir-san
           -Db_sanitize=address,undefined
           -Db_lundef=false
@@ -898,12 +894,85 @@ jobs:
           # test concurrency as the four-core hosted sanitizer runs.
           test_jobs=()
           if [[ "$RUNNER_OS" == Linux && "$RUNNER_ARCH" == X64 ]]; then
-            test_jobs=(--num-processes 4)
+            test_jobs=(--num-processes 4 --timeout-multiplier 2)
           fi
           meson test -C builddir-san $rest --print-errorlogs "${test_jobs[@]}"
         env:
           ASAN_OPTIONS: abort_on_error=1:halt_on_error=1
           UBSAN_OPTIONS: abort_on_error=1:halt_on_error=1:print_stacktrace=1
+
+  # The Linux x64 GCC sanitizer job reached GitHub's six-hour limit in
+  # run 48553629023. Both slices use the full test catalog and identical flags.
+  sanitizer-gcc-shards:
+    name: Sanitizers / ubuntu-26.04 / gcc / shard ${{ matrix.shard }} of 2
+    needs: [tsan-native, build-scope]
+    if: ${{ needs.build-scope.outputs.build-required == 'true' }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
+
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install dependencies (Linux)
+        run: bash scripts/ci/install-ubuntu-26.04-packages.sh ninja-build libmbedtls-dev abigail-tools
+
+      - name: Set up Meson 1.12.0
+        uses: ./.github/actions/setup-meson
+
+      - name: Configure with sanitizers
+        run: *configure_asan_ubsan
+        env:
+          CC: gcc
+
+      - name: Build with sanitizers
+        run: meson compile -C builddir-san
+
+      - name: Record GCC sanitizer test catalog
+        run: |
+          set -o pipefail
+          meson test -C builddir-san --no-rebuild --list --exclude sbom_snapshot |
+            sha256sum > sanitizer-gcc-catalog.sha256
+
+      - name: Test with sanitizers
+        # The pinned SBOM snapshot is already required in build-primary.
+        timeout-minutes: 250
+        run: meson test -C builddir-san --no-rebuild --exclude sbom_snapshot --slice ${{ matrix.shard }}/2 --print-errorlogs --num-processes 4 --timeout-multiplier 2
+        env:
+          ASAN_OPTIONS: abort_on_error=1:halt_on_error=1
+          UBSAN_OPTIONS: abort_on_error=1:halt_on_error=1:print_stacktrace=1
+
+      - name: Upload GCC sanitizer test catalog digest
+        uses: actions/upload-artifact@v7
+        with:
+          name: sanitizer-gcc-catalog-${{ matrix.shard }}
+          path: sanitizer-gcc-catalog.sha256
+          overwrite: true
+          if-no-files-found: error
+
+  sanitizer-gcc:
+    name: Sanitizers / ubuntu-26.04 / gcc
+    needs: [build-scope, sanitizer-gcc-shards]
+    if: ${{ always() && needs.build-scope.outputs.build-required == 'true' }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    steps:
+      - name: Require both GCC sanitizer shards to succeed
+        env:
+          SHARDS: ${{ needs.sanitizer-gcc-shards.result }}
+        run: test "$SHARDS" = success
+
+      - name: Download GCC sanitizer test catalog digests
+        uses: actions/download-artifact@v7
+        with:
+          pattern: sanitizer-gcc-catalog-*
+          path: sanitizer-catalogs
+
+      - name: Require identical GCC sanitizer test catalogs
+        run: cmp sanitizer-catalogs/sanitizer-gcc-catalog-{1,2}/sanitizer-gcc-catalog.sha256
 
   # ==========================================================================
   # Phase 3b: TSan
@@ -1128,9 +1197,7 @@ jobs:
       - uses: actions/checkout@v5
 
       - name: Install dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y ninja-build libmbedtls-dev clang zstd
+        run: bash scripts/ci/install-ubuntu-26.04-packages.sh ninja-build libmbedtls-dev clang zstd
 
       - name: Install pinned Meson
         uses: ./.github/actions/setup-meson
@@ -1195,9 +1262,7 @@ jobs:
       - uses: actions/checkout@v5
 
       - name: Install dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y ninja-build libmbedtls-dev clang zstd
+        run: bash scripts/ci/install-ubuntu-26.04-packages.sh ninja-build libmbedtls-dev clang zstd
 
       - name: Install pinned Meson
         uses: ./.github/actions/setup-meson

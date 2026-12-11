@@ -249,7 +249,8 @@ def validate_tsan_shard_lane(text: str, build_job: str, shards_job: str,
         "the shared tree must outlive a day, so a failed shard can be re-run alone"
     for job, block in ((build_job, build), (shards_job, shards)):
         install = step_block(block, "Install dependencies")
-        assert re.search(r"apt-get install -y [^\n]* zstd$", install, re.MULTILINE), \
+        assert re.search(r"(?:apt-get install -y|install-ubuntu-26\.04-packages\.sh) [^\n]* zstd$",
+                         install, re.MULTILINE), \
             f"{job} must install zstd for the shared tree"
     assert "upload-artifact" in upload \
         and re.search(r"^          name: " + build_job + r"$", upload,
@@ -574,6 +575,33 @@ def validate(text: str) -> None:
         f"unexpected build-matrix timeout mapping: {actual!r}"
     validate_linux_clang_shards(text)
     validate_tsan_shards(text)
+    validate_gcc_sanitizer_shards(text)
+
+
+def validate_gcc_sanitizer_shards(text: str) -> None:
+    matrix = job_block(text, "sanitizer-matrix")
+    shards = job_block(text, "sanitizer-gcc-shards")
+    collector = job_block(text, "sanitizer-gcc")
+    assert re.search(r"^          - os: ubuntu-26\.04\n            compiler: gcc$",
+                     matrix, re.MULTILINE) is None, "GCC must run only in its dedicated shards"
+    assert "run: &configure_asan_ubsan >\n" in step_block(matrix, "Configure with sanitizers")
+    assert "run: *configure_asan_ubsan\n" in step_block(shards, "Configure with sanitizers")
+    assert "      fail-fast: false\n" in shards and "        shard: [1, 2]\n" in shards
+    test = step_block(shards, "Test with sanitizers")
+    assert ("        run: meson test -C builddir-san --no-rebuild --exclude sbom_snapshot "
+            "--slice ${{ matrix.shard }}/2 --print-errorlogs --num-processes 4 "
+            "--timeout-multiplier 2\n") in test, "GCC sanitizer shards must cover the full test catalog"
+    assert "    timeout-minutes: 350\n" in shards and "        timeout-minutes: 250\n" in test
+    catalog = step_block(shards, "Record GCC sanitizer test catalog")
+    assert "meson test -C builddir-san --no-rebuild --list --exclude sbom_snapshot |\n" in catalog
+    assert "sha256sum > sanitizer-gcc-catalog.sha256\n" in catalog
+    assert "    name: Sanitizers / ubuntu-26.04 / gcc\n" in collector
+    assert "    needs: [build-scope, sanitizer-gcc-shards]\n" in collector
+    assert "if: ${{ always() && needs.build-scope.outputs.build-required == 'true' }}" in collector
+    assert "          SHARDS: ${{ needs.sanitizer-gcc-shards.result }}\n" in collector
+    assert '        run: test "$SHARDS" = success\n' in collector
+    assert ("run: cmp sanitizer-catalogs/sanitizer-gcc-catalog-{1,2}/sanitizer-gcc-catalog.sha256\n"
+            in step_block(collector, "Require identical GCC sanitizer test catalogs"))
 
 
 def call_end(text: str, start: int):
@@ -691,6 +719,12 @@ class CiPrBuildTimeoutTests(unittest.TestCase):
 
     def test_actual_workflow(self):
         validate(self.text)
+
+    def test_gcc_sanitizer_cannot_skip_a_partition(self):
+        mutated = self.text.replace("--exclude sbom_snapshot --slice ${{ matrix.shard }}/2",
+                                    "--exclude sbom_snapshot --slice 1/2")
+        with self.assertRaisesRegex(AssertionError, "full test catalog"):
+            validate_gcc_sanitizer_shards(mutated)
 
     def test_global_timeout_is_rejected(self):
         mutated = self.text.replace(
