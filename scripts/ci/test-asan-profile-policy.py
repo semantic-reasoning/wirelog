@@ -89,6 +89,23 @@ class AsanProfilePolicyTests(unittest.TestCase):
     def test_actual_workflows(self):
         validate(self.sources)
 
+    def test_main_linux_x64_test_worker_limit(self):
+        main = self.sources["ci-main.yml"]
+        for job_id, command in (
+            ("build-matrix", "meson test -C builddir --print-errorlogs"),
+            ("sanitizer-matrix", "meson test -C builddir $rest --print-errorlogs"),
+        ):
+            with self.subTest(job=job_id):
+                job = sanitizer_job(main, job_id)
+                self.assertIn(
+                    '          test_jobs=()\n'
+                    '          if [[ "$RUNNER_OS" == Linux && "$RUNNER_ARCH" == X64 ]]; then\n'
+                    '            test_jobs=(--num-processes 4)\n'
+                    '          fi\n'
+                    f'          {command} "${{test_jobs[@]}}"\n',
+                    job,
+                )
+
     def test_folded_and_literal_commands(self):
         for style in (">", "|"):
             sources = {name: "  " + JOBS[name] + ":\n    steps:\n      - run: " + style +
