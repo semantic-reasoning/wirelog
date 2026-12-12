@@ -2,6 +2,7 @@
 """Calibration parser, host qualification, durability, and no-candidate tests."""
 import json
 import os
+from os import fsync
 from pathlib import Path
 import runpy
 import subprocess
@@ -105,6 +106,13 @@ class CalibrationTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory(dir=home_tmp)
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
+
+    def prepare_calibration_fixture(self):
+        # Synthetic evidence still exercises file contents and write ordering.
+        # The interruption case also exercises real durability calls.
+        sync = patch('os.fsync')
+        self.sync = sync.start()
+        self.addCleanup(sync.stop)
         self.fallback_patchers = []
         for api in (CAL['PROFILE']['PLAN']['FALLBACKS'], CAL['PROFILE']['FALLBACKS']):
             def fake_validate(root, module=api):
@@ -122,8 +130,8 @@ class CalibrationTests(unittest.TestCase):
             self.addCleanup(patcher.stop)
         fixture_class = EXEC_TESTS['ExecutionPreflightTests']
         self.fixture = fixture_class('test_valid_comparison_and_aa_artifacts_are_profile_only')
-        self.fixture.setUp()
         self.addCleanup(self.fixture.doCleanups)
+        self.fixture.setUp()
         os.chmod(self.fixture.paths['base']['build'] / 'bench/bench_batch_append', 0o755)
         self.plan_path = self.fixture.plan_path
         self.overlay = self.fixture.overlay
@@ -296,6 +304,7 @@ class CalibrationTests(unittest.TestCase):
         self.assertEqual(no_sibling_snapshot['sibling_cpu_ticks'], {})
 
     def test_scaling_retains_attempts_and_publishes_only_after_three_cases(self):
+        self.prepare_calibration_fixture()
         path, artifact = self.run_calibration('success', [150_000_000, 300_000_000,
                                                          280_000_000, 260_000_000])
         self.assertEqual(artifact['schema'], CAL['ARTIFACT_SCHEMA'])
@@ -336,6 +345,7 @@ class CalibrationTests(unittest.TestCase):
             self.assertEqual(CAL['sha256'](stderr.read_bytes()), attempt['stderr_sha256'])
 
     def test_post_launch_telemetry_failure_keeps_attempt_evidence_and_no_calibration(self):
+        self.prepare_calibration_fixture()
         failures = (
             (CAL['CalibrationError'], 'SMT sibling CPU counters are malformed'),
             (OSError, 'host telemetry read failed'),
@@ -373,6 +383,7 @@ class CalibrationTests(unittest.TestCase):
                 self.assertFalse((evidence / 'calibration.json').exists())
 
     def test_missing_known_sibling_after_sample_is_retained_and_not_accepted(self):
+        self.prepare_calibration_fixture()
         class MissingAfterProbe(FakeProbe):
             def snapshot(inner):
                 value = super(MissingAfterProbe, inner).snapshot()
@@ -394,6 +405,7 @@ class CalibrationTests(unittest.TestCase):
         self.assertFalse((evidence / 'calibration.json').exists())
 
     def test_calibrate_accepts_string_paths_from_cli(self):
+        self.prepare_calibration_fixture()
         FakeProcess.next_outputs = [150_000_000, 300_000_000, 280_000_000, 260_000_000]
         output = self.evidence_dir('string-paths')
         path, artifact = CAL['calibrate'](
@@ -405,6 +417,7 @@ class CalibrationTests(unittest.TestCase):
         self.assertTrue(path.is_file())
 
     def test_under_threshold_stops_after_six_attempts_without_artifact(self):
+        self.prepare_calibration_fixture()
         FakeProcess.next_outputs = [100_000_000] * 18
         with self.assertRaisesRegex(CAL['CalibrationError'], 'did not reach'):
             CAL['calibrate'](self.plan_path, self.profile_path, self.overlay,
@@ -416,6 +429,7 @@ class CalibrationTests(unittest.TestCase):
         self.assertEqual(len(list(output.glob('1x1-attempt-*-result.json'))), 6)
 
     def test_rehash_detects_binary_drift_and_preserves_diagnostic_without_publish(self):
+        self.prepare_calibration_fixture()
         FakeProcess.next_outputs = [300_000_000]
         FakeProcess.tamper_path = self.fixture.paths['base']['build'] / 'bench/bench_batch_append'
         with self.assertRaisesRegex(CAL['CalibrationError'], 'original baseline binary changed'):
@@ -428,6 +442,7 @@ class CalibrationTests(unittest.TestCase):
         self.assertTrue((output / '1x1-attempt-01-stdout.bin').is_file())
 
     def test_plan_and_profile_hash_drift_are_rejected_before_publish(self):
+        self.prepare_calibration_fixture()
         original_plan = self.plan_path.read_bytes()
         original_profile = self.profile_path.read_bytes()
         for label, target, payload, diagnostic in (
@@ -483,10 +498,14 @@ class CalibrationTests(unittest.TestCase):
             self.fail('pipe-holding process-group descendant survived timeout cleanup')
 
     def test_signal_preserves_started_and_output_evidence_without_artifact(self):
+        self.prepare_calibration_fixture()
         FakeProcess.next_outputs = [300_000_000]
         FakeProcess.interrupt_on_start = True
+        self.sync.reset_mock()
+        self.sync.side_effect = fsync
         with self.assertRaisesRegex(CAL['CalibrationError'], 'interrupted by signal 15'):
             self.run_calibration('interrupted', [300_000_000])
+        self.sync.assert_called()
         output = self.evidence_dir('interrupted')
         self.assertTrue((output / '1x1-attempt-01-started.json').is_file())
         self.assertTrue((output / '1x1-attempt-01-stdout.bin').is_file())
