@@ -8437,6 +8437,10 @@ test_evaluation_join_host_lifecycle_exe = executable(
   c_args: ['-DWL_SESSION_TEST_HOOKS=1'],
   link_with: [testlib_prod],
 )
+# GCC POSIX TSan can exceed the 240 s Main watchdog in either domain.
+native_end_timeout = (_b_sanitize.contains('thread') and cc.get_id() == 'gcc' and
+  host_machine.system() == 'linux' and host_machine.cpu_family() == 'x86_64' and
+  threads_option == 'posix') ? 120 : 60
 foreach join_lifecycle_case : ['successors', 'snapshots', 'recovery', 'funding', 'snapshot-recovery', 'appends', 'strict', 'native-end', 'snapshot-end', 'snapshot-payload-end', 'bootstrap-end', 'constructor-faults', 'snapshot-finish-refusal', 'snapshot-no-begin-prior', 'metadata-binding', 'metadata-head', 'snapshot-retained-overflow', 'constructor-exhaust-step', 'constructor-exhaust-snapshot', 'snapshot-finance-birth', 'snapshot-exhaust-evaluating-end', 'snapshot-exhaust-evaluating-successor', 'snapshot-exhaust-completed-end', 'snapshot-exhaust-completed-successor', 'admission-strata-step', 'admission-strata-snapshot', 'admission-strata-refusal', 'admission-read-failure', 'private-cap']
   # With the former 60 s the strict case took 224-227 s of the 240 s it had
   # on the gcc TSan leg (60 s x 4), on main e5b753fb and on PR #2352.
@@ -8456,6 +8460,7 @@ foreach join_lifecycle_case : ['successors', 'snapshots', 'recovery', 'funding',
     join_lifecycle_arg = 'constructor-faults-step'
   elif join_lifecycle_case == 'native-end'
     join_lifecycle_arg = 'native-end-prior'
+    join_lifecycle_timeout = native_end_timeout
   endif
   test('evaluation_join_host_lifecycle_' + join_lifecycle_case,
        test_evaluation_join_host_lifecycle_exe, args: [join_lifecycle_arg],
@@ -8469,7 +8474,8 @@ test('evaluation_join_host_lifecycle_constructor-faults-snapshot',
 # Each Native END domain has its own watchdog on every build. The combined
 # process hit its 480 s deadline under GCC TSan in PR run 48719796622.
 test('evaluation_join_host_lifecycle_native-end-successor', test_evaluation_join_host_lifecycle_exe,
-     args: ['native-end-successor'], suite: ['unit', 'tsan', 'evaluation_join_hosts'], timeout: 60)
+     args: ['native-end-successor'], suite: ['unit', 'tsan', 'evaluation_join_hosts'],
+     timeout: native_end_timeout)
 
 # #2298 actual composed aggregate admission under configured JOIN batches.
 test_evaluation_reduce_batch_owner_exe = executable(
