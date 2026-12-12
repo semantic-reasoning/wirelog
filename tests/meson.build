@@ -6398,6 +6398,30 @@ test_source_inspection_exe = executable(
 
 test('source_inspection', test_source_inspection_exe)
 
+# #2487: bounded host source-row visit, its endings, refusals and the
+# re-entry guard.
+test_source_visit_exe = executable(
+  'test_source_visit',
+  files('test_source_visit.c'),
+  parser_src,
+  ir_src,
+  optimizer_src,
+  backend_src,
+  io_src,
+  arena_src,
+  thread_src,
+  workqueue_src,
+  '../wirelog/wirelog-easy.c',
+  '../wirelog/api_facade.c',
+  '../wirelog/wirelog_advanced.c',
+  c_args: ['-DWL_SESSION_TEST_HOOKS=1'],
+  include_directories: [wirelog_inc, wirelog_src_inc],
+  dependencies: [nanoarrow_dep, threads_dep, xxhash_dep, mbedtls_dep, math_dep],
+)
+
+test('source_visit', test_source_visit_exe,
+  env: ['WIRELOG_TDD_MIN_ROWS_PER_WORKER=1'])
+
 test_easy_source_inspection_exe = executable(
   'test_easy_source_inspection',
   files('test_easy_source_inspection.c'),
@@ -6761,6 +6785,18 @@ test_easy_callback_snapshot_exe = executable(
 )
 
 test('easy_callback_snapshot', test_easy_callback_snapshot_exe)
+
+# #2487: a refused delta callback registration is reported and changes
+# nothing, in both facades.
+test_delta_cb_refusal_exe = executable(
+  'test_delta_cb_refusal',
+  files('test_delta_cb_refusal.c'),
+  include_directories: [wirelog_inc, wirelog_src_inc],
+  dependencies: [nanoarrow_dep, threads_dep, xxhash_dep, mbedtls_dep, math_dep],
+  link_with: [testlib_prod],
+)
+
+test('delta_cb_refusal', test_delta_cb_refusal_exe)
 
 test_easy_callback_cleared_exe = executable(
   'test_easy_callback_cleared',

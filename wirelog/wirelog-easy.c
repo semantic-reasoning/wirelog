@@ -478,7 +478,8 @@ wirelog_easy_set_delta_cb(wirelog_easy_session_t *s, wirelog_on_delta_fn cb,
     wirelog_error_t err = ensure_plan_built(s, s->num_workers);
     if (err != WIRELOG_OK)
         return err;
-    wl_session_set_delta_cb(s->session, cb, user_data);
+    if (wl_session_set_delta_cb(s->session, cb, user_data) != 0)
+        return WIRELOG_ERR_EXEC;
     return WIRELOG_OK;
 }
 
@@ -637,6 +638,8 @@ easy_source_query(wirelog_easy_session_t *s, wl_source_query_t *q,
 {
     out->count = 0;
     out->exists = false;
+    out->visited = 0;
+    out->complete = false;
     if (s->init_failed)
         return WIRELOG_SOURCE_QUERY_INITIALIZATION_FAILED;
     return wl_source_query_run(s->session, s->prog, &s->source_origin,
@@ -701,6 +704,37 @@ wirelog_easy_source_validate(wirelog_easy_session_t *s, const char *relation,
     };
     wl_source_query_result_t result;
     return easy_source_query(s, &q, expected_ncols, 0, &result);
+}
+
+/* An unbuilt session has no rows, so its visit completes with no callback
+ * and leaves it unbuilt; no callback can therefore reach a building call. */
+wirelog_source_query_status_t
+wirelog_easy_source_visit(wirelog_easy_session_t *s, const char *relation,
+    uint32_t ncols, uint64_t max_rows, wirelog_source_row_fn visit,
+    void *user_data, uint64_t *out_visited, bool *out_complete)
+{
+    if (out_visited)
+        *out_visited = 0;
+    if (out_complete)
+        *out_complete = false;
+    if (!s || !relation || !visit || !out_visited || !out_complete
+        || ncols == 0)
+        return WIRELOG_SOURCE_QUERY_INVALID_ARGUMENT;
+    wl_source_query_t q = {
+        .mode = WL_SOURCE_QUERY_VISIT,
+        .relation = relation,
+        .max_rows = max_rows,
+        .visit = visit,
+        .user_data = user_data,
+    };
+    wl_source_query_result_t result;
+    wirelog_source_query_status_t st = easy_source_query(s, &q, ncols, 0,
+            &result);
+    /* Callbacks that ran are reported whatever the status. */
+    *out_visited = result.visited;
+    if (st == WIRELOG_SOURCE_QUERY_OK)
+        *out_complete = result.complete;
+    return st;
 }
 
 wirelog_source_query_status_t

@@ -284,18 +284,23 @@ typedef struct {
  *
  * Feature macro for the non-evaluating host source inspection entry points
  * (Issue #2321).  Its presence means wirelog_source_query_status_t and the
- * source-inspection functions of this release are declared.  A consumer that
+ * source-inspection functions of this release are declared.  Version 2 adds
+ * wirelog_source_row_fn, wirelog_session_source_visit() and
+ * wirelog_easy_source_visit() (Issue #2487); test
+ * `WIRELOG_SOURCE_QUERY_VERSION >= 2` before using them.  A consumer that
  * links a system package should also check that the symbols resolve.
  */
-#define WIRELOG_SOURCE_QUERY_VERSION 1
+#define WIRELOG_SOURCE_QUERY_VERSION 2
 
 /**
  * wirelog_source_query_status_t:
  *
  * Result of a host source inspection call.  Every value other than
  * WIRELOG_SOURCE_QUERY_OK is a failure: the call's outputs keep the reset
- * values (count 0, exists false, found false, id -1) and must not be read as
- * an answer, in particular not as absence.
+ * values (count 0, exists false, found false, id -1, complete false) and
+ * must not be read as an answer, in particular not as absence.  The one
+ * exception is the visited count of the source visit calls, which reports
+ * the callbacks that already ran.
  *
  * @WIRELOG_SOURCE_QUERY_OK:               The answer is in the outputs.
  * @WIRELOG_SOURCE_QUERY_INVALID_ARGUMENT: NULL handle or output, wrong
@@ -310,7 +315,8 @@ typedef struct {
  * @WIRELOG_SOURCE_QUERY_BUSY:             Called from a callback, during
  *     another operation, or while the source is being rewritten.
  * @WIRELOG_SOURCE_QUERY_WORK_LIMIT:       Answering needs more source rows
- *     than max_rows allows.  Nothing partial is reported.
+ *     than max_rows allows.  Nothing partial is reported, except by a source
+ *     visit, whose callbacks for the permitted rows already ran.
  * @WIRELOG_SOURCE_QUERY_OVERFLOW:         A count, width or name length does
  *     not fit its representation.
  * @WIRELOG_SOURCE_QUERY_MEMORY:           An allocation needed to answer
@@ -331,6 +337,23 @@ typedef enum {
     WIRELOG_SOURCE_QUERY_INITIALIZATION_FAILED = 8,
     WIRELOG_SOURCE_QUERY_INTERNAL_ERROR = 9,
 } wirelog_source_query_status_t;
+
+/**
+ * wirelog_source_row_fn:
+ * @lanes:     The row's @ncols lanes in the session's native representation:
+ *             INT64 lanes as stored, STRING lanes as the session's intern
+ *             IDs.  Valid only until the callback returns; copy what you
+ *             keep.
+ * @ncols:     The relation's declared width.
+ * @user_data: The pointer passed to the visit call.
+ *
+ * Callback of the source visit calls (Issue #2487), invoked once per source
+ * row.  Return true to receive the next row, false to stop the visit.  It
+ * must return normally; leaving it by longjmp() or a foreign exception is
+ * undefined.
+ */
+typedef bool (*wirelog_source_row_fn)(const int64_t *lanes, uint32_t ncols,
+    void *user_data);
 
 /* ======================================================================== */
 /* Stratification                                                           */

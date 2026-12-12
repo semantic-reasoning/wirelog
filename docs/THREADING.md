@@ -2593,7 +2593,7 @@ publishes completed counter changes using the platform-selected release operatio
 
 ## Host source inspection admission (#2321)
 
-The eight source-inspection entry points (`wirelog_session_source_*`,
+The source-inspection entry points (`wirelog_session_source_*`,
 `wirelog_session_lookup_symbol` and their `wirelog_easy_*` counterparts) add
 no lock, atomic or cross-call guarantee. Sessions stay single-owner and
 externally serialized; a host that queries and then removes must hold its own
@@ -2616,7 +2616,28 @@ its queries read program metadata only.
 
 The scan reads the selected relation's columns without taking its source
 gate; it refuses as BUSY when that gate is held, and relies on external
-serialization for the rest. `WL_LOG` and destroy rules are unchanged.
+serialization for the rest. `WL_LOG` and destroy rules are unchanged, except
+for the source visit below.
+
+A source visit (#2487) runs the host's row callback while it reads the columns,
+and the reservation alone would not keep a mutation out: the ordinary operation
+gate and the mutation gate admit while other operations are active. After
+validation and before its first callback the backend sets `source_visit_active`
+in the session's admission state, under the admission mutex, and clears it after
+the last (`wl_session_source_visit_enter()`/`_leave()`). While it is set,
+`wl_session_operation_begin()` and the mutation gate return `EBUSY`, so step,
+snapshot, insert, remove, the typed variants and compound allocation are
+refused; delta callback registration and checked destruction are refused by the
+reservation itself; beginning cold input and sealing are refused through
+`wl_columnar_session_cold_busy()`, and appending to or finishing a cold load has
+no load to act on, since a visit does not start while one is pending; and
+`wl_session_destroy()` aborts the process instead of waiting forever for a
+reservation its own caller holds. The flag belongs to the session, not the
+thread, so a callback that visits a second session cannot lift the guard on the
+first. An easy session that is not built has no row to visit, so its visit runs
+no callback. The window during which the owner contract must hold now includes
+callback time. Destroying a session from its delta or snapshot callback is still
+unsupported and still waits; only the visit guard turns it into an abort.
 
 ## TDD batch channel (#1373)
 

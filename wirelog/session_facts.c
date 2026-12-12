@@ -467,6 +467,8 @@ wl_source_query_run(wl_session_t *session, const struct wirelog_program *prog,
         return WIRELOG_SOURCE_QUERY_INVALID_ARGUMENT;
     out->count = 0;
     out->exists = false;
+    out->visited = 0;
+    out->complete = false;
     if (session) {
         st = wl_session_inspection_begin(session);
         if (st != WIRELOG_SOURCE_QUERY_OK)
@@ -480,10 +482,13 @@ wl_source_query_run(wl_session_t *session, const struct wirelog_program *prog,
         st = wl_source_query_resolve(prog, origin, intern, q->relation,
                 expected_ncols, q->lanes, nlanes, &q->ncols);
     /* Without a session no host call has been accepted yet: a validated
-     * relation has no source rows. */
+     * relation has no source rows, so a visit completes with none. */
     if (session && st == WIRELOG_SOURCE_QUERY_OK
         && q->mode != WL_SOURCE_QUERY_ADMIT)
         st = wl_session_source_query(session, q, out);
+    else if (!session && st == WIRELOG_SOURCE_QUERY_OK
+        && q->mode == WL_SOURCE_QUERY_VISIT)
+        out->complete = true;
     if (session)
         wl_session_inspection_end(session);
     return st;

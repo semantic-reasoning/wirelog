@@ -545,6 +545,22 @@ test_parity_with_advanced(void)
 /* Two copies of every (i % 97, i % 3) pair, then remove one copy. */
 enum { HISTORY_PREFIX_ROWS = 582, HISTORY_REMOVED_ROWS = 291 };
 
+/* Visit callback that allocates nothing: counts all rows and the (5, 2)
+ * rows the exact count query asks for. */
+struct history_visit {
+    uint64_t rows, matches;
+};
+
+static bool
+history_visit(const int64_t *lanes, uint32_t ncols, void *user_data)
+{
+    struct history_visit *h = user_data;
+    h->rows++;
+    if (ncols == 2 && lanes[0] == 5 && lanes[1] == 2)
+        h->matches++;
+    return true;
+}
+
 static void
 measure_history(uint32_t rows, int64_t *heap_delta, uint64_t *reserve_delta,
     uint64_t *count_out, unsigned long *alloc_calls)
@@ -590,6 +606,11 @@ measure_history(uint32_t rows, int64_t *heap_delta, uint64_t *reserve_delta,
     bool ex = false;
     wirelog_source_query_status_t kst = wirelog_easy_source_key_exists(s,
             "audit", 1000, ALL, &ex);
+    struct history_visit hv = { 0, 0 };
+    uint64_t visited = 0;
+    bool complete = false;
+    wirelog_source_query_status_t vst = wirelog_easy_source_visit(s,
+            "audit", 2, ALL, history_visit, &hv, &visited, &complete);
 #ifdef EASY_TEST_COUNT_ALLOCS
     *alloc_calls = easy_alloc_calls - calls_before;
 #else
@@ -603,6 +624,10 @@ measure_history(uint32_t rows, int64_t *heap_delta, uint64_t *reserve_delta,
 #endif
     CHECK(st == WIRELOG_SOURCE_QUERY_OK && kst == WIRELOG_SOURCE_QUERY_OK
         && !ex, "queries over %u rows", rows);
+    CHECK(vst == WIRELOG_SOURCE_QUERY_OK && complete && visited == hv.rows
+        && hv.rows == rows - HISTORY_REMOVED_ROWS && hv.matches == n,
+        "visit over %u rows: st=%d rows=%llu matches=%llu", rows, vst,
+        (unsigned long long)hv.rows, (unsigned long long)hv.matches);
     *reserve_delta = wl_columnar_memory_reserved(g) - reserved;
     *count_out = n;
     wirelog_easy_close(s);
@@ -660,6 +685,298 @@ test_large_history_constant_query_state(void)
     }
 }
 
+/* ======================================================================== */
+/* Source visit (Issue #2487)                                               */
+/* ======================================================================== */
+
+typedef struct {
+    int64_t values[32];
+    uint32_t calls;
+} easy_visit_log_t;
+
+static bool
+easy_collect(const int64_t *lanes, uint32_t ncols, void *user_data)
+{
+    easy_visit_log_t *log = user_data;
+    if (log->calls < 32 && ncols >= 1)
+        log->values[log->calls] = lanes[0];
+    log->calls++;
+    return true;
+}
+
+static int
+easy_cmp(const void *a, const void *b)
+{
+    int64_t x = *(const int64_t *)a, y = *(const int64_t *)b;
+    return (x > y) - (x < y);
+}
+
+/* Complete visit of a one-lane relation, compared as a sorted multiset. */
+static bool
+easy_visit_equals(wirelog_easy_session_t *s, const char *rel,
+    const int64_t *want, uint32_t nwant)
+{
+    easy_visit_log_t log = { { 0 }, 0 };
+    uint64_t visited = 99;
+    bool complete = false;
+    if (wirelog_easy_source_visit(s, rel, 1, ALL, easy_collect, &log,
+        &visited, &complete) != WIRELOG_SOURCE_QUERY_OK || !complete
+        || visited != log.calls || log.calls != nwant || nwant > 32)
+        return false;
+    if (nwant == 0)
+        return true;
+    qsort(log.values, nwant, sizeof(log.values[0]), easy_cmp);
+    return memcmp(log.values, want, nwant * sizeof(want[0])) == 0;
+}
+
+static wirelog_source_query_status_t
+easy_visit_status(wirelog_easy_session_t *s, const char *rel, uint32_t ncols,
+    uint32_t *calls)
+{
+    easy_visit_log_t log = { { 0 }, 0 };
+    uint64_t visited = 7;
+    bool complete = true;
+    wirelog_source_query_status_t st = wirelog_easy_source_visit(s, rel,
+            ncols, ALL, easy_collect, &log, &visited, &complete);
+    CHECK(visited == 0 && !complete, "%s: outputs reset (st=%d)", rel, st);
+    *calls += log.calls;
+    return st;
+}
+
+static void
+test_easy_visit_lazy(void)
+{
+    wirelog_easy_session_t *s = open_easy(SRC);
+    uint32_t calls = 0;
+    uint64_t visited = 7;
+    bool complete = false;
+
+    /* A valid relation of an unbuilt session completes with no row, even
+     * with max_rows 0, and the session stays unbuilt. */
+    CHECK(wirelog_easy_source_visit(s, "e", 1, 0, easy_collect,
+        &(easy_visit_log_t){ { 0 }, 0 }, &visited, &complete)
+        == WIRELOG_SOURCE_QUERY_OK && complete && visited == 0,
+        "lazy visit completes empty");
+    CHECK(easy_visit_equals(s, "h", NULL, 0), "lazy head");
+    CHECK(easy_visit_status(s, "f", 1, &calls)
+        == WIRELOG_SOURCE_QUERY_UNSUPPORTED, "inline-fact relation");
+    CHECK(easy_visit_status(s, "nope", 1, &calls)
+        == WIRELOG_SOURCE_QUERY_UNKNOWN_RELATION, "unknown");
+    CHECK(easy_visit_status(s, "e", 2, &calls)
+        == WIRELOG_SOURCE_QUERY_INVALID_ARGUMENT, "width");
+    CHECK(wirelog_easy_source_visit(s, "e", 1, ALL, NULL, NULL, &visited,
+        &complete) == WIRELOG_SOURCE_QUERY_INVALID_ARGUMENT && visited == 0
+        && !complete, "NULL callback");
+    CHECK(wirelog_easy_source_visit(NULL, "e", 1, ALL, easy_collect, NULL,
+        &visited, &complete) == WIRELOG_SOURCE_QUERY_INVALID_ARGUMENT,
+        "NULL session");
+    CHECK(calls == 0, "no callback");
+    CHECK(wirelog_easy_testhook_inner(s) == NULL, "still unbuilt");
+
+    /* After the first building call the visit reads the resident source. */
+    ins1(s, "e", 2);
+    ins1(s, "e", 1);
+    ins1(s, "e", 1);
+    CHECK(easy_visit_equals(s, "e", (int64_t[]){ 1, 1, 2 }, 3),
+        "pending inserts");
+    ins1(s, "h", 4);
+    step(s);
+    CHECK(easy_visit_equals(s, "e", (int64_t[]){ 1, 1, 2 }, 3),
+        "after evaluation");
+    CHECK(easy_visit_equals(s, "h", (int64_t[]){ 4 }, 1),
+        "head seed only, not derived 1/2");
+    rem1(s, "e", 1);
+    rem1(s, "h", 4);
+    step(s);
+    CHECK(easy_visit_equals(s, "e", (int64_t[]){ 1, 2 }, 2), "removal");
+    CHECK(easy_visit_equals(s, "h", NULL, 0), "head emptied");
+    CHECK(easy_visit_status(s, "f", 1, &calls)
+        == WIRELOG_SOURCE_QUERY_UNSUPPORTED, "fact relation after load");
+    wirelog_easy_close(s);
+}
+
+static void
+test_easy_visit_init_failure(void)
+{
+    for (int stage = 1; stage <= 3; stage++) {
+        wirelog_easy_session_t *s = open_easy(SRC);
+        uint32_t calls = 0;
+        int64_t v = 1;
+        wirelog_easy_testhook_fail_next_init(stage);
+        CHECK(wirelog_easy_insert(s, "e", &v, 1) != WIRELOG_OK,
+            "stage %d: injected failure", stage);
+        CHECK(easy_visit_status(s, "e", 1, &calls)
+            == WIRELOG_SOURCE_QUERY_INITIALIZATION_FAILED,
+            "stage %d: visit refuses", stage);
+        CHECK(easy_visit_status(s, "e", 0, &calls)
+            == WIRELOG_SOURCE_QUERY_INVALID_ARGUMENT,
+            "stage %d: arguments first", stage);
+        CHECK(calls == 0 && wirelog_easy_testhook_inner(s) == NULL,
+            "stage %d: no callback, no retry", stage);
+        ins1(s, "e", 1);
+        CHECK(easy_visit_equals(s, "e", (int64_t[]){ 1 }, 1),
+            "stage %d: after retry", stage);
+        wirelog_easy_close(s);
+    }
+}
+
+typedef enum {
+    ER_COUNT,
+    ER_VISIT,
+    ER_INSERT,
+    ER_REMOVE,
+    ER_INSERT_SYM,
+    ER_REMOVE_SYM,
+    ER_STEP,
+    ER_SNAPSHOT,
+    ER_SET_DELTA_CB,
+    ER_COMPOUND,
+    ER_INTERN,
+    ER_COUNT_OF,
+} easy_reentry_t;
+
+static const char *const easy_reentry_name[ER_COUNT_OF] = {
+    "count", "visit", "insert", "remove", "insert_sym", "remove_sym", "step",
+    "snapshot", "set_delta_cb", "compound", "intern",
+};
+
+static void
+easy_ignore_tuple(const char *relation, const int64_t *row, uint32_t ncols,
+    void *user_data)
+{
+    (void)relation;
+    (void)row;
+    (void)ncols;
+    (void)user_data;
+}
+
+static void
+easy_ignore_delta(const char *relation, const int64_t *row, uint32_t ncols,
+    int32_t diff, void *user_data)
+{
+    (void)relation;
+    (void)row;
+    (void)ncols;
+    (void)diff;
+    (void)user_data;
+}
+
+/* 0 when @op was accepted.  Value 9 and symbol "zeta" are new, so an
+ * accepted insert is visible; 1 and "alpha" are present for the removals. */
+static int
+easy_run_op(wirelog_easy_session_t *s, easy_reentry_t op)
+{
+    int64_t v = op == ER_REMOVE ? 1 : 9;
+    uint64_t n = 0, visited = 0, h = 0;
+    bool complete = false;
+    easy_visit_log_t log = { { 0 }, 0 };
+    wirelog_compound_arg_t args[2] = {
+        { WIRELOG_TYPE_INT64, 41 }, { WIRELOG_TYPE_INT64, 42 },
+    };
+    switch (op) {
+    case ER_COUNT:
+        return (int)wirelog_easy_source_count(s, "e", &v, 1, ALL, &n);
+    case ER_VISIT: {
+        wirelog_source_query_status_t st = wirelog_easy_source_visit(s, "e",
+                1, ALL, easy_collect, &log, &visited, &complete);
+        return (int)st + (st != WIRELOG_SOURCE_QUERY_OK && log.calls
+               ? 1000 : 0);
+    }
+    case ER_INSERT:
+        return (int)wirelog_easy_insert(s, "e", &v, 1);
+    case ER_REMOVE:
+        return (int)wirelog_easy_remove(s, "e", &v, 1);
+    case ER_INSERT_SYM:
+        return (int)wirelog_easy_insert_sym(s, "names", "zeta", NULL);
+    case ER_REMOVE_SYM:
+        return (int)wirelog_easy_remove_sym(s, "names", "alpha", NULL);
+    case ER_STEP:
+        return (int)wirelog_easy_step(s);
+    case ER_SNAPSHOT:
+        return (int)wirelog_easy_snapshot(s, "h", easy_ignore_tuple, NULL);
+    case ER_SET_DELTA_CB:
+        return (int)wirelog_easy_set_delta_cb(s, easy_ignore_delta, NULL);
+    case ER_COMPOUND:
+        return (int)wirelog_easy_make_compound(s, "pair", 2, args, &h);
+    case ER_INTERN:
+        return wirelog_easy_intern(s, "omega") >= 0 ? 0 : -1;
+    case ER_COUNT_OF:
+        break;
+    }
+    return -1;
+}
+
+struct easy_reentry {
+    wirelog_easy_session_t *s;
+    easy_reentry_t op;
+    int rc;
+    uint32_t calls;
+};
+
+static bool
+easy_reenter(const int64_t *lanes, uint32_t ncols, void *user_data)
+{
+    struct easy_reentry *r = user_data;
+    (void)lanes;
+    (void)ncols;
+    if (r->calls++ == 0)
+        r->rc = easy_run_op(r->s, r->op);
+    return true;
+}
+
+static void
+test_easy_visit_reentry(void)
+{
+    static const char *src =
+        ".decl e(x: int64)\n"
+        ".decl h(x: int64)\n"
+        ".decl names(n: symbol)\n"
+        ".decl event(id: int64, payload: pair/2)\n"
+        ".decl __compound_pair_2(h: int64, a: int64, b: int64)\n"
+        "h(X) :- e(X).\n";
+    for (easy_reentry_t op = 0; op < ER_COUNT_OF; op++) {
+        wirelog_easy_session_t *s = open_easy(src);
+        ins1(s, "e", 1);
+        ins1(s, "e", 2);
+        CHECK(wirelog_easy_insert_sym(s, "names", "alpha", NULL)
+            == WIRELOG_OK, "names");
+        step(s);
+
+        struct easy_reentry r = { s, op, -1, 0 };
+        uint64_t visited = 0;
+        bool complete = false;
+        CHECK(wirelog_easy_source_visit(s, "e", 1, ALL, easy_reenter, &r,
+            &visited, &complete) == WIRELOG_SOURCE_QUERY_OK && complete
+            && visited == 2 && r.calls == 2, "%s: outer visit",
+            easy_reentry_name[op]);
+        if (op == ER_INTERN)
+            CHECK(r.rc == 0, "intern stays available, got %d", r.rc);
+        else if (op <= ER_VISIT)
+            CHECK(r.rc == WIRELOG_SOURCE_QUERY_BUSY, "%s: BUSY, got %d",
+                easy_reentry_name[op], r.rc);
+        else
+            CHECK(r.rc != WIRELOG_OK, "%s: refused, got %d",
+                easy_reentry_name[op], r.rc);
+        CHECK(easy_visit_equals(s, "e", (int64_t[]){ 1, 2 }, 2),
+            "%s: e unchanged", easy_reentry_name[op]);
+        uint64_t names = 0;
+        visited = 0;
+        complete = false;
+        CHECK(wirelog_easy_source_visit(s, "names", 1, ALL, easy_collect,
+            &(easy_visit_log_t){ { 0 }, 0 }, &names, &complete)
+            == WIRELOG_SOURCE_QUERY_OK && complete && names == 1,
+            "%s: names unchanged (%llu)", easy_reentry_name[op],
+            (unsigned long long)names);
+        /* Positive control. */
+        if (op != ER_INTERN) {
+            int rc = easy_run_op(s, op);
+            CHECK(rc == 0, "%s: accepted after the visit, got %d",
+                easy_reentry_name[op], rc);
+        }
+        wirelog_easy_close(s);
+    }
+}
+
 int
 main(void)
 {
@@ -671,6 +988,9 @@ main(void)
     test_eager_open_failure();
     test_parity_with_advanced();
     test_large_history_constant_query_state();
+    test_easy_visit_lazy();
+    test_easy_visit_init_failure();
+    test_easy_visit_reentry();
     if (failures) {
         fprintf(stderr, "%d check(s) failed\n", failures);
         return 1;

@@ -6021,15 +6021,25 @@ O(min(rows, max_rows)) on a key query, plus metadata and name lookups.
 Origin certification is one owned copy of each host-only relation's name,
 captured once when the session is created, independent of history size.
 
+A source visit (#2487) copies one row at a time, lane by lane, into a buffer
+the callback reads until it returns. For a relation of up to 64 lanes the
+buffer is on the stack and the visit allocates nothing either; a wider
+relation takes one `calloc` of its width for the whole call, never one sized
+by the relation, and failing it is `WIRELOG_SOURCE_QUERY_MEMORY` before any
+callback. An empty source, including every relation of an easy session not
+yet built, allocates nothing at any width.
+
 `tests/test_easy_source_inspection.c` records the evidence. After histories
 of 2,000 and 40,000 inserted rows (half removed again, with evaluation in
-between), a count and a key query make no `malloc`, `calloc`, `realloc`,
-`aligned_alloc` or `posix_memalign` call on the querying thread (the scan
-runs synchronously there) at either scale, counted by interposing those
-functions in the test executable (glibc, unsanitized builds), so the queries
-allocate no transient heap state through them. The governor's reserved bytes
-and, where `mallinfo2` is available, the allocator's in-use bytes also change
-by exactly 0, while the exact count still matches the history.
+between), a count, a key query and a two-lane visit whose callback allocates
+nothing make no `malloc`, `calloc`, `realloc`, `aligned_alloc` or
+`posix_memalign` call on the querying thread (the scan runs synchronously
+there) at either scale, counted by interposing those functions in the test
+executable (glibc, unsanitized builds), so the queries allocate no transient
+heap state through them. The governor's reserved bytes and, where
+`mallinfo2` is available, the allocator's in-use bytes also change by
+exactly 0, while the exact count and the visit's row and match counts still
+match the history.
 
 ### Private scalar-copy constructor cleanup and source funding
 

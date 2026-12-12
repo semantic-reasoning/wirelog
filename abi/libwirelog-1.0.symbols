@@ -21,6 +21,7 @@ wirelog_easy_snapshot
 wirelog_easy_source_count
 wirelog_easy_source_key_exists
 wirelog_easy_source_validate
+wirelog_easy_source_visit
 wirelog_easy_step
 wirelog_error_string
 wirelog_evaluate
@@ -106,5 +107,6 @@ wirelog_session_snapshot_typed
 wirelog_session_source_count
 wirelog_session_source_key_exists
 wirelog_session_source_validate
+wirelog_session_source_visit
 wirelog_session_step
 wirelog_version_string

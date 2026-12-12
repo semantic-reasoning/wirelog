@@ -1056,8 +1056,13 @@ wl_session_step(wl_session_t *session);
  * wl_session_snapshot between the two to get a baseline. Callback row/name
  * pointers are valid only for the callback invocation. Destruction from a
  * callback remains unsupported.
+ *
+ * Returns: 0 when the callback was registered, EINVAL for a NULL @session,
+ * and the admission error (EBUSY, EIO) when the session refused the change,
+ * for example from a snapshot callback or while another operation runs.  A
+ * refusal leaves the previous callback registered.
  */
-void
+int
 wl_session_set_delta_cb(wl_session_t *session, wirelog_on_delta_fn callback,
     void *user_data);
 
@@ -1120,6 +1125,29 @@ wl_session_inspection_begin(wl_session_t *session);
 
 void
 wl_session_inspection_end(wl_session_t *session);
+
+/*
+ * Source visit guard (Issue #2487).  A source visit runs host code while it
+ * reads a relation's storage, and the inspection reservation alone does not
+ * keep a mutation out: wl_session_operation_begin() and the mutation gate
+ * admit while other operations are active.  The backend calls
+ * wl_session_source_visit_enter() after validation and before the first
+ * callback, and wl_session_source_visit_leave() after the last, both inside
+ * the reservation.  While the flag is set the session refuses every
+ * operation that can change or free storage: step, snapshot, insert,
+ * remove, compound allocation, cold input and sealing are refused, and
+ * wl_session_destroy() aborts the process instead of waiting forever for a
+ * reservation its own caller holds.  The flag is per session, so a callback
+ * visiting a second session cannot lift it.
+ */
+void
+wl_session_source_visit_enter(wl_session_t *session);
+
+void
+wl_session_source_visit_leave(wl_session_t *session);
+
+bool
+wl_session_source_visit_active(wl_session_t *session);
 
 wirelog_source_query_status_t
 wl_session_source_query(wl_session_t *session, const wl_source_query_t *query,

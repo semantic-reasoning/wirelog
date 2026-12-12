@@ -102,8 +102,10 @@ wl_source_query_resolve(const struct wirelog_program *prog,
  * (wl_session_inspection_begin), the backend ADMIT check, then -- unless
  * q->mode is ADMIT -- wl_source_query_resolve() and the backend query, then
  * release.  With no @session (an easy session not yet built): resolve only,
- * answering zero / false, since no host call has been accepted.  On OK the
- * caller publishes @out; on failure @out is zero / false.
+ * answering zero / false, since no host call has been accepted; a VISIT is
+ * then complete with no rows.  On OK the caller publishes @out; on failure
+ * @out is zero / false, except that a VISIT's out->visited counts the
+ * callbacks that ran.
  */
 wirelog_source_query_status_t
 wl_source_query_run(wl_session_t *session, const struct wirelog_program *prog,

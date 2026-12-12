@@ -144,12 +144,14 @@ enum {
 /* Host source inspection request (Issue #2321).  ADMIT checks only the
  * session state; VALIDATE also selects and checks the relation's source
  * storage without reading rows; COUNT counts the rows equal to all @ncols
- * lanes; KEY reports whether any row's first lane equals lanes[0]. */
+ * lanes; KEY reports whether any row's first lane equals lanes[0]; VISIT
+ * passes each row to @visit (Issue #2487). */
 typedef enum {
     WL_SOURCE_QUERY_ADMIT = 0,
     WL_SOURCE_QUERY_VALIDATE,
     WL_SOURCE_QUERY_COUNT,
     WL_SOURCE_QUERY_KEY,
+    WL_SOURCE_QUERY_VISIT,
 } wl_source_query_mode_t;
 
 typedef struct wl_source_query {
@@ -161,11 +163,17 @@ typedef struct wl_source_query {
     uint32_t ncols;
     /* Physical source rows the scan may examine; no implicit default. */
     uint64_t max_rows;
+    /* VISIT only: called once per row; false stops the scan. */
+    wirelog_source_row_fn visit;
+    void *user_data;
 } wl_source_query_t;
 
 typedef struct wl_source_query_result {
     uint64_t count;
     bool exists;
+    /* VISIT: callbacks invoked, and whether every row was delivered. */
+    uint64_t visited;
+    bool complete;
 } wl_source_query_result_t;
 
 /**

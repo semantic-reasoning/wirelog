@@ -101,6 +101,8 @@ struct wl_session_admission {
     bool controlled_step_pending;
     bool controlled_step_complete;
     bool closing;
+    /* A source visit is running host callbacks (Issue #2487). */
+    bool source_visit_active;
     wl_session_close_phase_t close_phase;
     const void *close_owner;
     wl_session_exclusive_attempt_t *exclusive_attempt;
@@ -5597,6 +5599,7 @@ wl_session_operation_begin(wl_session_t *session)
     if (wl_session_admission_lock(admission) != 0)
         return EIO;
     if (admission->source_ticket.kind || admission->closing ||
+        admission->source_visit_active ||
         admission->controlled_step_pending
         || admission->controlled_step_complete ||
         admission->exclusive_attempt) {
@@ -5634,6 +5637,7 @@ wl_session_operation_begin_mutation(wl_session_t *session,
     if (wl_session_admission_lock(admission) != 0)
         return EIO;
     if (admission->source_ticket.kind || admission->closing ||
+        admission->source_visit_active ||
         admission->controlled_step_pending
         || admission->exclusive_attempt
         || (admission->controlled_step_complete
@@ -8423,6 +8427,12 @@ wl_session_destroy(wl_session_t *session)
         return;
     }
     if (wl_session_admission_lock(admission)) wl_session_gate_fatal();
+    if (admission->source_visit_active) {
+        wl_session_checked_unlock(admission);
+        fputs("wl_session_destroy: called from a source visit callback; "
+            "destroy after the visit returns\n", stderr);
+        wl_session_gate_fatal();
+    }
     bool parked = admission->source_ticket.kind || admission->closing
         || admission->close_phase != WL_SESSION_CLOSE_NONE
         || admission->exclusive_attempt || admission->controlled_step_pending
@@ -8880,23 +8890,25 @@ wl_session_operation_begin_callback(wl_session_t *session)
     return rc;
 }
 
-void
+int
 wl_session_set_delta_cb(wl_session_t *session, wirelog_on_delta_fn callback,
     void *user_data)
 {
     if (!session)
-        return;
+        return EINVAL;
     if (wl_session_delta_callback_is_current(session)) {
         if (session->backend && session->backend->session_set_delta_cb)
             session->backend->session_set_delta_cb(session, callback,
                 user_data);
-        return;
+        return 0;
     }
-    if (wl_session_operation_begin_callback(session) != 0)
-        return;
+    int rc = wl_session_operation_begin_callback(session);
+    if (rc != 0)
+        return rc;
     if (session->backend && session->backend->session_set_delta_cb)
         session->backend->session_set_delta_cb(session, callback, user_data);
     wl_session_operation_end(session);
+    return 0;
 }
 
 static int
@@ -9043,6 +9055,48 @@ wl_session_inspection_end(wl_session_t *session)
         wl_session_operation_end(session);
 }
 
+/* Only the backend's visit loop sets the flag, inside an inspection
+ * reservation, which refuses a nested reservation on the same session; so
+ * enter never finds the flag set and leave always finds it set. */
+void
+wl_session_source_visit_enter(wl_session_t *session)
+{
+    wl_session_admission_t *admission = session->operation_admission;
+    if (!admission || wl_session_admission_lock(admission) != 0)
+        wl_session_gate_fatal();
+    if (admission->source_visit_active || admission->active_operations == 0)
+        wl_session_gate_fatal();
+    admission->source_visit_active = true;
+    wl_session_checked_unlock(admission);
+}
+
+void
+wl_session_source_visit_leave(wl_session_t *session)
+{
+    wl_session_admission_t *admission = session->operation_admission;
+    if (!admission || wl_session_admission_lock(admission) != 0)
+        wl_session_gate_fatal();
+    if (!admission->source_visit_active)
+        wl_session_gate_fatal();
+    admission->source_visit_active = false;
+    wl_session_checked_unlock(admission);
+}
+
+bool
+wl_session_source_visit_active(wl_session_t *session)
+{
+    wl_session_admission_t *admission = session
+        ? session->operation_admission : NULL;
+    bool active;
+    if (!admission)
+        return false;
+    if (wl_session_admission_lock(admission) != 0)
+        wl_session_gate_fatal();
+    active = admission->source_visit_active;
+    wl_session_checked_unlock(admission);
+    return active;
+}
+
 wirelog_source_query_status_t
 wl_session_source_query(wl_session_t *session, const wl_source_query_t *query,
     wl_source_query_result_t *result)
@@ -9051,6 +9105,8 @@ wl_session_source_query(wl_session_t *session, const wl_source_query_t *query,
         return WIRELOG_SOURCE_QUERY_INVALID_ARGUMENT;
     result->count = 0;
     result->exists = false;
+    result->visited = 0;
+    result->complete = false;
     if (!session->backend || !session->backend->session_source_query)
         return WIRELOG_SOURCE_QUERY_UNSUPPORTED;
     return session->backend->session_source_query(session, query, result);

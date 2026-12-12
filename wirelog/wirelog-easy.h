@@ -336,8 +336,12 @@ wirelog_easy_step(wirelog_easy_session_t *s);
  * evaluated: the next snapshot or step evaluates them as it would in a
  * session that never had a callback.
  *
+ * The session refuses a registration made from a snapshot callback; that
+ * call returns WIRELOG_ERR_EXEC and leaves the previous callback registered.
+ *
  * Returns: WIRELOG_OK on success, or a wirelog_error_t describing the
- * plan/session build failure.  A NULL @s returns WIRELOG_ERR_EXEC.
+ * plan/session build failure.  A NULL @s or a refused registration returns
+ * WIRELOG_ERR_EXEC.
  */
 WIRELOG_API wirelog_error_t
 wirelog_easy_set_delta_cb(wirelog_easy_session_t *s, wirelog_on_delta_fn cb,
@@ -406,19 +410,22 @@ wirelog_easy_snapshot(wirelog_easy_session_t *s, const char *relation,
     void *user_data);
 
 /*
- * Host source inspection (Issue #2321, WIRELOG_SOURCE_QUERY_VERSION 1).
+ * Host source inspection (Issue #2321, WIRELOG_SOURCE_QUERY_VERSION 1; the
+ * visit call, Issue #2487, needs version 2).
  *
  * The easy counterparts of wirelog_session_source_count(),
- * wirelog_session_source_key_exists(), wirelog_session_source_validate()
- * and wirelog_session_lookup_symbol() in <wirelog/wirelog-advanced.h>, with
- * the same source, origin, admission, precedence, work and value contract
- * documented there.  In short: they report what the host inserted with
- * wirelog_easy_insert() (or _insert_sym()) and has not removed -- a rule
- * head's host input, never its derived rows -- without evaluating, invoking
- * callbacks or interning; relations with inline facts in the program,
- * schemas other than scalar `int64` / `symbol` / `string`, and names
- * starting with `$` or `__` are refused; @max_rows bounds the rows examined;
- * and every non-OK status leaves the outputs reset and is never absence.
+ * wirelog_session_source_key_exists(), wirelog_session_source_validate(),
+ * wirelog_session_source_visit() and wirelog_session_lookup_symbol() in
+ * <wirelog/wirelog-advanced.h>, with the same source, origin, admission,
+ * precedence, work, value and visit contract documented there.  In short:
+ * they report what the host inserted with wirelog_easy_insert() (or
+ * _insert_sym()) and has not removed -- a rule head's host input, never its
+ * derived rows -- without evaluating, interning or invoking any callback but
+ * the visit's own; relations with inline facts in the program, schemas other
+ * than scalar `int64` / `symbol` / `string`, and names starting with `$` or
+ * `__` are refused; @max_rows bounds the rows examined; and every non-OK
+ * status leaves the outputs reset and is never absence, apart from a visit's
+ * count of the callbacks that ran.
  *
  * Easy-specific behaviour:
  *
@@ -435,6 +442,14 @@ wirelog_easy_snapshot(wirelog_easy_session_t *s, const char *relation,
  *   still INVALID_ARGUMENT.
  * - STRING lanes are IDs from wirelog_easy_intern() or
  *   wirelog_easy_lookup_symbol(); lookup does not intern.
+ * - A visit of a session not yet built completes with no callback after full
+ *   validation and leaves it unbuilt.  On a built session, the easy insert,
+ *   remove, their _sym variants, step, snapshot, set_delta_cb and
+ *   make_compound are refused from inside the visit callback, and
+ *   wirelog_easy_close() on it aborts the process.  A refused _sym call may
+ *   already have interned its symbols.  wirelog_easy_intern() stays
+ *   available there: it changes no source row, and existing IDs keep their
+ *   values.
  */
 
 /**
@@ -489,6 +504,30 @@ wirelog_easy_source_key_exists(wirelog_easy_session_t *s,
 WIRELOG_API wirelog_source_query_status_t
 wirelog_easy_source_validate(wirelog_easy_session_t *s, const char *relation,
     uint32_t expected_ncols);
+
+/**
+ * wirelog_easy_source_visit:
+ * @s:            Open session.
+ * @relation:     Relation name.
+ * @ncols:        The relation's declared width.
+ * @max_rows:     Maximum source rows to visit.
+ * @visit:        Called once per source row; see wirelog_source_row_fn.
+ * @user_data:    Passed to @visit.
+ * @out_visited:  (out) Number of times @visit was called; reset to 0 on
+ *                entry and set on every return.
+ * @out_complete: (out) True when every source row was passed and no call
+ *                returned false; reset to false, meaningful only on OK.
+ *
+ * Pass every host source row of @relation to @visit, with the endings, work
+ * bound and re-entry rules of wirelog_session_source_visit(); see the
+ * section comment above for the easy-specific behaviour.
+ *
+ * Returns: WIRELOG_SOURCE_QUERY_OK, or the failure status.
+ */
+WIRELOG_API wirelog_source_query_status_t
+wirelog_easy_source_visit(wirelog_easy_session_t *s, const char *relation,
+    uint32_t ncols, uint64_t max_rows, wirelog_source_row_fn visit,
+    void *user_data, uint64_t *out_visited, bool *out_complete);
 
 /**
  * wirelog_easy_lookup_symbol:
