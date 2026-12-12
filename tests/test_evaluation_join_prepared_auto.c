@@ -304,7 +304,9 @@ init_relations_equal(const col_rel_t *a, const col_rel_t *b)
 }
 
 /* Drive one public route to completion. Between public calls, while an
- * automatic initializer is pending, checked destruction is refused once and
+ * automatic initializer is pending, the Original's attempt is active, so a
+ * control reset is refused with EBUSY and leaves the initializer, the attempt
+ * and its consumption unchanged; checked destruction is refused once and
  * leaves the session in place. */
 static int
 init_drive(wl_session_t **session, bool snapshot, capture_t *capture,
@@ -314,6 +316,34 @@ init_drive(wl_session_t **session, bool snapshot, capture_t *capture,
     for (unsigned turn = 0; result == EAGAIN; ++turn) {
         CHECK(turn < 1000000);
         wl_col_session_t *columnar = (wl_col_session_t *)*session;
+        if (columnar->cleanup_active
+            && wl_columnar_eval_stack_auto_initializer_pending(
+                columnar->cleanup_active)) {
+            wl_evaluation_control_t *original =
+                columnar->base.evaluation_control;
+            uint64_t attempt =
+                wl_evaluation_control_active_attempt_id(original);
+            uint64_t consumed = 0, again = 0;
+            CHECK(attempt && !wl_evaluation_control_test_active_consumed(
+                    original, attempt, &consumed));
+            wl_columnar_eval_stack_prepared_init_view_t view, after;
+            CHECK(!wl_columnar_eval_stack_auto_initializer_inspect(
+                    columnar->cleanup_active, columnar, &view));
+            CHECK(wl_evaluation_control_reset(original) == EBUSY);
+            CHECK(wl_evaluation_control_active_attempt_id(original) == attempt
+                && !wl_evaluation_control_test_active_consumed(original,
+                attempt, &again) && again == consumed);
+            CHECK(!wl_columnar_eval_stack_auto_initializer_inspect(
+                    columnar->cleanup_active, columnar, &after)
+                && after.phase == view.phase && after.action == view.action
+                && after.cursor == view.cursor
+                && after.original_identity == view.original_identity
+                && after.original_id == view.original_id
+                && after.support_identity == view.support_identity
+                && after.support_id == view.support_id
+                && after.action_pending == view.action_pending
+                && after.performed == view.performed);
+        }
         if (!*busy_refused && columnar->cleanup_active
             && wl_columnar_eval_stack_auto_initializer_pending(
                 columnar->cleanup_active)) {
@@ -487,7 +517,7 @@ test_prepared_init_session(init_route_row_t row)
         && healthy.route.origin_owned == general
         && healthy.route.adopted == general);
     CHECK(healthy.births == 1u && healthy.births_active == general);
-    if (!snapshot) CHECK(healthy.busy_refused);
+    CHECK(healthy.busy_refused == !snapshot);
     const unsigned stages[] = {
         0u, 1u, 2u, 2u + steps - 1u, 2u + steps + 2u
     };
