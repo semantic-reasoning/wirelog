@@ -252,20 +252,42 @@ The #2367 prepared-initializer bundle (Refs #2367 only) delivers:
 
 It does not close #2367. Still open within #2367:
 
-- the unary BEGIN has no production caller; wiring it enables a new route;
-- the adoption of a PARKED parent by a STEP that is not generally observed is
-  not reached: a delta callback makes the step generally observed, and its
-  parent is born adopted;
-- CLOSE and reset cannot run during construction (checked destruction is refused
-  and reset needs a finished attempt), so the rows reset only after the stop
-  resolves;
+- the unary BEGIN has no production caller; wiring it enables a new route. The
+  selected numeric unary FINISH funding of #2369 (PR #2485) is now on main, so
+  the wiring can be qualified against it; this bundle does not wire it;
 - thread identity across the 16-byte C11 `thrd_t` and the prepared Native
-  initialization items of the Windows handoff;
+  initialization items of the Windows handoff: the peer-thread refusal runs on
+  the MSVC C11 leg, and its cost binding stays open with the #2370 items below;
 - for #2370: the session initializer interval (rebegin, action, settle, ACK and
   launch consume) has no whole-call bound; the four-profile cost and carry
   qualification named at the support charge in `eval_stack.c` is not done; and
   the Native/Source carry across a retained launch (PREPARED_MORE) is
   unqualified.
+
+The second #2367 bundle (Refs #2367 only) delivers:
+
+- `evaluation_join_prepared_parent_parked`, also in the K3 provider list: a STEP
+  with a delta callback over `r(x) :- a(x,y)`, an identity MAP of column 0 of a
+  two-column INT64 EDB, is not generally observed when it is created, so its
+  parent's MAIN is born cold and parked; the observed preflight's phase-2
+  ENOTSUP promotes the step, and the observed drive adopts the PARKED parent.
+  The earlier record that a delta callback makes the step generally observed
+  held for the JOIN program of the observed route row, the only row with a
+  delta callback, not in general. Promotion at phase 2 is tested, at phase 5 it
+  is not. The test pins the healthy run, the limits T, T-1, C and C-1 and
+  cancellations at preflight checkpoint (2,0) and at checkpoint 49, each stopped
+  run followed by a reset and a retry equal to the reference;
+- on the default, recursive and observed initializer routes, a control reset
+  between public calls while an initializer is pending is refused with EBUSY,
+  because the Original's attempt is active, and leaves the initializer, the
+  attempt and its consumption unchanged; on the snapshot route the test asserts,
+  for the healthy run, that no initializer is pending between public calls.
+  Checked destruction is refused at the first such point of each run. CLOSE and
+  reset during construction are therefore refused by contract rather than
+  missing, and the rows reset after the stop resolves;
+- found while probing the narrow observer's refusals (Refs #2301): the general
+  observed transaction refuses a rule head whose `$in$` seed shadow holds host
+  rows instead of losing those rows; `docs/SEMANTICS.md` states the refusal.
 
 The #2368 bundle in PR #2386 (Refs #2368 only) delivers:
 
