@@ -7495,6 +7495,12 @@ foreach route : ['default', 'recursive', 'observed', 'snapshot']
        env: ['WIRELOG_JOIN_BATCH_BYTES=', 'WIRELOG_JOIN_BATCH_STRICT='],
        suite: ['unit', 'tsan'], timeout: 120)
 endforeach
+# A PARKED session parent adopted by a STEP promoted at observed preflight.
+test('evaluation_join_prepared_parent_parked',
+     test_evaluation_join_prepared_auto_exe,
+     args: ['--prepared-parent-parked'],
+     env: ['WIRELOG_JOIN_BATCH_BYTES=', 'WIRELOG_JOIN_BATCH_STRICT='],
+     suite: ['unit', 'tsan'], timeout: 120)
 
 # The suite grew with the retained cleanup matrices: 54-90 s under ASan and
 # 361 s on the gcc TSan leg of PR run 43579525238 (275 s in run 43565866587),
