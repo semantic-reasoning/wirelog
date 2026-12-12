@@ -471,6 +471,15 @@ def validate_tsan_exemption_probe(primary: str) -> None:
     k3 = step_block(primary, "Verify K3 portable provider results")
     assert re.findall(r"--extra-log\s+\S+", k3) == ["--extra-log tsan-exempt-python3"], \
         "K3 provider check must read tsan-exempt-python3.json alongside testlog.json"
+    dependencies = step_block(primary, "Install dependencies")
+    install_tidy = step_block(primary, "Install clang-tidy (pinned major)")
+    packages = re.findall(r"^          sudo apt-get install -y (.*)$",
+                          dependencies.replace("\\\n", ""), re.MULTILINE)
+    assert len(packages) == 1 and {
+        "gnupg", "software-properties-common", "lsb-release", "wget"
+    }.issubset(packages[0].split()), "build-primary must install the LLVM bootstrap prerequisites"
+    assert primary.index(dependencies) < primary.index(install_tidy), \
+        "LLVM bootstrap prerequisites must be installed before clang-tidy"
     tidy = step_block(primary, "clang-tidy ratchet gate")
     assert "if:" not in tidy and "continue-on-error" not in tidy, \
         "clang-tidy ratchet gate must run unconditionally"
@@ -1112,7 +1121,7 @@ class TsanShardTests(unittest.TestCase):
                               "      - name: Fetch\n        uses: actions/download-artifact@v7\n"
                               "        with:\n          name: tsan-gcc-shard-1\n\n"
                               "      - name: Prove TSan exemptions\n"),
-            "strace": (" b3sum strace\n", " b3sum\n"),
+            "strace": (" b3sum strace ", " b3sum "),
             "k3 extra-log": ("check-k3-providers.py linux builddir --extra-log tsan-exempt-python3\n",
                              "check-k3-providers.py linux builddir\n"),
             "tsan-exempt-python3.json": ("--extra-log tsan-exempt-python3\n",
@@ -1141,6 +1150,16 @@ class TsanShardTests(unittest.TestCase):
             mutated = self.text.replace(block, reordered, 1)
             with self.assertRaisesRegex(AssertionError, "before clang-tidy"):
                 validate(mutated)
+
+    def test_llvm_bootstrap_prerequisites_are_pinned(self):
+        primary = "build-primary"
+        packages = "gnupg software-properties-common lsb-release wget".split()
+        for missing in packages:
+            with self.subTest(missing=missing):
+                mutated = self.mutate_block(primary, " ".join(packages),
+                                            " ".join(p for p in packages if p != missing))
+                with self.assertRaisesRegex(AssertionError, "LLVM bootstrap prerequisites"):
+                    validate(mutated)
 
     def test_exemption_match_is_pinned(self):
         job = "tsan-exempt-verify"

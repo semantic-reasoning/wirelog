@@ -174,7 +174,9 @@ jobs:
       - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y ninja-build libmbedtls-dev uncrustify abigail-tools b3sum strace
+          # The pinned clang-tidy install uses the LLVM repository setup script.
+          sudo apt-get install -y ninja-build libmbedtls-dev uncrustify abigail-tools b3sum strace \
+            gnupg software-properties-common lsb-release wget
 
       # The lane must not take the runner image's Meson: the distro package
       # lags the toolchain the #2397/TSan lanes need (--slice), and self-hosted
