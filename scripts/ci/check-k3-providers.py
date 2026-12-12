@@ -58,6 +58,7 @@ TESTS = [f"evaluation_materialized_selectors_{mode}" for mode in SELECTORS] + [
     "evaluation_join_prepared_init_recursive",
     "evaluation_join_prepared_init_observed",
     "evaluation_join_prepared_init_snapshot",
+    "evaluation_join_prepared_parent_parked",
     "evaluation_join_acceptance_running-growth", "evaluation_join_hosts_funding",
     "evaluation_join_probes_recursive-prefilter",
     "evaluation_join_probes_recursive-prefilter-flat",
