@@ -1193,92 +1193,93 @@ static void host_check_end(host_t *f, int rc){
         !COL_SESSION(f->session)->cleanup_reserved_bytes &&
         !f->registry->active_leases && !wl_columnar_expr_test_callback_depth());
 }
-static void session_stops(void){
+static void
+session_stops(unsigned abi, unsigned route)
+{
     const unsigned targets[] = {456, 458, 502, 521, 512, 513, 515, 777, 41};
-    for (unsigned abi = 0; abi < 2; ++abi)for (unsigned route = 0; route < 3;
-            ++route)
-            for (unsigned filter = 0; filter < 2;
-                ++filter) for (unsigned target = 0;
-                    target < sizeof(targets)/sizeof(*targets); ++target){
-                    if (!abi && targets[target] == 458) continue;
-                    for (host_action = 0; host_action < 4; ++host_action) {
-                        host_route_current = route;
-                        host_filter_current = filter;
-                        host_t f = host_open(abi, true, filter, 0, route);
-                        host_bind(&f); host_prepare_route(&f, route);
-                        CHECK(!wl_session_insert(f.session, "input", f.input[0],
-                            1, 2) && !complete(f.session));
-                        host_contents(&f, 1);
-                        if (route == 2) CHECK(f.session->source_c1_admission);
-                        col_rel_t *prior =
-                            session_find_rel(COL_SESSION(f.session), "out");
-                        col_relation_snapshot_t generation =
-                            wl_columnar_relation_snapshot(prior);
-                        for (unsigned i = 1; i < 3;
-                            ++i) CHECK(!wl_session_insert(f.session, "input",
-                                f.input[i], 1, 2));
-                        host_calls = host_entries = host_owner_reads =
-                            host_auth_proofs = 0;
-                        host_successor = 0; host_target = targets[target];
-                        host_progress = host_target == 41?512:0;
-                        host_stop_enabled = true; host_stopped = false;
-                        if (host_action ==
-                            1) CHECK(!wl_evaluation_control_configure(f.control,
-                                UINT64_MAX-1));
-                        wl_columnar_expr_test_checkpoint = host_control_hook;
-                        wl_columnar_session_test_source_tail = host_source_tail;
-                        int rc = complete(f.session);
-                        wl_columnar_expr_test_checkpoint = host_observe;
-                        wl_columnar_session_test_source_tail = NULL;
-                        host_stop_enabled = false;
-                        if (!host_stopped) fprintf(stderr,
-                                "host stop missing abi=%u route=%u filter=%u target=%u action=%u rc=%d entries=%u calls=%u\n",
-                                abi, route, filter, host_target, host_action,
-                                rc, host_entries, host_calls);
-                        CHECK(host_stopped &&
-                            (route == 1?host_auth_proofs:host_owner_reads) &&
-                            rc ==
-                            (host_action == 0?WL_EVALUATION_CONTROL_CANCELLED:
-                            host_action ==
-                            1?WL_EVALUATION_CONTROL_WORK_LIMIT:host_action ==
-                            2?EINVAL:EOVERFLOW));
-                        host_contents(&f, 1);
-                        CHECK(f.events == 1 &&
-                            prior == session_find_rel(COL_SESSION(f.session),
-                            "out") &&
-                            wl_columnar_relation_snapshot_equal(generation,
-                            wl_columnar_relation_snapshot(prior)));
-                        host_check_end(&f, rc);
-                        int reset_rc = wl_evaluation_control_reset(f.control);
-                        int configure_rc = reset_rc ? reset_rc :
-                            wl_evaluation_control_configure(f.control, 0);
-                        int resume_rc =
-                            configure_rc ? configure_rc : complete(f.session);
-                        if (reset_rc || configure_rc || resume_rc)
-                            fprintf(stderr,
-                                "host retry abi=%u route=%u filter=%u target=%u action=%u reset=%d configure=%d resume=%d phase=%u origin=%u\n",
-                                abi, route, filter, host_target, host_action,
-                                reset_rc, configure_rc, resume_rc,
-                                COL_SESSION(
-                                    f.session)->controlled_step_reset.phase,
-                                COL_SESSION(
-                                    f.session)->controlled_step_reset.origin);
-                        CHECK(!reset_rc && !configure_rc && !resume_rc);
-                        unsigned count = filter?1:3; host_contents(&f, count);
-                        CHECK(f.events == count && f.positive == count &&
-                            !f.negative);
-                        CHECK(!wl_session_remove(f.session, "input", f.input[0],
-                            1, 2) && !complete(f.session));
-                        host_contents(&f, count-1);
-                        CHECK(f.events == count+1 && f.negative == 1);
-                        CHECK(!wl_session_insert(f.session, "input", f.input[0],
-                            1, 2) && !complete(f.session));
-                        host_contents(&f, count);
-                        CHECK(f.events == count+2 && f.positive == count+1 &&
-                            !complete(f.session) && f.events == count+2);
-                        host_close(&f);
-                    }
-                }
+    for (unsigned filter = 0; filter < 2; ++filter) {
+        for (unsigned target = 0;
+            target < sizeof(targets)/sizeof(*targets); ++target) {
+            if (!abi && targets[target] == 458) continue;
+            for (host_action = 0; host_action < 4; ++host_action) {
+                host_route_current = route;
+                host_filter_current = filter;
+                host_t f = host_open(abi, true, filter, 0, route);
+                host_bind(&f); host_prepare_route(&f, route);
+                CHECK(!wl_session_insert(f.session, "input", f.input[0],
+                    1, 2) && !complete(f.session));
+                host_contents(&f, 1);
+                if (route == 2) CHECK(f.session->source_c1_admission);
+                col_rel_t *prior =
+                    session_find_rel(COL_SESSION(f.session), "out");
+                col_relation_snapshot_t generation =
+                    wl_columnar_relation_snapshot(prior);
+                for (unsigned i = 1; i < 3;
+                    ++i) CHECK(!wl_session_insert(f.session, "input",
+                        f.input[i], 1, 2));
+                host_calls = host_entries = host_owner_reads =
+                    host_auth_proofs = 0;
+                host_successor = 0; host_target = targets[target];
+                host_progress = host_target == 41?512:0;
+                host_stop_enabled = true; host_stopped = false;
+                if (host_action ==
+                    1) CHECK(!wl_evaluation_control_configure(f.control,
+                        UINT64_MAX-1));
+                wl_columnar_expr_test_checkpoint = host_control_hook;
+                wl_columnar_session_test_source_tail = host_source_tail;
+                int rc = complete(f.session);
+                wl_columnar_expr_test_checkpoint = host_observe;
+                wl_columnar_session_test_source_tail = NULL;
+                host_stop_enabled = false;
+                if (!host_stopped) fprintf(stderr,
+                        "host stop missing abi=%u route=%u filter=%u target=%u action=%u rc=%d entries=%u calls=%u\n",
+                        abi, route, filter, host_target, host_action,
+                        rc, host_entries, host_calls);
+                CHECK(host_stopped &&
+                    (route == 1?host_auth_proofs:host_owner_reads) &&
+                    rc ==
+                    (host_action == 0?WL_EVALUATION_CONTROL_CANCELLED:
+                    host_action ==
+                    1?WL_EVALUATION_CONTROL_WORK_LIMIT:host_action ==
+                    2?EINVAL:EOVERFLOW));
+                host_contents(&f, 1);
+                CHECK(f.events == 1 &&
+                    prior == session_find_rel(COL_SESSION(f.session),
+                    "out") &&
+                    wl_columnar_relation_snapshot_equal(generation,
+                    wl_columnar_relation_snapshot(prior)));
+                host_check_end(&f, rc);
+                int reset_rc = wl_evaluation_control_reset(f.control);
+                int configure_rc = reset_rc ? reset_rc :
+                    wl_evaluation_control_configure(f.control, 0);
+                int resume_rc =
+                    configure_rc ? configure_rc : complete(f.session);
+                if (reset_rc || configure_rc || resume_rc)
+                    fprintf(stderr,
+                        "host retry abi=%u route=%u filter=%u target=%u action=%u reset=%d configure=%d resume=%d phase=%u origin=%u\n",
+                        abi, route, filter, host_target, host_action,
+                        reset_rc, configure_rc, resume_rc,
+                        COL_SESSION(
+                            f.session)->controlled_step_reset.phase,
+                        COL_SESSION(
+                            f.session)->controlled_step_reset.origin);
+                CHECK(!reset_rc && !configure_rc && !resume_rc);
+                unsigned count = filter?1:3; host_contents(&f, count);
+                CHECK(f.events == count && f.positive == count &&
+                    !f.negative);
+                CHECK(!wl_session_remove(f.session, "input", f.input[0],
+                    1, 2) && !complete(f.session));
+                host_contents(&f, count-1);
+                CHECK(f.events == count+1 && f.negative == 1);
+                CHECK(!wl_session_insert(f.session, "input", f.input[0],
+                    1, 2) && !complete(f.session));
+                host_contents(&f, count);
+                CHECK(f.events == count+2 && f.positive == count+1 &&
+                    !complete(f.session) && f.events == count+2);
+                host_close(&f);
+            }
+        }
+    }
 }
 
 static void host_failure_closed(host_t *f, int expected){
@@ -2083,14 +2084,49 @@ static void policy_depth(void){
         }
 }
 
-int main(int argc, char **argv){
-    if (argc == 2 && !strcmp(argv[1], "join-forward")) {
-        join_forward_refusals(); return 0;
+static void
+expression_core(void)
+{
+    decode_oracles();
+    invoke_oracles();
+    scalar_parity();
+    malformed_parity();
+    decode_stops();
+    invoke_stops();
+    lifetime();
+    policy_depth();
+}
+
+int
+main(int argc, char **argv)
+{
+    if (argc == 1) {
+        expression_core();
+        session_positive();
+        for (unsigned abi = 0; abi < 2; ++abi)
+            for (unsigned route = 0; route < 3; ++route)
+                session_stops(abi, route);
+        host_errors();
+        join_forward_refusals();
+        public_errors();
+        puts("bounded extension expressions: all checks passed");
+    } else if (argc == 2 && !strcmp(argv[1], "core")) {
+        expression_core();
+    } else if (argc == 2 && !strcmp(argv[1], "session-positive")) {
+        session_positive();
+    } else if (argc == 2 && !strcmp(argv[1], "host-errors")) {
+        host_errors();
+    } else if (argc == 2 && !strcmp(argv[1], "join-forward")) {
+        join_forward_refusals();
+    } else if (argc == 2 && !strcmp(argv[1], "public-errors")) {
+        public_errors();
+    } else if (argc == 4 && !strcmp(argv[1], "session-stops")
+        && strlen(argv[2]) == 1 && argv[2][0] >= '0' && argv[2][0] <= '1'
+        && strlen(argv[3]) == 1 && argv[3][0] >= '0' && argv[3][0] <= '2') {
+        session_stops((unsigned)(argv[2][0] - '0'),
+            (unsigned)(argv[3][0] - '0'));
+    } else {
+        return 2;
     }
-    if (argc != 1) return 2;
-    decode_oracles(); invoke_oracles(); scalar_parity(); malformed_parity();
-    decode_stops(); invoke_stops(); lifetime(); policy_depth();
-    session_positive();
-    session_stops(); host_errors(); join_forward_refusals(); public_errors();
-    puts("bounded extension expressions: all checks passed"); return 0;
+    return 0;
 }
