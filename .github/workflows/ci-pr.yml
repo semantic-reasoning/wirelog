@@ -435,8 +435,8 @@ jobs:
     needs: [lint, build-scope]
     if: ${{ needs.build-scope.outputs.build-required == 'true' }}
     runs-on: ${{ matrix.os }}
-    # macOS hit the 120-minute job limit after 2,670 of 2,810 tests in
-    # run 48504150383. Windows/MSVC keeps its 120-minute cold-build budget.
+    # macOS hit the 120-minute job limit in run 48504150383. Windows/MSVC
+    # hit the same limit with its last few tests running in 48719796622.
     timeout-minutes: ${{ matrix.timeout_minutes }}
     strategy:
       fail-fast: false
@@ -452,7 +452,7 @@ jobs:
           - os: windows-latest
             compiler: msvc
             cc: cl
-            timeout_minutes: 120
+            timeout_minutes: 150
 
     steps:
       - uses: actions/checkout@v5
