@@ -830,8 +830,17 @@ Its missing IDB head is represented by a virtual empty observer baseline; that
 baseline does not register or publish the relation. The framed evaluator
 registers the output only with its normal commit. A separately registered
 empty IDB head is rejected because replacing an existing target is outside
-this route. All other callback plans return `ENOTSUP` before the control
-attempt begins.
+this route. All other callback plans take the general observed transaction
+described below or return `ENOTSUP` before the control attempt begins.
+
+The general observed transaction, which serves an evaluating SNAPSHOT and an
+observed STEP whose plan the narrow route above does not take, refuses a rule
+head whose `$in$` seed shadow holds host-inserted rows. It returns `ENOTSUP`
+from its registry lookup, inside the attempt but before evaluation and
+publication, and leaves the head and its host rows in place; a shadow that
+removals have emptied is admitted. Until this check the transaction retired the
+shadow together with the head it replaced and lost those rows. A head served by
+the canonical seed route for inline facts does not reach this check.
 
 The framed evaluator validates each operator's detailed metadata before
 executing that operator; a later execution error can therefore follow an
