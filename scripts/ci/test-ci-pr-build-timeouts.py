@@ -17,7 +17,7 @@ TEST_MESON = WORKFLOW.parents[2] / "tests/meson.build"
 PROJECT_MESON = WORKFLOW.parents[2] / "meson.build"
 EXPECTED_TIMEOUTS = {
     "macos-latest": 150,
-    "windows-latest": 120,
+    "windows-latest": 150,
 }
 # Issue #2397: Linux Clang runs as SHARD_COUNT `meson test --slice K/N` jobs
 # with a per-shard job budget, a shorter test-step budget (so the evidence
@@ -735,14 +735,14 @@ class CiPrBuildTimeoutTests(unittest.TestCase):
             validate(mutated)
 
     def test_missing_windows_budget_is_rejected(self):
-        mutated = re.sub(r"\n            timeout_minutes: 120(?=\n\n    steps:)",
+        mutated = re.sub(r"\n            timeout_minutes: 150(?=\n\n    steps:)",
                          "", self.text)
         self.assertNotEqual(mutated, self.text)
         with self.assertRaisesRegex(AssertionError, "lacks a timeout"):
             validate(mutated)
 
-    def test_windows_budget_remains_120(self):
-        mutated = self.change_platform_budget("windows-latest", 120, 60)
+    def test_windows_budget_remains_150(self):
+        mutated = self.change_platform_budget("windows-latest", 150, 120)
         with self.assertRaisesRegex(AssertionError, "unexpected"):
             validate(mutated)
 
@@ -750,7 +750,7 @@ class CiPrBuildTimeoutTests(unittest.TestCase):
         entry = ("          - os: windows-latest\n"
                  "            compiler: msvc\n"
                  "            cc: cl\n"
-                 "            timeout_minutes: 120\n")
+                 "            timeout_minutes: 150\n")
         mutated = self.text.replace(entry, entry + entry)
         self.assertNotEqual(mutated, self.text)
         with self.assertRaisesRegex(AssertionError, "duplicate"):

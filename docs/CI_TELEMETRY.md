@@ -1651,10 +1651,13 @@ reached; the tests it did not reach add more. With the compile, the job
 needs more than 75 minutes.
 
 The macOS budget was raised to 120 minutes. In PR run 48504150383, the
-job hit that limit after 2,670 of 2,810 tests. macOS now has 150 minutes
-and Windows MSVC has 120 minutes. The individual test watchdogs remain
-in force. `scripts/ci/test-ci-pr-build-timeouts.py` pins both job budgets.
+job hit that limit after 2,670 of 2,810 tests. In PR run 48719796622,
+Windows MSVC also hit 120 minutes, with its final tests still running.
+Both platforms now have a 150-minute job limit. The individual test
+watchdogs remain in force. `scripts/ci/test-ci-pr-build-timeouts.py` pins
+both job budgets.
 [macOS job log](https://github.com/semantic-reasoning/wirelog/actions/runs/48504150383/job/149007329930)
+[MSVC job log](https://github.com/semantic-reasoning/wirelog/actions/runs/48719796622/job/149763671516)
 
 ## Linux x64 PR sanitizer budget
 
