@@ -304,7 +304,9 @@ init_relations_equal(const col_rel_t *a, const col_rel_t *b)
 }
 
 /* Drive one public route to completion. Between public calls, while an
- * automatic initializer is pending, checked destruction is refused once and
+ * automatic initializer is pending, the Original's attempt is active, so a
+ * control reset is refused with EBUSY and leaves the initializer, the attempt
+ * and its consumption unchanged; checked destruction is refused once and
  * leaves the session in place. */
 static int
 init_drive(wl_session_t **session, bool snapshot, capture_t *capture,
@@ -314,6 +316,34 @@ init_drive(wl_session_t **session, bool snapshot, capture_t *capture,
     for (unsigned turn = 0; result == EAGAIN; ++turn) {
         CHECK(turn < 1000000);
         wl_col_session_t *columnar = (wl_col_session_t *)*session;
+        if (columnar->cleanup_active
+            && wl_columnar_eval_stack_auto_initializer_pending(
+                columnar->cleanup_active)) {
+            wl_evaluation_control_t *original =
+                columnar->base.evaluation_control;
+            uint64_t attempt =
+                wl_evaluation_control_active_attempt_id(original);
+            uint64_t consumed = 0, again = 0;
+            CHECK(attempt && !wl_evaluation_control_test_active_consumed(
+                    original, attempt, &consumed));
+            wl_columnar_eval_stack_prepared_init_view_t view, after;
+            CHECK(!wl_columnar_eval_stack_auto_initializer_inspect(
+                    columnar->cleanup_active, columnar, &view));
+            CHECK(wl_evaluation_control_reset(original) == EBUSY);
+            CHECK(wl_evaluation_control_active_attempt_id(original) == attempt
+                && !wl_evaluation_control_test_active_consumed(original,
+                attempt, &again) && again == consumed);
+            CHECK(!wl_columnar_eval_stack_auto_initializer_inspect(
+                    columnar->cleanup_active, columnar, &after)
+                && after.phase == view.phase && after.action == view.action
+                && after.cursor == view.cursor
+                && after.original_identity == view.original_identity
+                && after.original_id == view.original_id
+                && after.support_identity == view.support_identity
+                && after.support_id == view.support_id
+                && after.action_pending == view.action_pending
+                && after.performed == view.performed);
+        }
         if (!*busy_refused && columnar->cleanup_active
             && wl_columnar_eval_stack_auto_initializer_pending(
                 columnar->cleanup_active)) {
@@ -447,9 +477,11 @@ typedef enum {
  * - default: a STEP over the three-way JOIN, neither recursive nor observed;
  *   the parent's one MAIN is born cold, before the Original BEGIN;
  * - recursive: a STEP over the legacy recursive path, likewise;
- * - observed: a STEP with a delta callback, which makes the step generally
- *   observed, so the parent is owned by the observed origin and adopted, and
- *   its one MAIN is born after the Original BEGIN, with no cold birth;
+ * - observed: a STEP with a delta callback over this JOIN program, which is
+ *   generally observed when the step is created, so the parent is owned by
+ *   the observed origin and adopted, and its one MAIN is born after the
+ *   Original BEGIN, with no cold birth (test_prepared_parent_parked covers a
+ *   step promoted later);
  * - snapshot: an evaluating SNAPSHOT, likewise observed and adopted.
  *
  * Every construction takes CAPTURE, ADMIT, STEPS CLEAR, three RESTORE and
@@ -485,7 +517,7 @@ test_prepared_init_session(init_route_row_t row)
         && healthy.route.origin_owned == general
         && healthy.route.adopted == general);
     CHECK(healthy.births == 1u && healthy.births_active == general);
-    if (!snapshot) CHECK(healthy.busy_refused);
+    CHECK(healthy.busy_refused == !snapshot);
     const unsigned stages[] = {
         0u, 1u, 2u, 2u + steps - 1u, 2u + steps + 2u
     };
@@ -505,6 +537,284 @@ test_prepared_init_session(init_route_row_t row)
             && o.first_calls == stages[k] + cancel + 1u
             && o.calls == o.first_calls && !o.route_mixed);
     }
+}
+
+/* A PARKED parent adopted by a promoted STEP. With a delta callback, the rule
+ * r(x) :- a(x,y), which copies column 0 of a two-column INT64 EDB, is not
+ * generally observed when the step is created: it lowers to VARIABLE, an
+ * identity MAP of column 0 and CONSOLIDATE, a shape the creation-time shape
+ * read does not flag (a MAP of column 1 is flagged and born general). So the
+ * parent's MAIN is born cold, before the Original BEGIN, and parked. The
+ * observed preflight returns ENOTSUP at phase 2 on the declared width, the
+ * step is promoted and the observed drive adopts the PARKED parent: it
+ * reaches checkpoint 49, whose only call site follows the adoption test, and
+ * births no second MAIN. */
+extern void (*wl_columnar_session_test_observed_preflight_checkpoint)(
+    wl_evaluation_control_t *, unsigned, size_t);
+extern void (*wl_columnar_session_test_observed_transaction_checkpoint)(
+    wl_evaluation_control_t *, unsigned, uint32_t,
+    const wl_columnar_eval_private_bindings_t *);
+
+enum { PARKED_STOP_NONE, PARKED_STOP_PHASE2, PARKED_STOP_49 };
+
+typedef struct {
+    int result;
+    unsigned births, births_active, cp49, cp50, preflight_count;
+    unsigned preflight[16][2];
+} parked_run_t;
+
+typedef struct {
+    parked_run_t first, retry;
+    uint64_t at49, consumed;
+} parked_outcome_t;
+
+static parked_run_t *parked_run;
+static uint64_t *parked_at49;
+static unsigned parked_stop;
+static bool parked_stopped;
+
+static void
+parked_preflight(wl_evaluation_control_t *control, unsigned phase,
+    size_t byte)
+{
+    parked_run_t *run = parked_run;
+    CHECK(run->preflight_count < 16);
+    run->preflight[run->preflight_count][0] = phase;
+    run->preflight[run->preflight_count++][1] = (unsigned)byte;
+    if (parked_stop == PARKED_STOP_PHASE2 && !parked_stopped && phase == 2) {
+        parked_stopped = true;
+        wl_evaluation_control_request_cancel(control);
+    }
+}
+
+static void
+parked_transaction(wl_evaluation_control_t *control, unsigned phase,
+    uint32_t index, const wl_columnar_eval_private_bindings_t *bindings)
+{
+    (void)index; (void)bindings;
+    if (phase == 50) ++parked_run->cp50;
+    if (phase != 49) return;
+    if (!parked_run->cp49++ && parked_at49) {
+        uint64_t attempt = wl_evaluation_control_active_attempt_id(control);
+        CHECK(attempt && !wl_evaluation_control_test_active_consumed(control,
+            attempt, parked_at49));
+        parked_at49 = NULL;
+    }
+    if (parked_stop == PARKED_STOP_49 && !parked_stopped) {
+        parked_stopped = true;
+        wl_evaluation_control_request_cancel(control);
+    }
+}
+
+typedef struct {
+    int64_t rows[8];
+    unsigned count;
+} parked_capture_t;
+
+static void
+parked_delta(const char *name, const int64_t *row, uint32_t width,
+    int difference, void *data)
+{
+    if (strcmp(name, "r")) return;
+    parked_capture_t *capture = data;
+    CHECK(width == 1 && difference == 1 && capture->count < 8);
+    capture->rows[capture->count++] = row[0];
+}
+
+static void
+parked_drive(wl_session_t *session, parked_run_t *run)
+{
+    init_counters_reset(INIT_INJECT_NONE, 0);
+    *run = (parked_run_t){0};
+    parked_run = run;
+    run->result = EAGAIN;
+    for (unsigned turn = 0; run->result == EAGAIN; ++turn) {
+        CHECK(turn < 1000000);
+        run->result = wl_session_step(session);
+    }
+    run->births = init_births; run->births_active = init_births_active;
+}
+
+/* One controlled STEP of TEXT under LIMIT (0: none) and STOP, beside an
+ * uncontrolled reference with the same callback. A stopped run publishes
+ * nothing; after a control reset with no limit the same session completes
+ * and equals the reference, and the Original's references return to their
+ * count before the session existed. */
+static void
+parked_case(const char *text, const int64_t *rows, uint32_t count,
+    uint32_t width, uint64_t limit, unsigned stop, parked_outcome_t *out)
+{
+    wirelog_error_t error;
+    wirelog_program_t *parsed = wirelog_parse_string(text, &error);
+    wl_plan_t *plan = NULL;
+    CHECK(parsed && !wl_plan_from_program(parsed, &plan));
+    /* Every program here lowers to one VARIABLE, MAP(col0), CONSOLIDATE rule;
+     * whether the step is general at creation depends on the source width
+     * and the MAP expression alone. */
+    CHECK(plan->stratum_count == 1 && plan->strata[0].relation_count == 1);
+    const wl_plan_relation_t *rule = &plan->strata[0].relations[0];
+    CHECK(rule->op_count == 3 && rule->ops[0].op == WL_PLAN_OP_VARIABLE
+        && rule->ops[1].op == WL_PLAN_OP_MAP
+        && rule->ops[2].op == WL_PLAN_OP_CONSOLIDATE
+        && rule->ops[1].project_count == 1 && rule->ops[1].project_indices
+        && rule->ops[1].project_indices[0] == 0);
+    wl_evaluation_control_t *control = NULL;
+    CHECK(!wl_evaluation_control_create(limit, &control));
+    uint64_t references = 0, after = 0;
+    CHECK(!wl_evaluation_control_test_references(control, &references));
+    wl_session_options_t options;
+    wl_session_options_init(&options);
+    options.evaluation_control = control;
+    wl_session_t *session = NULL, *raw = NULL;
+    CHECK(!wl_session_create_with_options(wl_backend_columnar(), plan, 1,
+        &options, &session));
+    CHECK(!wl_session_create(wl_backend_columnar(), plan, 1, &raw));
+    parked_capture_t events = {0}, reference = {0};
+    wl_session_set_delta_cb(session, parked_delta, &events);
+    wl_session_set_delta_cb(raw, parked_delta, &reference);
+    CHECK(!wl_session_insert(session, "a", rows, count, width));
+    CHECK(!wl_session_insert(raw, "a", rows, count, width));
+    *out = (parked_outcome_t){0};
+    parked_at49 = &out->at49;
+    parked_stop = stop; parked_stopped = false;
+    wl_columnar_session_test_main_birth = init_main_birth;
+    wl_columnar_session_test_observed_preflight_checkpoint = parked_preflight;
+    wl_columnar_session_test_observed_transaction_checkpoint =
+        parked_transaction;
+    parked_drive(session, &out->first);
+    wl_col_session_t *columnar = (wl_col_session_t *)session;
+    if (out->first.result) {
+        const col_rel_t *stopped = session_find_rel(columnar, "r");
+        CHECK(!stopped || !stopped->nrows);
+        CHECK(!events.count);
+        CHECK(!wl_evaluation_control_reset(control)
+            && !wl_evaluation_control_configure(control, 0));
+        parked_stop = PARKED_STOP_NONE;
+        parked_drive(session, &out->retry);
+        CHECK(!out->retry.result);
+    }
+    wl_columnar_session_test_main_birth = NULL;
+    wl_columnar_session_test_observed_preflight_checkpoint = NULL;
+    wl_columnar_session_test_observed_transaction_checkpoint = NULL;
+    parked_run = NULL; parked_at49 = NULL;
+    parked_run_t reference_run;
+    parked_drive(raw, &reference_run);
+    CHECK(!reference_run.result && reference.count);
+    wl_evaluation_control_report_t report;
+    CHECK(!wl_evaluation_control_report(control, &report)
+        && !report.result && !wl_evaluation_control_active_attempt_id(control));
+    out->consumed = report.consumed;
+    CHECK(events.count == reference.count
+        && !memcmp(events.rows, reference.rows,
+        reference.count * sizeof(reference.rows[0])));
+    CHECK(init_relations_equal(session_find_rel(columnar, "r"),
+        session_find_rel((wl_col_session_t *)raw, "r")));
+    CHECK(!columnar->cleanup_active && !columnar->cleanup_pending
+        && !columnar->cleanup_reserved_bytes);
+    CHECK(!wl_session_try_destroy(&session) && !wl_session_try_destroy(&raw));
+    CHECK(!wl_evaluation_control_test_references(control, &after)
+        && after == references);
+    wl_evaluation_control_release(control);
+    wl_plan_free(plan);
+    wirelog_program_free(parsed);
+}
+
+static bool
+parked_preflight_is(const parked_run_t *run, const unsigned (*want)[2],
+    unsigned count)
+{
+    if (run->preflight_count != count) return false;
+    for (unsigned i = 0; i < count; ++i)
+        if (run->preflight[i][0] != want[i][0]
+            || run->preflight[i][1] != want[i][1]) return false;
+    return true;
+}
+
+static const int64_t parked_rows[] = {1, 10, 2, 20, 2, 30};
+static const int64_t narrow_rows[] = {1, 2};
+
+/* The rows, by where the first run stops. The checkpoints of the observed
+ * preflight on source "a" are (1,0), (2,0) and (2,1); the action after them
+ * charges and returns ENOTSUP on the width. C is the Original's consumption
+ * at checkpoint 49 and T the whole run's.
+ *
+ * - limit T completes as the healthy run; limit T-1 stops at the last charge,
+ *   after the adoption, and the retry births no MAIN;
+ * - limit C-1 refuses the observed drive's 64-unit entry charge, before the
+ *   adoption test: the stopped attempt retires the parked parent, and the
+ *   retry, a promoted step, births its one MAIN inside the attempt;
+ * - limit C adopts and then refuses the 64-unit transaction charge, which
+ *   keeps the transaction for WORK_LIMIT: the retry births no MAIN and does
+ *   not pass checkpoint 49 again;
+ * - a cancellation at checkpoint (2,0), before the promotion, leaves the step
+ *   unpromoted: the retry births a cold MAIN again, resumes the preflight at
+ *   (2,1) and adopts;
+ * - a cancellation at checkpoint 49 still adopts, then disposes of the
+ *   transaction at the 64-unit charge: the retry births its MAIN inside the
+ *   attempt.
+ *
+ * Every stop publishes nothing and every retry equals the reference. */
+static void
+test_prepared_parent_parked(void)
+{
+    static const char wide[] = ".decl a(x:int64,y:int64)\n"
+        ".decl r(x:int64)\nr(x) :- a(x,y).\n";
+    static const char narrow[] = ".decl a(x:int64)\n"
+        ".decl r(x:int64)\nr(x) :- a(x).\n";
+    static const char general[] = ".decl a(x:int64)\n"
+        ".decl r(x:int64)\nr(x + 1) :- a(x).\n";
+    static const unsigned full[][2] = {{1, 0}, {2, 0}, {2, 1}};
+    static const unsigned head[][2] = {{1, 0}, {2, 0}};
+    static const unsigned tail[][2] = {{2, 1}};
+    parked_outcome_t h, o;
+    parked_case(wide, parked_rows, 3, 2, 0, PARKED_STOP_NONE, &h);
+    CHECK(!h.first.result && h.first.births == 1u
+        && !h.first.births_active && h.first.cp49 == 1u
+        && h.first.cp50 == 1u && parked_preflight_is(&h.first, full, 3)
+        && h.at49 && h.consumed > h.at49);
+    /* Contrasts: the narrow observer never reaches the observed drive, and a
+     * plan general at creation births its MAIN inside the attempt. */
+    parked_case(narrow, narrow_rows, 2, 1, 0, PARKED_STOP_NONE, &o);
+    CHECK(!o.first.result && o.first.births == 1u && !o.first.births_active
+        && !o.first.cp49 && o.first.preflight_count
+        && o.first.preflight[o.first.preflight_count - 1u][0] == 8u);
+    parked_case(general, narrow_rows, 2, 1, 0, PARKED_STOP_NONE, &o);
+    CHECK(!o.first.result && o.first.births == 1u
+        && o.first.births_active == 1u && o.first.cp49 == 1u
+        && !o.first.preflight_count);
+
+    parked_case(wide, parked_rows, 3, 2, h.consumed, PARKED_STOP_NONE, &o);
+    CHECK(!o.first.result && o.consumed == h.consumed && o.first.cp49 == 1u
+        && o.first.births == 1u && !o.first.births_active);
+    parked_case(wide, parked_rows, 3, 2, h.consumed - 1u, PARKED_STOP_NONE,
+        &o);
+    CHECK(o.first.result == WL_EVALUATION_CONTROL_WORK_LIMIT
+        && o.first.cp49 == 1u && o.first.cp50 == 1u
+        && o.first.births == 1u && !o.first.births_active
+        && !o.retry.births && !o.retry.cp49 && !o.retry.preflight_count);
+    parked_case(wide, parked_rows, 3, 2, h.at49 - 1u, PARKED_STOP_NONE, &o);
+    CHECK(o.first.result == WL_EVALUATION_CONTROL_WORK_LIMIT
+        && !o.first.cp49 && o.first.births == 1u && !o.first.births_active
+        && parked_preflight_is(&o.first, full, 3)
+        && o.retry.births == 1u && o.retry.births_active == 1u
+        && o.retry.cp49 == 1u && !o.retry.preflight_count);
+    parked_case(wide, parked_rows, 3, 2, h.at49, PARKED_STOP_NONE, &o);
+    CHECK(o.first.result == WL_EVALUATION_CONTROL_WORK_LIMIT
+        && o.first.cp49 == 1u && o.first.cp50 == 1u
+        && o.first.births == 1u && !o.first.births_active
+        && !o.retry.births && !o.retry.cp49 && !o.retry.preflight_count);
+    parked_case(wide, parked_rows, 3, 2, 0, PARKED_STOP_PHASE2, &o);
+    CHECK(o.first.result == WL_EVALUATION_CONTROL_CANCELLED
+        && !o.first.cp49 && o.first.births == 1u && !o.first.births_active
+        && parked_preflight_is(&o.first, head, 2)
+        && o.retry.births == 1u && !o.retry.births_active
+        && o.retry.cp49 == 1u && parked_preflight_is(&o.retry, tail, 1));
+    parked_case(wide, parked_rows, 3, 2, 0, PARKED_STOP_49, &o);
+    CHECK(o.first.result == WL_EVALUATION_CONTROL_CANCELLED
+        && o.first.cp49 == 1u && o.first.births == 1u
+        && !o.first.births_active
+        && o.retry.births == 1u && o.retry.births_active == 1u
+        && o.retry.cp49 == 1u && !o.retry.preflight_count);
 }
 
 static unsigned abort_consume_stage;
@@ -1995,9 +2305,10 @@ static const struct {
     {"--prepared-init-snapshot", INIT_ROUTE_SNAPSHOT},
 };
 
-/* No argument runs every test; --domains runs the existing domains and each
- * --prepared-init-ROUTE runs one session initializer row, so the
- * registrations together run each test once. */
+/* No argument runs every test; --domains runs the existing domains, each
+ * --prepared-init-ROUTE runs one session initializer row and
+ * --prepared-parent-parked the adopted PARKED parent, so the registrations
+ * together run each test once. */
 int
 main(int argc, char **argv)
 {
@@ -2006,6 +2317,11 @@ main(int argc, char **argv)
         domains_tests();
         for (unsigned i = 0; i < rows; ++i)
             test_prepared_init_session(init_rows[i].row);
+        test_prepared_parent_parked();
+        return 0;
+    }
+    if (argc == 2 && !strcmp(argv[1], "--prepared-parent-parked")) {
+        test_prepared_parent_parked();
         return 0;
     }
     if (argc == 2 && !strcmp(argv[1], "--domains")) {
@@ -2017,7 +2333,7 @@ main(int argc, char **argv)
             test_prepared_init_session(init_rows[i].row);
             return 0;
         }
-    fprintf(stderr, "usage: %s [--domains | --prepared-init-ROUTE]\n",
-        argv[0]);
+    fprintf(stderr, "usage: %s [--domains | --prepared-init-ROUTE"
+        " | --prepared-parent-parked]\n", argv[0]);
     return 2;
 }

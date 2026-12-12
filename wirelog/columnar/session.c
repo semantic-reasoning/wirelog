@@ -25969,6 +25969,12 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
             if ((tx->string_projection || tx->linear_int64_map ||
                 tx->recursive_scalar_maps) && tx->op == 3
                 && tx->other >= plan->edb_count) return ENOTSUP;
+            /* Any other transaction would retire the shadow with the head it
+             * replaces and lose the host rows, so a shadow holding rows is
+             * refused as on the default route. Removals that empty it leave
+             * nothing to lose. */
+            if (tx->op == 3 && tx->other >= plan->edb_count && r->nrows)
+                return ENOTSUP;
             if (tx->op == 4) {
                 uint32_t i = tx->other-plan->edb_count;
                 if (tx->recursive_scalar_maps &&
