@@ -7796,7 +7796,7 @@ split_gcc_tsan_native_end = (
   threads_option == 'posix'
 )
 split_join_native_end = (
-  split_gcc_tsan_native_end or (linux_x64_asan_ubsan and cc.get_id() == 'clang') or
+  split_gcc_tsan_native_end or (linux_x64_asan_ubsan and cc.get_id() in ['gcc', 'clang']) or
   (_b_sanitize.contains('thread') and cc.get_id() == 'clang' and
     host_machine.system() == 'linux' and host_machine.cpu_family() == 'x86_64')
 )
