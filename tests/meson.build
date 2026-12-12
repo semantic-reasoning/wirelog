@@ -7830,10 +7830,6 @@ test_evaluation_join_hosts_exe = executable(
 )
 # Keep each recovery sweep within its watchdog on the instrumented builds
 # where running all scenarios in one process can exhaust the time budget.
-split_clang_tsan_join_histories = (
-  _b_sanitize.contains('thread') and cc.get_id() == 'clang' and
-  host_machine.system() == 'linux' and host_machine.cpu_family() == 'x86_64'
-)
 split_recovery_histories = _b_sanitize.contains('thread') or (
   linux_x64_asan_ubsan and cc.get_id() == 'gcc'
 )
@@ -8458,8 +8454,7 @@ foreach join_lifecycle_case : ['successors', 'snapshots', 'recovery', 'funding',
   join_lifecycle_arg = join_lifecycle_case
   if join_lifecycle_case == 'constructor-faults'
     join_lifecycle_arg = 'constructor-faults-step'
-  endif
-  if split_clang_tsan_join_histories and join_lifecycle_case == 'native-end'
+  elif join_lifecycle_case == 'native-end'
     join_lifecycle_arg = 'native-end-prior'
   endif
   test('evaluation_join_host_lifecycle_' + join_lifecycle_case,
@@ -8471,12 +8466,10 @@ test('evaluation_join_host_lifecycle_constructor-faults-snapshot',
      test_evaluation_join_host_lifecycle_exe, args: ['constructor-faults-snapshot'],
      suite: ['unit', 'tsan', 'evaluation_join_hosts'], timeout: 240)
 
-# Register the continuation last to preserve the three-way TSan shard
-# assignment of every existing test.
-if split_clang_tsan_join_histories
-  test('evaluation_join_host_lifecycle_native-end-successor', test_evaluation_join_host_lifecycle_exe,
-       args: ['native-end-successor'], suite: ['unit', 'tsan', 'evaluation_join_hosts'], timeout: 60)
-endif
+# Each Native END domain has its own watchdog on every build. The combined
+# process hit its 480 s deadline under GCC TSan in PR run 48719796622.
+test('evaluation_join_host_lifecycle_native-end-successor', test_evaluation_join_host_lifecycle_exe,
+     args: ['native-end-successor'], suite: ['unit', 'tsan', 'evaluation_join_hosts'], timeout: 60)
 
 # #2298 actual composed aggregate admission under configured JOIN batches.
 test_evaluation_reduce_batch_owner_exe = executable(
