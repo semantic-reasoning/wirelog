@@ -1369,7 +1369,7 @@ backend remains the only reliable TSan option.
 ### PR TSan exemption for thread-free tests (#2473, #2478, #2482)
 
 A data race needs two threads. The PR TSan legs therefore run
-`meson test --no-suite tsan-pr-exempt`. The suite holds 1,313 registrations
+`meson test --no-suite tsan-pr-exempt`. The suite holds 1,316 registrations
 across seven thread-free evaluation families:
 
 - 491 single-worker sweeps of `test_evaluation_recursive_string` (#2473,
@@ -1382,8 +1382,8 @@ across seven thread-free evaluation families:
   `readers_end`, `claims_end`, `prepublication_audit`, `cutoff_*`,
   `publication_audit`, `delivery_*`);
 - 62 cold-input sweeps of `test_evaluation_cold_sources` (#2478, #2479);
-- 46 scalar carrier sweeps across `test_evaluation_recursive_scalar_carriers`
-  (37) and `test_evaluation_recursive_scalar_flat` (9) (#2482), with unified
+- 49 scalar carrier sweeps across `test_evaluation_recursive_scalar_carriers`
+  (37) and `test_evaluation_recursive_scalar_flat` (12) (#2482), with unified
   `fusion_group*`, `fusion_mixed_batch*`, and `fusion_group_batch*` splits
   registered identically in every build;
 - 254 single-worker sweeps of `test_evaluation_seed_hosts` (#2482);
@@ -1486,7 +1486,7 @@ probe and 3,020 without it.
 ### Main TSan sharding (#2479)
 
 The advisory Main TSan phase starts after the sanitizer matrix. GCC uses
-six shards and Clang uses three, each over the complete Meson inventory.
+six shards and Clang uses four, each over the complete Meson inventory.
 Each compiler builds once, publishes the ordered unsliced inventory, and
 shares the same build tree with its shards. A workspace or runner environment mismatch
 triggers a logged rebuild. The rebuilt tree must use the same compiler
@@ -1525,6 +1525,14 @@ slowest Clang shard of about 111 minutes, before setup and artifact transfer.
 Those estimates are for initial sizing. Two hosted Main-equivalent runs
 are needed to measure the new topology.
 [Unsliced baseline](https://github.com/semantic-reasoning/wirelog/actions/runs/47598466837)
+
+On December 10, 2026, Clang shard 2 of 3 reached the 240-minute test
+deadline with 43 tests unrecorded. A replay of that run's recorded
+durations and the preceding run's timings for those 43 tests estimated
+240 minutes for the longest of three slices and 165 minutes for the
+longest of four with four test workers and Meson's serial-test barriers.
+The replay excludes queue and setup time. The layout still needs hosted measurement.
+[Clang shard deadline](https://github.com/semantic-reasoning/wirelog/actions/runs/48474166925/job/149048185269)
 
 ### TSan test timeout policy (#1728)
 

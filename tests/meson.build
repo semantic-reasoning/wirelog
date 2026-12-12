@@ -8437,6 +8437,10 @@ test_evaluation_join_host_lifecycle_exe = executable(
   c_args: ['-DWL_SESSION_TEST_HOOKS=1'],
   link_with: [testlib_prod],
 )
+# GCC POSIX TSan can exceed the 240 s Main watchdog in either domain.
+native_end_timeout = (_b_sanitize.contains('thread') and cc.get_id() == 'gcc' and
+  host_machine.system() == 'linux' and host_machine.cpu_family() == 'x86_64' and
+  threads_option == 'posix') ? 120 : 60
 foreach join_lifecycle_case : ['successors', 'snapshots', 'recovery', 'funding', 'snapshot-recovery', 'appends', 'strict', 'native-end', 'snapshot-end', 'snapshot-payload-end', 'bootstrap-end', 'constructor-faults', 'snapshot-finish-refusal', 'snapshot-no-begin-prior', 'metadata-binding', 'metadata-head', 'snapshot-retained-overflow', 'constructor-exhaust-step', 'constructor-exhaust-snapshot', 'snapshot-finance-birth', 'snapshot-exhaust-evaluating-end', 'snapshot-exhaust-evaluating-successor', 'snapshot-exhaust-completed-end', 'snapshot-exhaust-completed-successor', 'admission-strata-step', 'admission-strata-snapshot', 'admission-strata-refusal', 'admission-read-failure', 'private-cap']
   # With the former 60 s the strict case took 224-227 s of the 240 s it had
   # on the gcc TSan leg (60 s x 4), on main e5b753fb and on PR #2352.
@@ -8456,6 +8460,7 @@ foreach join_lifecycle_case : ['successors', 'snapshots', 'recovery', 'funding',
     join_lifecycle_arg = 'constructor-faults-step'
   elif join_lifecycle_case == 'native-end'
     join_lifecycle_arg = 'native-end-prior'
+    join_lifecycle_timeout = native_end_timeout
   endif
   test('evaluation_join_host_lifecycle_' + join_lifecycle_case,
        test_evaluation_join_host_lifecycle_exe, args: [join_lifecycle_arg],
@@ -8469,7 +8474,8 @@ test('evaluation_join_host_lifecycle_constructor-faults-snapshot',
 # Each Native END domain has its own watchdog on every build. The combined
 # process hit its 480 s deadline under GCC TSan in PR run 48719796622.
 test('evaluation_join_host_lifecycle_native-end-successor', test_evaluation_join_host_lifecycle_exe,
-     args: ['native-end-successor'], suite: ['unit', 'tsan', 'evaluation_join_hosts'], timeout: 60)
+     args: ['native-end-successor'], suite: ['unit', 'tsan', 'evaluation_join_hosts'],
+     timeout: native_end_timeout)
 
 # #2298 actual composed aggregate admission under configured JOIN batches.
 test_evaluation_reduce_batch_owner_exe = executable(
@@ -8600,10 +8606,8 @@ test_evaluation_expression_extensions_exe = executable(
   dependencies: [nanoarrow_dep, threads_dep, xxhash_dep, mbedtls_dep, math_dep],
   link_with: [testlib_prod],
 )
-# 375 s of 480 s on the clang TSan leg of PR run 43579525238 (179 s in run
-# 43565866587).
 test('evaluation_expression_extensions', test_evaluation_expression_extensions_exe,
-     suite: ['unit', 'tsan'], timeout: 240)
+     args: ['core'], suite: ['unit', 'tsan'], timeout: 240)
 
 # #2299 actual scalar host intersections.
 expression_hosts_exe = executable('test_evaluation_expression_hosts',
@@ -8779,8 +8783,17 @@ recursive_scalar_flat_exe = executable('test_evaluation_recursive_scalar_flat',
   link_with: [flat_planner, testlib_prod])
 test('evaluation_recursive_scalar_flat', recursive_scalar_flat_exe,
   args: ['nonlinear'], suite: ['unit', 'tsan'], timeout: 120)
-test('evaluation_recursive_scalar_flat_group', recursive_scalar_flat_exe,
-  args: ['fusion_group'], suite: ['unit', 'tsan', 'tsan-pr-exempt'], timeout: 120)
+# The two expression families of shape 19 exercise independent public sessions.
+fusion_group_parts = {
+  '': ['fusion_group', '16-17'],
+  '_shape18': ['fusion_group', '18'],
+  '_shape19': ['fusion_group', '19', '1'],
+  '_shape19_expr2': ['fusion_group', '19', '2'],
+}
+foreach suffix, group_args : fusion_group_parts
+  test('evaluation_recursive_scalar_flat_group' + suffix, recursive_scalar_flat_exe,
+    args: group_args, suite: ['unit', 'tsan', 'tsan-pr-exempt'], timeout: 120)
+endforeach
 test('evaluation_recursive_scalar_named_fusion', recursive_scalar_carriers_exe,
   args: ['named-fusion'], suite: ['unit', 'tsan', 'tsan-pr-exempt'], timeout: 120)
 test('evaluation_recursive_scalar_named_heads', recursive_scalar_carriers_exe,
@@ -8800,13 +8813,6 @@ foreach family : ['peer', 'reader', 'prior', 'peers', 'strata', 'inferred', 'pri
   test('evaluation_recursive_scalar_fusion_cross_' + family + '_batch', recursive_scalar_carriers_exe,
     args: ['k-cross', family], env: ['WIRELOG_JOIN_BATCH_BYTES=128'], suite: ['unit', 'tsan', 'tsan-pr-exempt'], timeout: 120)
 endforeach
-# The two expression families of shape 19 exercise independent public sessions.
-fusion_group_parts = {
-  '': ['fusion_group', '16-17'],
-  '_shape18': ['fusion_group', '18'],
-  '_shape19': ['fusion_group', '19', '1'],
-  '_shape19_expr2': ['fusion_group', '19', '2'],
-}
 foreach suffix, group_args : fusion_group_parts
   test('evaluation_recursive_scalar_fusion_group' + suffix, recursive_scalar_carriers_exe,
     args: group_args, suite: ['unit', 'tsan', 'tsan-pr-exempt'], timeout: 120)
@@ -9482,4 +9488,22 @@ foreach heads : [1, 2]
       suite: ['unit', 'tsan', 'evaluation_recursive_string_delivery']
         + (heads == 1 and observed == 1 ? [] : ['tsan-pr-exempt']), timeout: 120)
   endforeach
+endforeach
+
+# The combined extension test hit its GCC TSan watchdog. Give each session
+# stop ABI/route and each other session family its own budget. Append these
+# registrations to preserve the existing Meson slice order.
+foreach route : range(3)
+  foreach abi : range(2)
+    test('evaluation_expression_extensions_session_stops_@0@_@1@'.format(abi, route),
+      test_evaluation_expression_extensions_exe,
+      args: ['session-stops', abi.to_string(), route.to_string()],
+      suite: ['unit', 'tsan'], timeout: 240)
+  endforeach
+endforeach
+
+foreach group : ['session-positive', 'host-errors', 'public-errors']
+  test('evaluation_expression_extensions_' + group.underscorify(),
+    test_evaluation_expression_extensions_exe,
+    args: [group], suite: ['unit', 'tsan'], timeout: 240)
 endforeach
