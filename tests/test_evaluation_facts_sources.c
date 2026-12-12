@@ -482,6 +482,148 @@ head_input(unsigned which, bool snapshot, bool observed, bool loaded)
     fixture_destroy(&f);
 }
 
+/* ---- host rows in a rule head on the general route ----------------------- */
+
+/* A rule head holding host-inserted rows (its `$in$` seed shadow) is refused
+ * with ENOTSUP by the default and narrow observed STEP routes, as
+ * docs/SEMANTICS.md states. The general observed transaction instead retired
+ * the shadow with the head it replaced and dropped the host rows; for the
+ * programs below it served the STEP with a delta callback of programs 0, 1
+ * and 3 and the evaluating SNAPSHOT of all four. It now refuses those too, on
+ * every call: nothing is published, the head keeps exactly its host rows, the
+ * Original's attempt ends with ENOTSUP after its lookup work, and the session
+ * is destroyed with its memory returned. Program 2's STEP is refused by the
+ * narrow preflight, as before. */
+typedef struct {
+    const char *text, *head;
+    uint32_t width;
+} seed_program_t;
+
+static const seed_program_t seed_programs[] = {
+    {".decl a(x:int64)\n.decl r(x:int64)\nr(x + 1) :- a(x).\n", "r", 1},
+    {".decl a(x:int64,y:int64)\n.decl r(x:int64)\nr(x) :- a(x,y).\n", "r",
+     2},
+    {".decl a(x:int64)\n.decl r(x:int64)\nr(x) :- a(x).\n", "r", 1},
+    {".decl a(x:int64)\n.decl r(x:int64)\n.decl s(x:int64)\n"
+     "r(x + 1) :- a(x).\ns(x) :- r(x).\n", "s", 1},
+};
+
+static int
+seed_eval(wl_session_t *s, bool snapshot, capture_t *c)
+{
+    if (!snapshot)
+        return step(s);
+    int rc = EAGAIN;
+    for (unsigned i = 0; rc == EAGAIN && i < 1000000; i++)
+        rc = wl_session_snapshot(s, on_tuple, c);
+    return rc;
+}
+
+/* The relation's rows as a capture, without evaluating. */
+static void
+seed_rows(wl_session_t *s, const char *name, capture_t *c)
+{
+    memset(c, 0, sizeof(*c));
+    c->head = name;
+    const col_rel_t *r = session_find_rel(COL_SESSION(s), name);
+    CHECK(r && r->ncols == 1 && r->nrows <= MAXR);
+    for (uint32_t i = 0; i < r->nrows; i++)
+        on_delta(name, &r->columns[0][i], 1, 1, c);
+}
+
+static void
+seed_head(unsigned which, bool snapshot, bool with_a)
+{
+    const seed_program_t *p = &seed_programs[which];
+    fixture_t f;
+    fixture(&f, p->text);
+    char label[64];
+    snprintf(label, sizeof(label), "head seed %u snapshot%u a%u", which,
+        snapshot, with_a);
+    where = label;
+    capture_t ev = {.head = p->head};
+    wl_session_set_delta_cb(f.s, on_delta, &ev);
+    static const int64_t seeds[] = {1, 2}, body[] = {5, 50, 6, 60};
+    CHECK(!wl_session_insert(f.s, p->head, seeds, 2, 1));
+    if (with_a)
+        CHECK(!wl_session_insert(f.s, "a", body, 2, p->width));
+    capture_t expect = {.head = p->head};
+    for (unsigned i = 0; i < 2; i++)
+        on_delta(p->head, &seeds[i], 1, 1, &expect);
+    for (unsigned call = 0; call < 2; call++) {
+        capture_t tuples = {.head = p->head};
+        CHECK(seed_eval(f.s, snapshot, &tuples) == ENOTSUP);
+        CHECK(!ev.count && !tuples.count);
+        wl_evaluation_control_report_t report;
+        CHECK(!wl_evaluation_control_report(f.control, &report)
+            && report.result == ENOTSUP && report.consumed
+            && !wl_evaluation_control_active_attempt_id(f.control));
+        capture_t held;
+        seed_rows(f.s, p->head, &held);
+        equal_capture(&held, &expect, "refused head");
+        const col_rel_t *shadow =
+            wl_columnar_session_seed_rows(COL_SESSION(f.s), p->head);
+        CHECK(shadow && shadow->nrows == 2);
+        CHECK(!wl_evaluation_control_reset(f.control));
+    }
+    fixture_destroy(&f);
+}
+
+/* Heads that hold no host rows run as before and equal the reference: none
+ * inserted, inserted and removed before the first STEP, and a second STEP
+ * after a body insert. Program 2's narrow observer still refuses the head
+ * registered by that insert and removal, as docs/SEMANTICS.md states for a
+ * separately registered empty head. */
+static void
+seed_head_admitted(unsigned which)
+{
+    const seed_program_t *p = &seed_programs[which];
+    static const int64_t seeds[] = {1, 2}, body[] = {5, 50, 6, 60},
+        more[] = {7, 70};
+    for (unsigned mode = 0; mode < 3; mode++) {
+        fixture_t f;
+        fixture(&f, p->text);
+        char label[64];
+        snprintf(label, sizeof(label), "head seed admitted %u mode%u", which,
+            mode);
+        where = label;
+        capture_t ev = {.head = p->head}, raw_ev = {.head = p->head};
+        wl_session_set_delta_cb(f.s, on_delta, &ev);
+        wl_session_set_delta_cb(f.raw, on_delta, &raw_ev);
+        wl_session_t *both[] = {f.s, f.raw};
+        for (unsigned i = 0; i < 2; i++) {
+            if (mode == 1) {
+                CHECK(!wl_session_insert(both[i], p->head, seeds, 2, 1));
+                CHECK(!wl_session_remove(both[i], p->head, seeds, 2, 1));
+                col_rel_t *shadow = wl_columnar_session_seed_rows(
+                    COL_SESSION(both[i]), p->head);
+                CHECK(shadow && !shadow->nrows);
+            }
+            CHECK(!wl_session_insert(both[i], "a", body, 2, p->width));
+        }
+        CHECK(!step(f.raw));
+        if (which == 2 && mode == 1) {
+            CHECK(step(f.s) == ENOTSUP && !ev.count);
+            fixture_destroy(&f);
+            continue;
+        }
+        CHECK(!step(f.s));
+        if (mode == 2) {
+            for (unsigned i = 0; i < 2; i++)
+                CHECK(!wl_session_insert(both[i], "a", more, 1, p->width));
+            ev.count = raw_ev.count = 0;
+            CHECK(!step(f.s) && !step(f.raw));
+        }
+        equal_capture(&ev, &raw_ev, "admitted events");
+        capture_t actual, reference;
+        seed_rows(f.s, p->head, &actual);
+        seed_rows(f.raw, p->head, &reference);
+        equal_capture(&actual, &reference, "admitted rows");
+        CHECK(actual.count == (mode == 2 ? 3u : 2u));
+        fixture_destroy(&f);
+    }
+}
+
 int
 main(void)
 {
@@ -495,6 +637,13 @@ main(void)
             for (unsigned observed = 0; observed < 2; observed++)
                 for (unsigned loaded = 0; loaded < 2; loaded++)
                     head_input(p, snapshot, observed, loaded);
+    for (unsigned p = 0; p < sizeof(seed_programs) / sizeof(*seed_programs);
+        p++) {
+        for (unsigned snapshot = 0; snapshot < 2; snapshot++)
+            for (unsigned with_a = 0; with_a < 2; with_a++)
+                seed_head(p, snapshot, with_a);
+        seed_head_admitted(p);
+    }
     puts("evaluation_facts_sources: OK");
     return 0;
 }
