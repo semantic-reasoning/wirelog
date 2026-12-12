@@ -8606,10 +8606,8 @@ test_evaluation_expression_extensions_exe = executable(
   dependencies: [nanoarrow_dep, threads_dep, xxhash_dep, mbedtls_dep, math_dep],
   link_with: [testlib_prod],
 )
-# 375 s of 480 s on the clang TSan leg of PR run 43579525238 (179 s in run
-# 43565866587).
 test('evaluation_expression_extensions', test_evaluation_expression_extensions_exe,
-     suite: ['unit', 'tsan'], timeout: 240)
+     args: ['core'], suite: ['unit', 'tsan'], timeout: 240)
 
 # #2299 actual scalar host intersections.
 expression_hosts_exe = executable('test_evaluation_expression_hosts',
@@ -9490,4 +9488,22 @@ foreach heads : [1, 2]
       suite: ['unit', 'tsan', 'evaluation_recursive_string_delivery']
         + (heads == 1 and observed == 1 ? [] : ['tsan-pr-exempt']), timeout: 120)
   endforeach
+endforeach
+
+# The combined extension test hit its GCC TSan watchdog. Give each session
+# stop ABI/route and each other session family its own budget. Append these
+# registrations to preserve the existing Meson slice order.
+foreach route : range(3)
+  foreach abi : range(2)
+    test('evaluation_expression_extensions_session_stops_@0@_@1@'.format(abi, route),
+      test_evaluation_expression_extensions_exe,
+      args: ['session-stops', abi.to_string(), route.to_string()],
+      suite: ['unit', 'tsan'], timeout: 240)
+  endforeach
+endforeach
+
+foreach group : ['session-positive', 'host-errors', 'public-errors']
+  test('evaluation_expression_extensions_' + group.underscorify(),
+    test_evaluation_expression_extensions_exe,
+    args: [group], suite: ['unit', 'tsan'], timeout: 240)
 endforeach
