@@ -50,6 +50,10 @@ All notable changes to wirelog are documented in this file.
   typed delta callback no longer erases the typed delivery failure the
   running step has recorded, so that step returns `WIRELOG_ERR_EXEC` instead
   of `WIRELOG_OK` (found in #2487).
+- A `--delta` or `--watch` CLI run whose delta callback registration the
+  session refuses now fails with an error instead of printing nothing and
+  exiting 0.  On the CLI's fresh session only a failed admission lock can
+  refuse it (found in #2487).
 
 ### Performance
 
