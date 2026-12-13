@@ -22,6 +22,7 @@
 #endif
 
 #include "wirelog/wirelog-advanced.h"
+#include "wirelog/wirelog-easy.h"
 #include "wirelog/wirelog.h"
 #include "test_tmpdir.h"
 #include "wirelog/columnar/internal.h"
@@ -624,13 +625,29 @@ typedef enum {
     RE_SET_DELTA_CB,
     RE_SET_TYPED_DELTA_CB,
     RE_TRY_DESTROY,
+    RE_SNAPSHOT_TYPED,
+    RE_COMPOUND_TYPED,
     RE_COUNT_OF,
 } reentry_t;
 
 static const char *const reentry_name[RE_COUNT_OF] = {
-    "count", "key", "validate", "lookup", "visit", "insert", "remove",
-    "insert_typed", "remove_typed", "compound", "snapshot", "step",
-    "set_delta_cb", "set_typed_delta_cb", "try_destroy",
+    [RE_COUNT] = "count",
+    [RE_KEY] = "key",
+    [RE_VALIDATE] = "validate",
+    [RE_LOOKUP] = "lookup",
+    [RE_VISIT] = "visit",
+    [RE_INSERT] = "insert",
+    [RE_REMOVE] = "remove",
+    [RE_INSERT_TYPED] = "insert_typed",
+    [RE_REMOVE_TYPED] = "remove_typed",
+    [RE_COMPOUND] = "compound",
+    [RE_SNAPSHOT] = "snapshot",
+    [RE_STEP] = "step",
+    [RE_SET_DELTA_CB] = "set_delta_cb",
+    [RE_SET_TYPED_DELTA_CB] = "set_typed_delta_cb",
+    [RE_TRY_DESTROY] = "try_destroy",
+    [RE_SNAPSHOT_TYPED] = "snapshot_typed",
+    [RE_COMPOUND_TYPED] = "compound_typed",
 };
 
 static void
@@ -690,6 +707,9 @@ run_op(wirelog_session_t *s, reentry_t op)
     wirelog_compound_arg_t args[2] = {
         { WIRELOG_TYPE_INT64, 41 }, { WIRELOG_TYPE_INT64, 42 },
     };
+    wirelog_typed_compound_arg_v1_t typed_args[2] = {
+        { WIRELOG_TYPE_INT64, 41 }, { WIRELOG_TYPE_INT64, 42 },
+    };
 
     memset(&row, 0, sizeof(row));
     row.struct_size = sizeof(row);
@@ -746,6 +766,11 @@ run_op(wirelog_session_t *s, reentry_t op)
             return -2;
         return rc;
     }
+    case RE_SNAPSHOT_TYPED:
+        return (int)wirelog_session_snapshot_typed(s, ignore_typed, NULL);
+    case RE_COMPOUND_TYPED:
+        return (int)wirelog_session_make_compound_typed(s, "pair", 2,
+                   typed_args, 2, &h);
     case RE_COUNT_OF:
         break;
     }
@@ -902,13 +927,37 @@ test_nested_sessions(void)
 }
 
 /* Cold input and sealing from a visit callback are refused; the same calls
- * succeed afterwards on the same unevaluated session. */
+ * succeed afterwards on the same unevaluated session.  Appending to or
+ * finishing a cold input needs a loading one, and a session with a loading
+ * cold input refuses every visit of it, so neither can run from a callback
+ * of a visit on that session. */
+enum { COLD_BEGIN, COLD_SEAL, COLD_SEAL_JOIN, COLD_KINDS };
+
+static const char *const cold_name[COLD_KINDS] = {
+    [COLD_BEGIN] = "begin cold",
+    [COLD_SEAL] = "seal",
+    [COLD_SEAL_JOIN] = "seal_join",
+};
+
 struct cold_probe {
     wirelog_session_t *s;
-    bool seal;
+    int kind;
     wirelog_error_t rc;
     unsigned calls;
 };
+
+static wirelog_error_t
+cold_call(wirelog_session_t *s, int kind)
+{
+    switch (kind) {
+    case COLD_BEGIN:
+        return wirelog_session_begin_cold_input(s, "a");
+    case COLD_SEAL:
+        return wirelog_session_seal_input(s, "b");
+    default:
+        return wirelog_session_seal_join_input(s, "b");
+    }
+}
 
 static bool
 cold_reenter(const int64_t *lanes, uint32_t ncols, void *user_data)
@@ -917,8 +966,7 @@ cold_reenter(const int64_t *lanes, uint32_t ncols, void *user_data)
     (void)lanes;
     (void)ncols;
     if (p->calls++ == 0)
-        p->rc = p->seal ? wirelog_session_seal_input(p->s, "b")
-            : wirelog_session_begin_cold_input(p->s, "a");
+        p->rc = cold_call(p->s, p->kind);
     return true;
 }
 
@@ -947,7 +995,7 @@ test_cold_reentry(void)
     o.spill_max_row_bytes = 64;
     o.spill_join_batch_bytes = 96;
     o.spill_join_index_bytes = 1024;
-    for (int seal = 0; seal < 2; seal++) {
+    for (int kind = 0; kind < COLD_KINDS; kind++) {
         wirelog_session_t *s = NULL;
         CHECK(wirelog_session_create_with_options(prog,
             WIRELOG_BACKEND_DEFAULT, 1, &o, &s) == WIRELOG_OK && s,
@@ -955,20 +1003,35 @@ test_cold_reentry(void)
         if (!s)
             continue;
         ins(s, "b", (int64_t[]){ 1, 2 }, 2);
-        struct cold_probe p = { s, seal != 0, WIRELOG_OK, 0 };
+        struct cold_probe p = { s, kind, WIRELOG_OK, 0 };
         uint64_t visited = 0;
         bool complete = false;
         CHECK(wirelog_session_source_visit(s, "b", 2, ALL, cold_reenter, &p,
             &visited, &complete) == WIRELOG_SOURCE_QUERY_OK && complete
-            && visited == 1, "visit b (%d)", seal);
+            && visited == 1, "visit b (%s)", cold_name[kind]);
         CHECK(p.calls == 1 && p.rc != WIRELOG_OK, "%s refused: %d",
-            seal ? "seal" : "begin cold", p.rc);
+            cold_name[kind], p.rc);
         CHECK(wirelog_session_source_validate(s, "b", 2)
-            == WIRELOG_SOURCE_QUERY_OK, "still unsealed (%d)", seal);
+            == WIRELOG_SOURCE_QUERY_OK, "still unsealed (%s)",
+            cold_name[kind]);
         /* Positive control. */
-        CHECK((seal ? wirelog_session_seal_input(s, "b")
-            : wirelog_session_begin_cold_input(s, "a")) == WIRELOG_OK,
-            "accepted after the visit (%d)", seal);
+        CHECK(cold_call(s, kind) == WIRELOG_OK, "accepted after the visit "
+            "(%s)", cold_name[kind]);
+        if (kind == COLD_BEGIN) {
+            /* While a cold input is loading, no visit starts, and append
+             * and finish are accepted. */
+            struct cold_probe q = { s, kind, WIRELOG_OK, 0 };
+            visited = 7;
+            complete = true;
+            CHECK(wirelog_session_source_visit(s, "b", 2, ALL, cold_reenter,
+                &q, &visited, &complete) == WIRELOG_SOURCE_QUERY_UNSUPPORTED
+                && q.calls == 0 && visited == 0 && !complete,
+                "a visit while loading is refused");
+            CHECK(wirelog_session_append_cold_input(s, "a",
+                (int64_t[]){ 1, 5 }, 1, 2) == WIRELOG_OK, "append");
+            CHECK(wirelog_session_finish_cold_input(s, "a") == WIRELOG_OK,
+                "finish");
+        }
         wirelog_session_destroy(s);
     }
 #ifdef _WIN32
@@ -1019,6 +1082,48 @@ test_destroy_from_visit_aborts(void)
             "destroy from the callback aborts (status %d)", status);
     }
 }
+
+static bool
+easy_close_from_visit(const int64_t *lanes, uint32_t ncols, void *user_data)
+{
+    (void)lanes;
+    (void)ncols;
+    wirelog_easy_close(user_data);
+    return true;
+}
+
+/* The easy facade's close destroys the session first, so closing the
+ * visited session from its callback aborts the same way. */
+static void
+test_easy_close_from_visit_aborts(void)
+{
+    fflush(NULL);
+    pid_t pid = fork();
+    CHECK(pid >= 0, "fork");
+    if (pid == 0) {
+        wirelog_easy_session_t *e = NULL;
+        uint64_t visited = 0;
+        bool complete = false;
+        int64_t v = 1;
+        /* Below meson's 30 s default, so a hang fails this check. */
+        alarm(20);
+        if (freopen("/dev/null", "w", stderr) == NULL)
+            _exit(3);
+        if (wirelog_easy_open(EDB_HEAD_SRC, &e) != WIRELOG_OK || !e)
+            _exit(4);
+        if (wirelog_easy_insert(e, "e", &v, 1) != WIRELOG_OK)
+            _exit(5);
+        (void)wirelog_easy_source_visit(e, "e", 1, ALL,
+            easy_close_from_visit, e, &visited, &complete);
+        _exit(0);
+    }
+    if (pid > 0) {
+        int status = 0;
+        CHECK(waitpid(pid, &status, 0) == pid, "waitpid");
+        CHECK(WIFSIGNALED(status) && WTERMSIG(status) == SIGABRT,
+            "easy close from the callback aborts (status %d)", status);
+    }
+}
 #endif
 
 int
@@ -1037,6 +1142,7 @@ main(void)
     test_cold_reentry();
 #ifndef _WIN32
     test_destroy_from_visit_aborts();
+    test_easy_close_from_visit_aborts();
 #endif
     if (failures) {
         fprintf(stderr, "%d check(s) failed\n", failures);
