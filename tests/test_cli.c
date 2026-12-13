@@ -28,22 +28,22 @@ static int tests_passed = 0;
 static int tests_failed = 0;
 
 #define TEST(name)                            \
-    do {                                      \
-        tests_run++;                          \
-        printf("  [%d] %s", tests_run, name); \
-    } while (0)
+        do {                                      \
+            tests_run++;                          \
+            printf("  [%d] %s", tests_run, name); \
+        } while (0)
 
 #define PASS()                 \
-    do {                       \
-        tests_passed++;        \
-        printf(" ... PASS\n"); \
-    } while (0)
+        do {                       \
+            tests_passed++;        \
+            printf(" ... PASS\n"); \
+        } while (0)
 
 #define FAIL(msg)                         \
-    do {                                  \
-        tests_failed++;                   \
-        printf(" ... FAIL: %s\n", (msg)); \
-    } while (0)
+        do {                                  \
+            tests_failed++;                   \
+            printf(" ... FAIL: %s\n", (msg)); \
+        } while (0)
 
 /* Normalize line endings: convert CRLF to LF for cross-platform testing */
 static char *
@@ -188,7 +188,7 @@ test_print_tuple_basic(void)
     if (strcmp(normalized, "edge(1, 2)\n") != 0) {
         char msg[128];
         snprintf(msg, sizeof(msg), "expected 'edge(1, 2)\\n', got '%s'",
-                 normalized);
+            normalized);
         free(normalized);
         free(contents);
         remove(path);
@@ -236,7 +236,7 @@ test_print_tuple_single_col(void)
     if (strcmp(normalized, "node(42)\n") != 0) {
         char msg[128];
         snprintf(msg, sizeof(msg), "expected 'node(42)\\n', got '%s'",
-                 normalized);
+            normalized);
         free(normalized);
         free(contents);
         remove(path);
@@ -260,11 +260,11 @@ test_run_pipeline_tc(void)
     TEST("wl_run_pipeline executes transitive closure");
 
     const char *src = ".decl edge(x: int32, y: int32)\n"
-                      ".decl tc(x: int32, y: int32)\n"
-                      "edge(1, 2).\n"
-                      "edge(2, 3).\n"
-                      "tc(x, y) :- edge(x, y).\n"
-                      "tc(x, z) :- tc(x, y), edge(y, z).\n";
+        ".decl tc(x: int32, y: int32)\n"
+        "edge(1, 2).\n"
+        "edge(2, 3).\n"
+        "tc(x, y) :- edge(x, y).\n"
+        "tc(x, z) :- tc(x, y), edge(y, z).\n";
 
     char outpath[512];
     test_tmppath(outpath, sizeof(outpath), "wirelog_test_pipeline.txt");
@@ -303,7 +303,7 @@ test_run_pipeline_tc(void)
     if (count != 3) {
         char msg[128];
         snprintf(msg, sizeof(msg), "expected 3 tc tuples, got %d\n%s", count,
-                 output);
+            output);
         free(output);
         remove(outpath);
         FAIL(msg);
@@ -335,7 +335,7 @@ test_run_pipeline_parse_error(void)
     TEST("wl_run_pipeline returns error for invalid source");
 
     int rc = wl_run_pipeline("this is not valid datalog @@#$", 1, false, false,
-                             0, stdout);
+            0, stdout);
     if (rc == 0) {
         FAIL("expected non-zero for invalid source");
         return;
@@ -366,12 +366,12 @@ test_run_pipeline_csv_input(void)
 
     char src[1024];
     snprintf(src, sizeof(src),
-             ".decl edge(x: int32, y: int32)\n"
-             ".input edge(filename=\"%s\", delimiter=\",\")\n"
-             ".decl tc(x: int32, y: int32)\n"
-             "tc(x, y) :- edge(x, y).\n"
-             "tc(x, z) :- tc(x, y), edge(y, z).\n",
-             csv_path);
+        ".decl edge(x: int32, y: int32)\n"
+        ".input edge(filename=\"%s\", delimiter=\",\")\n"
+        ".decl tc(x: int32, y: int32)\n"
+        "tc(x, y) :- edge(x, y).\n"
+        "tc(x, z) :- tc(x, y), edge(y, z).\n",
+        csv_path);
 
     char outpath[512];
     test_tmppath(outpath, sizeof(outpath), "wirelog_test_pipeline_csv_out.txt");
@@ -413,7 +413,7 @@ test_run_pipeline_csv_input(void)
     if (count != 6) {
         char msg[128];
         snprintf(msg, sizeof(msg), "expected 6 tc tuples, got %d\n%s", count,
-                 output);
+            output);
         free(output);
         remove(outpath);
         remove(csv_path);
@@ -436,11 +436,11 @@ test_run_pipeline_csv_missing_file(void)
     test_tmppath(nxcsv, sizeof(nxcsv), "wirelog_no_such_file_xyz.csv");
     char src[1024];
     snprintf(src, sizeof(src),
-             ".decl edge(x: int32, y: int32)\n"
-             ".input edge(filename=\"%s\", delimiter=\",\")\n"
-             ".decl tc(x: int32, y: int32)\n"
-             "tc(x, y) :- edge(x, y).\n",
-             nxcsv);
+        ".decl edge(x: int32, y: int32)\n"
+        ".input edge(filename=\"%s\", delimiter=\",\")\n"
+        ".decl tc(x: int32, y: int32)\n"
+        "tc(x, y) :- edge(x, y).\n",
+        nxcsv);
 
     int rc = wl_run_pipeline(src, 1, false, false, 0, stdout);
     if (rc == 0) {
@@ -467,11 +467,11 @@ test_run_pipeline_csv_tab_delimiter(void)
 
     char src[1024];
     snprintf(src, sizeof(src),
-             ".decl edge(x: int32, y: int32)\n"
-             ".input edge(filename=\"%s\", delimiter=\"\\t\")\n"
-             ".decl r(x: int32, y: int32)\n"
-             "r(x, y) :- edge(x, y).\n",
-             csv_path);
+        ".decl edge(x: int32, y: int32)\n"
+        ".input edge(filename=\"%s\", delimiter=\"\\t\")\n"
+        ".decl r(x: int32, y: int32)\n"
+        "r(x, y) :- edge(x, y).\n",
+        csv_path);
 
     char outpath[512];
     test_tmppath(outpath, sizeof(outpath), "wirelog_test_tab_out.txt");
@@ -512,7 +512,7 @@ test_run_pipeline_csv_tab_delimiter(void)
     if (count != 2) {
         char msg[128];
         snprintf(msg, sizeof(msg), "expected 2 r tuples, got %d\n%s", count,
-                 output);
+            output);
         free(output);
         remove(outpath);
         remove(csv_path);
@@ -537,11 +537,11 @@ test_run_pipeline_string_output(void)
         "wl_run_pipeline outputs strings (not integer IDs) for string columns");
 
     const char *src = ".decl edge(x: string, y: string)\n"
-                      "edge(\"A\", \"B\").\n"
-                      "edge(\"B\", \"C\").\n"
-                      ".decl tc(x: string, y: string)\n"
-                      "tc(x, y) :- edge(x, y).\n"
-                      "tc(x, z) :- tc(x, y), edge(y, z).\n";
+        "edge(\"A\", \"B\").\n"
+        "edge(\"B\", \"C\").\n"
+        ".decl tc(x: string, y: string)\n"
+        "tc(x, y) :- edge(x, y).\n"
+        "tc(x, z) :- tc(x, y), edge(y, z).\n";
 
     char outpath[512];
     test_tmppath(outpath, sizeof(outpath), "wirelog_test_string_out.txt");
@@ -574,7 +574,7 @@ test_run_pipeline_string_output(void)
     if (strstr(output, "\"A\"") == NULL) {
         char msg[256];
         snprintf(msg, sizeof(msg), "output should contain '\"A\"' but got: %s",
-                 output);
+            output);
         free(output);
         remove(outpath);
         FAIL(msg);
@@ -604,7 +604,7 @@ test_run_pipeline_string_output(void)
     if (count != 3) {
         char msg[256];
         snprintf(msg, sizeof(msg), "expected 3 tc tuples, got %d\n%s", count,
-                 output);
+            output);
         free(output);
         remove(outpath);
         FAIL(msg);
@@ -622,10 +622,10 @@ test_run_pipeline_mixed_type_output(void)
     TEST("wl_run_pipeline outputs mixed string/int columns correctly");
 
     const char *src = ".decl person(name: string, age: int32)\n"
-                      "person(\"Alice\", 30).\n"
-                      "person(\"Bob\", 25).\n"
-                      ".decl result(name: string, age: int32)\n"
-                      "result(n, a) :- person(n, a).\n";
+        "person(\"Alice\", 30).\n"
+        "person(\"Bob\", 25).\n"
+        ".decl result(name: string, age: int32)\n"
+        "result(n, a) :- person(n, a).\n";
 
     char outpath[512];
     test_tmppath(outpath, sizeof(outpath), "wirelog_test_mixed_out.txt");
@@ -657,7 +657,7 @@ test_run_pipeline_mixed_type_output(void)
     if (strstr(output, "\"Alice\"") == NULL) {
         char msg[256];
         snprintf(msg, sizeof(msg),
-                 "output should contain '\"Alice\"' but got: %s", output);
+            "output should contain '\"Alice\"' but got: %s", output);
         free(output);
         remove(outpath);
         FAIL(msg);
@@ -685,11 +685,11 @@ test_run_pipeline_symbol_output(void)
     TEST("wl_run_pipeline outputs strings (not IDs) for symbol columns");
 
     const char *src = ".decl parent(x: symbol, y: symbol)\n"
-                      "parent(\"alice\", \"bob\").\n"
-                      "parent(\"alice\", \"charlie\").\n"
-                      ".decl ancestor(x: symbol, y: symbol)\n"
-                      "ancestor(x, y) :- parent(x, y).\n"
-                      "ancestor(x, z) :- ancestor(x, y), parent(y, z).\n";
+        "parent(\"alice\", \"bob\").\n"
+        "parent(\"alice\", \"charlie\").\n"
+        ".decl ancestor(x: symbol, y: symbol)\n"
+        "ancestor(x, y) :- parent(x, y).\n"
+        "ancestor(x, z) :- ancestor(x, y), parent(y, z).\n";
 
     char outpath[512];
     test_tmppath(outpath, sizeof(outpath), "wirelog_test_symbol_out.txt");
@@ -721,7 +721,7 @@ test_run_pipeline_symbol_output(void)
     if (strstr(output, "\"alice\"") == NULL) {
         char msg[256];
         snprintf(msg, sizeof(msg),
-                 "output should contain '\"alice\"' but got: %s", output);
+            "output should contain '\"alice\"' but got: %s", output);
         free(output);
         remove(outpath);
         FAIL(msg);
@@ -730,7 +730,7 @@ test_run_pipeline_symbol_output(void)
     if (strstr(output, "\"bob\"") == NULL) {
         char msg[256];
         snprintf(msg, sizeof(msg),
-                 "output should contain '\"bob\"' but got: %s", output);
+            "output should contain '\"bob\"' but got: %s", output);
         free(output);
         remove(outpath);
         FAIL(msg);
@@ -739,7 +739,7 @@ test_run_pipeline_symbol_output(void)
     if (strstr(output, "\"charlie\"") == NULL) {
         char msg[256];
         snprintf(msg, sizeof(msg),
-                 "output should contain '\"charlie\"' but got: %s", output);
+            "output should contain '\"charlie\"' but got: %s", output);
         free(output);
         remove(outpath);
         FAIL(msg);
@@ -751,7 +751,7 @@ test_run_pipeline_symbol_output(void)
         || strstr(output, "ancestor(0, ") != NULL) {
         char msg[256];
         snprintf(msg, sizeof(msg),
-                 "output should not contain integer IDs, got: %s", output);
+            "output should not contain integer IDs, got: %s", output);
         free(output);
         remove(outpath);
         FAIL(msg);
@@ -769,10 +769,10 @@ test_run_pipeline_mixed_symbol_int_output(void)
     TEST("wl_run_pipeline outputs mixed symbol/int32/string columns correctly");
 
     const char *src = ".decl mixed(a: symbol, b: int32, c: string)\n"
-                      "mixed(\"foo\", 42, \"bar\").\n"
-                      "mixed(\"baz\", 7, \"qux\").\n"
-                      ".decl result(a: symbol, b: int32, c: string)\n"
-                      "result(a, b, c) :- mixed(a, b, c).\n";
+        "mixed(\"foo\", 42, \"bar\").\n"
+        "mixed(\"baz\", 7, \"qux\").\n"
+        ".decl result(a: symbol, b: int32, c: string)\n"
+        "result(a, b, c) :- mixed(a, b, c).\n";
 
     char outpath[512];
     test_tmppath(outpath, sizeof(outpath), "wirelog_test_mixed_sym_out.txt");
@@ -804,7 +804,7 @@ test_run_pipeline_mixed_symbol_int_output(void)
     if (strstr(output, "\"foo\"") == NULL) {
         char msg[256];
         snprintf(msg, sizeof(msg),
-                 "output should contain '\"foo\"' but got: %s", output);
+            "output should contain '\"foo\"' but got: %s", output);
         free(output);
         remove(outpath);
         FAIL(msg);
@@ -821,7 +821,7 @@ test_run_pipeline_mixed_symbol_int_output(void)
     if (strstr(output, "\"bar\"") == NULL) {
         char msg[256];
         snprintf(msg, sizeof(msg),
-                 "output should contain '\"bar\"' but got: %s", output);
+            "output should contain '\"bar\"' but got: %s", output);
         free(output);
         remove(outpath);
         FAIL(msg);
@@ -844,14 +844,14 @@ test_run_pipeline_output_filter(void)
 
     /* Two IDB relations: tc and reach.  Only tc has .output. */
     const char *src = ".decl edge(x: int32, y: int32)\n"
-                      "edge(1, 2). edge(2, 3). edge(3, 4).\n"
-                      ".decl tc(x: int32, y: int32)\n"
-                      ".output tc\n"
-                      "tc(x, y) :- edge(x, y).\n"
-                      "tc(x, z) :- tc(x, y), edge(y, z).\n"
-                      ".decl reach(x: int32)\n"
-                      "reach(1).\n"
-                      "reach(y) :- reach(x), edge(x, y).\n";
+        "edge(1, 2). edge(2, 3). edge(3, 4).\n"
+        ".decl tc(x: int32, y: int32)\n"
+        ".output tc\n"
+        "tc(x, y) :- edge(x, y).\n"
+        "tc(x, z) :- tc(x, y), edge(y, z).\n"
+        ".decl reach(x: int32)\n"
+        "reach(1).\n"
+        "reach(y) :- reach(x), edge(x, y).\n";
 
     char outpath[512];
     test_tmppath(outpath, sizeof(outpath), "wirelog_test_output_filter.txt");
@@ -883,7 +883,7 @@ test_run_pipeline_output_filter(void)
     if (strstr(output, "tc(") == NULL) {
         char msg[256];
         snprintf(msg, sizeof(msg), "output should contain tc tuples: %s",
-                 output);
+            output);
         free(output);
         remove(outpath);
         FAIL(msg);
@@ -894,7 +894,7 @@ test_run_pipeline_output_filter(void)
     if (strstr(output, "reach(") != NULL) {
         char msg[256];
         snprintf(msg, sizeof(msg), "output should NOT contain reach tuples: %s",
-                 output);
+            output);
         free(output);
         remove(outpath);
         FAIL(msg);
@@ -912,10 +912,10 @@ test_run_pipeline_no_output_directive(void)
     TEST("wl_run_pipeline outputs all relations when no .output is used");
 
     const char *src = ".decl edge(x: int32, y: int32)\n"
-                      "edge(1, 2). edge(2, 3).\n"
-                      ".decl tc(x: int32, y: int32)\n"
-                      "tc(x, y) :- edge(x, y).\n"
-                      "tc(x, z) :- tc(x, y), edge(y, z).\n";
+        "edge(1, 2). edge(2, 3).\n"
+        ".decl tc(x: int32, y: int32)\n"
+        "tc(x, y) :- edge(x, y).\n"
+        "tc(x, z) :- tc(x, y), edge(y, z).\n";
 
     char outpath[512];
     test_tmppath(outpath, sizeof(outpath), "wirelog_test_no_output_dir.txt");
@@ -964,13 +964,13 @@ test_run_pipeline_output_to_file(void)
 
     char src[1024];
     snprintf(src, sizeof(src),
-             ".decl edge(x: int32, y: int32)\n"
-             "edge(1, 2). edge(2, 3).\n"
-             ".decl tc(x: int32, y: int32)\n"
-             "tc(x, y) :- edge(x, y).\n"
-             "tc(x, z) :- tc(x, y), edge(y, z).\n"
-             ".output tc(filename=\"%s\")\n",
-             csv_out);
+        ".decl edge(x: int32, y: int32)\n"
+        "edge(1, 2). edge(2, 3).\n"
+        ".decl tc(x: int32, y: int32)\n"
+        "tc(x, y) :- edge(x, y).\n"
+        "tc(x, z) :- tc(x, y), edge(y, z).\n"
+        ".output tc(filename=\"%s\")\n",
+        csv_out);
 
     int rc = wl_run_pipeline(src, 1, false, false, 0, stdout);
     if (rc != 0) {
@@ -1012,17 +1012,17 @@ test_run_pipeline_output_file_not_printed_to_stdout(void)
 
     char src[1024];
     snprintf(src, sizeof(src),
-             ".decl edge(x: int32, y: int32)\n"
-             "edge(1, 2). edge(2, 3).\n"
-             ".decl tc(x: int32, y: int32)\n"
-             "tc(x, y) :- edge(x, y).\n"
-             "tc(x, z) :- tc(x, y), edge(y, z).\n"
-             ".output tc(filename=\"%s\")\n",
-             csv_out);
+        ".decl edge(x: int32, y: int32)\n"
+        "edge(1, 2). edge(2, 3).\n"
+        ".decl tc(x: int32, y: int32)\n"
+        "tc(x, y) :- edge(x, y).\n"
+        "tc(x, z) :- tc(x, y), edge(y, z).\n"
+        ".output tc(filename=\"%s\")\n",
+        csv_out);
 
     char stream_out[512];
     test_tmppath(stream_out, sizeof(stream_out),
-                 "wirelog_test_output_stream2.txt");
+        "wirelog_test_output_stream2.txt");
     FILE *f = fopen(stream_out, "w");
     if (!f) {
         remove(csv_out);
@@ -1045,7 +1045,7 @@ test_run_pipeline_output_file_not_printed_to_stdout(void)
     if (stream_content && strlen(stream_content) > 0) {
         char msg[256];
         snprintf(msg, sizeof(msg), "stream should be empty but got: %s",
-                 stream_content);
+            stream_content);
         free(stream_content);
         remove(csv_out);
         remove(stream_out);
@@ -1104,7 +1104,7 @@ main(void)
     test_run_pipeline_output_file_not_printed_to_stdout();
 
     printf("\n=== Results: %d passed, %d failed, %d total ===\n\n",
-           tests_passed, tests_failed, tests_run);
+        tests_passed, tests_failed, tests_run);
 
     return tests_failed > 0 ? 1 : 0;
 }
