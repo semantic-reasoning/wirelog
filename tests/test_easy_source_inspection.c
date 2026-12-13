@@ -822,6 +822,9 @@ test_easy_visit_init_failure(void)
 
 typedef enum {
     ER_COUNT,
+    ER_KEY,
+    ER_VALIDATE,
+    ER_LOOKUP,
     ER_VISIT,
     ER_INSERT,
     ER_REMOVE,
@@ -836,8 +839,20 @@ typedef enum {
 } easy_reentry_t;
 
 static const char *const easy_reentry_name[ER_COUNT_OF] = {
-    "count", "visit", "insert", "remove", "insert_sym", "remove_sym", "step",
-    "snapshot", "set_delta_cb", "compound", "intern",
+    [ER_COUNT] = "count",
+    [ER_KEY] = "key",
+    [ER_VALIDATE] = "validate",
+    [ER_LOOKUP] = "lookup",
+    [ER_VISIT] = "visit",
+    [ER_INSERT] = "insert",
+    [ER_REMOVE] = "remove",
+    [ER_INSERT_SYM] = "insert_sym",
+    [ER_REMOVE_SYM] = "remove_sym",
+    [ER_STEP] = "step",
+    [ER_SNAPSHOT] = "snapshot",
+    [ER_SET_DELTA_CB] = "set_delta_cb",
+    [ER_COMPOUND] = "compound",
+    [ER_INTERN] = "intern",
 };
 
 static void
@@ -868,7 +883,8 @@ easy_run_op(wirelog_easy_session_t *s, easy_reentry_t op)
 {
     int64_t v = op == ER_REMOVE ? 1 : 9;
     uint64_t n = 0, visited = 0, h = 0;
-    bool complete = false;
+    bool complete = false, found = false;
+    int64_t id = -1;
     easy_visit_log_t log = { { 0 }, 0 };
     wirelog_compound_arg_t args[2] = {
         { WIRELOG_TYPE_INT64, 41 }, { WIRELOG_TYPE_INT64, 42 },
@@ -876,6 +892,12 @@ easy_run_op(wirelog_easy_session_t *s, easy_reentry_t op)
     switch (op) {
     case ER_COUNT:
         return (int)wirelog_easy_source_count(s, "e", &v, 1, ALL, &n);
+    case ER_KEY:
+        return (int)wirelog_easy_source_key_exists(s, "e", v, ALL, &found);
+    case ER_VALIDATE:
+        return (int)wirelog_easy_source_validate(s, "e", 1);
+    case ER_LOOKUP:
+        return (int)wirelog_easy_lookup_symbol(s, "alpha", &id, &found);
     case ER_VISIT: {
         wirelog_source_query_status_t st = wirelog_easy_source_visit(s, "e",
                 1, ALL, easy_collect, &log, &visited, &complete);
