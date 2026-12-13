@@ -588,8 +588,8 @@ wl_columnar_source_access_gate_reader_acquire(
 
 /* Attempt exactly one reader-gate CAS. Contention is resumable EAGAIN. */
 static inline int
-wl_columnar_source_access_gate_reader_acquire_step(
-    wl_columnar_source_access_gate_t *gate, bool *acquired)
+wl_columnar_source_access_gate_reader_try(
+    wl_columnar_source_access_gate_t *gate, bool *acquired, int writer_status)
 {
     uint64_t observed;
     if (!acquired)
@@ -599,7 +599,7 @@ wl_columnar_source_access_gate_reader_acquire_step(
         return EINVAL;
     observed = atomic_load_explicit(&gate->state, memory_order_acquire);
     if (observed == WL_COLUMNAR_SOURCE_ACCESS_WRITER)
-        return EAGAIN;
+        return writer_status;
     if (observed == WL_COLUMNAR_SOURCE_ACCESS_WRITER - 1u)
         return EOVERFLOW;
     if (!atomic_compare_exchange_strong_explicit(&gate->state, &observed,
@@ -607,6 +607,15 @@ wl_columnar_source_access_gate_reader_acquire_step(
         return EAGAIN;
     *acquired = true;
     return 0;
+}
+
+static inline int
+wl_columnar_source_access_gate_reader_acquire_step(
+    wl_columnar_source_access_gate_t *gate, bool *acquired)
+{
+    return wl_columnar_source_access_gate_reader_try
+           (
+        gate, acquired, EAGAIN);
 }
 
 static inline int

@@ -594,8 +594,8 @@ those slots and arena allocations are quiescent.
 | `source_access.h:wl_columnar_source_access_gate_init` | `gate->state` | `atomic_store_explicit` | relaxed | Establish inactive zero state before publication |
 | `source_access.h:wl_columnar_source_access_gate_reader_acquire` | `gate->state` | `atomic_load_explicit` | acquire | Observe writer release before admitting an ordinary or transferable reader |
 | `source_access.h:wl_columnar_source_access_gate_reader_acquire#2` | `gate->state` | `atomic_compare_exchange_weak_explicit` | acquire/relaxed | Linearize reader admission without overflowing the writer sentinel |
-| `source_access.h:wl_columnar_source_access_gate_reader_acquire_step` | `gate->state` | `atomic_load_explicit` | acquire | Observe one gate state before a bounded reader-acquisition attempt |
-| `source_access.h:wl_columnar_source_access_gate_reader_acquire_step#2` | `gate->state` | `atomic_compare_exchange_strong_explicit` | acquire/relaxed | Attempt exactly one reader increment; contention returns EAGAIN for the retained caller cursor |
+| `source_access.h:wl_columnar_source_access_gate_reader_try` | `gate->state` | `atomic_load_explicit` | acquire | Observe one gate state before a bounded reader-acquisition attempt |
+| `source_access.h:wl_columnar_source_access_gate_reader_try#2` | `gate->state` | `atomic_compare_exchange_strong_explicit` | acquire/relaxed | Attempt one reader increment. A lost CAS keeps the caller cursor ready to retry |
 | `source_access.h:wl_columnar_source_access_gate_reader_release` | `gate->state` | `atomic_load_explicit` | acquire | Validate a live reader count before release |
 | `source_access.h:wl_columnar_source_access_gate_reader_release#2` | `gate->state` | `atomic_compare_exchange_weak_explicit` | release/relaxed | Publish reader completion and decrement the gate atomically |
 | `source_access.h:wl_columnar_source_access_cohort_exchange` | `source->state` | `atomic_compare_exchange_weak_explicit` | acquire/relaxed | Claim source WRITER only when the complete transferable cohort is present, blocking releases before descriptor exchange |

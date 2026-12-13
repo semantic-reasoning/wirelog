@@ -16693,7 +16693,9 @@ col_controlled_step_successor_publish_candidate(wl_col_session_t *sess,
     const char *public_name = sess->plan->strata[0].relations[0].name;
     col_rel_t *input = step->observed_input;
     col_rel_t *old_head = step->observed_head;
-    if (!step->successor_input_reader.owner || !input || !old_head
+    if (!step->successor_input_reader.owner
+        || step->successor_input_reader.acquire_stage
+        || step->successor_input_reader.release_stage || !input || !old_head
         || input->relation_identity != step->successor_input_identity
         || input->view_generation != step->successor_input_view_generation
         || input->storage_generation
@@ -18725,6 +18727,57 @@ wl_columnar_session_retirement_entry_guard_c1(wl_col_session_t *sess,
     return rc;
 }
 
+static bool
+wl_columnar_session_successor_input_matches(
+    const wl_columnar_controlled_step_t *step, const col_rel_t *source)
+{
+    return source->relation_identity == step->successor_input_identity
+           && source->view_generation == step->successor_input_view_generation
+           && source->storage_generation
+           == step->successor_input_storage_generation;
+}
+
+static int
+wl_columnar_session_successor_reader_stale(wl_col_session_t *sess,
+    wl_columnar_controlled_step_t *step)
+{
+    /* The cancel journal retains the token. The next Original must prepare
+     * its own target and capture the input's new generation. */
+    step->successor_private_name = NULL;
+    step->successor_name_phase = 0;
+    step->successor_metadata_byte = 0;
+    return col_controlled_step_finish(sess, step, EINVAL);
+}
+
+static bool
+wl_columnar_session_successor_reader_release_proof(
+    const wl_columnar_controlled_step_t *step, bool cancelling)
+{
+    const col_rel_t *source = step->observed_input;
+    const wl_columnar_source_access_reader_t *reader =
+        &step->successor_input_reader;
+    if (!source || !reader->owner || reader->identity != (uintptr_t)reader
+        || reader->transferable
+        || !wl_columnar_source_access_reader_thread_equal(reader))
+        return false;
+
+    /* A stopped partial acquire owns just the descriptor. A storage writer
+    * can share that descriptor, so no generation is read in this stage. */
+    if (reader->acquire_stage == 1)
+        return cancelling && !step->published && !reader->release_stage
+               && reader->owner == &source->descriptor_access
+               && !reader->secondary_owner;
+    if (reader->acquire_stage || reader->release_stage > 1
+        || reader->secondary_owner != &source->descriptor_access)
+        return false;
+    if (reader->release_stage == 1)
+        return true; /* Only the exact descriptor pin remains. */
+    const col_rel_t *owner = source->storage_owner;
+    return owner && reader->owner == &owner->source_access
+           && ((cancelling && !step->published && !step->successor_private_name)
+           || wl_columnar_session_successor_input_matches(step, source));
+}
+
 static int
 wl_columnar_session_staging_cancel_drive(wl_col_session_t *sess,
     wl_columnar_controlled_step_t *step)
@@ -18762,19 +18815,7 @@ wl_columnar_session_staging_cancel_drive(wl_col_session_t *sess,
     if (reader->owner) {
         /* Descriptor authority remains genuine during storage-release stage1;
          * do not requery the storage gate that was already decremented. */
-        col_rel_t *source = step->observed_input;
-        bool source_proof = source && reader->identity == (uintptr_t)reader
-            && !reader->transferable &&
-            wl_columnar_source_access_reader_thread_equal(reader)
-            && (reader->acquire_stage == 1
-                ? reader->owner == &source->descriptor_access &&
-            !reader->secondary_owner
-                : reader->secondary_owner == &source->descriptor_access)
-            && source->relation_identity == step->successor_input_identity
-            && source->view_generation == step->successor_input_view_generation
-            && source->storage_generation ==
-            step->successor_input_storage_generation;
-        if (!source_proof) {
+        if (!wl_columnar_session_successor_reader_release_proof(step, true)) {
             if (!step->staging_cancel_protocol_status) step->
                 staging_cancel_protocol_status = EINVAL;
             return EAGAIN;
@@ -18794,7 +18835,7 @@ wl_columnar_session_staging_cancel_drive(wl_col_session_t *sess,
                 step->retirement_busy = true;
                 if (wl_columnar_session_test_retirement_checkpoint)
                     wl_columnar_session_test_retirement_checkpoint(funding,
-                        1, 7, 0, source);
+                        1, 7, 0, step->observed_input);
                 rc = wl_evaluation_control_charge_attempt(funding, id,
                         WL_COLUMNAR_SESSION_STAGING_END_WORK);
                 bool done = false;
@@ -30727,22 +30768,9 @@ wl_columnar_session_staging_end_prove(const wl_columnar_controlled_step_t *step,
         && step->operation_active && step->operation_id == j->operation_id
         && !r->acquire_stage;
     if (!cancel && !published) return EINVAL;
-    if (j->action == 1) {
-        const col_rel_t *source = step->observed_input;
-        if (!source || !r->owner || r->identity != (uintptr_t)r
-            || r->transferable ||
-            !wl_columnar_source_access_reader_thread_equal(r)
-            || (r->acquire_stage == 1 ?
-            r->owner != &source->descriptor_access || r->secondary_owner :
-            r->secondary_owner != &source->descriptor_access)
-            || source->relation_identity != step->successor_input_identity
-            || source->view_generation !=
-            step->successor_input_view_generation
-            || source->storage_generation !=
-            step->successor_input_storage_generation)
-            return EINVAL;
-        return 0;
-    }
+    if (j->action == 1)
+        return wl_columnar_session_successor_reader_release_proof(step, cancel)
+               ? 0 : EINVAL;
     if (j->action != 2 || step->staging_progress.identity || r->owner
         || r->secondary_owner || r->identity || r->thread_valid
         || r->acquire_stage || r->release_stage) return EINVAL;
@@ -38937,14 +38965,12 @@ col_controlled_step_drive(wl_col_session_t *sess,
     if (step->recursive_route && !step->complete)
         return col_controlled_step_recursive_drive(sess, step, teardown);
     if (step->successor_attempt && !step->published
-        && !step->successor_input_reader.owner) {
+        && (!step->successor_input_reader.owner
+        || step->successor_input_reader.acquire_stage)) {
         col_rel_t *source = step->observed_input;
-        if (!source || source->relation_identity
-            != step->successor_input_identity
-            || source->view_generation
-            != step->successor_input_view_generation
-            || source->storage_generation
-            != step->successor_input_storage_generation)
+        wl_columnar_source_access_reader_t *reader =
+            &step->successor_input_reader;
+        if (!source)
             return col_controlled_step_finish(sess, step, EINVAL);
         int lease_rc = wl_columnar_session_staging_maintenance(step);
         if (lease_rc) return col_controlled_step_finish(sess, step, lease_rc);
@@ -38953,25 +38979,29 @@ col_controlled_step_drive(wl_col_session_t *sess,
                 1);
         if (lease_rc)
             return col_controlled_step_finish(sess, step, lease_rc);
-        lease_rc = col_rel_source_reader_acquire(source,
-                &step->successor_input_reader);
-        if (lease_rc)
+        /* Catalogue inputs have initialized gates and storage ownership. The
+         * Original buys one gate attempt per STEP, storage after descriptor.
+         * A stopped or stale pin is handed to MAIN for reverse END. */
+        bool done = false;
+        lease_rc = wl_columnar_relation_successor_reader_acquire_step(
+            source, reader, &done);
+        if (lease_rc && lease_rc != EAGAIN)
             return col_controlled_step_finish(sess, step, lease_rc);
-        if (source->relation_identity != step->successor_input_identity
-            || source->view_generation
-            != step->successor_input_view_generation
-            || source->storage_generation
-            != step->successor_input_storage_generation) {
-            int release_rc = col_rel_source_reader_release(
-                &step->successor_input_reader);
-            assert(release_rc == 0);
-            return col_controlled_step_finish(sess, step, EINVAL);
+        /* A storage writer can change view and storage generations while
+         * sharing the descriptor. Prove the source after both takes. */
+        if (done) {
+            col_rel_t *owner = NULL;
+            if (col_rel_storage_owner_resolve(source, &owner)
+                || reader->owner != &owner->source_access
+                || !wl_columnar_session_successor_input_matches(step, source))
+                return wl_columnar_session_successor_reader_stale(sess, step);
         }
         lease_rc = wl_evaluation_control_charge_attempt(control,
                 step->operation_id,
                 0);
         if (lease_rc)
             return col_controlled_step_finish(sess, step, lease_rc);
+        return EAGAIN;
     }
 
     if (step->observed) {

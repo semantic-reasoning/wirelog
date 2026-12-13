@@ -6033,6 +6033,9 @@ int wl_columnar_relation_source_reader_acquire_step_observed(const col_rel_t *,
     uint64_t);
 int col_rel_source_reader_acquire_step(const col_rel_t *,
     wl_columnar_source_access_reader_t *, bool *);
+/* Session-owned successor. Validate owner generations once both gates pin. */
+int wl_columnar_relation_successor_reader_acquire_step(const col_rel_t *,
+    wl_columnar_source_access_reader_t *, bool *);
 int col_rel_source_reader_acquire_transferable(const col_rel_t *,
     wl_columnar_source_access_reader_t *);
 /* Authenticate this original nontransferable dual reader, then validate at
