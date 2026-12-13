@@ -15,6 +15,7 @@
 
 #include "test_tmpdir.h"
 
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -74,6 +75,12 @@ normalize_line_endings(const char *str)
 /* ======================================================================== */
 
 #include "../wirelog/cli/driver.h"
+
+/* testlib_prod is compiled with WL_SESSION_TEST_HOOKS, which defines this
+ * one-shot, thread-local hook: the next admission lock on this thread
+ * fails, and wl_session_set_delta_cb() then refuses the registration with
+ * EIO. */
+extern void wl_session_testhook_fail_next_admission_lock(void);
 
 /* ======================================================================== */
 /* Test: wl_read_file                                                       */
@@ -338,6 +345,70 @@ test_run_pipeline_parse_error(void)
             0, stdout);
     if (rc == 0) {
         FAIL("expected non-zero for invalid source");
+        return;
+    }
+
+    PASS();
+}
+
+/* Run a delta-mode pipeline into a temporary file.  Returns the pipeline's
+ * result and stores the output, which the caller frees, in *output. */
+static int
+run_delta_pipeline(const char *src, const char *name, char **output)
+{
+    char outpath[512];
+    test_tmppath(outpath, sizeof(outpath), name);
+    *output = NULL;
+    FILE *f = fopen(outpath, "w");
+    if (!f)
+        return -2;
+    int rc = wl_run_pipeline(src, 1, true, false, 0, f);
+    fclose(f);
+    *output = wl_read_file(outpath);
+    remove(outpath);
+    return rc;
+}
+
+static void
+test_run_pipeline_delta_refused(void)
+{
+    TEST("wl_run_pipeline fails a delta run whose callback is refused");
+
+    /* A delta run delivers its tuples through the registered callback. */
+    const char *tc = ".decl edge(x: int32, y: int32)\n"
+        ".decl tc(x: int32, y: int32)\n"
+        "edge(1, 2).\n"
+        "edge(2, 3).\n"
+        "tc(x, y) :- edge(x, y).\n"
+        "tc(x, z) :- tc(x, y), edge(y, z).\n";
+    char *output = NULL;
+    int rc = run_delta_pipeline(tc, "wirelog_test_delta_tc.txt", &output);
+    bool ok = rc == 0 && output && strstr(output, "+tc(1, 2)")
+        && strstr(output, "+tc(1, 3)") && strstr(output, "+tc(2, 3)");
+    free(output);
+    if (!ok) {
+        FAIL("delta run without a refusal");
+        return;
+    }
+
+    /* With no inline facts or inputs, no admission lock is taken before the
+     * registration, so the armed hook fails the registration itself. */
+    const char *bare = ".decl e(x: int64)\n"
+        ".decl h(x: int64)\n"
+        "h(X) :- e(X).\n";
+    wl_session_testhook_fail_next_admission_lock();
+    rc = run_delta_pipeline(bare, "wirelog_test_delta_refused.txt", &output);
+    free(output);
+    if (rc == 0) {
+        FAIL("refused delta callback registration returned 0");
+        return;
+    }
+
+    /* The refusal consumed the hook: the same run now succeeds. */
+    rc = run_delta_pipeline(bare, "wirelog_test_delta_bare.txt", &output);
+    free(output);
+    if (rc != 0) {
+        FAIL("delta run after the refusal failed");
         return;
     }
 
@@ -1081,6 +1152,7 @@ main(void)
     test_run_pipeline_tc();
     test_run_pipeline_null_source();
     test_run_pipeline_parse_error();
+    test_run_pipeline_delta_refused();
 
     printf("\n--- Pipeline with .input CSV ---\n");
     test_run_pipeline_csv_input();

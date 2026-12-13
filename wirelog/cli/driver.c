@@ -583,8 +583,17 @@ wl_run_pipeline(const char *source, uint32_t num_workers, bool delta_mode,
     if (delta_mode || watch_mode) {
         /* Delta/watch mode: register delta callback and step through incremental
          * evaluation */
-        wl_session_set_delta_cb(sess, delta_tuple_cb, &ctx);
-        rc = cli_step(sess);
+        rc = wl_session_set_delta_cb(sess, delta_tuple_cb, &ctx);
+        if (rc != 0) {
+            /* Stepping without the callback would print nothing and
+             * succeed, so a refused registration fails the run. */
+            fprintf(stderr,
+                "error: the session refused the delta callback (rc=%d)\n",
+                rc);
+            rc = -1;
+        } else {
+            rc = cli_step(sess);
+        }
     } else {
         /* Standard mode: snapshot entire state */
         col_session_cap_scope_t cap_scope;
