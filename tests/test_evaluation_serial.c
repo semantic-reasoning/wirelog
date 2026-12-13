@@ -9702,6 +9702,14 @@ test_observer_prepare_discard_work(unsigned mode)
         wl_columnar_eval_delta_test_fail_observer_stream_release_once = true;
     wl_evaluation_control_report_t report;
     int rc = wl_session_step(session);
+    if (mode == 3) {
+        /* Resume any input-reader admission turns before counting the first
+         * STEP that actually drives the retained discard. */
+        for (unsigned turn = 0; rc == EAGAIN && !probe.calls; ++turn) {
+            CHECK(turn < 1000);
+            rc = wl_session_step(session);
+        }
+    }
     /* A stop is reported once the STEP's cleanup has run; no later call
      * discards anything more. */
     if (mode == 1 || mode == 2 || mode == 4 || mode == 6)
@@ -19418,6 +19426,196 @@ test_successor_reader_release_work(unsigned mode)
     wirelog_program_free(program);
 }
 
+enum {
+    READER_TAKE_HEALTHY, READER_TAKE_WORK, READER_TAKE_CANCEL,
+    READER_TAKE_BUSY, READER_TAKE_STALE,
+};
+
+static unsigned reader_take_releases;
+static bool reader_take_dual_release;
+static col_rel_t *reader_take_input;
+static wl_evaluation_control_t *reader_take_main, *reader_take_original;
+static uint64_t reader_take_main_before;
+
+static void
+reader_take_main_begin(wl_evaluation_control_t *funding, unsigned role,
+    unsigned action, uint32_t stage, const col_rel_t *input)
+{
+    (void)stage;
+    if (role != 1 || action != 7 || input != reader_take_input) return;
+    CHECK(funding && funding != reader_take_original);
+    reader_take_main = funding;
+    CHECK(!wl_evaluation_control_test_active_consumed(funding,
+        wl_evaluation_control_active_attempt_id(funding),
+        &reader_take_main_before));
+}
+
+static void
+reader_take_release(const wl_columnar_source_access_reader_t *token,
+    wl_columnar_source_access_gate_t *gate, uint64_t observed)
+{
+    (void)observed;
+    if (gate != &reader_take_input->descriptor_access
+        && gate != &reader_take_input->source_access) return;
+    if (reader_take_dual_release) {
+        CHECK(!token->acquire_stage
+            && token->owner == &reader_take_input->source_access
+            && token->secondary_owner == &reader_take_input->descriptor_access
+            && token->release_stage == reader_take_releases
+            && gate == (reader_take_releases == 0 ? token->owner
+                : token->secondary_owner));
+    } else {
+        CHECK(gate == &reader_take_input->descriptor_access
+            && token->acquire_stage == 1 && !token->secondary_owner
+            && !token->release_stage);
+    }
+    uint64_t consumed = 0;
+    CHECK(reader_take_main && !wl_evaluation_control_test_active_consumed(
+            reader_take_main,
+            wl_evaluation_control_active_attempt_id(reader_take_main),
+            &consumed) && consumed == reader_take_main_before
+        + WL_COLUMNAR_SESSION_STAGING_END_WORK);
+    reader_take_main = NULL;
+    ++reader_take_releases;
+}
+
+static uint64_t
+test_successor_reader_acquire_work(unsigned mode, uint64_t descriptor_limit)
+{
+    static const char source[] =
+        ".decl input(x:int64)\n"
+        ".decl output(x:int64)\n"
+        "output(x) :- input(x).\n";
+    const int64_t rows[] = {7, 3, 7, 11}, added = 13;
+    wirelog_error_t error;
+    wirelog_program_t *program = wirelog_parse_string(source, &error);
+    wl_plan_t *plan = NULL;
+    CHECK(program && !wl_plan_from_program(program, &plan));
+    wl_evaluation_control_t *control = NULL;
+    CHECK(!wl_evaluation_control_create(0, &control));
+    wl_session_options_t options;
+    wl_session_options_init(&options);
+    options.evaluation_control = control;
+    wl_session_t *session = NULL;
+    CHECK(!wl_session_create_with_options(wl_backend_columnar(), plan, 1,
+        &options, &session));
+    wl_col_session_t *cs = (wl_col_session_t *)session;
+    controlled_observer_capture_t capture = {.control = control};
+    wl_session_set_delta_cb(session, controlled_observer_capture, &capture);
+    CHECK(!wl_session_insert(session, "input", rows, 4, 1)
+        && !observed_multi_step(session) && capture.count == 3
+        && !wl_session_insert(session, "input", &added, 1, 1)
+        && !wl_evaluation_control_reset(control));
+    col_rel_t *input = session_find_rel(cs, "input");
+    col_rel_t *old_head = session_find_rel(cs, "output");
+    CHECK(input && old_head && old_head->nrows == 3);
+    const uint64_t storage = reader_end_gate(&input->source_access);
+    const uint64_t descriptor = reader_end_gate(&input->descriptor_access);
+    CHECK(!storage && !descriptor);
+    if (mode == READER_TAKE_WORK)
+        CHECK(!wl_evaluation_control_configure(control, descriptor_limit));
+    unsigned turns = 0;
+    do {
+        CHECK(++turns < 1000 && wl_session_step(session) == EAGAIN
+            && capture.count == 3 && session_find_rel(cs, "output") == old_head
+            && reader_end_gate(&input->source_access) == storage);
+    } while (reader_end_gate(&input->descriptor_access) == descriptor);
+    CHECK(reader_end_gate(&input->descriptor_access) == descriptor + 1);
+    const uint64_t id = wl_evaluation_control_active_attempt_id(control);
+    uint64_t paid = 0, after = 0;
+    CHECK(id && !wl_evaluation_control_test_active_consumed(control, id, &paid)
+        && paid > 0);
+    staging_run_peer(session, control, false);
+    CHECK(!wl_evaluation_control_test_active_consumed(control, id, &after)
+        && after == paid && reader_end_gate(&input->source_access) == storage
+        && reader_end_gate(&input->descriptor_access) == descriptor + 1);
+
+    if (mode == READER_TAKE_HEALTHY) {
+        CHECK(wl_session_step(session) == EAGAIN && capture.count == 3
+            && reader_end_gate(&input->descriptor_access) == descriptor + 1
+            && reader_end_gate(&input->source_access) == storage + 1
+            && !wl_evaluation_control_test_active_consumed(control, id, &after)
+            && after == paid + 1);
+    } else {
+        int expected = EINVAL;
+        if (mode == READER_TAKE_CANCEL) {
+            expected = WL_EVALUATION_CONTROL_CANCELLED;
+            wl_evaluation_control_request_cancel(control);
+        } else if (mode == READER_TAKE_WORK) {
+            expected = WL_EVALUATION_CONTROL_WORK_LIMIT;
+            CHECK(paid == descriptor_limit);
+        }
+        wl_columnar_source_access_writer_t writer = {0};
+        if (mode == READER_TAKE_BUSY) {
+            expected = EBUSY;
+            CHECK(!wl_columnar_source_access_writer_acquire(
+                    &input->source_access,
+                    &writer));
+            ++paid; /* The Original buys the refused storage action. */
+        }
+        if (mode == READER_TAKE_STALE) {
+            const uint64_t view = input->view_generation;
+            const uint64_t owner_generation = input->storage_owner_generation;
+            const wirelog_column_type_t type = WIRELOG_TYPE_INT64;
+            /* The type writer shares the descriptor and takes storage.
+             * Republishing the same type changes only the generation proof. */
+            CHECK(!col_rel_set_column_types(input, &type, 1)
+                && input->view_generation != view
+                && !input->timestamps && !col_rel_enable_timestamps(input)
+                && input->storage_owner_generation != owner_generation
+                && reader_end_gate(&input->descriptor_access) == descriptor + 1
+                && reader_end_gate(&input->source_access) == storage);
+            ++paid; /* Storage was taken before the generation comparison. */
+        }
+        reader_take_input = input;
+        reader_take_original = control;
+        reader_take_releases = 0;
+        reader_take_dual_release = mode == READER_TAKE_STALE;
+        wl_columnar_session_test_retirement_checkpoint = reader_take_main_begin;
+        wl_columnar_source_access_test_before_reader_release_cas =
+            reader_take_release;
+        int rc;
+        do {
+            const unsigned before = reader_take_releases;
+            CHECK(++turns < 1000);
+            rc = wl_session_step(session);
+            CHECK(reader_take_releases - before <= 1 && capture.count == 3
+                && session_find_rel(cs, "output") == old_head);
+        } while (rc == EAGAIN);
+        wl_columnar_source_access_test_before_reader_release_cas = NULL;
+        wl_columnar_session_test_retirement_checkpoint = NULL;
+        reader_take_input = NULL;
+        reader_take_original = NULL;
+        if (mode == READER_TAKE_BUSY)
+            CHECK(!wl_columnar_source_access_writer_release(&writer));
+        wl_evaluation_control_report_t report;
+        CHECK(rc == expected &&
+            reader_take_releases == (reader_take_dual_release
+                ? 2u : 1u)
+            && !wl_evaluation_control_report(control, &report)
+            && report.attempt_id == id && report.result == expected
+            && report.consumed == paid && !report.cleanup_status
+            && reader_end_gate(&input->descriptor_access) == descriptor
+            && reader_end_gate(&input->source_access) == storage);
+        CHECK(!wl_evaluation_control_reset(control)
+            && !wl_evaluation_control_configure(control, 0));
+    }
+    int result = observed_multi_step(session);
+    if (result || capture.count != 4)
+        fprintf(stderr, "successor reader mode=%u result=%d events=%u\n",
+            mode, result, capture.count);
+    CHECK(!result && capture.count == 4
+        && capture.rows[3] == added && capture.diffs[3] == 1
+        && reader_end_gate(&input->descriptor_access) == descriptor
+        && reader_end_gate(&input->source_access) == storage);
+    CHECK(!observed_multi_step(session) && capture.count == 4);
+    CHECK(!wl_session_try_destroy(&session) && !session);
+    wl_evaluation_control_release(control);
+    wl_plan_free(plan);
+    wirelog_program_free(program);
+    return paid;
+}
+
 static void
 staging_ready_stop(wl_evaluation_control_t *control)
 {
@@ -22902,6 +23100,14 @@ main(int argc, char **argv)
     if (argc == 2 && !strcmp(argv[1], "--successor-reader-release-work")) {
         for (unsigned mode = 0; mode < 7; ++mode)
             test_successor_reader_release_work(mode);
+        return 0;
+    }
+    if (argc == 2 && !strcmp(argv[1], "--successor-reader-acquire-work")) {
+        const uint64_t exact = test_successor_reader_acquire_work(
+            READER_TAKE_HEALTHY, 0);
+        for (unsigned mode = READER_TAKE_WORK; mode <= READER_TAKE_STALE;
+            ++mode)
+            test_successor_reader_acquire_work(mode, exact);
         return 0;
     }
     if (argc == 2 && !strcmp(argv[1], "--observer-prepare-discard-work")) {

@@ -7560,6 +7560,10 @@ test('evaluation_successor_reader_release_work', test_evaluation_serial_exe,
      args: ['--successor-reader-release-work'],
      env: ['WIRELOG_JOIN_BATCH_BYTES=', 'WIRELOG_JOIN_BATCH_STRICT='],
      suite: ['unit', 'tsan'], timeout: 60)
+test('evaluation_successor_reader_acquire_work', test_evaluation_serial_exe,
+     args: ['--successor-reader-acquire-work'],
+     env: ['WIRELOG_JOIN_BATCH_BYTES=', 'WIRELOG_JOIN_BATCH_STRICT='],
+     suite: ['unit', 'tsan'], timeout: 60)
 test('evaluation_prepared_close_validation', test_evaluation_serial_exe,
      args: ['--staging-native-recovery'],
      env: ['WIRELOG_JOIN_BATCH_BYTES=', 'WIRELOG_JOIN_BATCH_STRICT='],

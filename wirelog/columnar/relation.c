@@ -1621,16 +1621,18 @@ col_rel_source_reader_acquire(const col_rel_t *rel,
 /* Resumable form for controlled operators. Each call attempts at most one
  * reader-gate CAS. The descriptor pin remains held while storage-owner
  * admission is retried, preserving the descriptor-before-storage lock order. */
-int
-wl_columnar_relation_source_reader_acquire_step_observed(const col_rel_t *rel,
+static int
+wl_columnar_relation_source_reader_acquire_step_impl(
+    const col_rel_t *rel,
     wl_columnar_source_access_reader_t *token, bool *done,
-    wl_evaluation_control_t *control, uint64_t id)
+    wl_evaluation_control_t *control, uint64_t id, bool successor)
 {
     if (!done)
         return EINVAL;
     *done = false;
     if (!rel || !token)
         return EINVAL;
+    const int writer_status = successor ? EBUSY : EAGAIN;
     if (token->acquire_stage == 0) {
         bool acquired = false;
         int rc;
@@ -1640,9 +1642,11 @@ wl_columnar_relation_source_reader_acquire_step_observed(const col_rel_t *rel,
             return EINVAL;
         if (control) wl_evaluation_control_extrema_recursive_progress(control,
                 id);
-        rc = wl_columnar_source_access_gate_reader_acquire_step(
+        rc =
+            wl_columnar_source_access_gate_reader_try
+            (
             (wl_columnar_source_access_gate_t *)&rel->descriptor_access,
-            &acquired);
+            &acquired, writer_status);
         if (rc)
             return rc;
         if (!acquired)
@@ -1665,13 +1669,23 @@ wl_columnar_relation_source_reader_acquire_step_observed(const col_rel_t *rel,
 
     col_rel_t *owner = NULL;
     if (control) wl_evaluation_control_extrema_recursive_progress(control, id);
-    int rc = col_rel_storage_owner_resolve(rel, &owner);
-    if (rc)
-        return rc;
+    int rc;
+    if (successor) {
+        /* The session preserves the descriptor and its owner mapping. A
+         * shared-descriptor writer can still change the owner's generation.
+         * The caller validates that generation after taking storage. */
+        owner = rel->storage_owner;
+        if (!owner)
+            return EINVAL;
+    } else {
+        rc = col_rel_storage_owner_resolve(rel, &owner);
+        if (rc)
+            return rc;
+    }
     bool acquired = false;
     if (control) wl_evaluation_control_extrema_recursive_progress(control, id);
-    rc = wl_columnar_source_access_gate_reader_acquire_step(
-        &owner->source_access, &acquired);
+    rc = wl_columnar_source_access_gate_reader_try(
+        &owner->source_access, &acquired, writer_status);
     if (rc)
         return rc;
     if (!acquired)
@@ -1682,6 +1696,23 @@ wl_columnar_relation_source_reader_acquire_step_observed(const col_rel_t *rel,
     token->acquire_stage = 0;
     *done = true;
     return 0;
+}
+
+int
+wl_columnar_relation_source_reader_acquire_step_observed(const col_rel_t *rel,
+    wl_columnar_source_access_reader_t *token, bool *done,
+    wl_evaluation_control_t *control, uint64_t id)
+{
+    return wl_columnar_relation_source_reader_acquire_step_impl(rel, token,
+               done, control, id, false);
+}
+
+int
+wl_columnar_relation_successor_reader_acquire_step(const col_rel_t *rel,
+    wl_columnar_source_access_reader_t *token, bool *done)
+{
+    return wl_columnar_relation_source_reader_acquire_step_impl(rel, token,
+               done, NULL, 0, true);
 }
 
 int

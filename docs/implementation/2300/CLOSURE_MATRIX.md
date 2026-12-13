@@ -786,10 +786,9 @@ Limits of this bundle:
 - a foreign STEP in this window returns EAGAIN, as in the pre-publication
   and cancel windows. The thread that holds the reader is assumed to be the
   MAIN actor, as on the cancel route;
-- the acquire of this reader (`col_rel_source_reader_acquire`, charged 1 to
-  the Original) still retries gate CASes inside one call, and its
-  generation-mismatch release is still an unpaid loop. Only a concurrent
-  descriptor change reaches the latter, and no hook observes the acquire;
+- at this stage, the acquire (`col_rel_source_reader_acquire`, charged 1 to
+  the Original) still repeated gate CASes inside one call. A concurrent
+  descriptor change could trigger a generation-mismatch release loop;
 - the retirement checkpoint (role 1, action 7) now also fires on the
   published route.
 
@@ -797,6 +796,39 @@ It narrows acceptance bullet 5 at this site and does not complete #2368,
 L.PARENT or L.END. The list of items still open is the fifth bundle's, with
 its last item narrowed to whole caller/registration/ACK bounds beyond the
 in-STEP prepare discard and the published successor's input-reader release.
+
+The next #2368 bundle bounds the acquisition of that same legacy observed
+successor input reader. The Original pays one unit for each gate attempt
+and polls before resuming acquisition or entering evaluation. An uncontended
+acquisition uses two STEP calls, one for each gate. A failed CAS
+yields with the same cursor. An existing writer yields the legacy EBUSY
+result after any retained descriptor has been released. The caller validates
+the storage owner and compares the captured input generations with both gates
+pinned. A storage writer can share the descriptor pin and change the view or
+storage generation before storage admission.
+Successor evaluation and publication require the complete dual reader.
+
+A stop with only the descriptor held hands that embedded token to the
+existing unpublished MAIN STAGING_END journal. A generation mismatch after
+storage admission hands it both pins. Action 1 releases one gate for 128,
+storage before descriptor for a dual reader. Action 2 finalizes the stopped
+successor. A stale unpublished dual reader proves both gates and the owning
+thread by custody. Once storage is released, the remaining descriptor is
+proved from the exact token without reading mutable generations. The next
+attempt prepares a fresh target after stale acquisition.
+
+`evaluation_successor_reader_acquire_work` tests the public STEP routes.
+It observes the separate gates, a foreign STEP, an Original work limit
+one unit short of the storage action, Original cancellation, a storage
+writer, and real metadata and timestamp-storage writes between the two
+gate takes.
+It checks the MAIN fee for each release, the unchanged Original charge
+through cleanup, the old output and absence of callbacks before cutoff,
+and one signed event on healthy retry. Both gates return to baseline.
+
+This evidence covers the successor input lease only. Private-object and
+other round histories, pending-denial and teardown evidence, and the
+containing caller and Source intervals remain open in #2368.
 
 RUNNING and stream adapter ownership is tracked by #2369. Containing Source
 issuance, activation and correlated accounting belong to #2370. The bundle
