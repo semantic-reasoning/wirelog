@@ -365,7 +365,8 @@ jobs:
           rest="$(meson introspect --tests builddir | jq -r '.[].name' | grep -Fxv sbom_snapshot | tr '\n' ' ')"
           test_jobs=()
           if [[ "$RUNNER_OS" == Linux && "$RUNNER_ARCH" == X64 ]]; then
-            test_jobs=(--num-processes 4)
+            # Match the PR ASan/UBSan budget on Linux x64.
+            test_jobs=(--num-processes 4 --timeout-multiplier 2)
           fi
           meson test -C builddir $rest --print-errorlogs "${test_jobs[@]}"
         env:
