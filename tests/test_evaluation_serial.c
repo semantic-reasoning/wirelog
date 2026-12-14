@@ -23047,6 +23047,10 @@ main(int argc, char **argv)
         if (argc == 2) test_controlled_recursive_frontier_stops();
         else if (argc == 3 && !strcmp(argv[2], "cancel"))
             frontier_stop_cases(false, 0, 1, 0, UINT_MAX);
+        else if (argc == 3 && !strcmp(argv[2], "cancel-first"))
+            frontier_stop_cases(false, 0, 1, 0, 8);
+        else if (argc == 3 && !strcmp(argv[2], "cancel-second"))
+            frontier_stop_cases(false, 0, 1, 8, UINT_MAX);
         else if (argc == 3 && !strcmp(argv[2], "work"))
             frontier_stop_cases(false, 1, 2, 0, UINT_MAX);
         else if (argc == 3 && !strcmp(argv[2], "work-first"))
