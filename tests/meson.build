@@ -7568,9 +7568,11 @@ test('evaluation_prepared_close_validation', test_evaluation_serial_exe,
      args: ['--staging-native-recovery'],
      env: ['WIRELOG_JOIN_BATCH_BYTES=', 'WIRELOG_JOIN_BATCH_STRICT='],
      suite: ['unit', 'tsan'], timeout: 60)
-# Work stops cover all 17 frontier phases in two processes to bound TSan time.
+# Cancellation and work stops each cover all 17 frontier phases in two
+# processes to bound TSan time. Keep the second cancellation part at EOF
+# to preserve existing shard assignments.
 test('evaluation_frontier_original_stops', test_evaluation_serial_exe,
-     args: ['--frontier-original-stops', 'cancel'],
+     args: ['--frontier-original-stops', 'cancel-first'],
      env: ['WIRELOG_JOIN_BATCH_BYTES=', 'WIRELOG_JOIN_BATCH_STRICT='],
      suite: ['unit', 'tsan'], timeout: 120)
 foreach part : ['first', 'second']
@@ -9553,3 +9555,8 @@ foreach group : ['session-positive', 'host-errors', 'public-errors']
     test_evaluation_expression_extensions_exe,
     args: [group], suite: ['unit', 'tsan'], timeout: 240)
 endforeach
+
+test('evaluation_frontier_original_stops_second', test_evaluation_serial_exe,
+     args: ['--frontier-original-stops', 'cancel-second'],
+     env: ['WIRELOG_JOIN_BATCH_BYTES=', 'WIRELOG_JOIN_BATCH_STRICT='],
+     suite: ['unit', 'tsan'], timeout: 120)
