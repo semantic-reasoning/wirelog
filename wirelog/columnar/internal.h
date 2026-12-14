@@ -2938,6 +2938,19 @@ typedef struct {
     wl_arena_compound_arena_gc_step_t gc;
 } wl_columnar_eval_delta_observer_resource_t;
 
+/* Session-owned fallback when the observer has no retained MAIN recipient. */
+typedef struct {
+    wl_columnar_eval_delta_observer_resource_t resource;
+    wl_backend_financial_actor_t actor;
+    uint64_t allocation, grant_id;
+    int result;
+    bool busy, acted, settled, readers_observed, finished, acked;
+} wl_columnar_eval_delta_session_close_t;
+
+bool wl_columnar_eval_delta_observer_close_pending(
+    const struct wl_col_session_t *);
+int wl_columnar_eval_delta_observer_close(struct wl_col_session_t *);
+
 typedef struct {
     int protocol;
     unsigned action;
@@ -3839,6 +3852,7 @@ typedef struct wl_col_session_t {
     wl_columnar_memory_governor_ref_t *delta_observer_retirement_governor;
     wl_columnar_eval_delta_observer_retire_t delta_observer_retirement;
     bool delta_observer_retirement_gc;
+    wl_columnar_eval_delta_session_close_t delta_observer_close;
     bool delta_publish_active;
     bool delta_publish_cancelled;
     /* Serial K-Fusion retains refused evaluator entries here until the

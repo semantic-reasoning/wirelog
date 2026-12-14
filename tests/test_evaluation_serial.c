@@ -9857,7 +9857,7 @@ test_observer_prepare_discard_work(unsigned mode)
     if (mode == 4) CHECK(!view[3]);
 
     if (mode == 4 || mode == 7 || mode == 9) {
-        /* CLOSE resumes the partial discard and returns every resource. */
+        /* CLOSE returns every resource after a partial or completed discard. */
         wl_columnar_session_test_observer_prepare_discard = NULL;
         prepare_discard_probe = NULL;
         CHECK(probe.rc[0] == EAGAIN);
@@ -9916,6 +9916,228 @@ done:
                 wl_columnar_memory_governor_ref_get(governor)));
         wl_columnar_memory_governor_ref_release(governor);
     }
+}
+
+typedef struct {
+    wl_col_session_t *session;
+    wl_evaluation_control_t *original;
+    wl_columnar_memory_governor_t *governor;
+    wl_columnar_memory_reservation_t blocker;
+    wl_columnar_source_access_reader_t peer;
+    wl_evaluation_control_report_t report;
+    unsigned mode, frees;
+    bool stopped;
+} observer_fallback_close_t;
+
+static observer_fallback_close_t *observer_fallback_close;
+
+static void
+observer_fallback_stop(wl_col_session_t *s)
+{
+    observer_fallback_close_t *p = observer_fallback_close;
+    if (s != p->session || p->stopped) return;
+    uint64_t view[16];
+    CHECK(!wl_columnar_eval_delta_test_observer_resource_view(s, view));
+    if (p->mode == 4 ? !view[6] : !view[0]) return;
+    if (p->mode == 1) {
+        CHECK(!view[1]); /* Stop the real BUILD header reservation. */
+        const uint64_t available =
+            atomic_load_explicit(&p->governor->usable_bytes,
+                memory_order_acquire) -
+            wl_columnar_memory_reserved(p->governor);
+        CHECK(available && wl_columnar_memory_reserve_checked(p->governor,
+            available, &p->blocker) == WL_COLUMNAR_MEMORY_ADMISSION_OK
+            && wl_columnar_memory_commit(&p->blocker, &p->blocker));
+    } else {
+        if (p->mode == 4 ? !view[11] : p->mode == 0 ? !view[2] : !view[5])
+            return;
+        wl_evaluation_control_request_cancel(p->original);
+    }
+    p->stopped = true;
+}
+
+static void
+observer_fallback_after_free(wl_evaluation_control_t *funding, uint64_t id,
+    unsigned action)
+{
+    observer_fallback_close_t *p = observer_fallback_close;
+    const unsigned phase = p->mode ==
+        4 ? WL_COLUMNAR_EVAL_DELTA_RESOURCE_PREPARE_FREE
+        : WL_COLUMNAR_EVAL_DELTA_RESOURCE_BUILD_FREE;
+    if (action != WL_COLUMNAR_EVAL_DELTA_TEST_RESOURCE_STEP_BASE
+        + phase) return;
+    wl_evaluation_control_report_t report;
+    uint64_t paid = 0;
+    ++p->frees;
+    CHECK(p->frees == 1 && (funding == p->session->snapshot_source_funding)
+        == (p->mode != 4)
+        && !p->session->delta_observer_build
+        && !p->session->delta_observer_prepare
+        && !wl_evaluation_control_test_active_consumed(funding, id, &paid)
+        && paid == WL_COLUMNAR_EVAL_DELTA_RESOURCE_STEP_WORK
+        && !wl_evaluation_control_report(p->original, &report)
+        && wl_test_completed_step_report_equal(&report, &p->report));
+    if (p->mode == 1) CHECK(p->session->memory_budget_denied);
+    if (p->mode == 0) wl_evaluation_control_request_cancel(funding);
+}
+
+static void
+observer_fallback_seal(wl_session_t *session)
+{
+    observer_fallback_close_t *p = observer_fallback_close;
+    CHECK((const wl_col_session_t *)session == p->session);
+    if (p->mode == 1) CHECK(p->session->memory_budget_denied);
+    final_release_after_seal(session);
+}
+
+static void *
+observer_fallback_foreign(void *payload)
+{
+    wl_session_t *peer = payload;
+    CHECK(wl_session_try_destroy(&peer) == EBUSY && peer == payload);
+    return NULL;
+}
+
+static void
+observer_fallback_force_cas_loss(wl_evaluation_control_t *funding,
+    wl_columnar_source_access_gate_t *gate, uint64_t observed)
+{
+    observer_fallback_close_t *p = observer_fallback_close;
+    if (funding != p->session->snapshot_source_funding || p->peer.owner) return;
+    uint64_t paid;
+    CHECK(observed && !wl_evaluation_control_test_active_consumed(funding,
+        wl_evaluation_control_active_attempt_id(funding), &paid)
+        && paid == 1 && !wl_columnar_source_access_reader_acquire(gate,
+        &p->peer));
+}
+
+extern void (*wl_columnar_memory_governor_test_before_finish_credit_cas)(
+    wl_columnar_memory_reservation_t *, uint64_t);
+
+static void
+observer_fallback_force_credit_loss(wl_columnar_memory_reservation_t *token,
+    uint64_t observed)
+{
+    observer_fallback_close_t *p = observer_fallback_close;
+    wl_evaluation_control_t *funding = p->session->snapshot_source_funding;
+    const uint64_t id = wl_evaluation_control_active_attempt_id(funding);
+    if (token->governor != p->governor || !id || p->blocker.bytes) return;
+    uint64_t paid;
+    CHECK(observed >= token->release_bytes
+        && !wl_evaluation_control_test_active_consumed(funding, id, &paid)
+        && paid == WL_COLUMNAR_EVAL_DELTA_RESOURCE_STEP_WORK
+        && wl_columnar_memory_reserve_checked(token->governor, 1, &p->blocker)
+        == WL_COLUMNAR_MEMORY_ADMISSION_OK
+        && wl_columnar_memory_commit(&p->blocker, &p->blocker));
+}
+
+static void
+test_observer_fallback_close(unsigned mode)
+{
+    wirelog_error_t error;
+    wirelog_program_t *program = wirelog_parse_string(
+        ".decl input(x:int64)\n.decl output(x:int64)\n"
+        "output(x) :- input(x).\n", &error);
+    wl_plan_t *plan = NULL;
+    wl_evaluation_control_t *original = NULL;
+    CHECK(program && !wl_plan_from_program(program, &plan)
+        && !wl_evaluation_control_create(0, &original));
+    wl_columnar_memory_resolution_t resolution = {
+        .budget_bytes = WL_COLUMNAR_MEMORY_MIN_BUDGET,
+        .usable_bytes = WL_COLUMNAR_MEMORY_MIN_BUDGET,
+        .mode = WL_COLUMNAR_MEMORY_MODE_ENFORCING
+    };
+    wl_columnar_memory_governor_ref_t *governor =
+        wl_columnar_memory_governor_ref_create(&resolution);
+    CHECK(governor);
+    wl_session_options_t options;
+    wl_session_options_init(&options);
+    options.evaluation_control = original;
+    options.memory_governor = governor;
+    wl_session_t *session = NULL;
+    CHECK(!wl_session_create_with_options(wl_backend_columnar(), plan, 1,
+        &options, &session));
+    wl_col_session_t *s = (wl_col_session_t *)session;
+    final_release_probe_t seal = {.session = session};
+    CHECK(!observer_resource_baseline(s, &seal.fresh));
+    observer_fallback_close_t probe = {.session = s, .original = original,
+                                       .governor =
+                                           wl_columnar_memory_governor_ref_get(
+                                           governor), .mode = mode};
+    wl_columnar_memory_reservation_init(&probe.blocker);
+    const int64_t rows[] = {3, 7, 11};
+    CHECK(!wl_session_insert(session, "input", rows, 3, 1));
+    controlled_observer_capture_t capture = {.control = original};
+    wl_session_set_delta_cb(session, controlled_observer_capture, &capture);
+    if (mode == 2 || mode == 3) {
+        const int64_t added = 13;
+        CHECK(!observed_multi_step(session) && capture.count == 3
+            && !wl_session_insert(session, "input", &added, 1, 1)
+            && !wl_evaluation_control_reset(original));
+    }
+    const unsigned before = capture.count;
+    observer_fallback_close = &probe;
+    wl_columnar_eval_delta_test_observer_advanced = observer_fallback_stop;
+    const int stop = mode == 1 ? ENOSPC : WL_EVALUATION_CONTROL_CANCELLED;
+    CHECK(observed_multi_step(session) == stop && probe.stopped
+        && (mode == 4 ? s->delta_observer_prepare != NULL
+            : s->delta_observer_build != NULL) && capture.count == before
+        && !wl_evaluation_control_report(original, &probe.report)
+        && probe.report.result == stop);
+    wl_columnar_eval_delta_test_observer_advanced = NULL;
+    if (mode == 1) CHECK(s->memory_budget_denied);
+    if (mode >= 2) CHECK(prepare_discard_gate_sum(s));
+    wl_columnar_eval_delta_test_resource_prefooter =
+        observer_fallback_after_free;
+    final_release_probe_install(&seal);
+    wl_session_test_after_destroy_seal = observer_fallback_seal;
+    if (mode == 0) {
+        CHECK(wl_session_try_destroy(&session) == EAGAIN && session
+            && probe.frees == 1 && !s->delta_observer_build);
+        wl_thread_t thread;
+        CHECK(!wl_thread_create(&thread, observer_fallback_foreign, session)
+            && !wl_thread_join(&thread));
+    }
+    if (mode == 3) {
+        wl_columnar_relation_test_before_reader_cas =
+            observer_fallback_force_cas_loss;
+        CHECK(wl_session_try_destroy(&session) == EBUSY && session
+            && probe.peer.owner && !probe.frees);
+        wl_columnar_relation_test_before_reader_cas = NULL;
+        CHECK(!wl_columnar_source_access_reader_release(&probe.peer));
+        wl_columnar_memory_governor_test_before_finish_credit_cas =
+            observer_fallback_force_credit_loss;
+        CHECK(wl_session_try_destroy(&session) == EBUSY && session
+            && probe.blocker.bytes == 1 && !s->delta_observer_close.grant_id
+            && s->delta_observer_close.resource.identity);
+        wl_columnar_memory_governor_test_before_finish_credit_cas = NULL;
+        CHECK(wl_columnar_memory_release(&probe.blocker));
+    }
+    if (mode == 2) {
+        wl_columnar_memory_governor_test_before_finish_credit_cas =
+            observer_fallback_force_credit_loss;
+        wl_session_destroy(session);
+        session = NULL;
+        wl_columnar_memory_governor_test_before_finish_credit_cas = NULL;
+        CHECK(probe.blocker.bytes == 1
+            && wl_columnar_memory_release(&probe.blocker));
+    } else CHECK(!wl_session_try_destroy(&session) && !session);
+    final_release_probe_remove(&seal);
+    wl_columnar_eval_delta_test_resource_prefooter = NULL;
+    observer_fallback_close = NULL;
+    wl_evaluation_control_report_t after;
+    CHECK(probe.frees == 1 && capture.count == before
+        && !wl_evaluation_control_report(original, &after)
+        && wl_test_completed_step_report_equal(&probe.report, &after));
+    wl_evaluation_control_release(original);
+    wl_plan_free(plan);
+    wirelog_program_free(program);
+    if (mode == 1) {
+        CHECK(wl_columnar_memory_reserved(probe.governor) == probe.blocker.bytes
+            && wl_columnar_memory_release(&probe.blocker));
+    }
+    CHECK(!wl_columnar_memory_reserved(probe.governor));
+    wl_columnar_memory_governor_ref_release(governor);
 }
 
 static void
@@ -20259,8 +20481,7 @@ test_staging_native_pending_admission(void)
             final_release_probe_remove(&release);
             observer_close_probe_remove(&close_probe);
             prepared_close_entry_remove(&entry);
-            /* Even trials retain their retry. A READY observer or a live
-             * prepare has paid Native work remaining. */
+            /* Even trials retain their retry and settle the observer on MAIN. */
             CHECK(entry.entered == (trial & 1u ? 0u : 1u));
             if (entry.entered)
                 CHECK(entry.kind == kind);
@@ -23225,6 +23446,11 @@ main(int argc, char **argv)
     if (argc == 2 && !strcmp(argv[1], "--observer-prepare-discard-work")) {
         for (unsigned mode = 0; mode < 10; ++mode)
             test_observer_prepare_discard_work(mode);
+        return 0;
+    }
+    if (argc == 2 && !strcmp(argv[1], "--observer-fallback-close")) {
+        for (unsigned mode = 0; mode < 5; ++mode)
+            test_observer_fallback_close(mode);
         return 0;
     }
     if (argc == 2 && !strcmp(argv[1], "--staging-native-recovery")) {

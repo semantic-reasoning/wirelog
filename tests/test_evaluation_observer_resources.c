@@ -22,7 +22,9 @@ static unsigned grant_calls, kernel_actions, callbacks;
 static unsigned finished_calls, close_grant, close_stage;
 /* Observer resources between the seeded epoch and the stopped one, at the
  * abort observer's effective RELEASE, and after the later healthy epochs. */
-static observer_resource_baseline_t pre_epoch, at_release;
+static observer_resource_baseline_t pre_epoch, at_release, fresh_close;
+static bool close_aborted_epoch;
+static unsigned abort_seals;
 static unsigned release_reports;
 static bool child_close_injected, bank_close_injected, terminal_entry_cancelled;
 static wl_evaluation_control_report_t child_close_report;
@@ -873,6 +875,18 @@ wl_columnar_memory_test_hook(wl_columnar_memory_reservation_t *token,
 }
 
 static void
+abort_destroy_seal(wl_session_t *session)
+{
+    const wl_col_session_t *s = (const wl_col_session_t *)session;
+    observer_resource_baseline_t settled;
+    CHECK(session == active_session && !callbacks && ++abort_seals == 1u
+        && !observer_resource_baseline(s, &settled)
+        && !memcmp(&settled, &fresh_close, sizeof(settled))
+        && session_source_resources_idle(s)
+        && !wl_columnar_eval_delta_observer_close_pending(s));
+}
+
+static void
 history(unsigned selected_stage, unsigned selected_scenario,
     unsigned selected_stop, unsigned selected_target)
 {
@@ -967,6 +981,11 @@ history(unsigned selected_stage, unsigned selected_scenario,
     CHECK(!wl_session_create_with_options(wl_backend_columnar(), plan, 1,
         &options, &session));
     active_session = session;
+    if (close_aborted_epoch) {
+        abort_seals = 0;
+        CHECK(!observer_resource_baseline((const wl_col_session_t *)session,
+            &fresh_close));
+    }
     if (terminal_enabled) {
         wl_columnar_session_test_main_birth = main_birth;
         wl_columnar_session_test_main_report_finished = main_report;
@@ -1117,6 +1136,11 @@ history(unsigned selected_stage, unsigned selected_scenario,
     wl_columnar_memory_governor_test_before_finish_credit_cas = NULL;
     if (successor) CHECK(!wl_evaluation_control_finish(c,
             session->operation_admission, 0, 0));
+    if (close_aborted_epoch) {
+        CHECK(!wl_session_test_after_destroy_seal && !callbacks);
+        wl_session_test_after_destroy_seal = abort_destroy_seal;
+        goto close_session;
+    }
     CHECK(!wl_evaluation_control_reset(c));
     turned = false; injected = false;
     if (scenario == 105 && metadata_retry_bind_stop) {
@@ -1167,12 +1191,17 @@ history(unsigned selected_stage, unsigned selected_scenario,
     CHECK(!observer_resource_baseline((const wl_col_session_t *)session,
         &settled));
     CHECK(!memcmp(&settled, &pre_epoch, sizeof(settled)));
+close_session:
+    terminal_destroying = terminal_enabled;
     wl_evaluation_control_report_t destroy_report, destroyed_report;
     CHECK(!wl_evaluation_control_report(c, &destroy_report));
-    terminal_destroying = terminal_enabled;
     CHECK(!wl_session_try_destroy(&session));
     CHECK(!wl_evaluation_control_report(c, &destroyed_report)
         && same_report(destroy_report, destroyed_report));
+    if (close_aborted_epoch) {
+        CHECK(abort_seals == 1u && !callbacks && !session);
+        wl_session_test_after_destroy_seal = NULL;
+    }
     wl_columnar_session_test_terminal_limit = NULL;
     wl_columnar_session_test_terminal_advanced = NULL;
     wl_columnar_session_test_terminal_finance_phase = NULL;
@@ -1306,6 +1335,14 @@ main(int argc, char **argv)
         count += producer_ended_histories();
     if (!group || !strcmp(group, "producer_retry"))
         count += producer_retry_histories();
+    if (!group || !strcmp(group, "abort_close")) {
+        close_aborted_epoch = true;
+        history(51, 100, 0, 1); ++count;
+        history(52, 100, 0, 6); ++count;
+        history(2, 8, 0, 0); ++count;
+        history(7, 0, 0, 0); ++count;
+        close_aborted_epoch = false;
+    }
     if (!count) {
         fprintf(stderr, "unknown observer resource group %s\n", group);
         return EXIT_FAILURE;

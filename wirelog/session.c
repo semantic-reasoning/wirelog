@@ -231,9 +231,8 @@ static WL_SESSION_THREAD_LOCAL wl_session_source_scope_t *
 static WL_SESSION_THREAD_LOCAL wl_session_admission_t *
     wl_session_source_status_capture_admission;
 
-/* Published only around the backend prepare callback of an actually claimed
- * checked CLOSE. Other Source scopes cannot acquire this provenance by copying
- * a lane value. The automatic mark never survives its real CLOSE frame. */
+/* Published only around the backend prepare callback of an actual CLOSE
+* claim. Only the checked entry can transfer prepared Native custody. */
 typedef struct wl_session_checked_close_scope {
     const struct wl_session_checked_close_scope *identity;
     const wl_session_source_scope_t *source;
@@ -241,6 +240,7 @@ typedef struct wl_session_checked_close_scope {
     const wl_session_admission_t *admission;
     const void *claim_cookie;
     wl_backend_financial_actor_t actor;
+    bool checked;
 } wl_session_checked_close_scope_t;
 
 static WL_SESSION_THREAD_LOCAL const wl_session_checked_close_scope_t *
@@ -2553,7 +2553,7 @@ wl_session_source_snapshot_scope_owned(const wl_session_t *session)
 }
 
 bool
-wl_session_source_checked_close_scope_owned(const wl_session_t *session)
+wl_session_source_claimed_close_scope_owned(const wl_session_t *session)
 {
     const wl_session_checked_close_scope_t *claim =
         wl_session_checked_close_scope;
@@ -2572,6 +2572,14 @@ wl_session_source_checked_close_scope_owned(const wl_session_t *session)
            && !scope->metadata_step && session->owns_operation_admission
            && session->owns_evaluation_control && session->evaluation_control
            && wl_session_source_actor_current_equal(claim->actor);
+}
+
+bool
+wl_session_source_checked_close_scope_owned(const wl_session_t *session)
+{
+    return wl_session_checked_close_scope &&
+           wl_session_checked_close_scope->checked
+           && wl_session_source_claimed_close_scope_owned(session);
 }
 
 bool
@@ -8304,13 +8312,10 @@ wl_session_destroy_claimed(wl_session_t *session,
             WL_EVALUATION_CONTROL_SOURCE_CLOSE, false, NULL);
         wl_session_source_scope = &scope;
     }
-    const bool checked = prepared && scoped && session_slot != NULL;
+    const bool claimed = prepared && scoped;
     wl_session_checked_close_scope_t checked_scope;
     const wl_session_checked_close_scope_t *previous_checked = NULL;
-    if (checked) {
-        /* Only try_destroy passes a slot, after its same-lock exclusive
-         * PREPARING/current-close-owner claim. The legacy void path passes
-         * NULL and cannot acquire this checked-only mark. */
+    if (claimed) {
         previous_checked = wl_session_checked_close_scope;
         checked_scope.identity = &checked_scope;
         checked_scope.source = &scope;
@@ -8318,13 +8323,14 @@ wl_session_destroy_claimed(wl_session_t *session,
         checked_scope.admission = admission;
         checked_scope.claim_cookie = &wl_session_thread_cookie;
         checked_scope.actor = wl_session_source_actor_current();
+        checked_scope.checked = session_slot != NULL;
         wl_session_checked_close_scope = &checked_scope;
     }
     unsigned char commit_owner = 0;
     int rc = 0;
     if (prepared) {
         rc = backend->session_destroy_prepare(session);
-        if (checked) wl_session_checked_close_scope = previous_checked;
+        if (claimed) wl_session_checked_close_scope = previous_checked;
         if (scoped) wl_session_source_scope = scope.previous;
         if (!rc) rc = wl_session_admission_retire_sources(admission);
         if (!rc && control) {

@@ -4996,25 +4996,18 @@ wl_columnar_eval_delta_observer_resource_step_main_owned(wl_col_session_t *s,
     return out;
 }
 
-wl_columnar_eval_delta_observer_resource_reply_t
-wl_columnar_eval_delta_observer_resource_finish_main_owned(wl_col_session_t *s,
-    wl_columnar_controlled_step_t *step,
+static wl_columnar_eval_delta_observer_resource_reply_t
+wl_columnar_eval_delta_resource_finish(wl_col_session_t *s,
     wl_columnar_eval_delta_observer_resource_t *r,
-    wl_evaluation_control_t *funding, uint64_t id)
+    wl_evaluation_control_t *funding, uint64_t id, bool acked)
 {
-    wl_columnar_session_observed_observer_permit_t permit =
-        wl_columnar_session_observed_observer_main_prove(s, step,
-            WL_COLUMNAR_EVAL_DELTA_RESOURCE_CALL_FINISH, r, funding, id);
-    wl_columnar_eval_delta_observer_resource_reply_t out = {
-        .protocol = permit.protocol
-    };
-    if (permit.protocol) return out;
+    wl_columnar_eval_delta_observer_resource_reply_t out = {0};
     out.protocol = wl_evaluation_control_extrema_retirement_charge(funding, id,
             WL_COLUMNAR_SESSION_OBSERVER_MAIN_WORK);
     if (out.protocol) return out;
     out.protocol = wl_columnar_eval_delta_resource_prove(s, r);
     if (out.protocol) return out;
-    if (permit.acked || r->phase != WL_COLUMNAR_EVAL_DELTA_RESOURCE_DONE
+    if (acked || r->phase != WL_COLUMNAR_EVAL_DELTA_RESOURCE_DONE
         || r->hold.reference_owed || r->gc.gate_owned || r->observer
         || r->build || r->prepare || s->delta_observer
         || s->delta_observer_build || s->delta_observer_prepare
@@ -5028,6 +5021,23 @@ wl_columnar_eval_delta_observer_resource_finish_main_owned(wl_col_session_t *s,
     out.protocol = wl_evaluation_control_extrema_retirement_charge(funding, id,
             0);
     return out;
+}
+
+wl_columnar_eval_delta_observer_resource_reply_t
+wl_columnar_eval_delta_observer_resource_finish_main_owned(wl_col_session_t *s,
+    wl_columnar_controlled_step_t *step,
+    wl_columnar_eval_delta_observer_resource_t *r,
+    wl_evaluation_control_t *funding, uint64_t id)
+{
+    wl_columnar_session_observed_observer_permit_t permit =
+        wl_columnar_session_observed_observer_main_prove(s, step,
+            WL_COLUMNAR_EVAL_DELTA_RESOURCE_CALL_FINISH, r, funding, id);
+    if (permit.protocol)
+        return (wl_columnar_eval_delta_observer_resource_reply_t){
+                   .protocol = permit.protocol
+        };
+    return wl_columnar_eval_delta_resource_finish(s, r, funding, id,
+               permit.acked);
 }
 
 wl_columnar_eval_delta_observer_resource_reply_t
@@ -5053,6 +5063,175 @@ wl_columnar_eval_delta_observer_resource_ack_main_owned(wl_col_session_t *s,
             funding, id);
     r->busy = false;
     return out;
+}
+
+/* Session CLOSE borrows the preallocated Snapshot END reserve only after
+ * the exclusive close claim and the evaluation owners have drained. The
+ * Source packets wake and settle the private grant; Native work runs after
+ * the wake receipt has been observed, outside the Source callback. */
+bool
+wl_columnar_eval_delta_observer_close_pending(const wl_col_session_t *s)
+{
+    const wl_columnar_eval_delta_session_close_t *c = &s->delta_observer_close;
+    return c->allocation || c->grant_id || c->resource.identity
+           || c->resource.session || c->resource.busy ||
+           c->resource.thread_valid
+           || s->delta_observer
+           || s->delta_observer_build || s->delta_observer_prepare
+           || s->delta_publish_active || s->delta_observer_retirement_governor
+           || s->delta_observer_retirement_gc || s->delta_observer_retirement
+           || s->delta_observer_reserved_bytes
+           || atomic_load_explicit(&s->delta_observer_retirement_metadata.state,
+               memory_order_acquire) != WL_COLUMNAR_MEMORY_RESERVATION_EMPTY;
+}
+
+static bool
+wl_columnar_eval_delta_session_close_actor(
+    const wl_columnar_eval_delta_session_close_t *c)
+{
+#if defined(WL_HAVE_C11_THREADS)
+    return thrd_equal(c->actor, thrd_current()) != 0;
+#elif defined(_WIN32) || defined(_WIN64)
+    return c->actor == GetCurrentThreadId();
+#else
+    return pthread_equal(c->actor, pthread_self()) != 0;
+#endif
+}
+
+static int
+wl_columnar_eval_delta_session_close_wake(void *payload)
+{
+    wl_col_session_t *s = payload;
+    wl_columnar_eval_delta_session_close_t *c = &s->delta_observer_close;
+    wl_evaluation_control_t **slot = &s->snapshot_source_funding;
+    if (c->grant_id)
+        return wl_evaluation_control_active_attempt_id(*slot) == c->grant_id
+               ? 0 : EINVAL;
+    wl_evaluation_control_attempt_begin_result_t next =
+        wl_evaluation_control_private_financier_rebegin(*slot,
+            (const void *)slot,
+            c->allocation, s->snapshot_source_funding_id,
+            WL_COLUMNAR_EVAL_DELTA_RESOURCE_STEP_WORK);
+    if (next.protocol) return next.protocol;
+    c->grant_id = next.attempt_id;
+    return 0;
+}
+
+static int
+wl_columnar_eval_delta_session_close_settle(void *payload)
+{
+    wl_col_session_t *s = payload;
+    wl_columnar_eval_delta_session_close_t *c = &s->delta_observer_close;
+    wl_evaluation_control_t **slot = &s->snapshot_source_funding;
+    if (!c->acted || !c->grant_id) return EINVAL;
+    if (c->settled)
+        return s->snapshot_source_funding_id == c->grant_id ? 0 : EINVAL;
+    wl_evaluation_control_report_t report;
+    int rc = wl_evaluation_control_financier_finish_report(*slot,
+            (const void *)slot, c->grant_id, &report);
+    if (rc) return rc;
+    if (report.attempt_id != c->grant_id) return EINVAL;
+    s->snapshot_source_funding_id = c->grant_id;
+    c->settled = true;
+    return 0;
+}
+
+static int
+wl_columnar_eval_delta_session_close_action(wl_col_session_t *s)
+{
+    wl_columnar_eval_delta_session_close_t *c = &s->delta_observer_close;
+    wl_columnar_eval_delta_observer_resource_t *r = &c->resource;
+    wl_evaluation_control_t *funding = s->snapshot_source_funding;
+    const uint64_t id = c->grant_id;
+    if (!r->identity)
+        return wl_columnar_eval_delta_resource_begin(s, r, funding, id,
+                   WL_COLUMNAR_EVAL_DELTA_OBSERVER_RETIRE_NONE).protocol;
+    if (r->phase == WL_COLUMNAR_EVAL_DELTA_RESOURCE_READERS_DONE
+        && !c->readers_observed) {
+        int rc = wl_evaluation_control_extrema_retirement_charge(funding, id,
+                WL_COLUMNAR_SESSION_OBSERVER_MAIN_WORK);
+        if (!rc) rc = wl_columnar_eval_delta_resource_barrier(s, r);
+        if (!rc) c->readers_observed = true;
+        return rc;
+    }
+    if (c->finished)
+        return wl_columnar_eval_delta_resource_ack(s, r, &c->acked,
+                   funding, id).protocol;
+    if (r->phase == WL_COLUMNAR_EVAL_DELTA_RESOURCE_DONE) {
+        wl_columnar_eval_delta_observer_resource_reply_t reply =
+            wl_columnar_eval_delta_resource_finish(s, r, funding, id, false);
+        c->finished = reply.done;
+        return reply.protocol;
+    }
+    wl_columnar_eval_delta_observer_resource_reply_t reply =
+        wl_columnar_eval_delta_resource_step(s, r, funding, id);
+    if (!reply.protocol && !reply.progressed && !reply.done) return EAGAIN;
+    return reply.protocol;
+}
+
+static int
+wl_columnar_eval_delta_session_close_finance(wl_col_session_t *s,
+    wl_evaluation_control_source_action_fn action)
+{
+    wl_evaluation_control_source_phase_result_t result =
+        wl_session_source_operator_close_metadata(&s->base, action, s);
+    return result.financial_result ? result.financial_result
+           : result.action_called ? result.action_result : EINVAL;
+}
+
+int
+wl_columnar_eval_delta_observer_close(wl_col_session_t *s)
+{
+    if (!wl_columnar_eval_delta_observer_close_pending(s)) return 0;
+    wl_columnar_eval_delta_session_close_t *c = &s->delta_observer_close;
+    if (c->busy || !wl_session_source_claimed_close_scope_owned(&s->base)
+        || wl_evaluation_control_active_attempt_id(s->base.evaluation_control)
+        || !s->snapshot_source_funding || !s->snapshot_source_funding_id
+        || wl_columnar_session_observed_observer_pending(s)
+        || s->delta_publish_active || wl_columnar_eval_delta_observer_active(s))
+        return EBUSY;
+    uint64_t allocation = wl_evaluation_control_identity(
+        s->snapshot_source_funding);
+    if (c->allocation) {
+        if (c->allocation != allocation
+            || !wl_columnar_eval_delta_session_close_actor(c)) return EBUSY;
+    } else {
+#if defined(WL_HAVE_C11_THREADS)
+        c->actor = thrd_current();
+#elif defined(_WIN32) || defined(_WIN64)
+        c->actor = GetCurrentThreadId();
+#else
+        c->actor = pthread_self();
+#endif
+        c->allocation = allocation;
+    }
+    const bool checked = wl_session_source_checked_close_scope_owned(&s->base);
+    c->busy = true;
+    int rc = 0;
+    /* Settle each action before handling its result. Checked CLOSE returns
+     * the cursor to the caller on contention. Void CLOSE retries that action
+     * synchronously with a new grant, as the synchronous disposal API requires. */
+    while (!c->acked || c->grant_id) {
+        if (!c->acted) {
+            rc = wl_columnar_eval_delta_session_close_finance(s,
+                    wl_columnar_eval_delta_session_close_wake);
+            if (rc) break;
+            c->result = wl_columnar_eval_delta_session_close_action(s);
+            c->acted = true;
+        }
+        rc = wl_columnar_eval_delta_session_close_finance(s,
+                wl_columnar_eval_delta_session_close_settle);
+        if (rc) break;
+        c->grant_id = 0;
+        c->acted = c->settled = false;
+        rc = c->result == EAGAIN && !checked ? 0 : c->result;
+        if (rc) break;
+    }
+    c->busy = false;
+    if (rc) return rc == EAGAIN ? EBUSY : rc;
+    c->allocation = 0;
+    c->readers_observed = c->finished = c->acked = false;
+    return wl_columnar_eval_delta_observer_close_pending(s) ? EINVAL : 0;
 }
 
 #ifdef WL_SESSION_TEST_HOOKS

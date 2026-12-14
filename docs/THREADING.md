@@ -3384,6 +3384,7 @@ lifetime and exclusion; they neither acquire a reader nor refund credit.
 | `eval_delta.c:wl_columnar_eval_delta_close_reader#2` | relation source gate | `atomic_load_explicit` | acquire | Confirm the reader's retained storage pin when present |
 | `eval_delta.c:wl_columnar_eval_delta_close_credit` | reservation state | `atomic_load_explicit` | acquire | Validate the prepared token state before inspecting its live payload |
 | `eval_delta.c:wl_columnar_eval_delta_close_credit#2` | reservation owner | `atomic_load_explicit` | acquire | Confirm the prepared observer owns committed credit without following released history |
+| `eval_delta.c:wl_columnar_eval_delta_observer_close_pending` | moved observer metadata reservation | `atomic_load_explicit` | acquire | Keep the CLOSE receipt live until the last moved credit is returned |
 
 
 ### Streamed INLINE JOIN reader validation
