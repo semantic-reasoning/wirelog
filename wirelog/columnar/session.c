@@ -713,13 +713,12 @@ typedef struct {
     wl_columnar_controlled_step_t *step;
     wl_backend_financial_actor_t actor, native_actor;
     wl_columnar_eval_delta_observer_close_validation_t validation;
-    uint64_t allocation_identity, original_id, financial_id, grant_id, progress,
+    uint64_t allocation_identity, original_id, grant_id, progress,
         reported_stop_id;
     size_t extent;
     int stop;
     bool actor_valid, native_actor_valid, wake_performed, wake_ready;
     bool lease_valid, resources_done, complete, native_no_progress;
-    bool financial_only;
 } wl_columnar_session_prepared_close_t;
 
 typedef enum {
@@ -1550,26 +1549,6 @@ wl_columnar_session_close_scope(const wl_col_session_t *sess,
         || step->previous_valid || step->previous_funding
         || step->retirement_native_count || step->staging_cancel_pending
         || step->staging_progress.identity) return false;
-    if (c->financial_only) {
-        wl_columnar_session_prepared_observer_state_t state =
-            wl_columnar_session_prepared_observer_state(sess, step);
-        if ((state != WL_COLUMNAR_SESSION_PREPARED_OBSERVER_IDLE
-            && state != WL_COLUMNAR_SESSION_PREPARED_OBSERVER_PARTIAL)
-            || !step->baseline_ready || !step->observer_evaluated
-            || !sess->delta_observer || sess->delta_observer_build
-            || sess->delta_publish_active
-            || p->retained_observer != sess->delta_observer
-            || !c->financial_id || c->lease_valid || c->resources_done
-            || c->native_actor_valid || c->wake_performed || c->wake_ready
-            || c->grant_id || c->extent || c->validation.identity
-            || c->validation.busy || c->validation.ready
-            || c->validation.actor_valid || step->main_action.identity
-            || step->observed_observer.identity
-            || step->observed_observer.main_owned
-            || step->observed_observer.resource.identity
-            || step->observed_observer.resource.session
-            || step->observed_observer.resource.busy) return false;
-    }
     return wl_session_source_checked_close_scope_owned(&sess->base)
            || (wl_session_source_close_scope_owned(&sess->base)
            && wl_columnar_session_prepared_parent_actor(p));
@@ -1588,13 +1567,9 @@ wl_columnar_session_close_tuple(wl_col_session_t *sess,
         || f->allocation_identity != c->allocation_identity) return EINVAL;
     if (f->control) {
         if (!f->id || wl_evaluation_control_identity(f->control)
-            != c->allocation_identity
-            || (c->financial_only && f->id != c->financial_id)) return EINVAL;
+            != c->allocation_identity) return EINVAL;
     } else if (f->id || !f->report_valid || f->retained
-        || (!c->resources_done && (!c->financial_only
-        || f->report.attempt_id != c->financial_id
-        || (f->phase != WL_COLUMNAR_SESSION_FINANCE_CLOSE_CONSUME
-        && f->phase != WL_COLUMNAR_SESSION_FINANCE_CLOSE_OBSERVED))))
+        || !c->resources_done)
         return EINVAL;
     tuple->owner = c; tuple->operation_identity = step->operation_identity;
     tuple->operation_id = 0;
@@ -27753,7 +27728,6 @@ wl_columnar_session_observer_main_context(const wl_col_session_t *sess,
 {
     if (sess && step && wl_columnar_session_close_scope(sess, step)) {
         const wl_columnar_session_prepared_close_t *c = &step->prepared_close;
-        if (c->financial_only) return 0;
         if (!native && c->lease_valid && c->native_actor_valid
             && wl_columnar_session_actor_current(c->native_actor)
             && !c->resources_done && !step->published
@@ -28193,7 +28167,7 @@ wl_columnar_session_close_wake(void *payload)
     wl_columnar_controlled_step_t *step = (void *)f->owner;
     if (!step || f != &step->observed_origin.terminal_funding) return EINVAL;
     wl_columnar_session_prepared_close_t *c = &step->prepared_close;
-    if (!wl_columnar_session_close_scope(c->session, step) || c->financial_only
+    if (!wl_columnar_session_close_scope(c->session, step)
         || f->phase != WL_COLUMNAR_SESSION_FINANCE_REBEGIN
         || c->wake_performed || c->wake_ready || !f->retained
         || f->report_valid || !f->control || !f->id) return EINVAL;
@@ -28219,7 +28193,7 @@ wl_columnar_session_close_wake_confirm(void *payload)
     if (!step) return EINVAL;
     wl_columnar_session_prepared_close_t *c = &step->prepared_close;
     return !wl_columnar_session_close_scope(c->session,
-               step) || c->financial_only
+               step)
            || f != &step->observed_origin.terminal_funding
            || !c->wake_performed || c->wake_ready || f->id != c->grant_id
            || f->phase != WL_COLUMNAR_SESSION_FINANCE_CLOSE_FINISH
@@ -28237,8 +28211,6 @@ wl_columnar_session_financier_close_action_select(
         && step && f == &step->observed_origin.terminal_funding
         && wl_columnar_session_close_live(step)) {
         wl_columnar_session_prepared_close_t *c = &step->prepared_close;
-        if (c->financial_only && (before == WL_COLUMNAR_SESSION_FINANCE_REBEGIN
-            || c->wake_performed || c->wake_ready)) return NULL;
         if (before == WL_COLUMNAR_SESSION_FINANCE_REBEGIN)
             return wl_columnar_session_close_wake;
         if (before == WL_COLUMNAR_SESSION_FINANCE_CLOSE_FINISH
@@ -28888,7 +28860,6 @@ wl_columnar_session_main_tuple(wl_col_session_t *sess,
         wl_columnar_session_observed_origin_t *o = &step->observed_origin;
         wl_columnar_session_prepared_parent_t *p = &step->prepared_parent;
         wl_columnar_session_financier_t *f = &o->terminal_funding;
-        if (step->prepared_close.financial_only) return EINVAL;
         int rc = wl_columnar_session_close_tuple(sess, step, tuple);
         if (rc) return rc;
         if (!wl_columnar_session_main_selected(step) || j->session != sess
@@ -30290,7 +30261,6 @@ wl_columnar_session_observer_close_validation_prove(
         &step->observed_origin.terminal_funding;
     if (parent != c || validation != &c->validation
         || !wl_columnar_session_close_scope(sess, step)
-        || c->financial_only
         || c->lease_valid || c->resources_done || !c->wake_ready
         || !c->wake_performed || c->grant_id != id || call > 2
         || a->identity != a || a->session != sess || a->step != step
@@ -30330,7 +30300,6 @@ wl_columnar_session_close_execute(wl_col_session_t *sess,
     wl_evaluation_control_t *funding, uint64_t id)
 {
     wl_columnar_session_prepared_close_t *c = &step->prepared_close;
-    if (c->financial_only) return EINVAL;
     if (recipient == WL_COLUMNAR_SESSION_MAIN_CLOSE_VALIDATE_BEGIN)
         return wl_columnar_eval_delta_observer_close_validation_begin_owned(
             sess, c, &c->validation, funding, id);
@@ -30356,8 +30325,6 @@ wl_columnar_session_main_observer_execute(wl_col_session_t *sess,
     wl_columnar_session_main_action_t *a,
     wl_evaluation_control_t *control, uint64_t id)
 {
-    if (wl_columnar_session_close_live(step)
-        && step->prepared_close.financial_only) return EINVAL;
     wl_columnar_session_observed_observer_t *j = &step->observed_observer;
     wl_columnar_session_observed_transaction_t *tx = step->transaction;
     if (a->recipient == WL_COLUMNAR_SESSION_MAIN_OBSERVER_REGISTER) {
@@ -30845,7 +30812,6 @@ wl_columnar_session_main_native_prove(wl_col_session_t *sess,
 {
     wl_columnar_session_extrema_retirement_cut(step);
     bool close = wl_columnar_session_close_live(step);
-    if (close && step->prepared_close.financial_only) return EINVAL;
     wl_session_source_metadata_preparation_t tuple;
     int rc = observation && !close ?
         wl_columnar_session_main_tuple_observed(sess, step, &tuple,
@@ -31150,7 +31116,7 @@ void (*wl_columnar_session_test_main_action_begun)(
     wl_col_session_t *, wl_evaluation_control_t *, uint64_t, unsigned,
     unsigned, bool);
 void (*wl_columnar_session_test_prepared_close_entered)(
-    const wl_col_session_t *, bool);
+    const wl_col_session_t *, wl_columnar_eval_delta_close_observer_kind_t);
 void (*wl_columnar_session_test_observer_prepare_discard)(
     wl_col_session_t *, uint64_t, int);
 void (*wl_columnar_session_test_main_rebegin_observed)(wl_col_session_t *,
@@ -31375,8 +31341,6 @@ wl_columnar_session_main_action(wl_col_session_t *sess,
     wl_columnar_session_extrema_retirement_cut(step);
     if (!sess || !step || sess->controlled_step != step || !target)
         return EINVAL;
-    if (wl_columnar_session_close_live(step)
-        && step->prepared_close.financial_only) return EINVAL;
     wl_columnar_session_main_action_t *j = &step->main_action;
     wl_columnar_session_observed_origin_t *o = &step->observed_origin;
     wl_columnar_session_financier_t *f = &o->terminal_funding;
@@ -32628,8 +32592,12 @@ wl_columnar_session_close_drive(wl_col_session_t *sess,
             wl_columnar_session_prepared_observer_state(sess, step);
         if (state ==
             WL_COLUMNAR_SESSION_PREPARED_OBSERVER_INVALID) return EBUSY;
-        c->financial_only = state == WL_COLUMNAR_SESSION_PREPARED_OBSERVER_IDLE;
-        c->financial_id = c->financial_only ? f->id : 0;
+        c->validation.kind = state ==
+            WL_COLUMNAR_SESSION_PREPARED_OBSERVER_READY
+            ? WL_COLUMNAR_EVAL_DELTA_CLOSE_READY
+            : state == WL_COLUMNAR_SESSION_PREPARED_OBSERVER_PARTIAL
+            ? WL_COLUMNAR_EVAL_DELTA_CLOSE_PARTIAL
+            : WL_COLUMNAR_EVAL_DELTA_CLOSE_IDLE;
         c->session = sess; c->step = step;
         c->original_id = p->retained_original_id;
         c->allocation_identity = f->allocation_identity;
@@ -32644,7 +32612,7 @@ wl_columnar_session_close_drive(wl_col_session_t *sess,
 #ifdef WL_SESSION_TEST_HOOKS
         if (wl_columnar_session_test_prepared_close_entered)
             wl_columnar_session_test_prepared_close_entered(sess,
-                c->financial_only);
+                c->validation.kind);
 #endif
     }
     if (c->complete) return 0;
@@ -32661,9 +32629,7 @@ wl_columnar_session_close_drive(wl_col_session_t *sess,
                 /* The parent release report was actually consumed first. */
                 c->progress++;
             }
-        } else if (c->resources_done || c->financial_only) {
-            /* An idle observer has no prepare object. Its financial-only
-             * CLOSE keeps the existing legacy disposal path. */
+        } else if (c->resources_done) {
             if (f->retained) {
                 f->retained = false;
                 f->phase = WL_COLUMNAR_SESSION_FINANCE_CLOSE_FINISH;
@@ -32680,14 +32646,7 @@ wl_columnar_session_close_drive(wl_col_session_t *sess,
                     || f->outer_source.ready || step->metadata_presentation_mask
                     || step->metadata_offer.recipe
                     || sess->base.source_financial_head) return EBUSY;
-                if (c->financial_only && (f->retained || f->owner != step
-                    || f->phase != WL_COLUMNAR_SESSION_FINANCE_CLOSE_OBSERVED
-                    || !f->report_valid
-                    || f->report.attempt_id != c->financial_id
-                    || f->allocation_identity != c->allocation_identity))
-                    return EINVAL;
                 f->phase = 0; f->owner = NULL; f->report_valid = false;
-                if (c->financial_only) f->allocation_identity = 0;
                 p->phase = WL_COLUMNAR_SESSION_PREPARED_PARENT_CLOSED;
                 p->retained_retry = false; p->retained_report_valid = false;
                 p->retained_observer = NULL;
