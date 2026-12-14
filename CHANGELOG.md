@@ -6,6 +6,24 @@ All notable changes to wirelog are documented in this file.
 
 ### Added
 
+### Changed
+
+### Deprecated
+
+### Removed
+
+### Fixed
+
+### Performance
+
+### Security
+
+### Documentation
+
+## [0.73.0] - 2026-12-14
+
+### Added
+
 - `WIRELOG_ERR_ITERATION_LIMIT` (value `9`) and the feature macro
   `WIRELOG_ITERATION_LIMIT_VERSION`.  A host can check the library it loaded
   by testing that `wirelog_error_string(WIRELOG_ERR_ITERATION_LIMIT)` is not
