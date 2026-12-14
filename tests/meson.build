@@ -7568,16 +7568,15 @@ test('evaluation_prepared_close_validation', test_evaluation_serial_exe,
      args: ['--staging-native-recovery'],
      env: ['WIRELOG_JOIN_BATCH_BYTES=', 'WIRELOG_JOIN_BATCH_STRICT='],
      suite: ['unit', 'tsan'], timeout: 60)
-# Cancellation and work stops each cover all 17 frontier phases in two
-# processes to bound TSan time. Keep the second cancellation part at EOF
-# to preserve existing shard assignments.
+# Give the cancellation and work-limit cases at each frontier phase a bounded
+# TSan budget. Append the other parts to preserve the older shard assignments.
 test('evaluation_frontier_original_stops', test_evaluation_serial_exe,
-     args: ['--frontier-original-stops', 'cancel-first'],
+     args: ['--frontier-original-stops', 'cancel-part', '0'],
      env: ['WIRELOG_JOIN_BATCH_BYTES=', 'WIRELOG_JOIN_BATCH_STRICT='],
      suite: ['unit', 'tsan'], timeout: 120)
-foreach part : ['first', 'second']
-  test('evaluation_frontier_original_work_stops_' + part, test_evaluation_serial_exe,
-       args: ['--frontier-original-stops', 'work-' + part],
+foreach name, part : {'first': '0', 'second': '1'}
+  test('evaluation_frontier_original_work_stops_' + name, test_evaluation_serial_exe,
+       args: ['--frontier-original-stops', 'work-part', part],
        env: ['WIRELOG_JOIN_BATCH_BYTES=', 'WIRELOG_JOIN_BATCH_STRICT='],
        suite: ['unit', 'tsan'], timeout: 120)
 endforeach
@@ -9557,6 +9556,16 @@ foreach group : ['session-positive', 'host-errors', 'public-errors']
 endforeach
 
 test('evaluation_frontier_original_stops_second', test_evaluation_serial_exe,
-     args: ['--frontier-original-stops', 'cancel-second'],
+     args: ['--frontier-original-stops', 'cancel-part', '1'],
      env: ['WIRELOG_JOIN_BATCH_BYTES=', 'WIRELOG_JOIN_BATCH_STRICT='],
      suite: ['unit', 'tsan'], timeout: 120)
+
+foreach part : ['2', '3', '4']
+  foreach outcome, name : {'cancel': 'stops', 'work': 'work_stops'}
+    test('evaluation_frontier_original_' + name + '_part_' + part,
+         test_evaluation_serial_exe,
+         args: ['--frontier-original-stops', outcome + '-part', part],
+         env: ['WIRELOG_JOIN_BATCH_BYTES=', 'WIRELOG_JOIN_BATCH_STRICT='],
+         suite: ['unit', 'tsan'], timeout: 120)
+  endforeach
+endforeach

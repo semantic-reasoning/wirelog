@@ -23044,6 +23044,17 @@ main(int argc, char **argv)
         test_controlled_recursive_transaction_stops(); return 0;
     }
     if (argc >= 2 && !strcmp(argv[1], "--frontier-original-stops")) {
+        if (argc == 4 && (!strcmp(argv[2], "cancel-part")
+            || !strcmp(argv[2], "work-part"))){
+            const unsigned phase_bounds[] = {0, 4, 8, 11, 14, UINT_MAX};
+            if (argv[3][0] < '0' || argv[3][0] > '4' || argv[3][1])
+                return 2;
+            unsigned part = (unsigned)(argv[3][0] - '0');
+            unsigned outcome = !strcmp(argv[2], "work-part");
+            frontier_stop_cases(false, outcome, outcome + 1,
+                phase_bounds[part], phase_bounds[part + 1]);
+            return 0;
+        }
         if (argc == 2) test_controlled_recursive_frontier_stops();
         else if (argc == 3 && !strcmp(argv[2], "cancel"))
             frontier_stop_cases(false, 0, 1, 0, UINT_MAX);
