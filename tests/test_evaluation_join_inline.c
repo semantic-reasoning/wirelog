@@ -633,10 +633,154 @@ evaluate_stage(fixture_t *f, capture_t *image, bool schema_only)
     return rc;
 }
 
+/* Unary prepared initializer reachability witness (#2367). The unary
+ * BEGIN has no production caller; these selectors call it from the
+ * BEFORE_COMMIT test hook of the JOIN host, run under the streamed
+ * batch-fallback selectors, before the host commits. The hook is shared by
+ * the streaming and non-streaming host paths and the stream is checked per
+ * run, not per hook call. They show that this host state is accepted by the
+ * BEGIN on its non-owned input branch, that a commit is refused while the
+ * initializer is pending, and that a cancelled initializer leaves the host
+ * commit and its public result intact. Commits rotate through three cases: a
+ * cancellation before ADMIT, a cancellation after ADMIT and the first CLEAR,
+ * and a one-short support at CAPTURE followed by the same cancellation after
+ * ADMIT. */
+static bool prepared_route;
+static unsigned prepared_commits, prepared_cases[3];
+static wl_columnar_eval_stack_unary_prepared_t prepared_target;
+
+static bool
+prepared_target_zero(void)
+{
+    static const wl_columnar_eval_stack_unary_prepared_t zero;
+    return !memcmp(&prepared_target, &zero, sizeof(zero));
+}
+
+static uint64_t
+prepared_original_consumed(
+    const wl_columnar_eval_plan_numeric_attempt_t *owner)
+{
+    uint64_t consumed = 0;
+    CHECK(!wl_evaluation_control_test_active_consumed(owner->control,
+        owner->attempt_id, &consumed));
+    return consumed;
+}
+
+/* One initializer action under a fresh support generation of the given
+ * limit, then its FINISH, report and one-use ACK. A one-short support is
+ * refused before the action fee is charged, so it consumes nothing and leaves
+ * no ACK to take. */
+static int
+prepared_action(wl_columnar_eval_stack_cleanup_frame_t *frame,
+    const wl_columnar_eval_plan_numeric_attempt_t *owner, bool cancel,
+    uint64_t limit, bool *done)
+{
+    int support_owner = 0;
+    wl_evaluation_control_t *support = NULL;
+    CHECK(!wl_evaluation_control_create(limit, &support) &&
+        !wl_evaluation_control_attach(support, &support_owner) &&
+        !wl_evaluation_control_begin(support, &support_owner));
+    uint64_t id = wl_evaluation_control_active_attempt_id(support);
+    *done = false;
+    int rc = cancel ? wl_columnar_eval_stack_unary_prepared_init_cancel_owned(
+        frame, owner, support, id, done) :
+        wl_columnar_eval_stack_unary_prepared_init_step_owned(frame, owner,
+            support, id, done);
+    bool funded = limit >= WL_COLUMNAR_EVAL_STACK_PREPARED_INIT_ACTION_WORK;
+    if (funded) {
+        CHECK(wl_columnar_eval_stack_unary_prepared_init_action_ack_owned(
+                frame, owner, support, id) == EBUSY);
+    }
+    (void)wl_evaluation_control_finish(support, &support_owner, 0, 0);
+    wl_evaluation_control_report_t report;
+    CHECK(!wl_evaluation_control_report(support, &report) &&
+        report.attempt_id == id && report.consumed == (funded ?
+        WL_COLUMNAR_EVAL_STACK_PREPARED_INIT_ACTION_WORK : 0u));
+    int ack = wl_columnar_eval_stack_unary_prepared_init_action_ack_owned(
+        frame, owner, support, id);
+    CHECK(funded ? !ack : ack != 0);
+    CHECK(!wl_evaluation_control_detach(support, &support_owner));
+    wl_evaluation_control_release(support);
+    return rc;
+}
+
+static void
+prepared_commit_witness(void)
+{
+    wl_col_session_t *sess = COL_SESSION(active->s);
+    wl_columnar_eval_stack_cleanup_frame_t *frame = sess->cleanup_active;
+    wl_columnar_eval_serial_framed_attempt_t *root = NULL;
+    CHECK(frame && !wl_columnar_eval_stack_framed_context(frame, sess, &root)
+        && root);
+    const wl_columnar_eval_plan_numeric_attempt_t *owner = &root->child;
+    CHECK(owner->control == active->control && owner->join_host &&
+        owner->plan->ops[owner->cursor].op == WL_PLAN_OP_JOIN);
+    const col_rel_t *input = NULL;
+    bool owned = true;
+    CHECK(!wl_columnar_eval_stack_unary_input_info_owned(frame, &input,
+        &owned, owner) && input && !owned);
+    uint64_t before = prepared_original_consumed(owner);
+    memset(&prepared_target, 0, sizeof(prepared_target));
+    bool selected = false, done = false;
+    CHECK(!wl_columnar_eval_stack_auto_initializer_pending(frame) &&
+        !wl_columnar_eval_stack_unary_prepared_begin(&prepared_target, frame,
+        owner, &selected) && selected &&
+        wl_columnar_eval_stack_auto_initializer_pending(frame));
+    /* Every case: a commit while the initializer is pending is refused before
+     * it writes its out-parameter. */
+    bool committed = true;
+    CHECK(wl_columnar_eval_stack_unary_commit_numeric_join_owned(frame,
+        &committed, owner) == EBUSY && committed);
+    unsigned c = prepared_commits++ % 3u;
+    ++prepared_cases[c];
+    if (c == 2) {
+        CHECK(prepared_action(frame, owner, false,
+            WL_COLUMNAR_EVAL_STACK_PREPARED_INIT_ACTION_WORK - 1u, &done)
+            == WL_EVALUATION_CONTROL_WORK_LIMIT && !done &&
+            prepared_target_zero() &&
+            prepared_original_consumed(owner) == before);
+    }
+    uint64_t admitted = 0;
+    if (c) {
+        /* CAPTURE, ADMIT and the first CLEAR. ADMIT takes the Original's one
+         * fixed debit and a reference. */
+        for (unsigned step = 0; step < 3; ++step) {
+            CHECK(!prepared_action(frame, owner, false,
+                WL_COLUMNAR_EVAL_STACK_PREPARED_INIT_ACTION_WORK, &done) &&
+                !done);
+            if (step == 0) CHECK(prepared_original_consumed(owner) == before);
+        }
+        admitted = 256u;
+        CHECK(prepared_original_consumed(owner) == before + admitted);
+        CHECK(wl_columnar_eval_stack_unary_commit_numeric_join_owned(frame,
+            &committed, owner) == EBUSY && committed);
+    }
+    /* After ADMIT the cancellation clears the whole target again from byte
+     * zero, one CLEAR_CHUNK per action; before ADMIT it owns no target bytes
+     * and takes one action. */
+    unsigned want = c ? (unsigned)((sizeof(prepared_target) +
+        WL_COLUMNAR_EVAL_STACK_PREPARED_CLEAR_CHUNK - 1u) /
+        WL_COLUMNAR_EVAL_STACK_PREPARED_CLEAR_CHUNK) : 1u;
+    for (unsigned n = 1; ; ++n) {
+        CHECK(n <= want && prepared_action(frame, owner, true,
+            WL_COLUMNAR_EVAL_STACK_PREPARED_INIT_ACTION_WORK, &done) ==
+            WL_EVALUATION_CONTROL_CANCELLED);
+        if (done) {
+            CHECK(n == want); break;
+        }
+    }
+    CHECK(!wl_columnar_eval_stack_auto_initializer_pending(frame) &&
+        prepared_target_zero() &&
+        prepared_original_consumed(owner) == before + admitted);
+}
+
 static void
 stream_event(wl_evaluation_control_t *control, unsigned event,
     uint64_t generation, uint32_t extent, uint64_t work)
 {
+    if (prepared_route
+        && event == WL_COLUMNAR_JOIN_PIPELINE_TEST_BEFORE_COMMIT)
+        prepared_commit_witness();
     if (wl_columnar_session_test_request_cut && finance_record) {
         CHECK(!finance_record->active && !finance_record->id &&
             finance_record->control != control);
@@ -1037,7 +1181,8 @@ int main(int argc, char **argv)
 {
     cap_policy = argc >= 2 && !strncmp(argv[1], "cap-", 4);
     pressure = argc >= 2 && !strncmp(argv[1], "pressure-", 9);
-    streamed = cap_policy || pressure ||
+    prepared_route = argc >= 2 && !strncmp(argv[1], "prepared-", 9);
+    streamed = cap_policy || pressure || prepared_route ||
         (argc >= 2 && !strncmp(argv[1], "streamed-", 9));
     CHECK(argc == (streamed ? 4 : 2));
     configured = streamed || !strncmp(argv[1], "configured-", 11);
@@ -1055,8 +1200,11 @@ int main(int argc, char **argv)
             for (cap_limit = 2; cap_limit <= 4;
                 ++cap_limit) run(kind, route, 0);
         } else {
+            /* The prepared selectors witness healthy commits only. */
+            unsigned faults = prepared_route ? 1u : 10u;
             for (unsigned fault = pressure ? PRESSURE_PREPARE_DENIED : 0;
-                fault < (pressure ? PRESSURE_SINK_ALLOC + 1 : 10); ++fault) {
+                fault < (pressure ? PRESSURE_SINK_ALLOC + 1 : faults);
+                ++fault) {
                 if (!pressure && kind != 2 &&
                     (fault == 1 || fault == 2)) continue;
                 run(kind, route, fault);
@@ -1065,6 +1213,8 @@ int main(int argc, char **argv)
     } else for (unsigned kind = 0; kind < (configured ? 3u : 4u); ++kind)
             for (unsigned fault = 0; fault < 3;
                 ++fault) run(kind, route, fault);
+    if (prepared_route)
+        CHECK(prepared_cases[0] && prepared_cases[1] && prepared_cases[2]);
     puts("INLINE JOIN physical source/predicate/signed retry histories passed");
     return 0;
 }

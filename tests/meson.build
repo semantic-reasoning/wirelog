@@ -3680,6 +3680,21 @@ foreach join_stream_family : ['streamed', 'pressure', 'cap']
   endforeach
 endforeach
 
+# Unary prepared initializer reachability witness at the streamed JOIN host
+# commit (#2367); the selector runs the healthy history only.
+foreach join_prepared_route : ['plain', 'snapshot']
+  foreach join_prepared_kind : ['0', '1']
+    test('evaluation_join_inline_prepared_' + join_prepared_route + '_kind' +
+         join_prepared_kind,
+         test_evaluation_join_inline_exe,
+         args: ['prepared-' + join_prepared_route, join_prepared_kind, '0'],
+         env: ['WIRELOG_JOIN_BATCH_BYTES=', 'WIRELOG_JOIN_BATCH_STRICT=',
+               'WIRELOG_JOIN_OUTPUT_LIMIT='],
+         suite: ['unit', 'tsan', 'evaluation_join_hosts', 'tsan-pr-exempt'],
+         timeout: 120)
+  endforeach
+endforeach
+
 test_evaluation_join_domains_exe = executable(
   'test_evaluation_join_domains', files('test_evaluation_join_domains.c'),
   c_args: ['-DWL_SESSION_TEST_HOOKS=1'],

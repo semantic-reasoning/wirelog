@@ -1549,12 +1549,12 @@ the workflow run, tested SHA, compiler and full catalog, including skips and
 expected failures. A rerun of a failed shard can use successful sibling
 results from the same workflow run and SHA.
 
-Both compilers leave out the thread-free suite `tsan-pr-exempt`: 1,316
+Both compilers leave out the thread-free suite `tsan-pr-exempt`: 1,320
 registrations across seven evaluation families (491 in
 `test_evaluation_recursive_string`, 62 in `test_evaluation_cold_sources`,
 49 across `test_evaluation_recursive_scalar_carriers` and `flat`, 254 in
 `test_evaluation_seed_hosts`, 295 in `test_evaluation_join_cache` including
-142 `eval-control` registrations, 58 in `test_evaluation_join_inline`, and
+142 `eval-control` registrations, 62 in `test_evaluation_join_inline`, and
 107 in `test_evaluation_materialized_body`), while retaining fast
 representatives from every family in PR TSan. In run 47813559784 the cold
 sweeps alone took 41,039 of GCC's 79,975 summed test seconds and 46,442 of
