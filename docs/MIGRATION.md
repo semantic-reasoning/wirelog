@@ -1,11 +1,46 @@
 # Migration Guide
 
-**Last Updated:** 2026-11-23
+**Last Updated:** 2026-12-14
 
 This document describes breaking changes, opt-in features, and migration
 steps for each significant Wirelog release. Entries are ordered newest first.
 
 ---
+
+## 0.72 -> 0.73
+
+### Handle the fixed-point iteration limit
+
+Update error handling for `wirelog_evaluate()` and the easy and advanced
+session step and snapshot calls. A recursive evaluation that reaches the
+fixed-point limit returns `WIRELOG_ERR_ITERATION_LIMIT` (value `9`).
+A snapshot at the limit delivers no rows. The input stays pending, so
+retrying the same input reaches the same fixed limit. The CLI reports this
+condition as an error.
+
+`WIRELOG_ITERATION_LIMIT_VERSION` indicates support in the headers. Hosts that
+load the library dynamically can also check whether
+`wirelog_error_string(WIRELOG_ERR_ITERATION_LIMIT)` recognizes the code.
+
+### Visit host source rows
+
+Use `wirelog_session_source_visit()` or `wirelog_easy_source_visit()` with
+a row bound and a visitor callback. These calls inspect host source rows
+without triggering evaluation. Handle completion, early stop and exhaustion
+of the bound separately. Rebuild against matching headers and check
+`WIRELOG_SOURCE_QUERY_VERSION >= 2` before adopting either call. The easy
+visitor keeps lazy sessions unbuilt. See
+[`wirelog-advanced.h`](../wirelog/wirelog-advanced.h) and
+[`wirelog-easy.h`](../wirelog/wirelog-easy.h) for callback and lifetime rules.
+
+### Check delta callback registration and delivery
+
+Check the return value from the easy and advanced delta callback registration
+calls, including the typed variant. Refused registration returns
+`WIRELOG_ERR_EXEC` and preserves the previous registration. Handle typed
+delivery failures on the step that reports them. A subsequent step can succeed
+when its own delivery succeeds. A CLI watch run now reports an error if the
+step for its final input line fails, including when that line has no newline.
 
 ## 0.70 -> 0.72
 

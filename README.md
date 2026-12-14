@@ -67,7 +67,7 @@ its proposed scope is not a guarantee that every host context is supported.
 ## Performance
 
 The following results are archived evidence from the pinned 2026-09-26 campaign,
-not measurements of 0.72.0. A current release benchmark refresh remains tracked
+not measurements of 0.73.0. A current release benchmark refresh remains tracked
 in [#1361](https://github.com/semantic-reasoning/wirelog/issues/1361); these
 numbers do not establish a speedup or current-release performance baseline.
 
