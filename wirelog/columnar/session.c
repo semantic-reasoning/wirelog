@@ -8522,14 +8522,6 @@ col_session_destroy_prepare(wl_session_t *session)
         if (rc) return rc;
     }
     if (session->evaluation_control) {
-        do {
-            rc = wl_columnar_eval_delta_observer_build_discard(sess);
-        }while (rc == EAGAIN);
-        if (rc) return rc;
-        do {
-            rc = wl_columnar_eval_delta_observer_prepare_discard(sess);
-        }while (rc == EAGAIN);
-        if (rc) return rc;
         if (sess->cleanup_active ||
             wl_columnar_eval_delta_rollback_active(sess))
             return EBUSY;
@@ -8537,7 +8529,7 @@ col_session_destroy_prepare(wl_session_t *session)
         if (rc) return rc;
         rc = wl_columnar_eval_delta_rollback_discard(sess);
         if (rc) return rc;
-        rc = wl_columnar_eval_delta_observer_discard(sess);
+        rc = wl_columnar_eval_delta_observer_close(sess);
         if (rc) return rc;
         if (sess->diff_txn_count) return EBUSY;
         rc = col_session_free_diff_arrangements(sess);
@@ -8572,6 +8564,8 @@ col_session_destroy(wl_session_t *session)
             stderr);
         abort();
     }
+    if (session->evaluation_control &&
+        wl_columnar_eval_delta_observer_close_pending(sess)) abort();
     if (sess->kfusion_pending_cohort
         && wl_columnar_kfusion_retry_pending(sess) != 0) {
         fputs(
@@ -9050,6 +9044,8 @@ col_worker_session_create(wl_col_session_t *coordinator,
     wl_columnar_memory_reservation_init(
         &out_worker->delta_observer_retirement_metadata);
     out_worker->delta_observer_retirement_governor = NULL;
+    memset(&out_worker->delta_observer_close, 0,
+        sizeof(out_worker->delta_observer_close));
     out_worker->delta_observer_retirement =
         WL_COLUMNAR_EVAL_DELTA_OBSERVER_RETIRE_NONE;
     out_worker->delta_observer_retirement_gc = false;
@@ -40394,12 +40390,6 @@ wl_columnar_session_controlled_step_drain_for_destroy(wl_col_session_t *sess)
         step->successor_input_reader.release_stage)
         return EBUSY;
     col_controlled_step_staging_end(step);
-    if (step->successor_candidate_detached && step->successor_candidate) {
-        int candidate_rc = col_rel_destroy_checked(step->successor_candidate);
-        if (candidate_rc != 0)
-            return candidate_rc;
-        step->successor_candidate = NULL;
-    }
     /* The drained host relinquishes its retained baseline before generic
      * observer disposal. No evaluation or publication remains in flight. */
     if (step->observed && step->baseline_ready && !step->observer_evaluated
@@ -40413,6 +40403,14 @@ wl_columnar_session_controlled_step_drain_for_destroy(wl_col_session_t *sess)
     if (wl_columnar_session_prepared_parent_live(step)
         || step->metadata_presentation_mask || sess->base.source_financial_head)
         return EBUSY;
+    /* A stopped observer prepare may still pin the detached successor. */
+    int observer_close = wl_columnar_eval_delta_observer_close(sess);
+    if (observer_close) return observer_close;
+    if (step->successor_candidate_detached && step->successor_candidate) {
+        int candidate_rc = col_rel_destroy_checked(step->successor_candidate);
+        if (candidate_rc) return candidate_rc;
+        step->successor_candidate = NULL;
+    }
     free(step);
     sess->controlled_step = NULL;
     /* Destroy consumes the terminal outcome from the caller-owned control

@@ -7514,7 +7514,7 @@ test('evaluation_observer_resources', test_evaluation_observer_resources_exe,
      args: ['retirement'], suite: ['unit', 'tsan'], timeout: 600)
 foreach group : ['producer_retired', 'producer_successor',
                  'producer_default_retired', 'producer_default_successor',
-                 'producer_ended', 'producer_retry']
+                 'producer_ended', 'producer_retry', 'abort_close']
   test('evaluation_observer_resources_' + group, test_evaluation_observer_resources_exe,
        args: [group], suite: ['unit', 'tsan'], timeout: 600)
 endforeach
@@ -7554,6 +7554,10 @@ test('evaluation_observer_error_metadata', test_evaluation_serial_exe,
      suite: ['unit', 'tsan'], timeout: 120)
 test('evaluation_observer_prepare_discard_work', test_evaluation_serial_exe,
      args: ['--observer-prepare-discard-work'],
+     env: ['WIRELOG_JOIN_BATCH_BYTES=', 'WIRELOG_JOIN_BATCH_STRICT='],
+     suite: ['unit', 'tsan'], timeout: 60)
+test('evaluation_observer_fallback_close', test_evaluation_serial_exe,
+     args: ['--observer-fallback-close'],
      env: ['WIRELOG_JOIN_BATCH_BYTES=', 'WIRELOG_JOIN_BATCH_STRICT='],
      suite: ['unit', 'tsan'], timeout: 60)
 test('evaluation_successor_reader_release_work', test_evaluation_serial_exe,

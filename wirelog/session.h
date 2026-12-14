@@ -769,6 +769,7 @@ bool wl_session_source_snapshot_scope_owned(const wl_session_t *session);
 /* Actual checked destroy_prepare financial scope only. Safe under BANK;
  * no admission lock, escaped scope pointer or Native resource permission. */
 bool wl_session_source_checked_close_scope_owned(const wl_session_t *session);
+bool wl_session_source_claimed_close_scope_owned(const wl_session_t *session);
 typedef struct {
     int protocol;
     uint64_t ticket;
