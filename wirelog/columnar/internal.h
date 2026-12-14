@@ -2816,6 +2816,7 @@ enum wl_columnar_eval_delta_close_validation_call {
 enum wl_columnar_eval_delta_close_validation_phase {
     WL_COLUMNAR_EVAL_DELTA_CLOSE_VALIDATION_HEADER = 1,
     WL_COLUMNAR_EVAL_DELTA_CLOSE_VALIDATION_ENTRIES,
+    WL_COLUMNAR_EVAL_DELTA_CLOSE_VALIDATION_PREPARE,
     WL_COLUMNAR_EVAL_DELTA_CLOSE_VALIDATION_STREAM,
     WL_COLUMNAR_EVAL_DELTA_CLOSE_VALIDATION_CREDITS,
     WL_COLUMNAR_EVAL_DELTA_CLOSE_VALIDATION_READY
@@ -2830,6 +2831,7 @@ typedef struct wl_columnar_eval_delta_observer_close_validation {
     struct wl_col_session_t *session;
     const void *parent;
     wl_columnar_eval_delta_observer_t *observer;
+    wl_columnar_eval_delta_observer_prepare_t *prepare;
     size_t extent;
     uint32_t count, index, credit;
     enum wl_columnar_eval_delta_close_validation_phase phase;
@@ -6069,6 +6071,8 @@ int wl_columnar_relation_reader_step(const col_rel_t *relation,
 /* Read-only shape proof shared with finite CLOSE validation. The caller
  * supplies real relation lifetime and Native permission; no gate action. */
 int wl_columnar_relation_reader_step_validate(const col_rel_t *,
+    const wl_columnar_relation_reader_step_t *);
+int wl_columnar_relation_reader_step_validate_release(const col_rel_t *,
     const wl_columnar_relation_reader_step_t *);
 int col_rel_source_reader_release(wl_columnar_source_access_reader_t *);
 int col_rel_source_writer_acquire(const col_rel_t *,

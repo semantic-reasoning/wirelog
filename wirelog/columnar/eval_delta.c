@@ -4571,10 +4571,9 @@ wl_columnar_eval_delta_resource_step(wl_col_session_t *s,
             rc = wl_columnar_relation_reader_step(o->stream_relation,
                     &o->stream_reader, true, funding, id);
             if (rc) break;
-            o->stream_relation = NULL; o->stream_relation_identity = 0;
-            o->stream_storage_generation = 0; o->stream_row_count = 0;
-            o->stream_previous_valid = false;
         }
+        if (o && !r->partial)
+            wl_columnar_eval_delta_observer_stream_clear(o);
         r->index = 0; r->phase = WL_COLUMNAR_EVAL_DELTA_RESOURCE_ENTRY_READER;
         break;
     case WL_COLUMNAR_EVAL_DELTA_RESOURCE_ENTRY_READER:
@@ -4743,6 +4742,10 @@ wl_columnar_eval_delta_resource_step(wl_col_session_t *s,
             0);
     out.protocol = rc && rc != EAGAIN ? rc
         : progress_check ? progress_check : footer;
+    /* A held reader whose CAS lost has no new receipt to acknowledge. CLOSE
+    * must let the peer finish and can then retry on a fresh MAIN action. */
+    if (!out.protocol && rc == EAGAIN && progress.reader && !out.progressed)
+        out.protocol = EAGAIN;
     return out;
 }
 
@@ -5084,15 +5087,17 @@ wl_columnar_eval_delta_close_reader_inert(
 
 static bool
 wl_columnar_eval_delta_close_header(const wl_col_session_t *s,
-    const wl_columnar_eval_delta_observer_t *o)
+    const wl_columnar_eval_delta_observer_close_validation_t *p)
 {
+    const wl_columnar_eval_delta_observer_t *o = p->observer;
     return o && s->delta_observer == o && !s->delta_observer_build
-           && !s->delta_observer_prepare && !s->delta_publish_active
+           && s->delta_observer_prepare == p->prepare &&
+           !s->delta_publish_active
            && !s->delta_observer_retirement_governor
            && !s->delta_observer_retirement_gc
            && s->delta_observer_retirement ==
            WL_COLUMNAR_EVAL_DELTA_OBSERVER_RETIRE_NONE
-           && !o->active && o->evaluated && o->prepared
+           && !o->active && o->evaluated && o->prepared == !p->prepare
            && !o->cancelled && !o->delivered
            && o->retirement == WL_COLUMNAR_EVAL_DELTA_OBSERVER_RETIRE_NONE;
 }
@@ -5132,6 +5137,7 @@ wl_columnar_eval_delta_observer_close_validation_begin_owned(
      * in separately admitted packets, outside the financial BANK callback. */
     p->session = s; p->parent = parent;
     p->observer = s->delta_observer;
+    p->prepare = s->delta_observer_prepare;
     p->extent = 0; p->count = p->index = p->credit = 0;
     p->phase = WL_COLUMNAR_EVAL_DELTA_CLOSE_VALIDATION_HEADER;
 #if defined(WL_HAVE_C11_THREADS)
@@ -5147,7 +5153,40 @@ wl_columnar_eval_delta_observer_close_validation_begin_owned(
 }
 
 static int
-wl_columnar_eval_delta_close_stream(const wl_columnar_eval_delta_observer_t *o)
+wl_columnar_eval_delta_close_reader(const col_rel_t *rel,
+    const wl_columnar_relation_reader_step_t *r)
+{
+    if (!wl_columnar_eval_delta_resource_relation_reader_live(r)) return 0;
+    int rc = wl_columnar_relation_reader_step_validate_release(rel, r);
+    if (rc) return rc;
+    uint64_t descriptor = atomic_load_explicit(&rel->descriptor_access.state,
+            memory_order_acquire);
+    if (!descriptor || descriptor == WL_COLUMNAR_SOURCE_ACCESS_WRITER)
+        return EBUSY;
+    if (!r->token.owner) return 0;
+    uint64_t source = atomic_load_explicit(&rel->source_access.state,
+            memory_order_acquire);
+    return source && source != WL_COLUMNAR_SOURCE_ACCESS_WRITER ? 0 : EBUSY;
+}
+
+static int
+wl_columnar_eval_delta_close_prepare(const wl_col_session_t *s,
+    const wl_columnar_eval_delta_observer_close_validation_t *v)
+{
+    const wl_columnar_eval_delta_observer_prepare_t *p = v->prepare;
+    if (!p || p->identity != (uintptr_t)p || p->session != s
+        || p->observer != v->observer || p->entry > v->count
+        || p->discard_entry > v->count
+        || p->phase > WL_COLUMNAR_DELTA_PREPARE_READY
+        || p->reader_held !=
+        wl_columnar_eval_delta_resource_relation_reader_live(&p->reader))
+        return EBUSY;
+    return wl_columnar_eval_delta_close_reader(p->relation, &p->reader);
+}
+
+static int
+wl_columnar_eval_delta_close_stream(const wl_columnar_eval_delta_observer_t *o,
+    bool preparing)
 {
     const wl_columnar_relation_reader_step_t *r = &o->stream_reader;
     if (!o->stream_initial_output || !o->stream_relation) {
@@ -5159,8 +5198,9 @@ wl_columnar_eval_delta_close_stream(const wl_columnar_eval_delta_observer_t *o)
             ? 0 : EBUSY;
     }
     const col_rel_t *rel = o->stream_relation;
-    int rc = wl_columnar_relation_reader_step_validate(rel, r);
+    int rc = wl_columnar_eval_delta_close_reader(rel, r);
     if (rc) return rc;
+    if (preparing) return 0;
     if (!r->descriptor_held || !r->token.owner
         || r->token.acquire_stage || rel->ncols != 1
         || rel->relation_identity != o->stream_relation_identity
@@ -5168,21 +5208,12 @@ wl_columnar_eval_delta_close_stream(const wl_columnar_eval_delta_observer_t *o)
         || rel->nrows != o->stream_row_count
         || o->event_count != o->stream_row_count || o->events)
         return EBUSY;
-    /* The shared real reader-step proof above authenticates the transferable
-     * record and both canonical owners. Observe its existing live borrows;
-     * do not reacquire, release or rewrite their actor. */
-    uint64_t source = atomic_load_explicit(&rel->source_access.state,
-            memory_order_acquire);
-    uint64_t descriptor = atomic_load_explicit(&rel->descriptor_access.state,
-            memory_order_acquire);
-    return source && source != WL_COLUMNAR_SOURCE_ACCESS_WRITER
-           && descriptor && descriptor != WL_COLUMNAR_SOURCE_ACCESS_WRITER
-        ? 0 : EBUSY;
+    return 0;
 }
 
 static int
 wl_columnar_eval_delta_close_credit(const wl_columnar_eval_delta_observer_t *o,
-    uint32_t credit)
+    uint32_t credit, bool preparing)
 {
     const wl_columnar_memory_reservation_t *t = credit == 0 ? &o->metadata
         : credit == 1 ? &o->payload : &o->staging;
@@ -5200,6 +5231,11 @@ wl_columnar_eval_delta_close_credit(const wl_columnar_eval_delta_observer_t *o,
     if (state == WL_COLUMNAR_MEMORY_RESERVATION_EMPTY)
         return (!bytes || !o->governor) && !t->governor && !t->bytes && !owner
             ? 0 : EBUSY;
+    if (state == WL_COLUMNAR_MEMORY_RESERVATION_RESERVED)
+        return preparing && credit == 2 && o->governor && bytes
+               && t->governor ==
+               wl_columnar_memory_governor_ref_get(o->governor)
+               && t->bytes == bytes && !owner ? 0 : EBUSY;
     return state == WL_COLUMNAR_MEMORY_RESERVATION_COMMITTED && o->governor
            && t->governor == wl_columnar_memory_governor_ref_get(o->governor)
            && t->bytes == bytes && owner == (uint64_t)(uintptr_t)o
@@ -5227,7 +5263,7 @@ wl_columnar_eval_delta_observer_close_validation_step_owned(
     if (rc) return rc;
     p->busy = true;
     wl_columnar_eval_delta_observer_t *o = p->observer;
-    if (!wl_columnar_eval_delta_close_header(s, o))
+    if (!wl_columnar_eval_delta_close_header(s, p))
         return wl_columnar_eval_delta_close_validation_footer(s, p,
                    funding, id, EBUSY);
     if (p->phase != WL_COLUMNAR_EVAL_DELTA_CLOSE_VALIDATION_HEADER
@@ -5255,14 +5291,21 @@ wl_columnar_eval_delta_observer_close_validation_step_owned(
             if (!wl_columnar_eval_delta_close_reader_inert(
                     &o->entries[p->index].reader)) rc = EBUSY;
             else p->index = p->index + 1;
-        } else p->phase = WL_COLUMNAR_EVAL_DELTA_CLOSE_VALIDATION_STREAM;
+        } else p->phase = p->prepare
+                ? WL_COLUMNAR_EVAL_DELTA_CLOSE_VALIDATION_PREPARE
+                : WL_COLUMNAR_EVAL_DELTA_CLOSE_VALIDATION_STREAM;
+        break;
+    case WL_COLUMNAR_EVAL_DELTA_CLOSE_VALIDATION_PREPARE:
+        rc = wl_columnar_eval_delta_close_prepare(s, p);
+        if (!rc) p->phase = WL_COLUMNAR_EVAL_DELTA_CLOSE_VALIDATION_STREAM;
         break;
     case WL_COLUMNAR_EVAL_DELTA_CLOSE_VALIDATION_STREAM:
-        rc = wl_columnar_eval_delta_close_stream(o);
+        rc = wl_columnar_eval_delta_close_stream(o, p->prepare != NULL);
         if (!rc) p->phase = WL_COLUMNAR_EVAL_DELTA_CLOSE_VALIDATION_CREDITS;
         break;
     case WL_COLUMNAR_EVAL_DELTA_CLOSE_VALIDATION_CREDITS:
-        rc = wl_columnar_eval_delta_close_credit(o, p->credit);
+        rc = wl_columnar_eval_delta_close_credit(o, p->credit,
+                p->prepare != NULL);
         if (!rc) {
             p->credit = p->credit + 1;
             if (p->credit == 3) {
@@ -5293,7 +5336,7 @@ wl_columnar_eval_delta_observer_close_validation_ready_owned(
         || p->busy || !p->ready
         || p->phase != WL_COLUMNAR_EVAL_DELTA_CLOSE_VALIDATION_READY
         || p->index != p->count || p->credit != 3) return EINVAL;
-    return wl_columnar_eval_delta_close_header(s, p->observer)
+    return wl_columnar_eval_delta_close_header(s, p)
            && p->observer->count == p->count
            && p->observer->metadata_bytes == p->extent ? 0 : EBUSY;
 }

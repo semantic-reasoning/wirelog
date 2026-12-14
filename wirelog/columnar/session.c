@@ -27760,6 +27760,8 @@ wl_columnar_session_observer_main_context(const wl_col_session_t *sess,
             && c->validation.identity == &c->validation && c->validation.ready
             && c->validation.observer == step->prepared_parent.retained_observer
             && c->extent == c->validation.extent
+            && (step->observed_observer.begun
+            || c->validation.prepare == sess->delta_observer_prepare)
             && (step->prepared_parent.retained_observer == sess->delta_observer
             || (step->observed_observer.identity == &step->observed_observer
             && !sess->delta_observer
@@ -30409,7 +30411,10 @@ wl_columnar_session_main_observer_execute(wl_col_session_t *sess,
             if (j->reason == 7) {
                 step->prepared_close.resources_done = true;
                 step->prepared_close.lease_valid = false;
+                step->prepared_close.validation.prepare = NULL;
                 step->observer_prepared = false;
+                step->observer_preparing = false;
+                step->observer_prepare_discard = false;
                 step->observer_evaluated = false;
                 step->baseline_ready = false;
             }
@@ -32619,8 +32624,11 @@ wl_columnar_session_close_drive(wl_col_session_t *sess,
         int parked = wl_evaluation_control_private_financier_parked_owned(
             f->control, step, f->allocation_identity, f->id);
         if (parked) return parked;
-        c->financial_only = wl_columnar_session_prepared_observer_state(sess,
-                step) != WL_COLUMNAR_SESSION_PREPARED_OBSERVER_READY;
+        wl_columnar_session_prepared_observer_state_t state =
+            wl_columnar_session_prepared_observer_state(sess, step);
+        if (state ==
+            WL_COLUMNAR_SESSION_PREPARED_OBSERVER_INVALID) return EBUSY;
+        c->financial_only = state == WL_COLUMNAR_SESSION_PREPARED_OBSERVER_IDLE;
         c->financial_id = c->financial_only ? f->id : 0;
         c->session = sess; c->step = step;
         c->original_id = p->retained_original_id;
@@ -32654,9 +32662,8 @@ wl_columnar_session_close_drive(wl_col_session_t *sess,
                 c->progress++;
             }
         } else if (c->resources_done || c->financial_only) {
-            /* Partial preparation has no completed-observer lease. Close
-             * only its real financial custody; legacy module disposal runs
-             * after Step death and authenticates its own Native tokens. */
+            /* An idle observer has no prepare object. Its financial-only
+             * CLOSE keeps the existing legacy disposal path. */
             if (f->retained) {
                 f->retained = false;
                 f->phase = WL_COLUMNAR_SESSION_FINANCE_CLOSE_FINISH;

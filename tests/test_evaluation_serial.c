@@ -9539,7 +9539,10 @@ test_observer_error_metadata(void)
  * at call 0, 3 makes one gate CAS fail, and 4 cancels after call 1 and then
  * destroys the session. Modes 5 and 6 discard a prepare cancelled with its
  * stream reader held: 5 completes it, and 6 fails call 0's stream release
- * with a cancel requested after that call. */
+ * with a cancel requested after that call. Mode 7 stops after returning
+ * the stream storage pin and forces a descriptor CAS loss in CLOSE.
+ * Mode 8 CLOSEs the failed prepare with both pins still held and stops the
+ * MAIN grant after disposal of the prepare object. */
 typedef struct {
     wl_col_session_t *session;
     wl_evaluation_control_t *control;
@@ -9566,7 +9569,7 @@ prepare_discard_observed(wl_col_session_t *sess, uint64_t n, int rc)
     /* Each mode acts once, in the first discarding STEP. */
     if (p->fired || n != (p->mode == 4 ? 1u : 0u)) return;
     p->fired = true;
-    if (p->mode == 1 || p->mode == 4 || p->mode == 6)
+    if (p->mode == 1 || p->mode == 4 || p->mode == 6 || p->mode == 7)
         wl_evaluation_control_request_cancel(p->control);
     if (p->mode == 2)
         CHECK(!wl_evaluation_control_charge_attempt(p->control, id,
@@ -9581,7 +9584,8 @@ prepare_discard_peer(wl_evaluation_control_t *control,
     wl_columnar_source_access_gate_t *gate, uint64_t observed)
 {
     prepare_discard_probe_t *p = prepare_discard_probe;
-    if (!p || !p->peer_armed || control) return;
+    if (!p || !p->peer_armed || (p->mode == 7 ? !control : control != NULL))
+        return;
     p->peer_armed = false;
     CHECK(observed && observed < WL_COLUMNAR_SOURCE_ACCESS_WRITER - 1);
     CHECK(!wl_columnar_source_access_reader_acquire(gate, &p->peer));
@@ -9619,6 +9623,73 @@ prepare_discard_gate_sum(const wl_col_session_t *cs)
     return sum;
 }
 
+static unsigned prepare_close_frees;
+
+static void
+prepare_close_after_free(wl_evaluation_control_t *funding, uint64_t id,
+    unsigned action)
+{
+    if (action != WL_COLUMNAR_EVAL_DELTA_TEST_RESOURCE_STEP_BASE
+        + WL_COLUMNAR_EVAL_DELTA_RESOURCE_PREPARE_FREE) return;
+    const observer_close_probe_t *p = observer_close_probe;
+    uint64_t paid;
+    ++prepare_close_frees;
+    CHECK(p && funding != p->control && !p->session->delta_observer_prepare
+        && prepare_close_frees == 1
+        && !wl_evaluation_control_test_active_consumed(funding, id, &paid)
+        && paid == WL_COLUMNAR_EVAL_DELTA_RESOURCE_STEP_WORK);
+    observer_close_report_check(p);
+    wl_evaluation_control_request_cancel(funding);
+}
+
+static void
+prepare_discard_close(wl_session_t **session, wl_evaluation_control_t *control,
+    final_release_probe_t *seal, prepare_discard_probe_t *contention,
+    bool stop_after_free)
+{
+    const wl_col_session_t *cs = (const wl_col_session_t *)*session;
+    wl_evaluation_control_report_t original, after;
+    CHECK(!wl_evaluation_control_report(control, &original));
+    observer_close_probe_t close_probe = {
+        .session = cs, .control = control, .expected = &original
+    };
+    prepared_close_entry_t entry = { .session = cs };
+    prepared_close_entry_install(&entry);
+    observer_close_probe_install(&close_probe);
+    final_release_probe_install(seal);
+    if (contention) {
+        contention->peer_armed = true;
+        prepare_discard_probe = contention;
+        wl_columnar_relation_test_before_reader_cas = prepare_discard_peer;
+        CHECK(wl_session_try_destroy(session) == EBUSY && *session
+            && contention->peer_held && !contention->peer_armed
+            && close_probe.registers == 1 && !close_probe.releases);
+        wl_columnar_relation_test_before_reader_cas = NULL;
+        prepare_discard_probe = NULL;
+        CHECK(!wl_columnar_source_access_reader_release(&contention->peer));
+    }
+    if (stop_after_free) {
+        prepare_close_frees = 0;
+        wl_columnar_eval_delta_test_resource_prefooter =
+            prepare_close_after_free;
+        CHECK(wl_session_try_destroy(session) == EAGAIN && *session
+            && prepare_close_frees == 1 && !cs->delta_observer_prepare
+            && close_probe.registers == 1 && !close_probe.releases);
+    }
+    CHECK(!wl_session_try_destroy(session) && !*session);
+    if (stop_after_free) {
+        CHECK(prepare_close_frees == 1);
+        wl_columnar_eval_delta_test_resource_prefooter = NULL;
+    }
+    final_release_probe_remove(seal);
+    observer_close_probe_remove(&close_probe);
+    prepared_close_entry_remove(&entry);
+    CHECK(entry.entered == 1u && !entry.financial_only
+        && close_probe.registers == 1 && close_probe.releases == 1
+        && !wl_evaluation_control_report(control, &after)
+        && wl_test_completed_step_report_equal(&original, &after));
+}
+
 static void
 test_observer_prepare_discard_work(unsigned mode)
 {
@@ -9637,6 +9708,17 @@ test_observer_prepare_discard_work(unsigned mode)
     wl_session_options_t options;
     wl_session_options_init(&options);
     options.evaluation_control = control;
+    wl_columnar_memory_governor_ref_t *governor = NULL;
+    if (mode == 8) {
+        wl_columnar_memory_resolution_t resolution = {
+            .budget_bytes = WL_COLUMNAR_MEMORY_MIN_BUDGET,
+            .usable_bytes = WL_COLUMNAR_MEMORY_MIN_BUDGET,
+            .mode = WL_COLUMNAR_MEMORY_MODE_ENFORCING
+        };
+        governor = wl_columnar_memory_governor_ref_create(&resolution);
+        CHECK(governor);
+        options.memory_governor = governor;
+    }
     wl_session_t *session = NULL;
     CHECK(!wl_session_create_with_options(wl_backend_columnar(), plan, 1,
         &options, &session));
@@ -9647,9 +9729,9 @@ test_observer_prepare_discard_work(unsigned mode)
     controlled_observer_capture_t capture = { .control = control };
     wl_session_set_delta_cb(session, controlled_observer_capture, &capture);
     /* The successor's prepare fails with its reader held. Only the initial
-     * STEP streams its output, so modes 5 and 6 cancel that STEP with its
+     * STEP streams its output, so modes 5 through 7 cancel that STEP with its
      * stream reader held. Either discard is left to the next STEP. */
-    const bool stream = mode >= 5;
+    const bool stream = mode >= 5 && mode <= 7;
     const uint32_t before = stream ? 0u : 4u;
     uint64_t gates_idle = 0;
     if (stream) {
@@ -9683,6 +9765,11 @@ test_observer_prepare_discard_work(unsigned mode)
      * that frees the object is one more. */
     uint64_t held = prepare_discard_gate_sum(cs) - gates_idle;
     CHECK(held == 2u);
+    if (mode == 8) {
+        prepare_discard_close(&session, control, &seal, NULL, true);
+        CHECK(capture.count == before);
+        goto done;
+    }
     const uint64_t head_entries = 1u, final_call = 1u;
     const uint64_t expected = held + head_entries + final_call;
 
@@ -9712,7 +9799,7 @@ test_observer_prepare_discard_work(unsigned mode)
     }
     /* A stop is reported once the STEP's cleanup has run; no later call
      * discards anything more. */
-    if (mode == 1 || mode == 2 || mode == 4 || mode == 6)
+    if (mode == 1 || mode == 2 || mode == 4 || mode == 6 || mode == 7)
         while (rc == EAGAIN) rc = wl_session_step(session);
     if (mode == 0 || mode == 5) {
         while (rc == EAGAIN) rc = wl_session_step(session);
@@ -9738,6 +9825,9 @@ test_observer_prepare_discard_work(unsigned mode)
         wl_columnar_relation_test_before_reader_cas = NULL;
     } else if (mode == 4) {
         CHECK(rc == WL_EVALUATION_CONTROL_CANCELLED && probe.calls == 2u);
+    } else if (mode == 7) {
+        CHECK(rc == WL_EVALUATION_CONTROL_CANCELLED && probe.calls == 1u
+            && prepare_discard_gate_sum(cs) == gates_idle + 1);
     } else if (mode == 6) {
         /* The error is returned before the poll, so the cancel requested
          * after the call is not reported beside it. */
@@ -9754,20 +9844,16 @@ test_observer_prepare_discard_work(unsigned mode)
     if (mode == 1) CHECK(view[3]);
     if (mode == 4) CHECK(!view[3]);
 
-    if (mode == 4) {
+    if (mode == 4 || mode == 7) {
         /* CLOSE resumes the partial discard and returns every resource. */
-        prepared_close_entry_t entry = { .session = cs };
-        prepared_close_entry_install(&entry);
-        final_release_probe_install(&seal);
         wl_columnar_session_test_observer_prepare_discard = NULL;
         prepare_discard_probe = NULL;
-        CHECK(probe.rc[0] == EAGAIN && probe.rc[1] == EAGAIN);
-        CHECK(probe.consumed[1] - probe.consumed[0]
-            == WL_COLUMNAR_EVAL_DELTA_OBSERVER_DISCARD_WORK);
-        wl_session_destroy(session);
-        final_release_probe_remove(&seal);
-        prepared_close_entry_remove(&entry);
-        CHECK(entry.entered == 1u && entry.financial_only);
+        CHECK(probe.rc[0] == EAGAIN);
+        if (mode == 4) CHECK(probe.rc[1] == EAGAIN
+                && probe.consumed[1] - probe.consumed[0]
+                == WL_COLUMNAR_EVAL_DELTA_OBSERVER_DISCARD_WORK);
+        prepare_discard_close(&session, control, &seal,
+            mode == 7 ? &probe : NULL, false);
         CHECK(capture.count == before);
     } else {
         if (mode != 0 && mode != 5) {
@@ -9807,9 +9893,15 @@ test_observer_prepare_discard_work(unsigned mode)
         wl_session_destroy(session);
         final_release_probe_remove(&seal);
     }
+done:
     wl_evaluation_control_release(control);
     wl_plan_free(plan);
     wirelog_program_free(program);
+    if (governor) {
+        CHECK(!wl_columnar_memory_reserved(
+                wl_columnar_memory_governor_ref_get(governor)));
+        wl_columnar_memory_governor_ref_release(governor);
+    }
 }
 
 static void
@@ -20140,19 +20232,22 @@ test_staging_native_pending_admission(void)
              * while the destroy still commits. */
             if (session_source_gates_held((const wl_col_session_t *)session))
                 ++gates_held_at_close;
+            uint64_t close_view[4] = {0};
+            wl_columnar_eval_delta_test_prepublication_view(
+                (const wl_col_session_t *)session, close_view);
+            const bool native_close = stages[trial] || close_view[2];
             observer_close_probe_install(&close_probe);
             final_release_probe_install(&release);
             staging_run_peer(session, control, true); session = NULL;
             final_release_probe_remove(&release);
             observer_close_probe_remove(&close_probe);
             prepared_close_entry_remove(&entry);
-            /* Even trials retain their retry, so CLOSE takes custody exactly
-             * once; it is financial only exactly when the observer is not
-             * READY, which is stage 0. */
+            /* Even trials retain their retry. A READY observer or a live
+             * prepare has paid Native work remaining. */
             CHECK(entry.entered == (trial & 1u ? 0u : 1u));
             if (entry.entered)
-                CHECK(entry.financial_only == !stages[trial]);
-            unsigned prepared = !(trial & 1u) && stages[trial] ? 1u : 0u;
+                CHECK(entry.financial_only == !native_close);
+            unsigned prepared = !(trial & 1u) && native_close ? 1u : 0u;
             CHECK(close_probe.registers == prepared
                 && close_probe.releases == prepared);
             wl_columnar_eval_delta_test_close_validation_checkpoint = NULL;
@@ -23126,7 +23221,7 @@ main(int argc, char **argv)
         return 0;
     }
     if (argc == 2 && !strcmp(argv[1], "--observer-prepare-discard-work")) {
-        for (unsigned mode = 0; mode < 7; ++mode)
+        for (unsigned mode = 0; mode < 9; ++mode)
             test_observer_prepare_discard_work(mode);
         return 0;
     }
