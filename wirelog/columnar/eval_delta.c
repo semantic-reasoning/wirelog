@@ -5090,14 +5090,22 @@ wl_columnar_eval_delta_close_header(const wl_col_session_t *s,
     const wl_columnar_eval_delta_observer_close_validation_t *p)
 {
     const wl_columnar_eval_delta_observer_t *o = p->observer;
+    bool needs_prepare = p->kind == WL_COLUMNAR_EVAL_DELTA_CLOSE_PARTIAL;
+    bool ready = p->kind == WL_COLUMNAR_EVAL_DELTA_CLOSE_READY;
     return o && s->delta_observer == o && !s->delta_observer_build
+           && (needs_prepare || ready ||
+           p->kind == WL_COLUMNAR_EVAL_DELTA_CLOSE_IDLE)
+           && needs_prepare == (p->prepare != NULL)
            && s->delta_observer_prepare == p->prepare &&
            !s->delta_publish_active
            && !s->delta_observer_retirement_governor
            && !s->delta_observer_retirement_gc
            && s->delta_observer_retirement ==
            WL_COLUMNAR_EVAL_DELTA_OBSERVER_RETIRE_NONE
-           && !o->active && o->evaluated && o->prepared == !p->prepare
+           && !o->active && o->evaluated && o->prepared == ready
+           && (p->kind != WL_COLUMNAR_EVAL_DELTA_CLOSE_IDLE
+           || (!o->stream_relation && !o->events && !o->event_count
+           && !o->staging_bytes))
            && !o->cancelled && !o->delivered
            && o->retirement == WL_COLUMNAR_EVAL_DELTA_OBSERVER_RETIRE_NONE;
 }

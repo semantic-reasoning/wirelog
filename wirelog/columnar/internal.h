@@ -2822,6 +2822,12 @@ enum wl_columnar_eval_delta_close_validation_phase {
     WL_COLUMNAR_EVAL_DELTA_CLOSE_VALIDATION_READY
 };
 
+typedef enum {
+    WL_COLUMNAR_EVAL_DELTA_CLOSE_READY = 1,
+    WL_COLUMNAR_EVAL_DELTA_CLOSE_PARTIAL,
+    WL_COLUMNAR_EVAL_DELTA_CLOSE_IDLE
+} wl_columnar_eval_delta_close_observer_kind_t;
+
 /* Private CLOSE validation storage is outside the observer. The real Session
  * caller pins both allocations and settles each MAIN report/Source receipt
  * before invoking the next packet or publishing a distinct Native lease.
@@ -2835,6 +2841,7 @@ typedef struct wl_columnar_eval_delta_observer_close_validation {
     size_t extent;
     uint32_t count, index, credit;
     enum wl_columnar_eval_delta_close_validation_phase phase;
+    wl_columnar_eval_delta_close_observer_kind_t kind;
 #if defined(WL_HAVE_C11_THREADS)
     thrd_t actor;
 #elif defined(_WIN32) || defined(_WIN64)
@@ -3221,10 +3228,10 @@ extern void (*wl_columnar_session_test_main_action_advanced)(
 extern void (*wl_columnar_session_test_main_action_begun)(
     struct wl_col_session_t *, wl_evaluation_control_t *, uint64_t,
     unsigned, unsigned, bool);
-/* Runs once, when CLOSE first takes custody of a retained prepared retry.
- * financial_only is the custodian's mode; the hook grants no permission. */
+/* Runs once when CLOSE first takes custody of a retained observer. */
 extern void (*wl_columnar_session_test_prepared_close_entered)(
-    const struct wl_col_session_t *, bool);
+    const struct wl_col_session_t *,
+    wl_columnar_eval_delta_close_observer_kind_t);
 /* Runs after each in-STEP prepare discard call n (from 0), with its result,
  * after its charge and before the poll that follows it. */
 extern void (*wl_columnar_session_test_observer_prepare_discard)(
