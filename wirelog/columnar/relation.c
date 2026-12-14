@@ -1764,17 +1764,10 @@ col_rel_source_reader_release(wl_columnar_source_access_reader_t *token)
 
 static int
 wl_columnar_relation_reader_step_validate_funded(const col_rel_t *rel,
-    const wl_columnar_relation_reader_step_t *record,
+    const wl_columnar_relation_reader_step_t *record, bool release,
     wl_evaluation_control_t *control, uint64_t id)
 {
     if (!rel || !record)
-        return EINVAL;
-    wl_evaluation_control_extrema_retirement_native_cut(control, id);
-    if (rel->storage_owner != rel || !rel->relation_identity
-        || rel->relation_identity == UINT64_MAX
-        || rel->storage_owner_identity != rel->relation_identity
-        || !rel->storage_generation || rel->storage_generation == UINT64_MAX
-        || rel->storage_owner_generation != rel->storage_generation)
         return EINVAL;
     wl_evaluation_control_extrema_retirement_native_cut(control, id);
     wl_columnar_source_access_gate_t *descriptor =
@@ -1787,13 +1780,22 @@ wl_columnar_relation_reader_step_validate_funded(const col_rel_t *rel,
         (record->identity != (uintptr_t)record || record->relation != rel))
         || (!live && (record->identity || record->relation))) return EINVAL;
     wl_evaluation_control_extrema_retirement_native_cut(control, id);
-    if (token->thread_valid
+    if (token->thread_valid || token->acquire_stage
         || token->release_stage != 0
         || (token->owner && (!live || token->owner != owner
         || token->identity != (uintptr_t)token || !token->transferable
         || token->secondary_owner != descriptor))
         || (!token->owner && (token->identity || token->secondary_owner
         || token->transferable)))
+        return EINVAL;
+    wl_evaluation_control_extrema_retirement_native_cut(control, id);
+    /* A descriptor-only release has no authority to read storage metadata. */
+    if ((!release || token->owner)
+        && (rel->storage_owner != rel || !rel->relation_identity
+        || rel->relation_identity == UINT64_MAX
+        || rel->storage_owner_identity != rel->relation_identity
+        || !rel->storage_generation || rel->storage_generation == UINT64_MAX
+        || rel->storage_owner_generation != rel->storage_generation))
         return EINVAL;
     wl_evaluation_control_extrema_retirement_native_cut(control, id);
     return 0;
@@ -1803,8 +1805,16 @@ int
 wl_columnar_relation_reader_step_validate(const col_rel_t *rel,
     const wl_columnar_relation_reader_step_t *record)
 {
-    return wl_columnar_relation_reader_step_validate_funded(rel, record, NULL,
-               0);
+    return wl_columnar_relation_reader_step_validate_funded(rel, record, false,
+               NULL, 0);
+}
+
+int
+wl_columnar_relation_reader_step_validate_release(const col_rel_t *rel,
+    const wl_columnar_relation_reader_step_t *record)
+{
+    return wl_columnar_relation_reader_step_validate_funded(rel, record, true,
+               NULL, 0);
 }
 
 int
@@ -1815,7 +1825,7 @@ wl_columnar_relation_reader_step(const col_rel_t *rel,
     if (!rel || !record || (!control && !release))
         return EINVAL;
     int proof = wl_columnar_relation_reader_step_validate_funded(rel, record,
-            control, attempt_id);
+            release, control, attempt_id);
     if (proof) return proof;
     wl_columnar_source_access_gate_t *descriptor =
         (wl_columnar_source_access_gate_t *)&rel->descriptor_access;

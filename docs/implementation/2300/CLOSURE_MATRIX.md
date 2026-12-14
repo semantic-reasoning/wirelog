@@ -830,6 +830,24 @@ This evidence covers the successor input lease only. Private-object and
 other round histories, pending-denial and teardown evidence, and the
 containing caller and Source intervals remain open in #2368.
 
+The next observer retirement bundle covers a retained legacy STEP whose
+observer prepare stopped before READY. CLOSE keeps the retained MAIN grant
+through physical retirement and the observer RELEASE report. Paid validation
+binds the exact prepare and observer, their reader records and their credit
+states. The observer journal retires these resources in bounded packets. A
+failed gate CAS returns with custody intact so checked CLOSE can resume. A
+descriptor-only release proves the pin without reading mutable storage
+generations. After prepare disposal, the journal no longer follows the
+prepare header and resumes from its saved phase if the footer stops.
+
+The prepare-discard fixture checks CLOSE with no prepare reader remaining,
+with only a stream descriptor, and with the full prepare reader and a
+staging reservation. It exercises a peer-reader CAS loss and a MAIN stop
+after the prepare object is freed. It checks a single registration and
+release, Original report preservation, no callbacks during CLOSE and the
+destroy-seal resource baseline. Grantless and idle observer teardown and the
+containing Source CLOSE bound remain open.
+
 RUNNING and stream adapter ownership is tracked by #2369. Containing Source
 issuance, activation and correlated accounting belong to #2370. The bundle
 must identify exact handoff predicates and satisfy any certificate actually

@@ -3380,8 +3380,8 @@ lifetime and exclusion; they neither acquire a reader nor refund credit.
 
 | Source anchor | Object | Atomic operation | Ordering | Synchronization purpose |
 | --- | --- | --- | --- | --- |
-| `eval_delta.c:wl_columnar_eval_delta_close_stream` | relation source gate | `atomic_load_explicit` | acquire | Confirm the retained transferable stream reader remains live |
-| `eval_delta.c:wl_columnar_eval_delta_close_stream#2` | relation descriptor gate | `atomic_load_explicit` | acquire | Confirm the same retained reader protects the descriptor |
+| `eval_delta.c:wl_columnar_eval_delta_close_reader` | relation descriptor gate | `atomic_load_explicit` | acquire | Confirm the retained transferable observer reader protects the descriptor |
+| `eval_delta.c:wl_columnar_eval_delta_close_reader#2` | relation source gate | `atomic_load_explicit` | acquire | Confirm the reader's retained storage pin when present |
 | `eval_delta.c:wl_columnar_eval_delta_close_credit` | reservation state | `atomic_load_explicit` | acquire | Validate the prepared token state before inspecting its live payload |
 | `eval_delta.c:wl_columnar_eval_delta_close_credit#2` | reservation owner | `atomic_load_explicit` | acquire | Confirm the prepared observer owns committed credit without following released history |
 
