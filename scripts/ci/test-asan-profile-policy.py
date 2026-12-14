@@ -91,16 +91,21 @@ class AsanProfilePolicyTests(unittest.TestCase):
 
     def test_main_linux_x64_test_worker_limit(self):
         main = self.sources["ci-main.yml"]
-        for job_id, command in (
-            ("build-matrix", "meson test -C builddir --print-errorlogs"),
-            ("sanitizer-matrix", "meson test -C builddir $rest --print-errorlogs"),
+        for job_id, command, options in (
+            ("build-matrix", "meson test -C builddir --print-errorlogs",
+             "--num-processes 4"),
+            ("sanitizer-matrix", "meson test -C builddir $rest --print-errorlogs",
+             "--num-processes 4 --timeout-multiplier 2"),
         ):
             with self.subTest(job=job_id):
-                job = sanitizer_job(main, job_id)
+                job = "".join(
+                    line for line in sanitizer_job(main, job_id).splitlines(keepends=True)
+                    if not line.lstrip().startswith("#")
+                )
                 self.assertIn(
                     '          test_jobs=()\n'
                     '          if [[ "$RUNNER_OS" == Linux && "$RUNNER_ARCH" == X64 ]]; then\n'
-                    '            test_jobs=(--num-processes 4)\n'
+                    f'            test_jobs=({options})\n'
                     '          fi\n'
                     f'          {command} "${{test_jobs[@]}}"\n',
                     job,
