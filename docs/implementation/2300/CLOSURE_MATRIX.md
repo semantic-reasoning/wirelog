@@ -253,8 +253,9 @@ The #2367 prepared-initializer bundle (Refs #2367 only) delivers:
 It does not close #2367. Still open within #2367:
 
 - the unary BEGIN has no production caller; wiring it enables a new route. The
-  selected numeric unary FINISH funding of #2369 (PR #2485) is now on main, so
-  the wiring can be qualified against it; this bundle does not wire it;
+  selected numeric unary FINISH funding of #2369 (PR #2485) is now on main, but
+  the third #2367 bundle below records what still blocks the wiring; this
+  bundle does not wire it;
 - thread identity across the 16-byte C11 `thrd_t` and the prepared Native
   initialization items of the Windows handoff: the peer-thread refusal runs on
   the MSVC C11 leg, and its cost binding stays open with the #2370 items below;
@@ -288,6 +289,48 @@ The second #2367 bundle (Refs #2367 only) delivers:
 - found while probing the narrow observer's refusals (Refs #2301): the general
   observed transaction refuses a rule head whose `$in$` seed shadow holds host
   rows instead of losing those rows; `docs/SEMANTICS.md` states the refusal.
+
+The third #2367 bundle (Refs #2367 only) adds a test-hook reachability
+witness for the unary BEGIN. The unary BEGIN still has no production caller:
+
+- `evaluation_join_inline_prepared_{plain,snapshot}_kind{0,1}`, also in the K3
+  provider list, call `wl_columnar_eval_stack_unary_prepared_begin` from the
+  JOIN host's BEFORE_COMMIT test hook while the streamed batch-fallback
+  selectors run. That hook is shared by the streaming and non-streaming host
+  paths, and the stream is checked per run, not per hook call. The BEGIN
+  accepts that state with the framed child as its owner, at a JOIN operation
+  with a join host. In these fixtures the unary input is not owned, so the
+  BEGIN's owned-input readiness clauses are not exercised;
+- the host's commits rotate through three cases. A cancellation before ADMIT
+  takes one action and charges the Original nothing. A cancellation after
+  ADMIT and the first CLEAR clears the whole target again in CLEAR_CHUNK steps
+  and keeps ADMIT's 256 debit. A one-short support at CAPTURE is refused,
+  consumes nothing and leaves the target untouched, and is followed by the
+  second case. While the initializer is pending, the host's numeric JOIN commit
+  is refused with EBUSY; after each cancellation no initializer is pending, the
+  host commits and the STEP and Snapshot results equal the reference session's;
+- the selectors run the healthy histories only, not the stop and fault
+  histories of the streamed selectors.
+
+Wiring the BEGIN at that host state stays open, blocked by:
+
+- support funding: a construction takes STEPS+6 actions, each under a fresh
+  support generation distinct from the Original. The session rebegins that
+  support on the framed JOIN-auto routes of the four
+  `evaluation_join_prepared_init_*` rows; a host-driven receipt would need the
+  host to yield at COMMIT for an interval with no whole-call bound, the #2370
+  item above;
+- the support charge in `eval_stack.c`, which requires the four-profile cost
+  and carry qualification before automatic activation;
+- commit authority: the host records its own commit and would have to take it
+  from the receipt's no-fail commit instead, which requalifies the host's
+  cancellation, Snapshot and CLOSE histories;
+- delta publication, on the non-streaming host only: an unprojected host with a
+  delta left input passes that flag only to its own numeric JOIN commit. The
+  receipt's non-JOIN no-fail commit publishes `publication_is_delta`, which
+  only the receipt's JOIN mode sets, so a wired receipt would publish that
+  delta result as non-delta unless it carried or refused the flag. A streamed
+  host sets its result to non-delta.
 
 The #2368 bundle in PR #2386 (Refs #2368 only) delivers:
 
