@@ -27154,8 +27154,12 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
             if (wl_columnar_session_test_candidate_stamp)
                 wl_columnar_session_test_candidate_stamp(r, false, rc);
 #endif
-            if (rc == ENOMEM && r->memory_budget_denial_pending)
+            if (rc == ENOMEM && r->memory_budget_denial_pending) {
+                /* The unpublished candidate is retired on this failure.
+                 * Move its denial before scalar cleanup claims the header. */
                 sess->memory_budget_denied = true;
+                r->memory_budget_denial_pending = false;
+            }
             if (rc) return rc;
         }
         tx->entries[slot].relation = r;
