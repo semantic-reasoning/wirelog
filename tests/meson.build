@@ -8945,6 +8945,7 @@ foreach family : [
   'maintenance-refusals',
   'maintenance-native-dispose',
   'positives',
+  'retirement',
   'declared-lifecycle',
   'stops',
   'child-error',
