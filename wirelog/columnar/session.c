@@ -18393,6 +18393,11 @@ wl_columnar_session_main_ready_for(const wl_columnar_controlled_step_t *step,
            && j->recipient == recipient && j->target == target;
 }
 
+#ifdef WL_SESSION_TEST_HOOKS
+void (*wl_columnar_session_test_scalar_consumed)(
+    const wl_col_session_t *, uint64_t, unsigned, uint32_t);
+#endif
+
 static int
 wl_columnar_session_retirement_completed_result(
     wl_columnar_controlled_step_t *step,
@@ -18403,8 +18408,19 @@ wl_columnar_session_retirement_completed_result(
         || j->phase != WL_COLUMNAR_SESSION_MAIN_READY
         || j->recipient != WL_COLUMNAR_SESSION_MAIN_SCALAR || j->target != p)
         return 0;
-    return wl_columnar_session_main_action(step->metadata_bind_session, step,
-               WL_COLUMNAR_SESSION_MAIN_SCALAR, p, NULL, j->action);
+#ifdef WL_SESSION_TEST_HOOKS
+    uint64_t id = j->funding_id;
+    unsigned role = j->role;
+    uint32_t index = j->index;
+#endif
+    int rc = wl_columnar_session_main_action(step->metadata_bind_session, step,
+            WL_COLUMNAR_SESSION_MAIN_SCALAR, p, NULL, j->action);
+#ifdef WL_SESSION_TEST_HOOKS
+    if (!j->identity && wl_columnar_session_test_scalar_consumed)
+        wl_columnar_session_test_scalar_consumed(step->metadata_bind_session,
+            id, role, index);
+#endif
+    return rc;
 }
 
 static int
@@ -23486,6 +23502,10 @@ wl_columnar_session_seed_host_action(wl_col_session_t *sess,
         else return EINVAL;
         return 0;
     case WL_SESSION_SEED_RETIRE_RULE:
+        /* CLEAR empties both guards before MAIN delivers its result. */
+        rc = wl_columnar_session_retirement_completed_result(step,
+                &tx->disposal_progress);
+        if (rc) return rc;
         if (tx->heads[0].candidate || tx->disposal_progress.identity) {
             wl_columnar_session_retirement_progress_t *p =
                 &tx->disposal_progress;
@@ -35013,6 +35033,12 @@ wl_columnar_session_seed_host_dispose(wl_col_session_t *sess,
             return native_error ? EAGAIN : rc;
         }
         return rc;
+    }
+    /* Stage 5 may reuse the same slot and progress for the taken head. */
+    if (tx->seed_cleanup_stage == 4) {
+        rc = wl_columnar_session_retirement_completed_result(step,
+                &tx->disposal_progress);
+        if (rc) return rc;
     }
     if (tx->seed_cleanup_stage == 4 &&
         (tx->heads[0].candidate || tx->disposal_progress.identity)) {

@@ -915,6 +915,16 @@ destroy-seal resources before starting any healthy retry. This completes the
 local controlled observer retirement paths. The containing Source CLOSE
 bound and cross-owner Original cancellation remain separate qualification.
 
+The recursive filter seed fixture exercises timestamp growth failure with
+both a live round and a discarded private head. The session takes the
+pending denial before retirement so the public result distinguishes a
+governor refusal (ENOSPC) from allocator failure (ENOMEM). The seed host
+retirement fixture checks that MAIN delivers the final scalar CLEAR result
+before slot reuse on success, cancellation and external END. It follows both
+the rule and taken heads on abort. These checks cover those producers only.
+Other private owners and the containing caller bounds remain open under
+#2368.
+
 RUNNING and stream adapter ownership is tracked by #2369. Containing Source
 issuance, activation and correlated accounting belong to #2370. The bundle
 must identify exact handoff predicates and satisfy any certificate actually

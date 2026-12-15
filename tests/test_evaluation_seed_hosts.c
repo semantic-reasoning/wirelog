@@ -379,6 +379,86 @@ static void positives(void) {
                 destroy(&f);
             }
 }
+/* A successful final CLEAR leaves a MAIN result even though the candidate
+* slot and progress identity are both empty. Track that generation until
+* the seed caller consumes it, before either candidate can be replaced. */
+extern void (*wl_columnar_session_test_scalar_consumed)(
+    const wl_col_session_t *, uint64_t, unsigned, uint32_t);
+static unsigned seed_frees, seed_clears, seed_acks;
+static uint64_t seed_ready_id;
+
+static void seed_retirement_action(wl_col_session_t *session,
+    wl_evaluation_control_t *funding, uint64_t id, unsigned recipient,
+    unsigned before, unsigned after, int result) {
+    if (recipient != WL_COLUMNAR_SESSION_MAIN_SCALAR ||
+        wl_columnar_session_test_main_role(session) != 5) return;
+    CHECK(!seed_ready_id && funding != active->control);
+    if (before == 11 && after == 13) ++seed_frees;
+    if (!result) {
+        CHECK(seed_frees == seed_clears + 1);
+        ++seed_clears;
+        seed_ready_id = id;
+        wl_evaluation_control_request_cancel(funding);
+        CHECK(wl_evaluation_control_charge_attempt(funding, id, 0) ==
+            WL_EVALUATION_CONTROL_CANCELLED);
+    }
+}
+
+static void seed_retirement_consumed(const wl_col_session_t *session,
+    uint64_t id, unsigned role, uint32_t index) {
+    if (role != 5) return;
+    uint64_t view[32];
+    CHECK(id && id == seed_ready_id && !wl_columnar_session_test_seed_host_view(
+            session, view, NULL) && view[1] && !view[6] && index == view[8]);
+    CHECK(active->injected ? view[12] == 4 : view[0] == 101);
+    CHECK(view[19] == (seed_acks != 0));
+    seed_ready_id = 0;
+    ++seed_acks;
+}
+
+static void seed_retirement(void) {
+    for (unsigned mode = 0; mode < 3; ++mode) {
+        fixture_t f = create(numeric, true, true);
+        fixture_hook(&f, true);
+        col_rel_t *prior = session_find_rel(COL_SESSION(f.session), "out");
+        col_relation_snapshot_t before = wl_columnar_relation_snapshot(prior);
+        seed_frees = seed_clears = seed_acks = 0;
+        seed_ready_id = 0;
+        wl_columnar_session_test_main_action_advanced = seed_retirement_action;
+        wl_columnar_session_test_scalar_consumed = seed_retirement_consumed;
+        if (mode) {
+            f.phase = 100; /* END after TAKE, both candidates still owned. */
+            f.mode = mode == 1 ? 0 : 2;
+            wl_columnar_session_test_observed_transaction_checkpoint =
+                checkpoint;
+        }
+        int rc = complete(&f);
+        wl_columnar_session_test_main_action_advanced = NULL;
+        wl_columnar_session_test_scalar_consumed = NULL;
+        wl_columnar_session_test_observed_transaction_checkpoint = NULL;
+        CHECK(seed_acks == (mode ? 2u : 1u) && !seed_ready_id &&
+            seed_clears == seed_acks && seed_frees == seed_acks);
+        if (mode) {
+            CHECK(f.injected && !f.events && rc == (mode == 1 ?
+                WL_EVALUATION_CONTROL_CANCELLED : EINVAL));
+            CHECK(session_find_rel(COL_SESSION(f.session), "out") == prior &&
+                wl_columnar_relation_snapshot_equal(before,
+                wl_columnar_relation_snapshot(prior)));
+            wl_evaluation_control_report_t report;
+            CHECK(!wl_evaluation_control_report(f.control, &report));
+            if (mode == 2) CHECK(report_equal(&f.frozen, &report));
+            else CHECK(report.result == rc);
+            CHECK(!wl_evaluation_control_reset(f.control) && !complete(&f));
+        } else CHECK(!rc);
+        CHECK(!wl_session_step(f.raw) && f.events == 2 && f.positive == 2);
+        equal(&f);
+        CHECK(!wl_evaluation_control_reset(f.control) && !complete(&f) &&
+            f.events == 2 && !wl_session_step(f.raw));
+        equal(&f);
+        destroy(&f);
+    }
+}
+
 static void stops_for(const char *source, unsigned selected_phase) {
     /* Actual parent phases: before arena, failed Init, prepared actor,
      * real rule, after Take, closed actor, and reversible publication claims. */
@@ -2839,6 +2919,7 @@ static const seed_family_t seed_families[] = {
     {"maintenance-refusals", maintenance_recovery_refusals},
     {"maintenance-native-dispose", maintenance_native_dispose_overflows},
     {"positives", positives},
+    {"retirement", seed_retirement},
     {"declared-lifecycle", declared_lifecycle},
     {"stops", stops},
     {"child-error", child_error},
