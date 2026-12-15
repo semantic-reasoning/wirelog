@@ -549,6 +549,146 @@ map_stamp_contention(void)
     close_session(&context);
 }
 
+static bool deny_stamp;
+static wl_columnar_memory_reservation_t stamp_blocker;
+
+static void
+refuse_stamp(col_rel_t *candidate, bool before, int rc)
+{
+    CHECK(candidate->memory_governor && !candidate->timestamps);
+    if (!before) {
+        CHECK(rc == ENOMEM && candidate->memory_budget_denial_pending ==
+            deny_stamp);
+        ++stamp_attempt;
+        if (deny_stamp) CHECK(wl_columnar_memory_release(&stamp_blocker));
+        return;
+    }
+    if (!deny_stamp) {
+        wl_columnar_relation_test_fail_next_governed_timestamp_alloc();
+        return;
+    }
+    wl_columnar_memory_governor_t *g =
+        wl_columnar_memory_governor_ref_get(candidate->memory_governor);
+    uint64_t available = atomic_load_explicit(&g->usable_bytes,
+            memory_order_acquire) - wl_columnar_memory_reserved(g);
+    wl_columnar_memory_reservation_init(&stamp_blocker);
+    CHECK(available && wl_columnar_memory_reserve_checked(g, available,
+        &stamp_blocker) == WL_COLUMNAR_MEMORY_ADMISSION_OK
+        && wl_columnar_memory_commit(&stamp_blocker, &stamp_blocker));
+}
+
+/* Interrupt the round and discarded head on their actual private grants. */
+typedef struct {
+    unsigned refused, freed, settled;
+    uint64_t stopped;
+} stamp_retirement_t;
+static stamp_retirement_t stamp_round, stamp_head;
+
+static stamp_retirement_t *
+stamp_owner(const wl_col_session_t *session, unsigned recipient)
+{
+    if (recipient != WL_COLUMNAR_SESSION_MAIN_SCALAR) return NULL;
+    unsigned role = wl_columnar_session_test_main_role(session);
+    return role == 2 ? &stamp_round : role == 5 ? &stamp_head : NULL;
+}
+
+static uint64_t
+stamp_limit(const wl_col_session_t *session, unsigned recipient,
+    unsigned action, uint64_t capacity)
+{
+    stamp_retirement_t *owner = stamp_owner(session, recipient);
+    if (owner && owner->refused < 2) {
+        CHECK(action == 1 && capacity == 256);
+        return 127; /* Initializer BEGIN costs 128. */
+    }
+    return capacity;
+}
+
+static void
+stamp_advanced(wl_col_session_t *session, wl_evaluation_control_t *funding,
+    uint64_t id, unsigned recipient, unsigned before, unsigned after,
+    int result)
+{
+    stamp_retirement_t *owner = stamp_owner(session, recipient);
+    (void)result;
+    if (owner && before == 11 && after == 13) {
+        CHECK(funding != session->base.evaluation_control && !owner->stopped);
+        ++owner->freed;
+        owner->stopped = id;
+        wl_evaluation_control_request_cancel(funding);
+        CHECK(wl_evaluation_control_charge_attempt(funding, id, 0) ==
+            WL_EVALUATION_CONTROL_CANCELLED);
+    }
+}
+
+static void
+stamp_report(const wl_col_session_t *session, unsigned recipient,
+    unsigned action, wl_evaluation_control_report_t report, int result)
+{
+    stamp_retirement_t *owner = stamp_owner(session, recipient);
+    if (!owner) return;
+    CHECK(action == 1);
+    if (report.limit == 127) {
+        CHECK(!report.consumed && result == WL_EVALUATION_CONTROL_WORK_LIMIT
+            && report.stop_reason == result);
+        ++owner->refused;
+    } else if (owner->stopped) {
+        CHECK(report.attempt_id == owner->stopped && report.consumed == 1
+            && report.stop_reason == WL_EVALUATION_CONTROL_CANCELLED);
+        owner->stopped = 0;
+        ++owner->settled;
+    }
+}
+
+static void
+map_stamp_failure(bool denial)
+{
+    context_t context = {.map = true, .stamp = true};
+    open_session(&context, ".decl input(x:int64)\n.decl out(x:int64)\n"
+        "input(1).\nout(@call(\"test.seed\",x)):-input(x).\nout(x+1):-out(x),x<3.",
+        true, true);
+    wl_col_session_t *s = (wl_col_session_t *)context.session;
+    col_rel_t *input = session_find_rel(s, "input");
+    col_relation_snapshot_t before = wl_columnar_relation_snapshot(input);
+    stamp_round = stamp_head = (stamp_retirement_t){0};
+    wl_columnar_memory_governor_t *g =
+        wl_columnar_memory_governor_ref_get(context.governor);
+    uint64_t denials = wl_columnar_memory_denials(g);
+    wl_columnar_session_test_main_limit = stamp_limit;
+    wl_columnar_session_test_main_action_advanced = stamp_advanced;
+    wl_columnar_session_test_main_action_report = stamp_report;
+    deny_stamp = denial;
+    stamp_attempt = 0;
+    wl_columnar_session_test_candidate_stamp = refuse_stamp;
+    int rc = step(context.session);
+    wl_columnar_session_test_candidate_stamp = NULL;
+    wl_columnar_session_test_main_limit = NULL;
+    wl_columnar_session_test_main_action_advanced = NULL;
+    wl_columnar_session_test_main_action_report = NULL;
+    wl_evaluation_control_report_t report;
+    CHECK(stamp_round.refused == 2 && stamp_round.freed == 8
+        && stamp_round.settled == stamp_round.freed && !stamp_round.stopped
+        && stamp_head.refused == 2 && stamp_head.freed == 1
+        && stamp_head.settled == 1 && !stamp_head.stopped);
+    /* The Original records the allocation result. Public STEP translates
+     * only the denied admission into ENOSPC. */
+    CHECK(!wl_evaluation_control_report(context.control, &report)
+        && report.result == ENOMEM && !report.stop_reason
+        && wl_columnar_memory_denials(g) == denials + denial);
+    CHECK(stamp_attempt == 1 && rc == (denial ? ENOSPC : ENOMEM) &&
+        !context.events
+        && context.calls == 1 && !session_find_rel(s, "out")
+        && wl_session_budget_denied(context.session) == denial
+        && session_find_rel(s, "input") == input
+        && wl_columnar_relation_snapshot_equal(before,
+        wl_columnar_relation_snapshot(input)));
+    CHECK(!wl_evaluation_control_reset(context.control));
+    CHECK(!step(context.session) && context.calls == 2);
+    map_image(&context, 14, 3);
+    CHECK(!step(context.session) && !context.events && context.calls == 2);
+    close_session(&context);
+}
+
 static void
 map_refusals(void)
 {
@@ -1547,6 +1687,8 @@ int main(int argc, char **argv)
     }
     if (argc == 2 && !strcmp(argv[1], "map")) {
         map_stamp_contention();
+        map_stamp_failure(false);
+        map_stamp_failure(true);
         map_refusals();
         for (unsigned kind = 0; kind < 4; kind++)
             for (unsigned c = 0; c < 2; c++)
