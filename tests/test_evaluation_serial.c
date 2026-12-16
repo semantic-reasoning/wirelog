@@ -7436,6 +7436,21 @@ diff_main_report(const wl_col_session_t *session, unsigned recipient,
     p->consumed[p->count++] = report.consumed;
 }
 
+/* Persistent indexes legitimately survive the destroy seal. Check them
+ * after the backend retires its indexes and leases, before relation free. */
+static unsigned diff_releases;
+static void
+diff_after_release(wl_session_t *session)
+{
+    const wl_col_session_t *s = (const wl_col_session_t *)session;
+    CHECK(session_source_resources_idle(s) && !s->diff_arr_entries
+        && !s->diff_arr_cap && !s->diff_arr_registry_reserved_bytes
+        && !s->diff_arr_registry_metadata_reserved_bytes
+        && !s->sarr_active_pins &&
+        !wl_columnar_eval_delta_observer_close_pending(s));
+    ++diff_releases;
+}
+
 static void
 diff_main_history(diff_main_probe_t *p, const diff_main_probe_t *healthy)
 {
@@ -7534,7 +7549,13 @@ diff_main_history(diff_main_probe_t *p, const diff_main_probe_t *healthy)
         observed_multi_order);
     CHECK(!memcmp(actual->events, expected->events,
         actual->count * sizeof(actual->events[0])));
-    CHECK(!wl_session_try_destroy(&session));
+    CHECK(cs->diff_arr_count && cs->diff_arr_entries
+        && cs->diff_arr_registry_reserved_bytes &&
+        !session_source_resources_idle(cs));
+    diff_releases = 0;
+    wl_session_testhook_set_after_worker_lease_release(diff_after_release);
+    CHECK(!wl_session_try_destroy(&session) && diff_releases == 1);
+    wl_session_testhook_set_after_worker_lease_release(NULL);
     wl_session_destroy(reference);
     wl_evaluation_control_release(control);
     wl_plan_free(plan); wirelog_program_free(program);
@@ -9629,6 +9650,27 @@ prepare_discard_gate_sum(const wl_col_session_t *cs)
     return sum;
 }
 
+extern void (*wl_columnar_memory_governor_test_before_finish_credit_cas)(
+    wl_columnar_memory_reservation_t *, uint64_t);
+static wl_columnar_memory_reservation_t close_peer;
+static unsigned close_attempts;
+static const wl_columnar_memory_reservation_t *close_credit;
+
+static void
+prepare_close_credit_loss(wl_columnar_memory_reservation_t *token,
+    uint64_t observed)
+{
+    if (!observer_close_probe || !observer_close_probe->registers) return;
+    if (!close_credit) close_credit = token;
+    CHECK(token == close_credit && ++close_attempts == 1 &&
+        token->release_bytes &&
+        observed >= token->release_bytes
+        && wl_columnar_memory_reserve_checked(token->governor, 1, &close_peer)
+        == WL_COLUMNAR_MEMORY_ADMISSION_OK
+        && wl_columnar_memory_commit(&close_peer, &close_peer));
+    observer_close_report_check(observer_close_probe);
+}
+
 static unsigned prepare_close_frees;
 
 static void
@@ -9681,6 +9723,22 @@ prepare_discard_close(wl_session_t **session, wl_evaluation_control_t *control,
         CHECK(wl_session_try_destroy(session) == EAGAIN && *session
             && prepare_close_frees == 1 && !cs->delta_observer_prepare
             && close_probe.registers == 1 && !close_probe.releases);
+        /* A lost credit CAS must return to checked CLOSE after settlement.
+         * Lose it twice on the same retained owner before allowing retry. */
+        close_credit = NULL;
+        for (unsigned attempt = 0; attempt < 2; ++attempt) {
+            close_attempts = 0;
+            wl_columnar_memory_reservation_init(&close_peer);
+            wl_columnar_memory_governor_test_before_finish_credit_cas =
+                prepare_close_credit_loss;
+            int rc = wl_session_try_destroy(session);
+            wl_columnar_memory_governor_test_before_finish_credit_cas = NULL;
+            CHECK(rc == EBUSY && *session && close_attempts == 1
+                && close_probe.registers == 1 && !close_probe.releases
+                && prepare_close_frees == 1 &&
+                wl_columnar_memory_release(&close_peer));
+            observer_close_report_check(&close_probe);
+        }
     }
     CHECK(!wl_session_try_destroy(session) && !*session);
     if (stop_after_free) {
@@ -10010,9 +10068,6 @@ observer_fallback_force_cas_loss(wl_evaluation_control_t *funding,
         && paid == 1 && !wl_columnar_source_access_reader_acquire(gate,
         &p->peer));
 }
-
-extern void (*wl_columnar_memory_governor_test_before_finish_credit_cas)(
-    wl_columnar_memory_reservation_t *, uint64_t);
 
 static void
 observer_fallback_force_credit_loss(wl_columnar_memory_reservation_t *token,

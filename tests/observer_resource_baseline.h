@@ -62,6 +62,8 @@ session_source_resources_idle(const wl_col_session_t *cs)
     return !session_source_gates_held(cs) && !cs->source_leases
            && !cs->deferred_relations && !cs->deferred_relation_count
            && !cs->retained_eval_entries && !cs->retained_eval_entry_count
+           && !cs->arr_count && !cs->darr_count && !cs->sarr_count
+           && !cs->filt_arr_count && !cs->filt_cache_count
            && !cs->diff_arr_count && !cs->diff_txn_count;
 }
 
