@@ -141,9 +141,11 @@ They are CRLF golden comparisons and are unrelated to threading.
 thread identity. Still outstanding:
 
 - **Thread identity.** The C11 `thrd_t` holds `_Handle` and `_Tid`, `thrd_equal`
-  takes both arguments by value, and the sret/byval endpoints of
-  `thrd_current` still need the trusted identity binding listed under
-  remaining work item 2.
+  takes both arguments by value, and `thrd_current` returns through an sret
+  endpoint. The prepared initializer's functional checks are now tested on both
+  layouts, as the fourth #2367 bundle in `CLOSURE_MATRIX.md` describes, and the
+  measured provider behaviour is recorded below. The trusted identity binding
+  of remaining work item 2 is not done; it is handed to #2370.
 - **Scalar retirement one-shot clears (moved to #2368).** Seven 256-fee
   actions zeroed the whole `wl_columnar_relation_scalar_retirement_t` in one
   step. It is 912 bytes on native MSVC and 1056 with MSVC C11, from the
@@ -158,14 +160,46 @@ thread identity. Still outstanding:
   per-action inventory, before or after this change.
 - The remaining method and resource items below.
 
+## MSVC C11 thread identity measurement (#2367, not qualification)
+
+Recorded on a local Windows 11 x64 host with Visual Studio 2026 18.13,
+`cl` 19.52.37032 (x64), `link` 14.52.37032.0 and toolset 14.52.37025. A small
+standalone program was built with `/std:c11 /MD`, at `/O2` and at `/Od`. These
+are observations of that runtime, not a documented guarantee:
+
+- `thrd_current`, `thrd_equal` and `thrd_create` are imported from
+  `VCRUNTIME140_THREADS.dll`, not inline in `threads.h`;
+- `thrd_current` returned a NULL `_Handle` and the thread's id in `_Tid`, while
+  `thrd_create` gave the creator a non-NULL `_Handle` and the same `_Tid`.
+  `thrd_equal` of the two was true while the thread was alive;
+- `thrd_equal` stayed true when only `_Handle` was changed, and was false when
+  only `_Tid` was changed;
+- assigning from `thrd_current` overwrote the four padding bytes with varying
+  values. At `/Od` two values for one thread compared equal with `thrd_equal`
+  and different with `memcmp`, so a bytewise comparison is not a safe identity
+  check on this runtime.
+
+On the same host, base `3efa5012` and that base with the thread identity tests
+of the fourth #2367 bundle both passed `evaluation_prepared_lifecycle` and
+`evaluation_numeric_plan`, in the default build (4-byte owner thread id) and
+with `-Dc_std=c11` (16-byte). The test file was blob `fb34515c`; the committed
+blob `71ed4334` differs from it in one comment. Only that test executable was
+built; this is not a full-suite result for the toolset.
+
+On the C11 build, two mutants that also required equal `_Handle` values, one in
+`wl_columnar_eval_plan_numeric_thread` and one in the JOIN filter context
+comparison of the initializer's proof, each failed
+`evaluation_prepared_lifecycle` with the new test file and passed it with the
+base test file.
+
 ## Remaining method/resource work
 
-1. **Prepared Native initialization.** Isolated tree `4a449288`, Native `9caf60fd`, header `a7805f1a`, CoreControl `777940e6`, CoreSession `9e3dda26` has finite initializer/owned-return experiments; Root CoreSession `89479e79` is a DIFFERENT historical authority. Do not misattribute 777940 to session.c. Actual 28 returns/23 owned exits, all 40 inert checks and 12 tuple fields, initializer/clear/ACK/helper/ABI effects, chronological positive payers and true claim-release branches need complete qualification. Old linear/partial counts are not maxima. Root ABORT1920, NC3072 and unary4096 capacities were real old caller limits; unchanged current policies and quantum256 must be reverified rather than raised.
-2. **Trusted thread identity boundary.** Exact adapter v2 has scoped default-OFF approval and 23 independent focused checks. It keeps ordinary engine/helper/argument/result/ABI work in C and visible trusted out-of-line standard identity calls in P. OS/library interiors are EXCLUDED by the declared cooperative-service theorem, not C0/C1 or an OS latency bound. Actual O2 header-inline equality is C with no invented equality P. Missing provider/caller/ABI facts remain UNQUALIFIED with null accepted uppers; one Domain/Counter pair is single-use.
-3. **Current actual registration blocker.** Four genuine O2 Linux TUs (C11/POSIX × Native/Serial) compile, but optimization removes standalone framed_thread/prepared_thread IR bodies. All eight registrations reject `actual caller LLVM body unavailable`; no completed measurement or upper exists. Exact containing IR functions/current calls are in HANDOFF-FROZEN.json. Multi-TU constructor composition is an additional source-inspection limitation, not an executed reproducer. Next work is the smallest explicitly reviewed optimized containing-caller/multi-TU binding under the same source-interface theorem (also reassess whether a standalone-helper IR gate is necessary); do not use O0/noinline flags or name whitelists to manufacture success.
-4. **Const-record scalar method.** The default-OFF immediate-value-conversion extension is independently approved:272 genuine four-profile fixture groups,252 legacy comparisons,two real MSVC thrd_t16/8 aggregate refusals and four API checks. It preserves actual field/record/enum/conversion/consumer IDs, truth/connectors/call/ABI and all old exclusions. Mere regex broadening or stripping const from Source/AST is forbidden. Composition with the thread adapter still needs exact fresh independent binding/review.
+1. **Prepared Native initialization.** Isolated tree `4a449288`, Native `9caf60fd`, header `a7805f1a`, CoreControl `777940e6`, CoreSession `9e3dda26` has finite initializer/owned-return experiments; Root CoreSession `89479e79` is a DIFFERENT historical authority. Do not misattribute 777940 to session.c. Actual 28 returns/23 owned exits, all 40 inert checks and 12 tuple fields, initializer/clear/ACK/helper/ABI effects, chronological positive payers and true claim-release branches need complete qualification. Old linear/partial counts are not maxima. Root ABORT1920, NC3072 and unary4096 capacities were real old caller limits; unchanged current policies and quantum256 must be reverified rather than raised. Handed to #2370 as predicate 3 of the fourth #2367 bundle in `CLOSURE_MATRIX.md`.
+2. **Trusted thread identity boundary.** Exact adapter v2 has scoped default-OFF approval and 23 independent focused checks. It keeps ordinary engine/helper/argument/result/ABI work in C and visible trusted out-of-line standard identity calls in P. OS/library interiors are EXCLUDED by the declared cooperative-service theorem, not C0/C1 or an OS latency bound. Actual O2 header-inline equality is C with no invented equality P. Missing provider/caller/ABI facts remain UNQUALIFIED with null accepted uppers; one Domain/Counter pair is single-use. Handed to #2370 as predicates 1 and 2 of the fourth #2367 bundle in `CLOSURE_MATRIX.md`.
+3. **Current actual registration blocker.** Four genuine O2 Linux TUs (C11/POSIX × Native/Serial) compile, but optimization removes standalone framed_thread/prepared_thread IR bodies. All eight registrations reject `actual caller LLVM body unavailable`; no completed measurement or upper exists. Exact containing IR functions/current calls are in HANDOFF-FROZEN.json. Multi-TU constructor composition is an additional source-inspection limitation, not an executed reproducer. Next work is the smallest explicitly reviewed optimized containing-caller/multi-TU binding under the same source-interface theorem (also reassess whether a standalone-helper IR gate is necessary); do not use O0/noinline flags or name whitelists to manufacture success. Handed to #2370 as predicate 2 of the fourth #2367 bundle in `CLOSURE_MATRIX.md`.
+4. **Const-record scalar method.** The default-OFF immediate-value-conversion extension is independently approved:272 genuine four-profile fixture groups,252 legacy comparisons,two real MSVC thrd_t16/8 aggregate refusals and four API checks. It preserves actual field/record/enum/conversion/consumer IDs, truth/connectors/call/ABI and all old exclusions. Mere regex broadening or stripping const from Source/AST is forbidden. Composition with the thread adapter still needs exact fresh independent binding/review. That composition is handed to #2370 as part of predicate 2 of the fourth #2367 bundle in `CLOSURE_MATRIX.md`.
 5. **Actual Source matrix.** Requalify the eleven CURRENT224 observer-error FINAL actions plus the actual outer Snapshot metadata144 action and full 208/body/80/caller/denied/report/unlock/return/cleanup intervals. Old raw AST totals225/254/259 are NOT contextual scalar lower bounds and do NOT justify adding stages. Old original-Root quiet(parent=false) had a selected source UPPER230 (refusal228); parent=true stopped at thrd_current. New method fixtures are not new production bounds. Four-FINAL Source experiment `70581393`/`53d56cb5` is archival; its individual80/93 source paths were not full224/caller maxima or a reason to port four phases.
-6. **Lifetime/ownership.** Finite Root3b547 C1 caller-liveness classification is independently approved: main actors remain alive across helper returns; observer worker drains terminal0/ACK; reset migration is metadata-only; foreign peers join while owner lives. That is not a new public no-exit rule, a control-ref OS-thread pin or a universal certificate. New9caf changed register/init/ACK/auto-maintain producers still need lineage/terminal-drain proof. All old receipts must be rebound after this rebase, alongside actual reference/Original/report/resource ownership.
+6. **Lifetime/ownership.** Finite Root3b547 C1 caller-liveness classification is independently approved: main actors remain alive across helper returns; observer worker drains terminal0/ACK; reset migration is metadata-only; foreign peers join while owner lives. That is not a new public no-exit rule, a control-ref OS-thread pin or a universal certificate. New9caf changed register/init/ACK/auto-maintain producers still need lineage/terminal-drain proof. All old receipts must be rebound after this rebase, alongside actual reference/Original/report/resource ownership. Handed to #2370 as predicate 6 of the fourth #2367 bundle in `CLOSURE_MATRIX.md`.
 
 Do not expand into unrelated #2369/#2370 completion merely because old whole-Root audits remain blocked. Qualify the routes this bundle actually enables and make the sibling handoff explicit. No accepted upper/Ready/issue-closing claim follows from method approval, Clang cross-target syntax, historical Linux success or standalone Windows probes.
 
