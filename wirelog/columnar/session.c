@@ -30451,9 +30451,14 @@ wl_columnar_session_main_observer_execute(wl_col_session_t *sess,
         reply = wl_columnar_eval_delta_observer_resource_step_main_owned(sess,
                 step, &j->resource, control, id);
         wl_columnar_session_extrema_retirement_cut(step);
+        /* A lost credit CAS can leave the cursor unchanged with a
+         * successful financial footer. Settle and consume that report once
+         * before returning custody to the checked caller. */
         if (wl_columnar_session_close_live(step))
             step->prepared_close.native_no_progress =
-                reply.protocol == EAGAIN && !reply.progressed;
+                !reply.progressed && (reply.protocol == EAGAIN
+                || (!reply.protocol && !reply.done &&
+                wl_session_source_checked_close_scope_owned(&sess->base)));
         if (reply.progressed || !reply.protocol) j->quote_valid = false;
         /* Only the separate OBSERVE action proves the completed reader
          * barrier. A STEP's descriptive bit does not perform that proof. */
