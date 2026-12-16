@@ -18154,14 +18154,24 @@ wl_columnar_session_retirement_dispose_body(
 #endif
     if (observed) (void)wl_evaluation_control_extrema_retirement_charge(control,
             id, 0);
+    bool private_header = (p->role == 4 || p->role == 5)
+        && p->receipt->phase == 11;
     rc = p->receipt->phase == 12 ?
         wl_columnar_relation_scalar_retirement_ledger_step_described(p->receipt,
             &p->ledger_journal, p, control, id) :
         wl_columnar_relation_scalar_retirement_step(p->receipt, control, id);
+    /* Phase 13 owns only the terminal writers and credits. The header is
+    * gone even if the freeing action's footer refused. Private slots must
+    * already expose their replacement while MAIN settles that report. */
+    if (private_header && p->receipt->phase == 13) {
+        *p->slot = p->replacement;
+        p->target = NULL;
+        p->step->main_action.resource_target = NULL;
+    }
     if (rc) return rc;
     /* No hook/debit between actual physical success and stable slot disposal. */
     p->physical_done = true;
-    if (p->slot) *p->slot = p->replacement;
+    if (p->slot && p->role != 4 && p->role != 5) *p->slot = p->replacement;
     return EAGAIN;
 }
 
@@ -18245,7 +18255,9 @@ wl_columnar_session_retirement_drive_owned(wl_columnar_controlled_step_t *step,
     if (!control || !id ||
         wl_evaluation_control_active_attempt_id(control) != id) return EINVAL;
     wl_columnar_session_extrema_retirement_cut(step);
-    if (p->identity != p || !p->parent || !p->receipt || !p->target
+    if (p->identity != p || !p->parent || !p->receipt
+        || (!p->target && ((p->role != 4 && p->role != 5) || action != 1
+        || !p->begun || (!p->physical_done && p->receipt->phase != 13)))
         || p->step != step || !p->registered || !step->retirement_native_count
         || !wl_columnar_session_retirement_thread(p)) return EINVAL;
     wl_evaluation_control_extrema_grant_t grant;
@@ -19055,6 +19067,10 @@ wl_columnar_session_test_retirement_view(const wl_col_session_t *sess,
         if (tx->disposal_progress.begun && !tx->disposal_progress.physical_done
             && !tx->disposal_progress.cancel_clear) {
             out[14] = tx->disposal.phase;
+            const wl_columnar_session_retirement_progress_t *p =
+                &tx->disposal_progress;
+            if (!p->target && p->slot && *p->slot == p->replacement
+                && !step->main_action.resource_target) out[10] |= 4u;
             if (tx->disposal.ledger) out[12] |= 2u;
             if (tx->disposal.ledger_bytes
                 || tx->disposal.ledger_timestamp_bytes) out[12] |= 8u;
@@ -30905,7 +30921,8 @@ wl_columnar_session_main_native_prove(wl_col_session_t *sess,
                 && tx->head_count == 1 && tx->heads ? &tx->heads[0].candidate :
                 p->index >= sess->plan->edb_count ?
                 &tx->heads[p->index-sess->plan->edb_count].candidate : NULL;
-            if (!slot || p->slot != slot) return EINVAL;
+            if (!slot || p->slot != slot || *slot != (p->target ?
+                p->target : p->replacement)) return EINVAL;
         } else return EINVAL;
         return 0;
     }

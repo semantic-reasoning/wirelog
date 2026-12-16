@@ -18893,6 +18893,193 @@ staging_identity_plan(wirelog_program_t **program)
     return plan;
 }
 
+/* Real empty EDB and unpublished IDB owners. Refuse two initializations,
+ * cancel inside the free footer, and follow the same grant through REPORT. */
+extern void (*wl_columnar_relation_test_scalar_freed)(
+    wl_evaluation_control_t *);
+extern void (*wl_columnar_session_test_scalar_consumed)(
+    const wl_col_session_t *, uint64_t, unsigned, uint32_t);
+static struct {
+    wl_col_session_t *session;
+    unsigned mode, stopped, refused[7], freed[7], reported[7], ack[7];
+    uint64_t allocation, cancelled, cleared;
+    wl_evaluation_control_report_t frozen;
+} private_probe;
+
+static void
+private_cutoff(wl_evaluation_control_t *control, unsigned phase, uint32_t index,
+    const wl_columnar_eval_private_bindings_t *bindings)
+{
+    (void)index; (void)bindings;
+    if (phase != 14 || !private_probe.mode || private_probe.stopped) return;
+    private_probe.stopped++;
+    CHECK(control == private_probe.session->base.evaluation_control);
+    if (private_probe.mode == 1) wl_evaluation_control_request_cancel(control);
+    else {
+        wl_evaluation_control_attempt_finish_result_t ended =
+            wl_evaluation_control_finish_attempt(control,
+                private_probe.session->base.operation_admission,
+                wl_evaluation_control_active_attempt_id(control), 0, 0);
+        CHECK(!ended.protocol && ended.report_valid);
+        private_probe.frozen = ended.report;
+    }
+}
+
+static uint64_t
+private_limit(const wl_col_session_t *s, unsigned recipient, unsigned action,
+    uint64_t capacity)
+{
+    unsigned role = wl_columnar_session_test_main_role(s);
+    if (role != 4 && role != 5) return capacity;
+    uint64_t v[16];
+    CHECK(recipient == WL_COLUMNAR_SESSION_MAIN_SCALAR && action == 1
+        && !wl_columnar_session_test_main_view(s, v) && v[7]
+        && !private_probe.cancelled && !private_probe.cleared);
+    if (!private_probe.allocation) private_probe.allocation = v[7];
+    CHECK(private_probe.allocation == v[7]);
+    return private_probe.refused[role] < 2 ? 127 : capacity;
+}
+
+static void
+private_free(wl_evaluation_control_t *funding)
+{
+    unsigned role = wl_columnar_session_test_main_role(private_probe.session);
+    if (role != 4 && role != 5) return;
+    CHECK(funding != private_probe.session->base.evaluation_control);
+    ++private_probe.freed[role];
+    private_probe.cancelled = wl_evaluation_control_active_attempt_id(funding);
+    CHECK(private_probe.cancelled);
+    wl_evaluation_control_request_cancel(funding);
+}
+
+static void
+private_report(const wl_col_session_t *s, unsigned recipient, unsigned action,
+    wl_evaluation_control_report_t report, int result)
+{
+    unsigned role = wl_columnar_session_test_main_role(s);
+    if (role != 4 && role != 5) return;
+    CHECK(recipient == WL_COLUMNAR_SESSION_MAIN_SCALAR && action == 1);
+    if (report.limit == 127) {
+        CHECK(!report.consumed && result == WL_EVALUATION_CONTROL_WORK_LIMIT
+            && report.stop_reason == result);
+        ++private_probe.refused[role];
+    } else if (private_probe.cancelled) {
+        uint64_t v[16];
+        CHECK(result == WL_EVALUATION_CONTROL_CANCELLED
+            && report.stop_reason == result && report.consumed == 1
+            && report.attempt_id == private_probe.cancelled);
+        CHECK(!wl_columnar_session_test_retirement_view(s, v)
+            && v[11] == role && v[14] == 13 && (v[10] & 4u));
+        private_probe.cancelled = 0;
+        ++private_probe.reported[role];
+    } else if (!result) {
+        CHECK(report.consumed == 256 && !report.stop_reason);
+        private_probe.cleared = report.attempt_id;
+    }
+}
+
+static void
+private_ack(const wl_col_session_t *s, uint64_t id, unsigned role,
+    uint32_t index)
+{
+    if (role != 4 && role != 5) return;
+    uint64_t v[16];
+    CHECK(id && id == private_probe.cleared &&
+        !wl_columnar_session_test_retirement_view(s, v)
+        && index == v[private_probe.mode ? 9 : 4]);
+    private_probe.cleared = 0;
+    ++private_probe.ack[role];
+}
+
+static void
+test_private_main_stops(void)
+{
+    for (unsigned mode = 0; mode < 3; ++mode) {
+        wirelog_error_t error;
+        wirelog_program_t *program = wirelog_parse_string(
+            ".decl input(x:int64)\n.decl absent(x:int64)\n"
+            ".decl output(x:int64)\n.decl other(x:int64)\n"
+            "output(x):-input(x),x>0.\nother(x):-absent(x),x>1.\n", &error);
+        wl_plan_t *plan = NULL;
+        CHECK(program && !wl_plan_from_program(program, &plan));
+        wl_columnar_memory_resolution_t resolution = {
+            .budget_bytes = WL_COLUMNAR_MEMORY_MIN_BUDGET,
+            .usable_bytes = WL_COLUMNAR_MEMORY_MIN_BUDGET,
+            .mode = WL_COLUMNAR_MEMORY_MODE_ENFORCING
+        };
+        wl_columnar_memory_governor_ref_t *g =
+            wl_columnar_memory_governor_ref_create(&resolution);
+        wl_evaluation_control_t *control = NULL;
+        CHECK(g && !wl_evaluation_control_create(0, &control));
+        wl_session_options_t options; wl_session_options_init(&options);
+        options.evaluation_control = control; options.memory_governor = g;
+        wl_session_t *session = NULL, *reference = NULL;
+        CHECK(!wl_session_create_with_options(wl_backend_columnar(), plan,
+            1, &options, &session) && !wl_session_create(wl_backend_columnar(),
+            plan, 1, &reference));
+        observed_multi_capture_t *actual = calloc(1, sizeof(*actual));
+        observed_multi_capture_t *expected = calloc(1, sizeof(*expected));
+        CHECK(actual && expected);
+        wl_session_set_delta_cb(session, observed_multi_capture, actual);
+        wl_session_set_delta_cb(reference, observed_multi_capture, expected);
+        int64_t value = 42;
+        CHECK(!wl_session_insert(session, "input", &value, 1, 1)
+            && !wl_session_insert(reference, "input", &value, 1, 1));
+        wl_col_session_t *s = (wl_col_session_t *)session;
+        col_rel_t *input = session_find_rel(s, "input");
+        col_relation_snapshot_t before = wl_columnar_relation_snapshot(input);
+        memset(&private_probe, 0, sizeof(private_probe));
+        private_probe.session = s; private_probe.mode = mode;
+        wl_columnar_session_test_observed_transaction_checkpoint =
+            private_cutoff;
+        wl_columnar_session_test_main_limit = private_limit;
+        wl_columnar_relation_test_scalar_freed = private_free;
+        wl_columnar_session_test_main_action_report = private_report;
+        wl_columnar_session_test_scalar_consumed = private_ack;
+        int rc = observed_multi_step(session);
+        wl_columnar_session_test_observed_transaction_checkpoint = NULL;
+        wl_columnar_session_test_main_limit = NULL;
+        wl_columnar_relation_test_scalar_freed = NULL;
+        wl_columnar_session_test_main_action_report = NULL;
+        wl_columnar_session_test_scalar_consumed = NULL;
+        CHECK(!private_probe.cancelled && !private_probe.cleared);
+        for (unsigned role = 4; role <= 5; ++role) {
+            unsigned n = role == 4 ? 1 : mode ? 2 : 0;
+            CHECK(private_probe.freed[role] == n && private_probe.ack[role] == n
+                && private_probe.reported[role] == n
+                && private_probe.refused[role] == (n ? 2u : 0u));
+        }
+        if (mode) {
+            CHECK(private_probe.stopped == 1 && !actual->count
+                && rc == (mode == 1 ? WL_EVALUATION_CONTROL_CANCELLED : EINVAL)
+                && !session_find_rel(s, "output") && s->pending_input_change
+                && session_find_rel(s, "input") == input
+                && wl_columnar_relation_snapshot_equal(before,
+                wl_columnar_relation_snapshot(input)));
+            wl_evaluation_control_report_t report;
+            CHECK(!wl_evaluation_control_report(control, &report));
+            if (mode ==
+                2) CHECK(report.attempt_id == private_probe.frozen.attempt_id
+                    && report.consumed == private_probe.frozen.consumed
+                    && report.result == private_probe.frozen.result);
+            else CHECK(report.result == rc);
+            CHECK(!wl_evaluation_control_reset(control) &&
+                !observed_multi_step(session));
+        } else CHECK(!rc);
+        CHECK(!wl_session_step(reference) && expected->count == 1
+            && actual->count == 1 && !memcmp(actual->events, expected->events,
+            sizeof(actual->events[0])));
+        CHECK(!observed_multi_step(session) && actual->count == 1);
+        CHECK(!wl_session_try_destroy(&session));
+        wl_session_destroy(reference); wl_evaluation_control_release(control);
+        wl_plan_free(plan); wirelog_program_free(program);
+        CHECK(!wl_columnar_memory_reserved(wl_columnar_memory_governor_ref_get(
+                g)));
+        wl_columnar_memory_governor_ref_release(g);
+        free(actual); free(expected);
+    }
+}
+
 static void
 test_session_retirement_initialization_stops(void)
 {
@@ -23406,6 +23593,9 @@ main(int argc, char **argv)
     }
     if (argc == 2 && !strcmp(argv[1], "--frontier-main-stops")) {
         test_controlled_recursive_frontier_main_stops(); return 0;
+    }
+    if (argc == 2 && !strcmp(argv[1], "--private-main-stops")) {
+        test_private_main_stops(); return 0;
     }
     if (argc == 2 && !strcmp(argv[1], "--committed-observer-main-stops")) {
         test_controlled_committed_observer_main_stops(); return 0;
