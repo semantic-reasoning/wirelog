@@ -218,9 +218,10 @@ A local MSVC build with genuine C11 `<threads.h>` now compiles and passes
 the suite apart from three CRLF example goldens. The build and its layout
 record are in
 [windows-handoff-2364/WINDOWS_HANDOFF.md](windows-handoff-2364/WINDOWS_HANDOFF.md).
-That record does not close #2367. Thread identity across the 16-byte
-`thrd_t` and the other handoff items remain open; the scalar retirement
-one-shot clears moved to #2368.
+That record does not close #2367. The prepared initializer's functional thread
+identity checks are covered as the fourth #2367 bundle below describes, and
+that bundle lists the predicates handed to #2370. The other handoff items
+remain open; the scalar retirement one-shot clears moved to #2368.
 
 The #2367 prepared-initializer bundle (Refs #2367 only) delivers:
 
@@ -256,14 +257,9 @@ It does not close #2367. Still open within #2367:
   selected numeric unary FINISH funding of #2369 (PR #2485) is now on main, but
   the third #2367 bundle below records what still blocks the wiring; this
   bundle does not wire it;
-- thread identity across the 16-byte C11 `thrd_t` and the prepared Native
-  initialization items of the Windows handoff: the peer-thread refusal runs on
-  the MSVC C11 leg, and its cost binding stays open with the #2370 items below;
-- for #2370: the session initializer interval (rebegin, action, settle, ACK and
-  launch consume) has no whole-call bound; the four-profile cost and carry
-  qualification named at the support charge in `eval_stack.c` is not done; and
-  the Native/Source carry across a retained launch (PREPARED_MORE) is
-  unqualified.
+- the cost and qualification predicates of thread identity and of prepared
+  Native initialization, which the fourth #2367 bundle below lists and hands to
+  #2370.
 
 The second #2367 bundle (Refs #2367 only) delivers:
 
@@ -318,8 +314,8 @@ Wiring the BEGIN at that host state stays open, blocked by:
   support generation distinct from the Original. The session rebegins that
   support on the framed JOIN-auto routes of the four
   `evaluation_join_prepared_init_*` rows; a host-driven receipt would need the
-  host to yield at COMMIT for an interval with no whole-call bound, the #2370
-  item above;
+  host to yield at COMMIT for an interval with no whole-call bound, predicate 4
+  of the fourth #2367 bundle below;
 - the support charge in `eval_stack.c`, which requires the four-profile cost
   and carry qualification before automatic activation;
 - commit authority: the host records its own commit and would have to take it
@@ -331,6 +327,62 @@ Wiring the BEGIN at that host state stays open, blocked by:
   only the receipt's JOIN mode sets, so a wired receipt would publish that
   delta result as non-delta unless it carried or refused the flag. A streamed
   host sets its result to non-delta.
+
+The fourth #2367 bundle (Refs #2367 only) adds thread identity tests to
+`evaluation_prepared_lifecycle`, on the unary and the JOIN BEGIN:
+
+- with the calling thread being the one that ran the BEGIN, a live foreign
+  thread's identity in the numeric owner is refused with EINVAL, and in the JOIN
+  filter context with EBUSY, by the step, the cancellation and the pending
+  action's ACK at every construction action. The refused step and cancellation
+  spend nothing and leave the target and the Original's consumption unchanged;
+- a peer thread's BEGIN is refused by the numeric owner and, when that field
+  names the peer, by the unary frame's owner;
+- a created thread's identity as its creator obtains it is accepted as that
+  thread's own in the numeric owner, the JOIN filter context and the published
+  target, through construction and retirement. With MSVC C11 threads the two
+  copies differ in `_Handle`; the measurement is in the Windows handoff record.
+
+The comparison with the unary frame's owner inside the initializer's proof is
+not isolated: the BEGIN makes that owner and the initializer's actor the same
+thread, and both fields are private to `eval_stack.c`, so the tests cannot
+replace either. Neither was given the creator's copy. Other holders of a thread
+identity in the library are not covered by these tests.
+
+Handed to #2370, with no accepted upper for any of them:
+
+1. the engine-side cost of the identity comparisons: the calls, their by-value
+   arguments, the result copy and its conversion, for the C11, POSIX and Windows
+   layouts. OS and library interiors stay excluded, as handoff item 2 states.
+   One `prepared_init_prove` call compares three owners on the unary route and
+   four on JOIN. The component step, cancellation and ACK each make one such
+   call. On the session's JOIN route a construction or cancellation action makes
+   two and adds the framed owner's comparison, nine in all, and so does each
+   ACK; the launch-consume action after a cancellation makes one, five in all.
+   An inspection that proves a pending initializer also compares five. Either
+   public BEGIN entry point compares the numeric owner and the unary frame's
+   owner, and the receipt's owner when it reuses an ACKED receipt. Registration
+   stores one identity and RESTORE copies it into the target. The session's
+   other framed authentications are not enumerated here;
+2. the optimized containing-caller and multi-TU binding of those calls, handoff
+   items 2 and 3, and its composition with the const-record method of item 4.
+   The historical tree attempted eight registrations, for `framed_thread` and
+   `prepared_thread` on O2 Linux builds, and all were rejected because the
+   caller's LLVM body was unavailable. The initializer's own comparisons have
+   no recorded attempt;
+3. the four-profile cost and carry qualification named at the support charge in
+   `eval_stack.c`, with handoff item 1 applying in full: its return, clear, ACK
+   and helper inventory re-enumerated on current source, its payers and claim
+   releases, and its capacities and the 256 quantum reverified, not raised;
+4. a whole-call bound for the session initializer interval: rebegin, action,
+   settle, ACK and launch consume;
+5. the Native/Source carry across a retained launch (PREPARED_MORE);
+6. handoff item 6 in full: the lineage and terminal-drain proof of the register,
+   initializer, ACK and auto-maintain producers, and the rebinding of the old
+   receipts.
+
+Handoff item 5, the Source matrix, is outside this list. #2367 stays open, and
+the unary BEGIN still has no production caller.
 
 The #2368 bundle in PR #2386 (Refs #2368 only) delivers:
 
