@@ -1486,7 +1486,7 @@ probe and 3,020 without it.
 ### Main TSan sharding (#2479)
 
 The advisory Main TSan phase starts after the sanitizer matrix. GCC uses
-six shards and Clang uses four, each over the complete Meson inventory.
+eight shards and Clang uses six, each over the complete Meson inventory.
 Each compiler builds once, publishes the ordered unsliced inventory, and
 shares the same build tree with its shards. A workspace or runner environment mismatch
 triggers a logged rebuild. The rebuilt tree must use the same compiler
@@ -1534,6 +1534,19 @@ longest of four with four test workers and Meson's serial-test barriers.
 The replay excludes queue and setup time. The layout still needs hosted measurement.
 [Clang shard deadline](https://github.com/semantic-reasoning/wirelog/actions/runs/48474166925/job/149048185269)
 
+Four subsequent hosted Main runs (`49189679370`, `49195736594`, `49455187083`,
+and `49497268782`) recorded zero assertion or TSan diagnostics in every shard
+that finished, yet failed both compiler collectors because shards still hit
+the 240-minute test deadline or individual 4x test watchdogs. Clang's
+four-shard layout timed out at 240 minutes in `49455187083` (shards 1 and 3)
+and `49497268782` (shards 1 and 2, 97 tests unexecuted) and ran up to 236
+minutes in `49195736594` and `49189679370`; GCC's six-shard layout reached
+240 minutes in `49189679370` (shard 6) and 212 minutes in `49497268782` (shard
+5), with 1–14 per-test watchdogs per shard. Main TSan is therefore rebalanced
+to eight GCC shards and six Clang shards and aligned with PR's
+`--timeout-multiplier 8` allowance on the same hosted `ubuntu-26.04` runners.
+[Main run 49497268782](https://github.com/semantic-reasoning/wirelog/actions/runs/49497268782)
+
 ### TSan test timeout policy (#1728)
 
 Meson applies the following factors to the declared timeout of each test
@@ -1543,7 +1556,8 @@ when it runs the suite under POSIX ThreadSanitizer.
 | --- | --- |
 | PR GCC | `--timeout-multiplier 8` |
 | PR Clang | `--timeout-multiplier 8` |
-| Main and Tier 1 | `--timeout-multiplier 4` |
+| Main | `--timeout-multiplier 8` |
+| Tier 1 | `--timeout-multiplier 4` |
 
 The PR GCC factor accounts for measured variation between Linux runners.
 In run 47396933919, one GCC shard hit 12 individual watchdogs and the

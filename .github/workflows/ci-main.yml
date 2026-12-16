@@ -397,7 +397,7 @@ jobs:
     timeout-minutes: 60
     env:
       TSAN_COMPILER: gcc
-      TSAN_COUNT: 6
+      TSAN_COUNT: 8
     steps: &main-tsan-build
       - uses: actions/checkout@v5
 
@@ -481,7 +481,7 @@ jobs:
           if-no-files-found: error
 
   tsan-gcc-shards:
-    name: TSan / ubuntu-26.04 / gcc / shard ${{ matrix.shard }} of 6
+    name: TSan / ubuntu-26.04 / gcc / shard ${{ matrix.shard }} of 8
     needs: [tsan-gcc-build]
     if: always() && !cancelled()
     runs-on: ubuntu-26.04
@@ -490,10 +490,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8]
     env:
       TSAN_COMPILER: gcc
-      TSAN_COUNT: 6
+      TSAN_COUNT: 8
     steps: &main-tsan-shards
       - name: Start shard budget
         run: |
@@ -597,7 +597,7 @@ jobs:
       - name: Test TSan shard
         id: test
         timeout-minutes: 240
-        run: meson test -C builddir-tsan --timeout-multiplier 4 --no-rebuild --slice ${{ matrix.shard }}/${{ env.TSAN_COUNT }} --print-errorlogs --num-processes 4
+        run: meson test -C builddir-tsan --timeout-multiplier 8 --no-rebuild --slice ${{ matrix.shard }}/${{ env.TSAN_COUNT }} --print-errorlogs --num-processes 4
         env:
           TSAN_OPTIONS: halt_on_error=1:second_deadlock_stack=1
 
@@ -641,7 +641,7 @@ jobs:
     timeout-minutes: 10
     env:
       TSAN_COMPILER: gcc
-      TSAN_COUNT: 6
+      TSAN_COUNT: 8
     steps: &main-tsan-collector
       - uses: actions/checkout@v5
 
@@ -662,11 +662,11 @@ jobs:
     timeout-minutes: 60
     env:
       TSAN_COMPILER: clang
-      TSAN_COUNT: 4
+      TSAN_COUNT: 6
     steps: *main-tsan-build
 
   tsan-clang-shards:
-    name: TSan / ubuntu-26.04 / clang / shard ${{ matrix.shard }} of 4
+    name: TSan / ubuntu-26.04 / clang / shard ${{ matrix.shard }} of 6
     needs: [tsan-clang-build]
     if: always() && !cancelled()
     runs-on: ubuntu-26.04
@@ -675,10 +675,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4]
+        shard: [1, 2, 3, 4, 5, 6]
     env:
       TSAN_COMPILER: clang
-      TSAN_COUNT: 4
+      TSAN_COUNT: 6
     steps: *main-tsan-shards
 
   tsan-clang:
@@ -690,5 +690,5 @@ jobs:
     timeout-minutes: 10
     env:
       TSAN_COMPILER: clang
-      TSAN_COUNT: 4
+      TSAN_COUNT: 6
     steps: *main-tsan-collector
