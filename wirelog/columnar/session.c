@@ -18060,17 +18060,13 @@ wl_columnar_session_retirement_clear(
         if (!r->scalar_aliases_done) {
             int rc = wl_evaluation_control_charge_attempt(control, id, 128);
             if (rc) return rc;
-            col_rel_t *target = r->retirement_target;
-            if ((r->retirement_aliases & 1u) &&
-                r->working == target) r->working = NULL;
-            if ((r->retirement_aliases & 2u) &&
-                r->copy_destination == target) r->copy_destination = NULL;
-            if ((r->retirement_aliases & 4u) &&
-                r->copy_source == target) r->copy_source = NULL;
-            if ((r->retirement_aliases & 8u) &&
-                r->publication == target) r->publication = NULL;
-            if ((r->retirement_aliases & 16u) &&
-                r->frontier == target) r->frontier = NULL;
+            /* Selection recorded exact aliases under exclusive ownership.
+             * Never compare the expired pointers after releasing the header. */
+            if (r->retirement_aliases & 1u) r->working = NULL;
+            if (r->retirement_aliases & 2u) r->copy_destination = NULL;
+            if (r->retirement_aliases & 4u) r->copy_source = NULL;
+            if (r->retirement_aliases & 8u) r->publication = NULL;
+            if (r->retirement_aliases & 16u) r->frontier = NULL;
             r->scalar_aliases_done = true;
             rc = wl_evaluation_control_extrema_retirement_charge(control, id,
                     0);
@@ -18154,64 +18150,21 @@ wl_columnar_session_retirement_dispose_body(
 #endif
     if (observed) (void)wl_evaluation_control_extrema_retirement_charge(control,
             id, 0);
-    bool private_header = (p->role == 4 || p->role == 5)
-        && p->receipt->phase == 11;
+    bool freeing_header = p->receipt->phase == 11;
     rc = p->receipt->phase == 12 ?
         wl_columnar_relation_scalar_retirement_ledger_step_described(p->receipt,
             &p->ledger_journal, p, control, id) :
         wl_columnar_relation_scalar_retirement_step(p->receipt, control, id);
-    /* Phase 13 owns only the terminal writers and credits. The header is
-    * gone even if the freeing action's footer refused. Private slots must
-    * already expose their replacement while MAIN settles that report. */
-    if (private_header && p->receipt->phase == 13) {
-        *p->slot = p->replacement;
+    /* Phase 13 retains writers and credits even on footer refusal. Keep
+     * parent and slot lineage, never an expired pointer for READY to read. */
+    if (freeing_header && p->receipt->phase == 13) {
+        if (p->slot) *p->slot = p->replacement;
         p->target = NULL;
         p->step->main_action.resource_target = NULL;
+        if (p->role == 6) p->step->recursive->retirement_target = NULL;
     }
     if (rc) return rc;
-    /* No hook/debit between actual physical success and stable slot disposal. */
     p->physical_done = true;
-    if (p->slot && p->role != 4 && p->role != 5) *p->slot = p->replacement;
-    return EAGAIN;
-}
-
-static int
-wl_columnar_session_native_error_retirement_dispose_body(
-    wl_columnar_session_retirement_progress_t *p,
-    wl_evaluation_control_t *control, uint64_t id)
-{
-    if (p->physical_done)
-        return wl_columnar_session_retirement_clear(p, control, id);
-    if (p->cancel_clear) return EBUSY;
-    int rc;
-    if (!p->begun || !p->receipt->committed) {
-        rc = wl_columnar_session_retirement_prepare_body(p, control, id, false);
-        if (rc) return rc;
-        wl_columnar_session_retirement_checkpoint(p, control, 9);
-        rc = wl_columnar_relation_scalar_retirement_commit(p->receipt);
-        return rc ? rc : EAGAIN;
-    }
-#ifdef WL_SESSION_TEST_HOOKS
-    if (p->role == 2 && wl_columnar_session_test_observed_transaction_checkpoint
-        && ((const wl_columnar_session_observed_transaction_t *)p->parent)->
-        round > 0){
-        if (p->receipt->phase == 6 && p->receipt->column > 0)
-            wl_columnar_session_test_observed_transaction_checkpoint(control,
-                22, 0, NULL);
-        else if (p->receipt->phase == 13)
-            wl_columnar_session_test_observed_transaction_checkpoint(control,
-                23, 0, NULL);
-    }
-#endif
-    if (p->receipt->phase == 12) {
-        rc = wl_columnar_relation_scalar_retirement_ledger_step_described(
-            p->receipt, &p->ledger_journal, p, control, id);
-    } else rc = wl_columnar_relation_scalar_retirement_step(p->receipt, control,
-                id);
-    if (rc) return rc;
-    /* No hook/debit between actual physical success and stable slot disposal. */
-    p->physical_done = true;
-    if (p->slot) *p->slot = p->replacement;
     return EAGAIN;
 }
 
@@ -18256,7 +18209,7 @@ wl_columnar_session_retirement_drive_owned(wl_columnar_controlled_step_t *step,
         wl_evaluation_control_active_attempt_id(control) != id) return EINVAL;
     wl_columnar_session_extrema_retirement_cut(step);
     if (p->identity != p || !p->parent || !p->receipt
-        || (!p->target && ((p->role != 4 && p->role != 5) || action != 1
+        || (!p->target && (action != 1
         || !p->begun || (!p->physical_done && p->receipt->phase != 13)))
         || p->step != step || !p->registered || !step->retirement_native_count
         || !wl_columnar_session_retirement_thread(p)) return EINVAL;
@@ -18453,12 +18406,8 @@ wl_columnar_session_native_error_retirement_drive(
         || p->step != step || !p->registered || !step->retirement_native_count
         || !wl_columnar_session_retirement_thread(p)) return EINVAL;
     step->retirement_busy = p->busy = true;
-    int rc = action == 0 ? wl_columnar_session_retirement_prepare_body(p,
-            control, id, false)
-        : action ==
-        1 ? wl_columnar_session_native_error_retirement_dispose_body(p, control,
-            id)
-        : wl_columnar_session_retirement_cancel_body(p, control, id);
+    /* Nonzero actions, including disposal, always run through MAIN above. */
+    int rc = wl_columnar_session_retirement_prepare_body(p, control, id, false);
     p->busy = step->retirement_busy = false;
     return rc;
 }
@@ -18920,6 +18869,19 @@ wl_columnar_session_test_main_role(const wl_col_session_t *sess)
     return step && step->main_action.identity == &step->main_action
            && step->main_action.recipient == WL_COLUMNAR_SESSION_MAIN_SCALAR ?
            step->main_action.role : 0;
+}
+
+bool
+wl_columnar_session_test_scalar_detached(const wl_col_session_t *sess)
+{
+    unsigned role = wl_columnar_session_test_main_role(sess);
+    if (!role) return false;
+    const wl_columnar_controlled_step_t *step = sess->controlled_step;
+    const wl_columnar_session_retirement_progress_t *p =
+        step->main_action.target;
+    return p && !p->target && !step->main_action.resource_target
+           && (!p->slot || *p->slot == p->replacement)
+           && (role != 6 || !step->recursive->retirement_target);
 }
 
 int
@@ -19639,22 +19601,25 @@ col_controlled_recursive_retire_managed_body(
         }
         return EAGAIN;
     }
-    if (r->retirement.original_relation_address !=
-        (uintptr_t)r->retirement_target) return EINVAL;
+    bool attached = r->retirement.relation != NULL;
+    if (r->retirement.relation != r->retirement_target ||
+        (attached && r->retirement.original_relation_address !=
+        (uintptr_t)r->retirement_target)) return EINVAL;
     rc = wl_columnar_relation_managed_retirement_step(&r->retirement,
             control, id);
+    /* The partial builder also has a credit tail after descriptor free. */
+    if (attached && !r->retirement.relation) {
+        *owner = NULL;
+        r->retirement_target = NULL;
+        if (r->retirement_aliases & 1u) r->working = NULL;
+        if (r->retirement_aliases & 2u) r->copy_destination = NULL;
+        if (r->retirement_aliases & 4u) r->copy_source = NULL;
+    }
     if (rc == EAGAIN || rc == EBUSY) return EAGAIN;
     if (rc) return rc;
     if (r->retirement.phase !=
         WL_COLUMNAR_RELATION_MANAGED_RETIREMENT_DONE) return EAGAIN;
-    /* Pointer bits only. Descriptor may already be gone; no target read. */
-    r->retirement_drained = true; *owner = NULL;
-    if ((r->retirement_aliases & 1u) &&
-        r->working == r->retirement_target) r->working = NULL;
-    if ((r->retirement_aliases & 2u) &&
-        r->copy_destination == r->retirement_target) r->copy_destination = NULL;
-    if ((r->retirement_aliases & 4u) &&
-        r->copy_source == r->retirement_target) r->copy_source = NULL;
+    r->retirement_drained = true;
     return EAGAIN;
 }
 
@@ -22603,7 +22568,9 @@ wl_columnar_session_recursive_retirement_ended(const wl_col_session_t *sess,
     const wl_columnar_session_observed_head_t *h = &tx->heads[tx->round_index];
     bool live = p->identity == p && p->step == step && p->parent == tx
         && p->receipt == &tx->round_retirement && p->registered && !p->busy
-        && p->role == 2 && p->index == tx->round_index && p->target
+        && p->role == 2 && p->index == tx->round_index
+        && (p->target || (p->begun && (p->physical_done ||
+        p->receipt->phase == 13)))
         && !p->replacement && p->slot == tx->round_owner
         && (p->slot == &h->previous || p->slot == &h->frontier
         || p->slot == &h->next_frontier)
@@ -22627,7 +22594,7 @@ wl_columnar_session_recursive_retirement_ended(const wl_col_session_t *sess,
     return (j->phase == WL_COLUMNAR_SESSION_MAIN_REPORT
            || j->phase == WL_COLUMNAR_SESSION_MAIN_READY) && j->called &&
            !j->result
-           && j->resource_parent == tx && j->resource_target
+           && j->resource_parent == tx && !j->resource_target
            && j->role == 2 && j->index == tx->round_index
            && j->resource_slot == tx->round_owner
            && (j->resource_slot == &h->previous ||
@@ -28079,7 +28046,7 @@ wl_columnar_session_extrema_main_recipient(
     const wl_columnar_session_observed_transaction_t *tx = step->transaction;
     wl_columnar_session_extrema_retirement_admitted(step);
     if (!tx || j->transaction != tx || j->resource_parent != tx ||
-        j->target != &tx->round_progress || !j->resource_target) return false;
+        j->target != &tx->round_progress) return false;
     wl_columnar_session_extrema_retirement_admitted(step);
     if (j->resource_slot != tx->round_owner || !tx->round_owner ||
         (tx->phase != WL_SESSION_RECURSIVE_EXTREMA_RETIRE &&
@@ -28087,6 +28054,10 @@ wl_columnar_session_extrema_main_recipient(
         return false;
     wl_columnar_session_extrema_retirement_admitted(step);
     const wl_columnar_session_retirement_progress_t *p = &tx->round_progress;
+    if (!j->resource_target && (*tx->round_owner || (p->identity &&
+        (!p->begun ||
+        (!p->physical_done && tx->round_retirement.phase != 13)))))
+        return false;
     if (p->identity && (p->identity != p || p->step != step ||
         p->receipt != &tx->round_retirement ||
         p->slot != j->resource_slot || p->target != j->resource_target))

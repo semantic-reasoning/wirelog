@@ -5443,7 +5443,7 @@ typedef struct {
      * effective BEGIN must follow exactly that many effective actions of
      * the previous merge. */
     unsigned per_merge, begins, last_begin;
-    bool count_after_stop, after_stop_began;
+    bool count_after_stop, after_stop_began, cancel_original;
 } merge_ack_main_probe_t;
 
 static merge_ack_main_probe_t merge_ack_main_probe;
@@ -5570,6 +5570,13 @@ merge_ack_main_begun(wl_col_session_t *session,
     unsigned action, bool rebegun)
 {
     merge_ack_main_probe_t *p = &merge_ack_main_probe;
+    if (session == p->session && recipient == MERGE_ACK_MAIN_RECIPIENT
+        && p->cancel_original && !controlled_recursive_stop_fired) {
+        CHECK(rebegun && session->base.evaluation_control != funding
+            && action == MERGE_ACK_MAIN_BEGIN);
+        wl_evaluation_control_request_cancel(session->base.evaluation_control);
+        controlled_recursive_stop_fired = true;
+    }
     if (session == p->session && recipient == MERGE_ACK_MAIN_RECIPIENT
         && p->precancelling) {
         CHECK(rebegun);
@@ -5776,7 +5783,8 @@ test_controlled_recursive_merge_ack_main_stops(void)
 enum {
     MERGE_ACK_ABORT_HEALTHY,
     MERGE_ACK_ABORT_REFUSE,
-    MERGE_ACK_ABORT_PRECANCEL
+    MERGE_ACK_ABORT_PRECANCEL,
+    MERGE_ACK_ABORT_ORIGINAL
 };
 
 static void
@@ -5804,6 +5812,7 @@ merge_ack_abort_history(unsigned mode, merge_ack_outcome_t *out)
     p->session = columnar;
     p->refuse_after_stop = mode == MERGE_ACK_ABORT_REFUSE;
     p->precancel_after_stop = precancel;
+    p->cancel_original = mode == MERGE_ACK_ABORT_ORIGINAL;
     p->count_after_stop = true;
     p->per_merge = merge_ack_actions_per_merge();
     p->previous_advanced = wl_columnar_session_test_main_action_advanced;
@@ -5815,7 +5824,7 @@ merge_ack_abort_history(unsigned mode, merge_ack_outcome_t *out)
     controlled_recursive_stop_phase =
         WL_COLUMNAR_SESSION_TEST_RECURSIVE_AFTER_MERGE;
     controlled_recursive_stop_fired = false;
-    controlled_recursive_stop_enabled = true;
+    controlled_recursive_stop_enabled = !p->cancel_original;
     controlled_recursive_session_under_test = columnar;
     wl_columnar_session_test_recursive_step_checkpoint =
         controlled_recursive_stop_checkpoint;
@@ -5827,9 +5836,8 @@ merge_ack_abort_history(unsigned mode, merge_ack_outcome_t *out)
     wl_columnar_session_test_main_action_report = NULL;
     wl_columnar_session_test_main_action_advanced = p->previous_advanced;
     wl_columnar_session_test_main_action_begun = p->previous_begun;
-    /* The checkpoint exhausts the original control's work. */
-    CHECK(controlled_recursive_stop_fired
-        && rc == WL_EVALUATION_CONTROL_WORK_LIMIT);
+    CHECK(controlled_recursive_stop_fired && rc == (p->cancel_original
+        ? WL_EVALUATION_CONTROL_CANCELLED : WL_EVALUATION_CONTROL_WORK_LIMIT));
     /* After the stop, abort cleanup acknowledges exactly one merge. */
     CHECK(p->after_stop_refused == (mode == MERGE_ACK_ABORT_REFUSE ? 1u : 0u)
         && p->after_stop_precancelled == (precancel ? 1u : 0u)
@@ -5865,6 +5873,8 @@ static void
 test_controlled_recursive_merge_ack_abort_refusal(void)
 {
     merge_ack_outcome_t healthy, refused, cancelled;
+    merge_ack_outcome_t original;
+    merge_ack_abort_history(MERGE_ACK_ABORT_ORIGINAL, &original);
     merge_ack_abort_history(MERGE_ACK_ABORT_HEALTHY, &healthy);
     merge_ack_abort_history(MERGE_ACK_ABORT_REFUSE, &refused);
     merge_ack_abort_history(MERGE_ACK_ABORT_PRECANCEL, &cancelled);
@@ -7287,6 +7297,8 @@ typedef struct {
     /* Settled state after the retirement, compared across histories. */
     wl_mem_ledger_snapshot_t ledger;
     wl_evaluation_control_report_t original;
+    bool cancel_original;
+    unsigned original_stops;
 } diff_main_probe_t;
 
 static diff_main_probe_t *diff_main_probe;
@@ -7357,6 +7369,14 @@ diff_main_advanced(wl_col_session_t *session, wl_evaluation_control_t *funding,
     int result)
 {
     diff_main_probe_t *p = diff_main_probe;
+    if (p && session == p->session && recipient == DIFF_MAIN_RECIPIENT
+        && p->cancel_original && !p->original_stops) {
+        CHECK(session->base.evaluation_control != funding &&
+            wl_evaluation_control_active_attempt_id(
+                session->base.evaluation_control));
+        wl_evaluation_control_request_cancel(session->base.evaluation_control);
+        ++p->original_stops;
+    }
     if (p && session == p->session && recipient == DIFF_MAIN_RECIPIENT
         && p->precancelling) {
         /* The action stopped at its first charge; a cancelled payment or
@@ -7543,12 +7563,18 @@ diff_main_history(diff_main_probe_t *p, const diff_main_probe_t *healthy)
     CHECK(!cs->diff_txn_count && actual->count == expected->count);
     wl_mem_ledger_snapshot(&cs->mem_ledger, &p->ledger);
     CHECK(!wl_evaluation_control_report(control, &p->original));
+    if (p->cancel_original) CHECK(!wl_evaluation_control_reset(control));
     qsort(actual->events, actual->count, sizeof(actual->events[0]),
         observed_multi_order);
     qsort(expected->events, expected->count, sizeof(expected->events[0]),
         observed_multi_order);
     CHECK(!memcmp(actual->events, expected->events,
         actual->count * sizeof(actual->events[0])));
+    if (p->cancel_original) {
+        unsigned delivered = actual->count;
+        CHECK(delivered && !observed_multi_step(session) &&
+            actual->count == delivered);
+    }
     CHECK(cs->diff_arr_count && cs->diff_arr_entries
         && cs->diff_arr_registry_reserved_bytes &&
         !session_source_resources_idle(cs));
@@ -7650,6 +7676,20 @@ test_controlled_persistent_diff_main_stops(void)
         && cancelled->original.cleanup_status
         == healthy->original.cleanup_status
         && cancelled->original.result == healthy->original.result);
+    /* A real user cancel after publication cannot revoke delivery. */
+    diff_main_probe_t *late = calloc(1, sizeof(*late));
+    CHECK(late);
+    late->cancel_original = true;
+    diff_main_history(late, healthy);
+    CHECK(late->original_stops == 1 && late->count == healthy->count
+        && late->original.result == healthy->original.result
+        && late->original.consumed == healthy->original.consumed
+        && late->ledger.current_bytes == healthy->ledger.current_bytes
+        && !memcmp(late->ledger.subsys_bytes, healthy->ledger.subsys_bytes,
+        sizeof(healthy->ledger.subsys_bytes)));
+    CHECK(!memcmp(late->consumed, healthy->consumed,
+        healthy->count * sizeof(healthy->consumed[0])));
+    free(late);
     free(healthy); free(injected); free(cancelled);
 }
 
@@ -7689,6 +7729,8 @@ typedef struct {
      * release, and the governor's reservation after that release. */
     observer_resource_baseline_t before, after;
     uint64_t governor_reserved;
+    bool cancel_original;
+    unsigned original_stops;
 } observer_main_probe_t;
 
 static observer_main_probe_t *observer_main_probe;
@@ -7738,6 +7780,14 @@ observer_main_advanced(wl_col_session_t *session,
     unsigned before, unsigned after, int result)
 {
     observer_main_probe_t *p = observer_main_probe;
+    if (p && session == p->session && observer_main_recipient(recipient)
+        && p->cancel_original && !p->original_stops) {
+        CHECK(session->base.evaluation_control != funding &&
+            wl_evaluation_control_active_attempt_id(
+                session->base.evaluation_control));
+        wl_evaluation_control_request_cancel(session->base.evaluation_control);
+        ++p->original_stops;
+    }
     if (p && session == p->session && observer_main_recipient(recipient)
         && p->precancelling) {
         /* Stopped at its first charge: the resource phase (moved by BEGIN,
@@ -7939,6 +7989,7 @@ observer_main_history(observer_main_probe_t *p,
     CHECK(!cs->diff_txn_count && actual->count == expected->count);
     wl_mem_ledger_snapshot(&cs->mem_ledger, &p->ledger);
     CHECK(!wl_evaluation_control_report(control, &p->original));
+    if (p->cancel_original) CHECK(!wl_evaluation_control_reset(control));
     qsort(actual->events, actual->count, sizeof(actual->events[0]),
         observed_multi_order);
     qsort(expected->events, expected->count, sizeof(expected->events[0]),
@@ -7992,6 +8043,19 @@ test_controlled_committed_observer_main_stops(void)
         && healthy->committed_finishes != 0u);
     printf("committed observer: %llu B reserved after the final release\n",
         (unsigned long long)healthy->governor_reserved);
+    size_t span = sizeof(wl_columnar_eval_delta_observer_resource_t)
+        - offsetof(wl_columnar_eval_delta_observer_resource_t, index);
+    unsigned acks = 0, steps = 0, observes = 0;
+    for (unsigned i = 0; i < healthy->count; ++i) {
+        if (healthy->recipient[i] != OBSERVER_MAIN_OBSERVE) continue;
+        acks += healthy->action[i] == WL_COLUMNAR_EVAL_DELTA_RESOURCE_CALL_ACK;
+        steps += healthy->action[i] ==
+            WL_COLUMNAR_EVAL_DELTA_RESOURCE_CALL_STEP;
+        observes += healthy->action[i] ==
+            WL_COLUMNAR_EVAL_DELTA_RESOURCE_CALL_OBSERVE;
+    }
+    CHECK(acks == 2 + (span + 15) / 16 && steps && observes <= steps + 1
+        && healthy->count == 4 + acks + steps + observes);
     injected->inject = true;
     observer_main_history(injected, healthy);
     CHECK(injected->refused == 8u && injected->cancelled == 1u
@@ -8044,6 +8108,22 @@ test_controlled_committed_observer_main_stops(void)
         sizeof(healthy->after))
         && injected->governor_reserved == healthy->governor_reserved
         && cancelled->governor_reserved == healthy->governor_reserved);
+    /* A real user cancel after publication cannot revoke delivery. */
+    observer_main_probe_t *late = calloc(1, sizeof(*late));
+    CHECK(late);
+    late->cancel_original = true;
+    observer_main_history(late, healthy);
+    CHECK(late->original_stops == 1 && late->count == healthy->count
+        && late->original.result == healthy->original.result
+        && late->original.consumed == healthy->original.consumed
+        && late->ledger.current_bytes == healthy->ledger.current_bytes
+        && !memcmp(late->ledger.subsys_bytes, healthy->ledger.subsys_bytes,
+        sizeof(healthy->ledger.subsys_bytes)));
+    CHECK(!memcmp(late->recipient, healthy->recipient,
+        healthy->count * sizeof(healthy->recipient[0]))
+        && !memcmp(late->action, healthy->action,
+        healthy->count * sizeof(healthy->action[0])));
+    free(late);
     free(healthy); free(injected); free(cancelled);
 }
 
@@ -18790,6 +18870,9 @@ typedef struct {
     wl_session_t *session;
     wl_evaluation_control_t *original;
     unsigned role, action, hits, reentries;
+    bool short_clear;
+    unsigned clear_stops;
+    uint64_t clear_grant;
     bool work_stop, observe_only;
     unsigned seen[7][11];
     wl_evaluation_control_t *explicit_end_grant;
@@ -18805,6 +18888,13 @@ session_retirement_probe_checkpoint(wl_evaluation_control_t *funding,
     session_retirement_probe_t *p = session_retirement_probe;
     CHECK(p && p->session && role && role < 7 && action && action < 11
         && wl_evaluation_control_active_attempt_id(funding));
+    if (p->short_clear && role == p->role && action == 6
+        && p->clear_stops < 2) {
+        CHECK(!p->clear_grant && funding != p->original);
+        p->clear_grant = wl_evaluation_control_active_attempt_id(funding);
+        CHECK(!wl_evaluation_control_charge_attempt(funding, p->clear_grant,
+            1));
+    }
     ++p->seen[role][action];
     if (role == 1 && action == 7 && funding == p->explicit_end_grant)
         ++p->explicit_end_hits;
@@ -19135,8 +19225,72 @@ test_private_main_stops(void)
     }
 }
 
+/* For staging, round, original and recursive alias owners, refuse
+ * two grants before the first charge and every physical free footer. */
+static unsigned scalar_cancelled, scalar_freed, scalar_settled, scalar_cleared;
+static uint64_t scalar_pre, scalar_post, scalar_allocation;
+
 static void
-test_session_retirement_initialization_stops(void)
+scalar_begun(wl_col_session_t *s, wl_evaluation_control_t *funding, uint64_t id,
+    unsigned recipient, unsigned action, bool rebegun)
+{
+    session_retirement_probe_t *p = session_retirement_probe;
+    if (wl_columnar_session_test_main_role(s) != p->role) return;
+    CHECK(rebegun && recipient == WL_COLUMNAR_SESSION_MAIN_SCALAR && action == 1
+        && funding != p->original && !scalar_pre && !scalar_post);
+    if (!scalar_allocation) scalar_allocation =
+            wl_evaluation_control_identity(funding);
+    CHECK(scalar_allocation == wl_evaluation_control_identity(funding));
+    if (scalar_cancelled < 2) {
+        scalar_pre = id;
+        wl_evaluation_control_request_cancel(funding);
+    }
+}
+
+static void
+scalar_freed_hook(wl_evaluation_control_t *funding)
+{
+    session_retirement_probe_t *p = session_retirement_probe;
+    if (wl_columnar_session_test_main_role((wl_col_session_t *)p->session)
+        != p->role) return;
+    CHECK(!scalar_pre && !scalar_post && funding != p->original);
+    scalar_post = wl_evaluation_control_active_attempt_id(funding);
+    ++scalar_freed;
+    wl_evaluation_control_request_cancel(funding);
+}
+
+static void
+scalar_report(const wl_col_session_t *s, unsigned recipient, unsigned action,
+    wl_evaluation_control_report_t report, int result)
+{
+    if (wl_columnar_session_test_main_role(s) != session_retirement_probe->role)
+        return;
+    CHECK(recipient == WL_COLUMNAR_SESSION_MAIN_SCALAR && action == 1);
+    session_retirement_probe_t *p = session_retirement_probe;
+    if (scalar_post ||
+        p->clear_grant) CHECK(wl_columnar_session_test_scalar_detached(s));
+    if (p->clear_grant) {
+        CHECK(report.attempt_id == p->clear_grant && report.consumed == 1
+            && report.limit == 256 && result == WL_EVALUATION_CONTROL_WORK_LIMIT
+            && report.stop_reason == result);
+        p->clear_grant = 0;
+        ++p->clear_stops;
+    } else if (scalar_pre || scalar_post) {
+        CHECK(result == WL_EVALUATION_CONTROL_CANCELLED &&
+            report.stop_reason == result
+            && report.attempt_id == (scalar_pre ? scalar_pre : scalar_post)
+            && report.consumed == (scalar_pre ? 0u : 1u));
+        if (scalar_pre) ++scalar_cancelled;
+        else ++scalar_settled;
+        scalar_pre = scalar_post = 0;
+    } else if (!result) {
+        CHECK(report.consumed == 256 && !report.stop_reason);
+        ++scalar_cleared;
+    }
+}
+
+static void
+test_session_retirement_initialization_stops(bool main_stops)
 {
     static const char general[] =
         ".decl input(x:int64)\n.decl output(x:int64)\n.decl other(x:int64)\n"
@@ -19153,6 +19307,7 @@ test_session_retirement_initialization_stops(void)
             bool peer_case = kind && trial == (kind == 2 ? 3u : 6u);
             unsigned stage = peer_case ? (kind == 2 ? 10u : 1u)
                 : kind == 2 ? managed_stages[trial] : stages[trial];
+            if (main_stops && stage != 6) continue;
             const char *source = kind == 1 ? general : kind ==
                 2 ? binary : recursive_transaction_source;
             wirelog_error_t error;
@@ -19225,6 +19380,15 @@ test_session_retirement_initialization_stops(void)
                                                     1 ? 3 : kind == 2 ? 6 : 2,
                                                 .action = stage,
                                                 .observe_only = peer_case};
+            if (main_stops) {
+                probe.short_clear = true;
+                scalar_pre = scalar_post = scalar_allocation = 0;
+                scalar_cancelled = scalar_freed = scalar_settled =
+                    scalar_cleared = 0;
+                wl_columnar_session_test_main_action_begun = scalar_begun;
+                wl_columnar_relation_test_scalar_freed = scalar_freed_hook;
+                wl_columnar_session_test_main_action_report = scalar_report;
+            }
             session_retirement_probe = &probe;
             wl_columnar_session_test_retirement_checkpoint =
                 session_retirement_probe_checkpoint;
@@ -19278,6 +19442,15 @@ test_session_retirement_initialization_stops(void)
                 CHECK(saw_disposal);
             } else rc = observed_multi_step(session);
             wl_columnar_session_test_retirement_checkpoint = NULL;
+            if (main_stops) {
+                wl_columnar_session_test_main_action_begun = NULL;
+                wl_columnar_relation_test_scalar_freed = NULL;
+                wl_columnar_session_test_main_action_report = NULL;
+                CHECK(!probe.clear_grant && probe.clear_stops == 2
+                    && !scalar_pre && !scalar_post && scalar_cancelled == 2
+                    && scalar_freed && scalar_settled == scalar_freed
+                    && scalar_cleared == scalar_freed);
+            }
             session_retirement_probe = NULL;
             bool published = peer_case || (kind < 2 && stage == 6);
             if (probe.hits != 1 || !probe.reentries ||
@@ -23475,7 +23648,7 @@ test_registered_recursive(bool registered)
     test_entry_automatic_begin_failure_turnover();
     test_retirement_retained_work_native_owner();
     test_staging_native_pending_admission();
-    test_session_retirement_initialization_stops();
+    test_session_retirement_initialization_stops(false);
     test_framed_lftj_retirement_funding();
     test_framed_actual_prepared_exclusion();
     test_framed_copied_observations();
@@ -23650,7 +23823,8 @@ main(int argc, char **argv)
         test_controlled_recursive_frontier_main_stops(); return 0;
     }
     if (argc == 2 && !strcmp(argv[1], "--private-main-stops")) {
-        test_private_main_stops(); return 0;
+        test_private_main_stops();
+        test_session_retirement_initialization_stops(true); return 0;
     }
     if (argc == 2 && !strcmp(argv[1], "--committed-observer-main-stops")) {
         test_controlled_committed_observer_main_stops(); return 0;
