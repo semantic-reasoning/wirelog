@@ -36,6 +36,7 @@ THREADING_DOC = REPO / "docs/THREADING.md"
 
 MULTIPLIER = 4
 PR_MULTIPLIER = 8
+MAIN_MULTIPLIER = 8
 # Meson accepts both spellings.  main uses the long one; accept either so a
 # maintainer who reaches for `-t` is not blocked, but pin the VALUE so the
 # legs cannot drift apart or away from the documented number.
@@ -57,7 +58,7 @@ PR_COMMAND = (
     f"meson test -C builddir-tsan --timeout-multiplier {PR_MULTIPLIER} "
     f"--no-rebuild {PR_EXCLUSION} --slice ${{{{ matrix.shard }}}}/3 --print-errorlogs --num-processes 4")
 MAIN_COMMAND = (
-    f"meson test -C builddir-tsan --timeout-multiplier {MULTIPLIER} "
+    f"meson test -C builddir-tsan --timeout-multiplier {MAIN_MULTIPLIER} "
     "--no-rebuild --slice ${{ matrix.shard }}/${{ env.TSAN_COUNT }} --print-errorlogs --num-processes 4")
 NATIVE_COMMAND = (
     "meson test -C builddir-tsan-native threading_doc --print-errorlogs")
@@ -150,7 +151,8 @@ def validate(sources: dict, doc: str) -> None:
             assert multiplier, (
                 f"{name}: unscaled runtime TSan invocation, every leg must "
                 f"carry its timeout multiplier: {command!r}")
-            factor = PR_MULTIPLIER if name == "ci-pr.yml" else MULTIPLIER
+            factor = {"ci-pr.yml": PR_MULTIPLIER,
+                      "ci-main.yml": MAIN_MULTIPLIER}.get(name, MULTIPLIER)
             assert multiplier[1] == str(factor), (
                 f"{name}: runtime TSan multiplier must be exactly "
                 f"{factor}, found {multiplier[1]!r}; update "
@@ -197,7 +199,7 @@ def validate(sources: dict, doc: str) -> None:
 
     # Require the documented factor to match its specific lane.
     for lane, factor in (("PR GCC", PR_MULTIPLIER), ("PR Clang", PR_MULTIPLIER),
-                         ("Main and Tier 1", MULTIPLIER)):
+                         ("Main", MAIN_MULTIPLIER), ("Tier 1", MULTIPLIER)):
         assert f"| {lane} | `--timeout-multiplier {factor}` |" in doc, (
             f"docs/THREADING.md must document the {lane} multiplier")
 
@@ -234,7 +236,7 @@ class TsanTimeoutPolicyTests(unittest.TestCase):
 
     def test_main_shard_matrix_matches_build_and_collector(self):
         workflow = self.sources["ci-main.yml"]
-        for compiler, count in (("gcc", 6), ("clang", 4)):
+        for compiler, count in (("gcc", 8), ("clang", 6)):
             for suffix in ("-build", "-shards", ""):
                 job_id = f"tsan-{compiler}{suffix}"
                 with self.subTest(job=job_id):
@@ -256,7 +258,7 @@ class TsanTimeoutPolicyTests(unittest.TestCase):
 
     def test_partial_revert_in_one_workflow_is_rejected(self):
         sources = self.mutate("ci-main.yml", MAIN_COMMAND,
-                              MAIN_COMMAND.replace(f" --timeout-multiplier {MULTIPLIER}", ""))
+                              MAIN_COMMAND.replace(f" --timeout-multiplier {MAIN_MULTIPLIER}", ""))
         with self.assertRaisesRegex(AssertionError, "unscaled"):
             validate(sources, self.doc)
 
@@ -268,11 +270,16 @@ class TsanTimeoutPolicyTests(unittest.TestCase):
                 with self.assertRaisesRegex(AssertionError, "exactly"):
                     validate(sources, self.doc)
 
-    def test_main_and_tier1_reject_the_pr_allowance(self):
-        for name in ("ci-main.yml", "tier1-sanitizers.yml"):
+    def test_main_and_tier1_reject_wrong_allowance(self):
+        cases = (
+            ("ci-main.yml", MAIN_COMMAND, MAIN_MULTIPLIER, MULTIPLIER),
+            ("tier1-sanitizers.yml", RUNTIME_COMMAND, MULTIPLIER, PR_MULTIPLIER),
+        )
+        for name, original, expected_factor, wrong_factor in cases:
             with self.subTest(workflow=name):
-                original = MAIN_COMMAND if name == "ci-main.yml" else RUNTIME_COMMAND
-                wrong = original.replace("--timeout-multiplier 4", "--timeout-multiplier 8")
+                wrong = original.replace(
+                    f"--timeout-multiplier {expected_factor}",
+                    f"--timeout-multiplier {wrong_factor}")
                 with self.assertRaisesRegex(AssertionError, "exactly"):
                     validate(self.mutate(name, original, wrong), self.doc)
 
