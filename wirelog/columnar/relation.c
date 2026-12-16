@@ -5693,6 +5693,10 @@ wl_columnar_relation_scalar_retirement_commit(
     return 0;
 }
 
+#ifdef WL_SESSION_TEST_HOOKS
+void (*wl_columnar_relation_test_scalar_freed)(wl_evaluation_control_t *);
+#endif
+
 int
 wl_columnar_relation_scalar_retirement_step(
     wl_columnar_relation_scalar_retirement_t *s,
@@ -5833,6 +5837,10 @@ wl_columnar_relation_scalar_retirement_step(
         s->storage.phase =
             WL_COLUMNAR_RELATION_MANAGED_RETIREMENT_CONSUME_TERMINAL_WRITERS;
         s->phase = 13;
+#ifdef WL_SESSION_TEST_HOOKS
+        if (wl_columnar_relation_test_scalar_freed)
+            wl_columnar_relation_test_scalar_freed(control);
+#endif
         break;
     default: return EINVAL;
     }
