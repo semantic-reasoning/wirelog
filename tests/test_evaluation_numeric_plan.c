@@ -13326,23 +13326,36 @@ init_case_target(init_case_t *c)
     return c->join ? &c->receipt : &c->unary.prepared;
 }
 
+/* The state either BEGIN entry point accepts, without the BEGIN. */
 static void
-init_case_open(init_case_t *c, bool join)
+init_case_prepare(init_case_t *c, bool join)
 {
     memset(c, 0, sizeof(*c));
     c->join = join;
-    bool selected = false;
     if (join) {
         prepared_join_case_init(&c->joined, false, false, 0);
         CHECK(c->joined.context->stage
             == WL_COLUMNAR_FILTER_STAGE_JOIN_DECIDE);
-        (void)wl_columnar_eval_stack_unary_prepared_join_begin(&c->receipt,
-            c->joined.f.frame, &c->joined.f.record, &selected);
-    } else {
+    } else
         prepared_case_init(&c->unary, false, 0);
-        (void)wl_columnar_eval_stack_unary_prepared_begin(&c->unary.prepared,
-            c->unary.fixture.frame, &c->unary.fixture.record, &selected);
-    }
+}
+
+static int
+init_case_begin(init_case_t *c, bool *selected)
+{
+    fixture_t *f = init_case_fixture(c);
+    return c->join ? wl_columnar_eval_stack_unary_prepared_join_begin(
+        init_case_target(c), f->frame, &f->record, selected)
+        : wl_columnar_eval_stack_unary_prepared_begin(
+        init_case_target(c), f->frame, &f->record, selected);
+}
+
+static void
+init_case_open(init_case_t *c, bool join)
+{
+    bool selected = false;
+    init_case_prepare(c, join);
+    (void)init_case_begin(c, &selected);
     CHECK(selected);
 }
 
@@ -13594,10 +13607,7 @@ test_prepared_init_admit_reference_overflow(void)
             && !wl_columnar_eval_stack_auto_initializer_pending(f->frame));
         CHECK(!memcmp(&before, init_case_target(&c), sizeof(before)));
         bool selected = false;
-        (void)(join ? wl_columnar_eval_stack_unary_prepared_join_begin(
-            init_case_target(&c), f->frame, &f->record, &selected)
-            : wl_columnar_eval_stack_unary_prepared_begin(
-            init_case_target(&c), f->frame, &f->record, &selected));
+        (void)init_case_begin(&c, &selected);
         CHECK(selected);
         const unsigned chunk = WL_COLUMNAR_EVAL_STACK_PREPARED_CLEAR_CHUNK;
         const unsigned construct = 6u + (unsigned)
@@ -13717,6 +13727,305 @@ test_prepared_init_foreign_thread(void)
         CHECK(published && total == fee * (uint64_t)construct);
         init_case_close(&c, ERANGE);
     }
+}
+
+/* The identity the backend stores for an owner, and its comparison. Neither
+ * helper looks at the representation of an identity. */
+static wl_backend_financial_actor_t
+init_actor_current(void)
+{
+#if defined(WL_HAVE_C11_THREADS)
+    return thrd_current();
+#elif defined(_WIN32) || defined(_WIN64)
+    return GetCurrentThreadId();
+#else
+    return pthread_self();
+#endif
+}
+
+static bool
+init_actor_equal(wl_backend_financial_actor_t a,
+    wl_backend_financial_actor_t b)
+{
+#if defined(WL_HAVE_C11_THREADS)
+    return thrd_equal(a, b) != 0;
+#elif defined(_WIN32) || defined(_WIN64)
+    return a == b;
+#else
+    return pthread_equal(a, b) != 0;
+#endif
+}
+
+/* The identity of a created, not yet joined thread as its creator has it. */
+static wl_backend_financial_actor_t
+init_actor_created(const wl_thread_t *thread)
+{
+#if defined(WL_HAVE_C11_THREADS)
+    return thread->tid;
+#elif defined(_WIN32) || defined(_WIN64)
+    DWORD id = GetThreadId(thread->handle);
+    CHECK(id != 0);
+    return id;
+#else
+    return thread->tid;
+#endif
+}
+
+static unsigned
+init_case_construct_actions(void)
+{
+    const unsigned chunk = WL_COLUMNAR_EVAL_STACK_PREPARED_CLEAR_CHUNK;
+    return 6u + (unsigned)
+           ((sizeof(wl_columnar_eval_stack_unary_prepared_t) + chunk - 1u)
+           / chunk);
+}
+
+/* The identity fields a case exposes behind the initializer's own actor: the
+ * numeric owner, and on JOIN the filter context. NULL past the last one. */
+static wl_backend_financial_actor_t *
+init_case_identity(init_case_t *c, unsigned index)
+{
+    if (index == 0) return &init_case_fixture(c)->record.owner_thread;
+    if (index == 1 && c->join) return &c->joined.context->owner_thread;
+    return NULL;
+}
+
+/* With foreign in one identity field, the step and the cancellation are
+ * refused with the field's own code, on a full-fee support of their own that
+ * stays unspent; the target and the Original's consumption do not change. */
+static void
+init_case_refuse_identity(init_case_t *c, unsigned index,
+    wl_backend_financial_actor_t foreign)
+{
+    fixture_t *f = init_case_fixture(c);
+    wl_backend_financial_actor_t *field = init_case_identity(c, index);
+    const wl_backend_financial_actor_t saved = *field;
+    const int refused = index ? EBUSY : EINVAL;
+    wl_columnar_eval_stack_unary_prepared_t before;
+    memcpy(&before, init_case_target(c), sizeof(before));
+    const uint64_t original = init_case_original_consumed(c);
+    int owner = 0;
+    wl_evaluation_control_t *support = control_new(
+        WL_COLUMNAR_EVAL_STACK_PREPARED_INIT_ACTION_WORK, &owner);
+    const uint64_t id = wl_evaluation_control_active_attempt_id(support);
+    bool step_done = false, cancel_done = false;
+    *field = foreign;
+    const int step = wl_columnar_eval_stack_unary_prepared_init_step_owned(
+        f->frame, &f->record, support, id, &step_done);
+    const int cancel =
+        wl_columnar_eval_stack_unary_prepared_init_cancel_owned(f->frame,
+            &f->record, support, id, &cancel_done);
+    *field = saved;
+    CHECK(step == refused && cancel == refused && !step_done && !cancel_done);
+    CHECK(!memcmp(&before, init_case_target(c), sizeof(before)));
+    CHECK(init_case_original_consumed(c) == original);
+    (void)wl_evaluation_control_finish(support, &owner, 0, 0);
+    wl_evaluation_control_report_t report;
+    CHECK(!wl_evaluation_control_report(support, &report)
+        && report.attempt_id == id && !report.consumed);
+    CHECK(!wl_evaluation_control_detach(support, &owner));
+    wl_evaluation_control_release(support);
+}
+
+static void *
+init_identity_refusals_thread(void *data)
+{
+    const wl_backend_financial_actor_t foreign =
+        *(const wl_backend_financial_actor_t *)data;
+    const uint64_t fee = WL_COLUMNAR_EVAL_STACK_PREPARED_INIT_ACTION_WORK;
+    CHECK(!init_actor_equal(foreign, init_actor_current()));
+    init_case_t *c = calloc(1, sizeof(*c));
+    CHECK(c);
+    for (unsigned join = 0; join != 2; ++join) {
+        init_case_open(c, join);
+        fixture_t *f = init_case_fixture(c);
+        uint64_t total = 0;
+        bool published = false;
+        for (unsigned turn = 0; turn != init_case_construct_actions();
+            ++turn) {
+            CHECK(!published);
+            for (unsigned i = 0; init_case_identity(c, i); ++i)
+                init_case_refuse_identity(c, i, foreign);
+            int owner = 0;
+            wl_evaluation_control_t *support = control_new(fee, &owner);
+            const uint64_t id = wl_evaluation_control_active_attempt_id(
+                support);
+            CHECK(!wl_columnar_eval_stack_unary_prepared_init_step_owned(
+                    f->frame, &f->record, support, id, &published));
+            (void)wl_evaluation_control_finish(support, &owner, 0, 0);
+            wl_evaluation_control_report_t report;
+            CHECK(!wl_evaluation_control_report(support, &report)
+                && report.attempt_id == id && report.consumed == fee);
+            total += report.consumed;
+            for (unsigned i = 0; init_case_identity(c, i); ++i) {
+                wl_backend_financial_actor_t *field = init_case_identity(c, i);
+                const wl_backend_financial_actor_t saved = *field;
+                *field = foreign;
+                const int ack =
+                    wl_columnar_eval_stack_unary_prepared_init_action_ack_owned(
+                    f->frame, &f->record, support, id);
+                *field = saved;
+                CHECK(ack == (i ? EBUSY : EINVAL));
+            }
+            CHECK(!wl_columnar_eval_stack_unary_prepared_init_action_ack_owned(
+                    f->frame, &f->record, support, id));
+            CHECK(!wl_evaluation_control_detach(support, &owner));
+            wl_evaluation_control_release(support);
+        }
+        CHECK(published
+            && total == fee * (uint64_t)init_case_construct_actions());
+        init_case_close(c, ERANGE);
+    }
+    free(c);
+    return NULL;
+}
+
+/* The identity checks behind the initializer's actor, which a peer's call
+ * never reaches. The calling thread is the one that ran the BEGIN, so the
+ * actor check passes, and the creating thread's identity stands in one later
+ * field at a time: the numeric owner refuses with EINVAL, the JOIN filter
+ * context with EBUSY. Each is offered to the step, the cancellation and the
+ * pending action's ACK at every construction action. The step and the ACK
+ * succeed once the field is restored. The creating thread stays alive in its
+ * join, so the foreign identity is that of a live thread. */
+static void
+test_prepared_init_identity_refusals(void)
+{
+    wl_backend_financial_actor_t creator = init_actor_current();
+    wl_thread_t thread;
+    CHECK(!wl_thread_create(&thread, init_identity_refusals_thread,
+        &creator));
+    CHECK(!wl_thread_join(&thread));
+}
+
+typedef struct {
+    init_case_t *c;
+    int numeric, frame;
+    bool numeric_selected, frame_selected;
+} init_begin_call_t;
+
+static void *
+init_begin_foreign_thread(void *data)
+{
+    init_begin_call_t *call = data;
+    fixture_t *f = init_case_fixture(call->c);
+    call->numeric = init_case_begin(call->c, &call->numeric_selected);
+    const wl_backend_financial_actor_t saved = f->record.owner_thread;
+    f->record.owner_thread = init_actor_current();
+    call->frame = init_case_begin(call->c, &call->frame_selected);
+    f->record.owner_thread = saved;
+    return NULL;
+}
+
+/* A peer thread's BEGIN on either entry point. The numeric owner refuses it
+ * with EINVAL; with the peer's identity in that field the unary frame's owner
+ * refuses it with EBUSY. The owner thread's BEGIN on the same state is then
+ * selected and constructs in full. */
+static void
+test_prepared_init_begin_foreign_thread(void)
+{
+    const uint64_t fee = WL_COLUMNAR_EVAL_STACK_PREPARED_INIT_ACTION_WORK;
+    for (unsigned join = 0; join != 2; ++join) {
+        init_case_t c;
+        init_case_prepare(&c, join);
+        fixture_t *f = init_case_fixture(&c);
+        wl_columnar_eval_stack_unary_prepared_t before;
+        memcpy(&before, init_case_target(&c), sizeof(before));
+        init_begin_call_t call = {
+            .c = &c, .numeric_selected = true, .frame_selected = true
+        };
+        wl_thread_t thread;
+        CHECK(!wl_thread_create(&thread, init_begin_foreign_thread, &call));
+        CHECK(!wl_thread_join(&thread));
+        CHECK(call.numeric == EINVAL && !call.numeric_selected);
+        CHECK(call.frame == EBUSY && !call.frame_selected);
+        CHECK(!memcmp(&before, init_case_target(&c), sizeof(before))
+            && !wl_columnar_eval_stack_auto_initializer_pending(f->frame));
+        bool selected = false;
+        (void)init_case_begin(&c, &selected);
+        CHECK(selected);
+        uint64_t total = 0;
+        bool published = false;
+        for (unsigned turn = 0; turn != init_case_construct_actions();
+            ++turn) {
+            CHECK(!published);
+            CHECK(!prepared_init_chunk_turn(&c, false, &published, &total));
+        }
+        CHECK(published
+            && total == fee * (uint64_t)init_case_construct_actions());
+        init_case_close(&c, ERANGE);
+    }
+}
+
+typedef struct {
+    wl_mutex_t lock;
+    wl_cond_t ready;
+    bool published;
+    wl_backend_financial_actor_t created, creator;
+} init_created_call_t;
+
+static void *
+init_created_identity_thread(void *data)
+{
+    init_created_call_t *call = data;
+    wl_mutex_lock(&call->lock);
+    while (!call->published) wl_cond_wait(&call->ready, &call->lock);
+    const wl_backend_financial_actor_t created = call->created;
+    const wl_backend_financial_actor_t creator = call->creator;
+    wl_mutex_unlock(&call->lock);
+    CHECK(init_actor_equal(created, init_actor_current()));
+    CHECK(!init_actor_equal(created, creator));
+    const uint64_t fee = WL_COLUMNAR_EVAL_STACK_PREPARED_INIT_ACTION_WORK;
+    init_case_t *c = calloc(1, sizeof(*c));
+    CHECK(c);
+    for (unsigned join = 0; join != 2; ++join) {
+        init_case_open(c, join);
+        for (unsigned i = 0; init_case_identity(c, i); ++i)
+            *init_case_identity(c, i) = created;
+        uint64_t total = 0;
+        bool published = false;
+        for (unsigned turn = 0; turn != init_case_construct_actions();
+            ++turn) {
+            CHECK(!published);
+            CHECK(!prepared_init_chunk_turn(c, false, &published, &total));
+        }
+        CHECK(published
+            && total == fee * (uint64_t)init_case_construct_actions());
+        wl_columnar_eval_stack_unary_prepared_t *p = init_case_target(c);
+        CHECK(p->thread_valid);
+        p->owner_thread = created;
+        wl_columnar_eval_stack_unary_prepared_status_t status;
+        CHECK(!wl_columnar_eval_stack_unary_prepared_query(p, &status));
+        init_case_close(c, ERANGE);
+    }
+    free(c);
+    return NULL;
+}
+
+/* One thread's identity obtained twice: by its creator, and by the thread
+ * itself. The creator's copy replaces the stored owner in the numeric owner,
+ * in the JOIN filter context and in the published target, and construction
+ * and retirement proceed as with the thread's own. This is a second copy
+ * the backend guarantees to compare equal; whether its bytes differ from the
+ * first is the provider's business and is not asserted. The gate is needed
+ * because the thread may run before its creator has the identity. */
+static void
+test_prepared_init_created_identity(void)
+{
+    init_created_call_t call;
+    memset(&call, 0, sizeof(call));
+    CHECK(!wl_mutex_init(&call.lock) && !wl_cond_init(&call.ready));
+    wl_thread_t thread;
+    CHECK(!wl_thread_create(&thread, init_created_identity_thread, &call));
+    wl_mutex_lock(&call.lock);
+    call.created = init_actor_created(&thread);
+    call.creator = init_actor_current();
+    call.published = true;
+    wl_cond_signal(&call.ready);
+    wl_mutex_unlock(&call.lock);
+    CHECK(!wl_thread_join(&thread));
+    wl_cond_destroy(&call.ready);
+    wl_mutex_destroy(&call.lock);
 }
 
 static void
@@ -17941,6 +18250,9 @@ prepared_lifecycle_tests(void)
     test_prepared_init_chunk_exact();
     test_prepared_init_admit_reference_overflow();
     test_prepared_init_foreign_thread();
+    test_prepared_init_identity_refusals();
+    test_prepared_init_begin_foreign_thread();
+    test_prepared_init_created_identity();
 }
 
 /* No argument runs every test. --prepared-lifecycle runs only the lifecycle
