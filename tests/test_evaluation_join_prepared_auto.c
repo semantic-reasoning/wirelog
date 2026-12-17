@@ -216,13 +216,35 @@ test_generated(bool snapshot, bool observed, bool empty)
 
 /* Prepared-initializer actions of the session parent. The hook sees every
  * automatic initializer action as its support is rebegun, numbers it within
- * its construction, records the step's route and, once, injects an Original
- * cancellation or a one-short support at a chosen action of the first
- * construction. */
-enum { INIT_INJECT_NONE, INIT_INJECT_CANCEL, INIT_INJECT_SHORT };
+ * its construction and records the step's route. A plan chooses what it
+ * injects, once, at one action of one construction:
+ *
+ * - CANCEL requests an Original cancellation before the action;
+ * - SHORT offers the action one one-short support;
+ * - REFERENCE saturates the Original's reference count for that action alone.
+ *
+ * Independently, every action is first offered "refusals" one-short supports,
+ * and the first "birth_faults" MAIN births fail, by allocation or, with
+ * birth_mutex, by mutex initialization. With close, the session is destroyed
+ * after a stop without another call; with successors, the completed session
+ * also answers successor calls. */
+enum {
+    INIT_INJECT_NONE, INIT_INJECT_CANCEL, INIT_INJECT_SHORT,
+    INIT_INJECT_REFERENCE
+};
 
-static unsigned init_mode, init_stage, init_calls, init_constructions;
-static unsigned init_index, init_first_calls, init_refused;
+typedef struct {
+    unsigned mode, construction, stage;
+    unsigned refusals;
+    unsigned birth_faults;
+    bool birth_mutex, close, successors;
+} init_plan_t;
+
+static init_plan_t init_plan;
+static unsigned init_calls, init_constructions;
+static unsigned init_index, init_target_calls, init_refused, init_left;
+static unsigned init_birth_faults;
+static uint64_t init_references;
 static bool init_injected, init_retry;
 static wl_columnar_session_test_prepared_init_route_t init_route;
 static unsigned init_route_count;
@@ -237,7 +259,17 @@ init_main_birth(const wl_col_session_t *session, bool after,
     int protocol)
 {
     (void)id; (void)identity;
-    if (!after || !born || protocol) return;
+    if (!after) {
+        CHECK(!wl_evaluation_control_test_finance_birth_fail);
+        if (init_birth_faults < init_plan.birth_faults) {
+            ++init_birth_faults;
+            wl_evaluation_control_test_finance_birth_fail =
+                init_plan.birth_mutex ? 2u : 1u;
+        }
+        return;
+    }
+    CHECK(!wl_evaluation_control_test_finance_birth_fail);
+    if (!born || protocol) return;
     ++init_births;
     if (wl_evaluation_control_active_attempt_id(
             session->base.evaluation_control)) ++init_births_active;
@@ -252,25 +284,42 @@ init_limit(const wl_col_session_t *session,
     wl_columnar_eval_stack_prepared_init_view_t view;
     CHECK(!wl_columnar_eval_stack_auto_initializer_inspect(
             session->cleanup_active, session, &view));
+    wl_evaluation_control_t *original = session->base.evaluation_control;
+    if (init_references) {
+        uint64_t seeded = 0;
+        CHECK(!wl_evaluation_control_test_seed_references(original,
+            init_references, &seeded) && seeded == UINT32_MAX);
+        init_references = 0;
+    }
     if (init_retry) init_retry = false;
-    else if (view.phase == WL_COLUMNAR_EVAL_STACK_PREPARED_INIT_CAPTURE) {
-        ++init_constructions;
-        init_index = 0;
-    } else ++init_index;
+    else {
+        if (view.phase == WL_COLUMNAR_EVAL_STACK_PREPARED_INIT_CAPTURE) {
+            ++init_constructions;
+            init_index = 0;
+        } else ++init_index;
+        init_left = init_plan.refusals;
+    }
     ++init_calls;
-    if (init_constructions == 1) init_first_calls = init_index + 1u;
+    if (init_constructions == init_plan.construction)
+        init_target_calls = init_index + 1u;
     if (init_route_count++ == 0) init_route = *route;
     else if (memcmp(&init_route, route, sizeof(*route)))
         init_route_mixed = true;
-    if (init_mode != INIT_INJECT_NONE && !init_injected
-        && init_constructions == 1 && init_index == init_stage) {
+    if (init_plan.mode != INIT_INJECT_NONE && !init_injected
+        && init_constructions == init_plan.construction
+        && init_index == init_plan.stage) {
         init_injected = true;
-        if (init_mode == INIT_INJECT_SHORT) {
-            init_retry = true;
-            ++init_refused;
-            return limit - 1u;
-        }
-        wl_evaluation_control_request_cancel(session->base.evaluation_control);
+        if (init_plan.mode == INIT_INJECT_SHORT) ++init_left;
+        else if (init_plan.mode == INIT_INJECT_CANCEL)
+            wl_evaluation_control_request_cancel(original);
+        else CHECK(!wl_evaluation_control_test_seed_references(original,
+                UINT32_MAX, &init_references) && init_references);
+    }
+    if (init_left) {
+        --init_left;
+        init_retry = true;
+        ++init_refused;
+        return limit - 1u;
     }
     return limit;
 }
@@ -279,13 +328,14 @@ typedef struct {
     const char *text, *output;
     const char *relations[3];
     const int64_t *rows[3];
+    const int64_t *successor[3];
     uint32_t counts[3], widths[3];
     unsigned relation_count;
 } init_program_t;
 
 typedef struct {
     int result;
-    unsigned calls, constructions, first_calls, refused;
+    unsigned calls, constructions, target_calls, refused;
     unsigned births, births_active;
     uint64_t consumed;
     wl_columnar_session_test_prepared_init_route_t route;
@@ -361,22 +411,81 @@ init_drive(wl_session_t **session, bool snapshot, capture_t *capture,
 }
 
 static void
-init_counters_reset(unsigned mode, unsigned stage)
+init_counters_reset(const init_plan_t *plan)
 {
-    init_mode = mode; init_stage = stage;
-    init_calls = init_constructions = init_index = init_first_calls = 0;
-    init_refused = 0; init_injected = init_retry = false;
+    init_plan = plan ? *plan : (init_plan_t){0};
+    init_calls = init_constructions = init_index = init_target_calls = 0;
+    init_refused = init_left = init_birth_faults = 0;
+    init_injected = init_retry = false;
+    CHECK(!init_references);
     init_route = (wl_columnar_session_test_prepared_init_route_t){0};
     init_route_count = 0; init_route_mixed = false;
     init_births = init_births_active = 0;
 }
 
+static void
+init_compare(wl_session_t *session, wl_session_t *raw, const char *name)
+{
+    const col_rel_t *reference = session_find_rel((wl_col_session_t *)raw,
+            name);
+    CHECK(reference && reference->nrows);
+    CHECK(init_relations_equal(session_find_rel((wl_col_session_t *)session,
+        name), reference));
+}
+
+/* Two successor calls on a completed session: one more row in every input,
+ * then the removal of the first input's, since a delta session stages the
+ * removals of one relation at a time. Each constructs its parents again
+ * without a fault, equals the reference and, when observed, delivers the
+ * output's change in size; a third call with no input change delivers
+ * nothing. */
+static void
+init_successors(const init_program_t *program, wl_session_t *session,
+    wl_session_t *raw, bool snapshot, bool observed, capture_t *events)
+{
+    wl_session_t *sessions[] = {session, raw};
+    for (unsigned removal = 0; removal < 2; ++removal) {
+        const uint32_t before = session_find_rel((wl_col_session_t *)raw,
+                program->output)->nrows;
+        for (unsigned s = 0; s < 2; ++s)
+            for (unsigned r = 0; r < (removal ? 1u : program->relation_count);
+                ++r)
+                CHECK(!(removal ? wl_session_remove : wl_session_insert)(
+                        sessions[s], program->relations[r],
+                        program->successor[r], 1, program->widths[r]));
+        capture_t captured = {0};
+        bool busy_refused = false;
+        events->count = 0;
+        init_counters_reset(NULL);
+        wl_columnar_session_test_prepared_init_limit = init_limit;
+        CHECK(!init_drive(&session, snapshot, &captured, &busy_refused));
+        wl_columnar_session_test_prepared_init_limit = NULL;
+        CHECK(init_constructions && !init_refused);
+        CHECK(!drive(raw, false, NULL));
+        init_compare(session, raw, program->output);
+        const uint32_t now = session_find_rel((wl_col_session_t *)raw,
+                program->output)->nrows;
+        CHECK(removal ? now < before : now > before);
+        if (observed) {
+            CHECK(events->count == (removal ? before - now : now - before));
+            for (unsigned i = 0; i < events->count; ++i)
+                CHECK(events->differences[i] == (removal ? -1 : 1));
+        }
+        if (snapshot) CHECK(captured.count == now);
+    }
+    events->count = 0;
+    CHECK(!drive(session, false, NULL) && !events->count);
+}
+
 /* One run of a program on the controlled session beside an uncontrolled
- * reference session. A stopped run publishes nothing; after a control reset
- * the same session completes and equals the reference. */
+ * reference session. A stopped run publishes nothing. With the plan's close
+ * the session is then destroyed at once; otherwise, after a control reset,
+ * the same session completes, equals the reference and, with the plan's
+ * successors, answers successor calls. Either way the Original's references
+ * return to their count before the session existed. */
 static void
 init_session_case(const init_program_t *program, bool snapshot,
-    bool observed, unsigned mode, unsigned stage, init_outcome_t *out)
+    bool observed, const init_plan_t *injected, init_outcome_t *out)
 {
     wirelog_error_t error;
     wirelog_program_t *parsed = wirelog_parse_string(program->text, &error);
@@ -384,6 +493,8 @@ init_session_case(const init_program_t *program, bool snapshot,
     CHECK(parsed && !wl_plan_from_program(parsed, &plan));
     wl_evaluation_control_t *control = NULL;
     CHECK(!wl_evaluation_control_create(0, &control));
+    uint64_t references = 0, after = 0;
+    CHECK(!wl_evaluation_control_test_references(control, &references));
     wl_session_options_t options;
     wl_session_options_init(&options);
     options.evaluation_control = control;
@@ -398,41 +509,52 @@ init_session_case(const init_program_t *program, bool snapshot,
         for (unsigned r = 0; r < program->relation_count; ++r)
             CHECK(!wl_session_insert(sessions[s], program->relations[r],
                 program->rows[r], program->counts[r], program->widths[r]));
-    init_counters_reset(mode, stage);
+    init_counters_reset(injected);
     *out = (init_outcome_t){0};
     wl_columnar_session_test_prepared_init_limit = init_limit;
     wl_columnar_session_test_main_birth = init_main_birth;
-    out->result = init_drive(&session, snapshot, &captured, &out->busy_refused);
-    wl_columnar_session_test_prepared_init_limit = NULL;
-    wl_columnar_session_test_main_birth = NULL;
-    out->births = init_births; out->births_active = init_births_active;
-    out->calls = init_calls; out->constructions = init_constructions;
-    out->first_calls = init_first_calls; out->refused = init_refused;
-    out->route = init_route; out->route_mixed = init_route_mixed;
-    init_counters_reset(INIT_INJECT_NONE, 0);
-    CHECK(!drive(raw, false, NULL));
     wl_col_session_t *columnar = (wl_col_session_t *)session;
-    const col_rel_t *reference = session_find_rel((wl_col_session_t *)raw,
-            program->output);
-    CHECK(reference && reference->nrows);
-    if (out->result) {
-        CHECK(out->result == WL_EVALUATION_CONTROL_CANCELLED);
+    for (unsigned stop = 0; ; ++stop) {
+        out->result = init_drive(&session, snapshot, &captured,
+                &out->busy_refused);
+        if (!out->result) break;
         const col_rel_t *stopped = session_find_rel(columnar, program->output);
         CHECK(!stopped || !stopped->nrows);
         CHECK(!events.count && !captured.count);
         CHECK(!columnar->cleanup_active && !columnar->cleanup_pending
             && !columnar->cleanup_reserved_bytes);
+        if (stop + 1u >= injected->birth_faults) break;
+        CHECK(out->result == ENOMEM && !init_calls);
         CHECK(!wl_evaluation_control_reset(control));
-        events.count = captured.count = 0;
-        CHECK(!drive(session, snapshot, &captured));
     }
-    wl_evaluation_control_report_t report;
-    CHECK(!wl_evaluation_control_report(control, &report)
-        && !report.result && !wl_evaluation_control_active_attempt_id(control));
-    out->consumed = report.consumed;
-    CHECK(init_relations_equal(session_find_rel(columnar, program->output),
-        reference));
+    wl_columnar_session_test_prepared_init_limit = NULL;
+    wl_columnar_session_test_main_birth = NULL;
+    CHECK(init_birth_faults == injected->birth_faults);
+    out->births = init_births; out->births_active = init_births_active;
+    out->calls = init_calls; out->constructions = init_constructions;
+    out->target_calls = init_target_calls; out->refused = init_refused;
+    out->route = init_route; out->route_mixed = init_route_mixed;
+    init_counters_reset(NULL);
+    CHECK(injected->close ? out->result != 0 : true);
+    if (!injected->close) {
+        CHECK(!drive(raw, false, NULL));
+        if (out->result) {
+            CHECK(!wl_evaluation_control_reset(control));
+            CHECK(!drive(session, snapshot, &captured));
+        }
+        wl_evaluation_control_report_t report;
+        CHECK(!wl_evaluation_control_report(control, &report)
+            && !report.result
+            && !wl_evaluation_control_active_attempt_id(control));
+        out->consumed = report.consumed;
+        init_compare(session, raw, program->output);
+        if (injected->successors)
+            init_successors(program, session, raw, snapshot, observed,
+                &events);
+    }
     CHECK(!wl_session_try_destroy(&session) && !wl_session_try_destroy(&raw));
+    CHECK(!wl_evaluation_control_test_references(control, &after)
+        && after == references);
     wl_evaluation_control_release(control);
     wl_plan_free(plan);
     wirelog_program_free(parsed);
@@ -442,6 +564,10 @@ static const int64_t init_a[] = {1, 10, 2, 20};
 static const int64_t init_b[] = {1, 7, 100, 2, 8, 200};
 static const int64_t init_c[] = {7, 1000, 8, 2000};
 static const int64_t init_edges[] = {1, 2, 2, 3, 3, 4, 4, 5};
+static const int64_t init_next_a[] = {3, 30};
+static const int64_t init_next_b[] = {3, 9, 300};
+static const int64_t init_next_c[] = {9, 3000};
+static const int64_t init_next_edge[] = {5, 6};
 
 static const init_program_t init_join_program = {
     .text = ".decl a(k:int64,x:int64)\n"
@@ -452,6 +578,7 @@ static const init_program_t init_join_program = {
     .output = "output",
     .relations = {"a", "b", "c"},
     .rows = {init_a, init_b, init_c},
+    .successor = {init_next_a, init_next_b, init_next_c},
     .counts = {2, 2, 2}, .widths = {2, 3, 2}, .relation_count = 3
 };
 
@@ -461,6 +588,7 @@ static const init_program_t init_recursive_program = {
         "path(x,w) :- path(x,y), edge(y,z), edge(z,w).\n",
     .output = "path",
     .relations = {"edge"}, .rows = {init_edges},
+    .successor = {init_next_edge},
     .counts = {4}, .widths = {2}, .relation_count = 1
 };
 
@@ -485,14 +613,24 @@ typedef enum {
  * - snapshot: an evaluating SNAPSHOT, likewise observed and adopted.
  *
  * Every construction takes CAPTURE, ADMIT, STEPS CLEAR, three RESTORE and
- * PUBLISH actions. At CAPTURE, ADMIT, the first and last CLEAR and the last
- * RESTORE of the first construction, a one-short support is refused once and
- * retried, with the action count one more than the healthy run's and the
- * Original's consumption equal to it; and an Original cancellation turns that
- * action into the first of the cancellation, which takes one action before
- * ADMIT and STEPS after it, plus the action that consumes the launch. The
- * cancelled run publishes nothing, and after a control reset the session
- * equals the reference. */
+ * PUBLISH actions. At every action of the first and of the last construction:
+ *
+ * - a one-short support is refused once and retried, with one action more than
+ *   the healthy run and the Original's consumption equal to it;
+ * - an Original cancellation turns that action into the first of the
+ *   cancellation, which takes one action before ADMIT and STEPS after it, plus
+ *   the action that consumes the launch. Nothing is published.
+ *
+ * Two further runs refuse every action REFUSALS times: the whole healthy run,
+ * and a cancellation at the last CLEAR with its cleanup. At ADMIT of either
+ * construction a refused Original reference fails the call with EOVERFLOW
+ * after CAPTURE, ADMIT, one cancellation and the consuming action. A MAIN
+ * birth that fails twice in a row fails each call with ENOMEM before any
+ * construction. init_session_case states what follows every stop. The rows at
+ * ADMIT and at the last RESTORE, the runs refused throughout, the refused
+ * references and the failed births also make successor calls, and the stops at
+ * those two actions, the refused references and the failed births are each
+ * also followed by an immediate destruction. */
 static void
 test_prepared_init_session(init_route_row_t row)
 {
@@ -501,42 +639,85 @@ test_prepared_init_session(init_route_row_t row)
         ((sizeof(wl_columnar_eval_stack_unary_prepared_t) + chunk - 1u)
         / chunk);
     const unsigned construct = 6u + steps;
+    const unsigned refusals = 3u;
     const init_program_t *program = row == INIT_ROUTE_RECURSIVE
         ? &init_recursive_program : &init_join_program;
     const bool snapshot = row == INIT_ROUTE_SNAPSHOT;
     const bool observed = row == INIT_ROUTE_OBSERVED;
     const bool general = observed || snapshot;
-    init_outcome_t healthy;
-    init_session_case(program, snapshot, observed, INIT_INJECT_NONE, 0,
-        &healthy);
+    init_outcome_t healthy, o;
+    init_session_case(program, snapshot, observed,
+        &(init_plan_t){.construction = 1u, .successors = true}, &healthy);
     CHECK(!healthy.result && healthy.constructions
         && healthy.calls == healthy.constructions * construct
-        && healthy.first_calls == construct && !healthy.route_mixed);
+        && healthy.target_calls == construct && !healthy.route_mixed);
     CHECK(healthy.route.recursive_route == (row == INIT_ROUTE_RECURSIVE)
         && healthy.route.general_observed == general
         && healthy.route.origin_owned == general
         && healthy.route.adopted == general);
     CHECK(healthy.births == 1u && healthy.births_active == general);
     CHECK(healthy.busy_refused == !snapshot);
-    const unsigned stages[] = {
-        0u, 1u, 2u, 2u + steps - 1u, 2u + steps + 2u
-    };
-    for (unsigned k = 0; k < sizeof(stages) / sizeof(stages[0]); ++k) {
-        init_outcome_t o;
-        init_session_case(program, snapshot, observed, INIT_INJECT_SHORT,
-            stages[k], &o);
-        CHECK(!o.result && o.refused == 1u
-            && o.calls == healthy.calls + 1u
-            && o.constructions == healthy.constructions
-            && o.consumed == healthy.consumed && !o.route_mixed);
-        init_session_case(program, snapshot, observed, INIT_INJECT_CANCEL,
-            stages[k], &o);
-        const unsigned cancel = stages[k] <= 1u ? 1u : steps;
-        CHECK(o.result == WL_EVALUATION_CONTROL_CANCELLED
-            && o.constructions == 1u
-            && o.first_calls == stages[k] + cancel + 1u
-            && o.calls == o.first_calls && !o.route_mixed);
+    CHECK(healthy.constructions > 1u);
+    const unsigned targets[] = {1u, healthy.constructions};
+    for (unsigned t = 0; t < 2; ++t) {
+        const unsigned earlier = (targets[t] - 1u) * construct;
+        for (unsigned stage = 0; stage < construct; ++stage) {
+            init_plan_t plan = {
+                .mode = INIT_INJECT_SHORT, .construction = targets[t],
+                .stage = stage,
+                .successors = stage == 1u || stage == 2u + steps + 2u
+            };
+            init_session_case(program, snapshot, observed, &plan, &o);
+            CHECK(!o.result && o.refused == 1u
+                && o.calls == healthy.calls + 1u
+                && o.constructions == healthy.constructions
+                && o.consumed == healthy.consumed && !o.route_mixed);
+            plan.mode = INIT_INJECT_CANCEL;
+            const unsigned cancel = stage <= 1u ? 1u : steps;
+            for (unsigned close = 0; close <= plan.successors; ++close) {
+                plan.close = close;
+                init_session_case(program, snapshot, observed, &plan, &o);
+                CHECK(o.result == WL_EVALUATION_CONTROL_CANCELLED
+                    && o.constructions == targets[t]
+                    && o.target_calls == stage + cancel + 1u
+                    && o.calls == earlier + o.target_calls
+                    && !o.refused && !o.route_mixed);
+            }
+        }
+        for (unsigned close = 0; close < 2; ++close) {
+            init_session_case(program, snapshot, observed, &(init_plan_t){
+                .mode = INIT_INJECT_REFERENCE, .construction = targets[t],
+                .stage = 1u, .close = close, .successors = true
+            }, &o);
+            CHECK(o.result == EOVERFLOW && o.constructions == targets[t]
+                && o.target_calls == 4u && o.calls == earlier + 4u
+                && !o.refused && !o.route_mixed);
+        }
     }
+    init_session_case(program, snapshot, observed, &(init_plan_t){
+        .construction = 1u, .refusals = refusals, .successors = true
+    }, &o);
+    CHECK(!o.result && o.constructions == healthy.constructions
+        && o.refused == refusals * healthy.calls
+        && o.calls == healthy.calls + o.refused
+        && o.consumed == healthy.consumed && !o.route_mixed);
+    const unsigned last_clear = 2u + steps - 1u;
+    init_session_case(program, snapshot, observed, &(init_plan_t){
+        .mode = INIT_INJECT_CANCEL, .construction = 1u,
+        .stage = last_clear, .refusals = refusals, .successors = true
+    }, &o);
+    CHECK(o.result == WL_EVALUATION_CONTROL_CANCELLED
+        && o.constructions == 1u && o.target_calls == last_clear + steps + 1u
+        && o.refused == refusals * o.target_calls
+        && o.calls == o.target_calls + o.refused && !o.route_mixed);
+    for (unsigned mutex = 0; mutex < 2; ++mutex)
+        for (unsigned close = 0; close < 2; ++close) {
+            init_session_case(program, snapshot, observed, &(init_plan_t){
+                .construction = 1u, .birth_faults = 2u,
+                .birth_mutex = mutex, .close = close, .successors = true
+            }, &o);
+            CHECK(o.result == ENOMEM && !o.births && !o.calls);
+        }
 }
 
 /* A PARKED parent adopted by a promoted STEP. With a delta callback, the rule
@@ -624,7 +805,7 @@ parked_delta(const char *name, const int64_t *row, uint32_t width,
 static void
 parked_drive(wl_session_t *session, parked_run_t *run)
 {
-    init_counters_reset(INIT_INJECT_NONE, 0);
+    init_counters_reset(NULL);
     *run = (parked_run_t){0};
     parked_run = run;
     run->result = EAGAIN;
