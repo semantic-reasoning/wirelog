@@ -22973,17 +22973,17 @@ wl_columnar_session_seed_maintenance_recover(wl_col_session_t *sess,
     };
     wl_session_source_finance_t source;
     source.control = NULL; source.id = 0; source.limit = 0; source.charged = 0;
-    source.attached = false; source.active = false;
+    source.attached = false; source.active = NULL;
     if (wl_session_source_finance_start(&sess->base, &source, &policy, 240))
         return EAGAIN;
     if (wl_session_source_finance_charge(&source, 224)) abort();
     int action_result = action(tx);
     if (wl_evaluation_control_finish(source.control, &source, 0, 0)) abort();
-    source.active = false; source.id = 0;
+    source.active = NULL; source.id = 0;
     if (wl_session_source_finance_rebegin(&source)) abort();
     if (wl_session_source_finance_charge(&source, 208)) abort();
     if (wl_evaluation_control_finish(source.control, &source, 0, 0)) abort();
-    source.active = false; source.id = 0;
+    source.active = NULL; source.id = 0;
     if (wl_evaluation_control_detach(source.control, &source)) abort();
     wl_evaluation_control_release(source.control);
     return action_result ? action_result : EAGAIN;
@@ -23062,7 +23062,7 @@ wl_columnar_session_seed_host_close(wl_col_session_t *sess,
     wl_columnar_session_observed_transaction_t *tx = step->transaction;
     wl_session_source_finance_t source;
     source.control = NULL; source.id = 0; source.limit = 0; source.charged = 0;
-    source.attached = false; source.active = false;
+    source.attached = false; source.active = NULL;
     bool released = false;
     int rc = wl_session_source_finance_start(&sess->base, &source, &policy,
             240);
@@ -23102,11 +23102,11 @@ wl_columnar_session_seed_host_close(wl_col_session_t *sess,
     }
     int action_result = rc;
     if (wl_evaluation_control_finish(source.control, &source, 0, 0)) abort();
-    source.active = false; source.id = 0;
+    source.active = NULL; source.id = 0;
     if (wl_session_source_finance_rebegin(&source)) abort();
     if (wl_session_source_finance_charge(&source, 208)) abort();
     if (wl_evaluation_control_finish(source.control, &source, 0, 0)) abort();
-    source.active = false; source.id = 0;
+    source.active = NULL; source.id = 0;
     if (wl_evaluation_control_detach(source.control, &source)) abort();
     wl_evaluation_control_release(source.control);
     return action_result ? action_result : !released ? EAGAIN : 0;

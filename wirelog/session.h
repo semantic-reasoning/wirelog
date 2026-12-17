@@ -295,7 +295,10 @@ bool wl_session_source_classifier_stopped(wl_session_t *, uint64_t, int);
 typedef struct {
     wl_evaluation_control_t *control;
     uint64_t id, limit, charged;
-    bool attached, active, preserved_body, recovery_body;
+    /* NULL while inactive. A live generation binds its final address.
+     * Copies retain the issuer's address and cannot debit the generation. */
+    const void *active;
+    bool attached, preserved_body, recovery_body;
     bool observed_host, ordinary_join, ordinary_stop, ordinary_finish_busy;
     bool ordinary_native_refused;
 } wl_session_source_finance_t;

@@ -368,6 +368,14 @@ legacy_finish_cases(wl_session_t *session)
         if (mode == 1) wl_evaluation_control_request_cancel(record.control);
         uint64_t id = record.id;
         wl_session_source_finance_t copy = record;
+        /* A copied promise must not spend the real owner's remaining
+         * budget, sample its cancellation or inherit its sticky stop. */
+        CHECK(wl_session_source_finance_charge(&copy, 1) == EINVAL
+            && copy.charged == record.charged);
+        CHECK(record.active == &record && copy.active == &record);
+        CHECK(wl_session_source_finance_charge(&record, 0) == EINVAL
+            && wl_session_source_finance_charge(&record, 257) == EINVAL
+            && wl_session_source_finance_charge(&record, UINT64_MAX) == EINVAL);
         CHECK(wl_session_source_finance_finish(&copy) == EINVAL
             && copy.control == record.control && copy.id == id && copy.active &&
             copy.attached);
@@ -418,6 +426,21 @@ legacy_finish_cases(wl_session_t *session)
         int new_owner = 0;
         CHECK(!wl_evaluation_control_attach(observer, &new_owner)
             && !wl_evaluation_control_detach(observer, &new_owner));
+        /* Reuse the released slot while the old report remains observable.
+         * Distinct controls can both issue generation one. */
+        CHECK(!wl_session_source_finance_start(session, &record, &policy, 3)
+            && record.control != observer && record.id && !record.charged);
+        CHECK(!wl_session_source_finance_charge(&record, 3)
+            && wl_session_source_finance_charge(&record, 1)
+            == WL_EVALUATION_CONTROL_WORK_LIMIT && record.charged == 3);
+        CHECK(wl_session_source_finance_finish(&record)
+            == WL_EVALUATION_CONTROL_WORK_LIMIT);
+        CHECK(!wl_evaluation_control_report(record.control, &actual)
+            && actual.consumed == 3 && actual.limit == 3
+            && actual.stop_reason == WL_EVALUATION_CONTROL_WORK_LIMIT);
+        CHECK(!wl_session_source_finance_dispose(&record));
+        CHECK(!wl_evaluation_control_report(observer, &actual));
+        report_same(saved, actual);
         wl_evaluation_control_release(observer);
     }
     /* Active implicit disposal completes and still retires both owner refs

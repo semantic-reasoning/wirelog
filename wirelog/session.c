@@ -2527,7 +2527,8 @@ wl_session_source_finance_birth(void *payload)
             observed ? &parent : NULL);
     if (born.protocol) return born.protocol;
     record->control = born.control; record->id = born.id;
-    record->attached = true; record->active = true;
+    record->charged = 0;
+    record->attached = true; record->active = record;
     return 0;
 }
 
@@ -3006,7 +3007,7 @@ wl_session_source_join_snapshot_replace(wl_session_t *session,
     if (reduce) wl_evaluation_control_extrema_replacement_cut(&handoff);
     *record = (wl_session_source_finance_t){.control = reserve,
                                             .id = begun.attempt_id,
-                                            .limit = 240, .active = true,
+                                            .limit = 240, .active = record,
                                             .attached = true};
     if (reduce) {
         uint64_t identity = wl_evaluation_control_identity(reserve);
@@ -4088,7 +4089,8 @@ wl_session_source_join_birth_action(void *payload)
     if (born.protocol) return born.protocol;
     record->control = born.control;
     record->id = born.id;
-    record->attached = record->active = true;
+    record->charged = 0;
+    record->attached = true; record->active = record;
     return 0;
 }
 
@@ -4280,8 +4282,10 @@ wl_session_source_finance_charge(wl_session_source_finance_t *record,
     uint64_t work)
 {
     WL_OBSERVATION_METER_MARK();
-    if (!record || !record->active || !record->control || !record->id
-        || !work || work > WL_EVALUATION_CONTROL_QUANTUM) return EINVAL;
+    /* Unsigned subtraction rejects zero and amounts above the quantum
+     * in one comparison, keeping the address check inside the K3 cap. */
+    if (!record || record->active != record || !record->control || !record->id
+        || work - 1u >= WL_EVALUATION_CONTROL_QUANTUM) return EINVAL;
     wl_session_source_scope_t *scope = wl_session_source_scope;
     const wl_session_source_reduce_host_t *host =
         scope ? scope->reduce_host : NULL;
@@ -4376,7 +4380,7 @@ wl_session_source_finance_finish(wl_session_source_finance_t *record)
     }
     if (observed) wl_evaluation_control_extrema_parent_cut(&parent);
     uint64_t id = record->id;
-    record->active = false; record->id = 0;
+    record->active = NULL; record->id = 0;
     if (finished.protocol || finished.report.attempt_id != id
         || finished.report.limit != record->limit
         || finished.report.consumed != record->charged
@@ -4405,7 +4409,7 @@ wl_session_source_finance_retire_active_owned(
         record->charged);
     if (!retired.closed) return retired.protocol ? retired.protocol : EINVAL;
     record->control = NULL; record->attached = false;
-    record->active = false; record->id = 0;
+    record->active = NULL; record->id = 0;
     return retired.result;
 }
 
@@ -4434,7 +4438,7 @@ wl_session_source_finance_retire_status(wl_session_source_finance_t *record,
         scope->admission->source_status_attempt = owner->original_id;
     }
     record->control = NULL; record->attached = false;
-    record->active = false; record->id = 0;
+    record->active = NULL; record->id = 0;
     return retired.result;
 }
 
@@ -4471,7 +4475,7 @@ wl_session_source_finance_rebegin(wl_session_source_finance_t *record)
 #else
     if (tagged) wl_session_source_reduce_cleanup_original(scope);
 #endif
-    record->charged = 0; record->active = true;
+    record->charged = 0; record->active = record;
     (void)wl_evaluation_control_extrema_recursive_progress(record->control,
         record->id);
     if (tagged) wl_session_source_reduce_cleanup_original(scope);
@@ -4730,7 +4734,7 @@ wl_session_source_checked_birth(void *payload)
     if (born.protocol) return born.protocol;
     record->control = born.control; record->id = born.id;
     record->limit = p->limit; record->charged = 0;
-    record->attached = record->active = true;
+    record->attached = true; record->active = record;
     scope->record = record; scope->session = p->session;
     scope->thread_cookie = &wl_session_thread_cookie;
     scope->control = record->control;
@@ -4800,7 +4804,7 @@ wl_session_source_checked_birth_early(void *payload)
     }
     record->control = born.control; record->id = born.id;
     record->limit = p->limit; record->charged = 0;
-    record->attached = record->active = true;
+    record->attached = true; record->active = record;
     scope->record = record; scope->session = p->session;
     scope->thread_cookie = &wl_session_thread_cookie;
     scope->control = record->control;
@@ -4942,7 +4946,7 @@ wl_session_source_close_expectation(wl_session_source_finance_t *record,
                .owner_bytes = sizeof(*record), .scope_bytes = sizeof(*scope),
                .identity = scope->control_identity, .limit = scope->limit,
                .id = record->id, .charged = record->charged,
-               .active = record->active,
+               .active = record->active != NULL,
     };
 }
 
@@ -4960,7 +4964,7 @@ wl_session_source_close_actual(wl_session_source_close_scope_t *scope)
     /* No callback or refusing operation separates physical financial free
      * from invalidation of both lexical pointers and the applied journal. */
     record->control = NULL; record->id = 0;
-    record->active = record->attached = false;
+    record->active = NULL; record->attached = false;
     scope->control = NULL;
     scope->result.source_result = closed.result;
     scope->result.checkpoint_result = closed.checkpoint_result;
@@ -5386,7 +5390,7 @@ wl_session_source_early_close_action(void *payload)
     }
     /* Physical financial free -> original-address invalidation, no refusal. */
     p->record->control = NULL; p->record->id = 0;
-    p->record->active = p->record->attached = false;
+    p->record->active = NULL; p->record->attached = false;
     p->scope->control = NULL;
     p->scope->result.source_result = closed.result;
     p->scope->result.checkpoint_result = closed.checkpoint_result;

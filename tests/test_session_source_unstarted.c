@@ -487,7 +487,7 @@ snapshot_binding_body(wl_session_t *session)
         == EINVAL && !bad.identity);
     wl_session_source_finance_t original_alias = {
         .control = session->evaluation_control, .id = 1, .limit = 240,
-        .attached = true, .active = true
+        .attached = true, .active = &original_alias
     };
     CHECK(wl_session_source_snapshot_observation_bind(session, &bad,
         &original_alias) == EINVAL && !bad.identity);
