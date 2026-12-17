@@ -218,10 +218,11 @@ A local MSVC build with genuine C11 `<threads.h>` now compiles and passes
 the suite apart from three CRLF example goldens. The build and its layout
 record are in
 [windows-handoff-2364/WINDOWS_HANDOFF.md](windows-handoff-2364/WINDOWS_HANDOFF.md).
-That record does not close #2367. The prepared initializer's functional thread
-identity checks are covered as the fourth #2367 bundle below describes, and
-that bundle lists the predicates handed to #2370. The other handoff items
-remain open; the scalar retirement one-shot clears moved to #2368.
+That record alone does not close #2367; the fifth #2367 bundle below maps the
+issue's acceptance items to their evidence. The prepared initializer's
+functional thread identity checks are covered as the fourth #2367 bundle
+describes, and that bundle lists the predicates handed to #2370. The scalar
+retirement one-shot clears moved to #2368.
 
 The #2367 prepared-initializer bundle (Refs #2367 only) delivers:
 
@@ -251,7 +252,7 @@ The #2367 prepared-initializer bundle (Refs #2367 only) delivers:
 - all five registrations in the K3 provider list, so the Windows MSVC legs
   (native and C11 threads) and the MinGW leg run them.
 
-It does not close #2367. Still open within #2367:
+It did not close #2367. It left two items, both now tracked in #2370:
 
 - the unary BEGIN has no production caller; wiring it enables a new route. The
   selected numeric unary FINISH funding of #2369 (PR #2485) is now on main, but
@@ -381,8 +382,43 @@ Handed to #2370, with no accepted upper for any of them:
    initializer, ACK and auto-maintain producers, and the rebinding of the old
    receipts.
 
-Handoff item 5, the Source matrix, is outside this list. #2367 stays open, and
-the unary BEGIN still has no production caller.
+Handoff item 5, the Source matrix, is outside this list. The unary BEGIN still
+has no production caller; its wiring moved to #2370.
+
+The fifth #2367 bundle closes the issue. It extends the four
+`evaluation_join_prepared_init_*` routes, which until then stopped the first
+construction at five chosen actions and refused one support once:
+
+- at every action of the first and of the last construction, a one-short
+  support is refused and retried, and an Original cancellation stops the call,
+  publishes nothing and is followed by a reset and a retry equal to the
+  reference session;
+- every action of a healthy run, and every action up to and including the
+  cleanup of a cancellation at the last CLEAR, is refused three times in a row.
+  The healthy run's Original consumption does not change;
+- at ADMIT of either construction a refused Original reference fails the call
+  with EOVERFLOW after CAPTURE, ADMIT, one cancellation action and the launch
+  consume. Two MAIN births that fail in a row, by allocation or by mutex
+  initialization, each fail the call with ENOMEM before any construction;
+- after the stops at ADMIT and at the last RESTORE, the refused references and
+  the failed births, the session is destroyed at once in one run. In another it
+  is reset and retried, then answers an insertion, a removal and a quiet call;
+- in every run the Original's reference count returns to its value before the
+  session existed.
+
+The acceptance items of #2367 and their evidence, with the unary BEGIN covered
+at component and test-hook level as the issue's scope change states:
+
+| Acceptance item | Evidence |
+| --- | --- |
+| Both BEGIN routes, default and recursive callers, adoption, failed acquisition and every constructor stage, with cancellation, work denial and retry | `evaluation_prepared_lifecycle` runs the component matrix on both BEGIN entry points. The four session routes run the matrix above; the observed and snapshot routes adopt their parent, and `evaluation_join_prepared_parent_parked` adopts a PARKED one. `evaluation_join_inline_prepared_*` reach the unary BEGIN from a production JOIN host through a test hook. |
+| Original identity, live references, MAIN reservation and cleanup ownership through repeated refusal, FINISH and successor calls | The reference and consumption checks above and in the component matrix; the identity tests of the fourth bundle. `test_prepared_join_finish_boundaries`, `_authority`, `_funding_turnover` and `_partial_decline` in `evaluation_numeric_plan` cover FINISH. `evaluation_join_prepared_auto_domains` covers launch consume and ended-Original cleanup. |
+| MSVC build and tests on the full actor layout; native, GCC and sanitizer runs of the changed routes | The [Windows handoff record](windows-handoff-2364/WINDOWS_HANDOFF.md) gives the layouts, the results of the lifecycle, initializer, parked-parent and domains tests on real default and C11 builds, and what did not run: no complete C11 full suite since these bundles. Every registration named in the first row is in the K3 provider list, which PR CI runs on Linux and on the MSVC native, MSVC C11 and MinGW builds. The ASan/UBSan jobs run them too, and the PR ThreadSanitizer jobs run all of them except `evaluation_join_inline_prepared_*`, which create no thread and are in the `tsan-pr-exempt` suite. |
+| Bounded work and funding evidence for newly enabled intervals, and an exact Source handoff | Each initializer action and its ACK is paid by one fixed 256 support charge, and each clear step is at most 64 bytes. No new production route is enabled. The six predicates of the fourth bundle name what #2370 still has to qualify, including whether that charge covers the action's full cost and a whole-call bound. |
+
+Not covered: a promotion at observed preflight phase 5, constructions between
+the first and the last, and the limits the fourth bundle states. The L.PARENT
+row above stays open for #2370.
 
 The #2368 bundle in PR #2386 (Refs #2368 only) delivers:
 

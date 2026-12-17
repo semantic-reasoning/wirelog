@@ -1149,7 +1149,7 @@ errno and caller denial transfer. Other ordinary inventory items remain pending.
 | Ordinary representations and strict/permissive/cap policy | COMPLETE-local J07/J08/P01/P02; scalar/INLINE/shared/stamped/cold/wide/nullary actual consumers, selected-source errors, caps/duplicates and genuine negative guards | Other operators, pipeline/recursive representation intersections and containing bounds; existing SIDE/unknown/invalid protocols remain errors |
 | Materialized policy/memory and future calls | Existing78 materialized-body selections plus the [warm-result policy increment](#materialized-warm-result-policy-increment):33 real direct-cache cap/shared/failure/configured-policy cases, current180-case memory fixture and preserved strict/fallback/producer ownership | Remaining materialized empty/nullary/wide/metadata/selector/representation and complete cache-equivalence products, containing bounds |
 | Batch/pipeline and recursive/frontier | Existing JOIN hosts and natural recursive materialized histories remain partial for those domains | Actual operator-by-representation RUNNING/FINISH, consume/ACK and recursive signed scheduling intersections |
-| Reached ordinary owner stops/retry | COMPLETE-local L01; exact disposed/retained states, reports, prepublication rollback, reset/same-facts retry and future signed changes | Remaining #2367/#2368 funding/caller/ACK and platform qualification; local governor0 does not certify full Native/Source/carry |
+| Reached ordinary owner stops/retry | COMPLETE-local L01; exact disposed/retained states, reports, prepublication rollback, reset/same-facts retry and future signed changes | Remaining funding/caller/ACK cost, carry and platform qualification under #2370; local governor0 does not certify full Native/Source/carry |
 | RUNNING/FINISH and containing accounting | Existing components and local interval notes | #2369 adapters, #2370 whole entry/return, Original/SOURCE identity and correlated carry certificates |
 
 #2299 semantic machinery and #2301 source adapters are reused through explicitly
@@ -1620,7 +1620,7 @@ compiled recursive recovery observations have distinct test entry points.
 
 Still open are operator-specific pipeline RUNNING/consume/ACK/FINISH and
 signed frontier intersections, remaining representation/predicate combinations,
-and reached lifecycle and whole-path accounting integration with #2367–#2370.
+and reached lifecycle and whole-path accounting integration under #2370.
 
 ### Rule-local cache selection and nonlinear incremental steps
 

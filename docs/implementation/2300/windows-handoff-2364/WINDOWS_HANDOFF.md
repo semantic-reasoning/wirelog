@@ -137,8 +137,10 @@ On both builds the three failures are `example_04_hash_functions_golden`,
 `example_05_crc32_checksum_golden` and `example_06_timestamp_lww_golden`.
 They are CRLF golden comparisons and are unrelated to threading.
 
-#2367 stays open. This record does not qualify the full C11 actor layout or
-thread identity. Still outstanding:
+This record alone does not qualify the full C11 actor layout or thread
+identity. The closing run below and the fifth #2367 bundle in
+`CLOSURE_MATRIX.md` carry the issue's acceptance evidence. Outstanding when it
+was written:
 
 - **Thread identity.** The C11 `thrd_t` holds `_Handle` and `_Tid`, `thrd_equal`
   takes both arguments by value, and `thrd_current` returns through an sret
@@ -191,6 +193,43 @@ On the C11 build, two mutants that also required equal `_Handle` values, one in
 comparison of the initializer's proof, each failed
 `evaluation_prepared_lifecycle` with the new test file and passed it with the
 base test file.
+
+## MSVC closing run for #2367
+
+Recorded on the host of the measurement above, with the same compiler, linker
+and toolset and SDK 10.0.26100.0. The source was base `a6593393` with the test
+changes of the fifth #2367 bundle in `CLOSURE_MATRIX.md`
+(`test_evaluation_join_prepared_auto.c` blob `72308760`). Both builds used
+`-Dtests=true -DmbedTLS=disabled`; the C11 one added `-Dc_std=c11`.
+
+| | default | C11 threads |
+|---|---|---|
+| C11 `<threads.h>` probe | `links: NO` | `links: YES` |
+| Threading backend | `Windows MSVC` | `C11 <threads.h>` |
+| owner thread id, bytes | 4 | 16 |
+| prepared owner, bytes (clear steps) | 368 (6) | 416 (7) |
+| prepared work, bytes (clear steps) | 240 (4) | 272 (5) |
+| `evaluation_prepared_lifecycle` | OK | OK |
+| `evaluation_join_prepared_init_{default,recursive,observed,snapshot}` | 4 OK | 4 OK |
+| `evaluation_join_prepared_parent_parked` | OK | OK |
+| `evaluation_join_prepared_auto_domains` | OK | OK |
+
+The whole C11 tree compiled without errors. Its full suite did not finish: it
+was stopped for low memory with 1102 of 2791 tests recorded, 1090 OK, 1 failed
+and 11 skipped, and the other 1689 have no result. The failure,
+`shell_gate_timeouts_selftest`, also fails when run alone. It expects at least
+one shell-script test, and this build registered none because `bash` was not
+found when it was configured; the 2791 therefore leave out the tests that need
+`bash`. The full default build was not started on this host.
+
+The full-suite evidence is therefore:
+
+- default build: the MSVC job of PR CI. At `c962ae71`, the head of PR #2501, it
+  passed with 2799 OK, 0 failed and 30 skipped (`cl` 19.44.35228);
+- C11 build: the partial run above, and the same CI job, which runs only the K3
+  provider list on C11, 345 OK and 0 failed at that head. The last complete C11
+  suite is the local one recorded above, with 663 OK and three CRLF golden
+  failures. It predates all five #2367 bundles.
 
 ## Remaining method/resource work
 
