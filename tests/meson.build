@@ -7900,8 +7900,8 @@ test_evaluation_join_hosts_exe = executable(
 )
 # Keep each recovery sweep within its watchdog on the instrumented builds
 # where running all scenarios in one process can exhaust the time budget.
-split_recovery_histories = _b_sanitize.contains('thread') or (
-  linux_x64_asan_ubsan and cc.get_id() == 'gcc'
+split_recovery_histories = (
+  _b_sanitize.contains('thread') or linux_x64_asan_ubsan
 )
 # Each complete wide session history owns its existing watchdog. Keep every
 # domain tuple, including raw/repeat/cleanup, without a redundant aggregate.
@@ -7990,7 +7990,7 @@ test_evaluation_iteration_cap_exe = executable(
 # The exact and one-short histories share one measured convergence bound.
 # The fixed-limit stop histories do not need that calibration. The bounds
 # took 40 s on the arm ASan leg of PR #2477 and passed 60 s on a slow runner.
-if split_recovery_histories or (linux_x64_asan_ubsan and cc.get_id() == 'clang')
+if split_recovery_histories
   test('evaluation_iteration_cap', test_evaluation_iteration_cap_exe,
        args: ['bounds'], suite: ['unit', 'tsan'], timeout: 180)
   test('evaluation_iteration_cap_stops', test_evaluation_iteration_cap_exe,

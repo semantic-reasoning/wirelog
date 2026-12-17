@@ -78,12 +78,12 @@ route. It observes an empty filtered batch followed by a nonempty one, cancels
 after an ACK or exhausts work at producer completion, checks the unpublished
 head and retries with the peer reservation still held. The retry acknowledges
 64 input batches and publishes the 28 qualifying pairs. With ThreadSanitizer
-or Linux x86-64 GCC ASan/UBSan,
-`evaluation_join_hosts_recovery` runs all cancellation histories and
-`evaluation_join_hosts_recovery_work` runs the work-limit histories.
-The executable's `recovery` argument exercises both in order. These checks cover
-the reached pipeline boundaries. Signed frontier composition, shared lifecycle
-and whole-path Native/Source/carry accounting remain open for #2371.
+or Linux x86-64 ASan/UBSan, `evaluation_join_hosts_recovery` runs all
+cancellation histories and `evaluation_join_hosts_recovery_work` runs the
+work-limit histories. The executable's `recovery` argument exercises both in
+order. These checks cover the reached pipeline boundaries. Signed frontier
+composition, shared lifecycle and whole-path Native/Source/carry accounting
+remain open for #2371.
 
 A three-build strict-mode replay held a real peer while running a usable
 SEMIJOIN followed by REDUCE. With 4096 bytes left, the prior output-owner fix
