@@ -298,7 +298,7 @@ static wl_evaluation_control_t *refused_private;
 extern void (*wl_session_test_body_return_observed)(const wl_session_t *, bool,
     unsigned);
 static uint64_t old_original, successor_original;
-static unsigned return_cuts[7], ack_refusals;
+static unsigned return_cuts[9], ack_refusals;
 static bool stop_ack, stop_on_resume, pending_ack_stop, arm_ack_stop, roll_ack,
     early_ack;
 extern void (*wl_session_test_k3_ack_observer)(unsigned, uint64_t);
@@ -306,7 +306,9 @@ extern void (*wl_session_test_k3_failure_receipt)(unsigned, uint64_t,
     const wl_evaluation_control_report_t *);
 static uint64_t ack_reserve_id;
 static unsigned ack_samples, ack_opens, ack_payments, ack_closes;
-static bool ack_taken, ack_paid, ack_foreign;
+static bool ack_taken, ack_paid, ack_foreign, refuse_ack, late_ack, tls_ack,
+    entry_ack;
+static unsigned refused_ack_steps;
 static void ack_observed(unsigned phase, uint64_t id)
 {
     CHECK(id);
@@ -340,12 +342,18 @@ static void ack_payment(unsigned action, uint64_t identity,
 static void return_observed(const wl_session_t *session, bool step,
     unsigned cut)
 {
-    CHECK(session == root_session && cut < 7);
+    CHECK(session == root_session && cut < 9);
     if (cut) CHECK(step == (cut != 5));
     ++return_cuts[cut];
+    if (cut == (entry_ack ? 8u : tls_ack ? 7u : 1u) && late_ack &&
+        pending_ack_stop) {
+        pending_ack_stop = false;
+        wl_evaluation_control_test_source_observation_cancel_at = 4;
+    }
     if (cut == (early_ack ? 6u : 4u) && arm_ack_stop) {
         CHECK(!wl_evaluation_control_test_source_observation_cancel_at);
         arm_ack_stop = false;
+        if (refuse_ack) wl_evaluation_control_test_source_ack_refusals = 4;
         if (roll_ack) {
             wl_evaluation_control_t *control = root_session->evaluation_control;
             old_original = wl_evaluation_control_active_attempt_id(control);
@@ -375,11 +383,24 @@ static void *foreign_body_step(void *unused)
 static int step_with_parked_check(wl_session_t *session)
 {
     unsigned before = return_cuts[3];
-    if (pending_ack_stop) {
+    if (pending_ack_stop && !late_ack) {
         pending_ack_stop = false;
         wl_evaluation_control_test_source_observation_cancel_at = 4;
     }
+    unsigned pending = wl_evaluation_control_test_source_ack_refusals;
     int rc = wl_session_step(session);
+    if (refuse_ack && rc == EBUSY && !ack_reserve_id) {
+        CHECK(pending && pending ==
+            wl_evaluation_control_test_source_ack_refusals + (pending ==
+            4 ? 2u : 1u));
+        ++refused_ack_steps;
+        wl_thread_t foreign;
+        unsigned left = wl_evaluation_control_test_source_ack_refusals;
+        CHECK(!wl_thread_create(&foreign, foreign_body_step, NULL));
+        CHECK(!wl_thread_join(&foreign));
+        CHECK(wl_evaluation_control_test_source_ack_refusals == left);
+        return EAGAIN;
+    }
     if (ack_reserve_id && !ack_taken && !ack_foreign && rc == EAGAIN) {
         wl_thread_t worker;
         CHECK(!wl_thread_create(&worker, foreign_body_step, NULL));
@@ -1321,7 +1342,8 @@ static void natural(size_t length, unsigned k, bool controlled, bool observed) {
         if (selected &&
             observed) CHECK(checked_parked_return && return_cuts[1] &&
                 return_cuts[2] && (early_ack || return_cuts[4]) &&
-                return_cuts[1] + (early_ack ? 0u : ack_refusals) ==
+                return_cuts[1] + ((early_ack ||
+                late_ack) ? 0u : ack_refusals) ==
                 return_cuts[3]);
         if (controlled && k == 3 && !observed) CHECK(return_cuts[5]);
         wl_session_test_body_return_observed = NULL;
@@ -1486,15 +1508,24 @@ int main(int argc, char **argv) {
     else if (!strcmp(argv[1], "cache")) {
         cache_consumer(false); cache_consumer(true);
     }else if (!strncmp(argv[1], "root-ack-stop-", 14)) {
+        entry_ack = !strcmp(argv[1], "root-ack-stop-refusal-entry");
+        tls_ack = entry_ack || !strcmp(argv[1], "root-ack-stop-refusal-tls");
+        late_ack = tls_ack || !strcmp(argv[1], "root-ack-stop-refusal-late");
+        bool incoming = late_ack || !strcmp(argv[1],
+                "root-ack-stop-refusal-in");
+        refuse_ack = incoming || !strcmp(argv[1], "root-ack-stop-refusal");
         early_ack = !strcmp(argv[1], "root-ack-stop-early");
         roll_ack = !strcmp(argv[1], "root-ack-stop-roll");
-        stop_on_resume = roll_ack || !strcmp(argv[1], "root-ack-stop-in");
-        CHECK(early_ack || stop_on_resume || !strcmp(argv[1],
+        stop_on_resume = incoming || roll_ack || !strcmp(argv[1],
+                "root-ack-stop-in");
+        CHECK(refuse_ack || early_ack || stop_on_resume || !strcmp(argv[1],
             "root-ack-stop-out"));
         stop_ack = check_root = true;
         wl_session_test_k3_ack_observer = ack_observed;
         wl_session_test_k3_failure_receipt = ack_payment;
         natural(300, 3, true, true);
+        if (refuse_ack) CHECK(refused_ack_steps == (stop_on_resume ? 3u : 2u) &&
+                !wl_evaluation_control_test_source_ack_refusals);
         CHECK(ack_refusals == 1 && ack_reserve_id && ack_samples >= 3 &&
             ack_payments && ack_opens == ack_payments + ack_closes &&
             ack_closes <= 1 && (stop_on_resume || ack_foreign));

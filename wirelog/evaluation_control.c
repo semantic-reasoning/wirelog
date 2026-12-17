@@ -3864,6 +3864,7 @@ wl_evaluation_control_t *wl_evaluation_control_test_k3_reserve_witness;
 uint64_t wl_evaluation_control_test_k3_reserve_witness_id;
 unsigned wl_evaluation_control_test_source_metadata_cancel_at;
 unsigned wl_evaluation_control_test_source_observation_cancel_at;
+unsigned wl_evaluation_control_test_source_ack_refusals;
 unsigned wl_evaluation_control_test_original_entry_cancel_at;
 bool wl_evaluation_control_test_source_issued_cancel_before_finish;
 
@@ -4208,12 +4209,22 @@ wl_evaluation_control_source_observation_settle_locked(
     if (ack && ack->armed) {
         ack->armed = false;
         if (control->stop && !ack->id) {
-            wl_evaluation_control_attempt_begin_result_t next =
-                wl_evaluation_control_private_source_begin_observed(*ack->owner,
-                    (const void *)ack->owner);
+            wl_evaluation_control_attempt_begin_result_t next;
+#ifdef WL_SESSION_TEST_HOOKS
+            if (wl_evaluation_control_test_source_ack_refusals) {
+                --wl_evaluation_control_test_source_ack_refusals;
+                next = (wl_evaluation_control_attempt_begin_result_t){
+                    .protocol = EBUSY
+                };
+            } else
+#endif
+            next = wl_evaluation_control_private_source_begin_observed(
+                *ack->owner, (const void *)ack->owner);
+            /* The stop outlives this context even when BEGIN refuses.
+             * A zero ID conveys no payment authority. */
+            ack->stopped = (int)control->stop;
             if (!next.protocol) {
                 ack->id = next.attempt_id;
-                ack->stopped = (int)control->stop;
                 opened = true;
                 (void)wl_evaluation_control_private_source_sample(ack->owner,
                     ack->id);

@@ -18,6 +18,11 @@ higher quantum. The current quantum is 256.
 | Publication and retries | Observed STEP distinguishes unpublished pre-cutoff interruption from cancellation inside committed delivery. It checks every signed callback and a quiet repeat. Evaluating SNAPSHOT checks both relation images, pending input and retry after a real allocation refusal. The cold direct ACK fixture verifies the already-published image when a later financial constructor fails. The outgoing ACK cases compare the saved five-field receipt to its consumed slot and verify retry, signed removal and callback multiplicity for ordinary and recursive JOIN. |
 | Lifecycle and whole-path accounting | [Classifier and first Source](K3_FIRST_SOURCE.md), [framed caller](K3_FRAME_ACCOUNTING.md), [Native issuance and permanent recovery](K3_NATIVE_ACCOUNTING.md), [physical ACK and caller return](K3_SOURCE_RETURN.md), [ordinary private JOIN](ORDINARY_JOIN_PRIVATE_FINANCE.md) and [pipeline Native dispatch](JOIN_PIPELINE_NATIVE_DISPATCH.md) identify the actual controls and monetary boundaries. The [ordinary public parent](ORDINARY_JOIN_PARENT.md) follows the application call through construction, the physical Native reply, private FINISH, custody of the receipt, OPERATION rearm and the public return. The provider gate verifies these paths against the compiled mutex and atomic implementation. |
 
+The [#2370 issuer inventory](SOURCE_ISSUERS.md) records the lexical
+issuer address, slot reuse, stopped BANK handoff and private ACK retry.
+Its local bounds do not activate the unary initializer or establish
+whole-route carry.
+
 The five operator rows under #2371 use the evidence above together with the
 required provider results on the tested revision. The PR records its tested head
 or merge SHA, compiler, mutex provider and actual Meson results. The provider

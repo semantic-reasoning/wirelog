@@ -19,6 +19,11 @@ SELECTORS = [
     "native-initial-alloc-step", "native-initial-mutex-snapshot",
     "live-alloc-step-advance", "live-mutex-snapshot-ack",
     "root-ack-stop-early", "root-ack-stop-out", "root-ack-stop-in", "root-ack-stop-roll",
+    "root-ack-stop-refusal",
+    "root-ack-stop-refusal-in",
+    "root-ack-stop-refusal-late",
+    "root-ack-stop-refusal-tls",
+    "root-ack-stop-refusal-entry",
     "request-copy-step", "request-copy-snapshot", "request-rebegin-step", "request-rebegin-snapshot",
     "live-alloc-reserve-step-status", "live-alloc-reserve-snapshot-status",
     "live-ids-reserve-step-status", "live-ids-reserve-snapshot-status",
@@ -36,6 +41,7 @@ SELECTORS = [
     for action in ("advance", "status", "ack")
 ]
 TESTS = [f"evaluation_materialized_selectors_{mode}" for mode in SELECTORS] + [
+    "evaluation_source_bank", "evaluation_source_finance", "session_source_unstarted",
     "recursive_extrema_types", "recursive_extrema_types_float",
     "recursive_extrema_types_symbol", "recursive_extrema_types_mixed",
     "recursive_extrema_retry", "recursive_extrema_retry_work",

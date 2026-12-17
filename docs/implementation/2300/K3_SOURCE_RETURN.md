@@ -198,8 +198,8 @@ A genuine final ACK arms the live generic OPERATION observation. Only the
 closed physical child of the uncommitted STEP can select this transfer.
 The admission constructed a separate Normal controller with limit 256 and
 attached it to its permanent owner slot. When the generic BANK observes a
-stop, it begins the Normal generation under the private mutex before freezing
-the seven-field BANK report. It observes the new generation before and after
+stop, it attempts to begin the Normal generation under the private mutex before freezing
+the seven-field BANK report. On success it samples the generation around
 freezing the report. The BANK never waits for a Native lock. The Normal
 controller's charge and FINISH routines release its mutex before invoking a
 backend or reentering the BANK.
@@ -217,7 +217,7 @@ Native ACK, Original charge or result publication is required.
 | Authoritative generic sample to reserve's checked BEGIN zero | 227 | 222 | 231 | 236 |
 | BEGIN zero to the reserve sample preceding the BANK report | 175 | 170 | 178 | 183 |
 | Reserve sample across the BANK report to the following reserve sample | 185 | 185 | 194 | 194 |
-| Final outgoing reserve sample to first matching public reentry sample | 216 | 206 | 214 | 224 |
+| Final outgoing reserve sample to first matching public reentry sample | 220 | 210 | 218 | 228 |
 
 The first row allows 35 through the slow dispatch and 120/115/123/128
 through the generic mutex, exact context/lane checks and zero. The second
@@ -232,11 +232,16 @@ return and 103/103/108/108 to freeze the report, publish inactive, clear
 four lane members, revoke the parked id where applicable and select the
 next sample. The public-return row allows 12 for the preceding sample
 return, the checked unlock (26/21/21/26), public return and lookup (46),
-the next admission lock (34/29/29/34), 23 for the actor/continuation
+the next admission lock (34/29/29/34), 27 for the actor/continuation
 selection and at most 75/75/83/83 for the incoming real private sample.
 These bounds cover the successful transfer to the independently admitted
 reserve, including a stopped OPERATION. A denied private BEGIN supplies
 neither a zero nor a positive payment.
+
+The four additional public-return units count the admission's ID load
+and branch after selecting the saved stop. See the [issuer inventory](SOURCE_ISSUERS.md)
+for the separate refused-BEGIN path. The two paths share no authority
+until a successful BEGIN has produced an ID.
 
 For a first mandatory 224 with no intervening positive, disjoint lower
 assignments are 58 for the successful private BEGIN owner/attempt work,

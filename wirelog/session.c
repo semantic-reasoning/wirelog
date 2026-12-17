@@ -208,6 +208,7 @@ typedef struct wl_session_source_scope {
         WL_SESSION_READY_MAIN_REBEGIN,
         WL_SESSION_READY_COMPLETED_REBEGIN,
         WL_SESSION_READY_COMPLETED_ACK,
+        WL_SESSION_READY_ACK_BEGIN_REFUSED,
     } observation_state;
     /* Initialized only when observation_state becomes DELIVERED. */
     bool delivered_live_main;
@@ -405,6 +406,8 @@ static int wl_session_source_unpaid_poll(wl_session_source_scope_t *,
  * Transfer to the already admitted Normal reserve, preserving its generation
  * until the first positive mandatory action adopts it. */
 #ifdef WL_SESSION_TEST_HOOKS
+void (*wl_session_test_body_return_observed)(const wl_session_t *, bool,
+    unsigned);
 void (*wl_session_test_k3_ack_observer)(unsigned, uint64_t);
 #define WL_SESSION_ACK_OBSERVED(phase, id) do { \
             if (wl_session_test_k3_ack_observer) \
@@ -426,24 +429,29 @@ wl_session_source_ack_poll(wl_session_admission_t *admission)
     return rc;
 }
 
-static void
+static int
 wl_session_source_ack_begin(wl_session_admission_t *admission, int stopped)
 {
-    if (admission->body_ack.id) {
-        (void)wl_session_source_ack_poll(admission);
-        return;
-    }
+    if (admission->body_ack.id) return wl_session_source_ack_poll(admission);
     if (!admission->body_ack_parked ||
         (stopped != WL_EVALUATION_CONTROL_CANCELLED &&
-        stopped != WL_EVALUATION_CONTROL_WORK_LIMIT)) return;
+        stopped != WL_EVALUATION_CONTROL_WORK_LIMIT)) return EINVAL;
+    admission->body_ack_actor = &wl_session_thread_cookie;
+    admission->body_ack.stopped = stopped;
+#ifdef WL_SESSION_TEST_HOOKS
+    if (wl_evaluation_control_test_source_ack_refusals) {
+        --wl_evaluation_control_test_source_ack_refusals;
+        return EBUSY;
+    }
+#endif
     wl_evaluation_control_attempt_begin_result_t begun =
         wl_evaluation_control_private_source_begin_observed(
         admission->k3_failure_source,
         (const void *)&admission->k3_failure_source);
-    if (begun.protocol || !begun.attempt_id) return;
-    admission->body_ack_actor = &wl_session_thread_cookie;
+    if (begun.protocol || !begun.attempt_id)
+        return begun.protocol ? begun.protocol : EINVAL;
     admission->body_ack.id = begun.attempt_id;
-    admission->body_ack.stopped = stopped;
+    return 0;
 }
 
 static uint64_t
@@ -1345,21 +1353,23 @@ wl_session_source_status_complete(const wl_session_t *session, uint64_t id)
 /* A moved generic observation is still owned by this admitted public call.
  * Complete the canonical stop even between admission and Native dispatch.
  * The physical owner gets the next call and its retained reply exactly once. */
-static void
+static int
 wl_session_source_body_resume_checkpoint(wl_session_source_scope_t *scope)
 {
     wl_session_source_retirement_step_cut(scope);
     int rc =
         wl_evaluation_control_source_observation_tick(&scope->bank_context);
     wl_session_source_retirement_step_cut(scope);
-    if (!rc) return;
+    if (!rc) return 0;
     if (scope->bank_context.identity) wl_session_gate_fatal();
     if (scope->body_ack) scope->admission->body_ack_parked = true;
-    wl_session_source_ack_begin(scope->admission, rc);
+    int protocol = scope->admission->body_ack_parked ?
+        wl_session_source_ack_begin(scope->admission, rc) : 0;
     scope->observation_open = false;
     scope->body_return = false;
     scope->body_ack = false;
     scope->observation_stop = rc;
+    return protocol;
 }
 
 int
@@ -1387,8 +1397,19 @@ wl_session_source_ready_backend_progress(wl_session_t *session,
                 (!session->source_c1_admission &&
                 scope->metadata_mode == WL_SESSION_SOURCE_METADATA_NONE &&
                 scope->observation_state == WL_SESSION_READY_REFUSAL_NONE))) {
-                wl_session_source_body_resume_checkpoint(scope);
-                return 0;
+#ifdef WL_SESSION_TEST_HOOKS
+                if (cut == WL_EVALUATION_CONTROL_SOURCE_READY_BACKEND_ENTRY &&
+                    !scope->ordinary_return) {
+                    if (wl_session_test_body_return_observed)
+                        wl_session_test_body_return_observed(session, true, 8);
+                }
+#endif
+                int protocol = wl_session_source_body_resume_checkpoint(scope);
+                if (protocol &&
+                    cut == WL_EVALUATION_CONTROL_SOURCE_READY_BACKEND_ENTRY)
+                    scope->observation_state =
+                        WL_SESSION_READY_ACK_BEGIN_REFUSED;
+                return protocol;
             }
             if (session->source_c1_admission) return 0;
             if (scope->observation_state == WL_SESSION_READY_ORIGINAL_ENTRY
@@ -3404,8 +3425,6 @@ wl_session_source_k3_recovery_body(const wl_session_t *session)
 }
 
 #ifdef WL_SESSION_TEST_HOOKS
-void (*wl_session_test_body_return_observed)(const wl_session_t *, bool,
-    unsigned);
 #define WL_SESSION_BODY_RETURN_WITNESS(s, p) do { \
             if ((s)->ordinary_return) { WL_SESSION_JOIN_PARENT_WITNESS(s, p); } \
             else if (wl_session_test_body_return_observed) \
@@ -5553,7 +5572,7 @@ wl_session_release_k3_failure_source(void *payload)
 static int
 wl_session_admission_retire_sources(wl_session_admission_t *admission)
 {
-    if (admission->body_ack.id) wl_session_source_ack_complete(admission);
+    if (admission->body_ack.stopped) wl_session_source_ack_complete(admission);
     wl_evaluation_control_t **slots[] = {
         &admission->ordinary_snapshot_reserve,
         &admission->k3_recovery_body.control, &admission->k3_failure_source,
@@ -6045,9 +6064,21 @@ wl_session_operation_begin_step(wl_session_t *session,
         return 0;
     }
     if (wl_session_admission_lock(admission)) return EIO;
-    if (admission->body_ack.id && !admission->body_context.identity &&
-        !admission->active_operations) {
-        int rc = wl_session_source_ack_poll(admission);
+    if (!admission->active_operations && admission->body_ack.stopped &&
+        !admission->body_context.identity) {
+        /* A refused reserve BEGIN owns no generation. Resume only the
+         * original actor's request before dispatching any Native work. */
+        int rc;
+        if (admission->body_ack.id)
+            rc = wl_session_source_ack_poll(admission);
+        else if (admission->body_ack_actor != &wl_session_thread_cookie ||
+            admission->closing || admission->exclusive_attempt)
+            rc = EBUSY;
+        else {
+            rc = wl_session_source_ack_begin(admission,
+                    admission->body_ack.stopped);
+            if (!rc) rc = wl_session_source_ack_poll(admission);
+        }
         if (rc) {
             wl_session_checked_unlock(admission); return rc;
         }
@@ -6066,7 +6097,6 @@ wl_session_operation_begin_step(wl_session_t *session,
             admission->source_bank,
             &admission->body_context) : admission->body_ack.stopped;
         wl_session_source_retirement_lease_cut(lease);
-        if (moved) wl_session_source_ack_begin(admission, moved);
         if (moved && admission->body_context.identity) {
             wl_session_checked_unlock(admission); return moved;
         }
@@ -6078,10 +6108,16 @@ wl_session_operation_begin_step(wl_session_t *session,
             moved = wl_evaluation_control_source_observation_move_generic(
                 &admission->body_context, &scope->bank_context);
             wl_session_source_retirement_lease_cut(lease);
-            if (moved) wl_session_source_ack_begin(admission, moved);
         }
         if (moved && admission->body_context.identity) {
             wl_session_checked_unlock(admission); return moved;
+        }
+        if (moved && admission->body_ack_parked) {
+            int protocol = wl_session_source_ack_begin(admission, moved);
+            if (protocol) {
+                wl_session_checked_unlock(admission);
+                return protocol;
+            }
         }
         if (!moved && admission->ordinary_parent_parked)
             moved =
@@ -6102,7 +6138,12 @@ wl_session_operation_begin_step(wl_session_t *session,
         admission->active_operations = 1;
         if (!moved) {
             WL_SESSION_BODY_RETURN_WITNESS(scope, 1);
-            wl_session_source_body_resume_checkpoint(scope);
+            int protocol = wl_session_source_body_resume_checkpoint(scope);
+            if (protocol) {
+                admission->active_operations = 0;
+                wl_session_checked_unlock(admission);
+                return protocol;
+            }
         } else if (admission->body_ack.id) {
             (void)wl_session_source_ack_poll(admission);
         }
@@ -6929,12 +6970,12 @@ wl_session_operation_end_step(wl_session_t *session,
         wl_session_source_ack_begin(admission, observed);
         if (admission->body_context.identity) wl_session_gate_fatal();
     }
-    if (admission->body_ack.id && continuation_pending) {
+    if (admission->body_ack.stopped && continuation_pending) {
         (void)wl_session_source_ack_poll(admission);
         wl_session_checked_unlock(admission);
         return;
     }
-    if (admission->body_ack.id) wl_session_source_ack_complete(admission);
+    if (admission->body_ack.stopped) wl_session_source_ack_complete(admission);
     if (!admission->body_context.identity && !admission->body_ack.id)
         admission->body_ack_parked = false;
     if (!continuation_pending && admission->ordinary_parent_rearm &&
@@ -7571,7 +7612,7 @@ wl_session_controlled_completion_end(wl_session_t *session,
         (void)wl_session_source_unpaid_progress(ack_scope);
     if (wl_session_admission_lock(admission) != 0)
         wl_session_gate_fatal();
-    if (admission->body_ack.id) wl_session_source_ack_complete(admission);
+    if (admission->body_ack.stopped) wl_session_source_ack_complete(admission);
     if (admission->active_operations != 1)
         wl_session_gate_fatal();
     if (ack_scope && ack_scope->observation_open)
@@ -8577,8 +8618,10 @@ wl_session_step_run(wl_session_t *session, wl_session_source_scope_t *scope,
     if (controlled) {
         wl_session_source_scope = scope;
         wl_session_source_retirement_step_cut(scope);
-        if (scope->body_return) wl_session_source_body_resume_checkpoint(scope);
-        else if (scope->observation_stop && scope->admission->body_ack.id)
+        if (scope->body_return) {
+            rc = wl_session_source_body_resume_checkpoint(scope);
+            if (rc) return wl_session_source_unstarted_end(scope, rc);
+        }else if (scope->observation_stop && scope->admission->body_ack.id)
             (void)wl_session_source_ack_poll(scope->admission);
         if (session->source_c1_admission) {
 #ifdef WL_SESSION_TEST_HOOKS
@@ -8596,9 +8639,14 @@ wl_session_step_run(wl_session_t *session, wl_session_source_scope_t *scope,
     else {
         dispatched = true;
         if (controlled && scope->observation_open) {
-            if (scope->body_return) wl_session_source_body_resume_checkpoint(
-                    scope);
-            else if (scope->observation_recipe) {
+            if (scope->body_return) {
+#ifdef WL_SESSION_TEST_HOOKS
+                if (!scope->ordinary_return) WL_SESSION_BODY_RETURN_WITNESS(
+                        scope, 7);
+#endif
+                rc = wl_session_source_body_resume_checkpoint(scope);
+                if (rc) return wl_session_source_unstarted_end(scope, rc);
+            }else if (scope->observation_recipe) {
                 if (wl_session_source_ready_cut(scope,
                     WL_EVALUATION_CONTROL_SOURCE_READY_DISPATCH))
                     return wl_session_source_unstarted_end(scope, EAGAIN);
@@ -8626,13 +8674,23 @@ wl_session_step_run(wl_session_t *session, wl_session_source_scope_t *scope,
         } else if (controlled && scope->admission) {
             wl_session_source_status_observe(session, scope->admission);
         }
+#ifdef WL_SESSION_TEST_HOOKS
+        if (controlled && scope->admission &&
+            scope->admission->body_ack.stopped &&
+            !scope->admission->body_ack.id)
+            wl_session_gate_fatal();
+#endif
         rc = step(session);
         if (controlled && scope->admission)
             wl_session_source_status_observe(session, scope->admission);
     }
-    if (controlled && rc == ECANCELED && scope->observation_state ==
-        WL_SESSION_READY_REFUSAL_BEFORE_BACKEND_WORK)
-        return wl_session_source_unstarted_end(scope, EAGAIN);
+    if (controlled && rc) {
+        if (scope->observation_state == WL_SESSION_READY_ACK_BEGIN_REFUSED)
+            return wl_session_source_unstarted_end(scope, rc);
+        if (rc == ECANCELED && scope->observation_state ==
+            WL_SESSION_READY_REFUSAL_BEFORE_BACKEND_WORK)
+            return wl_session_source_unstarted_end(scope, EAGAIN);
+    }
     if (controlled &&
         scope->metadata_mode == WL_SESSION_SOURCE_METADATA_RECIPE) {
         if (!dispatched || (rc != EAGAIN

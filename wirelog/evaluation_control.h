@@ -1406,6 +1406,7 @@ enum {
     WL_EVALUATION_CONTROL_TEST_SOURCE_READY_NEXT_OFFER_ACTOR,
 };
 extern unsigned wl_evaluation_control_test_source_observation_cancel_at;
+extern unsigned wl_evaluation_control_test_source_ack_refusals;
 extern bool wl_evaluation_control_test_source_bank_destroy_cancel;
 /* Deliberately invalid financial callers. Statistics are observations only;
  * no underlying BANK controller, context or usable funding pair is loaned. */
