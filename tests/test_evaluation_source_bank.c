@@ -2220,6 +2220,55 @@ parked_foreign(void *data)
     return NULL;
 }
 
+/* The generic BANK report and the private receipt ACK have different
+ * controllers. A refused BEGIN must retain the stop, never the unrelated
+ * active id, after the generic context disappears. */
+static void
+parked_ack_refusal(void)
+{
+    for (unsigned exhausted = 0; exhausted < 2; ++exhausted) {
+        wl_evaluation_control_source_bank_t *bank = NULL;
+        wl_evaluation_control_source_context_t original = {0}, slot = {0};
+        wl_evaluation_control_t *reserve = NULL;
+        wl_evaluation_control_source_ack_reserve_t ack = {.owner = &reserve};
+        CHECK(!wl_evaluation_control_create(256, &reserve));
+        CHECK(!wl_evaluation_control_attach(reserve, &reserve));
+        if (exhausted) {
+            CHECK(!wl_evaluation_control_test_seed_attempt_id(reserve, &reserve,
+                UINT64_MAX));
+        } else {
+            CHECK(!wl_evaluation_control_begin(reserve, &reserve));
+            CHECK(!wl_evaluation_control_charge_attempt(reserve, 1, 17));
+        }
+        CHECK(!wl_evaluation_control_source_bank_create_parked(&bank, &slot,
+            &ack));
+        CHECK(wl_evaluation_control_source_observation_open(bank,
+            &original) == WL_EVALUATION_CONTROL_SOURCE_METADATA_OPEN);
+        ack.armed = true;
+        CHECK(!wl_evaluation_control_source_observation_move_generic(&original,
+            &slot));
+        wl_evaluation_control_test_source_observation_cancel_at = 4;
+        CHECK(wl_evaluation_control_source_observation_tick_parked(bank,
+            &slot) == WL_EVALUATION_CONTROL_CANCELLED);
+        CHECK(!slot.identity && !ack.armed && !ack.id
+            && ack.stopped == WL_EVALUATION_CONTROL_CANCELLED);
+        wl_evaluation_control_report_t report;
+        CHECK(!wl_evaluation_control_test_source_early_report(bank,
+            WL_EVALUATION_CONTROL_SOURCE_OPERATION, &report));
+        CHECK(report.attempt_id == 1 && report.consumed == 10
+            && report.result == ack.stopped);
+        if (!exhausted) {
+            CHECK(!wl_evaluation_control_finish(reserve, &reserve, 0, 0));
+            CHECK(!wl_evaluation_control_report(reserve, &report)
+                && report.attempt_id == 1 && report.consumed == 17
+                && !report.result);
+        }
+        CHECK(!wl_evaluation_control_source_bank_destroy(&bank));
+        CHECK(!wl_evaluation_control_detach(reserve, &reserve));
+        wl_evaluation_control_release(reserve);
+    }
+}
+
 static void
 parked_observation(wl_evaluation_control_source_bank_t *unrelated)
 {
@@ -3270,6 +3319,7 @@ main(int argc, char **argv)
     issued_bind_cases(bank, original, false);
     issued_bind_cases(bank, original, true);
     fixed_observation(bank, original);
+    parked_ack_refusal();
     parked_observation(bank);
     scoped_observation(bank, original);
     ready_proof_contexts(bank);
