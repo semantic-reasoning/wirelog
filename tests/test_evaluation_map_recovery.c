@@ -1074,7 +1074,7 @@ static void gateway_source_probe(wl_col_session_t *sess,
     CHECK(!wl_evaluation_control_create(limit, &source.control)
         && !wl_evaluation_control_attach(source.control, &source)
         && !wl_evaluation_control_begin(source.control, &source));
-    source.attached = source.active = true;
+    source.attached = true; source.active = &source;
     source.id = wl_evaluation_control_active_attempt_id(source.control);
     uint64_t first = source.id;
     wl_columnar_eval_serial_framed_host_reply_t reply = {0};
@@ -1304,7 +1304,7 @@ static void mixed_compare_probe(wl_col_session_t *sess) {
         CHECK(!wl_evaluation_control_create(source.limit, &source.control)
             && !wl_evaluation_control_attach(source.control, &source)
             && !wl_evaluation_control_begin(source.control, &source));
-        source.active = source.attached = true;
+        source.active = &source; source.attached = true;
         source.id = wl_evaluation_control_active_attempt_id(source.control);
         bool marker = ctx->unary_native_cleanup;
         col_rel_t **capture_out = ctx->capture_out;

@@ -31,6 +31,27 @@ endpoint caps include the caller's branch and result binding.
 | Previous Z through returned status | 32 | Branch 1, result 4, unlock 21, return 2, wrapper/binding/branch 4 |
 | Enter next Z through RMW | 76 | Call 3, preserved check 7, control/id call 8, guards 7, lock 21, initialization 2, active and id 11, accounting 4, stop 4, short circuit 2, RMW 7 |
 
+The 25 record-check units include the #2370 lexical address check. Count
+three for the null record, six for loading the active owner and comparing
+it with the record, five each for the control and id guards, and six for
+the unsigned work range and branch. The five groups include the four
+short circuits. For unsigned 64-bit work, subtracting one maps zero to
+UINT64_MAX and maps the valid interval 1 through 256 to 0 through 255.
+This substitutes for the two work predicates. The comparison needs no
+controller call or extra atomic load. A copied record still names the
+original issuer. The check assumes the private record is live and has
+not been independently forged. FINISH still checks the real attachment,
+generation, limit and consumed amount.
+
+The active owner replaces one scalar flag at birth, rebegin, replacement
+and finish. Each ordinary or JOIN birth callback now also clears the
+previous charge on success (record, field, zero and store, four units).
+Checked birth and rebegin already clear it. This is constructor work
+before the first debit. It is never a payment or a refund. The refusal
+path leaves the preceding charge alone when no new control was acquired.
+These local counts do not certify the containing issuer or correlated
+carry across host calls.
+
 Thus the portable endpoint portions of positive→positive, positive→Z, Z→Z
 and Z→positive are at most 181, 150, 108 and 139. A normal edge contains
 one departing unlock and one entering lock. The two Windows wrappers save
