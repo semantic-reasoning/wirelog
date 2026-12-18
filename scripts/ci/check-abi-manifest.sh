@@ -134,7 +134,7 @@ if [ "$host_arch" != "x86_64" ]; then
     # out on purpose, so this is a policy decision rather than a missing
     # prerequisite. Escalating it under WIRELOG_ABI_REQUIRED would turn "check
     # the ABI" into "do not run on arm64" and fail a legitimately out-of-scope
-    # architecture. The job that sets the variable is ubuntu-latest. (#1303)
+    # architecture. The job that sets the variable is ubuntu-26.04. (#1303)
     exit "$SKIP_EXIT"
 fi
 

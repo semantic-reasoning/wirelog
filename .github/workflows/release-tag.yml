@@ -38,7 +38,7 @@ env:
 jobs:
   validate-input:
     name: Validate release tag and commit
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     steps:
       - name: Validate release input shape
         shell: bash
@@ -60,7 +60,7 @@ jobs:
   default:
     name: Tag / default
     needs: [validate-input]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@v5
         with:
@@ -101,7 +101,7 @@ jobs:
   abi:
     name: Tag / ABI
     needs: [validate-input]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@v5
         with:
@@ -235,7 +235,7 @@ jobs:
   fuzz:
     name: Tag / fuzz smoke
     needs: [validate-input]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v5
@@ -277,7 +277,7 @@ jobs:
   mbedtls:
     name: Tag / mbedTLS enabled
     needs: [validate-input]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@v5
         with:
@@ -305,7 +305,7 @@ jobs:
   candidate-consumers:
     name: Tag / installed candidate consumers
     needs: [validate-input]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v5
@@ -428,7 +428,7 @@ jobs:
   sbom:
     name: Tag / SBOM
     needs: [validate-input]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@v5
         with:
@@ -483,7 +483,7 @@ jobs:
   perf-rss-status:
     name: Tag / Perf-RSS availability status
     needs: [validate-input]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     # Bounded because release-verification requires this job to succeed: an
     # unbounded `gh api` would otherwise stall a release for the six-hour
     # default. The query is one small paginated read; five minutes is
@@ -607,13 +607,13 @@ jobs:
     if: ${{ always() }}
     # Hosted timing is advisory, but correctness, RSS, and evidence presence
     # are required by release-perf. Strict stable timing remains a separate
-    # runner contract and must not be inferred from ubuntu-latest, so
+    # runner contract and must not be inferred from ubuntu-26.04, so
     # perf-rss-status publishes an explicit perf/RSS availability status and
     # the gate below refuses to pass without one. That status reads
     # authoritative-runner-unavailable on every run today -- see the job for
     # why -- so the gate records the answer rather than discovering it.
     needs: [default, abi, sbom, fuzz, mbedtls, candidate-consumers, sanitizers, downstream, release-perf, perf-rss-status]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     steps:
       - name: Require every tagged verification job
         env:

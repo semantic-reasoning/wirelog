@@ -23,10 +23,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-latest
+          - os: ubuntu-26.04
             compiler: gcc
             cc: gcc
-          - os: ubuntu-latest
+          - os: ubuntu-26.04
             compiler: clang
             cc: clang
           - os: ubuntu-24.04-arm
@@ -108,11 +108,11 @@ jobs:
         include:
           - compiler: gcc
             cc: gcc
-            runs_on: ubuntu-latest
+            runs_on: ubuntu-26.04
             platform: linux
           - compiler: clang
             cc: clang
-            runs_on: ubuntu-latest
+            runs_on: ubuntu-26.04
             platform: linux
           - compiler: arm64-gcc
             cc: gcc
@@ -182,7 +182,7 @@ jobs:
 
   msan-fuzz:
     name: MSan fuzz smoke / clang
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     steps:
       - name: Checkout exact tag commit
         uses: actions/checkout@v5
