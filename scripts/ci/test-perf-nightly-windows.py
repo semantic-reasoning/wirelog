@@ -15,7 +15,10 @@ WORKFLOW = Path(__file__).resolve().parents[2] / ".github/workflows/perf-nightly
 CONFIGURE = "Configure release + trace ceiling (Windows)"
 BUILD = "Build (Windows)"
 TEST = "Run perf suite (Windows)"
-RUNNER_LABELS = {"self-hosted", "Windows", "X64", "windows-latest", "wirelog-perf"}
+# The exact label set of the Windows perf runner.  Requesting
+# `windows-latest` as well would leave the leg queued once the self-hosted
+# runners stop carrying that label (#2510).
+RUNNER_LABELS = ("self-hosted", "Windows", "X64", "wirelog-perf")
 
 
 def windows_matrix(text: str) -> None:
@@ -43,7 +46,10 @@ def windows_matrix(text: str) -> None:
         raise AssertionError("Windows matrix runner must be valid JSON") from error
     assert isinstance(labels, list) and all(isinstance(label, str) for label in labels), \
         "Windows matrix runner must be a list of labels"
-    assert RUNNER_LABELS <= set(labels), "Windows matrix runner is missing required labels"
+    assert set(RUNNER_LABELS) <= set(labels), "Windows matrix runner is missing required labels"
+    extra = [label for label in labels if label not in RUNNER_LABELS]
+    assert not extra, f"Windows matrix runner has unexpected labels: {extra}"
+    assert len(labels) == len(set(labels)), "Windows matrix runner repeats a label"
 
 
 def step(text: str, name: str) -> str:
@@ -156,6 +162,21 @@ class WindowsWorkflowTests(unittest.TestCase):
                 mutated = self.text.replace(f'"{label}"', '"wrong-label"')
                 with self.assertRaisesRegex(AssertionError, "missing required labels"):
                     validate(mutated)
+
+    def test_extra_runner_labels_fail(self):
+        for label in ("windows-latest", "Windows-ci", "wirelog-perf-2"):
+            with self.subTest(label=label):
+                mutated = self.text.replace('"wirelog-perf"]',
+                                            f'"wirelog-perf", "{label}"]')
+                self.assertNotEqual(mutated, self.text)
+                with self.assertRaisesRegex(AssertionError, "unexpected labels"):
+                    validate(mutated)
+
+    def test_repeated_runner_label_fails(self):
+        mutated = self.text.replace('"wirelog-perf"]', '"wirelog-perf", "X64"]')
+        self.assertNotEqual(mutated, self.text)
+        with self.assertRaisesRegex(AssertionError, "repeats a label"):
+            validate(mutated)
 
     def test_invalid_runner_json_fails(self):
         mutated = self.text.replace('["self-hosted", "Windows"', '[invalid, "Windows"')

@@ -12,15 +12,15 @@ name: Perf Nightly
 #   perf            - self-hosted Linux x64 runner. Build and test tools run
 #                     in its local semantic-reasoning:ubuntu26 image; W=1
 #                     CRDT/CSPA measurements require CPU 0 and valid telemetry.
-#   windows-latest  - MSVC; bench_stability_prep() in the test handles
+#   wirelog-perf    - self-hosted Windows x64 runner, MSVC;
+#                     bench_stability_prep() in the test handles
 #                     thread affinity + HIGH_PRIORITY_CLASS internally.
 #
-# The Windows runner is shared GitHub-hosted. The coefficient-of-
-# variation self-check inside test_log_perf_gate converts noisy runs
-# to SKIP (exit 77) instead of FAIL, so background load never produces
-# a false regression signal. When the gate actually FAILs, it means
-# both wall-delta > 1% AND per-iter > 1 ns tripped on a measurement
-# stable enough to pass the CoV ceiling - a real regression.
+# The coefficient-of-variation self-check inside test_log_perf_gate
+# converts noisy runs to SKIP (exit 77) instead of FAIL, so background
+# load never produces a false regression signal. When the gate actually
+# FAILs, it means both wall-delta > 1% AND per-iter > 1 ns tripped on a
+# measurement stable enough to pass the CoV ceiling - a real regression.
 #
 # fail-fast: false  - both matrix entries run to completion even if
 # one fails, so we get a complete picture per night.
@@ -73,7 +73,7 @@ jobs:
             compiler: gcc
             cc: gcc
           - os: windows
-            runner: '["self-hosted", "Windows", "X64", "windows-latest", "wirelog-perf"]'
+            runner: '["self-hosted", "Windows", "X64", "wirelog-perf"]'
             compiler: msvc
             cc: cl
 
