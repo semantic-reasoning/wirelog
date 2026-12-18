@@ -1687,3 +1687,70 @@ with three individual test timeouts. The multiplier provides headroom
 for those tests while keeping the lane and shard deadlines bounded.
 [GCC job log](https://github.com/semantic-reasoning/wirelog/actions/runs/48553629023/job/149178612048)
 [Clang job log](https://github.com/semantic-reasoning/wirelog/actions/runs/48553629023/job/149178612261)
+
+## Runner pools (#2510)
+
+Before #2510, GitHub-hosted runners and the organization's self-hosted runners
+both answered `ubuntu-latest`, `ubuntu-26.04` and `windows-latest`, so a job
+that requested one of those labels could land in either pool ("Measured
+baseline" above records the effect).  #2510 changes what the workflows
+request:
+
+- `build-linux-clang-shards` and `sanitizer-gcc-shards` in `ci-pr.yml` request
+  `[self-hosted, X64, ubuntu-26.04-ci]`.  Their collecting jobs,
+  `Build / ubuntu-26.04 / clang` and `Sanitizers / ubuntu-26.04 / gcc`, request
+  `ubuntu-26.04`, and no job name changed.
+- The perf jobs keep their own label sets.  `[self-hosted, X64, Windows-ci]` is
+  reserved; no job requests it.
+- Every other job requests one of the labels GitHub provides for its hosted
+  runners: `ubuntu-26.04`, `ubuntu-26.04-arm`, `ubuntu-24.04-arm`,
+  `macos-latest`, `macos-15` or `windows-latest`.  Apart from the three
+  `release-tag.yml` jobs that #2509 moves, no job requests `ubuntu-latest`.
+
+Until the self-hosted runners stop carrying `ubuntu-latest`, `ubuntu-26.04` and
+`windows-latest`, a job that requests one of those labels can still be served
+by a self-hosted runner, as before.  Once the labels are removed from them,
+only a GitHub-hosted runner can serve such a request.  The text elsewhere in
+this document that describes the mixed pools records the state before that
+removal.
+
+The self-hosted CI runners can carry different compiler versions: in job logs
+from 2026-12-12 to 2026-12-18, i406-d2 built with gcc 13.3 and clang 18.1.3 and
+i401-6 with gcc 15.2 and clang 21.1.8.  Each shard of the two moved jobs
+records its runner and compiler version lines, and the collecting jobs print
+them in the log and the step summary.  The re-sharding rule in "Linux Clang PR
+lane (#2397)" was set from hosted shard times; shard times from the
+self-hosted pool are a different population.
+
+A fork pull request that runs `ci-pr.yml` unmodified skips both moved jobs:
+their `if:` requires the pull request's head repository to be this repository.
+When the change needs a build (`build-required` is `true`), the collecting jobs
+then fail, so such a pull request cannot pass those two checks.  A fork runs its
+own copy of the workflow, so this guard does not stop an edited copy; that takes
+a repository or runner-group setting, such as requiring approval before outside
+contributors' workflows run.
+
+`scripts/ci/test-runner-pool-partition.py` (abi suite) reads what the
+workflows request, not which runner served a job, and fails on any `runs-on:`
+it cannot resolve.  It checks the exact label sets allowed in each pool; the
+jobs allowed on the self-hosted CI runners, each with its one label set;
+hosted-only requests for `release-tag.yml`, the workflows it calls and the
+workflows listed in the test's `HOSTED_ONLY_WORKFLOWS`; hosted requests for
+every job that holds a write permission; one label set per TSan lane; and job
+names that do not interpolate the matrix key selecting a self-hosted request.
+In a workflow a fork can trigger, and in every workflow such a workflow calls
+through a local `uses:`, no job may request a perf label set, and a job on the
+self-hosted CI runners must carry the fork guard and be needed by a hosted
+collector of a fixed shape:
+
+- a single-line `if:` of `always()` or `!cancelled()` followed only by
+  comparisons of needed jobs' outputs, the same ones as the job's own `if:`
+  without the fork guard;
+- no `continue-on-error` in the job or any step, and no `defaults:` in the
+  job or the workflow;
+- a step with only `name`, `id`, `env` and `run` keys that runs
+  `test "$V" = success`, or an `if [ "$V" != success ]` block whose other
+  lines are `exit 1` and `echo "TEXT"` lines, `TEXT` holding no `"`,
+  backtick, `$(`, `;`, `&` or `|`, with `V` set to the job's result.
+
+The test checks that shape; it does not run the shell.
