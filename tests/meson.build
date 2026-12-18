@@ -1231,6 +1231,13 @@ test('tsan_timeout_policy', py3,
      args: [meson.project_source_root() / 'scripts/ci/test-tsan-timeout-policy.py'],
      suite: 'abi')
 
+# The release Tier 1 sanitizer lanes run as `meson test --slice K/N` shard
+# jobs and a coverage job; pin the lanes, shard counts, multipliers, budgets
+# and the evidence each lane's aggregate must prove.
+test('tier1_sanitizers_contract', py3,
+     args: [meson.project_source_root() / 'scripts/ci/test-tier1-sanitizers-contract.py'],
+     suite: 'abi')
+
 test('branch_protection_contract', py3,
      args: [meson.project_source_root() / 'scripts/ci/test-branch-protection-contract.py'],
      suite: 'abi')
