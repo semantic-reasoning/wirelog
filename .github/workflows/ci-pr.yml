@@ -646,8 +646,16 @@ jobs:
   build-linux-clang-shards:
     name: Build / ubuntu-26.04 / clang / shard ${{ matrix.shard }} of 5
     needs: [lint, build-scope]
-    if: ${{ needs.build-scope.outputs.build-required == 'true' }}
-    runs-on: ubuntu-26.04
+    # Runs in the self-hosted CI pool (#2510), whose runners can carry
+    # different compiler versions: each shard records its toolchain and the
+    # collecting job prints them.  The head-repository term makes a fork pull
+    # request that runs this workflow unmodified skip the shards; when the
+    # change needs a build (`build-required` is `true`), the collecting job
+    # then fails.  A fork runs its own copy of the workflow, so this guard does
+    # not stop an edited copy; that takes a repository or runner-group setting,
+    # such as requiring approval before outside contributors' workflows run.
+    if: ${{ needs.build-scope.outputs.build-required == 'true' && github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on: [self-hosted, X64, ubuntu-26.04-ci]
     timeout-minutes: 60
     strategy:
       fail-fast: false
@@ -664,6 +672,26 @@ jobs:
 
       - name: Install pinned Meson
         uses: ./.github/actions/setup-meson
+
+      - name: Record shard toolchain
+        run: |
+          set -euo pipefail
+          clang_version=$(clang --version | sed -n 1p)
+          gcc_version=$(gcc --version | sed -n 1p)
+          {
+            echo "runner: ${RUNNER_NAME:-unknown} (${RUNNER_ENVIRONMENT:-unknown})"
+            echo "clang: $clang_version"
+            echo "gcc: $gcc_version"
+          } | tee toolchain.txt
+
+      - name: Upload shard toolchain
+        uses: actions/upload-artifact@v7
+        with:
+          name: linux-clang-toolchain-${{ matrix.shard }}
+          path: toolchain.txt
+          overwrite: true
+          retention-days: 7
+          if-no-files-found: error
 
       - name: Configure
         run: meson setup builddir -Dtests=true -DmbedTLS=disabled
@@ -729,7 +757,7 @@ jobs:
           SHARDS_RESULT: ${{ needs.build-linux-clang-shards.result }}
         run: |
           if [ "$SHARDS_RESULT" != success ]; then
-            echo "::error::Linux Clang shard jobs concluded '$SHARDS_RESULT'; every shard must succeed"
+            echo "::error::Linux Clang shard jobs concluded '$SHARDS_RESULT', but every shard must succeed"
             exit 1
           fi
 
@@ -745,6 +773,36 @@ jobs:
         run: >-
           python3 scripts/ci/check-test-shards.py aggregate --count 5
           --sha "${{ github.sha }}" --summary "$GITHUB_STEP_SUMMARY" shard-evidence
+
+      - name: Download shard toolchains
+        # A separate artifact name: linux-clang-shard-* above must match the
+        # coverage evidence alone.
+        uses: actions/download-artifact@v7
+        with:
+          pattern: linux-clang-toolchain-*
+          path: shard-toolchain
+
+      - name: Report shard toolchains
+        # Reports only: the pool can mix toolchains (#2510), and this step
+        # fails only when a shard left no record.
+        run: |
+          set -euo pipefail
+          {
+            echo '### Linux Clang shard toolchains'
+            echo
+            echo '```'
+            for k in 1 2 3 4 5; do
+              f="shard-toolchain/linux-clang-toolchain-$k/toolchain.txt"
+              if [ ! -s "$f" ]; then
+                echo "::error::shard $k recorded no toolchain" >&2
+                exit 1
+              fi
+              sed "s/^/shard $k: /" "$f"
+            done
+            echo '```'
+          } > toolchains.md
+          cat toolchains.md
+          cat toolchains.md >> "$GITHUB_STEP_SUMMARY"
 
   # ==========================================================================
   # Build mbedTLS (released by lint in parallel)
@@ -906,8 +964,16 @@ jobs:
   sanitizer-gcc-shards:
     name: Sanitizers / ubuntu-26.04 / gcc / shard ${{ matrix.shard }} of 2
     needs: [tsan-native, build-scope]
-    if: ${{ needs.build-scope.outputs.build-required == 'true' }}
-    runs-on: ubuntu-26.04
+    # Runs in the self-hosted CI pool (#2510), whose runners can carry
+    # different compiler versions: each shard records its toolchain and the
+    # collecting job prints them.  The head-repository term makes a fork pull
+    # request that runs this workflow unmodified skip the shards; when the
+    # change needs a build (`build-required` is `true`), the collecting job
+    # then fails.  A fork runs its own copy of the workflow, so this guard does
+    # not stop an edited copy; that takes a repository or runner-group setting,
+    # such as requiring approval before outside contributors' workflows run.
+    if: ${{ needs.build-scope.outputs.build-required == 'true' && github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on: [self-hosted, X64, ubuntu-26.04-ci]
     timeout-minutes: 350
     strategy:
       fail-fast: false
@@ -922,6 +988,15 @@ jobs:
 
       - name: Set up Meson 1.12.0
         uses: ./.github/actions/setup-meson
+
+      - name: Record shard toolchain
+        run: |
+          set -euo pipefail
+          gcc_version=$(gcc --version | sed -n 1p)
+          {
+            echo "runner: ${RUNNER_NAME:-unknown} (${RUNNER_ENVIRONMENT:-unknown})"
+            echo "gcc: $gcc_version"
+          } | tee sanitizer-gcc-toolchain.txt
 
       - name: Configure with sanitizers
         run: *configure_asan_ubsan
@@ -949,7 +1024,9 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: sanitizer-gcc-catalog-${{ matrix.shard }}
-          path: sanitizer-gcc-catalog.sha256
+          path: |
+            sanitizer-gcc-catalog.sha256
+            sanitizer-gcc-toolchain.txt
           overwrite: true
           if-no-files-found: error
 
@@ -970,6 +1047,30 @@ jobs:
         with:
           pattern: sanitizer-gcc-catalog-*
           path: sanitizer-catalogs
+
+      - name: Report GCC sanitizer shard toolchains
+        # Reports only: the pool can mix toolchains (#2510).  Printed before
+        # the comparison so that a catalog mismatch shows which toolchains
+        # ran; fails only when a shard left no record.
+        run: |
+          set -euo pipefail
+          {
+            echo '### GCC sanitizer shard toolchains'
+            echo
+            echo '```'
+            for k in 1 2; do
+              d="sanitizer-catalogs/sanitizer-gcc-catalog-$k"
+              if [ ! -s "$d/sanitizer-gcc-toolchain.txt" ]; then
+                echo "::error::shard $k recorded no toolchain" >&2
+                exit 1
+              fi
+              sed "s/^/shard $k: /" "$d/sanitizer-gcc-toolchain.txt"
+              echo "shard $k: catalog $(cat "$d/sanitizer-gcc-catalog.sha256")"
+            done
+            echo '```'
+          } > toolchains.md
+          cat toolchains.md
+          cat toolchains.md >> "$GITHUB_STEP_SUMMARY"
 
       - name: Require identical GCC sanitizer test catalogs
         run: cmp sanitizer-catalogs/sanitizer-gcc-catalog-{1,2}/sanitizer-gcc-catalog.sha256
