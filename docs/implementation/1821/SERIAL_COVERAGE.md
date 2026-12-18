@@ -5208,3 +5208,31 @@ This table describes grant consumption only. Recount the host through the
 first payment, each intervening observation, the binding and first192 path,
 and refusal through dispatch close and return on each supported provider.
 No previous single-admission instruction count certifies those intervals.
+
+### A head that is also an EDB with three or more EDBs in controlled single-worker sessions (#2301)
+
+`wl_columnar_session_seed_edb_head_metadata`, `WL_SESSION_SEED_MATCH_PREPARE`,
+`WL_SESSION_SEED_MATCH_BYTE`, `WL_SESSION_SEED_MATCH_RESULT`,
+`WL_SESSION_SEED_INPUT_NAME`, and `WL_SESSION_SEED_PUBLIC_HEADER` in
+`wirelog/columnar/session.c` now admit `plan->edb_count >= 2` for single
+nonrecursive relations whose head is also one of the EDBs (from one rule or
+several with that head joined by a CONCAT, with ops from VARIABLE, FILTER, MAP,
+JOIN, REDUCE, CONCAT and CONSOLIDATE). Previously the seed-route metadata and
+seed phases assumed `edb_count == 2` (`tx->count == 2`), leaving three-EDB
+programs in `edb_head_unrouted`.
+
+In `tests/test_evaluation_cold_sources.c`, `edb_head` now verifies parity,
+lifecycle mutations, and cold-seal/load execution for `three_join` (`d(x,z) :-
+c(x,y), r(y,z).`), `three_join_count` (`d(x,count(z)) :- c(x,y), r(y,z).`),
+and `three_same_head` (`d(x,y) :- c(x,y), x > 1. d(x,y) :- r(x,y), y > 5.`),
+while `edb_head_stops_three_join` and `edb_head_stops_three_join_cold` verify
+observed-transaction cancellations, cold scan cancel/work stops, memory
+governor denials (`ENOSPC`), and spill read cancellations/faults. A join-batch
+session (`WIRELOG_JOIN_BATCH_BYTES` set) outside the narrow seed shape still
+refuses `three_join` with `ENOTSUP`.
+
+Remaining open after this bundle: a head that is also an EDB in a program with
+more than one relation or a recursive stratum, or in a join-batch/C1 session
+outside the narrow seed shape (refused at STEP/SNAPSHOT entries with `ENOTSUP`),
+an aggregate after a later JOIN (refused by both sessions), and more than one
+worker.
