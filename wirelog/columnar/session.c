@@ -33038,7 +33038,7 @@ wl_columnar_session_prepared_parent_drive(wl_col_session_t *sess,
         p->action_outcome =
             (wl_columnar_eval_stack_prepared_init_action_outcome_t){0};
         rc = wl_columnar_eval_stack_auto_initializer_action_owned(sess,
-                p->action_frame, &request, f->control, f->id,
+                p->action_frame, &request, f->control, f->id, step,
                 &p->action_outcome);
         p->action_protocol = p->action_outcome.needs_ack ? 0 : rc;
         /* A performed error is still a funded action with an ACK obligation.

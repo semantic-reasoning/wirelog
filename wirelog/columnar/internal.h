@@ -10270,7 +10270,7 @@ int wl_columnar_eval_stack_auto_initializer_inspect(
 int wl_columnar_eval_stack_auto_initializer_action_owned(
     wl_col_session_t *, wl_columnar_eval_stack_cleanup_frame_t *,
     const wl_columnar_eval_serial_framed_host_request_t *,
-    wl_evaluation_control_t *, uint64_t,
+    wl_evaluation_control_t *, uint64_t, const void *,
     wl_columnar_eval_stack_prepared_init_action_outcome_t *);
 int wl_columnar_eval_stack_auto_initializer_action_ack_owned(
     wl_col_session_t *, wl_columnar_eval_stack_cleanup_frame_t *,
