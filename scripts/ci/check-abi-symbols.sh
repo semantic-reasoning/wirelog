@@ -87,7 +87,7 @@ case "$(uname -s)" in
     # "this job must actually check the ABI", and escalating here would instead
     # say "this job must not run on Windows" -- a different claim, and a false
     # failure if the required job ever moves. The job that sets it is
-    # ubuntu-latest, so this branch cannot fire there today either way. (#1303)
+    # ubuntu-26.04, so this branch cannot fire there today either way. (#1303)
     echo "check-abi-symbols: SKIP: Windows POSIX layer ($(uname -s)) detected" >&2
     exit "$SKIP_EXIT"
     ;;

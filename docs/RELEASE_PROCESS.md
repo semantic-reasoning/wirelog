@@ -345,7 +345,7 @@ The dedicated Linux `perf-nightly` job uses the local
 `semantic-reasoning:ubuntu26` image and requires the `performance` governor
 and eligible host telemetry. Its ERROR-ceiling CRDT and CSPA timing gates
 require nine trials, correct results, stable coefficient of variation, and
-calibrated targets. The path-filtered required check on `ubuntu-latest` runs
+calibrated targets. The path-filtered required check on `ubuntu-26.04` runs
 heap and LFTJ correctness tests and reports `performance_status=not_evaluated`.
 
 The strict authoritative issue #948 timing job, when enabled, uses two
