@@ -204,7 +204,7 @@ class PerfNightlyDockerContract(unittest.TestCase):
 
     def test_required_pr_gate_remains_hosted_and_unlabeled(self):
         job = REQUIRED.split("\n  perf-gate:\n", 1)[1]
-        self.assertIn("runs-on: ubuntu-latest", job.split("\n    steps:", 1)[0])
+        self.assertIn("runs-on: ubuntu-26.04", job.split("\n    steps:", 1)[0])
         self.assertNotIn("self-hosted", job)
         self.assertNotIn("perf]", job)
 

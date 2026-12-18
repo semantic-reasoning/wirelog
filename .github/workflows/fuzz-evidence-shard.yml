@@ -16,7 +16,7 @@ permissions:
 
 jobs:
   run:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: ${{ fromJSON(inputs.timeout_minutes) }}
     env:
       TARGET: ${{ inputs.target }}

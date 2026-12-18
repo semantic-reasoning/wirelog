@@ -321,7 +321,7 @@ jobs:
     name: Perf portfolio SKIP-rate history
     needs: perf
     if: ${{ always() && !inputs.strict_smoke }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     continue-on-error: true
     steps:
       - uses: actions/checkout@v5
@@ -499,9 +499,9 @@ jobs:
   # release-tier (W=8) invocation and the flake-baseline protocol.
   # ==========================================================================
   stress:
-    name: Stress / ubuntu-latest / gcc / TSan
+    name: Stress / ubuntu-26.04 / gcc / TSan
     if: ${{ !inputs.strict_smoke }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     continue-on-error: true
     steps:
       - uses: actions/checkout@v5
@@ -540,7 +540,7 @@ jobs:
         shell: bash
         run: |
           STATUS="${{ job.status }}"
-          echo "## Stress Nightly: ubuntu-latest / gcc / TSan" >> "$GITHUB_STEP_SUMMARY"
+          echo "## Stress Nightly: ubuntu-26.04 / gcc / TSan" >> "$GITHUB_STEP_SUMMARY"
           echo '' >> "$GITHUB_STEP_SUMMARY"
           echo "Status: **${STATUS}**" >> "$GITHUB_STEP_SUMMARY"
           if [ -f build-stress-tsan/meson-logs/testlog.txt ]; then

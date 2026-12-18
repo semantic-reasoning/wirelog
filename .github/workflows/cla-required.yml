@@ -28,7 +28,7 @@ jobs:
     if: >-
       github.event_name != 'issue_comment' ||
       (github.event.issue.pull_request && github.event.comment.body == '/cla recheck')
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     steps:
       # Trusted code only. Never check out or execute the PR's source here.
       - uses: semantic-reasoning/sr-cla@367df706bcb50842c4103530a0656f4ce50cae70

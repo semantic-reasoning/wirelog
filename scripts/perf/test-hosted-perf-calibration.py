@@ -127,7 +127,7 @@ class HostedPerfWorkflowContract(unittest.TestCase):
                 rf"(?m)^  {re.escape(name)}:\n(.*?)(?=^  [\w-]+:|\Z)",
                 self.workflow, re.S)
             self.assertIsNotNone(block, name)
-            self.assertIn("runs-on: ubuntu-latest", block[1])
+            self.assertIn("runs-on: ubuntu-26.04", block[1])
             self.assertIn("github.repository == 'semantic-reasoning/wirelog'", block[1])
             self.assertIn("github.ref == 'refs/heads/main'", block[1])
 
@@ -166,7 +166,7 @@ class HostedPerfWorkflowContract(unittest.TestCase):
             self.assertIn(token, self.workflow)
         required = (ROOT / ".github/workflows/perf-suite-required.yml").read_text(
             encoding="utf-8")
-        self.assertIn("runs-on: ubuntu-latest", required)
+        self.assertIn("runs-on: ubuntu-26.04", required)
         self.assertNotIn("self-hosted", required)
 
     def test_ineligible_aggregate_fails_but_upload_still_runs(self):

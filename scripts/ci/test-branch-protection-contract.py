@@ -367,7 +367,7 @@ def check_perf_workflow(root: Path) -> None:
     check_perf_coverage(paths)
     for identity in ('name: Perf Suite Required', '  perf-gate:',
                      '    name: Perf Suite (col_rel_compact_runs / heap surfaces)',
-                     '    runs-on: ubuntu-latest'):
+                     '    runs-on: ubuntu-26.04'):
         require(identity in text, "required correctness check identity or host changed")
     require(not any(token in text for token in ('self-hosted', 'WIRELOG_PERF_GATE',
                 'WIRELOG_PERF_REQUIRE', '--suite perf', 'taskset', 'cpupower')),

@@ -21,7 +21,7 @@ permissions:
 jobs:
   validate:
     name: Validate hosted campaign
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     steps:
       - name: Validate six-shard hosted configuration
         env:
@@ -138,7 +138,7 @@ jobs:
     name: Verify hosted campaign evidence
     if: ${{ always() }}
     needs: [shard_1, shard_2, shard_3, shard_4, shard_5, shard_6]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@v5
       - name: Download shard evidence

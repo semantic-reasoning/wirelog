@@ -82,7 +82,7 @@ jobs:
   # =====================================================================
   alignment-arm64:
     name: Android arm64 16K alignment (hard gate)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@v5
 
@@ -195,7 +195,7 @@ jobs:
   # =====================================================================
   negative-host:
     name: Alignment script negative self-test (host Linux .so must fail)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@v5
 
@@ -233,7 +233,7 @@ jobs:
   # =====================================================================
   smoke-x86_64:
     name: Android x86_64 cross-compile smoke
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@v5
 

@@ -40,7 +40,7 @@ class HostedFuzzWorkflowContract(unittest.TestCase):
 
     def test_each_stage_is_hosted_and_below_six_hour_limit(self):
         self.assertNotRegex(self.text, r"runs-on:\s*\$\{{")
-        self.assertEqual(self.text.count("runs-on: ubuntu-latest"), 26)
+        self.assertEqual(self.text.count("runs-on: ubuntu-26.04"), 26)
         self.assertEqual(self.text.count("timeout-minutes: 300"), 24)
         self.assertEqual(self.text.count("actions/upload-artifact@v7"), 25)
         self.assertIn("permissions:\n  contents: read", self.text)
