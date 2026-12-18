@@ -8243,6 +8243,8 @@ foreach edb_part : ['edb_head', 'edb_head_stops_filters',
                     'edb_head_stops_filters_cold', 'edb_head_stops_count',
                     'edb_head_stops_count_cold',
                     'edb_head_stops_count_cold_reduce',
+                    'edb_head_stops_three_join',
+                    'edb_head_stops_three_join_cold',
                     'edb_head_stops_same_head_filters',
                     'edb_head_stops_same_head']
   test('evaluation_cold_' + edb_part + '_sources',
