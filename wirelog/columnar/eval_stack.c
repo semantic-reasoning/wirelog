@@ -6704,12 +6704,24 @@ typedef struct {
     uint64_t id;
 } wl_columnar_eval_stack_init_grant_t;
 
+#ifdef WL_SESSION_TEST_HOOKS
+unsigned wl_columnar_eval_stack_test_init_cancel_at;
+unsigned wl_columnar_eval_stack_test_init_samples;
+#endif
+
 static int
 wl_columnar_eval_stack_init_sample(
     const wl_columnar_eval_stack_init_grant_t *grant)
 {
-    return grant ? wl_evaluation_control_owned_proof_sample(grant->support,
-               grant->owner, grant->id) : 0;
+    if (!grant) return 0;
+#ifdef WL_SESSION_TEST_HOOKS
+    if (wl_columnar_eval_stack_test_init_cancel_at &&
+        ++wl_columnar_eval_stack_test_init_samples ==
+        wl_columnar_eval_stack_test_init_cancel_at)
+        wl_evaluation_control_request_cancel(grant->support);
+#endif
+    return wl_evaluation_control_owned_proof_sample(grant->support,
+               grant->owner, grant->id);
 }
 
 /* This proof deliberately uses the pinned numeric identity and saved tuple,
@@ -8675,7 +8687,8 @@ wl_columnar_eval_stack_auto_select(
 static int
 wl_columnar_eval_stack_initializer_key_prove(
     const wl_columnar_eval_stack_cleanup_frame_t *f,
-    const wl_columnar_eval_cleanup_receipt_key_t *key)
+    const wl_columnar_eval_cleanup_receipt_key_t *key,
+    const wl_columnar_eval_stack_init_grant_t *grant)
 {
     if (!f->cleanup_receipt_index_valid
         || f->cleanup_receipt_index >=
@@ -8685,15 +8698,22 @@ wl_columnar_eval_stack_initializer_key_prove(
         &f->session->cleanup_receipts[f->cleanup_receipt_index];
     if ((r->state != WL_COLUMNAR_EVAL_CLEANUP_RECEIPT_RESERVED
         && r->state != WL_COLUMNAR_EVAL_CLEANUP_RECEIPT_PREPARED)
-        || !wl_columnar_eval_cleanup_receipt_key_equal(key, &r->key)
-        || !wl_columnar_eval_cleanup_receipt_key_equal(key,
-        &f->cleanup_receipt_index_key)
-        || !wl_columnar_eval_stack_framed_key_matches(f, f->session,
+        || !wl_columnar_eval_cleanup_receipt_key_equal(key, &r->key))
+        return EINVAL;
+    int rc = wl_columnar_eval_stack_init_sample(grant);
+    if (rc) return rc;
+    if (!wl_columnar_eval_cleanup_receipt_key_equal(key,
+        &f->cleanup_receipt_index_key)) return EINVAL;
+    rc = wl_columnar_eval_stack_init_sample(grant);
+    if (rc) return rc;
+    if (!wl_columnar_eval_stack_framed_key_matches(f, f->session,
         &f->framed, key)) return EINVAL;
+    rc = wl_columnar_eval_stack_init_sample(grant);
+    if (rc) return rc;
     /* The frame already identifies this slot. A registered owner may
      * corroborate it or veto it, never redirect it or trigger a pool scan. */
     uint32_t index = 0;
-    int rc = wl_columnar_session_native_cleanup_receipt_index(f->session,
+    rc = wl_columnar_session_native_cleanup_receipt_index(f->session,
             key, &index);
     if (rc == ENOENT) return 0;
     return !rc && index == f->cleanup_receipt_index ? 0 : EINVAL;
@@ -8721,7 +8741,7 @@ wl_columnar_eval_stack_auto_initializer_inspect(
         || wl_columnar_eval_stack_prepared_init_prove(f,
         &f->framed.child, NULL))) return EINVAL;
     rc = wl_columnar_eval_stack_initializer_key_prove(f,
-            &f->framed.cleanup_receipt_key);
+            &f->framed.cleanup_receipt_key, NULL);
     if (rc) return rc;
     out->phase = a->phase == WL_COLUMNAR_EVAL_STACK_AUTO_CANCELLED ?
         WL_COLUMNAR_EVAL_STACK_PREPARED_INIT_CANCELLED : i->phase;
@@ -8814,7 +8834,8 @@ wl_columnar_eval_stack_auto_initializer_prove(wl_col_session_t *session,
         report.execution_status != EOVERFLOW)) return EINVAL;
     rc = wl_columnar_eval_stack_init_sample(grant);
     if (rc) return rc;
-    rc = wl_columnar_eval_stack_initializer_key_prove(f, &request->receipt_key);
+    rc = wl_columnar_eval_stack_initializer_key_prove(f, &request->receipt_key,
+            grant);
     if (rc) return rc;
     rc = wl_columnar_eval_stack_init_sample(grant);
     if (rc) return rc;

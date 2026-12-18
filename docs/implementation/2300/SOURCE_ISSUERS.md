@@ -115,3 +115,43 @@ Open certification includes optimized containing callers and actor layouts,
 nonempty C1 forwarding and cleanup, retained launch carry, unary BEGIN and
 its commit and delta publication contracts. The inventory gives no credit
 for a default-off path, an unused reservation or a failed observation.
+
+### Automatic initializer receipt validation
+
+Use the evaluated scalar C convention in
+[STRING_SOURCE_CARRY](../2299/STRING_SOURCE_CARRY.md#expanded-upper-counts).
+On a successful live action outside REDUCE, the former interval between
+the launch report and the end of key validation exceeded 256 even without
+counting the registered owner lookup. The slot, frame index and framed
+receipt each call `wl_columnar_eval_cleanup_receipt_key_equal_observed`.
+Each costs at least 77 on equality. Five nonzero field loads cost 15,
+five comparisons of two fields cost 35, seven negations cost 7 and
+six OR plus four AND operations with their short-circuit decisions cost
+20. The framed session, receipt, epoch, attempt and operation comparisons
+add another 35. This gives **3 × 77 + 35 = 266** before wrapper costs.
+
+The live grant now samples after the slot, index and framed checks. The
+existing sample after registered lookup remains. The serial fixture
+injects cancellation at each of the ten samples on a fresh grant, checks
+zero support and Original debit, and retries the same retained launch.
+Inspection, replay and completed ACK have no live grant to sample.
+
+A separate lower bound concerns positive work before a successful
+256-unit support debit. Count only these disjoint comparisons once.
+
+| Successful validation in the same action | Units |
+| --- | ---: |
+| Four groups of five field pairs above | 140 |
+| Request and context operation, id, identity, bindings, capture flag, output and fallback | 49 |
+| Previous funding, id and protocol against locals | 15 |
+| Numeric cursor, end and binding checks against the automatic owner | 21 |
+| Owner and initializer session, control, attempt, plan, cursor and phase | 42 |
+| Total | 267 |
+
+For incoming residual R at most 256 before these comparisons, with no
+intervening charge or other assignment of this work, the residual at that
+debit is max(0, R − 267) + 256 = 256. No sample, refusal, platform call,
+unused reservation or ACK contributes credit. This local recurrence gives
+no entry bound or Original credit. The split removes the known overlong
+sequence. Upper bounds including sample endpoints, registered lookup,
+REDUCE, return and subsequent calls still require separate proof.
