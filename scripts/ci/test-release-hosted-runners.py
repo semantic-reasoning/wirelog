@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Keep the release signing job on GitHub-hosted Ubuntu 26.04 runners.
+"""Keep hosted-only release jobs on GitHub-hosted Ubuntu 26.04 runners.
 
 Self-hosted runners registered for this organization also answer the
 `ubuntu-latest` and `ubuntu-26.04` labels, so a label alone does not keep a
-job off them.  Every job in release-tag.yml that holds a write permission,
-today only the signing job, must therefore:
+job off them.  Every job in release-tag.yml that holds a write permission, or
+that names `github-hosted` or `hosted-runner` outside a comment, as the
+performance and downstream evidence do, must therefore:
 
 - request `ubuntu-26.04`, the image GitHub serves for `ubuntu-latest` today;
 - run the guard below as its first step, which fails the job unless
@@ -38,7 +39,7 @@ ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = ROOT / ".github" / "workflows" / "release-tag.yml"
 
 RUNS_ON = "ubuntu-26.04"
-EXPECTED_JOBS = {"release-artifacts"}
+EXPECTED_JOBS = {"release-perf", "downstream", "release-artifacts"}
 GUARD = """\
       - name: Require a GitHub-hosted runner
         id: hosted
@@ -85,7 +86,10 @@ def grants_write(lines: list[str]) -> bool:
 
 def needs_hosted(block: str) -> bool:
     lines = code_lines(block)
-    return grants_write(lines)
+    writes = grants_write(lines)
+    hosted = any("github-hosted" in line or "hosted-runner" in line
+                 for line in lines)
+    return writes or hosted
 
 
 def first_step(block: str) -> str:

@@ -138,9 +138,22 @@ jobs:
   release-perf:
     name: Tag / hosted performance and RSS evidence
     needs: [validate-input]
-    runs-on: ubuntu-latest
+    # Hosted only: self-hosted runners here also answer ubuntu-latest and
+    # ubuntu-26.04, so the first step refuses any other runner and every
+    # always/failure step requires it to have passed.
+    # scripts/ci/test-release-hosted-runners.py pins all three.
+    runs-on: ubuntu-26.04
     timeout-minutes: 90
     steps:
+      - name: Require a GitHub-hosted runner
+        id: hosted
+        env:
+          RUNNER_ENVIRONMENT_NAME: ${{ runner.environment }}
+        run: |
+          if [ "$RUNNER_ENVIRONMENT_NAME" != github-hosted ]; then
+            echo "::error::this job runs only on GitHub-hosted runners, not ${RUNNER_ENVIRONMENT_NAME:-an unknown runner} ($RUNNER_NAME)"
+            exit 1
+          fi
       - uses: actions/checkout@v5
         with:
           ref: ${{ env.TAG_REF }}
@@ -199,7 +212,7 @@ jobs:
             --print-errorlogs --num-processes 1 \
             --logbase release-rss-testlog
       - name: Run hosted timing evidence (advisory)
-        if: always()
+        if: always() && steps.hosted.outcome == 'success'
         env:
           WIRELOG_PERF_GATE: '1'
           WIRELOG_PERF_REQUIRE: '1'
@@ -214,7 +227,7 @@ jobs:
           cat build-release-perf-trace/meson-logs/release-log-timing-testlog.txt \
             >> build-release-perf/meson-logs/release-timing-testlog.txt
       - name: Verify release performance evidence
-        if: always()
+        if: always() && steps.hosted.outcome == 'success'
         run: |
           scripts/ci/check-release-perf-evidence.sh \
             build-release-perf/meson-logs/release-correctness-testlog.txt \
@@ -222,7 +235,7 @@ jobs:
             build-release-perf/meson-logs/release-timing-testlog.txt \
             release-perf-evidence/host.txt
       - name: Upload release performance evidence
-        if: always()
+        if: always() && steps.hosted.outcome == 'success'
         uses: actions/upload-artifact@v7
         with:
           name: release-perf-${{ env.TAG_REF }}
@@ -339,12 +352,25 @@ jobs:
   downstream:
     name: Tag / five-workload downstream matrix (DOOP in perf-nightly)
     needs: [validate-input]
-    runs-on: ubuntu-latest
+    # Hosted only: self-hosted runners here also answer ubuntu-latest and
+    # ubuntu-26.04, so the first step refuses any other runner and every
+    # always/failure step requires it to have passed.
+    # scripts/ci/test-release-hosted-runners.py pins all three.
+    runs-on: ubuntu-26.04
     timeout-minutes: 360
     env:
       WIRELOG_GA_ISOLATION_CONTROL: github-hosted-runner
       WIRELOG_GA_ISOLATION_ASSERTION: hosted-runner
     steps:
+      - name: Require a GitHub-hosted runner
+        id: hosted
+        env:
+          RUNNER_ENVIRONMENT_NAME: ${{ runner.environment }}
+        run: |
+          if [ "$RUNNER_ENVIRONMENT_NAME" != github-hosted ]; then
+            echo "::error::this job runs only on GitHub-hosted runners, not ${RUNNER_ENVIRONMENT_NAME:-an unknown runner} ($RUNNER_NAME)"
+            exit 1
+          fi
       - uses: actions/checkout@v5
         with:
           ref: ${{ env.TAG_REF }}
@@ -392,7 +418,7 @@ jobs:
             --output-dir downstream-evidence \
             --skip-workload doop
       - name: Upload downstream evidence
-        if: always()
+        if: always() && steps.hosted.outcome == 'success'
         uses: actions/upload-artifact@v7
         with:
           name: downstream-matrix-${{ env.TAG_REF }}
@@ -403,7 +429,7 @@ jobs:
           if-no-files-found: error
           retention-days: 90
       - name: Clean dedicated runner workspace
-        if: always()
+        if: always() && steps.hosted.outcome == 'success'
         run: rm -rf downstream-dist downstream-evidence
 
   sanitizers:
