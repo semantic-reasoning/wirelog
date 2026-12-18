@@ -11628,16 +11628,16 @@ wl_columnar_session_seed_shape_metadata(const wl_plan_t *plan)
            && r->ops[r->op_count - 1].op == WL_PLAN_OP_CONSOLIDATE;
 }
 
-/* A routing hint only, as above: a two-EDB program whose single nonrecursive
- * relation, from one rule or from several with the same head joined by a
- * CONCAT, has a head that is one of the EDBs, and whose ops are VARIABLE,
- * FILTER, MAP, JOIN, REDUCE, CONCAT and CONSOLIDATE only (#2301). In the cases
- * tried the seed route keeps such a head's base facts apart from its derived
- * rows, as the uncontrolled session does. */
+/* A routing hint only, as above: a program with two or more EDBs whose single
+ * nonrecursive relation, from one rule or from several with the same head
+ * joined by a CONCAT, has a head that is one of the EDBs, and whose ops are
+ * VARIABLE, FILTER, MAP, JOIN, REDUCE, CONCAT and CONSOLIDATE only (#2301). In
+ * the cases tried the seed route keeps such a head's base facts apart from its
+ * derived rows, as the uncontrolled session does. */
 static bool
 wl_columnar_session_seed_edb_head_metadata(const wl_plan_t *plan)
 {
-    if (!plan || plan->edb_count != 2 || plan->stratum_count != 1
+    if (!plan || plan->edb_count < 2 || plan->stratum_count != 1
         || !plan->strata || plan->strata[0].is_recursive
         || plan->strata[0].relation_count != 1
         || !plan->strata[0].relations || !plan->edb_relations) return false;
@@ -23130,14 +23130,15 @@ wl_columnar_session_seed_count_action(wl_col_session_t *sess,
     if (rc) return rc;
     switch (tx->phase) {
     case WL_SESSION_SEED_MATCH_PREPARE:
-        if (!plan->edb_relations || !plan->edb_relations[0]
-            || !plan->edb_relations[1] || !plan->strata[0].relations[0].name)
+        if (!plan->edb_relations || plan->edb_count < 2
+            || !plan->strata[0].relations[0].name)
             return EINVAL;
         tx->seed_match_head_name = plan->strata[0].relations[0].name;
         tx->seed_match_edb = tx->seed_match_count = 0;
         tx->seed_match_byte = 0; tx->seed_match_slot = UINT32_MAX;
         tx->phase = WL_SESSION_SEED_MATCH_BYTE; return 0;
     case WL_SESSION_SEED_MATCH_BYTE: {
+        if (!plan->edb_relations[tx->seed_match_edb]) return EINVAL;
         char a = tx->seed_match_head_name[tx->seed_match_byte];
         char b = plan->edb_relations[tx->seed_match_edb][tx->seed_match_byte];
         if (a == b && a) {
@@ -23149,7 +23150,7 @@ wl_columnar_session_seed_count_action(wl_col_session_t *sess,
             tx->seed_match_slot = tx->seed_match_edb;
         }
         tx->seed_match_byte = 0;
-        if (++tx->seed_match_edb == 2)
+        if (++tx->seed_match_edb == plan->edb_count)
             tx->phase = WL_SESSION_SEED_MATCH_RESULT;
         return 0;
     }
@@ -23159,10 +23160,10 @@ wl_columnar_session_seed_count_action(wl_col_session_t *sess,
         tx->seed_route_started = tx->seed_selected;
         if (tx->seed_selected) {
             tx->seed_slot = tx->seed_match_slot;
-            tx->seed_other_slot = 1 - tx->seed_slot;
+            tx->seed_other_slot = tx->seed_slot == 0 ? 1 : 0;
             tx->seed_model_original = tx->seed_shadow_original = UINT32_MAX;
-            tx->count = 2;
-        } else tx->count = 3;
+            tx->count = plan->edb_count;
+        } else tx->count = plan->edb_count + 1;
         tx->old_count = sess->nrels;
         if (tx->old_count > UINT32_MAX - tx->count) return EOVERFLOW;
         tx->image_cap = tx->count + tx->old_count;
@@ -23399,12 +23400,22 @@ wl_columnar_session_seed_host_action(wl_col_session_t *sess,
     if (rc) return rc;
     switch (tx->phase) {
     case WL_SESSION_SEED_INPUT_NAME: {
+        if (tx->seed_other_slot >= tx->count) return ENOTSUP;
+        if (tx->seed_other_slot == tx->seed_slot) {
+            tx->seed_other_slot++;
+            tx->seed_match_byte = 0;
+            return 0;
+        }
         const char *input = tx->heads[0].plan.ops[0].relation_name;
         const char *wanted = tx->entries[tx->seed_other_slot].name;
-        if (!input) return EINVAL;
+        if (!input || !wanted) return EINVAL;
         char a = input[tx->seed_match_byte],
             b = wanted[tx->seed_match_byte];
-        if (a != b) return ENOTSUP;
+        if (a != b) {
+            tx->seed_other_slot++;
+            tx->seed_match_byte = 0;
+            return 0;
+        }
         if (!a) {
             tx->phase = WL_SESSION_SEED_SIZE; return 0;
         }
@@ -23542,7 +23553,7 @@ wl_columnar_session_seed_host_action(wl_col_session_t *sess,
         }
         tx->phase = WL_SESSION_OBSERVED_EVALUATE; return 0;
     case WL_SESSION_SEED_PUBLIC_HEADER:
-        if (tx->count != 2 || tx->head_count != 1 || tx->seed_slot >= 2
+        if (tx->count < 2 || tx->head_count != 1 || tx->seed_slot >= tx->count
             || tx->heads[0].candidate == tx->seed_old_model
             || tx->entries[tx->seed_slot].relation !=
             tx->heads[0].candidate)
@@ -26245,6 +26256,8 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
             if (tx->seed_selected) {
                 tx->append_active = false;
                 tx->index = tx->op = tx->other = 0; tx->byte = 0;
+                tx->seed_match_byte = 0;
+                tx->seed_other_slot = tx->seed_slot == 0 ? 1 : 0;
                 tx->phase = WL_SESSION_SEED_INPUT_NAME; return 0;
             }
             tx->index = tx->op = tx->other = 0; tx->byte = 0;
