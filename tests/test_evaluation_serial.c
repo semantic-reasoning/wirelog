@@ -1761,6 +1761,9 @@ entry_turn_action(entry_fixture_t *f,
     if (f->initializer_turn) {
         if (f->initializer_outcome.performed) {
             CHECK(f->initializer_outcome.needs_ack && report.consumed == 256);
+            /* Inspection, replay and ACK only see a completed grant. */
+            wl_columnar_eval_stack_test_init_samples = 0;
+            wl_columnar_eval_stack_test_init_cancel_at = 1;
             if (initializer_view.phase ==
                 WL_COLUMNAR_EVAL_STACK_PREPARED_INIT_CAPTURE) {
                 /* Neither replay nor a stale launch can consume the paid ACK.
@@ -1796,6 +1799,8 @@ entry_turn_action(entry_fixture_t *f,
             CHECK(!wl_columnar_eval_stack_auto_initializer_action_ack_owned(
                     f->session, initializer_frame, &request, grant->control,
                     grant->id));
+            CHECK(!wl_columnar_eval_stack_test_init_samples);
+            wl_columnar_eval_stack_test_init_cancel_at = 0;
             if (f->initializer_outcome.launch_consumed)
                 f->previous.previous_valid = false;
         }
@@ -21941,23 +21946,45 @@ test_entry_automatic_prepared_funding(unsigned peer_count)
      * or spend either the new support or the retained Original. */
     CHECK(!wl_columnar_eval_stack_auto_initializer_inspect(
             f.session->cleanup_active, f.session, &stale_view));
-    grant_t *stopped = entry_grant(&f, 256);
-    wl_columnar_eval_serial_framed_host_request_t request = immutable_launch;
-    request.funding = stopped->control; request.funding_id = stopped->id;
-    request.operation = f.operation; request.operation_id = f.id;
-    request.operation_identity = f.operation_identity;
-    request.action = WL_COLUMNAR_EVAL_SERIAL_FRAMED_ADVANCE;
-    request.reply = &f.reply; request.receipt_key = stale_view.key;
-    wl_columnar_eval_stack_prepared_init_action_outcome_t rejected = {0};
-    wl_evaluation_control_request_cancel(stopped->control);
-    CHECK(wl_columnar_eval_stack_auto_initializer_action_owned(f.session,
-        f.session->cleanup_active, &request, stopped->control, stopped->id,
-        &stopped->owner, &rejected) == WL_EVALUATION_CONTROL_CANCELLED);
-    CHECK(!rejected.selected && !rejected.performed && !rejected.needs_ack);
-    (void)wl_evaluation_control_finish(stopped->control, &stopped->owner, 0, 0);
-    CHECK(!wl_evaluation_control_report(stopped->control, &current_report)
-        && current_report.attempt_id == stopped->id && !current_report.consumed
-        && current_report.result == WL_EVALUATION_CONTROL_CANCELLED);
+    /* Pre-cancel and then stop on each of the ten live validation
+     * samples. Every attempt uses a fresh support generation. */
+    for (unsigned cut = 0; cut <= 10; ++cut) {
+        grant_t *stopped = entry_grant(&f, 256);
+        wl_columnar_eval_serial_framed_host_request_t request =
+            immutable_launch;
+        request.funding = stopped->control; request.funding_id = stopped->id;
+        request.operation = f.operation; request.operation_id = f.id;
+        request.operation_identity = f.operation_identity;
+        request.action = WL_COLUMNAR_EVAL_SERIAL_FRAMED_ADVANCE;
+        request.reply = &f.reply; request.receipt_key = stale_view.key;
+        wl_columnar_eval_stack_prepared_init_action_outcome_t rejected = {0};
+        if (!cut) wl_evaluation_control_request_cancel(stopped->control);
+        wl_columnar_eval_stack_test_init_samples = 0;
+        wl_columnar_eval_stack_test_init_cancel_at = cut;
+        CHECK(wl_columnar_eval_stack_auto_initializer_action_owned(f.session,
+            f.session->cleanup_active, &request, stopped->control, stopped->id,
+            &stopped->owner, &rejected) == WL_EVALUATION_CONTROL_CANCELLED);
+        CHECK(wl_columnar_eval_stack_test_init_samples == cut);
+        wl_columnar_eval_stack_test_init_cancel_at = 0;
+        CHECK(!rejected.selected && !rejected.performed && !rejected.needs_ack);
+        (void)wl_evaluation_control_finish(stopped->control, &stopped->owner, 0,
+            0);
+        CHECK(!wl_evaluation_control_report(stopped->control, &current_report)
+            && current_report.attempt_id == stopped->id &&
+            !current_report.consumed
+            && current_report.result == WL_EVALUATION_CONTROL_CANCELLED);
+        wl_columnar_eval_stack_prepared_init_view_t view;
+        CHECK(!wl_columnar_eval_stack_auto_initializer_inspect(
+                f.session->cleanup_active, f.session, &view)
+            && view.phase == WL_COLUMNAR_EVAL_STACK_PREPARED_INIT_CAPTURE
+            && !view.action_pending && !view.performed &&
+            !view.physical_published);
+        CHECK(!memcmp(&immutable_launch, &f.previous,
+            sizeof(immutable_launch)));
+        CHECK(!wl_evaluation_control_test_active_consumed(f.operation, f.id,
+            &after_initialization) &&
+            after_initialization == before_initialization);
+    }
     for (unsigned retry = 0; retry != 4; ++retry) {
         CHECK(entry_turn(&f, false, 255) == WL_EVALUATION_CONTROL_WORK_LIMIT);
         /* The same invalid transport/range matrix also exercises the new
