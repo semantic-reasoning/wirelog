@@ -1100,6 +1100,14 @@ test('perf_nightly_windows_contract', py3,
      args: [meson.project_source_root() / 'scripts/ci/test-perf-nightly-windows.py'],
      suite: 'abi')
 
+# Issue #2510: in a workflow a fork can trigger, or one such a workflow calls,
+# each job on the self-hosted CI runners must carry the same-repository guard
+# and be needed by a hosted collector whose job and steps have the
+# fail-closed shape the test checks.
+test('runner_pool_partition', py3,
+     args: [meson.project_source_root() / 'scripts/ci/test-runner-pool-partition.py'],
+     suite: 'abi', timeout: 60)
+
 # Protected-main trust boundary for the non-gating campaign-v1 shadow runner.
 # Nested Bash subprocesses need an explicit hang-detection timeout.
 test('perf_paired_shadow_workflow', py3,
