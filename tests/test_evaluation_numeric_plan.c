@@ -7,6 +7,7 @@
 #include "../wirelog/wirelog.h"
 #include "../wirelog/thread.h"
 #include <errno.h>
+#include <inttypes.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -13522,6 +13523,12 @@ test_prepared_init_chunk_exact(void)
                 && init_case_target(&c)->identity == init_case_target(&c)
                 && !wl_columnar_eval_stack_auto_initializer_pending(
                     init_case_fixture(&c)->frame));
+            /* Report actual completed supports and the distinct Original
+             * debit after one-short retries, for the provider matrix. */
+            if (refuse)
+                printf("prepared %s turns %u support %" PRIu64
+                    " original %" PRIu64 "\n", join ? "JOIN" : "unary",
+                    turns, total, init_case_original_consumed(&c) - original);
             /* A published owner retires only through its own cancellation. */
             init_case_close(&c, ERANGE);
         }
