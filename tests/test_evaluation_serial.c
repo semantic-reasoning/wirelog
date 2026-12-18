@@ -1749,6 +1749,26 @@ entry_turn_action(entry_fixture_t *f,
     if (f->initializer_turn) {
         if (f->initializer_outcome.performed) {
             CHECK(f->initializer_outcome.needs_ack && report.consumed == 256);
+            if (initializer_view.phase ==
+                WL_COLUMNAR_EVAL_STACK_PREPARED_INIT_CAPTURE) {
+                /* Neither replay nor a stale launch can consume the paid ACK.
+                 * Retry with the exact completed support and retained key. */
+                wl_columnar_eval_stack_prepared_init_action_outcome_t replay;
+                CHECK(wl_columnar_eval_stack_auto_initializer_action_owned(
+                        f->session, initializer_frame, &request, grant->control,
+                        grant->id, &replay) == EBUSY);
+                CHECK(replay.selected && !replay.performed && replay.needs_ack);
+                wl_columnar_eval_serial_framed_host_request_t stale = request;
+                ++stale.previous_funding_id;
+                CHECK(wl_columnar_eval_stack_auto_initializer_action_ack_owned(
+                        f->session, initializer_frame, &stale, grant->control,
+                        grant->id) == EINVAL);
+                CHECK(!wl_columnar_eval_stack_auto_initializer_inspect(
+                        initializer_frame, f->session, &initializer_view));
+                CHECK(initializer_view.action_pending &&
+                    initializer_view.performed &&
+                    initializer_view.support_id == grant->id);
+            }
             CHECK(!wl_columnar_eval_stack_auto_initializer_action_ack_owned(
                     f->session, initializer_frame, &request, grant->control,
                     grant->id));

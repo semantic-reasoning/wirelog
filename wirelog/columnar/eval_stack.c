@@ -6708,16 +6708,14 @@ wl_columnar_eval_stack_prepared_init_output(
                out, bytes);
 }
 
+/* Both callers have just proved the pinned owner. No transport write,
+ * callback or return to the host may intervene before this private body. */
 static int
-wl_columnar_eval_stack_prepared_init_action(
+wl_columnar_eval_stack_prepared_init_action_proven(
     wl_columnar_eval_stack_cleanup_frame_t *frame,
     const wl_columnar_eval_plan_numeric_attempt_t *owner,
     wl_evaluation_control_t *support, uint64_t id, bool cancel, bool *complete)
 {
-    int rc = wl_columnar_eval_stack_prepared_init_prove(frame, owner);
-    if (rc) return rc;
-    if (!wl_columnar_eval_stack_prepared_init_output(frame, owner, complete,
-        sizeof(*complete))) return EINVAL;
     *complete = false;
     wl_columnar_eval_stack_prepared_initializer_t *i =
         wl_columnar_eval_stack_initializer(frame);
@@ -6729,7 +6727,7 @@ wl_columnar_eval_stack_prepared_init_action(
     /* This genuine positive admission owns this action AND its one-use
      * delayed fixed ACK proof/stores/call/return suffix. Actual four-profile
      * cost and carry qualification must precede automatic activation. */
-    rc = wl_evaluation_control_charge_attempt(support, id,
+    int rc = wl_evaluation_control_charge_attempt(support, id,
             WL_COLUMNAR_EVAL_STACK_PREPARED_INIT_ACTION_WORK);
     if (rc) return rc;
     rc = wl_columnar_eval_stack_prepared_init_original(i);
@@ -6842,6 +6840,20 @@ wl_columnar_eval_stack_prepared_init_action(
     return rc ? rc : footer ? footer : i->cause;
 }
 
+static int
+wl_columnar_eval_stack_prepared_init_action(
+    wl_columnar_eval_stack_cleanup_frame_t *frame,
+    const wl_columnar_eval_plan_numeric_attempt_t *owner,
+    wl_evaluation_control_t *support, uint64_t id, bool cancel, bool *complete)
+{
+    int rc = wl_columnar_eval_stack_prepared_init_prove(frame, owner);
+    if (rc) return rc;
+    if (!wl_columnar_eval_stack_prepared_init_output(frame, owner, complete,
+        sizeof(*complete))) return EINVAL;
+    return wl_columnar_eval_stack_prepared_init_action_proven(frame, owner,
+               support, id, cancel, complete);
+}
+
 int
 wl_columnar_eval_stack_unary_prepared_init_step_owned(
     wl_columnar_eval_stack_cleanup_frame_t *frame,
@@ -6862,14 +6874,11 @@ wl_columnar_eval_stack_unary_prepared_init_cancel_owned(
                id, true, done);
 }
 
-int
-wl_columnar_eval_stack_unary_prepared_init_action_ack_owned(
+static int
+wl_columnar_eval_stack_prepared_init_ack_proven(
     wl_columnar_eval_stack_cleanup_frame_t *frame,
-    const wl_columnar_eval_plan_numeric_attempt_t *owner,
     wl_evaluation_control_t *support, uint64_t id)
 {
-    int rc = wl_columnar_eval_stack_prepared_init_prove(frame, owner);
-    if (rc) return rc;
     wl_columnar_eval_stack_prepared_initializer_t *i =
         wl_columnar_eval_stack_initializer(frame);
     if (!i->action_pending || !i->performed || !i->ack_prepaid
@@ -6877,7 +6886,7 @@ wl_columnar_eval_stack_unary_prepared_init_action_ack_owned(
         || wl_evaluation_control_identity(support) != i->support_identity
         || wl_evaluation_control_active_attempt_id(support)) return EBUSY;
     wl_evaluation_control_report_t report;
-    rc = wl_evaluation_control_report(support, &report);
+    int rc = wl_evaluation_control_report(support, &report);
     if (rc || report.attempt_id != id || report.execution_status
         || report.cleanup_status
         || report.consumed != WL_COLUMNAR_EVAL_STACK_PREPARED_INIT_ACTION_WORK)
@@ -6901,6 +6910,17 @@ wl_columnar_eval_stack_unary_prepared_init_action_ack_owned(
         }
     }
     return 0;
+}
+
+int
+wl_columnar_eval_stack_unary_prepared_init_action_ack_owned(
+    wl_columnar_eval_stack_cleanup_frame_t *frame,
+    const wl_columnar_eval_plan_numeric_attempt_t *owner,
+    wl_evaluation_control_t *support, uint64_t id)
+{
+    int rc = wl_columnar_eval_stack_prepared_init_prove(frame, owner);
+    if (rc) return rc;
+    return wl_columnar_eval_stack_prepared_init_ack_proven(frame, support, id);
 }
 
 int
@@ -8656,17 +8676,14 @@ wl_columnar_eval_stack_auto_initializer_action_owned(wl_col_session_t *session,
         sizeof(*request->reply), out, sizeof(*out))) return EINVAL;
     wl_columnar_eval_stack_prepared_initializer_t *i =
         wl_columnar_eval_stack_initializer(f);
-    out->selected = true; out->performed = false;
-    out->published = i->published; out->cancelled = i->cancelled;
-    out->needs_ack = i->action_pending; out->semantic_cause = i->cause;
-    out->launch_consumed = i->launch_consumed;
-    request->reply->kind = WL_COLUMNAR_EVAL_SERIAL_FRAMED_REPLY_PREPARED_MORE;
-    if (i->action_pending) return EBUSY;
-    if (i->cancelled) {
-        if (i->launch_consumed) return EBUSY;
-        int admitted = wl_evaluation_control_charge_attempt(support, id,
+    /* Delay both transport writes until the last use of the proof. A
+     * pending action belongs to an earlier call, never to this attempt. */
+    bool pending = i->action_pending;
+    if (pending || (i->cancelled && i->launch_consumed)) rc = EBUSY;
+    else if (i->cancelled) {
+        rc = wl_evaluation_control_charge_attempt(support, id,
                 WL_COLUMNAR_EVAL_STACK_PREPARED_INIT_ACTION_WORK);
-        if (admitted) return admitted;
+        if (rc) goto reply;
         wl_columnar_eval_stack_auto_t *a = wl_columnar_eval_stack_automatic(f);
         wl_columnar_eval_serial_framed_attempt_t *ctx = &f->framed;
         i->before_phase = WL_COLUMNAR_EVAL_STACK_PREPARED_INIT_CANCELLED;
@@ -8689,16 +8706,19 @@ wl_columnar_eval_stack_auto_initializer_action_owned(wl_col_session_t *session,
         i->support_identity = wl_evaluation_control_identity(support);
         i->action_result = 0;
         i->performed = i->action_pending = i->ack_prepaid = true;
-        out->performed = out->needs_ack = out->launch_consumed = true;
-        return wl_evaluation_control_charge_attempt(support, id, 0);
+        rc = wl_evaluation_control_charge_attempt(support, id, 0);
+    } else {
+        bool complete = false;
+        bool cancel = request->action == WL_COLUMNAR_EVAL_SERIAL_FRAMED_ABORT
+            || request->action == WL_COLUMNAR_EVAL_SERIAL_FRAMED_NATIVE_CLEANUP
+            || i->cause;
+        rc = wl_columnar_eval_stack_prepared_init_action_proven(f,
+                &f->framed.child, support, id, cancel, &complete);
     }
-    bool complete = false;
-    bool cancel = request->action == WL_COLUMNAR_EVAL_SERIAL_FRAMED_ABORT
-        || request->action == WL_COLUMNAR_EVAL_SERIAL_FRAMED_NATIVE_CLEANUP
-        || i->cause;
-    rc = wl_columnar_eval_stack_prepared_init_action(f, &f->framed.child,
-            support, id, cancel, &complete);
-    out->performed = i->performed; out->published = i->published;
+reply:
+    request->reply->kind = WL_COLUMNAR_EVAL_SERIAL_FRAMED_REPLY_PREPARED_MORE;
+    out->selected = true; out->performed = !pending && i->performed;
+    out->published = i->published;
     out->cancelled = i->cancelled; out->needs_ack = i->action_pending;
     out->semantic_cause = i->cause; out->launch_consumed = i->launch_consumed;
     return rc;
@@ -8714,9 +8734,9 @@ wl_columnar_eval_stack_auto_initializer_action_ack_owned(
     int rc = wl_columnar_eval_stack_auto_initializer_prove(session, f, request,
             support, id);
     if (rc) return rc;
+    rc = wl_columnar_eval_stack_prepared_init_ack_proven(f, support, id);
     request->reply->kind = WL_COLUMNAR_EVAL_SERIAL_FRAMED_REPLY_PREPARED_MORE;
-    return wl_columnar_eval_stack_unary_prepared_init_action_ack_owned(f,
-               &f->framed.child, support, id);
+    return rc;
 }
 
 int
