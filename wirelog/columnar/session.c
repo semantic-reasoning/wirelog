@@ -37433,6 +37433,27 @@ done:
     return (wl_columnar_session_native_error_dispatch_result_t){selected, rc};
 }
 
+/* Veto only. The caller has proved the exact non-free slot and full
+ * frame key on this owner thread. No registered index is dereferenced. */
+bool
+wl_columnar_session_initializer_slot_allowed(const wl_col_session_t *sess,
+    const wl_columnar_eval_cleanup_receipt_key_t *key, uint32_t index)
+{
+    const wl_columnar_controlled_step_t *step = sess->controlled_step;
+    if (!step) return true;
+    if (step->join_cleanup.kind) {
+        if (step->unary_cleanup.registered) return false;
+        if (!step->join_cleanup.receipt_index_valid) return true;
+        return step->join_cleanup.receipt_index == index
+               || !wl_columnar_session_join_cleanup_key_equal(key,
+                   &step->join_cleanup.key);
+    }
+    if (!step->unary_cleanup.registered) return true;
+    return step->unary_cleanup.receipt_index == index
+           || !wl_columnar_session_join_cleanup_key_equal(key,
+               &step->unary_cleanup.key);
+}
+
 /* Registered debt protects admission even when an inner proof is refused.
  * This read-only observation never grants native mutation permission. */
 int

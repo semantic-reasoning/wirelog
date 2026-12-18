@@ -153,5 +153,76 @@ intervening charge or other assignment of this work, the residual at that
 debit is max(0, R − 267) + 256 = 256. No sample, refusal, platform call,
 unused reservation or ACK contributes credit. This local recurrence gives
 no entry bound or Original credit. The split removes the known overlong
-sequence. Upper bounds including sample endpoints, registered lookup,
-REDUCE, return and subsequent calls still require separate proof.
+sequence. The following calculation covers one resulting gap.
+
+### Registered owner veto between live samples six and seven
+
+The slot is already RESERVED or PREPARED and matches all five key fields.
+The indexed frame and framed request also match. Between that proof and
+the veto, the exclusive owner runs no mutating callback. The live samples
+can return early on cancellation. No other thread may change the slot.
+Consequently a matching registered index requires no second slot read.
+An unequal index vetoes exactly the same full key, including when the
+registered index is out of range. Dual ownership is invalid even for an
+unindexed JOIN. An unindexed JOIN alone imposes no restriction. This rule
+cannot authorize a lookup. Other readers still validate the registered
+slot and keep their Source observations.
+
+For a successful live interval outside REDUCE, count from the issuing
+support's cancellation RMW in the last key sample through entry to the
+next cancellation RMW. The scalar convention above excludes the atomic
+interior and test hooks. The bounds include both C atomic and MSVC
+Interlocked argument fronts, with extra room for casts.
+
+| Segment | Upper | Terms |
+| --- | ---: | --- |
+| Exit sample six | 12 | Negate and branch, return zero, wrapper return, bind and test rc |
+| Call and step | 20 | Target and call, two frame fields and key, step load and store, null branch |
+| Select registration | 24 | Up to three nested fields with branches and negations |
+| Compare index and enter equality | 20 | Nested field, index, comparison, OR and decision, call target, key and nested address |
+| Compare key | 44 | Five field pairs at seven, four AND and four decisions, return |
+| Return through key proof | 12 | Negation, return, conditional and literal, return, bind and test rc |
+| Enter sample seven | 20 | Sample call with grant, null guard, owned call with three grant fields |
+| Owned guards | 24 | Three null tests, owner pair, four OR and decisions, branch |
+| Active generation | 24 | Call with control, null branch, atomic address and order or casts and zero, return, id and comparison |
+| Cancellation front | 12 | Atomic address and order or casts, zero, intrinsic and production macro front |
+| Total | 212 | No payment assigned for this bound |
+
+The longest comparison is possible when a different indexed owner
+differs only in the last key field. The protected-owner fixture checks
+this case, the exact index and a conflicting index with a real registered
+JOIN. The generic reader must still reject a corrupted slot. This upper
+does not extend to refusal returns, completed ACK, other intervals or
+optimized native instructions.
+
+### Other live receipt intervals
+
+For samples three through six, under the same successful non-REDUCE
+conditions, a tighter common endpoint allowance is 76.
+
+- Exit costs 8 for negation, branch, literal, two returns, status store,
+  status read and branch.
+- Entry costs at most 18 for the sample call (3), grant check (3) and
+  owned call (two for target and call plus three member loads at three).
+- The three null tests cost 6, comparison against owner costs 5, four
+  OR decisions with operations cost 8 and the branch costs 1.
+- Active generation costs at most 18 for call (3), null check (3),
+  atomic address, order or zero, casts and intrinsic (at most 9),
+  return (1), id and comparison (2).
+- Keep 12 for the cancellation front as above.
+
+With a null Source, a complete receipt equality costs at most 96.
+Add to the 77 above two pointer reads, the guard branch, Source read
+and branch, and return. The outer call with key and member address
+costs six. The wrapper adds six for the inner call with three arguments
+and its return. The distinct framed comparisons below are additional.
+
+| Live interval | Interior upper | Including endpoints |
+| --- | ---: | ---: |
+| Three to four | Key proof call 7, index guard 12, slot address and binding 12, two state comparisons with AND and OR 14, equality 96, negation and branch 2 | 219 |
+| Four to five | Equality 96, negation and branch 2 | 174 |
+| Five to six | Framed call 10, five pairs 35, three AND operations with decisions 6, two stores 2, two field-result guards 6, two inactive REDUCE guards 10, equality 96, return, negation and branch 3 | 244 |
+
+These four adjacent intervals cover only live key validation. The
+launch report, prepared-owner proof and work after the final sample
+remain separate obligations.

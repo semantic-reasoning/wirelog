@@ -10449,6 +10449,9 @@ int wl_columnar_eval_stack_cleanup_receipt_frame_birth_key(
 int wl_columnar_eval_stack_cleanup_receipt_index_key_for_frame(
     wl_columnar_eval_stack_cleanup_frame_t *, uint32_t,
     wl_columnar_eval_cleanup_receipt_key_t *);
+/* Only after proving the frame key, index and live slot together. */
+bool wl_columnar_session_initializer_slot_allowed(const wl_col_session_t *,
+    const wl_columnar_eval_cleanup_receipt_key_t *, uint32_t);
 int wl_columnar_session_native_cleanup_receipt_index_observed(
     const wl_col_session_t *, const wl_columnar_eval_cleanup_receipt_key_t *,
     uint32_t *, const wl_session_source_finance_t *);
