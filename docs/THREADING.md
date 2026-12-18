@@ -1369,48 +1369,73 @@ backend remains the only reliable TSan option.
 ### PR TSan exemption for thread-free tests (#2473, #2478, #2482)
 
 A data race needs two threads. The PR TSan legs therefore run
-`meson test --no-suite tsan-pr-exempt`. The suite holds 1,320 registrations
-across seven thread-free evaluation families:
+`meson test --no-suite tsan-pr-exempt`. The suite holds 1,617 registrations
+across the verified thread-free evaluation families:
 
-- 491 single-worker sweeps of `test_evaluation_recursive_string` (#2473,
+- 497 single-worker sweeps of `test_evaluation_recursive_string` (#2473,
   #2482): the 292 exhaustive cut matrices (`metadata_cuts`, `bottom_cuts`,
   `bottom_alloc`, `public_cuts`, `mainowner`, `publication_retire`,
-  `publication_finish`), 60 `endstage` shards `1..15` (registered uniformly
-  across all builds), and 139 remaining single-worker sweeps (`public_focused`
-  shards `1..15`, `retirement`, `owner`, `stops`, `ended`, `unbound`,
-  `cleared`, `receipt`, `partition`, `owner_audit`, `observer_*`,
-  `readers_end`, `claims_end`, `prepublication_audit`, `cutoff_*`,
-  `publication_audit`, `delivery_*`);
+  `publication_finish`), 60 `endstage` shards `1..15`, the six `heads == 2`
+  focused sweeps (`focused_2_*`, `endstage_focused_2_*`, `public_focused_2_*_0`),
+  and 139 remaining single-worker sweeps (`public_focused` shards `1..15`,
+  `retirement`, `owner`, `stops`, `ended`, `unbound`, `cleared`, `receipt`,
+  `partition`, `owner_audit`, `observer_*`, `readers_end`, `claims_end`,
+  `prepublication_audit`, `cutoff_*`, `publication_audit`, `delivery_*`);
 - 62 cold-input sweeps of `test_evaluation_cold_sources` (#2478, #2479);
 - 49 scalar carrier sweeps across `test_evaluation_recursive_scalar_carriers`
   (37) and `test_evaluation_recursive_scalar_flat` (12) (#2482), with unified
   `fusion_group*`, `fusion_mixed_batch*`, and `fusion_group_batch*` splits
   registered identically in every build;
-- 254 single-worker sweeps of `test_evaluation_seed_hosts` (#2482);
+- 255 single-worker sweeps of `test_evaluation_seed_hosts` (#2482) and 8
+  `evaluation_seed_physical` sweeps (`histories`, `component_*`, `resource`,
+  `paid_tails`, `malformed`, `init`);
 - 295 single-worker sweeps of `test_evaluation_join_cache` (#2482), including
-  142 `eval-control` registrations that retain suite `eval-control`;
+  142 `eval-control` registrations that retain suite `eval-control`, plus 30
+  `evaluation_join_runtime_cache` sweeps and 7 `evaluation_join_acceptance`
+  sweeps;
 - 62 single-worker sweeps of `test_evaluation_join_inline` (#2482, #2367);
-- 107 single-worker sweeps of `test_evaluation_materialized_body` (#2482).
+- 107 single-worker sweeps of `test_evaluation_materialized_body` (#2482);
+- 73 `recursive_extrema_*` and 6 `generated_reduce_domains` sweeps (#2473);
+- 161 single-worker sweeps across `test_evaluation_serial` (61),
+  `test_evaluation_join_hosts` (28), `test_evaluation_empty_edb_sources` (24),
+  `test_evaluation_lftj_hosts` (12), `test_evaluation_expression_extensions` /
+  `hosts` / `reduce` (11), `test_session_frontier_parent` (8),
+  `test_evaluation_differential` (7), `test_evaluation_recursive_filter_seed`
+  (4), `evaluation_serial_join_batch_env_session` (1), `session_snapshot_frontier`
+  (1), and `evaluation_empty_expression_sources` (1).
 
 None of them creates a thread. Fast representatives from every family remain
 outside `tsan-pr-exempt` and keep running under PR TSan:
 
 - `test_evaluation_recursive_string`: `host_pairs` and `refusals` (which use
-  two workers), the 11 other fast feature/failure tests, all four `focused_*`,
-  all four `endstage_focused_*`, `public_focused_*_0`, `retirement` modes 0
-  and 1 at `(1, 1)`, `owner` shard 0 at `(1, 1)`, and the `(1, 1)` case of
-  each four-element sweep;
+  two workers), the 11 other fast feature/failure tests, the `heads == 1`
+  `focused_1_*`, `endstage_focused_1_*`, and `public_focused_1_*_0` sweeps,
+  `retirement` modes 0 and 1 at `(1, 1)`, `owner` shard 0 at `(1, 1)`, and
+  the `(1, 1)` case of each four-element sweep;
 - `test_evaluation_cold_sources`: `snapshot` and `edb_head`;
 - scalar carriers: `evaluation_recursive_scalar_union`,
   `evaluation_recursive_scalar_carriers`, and `evaluation_recursive_scalar_flat`;
-- `test_evaluation_seed_hosts`: `evaluation_seed_hosts_positives` and
-  `evaluation_seed_hosts_inactive_destructor`;
-- `test_evaluation_join_cache`: `evaluation_join_cache_scalar_observed` and
-  `evaluation_join_parent_index_begin`;
+- `test_evaluation_seed_hosts` and `test_evaluation_seed_physical`:
+  `evaluation_seed_hosts_positives`, `evaluation_seed_hosts_inactive_destructor`,
+  and `evaluation_seed_physical_matrix`;
+- `test_evaluation_join_cache`, `runtime_cache`, and `acceptance`:
+  `evaluation_join_cache_scalar_observed`, `evaluation_join_parent_index_begin`,
+  `evaluation_join_runtime_cache_seed_0`, and `evaluation_join_acceptance_chains`;
 - `test_evaluation_join_inline`: `evaluation_join_inline_observed` and
   `evaluation_join_inline_streamed_observed_kind0_strict0`;
 - `test_evaluation_materialized_body`: `evaluation_materialized_body_plain`
-  and `evaluation_materialized_body_inline_left_observed_batch`.
+  and `evaluation_materialized_body_inline_left_observed_batch`;
+- `recursive_extrema_*` and `generated_reduce_domains`:
+  `recursive_extrema_group_cancel` (shard 0, which also covers
+  `check_writer_thread`), `recursive_extrema_types` (`int64`), and
+  `generated_reduce_domains` (`int64`);
+- remaining evaluation families: `evaluation_frontier_original_stops`,
+  `evaluation_recursive_join_finance_one_alloc`,
+  `evaluation_differential_selectors-auto`, `evaluation_join_hosts_funding`,
+  `evaluation_join_hosts_recovery`, `evaluation_lftj_hosts_domains`,
+  `evaluation_empty_edb_sources`, `session_frontier_parent_plain`,
+  `evaluation_expression_extensions` (`core`), and
+  `evaluation_recursive_int64_unary_arms`.
 
 The proof matches each skipped registration to a probed plain one, so every
 build registers the exempt sweeps with the same arguments. A sweep that a
