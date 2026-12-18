@@ -694,6 +694,9 @@ typedef struct {
     wl_columnar_eval_stack_prepared_init_action_outcome_t action_outcome;
     int action_protocol, finish_result;
     bool action_pending, origin_owned, abort_requested, finish_pending;
+    /* The support report has crossed its outer footer. Only its delayed
+     * initializer ACK remains, including when request validation refuses. */
+    bool action_settled;
     /* Genuine prepublication retry keeps this same MAIN allocation. This
      * completed Original report describes history, never Native authority. */
     wl_columnar_eval_delta_observer_t *retained_observer;
@@ -2656,6 +2659,8 @@ void (*wl_columnar_session_test_join_birth_checkpoint)(
 uint64_t (*wl_columnar_session_test_framed_grant_limit)(
     const wl_col_session_t *, wl_columnar_eval_serial_framed_host_action_t,
     uint64_t);
+bool (*wl_columnar_session_test_prepared_init_ack)(
+    const wl_col_session_t *, uint64_t, uint64_t, bool);
 uint64_t (*wl_columnar_session_test_prepared_init_limit)(
     const wl_col_session_t *,
     const wl_columnar_session_test_prepared_init_route_t *, uint64_t);
@@ -32789,7 +32794,19 @@ wl_columnar_session_prepared_parent_settle(wl_col_session_t *sess,
     if (o->terminal_busy && !f->metadata.ready && !f->metadata.scheduled)
         return EBUSY;
     o->terminal_busy = true;
-    int rc = wl_columnar_session_financier_settle(sess, f);
+    int rc = 0;
+    if (p->action_settled) {
+        if (!p->action_pending || !p->action_outcome.needs_ack
+            || !p->action_frame || !f->control || !f->retained
+            || f->owner != step || !f->report_valid
+            || f->report.attempt_id != f->id
+            || f->phase != WL_COLUMNAR_SESSION_FINANCE_CLOSE_OBSERVED
+            || f->metadata.ready || f->metadata.scheduled ||
+            f->outer_source.ready){
+            o->terminal_busy = false;
+            return EINVAL;
+        }
+    } else rc = wl_columnar_session_financier_settle(sess, f);
     if (f->metadata.scheduled) return EAGAIN;
     /* A failed factory is still an actual Source action. Only its consumed
      * receipt authorizes retry/return; a successful birth is never replayed. */
@@ -32806,8 +32823,30 @@ wl_columnar_session_prepared_parent_settle(wl_col_session_t *sess,
         return birth;
     }
     if (!rc) {
-        wl_columnar_session_financier_outer_ack(f);
-        if (p->action_pending && p->action_outcome.needs_ack) {
+        if (!p->action_settled) {
+            wl_columnar_session_financier_outer_ack(f);
+            if (p->action_pending && p->action_outcome.needs_ack) {
+                /* FINISH and the last successful financial observation
+                 * are complete. Keep the exact completed support
+                 * and retained launch until the matching ACK. */
+                p->action_settled = true;
+#ifdef WL_SESSION_TEST_HOOKS
+                if (wl_columnar_session_test_prepared_init_ack)
+                    (void)wl_columnar_session_test_prepared_init_ack(sess,
+                        f->allocation_identity, f->id, false);
+#endif
+                o->terminal_busy = false;
+                return EAGAIN;
+            }
+        } else {
+#ifdef WL_SESSION_TEST_HOOKS
+            if (wl_columnar_session_test_prepared_init_ack &&
+                wl_columnar_session_test_prepared_init_ack(sess,
+                f->allocation_identity, f->id, true)){
+                o->terminal_busy = false;
+                return EAGAIN;
+            }
+#endif
             wl_columnar_eval_serial_framed_host_request_t request;
             rc = wl_columnar_session_prepared_parent_request(sess, step,
                     &request);
@@ -32818,6 +32857,7 @@ wl_columnar_session_prepared_parent_settle(wl_col_session_t *sess,
             if (rc) {
                 o->terminal_busy = false; return rc;
             }
+            p->action_settled = false;
             if (p->action_outcome.launch_consumed) {
                 col_controlled_step_grant_release(step,
                     &step->previous_funding);

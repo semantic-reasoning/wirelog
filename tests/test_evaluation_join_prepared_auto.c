@@ -251,6 +251,34 @@ static unsigned init_route_count;
 static bool init_route_mixed;
 static unsigned init_births, init_births_active;
 
+/* Refuse two consecutive ACK dispatches after each completed support.
+ * The parent must neither repeat settlement nor borrow a new generation. */
+static uint64_t init_support, init_support_id;
+static unsigned init_settlements, init_ack_deferrals;
+static bool
+init_ack(const wl_col_session_t *session, uint64_t support, uint64_t id,
+    bool retry)
+{
+    wl_columnar_eval_stack_prepared_init_view_t view;
+    CHECK(!wl_columnar_eval_stack_auto_initializer_inspect(
+            session->cleanup_active, session, &view));
+    CHECK(view.action_pending && view.performed && support && id
+        && view.support_identity == support && view.support_id == id);
+    if (!retry) {
+        CHECK(!init_support && !init_support_id);
+        init_support = support; init_support_id = id;
+        ++init_settlements;
+        return false;
+    }
+    CHECK(init_support == support && init_support_id == id);
+    if (init_ack_deferrals < 2u * init_settlements) {
+        ++init_ack_deferrals;
+        return true;
+    }
+    init_support = init_support_id = 0;
+    return false;
+}
+
 /* A MAIN financier born for the prepared parent, counted with whether the
  * Original already had an active attempt at that birth. */
 static void
@@ -512,6 +540,8 @@ init_session_case(const init_program_t *program, bool snapshot,
     init_counters_reset(injected);
     *out = (init_outcome_t){0};
     wl_columnar_session_test_prepared_init_limit = init_limit;
+    init_settlements = init_ack_deferrals = 0;
+    wl_columnar_session_test_prepared_init_ack = init_ack;
     wl_columnar_session_test_main_birth = init_main_birth;
     wl_col_session_t *columnar = (wl_col_session_t *)session;
     for (unsigned stop = 0; ; ++stop) {
@@ -528,6 +558,10 @@ init_session_case(const init_program_t *program, bool snapshot,
         CHECK(!wl_evaluation_control_reset(control));
     }
     wl_columnar_session_test_prepared_init_limit = NULL;
+    wl_columnar_session_test_prepared_init_ack = NULL;
+    CHECK(!init_support && !init_support_id
+        && init_settlements == init_calls - init_refused
+        && init_ack_deferrals == 2u * init_settlements);
     wl_columnar_session_test_main_birth = NULL;
     CHECK(init_birth_faults == injected->birth_faults);
     out->births = init_births; out->births_active = init_births_active;

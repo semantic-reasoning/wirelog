@@ -10710,6 +10710,9 @@ typedef struct {
 extern uint64_t (*wl_columnar_session_test_prepared_init_limit)(
     const wl_col_session_t *,
     const wl_columnar_session_test_prepared_init_route_t *, uint64_t);
+/* false announces settlement, true offers the ACK for deferral. */
+extern bool (*wl_columnar_session_test_prepared_init_ack)(
+    const wl_col_session_t *, uint64_t, uint64_t, bool);
 int wl_columnar_session_test_host_abort(wl_col_session_t *);
 extern void (*wl_columnar_session_test_framed_grant_finished)(
     const wl_col_session_t *, wl_columnar_eval_serial_framed_host_action_t,
