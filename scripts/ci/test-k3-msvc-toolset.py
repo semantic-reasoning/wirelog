@@ -103,10 +103,33 @@ class CheckExtraLogTests(unittest.TestCase):
         ]), encoding="utf-8")
         return builddir
 
+    linux = ("prepared owner 392 B (7 steps), work 256 B (4 steps), owner thread id 8 B\n"
+             "prepared unary turns 13 support 3328 original 256\n"
+             "prepared JOIN turns 13 support 3328 original 256\n")
+
     def write_log(self, path, names):
-        path.write_text(
-            "".join(json.dumps({"name": f"wirelog:{n}", "result": "OK"}) + "\n" for n in names),
-            encoding="utf-8")
+        with path.open("w", encoding="utf-8") as log:
+            for name in names:
+                stdout = self.linux if name == "evaluation_prepared_lifecycle" else ""
+                print(json.dumps({"name": f"wirelog:{name}", "result": "OK", "stdout": stdout}), file=log)
+
+    def test_prepared_profiles(self):
+        profile = k3["prepared_profile"]
+        c11 = ("windows", "msvc", "thread_c11.c")
+        win32 = ("windows", "msvc", "thread_msvc.c")
+        wide = ("prepared owner 416 B (7 steps), work 272 B (5 steps), owner thread id 16 B\n"
+                "prepared unary turns 13 support 3328 original 256\n"
+                "prepared JOIN turns 13 support 3328 original 256\n")
+        narrow = ("prepared owner 368 B (6 steps), work 240 B (4 steps), owner thread id 4 B\n"
+                  "prepared unary turns 12 support 3072 original 256\n"
+                  "prepared JOIN turns 12 support 3072 original 256\n")
+        self.assertIn("3328 total", profile(c11, wide))
+        self.assertIn("3072 total", profile(win32, narrow.replace("\n", "\r\n")))
+        for bad in ("", narrow, wide + wide, wide.replace("5 steps", "4 steps"),
+                    wide.replace("7 steps", "6 steps"), wide.replace("JOIN", "unary"),
+                    wide.replace("3328", "3327", 1), wide.replace("original 256", "original 0")):
+            with self.subTest(bad=bad), self.assertRaises(SystemExit):
+                profile(c11, bad)
 
     def test_split_logs_aggregate_cleanly(self):
         with tempfile.TemporaryDirectory() as tmp:

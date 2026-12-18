@@ -4,6 +4,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
@@ -159,6 +160,35 @@ def provider(builddir):
     return system, compiler, threads.pop()
 
 
+def prepared_profile(actual, stdout):
+    """Reconcile physical layout with the two independently paid BEGIN histories."""
+    lines = [line for line in stdout.splitlines() if line.startswith("prepared ")]
+    if len(lines) != 3:
+        raise SystemExit(f"{actual}: missing or duplicate prepared lifecycle evidence")
+    layout = re.fullmatch(
+        r"prepared owner (\d+) B \((\d+) steps\), work (\d+) B \((\d+) steps\), owner thread id (\d+) B",
+        lines[0])
+    if not layout:
+        raise SystemExit(f"{actual}: malformed prepared layout")
+    owner, steps, work, work_steps, actor = map(int, layout.groups())
+    if not 0 < work <= owner or not actor or steps != (owner + 63) // 64 or work_steps != (work + 63) // 64:
+        raise SystemExit(f"{actual}: inconsistent prepared layout")
+    system, _, threads = actual
+    if system == "windows":
+        # Native Windows stores a DWORD even though the thread handle is larger.
+        # The hosted x64 MSVC C11 build passes the complete thrd_t by value.
+        expected = 16 if threads == "thread_c11.c" else 4
+        if actor != expected:
+            raise SystemExit(f"{actual}: unexpected prepared actor size {actor}")
+    # CAPTURE, ADMIT, one action per clear, three RESTOREs and PUBLISH.
+    # This is support consumed over distinct attempts, never a packet upper.
+    turns = steps + 6
+    for route, line in zip(("unary", "JOIN"), lines[1:]):
+        if line != f"prepared {route} turns {turns} support {turns * 256} original 256":
+            raise SystemExit(f"{actual}: inconsistent prepared {route} receipts")
+    return f"{lines[0]}, unary and JOIN each {turns} supports ({turns * 256} total), Original 256"
+
+
 def check(builddir, expected, extra_logs=()):
     actual = provider(builddir)
     if actual not in expected:
@@ -177,6 +207,7 @@ def check(builddir, expected, extra_logs=()):
         if not path.is_file():
             raise SystemExit(f"{builddir}: missing test log {path}")
         log_paths.append(path)
+    lifecycle = ""
     results = {}
     for path in log_paths:
         if not path.is_file():
@@ -189,10 +220,13 @@ def check(builddir, expected, extra_logs=()):
                     if name in results:
                         raise SystemExit(f"{builddir}: duplicate result for {name}")
                     results[name] = result["result"]
+                    if name == "evaluation_prepared_lifecycle":
+                        lifecycle = result.get("stdout") or ""
     failures = {name: results.get(name, "MISSING") for name in TESTS if results.get(name) != "OK"}
     if failures:
         raise SystemExit(f"{builddir}: {failures}")
     message = f"JOIN {actual}: {len(results)} tests passed ({os.getenv('GITHUB_SHA', 'local')})"
+    message += f" - {prepared_profile(actual, lifecycle)}"
     print(message, flush=True)
     if os.getenv("GITHUB_STEP_SUMMARY"):
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
