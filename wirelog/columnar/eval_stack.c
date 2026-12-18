@@ -3527,12 +3527,12 @@ wl_columnar_eval_stack_cleanup_free(
     if (governor) {
         if (recursive) wl_evaluation_control_extrema_recursive_progress(
                 operation, id);
-        bool released = recursive
-            ? wl_columnar_memory_release_frame(&reservation,
+        /* All frames own a fixed allocation. A peer changing the shared
+        * total must not force a CAS retry after physical retirement. */
+        bool released = wl_columnar_memory_release_frame(&reservation,
                 wl_columnar_memory_governor_ref_get(governor),
                 owner, sizeof(wl_columnar_eval_stack_allocation_t), operation,
-                id)
-            : wl_columnar_memory_release(&reservation);
+                id);
         assert(released);
         (void)released;
         wl_columnar_memory_governor_ref_release(governor);
@@ -4324,6 +4324,7 @@ wl_columnar_eval_stack_cleanup_receipt_free_target(
 {
     if (frame->row_debt ||
         wl_columnar_eval_stack_prepared_pending(frame)) return EBUSY;
+    uintptr_t owner = (uintptr_t)frame;
     wl_columnar_memory_reservation_t reservation;
     wl_columnar_memory_governor_ref_t *governor = frame->governor;
     wl_columnar_memory_reservation_init(&reservation);
@@ -4339,7 +4340,9 @@ wl_columnar_eval_stack_cleanup_receipt_free_target(
         sizeof(wl_columnar_eval_stack_allocation_t);
     free(frame);
     if (governor) {
-        bool released = wl_columnar_memory_release(&reservation);
+        bool released = wl_columnar_memory_release_frame(&reservation,
+                wl_columnar_memory_governor_ref_get(governor), owner,
+                sizeof(wl_columnar_eval_stack_allocation_t), NULL, 0);
         assert(released);
         (void)released;
         wl_columnar_memory_governor_ref_release(governor);
