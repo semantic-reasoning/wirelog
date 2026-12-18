@@ -196,6 +196,14 @@ static void protected_owner(wl_col_session_t *sess,
     uint32_t output = 99;
     wl_columnar_eval_cleanup_receipt_key_t wrong = ctx->cleanup_receipt_key;
     wrong.operation_id ^= 1;
+    /* The initializer already knows its slot. Only this registered key
+     * can veto a different position. A last-field mismatch cannot. */
+    uint32_t other = (index + 1) % WL_COLUMNAR_EVAL_STACK_CLEANUP_MAX_FRAMES;
+    CHECK(wl_columnar_session_initializer_slot_allowed(sess,
+        &ctx->cleanup_receipt_key, index));
+    CHECK(!wl_columnar_session_initializer_slot_allowed(sess,
+        &ctx->cleanup_receipt_key, other));
+    CHECK(wl_columnar_session_initializer_slot_allowed(sess, &wrong, other));
     CHECK(wl_columnar_session_native_cleanup_receipt_index(sess, &wrong,
         &output) == ENOENT && output == 99);
     CHECK(wl_columnar_eval_stack_cleanup_receipt_frame_index_bind(ctx->frame,

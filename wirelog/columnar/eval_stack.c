@@ -8712,11 +8712,8 @@ wl_columnar_eval_stack_initializer_key_prove(
     if (rc) return rc;
     /* The frame already identifies this slot. A registered owner may
      * corroborate it or veto it, never redirect it or trigger a pool scan. */
-    uint32_t index = 0;
-    rc = wl_columnar_session_native_cleanup_receipt_index(f->session,
-            key, &index);
-    if (rc == ENOENT) return 0;
-    return !rc && index == f->cleanup_receipt_index ? 0 : EINVAL;
+    return wl_columnar_session_initializer_slot_allowed(f->session, key,
+               f->cleanup_receipt_index) ? 0 : EINVAL;
 }
 
 int
