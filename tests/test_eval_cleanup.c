@@ -1538,6 +1538,112 @@ scalar_control_end(wl_evaluation_control_t *control, const void *owner,
     return report.consumed;
 }
 
+/* #2303: change the shared total between physical retirement and credit.
+ * Only the freed frame's own bytes may leave the governor. */
+static wl_col_session_t *refund_session;
+static wl_columnar_memory_reservation_t *refund_token;
+static wl_columnar_memory_reservation_t refund_peer;
+static uint64_t refund_bytes;
+static unsigned refund_claims, refund_credits;
+
+void
+wl_columnar_memory_test_hook(wl_columnar_memory_reservation_t *token,
+    unsigned phase)
+{
+    if (!refund_session) return;
+    if (phase == WL_COLUMNAR_MEMORY_TEST_FRAME_REFUND) {
+        CHECK(!refund_token && !refund_session->cleanup_reserved_bytes);
+        CHECK(token->bytes == refund_bytes &&
+            reserved(refund_session) == refund_bytes);
+        refund_token = token;
+        wl_columnar_memory_reservation_init(&refund_peer);
+        CHECK(wl_columnar_memory_reserve(token->governor, 17, &refund_peer));
+    } else if (token == refund_token) {
+        if (phase == WL_COLUMNAR_MEMORY_TEST_RELEASE_CLAIMED) {
+            CHECK(!refund_claims++ &&
+                reserved(refund_session) == refund_bytes + 17);
+        } else if (phase == WL_COLUMNAR_MEMORY_TEST_RELEASE_CREDITED) {
+            CHECK(refund_claims == 1 && !refund_credits++);
+            CHECK(reserved(refund_session) == 17);
+            refund_token = NULL;
+        }
+    }
+}
+
+static void
+test_frame_refund(void)
+{
+    wl_col_session_t *s = new_session();
+    for (unsigned cycle = 0; cycle < 4; ++cycle) {
+        wl_evaluation_control_t *op = scalar_control(0, s);
+        s->base.evaluation_control = op;
+        uint64_t id = wl_evaluation_control_active_attempt_id(op);
+        wl_columnar_eval_stack_cleanup_frame_t *frame = NULL;
+        wl_columnar_eval_cleanup_receipt_key_t key;
+        CHECK(
+            !wl_columnar_eval_stack_cleanup_begin_receipted_attempt_controlled(
+                s, &frame, op, id, cycle + 1, &key));
+        refund_bytes = reserved(s);
+        CHECK(refund_bytes && refund_bytes == s->cleanup_reserved_bytes);
+        wl_columnar_source_access_reader_t reader = {0};
+        bool held = cycle % 2 != 0;
+        if (held) {
+            col_rel_t *rel = col_rel_new_auto("held", 1);
+            CHECK(rel && !col_rel_source_reader_acquire(rel, &reader));
+            CHECK(!eval_stack_push(wl_columnar_eval_stack_cleanup_stack(frame),
+                rel, true));
+        }
+        CHECK(!wl_columnar_eval_stack_cleanup_receipt_prepare(frame, &key,
+            EOVERFLOW, false));
+        refund_claims = refund_credits = 0;
+        refund_session = s;
+        wl_columnar_eval_cleanup_outcome_t outcome;
+        CHECK(wl_columnar_eval_stack_cleanup_finish_receipted(&frame, &key,
+            &outcome) == (held ? EBUSY : 0));
+        CHECK(!frame);
+        if (held) {
+            CHECK(outcome ==
+                WL_COLUMNAR_EVAL_CLEANUP_OUTCOME_TRANSFERRED_TO_PENDING);
+            wl_plan_relation_t plan = {0};
+            wl_columnar_eval_serial_framed_host_reply_t reply = {0};
+            for (unsigned turn = 0; turn < 3; ++turn) {
+                if (turn == 1) CHECK(!col_rel_source_reader_release(&reader));
+                wl_evaluation_control_t *grant = frame_begin(turn ==
+                        1 ? 383 : 384);
+                wl_columnar_eval_serial_framed_host_request_t request = {
+                    .funding = grant,
+                    .funding_id =
+                        wl_evaluation_control_active_attempt_id(grant),
+                    .operation = op, .operation_id = id,
+                    .operation_identity = cycle + 1,
+                    .action = WL_COLUMNAR_EVAL_SERIAL_FRAMED_RECEIPT_RETRY,
+                    .receipt_key = key, .reply = &reply
+                };
+                int rc = wl_columnar_eval_serial_framed_relation(&plan, s,
+                        false, &request);
+                int stop = turn == 1 ? WL_EVALUATION_CONTROL_WORK_LIMIT : 0;
+                CHECK(rc == (turn == 0 ? EBUSY : stop));
+                CHECK(frame_finish(stop) == (stop ? 0 : 384));
+                if (turn < 2)
+                    CHECK(s->cleanup_pending_count == 1 && !refund_claims
+                        && reserved(s) == refund_bytes);
+            }
+            CHECK(reply.kind == WL_COLUMNAR_EVAL_SERIAL_FRAMED_REPLY_TERMINAL
+                && reply.execution_result == EOVERFLOW && !reply.committed);
+        }
+        refund_session = NULL;
+        CHECK(!refund_token && refund_claims == 1 && refund_credits == 1);
+        CHECK(!s->cleanup_pending && !s->cleanup_pending_count &&
+            reserved(s) == 17);
+        CHECK(!wl_columnar_eval_stack_cleanup_receipt_ack(s, &key));
+        CHECK(wl_columnar_eval_stack_cleanup_receipt_ack(s, &key) == ENOENT);
+        CHECK(wl_columnar_memory_rollback(&refund_peer) && !reserved(s));
+        s->base.evaluation_control = NULL;
+        scalar_control_end(op, s, 0);
+    }
+    destroy_session(s);
+}
+
 static void
 test_scalar_finite_ledger_bridge(void)
 {
@@ -1659,6 +1765,7 @@ test_scalar_finite_ledger_bridge(void)
 int
 main(void)
 {
+    test_frame_refund();
     test_scalar_finite_ledger_bridge();
     test_admission_and_nesting();
     for (unsigned storage = 0; storage < 3; storage++)
