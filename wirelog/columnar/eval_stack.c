@@ -2849,6 +2849,22 @@ wl_columnar_eval_stack_operator_stack(
 }
 
 static int
+wl_columnar_eval_stack_operator_progress(
+    wl_columnar_eval_stack_cleanup_frame_t *frame, bool consumer,
+    wl_evaluation_control_t *control, uint64_t id)
+{
+    if (consumer && control) {
+        int rc = wl_evaluation_control_observe_attempt(control, id);
+        if (rc) return rc;
+    } else if (control) {
+        wl_evaluation_control_extrema_inspect_progress(control, id, true);
+        return 0;
+    }
+    wl_columnar_eval_stack_recursive_progress(frame);
+    return 0;
+}
+
+static int
 wl_columnar_eval_stack_operator_stack_state(
     wl_columnar_eval_stack_cleanup_frame_t *frame, wl_col_session_t *sess,
     eval_stack_t **out, const void *owner, bool consumer,
@@ -2866,21 +2882,25 @@ wl_columnar_eval_stack_operator_stack_state(
                                       &frame->unary_retired,
                                       &frame->unary_snapshot, &frame->result };
     for (unsigned i = 0; i < sizeof(entries) / sizeof(entries[0]); ++i) {
-        if (control) wl_evaluation_control_extrema_inspect_progress(control, id,
-                true);
-        else wl_columnar_eval_stack_recursive_progress(frame);
+        int rc = wl_columnar_eval_stack_operator_progress(frame, consumer,
+                control, id);
+        if (rc) return rc;
         if (!wl_columnar_eval_stack_unary_entry_inert(entries[i])) return EBUSY;
     }
-    if (control) wl_evaluation_control_extrema_inspect_progress(control, id,
-            true);
-    else wl_columnar_eval_stack_recursive_progress(frame);
+    int progress = wl_columnar_eval_stack_operator_progress(frame, consumer,
+            control, id);
+    if (progress) return progress;
     if (frame->unary_control || frame->unary_attempt_id
         || frame->unary_index || frame->unary_top || frame->unary_thread_valid
         || frame->unary_committed || frame->unary_result_saved
         || frame->unary_alias_rejected || frame->unary_first_result
         || frame->unary_cleanup_result)
         return EBUSY;
-    if (control) wl_evaluation_control_extrema_inspect_progress(control, id,
+    if (consumer && control) {
+        int rc = wl_evaluation_control_observe_attempt(control, id);
+        if (rc) return rc;
+    } else if (control) wl_evaluation_control_extrema_inspect_progress(control,
+            id,
             true);
     wl_columnar_eval_stack_recursive_progress(frame);
     if (!frame->stack.top) {
@@ -2957,13 +2977,18 @@ wl_columnar_eval_stack_operator_stack_owned(
                false);
 }
 
-int
-wl_columnar_eval_stack_consumer_stack_owned(
+static int
+wl_columnar_eval_stack_consumer_stack_body(
     wl_columnar_eval_stack_cleanup_frame_t *frame, wl_col_session_t *sess,
-    eval_stack_t **out, const void *owner, const wl_plan_op_t *op)
+    eval_stack_t **out, const void *owner, const wl_plan_op_t *op,
+    wl_evaluation_control_t *funding, uint64_t id)
 {
     int rc = wl_columnar_eval_stack_numeric_writable(frame, owner);
     if (rc) return rc;
+    if (funding) {
+        rc = wl_evaluation_control_observe_attempt(funding, id);
+        if (rc) return rc;
+    }
     if (!frame->stream_host)
         return wl_columnar_eval_stack_operator_stack_body(frame, sess, out,
                    owner, true);
@@ -2979,7 +3004,16 @@ wl_columnar_eval_stack_consumer_stack_owned(
         || frame->stack.top != frame->stream_top) return EBUSY;
     if (frame->unary_scalar_busy) return EBUSY;
     return wl_columnar_eval_stack_operator_stack_state(frame, sess, out,
-               owner, true, NULL, 0);
+               owner, true, funding, id);
+}
+
+int
+wl_columnar_eval_stack_consumer_stack_owned(
+    wl_columnar_eval_stack_cleanup_frame_t *frame, wl_col_session_t *sess,
+    eval_stack_t **out, const void *owner, const wl_plan_op_t *op)
+{
+    return wl_columnar_eval_stack_consumer_stack_body(frame, sess, out, owner,
+               op, NULL, 0);
 }
 
 /* The consumer-stack proof covers every condition of the filter-context
@@ -2989,11 +3023,14 @@ int
 wl_columnar_eval_stack_consumer_start_owned(
     wl_columnar_eval_stack_cleanup_frame_t *frame, wl_col_session_t *sess,
     eval_stack_t **out, wl_columnar_filter_context_t **ctx, const void *owner,
-    const wl_plan_op_t *op)
+    const wl_plan_op_t *op, wl_evaluation_control_t *funding, uint64_t id)
 {
-    if (!ctx) return EINVAL;
-    int rc = wl_columnar_eval_stack_consumer_stack_owned(frame, sess, out,
-            owner, op);
+    if (!ctx || !frame) return EINVAL;
+    const wl_columnar_eval_plan_numeric_attempt_t *r = owner;
+    if (funding ? !r || !r->join_host || frame->stream_host != r->join_host
+        : frame->stream_host != NULL) return EINVAL;
+    int rc = wl_columnar_eval_stack_consumer_stack_body(frame, sess, out,
+            owner, op, funding, id);
     if (rc) return rc;
     *ctx = &frame->filter;
     return 0;

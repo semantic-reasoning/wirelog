@@ -54,6 +54,13 @@ int wl_columnar_join_pipeline_key_attempt(
 int wl_columnar_join_pipeline_probe_source_owned(const void *,
     const wl_columnar_eval_stack_cleanup_frame_t *, const wl_plan_op_t *,
     const col_rel_t *, const col_rel_t *);
+int wl_columnar_join_probe_stream_start(
+    const wl_columnar_eval_plan_numeric_attempt_t *, const wl_plan_op_t *,
+    wl_columnar_filter_status_t *, wl_evaluation_control_t *, uint64_t, int *);
+#ifdef WL_SESSION_TEST_HOOKS
+void wl_columnar_join_pipeline_test_probe_start(
+    const wl_columnar_eval_plan_numeric_attempt_t *);
+#endif
 /* Legacy child quote: consumer384 already includes its dispatch; do not add1.
  * The funded initialized parent separately pays384+module256 before this
  * child quote. Root and facade each retain384. Other ready children admit1

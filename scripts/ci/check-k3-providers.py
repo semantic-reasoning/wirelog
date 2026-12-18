@@ -74,6 +74,7 @@ TESTS = [f"evaluation_materialized_selectors_{mode}" for mode in SELECTORS] + [
     "evaluation_join_probes_recursive-prefilter",
     "evaluation_join_probes_recursive-prefilter-flat",
     "evaluation_join_probes_funded-probe",
+    "evaluation_join_probes_funding",
     "evaluation_join_cache_scalar_plain", "evaluation_join_cache_scalar_observed",
     "evaluation_join_cache_scalar_snapshot",
     "evaluation_materialized_body_observed_batch-finance-exhaust-create-recovery-body",

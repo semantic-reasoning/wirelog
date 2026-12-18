@@ -1713,6 +1713,26 @@ wl_columnar_join_host_consumer_step(wl_columnar_join_host_t *h,
     return rc;
 }
 
+#ifdef WL_SESSION_TEST_HOOKS
+void
+wl_columnar_join_pipeline_test_probe_start(
+    const wl_columnar_eval_plan_numeric_attempt_t *r)
+{
+    const wl_columnar_join_host_t *h = r->join_host;
+    WL_COLUMNAR_JOIN_HOST_HOOK(h, WL_COLUMNAR_JOIN_PIPELINE_TEST_CONSUMER);
+}
+#endif
+
+static bool
+wl_columnar_join_host_probe_start(const wl_columnar_join_host_t *h)
+{
+    if (h->phase != WL_COLUMNAR_JOIN_HOST_CONSUMER_START ||
+        h->consumer_cursor >= h->parent->end ||
+        h->consumer_cursor >= h->parent->plan->op_count) return false;
+    const wl_plan_op_t *op = &h->parent->plan->ops[h->consumer_cursor];
+    return op->op == WL_PLAN_OP_SEMIJOIN || op->op == WL_PLAN_OP_ANTIJOIN;
+}
+
 static int
 wl_columnar_join_host_consumer(wl_columnar_join_host_t *h, unsigned action,
     wl_evaluation_control_t *funding, uint64_t id)
@@ -1739,8 +1759,24 @@ wl_columnar_join_host_consumer(wl_columnar_join_host_t *h, unsigned action,
             return closed ? closed : rc;
         }
     }
-    WL_COLUMNAR_JOIN_HOST_HOOK(h, WL_COLUMNAR_JOIN_PIPELINE_TEST_CONSUMER);
-    if (action == WL_COLUMNAR_JOIN_STREAM_START) {
+    bool probe = action == WL_COLUMNAR_JOIN_STREAM_START
+        && wl_columnar_join_host_probe_start(h);
+    if (!probe) {
+        WL_COLUMNAR_JOIN_HOST_HOOK(h, WL_COLUMNAR_JOIN_PIPELINE_TEST_CONSUMER);
+    }
+    if (probe) {
+        /* Dispatch is open, but no child owns the context yet. A funding
+         * stop follows the regular close and consume-first protocol below. */
+        rc = wl_evaluation_control_charge_attempt(funding, id, 256);
+        int original = 0;
+        if (!rc) rc = wl_columnar_join_probe_stream_start(r, op,
+                    &h->consumer_status, funding, id, &original);
+        if (original) {
+            int closed = wl_columnar_eval_stack_stream_dispatch_owned(
+                r->frame, r, h, op, action, false);
+            return closed ? closed : original;
+        }
+    } else if (action == WL_COLUMNAR_JOIN_STREAM_START) {
         switch (op->op) {
         case WL_PLAN_OP_FILTER:
             rc = wl_columnar_filter_op_attempt_start_owned(op, r->frame,
@@ -1749,12 +1785,6 @@ wl_columnar_join_host_consumer(wl_columnar_join_host_t *h, unsigned action,
             break;
         case WL_PLAN_OP_MAP:
             rc = wl_columnar_filter_map_attempt_start_owned(op, r->frame,
-                    r->session, r->control, r->attempt_id, &h->consumer_status,
-                    r);
-            break;
-        case WL_PLAN_OP_SEMIJOIN:
-        case WL_PLAN_OP_ANTIJOIN:
-            rc = wl_columnar_join_probe_op_attempt_start_owned(op, r->frame,
                     r->session, r->control, r->attempt_id, &h->consumer_status,
                     r);
             break;
@@ -3370,8 +3400,11 @@ wl_columnar_join_pipeline_numeric_step_body(
         bool consumer = h->phase == WL_COLUMNAR_JOIN_HOST_CONSUMER_START
             || h->phase == WL_COLUMNAR_JOIN_HOST_CONSUMER_STEP
             || h->phase == WL_COLUMNAR_JOIN_HOST_CONSUMER_ACK;
+        /* The probe's Original1 belongs after the two read-only funding
+         * boundaries. A retry must not charge that unit a second time. */
         rc = wl_columnar_join_host_original(h,
-                h->phase == WL_COLUMNAR_JOIN_HOST_CONSUMER_STEP ? 0 : 1);
+                h->phase == WL_COLUMNAR_JOIN_HOST_CONSUMER_STEP
+                || wl_columnar_join_host_probe_start(h) ? 0 : 1);
         if (!rc) {
             if (h->phase == WL_COLUMNAR_JOIN_HOST_ACK) {
                 wl_columnar_join_batch_sink_ack_result_t result =

@@ -5182,3 +5182,29 @@ Closing the remaining excess needs either more of the repeated proof removed
 (the writable proof now runs twice, once in the dispatch and once in the
 consumer) or a separately paid admission inside the prefix. Neither is part
 of this change.
+
+### Stream probe START grant boundaries (#2370)
+
+The single-admission recount above describes the pre-split implementation.
+The compiled probe funding fixture identifies SEMIJOIN and ANTIJOIN from
+the parked stream view. It retries the same START with these Native limits.
+The 1408 already consumed belongs to the containing route.
+
+| Native limit | Consumed | Last successful admission |
+| ---: | ---: | --- |
+| 1791 | 1408 | Parent |
+| 1792, 2047 | 1792 | Host384 |
+| 2048, 2175 | 2048 | Dispatch256 |
+| 2176 | 2176 | Stack tail128 |
+
+The dispatch opens before the 256 debit. The writable proof, saved stream
+checks and inert-entry inspection separate the 256 and 128 debits. Native
+observations inside that proof preserve the recursive progress calls.
+All short cases leave the Original total and consumer hook count unchanged.
+Exact admission reaches the hook once. The child uses its own Original192
+entry. No test grant increases the normal capacity.
+
+This table describes grant consumption only. Recount the host through the
+first payment, each intervening observation, the binding and first192 path,
+and refusal through dispatch close and return on each supported provider.
+No previous single-admission instruction count certifies those intervals.

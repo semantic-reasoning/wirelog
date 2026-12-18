@@ -2386,8 +2386,8 @@ authorized and clears it when it closes. The consumer then compares that op and
 the stream top, keeps its own writable proof (frame, pending preparation,
 numeric owner and its thread) and the frame's idle-stack checks, and skips the
 stack body's second pending and numeric-owner checks. Each consumer START makes
-this proof its first state check, so no other production code runs between the
-dispatch's authorization and it. The probe wrapper takes its filter context
+this proof its first stack check. A streamed probe first checks its Native
+grant while the dispatch remains open. The probe wrapper takes its filter context
 from the same proof instead of a third ownership getter. A different op, owner
 or thread is still refused. FILTER and MAP START use the same consumer-stack
 proof, so their prefix shrinks as well.
@@ -2402,7 +2402,7 @@ separately; they are not latency or native-instruction guarantees.
 | FILTER/MAP ordinary prefix through first224 admission | 344 | Current host384 |
 | FILTER/MAP fixed context/control activation | 64 | Existing fixed bootstrap |
 | Stopped FILTER/MAP immediate status/state/close suffix | 192 | Existing mandatory ownerless completion; no additional debit |
-| Probe NONE ordinary prefix through first192 admission | OPEN: 649 to controller entry, 709 with the front64 group | Current host384 (exceeded) |
+| Probe NONE ordinary prefix through first192 admission | OPEN pending recount between observations | Host384, stream dispatch256, stack tail128 |
 | Stopped probe immediate status/state/close suffix | 168 | Existing mandatory ownerless completion; no additional debit |
 | Empty host STEP, including ABORT and DONE branches | 259 | Current host384 |
 | Empty child STEP | 80 | Separate earlier lifecycle128, if paid; otherwise the existing fixed empty-cleanup exception |
@@ -2438,8 +2438,15 @@ reproduced. An itemized recount of the path, from the returned original1 poll
 through the first192 charge, is in SERIAL_COVERAGE, "Stream START dispatched
 proof reuse". It gives about 960 units before the change above and 649 after
 it, or 709 when the final charge is counted as the documented front64 group.
-Either figure exceeds host384, so the probe prefix is not qualified. The
-FILTER/MAP 344 predates this change and has not been recounted.
+Those counts describe the previous single admission. A streamed SEMIJOIN or
+ANTIJOIN now polls Original with zero, opens dispatch, charges Native256,
+checks stack ownership and idle state, then charges Native128. Only then does
+it charge Original1 and enter the ordinary probe path. A short Native grant
+closes dispatch without acquiring a child or spending Original1. The next
+call consumes the pending result before attempting START again. These are
+separate debits on the existing grant. Their sum does not establish an upper
+bound on the work between observations or a performed-work lower bound.
+The FILTER/MAP 344 predates this change and has not been recounted.
 
 The stopped suffixes are narrowly qualified fixed operation completion. Neither
 344+64+192 nor the probe prefix plus168 is claimed to fit one384 ordinary

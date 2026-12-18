@@ -7620,19 +7620,14 @@ done:
     return 0;
 }
 
-int
-wl_columnar_join_probe_op_attempt_start_owned(const wl_plan_op_t *op,
+static int
+wl_columnar_join_probe_after_stack(const wl_plan_op_t *op,
     wl_columnar_eval_stack_cleanup_frame_t *frame, wl_col_session_t *session,
     wl_evaluation_control_t *control, uint64_t id,
-    wl_columnar_filter_status_t *status, const void *owner)
+    wl_columnar_filter_status_t *status, const void *owner, eval_stack_t *stack,
+    wl_columnar_filter_context_t *ctx)
 {
-    if (!op || !status) return EINVAL;
-    if (owner && !control) return EINVAL;
-    eval_stack_t *stack = NULL;
-    wl_columnar_filter_context_t *ctx = NULL;
-    int rc = wl_columnar_eval_stack_consumer_start_owned(frame, session, &stack,
-            &ctx, owner, op);
-    if (rc) return rc;
+    int rc;
     const wl_columnar_eval_private_bindings_t *private_bindings = NULL;
     if (owner) {
         const wl_columnar_eval_plan_numeric_attempt_t *record = owner;
@@ -7663,6 +7658,52 @@ wl_columnar_join_probe_op_attempt_start_owned(const wl_plan_op_t *op,
     return wl_columnar_join_probe_op_attempt_start_owned_initialize(op, frame,
                session,
                control, id, status, owner, stack, private_bindings, ctx);
+}
+
+int
+wl_columnar_join_probe_op_attempt_start_owned(const wl_plan_op_t *op,
+    wl_columnar_eval_stack_cleanup_frame_t *frame, wl_col_session_t *session,
+    wl_evaluation_control_t *control, uint64_t id,
+    wl_columnar_filter_status_t *status, const void *owner)
+{
+    if (!op || !status) return EINVAL;
+    if (owner && !control) return EINVAL;
+    eval_stack_t *stack = NULL;
+    wl_columnar_filter_context_t *ctx = NULL;
+    int rc = wl_columnar_eval_stack_consumer_start_owned(frame, session, &stack,
+            &ctx, owner, op, NULL, 0);
+    if (rc) return rc;
+    return wl_columnar_join_probe_after_stack(op, frame, session, control, id,
+               status, owner, stack, ctx);
+}
+
+/* A fresh dispatch authorizes this exact stream owner and op. Keep the
+ * writable, thread and idle-stack proof inside the charged stream path. */
+int
+wl_columnar_join_probe_stream_start(
+    const wl_columnar_eval_plan_numeric_attempt_t *r, const wl_plan_op_t *op,
+    wl_columnar_filter_status_t *status, wl_evaluation_control_t *funding,
+    uint64_t id, int *original)
+{
+    if (!r || !r->control || !op || !status || !original || !funding
+        || funding == r->control || !id || !r->join_host
+        || (op->op != WL_PLAN_OP_SEMIJOIN && op->op != WL_PLAN_OP_ANTIJOIN))
+        return EINVAL;
+    eval_stack_t *stack = NULL;
+    wl_columnar_filter_context_t *ctx = NULL;
+    int rc = wl_columnar_eval_stack_consumer_start_owned(r->frame, r->session,
+            &stack, &ctx, r, op, funding, id);
+    if (rc) return rc;
+    rc = wl_evaluation_control_charge_attempt(funding, id, 128);
+    if (rc) return rc;
+    *original = wl_evaluation_control_charge_attempt(r->control, r->attempt_id,
+            1);
+    if (*original) return *original;
+#ifdef WL_SESSION_TEST_HOOKS
+    wl_columnar_join_pipeline_test_probe_start(r);
+#endif
+    return wl_columnar_join_probe_after_stack(op, r->frame, r->session,
+               r->control, r->attempt_id, status, r, stack, ctx);
 }
 
 /* Compatibility entry points used by internal test fixtures and downstream
