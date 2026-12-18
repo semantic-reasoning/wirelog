@@ -324,15 +324,37 @@ Wiring the BEGIN at that host state stays open, blocked by:
   of the fourth #2367 bundle below;
 - the support charge in `eval_stack.c`, which requires the four-profile cost
   and carry qualification before automatic activation;
-- commit authority: the host records its own commit and would have to take it
-  from the receipt's no-fail commit instead, which requalifies the host's
-  cancellation, Snapshot and CLOSE histories;
-- delta publication, on the non-streaming host only: an unprojected host with a
-  delta left input passes that flag only to its own numeric JOIN commit. The
-  receipt's non-JOIN no-fail commit publishes `publication_is_delta`, which
-  only the receipt's JOIN mode sets, so a wired receipt would publish that
-  delta result as non-delta unless it carried or refused the flag. A streamed
-  host sets its result to non-delta.
+- automatic handoff from COMMIT to the session and back through terminal
+  drain, including cancellation, Snapshot and CLOSE. The component witness
+  below drives this interval synchronously inside a test hook.
+
+### Batch publication through the unary receipt (#2370)
+
+The batch host and unary receipt now use the same checked delta rule.
+An unprojected left delta survives a JOIN with no streamed tail. Projection
+and a streamed tail each suppress the flag. Registration pins the batch
+host. HEAD takes the flag after construction has cleared the target.
+SEAL_LATCH checks the host, operation, tail length and flag again before
+the prepaid commit. A successful no-fail commit transfers the output to the
+stack, marks the host committed, drops borrowed output pointers and moves
+the host to retirement. The ordinary numeric commit cannot repeat the swap.
+The separate filter JOIN context still owns its own publication rule.
+
+In `evaluation_prepared_lifecycle`, a compiled JOIN with a one-row delta
+and two-row full input reaches BEFORE_COMMIT. The fixture drives the unary
+BEGIN, construction, seal, commit, drain and ACK there. For each of the
+three forms it first drops the host, flips the flag and changes the tail
+length in separate pre-seal trials. Each refusal preserves the uncommitted
+state. A 127-unit cancellation grant leaves the sealed receipt intact and
+consumes zero. The fixture then commits without another Original debit,
+checks one host completion and inspects the final row and delta bit.
+`evaluation_numeric_plan` also checks that aliasing the held cold right
+relation detaches the output and leaves its owner intact through ACK.
+
+The hook supplies the driver. This proves a component handoff at a real
+host boundary. The production driver and whole-call cost and carry remain
+open. The two stack positions fit in bytes under COL_STACK_MAX. The plan
+cursor and byte offsets retain their full widths.
 
 The fourth #2367 bundle (Refs #2367 only) adds thread identity tests to
 `evaluation_prepared_lifecycle`, on the unary and the JOIN BEGIN:
@@ -362,7 +384,7 @@ Handed to #2370, with no accepted upper for any of them:
    layouts. OS and library interiors stay excluded, as handoff item 2 states.
    One `prepared_init_prove` call compares three owners on the unary route and
    four on JOIN. The component step, cancellation and ACK each make one such
-   call. On the session's JOIN route a construction or cancellation action makes
+   call. On the pre-#2505 session JOIN route a construction or cancellation action made
    two and adds the framed owner's comparison, nine in all, and so does each
    ACK; the launch-consume action after a cancellation makes one, five in all.
    An inspection that proves a pending initializer also compares five. Either

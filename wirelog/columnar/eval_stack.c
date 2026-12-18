@@ -418,6 +418,7 @@ typedef struct wl_columnar_eval_stack_prepared_initializer {
     wl_col_session_t *session;
     wl_columnar_eval_stack_unary_prepared_t *target;
     const wl_columnar_eval_plan_numeric_attempt_t *owner;
+    void *batch_host;
     const wl_plan_relation_t *plan;
     const wl_plan_op_t *operation;
     const wl_columnar_eval_private_bindings_t *binding;
@@ -432,8 +433,9 @@ typedef struct wl_columnar_eval_stack_prepared_initializer {
     wl_columnar_eval_stack_prepared_init_phase_t phase, before_phase;
     wl_columnar_eval_plan_numeric_phase_t numeric_phase;
     wl_columnar_eval_stack_unary_prepared_phase_t prior_target_phase;
+    uint32_t cursor, clear_cursor, restore_cursor, cancel_cursor;
+    uint8_t top, index;
     bool prior_target_committed;
-    uint32_t cursor, top, index, clear_cursor, restore_cursor, cancel_cursor;
     int cause, action_result;
     bool join, scalar_ready, acquired_ref, admitted, busy;
     bool action_pending, performed, ack_prepaid, original_frozen;
@@ -1615,6 +1617,22 @@ wl_columnar_eval_stack_unary_commit_attempt_owned(
                false);
 }
 
+static int
+wl_columnar_eval_stack_numeric_join_delta(
+    const wl_columnar_eval_stack_cleanup_frame_t *frame,
+    const wl_columnar_eval_plan_numeric_attempt_t *numeric, bool *delta)
+{
+    if (!numeric || !numeric->plan || !numeric->plan->ops
+        || numeric->cursor >= numeric->plan->op_count) return EINVAL;
+    int rc = wl_columnar_join_pipeline_numeric_delta_owned(numeric, frame,
+            delta);
+    if (rc) return rc;
+    if (*delta != (!numeric->join_host_tail_count
+        && !numeric->plan->ops[numeric->cursor].project_count
+        && frame->unary_snapshot.is_delta)) return EINVAL;
+    return 0;
+}
+
 int
 wl_columnar_eval_stack_unary_commit_numeric_join_owned(
     wl_columnar_eval_stack_cleanup_frame_t *frame, bool *committed,
@@ -1628,12 +1646,8 @@ wl_columnar_eval_stack_unary_commit_numeric_join_owned(
     if (rc) return rc;
     if (frame->stream_host) return EBUSY;
     bool delta = false;
-    rc = wl_columnar_join_pipeline_numeric_delta_owned(owner, frame, &delta);
+    rc = wl_columnar_eval_stack_numeric_join_delta(frame, owner, &delta);
     if (rc) return rc;
-    const wl_columnar_eval_plan_numeric_attempt_t *numeric = owner;
-    if (delta != (!numeric->join_host_tail_count
-        && !numeric->plan->ops[numeric->cursor].project_count
-        && frame->unary_snapshot.is_delta)) return EINVAL;
     return wl_columnar_eval_stack_unary_commit_attempt_body(frame, committed,
                delta);
 }
@@ -2994,8 +3008,8 @@ wl_columnar_eval_stack_consumer_stack_body(
                    owner, true);
     /* #2370: a live START dispatch ran the full host authorization for this
      * owner and op when it began. Each consumer START makes this proof its
-     * first state check, so no other production code runs in between: the host
-     * and parent-record fields the authorization read are unchanged, and only
+     * first stack check. Native probe charges and observations do not change
+     * the host or parent-record fields the authorization read. Only
      * that dispatch sets stream_dispatch_op. Comparing the op and the stream
      * top stands in for repeating the authorization. The writable proof above
      * also covers the stack body's repeated pending and numeric-owner checks. */
@@ -6282,6 +6296,14 @@ wl_columnar_eval_stack_framed_status(
 }
 
 #ifdef WL_SESSION_TEST_HOOKS
+eval_entry_t *
+wl_columnar_eval_stack_test_cold_right_owned(
+    wl_columnar_eval_stack_cleanup_frame_t *frame, const void *owner)
+{
+    if (wl_columnar_eval_stack_numeric_writable(frame, owner)) return NULL;
+    return &frame->cold_right;
+}
+
 int
 wl_columnar_eval_stack_test_unary_output_segments_owned(
     wl_columnar_eval_stack_cleanup_frame_t *f, const void *owner,
@@ -6447,7 +6469,8 @@ wl_columnar_eval_stack_prepared_terminal_inert(
     const wl_columnar_eval_stack_cleanup_frame_t *frame)
 {
     wl_columnar_eval_stack_recursive_progress(frame);
-    if (p->frame || p->session || p->numeric_owner || p->plan || p->operation)
+    if (p->frame || p->session || p->numeric_owner || p->plan || p->operation ||
+        p->batch_host)
         return false;
     wl_columnar_eval_stack_recursive_progress(frame);
     if (p->control || p->control_identity || p->attempt_id || p->control_ref ||
@@ -6626,6 +6649,7 @@ wl_columnar_eval_stack_prepared_init_register(
     wl_columnar_eval_stack_recursive_progress(frame);
     i->identity = i; i->frame = frame; i->session = frame->session;
     i->target = target; i->owner = owner;
+    i->batch_host = join ? NULL : owner->join_host;
     i->original = owner->control; i->original_id = owner->attempt_id;
     i->original_identity = wl_evaluation_control_identity(owner->control);
     wl_columnar_eval_stack_recursive_progress(frame);
@@ -6691,12 +6715,15 @@ wl_columnar_eval_stack_prepared_init_prove(
     if (i->identity != i || i->frame != frame || i->session != frame->session
         || !i->target || i->owner != owner || !owner
         || !wl_columnar_eval_stack_initializer_thread(i)) return EBUSY;
-    if (i->busy || frame->numeric_plan_owner != owner
+    if (i->busy || frame->unary_top > COL_STACK_MAX
+        || frame->unary_index >= COL_STACK_MAX ||
+        frame->numeric_plan_owner != owner
         || !wl_columnar_eval_plan_numeric_owner_valid(owner,
         frame)) return EINVAL;
     int sampled = wl_columnar_eval_stack_init_sample(grant);
     if (sampled) return sampled;
-    if (owner->session != i->session || owner->control != i->original
+    if ((!i->join && i->batch_host != owner->join_host)
+        || owner->session != i->session || owner->control != i->original
         || owner->attempt_id != i->original_id || owner->plan != i->plan
         || owner->cursor != i->cursor || owner->phase != i->numeric_phase
         || !i->plan || !i->plan->ops || i->cursor >= owner->end
@@ -6803,7 +6830,8 @@ wl_columnar_eval_stack_prepared_init_action_proven(
     case WL_COLUMNAR_EVAL_STACK_PREPARED_INIT_CAPTURE:
         i->binding = owner->private_bindings;
         i->binding_generation = i->binding ? i->binding->generation : 0;
-        i->top = frame->unary_top; i->index = frame->unary_index;
+        i->top = (uint8_t)frame->unary_top;
+        i->index = (uint8_t)frame->unary_index;
         i->phase = WL_COLUMNAR_EVAL_STACK_PREPARED_INIT_ADMIT;
         break;
     case WL_COLUMNAR_EVAL_STACK_PREPARED_INIT_ADMIT:
@@ -6834,6 +6862,7 @@ wl_columnar_eval_stack_prepared_init_action_proven(
         case 0:
             p->frame = frame; p->session = i->session; p->numeric_owner = owner;
             p->plan = i->plan; p->operation = i->operation;
+            p->batch_host = i->batch_host;
             break;
         case 1:
             p->control = i->original;
@@ -6965,7 +6994,7 @@ wl_columnar_eval_stack_prepared_init_ack_proven(
             } else a->phase = WL_COLUMNAR_EVAL_STACK_AUTO_PUBLICATION;
         }
         if (!i->cancelled || i->target != &a->receipt || !a->launch) {
-            i->target = NULL; i->owner = NULL;
+            i->target = NULL; i->owner = NULL; i->batch_host = NULL;
             i->phase = WL_COLUMNAR_EVAL_STACK_PREPARED_INIT_INERT;
         }
     }
@@ -7025,7 +7054,8 @@ wl_columnar_eval_stack_unary_prepared_begin(
         || frame->unary_attempt_id != owner->attempt_id || !owner->plan ||
         !owner->plan->ops
         || owner->cursor >= owner->end || owner->end > owner->plan->op_count
-        || !frame->unary_top || frame->unary_top != frame->stack.top
+        || !frame->unary_top || frame->unary_top > COL_STACK_MAX ||
+        frame->unary_top != frame->stack.top
         || frame->unary_index != frame->unary_top - 1
         || frame->unary_scalar_busy || frame->unary_scalar_init_target
         || frame->unary_scalar_cancel_clear || frame->unary_scalar_drained
@@ -7097,7 +7127,8 @@ wl_columnar_eval_stack_prepared_join_begin_core(
         || owner->cursor >= owner->end ||
         owner->end > owner->plan->op_count) return EBUSY;
     wl_columnar_eval_stack_recursive_progress(frame);
-    if (!frame->unary_top || frame->unary_top != frame->stack.top
+    if (!frame->unary_top || frame->unary_top > COL_STACK_MAX ||
+        frame->unary_top != frame->stack.top
         || frame->unary_index != frame->unary_top - 1
         || frame->unary_scalar_busy || frame->unary_scalar_init_target
         || frame->unary_scalar_cancel_clear ||
@@ -7329,6 +7360,30 @@ typedef char wl_columnar_eval_stack_prepared_fee_count_fits_t[
 typedef char wl_columnar_eval_stack_prepared_scratch_count_fits_t[
         WL_COLUMNAR_JOIN_SCRATCH_COUNT == 3 ? 1 : -1];
 
+/* Batch publication is independent of the filter JOIN context. Recheck
+ * before the prepaid latch, leaving the no-fail commit free of lookups. */
+static int
+wl_columnar_eval_stack_prepared_batch_delta(
+    wl_columnar_eval_stack_unary_prepared_t *p, bool seal)
+{
+    const wl_columnar_eval_plan_numeric_attempt_t *n = p->numeric_owner;
+    if (p->batch_host != n->join_host) return EINVAL;
+    if (!p->batch_host) {
+        if (n->phase == WL_COLUMNAR_EVAL_PLAN_NUMERIC_COMPOSE_PENDING
+            && n->pending_action ==
+            WL_COLUMNAR_EVAL_PLAN_NUMERIC_COMPOSE_JOIN_BATCH)
+            return EINVAL;
+        return p->publication_is_delta ? EINVAL : 0;
+    }
+    bool delta = false;
+    int rc = wl_columnar_eval_stack_numeric_join_delta(p->frame, n, &delta);
+    if (rc) return rc;
+    if (p->operation != &n->plan->ops[n->cursor]) return EINVAL;
+    if (seal) return delta == p->publication_is_delta ? 0 : EINVAL;
+    p->publication_is_delta = delta;
+    return 0;
+}
+
 static int
 wl_columnar_eval_stack_prepared_step_body(
     wl_columnar_eval_stack_unary_prepared_t *p)
@@ -7379,6 +7434,11 @@ wl_columnar_eval_stack_prepared_step_body(
             ? WL_COLUMNAR_EVAL_STACK_PREPARED_SEAL_OLD : p->phase + 1;
         return rc;
     case WL_COLUMNAR_EVAL_STACK_PREPARED_HEAD:
+        if (p->batch_host && p->join_mode) return EINVAL;
+        if (!p->join_mode) {
+            rc = wl_columnar_eval_stack_prepared_batch_delta(p, false);
+            if (rc) return rc;
+        }
         if (!wl_columnar_eval_stack_unary_original_matches(f) ||
             !f->unary_output.rel
             || !f->unary_output.owned || f->unary_output.is_delta ||
@@ -7398,6 +7458,7 @@ wl_columnar_eval_stack_prepared_step_body(
     case WL_COLUMNAR_EVAL_STACK_PREPARED_ALIAS_FIXED:
         if (p->work.output.rel == p->work.original.rel ||
             p->work.output.rel == f->result.rel
+            || p->work.output.rel == f->cold_right.rel
             || p->work.output.rel == f->unary_retired.rel) {
             wl_columnar_eval_stack_unary_alias_detach(f); return EINVAL;
         }
@@ -7475,6 +7536,11 @@ wl_columnar_eval_stack_prepared_step_body(
         p->phase = p->join_mode ? WL_COLUMNAR_EVAL_STACK_PREPARED_JOIN_SEAL_HEAD
             : WL_COLUMNAR_EVAL_STACK_PREPARED_SEAL_OLD; return 0;
     case WL_COLUMNAR_EVAL_STACK_PREPARED_SEAL_LATCH:
+        if (p->batch_host && p->join_mode) return EINVAL;
+        if (!p->join_mode) {
+            rc = wl_columnar_eval_stack_prepared_batch_delta(p, true);
+            if (rc) return rc;
+        }
         rc = wl_evaluation_control_charge_attempt(p->control, p->attempt_id,
                 128);
         if (!rc) {
@@ -7520,6 +7586,8 @@ wl_columnar_eval_stack_unary_commit_prepared_nofail(
     p->committed = true; p->result_saved = true; p->first_result = 0;
     p->commit_prepaid = false;
     p->phase = WL_COLUMNAR_EVAL_STACK_PREPARED_COMMITTED_DRAIN;
+    if (p->batch_host)
+        wl_columnar_join_pipeline_commit_prepared_nofail(p);
     wl_columnar_eval_stack_recursive_progress(f);
     if (p->join_mode) {
         wl_columnar_filter_context_t *ctx = &f->filter;
@@ -7674,8 +7742,9 @@ wl_columnar_eval_stack_unary_prepared_ack(
         p->frame->prepared_unary = NULL;
         p->frame = NULL; p->session = NULL; p->numeric_owner = NULL;
         p->plan = NULL; p->operation = NULL; p->control = NULL;
+        p->batch_host = NULL;
         p->control_identity = p->attempt_id = 0; p->control_ref = false;
-        p->numeric_cursor = p->top = p->index = p->alias_cursor = 0;
+        p->numeric_cursor = p->alias_cursor = 0; p->top = p->index = 0;
         p->numeric_phase = 0;
         p->scalar_ready = p->needs_sanitize = p->alias_complete = false;
         p->commit_prepaid = false;
@@ -7756,7 +7825,8 @@ wl_columnar_eval_stack_prepared_join_finish_begin_core(
     wl_columnar_eval_stack_recursive_progress(frame);
     if (!owner->plan->ops || owner->cursor >= owner->end
         || owner->end > owner->plan->op_count
-        || !frame->unary_top || frame->unary_top != frame->stack.top
+        || !frame->unary_top || frame->unary_top > COL_STACK_MAX ||
+        frame->unary_top != frame->stack.top
         || frame->unary_index != frame->unary_top - 1) return EBUSY;
     wl_columnar_eval_stack_recursive_progress(frame);
     if (frame->unary_scalar_busy || frame->unary_scalar_init_target
@@ -7781,7 +7851,7 @@ wl_columnar_eval_stack_prepared_join_finish_begin_core(
     wl_columnar_eval_stack_recursive_progress(frame);
     p->control_identity = wl_evaluation_control_identity(owner->control);
     p->attempt_id = owner->attempt_id; p->control_ref = true;
-    p->top = frame->unary_top; p->index = frame->unary_index;
+    p->top = (uint8_t)frame->unary_top; p->index = (uint8_t)frame->unary_index;
     p->first_result = p->cleanup_result = 0;
     p->committed = p->result_saved = p->join_mode = p->publication_is_delta =
         false;
@@ -7864,7 +7934,8 @@ wl_columnar_eval_stack_prepared_operator_finish_state(
         || (f->unary_phase != WL_COLUMNAR_EVAL_STACK_UNARY_ACTIVE
         && f->unary_phase != WL_COLUMNAR_EVAL_STACK_UNARY_COMMITTED)
         || !wl_columnar_eval_stack_unary_thread_valid(f)
-        || !f->unary_top || f->unary_top != f->stack.top
+        || !f->unary_top || f->unary_top > COL_STACK_MAX ||
+        f->unary_top != f->stack.top
         || f->unary_index != f->unary_top - 1
         || f->unary_scalar_mode || f->unary_scalar_started
         || f->unary_scalar_prepared || f->unary_scalar_committed
@@ -7954,7 +8025,7 @@ wl_columnar_eval_stack_unary_prepared_operator_finish_begin(
     p->control = owner->control;
     p->control_identity = wl_evaluation_control_identity(owner->control);
     p->attempt_id = owner->attempt_id; p->control_ref = true;
-    p->top = frame->unary_top; p->index = frame->unary_index;
+    p->top = (uint8_t)frame->unary_top; p->index = (uint8_t)frame->unary_index;
     p->first_result = p->cleanup_result = 0;
     p->committed = p->result_saved = p->join_mode = p->publication_is_delta =
         false;

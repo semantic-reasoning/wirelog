@@ -2854,6 +2854,13 @@ wl_columnar_join_host_forward(wl_columnar_join_host_t *h,
     case WL_COLUMNAR_JOIN_HOST_COMMIT:
         WL_COLUMNAR_JOIN_HOST_HOOK(h,
             WL_COLUMNAR_JOIN_PIPELINE_TEST_BEFORE_COMMIT);
+        /* A sealed receipt can already have published and moved this host
+         * to retirement. The legacy commit must not overwrite its result. */
+        if (h->committed) {
+            WL_COLUMNAR_JOIN_HOST_HOOK(h,
+                WL_COLUMNAR_JOIN_PIPELINE_TEST_AFTER_COMMIT);
+            return 0;
+        }
         rc = wl_columnar_eval_stack_unary_commit_numeric_join_owned(r->frame,
                 &h->committed, r);
         if (h->committed) {
@@ -3243,6 +3250,17 @@ wl_columnar_join_host_cleanup(wl_columnar_join_host_t *h,
     return 0;
 }
 
+void
+wl_columnar_join_pipeline_commit_prepared_nofail(
+    const wl_columnar_eval_stack_unary_prepared_t *receipt)
+{
+    wl_columnar_join_host_t *h = receipt->batch_host;
+    h->committed = true;
+    h->output = NULL;
+    h->output_slot = NULL;
+    h->phase = WL_COLUMNAR_JOIN_HOST_RETIRE;
+}
+
 int
 wl_columnar_join_pipeline_numeric_delta_owned(const void *owner,
     const wl_columnar_eval_stack_cleanup_frame_t *frame, bool *delta)
@@ -3258,6 +3276,9 @@ wl_columnar_join_pipeline_numeric_delta_owned(const void *owner,
     const wl_columnar_join_host_t *h = r->join_host;
     if (h->identity != h || h->parent != r ||
         h->phase != WL_COLUMNAR_JOIN_HOST_COMMIT
+        || (h->streaming && h->tail_end <= r->cursor)
+        || r->join_host_tail_count !=
+        (h->streaming ? h->tail_end - r->cursor : 0)
         || h->op != &r->plan->ops[r->cursor] || h->op->op != WL_PLAN_OP_JOIN
         || h->result || h->used_delta || !h->unary_started ||
         !h->prepare.drained)

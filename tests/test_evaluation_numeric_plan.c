@@ -12736,7 +12736,7 @@ test_prepared_unary_generation_checkpoint(void)
 static void
 test_prepared_unary_entry_aliases(void)
 {
-    for (unsigned alias = 0; alias < 3; ++alias) {
+    for (unsigned alias = 0; alias < 4; ++alias) {
         prepared_case_t m = {0};
         fixture_t *f = &m.fixture; fixture_init(f, 3, 3, 0);
         m.governor = join_governor(f, 1u << 24);
@@ -12754,10 +12754,13 @@ test_prepared_unary_entry_aliases(void)
         CHECK(!wl_columnar_eval_plan_numeric_stack_attempt_begin(&f->record,
             &m.plan, 0, 1, f->frame, &f->session, stack->top, f->operation,
             f->operation_id, f->funding, f->funding_id));
-        if (alias == 2) {
+        if (alias >= 2) {
             result_relation = source_new(3, 1);
             eval_entry_t *result =
-                wl_columnar_eval_stack_cleanup_result(f->frame);
+                alias ==
+                2 ? wl_columnar_eval_stack_cleanup_result(f->frame) :
+                wl_columnar_eval_stack_test_cold_right_owned(f->frame,
+                    &f->record);
             CHECK(result); result->rel = result_relation; result->owned = true;
             result->kind = WL_COLUMNAR_EVAL_ENTRY_RELATION;
         }
@@ -12784,9 +12787,12 @@ test_prepared_unary_entry_aliases(void)
         CHECK(stack && stack->items[stack->top - 1].rel == f->input);
         if (alias == 1) CHECK(stack->items[0].rel == lower &&
                 stack->items[0].owned);
-        if (alias == 2) {
+        if (alias >= 2) {
             eval_entry_t *result =
-                wl_columnar_eval_stack_cleanup_result(f->frame);
+                alias ==
+                2 ? wl_columnar_eval_stack_cleanup_result(f->frame) :
+                wl_columnar_eval_stack_test_cold_right_owned(f->frame,
+                    &f->record);
             CHECK(result && result->rel == result_relation && result->owned);
             CHECK(!eval_entry_dispose(result));
         }
@@ -18248,11 +18254,148 @@ long_delta_variable_sources(void)
         "paid numeric/composed exact long delta/leases/late CANCEL+WORK/retry passed");
 }
 
+/* Exercise the real batch COMMIT window. Refuse stale proofs before
+ * publishing exactly once through a sealed receipt. */
+static fixture_t *prepared_batch_fixture;
+static unsigned prepared_batch_hits, prepared_batch_commits;
+static bool prepared_batch_delta;
+
+static void
+prepared_batch_check(wl_evaluation_control_t *control, unsigned event,
+    uint64_t generation, uint32_t extent, uint64_t work)
+{
+    (void)generation; (void)extent; (void)work;
+    if (event == WL_COLUMNAR_JOIN_PIPELINE_TEST_AFTER_COMMIT) {
+        CHECK(prepared_batch_hits == 1 && !prepared_batch_commits++);
+        return;
+    }
+    if (event != WL_COLUMNAR_JOIN_PIPELINE_TEST_BEFORE_COMMIT) return;
+    fixture_t *f = prepared_batch_fixture;
+    CHECK(f && control == f->operation && !prepared_batch_hits++);
+    bool actual = false;
+    CHECK(!wl_columnar_join_pipeline_numeric_delta_owned(&f->record,
+        f->frame, &actual) && actual == prepared_batch_delta);
+    for (unsigned fault = 0; fault < 4; ++fault) {
+        wl_columnar_eval_stack_unary_prepared_t p = {0};
+        CHECK(!test_prepared_begin_staged(&p, f->frame, &f->record));
+        prepared_until(&p, WL_COLUMNAR_EVAL_STACK_PREPARED_SEAL_LATCH);
+        CHECK(!p.join_mode && p.batch_host == f->record.join_host
+            && p.publication_is_delta == prepared_batch_delta);
+        void *host = f->record.join_host;
+        uint32_t tail = f->record.join_host_tail_count;
+        if (fault == 0) f->record.join_host = NULL;
+        if (fault == 1) p.publication_is_delta = !prepared_batch_delta;
+        if (fault == 2) f->record.join_host_tail_count = tail + 1;
+        bool reject = fault < 3;
+        int rc = wl_columnar_eval_stack_unary_prepared_step(&p);
+        f->record.join_host = host; f->record.join_host_tail_count = tail;
+        CHECK(!p.committed);
+        if (reject) CHECK(rc == EINVAL && p.first_result == EINVAL
+                && p.result_saved && !p.commit_prepaid
+                && p.phase == WL_COLUMNAR_EVAL_STACK_PREPARED_SEAL_LATCH);
+        else CHECK(!rc && p.phase == WL_COLUMNAR_EVAL_STACK_PREPARED_SEALED
+                && p.commit_prepaid);
+        if (fault == 3) {
+            int owner = 0;
+            wl_evaluation_control_t *short_grant = control_new(127, &owner);
+            uint64_t id = wl_evaluation_control_active_attempt_id(short_grant);
+            CHECK(wl_columnar_eval_stack_unary_prepared_cancel(&p, 0,
+                short_grant, id) == WL_EVALUATION_CONTROL_WORK_LIMIT);
+            CHECK(p.commit_prepaid && !p.result_saved && !p.committed);
+            CHECK(wl_evaluation_control_finish(short_grant, &owner, 0, 0)
+                == WL_EVALUATION_CONTROL_WORK_LIMIT);
+            wl_evaluation_control_report_t report;
+            CHECK(!wl_evaluation_control_report(short_grant, &report)
+                && !report.consumed && report.attempt_id == id);
+            CHECK(!wl_evaluation_control_detach(short_grant, &owner));
+            wl_evaluation_control_release(short_grant);
+            uint64_t before, after;
+            CHECK(!wl_evaluation_control_test_active_consumed(control,
+                f->operation_id, &before));
+            wl_columnar_eval_stack_unary_commit_prepared_nofail(&p);
+            CHECK(p.committed && !p.commit_prepaid && !p.first_result
+                && !wl_evaluation_control_test_active_consumed(control,
+                f->operation_id, &after) && before == after);
+            bool unused;
+            CHECK(wl_columnar_join_pipeline_numeric_delta_owned(&f->record,
+                f->frame, &unused) == EINVAL);
+        } else CHECK(!wl_columnar_eval_stack_unary_prepared_cancel(&p, rc,
+                f->funding,
+                f->funding_id));
+        prepared_drain_ack(f, &p);
+        CHECK(!p.batch_host);
+    }
+}
+
+static void
+test_prepared_batch_publication(void)
+{
+    static const char text[] =
+        ".decl a(k:int64,x:int64)\n.decl b(k:int64,y:int64)\n"
+        ".decl output(k:int64,x:int64,k2:int64,y:int64)\n"
+        "output(k,x,k,y) :- a(k,x), b(k,y), x < y.\n";
+    wirelog_error_t error;
+    wirelog_program_t *program = wirelog_parse_string(text, &error);
+    wl_plan_t *plan = NULL;
+    CHECK(program && !wl_plan_from_program(program, &plan));
+    const wl_plan_relation_t *body = composed_find_relation(plan, "output");
+    CHECK(body && body->op_count == 5 && body->ops[1].op == WL_PLAN_OP_JOIN);
+    for (unsigned mode = 0; mode < 3; ++mode) {
+        wl_plan_op_t ops[5]; memcpy(ops, body->ops, sizeof(ops));
+        wl_plan_relation_t relation = *body; relation.ops = ops;
+        if (mode != 2) relation.op_count = 2;
+        ops[0].delta_mode = WL_DELTA_FORCE_DELTA;
+        ops[1].delta_mode = WL_DELTA_FORCE_FULL;
+        uint32_t projection[] = {0, 1};
+        if (mode == 1) {
+            ops[1].project_indices = projection;
+            ops[1].project_count = 2;
+        }
+        const double values[] = {1, 2};
+        fixture_t f;
+        composed_fixture(&f, composed_source("a", 2, values, 2, false), 0);
+        col_rel_t *delta = composed_source("$d$a", 2, values, 1, false);
+        col_rel_t *right = composed_source("b", 2, values, 2, false);
+        right->columns[1][0] = 7;
+        col_rel_t *registry[] = {f.input, right, delta};
+        f.session.rels = registry; f.session.nrels = f.session.rel_cap = 3;
+        f.session.join_batch_bytes = 224;
+        CHECK(
+            !wl_columnar_eval_plan_numeric_composed_attempt_begin_batch_fallback
+            (
+                &f.record, &relation, 0, relation.op_count, f.frame,
+                &f.session, 0, f.operation, f.operation_id, f.funding,
+                f.funding_id));
+        prepared_batch_fixture = &f;
+        prepared_batch_hits = prepared_batch_commits = 0;
+        prepared_batch_delta = mode == 0;
+        wl_columnar_join_pipeline_test_numeric_checkpoint =
+            prepared_batch_check;
+        composed_run(&f);
+        wl_columnar_join_pipeline_test_numeric_checkpoint = NULL;
+        prepared_batch_fixture = NULL;
+        CHECK(prepared_batch_hits == 1 && prepared_batch_commits == 1 &&
+            !f.record.semantic_result);
+        eval_stack_t *stack = wl_columnar_eval_stack_cleanup_stack(f.frame);
+        CHECK(stack && stack->top == 1 &&
+            stack->items[0].is_delta == prepared_batch_delta);
+        col_rel_t *out = stack->items[0].rel;
+        CHECK(out && out->nrows == 1 && out->ncols == (mode == 1 ? 2u : 4u)
+            && out->columns[0][0] == 1 && out->columns[1][0] == 2);
+        if (mode != 1) CHECK(out->columns[2][0] == 1 &&
+                out->columns[3][0] == 7);
+        composed_close(&f);
+        col_rel_destroy(right); col_rel_destroy(delta);
+    }
+    wl_plan_free(plan); wirelog_program_free(program);
+}
+
 /* The prepared-initializer lifecycle group, also registered on its own so the
  * platform provider gate can select it. */
 static void
 prepared_lifecycle_tests(void)
 {
+    test_prepared_batch_publication();
     test_control_reference_hooks();
     test_prepared_init_chunk_exact();
     test_prepared_init_admit_reference_overflow();
