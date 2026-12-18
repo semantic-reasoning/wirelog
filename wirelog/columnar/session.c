@@ -32755,13 +32755,8 @@ wl_columnar_session_prepared_parent_request(wl_col_session_t *sess,
         || (initializer.action_pending &&
         (initializer.support_identity != f->allocation_identity
         || initializer.support_id != f->id))) return EINVAL;
-    wl_columnar_eval_cleanup_receipt_t receipt;
-    rc = wl_columnar_eval_stack_cleanup_receipt_read(sess,
-            &initializer.key, &receipt);
-    if (rc) return rc;
-    if (receipt.state != WL_COLUMNAR_EVAL_CLEANUP_RECEIPT_RESERVED
-        && receipt.state != WL_COLUMNAR_EVAL_CLEANUP_RECEIPT_PREPARED)
-        return EINVAL;
+    /* Inspection proved the live generation, registered owner and exact
+     * RESERVED/PREPARED slot. No intervening call can change that receipt. */
     *request = (wl_columnar_eval_serial_framed_host_request_t){
         .funding = f->control, .funding_id = f->id,
         .operation = p->control, .operation_id = p->operation_id,

@@ -8539,15 +8539,20 @@ wl_columnar_eval_stack_initializer_key_prove(
         return EINVAL;
     const wl_columnar_eval_cleanup_receipt_t *r =
         &f->session->cleanup_receipts[f->cleanup_receipt_index];
-    return (r->state == WL_COLUMNAR_EVAL_CLEANUP_RECEIPT_RESERVED
-           || r->state == WL_COLUMNAR_EVAL_CLEANUP_RECEIPT_PREPARED)
-           && wl_columnar_eval_cleanup_receipt_key_equal(key, &r->key)
-           && wl_columnar_eval_cleanup_receipt_key_equal(key,
-               &f->cleanup_receipt_index_key)
-           && wl_columnar_eval_cleanup_receipt_key_equal(key,
-               &f->framed.cleanup_receipt_key)
-           && key->receipt_id == f->cleanup_receipt_id
-           && key->plan_epoch == f->cleanup_receipt_plan_epoch ? 0 : EINVAL;
+    if ((r->state != WL_COLUMNAR_EVAL_CLEANUP_RECEIPT_RESERVED
+        && r->state != WL_COLUMNAR_EVAL_CLEANUP_RECEIPT_PREPARED)
+        || !wl_columnar_eval_cleanup_receipt_key_equal(key, &r->key)
+        || !wl_columnar_eval_cleanup_receipt_key_equal(key,
+        &f->cleanup_receipt_index_key)
+        || !wl_columnar_eval_stack_framed_key_matches(f, f->session,
+        &f->framed, key)) return EINVAL;
+    /* The frame already identifies this slot. A registered owner may
+     * corroborate it or veto it, never redirect it or trigger a pool scan. */
+    uint32_t index = 0;
+    int rc = wl_columnar_session_native_cleanup_receipt_index(f->session,
+            key, &index);
+    if (rc == ENOENT) return 0;
+    return !rc && index == f->cleanup_receipt_index ? 0 : EINVAL;
 }
 
 int
@@ -8571,6 +8576,9 @@ wl_columnar_eval_stack_auto_initializer_inspect(
     if (i->target && (i->target != &a->receipt
         || wl_columnar_eval_stack_prepared_init_prove(f,
         &f->framed.child))) return EINVAL;
+    rc = wl_columnar_eval_stack_initializer_key_prove(f,
+            &f->framed.cleanup_receipt_key);
+    if (rc) return rc;
     out->phase = a->phase == WL_COLUMNAR_EVAL_STACK_AUTO_CANCELLED ?
         WL_COLUMNAR_EVAL_STACK_PREPARED_INIT_CANCELLED : i->phase;
     out->action = i->before_phase;
@@ -8586,7 +8594,7 @@ wl_columnar_eval_stack_auto_initializer_inspect(
     out->physical_published = i->published;
     out->physical_cancelled = i->cancelled;
     out->launch_consumed = i->launch_consumed;
-    return wl_columnar_eval_stack_initializer_key_prove(f, &out->key);
+    return 0;
 }
 
 /* Exact old launch proof is independent of current support and actual Original
@@ -8651,8 +8659,6 @@ wl_columnar_eval_stack_auto_initializer_prove(wl_col_session_t *session,
         || report.attempt_id != launch_id || report.cleanup_status
         || (report.execution_status &&
         report.execution_status != EOVERFLOW)) return EINVAL;
-    if (!wl_columnar_eval_cleanup_receipt_key_equal(&request->receipt_key,
-        &ctx->cleanup_receipt_key)) return EINVAL;
     rc = wl_columnar_eval_stack_initializer_key_prove(f, &request->receipt_key);
     if (rc) return rc;
     return wl_columnar_eval_stack_prepared_init_prove(f, n);

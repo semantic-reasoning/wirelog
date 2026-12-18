@@ -1753,6 +1753,18 @@ entry_turn_action(entry_fixture_t *f,
                 WL_COLUMNAR_EVAL_STACK_PREPARED_INIT_CAPTURE) {
                 /* Neither replay nor a stale launch can consume the paid ACK.
                  * Retry with the exact completed support and retained key. */
+                /* A matching frame and slot from a different generation
+                 * cannot authenticate an ACK, even at the last slot. */
+                uint64_t generation =
+                    f->session->cleanup_receipt_session_generation;
+                f->session->cleanup_receipt_session_generation = generation ==
+                    1 ? 2 : 1;
+                int stale_ack =
+                    wl_columnar_eval_stack_auto_initializer_action_ack_owned(
+                    f->session, initializer_frame, &request, grant->control,
+                    grant->id);
+                f->session->cleanup_receipt_session_generation = generation;
+                CHECK(stale_ack == EINVAL);
                 wl_columnar_eval_stack_prepared_init_action_outcome_t replay;
                 CHECK(wl_columnar_eval_stack_auto_initializer_action_owned(
                         f->session, initializer_frame, &request, grant->control,
@@ -21906,6 +21918,13 @@ test_entry_automatic_prepared_funding(unsigned peer_count)
     uint64_t before_initialization, after_initialization;
     CHECK(!wl_evaluation_control_test_active_consumed(f.operation, f.id,
         &before_initialization));
+    wl_columnar_eval_stack_prepared_init_view_t stale_view = {0};
+    uint64_t generation = f.session->cleanup_receipt_session_generation;
+    f.session->cleanup_receipt_session_generation = generation == 1 ? 2 : 1;
+    int stale = wl_columnar_eval_stack_auto_initializer_inspect(
+        f.session->cleanup_active, f.session, &stale_view);
+    f.session->cleanup_receipt_session_generation = generation;
+    CHECK(stale == EINVAL && !stale_view.target && !stale_view.numeric);
     for (unsigned retry = 0; retry != 4; ++retry) {
         CHECK(entry_turn(&f, false, 255) == WL_EVALUATION_CONTROL_WORK_LIMIT);
         /* The same invalid transport/range matrix also exercises the new
