@@ -40,7 +40,7 @@ which is all a workflow controls:
       below reach every kind; one valid fixture passes; the real tree resolves
       at least MIN_RESOLVED_LEGS legs.
 
-PENDING_2509 is the only exception to R3-R5: three release-tag jobs that #2509
+PENDING_2509 is the only exception to R3-R5: two release-tag jobs that #2509
 moves may still request `ubuntu-latest`, and the entry fails once it is stale
 or its job is gone.
 
@@ -91,12 +91,11 @@ LANES = (("ci-pr.yml", ("tsan-gcc-build", "tsan-gcc-shards")),
          ("ci-pr.yml", ("tsan-clang-build", "tsan-clang-shards")),
          ("ci-main.yml", ("tsan-gcc-build", "tsan-gcc-shards")),
          ("ci-main.yml", ("tsan-clang-build", "tsan-clang-shards")))
-# TODO(#2509): these three release jobs move to ubuntu-26.04 in #2509.  Until
+# TODO(#2509): these two release jobs move to ubuntu-26.04 in #2509.  Until
 # it merges they may still request ubuntu-latest; once they request anything
 # else, or are gone, the entry fails until it is removed.
 PENDING_2509 = frozenset({("release-tag.yml", "release-perf"),
-                          ("release-tag.yml", "downstream"),
-                          ("release-tag.yml", "release-artifacts")})
+                          ("release-tag.yml", "downstream")})
 PENDING_2509_LABEL = "ubuntu-latest"
 # Resolved runs-on legs in the tree when this test was written, so a parser
 # that stops matching jobs falls below it.  It equals that count: a change
@@ -958,7 +957,7 @@ def valid_tree() -> dict[str, str]:
             "  a:\n" + SIMPLE +
             "  release-perf:\n    runs-on: ubuntu-latest\n    steps:\n      - run: true\n"
             "  downstream:\n    runs-on: ubuntu-latest\n    steps:\n      - run: true\n"
-            "  release-artifacts:\n    runs-on: ubuntu-latest\n"
+            "  release-artifacts:\n    runs-on: ubuntu-26.04\n"
             "    permissions:\n      contents: write\n    steps:\n      - run: true\n"
             "  call:\n    uses: ./.github/workflows/tier1.yml\n"),
         "tier1.yml": wf("  workflow_call:\n",
