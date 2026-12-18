@@ -75,7 +75,7 @@ been retained for `#874` / `#684`.
 
 `.github/workflows/fuzz-evidence-hosted.yml` provides the hosted-runner path
 for retained 24-hour evidence. It runs 24 sequential stages on fixed
-`ubuntu-latest` runners. Every stage runs all four targets for 3,600 seconds,
+`ubuntu-26.04` runners. Every stage runs all four targets for 3,600 seconds,
 so each job remains below the hosted six-hour limit while every target reaches
 at least 86,400 cumulative fuzz seconds.
 
@@ -111,7 +111,7 @@ Launch it before an RC from GitHub Actions with:
 - `timeout_minutes`: timeout for each hosted shard job, at most `360`
   (default: `360`).
 
-The workflow always runs all four targets on `ubuntu-latest`; it accepts no
+The workflow always runs all four targets on `ubuntu-26.04`; it accepts no
 arbitrary runner labels and does not require a self-hosted runner. It uses six
 explicit sequential waves. Within each wave, parser, CSV reader, intern, and
 compound-arena targets run in parallel. Shard N downloads the corpus handoff

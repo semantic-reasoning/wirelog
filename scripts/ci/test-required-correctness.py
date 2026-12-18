@@ -77,7 +77,7 @@ class Evidence(unittest.TestCase):
         self.assertIn('name: Perf Suite Required', workflow)
         self.assertIn('  perf-gate:', workflow)
         self.assertIn('name: Perf Suite (col_rel_compact_runs / heap surfaces)', workflow)
-        self.assertIn('runs-on: ubuntu-latest', workflow)
+        self.assertIn('runs-on: ubuntu-26.04', workflow)
         for forbidden in ('--suite perf', 'WIRELOG_PERF_GATE', 'taskset', 'cpupower', 'linux-tools'):
             self.assertNotIn(forbidden, workflow)
         self.assertIn('WIRELOG_CRDT_FULL_CORRECTNESS', workflow)

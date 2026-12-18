@@ -16,7 +16,7 @@ jobs:
   resolve-identity:
     name: Freeze PR identity
     if: github.repository == 'semantic-reasoning/wirelog' && github.ref == 'refs/heads/main'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     outputs:
       pr_number: ${{ steps.identity.outputs.pr_number }}
       base_sha: ${{ steps.identity.outputs.base_sha }}
@@ -74,7 +74,7 @@ jobs:
     name: Arm ${{ matrix.ordinal }} / ${{ matrix.first }} to ${{ matrix.second }}
     needs: [resolve-identity]
     if: github.repository == 'semantic-reasoning/wirelog' && github.ref == 'refs/heads/main' && needs.resolve-identity.result == 'success'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 90
     strategy:
       fail-fast: false
@@ -257,7 +257,7 @@ jobs:
     name: Aggregate calibration evidence
     needs: [resolve-identity, calibration-arm]
     if: always() && github.repository == 'semantic-reasoning/wirelog' && github.ref == 'refs/heads/main' && needs.resolve-identity.result == 'success'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     steps:
       - name: Prepare aggregate workspace and TMPDIR
         run: |

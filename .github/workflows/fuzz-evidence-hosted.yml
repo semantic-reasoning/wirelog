@@ -19,7 +19,7 @@ env:
 jobs:
   validate:
     name: Validate hosted campaign
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     outputs:
       campaign_id: ${{ steps.plan.outputs.campaign_id }}
     steps:
@@ -43,7 +43,7 @@ jobs:
     name: Fuzz shard 1/24
     needs: validate
     if: ${{ needs.validate.result == 'success' }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 300
     steps:
       - name: Checkout immutable commit
@@ -110,7 +110,7 @@ jobs:
     name: Fuzz shard 2/24
     needs: [validate, shard-01]
     if: ${{ needs.shard-01.result == 'success' }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 300
     steps:
       - name: Checkout immutable commit
@@ -179,7 +179,7 @@ jobs:
     name: Fuzz shard 3/24
     needs: [validate, shard-02]
     if: ${{ needs.shard-02.result == 'success' }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 300
     steps:
       - name: Checkout immutable commit
@@ -248,7 +248,7 @@ jobs:
     name: Fuzz shard 4/24
     needs: [validate, shard-03]
     if: ${{ needs.shard-03.result == 'success' }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 300
     steps:
       - name: Checkout immutable commit
@@ -317,7 +317,7 @@ jobs:
     name: Fuzz shard 5/24
     needs: [validate, shard-04]
     if: ${{ needs.shard-04.result == 'success' }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 300
     steps:
       - name: Checkout immutable commit
@@ -386,7 +386,7 @@ jobs:
     name: Fuzz shard 6/24
     needs: [validate, shard-05]
     if: ${{ needs.shard-05.result == 'success' }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 300
     steps:
       - name: Checkout immutable commit
@@ -455,7 +455,7 @@ jobs:
     name: Fuzz shard 7/24
     needs: [validate, shard-06]
     if: ${{ needs.shard-06.result == 'success' }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 300
     steps:
       - name: Checkout immutable commit
@@ -524,7 +524,7 @@ jobs:
     name: Fuzz shard 8/24
     needs: [validate, shard-07]
     if: ${{ needs.shard-07.result == 'success' }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 300
     steps:
       - name: Checkout immutable commit
@@ -593,7 +593,7 @@ jobs:
     name: Fuzz shard 9/24
     needs: [validate, shard-08]
     if: ${{ needs.shard-08.result == 'success' }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 300
     steps:
       - name: Checkout immutable commit
@@ -662,7 +662,7 @@ jobs:
     name: Fuzz shard 10/24
     needs: [validate, shard-09]
     if: ${{ needs.shard-09.result == 'success' }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 300
     steps:
       - name: Checkout immutable commit
@@ -731,7 +731,7 @@ jobs:
     name: Fuzz shard 11/24
     needs: [validate, shard-10]
     if: ${{ needs.shard-10.result == 'success' }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 300
     steps:
       - name: Checkout immutable commit
@@ -800,7 +800,7 @@ jobs:
     name: Fuzz shard 12/24
     needs: [validate, shard-11]
     if: ${{ needs.shard-11.result == 'success' }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 300
     steps:
       - name: Checkout immutable commit
@@ -869,7 +869,7 @@ jobs:
     name: Fuzz shard 13/24
     needs: [validate, shard-12]
     if: ${{ needs.shard-12.result == 'success' }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 300
     steps:
       - name: Checkout immutable commit
@@ -938,7 +938,7 @@ jobs:
     name: Fuzz shard 14/24
     needs: [validate, shard-13]
     if: ${{ needs.shard-13.result == 'success' }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 300
     steps:
       - name: Checkout immutable commit
@@ -1007,7 +1007,7 @@ jobs:
     name: Fuzz shard 15/24
     needs: [validate, shard-14]
     if: ${{ needs.shard-14.result == 'success' }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 300
     steps:
       - name: Checkout immutable commit
@@ -1076,7 +1076,7 @@ jobs:
     name: Fuzz shard 16/24
     needs: [validate, shard-15]
     if: ${{ needs.shard-15.result == 'success' }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 300
     steps:
       - name: Checkout immutable commit
@@ -1145,7 +1145,7 @@ jobs:
     name: Fuzz shard 17/24
     needs: [validate, shard-16]
     if: ${{ needs.shard-16.result == 'success' }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 300
     steps:
       - name: Checkout immutable commit
@@ -1214,7 +1214,7 @@ jobs:
     name: Fuzz shard 18/24
     needs: [validate, shard-17]
     if: ${{ needs.shard-17.result == 'success' }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 300
     steps:
       - name: Checkout immutable commit
@@ -1283,7 +1283,7 @@ jobs:
     name: Fuzz shard 19/24
     needs: [validate, shard-18]
     if: ${{ needs.shard-18.result == 'success' }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 300
     steps:
       - name: Checkout immutable commit
@@ -1352,7 +1352,7 @@ jobs:
     name: Fuzz shard 20/24
     needs: [validate, shard-19]
     if: ${{ needs.shard-19.result == 'success' }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 300
     steps:
       - name: Checkout immutable commit
@@ -1421,7 +1421,7 @@ jobs:
     name: Fuzz shard 21/24
     needs: [validate, shard-20]
     if: ${{ needs.shard-20.result == 'success' }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 300
     steps:
       - name: Checkout immutable commit
@@ -1490,7 +1490,7 @@ jobs:
     name: Fuzz shard 22/24
     needs: [validate, shard-21]
     if: ${{ needs.shard-21.result == 'success' }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 300
     steps:
       - name: Checkout immutable commit
@@ -1559,7 +1559,7 @@ jobs:
     name: Fuzz shard 23/24
     needs: [validate, shard-22]
     if: ${{ needs.shard-22.result == 'success' }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 300
     steps:
       - name: Checkout immutable commit
@@ -1628,7 +1628,7 @@ jobs:
     name: Fuzz shard 24/24
     needs: [validate, shard-23]
     if: ${{ needs.shard-23.result == 'success' }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 300
     steps:
       - name: Checkout immutable commit
@@ -1697,7 +1697,7 @@ jobs:
     name: Verify hosted campaign
     needs: [validate, shard-24]
     if: ${{ always() }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     steps:
       - name: Checkout immutable commit
         uses: actions/checkout@v5

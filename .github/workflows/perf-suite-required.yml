@@ -59,7 +59,7 @@ permissions:
 jobs:
   perf-gate:
     name: Perf Suite (col_rel_compact_runs / heap surfaces)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@v5
 

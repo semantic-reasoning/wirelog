@@ -1555,10 +1555,11 @@ endif
 # again) covers the core of both, and pins #1292's `sha256sum is required`
 # guard, which landed untested because there was no harness for it.
 #
-# Needs b3sum, which ubuntu-latest does not ship.  It is installed alongside
-# abigail-tools in the jobs that run this suite (ci-pr.yml's build matrix and
-# release-tag.yml's Tag / ABI job); without it the test SKIPs rather than
-# fails, but then it asserts nothing, which is the state #1295 exists to end.
+# Needs b3sum, which the hosted ubuntu-26.04 image does not ship.  It is
+# installed alongside abigail-tools in the jobs that run this suite (ci-pr.yml's
+# build matrix and release-tag.yml's Tag / ABI job); without it the test SKIPs
+# rather than fails, but then it asserts nothing, which is the state #1295
+# exists to end.
 if sh.found()
   test('release_roundtrip', sh,
        args: [meson.project_source_root() / 'scripts/ci/test-release-roundtrip.sh'],
