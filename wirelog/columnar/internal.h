@@ -9381,7 +9381,7 @@ int wl_columnar_eval_stack_consumer_stack_owned(
 int wl_columnar_eval_stack_consumer_start_owned(
     wl_columnar_eval_stack_cleanup_frame_t *, wl_col_session_t *,
     eval_stack_t **, wl_columnar_filter_context_t **, const void *,
-    const wl_plan_op_t *);
+    const wl_plan_op_t *, wl_evaluation_control_t *, uint64_t);
 int wl_columnar_eval_stack_stream_restore_owned(
     wl_columnar_eval_stack_cleanup_frame_t *, const void *, const void *,
     eval_entry_t *);

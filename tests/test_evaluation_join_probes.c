@@ -28,6 +28,9 @@ static bool funding_test, short_grant, ordinary_decline, bare_gate_case;
 static unsigned bare_gate_starts;
 static uint64_t selected_limit, selected_id;
 static uint64_t retirement_work, retry_limit, normal_capacity;
+static bool selected_probe;
+static uint64_t selected_original;
+static unsigned probe_refusals, funded_probes;
 static bool finishing;
 static unsigned selected_consumers, refused_grants, paid_grants, probe_starts;
 static unsigned prepared, consumers, indexes, schemas, stop_schema, stop_event;
@@ -224,6 +227,15 @@ funding_limit(const wl_col_session_t *session,
         root->attempt_id, root->operation_identity, root->plan,
         root->private_bindings));
     selected_id = root->attempt_id; selected_consumers = consumers;
+    const wl_plan_op_t *op = NULL;
+    const col_rel_t *input = NULL;
+    uint64_t generation = 0;
+    bool schema = false;
+    selected_probe = !wl_columnar_join_pipeline_test_stream_view(&root->child,
+            &input, &generation, &schema, &op)
+        && (op->op == WL_PLAN_OP_SEMIJOIN || op->op == WL_PLAN_OP_ANTIJOIN);
+    CHECK(!wl_evaluation_control_test_active_consumed(active, selected_id,
+        &selected_original));
     selected_limit = retry_limit ? retry_limit : short_grant ? 1791 : 1792;
     return selected_limit;
 }
@@ -241,6 +253,29 @@ funding_finished(const wl_col_session_t *session,
         && !wl_evaluation_control_report(funding, &report)
         && report.limit == selected_limit && !report.execution_status
         && wl_evaluation_control_active_attempt_id(active) == selected_id);
+    if (selected_probe && !short_grant) {
+        /* Isolate each additional START admission before the first consumer
+         * hook. Exact entry, one short, exact stack, one short, exact tail. */
+        CHECK(normal_capacity >= 2176);
+        if (selected_limit != 2176) {
+            uint64_t consumed = 0;
+            CHECK(protocol == WL_EVALUATION_CONTROL_WORK_LIMIT
+                && report.result == protocol && consumers == selected_consumers
+                && report.consumed == (selected_limit < 2048 ? 1792 : 2048)
+                && !wl_evaluation_control_test_active_consumed(active,
+                selected_id, &consumed) && consumed == selected_original);
+            ++probe_refusals;
+            switch (selected_limit) {
+            case 1792: retry_limit = 2047; break;
+            case 2047: retry_limit = 2048; break;
+            case 2048: retry_limit = 2175; break;
+            case 2175: retry_limit = 2176; break;
+            default: CHECK(false);
+            }
+            return;
+        }
+        ++funded_probes;
+    }
     if (short_grant) {
         CHECK(protocol == WL_EVALUATION_CONTROL_WORK_LIMIT &&
             report.result == protocol
@@ -424,6 +459,7 @@ run(unsigned kind, unsigned schema_stop, unsigned event_stop, bool work)
     }
     active_session = controlled; ordinary_decline = kind == 10;
     bare_gate_case = kind == 17; bare_gate_starts = 0;
+    probe_refusals = funded_probes = 0;
     probe_starts = refused_grants = paid_grants = 0; short_grant = true;
     selected_limit = retry_limit = 0;
     first_probe_found = first_probe_inert_start = false;
@@ -491,7 +527,10 @@ run(unsigned kind, unsigned schema_stop, unsigned event_stop, bool work)
     if (!missing && kind != 5 && kind != 9 && kind != 10 &&
         kind != 11 && kind != 17) CHECK(probe_starts);
     if (kind == 17) CHECK(bare_gate_starts == 1);
-    if (funding_test) CHECK(refused_grants && refused_grants == paid_grants);
+    if (funding_test) {
+        CHECK(refused_grants && refused_grants == paid_grants);
+        CHECK(funded_probes && probe_refusals == 4u * funded_probes);
+    }
     wl_columnar_session_test_framed_grant_limit = NULL;
     wl_columnar_session_test_framed_grant_finished = NULL;
     wl_evaluation_control_report_t report;
