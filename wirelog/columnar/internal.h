@@ -9974,7 +9974,7 @@ typedef struct wl_columnar_eval_stack_unary_prepared {
     uint64_t control_identity, attempt_id;
     wl_columnar_eval_stack_unary_prepared_work_t work;
     /* alias_cursor is a byte offset only in the two CLEAR_WORK phases. */
-    uint32_t numeric_cursor, top, index, alias_cursor;
+    uint32_t numeric_cursor, alias_cursor;
     wl_columnar_eval_plan_numeric_phase_t numeric_phase;
     wl_columnar_eval_stack_unary_prepared_phase_t phase;
     wl_columnar_eval_stack_unary_prepared_disposition_t disposition;
@@ -9991,7 +9991,13 @@ typedef struct wl_columnar_eval_stack_unary_prepared {
     bool commit_prepaid, committed, result_saved;
     /* Confirmation is earned by the paid ordinary JOIN context proof. */
     bool join_mode, publication_is_delta;
+    /* Stack positions alone fit in a byte. Plan and clear cursors stay wide. */
+    uint8_t top, index;
+    /* The batch owner must still authorize publication at the seal. */
+    void *batch_host;
 } wl_columnar_eval_stack_unary_prepared_t;
+typedef char wl_columnar_eval_stack_prepared_positions_fit_t[
+        COL_STACK_MAX <= UINT8_MAX ? 1 : -1];
 /* Construction, cancellation and work clearing zero the owner and its work
  * in separately funded steps of at most one chunk: INIT_CLEAR and
  * INIT_CANCEL under the 256 INIT action (at most 252), CLEAR_WORK under 128
@@ -10152,6 +10158,8 @@ typedef struct {
     unsigned char scalar_receipt[
         sizeof(wl_columnar_relation_scalar_retirement_t)];
 } wl_columnar_eval_stack_test_unary_observation_t;
+eval_entry_t *wl_columnar_eval_stack_test_cold_right_owned(
+    wl_columnar_eval_stack_cleanup_frame_t *, const void *);
 int wl_columnar_eval_stack_test_unary_observe(
     wl_columnar_eval_stack_cleanup_frame_t *, const void *,
     wl_columnar_eval_stack_test_unary_observation_t *);

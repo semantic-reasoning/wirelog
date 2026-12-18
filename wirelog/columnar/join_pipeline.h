@@ -27,6 +27,9 @@ enum {
     WL_COLUMNAR_JOIN_PIPELINE_ACK_PRECOMMIT_WORK = 227,
     WL_COLUMNAR_JOIN_PIPELINE_ACK_COMMIT_WORK = 115
 };
+/* Only the sealed receipt's no-fail commit may transfer this ownership. */
+void wl_columnar_join_pipeline_commit_prepared_nofail(
+    const wl_columnar_eval_stack_unary_prepared_t *);
 int wl_columnar_join_pipeline_numeric_delta_owned(const void *,
     const wl_columnar_eval_stack_cleanup_frame_t *, bool *);
 enum {
@@ -61,7 +64,8 @@ int wl_columnar_join_probe_stream_start(
 void wl_columnar_join_pipeline_test_probe_start(
     const wl_columnar_eval_plan_numeric_attempt_t *);
 #endif
-/* Legacy child quote: consumer384 already includes its dispatch; do not add1.
+/* Legacy child quote: consumer384 includes dispatch. Stream probe START
+ * additionally charges 256 after dispatch and 128 after the stack proof.
  * The funded initialized parent separately pays384+module256 before this
  * child quote. Root and facade each retain384. Other ready children admit1
  * plus their actual independently funded cleanup actions.
