@@ -30,6 +30,14 @@ enum {
 /* Only the sealed receipt's no-fail commit may transfer this ownership. */
 void wl_columnar_join_pipeline_commit_prepared_nofail(
     const wl_columnar_eval_stack_unary_prepared_t *);
+bool wl_columnar_eval_stack_batch_output_matches(
+    const wl_columnar_eval_stack_cleanup_frame_t *, col_rel_t *const *,
+    const col_rel_t *);
+#ifdef WL_SESSION_TEST_HOOKS
+void wl_columnar_join_pipeline_test_swap_batch_output(
+    const wl_columnar_eval_plan_numeric_attempt_t *, col_rel_t **,
+    col_rel_t ***);
+#endif
 int wl_columnar_join_pipeline_numeric_delta_owned(const void *,
     const wl_columnar_eval_stack_cleanup_frame_t *, bool *);
 enum {

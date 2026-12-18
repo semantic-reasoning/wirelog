@@ -1617,6 +1617,18 @@ wl_columnar_eval_stack_unary_commit_attempt_owned(
                false);
 }
 
+/* Never read through a borrowed slot. Match the slot address and the
+ * relation with the frame that owns the provisional output. */
+bool
+wl_columnar_eval_stack_batch_output_matches(
+    const wl_columnar_eval_stack_cleanup_frame_t *frame,
+    col_rel_t *const *slot, const col_rel_t *relation)
+{
+    return frame && slot == &frame->unary_output.rel && relation
+           && relation == frame->unary_output.rel && frame->unary_output.owned
+           && !frame->unary_committed;
+}
+
 static int
 wl_columnar_eval_stack_numeric_join_delta(
     const wl_columnar_eval_stack_cleanup_frame_t *frame,
@@ -7379,7 +7391,8 @@ wl_columnar_eval_stack_prepared_batch_delta(
     int rc = wl_columnar_eval_stack_numeric_join_delta(p->frame, n, &delta);
     if (rc) return rc;
     if (p->operation != &n->plan->ops[n->cursor]) return EINVAL;
-    if (seal) return delta == p->publication_is_delta ? 0 : EINVAL;
+    if (seal) return delta == p->publication_is_delta
+               && p->frame->unary_output.rel == p->work.output.rel ? 0 : EINVAL;
     p->publication_is_delta = delta;
     return 0;
 }

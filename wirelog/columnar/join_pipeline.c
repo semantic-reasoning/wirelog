@@ -3261,6 +3261,24 @@ wl_columnar_join_pipeline_commit_prepared_nofail(
     h->phase = WL_COLUMNAR_JOIN_HOST_RETIRE;
 }
 
+#ifdef WL_SESSION_TEST_HOOKS
+void
+wl_columnar_join_pipeline_test_swap_batch_output(
+    const wl_columnar_eval_plan_numeric_attempt_t *r,
+    col_rel_t **relation, col_rel_t ***slot)
+{
+    wl_columnar_join_host_t *h = r->join_host;
+    if (relation) {
+        col_rel_t *saved = h->output;
+        h->output = *relation; *relation = saved;
+    }
+    if (slot) {
+        col_rel_t **saved = h->output_slot;
+        h->output_slot = *slot; *slot = saved;
+    }
+}
+#endif
+
 int
 wl_columnar_join_pipeline_numeric_delta_owned(const void *owner,
     const wl_columnar_eval_stack_cleanup_frame_t *frame, bool *delta)
@@ -3280,8 +3298,11 @@ wl_columnar_join_pipeline_numeric_delta_owned(const void *owner,
         || r->join_host_tail_count !=
         (h->streaming ? h->tail_end - r->cursor : 0)
         || h->op != &r->plan->ops[r->cursor] || h->op->op != WL_PLAN_OP_JOIN
-        || h->result || h->used_delta || !h->unary_started ||
-        !h->prepare.drained)
+        || h->result || h->used_delta || !h->unary_started
+        || h->unary_finished || h->committed || !h->prepare.drained
+        || (h->streaming && !h->output_in_frame)
+        || !wl_columnar_eval_stack_batch_output_matches(frame, h->output_slot,
+        h->output))
         return EINVAL;
     *delta = h->result_delta;
     return 0;
@@ -3459,6 +3480,9 @@ wl_columnar_join_pipeline_numeric_step(
     if (r && r->join_host_busy) return EBUSY;
     if (!r || !wl_columnar_eval_plan_numeric_owner_valid(r,
         r->frame)) return EINVAL;
+    if (r->session->cleanup_active == r->frame
+        && wl_columnar_eval_stack_frame_mutation_blocked(
+            r->frame)) return EBUSY;
     wl_columnar_join_host_t *h = NULL;
     if (r->join_host &&
         r->join_host_initialized_bytes > sizeof(wl_columnar_join_host_t)) {
@@ -3495,6 +3519,14 @@ wl_columnar_join_pipeline_numeric_step_funded(
     if (!r || r->identity != r) return EINVAL;
     if (r->join_host_busy) return EBUSY;
     if (!funding || funding == r->control || !funding_id) return EINVAL;
+    /* A receipt can span returns while the preceding batch step is
+     * pending. Do not admit another dispatch against its pinned output. */
+    if (r->phase == WL_COLUMNAR_EVAL_PLAN_NUMERIC_COMPOSE_PENDING
+        && r->pending_action == WL_COLUMNAR_EVAL_PLAN_NUMERIC_COMPOSE_JOIN_BATCH
+        && wl_columnar_eval_plan_numeric_owner_valid(r, r->frame)
+        && r->session->cleanup_active == r->frame
+        && wl_columnar_eval_stack_frame_mutation_blocked(
+            r->frame)) return EBUSY;
     int rc = wl_evaluation_control_charge_attempt(funding, funding_id, 256);
     if (rc) return rc;
     /* The same live Native grant funds both admissions. Its cancellation

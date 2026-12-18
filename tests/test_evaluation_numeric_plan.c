@@ -18328,6 +18328,110 @@ prepared_batch_check(wl_evaluation_control_t *control, unsigned event,
 }
 
 static void
+prepared_batch_blocked(fixture_t *f)
+{
+    int owner = 0;
+    wl_evaluation_control_t *grant = control_new(256, &owner);
+    uint64_t id = wl_evaluation_control_active_attempt_id(grant);
+    uint64_t before, after;
+    CHECK(!wl_evaluation_control_test_active_consumed(f->operation,
+        f->operation_id, &before));
+    void *host = f->record.join_host;
+    CHECK(host && !f->record.composed_busy && !f->record.join_host_busy);
+    for (unsigned retry = 0; retry < 2; ++retry) {
+        CHECK(wl_columnar_eval_plan_numeric_composed_consume_result(&f->record,
+            f->pending_protocol, grant, id) == EBUSY);
+        CHECK(wl_columnar_eval_plan_numeric_composed_abort_request(&f->record,
+            grant, id) == EBUSY);
+        CHECK(wl_columnar_join_pipeline_numeric_step(&f->record, grant,
+            id) == EBUSY);
+        CHECK(wl_columnar_join_pipeline_numeric_step_funded(&f->record, grant,
+            id) == EBUSY);
+        CHECK(f->record.join_host == host && !f->record.semantic_result &&
+            f->record.phase == WL_COLUMNAR_EVAL_PLAN_NUMERIC_COMPOSE_PENDING &&
+            f->record.pending_action ==
+            WL_COLUMNAR_EVAL_PLAN_NUMERIC_COMPOSE_JOIN_BATCH);
+    }
+    CHECK(!wl_evaluation_control_test_active_consumed(f->operation,
+        f->operation_id, &after) && before == after);
+    CHECK(!wl_evaluation_control_finish(grant, &owner, 0, 0));
+    wl_evaluation_control_report_t report;
+    CHECK(!wl_evaluation_control_report(grant, &report) && !report.consumed);
+    CHECK(!wl_evaluation_control_detach(grant, &owner));
+    wl_evaluation_control_release(grant);
+}
+
+static void
+prepared_batch_clear(wl_columnar_eval_stack_cleanup_frame_t *frame,
+    const wl_columnar_eval_plan_numeric_attempt_t *owner, unsigned turn)
+{
+    fixture_t *f = prepared_batch_fixture;
+    CHECK(frame == f->frame && owner == &f->record);
+    if (turn == 2) prepared_batch_blocked(f);
+}
+
+static void
+prepared_batch_parked(fixture_t *f, bool stop)
+{
+    bool delta = false;
+    for (unsigned turn = 0; wl_columnar_join_pipeline_numeric_delta_owned(
+            &f->record, f->frame, &delta); ++turn) {
+        CHECK(turn < 10000 && !f->record.semantic_result &&
+            f->record.phase != WL_COLUMNAR_EVAL_PLAN_NUMERIC_COMPOSE_DONE);
+        composed_action(f);
+    }
+    CHECK(delta == prepared_batch_delta && !f->pending_protocol);
+    /* The actual host is quiescent. In separate trials break the slot,
+     * the borrowed relation, and the receipt snapshot. Restore before drain. */
+    for (unsigned fault = 0; fault < 3; ++fault) {
+        wl_columnar_eval_stack_unary_prepared_t stale = {0};
+        CHECK(!test_prepared_begin_staged(&stale, f->frame, &f->record));
+        if (fault) prepared_until(&stale,
+                WL_COLUMNAR_EVAL_STACK_PREPARED_SEAL_LATCH);
+        col_rel_t *other = f->input;
+        col_rel_t **slot = &other;
+        col_rel_t *saved = stale.work.output.rel;
+        if (fault == 2) stale.work.output.rel = other;
+        else wl_columnar_join_pipeline_test_swap_batch_output(&f->record,
+                fault ? &other : NULL, fault ? NULL : &slot);
+        CHECK(wl_columnar_eval_stack_unary_prepared_step(&stale) == EINVAL
+            && !stale.committed && !stale.commit_prepaid);
+        if (fault == 2) stale.work.output.rel = saved;
+        else wl_columnar_join_pipeline_test_swap_batch_output(&f->record,
+                fault ? &other : NULL, fault ? NULL : &slot);
+        CHECK(!wl_columnar_eval_stack_unary_prepared_cancel(&stale, EINVAL,
+            f->funding, f->funding_id));
+        prepared_drain_ack(f, &stale);
+    }
+    wl_columnar_eval_stack_unary_prepared_t p = {0};
+    test_prepared_initializer_after_ack = prepared_batch_clear;
+    CHECK(!test_prepared_begin_staged(&p, f->frame, &f->record));
+    test_prepared_initializer_after_ack = NULL;
+    prepared_until(&p, WL_COLUMNAR_EVAL_STACK_PREPARED_SEALED);
+    prepared_batch_blocked(f);
+    if (stop) wl_evaluation_control_request_cancel(f->operation);
+    int rc = wl_evaluation_control_charge_attempt(f->operation, f->operation_id,
+            0);
+    CHECK(rc == (stop ? WL_EVALUATION_CONTROL_CANCELLED : 0));
+    if (stop) CHECK(!wl_columnar_eval_stack_unary_prepared_cancel(&p, rc,
+            f->funding, f->funding_id));
+    else wl_columnar_eval_stack_unary_commit_prepared_nofail(&p);
+    CHECK(p.committed == !stop);
+    prepared_batch_blocked(f);
+    for (unsigned n = 0; p.phase != WL_COLUMNAR_EVAL_STACK_PREPARED_ACK_READY;
+        ++n) {
+        CHECK(n < 100);
+        int drain = wl_columnar_eval_stack_unary_prepared_drain(&p, f->funding,
+                f->funding_id);
+        CHECK(!drain || drain == EAGAIN);
+    }
+    prepared_batch_blocked(f);
+    prepared_drain_ack(f, &p);
+    CHECK(!composed_host_turn(f, false));
+    CHECK(f->record.phase != WL_COLUMNAR_EVAL_PLAN_NUMERIC_COMPOSE_PENDING);
+}
+
+static void
 test_prepared_batch_publication(void)
 {
     static const char text[] =
@@ -18340,7 +18444,8 @@ test_prepared_batch_publication(void)
     CHECK(program && !wl_plan_from_program(program, &plan));
     const wl_plan_relation_t *body = composed_find_relation(plan, "output");
     CHECK(body && body->op_count == 5 && body->ops[1].op == WL_PLAN_OP_JOIN);
-    for (unsigned mode = 0; mode < 3; ++mode) {
+    for (unsigned route = 0; route < 9; ++route) {
+        unsigned mode = route % 3;
         wl_plan_op_t ops[5]; memcpy(ops, body->ops, sizeof(ops));
         wl_plan_relation_t relation = *body; relation.ops = ops;
         if (mode != 2) relation.op_count = 2;
@@ -18369,13 +18474,21 @@ test_prepared_batch_publication(void)
         prepared_batch_fixture = &f;
         prepared_batch_hits = prepared_batch_commits = 0;
         prepared_batch_delta = mode == 0;
-        wl_columnar_join_pipeline_test_numeric_checkpoint =
-            prepared_batch_check;
+        if (route <
+            3) wl_columnar_join_pipeline_test_numeric_checkpoint =
+                prepared_batch_check;
+        else prepared_batch_parked(&f, route >= 6);
         composed_run(&f);
         wl_columnar_join_pipeline_test_numeric_checkpoint = NULL;
         prepared_batch_fixture = NULL;
-        CHECK(prepared_batch_hits == 1 && prepared_batch_commits == 1 &&
-            !f.record.semantic_result);
+        CHECK(prepared_batch_hits == (route < 3) &&
+            prepared_batch_commits == (route < 3));
+        if (route >= 6) {
+            CHECK(f.record.semantic_result == WL_EVALUATION_CONTROL_CANCELLED);
+            composed_close(&f); col_rel_destroy(right); col_rel_destroy(delta);
+            continue;
+        }
+        CHECK(!f.record.semantic_result);
         eval_stack_t *stack = wl_columnar_eval_stack_cleanup_stack(f.frame);
         CHECK(stack && stack->top == 1 &&
             stack->items[0].is_delta == prepared_batch_delta);
