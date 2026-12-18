@@ -2439,8 +2439,9 @@ foreach phase : ['group', 'retire']
   foreach stop : ['cancel', 'work']
     foreach shard : range(shards)
       suffix = shard == 0 ? '' : '_' + shard.to_string()
+      extrema_suites = ['semantics'] + ((phase == 'retire' or stop == 'work' or shard != 0) ? ['tsan-pr-exempt'] : [])
       test('recursive_extrema_' + phase + '_' + stop + suffix, test_recursive_extrema_retry_exe,
-           args: [phase, stop, shard.to_string(), shards.to_string()], suite: 'semantics', timeout: 120)
+           args: [phase, stop, shard.to_string(), shards.to_string()], suite: extrema_suites, timeout: 120)
     endforeach
   endforeach
 endforeach
@@ -2457,7 +2458,7 @@ test_generated_reduce_domains_exe = executable(
 foreach domain : ['int64', 'int32', 'uint32', 'uint64', 'bool', 'float', 'symbol']
   suffix = domain == 'int64' ? '' : '_' + domain
   test('generated_reduce_domains' + suffix, test_generated_reduce_domains_exe,
-       args: [domain], suite: 'semantics', timeout: 120)
+       args: [domain], suite: ['semantics'] + (domain == 'int64' ? [] : ['tsan-pr-exempt']), timeout: 120)
 endforeach
 
 test_recursive_extrema_observation_exe = executable(
@@ -2471,7 +2472,7 @@ test_recursive_extrema_observation_exe = executable(
 # Both aggregate matrices exercise independent sessions and cancellation histories.
 # Serial sanitizer runs take up to 68 seconds on the local GCC/Clang build host.
 test('recursive_extrema_observation', test_recursive_extrema_observation_exe,
-     timeout: 120, suite: 'semantics')
+     timeout: 120, suite: ['semantics', 'tsan-pr-exempt'])
 
 test_recursive_extrema_types_exe = executable(
   'test_recursive_extrema_types',
@@ -2485,27 +2486,27 @@ test_recursive_extrema_types_exe = executable(
 foreach domain : ['int64', 'float', 'symbol', 'mixed']
   suffix = domain == 'int64' ? '' : '_' + domain
   test('recursive_extrema_types' + suffix, test_recursive_extrema_types_exe,
-       args: [domain], timeout: 120, suite: 'semantics')
+       args: [domain], timeout: 120, suite: ['semantics'] + (domain == 'int64' ? [] : ['tsan-pr-exempt']))
 endforeach
 
 test('recursive_extrema_undeclared_empty', test_recursive_extrema_types_exe,
-     args: ['empty'], suite: 'semantics')
+     args: ['empty'], suite: ['semantics', 'tsan-pr-exempt'])
 
 test('recursive_extrema_signed_retry', test_recursive_extrema_types_exe,
-     args: ['history'], suite: 'semantics')
+     args: ['history'], suite: ['semantics', 'tsan-pr-exempt'])
 
 test('recursive_extrema_created_owner', test_recursive_extrema_types_exe,
-     args: ['owner'], suite: 'semantics')
+     args: ['owner'], suite: ['semantics', 'tsan-pr-exempt'])
 
 test('recursive_extrema_cap_retry', test_recursive_extrema_types_exe,
-     args: ['cap'], env: ['WIRELOG_JOIN_OUTPUT_LIMIT=1'], suite: 'semantics')
+     args: ['cap'], env: ['WIRELOG_JOIN_OUTPUT_LIMIT=1'], suite: ['semantics', 'tsan-pr-exempt'])
 
 test('recursive_extrema_strict_retry', test_recursive_extrema_types_exe,
      args: ['strict'], env: ['WIRELOG_JOIN_BATCH_BYTES=8192', 'WIRELOG_JOIN_BATCH_STRICT=1'],
-     suite: 'semantics')
+     suite: ['semantics', 'tsan-pr-exempt'])
 
 test('recursive_extrema_batch', test_recursive_extrema_types_exe,
-     args: ['batch'], env: ['WIRELOG_JOIN_BATCH_BYTES=8192'], suite: 'semantics')
+     args: ['batch'], env: ['WIRELOG_JOIN_BATCH_BYTES=8192'], suite: ['semantics', 'tsan-pr-exempt'])
 
 # ============================================================================
 # Plan Exchange Insertion Tests (Issue #319)
@@ -7597,12 +7598,12 @@ foreach name, part : {'first': '0', 'second': '1'}
   test('evaluation_frontier_original_work_stops_' + name, test_evaluation_serial_exe,
        args: ['--frontier-original-stops', 'work-part', part],
        env: ['WIRELOG_JOIN_BATCH_BYTES=', 'WIRELOG_JOIN_BATCH_STRICT='],
-       suite: ['unit', 'tsan'], timeout: 120)
+       suite: ['unit', 'tsan', 'tsan-pr-exempt'], timeout: 120)
 endforeach
 test('evaluation_frontier_main_stops', test_evaluation_serial_exe,
      args: ['--frontier-main-stops'],
      env: ['WIRELOG_JOIN_BATCH_BYTES=', 'WIRELOG_JOIN_BATCH_STRICT='],
-     suite: ['unit', 'tsan'], timeout: 120)
+     suite: ['unit', 'tsan', 'tsan-pr-exempt'], timeout: 120)
 test('evaluation_private_main_stops', test_evaluation_serial_exe,
      args: ['--private-main-stops'],
      env: ['WIRELOG_JOIN_BATCH_BYTES=', 'WIRELOG_JOIN_BATCH_STRICT='],
@@ -7610,36 +7611,37 @@ test('evaluation_private_main_stops', test_evaluation_serial_exe,
 test('evaluation_committed_observer_main_stops', test_evaluation_serial_exe,
      args: ['--committed-observer-main-stops'],
      env: ['WIRELOG_JOIN_BATCH_BYTES=', 'WIRELOG_JOIN_BATCH_STRICT='],
-     suite: ['unit', 'tsan'], timeout: 120)
+     suite: ['unit', 'tsan', 'tsan-pr-exempt'], timeout: 120)
 test('evaluation_diff_main_stops', test_evaluation_serial_exe,
      args: ['--diff-main-stops'],
      env: ['WIRELOG_JOIN_BATCH_BYTES=', 'WIRELOG_JOIN_BATCH_STRICT='],
-     suite: ['unit', 'tsan'], timeout: 120)
+     suite: ['unit', 'tsan', 'tsan-pr-exempt'], timeout: 120)
 test('evaluation_merge_ack_main_stops', test_evaluation_serial_exe,
      args: ['--merge-ack-main-stops'],
      env: ['WIRELOG_JOIN_BATCH_BYTES=', 'WIRELOG_JOIN_BATCH_STRICT='],
-     suite: ['unit', 'tsan'], timeout: 120)
+     suite: ['unit', 'tsan', 'tsan-pr-exempt'], timeout: 120)
 test('evaluation_recursive_transaction_stops', test_evaluation_serial_exe,
      args: ['--recursive-transaction-stops'],
      env: ['WIRELOG_JOIN_BATCH_BYTES=', 'WIRELOG_JOIN_BATCH_STRICT='],
-     suite: ['unit', 'tsan'], timeout: 120)
+     suite: ['unit', 'tsan', 'tsan-pr-exempt'], timeout: 120)
 test('evaluation_recursive_post_finish_metadata', test_evaluation_serial_exe,
      args: ['--recursive-post-finish-metadata'],
      env: ['WIRELOG_JOIN_BATCH_BYTES=', 'WIRELOG_JOIN_BATCH_STRICT='],
-     suite: ['unit', 'tsan'], timeout: 120)
+     suite: ['unit', 'tsan', 'tsan-pr-exempt'], timeout: 120)
 test('evaluation_recursive_watchdog_policy', test_evaluation_serial_exe,
      args: ['--recursive-watchdog-policy'],
      suite: ['unit', 'tsan'], timeout: 30)
 test('evaluation_recursive_successor_work', test_evaluation_serial_exe,
      args: ['--recursive-successor-work'],
      env: ['WIRELOG_JOIN_BATCH_BYTES=', 'WIRELOG_JOIN_BATCH_STRICT='],
-     suite: ['unit', 'tsan'], timeout: 120)
+     suite: ['unit', 'tsan', 'tsan-pr-exempt'], timeout: 120)
 foreach width : ['one', 'two']
   foreach fault : ['alloc', 'status', 'ack', 'native-status', 'native-ack']
+    fin_suites = ['unit', 'tsan', 'evaluation_join_hosts'] + ((width == 'one' and fault == 'alloc') ? [] : ['tsan-pr-exempt'])
     test('evaluation_recursive_join_finance_' + width + '_' + fault,
          test_evaluation_serial_exe, args: ['--recursive-join-finance', width, fault],
          env: ['WIRELOG_JOIN_BATCH_BYTES=', 'WIRELOG_JOIN_BATCH_STRICT='],
-         suite: ['unit', 'tsan', 'evaluation_join_hosts'], timeout: 120)
+         suite: fin_suites, timeout: 120)
   endforeach
   foreach site : ['first', 'roll-first', 'status', 'roll-status', 'late-status',
                    'ack', 'roll-ack', 'late-ack', 'inner-roll-status',
@@ -7650,17 +7652,17 @@ foreach width : ['one', 'two']
          test_evaluation_serial_exe,
          args: ['--recursive-join-finance', width, 'parent-' + site],
          env: ['WIRELOG_JOIN_BATCH_BYTES=', 'WIRELOG_JOIN_BATCH_STRICT='],
-         suite: ['unit', 'tsan', 'evaluation_join_hosts'], timeout: 120)
+         suite: ['unit', 'tsan', 'evaluation_join_hosts', 'tsan-pr-exempt'], timeout: 120)
   endforeach
 endforeach
 test('evaluation_recursive_single_join_work', test_evaluation_serial_exe,
      args: ['--recursive-single-join-work'],
      env: ['WIRELOG_JOIN_BATCH_BYTES=', 'WIRELOG_JOIN_BATCH_STRICT='],
-     suite: ['unit', 'tsan'], timeout: 120)
+     suite: ['unit', 'tsan', 'tsan-pr-exempt'], timeout: 120)
 test('evaluation_recursive_two_join_work', test_evaluation_serial_exe,
      args: ['--recursive-two-join-work'],
      env: ['WIRELOG_JOIN_BATCH_BYTES=', 'WIRELOG_JOIN_BATCH_STRICT='],
-     suite: ['unit', 'tsan'], timeout: 120)
+     suite: ['unit', 'tsan', 'tsan-pr-exempt'], timeout: 120)
 test('evaluation_observed_owner_recovery', test_evaluation_serial_exe,
      args: ['--observed-owner-recovery'], suite: ['unit', 'tsan'], timeout: 60)
 test('evaluation_observed_source_end_recovery', test_evaluation_serial_exe,
@@ -7686,7 +7688,7 @@ foreach part : ['recursive', 'session', 'entry']
   test('evaluation_serial_join_batch_env' + suffix, test_evaluation_serial_exe,
        args: ['--registered-' + part],
        env: ['WIRELOG_JOIN_BATCH_BYTES=224'],
-       suite: ['unit'], timeout: 300)
+       suite: ['unit'] + (part == 'session' ? ['tsan-pr-exempt'] : []), timeout: 300)
 endforeach
 
 # #1372 primitive spill I/O faults stay out of the production library.
@@ -7867,7 +7869,7 @@ test_session_snapshot_frontier_exe = executable(
   link_with: [testlib_prod],
 )
 test('session_snapshot_frontier', test_session_snapshot_frontier_exe,
-     suite: ['unit', 'tsan'], timeout: 60)
+     suite: ['unit', 'tsan', 'tsan-pr-exempt'], timeout: 60)
 
 # #2296: scalar source selectors and legal differential/removal routes.
 test_evaluation_differential_exe = executable(
@@ -7887,7 +7889,8 @@ foreach differential_case : [
 ]
   test('evaluation_differential_' + differential_case,
        test_evaluation_differential_exe, args: [differential_case],
-       suite: ['unit', 'tsan', 'evaluation_differential'], timeout: 60)
+       suite: ['unit', 'tsan', 'evaluation_differential']
+         + (differential_case == 'selectors-auto' ? [] : ['tsan-pr-exempt']), timeout: 60)
 endforeach
 
 # #2297: real session batch producer and private destination.
@@ -7919,6 +7922,9 @@ foreach join_host_case : [
   join_host_suites = ['unit', 'tsan', 'evaluation_join_hosts']
   if join_host_case.startswith('domains-')
     join_host_suites += ['evaluation_join_host_domains']
+  endif
+  if join_host_case not in ['funding', 'recovery']
+    join_host_suites += ['tsan-pr-exempt']
   endif
   wide_join_host = join_host_case in ['domains-wide-plain', 'domains-wide-timestamped']
   join_host_parallel = true
@@ -7965,7 +7971,8 @@ test_evaluation_lftj_hosts_exe = executable(
 foreach lftj_host_case : ['domains', 'recovery', 'failures', 'admission', 'native', 'metadata-native', 'microsteps', 'policy-two', 'policy-errors-unbatched', 'policy-errors-batched', 'policy-metadata', 'policy-suffix', 'qualification']
   test('evaluation_lftj_hosts_' + lftj_host_case,
        test_evaluation_lftj_hosts_exe, args: [lftj_host_case],
-       suite: ['unit', 'tsan', 'evaluation_lftj_hosts'], timeout: 60)
+       suite: ['unit', 'tsan', 'evaluation_lftj_hosts']
+         + (lftj_host_case == 'domains' ? [] : ['tsan-pr-exempt']), timeout: 60)
 endforeach
 
 # #2296/#1953: actual physical timestamps and signed multiplicity transport.
@@ -8341,7 +8348,7 @@ foreach stop_case : [
   test('evaluation_empty_edb_sources_stops_' + stop_case[0],
        test_evaluation_empty_edb_sources_exe,
        args: ['--stops', stop_case[1]],
-       suite: ['unit', 'tsan', 'evaluation_empty_edb_sources'], timeout: 60)
+       suite: ['unit', 'tsan', 'evaluation_empty_edb_sources', 'tsan-pr-exempt'], timeout: 60)
 endforeach
 
 test_session_frontier_parent_exe = executable(
@@ -8354,7 +8361,8 @@ test_session_frontier_parent_exe = executable(
 foreach frontier_parent_mode : ['plain', 'cancel', 'work', 'ended', 'successor', 'funding-before', 'funding-after', 'ended-zero', 'error-ended']
   test('session_frontier_parent_' + frontier_parent_mode,
        test_session_frontier_parent_exe, args: [frontier_parent_mode],
-       suite: ['unit', 'tsan', 'evaluation_join_hosts'], timeout: 60)
+       suite: ['unit', 'tsan', 'evaluation_join_hosts']
+         + (frontier_parent_mode == 'plain' ? [] : ['tsan-pr-exempt']), timeout: 60)
 endforeach
 
 foreach route : ['join', 'snapshot']
@@ -8688,7 +8696,7 @@ expression_hosts_exe = executable('test_evaluation_expression_hosts',
   link_with: [testlib_prod],
 )
 test('evaluation_expression_hosts', expression_hosts_exe,
-  suite: ['unit', 'tsan'], timeout: 120)
+  suite: ['unit', 'tsan', 'tsan-pr-exempt'], timeout: 120)
 
 expression_reduce_exe = executable('test_evaluation_expression_reduce',
   files('test_evaluation_expression_reduce.c'),
@@ -8698,7 +8706,7 @@ expression_reduce_exe = executable('test_evaluation_expression_reduce',
   link_with: [testlib_prod],
 )
 test('evaluation_expression_reduce', expression_reduce_exe,
-  suite: ['unit', 'tsan'], timeout: 120)
+  suite: ['unit', 'tsan', 'tsan-pr-exempt'], timeout: 120)
 
 expression_schema_exe = executable('test_evaluation_expression_schema',
   files('test_evaluation_expression_schema.c'),
@@ -8718,7 +8726,7 @@ empty_expression_sources_exe = executable('test_evaluation_empty_expression_sour
   link_with: [testlib_prod],
 )
 test('evaluation_empty_expression_sources', empty_expression_sources_exe,
-  suite: ['unit', 'tsan'], timeout: 120)
+  suite: ['unit', 'tsan', 'tsan-pr-exempt'], timeout: 120)
 
 seed_physical_exe = executable('test_evaluation_seed_physical',
   files('test_evaluation_seed_physical.c'),
@@ -8741,7 +8749,9 @@ foreach family : [
   ['init', '--init'],
 ]
   test('evaluation_seed_physical_' + family[0], seed_physical_exe,
-    args: [family[1]], suite: ['unit', 'tsan', 'evaluation_seed_physical'], timeout: 120)
+    args: [family[1]],
+    suite: ['unit', 'tsan', 'evaluation_seed_physical']
+      + (family[0] == 'matrix' ? [] : ['tsan-pr-exempt']), timeout: 120)
 endforeach
 
 seed_private_compact_exe = executable('test_evaluation_seed_private_compact',
@@ -8808,15 +8818,15 @@ recursive_filter_seed_exe = executable('test_evaluation_recursive_filter_seed',
   dependencies: [nanoarrow_dep, threads_dep, xxhash_dep, mbedtls_dep, math_dep],
   link_with: [testlib_prod])
 test('evaluation_recursive_inferred_prior', recursive_filter_seed_exe,
-  args: ['inferred-prior'], suite: ['unit', 'tsan'], timeout: 120)
+  args: ['inferred-prior'], suite: ['unit', 'tsan', 'tsan-pr-exempt'], timeout: 120)
 test('evaluation_recursive_int64_unary_arms', recursive_filter_seed_exe,
   args: ['unary-arms'], suite: ['unit', 'tsan'], timeout: 120)
 test('evaluation_recursive_int64_snapshot', recursive_filter_seed_exe,
-  args: ['snapshot'], suite: ['unit', 'tsan'], timeout: 120)
+  args: ['snapshot'], suite: ['unit', 'tsan', 'tsan-pr-exempt'], timeout: 120)
 test('evaluation_recursive_join_right_predicate', recursive_filter_seed_exe,
-  args: ['join-right'], suite: ['unit', 'tsan'], timeout: 120)
+  args: ['join-right'], suite: ['unit', 'tsan', 'tsan-pr-exempt'], timeout: 120)
 test('evaluation_recursive_int64_scalar_domains', recursive_filter_seed_exe,
-  args: ['scalar-domains'], suite: ['unit', 'tsan'], timeout: 120)
+  args: ['scalar-domains'], suite: ['unit', 'tsan', 'tsan-pr-exempt'], timeout: 120)
 
 recursive_scalar_carriers_exe = executable('test_evaluation_recursive_scalar_carriers',
   files('test_evaluation_recursive_scalar_carriers.c'),
@@ -9138,7 +9148,8 @@ foreach heads : [1, 2]
     test('evaluation_recursive_string_focused_@0@_@1@'.format(heads, observed),
       evaluation_recursive_string_exe,
       args: ['lifecycle', '4', heads.to_string(), observed.to_string(), '0', '1'],
-      suite: ['unit', 'tsan', 'evaluation_recursive_string_focused'], timeout: 120)
+      suite: ['unit', 'tsan', 'evaluation_recursive_string_focused']
+        + (heads == 2 ? ['tsan-pr-exempt'] : []), timeout: 120)
   endforeach
 endforeach
 
@@ -9148,7 +9159,7 @@ foreach heads : [1, 2]
     foreach shard : range(16)
       foreach family : ['public_cuts', 'public_focused']
         family_id = family == 'public_cuts' ? '0' : '1'
-        exempt_public = family == 'public_cuts' or shard > 0
+        exempt_public = family == 'public_cuts' or shard > 0 or heads == 2
         test('evaluation_recursive_string_@0@_@1@_@2@_@3@'.format(family, heads, observed, shard),
           evaluation_recursive_string_exe,
           args: ['public', family_id, heads.to_string(), observed.to_string(), shard.to_string(), '16'],
@@ -9196,7 +9207,8 @@ foreach heads : [1, 2]
     test('evaluation_recursive_string_endstage_focused_@0@_@1@'.format(heads, observed),
       evaluation_recursive_string_exe,
       args: ['endstage', heads.to_string(), observed.to_string(), '0', '16'],
-      suite: ['unit', 'tsan', 'evaluation_recursive_string_endstage_focused'], timeout: 120)
+      suite: ['unit', 'tsan', 'evaluation_recursive_string_endstage_focused']
+        + (heads == 2 ? ['tsan-pr-exempt'] : []), timeout: 120)
   endforeach
 endforeach
 
@@ -9256,26 +9268,27 @@ foreach kind : range(3)
   foreach route : range(3)
     test('evaluation_join_runtime_cache_@0@_@1@'.format(kind, route),
       join_runtime_cache_exe, args: [kind.to_string(), route.to_string(), 'healthy'],
-      suite: ['unit', 'tsan', 'evaluation_join_hosts'], timeout: 120)
+      suite: ['unit', 'tsan', 'evaluation_join_hosts', 'tsan-pr-exempt'], timeout: 120)
   endforeach
   test('evaluation_join_runtime_cache_seed_@0@'.format(kind),
     join_runtime_cache_exe, args: [kind.to_string(), '0', 'seed'],
-    suite: ['unit', 'tsan', 'evaluation_join_hosts'], timeout: 120)
+    suite: ['unit', 'tsan', 'evaluation_join_hosts']
+      + (kind == 0 ? [] : ['tsan-pr-exempt']), timeout: 120)
 endforeach
 foreach mode : ['cancel', 'nomem', 'pin']
   test('evaluation_join_runtime_cache_' + mode, join_runtime_cache_exe,
-    args: ['2', '0', mode], suite: ['unit', 'tsan', 'evaluation_join_hosts'], timeout: 120)
+    args: ['2', '0', mode], suite: ['unit', 'tsan', 'evaluation_join_hosts', 'tsan-pr-exempt'], timeout: 120)
 endforeach
 
 # Genuine deferred invalidation under two differential pins, then last-release reset.
 foreach pair : [[0, 0], [1, 1], [2, 2]]
   test('evaluation_join_runtime_cache_deferred_@0@'.format(pair[0]),
     join_runtime_cache_exe, args: [pair[0].to_string(), pair[1].to_string(), 'deferred'],
-    suite: ['unit', 'tsan', 'evaluation_join_hosts'], timeout: 120)
+    suite: ['unit', 'tsan', 'evaluation_join_hosts', 'tsan-pr-exempt'], timeout: 120)
 endforeach
 foreach mode : ['deferred-cancel', 'deferred-work']
   test('evaluation_join_runtime_cache_' + mode, join_runtime_cache_exe,
-    args: ['2', '0', mode], suite: ['unit', 'tsan', 'evaluation_join_hosts'], timeout: 120)
+    args: ['2', '0', mode], suite: ['unit', 'tsan', 'evaluation_join_hosts', 'tsan-pr-exempt'], timeout: 120)
 endforeach
 
 # Shared raw DIFFERENTIAL producer causes, then genuine public ordinary cache reuse.
@@ -9284,7 +9297,7 @@ foreach mode : ['raw-clone-denied', 'raw-growth-denied', 'raw-clone-nomem',
                 'raw-clone-next-nomem', 'raw-growth-heads-nomem', 'raw-growth-next-nomem',
                 'raw-active', 'raw-pin']
   test('evaluation_join_runtime_cache_' + mode, join_runtime_cache_exe,
-    args: ['2', '1', mode], suite: ['unit', 'tsan', 'evaluation_join_hosts'], timeout: 120)
+    args: ['2', '1', mode], suite: ['unit', 'tsan', 'evaluation_join_hosts', 'tsan-pr-exempt'], timeout: 120)
 endforeach
 
 # Complete ordinary/compiler predicate-chain acceptance, with actual public histories.
@@ -9301,7 +9314,8 @@ foreach route : ['plain', 'observed', 'snapshot']
 endforeach
 foreach mode : ['chains', 'probe-chains', 'expressions', 'expression-faults', 'selectors', 'fallbacks', 'cache-clear-cycle', 'running-growth']
   test('evaluation_join_acceptance_' + mode, join_acceptance_exe, args: [mode],
-    suite: ['unit', 'tsan', 'evaluation_join_hosts'], timeout: 120)
+    suite: ['unit', 'tsan', 'evaluation_join_hosts']
+      + (mode == 'chains' ? [] : ['tsan-pr-exempt']), timeout: 120)
 endforeach
 
 # Few missing distinct ownership prefixes; do not import the old56-case matrix.
@@ -9569,20 +9583,20 @@ foreach route : range(3)
     test('evaluation_expression_extensions_session_stops_@0@_@1@'.format(abi, route),
       test_evaluation_expression_extensions_exe,
       args: ['session-stops', abi.to_string(), route.to_string()],
-      suite: ['unit', 'tsan'], timeout: 240)
+      suite: ['unit', 'tsan', 'tsan-pr-exempt'], timeout: 240)
   endforeach
 endforeach
 
 foreach group : ['session-positive', 'host-errors', 'public-errors']
   test('evaluation_expression_extensions_' + group.underscorify(),
     test_evaluation_expression_extensions_exe,
-    args: [group], suite: ['unit', 'tsan'], timeout: 240)
+    args: [group], suite: ['unit', 'tsan', 'tsan-pr-exempt'], timeout: 240)
 endforeach
 
 test('evaluation_frontier_original_stops_second', test_evaluation_serial_exe,
      args: ['--frontier-original-stops', 'cancel-part', '1'],
      env: ['WIRELOG_JOIN_BATCH_BYTES=', 'WIRELOG_JOIN_BATCH_STRICT='],
-     suite: ['unit', 'tsan'], timeout: 120)
+     suite: ['unit', 'tsan', 'tsan-pr-exempt'], timeout: 120)
 
 foreach part : ['2', '3', '4']
   foreach outcome, name : {'cancel': 'stops', 'work': 'work_stops'}
@@ -9590,6 +9604,6 @@ foreach part : ['2', '3', '4']
          test_evaluation_serial_exe,
          args: ['--frontier-original-stops', outcome + '-part', part],
          env: ['WIRELOG_JOIN_BATCH_BYTES=', 'WIRELOG_JOIN_BATCH_STRICT='],
-         suite: ['unit', 'tsan'], timeout: 120)
+         suite: ['unit', 'tsan', 'tsan-pr-exempt'], timeout: 120)
   endforeach
 endforeach

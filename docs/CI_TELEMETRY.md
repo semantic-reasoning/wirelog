@@ -1549,16 +1549,28 @@ the workflow run, tested SHA, compiler and full catalog, including skips and
 expected failures. A rerun of a failed shard can use successful sibling
 results from the same workflow run and SHA.
 
-Both compilers leave out the thread-free suite `tsan-pr-exempt`: 1,320
-registrations across seven evaluation families (491 in
-`test_evaluation_recursive_string`, 62 in `test_evaluation_cold_sources`,
-49 across `test_evaluation_recursive_scalar_carriers` and `flat`, 254 in
-`test_evaluation_seed_hosts`, 295 in `test_evaluation_join_cache` including
-142 `eval-control` registrations, 62 in `test_evaluation_join_inline`, and
-107 in `test_evaluation_materialized_body`), while retaining fast
-representatives from every family in PR TSan. In run 47813559784 the cold
-sweeps alone took 41,039 of GCC's 79,975 summed test seconds and 46,442 of
-Clang's 91,320, 51.3% and 50.9% of each lane. Under
+Both compilers leave out the thread-free suite `tsan-pr-exempt`: 1,617
+registrations (1,321 through #2478/#2482 plus 296 additional verified
+thread-free sweeps in #2473), while retaining fast representatives from
+every family in PR TSan. In run 47813559784 the cold sweeps alone took
+41,039 of GCC's 79,975 summed test seconds and 46,442 of Clang's 91,320,
+51.3% and 50.9% of each lane. In run 50064493895 (1,552 scheduled tests;
+1,284 recorded above zero with 1,321 excluded), the remaining PR TSan
+families totaled 40,968.4 s on Clang and 50,414.9 s on GCC across
+`evaluation_observer_resources` (7,572.3 s Clang / 9,684.4 s GCC),
+`evaluation_join_host_lifecycle` (4,736.9 s / 5,820.2 s),
+`evaluation_join_probes` (3,735.0 s / 4,431.4 s),
+`evaluation_recursive_string` (3,088.4 s / 3,951.3 s),
+`evaluation_join_hosts` (2,707.6 s / 3,367.1 s),
+`recursive_extrema_*` (3,412.5 s / 4,225.8 s),
+`evaluation_serial*` (2,127.1 s / 2,743.2 s),
+`evaluation_frontier_original` (1,048.2 s / 1,269.9 s),
+`evaluation_expression_extensions` (898.2 s / 1,140.7 s),
+`evaluation_lftj_hosts` (667.5 s / 823.5 s), and the remaining suites.
+Exempting the 296 additional thread-free sweeps removes 12,987.4 s on
+Clang and 16,334.5 s on GCC from PR TSan (projected 27,981.0 s Clang and
+34,080.3 s GCC, a 53.4% reduction from #2473's ~60,000 s Clang baseline
+and 57.4%–69.4% below run 47813559784). Under
 `wirelog-tsan-exemption-proof/2` (#2482), `Build / ubuntu-26.04 / gcc`
 probes the exempt suite with env-aware matching (`env_sha256` in local
 `$RUNNER_TEMP`) and records the plain-build catalog minus
