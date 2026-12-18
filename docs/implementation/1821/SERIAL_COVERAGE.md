@@ -5236,3 +5236,30 @@ more than one relation or a recursive stratum, or in a join-batch/C1 session
 outside the narrow seed shape (refused at STEP/SNAPSHOT entries with `ENOTSUP`),
 an aggregate after a later JOIN (refused by both sessions), and more than one
 worker.
+
+### E11 and F09 — fixed frame credit after physical retirement (#2303)
+
+Both frame constructors in `eval_stack.c` reserve exactly one
+`sizeof(wl_columnar_eval_stack_allocation_t)` and commit it to the frame
+before exposing the owner. There is no growth or replacement of this
+allocation. `wl_columnar_eval_stack_cleanup_free` and the indexed
+`wl_columnar_eval_stack_cleanup_receipt_free_target` move its sole token
+to local storage, save the owner's integer identity, remove its session
+charge and call `free` once. Only the allocator body is external.
+
+After free, `wl_columnar_memory_release_frame` in `memory_governor.c`
+validates the fixed token, claims it with one strong CAS, subtracts its
+bytes with one atomic fetch-sub and marks it released. The retained
+governor reference drops once. No retry on the shared total, traversal,
+extra allocation or refund of evaluation work occurs in this suffix.
+This bound assumes an authentic committed frame. The generic fallback
+for a mismatched token is outside this proof.
+
+`eval_cleanup/test_frame_refund` alternates immediate and held-reader
+retirement twice. A held reader keeps the full credit. After reader release,
+383 units refuse the indexed host turn without consumption and 384 admit
+it. The frame refund hook reserves 17 unrelated bytes before the claim,
+checks one claim and one credit, and leaves exactly those 17 bytes until
+peer rollback. A second receipt ACK fails. The host charge covers one
+turn, not every nested disposal or continuation. Generic cross-frame
+reader release, registry traversal and other G6 regions remain open.
