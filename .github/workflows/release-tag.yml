@@ -410,9 +410,14 @@ jobs:
     name: Tag / Tier-1 sanitizers
     needs: [validate-input]
     # Meson has no separate asan/tsan suite: the reusable workflow runs the
-    # complete test graph in ASan/UBSan and TSan-configured build directories.
+    # complete test graph in ASan/UBSan and TSan-configured build directories
+    # (ASan/UBSan leaves out only the sbom_snapshot scan the sbom job runs).
     # This is the repository's equivalent of the issue's --suite asan/tsan
-    # requirement and keeps sanitizer coverage from silently narrowing.
+    # requirement and keeps sanitizer coverage from silently narrowing. Each
+    # lane runs as `meson test --slice K/N` shard jobs, and the called
+    # workflow's coverage job proves that the slices ran every scheduled test;
+    # it runs for about six hours (docs/CI_TELEMETRY.md, "Tier 1 release
+    # sanitizers"). It stays one entry in release-verification's needs.
     # Explicit, though the called workflow declares contents: read itself: the
     # docs are ambiguous about whether a calling job with no permissions block
     # inherits the caller's workflow-level mapping or the repository default,
