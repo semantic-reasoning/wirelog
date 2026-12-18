@@ -1672,7 +1672,7 @@ entry_host(entry_fixture_t *f,
             f->session->cleanup_active))
         rc = wl_columnar_eval_stack_auto_initializer_action_owned(f->session,
                 f->session->cleanup_active, request, grant->control, grant->id,
-                &f->initializer_outcome);
+                &grant->owner, &f->initializer_outcome);
     else rc = wl_columnar_eval_serial_framed_relation(f->relation, f->session,
                 false, request);
     (void)wl_evaluation_control_finish(grant->control,
@@ -1724,6 +1724,18 @@ entry_turn_action(entry_fixture_t *f,
     request.action = action;
     request.reply = &f->reply;
     if (f->initializer_turn) request.receipt_key = initializer_view.key;
+    if (f->initializer_turn && initializer_view.phase ==
+        WL_COLUMNAR_EVAL_STACK_PREPARED_INIT_CAPTURE) {
+        uint64_t spent = 1;
+        int other = 0;
+        wl_columnar_eval_stack_prepared_init_action_outcome_t rejected = {0};
+        CHECK(wl_columnar_eval_stack_auto_initializer_action_owned(
+                f->session, initializer_frame, &request, grant->control,
+                grant->id, &other, &rejected) == EINVAL);
+        CHECK(!rejected.selected && !rejected.performed && !rejected.needs_ack);
+        CHECK(!wl_evaluation_control_test_active_consumed(grant->control,
+            grant->id, &spent) && !spent);
+    }
     /* entry_host itself is the queued action callback. Protocol storage and
      * the next job's dispatch occur in this external driver AFTER that actual
      * callback returns; no enclosing action-job wrapper extends its suffix. */
@@ -1768,7 +1780,7 @@ entry_turn_action(entry_fixture_t *f,
                 wl_columnar_eval_stack_prepared_init_action_outcome_t replay;
                 CHECK(wl_columnar_eval_stack_auto_initializer_action_owned(
                         f->session, initializer_frame, &request, grant->control,
-                        grant->id, &replay) == EBUSY);
+                        grant->id, &grant->owner, &replay) == EBUSY);
                 CHECK(replay.selected && !replay.performed && replay.needs_ack);
                 wl_columnar_eval_serial_framed_host_request_t stale = request;
                 ++stale.previous_funding_id;
@@ -21925,6 +21937,27 @@ test_entry_automatic_prepared_funding(unsigned peer_count)
         f.session->cleanup_active, f.session, &stale_view);
     f.session->cleanup_receipt_session_generation = generation;
     CHECK(stale == EINVAL && !stale_view.target && !stale_view.numeric);
+    /* Cancellation during the read-only proof must not create an ACK
+     * or spend either the new support or the retained Original. */
+    CHECK(!wl_columnar_eval_stack_auto_initializer_inspect(
+            f.session->cleanup_active, f.session, &stale_view));
+    grant_t *stopped = entry_grant(&f, 256);
+    wl_columnar_eval_serial_framed_host_request_t request = immutable_launch;
+    request.funding = stopped->control; request.funding_id = stopped->id;
+    request.operation = f.operation; request.operation_id = f.id;
+    request.operation_identity = f.operation_identity;
+    request.action = WL_COLUMNAR_EVAL_SERIAL_FRAMED_ADVANCE;
+    request.reply = &f.reply; request.receipt_key = stale_view.key;
+    wl_columnar_eval_stack_prepared_init_action_outcome_t rejected = {0};
+    wl_evaluation_control_request_cancel(stopped->control);
+    CHECK(wl_columnar_eval_stack_auto_initializer_action_owned(f.session,
+        f.session->cleanup_active, &request, stopped->control, stopped->id,
+        &stopped->owner, &rejected) == WL_EVALUATION_CONTROL_CANCELLED);
+    CHECK(!rejected.selected && !rejected.performed && !rejected.needs_ack);
+    (void)wl_evaluation_control_finish(stopped->control, &stopped->owner, 0, 0);
+    CHECK(!wl_evaluation_control_report(stopped->control, &current_report)
+        && current_report.attempt_id == stopped->id && !current_report.consumed
+        && current_report.result == WL_EVALUATION_CONTROL_CANCELLED);
     for (unsigned retry = 0; retry != 4; ++retry) {
         CHECK(entry_turn(&f, false, 255) == WL_EVALUATION_CONTROL_WORK_LIMIT);
         /* The same invalid transport/range matrix also exercises the new

@@ -6622,12 +6622,30 @@ wl_columnar_eval_stack_prepared_init_register(
     return 0;
 }
 
+/* Stack-local for a single automatic action before its positive charge.
+* The issuing owner keeps this new support attached until the host returns.
+* An inspection, replay or delayed ACK has no live support to sample. */
+typedef struct {
+    wl_evaluation_control_t *support;
+    const void *owner;
+    uint64_t id;
+} wl_columnar_eval_stack_init_grant_t;
+
+static int
+wl_columnar_eval_stack_init_sample(
+    const wl_columnar_eval_stack_init_grant_t *grant)
+{
+    return grant ? wl_evaluation_control_owned_proof_sample(grant->support,
+               grant->owner, grant->id) : 0;
+}
+
 /* This proof deliberately uses the pinned numeric identity and saved tuple,
  * never an active-Original forward validator or partially restored p fields. */
 static int
 wl_columnar_eval_stack_prepared_init_prove(
     const wl_columnar_eval_stack_cleanup_frame_t *frame,
-    const wl_columnar_eval_plan_numeric_attempt_t *owner)
+    const wl_columnar_eval_plan_numeric_attempt_t *owner,
+    const wl_columnar_eval_stack_init_grant_t *grant)
 {
     if (!frame || frame->identity != frame || !frame->session
         || frame->session->cleanup_active != frame) return EINVAL;
@@ -6637,8 +6655,11 @@ wl_columnar_eval_stack_prepared_init_prove(
         || !i->target || i->owner != owner || !owner
         || !wl_columnar_eval_stack_initializer_thread(i)) return EBUSY;
     if (i->busy || frame->numeric_plan_owner != owner
-        || !wl_columnar_eval_plan_numeric_owner_valid(owner, frame)
-        || owner->session != i->session || owner->control != i->original
+        || !wl_columnar_eval_plan_numeric_owner_valid(owner,
+        frame)) return EINVAL;
+    int sampled = wl_columnar_eval_stack_init_sample(grant);
+    if (sampled) return sampled;
+    if (owner->session != i->session || owner->control != i->original
         || owner->attempt_id != i->original_id || owner->plan != i->plan
         || owner->cursor != i->cursor || owner->phase != i->numeric_phase
         || !i->plan || !i->plan->ops || i->cursor >= owner->end
@@ -6653,6 +6674,8 @@ wl_columnar_eval_stack_prepared_init_prove(
         return EINVAL;
     if (i->binding && (owner->private_bindings != i->binding
         || i->binding->generation != i->binding_generation)) return EINVAL;
+    sampled = wl_columnar_eval_stack_init_sample(grant);
+    if (sampled) return sampled;
     if (i->join) {
         const wl_columnar_filter_context_t *c = &frame->filter;
         if (c->identity != c || c->frame != frame || c->session != i->session
@@ -6846,7 +6869,7 @@ wl_columnar_eval_stack_prepared_init_action(
     const wl_columnar_eval_plan_numeric_attempt_t *owner,
     wl_evaluation_control_t *support, uint64_t id, bool cancel, bool *complete)
 {
-    int rc = wl_columnar_eval_stack_prepared_init_prove(frame, owner);
+    int rc = wl_columnar_eval_stack_prepared_init_prove(frame, owner, NULL);
     if (rc) return rc;
     if (!wl_columnar_eval_stack_prepared_init_output(frame, owner, complete,
         sizeof(*complete))) return EINVAL;
@@ -6918,7 +6941,7 @@ wl_columnar_eval_stack_unary_prepared_init_action_ack_owned(
     const wl_columnar_eval_plan_numeric_attempt_t *owner,
     wl_evaluation_control_t *support, uint64_t id)
 {
-    int rc = wl_columnar_eval_stack_prepared_init_prove(frame, owner);
+    int rc = wl_columnar_eval_stack_prepared_init_prove(frame, owner, NULL);
     if (rc) return rc;
     return wl_columnar_eval_stack_prepared_init_ack_proven(frame, support, id);
 }
@@ -8575,7 +8598,7 @@ wl_columnar_eval_stack_auto_initializer_inspect(
         || a->busy || i->busy) return EBUSY;
     if (i->target && (i->target != &a->receipt
         || wl_columnar_eval_stack_prepared_init_prove(f,
-        &f->framed.child))) return EINVAL;
+        &f->framed.child, NULL))) return EINVAL;
     rc = wl_columnar_eval_stack_initializer_key_prove(f,
             &f->framed.cleanup_receipt_key);
     if (rc) return rc;
@@ -8603,7 +8626,7 @@ static int
 wl_columnar_eval_stack_auto_initializer_prove(wl_col_session_t *session,
     wl_columnar_eval_stack_cleanup_frame_t *f,
     const wl_columnar_eval_serial_framed_host_request_t *request,
-    wl_evaluation_control_t *support, uint64_t id)
+    wl_evaluation_control_t *support, uint64_t id, const void *support_owner)
 {
     /* Range/alias proof must precede reading even reply from transport. */
     if (!f || !session || session->cleanup_active != f || !request
@@ -8625,6 +8648,14 @@ wl_columnar_eval_stack_auto_initializer_prove(wl_col_session_t *session,
     uint64_t launch_identity =
         consumed ? i->launch_identity : a->launch_identity;
     int launch_protocol = consumed ? i->launch_protocol : a->launch_protocol;
+    if (support == launch || support == ctx->control) return EINVAL;
+    const wl_columnar_eval_stack_init_grant_t live = {
+        support, support_owner, id
+    };
+    const wl_columnar_eval_stack_init_grant_t *grant =
+        support_owner && !i->action_pending ? &live : NULL;
+    rc = wl_columnar_eval_stack_init_sample(grant);
+    if (rc) return rc;
     if (a->identity != a || a->frame != f || !launch || a->busy
         || !ctx->child_bound || request->operation != ctx->control
         || request->operation_id != ctx->attempt_id
@@ -8644,9 +8675,10 @@ wl_columnar_eval_stack_auto_initializer_prove(wl_col_session_t *session,
         || ctx->pending_funding != launch ||
         ctx->pending_funding_id != launch_id))
         || (consumed && (ctx->phase != WL_COLUMNAR_EVAL_SERIAL_FRAMED_CHILD
-        || ctx->pending_funding || ctx->pending_funding_id))
-        || support == launch || support == ctx->control
-        || wl_evaluation_control_identity(launch) != launch_identity
+        || ctx->pending_funding || ctx->pending_funding_id))) return EINVAL;
+    rc = wl_columnar_eval_stack_init_sample(grant);
+    if (rc) return rc;
+    if (wl_evaluation_control_identity(launch) != launch_identity
         || wl_evaluation_control_active_attempt_id(launch)
         || !n->plan || !n->plan->ops || n->cursor != a->cursor
         || a->cursor >= n->end || n->end > n->plan->op_count
@@ -8659,9 +8691,14 @@ wl_columnar_eval_stack_auto_initializer_prove(wl_col_session_t *session,
         || report.attempt_id != launch_id || report.cleanup_status
         || (report.execution_status &&
         report.execution_status != EOVERFLOW)) return EINVAL;
+    rc = wl_columnar_eval_stack_init_sample(grant);
+    if (rc) return rc;
     rc = wl_columnar_eval_stack_initializer_key_prove(f, &request->receipt_key);
     if (rc) return rc;
-    return wl_columnar_eval_stack_prepared_init_prove(f, n);
+    rc = wl_columnar_eval_stack_init_sample(grant);
+    if (rc) return rc;
+    rc = wl_columnar_eval_stack_prepared_init_prove(f, n, grant);
+    return rc ? rc : wl_columnar_eval_stack_init_sample(grant);
 }
 
 int
@@ -8669,10 +8706,12 @@ wl_columnar_eval_stack_auto_initializer_action_owned(wl_col_session_t *session,
     wl_columnar_eval_stack_cleanup_frame_t *f,
     const wl_columnar_eval_serial_framed_host_request_t *request,
     wl_evaluation_control_t *support, uint64_t id,
+    const void *support_owner,
     wl_columnar_eval_stack_prepared_init_action_outcome_t *out)
 {
+    if (!support_owner) return EINVAL;
     int rc = wl_columnar_eval_stack_auto_initializer_prove(session, f, request,
-            support, id);
+            support, id, support_owner);
     if (rc) return rc;
     if (!wl_columnar_eval_stack_protocol_copy_output(f, out, sizeof(*out))
         || !wl_columnar_eval_stack_copy_ranges_disjoint(request,
@@ -8738,7 +8777,7 @@ wl_columnar_eval_stack_auto_initializer_action_ack_owned(
     wl_evaluation_control_t *support, uint64_t id)
 {
     int rc = wl_columnar_eval_stack_auto_initializer_prove(session, f, request,
-            support, id);
+            support, id, NULL);
     if (rc) return rc;
     rc = wl_columnar_eval_stack_prepared_init_ack_proven(f, support, id);
     request->reply->kind = WL_COLUMNAR_EVAL_SERIAL_FRAMED_REPLY_PREPARED_MORE;
