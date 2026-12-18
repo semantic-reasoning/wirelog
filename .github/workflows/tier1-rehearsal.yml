@@ -1,0 +1,18 @@
+# Throwaway: rehearses the Tier 1 release sanitizer gate on candidate
+# 4a6c51ab5251c567eed80e0570268547be4564af before it merges. Delete this branch afterwards.
+name: Tier-1 sanitizer rehearsal
+
+on:
+  push:
+    branches: [claude/tier1-rehearsal]
+
+permissions:
+  contents: read
+
+jobs:
+  sanitizers:
+    name: Rehearsal / Tier-1 sanitizers
+    uses: ./.github/workflows/tier1-sanitizers.yml
+    with:
+      ref: 4a6c51ab5251c567eed80e0570268547be4564af
+      expected_sha: 4a6c51ab5251c567eed80e0570268547be4564af
