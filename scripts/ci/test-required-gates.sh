@@ -151,15 +151,15 @@ assert 'ci-pr.yml SBOM step sets WIRELOG_SBOM_REQUIRED' \
 # The mandatory PR SBOM scan is distinct from the opportunistic scan in full
 # sanitizer suites. Exclude only that exact test: --no-suite sbom also drops
 # the locale and snapshot contract tests.  The tier1 workflow is still on
-# the pinned setup-meson meson (1.12) and keeps `meson test --exclude`; the
-# PR and main workflows run distro meson (1.10.x on ubuntu-26.04), which has
-# no `--exclude`, so they build the same "everything except sbom_snapshot"
-# set from the configured test list at run time
+# the pinned setup-meson meson (1.12) and keeps `meson test --exclude` in each
+# ASan/UBSan shard; the PR and main workflows run distro meson (1.10.x on
+# ubuntu-26.04), which has no `--exclude`, so they build the same "everything
+# except sbom_snapshot" set from the configured test list at run time
 # (sanitizer_excludes_snapshot_dynamic).
 sanitizer_excludes_snapshot() {
     local file=$1 job=$2 builddir=$3
     awk -v job="  $job:" \
-        -v expected="run: meson test -C $builddir --exclude sbom_snapshot --print-errorlogs" '
+        -v expected="run: meson test -C $builddir --timeout-multiplier 2 --exclude sbom_snapshot --slice \${{ matrix.shard }}/\${{ matrix.count }} --print-errorlogs --num-processes \${{ steps.procs.outputs.count }}" '
         $0 == job { inside = 1; next }
         inside && /^  [[:alnum:]_-]+:/ { exit }
         inside {

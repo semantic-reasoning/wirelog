@@ -111,6 +111,15 @@ class AsanProfilePolicyTests(unittest.TestCase):
                     job,
                 )
 
+    def test_tier1_shards_cap_workers_and_scale_timeouts(self):
+        job = sanitizer_job(self.sources["tier1-sanitizers.yml"], "asan-ubsan")
+        runs = re.findall(r"^        run: (meson test .*)$", job, re.MULTILINE)
+        self.assertEqual(runs, [
+            "meson test -C builddir-san --timeout-multiplier 2 --exclude sbom_snapshot "
+            "--slice ${{ matrix.shard }}/${{ matrix.count }} --print-errorlogs "
+            "--num-processes ${{ steps.procs.outputs.count }}"])
+        self.assertIn('          count=4\n          if [ "$RUNNER_OS" = macOS ]; then\n', job)
+
     def test_folded_and_literal_commands(self):
         for style in (">", "|"):
             sources = {name: "  " + JOBS[name] + ":\n    steps:\n      - run: " + style +

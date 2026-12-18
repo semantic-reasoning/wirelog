@@ -41,6 +41,10 @@ JOB_CAP = 350
 
 # lane: (job, runs-on, matrix cc, Meson compiler id, shard count)
 LANES = {
+    "asan-x64-gcc": ("asan-ubsan", "ubuntu-latest", "gcc", "gcc", 2),
+    "asan-x64-clang": ("asan-ubsan", "ubuntu-latest", "clang", "clang", 4),
+    "asan-arm64-gcc": ("asan-ubsan", "ubuntu-24.04-arm", "gcc", "gcc", 2),
+    "asan-macos-apple-clang": ("asan-ubsan", "macos-latest", "clang", "clang", 2),
     "tsan-x64-gcc": ("tsan-linux", "ubuntu-latest", "gcc", "gcc", 10),
     "tsan-x64-clang": ("tsan-linux", "ubuntu-latest", "clang", "clang", 10),
     "tsan-arm64-gcc": ("tsan-linux", "ubuntu-24.04-arm", "gcc", "gcc", 10),
@@ -49,6 +53,11 @@ LANES = {
 MACOS_PROCESSES = "${{ steps.procs.outputs.count }}"
 # job: (build dir, test command, build step minutes, test step minutes)
 JOBS = {
+    "asan-ubsan": ("builddir-san",
+                   "meson test -C builddir-san --timeout-multiplier 2 --exclude sbom_snapshot "
+                   "--slice ${{ matrix.shard }}/${{ matrix.count }} --print-errorlogs "
+                   "--num-processes " + MACOS_PROCESSES,
+                   110, 215),
     "tsan-linux": ("builddir-tsan",
                    "meson test -C builddir-tsan --timeout-multiplier 12 --no-rebuild "
                    "--slice ${{ matrix.shard }}/10 --print-errorlogs --num-processes 4",
@@ -59,7 +68,18 @@ JOBS = {
                    + MACOS_PROCESSES,
                    30, 295),
 }
-EXCLUDE = {}
+# The release SBOM gate already runs the Syft scan that sbom_snapshot repeats.
+EXCLUDE = {"asan-ubsan": ["sbom_snapshot"]}
+# Linux shards run four Meson processes; macOS min(4, CPUs).
+PROCESS_CAP = {
+    "asan-ubsan": ("count=4\n"
+                   "          if [ \"$RUNNER_OS\" = macOS ]; then\n"
+                   "            count=$(getconf _NPROCESSORS_ONLN)\n"
+                   "            if [ \"$count\" -gt 4 ]; then count=4; fi\n"
+                   "          fi\n"),
+    "tsan-macos": ("count=$(getconf _NPROCESSORS_ONLN)\n"
+                   "          if [ \"$count\" -gt 4 ]; then count=4; fi\n"),
+}
 TOOLS = "python3 workflow-tools/scripts/ci/check-test-shards.py"
 ARTIFACT = "tier1-${{ matrix.lane }}-shard-${{ matrix.shard }}-a${{ github.run_attempt }}"
 
@@ -110,9 +130,12 @@ def steps(block: str) -> list:
 
 
 def step(block: str, name: str) -> str:
+    """The named step's text without comment lines (a comment above the next
+    step belongs to this one's text)."""
     found = [s for s in steps(block) if s.startswith(f"name: {name}\n")]
     assert len(found) == 1, f"expected one step named {name!r}, found {len(found)}"
-    return found[0]
+    return "".join(line for line in found[0].splitlines(keepends=True)
+                   if not line.lstrip().startswith("#"))
 
 
 def minutes(text: str, indent: int) -> int:
@@ -170,6 +193,12 @@ def validate_shard_job(job: str, block: str, lanes: dict) -> None:
     assert re.findall(r"--exclude (\S+)", run[0]) == EXCLUDE.get(job, []), \
         f"{job}: only {EXCLUDE.get(job, [])} may be excluded"
     assert f"/{denominator} " in run[0], f"{job}: Tier 1 must slice by its lane's count"
+
+    if job in PROCESS_CAP:
+        cap = step(block, "Cap test processes")
+        assert "        id: procs\n" in cap and PROCESS_CAP[job] + \
+            '          echo "count=$count" >> "$GITHUB_OUTPUT"\n' in cap, \
+            f"{job}: test processes must be 4 on Linux and min(4, CPUs) on macOS"
 
     build = step(block, f"Build {'TSan' if job.startswith('tsan') else 'ASan/UBSan'}")
     assert minutes(build, 8) == build_minutes, f"{job}: build step budget != {build_minutes}"
@@ -373,6 +402,36 @@ class Tier1SanitizersContract(unittest.TestCase):
                              "tsan-macos's result")
         self.assert_rejected('"lanes/$lane" || status=1', '"lanes/$lane"',
                              "first failing lane")
+
+    def test_asan_lanes(self):
+        self.assert_rejected(
+            "          - {lane: asan-x64-clang, os: ubuntu-latest, cc: clang, count: 4, shard: 4}\n",
+            "", "are not 1..4")
+        self.assert_rejected(
+            "{lane: asan-x64-gcc, os: ubuntu-latest, cc: gcc, count: 2, shard: 2}",
+            "{lane: asan-x64-gcc, os: ubuntu-latest, cc: gcc, count: 3, shard: 2}",
+            "matrix count")
+        self.assert_rejected("--timeout-multiplier 2 --exclude sbom_snapshot",
+                             "--timeout-multiplier 1 --exclude sbom_snapshot", "test command")
+        self.assert_rejected("--exclude sbom_snapshot --slice",
+                             "--exclude sbom_snapshot --exclude session --slice", "test command")
+        self.assert_rejected("--exclude sbom_snapshot --out shard-evidence",
+                             "--out shard-evidence", "exclusions exactly")
+        self.assert_rejected("          aggregate asan-x64-clang 4 clang --exclude sbom_snapshot\n",
+                             "          aggregate asan-x64-clang 3 clang --exclude sbom_snapshot\n",
+                             "coverage aggregates")
+        self.assert_rejected("        timeout-minutes: 110\n", "        timeout-minutes: 130\n",
+                             "build step budget")
+        self.assert_rejected('"asan-ubsan=$ASAN_RESULT"', '"asan-ubsan=success"',
+                             "asan-ubsan's result")
+
+    def test_process_cap(self):
+        self.assert_rejected("          count=4\n          if [ \"$RUNNER_OS\" = macOS ]",
+                             "          count=8\n          if [ \"$RUNNER_OS\" = macOS ]",
+                             "test processes")
+        self.assert_rejected('if [ "$count" -gt 4 ]; then count=4; fi',
+                             'if [ "$count" -gt 8 ]; then count=8; fi', "test processes",
+                             count=None)
 
     def test_release_caller_count(self):
         self.assert_rejected('test "${#statuses[@]}" -eq 10', 'test "${#statuses[@]}" -eq 9',
