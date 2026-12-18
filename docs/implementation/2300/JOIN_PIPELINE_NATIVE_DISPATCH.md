@@ -88,3 +88,20 @@ and financial points. The prepared reader and chunk bounds are in
 [operator source accounting](OPERATOR_SOURCE_ACCOUNTING.md). The actual
 consumer-specific semantic and cache evidence is in the
 [ordinary JOIN inventory](ORDINARY_JOIN_CACHE_ACCEPTANCE.md).
+
+## Prepared batch exclusion (#2370)
+
+An ordinary JOIN_BATCH fails the new COMPOSE_PENDING discriminator before
+the initial Native256 charge. On this path the phase expression reads the
+record, computes the member address and loads its value, reads the enum
+constant, compares and short-circuits. That work precedes the first RMW
+in the table. The direct step checks the frame marker after the second
+charge and before setting the host busy. Neither guard changes any of
+the four intervals above.
+
+An already pending batch with a prepared marker is a different path.
+The funded entry checks the pending action, numeric owner and current
+session frame before rejecting it. The direct entry checks the marker
+after numeric owner validation. Neither charges the caller or advances
+the host. Neither refusal constitutes a successful cancellation sample.
+Include the executed guard and return in the containing caller's ledger.

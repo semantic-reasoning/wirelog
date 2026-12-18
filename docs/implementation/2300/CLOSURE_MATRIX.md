@@ -325,8 +325,8 @@ Wiring the BEGIN at that host state stays open, blocked by:
 - the support charge in `eval_stack.c`, which requires the four-profile cost
   and carry qualification before automatic activation;
 - automatic handoff from COMMIT to the session and back through terminal
-  drain, including cancellation, Snapshot and CLOSE. The component witness
-  below drives this interval synchronously inside a test hook.
+  drain, including cancellation, Snapshot and CLOSE. The component witnesses
+  below use an explicit test driver.
 
 ### Batch publication through the unary receipt (#2370)
 
@@ -351,9 +351,26 @@ checks one host completion and inspects the final row and delta bit.
 `evaluation_numeric_plan` also checks that aliasing the held cold right
 relation detaches the output and leaves its owner intact through ACK.
 
-The hook supplies the driver. This proves a component handoff at a real
-host boundary. The production driver and whole-call cost and carry remain
-open. The two stack positions fit in bytes under COL_STACK_MAX. The plan
+A second driver parks after OLD_PREPARE returns. The numeric record is
+COMPOSE_PENDING with an unconsumed JOIN_BATCH action. No COMMIT callback
+runs. The driver supplies the staged BEGIN and either cancels the Original
+after sealing or publishes from the sealed receipt. At the first CLEAR,
+SEALED, post-commit or cancellation drain, and ACK-ready, it twice attempts
+consume, abort and both direct host steps. All refuse with EBUSY and leave
+the grant and Original totals unchanged. The matching consume succeeds
+after ACK. The stopped cases return cancellation. The healthy cases check
+the same rows and delta bits as the synchronous witness.
+
+The batch host must retain the frame's exact output slot and relation at
+HEAD and SEAL_LATCH. The latter also compares the acquired output snapshot's
+relation. The fixture substitutes a different slot, a different borrowed
+relation and a stale receipt relation in separate trials. The host never
+dereferences the substituted slot. Only streaming hosts set output_in_frame.
+
+The parked driver runs before the next host turn. It does not establish
+the production COMMIT turn's Original1 payment or replace the session's
+responsibility for the launch and support lifetimes. The production driver
+and whole-call cost and carry remain open. The two stack positions fit in bytes under COL_STACK_MAX. The plan
 cursor and byte offsets retain their full widths.
 
 The fourth #2367 bundle (Refs #2367 only) adds thread identity tests to
