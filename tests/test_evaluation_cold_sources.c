@@ -4005,10 +4005,7 @@ static const refusal_t refusals[] = {
      ".decl out(x:int64,n:int64)\nout(x,sum(z)) :- c(x,y), r(y,z).\n",
      "c", 2, true},
     /* A head that is also an EDB in a program that the seed route does not
-     * take: three EDBs, and two heads. */
-    {"head_is_edb_three", ".decl c(x:int64,y:int64)\n"
-     ".decl r(y:int64,z:int64)\n.decl d(x:int64,z:int64)\nd(9,9).\n"
-     "d(x,z) :- c(x,y), r(y,z).\n", "c", 2},
+     * take: two heads. */
     {"head_is_edb_two_heads", ".decl c(x:int64,y:int64)\n"
      ".decl d(y:int64,x:int64)\n.decl e(x:int64)\nd(9,9).\n"
      "d(y,x) :- c(x,y), x > 1.\ne(x) :- d(x,y).\n", "c", 2},
@@ -5649,23 +5646,32 @@ general_step_cases(void)
  * single-rule bodies that the cold rules admit, NULL for the same-head rules
  * that both sessions refuse to seal over. */
 typedef struct {
-    const char *name, *text, *cold;
+    const char *name, *text, *cold, *extra;
 } edb_prog_t;
 
 #define EDB_D(cols) ".decl c(x:int64,y:int64)\n.decl d(" cols ")\nd(9,9).\n"
+#define EDB_D3( \
+            cols) ".decl c(x:int64,y:int64)\n.decl r(y:int64,z:int64)\n.decl d(" \
+        cols ")\nd(9,9).\n"
 
 static const edb_prog_t edb_progs[] = {
     {"filters", EDB_D("y:int64,x:int64")
-     "d(y,x) :- c(x,y), x > 1, x < 90.\n", "c"},
-    {"count", EDB_D("x:int64,n:int64") "d(x,count(y)) :- c(x,y).\n", "c"},
-    {"min", EDB_D("x:int64,n:int64") "d(x,min(y)) :- c(x,y).\n", "c"},
+     "d(y,x) :- c(x,y), x > 1, x < 90.\n", "c", NULL},
+    {"count", EDB_D("x:int64,n:int64") "d(x,count(y)) :- c(x,y).\n", "c", NULL},
+    {"min", EDB_D("x:int64,n:int64") "d(x,min(y)) :- c(x,y).\n", "c", NULL},
     {"self_join", EDB_D("x:int64,z:int64")
-     "d(x,z) :- c(x,y), c(y,z).\n", "c"},
-    {"swap", EDB_D("y:int64,x:int64") "d(y,x) :- c(x,y).\n", "c"},
+     "d(x,z) :- c(x,y), c(y,z).\n", "c", NULL},
+    {"swap", EDB_D("y:int64,x:int64") "d(y,x) :- c(x,y).\n", "c", NULL},
+    {"three_join", EDB_D3("x:int64,z:int64")
+     "d(x,z) :- c(x,y), r(y,z).\n", "c", "r"},
+    {"three_join_count", EDB_D3("x:int64,n:int64")
+     "d(x,count(z)) :- c(x,y), r(y,z).\n", "c", "r"},
     {"same_head_filters", EDB_D("y:int64,x:int64")
-     "d(y,x) :- c(x,y), x > 1.\nd(x,y) :- c(x,y), y > 5.\n", NULL},
+     "d(y,x) :- c(x,y), x > 1.\nd(x,y) :- c(x,y), y > 5.\n", NULL, NULL},
     {"same_head", EDB_D("y:int64,x:int64")
-     "d(y,x) :- c(x,y).\nd(x,y) :- c(x,y).\n", NULL},
+     "d(y,x) :- c(x,y).\nd(x,y) :- c(x,y).\n", NULL, NULL},
+    {"three_same_head", EDB_D3("x:int64,y:int64")
+     "d(x,y) :- c(x,y), x > 1.\nd(x,y) :- r(x,y), y > 5.\n", NULL, "r"},
 };
 
 #define NEDB_PROGS (sizeof(edb_progs) / sizeof(edb_progs[0]))
@@ -5694,6 +5700,7 @@ edb_prepare(fixture_t *f, const edb_prog_t *p, int via)
 {
     fixture(f, p->text);
     if (via != VIA_LOAD) fill(f, "c", 2, PROG_ROWS, true);
+    if (p->extra) fill(f, p->extra, 2, PROG_ROWS, true);
     if (via >= 0) cold_input(f, "c", 2, PROG_ROWS, 0, false, (via_t)via);
     registry_hash(f);
 }
@@ -5782,6 +5789,7 @@ edb_lifecycle(const edb_prog_t *p)
     edb_change(&f, "c", 3, 4, true);
     edb_change(&f, "d", 4, 3, false);
     edb_change(&f, "c", 3, 7, true);
+    if (p->extra) edb_change(&f, p->extra, 4, 8, true);
     snapshot_check(&f);
     fixture_destroy(&f);
 }
@@ -6026,9 +6034,6 @@ edb_head_cases(void)
                 edb_parity(p, via, first != 0);
         edb_lifecycle(p);
     }
-    edb_refused("three_edbs", ".decl c(x:int64,y:int64)\n"
-        ".decl r(y:int64,z:int64)\n.decl d(x:int64,z:int64)\nd(9,9).\n"
-        "d(x,z) :- c(x,y), r(y,z).\n", false);
     edb_refused("two_heads", EDB_D("y:int64,x:int64")
         ".decl e(x:int64)\nd(y,x) :- c(x,y), x > 1.\ne(x) :- d(x,y).\n",
         false);
@@ -6037,6 +6042,7 @@ edb_head_cases(void)
     edb_refused("antijoin", EDB_D("y:int64,x:int64")
         "d(y,x) :- c(x,y), !c(y,x).\n", false);
     edb_refused("filters", find_edb_prog("filters")->text, true);
+    edb_refused("three_join", find_edb_prog("three_join")->text, true);
     edb_refused("same_head", find_edb_prog("same_head")->text, true);
     /* The narrow seed shape keeps the seed route in a join-batch
      * session. */
@@ -6093,6 +6099,8 @@ edb_stop_cases(const char *run)
         {"_count", "count", false, 15},
         {"_count_cold", "count", true, 3},
         {"_count_cold_reduce", "count", true, 12},
+        {"_three_join", "three_join", false, 11},
+        {"_three_join_cold", "three_join", true, 11},
         {"_same_head_filters", "same_head_filters", false, 11},
         {"_same_head", "same_head", false, 11},
     };
