@@ -922,3 +922,17 @@ single-worker sessions (#2301)". Such a head in a program with more than two
 EDBs, more than one relation or a recursive stratum, or in a join-batch session
 outside the narrow seed shape, an aggregate after a later JOIN, which both
 sessions refuse, and more than one worker stay open.
+
+A twenty-seventh bundle generalizes the controlled seed route in
+`wirelog/columnar/session.c` (`wl_columnar_session_seed_edb_head_metadata`,
+`WL_SESSION_SEED_MATCH_*`, `WL_SESSION_SEED_INPUT_NAME`, and
+`WL_SESSION_SEED_PUBLIC_HEADER`) from `edb_count == 2` to `edb_count >= 2` for
+programs with one nonrecursive relation whose head is also an EDB. The new
+`three_join`, `three_join_count`, and `three_same_head` cases in `edb_head`
+and `edb_head_stops_three_join[_cold]` verify uncontrolled parity, lifecycle
+mutations, cold sealed/loaded inputs, stops, governor denials, and spill reads
+under control; join-batch sessions outside the narrow seed shape still refuse
+`three_join` with `ENOTSUP`; see "A head that is also an EDB with three or more
+EDBs in controlled single-worker sessions (#2301)". More than one relation, a
+recursive stratum, join-batch/C1 admission outside the narrow seed shape, an
+aggregate after a later JOIN, and more than one worker remain open.

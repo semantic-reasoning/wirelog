@@ -1549,9 +1549,9 @@ the workflow run, tested SHA, compiler and full catalog, including skips and
 expected failures. A rerun of a failed shard can use successful sibling
 results from the same workflow run and SHA.
 
-Both compilers leave out the thread-free suite `tsan-pr-exempt`: 1,617
-registrations (1,321 through #2478/#2482 plus 296 additional verified
-thread-free sweeps in #2473), while retaining fast representatives from
+Both compilers leave out the thread-free suite `tsan-pr-exempt`: 1,619
+registrations (1,321 through #2478/#2482 plus 298 additional verified
+thread-free sweeps in #2473/#2301), while retaining fast representatives from
 every family in PR TSan. In run 47813559784 the cold sweeps alone took
 41,039 of GCC's 79,975 summed test seconds and 46,442 of Clang's 91,320,
 51.3% and 50.9% of each lane. In run 50064493895 (1,552 scheduled tests;
