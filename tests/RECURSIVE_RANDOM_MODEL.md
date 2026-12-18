@@ -62,8 +62,13 @@ runtime bounded; it does not claim the full existing fixture matrix.
 Mutation validation uses separate compiled objects and archives, leaving the
 production sources unchanged. With the base-case skip's
 `wl_columnar_eval_plan_var_skip_scan` condition removed, this seed produces a
-wrong model at index 1, second insertion round, W=1, no passes. With operation
-signatures zeroed at both keyed cache lookup and insertion, index 0 produces a
-wrong model at W=1, no passes. Both failures report missing/unexpected tuples,
-not merely an engine error. The diagnostics include the generated source,
-seed/index/configuration and both fact batches for replay.
+wrong model at index 1, second insertion round, W=1, no passes.
+
+The original #2242 cache-key mutation at index 0 stopped reproducing after
+the planner began marking shared prefixes per alternative. The generated
+two-operand alternatives still exercise distinct join keys. For the #2239
+cache regression, run `meson test -C build tdd_partition_metadata`. Its
+`shared_prefix` fixture gives each alternative three recursive operands so
+the first join remains cacheable. With `col_mat_cache_join_signature`
+returning zero for both lookup and insertion in a separate build, the
+unoptimized W=1 snapshot omits `a(1,4)` from the four expected tuples.
