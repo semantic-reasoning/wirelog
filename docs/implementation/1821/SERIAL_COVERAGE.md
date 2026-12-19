@@ -5265,3 +5265,24 @@ yield with and without a peer refusal. Each case checks the report,
 session flags, all 64 unique pairs after reset with cap 65 and zero
 credit after checked destruction and release of plan and program.
 Other JOIN shapes, representation overflow and public cutoff remain open.
+
+### E11 — controlled admission rollback under peer activity (#2303)
+
+In `memory_governor.c`, `wl_columnar_memory_governor_admit` charges one
+unit before each round of checked arithmetic and at most one strong CAS.
+Only that round can be in flight at its tail poll. A successful addition
+before stop belongs exclusively to the caller until handoff. Fresh reserve
+precharges one more unit for publication and growth precharges three.
+Their mandatory `wl_columnar_memory_governor_restore` suffix returns
+only the applied increment with at most one atomic fetch-sub, then
+restores four scalar fields and two atomic fields from the snapshot.
+It neither retries against the shared total nor refunds consumed work.
+This counts engine operations, without a latency guarantee for atomics.
+Generic public token release and replacement transitions are separate.
+
+`memory_governor/test_controlled_private_restore` reserves 17 peer bytes
+immediately after a successful 16-byte admission. Both cancellation at
+the CAS tail and a 14-unit budget (one short of 15) retain 14 units
+for fresh reserve and 12 for growth. The token matches its prior state,
+including the owner of the original 32 bytes on growth. Peer rollback
+and original release independently restore the aggregate to zero.
