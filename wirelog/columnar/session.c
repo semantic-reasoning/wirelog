@@ -10678,17 +10678,24 @@ col_session_governor_denials(const wl_col_session_t *sess)
  * shared governor, or a denial this call recovered from before failing for
  * another reason; either mistypes that ENOSPC or ENOMEM as a denial. */
 static int
-col_session_note_budget_outcome(wl_col_session_t *sess, int rc,
-    uint64_t denials_before)
+col_session_apply_budget_outcome(wl_col_session_t *sess, int rc, bool denied)
 {
     if (rc == 0) {
         wl_columnar_session_budget_denial_clear(sess);
-    } else if ((rc == ENOSPC || rc == ENOMEM)
-        && col_session_governor_denials(sess) != denials_before) {
+    } else if ((rc == ENOSPC || rc == ENOMEM) && denied) {
         sess->memory_budget_denied = true;
         rc = ENOSPC;
     }
     return rc;
+}
+
+static int
+col_session_note_budget_outcome(wl_col_session_t *sess, int rc,
+    uint64_t denials_before)
+{
+    bool denied = (rc == ENOSPC || rc == ENOMEM)
+        && col_session_governor_denials(sess) != denials_before;
+    return col_session_apply_budget_outcome(sess, rc, denied);
 }
 
 static void
@@ -41090,12 +41097,9 @@ col_controlled_step_debt(const wl_col_session_t *sess)
            <= WL_COLUMNAR_SESSION_NATIVE_ERROR_FINAL));
 }
 
-/* A controlled STEP spans public calls, so its outcome is typed against the
- * denial count from its first call rather than the last one (#2351).  Every
- * return is typed, including those of the cleanup and retirement paths that
- * finish an attempt, and the baseline closes once a return leaves no debt.
- * A new attempt opens its own baseline when the previous one closed; one
- * that starts while debt keeps the window open is typed against it. */
+/* Keep denial evidence across cleanup and retirement calls (#2351), but
+* exclude peer denials while the public caller owns an EAGAIN gap (#2303).
+* A peer advancing the shared count inside a call is still ambiguous. */
 static int
 col_session_step_invocation(wl_session_t *session)
 {
@@ -41126,7 +41130,7 @@ col_session_step_invocation(wl_session_t *session)
         /* A new attempt replaces the last one's report, as an uncontrolled
          * STEP does when it begins. */
         wl_columnar_session_budget_denial_clear(sess);
-        sess->controlled_denial_baseline = col_session_governor_denials(sess);
+        sess->controlled_denial_seen = false;
         sess->controlled_denial_attempt = attempt;
         sess->controlled_denial_open = true;
     }
@@ -41137,7 +41141,10 @@ col_session_step_invocation(wl_session_t *session)
     ready_observed = wl_session_source_ready_backend_progress(session,
             WL_EVALUATION_CONTROL_SOURCE_READY_BACKEND_BODY);
     if (ready_observed) return ready_observed;
+    const uint64_t denials = col_session_governor_denials(sess);
     int rc = col_session_step_body(session);
+    if (col_session_governor_denials(sess) != denials)
+        sess->controlled_denial_seen = true;
     (void)wl_columnar_session_step_source_checkpoint(sess);
     (void)wl_session_source_ready_after_delivery(session,
         WL_EVALUATION_CONTROL_SOURCE_READY_SETUP);
@@ -41150,8 +41157,8 @@ col_session_step_invocation(wl_session_t *session)
             WL_EVALUATION_CONTROL_SOURCE_READY_SETUP);
         return rc;
     }
-    rc = col_session_note_budget_outcome(sess, rc,
-            sess->controlled_denial_baseline);
+    rc = col_session_apply_budget_outcome(sess, rc,
+            sess->controlled_denial_seen);
     if (!col_controlled_step_debt(sess)) {
         sess->controlled_denial_open = false;
         sess->controlled_denial_attempt = 0;

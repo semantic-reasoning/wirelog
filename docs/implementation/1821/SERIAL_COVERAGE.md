@@ -5239,7 +5239,8 @@ worker.
 
 ### E11 and F09 — fixed frame credit after physical retirement (#2303)
 
-Both frame constructors in `eval_stack.c` reserve exactly one
+For published frames with a governor, both constructors in `eval_stack.c`
+reserve exactly one
 `sizeof(wl_columnar_eval_stack_allocation_t)` and commit it to the frame
 before exposing the owner. There is no growth or replacement of this
 allocation. `wl_columnar_eval_stack_cleanup_free` and the indexed
@@ -5263,3 +5264,32 @@ checks one claim and one credit, and leaves exactly those 17 bytes until
 peer rollback. A second receipt ACK fails. The host charge covers one
 turn, not every nested disposal or continuation. Generic cross-frame
 reader release, registry traversal and other G6 regions remain open.
+
+### E13 — controlled STEP gaps and direct serial JOIN policy (#2303)
+
+In `session.c`, `col_session_step_invocation` samples the denial count
+immediately around each backend body. Each sample uses at most one
+relaxed counter load in `wl_columnar_memory_denials`. A comparison and
+sticky bit retain evidence through cleanup and retirement across EAGAIN
+(#2351). This adds constant bookkeeping without traversing prior turns.
+The existing attempt and debt rules delimit the bit. Uncontrolled STEP
+and snapshot keep their call-local comparison. A peer denial between
+calls cannot retype a subsequent allocator ENOMEM. Concurrent changes
+inside a body and recovered denials in the same attempt remain ambiguous.
+The registry scan in denial clearing is outside this bound.
+
+`evaluation_join_resource_policies` uses a real 8 by 8 direct JOIN,
+64-byte batches and a cap of one. Its billion-unit allowance is empirical.
+For both cancellation and work exhaustion, stopping at key preparation
+before reserve leaves no denial. A refusal with one byte available wins
+as ENOSPC even when stopped at the verdict. Stopping at ADMITTED with
+two key indexes funded restores credit. Before ACK the stop wins with
+zero peak. After ACK the cap wins as EOVERFLOW with one four-row batch.
+A late cancel request has no subsequent poll, while a failed charge
+already latched work exhaustion. This ACK is private to the pipeline.
+All failures leave output empty and return to the initial reservation
+after peer rollback. The two allocator controls inject ENOMEM after a
+yield with and without a peer refusal. Each case checks the report,
+session flags, all 64 unique pairs after reset with cap 65 and zero
+credit after checked destruction and release of plan and program.
+Other JOIN shapes, representation overflow and public cutoff remain open.
