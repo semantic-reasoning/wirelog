@@ -40,10 +40,6 @@ which is all a workflow controls:
       below reach every kind; one valid fixture passes; the real tree resolves
       at least MIN_RESOLVED_LEGS legs.
 
-PENDING_2509 is the only exception to R3-R5: three release-tag jobs that #2509
-moves may still request `ubuntu-latest`, and the entry fails once it is stale
-or its job is gone.
-
 Workflows are read structurally from their text; no YAML package is needed
 on the platforms that run the abi suite.
 """
@@ -91,13 +87,6 @@ LANES = (("ci-pr.yml", ("tsan-gcc-build", "tsan-gcc-shards")),
          ("ci-pr.yml", ("tsan-clang-build", "tsan-clang-shards")),
          ("ci-main.yml", ("tsan-gcc-build", "tsan-gcc-shards")),
          ("ci-main.yml", ("tsan-clang-build", "tsan-clang-shards")))
-# TODO(#2509): these three release jobs move to ubuntu-26.04 in #2509.  Until
-# it merges they may still request ubuntu-latest; once they request anything
-# else, or are gone, the entry fails until it is removed.
-PENDING_2509 = frozenset({("release-tag.yml", "release-perf"),
-                          ("release-tag.yml", "downstream"),
-                          ("release-tag.yml", "release-artifacts")})
-PENDING_2509_LABEL = "ubuntu-latest"
 # Resolved runs-on legs in the tree when this test was written, so a parser
 # that stops matching jobs falls below it.  It equals that count: a change
 # that removes jobs or legs must lower it in the same commit.
@@ -105,10 +94,9 @@ MIN_RESOLVED_LEGS = 135
 
 
 # --- Shared with scripts/ci/test-release-hosted-runners.py ------------------
-# TODO(#2509): copied verbatim from test-release-hosted-runners.py, which
-# #2509 adds.  Once it is on main, move WRITE_RE, code_lines and grants_write
-# into a shared module (for example scripts/ci/workflow_text.py) and import
-# them from both tests.
+# TODO: copied verbatim from test-release-hosted-runners.py.  Move WRITE_RE,
+# code_lines and grants_write into a shared module (for example
+# scripts/ci/workflow_text.py) and import them from both tests.
 WRITE_RE = re.compile(
     r"(?:^|[{,\s])[A-Za-z-]+:\s*['\"]?write['\"]?\s*(?:[,}]|$)"
     r"|\bwrite-all\b")
@@ -746,16 +734,11 @@ def check(texts: dict[str, str]) -> tuple[list[Problem], int]:
             report(error.kind, f"R1: {error}")
     legs = sum(len(job.legs) for job in resolved)
 
-    def pending(workflow: str, job: str, labels) -> bool:
-        return (workflow, job) in PENDING_2509 and labels == PENDING_2509_LABEL
-
     # R2 and R3, per leg.
     for job in resolved:
         key = (job.workflow, job.name)
         for leg, labels in job.legs:
             here = f"{job.workflow}:{job.name} [{leg_name(leg)}]"
-            if pending(job.workflow, job.name, labels):
-                continue
             if isinstance(labels, str):
                 if labels == "ubuntu-latest":
                     report("r3.latest-scalar", f"R3: {here}: requests ubuntu-latest")
@@ -793,16 +776,6 @@ def check(texts: dict[str, str]) -> tuple[list[Problem], int]:
         elif not job.legs or any(labels != want for _, labels in job.legs):
             report("r3.listed-wrong", f"R3: {where}: listed in SELF_CI_JOBS "
                    f"but does not request {show(want)} in every leg")
-    for key in sorted(PENDING_2509):
-        job = flows[key[0]].jobs.get(key[1]) if key[0] in flows else None
-        where = f"{key[0]}:{key[1]}"
-        if job is None:
-            report("r3.pending-missing", f"R3: {where}: PENDING_2509 names a "
-                   f"job that does not exist; remove the entry")
-        elif job in resolved and not any(
-                labels == PENDING_2509_LABEL for _, labels in job.legs):
-            report("r3.pending-stale", f"R3: {where}: stale PENDING_2509 "
-                   f"entry; remove it now that the job moved")
 
     # R4 and R5: hosted-only closures.
     def require_hosted(names, missing_kind, bad_kind, rule, why):
@@ -814,7 +787,7 @@ def check(texts: dict[str, str]) -> tuple[list[Problem], int]:
                 if job not in resolved:
                     continue
                 for leg, labels in job.legs:
-                    if not pending(name, job.name, labels) and not is_hosted(labels):
+                    if not is_hosted(labels):
                         report(bad_kind, f"{rule}: {name}:{job.name} "
                                f"[{leg_name(leg)}]: {why} but requests "
                                f"{show(labels)}")
@@ -834,8 +807,7 @@ def check(texts: dict[str, str]) -> tuple[list[Problem], int]:
                                f"which {why}")
             elif job in resolved:
                 for leg, labels in job.legs:
-                    if not pending(flow.name, job.name, labels) and \
-                            not is_hosted(labels):
+                    if not is_hosted(labels):
                         report("r5.not-hosted", f"R5: {flow.name}:{job.name} "
                                f"[{leg_name(leg)}]: {why} but requests "
                                f"{show(labels)}")
@@ -956,9 +928,9 @@ def valid_tree() -> dict[str, str]:
         "ci-main.yml": wf(PUSH, LANE),
         "release-tag.yml": wf(PUSH,
             "  a:\n" + SIMPLE +
-            "  release-perf:\n    runs-on: ubuntu-latest\n    steps:\n      - run: true\n"
-            "  downstream:\n    runs-on: ubuntu-latest\n    steps:\n      - run: true\n"
-            "  release-artifacts:\n    runs-on: ubuntu-latest\n"
+            "  release-perf:\n    runs-on: ubuntu-26.04\n    steps:\n      - run: true\n"
+            "  downstream:\n    runs-on: ubuntu-26.04\n    steps:\n      - run: true\n"
+            "  release-artifacts:\n    runs-on: ubuntu-26.04\n"
             "    permissions:\n      contents: write\n    steps:\n      - run: true\n"
             "  call:\n    uses: ./.github/workflows/tier1.yml\n"),
         "tier1.yml": wf("  workflow_call:\n",
@@ -1193,19 +1165,11 @@ REJECTIONS = (
                                                             "Windows-ci")),
      "r3.listed-wrong", "R3: ci-pr.yml:sanitizer-gcc-shards: listed in "
      "SELF_CI_JOBS but does not request [self-hosted, X64, ubuntu-26.04-ci]"),
-    ("stale PENDING_2509 entry", ("release-tag.yml",
-                                  "  downstream:\n    runs-on: ubuntu-latest\n",
-                                  "  downstream:\n    runs-on: ubuntu-26.04\n"),
-     "r3.pending-stale", "R3: release-tag.yml:downstream: stale PENDING_2509 entry"),
-    ("PENDING_2509 job renamed", ("release-tag.yml", "  downstream:\n",
-                                  "  downstream-matrix:\n"),
-     "r3.pending-missing", "R3: release-tag.yml:downstream: PENDING_2509 names "
-     "a job that does not exist"),
     # R4
-    ("pending job on another label", ("release-tag.yml",
-                                      "  downstream:\n    runs-on: ubuntu-latest\n",
-                                      "  downstream:\n"
-                                      "    runs-on: [self-hosted, X64, ubuntu-26.04-ci]\n"),
+    ("release job on the CI label", ("release-tag.yml",
+                                     "  downstream:\n    runs-on: ubuntu-26.04\n",
+                                     "  downstream:\n"
+                                     "    runs-on: [self-hosted, X64, ubuntu-26.04-ci]\n"),
      "r4.not-hosted", "R4: release-tag.yml:downstream [(no matrix)]: hosted-only"),
     ("release job self-hosted", ("release-tag.yml", "  a:\n    runs-on: ubuntu-26.04\n",
                                  "  a:\n    runs-on: [self-hosted, Linux, X64, perf]\n"),

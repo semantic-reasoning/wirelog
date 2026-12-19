@@ -133,7 +133,7 @@ and `refs/heads/main` are admitted deliberately: the manual immutable-rerun path
 dispatches from `main` while checking out the tag, so requiring a tag ref would
 reject it ([#1287](https://github.com/semantic-reasoning/wirelog/issues/1287)).
 
-Two things the pattern deliberately does **not** bound, so that you can judge
+Three things the pattern deliberately does **not** bound, so that you can judge
 what this signature is worth rather than assume:
 
 - **Which job minted it.** The certificate identifies the workflow file, not the
@@ -148,13 +148,26 @@ what this signature is worth rather than assume:
   protects creation, update and deletion for `refs/tags/*`; only maintainers
   and administrators may bypass it. The corresponding release prerequisite is
   documented in `docs/RELEASE_PROCESS.md` ([#1318](https://github.com/semantic-reasoning/wirelog/issues/1318)).
+- **Which runner signed it.** The signing job requests `ubuntu-26.04`, its
+  first step fails unless `runner.environment` is `github-hosted`, and no later
+  step runs after that refusal. Self-hosted runners registered for this
+  organization also answer `ubuntu-26.04` and `ubuntu-latest`, though, and the
+  credentials that mint this identity reach the runner when the job starts,
+  before that step. Only an organization-side change, such as removing those
+  labels from the self-hosted runners or keeping this repository out of their
+  runner group, keeps the job off them; CI cannot observe either setting. The
+  certificate records the runner environment in Fulcio extension
+  `1.3.6.1.4.1.57264.1.11`, which the recipe above does not check;
+  `gh attestation verify --deny-self-hosted-runners` rejects a provenance
+  attestation made on a self-hosted runner.
 
-Both require repository write access, and neither affects any published artifact
-today: signing landed after `v0.60.0`, so no release certificate has been minted
-in this repository yet. The first is now bounded by the workflow's permissions
-block and the second by the repository tag ruleset. The ruleset is a repository
-setting that CI cannot observe from a checkout; verify it in repository Settings
-before the first signed release.
+The first two require repository write access, and neither affects any published
+artifact today: signing landed after `v0.60.0`, so no release certificate has
+been minted in this repository yet. The first is now bounded by the workflow's
+permissions block and the second by the repository tag ruleset. The ruleset and
+the runner labels are organization or repository settings that CI cannot
+observe from a checkout; verify both in Settings before the first signed
+release.
 
 ### With the bundle — the recipe that keeps working
 

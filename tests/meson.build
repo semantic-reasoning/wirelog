@@ -1101,11 +1101,10 @@ test('perf_nightly_windows_contract', py3,
      suite: 'abi')
 
 # Issue #2510: each job's runs-on must resolve to a label set of its runner
-# pool; three release jobs that #2509 moves are excepted until it lands.
-# Release, hosted-only and write-permission jobs request hosted labels.  In a
-# workflow a fork can trigger, or one such a workflow calls, no job requests a
-# perf runner, and each job on the self-hosted CI runners carries the
-# same-repository guard and is needed by a hosted collector whose job and
+# pool.  Release, hosted-only and write-permission jobs request hosted labels.
+# In a workflow a fork can trigger, or one such a workflow calls, no job
+# requests a perf runner, and each job on the self-hosted CI runners carries
+# the same-repository guard and is needed by a hosted collector whose job and
 # steps have the fail-closed shape the test checks.
 test('runner_pool_partition', py3,
      args: [meson.project_source_root() / 'scripts/ci/test-runner-pool-partition.py'],
@@ -2980,6 +2979,12 @@ test('workflow_python_command', py3,
 
 test('release_perf_rss_contract', py3,
      args: [meson.project_source_root() / 'scripts/ci/test-release-perf-rss-contract.py'],
+     suite: 'abi', timeout: 60)
+
+# Self-hosted runners also answer the labels the release jobs request, so the
+# jobs that sign or record hosted evidence must refuse any other runner.
+test('release_hosted_runners', py3,
+     args: [meson.project_source_root() / 'scripts/ci/test-release-hosted-runners.py'],
      suite: 'abi', timeout: 60)
 
 # ============================================================================

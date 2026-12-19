@@ -365,6 +365,18 @@ evidence fails the release job. A future strict timing job must satisfy the
 documented stable-runner contract and use `WIRELOG_PERF_REQUIRE=1` with
 `scripts/ci/check-perf-gate-execution.sh`.
 
+The hosted performance job, the downstream matrix and the signing job request
+`ubuntu-26.04` and fail at their first step unless `runner.environment` is
+`github-hosted`; none of their later steps, including the ones that upload
+evidence after a failure, runs after that refusal. Self-hosted runners
+registered for this organization also answer `ubuntu-26.04` and
+`ubuntu-latest`; without that step, evidence recorded as hosted could come from
+one of them. Rerun a job refused this way. An organization-side change, such as
+removing those labels from the self-hosted runners or keeping this repository
+out of their runner group, avoids the refusal. Only such a change keeps the
+signing job's credentials off those runners, since they reach the runner when
+the job starts.
+
 DOOP is a separate mandatory execution contract for issue #1351:
 `perf-nightly` runs the pinned dataset at W=2/repeat=5 on the
 `[self-hosted, Linux, X64, perf]` runner, rejects missing or skipped

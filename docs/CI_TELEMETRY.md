@@ -1704,8 +1704,8 @@ request:
   reserved; no job requests it.
 - Every other job requests one of the labels GitHub provides for its hosted
   runners: `ubuntu-26.04`, `ubuntu-26.04-arm`, `ubuntu-24.04-arm`,
-  `macos-latest`, `macos-15` or `windows-latest`.  Apart from the three
-  `release-tag.yml` jobs that #2509 moves, no job requests `ubuntu-latest`.
+  `macos-latest`, `macos-15` or `windows-latest`.  No job requests
+  `ubuntu-latest`.
 
 Until the self-hosted runners stop carrying `ubuntu-latest`, `ubuntu-26.04` and
 `windows-latest`, a job that requests one of those labels can still be served
