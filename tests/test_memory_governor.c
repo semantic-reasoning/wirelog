@@ -1841,6 +1841,74 @@ test_controlled_contention(void)
     PASS();
 }
 
+/* A peer changes the total after our admission, before the stop poll. */
+static void
+controlled_peer_after_admission(wl_evaluation_control_t *c,
+    wl_columnar_memory_governor_t *g, bool success, bool overflow)
+{
+    WL_COLUMNAR_MEMORY_GOVERNOR_CHECK(success && !overflow);
+    WL_COLUMNAR_MEMORY_GOVERNOR_CHECK(wl_columnar_memory_reserved(g)
+        == competition_base + 16);
+    WL_COLUMNAR_MEMORY_GOVERNOR_CHECK(wl_columnar_memory_reserve(g, 17,
+        &independent));
+    ++competition_count;
+    if (competition_stop) wl_evaluation_control_request_cancel(c);
+}
+
+static void
+test_controlled_private_restore(void)
+{
+    TEST("controlled stop restores only admitted bytes with peer credit");
+    wl_columnar_memory_governor_t g;
+    controlled_governor(&g, 1024);
+    for (int growth = 0; growth < 2; growth++) {
+        wl_columnar_memory_reservation_t token;
+        wl_columnar_memory_reservation_init(&token);
+        competition_base = growth ? 32 : 0;
+        if (growth) {
+            WL_COLUMNAR_MEMORY_GOVERNOR_CHECK(wl_columnar_memory_reserve(&g,
+                32, &token));
+            WL_COLUMNAR_MEMORY_GOVERNOR_CHECK(wl_columnar_memory_commit(&token,
+                &controlled_owner));
+        }
+        wl_columnar_memory_reservation_t prior = token;
+        for (int cancel = 0; cancel < 2; cancel++) {
+            wl_columnar_memory_reservation_init(&independent);
+            competition_count = 0;
+            competition_stop = cancel != 0;
+            wl_columnar_memory_governor_test_after_total_cas =
+                controlled_peer_after_admission;
+            /* Both paths cost 15. Publication needs 1 or 3 units. */
+            wl_evaluation_control_t *c = controlled_begin(14);
+            wl_columnar_memory_admission_status_t status;
+            int rc = growth
+                ? wl_columnar_memory_governor_begin_growth_controlled(&token,
+                    16, &status, c)
+                : wl_columnar_memory_governor_reserve_checked_controlled(&g,
+                    16, &token, &status, c);
+            wl_columnar_memory_governor_test_after_total_cas = NULL;
+            WL_COLUMNAR_MEMORY_GOVERNOR_CHECK(competition_count == 1);
+            WL_COLUMNAR_MEMORY_GOVERNOR_CHECK(rc == (cancel
+                ? WL_EVALUATION_CONTROL_CANCELLED
+                : WL_EVALUATION_CONTROL_WORK_LIMIT));
+            WL_COLUMNAR_MEMORY_GOVERNOR_CHECK(controlled_end(c, rc)
+                == (growth ? 12u : 14u));
+            controlled_token_equal(&token, &prior);
+            WL_COLUMNAR_MEMORY_GOVERNOR_CHECK(wl_columnar_memory_reserved(&g)
+                == competition_base + 17);
+            WL_COLUMNAR_MEMORY_GOVERNOR_CHECK(wl_columnar_memory_rollback(
+                    &independent));
+            WL_COLUMNAR_MEMORY_GOVERNOR_CHECK(wl_columnar_memory_reserved(&g)
+                == competition_base);
+        }
+        if (growth)
+            WL_COLUMNAR_MEMORY_GOVERNOR_CHECK(wl_columnar_memory_release(
+                    &token));
+        WL_COLUMNAR_MEMORY_GOVERNOR_CHECK(!wl_columnar_memory_reserved(&g));
+    }
+    PASS();
+}
+
 static void
 test_controlled_growth_and_commit(void)
 {
@@ -4022,6 +4090,7 @@ main(void)
     wl_columnar_memory_governor_test_checkpoint = controlled_point;
     test_controlled_reserve_lifecycle();
     test_controlled_contention();
+    test_controlled_private_restore();
     test_controlled_growth_and_commit();
     test_controlled_verdict_precedence();
     test_controlled_overflow_retry_and_boundaries();

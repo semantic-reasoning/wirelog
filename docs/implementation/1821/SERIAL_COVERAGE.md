@@ -5208,3 +5208,81 @@ This table describes grant consumption only. Recount the host through the
 first payment, each intervening observation, the binding and first192 path,
 and refusal through dispatch close and return on each supported provider.
 No previous single-admission instruction count certifies those intervals.
+
+### E11 and F09 — fixed frame credit after physical retirement (#2303)
+
+For published frames with a governor, both constructors in `eval_stack.c`
+reserve exactly one
+`sizeof(wl_columnar_eval_stack_allocation_t)` and commit it to the frame
+before exposing the owner. There is no growth or replacement of this
+allocation. `wl_columnar_eval_stack_cleanup_free` and the indexed
+`wl_columnar_eval_stack_cleanup_receipt_free_target` move its sole token
+to local storage, save the owner's integer identity, remove its session
+charge and call `free` once. Only the allocator body is external.
+
+After free, `wl_columnar_memory_release_frame` in `memory_governor.c`
+validates the fixed token, claims it with one strong CAS, subtracts its
+bytes with one atomic fetch-sub and marks it released. The retained
+governor reference drops once. No retry on the shared total, traversal,
+extra allocation or refund of evaluation work occurs in this suffix.
+This bound assumes an authentic committed frame. The generic fallback
+for a mismatched token is outside this proof.
+
+`eval_cleanup/test_frame_refund` alternates immediate and held-reader
+retirement twice. A held reader keeps the full credit. After reader release,
+383 units refuse the indexed host turn without consumption and 384 admit
+it. The frame refund hook reserves 17 unrelated bytes before the claim,
+checks one claim and one credit, and leaves exactly those 17 bytes until
+peer rollback. A second receipt ACK fails. The host charge covers one
+turn, not every nested disposal or continuation. Generic cross-frame
+reader release, registry traversal and other G6 regions remain open.
+
+### E13 — controlled STEP gaps and direct serial JOIN policy (#2303)
+
+In `session.c`, `col_session_step_invocation` samples the denial count
+immediately around each backend body. Each sample uses at most one
+relaxed counter load in `wl_columnar_memory_denials`. A comparison and
+sticky bit retain evidence through cleanup and retirement across EAGAIN
+(#2351). This adds constant bookkeeping without traversing prior turns.
+The existing attempt and debt rules delimit the bit. Uncontrolled STEP
+and snapshot keep their call-local comparison. A peer denial between
+calls cannot retype a subsequent allocator ENOMEM. Concurrent changes
+inside a body and recovered denials in the same attempt remain ambiguous.
+The registry scan in denial clearing is outside this bound.
+
+`evaluation_join_resource_policies` uses a real 8 by 8 direct JOIN,
+64-byte batches and a cap of one. Its billion-unit allowance is empirical.
+For both cancellation and work exhaustion, stopping at key preparation
+before reserve leaves no denial. A refusal with one byte available wins
+as ENOSPC even when stopped at the verdict. Stopping at ADMITTED with
+two key indexes funded restores credit. Before ACK the stop wins with
+zero peak. After ACK the cap wins as EOVERFLOW with one four-row batch.
+A late cancel request has no subsequent poll, while a failed charge
+already latched work exhaustion. This ACK is private to the pipeline.
+All failures leave output empty and return to the initial reservation
+after peer rollback. The two allocator controls inject ENOMEM after a
+yield with and without a peer refusal. Each case checks the report,
+session flags, all 64 unique pairs after reset with cap 65 and zero
+credit after checked destruction and release of plan and program.
+Other JOIN shapes, representation overflow and public cutoff remain open.
+
+### E11 — controlled admission rollback under peer activity (#2303)
+
+In `memory_governor.c`, `wl_columnar_memory_governor_admit` charges one
+unit before each round of checked arithmetic and at most one strong CAS.
+Only that round can be in flight at its tail poll. A successful addition
+before stop belongs exclusively to the caller until handoff. Fresh reserve
+precharges one more unit for publication and growth precharges three.
+Their mandatory `wl_columnar_memory_governor_restore` suffix returns
+only the applied increment with at most one atomic fetch-sub, then
+restores four scalar fields and two atomic fields from the snapshot.
+It neither retries against the shared total nor refunds consumed work.
+This counts engine operations, without a latency guarantee for atomics.
+Generic public token release and replacement transitions are separate.
+
+`memory_governor/test_controlled_private_restore` reserves 17 peer bytes
+immediately after a successful 16-byte admission. Both cancellation at
+the CAS tail and a 14-unit budget (one short of 15) retain 14 units
+for fresh reserve and 12 for growth. The token matches its prior state,
+including the owner of the original 32 bytes on growth. Peer rollback
+and original release independently restore the aggregate to zero.

@@ -4900,8 +4900,8 @@ test_eval_cleanup_exe = executable(
   files('test_eval_cleanup.c'),
   include_directories: [wirelog_inc, wirelog_src_inc],
   dependencies: [nanoarrow_dep, threads_dep, xxhash_dep, mbedtls_dep, math_dep],
-  link_with: [testlib_prod],
-  c_args: ['-DWL_SESSION_TEST_HOOKS=1'],
+  link_with: [testlib_prod_memory_hooks],
+  c_args: ['-DWL_SESSION_TEST_HOOKS=1', '-DWL_COLUMNAR_MEMORY_TEST_HOOKS=1'],
 )
 test('eval_cleanup', test_eval_cleanup_exe, suite: ['unit', 'tsan'])
 
@@ -8496,6 +8496,10 @@ test_evaluation_join_host_policies_exe = executable(
 )
 test('evaluation_join_host_policies', test_evaluation_join_host_policies_exe,
      suite: ['unit', 'tsan', 'evaluation_join_hosts'], timeout: 60)
+
+test('evaluation_join_resource_policies', test_evaluation_join_host_policies_exe,
+     args: ['--resources'],
+     suite: ['unit', 'tsan', 'evaluation_join_hosts'], timeout: 120)
 
 test_evaluation_join_host_strict_exe = executable(
   'test_evaluation_join_host_strict', files('test_evaluation_join_host_strict.c'),
