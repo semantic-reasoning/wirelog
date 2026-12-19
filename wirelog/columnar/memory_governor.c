@@ -639,9 +639,15 @@ wl_columnar_memory_size_mul(uint64_t left, uint64_t right, uint64_t *out)
     return true;
 }
 
-/* Controlled forward work is separate from mandatory physical-credit cleanup.
- * Tokens are exclusively caller-owned; only governor totals may contend. */
-static bool credit_reservation(wl_columnar_memory_governor_t *, uint64_t);
+/* The caller exclusively owns these already admitted bytes. Peers change
+ * their own reservations, so no compare-and-retry loop is necessary. */
+static void
+wl_columnar_memory_governor_return_private_bytes(
+    wl_columnar_memory_governor_t *governor, uint64_t bytes)
+{
+    if (atomic_fetch_sub_explicit(&governor->reserved_bytes, bytes,
+        memory_order_release) < bytes) abort();
+}
 
 #if defined(WL_SESSION_TEST_HOOKS) || defined(WL_COLUMNAR_MEMORY_TEST_HOOKS)
 void (*wl_columnar_memory_governor_test_work_checkpoint)(
@@ -992,11 +998,9 @@ wl_columnar_memory_governor_restore(wl_columnar_memory_reservation_t *token,
     const wl_columnar_memory_governor_snapshot_t *snapshot, uint64_t state,
     wl_columnar_memory_governor_t *credited_governor, uint64_t credited, int rc)
 {
-    if (credited && !credit_reservation(credited_governor, credited)) {
-        /* Impossible with valid exclusive token authority: do not erase the
-        * outstanding claim or invent restored credit before termination. */
-        abort();
-    }
+    if (credited)
+        wl_columnar_memory_governor_return_private_bytes(credited_governor,
+            credited);
     token->governor = snapshot->governor;
     token->bytes = snapshot->bytes;
     token->replacement_bytes = snapshot->replacement_bytes;
@@ -1528,16 +1532,6 @@ wl_columnar_memory_governor_attempt_guard(wl_evaluation_control_t *control,
     if (!active || active != attempt_id)
         return EINVAL;
     return 0;
-}
-
-/* The caller exclusively owns these already admitted bytes. Peers change
- * their own reservations, so no compare-and-retry loop is necessary. */
-static void
-wl_columnar_memory_governor_return_private_bytes(
-    wl_columnar_memory_governor_t *governor, uint64_t bytes)
-{
-    if (atomic_fetch_sub_explicit(&governor->reserved_bytes, bytes,
-        memory_order_release) < bytes) abort();
 }
 
 /* Restore only the original reservation and its already-applied credit. */
