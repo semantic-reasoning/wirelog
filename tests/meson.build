@@ -8497,6 +8497,10 @@ test_evaluation_join_host_policies_exe = executable(
 test('evaluation_join_host_policies', test_evaluation_join_host_policies_exe,
      suite: ['unit', 'tsan', 'evaluation_join_hosts'], timeout: 60)
 
+test('evaluation_join_resource_policies', test_evaluation_join_host_policies_exe,
+     args: ['--resources'],
+     suite: ['unit', 'tsan', 'evaluation_join_hosts'], timeout: 120)
+
 test_evaluation_join_host_strict_exe = executable(
   'test_evaluation_join_host_strict', files('test_evaluation_join_host_strict.c'),
   include_directories: [wirelog_inc, wirelog_src_inc],

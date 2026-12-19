@@ -182,9 +182,162 @@ run_cap(shape_t shape, unsigned limit, unsigned stop, bool strict)
     wl_plan_free(plan); wirelog_program_free(program);
 }
 
-int
-main(void)
+enum resource_point {
+    LOCAL_OOM, PEER_DENIAL, BEFORE_RESERVE, DENIED, ADMITTED, BEFORE_ACK,
+    AFTER_ACK
+};
+static enum resource_point point;
+static bool exhaustion;
+static wl_columnar_memory_governor_t *gov;
+static wl_columnar_memory_reservation_t peer;
+static const uint64_t budget = UINT64_C(512) << 20;
+
+static void
+stop_original(wl_evaluation_control_t *control)
 {
+    CHECK(!stopped);
+    stopped = true;
+    if (exhaustion)
+        CHECK(wl_evaluation_control_charge(control, UINT64_MAX)
+            == WL_EVALUATION_CONTROL_WORK_LIMIT);
+    else wl_evaluation_control_request_cancel(control);
+}
+
+static void
+at_admission(wl_evaluation_control_t *control,
+    wl_columnar_memory_reservation_t *token, unsigned phase)
+{
+    if (!peer.governor || stopped || token->governor != gov) return;
+    if ((point == DENIED && phase == WL_COLUMNAR_MEMORY_GOVERNOR_VERDICT)
+        || (point == ADMITTED && phase == WL_COLUMNAR_MEMORY_GOVERNOR_ADMITTED))
+        stop_original(control);
+}
+
+static void
+at_join(wl_evaluation_control_t *control, unsigned event,
+    uint64_t gen, uint32_t extent, uint64_t work)
+{
+    checkpoint(control, event, gen, extent, work);
+    if (event == WL_COLUMNAR_JOIN_PIPELINE_TEST_KEYS
+        && point >= BEFORE_RESERVE && point <= ADMITTED) {
+        CHECK(!peer.governor);
+        uint64_t available = budget - wl_columnar_memory_reserved(gov);
+        /* Leave room for both key indexes, or force a real refusal. */
+        uint64_t room = point == ADMITTED ? 2 * sizeof(uint32_t) : 1;
+        CHECK(available > room
+            && wl_columnar_memory_reserve(gov, available - room, &peer));
+        if (point == BEFORE_RESERVE) stop_original(control);
+    }
+    if ((point == BEFORE_ACK &&
+        event == WL_COLUMNAR_JOIN_PIPELINE_TEST_BEFORE_ACK)
+        || (point == AFTER_ACK &&
+        event == WL_COLUMNAR_JOIN_PIPELINE_TEST_AFTER_ACK))
+        stop_original(control);
+}
+
+static void
+run_resource(enum resource_point phase, bool work_limit)
+{
+    point = phase;
+    exhaustion = work_limit;
+    bool oom = point == LOCAL_OOM || point == PEER_DENIAL;
+    wirelog_error_t error;
+    wirelog_program_t *program = wirelog_parse_string(
+        ".decl a(k:int64,x:int64)\n.decl b(k:int64,y:int64)\n"
+        ".decl output(x:int64,y:int64)\noutput(x,y):-a(k,x),b(k,y).\n", &error);
+    wl_plan_t *plan = NULL;
+    CHECK(program && !wl_plan_from_program(program, &plan));
+    CHECK(plan->stratum_count == 1 && plan->strata[0].relation_count == 1
+        && plan->strata[0].relations[0].ops[1].op == WL_PLAN_OP_JOIN);
+    wl_session_options_t options;
+    wl_session_options_init(&options);
+    wl_columnar_memory_resolution_t resolution = {
+        .budget_bytes = budget, .usable_bytes = budget,
+        .mode = WL_COLUMNAR_MEMORY_MODE_ENFORCING
+    };
+    options.memory_governor =
+        wl_columnar_memory_governor_ref_create(&resolution);
+    CHECK(options.memory_governor);
+    gov = wl_columnar_memory_governor_ref_get(options.memory_governor);
+    wl_session_t *session = NULL;
+    CHECK(!wl_evaluation_control_create(1000000000,
+        &options.evaluation_control));
+    CHECK(!wl_session_create_with_options(wl_backend_columnar(), plan, 1,
+        &options, &session));
+    wl_col_session_t *s = (wl_col_session_t *)session;
+    int64_t input[16];
+    for (unsigned i = 0; i < 8; ++i) {
+        input[2*i] = 1; input[2*i + 1] = i;
+    }
+    CHECK(!wl_session_insert(session, "a", input, 8, 2));
+    CHECK(!wl_session_insert(session, "b", input, 8, 2));
+    prepared = acked = produced = sunk = exchanged = 0;
+    generation = attempt = stop_event = 0;
+    stopped = false;
+    wl_columnar_memory_reservation_init(&peer);
+    uint64_t baseline = wl_columnar_memory_reserved(gov);
+    wl_columnar_join_pipeline_test_numeric_checkpoint = at_join;
+    wl_columnar_memory_governor_test_checkpoint = at_admission;
+    if (oom) {
+        CHECK(wl_session_step(session) == EAGAIN);
+        wl_columnar_memory_reservation_t refused;
+        wl_columnar_memory_reservation_init(&refused);
+        if (point == PEER_DENIAL)
+            CHECK(!wl_columnar_memory_reserve(gov, budget, &refused));
+        wl_columnar_join_test_attempt_fail_allocation = 0;
+    }
+    int rc = finish(session);
+    wl_columnar_join_test_attempt_fail_allocation = -1;
+    wl_columnar_join_pipeline_test_numeric_checkpoint = NULL;
+    wl_columnar_memory_governor_test_checkpoint = NULL;
+    if (peer.governor) CHECK(wl_columnar_memory_rollback(&peer));
+    int stop = exhaustion ? WL_EVALUATION_CONTROL_WORK_LIMIT
+        : WL_EVALUATION_CONTROL_CANCELLED;
+    int expected = oom ? ENOMEM : point == DENIED ? ENOSPC
+        : point == AFTER_ACK ? EOVERFLOW : stop;
+    CHECK(rc == expected && stopped == !oom);
+    wl_evaluation_control_report_t report;
+    CHECK(!wl_evaluation_control_report(options.evaluation_control, &report));
+    CHECK(report.result == expected && report.consumed &&
+        !report.cleanup_status);
+    CHECK(report.execution_status == (expected == stop ? 0 : expected));
+    CHECK(report.stop_reason == (oom || (point == AFTER_ACK && !exhaustion)
+        ? 0 : stop));
+    CHECK(wl_columnar_memory_denials(gov) == (point == PEER_DENIAL ||
+        point == DENIED));
+    CHECK(wl_session_budget_denied(session) == (point == DENIED));
+    CHECK(s->memory_budget_denied == (point == DENIED));
+    CHECK(acked == (point == AFTER_ACK) && s->join_output_peak == 4 * acked);
+    const col_rel_t *out = session_find_rel(s, "output");
+    CHECK(!out || !out->nrows);
+    CHECK(wl_columnar_memory_reserved(gov) == baseline);
+    CHECK(!wl_evaluation_control_reset(options.evaluation_control));
+    s->join_output_limit = 65;
+    CHECK(!finish(session) && !wl_session_budget_denied(session));
+    check_rows(session, false, false);
+    CHECK(!wl_session_try_destroy(&session));
+    wl_evaluation_control_release(options.evaluation_control);
+    wl_plan_free(plan); wirelog_program_free(program);
+    CHECK(!wl_columnar_memory_reserved(gov));
+    wl_columnar_memory_governor_ref_release(options.memory_governor);
+    gov = NULL;
+}
+
+int
+main(int argc, char **argv)
+{
+    if (argc == 2 && !strcmp(argv[1], "--resources")) {
+        configure("WIRELOG_JOIN_BATCH_BYTES", "64");
+        configure("WIRELOG_JOIN_BATCH_STRICT", NULL);
+        configure("WIRELOG_JOIN_OUTPUT_LIMIT", "1");
+        run_resource(LOCAL_OOM, false);
+        run_resource(PEER_DENIAL, false);
+        for (int i = BEFORE_RESERVE; i <= AFTER_ACK; ++i) {
+            run_resource(i, false);
+            run_resource(i, true);
+        }
+        return 0;
+    }
     for (unsigned strict = 0; strict < 2; ++strict) {
         for (unsigned filtered = 0; filtered < 2; ++filtered) {
             unsigned count = filtered ? 28 : 64;
