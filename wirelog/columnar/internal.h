@@ -10285,7 +10285,8 @@ int wl_columnar_eval_stack_auto_initializer_action_owned(
 int wl_columnar_eval_stack_auto_initializer_action_ack_owned(
     wl_col_session_t *, wl_columnar_eval_stack_cleanup_frame_t *,
     const wl_columnar_eval_serial_framed_host_request_t *,
-    wl_evaluation_control_t *, uint64_t);
+    wl_evaluation_control_t *, uint64_t, uint64_t, uint64_t,
+    const wl_columnar_eval_stack_prepared_init_action_outcome_t *);
 /* Actual framed owner only. These adapters never lend a mutable receipt. */
 int wl_columnar_eval_stack_auto_select(
     wl_columnar_eval_serial_framed_attempt_t *, wl_evaluation_control_t *,
@@ -10724,8 +10725,9 @@ extern uint64_t (*wl_columnar_session_test_prepared_init_limit)(
     const wl_col_session_t *,
     const wl_columnar_session_test_prepared_init_route_t *, uint64_t);
 /* false announces settlement, true offers the ACK for deferral. */
+int wl_columnar_session_test_prepared_stale_ack(wl_col_session_t *);
 extern bool (*wl_columnar_session_test_prepared_init_ack)(
-    const wl_col_session_t *, uint64_t, uint64_t, bool);
+    wl_col_session_t *, uint64_t, uint64_t, bool);
 int wl_columnar_session_test_host_abort(wl_col_session_t *);
 extern void (*wl_columnar_session_test_framed_grant_finished)(
     const wl_col_session_t *, wl_columnar_eval_serial_framed_host_action_t,

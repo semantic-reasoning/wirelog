@@ -268,3 +268,36 @@ These rows do not assign a price to an actor call or count the recursive
 payer path as empty. Samples 9–11 and 12–14 include those additional
 obligations. Entry to sample one, the debit and its physical suffix,
 and completed-support consumption remain separate.
+
+### Completed support and launch disposition
+
+The prepared parent has one unfinished action per MAIN generation. A
+performed action owes one ACK. Settlement completes FINISH and the outer
+financial observation before marking the action settled. A later call
+checks the completed report, allocation and actor. While settled it can
+only retry the ACK. It cannot settle twice or begin another generation.
+
+Before rebegin, the parent still inspects the initializer before issuing
+a new support. On the settled path it builds the request from the checked
+frame and the actual ordinary, observed or recursive route. The consuming
+stack call now performs the initializer proof once. It requires the
+embedded target, framed child and plan, saved cursor and operation,
+Original pointer, identity and generation, full receipt key, active
+frame, launch and completed support identity. The final ACK verifies
+the exact completed report and 256 debit before clearing the obligation.
+
+The seven recorded result fields must agree with the performed action.
+In particular, physical cancellation and consumption of the retained
+launch are different events. A cancellation ACK can leave the launch
+pending. Only the subsequent consuming action transfers it to the
+initializer and releases its own reference. The parent releases its
+separate reference only after the matching consumed ACK. A mismatch
+returns before clearing the obligation or touching the reply.
+
+The four public initializer fixtures present an inverted consumption bit
+twice at each settled ACK, then retry the unchanged result. The serial
+driver also corrupts each field and both allocation identities separately. It pairs an incorrect
+support generation with the same incorrect request id and verifies EINVAL
+and an untouched reply before retrying the correct generation.
+No completed grant is sampled. Removing the second inspection reduces
+the return work but does not turn FINISH or a caller return into a credit.

@@ -1774,6 +1774,42 @@ entry_turn_action(entry_fixture_t *f,
             /* Inspection, replay and ACK only see a completed grant. */
             wl_columnar_eval_stack_test_init_samples = 0;
             wl_columnar_eval_stack_test_init_cancel_at = 1;
+            uint64_t original = initializer_view.original_identity;
+            uint64_t allocation =
+                wl_evaluation_control_identity(grant->control);
+            wl_columnar_eval_serial_framed_host_reply_t sentinel = {0};
+            wl_columnar_eval_serial_framed_host_request_t trial = request;
+            trial.reply = &sentinel;
+            ++trial.funding_id;
+            CHECK(wl_columnar_eval_stack_auto_initializer_action_ack_owned(
+                    f->session, initializer_frame, &trial, grant->control,
+                    trial.funding_id, original, allocation,
+                    &f->initializer_outcome) == EINVAL);
+            CHECK(sentinel.kind ==
+                WL_COLUMNAR_EVAL_SERIAL_FRAMED_REPLY_REJECTED);
+            trial.funding_id = grant->id;
+            /* A stale journal must never authorize dropping the launch.
+             * Exercise both values, including the cancelled launch turn. */
+            for (unsigned fault = 0; fault < 9; ++fault) {
+                wl_columnar_eval_stack_prepared_init_action_outcome_t bad =
+                    f->initializer_outcome;
+                switch (fault) {
+                case 0: bad.selected = false; break;
+                case 1: bad.performed = false; break;
+                case 2: bad.needs_ack = false; break;
+                case 3: bad.published = !bad.published; break;
+                case 4: bad.cancelled = !bad.cancelled; break;
+                case 5: bad.semantic_cause ^= 1; break;
+                case 6: bad.launch_consumed = !bad.launch_consumed; break;
+                default: break;
+                }
+                CHECK(wl_columnar_eval_stack_auto_initializer_action_ack_owned(
+                        f->session, initializer_frame, &trial, grant->control,
+                        grant->id, original ^ (fault == 7),
+                        allocation ^ (fault == 8), &bad) == EINVAL);
+                CHECK(sentinel.kind ==
+                    WL_COLUMNAR_EVAL_SERIAL_FRAMED_REPLY_REJECTED);
+            }
             if (initializer_view.phase ==
                 WL_COLUMNAR_EVAL_STACK_PREPARED_INIT_CAPTURE) {
                 /* Neither replay nor a stale launch can consume the paid ACK.
@@ -1787,7 +1823,7 @@ entry_turn_action(entry_fixture_t *f,
                 int stale_ack =
                     wl_columnar_eval_stack_auto_initializer_action_ack_owned(
                     f->session, initializer_frame, &request, grant->control,
-                    grant->id);
+                    grant->id, original, allocation, &f->initializer_outcome);
                 f->session->cleanup_receipt_session_generation = generation;
                 CHECK(stale_ack == EINVAL);
                 wl_columnar_eval_stack_prepared_init_action_outcome_t replay;
@@ -1799,7 +1835,8 @@ entry_turn_action(entry_fixture_t *f,
                 ++stale.previous_funding_id;
                 CHECK(wl_columnar_eval_stack_auto_initializer_action_ack_owned(
                         f->session, initializer_frame, &stale, grant->control,
-                        grant->id) == EINVAL);
+                        grant->id, original, allocation,
+                        &f->initializer_outcome) == EINVAL);
                 CHECK(!wl_columnar_eval_stack_auto_initializer_inspect(
                         initializer_frame, f->session, &initializer_view));
                 CHECK(initializer_view.action_pending &&
@@ -1808,7 +1845,7 @@ entry_turn_action(entry_fixture_t *f,
             }
             CHECK(!wl_columnar_eval_stack_auto_initializer_action_ack_owned(
                     f->session, initializer_frame, &request, grant->control,
-                    grant->id));
+                    grant->id, original, allocation, &f->initializer_outcome));
             CHECK(!wl_columnar_eval_stack_test_init_samples);
             wl_columnar_eval_stack_test_init_cancel_at = 0;
             if (f->initializer_outcome.launch_consumed)

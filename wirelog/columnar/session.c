@@ -2660,7 +2660,7 @@ uint64_t (*wl_columnar_session_test_framed_grant_limit)(
     const wl_col_session_t *, wl_columnar_eval_serial_framed_host_action_t,
     uint64_t);
 bool (*wl_columnar_session_test_prepared_init_ack)(
-    const wl_col_session_t *, uint64_t, uint64_t, bool);
+    wl_col_session_t *, uint64_t, uint64_t, bool);
 uint64_t (*wl_columnar_session_test_prepared_init_limit)(
     const wl_col_session_t *,
     const wl_columnar_session_test_prepared_init_route_t *, uint64_t);
@@ -32765,23 +32765,26 @@ wl_columnar_session_prepared_parent_request(wl_col_session_t *sess,
         if (!relation || view.plan != relation || view.capture_only
             || view.private_bindings || view.capture_out) return EINVAL;
     }
-    wl_columnar_eval_stack_prepared_init_view_t initializer;
-    rc = wl_columnar_eval_stack_auto_initializer_inspect(p->action_frame,
-            sess, &initializer);
-    if (rc) return rc;
-    const wl_plan_relation_t *plan = view.plan;
-    if (!initializer.target || !initializer.numeric || !plan || !plan->ops
-        || initializer.cursor >= plan->op_count
-        || initializer.operation != &plan->ops[initializer.cursor]
-        || initializer.original_identity != p->control_identity
-        || initializer.original_id != p->operation_id
-        || !wl_columnar_session_unary_cleanup_key_equal(
-            &initializer.key, &view.cleanup_receipt_key)
-        || (initializer.action_pending &&
-        (initializer.support_identity != f->allocation_identity
-        || initializer.support_id != f->id))) return EINVAL;
-    /* Inspection proved the live generation, registered owner and exact
-     * RESERVED/PREPARED slot. No intervening call can change that receipt. */
+    /* Before rebegin, reject stale construction without opening a grant.
+     * At settled ACK the consuming stack call itself proves the same
+     * initializer against this frame view and the retained outcome. */
+    if (!p->action_settled) {
+        wl_columnar_eval_stack_prepared_init_view_t initializer;
+        rc = wl_columnar_eval_stack_auto_initializer_inspect(p->action_frame,
+                sess, &initializer);
+        if (rc) return rc;
+        const wl_plan_relation_t *plan = view.plan;
+        if (!initializer.target || !initializer.numeric || !plan || !plan->ops
+            || initializer.cursor >= plan->op_count
+            || initializer.operation != &plan->ops[initializer.cursor]
+            || initializer.original_identity != p->control_identity
+            || initializer.original_id != p->operation_id
+            || !wl_columnar_session_unary_cleanup_key_equal(
+                &initializer.key, &view.cleanup_receipt_key)
+            || (initializer.action_pending &&
+            (initializer.support_identity != f->allocation_identity
+            || initializer.support_id != f->id))) return EINVAL;
+    }
     *request = (wl_columnar_eval_serial_framed_host_request_t){
         .funding = f->control, .funding_id = f->id,
         .operation = p->control, .operation_id = p->operation_id,
@@ -32803,6 +32806,35 @@ wl_columnar_session_prepared_parent_request(wl_col_session_t *sess,
     };
     return 0;
 }
+
+static int
+wl_columnar_session_prepared_parent_ack(wl_col_session_t *sess,
+    wl_columnar_controlled_step_t *step,
+    const wl_columnar_eval_stack_prepared_init_action_outcome_t *outcome)
+{
+    wl_columnar_session_prepared_parent_t *p = &step->prepared_parent;
+    wl_columnar_session_financier_t *f =
+        &step->observed_origin.terminal_funding;
+    wl_columnar_eval_serial_framed_host_request_t request;
+    int rc = wl_columnar_session_prepared_parent_request(sess, step, &request);
+    if (rc) return rc;
+    return wl_columnar_eval_stack_auto_initializer_action_ack_owned(sess,
+               p->action_frame, &request, f->control, f->id,
+               p->control_identity, f->allocation_identity, outcome);
+}
+
+#ifdef WL_SESSION_TEST_HOOKS
+int
+wl_columnar_session_test_prepared_stale_ack(wl_col_session_t *sess)
+{
+    wl_columnar_controlled_step_t *step = sess->controlled_step;
+    if (!step || !step->prepared_parent.action_settled) return EBUSY;
+    wl_columnar_eval_stack_prepared_init_action_outcome_t stale =
+        step->prepared_parent.action_outcome;
+    stale.launch_consumed = !stale.launch_consumed;
+    return wl_columnar_session_prepared_parent_ack(sess, step, &stale);
+}
+#endif
 
 static int
 wl_columnar_session_prepared_parent_settle(wl_col_session_t *sess,
@@ -32867,13 +32899,8 @@ wl_columnar_session_prepared_parent_settle(wl_col_session_t *sess,
                 return EAGAIN;
             }
 #endif
-            wl_columnar_eval_serial_framed_host_request_t request;
-            rc = wl_columnar_session_prepared_parent_request(sess, step,
-                    &request);
-            if (!rc) rc =
-                    wl_columnar_eval_stack_auto_initializer_action_ack_owned(
-                    sess,
-                    p->action_frame, &request, f->control, f->id);
+            rc = wl_columnar_session_prepared_parent_ack(sess, step,
+                    &p->action_outcome);
             if (rc) {
                 o->terminal_busy = false; return rc;
             }
