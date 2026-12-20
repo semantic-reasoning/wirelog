@@ -942,15 +942,21 @@ fail:
             abort();
         local_held = true;
     }
+    /* Save identity while the allocation is live. The failed attempt can
+     * already be stale at physical retirement, so do not observe or charge
+     * the replacement control in this mandatory suffix. */
+    uintptr_t owner = (uintptr_t)frame;
     if (frame) {
         free(frame);
         wl_columnar_eval_stack_attempt_checkpoint(NULL,
             WL_COLUMNAR_EVAL_STACK_PHYSICAL_FREED_PHASE, 0);
     }
     if (local_held) {
-        bool released = committed ? wl_columnar_memory_release(&admission)
-            : wl_columnar_memory_rollback(&admission);
-        if (!released)
+        if (!committed)
+            wl_columnar_memory_governor_refund_private(&admission, NULL);
+        else if (!wl_columnar_memory_release_frame(&admission,
+            wl_columnar_memory_governor_ref_get(retained_ref), owner,
+            sizeof(wl_columnar_eval_stack_allocation_t), NULL, 0))
             abort();
     }
     if (retained_ref)

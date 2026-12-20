@@ -1545,13 +1545,25 @@ static wl_columnar_memory_reservation_t *refund_token;
 static wl_columnar_memory_reservation_t refund_peer;
 static uint64_t refund_bytes;
 static unsigned refund_claims, refund_credits;
+static bool abort_reserved;
+static unsigned abort_refunds;
 
 void
 wl_columnar_memory_test_hook(wl_columnar_memory_reservation_t *token,
     unsigned phase)
 {
     if (!refund_session) return;
-    if (phase == WL_COLUMNAR_MEMORY_TEST_FRAME_REFUND) {
+    if (frame_target)
+        CHECK(frame_physical ==
+            (frame_target_phase != WL_COLUMNAR_EVAL_STACK_RESERVE_PHASE));
+    if (phase == WL_COLUMNAR_MEMORY_TEST_PRIVATE_REFUND) {
+        CHECK(abort_reserved && !abort_refunds++ && !refund_token);
+        CHECK(token->bytes == refund_bytes &&
+            reserved(refund_session) == refund_bytes);
+        wl_columnar_memory_reservation_init(&refund_peer);
+        CHECK(wl_columnar_memory_reserve(token->governor, 17, &refund_peer));
+    } else if (phase == WL_COLUMNAR_MEMORY_TEST_FRAME_REFUND) {
+        CHECK(!abort_reserved);
         CHECK(!refund_token && !refund_session->cleanup_reserved_bytes);
         CHECK(token->bytes == refund_bytes &&
             reserved(refund_session) == refund_bytes);
@@ -1568,6 +1580,57 @@ wl_columnar_memory_test_hook(wl_columnar_memory_reservation_t *token,
             refund_token = NULL;
         }
     }
+}
+
+static void
+test_frame_abort_refund(void)
+{
+    wl_col_session_t *s = new_session();
+    frame_governor = wl_columnar_memory_governor_ref_get(s->memory_governor);
+    refund_bytes = wl_columnar_eval_stack_test_allocation_size();
+    const unsigned phases[] = {
+        WL_COLUMNAR_EVAL_STACK_RESERVE_PHASE,
+        WL_COLUMNAR_EVAL_STACK_ALLOCATION_PHASE,
+        WL_COLUMNAR_EVAL_STACK_MOVED_PHASE,
+        WL_COLUMNAR_EVAL_STACK_COMMITTED_PHASE,
+        WL_COLUMNAR_EVAL_STACK_EXTERNAL_PHASE
+    };
+    for (unsigned i = 0; i < sizeof(phases) / sizeof(phases[0]); ++i) {
+        frame_hooks(true);
+        frame_target = true;
+        frame_target_kind = FRAME_LOCAL;
+        frame_target_phase = phases[i];
+        frame_mode = frame_stop = 0;
+        abort_reserved = phases[i] != WL_COLUMNAR_EVAL_STACK_COMMITTED_PHASE
+            && phases[i] != WL_COLUMNAR_EVAL_STACK_EXTERNAL_PHASE;
+        abort_refunds = refund_claims = refund_credits = 0;
+        refund_session = s;
+        frame_begin(0);
+        wl_columnar_eval_stack_cleanup_frame_t *out = NULL;
+        CHECK(frame_admit(s, &out) == WL_EVALUATION_CONTROL_CANCELLED);
+        CHECK(frame_stop && frame_event == frame_stop);
+        CHECK(frame_physical ==
+            (phases[i] != WL_COLUMNAR_EVAL_STACK_RESERVE_PHASE));
+        CHECK(frame_finish(WL_EVALUATION_CONTROL_CANCELLED) > 0);
+        CHECK(!out && !s->cleanup_active && !s->cleanup_active_count
+            && !s->cleanup_pending && !s->cleanup_reserved_bytes);
+        CHECK(abort_refunds == abort_reserved &&
+            refund_claims == !abort_reserved
+            && refund_credits == !abort_reserved && !refund_token);
+        CHECK(wl_columnar_memory_governor_ref_is_sole(s->memory_governor));
+        refund_session = NULL;
+        CHECK(reserved(s) == 17 && wl_columnar_memory_rollback(&refund_peer)
+            && !reserved(s));
+        frame_target = false;
+        frame_stop = 0;
+        frame_hooks(false);
+        frame_begin(frame_cost(true));
+        CHECK(!frame_admit(s, &out) && out);
+        CHECK(frame_finish(0) == frame_cost(true));
+        CHECK(!wl_columnar_eval_stack_cleanup_finish(&out) && !reserved(s));
+    }
+    frame_governor = NULL;
+    destroy_session(s);
 }
 
 static void
@@ -1765,6 +1828,7 @@ test_scalar_finite_ledger_bridge(void)
 int
 main(void)
 {
+    test_frame_abort_refund();
     test_frame_refund();
     test_scalar_finite_ledger_bridge();
     test_admission_and_nesting();
