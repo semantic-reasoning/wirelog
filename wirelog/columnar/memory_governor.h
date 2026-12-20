@@ -798,6 +798,11 @@ wl_columnar_memory_governor_denial_scope_t *
 wl_columnar_memory_governor_exchange_denial_scope(
     wl_columnar_memory_governor_denial_scope_t *scope);
 
+/* Borrow the matching flag only until the current synchronous call returns.
+ * A speculative admission may restore its prior value on exact fallback. */
+bool *wl_columnar_memory_governor_denial_slot(
+    const wl_columnar_memory_governor_t *governor);
+
 /* How many admissions this governor has refused.  A session compares two reads
  * around an evaluation, because denial sites include worker setup that has no
  * session flag to set.  A governor can be shared, so an advance may be another

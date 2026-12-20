@@ -5369,3 +5369,37 @@ checks nested owner restoration and exclusion of a different governor.
 `controlled_recovery` retains the genuine denial across calls.
 Same-thread unscoped calls on the same governor and recovered speculative
 denials are separate from concurrent peer attribution.
+
+### E13 and F09 — exact growth after a refused JOIN expansion (#2303)
+
+In `join_pipeline.c`, the GROW turn checks the widened row sum against
+UINT32_MAX and clamps doubled capacity before narrowing. At most two
+requests are issued. The optional larger request may be replaced only
+after a typed denial with no retirement target. The host saves one
+matching thread-local bit before the synchronous probe. It restores that
+bit and clears the private pending flag at this retry edge only. No
+governor count, earlier refusal, work debit or ownership is rolled back.
+The exact request can record its own refusal. The borrowed bit never
+crosses a host return. This supersedes the recovered-denial caveat above
+for this specific fallback.
+
+The host prepays one forward turn and the size of the retirement record.
+In `relation.c`, `wl_columnar_relation_reserve_capacity_retained` charges
+one per existing lane in each request and checks all footprint sums and
+products before allocation. `wl_columnar_relation_prepare_growth_controlled`
+charges one per external allocation, then copies at most 256 cells or 51
+five-field timestamps per debit, with no speculative next slice. The
+retained failure path hands off the allocated prefix without a free loop.
+`wl_columnar_relation_capacity_retirement_step` charges 192 maintenance
+units per lane, table, timestamp allocation or reservation transition.
+It cannot publish output or charge back the failed attempt.
+
+`evaluation_join_hosts_growth-exact-oom` drives the 257-column observed
+JOIN. The peer leaves exactly the required footprint. Doubling is refused
+once, then allocation four fails after the table and two lanes. The test
+checks the partial refund, unchanged capacity side of the growth boundary,
+ENOMEM in STEP and the report, no budget flag and no events. Reset produces
+all 78 distinct positive output deltas with full-width content and a further
+STEP emits none. The exact-success and one-byte-short cases distinguish
+one and two real refusals. The fixture checks zero governor credit after
+destruction. Its turn ceiling is a watchdog, not an admission formula.

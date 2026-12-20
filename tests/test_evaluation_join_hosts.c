@@ -664,7 +664,9 @@ growth_checkpoint(wl_evaluation_control_t *original, const col_rel_t *output,
     CHECK(d->target == output && !growth.events);
     if (!growth.visits) {
         if (growth.pressure) {
-            CHECK(growth.pressure == 1 && output->capacity == growth.need);
+            CHECK(growth.pressure == 1);
+            CHECK(growth.fault ? output->capacity < growth.need
+                : output->capacity == growth.need);
             CHECK(wl_columnar_memory_rollback(&growth.peer));
         }
         growth.initial = d->remaining;
@@ -708,15 +710,20 @@ growth_domain(unsigned fault, unsigned pressure)
     const unsigned turns = 1250000;
     int rc = finish_with_limit(f.session, turns);
     wl_columnar_join_pipeline_test_capacity_checkpoint = NULL;
-    if (pressure == 1) {
+    CHECK(wl_columnar_memory_denials(wl_columnar_memory_governor_ref_get(
+            f.governor)) == pressure);
+    if (pressure == 1 && !fault) {
         CHECK(!rc && growth.retired && growth.need && growth.events == 78);
     } else {
-        CHECK(rc ==
-            (pressure ? ENOSPC : fault ? ENOMEM :
-            WL_EVALUATION_CONTROL_CANCELLED)
+        int expected = pressure == 2 ? ENOSPC : fault ? ENOMEM :
+            WL_EVALUATION_CONTROL_CANCELLED;
+        if (rc != expected) fprintf(stderr, "growth rc=%d expected=%d\n", rc,
+                expected);
+        CHECK(rc == expected
             && !growth.events &&
             !wl_columnar_relation_test_growth_fail_allocation);
-        if (pressure) {
+        CHECK(wl_session_budget_denied(f.session) == (pressure == 2));
+        if (pressure == 2) {
             CHECK(!growth.visits && growth.need &&
                 wl_columnar_memory_rollback(&growth.peer));
         } else CHECK(growth.visits >= growth.initial && growth.retired);
@@ -727,6 +734,7 @@ growth_domain(unsigned fault, unsigned pressure)
         CHECK(!wl_evaluation_control_reset(f.control)
             && !finish_with_limit(f.session, turns));
     }
+    CHECK(!wl_session_budget_denied(f.session));
     CHECK(growth.events == 78);
     CHECK(!finish(f.session) && growth.events == 78);
     destroy(&f);
@@ -2784,6 +2792,7 @@ main(int argc, char **argv)
         "domains-empty-filtered")) never_inserted_domains(1);
     else if (!strcmp(argv[1], "domains-wide-plain")) domain(1, 0);
     else if (!strcmp(argv[1], "domains-wide-timestamped")) domain(1, 1);
+    else if (!strcmp(argv[1], "growth-exact-oom")) growth_domain(4, 1);
     else if (!strcmp(argv[1], "growth-exact")) growth_domain(0, 1);
     else if (!strcmp(argv[1], "growth-denied")) growth_domain(0, 2);
     else if (!strcmp(argv[1], "growth-stop")) growth_domain(0, 0);

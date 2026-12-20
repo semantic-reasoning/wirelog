@@ -2769,6 +2769,12 @@ wl_columnar_join_host_forward(wl_columnar_join_host_t *h,
                     sizeof(h->capacity_retirement));
             if (rc) return rc;
             memset(&h->capacity_retirement, 0, sizeof(h->capacity_retirement));
+            /* Doubling is speculative. Preserve any earlier refusal if the
+             * exact request replaces this probe in the same host turn. */
+            bool *slot = wl_columnar_memory_governor_denial_slot(
+                wl_columnar_memory_governor_ref_get(
+                    h->output->memory_governor));
+            bool prior = slot && *slot;
             rc =
                 wl_columnar_relation_reserve_capacity_retained(
                 h->output,
@@ -2777,6 +2783,7 @@ wl_columnar_join_host_forward(wl_columnar_join_host_t *h,
             if (rc == ENOMEM && denied) rc = ENOSPC;
             if (rc == ENOSPC && denied && grown > need &&
                 !h->capacity_retirement.target) {
+                if (slot) *slot = prior;
                 h->output->memory_budget_denial_pending = false;
                 denied = false;
                 rc = wl_columnar_relation_reserve_capacity_retained(
