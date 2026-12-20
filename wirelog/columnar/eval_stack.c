@@ -6742,12 +6742,14 @@ wl_columnar_eval_stack_prepared_init_prove(
     if (i->identity != i || i->frame != frame || i->session != frame->session
         || !i->target || i->owner != owner || !owner
         || !wl_columnar_eval_stack_initializer_thread(i)) return EBUSY;
+    int sampled = wl_columnar_eval_stack_init_sample(grant);
+    if (sampled) return sampled;
     if (i->busy || frame->unary_top > COL_STACK_MAX
         || frame->unary_index >= COL_STACK_MAX ||
         frame->numeric_plan_owner != owner
         || !wl_columnar_eval_plan_numeric_owner_valid(owner,
         frame)) return EINVAL;
-    int sampled = wl_columnar_eval_stack_init_sample(grant);
+    sampled = wl_columnar_eval_stack_init_sample(grant);
     if (sampled) return sampled;
     if ((!i->join && i->batch_host != owner->join_host)
         || owner->session != i->session || owner->control != i->original
@@ -6756,8 +6758,11 @@ wl_columnar_eval_stack_prepared_init_prove(
         || !i->plan || !i->plan->ops || i->cursor >= owner->end
         || owner->end > i->plan->op_count
         || &i->plan->ops[i->cursor] != i->operation
-        || wl_evaluation_control_identity(i->original) != i->original_identity
-        || frame->unary_control != i->original
+        || wl_evaluation_control_identity(i->original) !=
+        i->original_identity) return EINVAL;
+    sampled = wl_columnar_eval_stack_init_sample(grant);
+    if (sampled) return sampled;
+    if (frame->unary_control != i->original
         || frame->unary_attempt_id != i->original_id
         || !wl_columnar_eval_stack_unary_thread_valid(frame)
         || frame->stream_host || frame->row_debt
@@ -8806,7 +8811,10 @@ wl_columnar_eval_stack_auto_initializer_prove(wl_col_session_t *session,
         || request->capture_out != ctx->capture_out
         || request->controlled_materialized_batch_fallback !=
         ctx->controlled_materialized_batch_fallback
-        || !request->previous_valid || request->previous_kind !=
+        || i->target != &a->receipt) return EINVAL;
+    rc = wl_columnar_eval_stack_init_sample(grant);
+    if (rc) return rc;
+    if (!request->previous_valid || request->previous_kind !=
         WL_COLUMNAR_EVAL_SERIAL_FRAMED_REPLY_MORE
         || request->previous_funding != launch
         || request->previous_funding_id != launch_id
@@ -8827,6 +8835,8 @@ wl_columnar_eval_stack_auto_initializer_prove(wl_col_session_t *session,
         || n->composed_busy || n->private_bindings != a->saved_binding
         || (a->saved_binding && a->saved_binding_generation !=
         a->saved_binding->generation)) return EINVAL;
+    rc = wl_columnar_eval_stack_init_sample(grant);
+    if (rc) return rc;
     wl_evaluation_control_report_t report;
     if (wl_evaluation_control_report(launch, &report)
         || report.attempt_id != launch_id || report.cleanup_status
@@ -8855,7 +8865,12 @@ wl_columnar_eval_stack_auto_initializer_action_owned(wl_col_session_t *session,
     int rc = wl_columnar_eval_stack_auto_initializer_prove(session, f, request,
             support, id, support_owner);
     if (rc) return rc;
-    if (!wl_columnar_eval_stack_protocol_copy_output(f, out, sizeof(*out))
+    /* The proof pins the embedded receipt and framed child. Any live
+     * prepared_unary and numeric_plan_owner must be those same objects.
+     * One allocation check therefore protects all four owner pointers. */
+    if (!out || (uintptr_t)out > UINTPTR_MAX - sizeof(*out)
+        || !wl_columnar_eval_stack_copy_ranges_disjoint(f,
+        sizeof(wl_columnar_eval_stack_allocation_t), out, sizeof(*out))
         || !wl_columnar_eval_stack_copy_ranges_disjoint(request,
         sizeof(*request),
         out, sizeof(*out))
@@ -8866,6 +8881,13 @@ wl_columnar_eval_stack_auto_initializer_action_owned(wl_col_session_t *session,
     /* Delay both transport writes until the last use of the proof. A
      * pending action belongs to an earlier call, never to this attempt. */
     bool pending = i->action_pending;
+    if (!pending) {
+        const wl_columnar_eval_stack_init_grant_t live = {
+            support, support_owner, id
+        };
+        rc = wl_columnar_eval_stack_init_sample(&live);
+        if (rc) return rc;
+    }
     if (pending || (i->cancelled && i->launch_consumed)) rc = EBUSY;
     else if (i->cancelled) {
         rc = wl_evaluation_control_charge_attempt(support, id,

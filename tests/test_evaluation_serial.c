@@ -1691,6 +1691,8 @@ entry_witness_job(entry_fixture_t *f,
     return 0;
 }
 
+enum { INIT_LIVE_SAMPLES = 15 };
+
 static int
 entry_turn_action(entry_fixture_t *f,
     wl_columnar_eval_serial_framed_host_action_t action, uint64_t limit)
@@ -1746,11 +1748,19 @@ entry_turn_action(entry_fixture_t *f,
         grant_t *grant;
     } queue[] = {{entry_host, &request, grant},
                  {entry_witness_job, NULL, NULL}};
+    if (f->initializer_turn) {
+        wl_columnar_eval_stack_test_init_samples = 0;
+        wl_columnar_eval_stack_test_init_cancel_at = INIT_LIVE_SAMPLES + 1;
+    }
     ++f->calls;
     for (unsigned i = 0; i < 2; ++i) {
         int protocol = queue[i].run(f, queue[i].request, queue[i].grant);
         if (!i) f->protocol = protocol;
         else CHECK(!protocol);
+    }
+    if (f->initializer_turn) {
+        CHECK(wl_columnar_eval_stack_test_init_samples == INIT_LIVE_SAMPLES);
+        wl_columnar_eval_stack_test_init_cancel_at = 0;
     }
     CHECK(f->calls == f->witnesses);
     wl_evaluation_control_report_t report;
@@ -21946,9 +21956,34 @@ test_entry_automatic_prepared_funding(unsigned peer_count)
      * or spend either the new support or the retained Original. */
     CHECK(!wl_columnar_eval_stack_auto_initializer_inspect(
             f.session->cleanup_active, f.session, &stale_view));
-    /* Pre-cancel and then stop on each of the ten live validation
+    /* All four owner pointers are inside this allocation. Exercise
+    * outcome aliases independently of malformed input geometry. */
+    grant_t *alias = entry_grant(&f, 256);
+    wl_columnar_eval_serial_framed_host_request_t valid = immutable_launch;
+    valid.funding = alias->control; valid.funding_id = alias->id;
+    valid.operation = f.operation; valid.operation_id = f.id;
+    valid.operation_identity = f.operation_identity;
+    valid.action = WL_COLUMNAR_EVAL_SERIAL_FRAMED_ADVANCE;
+    valid.reply = &f.reply; valid.receipt_key = stale_view.key;
+    const void *outputs[] = {NULL, f.session->cleanup_active, stale_view.target,
+                             stale_view.numeric, &valid, &f.reply,
+                             (void *)(UINTPTR_MAX - 4)};
+    for (unsigned n = 0; n < sizeof(outputs) / sizeof(outputs[0]); ++n) {
+        wl_columnar_eval_stack_test_init_samples = 0;
+        wl_columnar_eval_stack_test_init_cancel_at = INIT_LIVE_SAMPLES;
+        CHECK(wl_columnar_eval_stack_auto_initializer_action_owned(f.session,
+            f.session->cleanup_active, &valid, alias->control, alias->id,
+            &alias->owner, (void *)outputs[n]) == EINVAL);
+        CHECK(wl_columnar_eval_stack_test_init_samples ==
+            INIT_LIVE_SAMPLES - 1);
+        wl_columnar_eval_stack_test_init_cancel_at = 0;
+    }
+    CHECK(!wl_evaluation_control_finish(alias->control, &alias->owner, 0, 0));
+    CHECK(!wl_evaluation_control_report(alias->control, &current_report)
+        && !current_report.consumed);
+    /* Pre-cancel and then stop on each of the live validation
      * samples. Every attempt uses a fresh support generation. */
-    for (unsigned cut = 0; cut <= 10; ++cut) {
+    for (unsigned cut = 0; cut <= INIT_LIVE_SAMPLES; ++cut) {
         grant_t *stopped = entry_grant(&f, 256);
         wl_columnar_eval_serial_framed_host_request_t request =
             immutable_launch;
