@@ -8766,6 +8766,26 @@ wl_columnar_eval_stack_auto_initializer_inspect(
     return 0;
 }
 
+/* The initializer owns both protected objects inside this allocation.
+ * Keep the recursive and retirement progress of host_range. Only the
+ * separately supplied attached grant may fund these checks. */
+static int
+wl_columnar_eval_stack_initializer_range(
+    const wl_columnar_eval_stack_cleanup_frame_t *frame,
+    const wl_columnar_eval_stack_init_grant_t *grant,
+    const void *address, size_t bytes)
+{
+    wl_session_source_reduce_frame_progress(&frame->session->base);
+    if (!address || (uintptr_t)address > UINTPTR_MAX - bytes) return EINVAL;
+    wl_columnar_eval_stack_recursive_progress(frame);
+    int rc = wl_columnar_eval_stack_init_sample(grant);
+    if (rc) return rc;
+    wl_columnar_eval_stack_recursive_progress(frame);
+    return wl_columnar_eval_stack_copy_ranges_disjoint(frame,
+               sizeof(wl_columnar_eval_stack_allocation_t), address, bytes) ?
+           0 : EINVAL;
+}
+
 /* Exact old launch proof is independent of current support and actual Original
  * disposition. No forward active-generation validator is used for recovery. */
 static int
@@ -8774,12 +8794,7 @@ wl_columnar_eval_stack_auto_initializer_prove(wl_col_session_t *session,
     const wl_columnar_eval_serial_framed_host_request_t *request,
     wl_evaluation_control_t *support, uint64_t id, const void *support_owner)
 {
-    /* Range/alias proof must precede reading even reply from transport. */
-    if (!f || !session || session->cleanup_active != f || !request
-        || !wl_columnar_eval_stack_host_geometry(session,
-        request)) return EINVAL;
-    if (!request->reply || request->funding != support ||
-        request->funding_id != id)
+    if (!f || !session || session->cleanup_active != f || !request)
         return EINVAL;
     int rc = wl_columnar_eval_stack_framed_authenticate(f, session, &f->framed);
     if (rc) return rc;
@@ -8800,6 +8815,32 @@ wl_columnar_eval_stack_auto_initializer_prove(wl_col_session_t *session,
     };
     const wl_columnar_eval_stack_init_grant_t *grant =
         support_owner && !i->action_pending ? &live : NULL;
+    /* Authenticate the frame and exclude replay, Original and launch
+     * before touching support. Never obtain a control from transport. */
+    if (grant && !session->base.source_reduce_candidate) {
+        rc = wl_columnar_eval_stack_init_sample(grant);
+        if (rc) return rc;
+        if (i->target != &a->receipt || i->owner != n ||
+            f->numeric_plan_owner != n ||
+            (f->prepared_unary && f->prepared_unary != i->target))
+            return EINVAL;
+        rc = wl_columnar_eval_stack_init_sample(grant);
+        if (rc) return rc;
+        rc = wl_columnar_eval_stack_initializer_range(f, grant, request,
+                sizeof(*request));
+        if (rc) return rc;
+        rc = wl_columnar_eval_stack_init_sample(grant);
+        if (rc) return rc;
+        rc = wl_columnar_eval_stack_initializer_range(f, grant, request->reply,
+                sizeof(*request->reply));
+        if (rc) return rc;
+        if (!wl_columnar_eval_stack_copy_ranges_disjoint(request,
+            sizeof(*request), request->reply, sizeof(*request->reply)))
+            return EINVAL;
+    } else if (!wl_columnar_eval_stack_host_geometry(session, request))
+        return EINVAL;
+    if (!request->reply || request->funding != support ||
+        request->funding_id != id) return EINVAL;
     rc = wl_columnar_eval_stack_init_sample(grant);
     if (rc) return rc;
     if (a->identity != a || a->frame != f || !launch || a->busy
