@@ -1691,7 +1691,7 @@ entry_witness_job(entry_fixture_t *f,
     return 0;
 }
 
-enum { INIT_LIVE_SAMPLES = 15 };
+enum { INIT_LIVE_SAMPLES = 20 };
 
 static int
 entry_turn_action(entry_fixture_t *f,
@@ -22002,6 +22002,26 @@ test_entry_automatic_prepared_funding(unsigned peer_count)
     valid.operation_identity = f.operation_identity;
     valid.action = WL_COLUMNAR_EVAL_SERIAL_FRAMED_ADVANCE;
     valid.reply = &f.reply; valid.receipt_key = stale_view.key;
+    /* Neither transport can cover a protected owner or wrap. In
+     * particular, never fetch reply from a rejected request range. */
+    const void *invalid[] = {NULL, f.session->cleanup_active, stale_view.target,
+                             stale_view.numeric, (void *)(UINTPTR_MAX - 4)};
+    wl_columnar_eval_stack_prepared_init_action_outcome_t untouched = {0};
+    for (unsigned n = 0; n < sizeof(invalid) / sizeof(invalid[0]); ++n) {
+        CHECK(wl_columnar_eval_stack_auto_initializer_action_owned(f.session,
+            f.session->cleanup_active, invalid[n], alias->control, alias->id,
+            &alias->owner, &untouched) == EINVAL);
+        valid.reply = (void *)invalid[n];
+        CHECK(wl_columnar_eval_stack_auto_initializer_action_owned(f.session,
+            f.session->cleanup_active, &valid, alias->control, alias->id,
+            &alias->owner, &untouched) == EINVAL);
+    }
+    valid.reply = (void *)&valid;
+    CHECK(wl_columnar_eval_stack_auto_initializer_action_owned(f.session,
+        f.session->cleanup_active, &valid, alias->control, alias->id,
+        &alias->owner, &untouched) == EINVAL);
+    CHECK(!untouched.selected && !untouched.performed && !untouched.needs_ack);
+    valid.reply = &f.reply;
     const void *outputs[] = {NULL, f.session->cleanup_active, stale_view.target,
                              stale_view.numeric, &valid, &f.reply,
                              (void *)(UINTPTR_MAX - 4)};

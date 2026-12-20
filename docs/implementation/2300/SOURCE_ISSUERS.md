@@ -116,6 +116,43 @@ nonempty C1 forwarding and cleanup, retained launch carry, unary BEGIN and
 its commit and delta publication contracts. The inventory gives no credit
 for a default-off path, an unused reservation or a failed observation.
 
+### Live automatic transport before key validation
+
+There are five prefix samples A through E followed by the fifteen
+numbered samples below on a successful live non-REDUCE action. Only
+the explicit attached support may be sampled. Its owner keeps the
+allocation alive. Frame authentication, exclusion of the Original and
+retained launch, and the pending-action check precede A. Replay, ACK
+and REDUCE retain the general geometry checks.
+
+A precedes the embedded-owner checks. B precedes the request range,
+C is inside that range and D follows it. Only then may the driver
+load the reply pointer. E is inside the reply range. Each range
+keeps the retirement progress and both recursive progress calls of
+the general path. Requiring the target and optional prepared pointer
+to name the embedded receipt, and both numeric owners to name the
+child, makes the complete allocation sufficient for each check.
+
+Apply the 76 endpoint allowance below to healthy supports with no
+active recursive verdict, retirement lease or REDUCE cleanup. Count
+each recursive progress call at up to 44 (call and frame check 7,
+identity comparison 10, inner call with two fields 12, TLS lookup,
+null branch and returns 15). Allow 40 for frame progress including
+the session argument, TLS scope, session, lease and cleanup guards.
+These figures cover scalar C on the inactive branches only.
+
+| Interval | Interior caps | With endpoints |
+| --- | --- | ---: |
+| A–B | Target and two numeric comparisons 24, optional prepared comparison 12, decisions 12 | 124 |
+| B–C and D–E | Range call and arguments 12, frame progress 40, null and wrap guards 14, recursive progress 44 | 186 |
+| C–D | Recursive progress 44, disjointness 26, result selection, return and caller check 12 | 158 |
+| E–1 | Same 82, transport disjointness and branch 32, reply, funding and id checks 32 | 222 |
+
+The serial fixture also rejects null, wrapping and embedded transport
+addresses and a reply overlapping its request. The new observations
+charge zero. They add no positive work credit. The interval from the
+journal through actor authentication to A still requires its own proof.
+
 ### Automatic initializer receipt validation
 
 Use the evaluated scalar C convention in
@@ -132,7 +169,7 @@ add another 35. This gives **3 × 77 + 35 = 266** before wrapper costs.
 
 The live grant now samples after the slot, index and framed checks. The
 existing sample after registered lookup remains. The serial fixture
-injects cancellation at each of the fifteen samples on a fresh grant, checks
+injects cancellation at each of the twenty samples on a fresh grant, checks
 zero support and Original debit, and retries the same retained launch.
 Inspection, replay and completed ACK have no live grant to sample.
 
@@ -236,8 +273,8 @@ This makes the report exit sample five. The four key intervals end at
 nine. Initializer identity, numeric owner, plan tuple, unary binding,
 JOIN context and output geometry end at ten through fifteen respectively.
 Neither the pending replay nor completed ACK owns this live support.
-The serial fixture arms a sixteenth cancellation on ordinary turns and
-checks that exactly fifteen observations ran, including on a short grant.
+The serial fixture arms a twenty-first cancellation on ordinary turns and
+checks that exactly twenty observations ran, including on a short grant.
 
 The following successful non-REDUCE bounds use the same 76 endpoint
 allowance. Each row adds the listed interior caps, with short-circuit
@@ -262,11 +299,11 @@ the framed child and any prepared pointer to equal that target. Thus
 checking the full allocation covers these objects. The two remaining
 checks exclude request and reply. The fixture passes each embedded
 address, the frame, both transports, null and a wrapping address as
-outcome storage. All must fail after fourteen samples with zero debit.
+outcome storage. All must fail after nineteen samples with zero debit.
 
 These rows do not assign a price to an actor call or count the recursive
 payer path as empty. Samples 9–11 and 12–14 include those additional
-obligations. Entry to sample one, the debit and its physical suffix,
+obligations. Entry through frame authentication, the debit and its physical suffix,
 and completed-support consumption remain separate.
 
 ### Completed support and launch disposition
