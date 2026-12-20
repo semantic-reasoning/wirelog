@@ -237,12 +237,15 @@ typedef struct {
     unsigned mode, construction, stage;
     unsigned refusals;
     unsigned birth_faults;
-    bool birth_mutex, close, successors;
+    bool birth_mutex, close, successors, stop_open;
 } init_plan_t;
 
 static init_plan_t init_plan;
 static unsigned init_calls, init_constructions;
 static unsigned init_index, init_target_calls, init_refused, init_left;
+static uint64_t init_refused_identity, init_refused_id, init_launch_id;
+static unsigned init_open_refused;
+static wl_columnar_eval_stack_prepared_init_view_t init_before_stop;
 static unsigned init_birth_faults;
 static uint64_t init_references;
 static bool init_injected, init_retry;
@@ -312,10 +315,33 @@ init_limit(const wl_col_session_t *session,
     uint64_t limit)
 {
     CHECK(limit == WL_COLUMNAR_EVAL_STACK_PREPARED_INIT_ACTION_WORK);
+    CHECK(!wl_evaluation_control_test_source_observation_cancel_at);
     wl_columnar_eval_stack_prepared_init_view_t view;
     CHECK(!wl_columnar_eval_stack_auto_initializer_inspect(
             session->cleanup_active, session, &view));
     wl_evaluation_control_t *original = session->base.evaluation_control;
+    if (init_retry) {
+        uint64_t id, launch_id;
+        wl_evaluation_control_t *main_support =
+            wl_columnar_session_test_prepared_support(session, &id, &launch_id);
+        wl_evaluation_control_report_t report;
+        CHECK(wl_evaluation_control_identity(main_support) ==
+            init_refused_identity && id == init_refused_id + 1
+            && !wl_evaluation_control_active_attempt_id(main_support)
+            && !wl_evaluation_control_report(main_support, &report)
+            && report.attempt_id == id && !report.consumed
+            && report.limit == limit - (init_plan.stop_open ? 0u : 1u)
+            && report.result == (init_plan.stop_open ?
+            WL_EVALUATION_CONTROL_CANCELLED :
+            WL_EVALUATION_CONTROL_WORK_LIMIT));
+        CHECK(launch_id && launch_id == init_launch_id && !view.action_pending
+            && !view.performed && view.phase == init_before_stop.phase
+            && view.original_id == init_before_stop.original_id
+            && view.target == init_before_stop.target
+            && view.cursor == init_before_stop.cursor
+            && view.launch_consumed == init_before_stop.launch_consumed);
+        if (init_plan.stop_open) ++init_open_refused;
+    }
     if (init_references) {
         uint64_t seeded = 0;
         CHECK(!wl_evaluation_control_test_seed_references(original,
@@ -350,6 +376,15 @@ init_limit(const wl_col_session_t *session,
         --init_left;
         init_retry = true;
         ++init_refused;
+        init_before_stop = view;
+        init_refused_identity = wl_evaluation_control_identity(
+            wl_columnar_session_test_prepared_support(session,
+            &init_refused_id, &init_launch_id));
+        if (init_plan.stop_open) {
+            wl_evaluation_control_test_source_observation_cancel_at =
+                WL_EVALUATION_CONTROL_TEST_SOURCE_MAIN_REBEGIN_NATIVE_OPEN;
+            return limit;
+        }
         return limit - 1u;
     }
     return limit;
@@ -446,7 +481,7 @@ init_counters_reset(const init_plan_t *plan)
 {
     init_plan = plan ? *plan : (init_plan_t){0};
     init_calls = init_constructions = init_index = init_target_calls = 0;
-    init_refused = init_left = init_birth_faults = 0;
+    init_open_refused = init_refused = init_left = init_birth_faults = 0;
     init_injected = init_retry = false;
     CHECK(!init_references);
     init_route = (wl_columnar_session_test_prepared_init_route_t){0};
@@ -562,6 +597,9 @@ init_session_case(const init_program_t *program, bool snapshot,
     }
     wl_columnar_session_test_prepared_init_limit = NULL;
     wl_columnar_session_test_prepared_init_ack = NULL;
+    CHECK(!wl_evaluation_control_test_source_observation_cancel_at);
+    CHECK(!init_retry && init_open_refused ==
+        (init_plan.stop_open ? init_refused : 0));
     CHECK(!init_support && !init_support_id
         && init_settlements == init_calls - init_refused
         && init_ack_deferrals == 2u * init_settlements);
@@ -731,22 +769,29 @@ test_prepared_init_session(init_route_row_t row)
                 && !o.refused && !o.route_mixed);
         }
     }
-    init_session_case(program, snapshot, observed, &(init_plan_t){
-        .construction = 1u, .refusals = refusals, .successors = true
-    }, &o);
-    CHECK(!o.result && o.constructions == healthy.constructions
-        && o.refused == refusals * healthy.calls
-        && o.calls == healthy.calls + o.refused
-        && o.consumed == healthy.consumed && !o.route_mixed);
-    const unsigned last_clear = 2u + steps - 1u;
-    init_session_case(program, snapshot, observed, &(init_plan_t){
-        .mode = INIT_INJECT_CANCEL, .construction = 1u,
-        .stage = last_clear, .refusals = refusals, .successors = true
-    }, &o);
-    CHECK(o.result == WL_EVALUATION_CONTROL_CANCELLED
-        && o.constructions == 1u && o.target_calls == last_clear + steps + 1u
-        && o.refused == refusals * o.target_calls
-        && o.calls == o.target_calls + o.refused && !o.route_mixed);
+    /* Repeat every support refusal both at the positive debit and at
+     * MAIN publication, including the consuming turn after cancellation. */
+    for (unsigned stop_open = 0; stop_open <= 1; ++stop_open) {
+        init_session_case(program, snapshot, observed, &(init_plan_t){
+            .construction = 1u, .refusals = refusals,
+            .stop_open = stop_open != 0, .successors = true
+        }, &o);
+        CHECK(!o.result && o.constructions == healthy.constructions
+            && o.refused == refusals * healthy.calls
+            && o.calls == healthy.calls + o.refused
+            && o.consumed == healthy.consumed && !o.route_mixed);
+        const unsigned last_clear = 2u + steps - 1u;
+        init_session_case(program, snapshot, observed, &(init_plan_t){
+            .mode = INIT_INJECT_CANCEL, .construction = 1u,
+            .stage = last_clear, .refusals = refusals,
+            .stop_open = stop_open != 0, .successors = true
+        }, &o);
+        CHECK(o.result == WL_EVALUATION_CONTROL_CANCELLED
+            && o.constructions == 1u &&
+            o.target_calls == last_clear + steps + 1u
+            && o.refused == refusals * o.target_calls
+            && o.calls == o.target_calls + o.refused && !o.route_mixed);
+    }
     for (unsigned mutex = 0; mutex < 2; ++mutex)
         for (unsigned close = 0; close < 2; ++close) {
             init_session_case(program, snapshot, observed, &(init_plan_t){
