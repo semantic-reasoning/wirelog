@@ -930,6 +930,37 @@ wirelog_version_string(void)
 }
 
 const char *
+wirelog_error_name(wirelog_error_t error)
+{
+    switch (error) {
+    case WIRELOG_OK:
+        return "WIRELOG_OK";
+    case WIRELOG_ERR_PARSE:
+        return "WIRELOG_ERR_PARSE";
+    case WIRELOG_ERR_INVALID_IR:
+        return "WIRELOG_ERR_INVALID_IR";
+    case WIRELOG_ERR_EXEC:
+        return "WIRELOG_ERR_EXEC";
+    case WIRELOG_ERR_MEMORY:
+        return "WIRELOG_ERR_MEMORY";
+    case WIRELOG_ERR_IO:
+        return "WIRELOG_ERR_IO";
+    case WIRELOG_ERR_COMPOUND_SATURATED:
+        return "WIRELOG_ERR_COMPOUND_SATURATED";
+    case WIRELOG_ERR_COMPOUND_BUSY:
+        return "WIRELOG_ERR_COMPOUND_BUSY";
+    case WIRELOG_ERR_MEMORY_BUDGET:
+        return "WIRELOG_ERR_MEMORY_BUDGET";
+    case WIRELOG_ERR_ITERATION_LIMIT:
+        return "WIRELOG_ERR_ITERATION_LIMIT";
+    case WIRELOG_ERR_UNKNOWN:
+        return "WIRELOG_ERR_UNKNOWN";
+    default:
+        return NULL;
+    }
+}
+
+const char *
 wirelog_error_string(wirelog_error_t error)
 {
     switch (error) {

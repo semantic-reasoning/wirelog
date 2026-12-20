@@ -6,6 +6,10 @@ All notable changes to wirelog are documented in this file.
 
 ### Added
 
+- `wirelog_error_name()` returns a stable enumerator name or NULL for an
+  undefined code. The [error model](docs/ERROR_MODEL.md#error-codes-and-retries)
+  lists every public status and when to retry (#2512).
+
 ### Changed
 
 ### Deprecated

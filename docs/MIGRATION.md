@@ -1,11 +1,24 @@
 # Migration Guide
 
-**Last Updated:** 2026-12-14
+**Last Updated:** 2026-12-20
 
 This document describes breaking changes, opt-in features, and migration
 steps for each significant Wirelog release. Entries are ordered newest first.
 
 ---
+
+## After 0.73
+
+### Identify errors at run time
+
+Hosts that load multiple library versions can resolve `wirelog_error_name`
+as an optional symbol. If present, pass the returned status to obtain the
+stable enumerator name, even for codes added after the host was built.
+If the lookup returns NULL, the loaded library does not define that value.
+If the symbol is absent, code support is undetermined. For example, 0.73.0
+defines code 9 but lacks this lookup. Keep the numeric code in either case
+and treat every nonzero status as a failure. See the
+[error and retry table](ERROR_MODEL.md#error-codes-and-retries).
 
 ## 0.72 -> 0.73
 
@@ -18,9 +31,9 @@ A snapshot at the limit delivers no rows. The input stays pending, so
 retrying the same input reaches the same fixed limit. The CLI reports this
 condition as an error.
 
-`WIRELOG_ITERATION_LIMIT_VERSION` indicates support in the headers. Hosts that
-load the library dynamically can also check whether
-`wirelog_error_string(WIRELOG_ERR_ITERATION_LIMIT)` recognizes the code.
+`WIRELOG_ITERATION_LIMIT_VERSION` indicates support in the headers. When the
+loaded library exports `wirelog_error_name`, a non-NULL result from
+`wirelog_error_name(WIRELOG_ERR_ITERATION_LIMIT)` confirms runtime support.
 
 ### Visit host source rows
 

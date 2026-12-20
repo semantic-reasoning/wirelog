@@ -23,6 +23,7 @@ wirelog_easy_source_key_exists
 wirelog_easy_source_validate
 wirelog_easy_source_visit
 wirelog_easy_step
+wirelog_error_name
 wirelog_error_string
 wirelog_evaluate
 wirelog_executor_create

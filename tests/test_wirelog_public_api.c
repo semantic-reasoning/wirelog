@@ -57,10 +57,50 @@ test_utility_api(void)
         fprintf(stderr, "version string is empty\n");
         return 1;
     }
-    if (!wirelog_error_string(WIRELOG_OK)
-        || !wirelog_error_string(WIRELOG_ERR_EXEC)) {
-        fprintf(stderr, "error strings are missing\n");
-        return 1;
+    /* check-error-model.py checks these cases against the installed enum. */
+#define ERROR_CASE(code, value, text) { code, value, #code, text }
+    static const struct {
+        wirelog_error_t code;
+        int value;
+        const char *name;
+        const char *text;
+    } errors[] = {
+        ERROR_CASE(WIRELOG_OK, 0, "ok"),
+        ERROR_CASE(WIRELOG_ERR_PARSE, 1, "parse error"),
+        ERROR_CASE(WIRELOG_ERR_INVALID_IR, 2, "invalid IR"),
+        ERROR_CASE(WIRELOG_ERR_EXEC, 3, "execution error"),
+        ERROR_CASE(WIRELOG_ERR_MEMORY, 4, "out of memory"),
+        ERROR_CASE(WIRELOG_ERR_IO, 5, "I/O error"),
+        ERROR_CASE(WIRELOG_ERR_COMPOUND_SATURATED, 6,
+            "compound arena saturated"),
+        ERROR_CASE(WIRELOG_ERR_COMPOUND_BUSY, 7, "compound arena busy"),
+        ERROR_CASE(WIRELOG_ERR_MEMORY_BUDGET, 8, "memory budget exhausted"),
+        ERROR_CASE(WIRELOG_ERR_ITERATION_LIMIT, 9, "iteration limit reached"),
+        ERROR_CASE(WIRELOG_ERR_UNKNOWN, 255, "unknown error"),
+    };
+#undef ERROR_CASE
+    for (size_t i = 0; i < sizeof(errors) / sizeof(errors[0]); ++i) {
+        wirelog_error_t code = errors[i].code;
+        const char *name = wirelog_error_name(code);
+        const char *text = wirelog_error_string(code);
+        if ((int)code != errors[i].value || !name || strcmp(name,
+            errors[i].name)
+            || !text || strcmp(text, errors[i].text)
+            || (code != WIRELOG_ERR_UNKNOWN && !strcmp(text,
+            "unknown error"))) {
+            fprintf(stderr, "incorrect error mapping for %s\n", errors[i].name);
+            return 1;
+        }
+    }
+    const int undefined[] = {10, 254};
+    for (size_t i = 0; i < sizeof(undefined) / sizeof(undefined[0]); ++i) {
+        wirelog_error_t code = (wirelog_error_t)undefined[i];
+        const char *text = wirelog_error_string(code);
+        if (wirelog_error_name(code) || !text || strcmp(text,
+            "unknown error")) {
+            fprintf(stderr, "incorrect undefined code %d\n", undefined[i]);
+            return 1;
+        }
     }
     if (!wirelog_config_threads()) {
         fprintf(stderr, "threads config should be enabled in this build\n");
