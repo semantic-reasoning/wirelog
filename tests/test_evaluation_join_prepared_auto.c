@@ -443,6 +443,7 @@ typedef struct {
 typedef struct {
     int result;
     init_ledger_t ledger;
+    wl_evaluation_control_test_receipts_t receipts;
     unsigned calls, constructions, target_calls, refused;
     unsigned births, births_active;
     uint64_t consumed;
@@ -600,6 +601,7 @@ init_session_case(const init_program_t *program, bool snapshot,
     wirelog_program_t *parsed = wirelog_parse_string(program->text, &error);
     wl_plan_t *plan = NULL;
     CHECK(parsed && !wl_plan_from_program(parsed, &plan));
+    wl_evaluation_control_test_receipts_begin();
     wl_evaluation_control_t *control = NULL;
     CHECK(!wl_evaluation_control_create(0, &control));
     uint64_t references = 0, after = 0;
@@ -677,6 +679,9 @@ init_session_case(const init_program_t *program, bool snapshot,
     CHECK(!wl_evaluation_control_test_references(control, &after)
         && after == references);
     wl_evaluation_control_release(control);
+    out->receipts = wl_evaluation_control_test_receipts_end();
+    CHECK(out->receipts.issued == out->receipts.finished
+        && out->receipts.paid == out->receipts.reported);
     wl_plan_free(plan);
     wirelog_program_free(parsed);
 }
@@ -730,12 +735,18 @@ init_emit(init_route_row_t row, bool opening, bool cancelled,
         "default", "recursive", "observed", "snapshot"
     };
     const init_ledger_t *l = &out->ledger;
+    const wl_evaluation_control_test_receipts_t *r = &out->receipts;
     CHECK(out->births == 1 && !out->route_mixed);
+    CHECK(r->bank && r->issued > r->bank + out->calls &&
+        r->empty >= l->retained && r->paid > l->debit);
     printf("MAIN %s %s %s constructions %u offers %u settled %u debit %" PRIu64
-        " retained %u deferred %u admit %u clear %u cancel %u launch %u\n",
+        " retained %u deferred %u admit %u clear %u cancel %u launch %u"
+        " issued %" PRIu64 " bank %" PRIu64 " finished %" PRIu64
+        " empty %" PRIu64 " paid %" PRIu64 " reported %" PRIu64 "\n",
         names[row], opening ? "open" : "short", cancelled ? "abort" : "ok",
         out->constructions, out->calls, l->settled, l->debit, l->retained,
-        l->deferred, l->admit, l->clear, l->cancel, l->launch);
+        l->deferred, l->admit, l->clear, l->cancel, l->launch,
+        r->issued, r->bank, r->finished, r->empty, r->paid, r->reported);
 }
 
 /* The session parent's initializer on one route, defined by the branch the
