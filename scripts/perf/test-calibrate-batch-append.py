@@ -5,6 +5,7 @@ import os
 from os import fsync
 from pathlib import Path
 import runpy
+import select
 import subprocess
 import tempfile
 import time
@@ -15,6 +16,28 @@ PERF = Path(__file__).parent
 PARSER = runpy.run_path(str(PERF / 'batch_append_output_v2.py'))
 CAL = runpy.run_path(str(PERF / 'calibrate-batch-append.py'))
 EXEC_TESTS = runpy.run_path(str(PERF / 'test-prepare-batch-append-execution.py'))
+
+
+class ReadyDescendant:
+    """Let launch_process start its timeout only after the child holds the pipes."""
+
+    def __call__(self, argv, **options):
+        process = subprocess.Popen(argv, **options)
+        try:
+            # The child writes its PID in one atomic pipe write. Keep stdout
+            # open so communicate() must still handle the inherited pipe.
+            if not select.select([process.stdout], [], [], 15)[0]:
+                raise AssertionError('descendant did not announce readiness')
+            message = os.read(process.stdout.fileno(), 64)
+            if not message.isdigit():
+                raise AssertionError(f'invalid descendant PID message: {message!r}')
+            self.pid = int(message)
+            self.ready_ns = time.monotonic_ns()
+            return process
+        except BaseException:
+            # launch_process has not taken ownership of the group yet.
+            CAL['terminate_group'](process)
+            raise
 
 
 def stdout_for(case, iterations, append_total_ns):
@@ -470,20 +493,18 @@ class CalibrationTests(unittest.TestCase):
         self.assertEqual(CAL['next_iterations'](MAX := CAL['MAX_ITERATIONS'], 1), MAX)
 
     def test_timeout_terminates_and_reaps_the_process_group(self):
-        pid_file = self.root / 'pipe-holding-descendant.pid'
+        ready = ReadyDescendant()
         child = ("import os,signal,time; signal.signal(signal.SIGTERM, signal.SIG_IGN); "
-                 f"fd=os.open({str(pid_file)!r}, os.O_CREAT|os.O_WRONLY, 0o600); "
-                 "os.write(fd, str(os.getpid()).encode()); os.close(fd); "
-                 "print('ready', flush=True); time.sleep(10)")
+                 "os.write(1, str(os.getpid()).encode()); time.sleep(60)")
         leader = ("import subprocess,sys; "
                   "subprocess.Popen([sys.executable, '-c', sys.argv[1]])")
         result = CAL['launch_process'](
             ['/usr/bin/python3', '-c', leader, child], self.root,
-            dict(PATH='/usr/bin:/bin'), timeout_seconds=0.5)
+            dict(PATH='/usr/bin:/bin'), timeout_seconds=0.5, popen_factory=ready)
         self.assertTrue(result['timed_out'])
         self.assertIsNotNone(result['exit_code'])
-        self.assertLess(result['wall_ns'], 5_000_000_000)
-        child_pid = int(pid_file.read_text(encoding='ascii'))
+        self.assertLess(result['monotonic_finished_ns'] - ready.ready_ns, 5_000_000_000)
+        child_pid = ready.pid
         deadline = time.monotonic() + 2
         while time.monotonic() < deadline:
             try:

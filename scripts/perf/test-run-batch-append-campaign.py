@@ -490,19 +490,19 @@ class ProcessGroupTests(unittest.TestCase):
         home_tmp = Path.home() / '.tmp'
         home_tmp.mkdir(mode=0o700, exist_ok=True)
         with tempfile.TemporaryDirectory(dir=home_tmp) as directory:
-            pidfile = Path(directory) / 'child.pid'
+            ready = CAL_TEST['ReadyDescendant']()
+            child = ('import os,time; os.write(1, str(os.getpid()).encode()); '
+                     'time.sleep(60)')
             code = ('import subprocess,sys,time; '
-                    'p=subprocess.Popen([sys.executable,"-c","import time; time.sleep(60)"]); '
-                    'open(sys.argv[1],"w").write(str(p.pid)); time.sleep(60)')
+                    'subprocess.Popen([sys.executable, "-c", sys.argv[1]]); time.sleep(60)')
             environment = os.environ.copy()
             environment['HOME'] = directory
             environment['TMPDIR'] = directory
             result = RUNNER['FREEZER']['CAL']['launch_process'](
-                [sys.executable, '-c', code, str(pidfile)], directory, environment,
-                0.15, selected_cpu=None)
+                [sys.executable, '-c', code, child], directory, environment,
+                0.15, popen_factory=ready, selected_cpu=None)
             self.assertTrue(result['timed_out'])
-            self.assertTrue(pidfile.exists())
-            child_pid = int(pidfile.read_text(encoding='ascii'))
+            child_pid = ready.pid
             deadline = time.monotonic() + 3
             while time.monotonic() < deadline:
                 try:
