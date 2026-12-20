@@ -30,6 +30,12 @@ All notable changes to wirelog are documented in this file.
   raw bits, and the writer printed a float slot as an integer.  The CLI now
   prints such slots by type and, in watch mode, reads `float` columns and
   slots as decimal text instead of as integers (found in #2514).
+- For a rule head with neither a `.decl` nor facts in the program,
+  `wirelog_result_write_csv()` writes `float` columns as decimal text and the
+  CLI prints `float` and `symbol` columns by type, where the engine records
+  the type.  Both printed the stored integer.  Some aggregate columns still
+  print it, such as `min()` or `max()` of a symbol, or an aggregate of a
+  float column that itself comes from such a head (#2520; found in #2514).
 
 ### Performance
 

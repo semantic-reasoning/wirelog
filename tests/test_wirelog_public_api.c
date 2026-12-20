@@ -738,6 +738,28 @@ test_inline_slot_types_reach_csv(void)
     return failures;
 }
 
+/* The columns of a rule head with neither a .decl nor facts print by the type
+ * the session records for its rows. */
+static int
+test_undeclared_head_types_reach_csv(void)
+{
+    static const char source[] =
+        ".decl n(a: int64, b: float)\nn(1, 2.5).\nn(2, 0.5).\n"
+        "copy(X, Y) :- n(X, Y), X < 2.\n"
+        "swap(Y, X) :- copy(X, Y).\n"
+        "total(sum(Y)) :- n(_, Y).\n"
+        "both(Y) :- copy(_, Y).\nboth(Y) :- n(2, Y), Y > 9.0.\n"
+        "none(Y) :- n(_, Y), Y > 9.0.\n";
+    static const csv_expect_t want[] = {
+        { "copy", 1, "1,2.5\n" },
+        { "swap", 1, "2.5,1\n" },
+        { "total", 1, "3\n" },
+        { "both", 1, "2.5\n" },
+        { "none", 0, "" },
+    };
+    return CHECK_PROGRAM("undeclared heads", source, want);
+}
+
 int
 main(void)
 {
@@ -757,6 +779,7 @@ main(void)
     failures += test_empty_derived_relations_are_in_the_result();
     failures += test_empty_relation_fills_on_a_later_evaluation();
     failures += test_inline_slot_types_reach_csv();
+    failures += test_undeclared_head_types_reach_csv();
     if (failures == 0)
         printf("test_wirelog_public_api: OK\n");
     return failures == 0 ? 0 : 1;

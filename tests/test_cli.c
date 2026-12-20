@@ -732,6 +732,20 @@ test_run_pipeline_inline_slot_types(void)
 }
 
 static void
+test_run_pipeline_undeclared_head_types(void)
+{
+    static const char src[] =
+        ".decl n(a: int64, b: float, s: symbol)\n"
+        "n(1, 2.5, \"zz\").\n"
+        "o(S, A, B) :- n(A, B, S).\n";
+
+    TEST("wl_run_pipeline prints an undeclared head by type");
+    check_pipeline_output(src, false, "o(\"zz\", 1, 2.5)\n");
+    TEST("a delta run prints an undeclared head by type");
+    check_pipeline_output(src, true, "+o(\"zz\", 1, 2.5)\n");
+}
+
+static void
 test_run_pipeline_mixed_type_output(void)
 {
     TEST("wl_run_pipeline outputs mixed string/int columns correctly");
@@ -1207,6 +1221,7 @@ main(void)
     test_run_pipeline_string_output();
     test_run_pipeline_mixed_type_output();
     test_run_pipeline_inline_slot_types();
+    test_run_pipeline_undeclared_head_types();
 
     printf("\n--- Pipeline with Symbol Output (US-004) ---\n");
     test_run_pipeline_symbol_output();
