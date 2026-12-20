@@ -107,10 +107,36 @@ class CheckExtraLogTests(unittest.TestCase):
              "prepared unary turns 13 support 3328 original 256\n"
              "prepared JOIN turns 13 support 3328 original 256\n")
 
+    @staticmethod
+    def histories(route, steps=7):
+        if steps == 7:
+            ok = "2 offers 104 settled 26 debit 6656 retained 78 deferred 52 admit 2 clear 14 cancel 0 launch 0"
+            abort = "1 offers 64 settled 16 debit 4096 retained 48 deferred 32 admit 1 clear 6 cancel 7 launch 1"
+        else:
+            ok = "2 offers 96 settled 24 debit 6144 retained 72 deferred 48 admit 2 clear 12 cancel 0 launch 0"
+            abort = "1 offers 56 settled 14 debit 3584 retained 42 deferred 28 admit 1 clear 5 cancel 6 launch 1"
+        return "".join(f"MAIN {route} {mode} {case} constructions {row}\r\n"
+                       for mode in ("open", "short") for case, row in (("abort", abort), ("ok", ok)))
+
+    def test_session_receipts(self):
+        profile = k3["session_profile"]
+        rows = self.histories("default")
+        self.assertIn("6656/4096", profile("default", 7, rows))
+        self.assertIn("6144/3584", profile("default", 6, self.histories("default", 6)))
+        for bad in ("", rows + rows, rows.split("\n", 1)[1], self.histories("default", 6),
+                    rows.replace("default", "observed"), rows.replace("6656", "6655"),
+                    rows.replace("launch 1", "launch 0"), rows.replace("deferred 52", "deferred 51"),
+                    rows.replace("retained 48", "retained 47"), rows.replace("offers 64", "offers 63"),
+                    rows.replace("clear 14", "clear 13"), rows.replace("short", "open")):
+            with self.subTest(bad=bad), self.assertRaises(SystemExit):
+                profile("default", 7, bad)
+
     def write_log(self, path, names):
         with path.open("w", encoding="utf-8") as log:
             for name in names:
                 stdout = self.linux if name == "evaluation_prepared_lifecycle" else ""
+                if name.startswith("evaluation_join_prepared_init_"):
+                    stdout = self.histories(name.rsplit("_", 1)[-1])
                 print(json.dumps({"name": f"wirelog:{name}", "result": "OK", "stdout": stdout}), file=log)
 
     def test_prepared_profiles(self):
