@@ -3008,6 +3008,7 @@ retained_metadata_attach(wl_evaluation_control_t *original)
         CHECK(!wl_evaluation_control_source_bank_create(&bank));
         wl_evaluation_control_source_retained_output_t out;
         wl_evaluation_control_source_context_t frame = {0}, destination = {0};
+        wl_evaluation_control_test_receipts_begin();
         CHECK(!wl_evaluation_control_source_standby_prepare_owned(&bank, &out)
             && !wl_evaluation_control_source_standby_attach_owned(&bank, &frame,
             &out) && out.opened);
@@ -3037,6 +3038,11 @@ retained_metadata_attach(wl_evaluation_control_t *original)
                 WL_EVALUATION_CONTROL_SOURCE_OPERATION, &report)
                 && report.consumed == 10 && !report.result);
         }
+        wl_evaluation_control_test_receipts_t receipts =
+            wl_evaluation_control_test_receipts_end();
+        CHECK(receipts.issued == 1 && receipts.bank == 1
+            && receipts.finished == 1 && !receipts.empty
+            && receipts.paid == 10 && receipts.reported == 10);
         CHECK(!wl_evaluation_control_source_bank_destroy(&bank));
     }
     CHECK(!wl_evaluation_control_report(original, &after));

@@ -373,3 +373,31 @@ the two refusal modes within each route and checks the reported debit,
 retained generations and repeated ACK deferrals. The counts describe
 the session's automatic JOIN. They do not certify a unary production
 caller or a time or instruction bound.
+
+### Reconcile the whole fixture lifetime
+
+The single-thread initializer fixtures open a test ledger before creating
+the controlled session and require it empty after CLOSE and release. This
+window includes any retry, reference session, successor and cleanup. Each
+of the 13 activation sites in evaluation_control.c opens a slot keyed by
+allocation identity. The slot records owner, BANK affiliation, generation
+and limit. A second live issuance for that allocation fails. The same
+BANK owner can issue attempt one again only after the prior slot retires.
+The 128-slot bound applies to simultaneous test obligations. Exhaustion
+fails the test without dropping an event.
+
+Only a successful positive locked charge or either direct fixed observation
+debit (open or standby attach) adds to the slot. At each deactivation, including the common
+inactive publisher, check the owner and generation again, compare the
+completed limit, attempt, stop and debit with the live fields, and require
+the debit to equal the sum of accepted payments. Neither staging a READY
+report nor reading an inactive report retires a slot. The MAIN checks
+above separately verify the consumer and launch disposition.
+
+The provider verifier compares issuance, BANK subset, empty reports and
+paid totals between short and opening cancellation for each outcome on
+the same build. These totals combine distinct payers for reconciliation
+only. They cannot be spent as a common balance or used to infer performed
+work, observation distance or inherited carry. This instrumentation is
+absent from production. It covers only the paths reached on the test
+thread and does not prove that every possible issuer is reached.

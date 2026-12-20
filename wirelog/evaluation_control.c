@@ -90,6 +90,110 @@ static _Thread_local int wl_observation_meter_in_charge;
 #else
 #define WL_EVALUATION_CONTROL_SOURCE_THREAD_LOCAL _Thread_local
 #endif
+
+#ifdef WL_SESSION_TEST_HOOKS
+/* The fixed BANK lane reuses attempt one. A fresh slot lifetime starts at
+ * each issuance, including rearm. Staging, parking and reading a completed
+ * report never create or retire a slot. No callbacks under the payer lock. */
+typedef struct {
+    uint64_t identity, attempt, limit, paid;
+    const void *owner;
+    const wl_evaluation_control_source_bank_t *bank;
+} wl_evaluation_control_test_slot_t;
+
+static WL_EVALUATION_CONTROL_SOURCE_THREAD_LOCAL struct {
+    wl_evaluation_control_test_slot_t slots[128];
+    unsigned live;
+    bool enabled;
+    wl_evaluation_control_test_receipts_t counts;
+} wl_receipts;
+
+void
+wl_evaluation_control_test_receipts_begin(void)
+{
+    if (wl_receipts.enabled || wl_receipts.live) abort();
+    wl_receipts.counts = (wl_evaluation_control_test_receipts_t){0};
+    wl_receipts.enabled = true;
+}
+
+wl_evaluation_control_test_receipts_t
+wl_evaluation_control_test_receipts_end(void)
+{
+    if (!wl_receipts.enabled || wl_receipts.live) abort();
+    wl_receipts.enabled = false;
+    return wl_receipts.counts;
+}
+
+static void
+wl_receipt_issue(const wl_evaluation_control_t *c)
+{
+    if (!c->identity || !c->attempt_id || c->consumed ||
+        wl_receipts.live >=
+        sizeof(wl_receipts.slots) / sizeof(wl_receipts.slots[0]))
+        abort();
+    for (unsigned i = 0; i < wl_receipts.live; ++i)
+        if (wl_receipts.slots[i].identity == c->identity) abort();
+    wl_receipts.slots[wl_receipts.live++] = (wl_evaluation_control_test_slot_t){
+        c->identity, c->attempt_id, c->attempt_limit, 0, c->owner,
+        c->source_bank_class
+    };
+    ++wl_receipts.counts.issued;
+    if (c->source_bank_class) ++wl_receipts.counts.bank;
+}
+
+static wl_evaluation_control_test_slot_t *
+wl_receipt_find(const wl_evaluation_control_t *c)
+{
+    for (unsigned i = 0; i < wl_receipts.live; ++i) {
+        wl_evaluation_control_test_slot_t *slot = &wl_receipts.slots[i];
+        if (slot->identity != c->identity) continue;
+        if (!c->active || slot->attempt != c->attempt_id ||
+            slot->limit != c->attempt_limit || slot->owner != c->owner ||
+            slot->bank != c->source_bank_class) abort();
+        return slot;
+    }
+    abort();
+}
+
+static void
+wl_receipt_pay(const wl_evaluation_control_t *c, uint64_t work)
+{
+    wl_evaluation_control_test_slot_t *slot = wl_receipt_find(c);
+    if (work > UINT64_MAX - wl_receipts.counts.paid ||
+        slot->paid + work != c->consumed) abort();
+    slot->paid += work;
+    wl_receipts.counts.paid += work;
+}
+
+static void
+wl_receipt_finish(const wl_evaluation_control_t *c)
+{
+    wl_evaluation_control_test_slot_t *slot = wl_receipt_find(c);
+    const wl_evaluation_control_report_t *r = &c->completed;
+    if (r->attempt_id != slot->attempt || r->limit != slot->limit ||
+        r->consumed != slot->paid || c->consumed != slot->paid ||
+        r->stop_reason != c->stop || (slot->limit && slot->paid > slot->limit))
+        abort();
+    ++wl_receipts.counts.finished;
+    if (!slot->paid) ++wl_receipts.counts.empty;
+    wl_receipts.counts.reported += r->consumed;
+    --wl_receipts.live;
+    *slot = wl_receipts.slots[wl_receipts.live];
+}
+
+#define WL_RECEIPT_ISSUE(c) do { if (wl_receipts.enabled) wl_receipt_issue(c); \
+} while (0)
+#define WL_RECEIPT_PAY(c, \
+            w) do { if (wl_receipts.enabled && (w)) wl_receipt_pay(c, w); \
+} while (0)
+#define WL_RECEIPT_FINISH(c) do { if (wl_receipts.enabled) wl_receipt_finish(c); \
+} while (0)
+#else
+#define WL_RECEIPT_ISSUE(c) ((void)0)
+#define WL_RECEIPT_PAY(c, w) ((void)0)
+#define WL_RECEIPT_FINISH(c) ((void)0)
+#endif
+
 static WL_EVALUATION_CONTROL_SOURCE_THREAD_LOCAL
 const wl_evaluation_control_extrema_grant_t *
     wl_evaluation_control_extrema_recursive_host;
@@ -420,6 +524,7 @@ wl_evaluation_control_begin_record(wl_evaluation_control_t *control,
         control->attempt_id++;
         control->attempt_limit = control->configured_limit;
         control->consumed = 0;
+        WL_RECEIPT_ISSUE(control);
         control->stop = WL_EVALUATION_CONTROL_NONE;
         control->accounting_error = 0;
         WL_EVALUATION_CONTROL_PUBLISH_ACTIVE(control);
@@ -571,6 +676,7 @@ wl_evaluation_control_charge_locked(wl_evaluation_control_t *control,
         rc = EOVERFLOW;
     } else {
         control->consumed += work;
+        WL_RECEIPT_PAY(control, work);
     }
 #ifdef WL_OBSERVATION_METER
     wl_observation_meter_in_charge = 0;
@@ -795,6 +901,7 @@ wl_evaluation_control_finish(wl_evaluation_control_t *control,
     };
     wl_evaluation_control_extrema_outer_native_finish(control,
         control->attempt_id);
+    WL_RECEIPT_FINISH(control);
     control->active = false;
     (void)atomic_exchange_explicit(&control->active_attempt_id, 0,
         memory_order_release);
@@ -827,6 +934,7 @@ wl_evaluation_control_finish_observe_parent(
         .result = result
     };
     wl_evaluation_control_extrema_outer_native_finish(grant, grant_id);
+    WL_RECEIPT_FINISH(grant);
     grant->active = false;
     (void)atomic_exchange_explicit(&grant->active_attempt_id, 0,
         memory_order_release);
@@ -1106,6 +1214,7 @@ wl_evaluation_control_lexical_finance_fresh_birth_try(uint64_t limit,
     control->accounting_error = 0;
     control->active = true;
     control->source_bank_class = NULL;
+    WL_RECEIPT_ISSUE(control);
     control->completed = (wl_evaluation_control_report_t){
         .attempt_id = 0, .limit = 0, .consumed = 0,
         .stop_reason = WL_EVALUATION_CONTROL_NONE,
@@ -1204,6 +1313,7 @@ wl_evaluation_control_lexical_finance_finish_parent(
     };
     if (parent) wl_evaluation_control_extrema_parent_cut(parent);
     if (live) WL_EVALUATION_CONTROL_NEUTRAL_READ(control);
+    WL_RECEIPT_FINISH(control);
     control->active = false;
     uint64_t previous = (uint64_t)atomic_exchange_explicit(
         &control->active_attempt_id, 0, memory_order_release);
@@ -1279,6 +1389,7 @@ wl_evaluation_control_lexical_finance_seal(
             .stop_reason = control->stop, .result = out.result
         };
         out.report = control->completed;
+        WL_RECEIPT_FINISH(control);
         control->active = false;
         (void)atomic_exchange_explicit(&control->active_attempt_id, 0,
             memory_order_release);
@@ -1439,6 +1550,7 @@ wl_evaluation_control_lexical_finance_retire_status(
         .consumed = control->consumed, .stop_reason = control->stop,
         .execution_status = 0, .cleanup_status = 0, .result = result,
     };
+    WL_RECEIPT_FINISH(control);
     control->active = false;
     uint64_t previous = (uint64_t)atomic_exchange_explicit(
         &control->active_attempt_id, 0, memory_order_release);
@@ -1579,6 +1691,7 @@ wl_evaluation_control_lexical_finance_close_checked(
             .cleanup_status = 0,
             .result = (int)control->stop,
         };
+        WL_RECEIPT_FINISH(control);
         control->active = false;
         (void)atomic_exchange_explicit(&control->active_attempt_id, 0,
             memory_order_release);
@@ -3482,6 +3595,7 @@ wl_evaluation_control_source_bank_finish_observed_constructor_phase(
         .result = finished,
     };
     wl_evaluation_control_constructor_progress(loan, parent);
+    WL_RECEIPT_FINISH(control);
     control->active = false;
     uint64_t previous = (uint64_t)atomic_exchange_explicit(
         &control->active_attempt_id, 0, memory_order_release);
@@ -3896,6 +4010,7 @@ static void
 wl_evaluation_control_financier_publish_inactive(
     wl_evaluation_control_t *control)
 {
+    WL_RECEIPT_FINISH(control);
     control->active = false;
 #ifdef _MSC_VER
     (void)_InterlockedExchange64(
@@ -3974,6 +4089,7 @@ wl_evaluation_control_source_metadata_start(
     ++control->attempt_id;
     control->attempt_limit = control->configured_limit;
     control->consumed = 0; control->stop = WL_EVALUATION_CONTROL_NONE;
+    WL_RECEIPT_ISSUE(control);
     control->accounting_error = 0;
     (void)atomic_exchange_explicit(&control->active_attempt_id,
         control->attempt_id, memory_order_release);
@@ -4100,6 +4216,7 @@ wl_evaluation_control_source_metadata_enter_observed(
     lane->charged_total = 0;
     lane->report_status = WL_EVALUATION_CONTROL_SOURCE_REPORT_UNVERIFIED;
     control->consumed = 0;
+    WL_RECEIPT_ISSUE(control);
     if (cancelled) {
         control->stop = WL_EVALUATION_CONTROL_CANCELLED;
         /* Every field is the real just-initialized/observed state, under
@@ -4111,6 +4228,7 @@ wl_evaluation_control_source_metadata_enter_observed(
             .execution_status = 0, .cleanup_status = 0,
             .result = WL_EVALUATION_CONTROL_CANCELLED
         };
+        WL_RECEIPT_FINISH(control);
         control->active = false;
 #ifdef _MSC_VER
         (void)_InterlockedExchange64(
@@ -4319,6 +4437,7 @@ wl_evaluation_control_source_standby_prepare_owned(
     control->active = true;
     control->attempt_limit = WL_EVALUATION_CONTROL_SOURCE_PHASE_CAPACITY;
     control->consumed = 0; control->stop = WL_EVALUATION_CONTROL_NONE;
+    WL_RECEIPT_ISSUE(control);
     control->accounting_error = 0;
     atomic_store_explicit(&control->active_attempt_id, 1, memory_order_release);
     lane->running = true;
@@ -4363,6 +4482,7 @@ wl_evaluation_control_source_metadata_enter_retained_owned(
     control->active = true;
     control->attempt_limit = WL_EVALUATION_CONTROL_SOURCE_PHASE_CAPACITY;
     control->consumed = 0; control->stop = WL_EVALUATION_CONTROL_NONE;
+    WL_RECEIPT_ISSUE(control);
     control->accounting_error = 0;
     atomic_store_explicit(&control->active_attempt_id, 1, memory_order_release);
     lane->running = true;
@@ -4654,6 +4774,8 @@ wl_evaluation_control_source_standby_attach_owned(
         if (!rc) {
             lane->control->consumed =
                 WL_EVALUATION_CONTROL_SOURCE_OBSERVATION_WORK;
+            WL_RECEIPT_PAY(lane->control,
+                WL_EVALUATION_CONTROL_SOURCE_OBSERVATION_WORK);
             lane->charged_total = WL_EVALUATION_CONTROL_SOURCE_OBSERVATION_WORK;
 #ifdef WL_SESSION_TEST_HOOKS
             wl_evaluation_control_source_observation_test_cancel(lane, 3);
@@ -5011,6 +5133,7 @@ wl_evaluation_control_source_observation_open_from(
     control->active = true; control->attempt_limit =
         WL_EVALUATION_CONTROL_SOURCE_PHASE_CAPACITY;
     control->consumed = 0; control->stop = WL_EVALUATION_CONTROL_NONE;
+    WL_RECEIPT_ISSUE(control);
     control->accounting_error = 0;
 #ifdef _MSC_VER
     (void)_InterlockedExchange64(
@@ -5036,6 +5159,7 @@ wl_evaluation_control_source_observation_open_from(
     if (parent) wl_evaluation_control_extrema_parent_cut(parent);
     if (!rc) {
         control->consumed = WL_EVALUATION_CONTROL_SOURCE_OBSERVATION_WORK;
+        WL_RECEIPT_PAY(control, WL_EVALUATION_CONTROL_SOURCE_OBSERVATION_WORK);
         lane->charged_total = WL_EVALUATION_CONTROL_SOURCE_OBSERVATION_WORK;
 #ifdef WL_SESSION_TEST_HOOKS
         wl_evaluation_control_source_observation_test_cancel(lane, 3);
@@ -5421,6 +5545,7 @@ wl_evaluation_control_source_metadata_enter_close_owned(
     control->active = true; control->attempt_limit =
         WL_EVALUATION_CONTROL_SOURCE_PHASE_CAPACITY;
     control->consumed = 0; control->stop = WL_EVALUATION_CONTROL_NONE;
+    WL_RECEIPT_ISSUE(control);
     control->accounting_error = 0;
 #ifdef _MSC_VER
     (void)_InterlockedExchange64(
@@ -5452,6 +5577,7 @@ wl_evaluation_control_source_metadata_enter_close_owned(
             .execution_status = 0, .cleanup_status = 0,
             .result = WL_EVALUATION_CONTROL_CANCELLED
         };
+        WL_RECEIPT_FINISH(control);
         control->active = false;
 #ifdef _MSC_VER
         (void)_InterlockedExchange64(
@@ -6186,6 +6312,7 @@ wl_evaluation_control_source_metadata_park_locked(
     lane->charged_total = 0;
     lane->report_status = WL_EVALUATION_CONTROL_SOURCE_REPORT_UNVERIFIED;
     control->consumed = 0;
+    WL_RECEIPT_ISSUE(control);
     wl_evaluation_control_extrema_retirement_bank_cut(bank);
     parked->identity = parked;
     parked->bank = bank;
@@ -8015,6 +8142,7 @@ wl_evaluation_control_source_bank_begin_checkpoint(
         ++control->attempt_id;
         control->attempt_limit = control->configured_limit;
         control->consumed = 0;
+        WL_RECEIPT_ISSUE(control);
         control->stop = WL_EVALUATION_CONTROL_NONE;
         control->accounting_error = 0;
         (void)atomic_exchange_explicit(&control->active_attempt_id,
@@ -8823,6 +8951,7 @@ wl_evaluation_control_finish_attempt(wl_evaluation_control_t *control,
         .cleanup_status = cleanup_status,
         .result = result,
     };
+    WL_RECEIPT_FINISH(control);
     control->active = false;
     (void)atomic_exchange_explicit(&control->active_attempt_id, 0,
         memory_order_release);
@@ -8874,6 +9003,7 @@ wl_evaluation_control_begin_attempt_mode(wl_evaluation_control_t *control,
         control->attempt_id++;
         control->attempt_limit = control->configured_limit;
         control->consumed = 0;
+        WL_RECEIPT_ISSUE(control);
         control->stop = WL_EVALUATION_CONTROL_NONE;
         control->accounting_error = 0;
         WL_EVALUATION_CONTROL_PUBLISH_ACTIVE(control);
@@ -8934,6 +9064,7 @@ wl_evaluation_control_extrema_reserve_begin(
         ++fresh->attempt_id;
         fresh->attempt_limit = fresh->configured_limit;
         fresh->consumed = 0;
+        WL_RECEIPT_ISSUE(fresh);
         fresh->stop = WL_EVALUATION_CONTROL_NONE;
         fresh->accounting_error = 0;
         WL_EVALUATION_CONTROL_PUBLISH_ACTIVE(fresh);
@@ -9264,6 +9395,7 @@ wl_evaluation_control_private_financier_rebegin_mode(
 #endif
     control->attempt_id = completed_id + 1;
     control->active = true;
+    WL_RECEIPT_ISSUE(control);
     WL_EVALUATION_CONTROL_PUBLISH_ACTIVE(control);
     if (wl_evaluation_control_extrema_outer_native)
         wl_evaluation_control_extrema_outer_native_published(control, owner);
@@ -9559,6 +9691,7 @@ wl_evaluation_control_construction_error_finish_commit(
         .execution_status = positive_error, .cleanup_status = 0,
         .result = positive_error,
     };
+    WL_RECEIPT_FINISH(control);
     control->active = false;
 #ifdef _MSC_VER
     (void)_InterlockedExchange64(

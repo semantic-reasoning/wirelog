@@ -56,6 +56,14 @@ int wl_evaluation_control_retain(wl_evaluation_control_t *control);
  * neither result authorizes Native work or changes the attempt. */
 int wl_evaluation_control_retain_try(wl_evaluation_control_t *control);
 #ifdef WL_SESSION_TEST_HOOKS
+/* Single-thread test window, from before creation through final CLOSE. */
+typedef struct {
+    uint64_t issued, bank, finished, empty, paid, reported;
+} wl_evaluation_control_test_receipts_t;
+void wl_evaluation_control_test_receipts_begin(void);
+wl_evaluation_control_test_receipts_t wl_evaluation_control_test_receipts_end(
+    void);
+
 extern void (*wl_evaluation_control_test_retain_claim)(
     wl_evaluation_control_t *control);
 #endif

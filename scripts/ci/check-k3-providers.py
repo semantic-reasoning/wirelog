@@ -204,14 +204,23 @@ def session_profile(route, steps, stdout):
         match = re.fullmatch(
             rf"MAIN {route} (short|open) (ok|abort) constructions ([0-9]+) "
             r"offers ([0-9]+) settled ([0-9]+) debit ([0-9]+) retained ([0-9]+) "
-            r"deferred ([0-9]+) admit ([0-9]+) clear ([0-9]+) cancel ([0-9]+) launch ([0-9]+)",
+            r"deferred ([0-9]+) admit ([0-9]+) clear ([0-9]+) cancel ([0-9]+) launch ([0-9]+) "
+            r"issued ([0-9]+) bank ([0-9]+) finished ([0-9]+) empty ([0-9]+) "
+            r"paid ([0-9]+) reported ([0-9]+)",
             line)
         if not match:
             raise SystemExit(f"{route}: malformed MAIN history")
         mode, outcome, *values = match.groups()
         if (mode, outcome) in rows:
             raise SystemExit(f"{route}: duplicate MAIN history")
-        count, offers, settled, debit, retained, deferred, admit, clear, cancel, launch = map(int, values)
+        (count, offers, settled, debit, retained, deferred, admit, clear, cancel, launch,
+         issued, bank, finished, empty, paid, reported) = map(int, values)
+        # The window also includes creation, retry, successors and CLOSE.
+        # MAIN offers are non-BANK generations. Every retained offer cost zero.
+        if (issued != finished or bank == 0 or issued <= bank + offers
+                or empty < retained or issued - empty <= settled
+                or paid != reported or paid <= debit or max(issued, paid) >= 2**64):
+            raise SystemExit(f"{route}: inconsistent issuer receipts for {mode} {outcome}")
         if outcome == "ok":
             if count < 2:
                 raise SystemExit(f"{route}: missing repeated construction")
@@ -227,10 +236,12 @@ def session_profile(route, steps, stdout):
                 or debit != 256 * actions or retained != 3 * actions
                 or offers != retained + actions or deferred != 2 * actions):
             raise SystemExit(f"{route}: inconsistent MAIN history for {mode} {outcome}")
-        rows[mode, outcome] = debit
+        rows[mode, outcome] = debit, issued, bank, empty, paid
     if len(rows) != 4 or any(rows["short", case] != rows["open", case] for case in ("ok", "abort")):
         raise SystemExit(f"{route}: missing or divergent MAIN histories")
-    return f"{route} MAIN ok/abort {rows['open', 'ok']}/{rows['open', 'abort']} per mode"
+    ok, abort = rows["open", "ok"], rows["open", "abort"]
+    return (f"{route} MAIN ok/abort {ok[0]}/{abort[0]} per mode"
+            f" (issued/bank/empty/paid {ok[1:]}/{abort[1:]})")
 
 
 def check(builddir, expected, extra_logs=()):

@@ -115,7 +115,8 @@ class CheckExtraLogTests(unittest.TestCase):
         else:
             ok = "2 offers 96 settled 24 debit 6144 retained 72 deferred 48 admit 2 clear 12 cancel 0 launch 0"
             abort = "1 offers 56 settled 14 debit 3584 retained 42 deferred 28 admit 1 clear 5 cancel 6 launch 1"
-        return "".join(f"MAIN {route} {mode} {case} constructions {row}\r\n"
+        return "".join(f"MAIN {route} {mode} {case} constructions {row}"
+                       " issued 200 bank 50 finished 200 empty 90 paid 9000 reported 9000\r\n"
                        for mode in ("open", "short") for case, row in (("abort", abort), ("ok", ok)))
 
     def test_session_receipts(self):
@@ -127,7 +128,10 @@ class CheckExtraLogTests(unittest.TestCase):
                     rows.replace("default", "observed"), rows.replace("6656", "6655"),
                     rows.replace("launch 1", "launch 0"), rows.replace("deferred 52", "deferred 51"),
                     rows.replace("retained 48", "retained 47"), rows.replace("offers 64", "offers 63"),
-                    rows.replace("clear 14", "clear 13"), rows.replace("short", "open")):
+                    rows.replace("issued 200", "issued 201"), rows.replace("bank 50", "bank 0"),
+                    rows.replace("bank 50", "bank 49", 1), rows.replace("bank 50", "bank 96"), rows.replace("empty 90", "empty 77"),
+                    rows.replace("empty 90", "empty 174"), rows.replace("paid 9000", "paid 8999"),
+                    rows.replace("9000", "6656"), rows.replace("clear 14", "clear 13"), rows.replace("short", "open")):
             with self.subTest(bad=bad), self.assertRaises(SystemExit):
                 profile("default", 7, bad)
 
