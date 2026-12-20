@@ -3420,6 +3420,8 @@ wl_columnar_eval_stack_cleanup_continuations(
     wl_columnar_eval_stack_recursive_progress(frame);
     if (frame->unary_retired.kind == WL_COLUMNAR_EVAL_ENTRY_CONTINUATION)
         (void)eval_entry_dispose(&frame->unary_retired);
+    if (frame->cold_right.kind == WL_COLUMNAR_EVAL_ENTRY_CONTINUATION)
+        (void)eval_entry_dispose(&frame->cold_right);
     for (uint32_t i = 0; i < frame->stack.top; i++) {
         wl_columnar_eval_stack_recursive_progress(frame);
         if (frame->stack.items[i].kind == WL_COLUMNAR_EVAL_ENTRY_CONTINUATION)
@@ -4157,7 +4159,9 @@ wl_columnar_eval_stack_cleanup_finish_internal(
             *outcome = WL_COLUMNAR_EVAL_CLEANUP_OUTCOME_RETAINED_ACTIVE;
     } else if (key) return EINVAL;
     wl_columnar_eval_stack_recursive_progress(frame);
-    if (frame->framed.identity || frame->numeric_plan_owner
+    /* A row borrow blocks the continuation pass. Keep the active handle
+     * until all reader owners can be consumed before transfer. */
+    if (frame->row_debt || frame->framed.identity || frame->numeric_plan_owner
         || frame->filter.stage != WL_COLUMNAR_FILTER_STAGE_INERT
         || frame->unary_phase == WL_COLUMNAR_EVAL_STACK_UNARY_ACTIVE
         || frame->unary_phase == WL_COLUMNAR_EVAL_STACK_UNARY_COMMITTED)
@@ -4243,11 +4247,7 @@ wl_columnar_eval_stack_cleanup_retry(wl_col_session_t *sess)
         return EINVAL;
     if (sess->cleanup_active)
         return EBUSY;
-    /* Release readers held by continuations in every frame before trying
-     * any relation, including dependencies between pending frames. */
-    for (wl_columnar_eval_stack_cleanup_frame_t *frame = sess->cleanup_pending;
-        frame; frame = frame->next)
-        wl_columnar_eval_stack_cleanup_continuations(frame);
+    /* Finish consumed every continuation before pending publication. */
     int result = 0;
     wl_columnar_eval_stack_cleanup_frame_t **slot = &sess->cleanup_pending;
     while (*slot) {
@@ -4270,6 +4270,35 @@ wl_columnar_eval_stack_cleanup_retry(wl_col_session_t *sess)
     return result;
 }
 
+/* The caller already matched the full key and TRANSFERRED state. The
+ * owner slot is a location only. Recheck the birth key and both live
+ * links before touching owned entries, including for a non-head retry. */
+static int
+wl_columnar_eval_stack_pending_target(wl_col_session_t *session,
+    const wl_columnar_eval_cleanup_receipt_t *receipt,
+    wl_columnar_eval_stack_cleanup_frame_t **out)
+{
+    size_t index = (size_t)(receipt - session->cleanup_receipts);
+    wl_columnar_eval_stack_cleanup_frame_t *frame =
+        session->cleanup_pending_owners[index];
+    if (!frame) return ENOENT;
+    if (!wl_columnar_eval_stack_unary_frame_valid(frame) ||
+        frame->session != session || frame->cleanup_receipt_index != index ||
+        frame->cleanup_receipt_id != receipt->key.receipt_id ||
+        frame->cleanup_receipt_plan_epoch != receipt->key.plan_epoch ||
+        !wl_columnar_eval_cleanup_receipt_key_equal(
+            &frame->cleanup_receipt_index_key,
+            &receipt->key)) return EINVAL;
+    wl_columnar_eval_stack_cleanup_frame_t *previous = frame->pending_prev;
+    wl_columnar_eval_stack_cleanup_frame_t *next = frame->next;
+    if (!session->cleanup_pending_count || previous == frame || next == frame ||
+        (previous ? previous->next != frame : session->cleanup_pending !=
+        frame) ||
+        (next && next->pending_prev != frame)) return EINVAL;
+    *out = frame;
+    return 0;
+}
+
 int
 wl_columnar_eval_stack_cleanup_receipt_retry(wl_col_session_t *session,
     const wl_columnar_eval_cleanup_receipt_key_t *key)
@@ -4282,18 +4311,10 @@ wl_columnar_eval_stack_cleanup_receipt_retry(wl_col_session_t *session,
     if (receipt->state != WL_COLUMNAR_EVAL_CLEANUP_RECEIPT_TRANSFERRED)
         return EBUSY;
     if (session->cleanup_active) return EBUSY;
-    wl_columnar_eval_stack_cleanup_frame_t **slot = &session->cleanup_pending;
-    while (*slot && ((*slot)->cleanup_receipt_id != key->receipt_id
-        || (*slot)->cleanup_receipt_plan_epoch != key->plan_epoch
-        || (*slot)->session != session))
-        slot = &(*slot)->next;
-    wl_columnar_eval_stack_cleanup_frame_t *frame = *slot;
-    if (!frame) return ENOENT;
-    /* Continuation readers can cross pending frames, so release those held
-     * references first. Only the frame named by this key is disposed/freed. */
-    for (wl_columnar_eval_stack_cleanup_frame_t *pending =
-        session->cleanup_pending; pending; pending = pending->next)
-        wl_columnar_eval_stack_cleanup_continuations(pending);
+    wl_columnar_eval_stack_cleanup_frame_t *frame;
+    int lookup = wl_columnar_eval_stack_pending_target(session, receipt,
+            &frame);
+    if (lookup) return lookup;
     wl_columnar_eval_stack_cleanup_frame_t *next = frame->next;
     wl_columnar_eval_stack_cleanup_frame_t *previous = frame->pending_prev;
     int rc = wl_columnar_eval_stack_cleanup_dispose(frame);
@@ -4302,7 +4323,8 @@ wl_columnar_eval_stack_cleanup_receipt_retry(wl_col_session_t *session,
         receipt->cleanup_result = rc;
         return rc;
     }
-    *slot = next;
+    if (previous) previous->next = next;
+    else session->cleanup_pending = next;
     if (next) next->pending_prev = previous;
     session->cleanup_pending_count--;
     return 0;
@@ -4581,15 +4603,10 @@ wl_columnar_eval_stack_cleanup_receipt_host_internal(
     } else if (request->action == WL_COLUMNAR_EVAL_SERIAL_FRAMED_RECEIPT_RETRY
         || request->action == WL_COLUMNAR_EVAL_SERIAL_FRAMED_ABORT) {
         if (receipt->state == WL_COLUMNAR_EVAL_CLEANUP_RECEIPT_TRANSFERRED) {
-            wl_columnar_eval_stack_cleanup_frame_t *frame =
-                session->cleanup_pending_owners[receipt -
-                    session->cleanup_receipts];
-            if (!frame) return ENOENT;
-            if (!wl_columnar_eval_stack_unary_frame_valid(frame)
-                || frame->session != session
-                || frame->cleanup_receipt_id != key->receipt_id
-                || frame->cleanup_receipt_plan_epoch != key->plan_epoch)
-                return EINVAL;
+            wl_columnar_eval_stack_cleanup_frame_t *frame;
+            int lookup = wl_columnar_eval_stack_pending_target(session, receipt,
+                    &frame);
+            if (lookup) return lookup;
             if (wl_columnar_eval_stack_prepared_pending(frame) ||
                 frame->stream_host
                 || frame->framed.identity || frame->numeric_plan_owner
@@ -4605,13 +4622,6 @@ wl_columnar_eval_stack_cleanup_receipt_host_internal(
             wl_columnar_eval_stack_cleanup_frame_t *previous =
                 frame->pending_prev;
             wl_columnar_eval_stack_cleanup_frame_t *next = frame->next;
-            if ((previous ? previous->next !=
-                frame : session->cleanup_pending != frame)
-                || (next && next->pending_prev != frame))
-                return EINVAL;
-            /* Finish consumed the only mutating handle and destroyed all
-             * continuation owners before pending publication. Raw prepasses
-             * remain; this funded target does not repeat the cross-frame scan. */
             rc = wl_columnar_eval_stack_cleanup_dispose(frame);
             if (!rc)
                 rc = wl_columnar_eval_stack_cleanup_receipt_free_target(frame,

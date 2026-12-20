@@ -5467,3 +5467,40 @@ then observes 244 comparisons (81 + 82 + 81) and full JOIN content on retry.
 
 This replaces the serial denial scan caveat above. Admission-time cold plan
 validation and raw lookup callers outside SCHEMA are separate boundaries.
+
+### E11 and F09 — pending ownership and nested reader release (#2303)
+
+In eval_stack.c the only pending insertion is cleanup_finish_internal.
+An outstanding ROW borrow or prepared owner keeps the active handle.
+After that guard the handle is consumed and cleanup_continuations visits
+four fixed entries and at most COL_STACK_MAX (32) stack entries before
+disposal or publication. A continuation leaves its slot even if publication
+defers its destroy callback. The producer retains the deferred release.
+A live source reader still blocks checked destruction. No mutable frame
+handle escapes transfer. Neither list retry nor receipt retry needs to
+rescan pending continuation slots.
+
+After the existing full receipt match, pending_target reads one owner
+slot, verifies its session, location, birth key, identity and two adjacent
+links. Missing ownership returns ENOENT and conflicting evidence returns
+EINVAL before disposal. Both funded and direct retries use that check.
+A keyed retry selects one frame, including a middle frame, and saves the
+links before free. A refusal preserves the links, receipt and outstanding
+credit. Success repairs at most two links. The unkeyed close sweep still
+processes up to 32 frames. Each disposal visits at most 36 entries and
+keeps visiting lower entries after refusal to release dependencies.
+
+eval_cleanup/test_indexed_nested_retry cycles three governed frames three
+times with a continuation borrowing a 257-column peer. It checks missing
+and mismatched ownership, held readers, middle/tail/head retirement,
+duplicate retry and ACK, primary result, commit bit, one callback and
+the exact remaining credit after each unlink. test_frame_refund separately
+checks physical release before refund and the 383/384 funding boundary.
+evaluation_serial exercises all 32 pending slots, mixed unlinks and
+cross-frame continuations. test_deferred_publishing_cleanup checks deferred
+destruction. These checks supersede the pending-reader rescan caveat above.
+
+The fixed host debit covers dispatch. It does not establish a width bound
+for arbitrary raw col_rel_destroy_checked payloads. The wide case above
+qualifies ownership and accounting. Scalar retirement, raw pooled/alias
+teardown and integrated route-specific costs remain distinct.
