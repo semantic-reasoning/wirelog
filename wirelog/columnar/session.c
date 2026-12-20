@@ -32824,6 +32824,18 @@ wl_columnar_session_prepared_parent_ack(wl_col_session_t *sess,
 }
 
 #ifdef WL_SESSION_TEST_HOOKS
+wl_evaluation_control_t *
+wl_columnar_session_test_prepared_support(const wl_col_session_t *sess,
+    uint64_t *id, uint64_t *launch_id)
+{
+    const wl_columnar_controlled_step_t *step = sess->controlled_step;
+    const wl_columnar_session_financier_t *f =
+        &step->observed_origin.terminal_funding;
+    *id = f->id;
+    *launch_id = step->previous_funding_id;
+    return f->control;
+}
+
 int
 wl_columnar_session_test_prepared_stale_ack(wl_col_session_t *sess)
 {
@@ -33074,7 +33086,8 @@ wl_columnar_session_prepared_parent_drive(wl_col_session_t *sess,
         }
 #endif
         wl_evaluation_control_attempt_begin_result_t next =
-            wl_evaluation_control_private_financier_rebegin(f->control, step,
+            wl_evaluation_control_private_financier_rebegin_observed(f->control,
+                step,
                 f->allocation_identity, f->id, init_work);
         if (next.protocol) return next.protocol;
         f->id = next.attempt_id;
@@ -33084,9 +33097,13 @@ wl_columnar_session_prepared_parent_drive(wl_col_session_t *sess,
         p->action_pending = true;
         p->action_outcome =
             (wl_columnar_eval_stack_prepared_init_action_outcome_t){0};
-        rc = wl_columnar_eval_stack_auto_initializer_action_owned(sess,
-                p->action_frame, &request, f->control, f->id, step,
-                &p->action_outcome);
+        /* The exact MAIN generation is now journaled. A stop here still
+         * owes settlement but cannot create an initializer ACK or consume
+         * the completed launch. Do not touch the prior generation. */
+        rc = wl_evaluation_control_owned_proof_sample(f->control, step, f->id);
+        if (!rc) rc = wl_columnar_eval_stack_auto_initializer_action_owned(sess,
+                    p->action_frame, &request, f->control, f->id, step,
+                    &p->action_outcome);
         p->action_protocol = p->action_outcome.needs_ack ? 0 : rc;
         /* A performed error is still a funded action with an ACK obligation.
          * Financial refusal belongs to this support report, not Original. */

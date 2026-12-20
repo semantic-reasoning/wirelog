@@ -301,3 +301,51 @@ support generation with the same incorrect request id and verifies EINVAL
 and an untouched reply before retrying the correct generation.
 No completed grant is sampled. Removing the second inspection reduces
 the return work but does not turn FINISH or a caller return into a credit.
+
+### MAIN opening and failed support ownership
+
+On the prepared parent route, request inspection and the parent checks
+run before rebegin. The parent owns the terminal financier, which retains
+its allocation across generations. The last completed id is an input to
+rebegin. A refused rebegin publishes no id and creates no action. After
+a successful rebegin MAIN has a distinct active generation, including
+when the opening observation sees cancellation.
+
+The parent journals the returned id, resets the outer footer, selects
+CLOSE_FINISH and records a pending attempt with an empty outcome before
+checking that exact generation. A stop skips stack dispatch but still
+returns through settlement. For both an opening stop and a refused debit,
+no physical action occurred and no initializer ACK is owed. FINISH still
+belongs to this MAIN. After the outer observation the parent may rebegin
+with the same retained launch. A performed action takes the delayed ACK
+path instead. No part of a failed observation is a monetary credit.
+
+For an ordinary successful opening on a healthy support, count from
+the cancellation RMW inside the locked zero charge through the post-journal
+owned sample. The positive limit is 256, consumed is zero and work is
+zero. Include the finite-limit and overflow tests and the consumed store.
+
+| Segment | Scalar cap |
+| --- | ---: |
+| Charge tail through return, including finite and overflow decisions | 42 |
+| Inactive lease, result stores, unlock and both two-field returns | 54 |
+| Protocol check, id copy, outer_start with assertions and phase | 52 |
+| Request id, pending flag and empty seven-field journal | 46 |
+| Call with control, step and id, owned guards, active generation and cancellation front | 62 |
+| Total | 256 |
+
+The return cap allows 21 for unlock, 8 for stores, 20 for two result
+transfers and 5 for the lease branch and routing. The owned call front
+uses up to 12 units plus the 20, 18 and 12 components of the live proof.
+This interval starts after activation. It does not bound the preceding
+factory or request, the unsuccessful lock path or subsequent stack entry.
+
+The public STEP, recursive STEP, observed STEP and Snapshot fixtures
+repeat a 255-unit offer three times per action, then in separate runs
+repeat cancellation at MAIN opening with a full 256-unit offer. Each
+retry reads the preceding completed report on the same allocation with
+generation advanced exactly once, zero debit and the expected stop. It
+checks the retained launch id, original attempt, cursor, phase and target.
+The same matrix covers drain after an Original cancellation, including
+the turn that consumes the launch. Healthy reruns compare Original totals
+and successor behavior independently of the support reports.

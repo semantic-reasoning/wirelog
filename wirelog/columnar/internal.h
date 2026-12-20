@@ -10725,6 +10725,8 @@ extern uint64_t (*wl_columnar_session_test_prepared_init_limit)(
     const wl_col_session_t *,
     const wl_columnar_session_test_prepared_init_route_t *, uint64_t);
 /* false announces settlement, true offers the ACK for deferral. */
+wl_evaluation_control_t *wl_columnar_session_test_prepared_support(
+    const wl_col_session_t *, uint64_t *, uint64_t *);
 int wl_columnar_session_test_prepared_stale_ack(wl_col_session_t *);
 extern bool (*wl_columnar_session_test_prepared_init_ack)(
     wl_col_session_t *, uint64_t, uint64_t, bool);
