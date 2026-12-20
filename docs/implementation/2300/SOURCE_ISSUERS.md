@@ -132,7 +132,7 @@ add another 35. This gives **3 × 77 + 35 = 266** before wrapper costs.
 
 The live grant now samples after the slot, index and framed checks. The
 existing sample after registered lookup remains. The serial fixture
-injects cancellation at each of the ten samples on a fresh grant, checks
+injects cancellation at each of the fifteen samples on a fresh grant, checks
 zero support and Original debit, and retries the same retained launch.
 Inspection, replay and completed ACK have no live grant to sample.
 
@@ -155,7 +155,7 @@ unused reservation or ACK contributes credit. This local recurrence gives
 no entry bound or Original credit. The split removes the known overlong
 sequence. The following calculation covers one resulting gap.
 
-### Registered owner veto between live samples six and seven
+### Registered owner veto between live samples eight and nine
 
 The slot is already RESERVED or PREPARED and matches all five key fields.
 The indexed frame and framed request also match. Between that proof and
@@ -176,13 +176,13 @@ Interlocked argument fronts, with extra room for casts.
 
 | Segment | Upper | Terms |
 | --- | ---: | --- |
-| Exit sample six | 12 | Negate and branch, return zero, wrapper return, bind and test rc |
+| Exit sample eight | 12 | Negate and branch, return zero, wrapper return, bind and test rc |
 | Call and step | 20 | Target and call, two frame fields and key, step load and store, null branch |
 | Select registration | 24 | Up to three nested fields with branches and negations |
 | Compare index and enter equality | 20 | Nested field, index, comparison, OR and decision, call target, key and nested address |
 | Compare key | 44 | Five field pairs at seven, four AND and four decisions, return |
 | Return through key proof | 12 | Negation, return, conditional and literal, return, bind and test rc |
-| Enter sample seven | 20 | Sample call with grant, null guard, owned call with three grant fields |
+| Enter sample nine | 20 | Sample call with grant, null guard, owned call with three grant fields |
 | Owned guards | 24 | Three null tests, owner pair, four OR and decisions, branch |
 | Active generation | 24 | Call with control, null branch, atomic address and order or casts and zero, return, id and comparison |
 | Cancellation front | 12 | Atomic address and order or casts, zero, intrinsic and production macro front |
@@ -197,7 +197,7 @@ optimized native instructions.
 
 ### Other live receipt intervals
 
-For samples three through six, under the same successful non-REDUCE
+For samples five through eight, under the same successful non-REDUCE
 conditions, a tighter common endpoint allowance is 76.
 
 - Exit costs 8 for negation, branch, literal, two returns, status store,
@@ -219,10 +219,52 @@ and its return. The distinct framed comparisons below are additional.
 
 | Live interval | Interior upper | Including endpoints |
 | --- | ---: | ---: |
-| Three to four | Key proof call 7, index guard 12, slot address and binding 12, two state comparisons with AND and OR 14, equality 96, negation and branch 2 | 219 |
-| Four to five | Equality 96, negation and branch 2 | 174 |
-| Five to six | Framed call 10, five pairs 35, three AND operations with decisions 6, two stores 2, two field-result guards 6, two inactive REDUCE guards 10, equality 96, return, negation and branch 3 | 244 |
+| Five to six | Key proof call 7, index guard 12, slot address and binding 12, two state comparisons with AND and OR 14, equality 96, negation and branch 2 | 219 |
+| Six to seven | Equality 96, negation and branch 2 | 174 |
+| Seven to eight | Framed call 10, five pairs 35, three AND operations with decisions 6, two stores 2, two field-result guards 6, two inactive REDUCE guards 10, equality 96, return, negation and branch 3 | 244 |
 
 These four adjacent intervals cover only live key validation. The
 launch report, prepared-owner proof and work after the final sample
 remain separate obligations.
+
+### Automatic action surrounding the key proof
+
+With an active support and no pending ACK, the automatic driver samples
+after binding its launch and support, then after the request, previous
+reply, launch and numeric correspondence, and completed launch report.
+This makes the report exit sample five. The four key intervals end at
+nine. Initializer identity, numeric owner, plan tuple, unary binding,
+JOIN context and output geometry end at ten through fifteen respectively.
+Neither the pending replay nor completed ACK owns this live support.
+The serial fixture arms a sixteenth cancellation on ordinary turns and
+checks that exactly fifteen observations ran, including on a short grant.
+
+The following successful non-REDUCE bounds use the same 76 endpoint
+allowance. Each row adds the listed interior caps, with short-circuit
+operations and decisions counted separately from operands.
+
+| Samples | Interior caps | Total |
+| --- | --- | ---: |
+| 1–2 | Automatic and child guards 24, seven request pairs 49, embedded target 8, decisions and branch 26 | 183 |
+| 2–3 | Previous validity, kind and three saved fields 24, both consumed selectors and selected context fields 40, logical operations and branches 36 | 176 |
+| 3–4 | Identity and active generation with comparisons 40, plan and cursor through operation address 56, busy and saved binding through generation 28, decisions 28 | 228 |
+| 4–5 | Call, null guards and status 26, two mutex fronts 42, completed report copy 56, result guards and return 40 | 240 |
+| 11–12 | JOIN selector 8, six owner pairs 42, plan, bounds and operation address 54, Original identity 18, decisions 28 | 226 |
+| 14–15 | Proof return and branch 10, null and wrap checks 12, three range calls at 26, remaining decisions 14, initializer, pending and grant setup 34 | 224 |
+
+For the report, count seven scalar fields with up to eight units per
+field for load and destination store. Mutex fronts follow
+[K3 frame accounting](K3_FRAME_ACCOUNTING.md). Each disjointness call
+takes four arguments, two local casts and stores, one ordering decision,
+one subtraction, one comparison and a return. The proof requires the
+target to be the embedded automatic receipt, the numeric owner to be
+the framed child and any prepared pointer to equal that target. Thus
+checking the full allocation covers these objects. The two remaining
+checks exclude request and reply. The fixture passes each embedded
+address, the frame, both transports, null and a wrapping address as
+outcome storage. All must fail after fourteen samples with zero debit.
+
+These rows do not assign a price to an actor call or count the recursive
+payer path as empty. Samples 9–11 and 12–14 include those additional
+obligations. Entry to sample one, the debit and its physical suffix,
+and completed-support consumption remain separate.
