@@ -1,0 +1,18 @@
+name: CLA request
+
+on:
+  pull_request:
+    branches: [main, "1.0"]
+    types: [opened, reopened, synchronize, ready_for_review, edited]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions: {}
+
+jobs:
+  request:
+    runs-on: ubuntu-26.04
+    steps:
+      - run: echo "Request CLA verification"

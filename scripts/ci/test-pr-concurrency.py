@@ -15,8 +15,7 @@ same PR replace each other.  Every other event (push to main,
 workflow_dispatch) falls back to `github.run_id`, a group of its own, and
 `cancel-in-progress` is false outside `pull_request`, so main-branch and
 manually dispatched runs are never cancelled or collapsed into one pending
-run.  `pull_request_target` workflows are out of scope (the CLA check is
-cheap and keys on its own events).
+run.  Only workflows triggered by `pull_request` are in scope.
 
 Like the other workflow contract checks this reads the text structurally and
 needs no YAML dependency, so it runs on every platform of the abi suite.

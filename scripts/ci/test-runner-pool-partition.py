@@ -72,7 +72,7 @@ RELEASE_ROOT = "release-tag.yml"
 HOSTED_ONLY_WORKFLOWS = frozenset({
     "fuzz-evidence.yml", "fuzz-evidence-hosted.yml", "fuzz-evidence-shard.yml",
     "perf-hosted-calibration.yml", "perf-suite-required.yml", "release-tag.yml",
-    "cla-required.yml", "cache-prune.yml"})
+    "cla-request.yml", "cla-required.yml", "cache-prune.yml"})
 # The complete list, each job with the one label set it must request.  Adding
 # a self-hosted CI job is a reviewed change here.
 SELF_CI_JOBS = {("ci-pr.yml", "build-linux-clang-shards"): SELF_CI_LINUX,
