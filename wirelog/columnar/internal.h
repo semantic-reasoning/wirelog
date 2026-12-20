@@ -10734,6 +10734,8 @@ extern uint64_t (*wl_columnar_session_test_prepared_init_limit)(
 wl_evaluation_control_t *wl_columnar_session_test_prepared_support(
     const wl_col_session_t *, uint64_t *, uint64_t *, uint64_t *);
 int wl_columnar_session_test_prepared_stale_ack(wl_col_session_t *);
+extern void (*wl_columnar_session_test_prepared_init_finish)(
+    wl_evaluation_control_t *, uint64_t, bool);
 extern bool (*wl_columnar_session_test_prepared_init_ack)(
     wl_col_session_t *, uint64_t, uint64_t, bool);
 int wl_columnar_session_test_host_abort(wl_col_session_t *);
