@@ -342,6 +342,17 @@ col_session_invalidate_arrangements(wl_session_t *sess, const char *rel_name);
 uint32_t
 col_session_get_iteration_count(wl_session_t *sess);
 
+/* Type the session records for physical lane @lane of @relation's rows.  The
+ * program has no types for a rule head with neither a `.decl` nor facts; this
+ * does.  An aggregate's lane is recorded as int64, except for sum(), min(),
+ * max() or avg() of an operand the plan knows is a float; min() or max() of
+ * symbols is therefore int64 too (#2520).  Returns false and leaves @out
+ * alone when the session has no such relation, the relation no such lane, or
+ * its rows no recorded types. */
+bool
+col_session_relation_lane_type(wl_session_t *sess, const char *relation,
+    uint32_t lane, wirelog_column_type_t *out);
+
 /* Return the last scalar-expression status recorded by evaluation. */
 int
 col_session_get_expression_status(wl_session_t *sess);

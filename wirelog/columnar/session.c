@@ -4440,6 +4440,18 @@ session_invalidate_relation_caches(wl_col_session_t *sess, const char *name)
     sess->filt_cache_count = out;
 }
 
+bool
+col_session_relation_lane_type(wl_session_t *session, const char *relation,
+    uint32_t lane, wirelog_column_type_t *out)
+{
+    const col_rel_t *rel
+        = session ? session_find_rel(COL_SESSION(session), relation) : NULL;
+    if (!rel || !rel->column_types || lane >= rel->ncols)
+        return false;
+    *out = rel->column_types[lane];
+    return true;
+}
+
 int
 col_session_get_expression_status(wl_session_t *session)
 {

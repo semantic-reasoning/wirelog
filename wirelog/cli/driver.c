@@ -135,6 +135,7 @@ typedef struct {
 typedef struct {
     FILE *out;
     const wirelog_program_t *prog;
+    wl_session_t *session; /* types rows the program has no types for */
     const wl_intern_t *intern;
     bool has_any_output; /* true if any relation has .output */
     /* Per-relation output files (for .output(filename=...)) */
@@ -155,16 +156,16 @@ find_relation(const wirelog_program_t *prog, const char *name)
 }
 
 /*
- * Type of the physical column at index @phys, or INT64 when it cannot be
- * named.
+ * Type the program has for the physical column at index @phys, or INT64 when
+ * it has none.
  *
  * A relation's columns[] is its *declared* list; a row is laid out
  * physically, and an inline compound column occupies compound_arity slots
  * rather than one.  Indexing columns[] with a physical position therefore
  * shifts every type after the first inline compound and runs off the end on
  * the last one -- the mistake build_atom_scan() in ir/program.c warns about
- * by name, and that #962 fixed there.  Every renderer below goes through
- * this instead (#1036).
+ * by name, and that #962 fixed there.  Watch input goes through this
+ * instead, and every renderer below through output_column_type() (#1036).
  *
  * An inline compound's slot has the type its `.decl` names for it (#1037),
  * or int64, which is the same expansion io_ctx.c applies to the .input
@@ -182,22 +183,39 @@ physical_column_type(const wl_ir_relation_info_t *rel, uint32_t phys)
     return type;
 }
 
+/* Type of column @phys of an output row of @relation.  The program has no
+ * types for a rule head with neither a `.decl` nor facts; use the one the
+ * session records for its rows. */
+static wirelog_column_type_t
+output_column_type(const wl_output_ctx_t *ctx, const char *relation,
+    const wl_ir_relation_info_t *rel, uint32_t phys)
+{
+    wirelog_column_type_t type = WIRELOG_TYPE_INT64;
+
+    if (!rel || !wl_ir_relation_lane_type(rel, phys, &type))
+        (void)col_session_relation_lane_type(ctx->session, relation, phys,
+            &type);
+    return type;
+}
+
 /* Write a single tuple as a CSV row to the given file */
 static void
-write_tuple_csv(FILE *f, const wl_ir_relation_info_t *rel,
-    const wl_intern_t *intern, const int64_t *row, uint32_t ncols)
+write_tuple_csv(FILE *f, const wl_output_ctx_t *ctx, const char *relation,
+    const wl_ir_relation_info_t *rel, const int64_t *row, uint32_t ncols)
 {
     for (uint32_t i = 0; i < ncols; i++) {
         if (i > 0)
             fprintf(f, ",");
 
-        if (physical_column_type(rel, i) == WIRELOG_TYPE_STRING && intern) {
-            const char *str = wl_intern_reverse(intern, row[i]);
+        wirelog_column_type_t type = output_column_type(ctx, relation, rel, i);
+
+        if (type == WIRELOG_TYPE_STRING && ctx->intern) {
+            const char *str = wl_intern_reverse(ctx->intern, row[i]);
             if (str)
                 fprintf(f, "%s", str);
             else
                 fprintf(f, "%" PRId64, row[i]);
-        } else if (physical_column_type(rel, i) == WIRELOG_TYPE_FLOAT) {
+        } else if (type == WIRELOG_TYPE_FLOAT) {
             double value;
             memcpy(&value, &row[i], sizeof(value));
             fprintf(f, "%.17g", value);
@@ -229,7 +247,7 @@ print_tuple_cb(const char *relation, const int64_t *row, uint32_t ncols,
             if (ctx->output_files[i].relation
                 && strcmp(ctx->output_files[i].relation, relation) == 0
                 && ctx->output_files[i].file) {
-                write_tuple_csv(ctx->output_files[i].file, rel, ctx->intern,
+                write_tuple_csv(ctx->output_files[i].file, ctx, relation, rel,
                     row, ncols);
                 break;
             }
@@ -243,14 +261,15 @@ print_tuple_cb(const char *relation, const int64_t *row, uint32_t ncols,
         if (i > 0)
             fprintf(ctx->out, ", ");
 
-        if (physical_column_type(rel, i) == WIRELOG_TYPE_STRING
-            && ctx->intern) {
+        wirelog_column_type_t type = output_column_type(ctx, relation, rel, i);
+
+        if (type == WIRELOG_TYPE_STRING && ctx->intern) {
             const char *str = wl_intern_reverse(ctx->intern, row[i]);
             if (str)
                 fprintf(ctx->out, "\"%s\"", str);
             else
                 fprintf(ctx->out, "%" PRId64, row[i]);
-        } else if (physical_column_type(rel, i) == WIRELOG_TYPE_FLOAT) {
+        } else if (type == WIRELOG_TYPE_FLOAT) {
             double value;
             memcpy(&value, &row[i], sizeof(value));
             fprintf(ctx->out, "%.17g", value);
@@ -407,14 +426,15 @@ delta_tuple_cb(const char *relation, const int64_t *row, uint32_t ncols,
         if (i > 0)
             fprintf(ctx->out, ", ");
 
-        if (physical_column_type(rel, i) == WIRELOG_TYPE_STRING
-            && ctx->intern) {
+        wirelog_column_type_t type = output_column_type(ctx, relation, rel, i);
+
+        if (type == WIRELOG_TYPE_STRING && ctx->intern) {
             const char *str = wl_intern_reverse(ctx->intern, row[i]);
             if (str)
                 fprintf(ctx->out, "\"%s\"", str);
             else
                 fprintf(ctx->out, "%" PRId64, row[i]);
-        } else if (physical_column_type(rel, i) == WIRELOG_TYPE_FLOAT) {
+        } else if (type == WIRELOG_TYPE_FLOAT) {
             double value;
             memcpy(&value, &row[i], sizeof(value));
             fprintf(ctx->out, "%.17g", value);
@@ -577,6 +597,7 @@ wl_run_pipeline(const char *source, uint32_t num_workers, bool delta_mode,
     wl_output_ctx_t ctx = {
         .out = out,
         .prog = prog,
+        .session = sess,
         .intern = prog->intern,
         .has_any_output = has_any_output,
         .output_files = output_files,

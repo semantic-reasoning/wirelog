@@ -399,9 +399,11 @@ append_result_row(wirelog_result_t *result, wl_result_relation_t *rel,
     return true;
 }
 
+/* A relation's types come from the program, which has them from its `.decl` or
+ * its facts, or else from what the session records for its rows. */
 static bool
-result_set_types_from_program(wirelog_result_t *result,
-    const wirelog_program_t *program)
+result_set_types(wirelog_result_t *result, const wirelog_program_t *program,
+    wl_session_t *session)
 {
     for (uint32_t i = 0; i < result->count; i++) {
         wl_result_relation_t *out = &result->relations[i];
@@ -425,7 +427,9 @@ result_set_types_from_program(wirelog_result_t *result,
         }
         for (uint32_t k = 0; k < out->cols; k++) {
             types[k] = WIRELOG_TYPE_INT64;
-            (void)wl_ir_relation_lane_type(decl, k, &types[k]);
+            if (!wl_ir_relation_lane_type(decl, k, &types[k]))
+                (void)col_session_relation_lane_type(session, out->name, k,
+                    &types[k]);
         }
         if (!result_publish_admission(result, &pending, target)) {
             free(types);
@@ -853,7 +857,7 @@ wirelog_evaluate(wirelog_executor_t *executor, wirelog_error_t *error)
         return NULL;
     }
     if (!result_add_empty_relations(result, executor->plan, executor->program)
-        || !result_set_types_from_program(result, executor->program)) {
+        || !result_set_types(result, executor->program, executor->session)) {
         wirelog_result_free(result);
         set_error(error, WIRELOG_ERR_MEMORY);
         return NULL;
