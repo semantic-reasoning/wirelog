@@ -7935,7 +7935,7 @@ foreach join_host_case : [
   'domains-kind5', 'domains-kind6', 'domains-kind7', 'domains-kind8',
   'domains-kind9', 'domains-kind11',
   'domains-wide-plain', 'domains-wide-timestamped', 'domains-capacity',
-  'growth-stop', 'growth-partial', 'growth-precommit', 'growth-table', 'growth-exact', 'growth-denied',
+  'growth-stop', 'growth-partial', 'growth-precommit', 'growth-table', 'growth-exact', 'growth-exact-oom', 'growth-denied',
   'recovery', 'failures', 'funding', 'sink-end', 'stream-end', 'stream-batch-end',
   'stream-finish',
   'stream-row', 'sink-row',
