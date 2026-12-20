@@ -46,9 +46,9 @@
 /* ======================================================================== */
 
 /*
- * The built-in CSV adapter calls wl_intern_put directly (0-based IDs)
- * to stay consistent with the legacy wl_csv_read_file_ex path.
- * External adapters should use wirelog_io_ctx_intern_string (1-based) instead.
+ * Preserve detailed CSV errors with wl_intern_put_checked(). Both paths
+ * store raw STRING IDs, including zero. External adapters use
+ * wirelog_io_ctx_intern_string(), which returns -1 on failure.
  */
 static int
 csv_intern_trampoline(void *opaque, const char *str, int64_t *out_id)

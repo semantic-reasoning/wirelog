@@ -53,8 +53,10 @@ extern "C" {
  *      retrievable via `wirelog_io_last_error()`.  Plugin authors
  *      built against v0.30.0 must rebuild against v0.40+ to
  *      ABI-version 2u.
+ *   3u: wirelog_io_ctx_intern_string() returns raw symbol IDs. Rebuild
+ *      adapters and remove any subtraction of one before storing IDs.
  */
-#define WIRELOG_IO_ABI_VERSION   2u
+#define WIRELOG_IO_ABI_VERSION   3u
 #define WIRELOG_IO_MAX_ADAPTERS  32
 
 /* ======================================================================== */
@@ -89,7 +91,7 @@ typedef struct wirelog_io_ctx wirelog_io_ctx_t;
  * Before #985 both accessors reported the declared column count and the
  * declared per-column types, which named a stride the storage does not use;
  * an adapter for such a relation was handed the wrong width and the wrong
- * types.  The signatures are unchanged and WIRELOG_IO_ABI_VERSION is
+ * types.  The stride fix in #985 kept the signatures and ABI version
  * unchanged, but an adapter that reconstructed the stride from a schema of
  * its own -- rather than from num_cols, as the contract in
  * docs/io-adapters.md requires -- will now disagree with wirelog for a
@@ -103,6 +105,9 @@ WIRELOG_API wirelog_column_type_t
 wirelog_io_ctx_col_type(const wirelog_io_ctx_t *ctx, uint32_t col);
 WIRELOG_API const char *
 wirelog_io_ctx_param(const wirelog_io_ctx_t *ctx, const char *key);
+
+/* Store the returned session symbol ID directly in a WIRELOG_TYPE_STRING
+ * slot. Zero is valid. NULL arguments or an intern failure return -1. */
 WIRELOG_API int64_t
 wirelog_io_ctx_intern_string(wirelog_io_ctx_t *ctx, const char *utf8);
 WIRELOG_API void *

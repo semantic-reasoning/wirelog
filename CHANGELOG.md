@@ -36,6 +36,10 @@ All notable changes to wirelog are documented in this file.
   the type.  Both printed the stored integer.  Some aggregate columns still
   print it, such as `min()` or `max()` of a symbol, or an aggregate of a
   float column that itself comes from such a head (#2520; found in #2514).
+- External I/O adapters now receive the exact symbol ID from
+  `wirelog_io_ctx_intern_string()`, including zero. The previous offset could
+  match the wrong rule. Rebuild all adapters for [I/O ABI 3](docs/MIGRATION.md#io-adapter-abi-3)
+  and remove any manual subtraction of one (#2516).
 
 ### Performance
 

@@ -168,19 +168,26 @@ test_intern_string(void)
     TEST("wirelog_io_ctx_intern_string returns consistent IDs");
 #ifdef TEST_CTX_PRESENT
     wirelog_column_type_t cols[] = { WIRELOG_TYPE_STRING };
-    wirelog_io_ctx_t *ctx = create_mock_ctx("intern", cols, 1, NULL, NULL, 0);
-    int64_t id1 = wirelog_io_ctx_intern_string(ctx, "hello");
-    if (id1 <= 0) {
-        FAIL("first intern returned non-positive ID"); destroy_mock_ctx(ctx);
-        return;
+    wl_intern_t *table = wl_intern_create();
+    wirelog_io_ctx_t *ctx = wirelog_io_ctx_create_test("intern", cols, 1,
+            NULL, NULL, 0, table);
+    if (!table || !ctx) {
+        FAIL("could not create intern context");
+    } else if (wirelog_io_ctx_intern_string(NULL, "hello") != -1
+        || wirelog_io_ctx_intern_string(ctx, NULL) != -1) {
+        FAIL("NULL arguments must return -1");
+    } else if (wirelog_io_ctx_intern_string(ctx, "hello") != 0
+        || wirelog_io_ctx_intern_string(ctx, "hello") != 0) {
+        FAIL("first symbol must retain ID zero");
+    } else {
+        ctx->intern = NULL;
+        if (wirelog_io_ctx_intern_string(ctx, "hello") != -1)
+            FAIL("missing intern table must return -1");
+        else
+            PASS();
     }
-    int64_t id2 = wirelog_io_ctx_intern_string(ctx, "hello");
-    if (id2 != id1) {
-        FAIL("second intern returned different ID"); destroy_mock_ctx(ctx);
-        return;
-    }
-    PASS();
     destroy_mock_ctx(ctx);
+    wl_intern_free(table);
 #else
     SKIP("context accessors not yet implemented (#453)");
 #endif

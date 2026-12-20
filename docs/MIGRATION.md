@@ -9,6 +9,19 @@ steps for each significant Wirelog release. Entries are ordered newest first.
 
 ## After 0.73
 
+### I/O adapter ABI 3
+
+Rebuild all external I/O adapters against the new headers. The registry
+rejects ABI 2 adapters even when they only handle numeric columns. The
+struct layout is unchanged, but the symbol ID contract has changed (#2516).
+
+With `WIRELOG_IO_ABI_VERSION >= 3`, store the result of
+`wirelog_io_ctx_intern_string()` directly. Check for a negative result
+before writing the row. Zero is the first valid symbol ID and `-1` signals
+a NULL argument or an intern failure. ABI 2 returned the ID plus one on
+success. If you maintain both builds, keep any subtraction of one only in
+the ABI 2 build and only after checking for failure.
+
 ### Identify errors at run time
 
 Hosts that load multiple library versions can resolve `wirelog_error_name`
