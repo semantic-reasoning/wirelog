@@ -349,3 +349,27 @@ checks the retained launch id, original attempt, cursor, phase and target.
 The same matrix covers drain after an Original cancellation, including
 the turn that consumes the launch. Healthy reruns compare Original totals
 and successor behavior independently of the support reports.
+
+### Session receipts by provider
+
+The K3 provider check requires four MAIN histories in each of the
+default, recursive, observed and Snapshot test logs. Each offer captures
+the MAIN allocation and previous generation. A completed report belongs
+to that offer only if the allocation is unchanged and the id has advanced
+by one. Across a construction, including refused offers and the consuming
+turn, both the allocation identity and attempt id of the retained launch
+must match. A different MAIN use between constructions need not be an
+initializer offer.
+
+Only the first settlement notice adds the report's consumed value.
+Deferred ACKs, zero-debit refusals and the successor's Original report
+are excluded. Two separate histories use either three short grants or
+three stops at opening per paid action. For s owner clear chunks, a
+successful construction has s + 6 paid actions. At cancellation on the
+last CLEAR, CAPTURE and ADMIT precede s − 1 completed CLEAR actions,
+s cancellation actions and one launch consumption, totaling 2s + 2.
+The checker uses the lifecycle layout from the same build. It compares
+the two refusal modes within each route and checks the reported debit,
+retained generations and repeated ACK deferrals. The counts describe
+the session's automatic JOIN. They do not certify a unary production
+caller or a time or instruction bound.

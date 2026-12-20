@@ -32826,13 +32826,14 @@ wl_columnar_session_prepared_parent_ack(wl_col_session_t *sess,
 #ifdef WL_SESSION_TEST_HOOKS
 wl_evaluation_control_t *
 wl_columnar_session_test_prepared_support(const wl_col_session_t *sess,
-    uint64_t *id, uint64_t *launch_id)
+    uint64_t *id, uint64_t *launch_id, uint64_t *launch_identity)
 {
     const wl_columnar_controlled_step_t *step = sess->controlled_step;
     const wl_columnar_session_financier_t *f =
         &step->observed_origin.terminal_funding;
     *id = f->id;
     *launch_id = step->previous_funding_id;
+    *launch_identity = wl_evaluation_control_identity(step->previous_funding);
     return f->control;
 }
 

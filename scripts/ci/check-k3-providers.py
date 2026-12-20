@@ -161,7 +161,7 @@ def provider(builddir):
     return system, compiler, threads.pop()
 
 
-def prepared_profile(actual, stdout):
+def prepared_profile(actual, stdout, sessions=None):
     """Reconcile physical layout with the two independently paid BEGIN histories."""
     lines = [line for line in stdout.splitlines() if line.startswith("prepared ")]
     if len(lines) != 3:
@@ -187,7 +187,50 @@ def prepared_profile(actual, stdout):
     for route, line in zip(("unary", "JOIN"), lines[1:]):
         if line != f"prepared {route} turns {turns} support {turns * 256} original 256":
             raise SystemExit(f"{actual}: inconsistent prepared {route} receipts")
-    return f"{lines[0]}, unary and JOIN each {turns} supports ({turns * 256} total), Original 256"
+    summary = f"{lines[0]}, unary and JOIN each {turns} supports ({turns * 256} total), Original 256"
+    if sessions is not None:
+        for route in ("default", "recursive", "observed", "snapshot"):
+            name = "evaluation_join_prepared_init_" + route
+            summary += ", " + session_profile(route, steps, sessions.get(name, ""))
+    return summary
+
+
+def session_profile(route, steps, stdout):
+    """Reconcile each history with the same binary layout as the component fixture."""
+    rows = {}
+    for line in stdout.splitlines():
+        if not line.startswith("MAIN "):
+            continue
+        match = re.fullmatch(
+            rf"MAIN {route} (short|open) (ok|abort) constructions ([0-9]+) "
+            r"offers ([0-9]+) settled ([0-9]+) debit ([0-9]+) retained ([0-9]+) "
+            r"deferred ([0-9]+) admit ([0-9]+) clear ([0-9]+) cancel ([0-9]+) launch ([0-9]+)",
+            line)
+        if not match:
+            raise SystemExit(f"{route}: malformed MAIN history")
+        mode, outcome, *values = match.groups()
+        if (mode, outcome) in rows:
+            raise SystemExit(f"{route}: duplicate MAIN history")
+        count, offers, settled, debit, retained, deferred, admit, clear, cancel, launch = map(int, values)
+        if outcome == "ok":
+            if count < 2:
+                raise SystemExit(f"{route}: missing repeated construction")
+            actions = count * (steps + 6)
+            phases = (count, count * steps, 0, 0)
+        else:
+            # CAPTURE, ADMIT, all but the last CLEAR, full CANCEL and launch consume.
+            if count != 1:
+                raise SystemExit(f"{route}: unexpected cancelled construction")
+            actions = 2 * steps + 2
+            phases = (1, steps - 1, steps, 1)
+        if ((admit, clear, cancel, launch) != phases or settled != actions
+                or debit != 256 * actions or retained != 3 * actions
+                or offers != retained + actions or deferred != 2 * actions):
+            raise SystemExit(f"{route}: inconsistent MAIN history for {mode} {outcome}")
+        rows[mode, outcome] = debit
+    if len(rows) != 4 or any(rows["short", case] != rows["open", case] for case in ("ok", "abort")):
+        raise SystemExit(f"{route}: missing or divergent MAIN histories")
+    return f"{route} MAIN ok/abort {rows['open', 'ok']}/{rows['open', 'abort']} per mode"
 
 
 def check(builddir, expected, extra_logs=()):
@@ -209,6 +252,7 @@ def check(builddir, expected, extra_logs=()):
             raise SystemExit(f"{builddir}: missing test log {path}")
         log_paths.append(path)
     lifecycle = ""
+    sessions = {}
     results = {}
     for path in log_paths:
         if not path.is_file():
@@ -223,11 +267,13 @@ def check(builddir, expected, extra_logs=()):
                     results[name] = result["result"]
                     if name == "evaluation_prepared_lifecycle":
                         lifecycle = result.get("stdout") or ""
+                    elif name.startswith("evaluation_join_prepared_init_"):
+                        sessions[name] = result.get("stdout") or ""
     failures = {name: results.get(name, "MISSING") for name in TESTS if results.get(name) != "OK"}
     if failures:
         raise SystemExit(f"{builddir}: {failures}")
     message = f"JOIN {actual}: {len(results)} tests passed ({os.getenv('GITHUB_SHA', 'local')})"
-    message += f" - {prepared_profile(actual, lifecycle)}"
+    message += f" - {prepared_profile(actual, lifecycle, sessions)}"
     print(message, flush=True)
     if os.getenv("GITHUB_STEP_SUMMARY"):
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:

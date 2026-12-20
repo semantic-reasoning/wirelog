@@ -243,7 +243,14 @@ typedef struct {
 static init_plan_t init_plan;
 static unsigned init_calls, init_constructions;
 static unsigned init_index, init_target_calls, init_refused, init_left;
-static uint64_t init_refused_identity, init_refused_id, init_launch_id;
+typedef struct {
+    uint64_t debit;
+    unsigned settled, deferred, retained, admit, clear, cancel, launch;
+} init_ledger_t;
+
+static init_ledger_t init_ledger;
+static uint64_t init_offer_identity, init_offer_id;
+static uint64_t init_launch_identity, init_launch_id;
 static unsigned init_open_refused;
 static wl_columnar_eval_stack_prepared_init_view_t init_before_stop;
 static unsigned init_birth_faults;
@@ -269,6 +276,31 @@ init_ack(wl_col_session_t *session, uint64_t support, uint64_t id,
         && view.support_identity == support && view.support_id == id);
     if (!retry) {
         CHECK(!init_support && !init_support_id);
+        uint64_t current, launch, identity;
+        wl_evaluation_control_t *main_support =
+            wl_columnar_session_test_prepared_support(session, &current,
+                &launch, &identity);
+        wl_evaluation_control_report_t report;
+        CHECK(support == init_offer_identity && id == init_offer_id + 1
+            && current == id && launch == init_launch_id
+            && identity == init_launch_identity
+            && wl_evaluation_control_identity(main_support) == support
+            && !wl_evaluation_control_active_attempt_id(main_support)
+            && !wl_evaluation_control_report(main_support, &report)
+            && report.attempt_id == id && !report.result
+            && report.limit == 256 && report.consumed == 256);
+        init_ledger.debit += report.consumed;
+        if (view.action == WL_COLUMNAR_EVAL_STACK_PREPARED_INIT_ADMIT)
+            ++init_ledger.admit;
+        if (view.action == WL_COLUMNAR_EVAL_STACK_PREPARED_INIT_CLEAR)
+            ++init_ledger.clear;
+        if (view.action == WL_COLUMNAR_EVAL_STACK_PREPARED_INIT_CANCEL)
+            ++init_ledger.cancel;
+        if (view.launch_consumed) {
+            CHECK(view.action ==
+                WL_COLUMNAR_EVAL_STACK_PREPARED_INIT_CANCELLED);
+            ++init_ledger.launch;
+        }
         init_support = support; init_support_id = id;
         ++init_settlements;
         return false;
@@ -320,13 +352,22 @@ init_limit(const wl_col_session_t *session,
     CHECK(!wl_columnar_eval_stack_auto_initializer_inspect(
             session->cleanup_active, session, &view));
     wl_evaluation_control_t *original = session->base.evaluation_control;
+    uint64_t id, launch_id, launch_identity;
+    wl_evaluation_control_t *main_support =
+        wl_columnar_session_test_prepared_support(session, &id, &launch_id,
+            &launch_identity);
+    CHECK(launch_identity && launch_id && main_support);
+    if (!init_retry && view.phase ==
+        WL_COLUMNAR_EVAL_STACK_PREPARED_INIT_CAPTURE) {
+        init_launch_id = launch_id;
+        init_launch_identity = launch_identity;
+    }
+    CHECK(launch_identity == init_launch_identity &&
+        launch_id == init_launch_id);
     if (init_retry) {
-        uint64_t id, launch_id;
-        wl_evaluation_control_t *main_support =
-            wl_columnar_session_test_prepared_support(session, &id, &launch_id);
         wl_evaluation_control_report_t report;
         CHECK(wl_evaluation_control_identity(main_support) ==
-            init_refused_identity && id == init_refused_id + 1
+            init_offer_identity && id == init_offer_id + 1
             && !wl_evaluation_control_active_attempt_id(main_support)
             && !wl_evaluation_control_report(main_support, &report)
             && report.attempt_id == id && !report.consumed
@@ -340,8 +381,11 @@ init_limit(const wl_col_session_t *session,
             && view.target == init_before_stop.target
             && view.cursor == init_before_stop.cursor
             && view.launch_consumed == init_before_stop.launch_consumed);
+        ++init_ledger.retained;
         if (init_plan.stop_open) ++init_open_refused;
     }
+    init_offer_identity = wl_evaluation_control_identity(main_support);
+    init_offer_id = id;
     if (init_references) {
         uint64_t seeded = 0;
         CHECK(!wl_evaluation_control_test_seed_references(original,
@@ -377,9 +421,6 @@ init_limit(const wl_col_session_t *session,
         init_retry = true;
         ++init_refused;
         init_before_stop = view;
-        init_refused_identity = wl_evaluation_control_identity(
-            wl_columnar_session_test_prepared_support(session,
-            &init_refused_id, &init_launch_id));
         if (init_plan.stop_open) {
             wl_evaluation_control_test_source_observation_cancel_at =
                 WL_EVALUATION_CONTROL_TEST_SOURCE_MAIN_REBEGIN_NATIVE_OPEN;
@@ -401,6 +442,7 @@ typedef struct {
 
 typedef struct {
     int result;
+    init_ledger_t ledger;
     unsigned calls, constructions, target_calls, refused;
     unsigned births, births_active;
     uint64_t consumed;
@@ -481,6 +523,7 @@ init_counters_reset(const init_plan_t *plan)
 {
     init_plan = plan ? *plan : (init_plan_t){0};
     init_calls = init_constructions = init_index = init_target_calls = 0;
+    init_ledger = (init_ledger_t){0};
     init_open_refused = init_refused = init_left = init_birth_faults = 0;
     init_injected = init_retry = false;
     CHECK(!init_references);
@@ -606,6 +649,9 @@ init_session_case(const init_program_t *program, bool snapshot,
     wl_columnar_session_test_main_birth = NULL;
     CHECK(init_birth_faults == injected->birth_faults);
     out->births = init_births; out->births_active = init_births_active;
+    out->ledger = init_ledger;
+    out->ledger.settled = init_settlements;
+    out->ledger.deferred = init_ack_deferrals;
     out->calls = init_calls; out->constructions = init_constructions;
     out->target_calls = init_target_calls; out->refused = init_refused;
     out->route = init_route; out->route_mixed = init_route_mixed;
@@ -673,6 +719,24 @@ typedef enum {
     INIT_ROUTE_OBSERVED,
     INIT_ROUTE_SNAPSHOT
 } init_route_row_t;
+
+/* Emit completed support reports before comparing across providers.
+ * A successor's Original report cannot stand in for a cancelled call. */
+static void
+init_emit(init_route_row_t row, bool opening, bool cancelled,
+    const init_outcome_t *out)
+{
+    static const char *const names[] = {
+        "default", "recursive", "observed", "snapshot"
+    };
+    const init_ledger_t *l = &out->ledger;
+    CHECK(out->births == 1 && !out->route_mixed);
+    printf("MAIN %s %s %s constructions %u offers %u settled %u debit %" PRIu64
+        " retained %u deferred %u admit %u clear %u cancel %u launch %u\n",
+        names[row], opening ? "open" : "short", cancelled ? "abort" : "ok",
+        out->constructions, out->calls, l->settled, l->debit, l->retained,
+        l->deferred, l->admit, l->clear, l->cancel, l->launch);
+}
 
 /* The session parent's initializer on one route, defined by the branch the
  * step takes and asserted at every action:
@@ -780,6 +844,7 @@ test_prepared_init_session(init_route_row_t row)
             && o.refused == refusals * healthy.calls
             && o.calls == healthy.calls + o.refused
             && o.consumed == healthy.consumed && !o.route_mixed);
+        init_emit(row, stop_open != 0, false, &o);
         const unsigned last_clear = 2u + steps - 1u;
         init_session_case(program, snapshot, observed, &(init_plan_t){
             .mode = INIT_INJECT_CANCEL, .construction = 1u,
@@ -791,6 +856,7 @@ test_prepared_init_session(init_route_row_t row)
             o.target_calls == last_clear + steps + 1u
             && o.refused == refusals * o.target_calls
             && o.calls == o.target_calls + o.refused && !o.route_mixed);
+        init_emit(row, stop_open != 0, true, &o);
     }
     for (unsigned mutex = 0; mutex < 2; ++mutex)
         for (unsigned close = 0; close < 2; ++close) {
