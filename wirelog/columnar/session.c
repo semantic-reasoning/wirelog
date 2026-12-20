@@ -2660,6 +2660,8 @@ void (*wl_columnar_session_test_join_birth_checkpoint)(
 uint64_t (*wl_columnar_session_test_framed_grant_limit)(
     const wl_col_session_t *, wl_columnar_eval_serial_framed_host_action_t,
     uint64_t);
+void (*wl_columnar_session_test_prepared_init_finish)(
+    wl_evaluation_control_t *, uint64_t, bool);
 bool (*wl_columnar_session_test_prepared_init_ack)(
     wl_col_session_t *, uint64_t, uint64_t, bool);
 uint64_t (*wl_columnar_session_test_prepared_init_limit)(
@@ -28151,6 +28153,12 @@ wl_columnar_session_financier_action_finish(void *payload)
         f->recipe.role == WL_SESSION_SOURCE_METADATA_MAIN && step &&
         f ==
         &step->observed_origin.terminal_funding ? &step->main_action : NULL;
+#ifdef WL_SESSION_TEST_HOOKS
+    bool paid = j && step->prepared_parent.action_pending &&
+        step->prepared_parent.action_outcome.needs_ack;
+    if (paid && wl_columnar_session_test_prepared_init_finish)
+        wl_columnar_session_test_prepared_init_finish(f->control, f->id, false);
+#endif
     int rc;
     if (j && wl_columnar_session_extrema_main_recipient(step, j) &&
         j->identity == j && j->phase == WL_COLUMNAR_SESSION_MAIN_REPORT &&
@@ -28168,10 +28176,22 @@ wl_columnar_session_financier_action_finish(void *payload)
         if (!rc && j->recipient != WL_COLUMNAR_SESSION_MAIN_REDUCE_CONSTRUCTOR)
             wl_session_source_extrema_retirement_handoff(&j->session->base,
                 step->operation_id);
+    } else if (j && step->prepared_parent.action_pending && f->retained &&
+        f->phase == WL_COLUMNAR_SESSION_FINANCE_CLOSE_FINISH) {
+        /* A paid initializer still owes its ACK when MAIN is cancelled
+         * after the action footer. Seal the exact generation with a final
+         * observation under the lock. REPORT remains a separate delivery. */
+        wl_evaluation_control_report_t sealed;
+        rc = wl_evaluation_control_financier_finish_report(f->control,
+                f->owner, f->id, &sealed);
     } else
         rc = wl_evaluation_control_financier_finish_commit(f->control,
                 f->owner, f->id);
     if (rc) return rc;
+#ifdef WL_SESSION_TEST_HOOKS
+    if (paid && wl_columnar_session_test_prepared_init_finish)
+        wl_columnar_session_test_prepared_init_finish(f->control, f->id, true);
+#endif
     f->phase = WL_COLUMNAR_SESSION_FINANCE_CLOSE_REPORT;
     return 0;
 }

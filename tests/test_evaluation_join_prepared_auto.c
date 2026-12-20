@@ -238,6 +238,7 @@ typedef struct {
     unsigned refusals;
     unsigned birth_faults;
     bool birth_mutex, close, successors, stop_open;
+    bool stop_before_finish, stop_after_finish;
 } init_plan_t;
 
 static init_plan_t init_plan;
@@ -265,6 +266,28 @@ static unsigned init_births, init_births_active;
  * The parent must neither repeat settlement nor borrow a new generation. */
 static uint64_t init_support, init_support_id;
 static unsigned init_settlements, init_ack_deferrals;
+static unsigned init_finishes, init_seals;
+
+static void
+init_finish(wl_evaluation_control_t *control, uint64_t id, bool sealed)
+{
+    CHECK(wl_evaluation_control_identity(control) == init_offer_identity
+        && id == init_offer_id + 1);
+    if (!sealed) {
+        CHECK(init_finishes == init_seals && init_finishes == init_settlements
+            && wl_evaluation_control_active_attempt_id(control) == id);
+        ++init_finishes;
+        if (init_plan.stop_before_finish)
+            wl_evaluation_control_request_cancel(control);
+    } else {
+        CHECK(init_finishes == init_seals + 1 &&
+            !wl_evaluation_control_active_attempt_id(control));
+        ++init_seals;
+        if (init_plan.stop_after_finish)
+            wl_evaluation_control_request_cancel(control);
+    }
+}
+
 static bool
 init_ack(wl_col_session_t *session, uint64_t support, uint64_t id,
     bool retry)
@@ -287,7 +310,11 @@ init_ack(wl_col_session_t *session, uint64_t support, uint64_t id,
             && wl_evaluation_control_identity(main_support) == support
             && !wl_evaluation_control_active_attempt_id(main_support)
             && !wl_evaluation_control_report(main_support, &report)
-            && report.attempt_id == id && !report.result
+            && report.attempt_id == id && !report.execution_status
+            && !report.cleanup_status
+            && report.result == (init_plan.stop_before_finish ?
+            WL_EVALUATION_CONTROL_CANCELLED : 0)
+            && (int)report.stop_reason == report.result
             && report.limit == 256 && report.consumed == 256);
         init_ledger.debit += report.consumed;
         if (view.action == WL_COLUMNAR_EVAL_STACK_PREPARED_INIT_ADMIT)
@@ -624,6 +651,8 @@ init_session_case(const init_program_t *program, bool snapshot,
     *out = (init_outcome_t){0};
     wl_columnar_session_test_prepared_init_limit = init_limit;
     init_settlements = init_ack_deferrals = 0;
+    init_finishes = init_seals = 0;
+    wl_columnar_session_test_prepared_init_finish = init_finish;
     wl_columnar_session_test_prepared_init_ack = init_ack;
     wl_columnar_session_test_main_birth = init_main_birth;
     wl_col_session_t *columnar = (wl_col_session_t *)session;
@@ -642,6 +671,8 @@ init_session_case(const init_program_t *program, bool snapshot,
     }
     wl_columnar_session_test_prepared_init_limit = NULL;
     wl_columnar_session_test_prepared_init_ack = NULL;
+    wl_columnar_session_test_prepared_init_finish = NULL;
+    CHECK(init_finishes == init_settlements && init_seals == init_settlements);
     CHECK(!wl_evaluation_control_test_source_observation_cancel_at);
     CHECK(!init_retry && init_open_refused ==
         (init_plan.stop_open ? init_refused : 0));
@@ -808,6 +839,24 @@ test_prepared_init_session(init_route_row_t row)
     CHECK(healthy.births == 1u && healthy.births_active == general);
     CHECK(healthy.busy_refused == !snapshot);
     CHECK(healthy.constructions > 1u);
+    /* A stop between action and FINISH belongs to that paid MAIN.
+     * A stop after publication cannot rewrite its report or affect reuse. */
+    for (unsigned after = 0; after < 2; ++after) {
+        init_plan_t late = {
+            .construction = 1u, .successors = true,
+            .stop_before_finish = !after, .stop_after_finish = after != 0
+        };
+        init_session_case(program, snapshot, observed, &late, &o);
+        CHECK(!o.result && o.calls == healthy.calls && !o.refused
+            && o.consumed == healthy.consumed
+            && o.ledger.debit == healthy.ledger.debit);
+        late.mode = INIT_INJECT_CANCEL;
+        late.stage = 1u + steps;
+        init_session_case(program, snapshot, observed, &late, &o);
+        CHECK(o.result == WL_EVALUATION_CONTROL_CANCELLED && !o.refused
+            && o.ledger.cancel == steps && o.ledger.launch == 1
+            && o.calls == 2u * steps + 2u);
+    }
     const unsigned targets[] = {1u, healthy.constructions};
     for (unsigned t = 0; t < 2; ++t) {
         const unsigned earlier = (targets[t] - 1u) * construct;
