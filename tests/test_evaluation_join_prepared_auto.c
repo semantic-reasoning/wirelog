@@ -256,7 +256,7 @@ static unsigned init_births, init_births_active;
 static uint64_t init_support, init_support_id;
 static unsigned init_settlements, init_ack_deferrals;
 static bool
-init_ack(const wl_col_session_t *session, uint64_t support, uint64_t id,
+init_ack(wl_col_session_t *session, uint64_t support, uint64_t id,
     bool retry)
 {
     wl_columnar_eval_stack_prepared_init_view_t view;
@@ -272,6 +272,9 @@ init_ack(const wl_col_session_t *session, uint64_t support, uint64_t id,
     }
     CHECK(init_support == support && init_support_id == id);
     if (init_ack_deferrals < 2u * init_settlements) {
+        /* Run the real settled request and consuming proof with the wrong
+         * launch disposition. The next attempt must see this same ACK. */
+        CHECK(wl_columnar_session_test_prepared_stale_ack(session) == EINVAL);
         ++init_ack_deferrals;
         return true;
     }

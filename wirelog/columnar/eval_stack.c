@@ -8938,12 +8938,29 @@ wl_columnar_eval_stack_auto_initializer_action_ack_owned(
     wl_col_session_t *session,
     wl_columnar_eval_stack_cleanup_frame_t *f,
     const wl_columnar_eval_serial_framed_host_request_t *request,
-    wl_evaluation_control_t *support, uint64_t id)
+    wl_evaluation_control_t *support, uint64_t id,
+    uint64_t original_identity, uint64_t support_identity,
+    const wl_columnar_eval_stack_prepared_init_action_outcome_t *outcome)
 {
     int rc = wl_columnar_eval_stack_auto_initializer_prove(session, f, request,
             support, id, NULL);
     if (rc) return rc;
+    /* Bind the parent journal to the same live proof before discharging
+     * the one-use ACK. In particular the parent uses launch_consumed to
+     * decide whether it must release its last reference to the launch. */
+    const wl_columnar_eval_stack_prepared_initializer_t *i =
+        wl_columnar_eval_stack_initializer(f);
+    if (i->plan != f->framed.plan || i->original != request->operation
+        || i->original_id != request->operation_id
+        || i->original_identity != original_identity
+        || i->support_identity != support_identity || i->support_id != id
+        || !outcome || !outcome->selected || !outcome->performed
+        || !outcome->needs_ack || outcome->published != i->published
+        || outcome->cancelled != i->cancelled
+        || outcome->semantic_cause != i->cause
+        || outcome->launch_consumed != i->launch_consumed) return EINVAL;
     rc = wl_columnar_eval_stack_prepared_init_ack_proven(f, support, id);
+    if (rc) return rc;
     request->reply->kind = WL_COLUMNAR_EVAL_SERIAL_FRAMED_REPLY_PREPARED_MORE;
     return rc;
 }
