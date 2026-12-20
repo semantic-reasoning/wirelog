@@ -435,9 +435,30 @@ wl_columnar_memory_resolve(const char *env_value,
     return WL_COLUMNAR_MEMORY_OK;
 }
 
+#if defined(_MSC_VER)
+static __declspec(thread) wl_columnar_memory_governor_denial_scope_t *
+    wl_columnar_memory_governor_denial_scope;
+#else
+static _Thread_local wl_columnar_memory_governor_denial_scope_t *
+    wl_columnar_memory_governor_denial_scope;
+#endif
+
+wl_columnar_memory_governor_denial_scope_t *
+wl_columnar_memory_governor_exchange_denial_scope(
+    wl_columnar_memory_governor_denial_scope_t *scope)
+{
+    wl_columnar_memory_governor_denial_scope_t *previous =
+        wl_columnar_memory_governor_denial_scope;
+    wl_columnar_memory_governor_denial_scope = scope;
+    return previous;
+}
+
 static wl_columnar_memory_admission_status_t
 wl_columnar_memory_note_denial(wl_columnar_memory_governor_t *governor)
 {
+    wl_columnar_memory_governor_denial_scope_t *scope =
+        wl_columnar_memory_governor_denial_scope;
+    if (scope && scope->governor == governor) scope->denied = true;
     (void)atomic_fetch_add_explicit(&governor->denied_admissions, UINT64_C(1),
         memory_order_relaxed);
     return WL_COLUMNAR_MEMORY_ADMISSION_DENIED;

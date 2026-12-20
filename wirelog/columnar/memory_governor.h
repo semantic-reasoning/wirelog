@@ -787,6 +787,17 @@ int wl_columnar_memory_governor_commit_source_attempt_controlled(
     wl_columnar_memory_reservation_t *token, const void *owner, bool *out,
     wl_evaluation_control_t *control, uint64_t attempt_id);
 
+/* Stack-owned observer for one synchronous serial body. Restore the
+ * previous observer on this thread before returning or yielding. */
+typedef struct {
+    const wl_columnar_memory_governor_t *governor;
+    bool denied;
+} wl_columnar_memory_governor_denial_scope_t;
+
+wl_columnar_memory_governor_denial_scope_t *
+wl_columnar_memory_governor_exchange_denial_scope(
+    wl_columnar_memory_governor_denial_scope_t *scope);
+
 /* How many admissions this governor has refused.  A session compares two reads
  * around an evaluation, because denial sites include worker setup that has no
  * session flag to set.  A governor can be shared, so an advance may be another

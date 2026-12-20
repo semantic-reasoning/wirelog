@@ -41142,9 +41142,9 @@ col_controlled_step_debt(const wl_col_session_t *sess)
            <= WL_COLUMNAR_SESSION_NATIVE_ERROR_FINAL));
 }
 
-/* Keep denial evidence across cleanup and retirement calls (#2351), but
-* exclude peer denials while the public caller owns an EAGAIN gap (#2303).
-* A peer advancing the shared count inside a call is still ambiguous. */
+/* Keep denial evidence across cleanup and retirement calls (#2351).
+ * Observe only the current thread and governor during a serial body.
+ * Parallel evaluation still needs the aggregate worker count. */
 static int
 col_session_step_invocation(wl_session_t *session)
 {
@@ -41186,9 +41186,17 @@ col_session_step_invocation(wl_session_t *session)
     ready_observed = wl_session_source_ready_backend_progress(session,
             WL_EVALUATION_CONTROL_SOURCE_READY_BACKEND_BODY);
     if (ready_observed) return ready_observed;
-    const uint64_t denials = col_session_governor_denials(sess);
+    bool serial = sess->num_workers == 1 && !sess->coordinator;
+    wl_columnar_memory_governor_denial_scope_t scope = {
+        .governor = wl_columnar_memory_governor_ref_get(sess->memory_governor)
+    };
+    uint64_t denials = serial ? 0 : col_session_governor_denials(sess);
+    wl_columnar_memory_governor_denial_scope_t *previous =
+        wl_columnar_memory_governor_exchange_denial_scope(serial ? &scope :
+            NULL);
     int rc = col_session_step_body(session);
-    if (col_session_governor_denials(sess) != denials)
+    wl_columnar_memory_governor_exchange_denial_scope(previous);
+    if (serial ? scope.denied : col_session_governor_denials(sess) != denials)
         sess->controlled_denial_seen = true;
     (void)wl_columnar_session_step_source_checkpoint(sess);
     (void)wl_session_source_ready_after_delivery(session,
