@@ -347,17 +347,18 @@ propagate failure and must not report a truncated successful result.
 | CSV staging and advanced-API conversion buffers | CSV/advanced API call, released at call completion | Excluded; temporary caller-facing buffers have independent ownership | Return `false` or the existing API error and discard the temporary buffer |
 
 The matrix intentionally has one admission owner per allocation. The result
-collector uses reservation move semantics when publishing a new token, so
-the reservation identity follows `wirelog_result_t` rather than a temporary
-stack object. The governor's denial, rollback, overflow, and exact-release
-fixtures provide the admission primitive evidence; the Linux-only
-`wirelog_result_oom` test uses linker allocation-failure injection over a
-32-row result so relation-table and row-buffer growth cannot silently return
-a truncated success. `wirelog_public_api` covers result lifetime after
-executor destruction and the public error path. Other platforms retain the
-same production transaction and ABI checks, while platform-specific allocator
-failure injection remains outside this unit because GNU `--wrap` is not a
-portable linker contract.
+collector uses reservation move semantics when publishing a new token, so the
+reservation identity follows `wirelog_result_t` rather than a temporary stack
+object. The governor's denial, rollback, overflow, and exact-release fixtures
+provide the admission primitive evidence; the Linux-only `wirelog_result_oom`
+test uses linker allocation-failure injection over a 32-row result so
+relation-table and row-buffer growth cannot silently return a truncated
+success, and denies each allocation and each result reservation in turn while
+a result gains relations with no rows (#2514). `wirelog_public_api` covers
+result lifetime after executor destruction and the public error path. Other
+platforms retain the same production transaction and ABI checks, while
+platform-specific allocator failure injection remains outside this unit
+because GNU `--wrap` is not a portable linker contract.
 # wirelog Memory Instrumentation
 
 This document describes what the columnar engine measures about its own

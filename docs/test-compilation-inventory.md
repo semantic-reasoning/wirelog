@@ -229,7 +229,7 @@ testlib_prod = static_library(
 | test_wirelog_advanced | defines `WL_SESSION_TEST_HOOKS=1` |
 | test_wirelog_easy | defines `WL_SESSION_TEST_HOOKS=1` |
 | test_wirelog_public_api | dep subset `(none)` |
-| test_wirelog_result_oom | defines `WIRELOG_BUILDING`; `b_lto=false`; `zlib_dep`; `WIRELOG_BUILDING` plugin build; dep subset `math_dep, mbedtls_dep, nanoarrow_dep, threads_dep, xxhash_dep, zlib_dep` |
+| test_wirelog_result_oom | defines `WIRELOG_BUILDING`; `b_lto=false`; `--wrap` of the allocator and `wl_columnar_memory_reserve`; `zlib_dep`; `WIRELOG_BUILDING` plugin build; dep subset `math_dep, mbedtls_dep, nanoarrow_dep, threads_dep, xxhash_dep, zlib_dep` |
 | test_workqueue_capacity | dep subset `threads_dep` |
 | test_workqueue_drain | dep subset `threads_dep` |
 

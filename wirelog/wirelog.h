@@ -316,6 +316,10 @@ wirelog_load_facts_from_csv(wirelog_executor_t *executor,
 /**
  * Evaluate the program and collect every IDB relation into a new result.
  *
+ * The result has an entry for each relation that was the head of a rule when
+ * the executor was created, including one that derived no rows.  A relation
+ * that heads no rule, such as one that only holds facts or input, has none.
+ *
  * Returns NULL and sets @error on failure.  If an evaluation reaches the
  * fixed-point iteration limit, it returns NULL with
  * WIRELOG_ERR_ITERATION_LIMIT and no partial result; the limit is fixed, so
@@ -328,14 +332,33 @@ wirelog_evaluate(wirelog_executor_t *executor, wirelog_error_t *error);
 /* Result API                                                               */
 /* ======================================================================== */
 
+/**
+ * Return the rows of a relation, or NULL if it has no rows or the result has
+ * no entry for @relation_name.
+ */
 WIRELOG_API const void *
 wirelog_result_get_relation(const wirelog_result_t *result,
     const char *relation_name);
 
+/**
+ * Return the number of rows of a relation.
+ *
+ * 0 means that the relation has no rows or that the result has no entry for
+ * @relation_name: an unknown name, or a relation that heads no rule even if
+ * it holds facts.  wirelog_result_write_csv() tells the two apart.
+ */
 WIRELOG_API uint64_t
 wirelog_result_relation_cardinality(const wirelog_result_t *result,
     const char *relation_name);
 
+/**
+ * Write the rows of a relation to @output_file, replacing the file.
+ *
+ * A relation with no rows gives an empty file and returns true.  A row of a
+ * relation with no columns is written as a blank line.  If the result has no
+ * entry for @relation_name, the call returns false with WIRELOG_ERR_EXEC and
+ * does not open the file.
+ */
 WIRELOG_API bool
 wirelog_result_write_csv(const wirelog_result_t *result,
     const char *relation_name, const char *output_file,

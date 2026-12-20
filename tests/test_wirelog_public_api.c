@@ -10,11 +10,21 @@
 
 #include "wirelog/wirelog.h"
 
+#include "test_tmpdir.h"
+
 #include <inttypes.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+#ifdef _WIN32
+#  include <process.h>
+#  define test_getpid _getpid
+#else
+#  include <unistd.h>
+#  define test_getpid getpid
+#endif
 
 #ifdef _WIN32
 /* MSVC's CRT lacks POSIX setenv / unsetenv; route through _putenv_s, as
@@ -457,10 +467,215 @@ test_executor_invalid_memory_budget_is_exec_error(void)
     return 0;
 }
 
+/* Issue #2514: a relation the rules derive is part of the result even with
+ * no rows, so writing it gives an empty file.  A relation that heads no rule
+ * and a name the program does not have keep failing. */
+
+/* Marks the output file before each write, so that a refused write is seen
+ * to leave it alone and an empty result is seen to truncate it. */
+static const char csv_marker[] = "STALE\n";
+
+static char csv_path[512];
+
+static bool
+csv_put(const char *path, const char *text)
+{
+    FILE *f = fopen(path, "w");
+    if (!f)
+        return false;
+    bool ok = fputs(text, f) >= 0;
+    return fclose(f) == 0 && ok;
+}
+
+/* Text mode, as the writer uses, so that Windows line ends compare equal. */
+static bool
+csv_holds(const char *path, const char *want)
+{
+    char got[256];
+    FILE *f = fopen(path, "r");
+    if (!f)
+        return false;
+    size_t n = fread(got, 1, sizeof(got) - 1, f);
+    fclose(f);
+    got[n] = '\0';
+    if (strcmp(got, want) == 0)
+        return true;
+    fprintf(stderr, "csv is '%s', expected '%s'\n", got, want);
+    return false;
+}
+
+/* @rows is the text write_csv must produce, or NULL if it must refuse. */
+typedef struct {
+    const char *relation;
+    uint64_t cardinality;
+    const char *rows;
+} csv_expect_t;
+
+static int
+check_result(const char *label, const wirelog_result_t *result,
+    const csv_expect_t *expect, size_t count)
+{
+    int failures = 0;
+    for (size_t i = 0; i < count; i++) {
+        const csv_expect_t *want = &expect[i];
+        wirelog_error_t err = WIRELOG_ERR_UNKNOWN;
+        uint64_t rows = wirelog_result_relation_cardinality(result,
+                want->relation);
+        const void *data = wirelog_result_get_relation(result,
+                want->relation);
+        bool marked = csv_put(csv_path, csv_marker);
+        bool wrote = wirelog_result_write_csv(result, want->relation,
+                csv_path, &err);
+        if (!marked || rows != want->cardinality
+            || (data != NULL) != (want->cardinality > 0)
+            || wrote != (want->rows != NULL)
+            || err != (want->rows ? WIRELOG_OK : WIRELOG_ERR_EXEC)
+            || !csv_holds(csv_path, want->rows ? want->rows : csv_marker)) {
+            fprintf(stderr, "%s: '%s' rows=%" PRIu64 " data=%d write=%d "
+                "err=%d\n", label, want->relation, rows, data != NULL,
+                wrote, (int)err);
+            failures = 1;
+        }
+    }
+    remove(csv_path);
+    return failures;
+}
+
+static int
+check_program(const char *label, const char *source, bool optimize,
+    const csv_expect_t *expect, size_t count)
+{
+    wirelog_error_t err = WIRELOG_ERR_UNKNOWN;
+    wirelog_program_t *program = wirelog_parse_string(source, &err);
+    wirelog_executor_t *executor = NULL;
+    wirelog_result_t *result = NULL;
+    int failures = 1;
+
+    if (program && (!optimize || wirelog_optimize(program, &err)))
+        executor = wirelog_executor_create(program, &err);
+    if (executor)
+        result = wirelog_evaluate(executor, &err);
+    if (result && err == WIRELOG_OK)
+        failures = check_result(label, result, expect, count);
+    else
+        fprintf(stderr, "%s: no result, err=%d\n", label, (int)err);
+
+    wirelog_result_free(result);
+    wirelog_executor_free(executor);
+    wirelog_program_free(program);
+    return failures;
+}
+
+#define CHECK_PROGRAM(label, source, expect)                          \
+        (check_program(label, source, false, expect,                      \
+        sizeof(expect) / sizeof((expect)[0]))                         \
+        + check_program(label " (optimized)", source, true, expect,       \
+        sizeof(expect) / sizeof((expect)[0])))
+
+static int
+test_empty_derived_relations_are_in_the_result(void)
+{
+    static const char filtered[] =
+        ".decl n(a: int64)\nn(1).\n"
+        ".decl o(a: int64)\no(X) :- n(X), X > 5.\n"
+        ".decl p(a: int64)\np(X) :- n(X).\n";
+    static const csv_expect_t filtered_want[] = {
+        { "p", 1, "1\n" },
+        { "o", 0, "" },
+        { "n", 0, NULL },
+        { "typo", 0, NULL },
+    };
+    static const char no_facts[] =
+        ".decl n(a: int64, b: int64)\n"
+        ".decl o(a: int64, b: int64)\no(X, Y) :- n(X, Y).\n"
+        ".decl q(a: int64)\nq(X) :- o(X, _).\n";
+    static const csv_expect_t no_facts_want[] = {
+        { "o", 0, "" },
+        { "q", 0, "" },
+        { "n", 0, NULL },
+        { "typo", 0, NULL },
+    };
+    static const char floats[] =
+        ".decl n(a: int64, b: float)\nn(1, 2.5).\n"
+        ".decl o(a: int64, b: float)\no(X, Y) :- n(X, Y), X > 5.\n"
+        ".decl p(a: int64, b: float)\np(X, Y) :- n(X, Y).\n";
+    static const csv_expect_t floats_want[] = {
+        { "o", 0, "" },
+        { "p", 1, "1,2.5\n" },
+    };
+    /* u and v have no .decl, so the program records no width for them and
+     * only the rows of v do.  t and f have no columns: a true one writes a
+     * blank line. */
+    static const char shapes[] =
+        ".decl n(a: int64, b: int64)\nn(1, 2).\n"
+        "u(X, Y) :- n(X, Y), X > 5.\n"
+        "v(X, Y) :- n(X, Y).\n"
+        ".decl t()\nt() :- n(X, _), X > 0.\n"
+        ".decl f()\nf() :- n(X, _), X > 5.\n"
+        ".decl i(a: int64, c: pair/2 inline)\n"
+        "i(X, X, Y) :- n(X, Y).\n"
+        ".decl j(a: int64, c: pair/2 inline)\n"
+        "j(X, X, Y) :- n(X, Y), X > 5.\n"
+        ".decl g(a: int64)\ng(9).\ng(X) :- n(X, _), X > 5.\n"
+        ".decl w(a: int64)\nw(X) :- u(X, _).\n";
+    static const csv_expect_t shapes_want[] = {
+        { "u", 0, "" },
+        { "v", 1, "1,2\n" },
+        { "t", 1, "\n" },
+        { "f", 0, "" },
+        { "i", 1, "1,1,2\n" },
+        { "j", 0, "" },
+        { "g", 1, "9\n" },
+        { "w", 0, "" },
+    };
+
+    return CHECK_PROGRAM("filtered", filtered, filtered_want)
+           + CHECK_PROGRAM("no facts", no_facts, no_facts_want)
+           + CHECK_PROGRAM("floats", floats, floats_want)
+           + CHECK_PROGRAM("shapes", shapes, shapes_want);
+}
+
+static int
+test_empty_relation_fills_on_a_later_evaluation(void)
+{
+    static const char source[] =
+        ".decl n(a: int64, b: float)\n"
+        ".decl o(a: int64, b: float)\no(X, Y) :- n(X, Y).\n";
+    static const csv_expect_t empty_want[] = { { "o", 0, "" } };
+    static const csv_expect_t filled_want[] = { { "o", 1, "1,2.5\n" } };
+    wirelog_error_t err = WIRELOG_ERR_UNKNOWN;
+    wirelog_program_t *program = wirelog_parse_string(source, &err);
+    wirelog_executor_t *executor
+        = program ? wirelog_executor_create(program, &err) : NULL;
+    wirelog_result_t *before
+        = executor ? wirelog_evaluate(executor, &err) : NULL;
+    wirelog_result_t *after = NULL;
+
+    if (before && csv_put(csv_path, "1,2.5\n")
+        && wirelog_load_facts_from_csv(executor, "n", csv_path, &err))
+        after = wirelog_evaluate(executor, &err);
+    int failures = !after;
+    if (after)
+        failures = check_result("before loading", before, empty_want, 1)
+            + check_result("after loading", after, filled_want, 1);
+    else
+        fprintf(stderr, "later evaluation failed err=%d\n", (int)err);
+
+    wirelog_result_free(after);
+    wirelog_result_free(before);
+    wirelog_executor_free(executor);
+    wirelog_program_free(program);
+    return failures;
+}
+
 int
 main(void)
 {
     int failures = 0;
+    char csv_name[64];
+    snprintf(csv_name, sizeof(csv_name), "wirelog_public_api_%d.csv",
+        (int)test_getpid());
+    test_tmppath(csv_path, sizeof(csv_path), csv_name);
     failures += test_utility_api();
     failures += test_program_input_metadata_api();
     failures += test_optimizer_api();
@@ -469,6 +684,8 @@ main(void)
     failures += test_executor_result_api();
     failures += test_result_outlives_executor();
     failures += test_executor_invalid_memory_budget_is_exec_error();
+    failures += test_empty_derived_relations_are_in_the_result();
+    failures += test_empty_relation_fills_on_a_later_evaluation();
     if (failures == 0)
         printf("test_wirelog_public_api: OK\n");
     return failures == 0 ? 0 : 1;
