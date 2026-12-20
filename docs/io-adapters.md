@@ -22,7 +22,7 @@ Both paths use the same adapter interface defined in
 #include <wirelog/io/io_adapter.h>
 
 typedef struct wirelog_io_adapter {
-    uint32_t    abi_version;   /* must equal WIRELOG_IO_ABI_VERSION (currently 2) */
+    uint32_t    abi_version;   /* must equal WIRELOG_IO_ABI_VERSION (currently 3) */
     const char *scheme;        /* e.g. "csv", "pcap"                        */
     const char *description;   /* human-readable, for diagnostics           */
 
@@ -62,7 +62,7 @@ internals:
 | `wirelog_io_ctx_num_cols(ctx)` | Physical row stride: `int64_t` slots per tuple (see below) |
 | `wirelog_io_ctx_col_type(ctx, i)` | Type of physical slot `i` (`WIRELOG_TYPE_INT64`, `WIRELOG_TYPE_STRING`, ...) |
 | `wirelog_io_ctx_param(ctx, key)` | `.input` parameter lookup (e.g. `"filename"`, `"delimiter"`) |
-| `wirelog_io_ctx_intern_string(ctx, utf8)` | Intern a string, returns `int64_t` id for `WIRELOG_TYPE_STRING` columns |
+| `wirelog_io_ctx_intern_string(ctx, utf8)` | Store the raw session ID directly in a `WIRELOG_TYPE_STRING` slot. Zero is valid. NULL arguments or intern failure return `-1`. |
 | `wirelog_io_ctx_platform(ctx)` | Platform context pointer (e.g. `JavaVM *` on Android) |
 | `wirelog_io_ctx_set_platform(ctx, ptr)` | Set platform context pointer; returns 0 on success |
 
@@ -98,9 +98,8 @@ the types are `INT64, STRING, INT64, STRING`.
 
 Before #985 both accessors reported the *declared* column count and the
 declared per-column types, which named a stride the storage does not use. The
-signatures and `WIRELOG_IO_ABI_VERSION` are unchanged; what changed is the
-value for a relation with an inline compound column. An adapter that already
-sizes its output from `num_cols` -- which this contract has always required
+stride fix in #985 kept the signatures and ABI version unchanged. An adapter that
+already sizes its output from `num_cols` -- which this contract has always required
 -- needs no change. One that reconstructs the stride from a schema of its own
 will now disagree with wirelog for those relations.
 
@@ -291,8 +290,8 @@ The CLI calls `dlopen` + `dlsym("wirelog_io_plugin_entry")`, validates the ABI
 version, and bulk-registers all returned adapters.
 
 The export macro and `wirelog_io_plugin_entry` declaration are defined in
-`<wirelog/io/io_adapter.h>`. Plugins must compile against the ABI-2 header
-(`WIRELOG_IO_ABI_VERSION == 2u`) and export the entry symbol shown above.
+`<wirelog/io/io_adapter.h>`. Plugins must compile against the ABI-3 header
+(`WIRELOG_IO_ABI_VERSION == 3u`) and export the entry symbol shown above.
 
 ---
 
@@ -312,9 +311,11 @@ The ownership contract is simple:
 
 ## 6. ABI versioning policy
 
-- The initial I/O adapter ABI version was `1` (the v0.30.0 interface). The
-  current `WIRELOG_IO_ABI_VERSION` is `2`; it was introduced when the public
-  adapter symbols were renamed for v0.40+.
+- The initial I/O adapter ABI version was `1` (the v0.30.0 interface). Version
+  `2` renamed the public adapter symbols for v0.40+. Version `3` corrects
+  `wirelog_io_ctx_intern_string()` to match `wirelog_session_lookup_symbol()`
+  in the same session. Rebuild all adapters and remove any manual subtraction
+  of one. See the [migration guide](MIGRATION.md#io-adapter-abi-3).
 - The registry rejects adapters with a mismatched version at registration time.
 - A version bump is required when:
   - A field is added to or removed from `wirelog_io_adapter_t`.

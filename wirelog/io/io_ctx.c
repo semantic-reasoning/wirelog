@@ -190,13 +190,9 @@ wirelog_io_ctx_param(const wirelog_io_ctx_t *ctx, const char *key)
 int64_t
 wirelog_io_ctx_intern_string(wirelog_io_ctx_t *ctx, const char *utf8)
 {
-    if (!ctx || !ctx->intern)
-        return -1;
-    int64_t id = wl_intern_put(ctx->intern, utf8);
-    if (id < 0)
-        return -1;
-    /* Return 1-based IDs so callers can treat 0 as invalid/absent. */
-    return id + 1;
+    /* STRING columns store the raw ID, including zero. NULL or failure
+     * returns -1, as in wl_intern_put(). */
+    return ctx ? wl_intern_put(ctx->intern, utf8) : -1;
 }
 
 void *

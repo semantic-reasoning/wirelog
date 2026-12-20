@@ -24,6 +24,8 @@
 #include "wirelog/evaluation_control.h"
 #include "wirelog/ir/program.h"
 #include "wirelog/session.h"
+#include "wirelog/session_facts.h"
+#include "wirelog/io/io_ctx_internal.h"
 
 #include <stdbool.h>
 #include <stdint.h>
@@ -948,6 +950,78 @@ test_key_schema_refusal(void)
     wirelog_program_free(prog);
 }
 
+static int
+read_symbols(wirelog_io_ctx_t *ctx, int64_t **data, uint32_t *n, void *user)
+{
+    int64_t *ids = user;
+    ids[0] = wirelog_io_ctx_intern_string(ctx, "alice");
+    ids[1] = wirelog_io_ctx_intern_string(ctx, "carol");
+    if (ids[0] < 0 || ids[1] < 0)
+        return -1;
+    *data = malloc(2 * sizeof(**data));
+    if (!*data)
+        return -1;
+    memcpy(*data, ids, 2 * sizeof(**data));
+    *n = 2;
+    return 0;
+}
+
+static void
+test_adapter_symbols(void)
+{
+    int64_t ids[2] = { -1, -1 };
+    wirelog_io_adapter_t adapter = {
+        .abi_version = 2, .scheme = "symbol_probe", .read = read_symbols,
+        .user_data = ids
+    };
+    if (wirelog_io_register_adapter(&adapter) == 0) {
+        wirelog_io_unregister_adapter(adapter.scheme);
+        CHECK(false, "ABI 2 adapter accepted");
+    }
+    adapter.abi_version = WIRELOG_IO_ABI_VERSION;
+    if (wirelog_io_register_adapter(&adapter) != 0) {
+        CHECK(false, "adapter registration failed");
+        return;
+    }
+    wirelog_program_t *prog = parse(
+        ".decl n(a: symbol)\n.input n(io=\"symbol_probe\", filename=\"x\")\n"
+        ".decl hit(k: int64)\n"
+        "hit(1) :- n(\"alice\").\n"
+        "hit(2) :- n(\"bob\").\n"
+        "hit(3) :- n(\"carol\").\n");
+    wl_columnar_memory_governor_ref_t *ref = enforcing_governor();
+    wirelog_session_t *s = open_governed(prog, ref);
+    wl_session_t *inner = wirelog_session_testhook_inner(s);
+    CHECK(wl_session_load_input_files(inner, prog) == 0, "load symbols");
+    CHECK(wirelog_io_unregister_adapter(adapter.scheme) == 0, "unregister");
+    CHECK(ids[0] == 0, "first adapter symbol must be zero");
+    const char *names[] = { "alice", "carol" };
+    for (unsigned i = 0; i < 2; i++) {
+        int64_t id;
+        bool found;
+        CHECK(wirelog_session_lookup_symbol(s, names[i], &id, &found)
+            == WIRELOG_SOURCE_QUERY_OK && found && id == ids[i],
+            "adapter ID disagrees with lookup for %s", names[i]);
+    }
+    struct delta_log log = { 0 };
+    CHECK(wirelog_session_snapshot(s, record_tuple, &log) == WIRELOG_OK,
+        "snapshot");
+    CHECK(strstr(log.buf, "hit(1)") && !strstr(log.buf, "hit(2)")
+        && strstr(log.buf, "hit(3)"), "unexpected matches %s", log.buf);
+
+    wirelog_io_ctx_t *ctx = wirelog_io_ctx_create_test("n", NULL, 0,
+            NULL, NULL, 0, prog->intern);
+    starve(COL_SESSION(inner), true);
+    CHECK(ctx && wirelog_io_ctx_intern_string(ctx, "new") == -1,
+        "denied intern must return -1");
+    starve(COL_SESSION(inner), false);
+    CHECK(wirelog_io_ctx_intern_string(ctx, "new") >= 0, "retry intern");
+    wirelog_io_ctx_destroy(ctx);
+    wirelog_session_destroy(s);
+    wl_columnar_memory_governor_ref_release(ref);
+    wirelog_program_free(prog);
+}
+
 static void
 test_mixed_symbols_and_lookup(void)
 {
@@ -1295,6 +1369,7 @@ main(void)
     test_typed_rollback_revokes();
     test_key_exists();
     test_key_schema_refusal();
+    test_adapter_symbols();
     test_mixed_symbols_and_lookup();
     test_unit2_reentry();
     test_failed_step_with_callback_and_snapshot();
