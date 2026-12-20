@@ -247,6 +247,7 @@ static unsigned init_index, init_target_calls, init_refused, init_left;
 typedef struct {
     uint64_t debit;
     unsigned settled, deferred, retained, admit, clear, cancel, launch;
+    unsigned samples, stops, cancelled_reports, lost_claims;
 } init_ledger_t;
 
 static init_ledger_t init_ledger;
@@ -276,6 +277,7 @@ static void
 init_contend(wl_evaluation_control_t *control)
 {
     CHECK(control == init_claim_control);
+    ++init_ledger.lost_claims;
     if (!init_claims++) CHECK(!wl_evaluation_control_retain(control));
     else {
         CHECK(init_claims == 2);
@@ -332,6 +334,8 @@ init_ack(wl_col_session_t *session, uint64_t support, uint64_t id,
                 WL_COLUMNAR_EVAL_STACK_PREPARED_INIT_CANCEL &&
                 view.physical_cancelled) ++expected;
             CHECK(wl_columnar_eval_stack_test_paid_samples == expected);
+            init_ledger.samples += wl_columnar_eval_stack_test_paid_samples;
+            init_ledger.stops += wl_columnar_eval_stack_test_paid_stops;
             paid_stop = init_plan.paid_cut <= expected;
             CHECK(wl_columnar_eval_stack_test_paid_stops ==
                 (paid_stop ? expected - init_plan.paid_cut + 1u : 0u));
@@ -348,6 +352,8 @@ init_ack(wl_col_session_t *session, uint64_t support, uint64_t id,
             WL_EVALUATION_CONTROL_CANCELLED : 0)
             && (int)report.stop_reason == report.result
             && report.limit == 256 && report.consumed == 256);
+        if (report.result == WL_EVALUATION_CONTROL_CANCELLED)
+            ++init_ledger.cancelled_reports;
         init_ledger.debit += report.consumed;
         if (view.action == WL_COLUMNAR_EVAL_STACK_PREPARED_INIT_ADMIT)
             ++init_ledger.admit;
@@ -801,15 +807,28 @@ typedef enum {
     INIT_ROUTE_SNAPSHOT
 } init_route_row_t;
 
+static const char *const init_route_names[] = {
+    "default", "recursive", "observed", "snapshot"
+};
+
+static void
+init_emit_paid(init_route_row_t row, unsigned cut, bool cancelled,
+    const init_outcome_t *out)
+{
+    const init_ledger_t *l = &out->ledger;
+    printf("PAID %s %s cut %u settled %u debit %" PRIu64
+        " samples %u stops %u cancelled %u lost %u\n",
+        init_route_names[row], cancelled ? "abort" : "ok", cut,
+        l->settled, l->debit, l->samples, l->stops,
+        l->cancelled_reports, l->lost_claims);
+}
+
 /* Emit completed support reports before comparing across providers.
  * A successor's Original report cannot stand in for a cancelled call. */
 static void
 init_emit(init_route_row_t row, bool opening, bool cancelled,
     const init_outcome_t *out)
 {
-    static const char *const names[] = {
-        "default", "recursive", "observed", "snapshot"
-    };
     const init_ledger_t *l = &out->ledger;
     const wl_evaluation_control_test_receipts_t *r = &out->receipts;
     CHECK(out->births == 1 && !out->route_mixed);
@@ -819,7 +838,8 @@ init_emit(init_route_row_t row, bool opening, bool cancelled,
         " retained %u deferred %u admit %u clear %u cancel %u launch %u"
         " issued %" PRIu64 " bank %" PRIu64 " finished %" PRIu64
         " empty %" PRIu64 " paid %" PRIu64 " reported %" PRIu64 "\n",
-        names[row], opening ? "open" : "short", cancelled ? "abort" : "ok",
+        init_route_names[row], opening ? "open" : "short",
+        cancelled ? "abort" : "ok",
         out->constructions, out->calls, l->settled, l->debit, l->retained,
         l->deferred, l->admit, l->clear, l->cancel, l->launch,
         r->issued, r->bank, r->finished, r->empty, r->paid, r->reported);
@@ -914,12 +934,14 @@ test_prepared_init_session(init_route_row_t row)
         CHECK(!o.result && o.calls == 2u * healthy.calls
             && o.refused == healthy.calls && o.consumed == healthy.consumed
             && o.ledger.debit == healthy.ledger.debit);
+        init_emit_paid(row, cut, false, &o);
         paid.mode = INIT_INJECT_CANCEL;
         paid.stage = 1u + steps;
         init_session_case(program, snapshot, observed, &paid, &o);
         CHECK(o.result == WL_EVALUATION_CONTROL_CANCELLED
             && o.refused == 2u * steps + 2u && o.calls == 2u * o.refused
             && o.ledger.cancel == steps && o.ledger.launch == 1);
+        init_emit_paid(row, cut, true, &o);
     }
     const unsigned targets[] = {1u, healthy.constructions};
     for (unsigned t = 0; t < 2; ++t) {

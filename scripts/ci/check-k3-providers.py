@@ -198,7 +198,20 @@ def prepared_profile(actual, stdout, sessions=None):
 def session_profile(route, steps, stdout):
     """Reconcile each history with the same binary layout as the component fixture."""
     rows = {}
+    paid_rows = {}
     for line in stdout.splitlines():
+        if line.startswith("PAID "):
+            match = re.fullmatch(
+                rf"PAID {route} (ok|abort) cut ([1-9]) settled ([0-9]+) debit ([0-9]+) "
+                r"samples ([0-9]+) stops ([0-9]+) cancelled ([0-9]+) lost ([0-9]+)", line)
+            if not match:
+                raise SystemExit(f"{route}: malformed PAID history")
+            case, cut, *metrics = match.groups()
+            key = case, int(cut)
+            if key in paid_rows:
+                raise SystemExit(f"{route}: duplicate PAID history")
+            paid_rows[key] = tuple(map(int, metrics))
+            continue
         if not line.startswith("MAIN "):
             continue
         match = re.fullmatch(
@@ -240,7 +253,22 @@ def session_profile(route, steps, stdout):
     if len(rows) != 4 or any(rows["short", case] != rows["open", case] for case in ("ok", "abort")):
         raise SystemExit(f"{route}: missing or divergent MAIN histories")
     ok, abort = rows["open", "ok"], rows["open", "abort"]
-    return (f"{route} MAIN ok/abort {ok[0]}/{abort[0]} per mode"
+    # Reconstruct the distribution from independent MAIN histories.
+    # ADMIT loses two claims before succeeding. Only the final acquired
+    # CANCEL releases the reference. The ninth ordinal must miss every turn.
+    for case, debit in (("ok", ok[0]), ("abort", abort[0])):
+        actions = debit // 256
+        admits = actions // (steps + 6) if case == "ok" else 1
+        releases = int(case == "abort")
+        counts = {5: actions - admits - releases, 6: releases, 8: admits}
+        samples = sum(n * size for size, n in counts.items())
+        for cut in range(1, 10):
+            stops = sum(n * max(0, size - cut + 1) for size, n in counts.items())
+            cancelled = sum(n for size, n in counts.items() if size >= cut)
+            expected = actions, debit, samples, stops, cancelled, 2 * admits
+            if paid_rows.get((case, cut)) != expected:
+                raise SystemExit(f"{route}: missing or inconsistent PAID history for {case} cut {cut}")
+    return (f"{route} MAIN ok/abort {ok[0]}/{abort[0]} per mode, 18 paid histories"
             f" (issued/bank/empty/paid {ok[1:]}/{abort[1:]})")
 
 

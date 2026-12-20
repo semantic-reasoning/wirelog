@@ -115,9 +115,30 @@ class CheckExtraLogTests(unittest.TestCase):
         else:
             ok = "2 offers 96 settled 24 debit 6144 retained 72 deferred 48 admit 2 clear 12 cancel 0 launch 0"
             abort = "1 offers 56 settled 14 debit 3584 retained 42 deferred 28 admit 1 clear 5 cancel 6 launch 1"
-        return "".join(f"MAIN {route} {mode} {case} constructions {row}"
+        main = "".join(f"MAIN {route} {mode} {case} constructions {row}"
                        " issued 200 bank 50 finished 200 empty 90 paid 9000 reported 9000\r\n"
                        for mode in ("open", "short") for case, row in (("abort", abort), ("ok", ok)))
+
+        paid = []
+        for case, turns in (("ok", [8] * 2 + [5] * (2 * steps + 10)),
+                            ("abort", [8, 6] + [5] * (2 * steps))):
+            for cut in range(1, 10):
+                hits = [n for n in turns if n >= cut]
+                stops = sum(n + 1 - cut for n in hits)
+                paid.append(f"PAID {route} {case} cut {cut} settled {len(turns)} "
+                            f"debit {256 * len(turns)} samples {sum(turns)} stops {stops} "
+                            f"cancelled {len(hits)} lost {2 * turns.count(8)}\r\n")
+        return main + "".join(paid)
+
+    def test_paid_receipts(self):
+        rows = self.histories("default")
+        for before, after in (("cut 9", "cut 8"), ("cut 9", "cut 0"),
+                              ("lost 4", "lost 3"), ("samples 136", "samples 135"),
+                              ("stops 0", "stops 1"), ("cancelled 26", "cancelled 25"),
+                              ("PAID default", "PAID observed"), ("PAID ", "OMITTED ")):
+            self.assertIn(before, rows)
+            with self.subTest(before=before), self.assertRaises(SystemExit):
+                k3["session_profile"]("default", 7, rows.replace(before, after, 1))
 
     def test_session_receipts(self):
         profile = k3["session_profile"]
