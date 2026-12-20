@@ -235,7 +235,7 @@ enum {
 
 typedef struct {
     unsigned mode, construction, stage;
-    unsigned refusals;
+    unsigned refusals, paid_cut;
     unsigned birth_faults;
     bool birth_mutex, close, successors, stop_open;
     bool stop_before_finish, stop_after_finish;
@@ -267,6 +267,22 @@ static unsigned init_births, init_births_active;
 static uint64_t init_support, init_support_id;
 static unsigned init_settlements, init_ack_deferrals;
 static unsigned init_finishes, init_seals;
+
+/* Move the observed reference count in both directions. Both strong
+ * claims must lose, then the third succeeds against the original count. */
+static wl_evaluation_control_t *init_claim_control;
+static unsigned init_claims;
+static void
+init_contend(wl_evaluation_control_t *control)
+{
+    CHECK(control == init_claim_control);
+    if (!init_claims++) CHECK(!wl_evaluation_control_retain(control));
+    else {
+        CHECK(init_claims == 2);
+        wl_evaluation_control_test_retain_claim = NULL;
+        wl_evaluation_control_release(control);
+    }
+}
 
 static void
 init_finish(wl_evaluation_control_t *control, uint64_t id, bool sealed)
@@ -304,6 +320,22 @@ init_ack(wl_col_session_t *session, uint64_t support, uint64_t id,
             wl_columnar_session_test_prepared_support(session, &current,
                 &launch, &identity);
         wl_evaluation_control_report_t report;
+        bool paid_stop = false;
+        if (init_plan.paid_cut) {
+            unsigned expected = 5;
+            if (view.action == WL_COLUMNAR_EVAL_STACK_PREPARED_INIT_ADMIT) {
+                CHECK(init_claims == 2 && init_claim_control ==
+                    session->base.evaluation_control);
+                init_claim_control = NULL;
+                expected += 3;
+            } else if (view.action ==
+                WL_COLUMNAR_EVAL_STACK_PREPARED_INIT_CANCEL &&
+                view.physical_cancelled) ++expected;
+            CHECK(wl_columnar_eval_stack_test_paid_samples == expected);
+            paid_stop = init_plan.paid_cut <= expected;
+            CHECK(wl_columnar_eval_stack_test_paid_stops ==
+                (paid_stop ? expected - init_plan.paid_cut + 1u : 0u));
+        }
         CHECK(support == init_offer_identity && id == init_offer_id + 1
             && current == id && launch == init_launch_id
             && identity == init_launch_identity
@@ -312,7 +344,7 @@ init_ack(wl_col_session_t *session, uint64_t support, uint64_t id,
             && !wl_evaluation_control_report(main_support, &report)
             && report.attempt_id == id && !report.execution_status
             && !report.cleanup_status
-            && report.result == (init_plan.stop_before_finish ?
+            && report.result == (init_plan.stop_before_finish || paid_stop ?
             WL_EVALUATION_CONTROL_CANCELLED : 0)
             && (int)report.stop_reason == report.result
             && report.limit == 256 && report.consumed == 256);
@@ -419,6 +451,7 @@ init_limit(const wl_col_session_t *session,
             init_references, &seeded) && seeded == UINT32_MAX);
         init_references = 0;
     }
+    if (init_retry) CHECK(!wl_columnar_eval_stack_test_paid_samples);
     if (init_retry) init_retry = false;
     else {
         if (view.phase == WL_COLUMNAR_EVAL_STACK_PREPARED_INIT_CAPTURE) {
@@ -443,6 +476,10 @@ init_limit(const wl_col_session_t *session,
         else CHECK(!wl_evaluation_control_test_seed_references(original,
                 UINT32_MAX, &init_references) && init_references);
     }
+    CHECK(!init_claim_control && !wl_evaluation_control_test_retain_claim);
+    wl_columnar_eval_stack_test_paid_samples = 0;
+    wl_columnar_eval_stack_test_paid_stops = 0;
+    wl_columnar_eval_stack_test_paid_cancel_at = init_plan.paid_cut;
     if (init_left) {
         --init_left;
         init_retry = true;
@@ -454,6 +491,12 @@ init_limit(const wl_col_session_t *session,
             return limit;
         }
         return limit - 1u;
+    }
+    if (init_plan.paid_cut &&
+        view.phase == WL_COLUMNAR_EVAL_STACK_PREPARED_INIT_ADMIT) {
+        init_claim_control = original;
+        init_claims = 0;
+        wl_evaluation_control_test_retain_claim = init_contend;
     }
     return limit;
 }
@@ -672,6 +715,8 @@ init_session_case(const init_program_t *program, bool snapshot,
     wl_columnar_session_test_prepared_init_limit = NULL;
     wl_columnar_session_test_prepared_init_ack = NULL;
     wl_columnar_session_test_prepared_init_finish = NULL;
+    wl_columnar_eval_stack_test_paid_cancel_at = 0;
+    CHECK(!init_claim_control && !wl_evaluation_control_test_retain_claim);
     CHECK(init_finishes == init_settlements && init_seals == init_settlements);
     CHECK(!wl_evaluation_control_test_source_observation_cancel_at);
     CHECK(!init_retry && init_open_refused ==
@@ -856,6 +901,25 @@ test_prepared_init_session(init_route_row_t row)
         CHECK(o.result == WL_EVALUATION_CONTROL_CANCELLED && !o.refused
             && o.ledger.cancel == steps && o.ledger.launch == 1
             && o.calls == 2u * steps + 2u);
+    }
+    /* Five common observations, an extra before final cancellation
+     * release, and three claim attempts on ADMIT. Nine is a sentinel.
+     * A short offer before each paid action must not enter the body. */
+    for (unsigned cut = 1; cut <= 9; ++cut) {
+        init_plan_t paid = {
+            .construction = 1u, .successors = true,
+            .paid_cut = cut, .refusals = 1u
+        };
+        init_session_case(program, snapshot, observed, &paid, &o);
+        CHECK(!o.result && o.calls == 2u * healthy.calls
+            && o.refused == healthy.calls && o.consumed == healthy.consumed
+            && o.ledger.debit == healthy.ledger.debit);
+        paid.mode = INIT_INJECT_CANCEL;
+        paid.stage = 1u + steps;
+        init_session_case(program, snapshot, observed, &paid, &o);
+        CHECK(o.result == WL_EVALUATION_CONTROL_CANCELLED
+            && o.refused == 2u * steps + 2u && o.calls == 2u * o.refused
+            && o.ledger.cancel == steps && o.ledger.launch == 1);
     }
     const unsigned targets[] = {1u, healthy.constructions};
     for (unsigned t = 0; t < 2; ++t) {

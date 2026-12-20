@@ -9088,9 +9088,11 @@ wl_evaluation_control_private_source_begin_observed(
 }
 
 /* The checked BEGIN fixed this private generation. Admission exclusion keeps
- * the slot and allocation attached. No work is issued while its zero-only
- * generation is parked. Only asynchronous cancellation can change the result.
- * The slow path records that stop under the normal control mutex. */
+ * the slot and allocation attached. The caller has either not charged yet
+ * or has just paid for one mandatory action. In both cases there is no
+ * competing charge, FINISH or reset. Only asynchronous cancellation can
+ * change the result. The slow path records it under the control mutex.
+ * A paid caller must still journal the action and run its normal footer. */
 int
 wl_evaluation_control_owned_proof_sample(wl_evaluation_control_t *control,
     const void *owner, uint64_t id)
