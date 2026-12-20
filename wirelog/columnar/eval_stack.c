@@ -6714,9 +6714,9 @@ wl_columnar_eval_stack_prepared_init_register(
     return 0;
 }
 
-/* Stack-local for a single automatic action before its positive charge.
-* The issuing owner keeps this new support attached until the host returns.
-* An inspection, replay or delayed ACK has no live support to sample. */
+/* Stack-local through the automatic action and its paid footer.
+ * The issuing owner keeps this new support attached until the host returns.
+ * An inspection, replay or delayed ACK has no live support to sample. */
 typedef struct {
     wl_evaluation_control_t *support;
     const void *owner;
@@ -6726,6 +6726,9 @@ typedef struct {
 #ifdef WL_SESSION_TEST_HOOKS
 unsigned wl_columnar_eval_stack_test_init_cancel_at;
 unsigned wl_columnar_eval_stack_test_init_samples;
+unsigned wl_columnar_eval_stack_test_paid_cancel_at;
+unsigned wl_columnar_eval_stack_test_paid_samples;
+unsigned wl_columnar_eval_stack_test_paid_stops;
 #endif
 
 static int
@@ -6806,10 +6809,37 @@ wl_columnar_eval_stack_prepared_init_prove(
     return 0;
 }
 
+/* Successful admission commits this one physical transition. Record a
+ * support stop now but do not turn it into an Original failure, interrupt
+ * the transition or lose the prepaid ACK. The footer returns sticky status.
+ * Component callers do not lend the automatic parent's ownership. */
+static void
+wl_columnar_eval_stack_init_paid_progress(
+    const wl_columnar_eval_stack_init_grant_t *grant)
+{
+    if (!grant) return;
+#ifdef WL_SESSION_TEST_HOOKS
+    if (wl_columnar_eval_stack_test_paid_cancel_at &&
+        ++wl_columnar_eval_stack_test_paid_samples ==
+        wl_columnar_eval_stack_test_paid_cancel_at)
+        wl_evaluation_control_request_cancel(grant->support);
+#endif
+    int rc = wl_evaluation_control_owned_proof_sample(grant->support,
+            grant->owner, grant->id);
+#ifdef WL_SESSION_TEST_HOOKS
+    if (wl_columnar_eval_stack_test_paid_cancel_at &&
+        rc == WL_EVALUATION_CONTROL_CANCELLED)
+        ++wl_columnar_eval_stack_test_paid_stops;
+#else
+    (void)rc;
+#endif
+}
+
 /* Only this saved generation is polled. Once frozen, no successor is read. */
 static int
 wl_columnar_eval_stack_prepared_init_original(
-    wl_columnar_eval_stack_prepared_initializer_t *i)
+    wl_columnar_eval_stack_prepared_initializer_t *i,
+    const wl_columnar_eval_stack_init_grant_t *grant)
 {
     if (i->original_frozen) return 0;
     uint64_t active = wl_evaluation_control_active_attempt_id(i->original);
@@ -6823,9 +6853,11 @@ wl_columnar_eval_stack_prepared_init_original(
     }
     if (active && active != i->original_id && !i->original_report_valid)
         return EBUSY;
+    wl_columnar_eval_stack_init_paid_progress(grant);
     wl_evaluation_control_report_t report;
     int rc = wl_evaluation_control_report(i->original, &report);
     if (rc || report.attempt_id != i->original_id) return EBUSY;
+    wl_columnar_eval_stack_init_paid_progress(grant);
     i->original_report = report; i->original_report_valid = true;
     i->cause = i->cause ? i->cause : report.result ? report.result : EINVAL;
     i->original_frozen = true;
@@ -6849,7 +6881,8 @@ static int
 wl_columnar_eval_stack_prepared_init_action_proven(
     wl_columnar_eval_stack_cleanup_frame_t *frame,
     const wl_columnar_eval_plan_numeric_attempt_t *owner,
-    wl_evaluation_control_t *support, uint64_t id, bool cancel, bool *complete)
+    wl_evaluation_control_t *support, uint64_t id, bool cancel, bool *complete,
+    const wl_columnar_eval_stack_init_grant_t *grant)
 {
     *complete = false;
     wl_columnar_eval_stack_prepared_initializer_t *i =
@@ -6865,7 +6898,9 @@ wl_columnar_eval_stack_prepared_init_action_proven(
     int rc = wl_evaluation_control_charge_attempt(support, id,
             WL_COLUMNAR_EVAL_STACK_PREPARED_INIT_ACTION_WORK);
     if (rc) return rc;
-    rc = wl_columnar_eval_stack_prepared_init_original(i);
+    wl_columnar_eval_stack_init_paid_progress(grant);
+    rc = wl_columnar_eval_stack_prepared_init_original(i, grant);
+    wl_columnar_eval_stack_init_paid_progress(grant);
     if (rc) return rc;
     if (cancel || i->cause) {
         if (!i->cause) i->cause = WL_EVALUATION_CONTROL_CANCELLED;
@@ -6874,6 +6909,7 @@ wl_columnar_eval_stack_prepared_init_action_proven(
     i->before_phase = i->phase;
     i->busy = true;
     wl_columnar_eval_stack_unary_prepared_t *p = i->target;
+    wl_columnar_eval_stack_init_paid_progress(grant);
     switch (i->phase) {
     case WL_COLUMNAR_EVAL_STACK_PREPARED_INIT_CAPTURE:
         i->binding = owner->private_bindings;
@@ -6885,7 +6921,14 @@ wl_columnar_eval_stack_prepared_init_action_proven(
     case WL_COLUMNAR_EVAL_STACK_PREPARED_INIT_ADMIT:
         rc = wl_evaluation_control_charge_attempt(i->original, i->original_id,
                 256);
-        if (!rc) rc = wl_evaluation_control_retain(i->original);
+        if (!rc && grant) {
+            /* One strong claim per observation. A lost race has no
+             * effect on the already successful Original charge. */
+            do {
+                wl_columnar_eval_stack_init_paid_progress(grant);
+                rc = wl_evaluation_control_retain_try(i->original);
+            } while (rc == EAGAIN);
+        } else if (!rc) rc = wl_evaluation_control_retain(i->original);
         if (rc) {
             if (!i->cause) i->cause = rc;
             i->original_frozen = true;
@@ -6956,6 +6999,7 @@ wl_columnar_eval_stack_prepared_init_action_proven(
         i->cancel_cursor += (uint32_t)count;
         if (i->cancel_cursor == sizeof(*p)) {
             if (i->acquired_ref) {
+                wl_columnar_eval_stack_init_paid_progress(grant);
                 i->acquired_ref = false;
                 wl_evaluation_control_release(i->original);
             }
@@ -6967,12 +7011,14 @@ wl_columnar_eval_stack_prepared_init_action_proven(
     }
     default: i->busy = false; return EBUSY;
     }
+    wl_columnar_eval_stack_init_paid_progress(grant);
     i->support = support;
     i->support_identity = wl_evaluation_control_identity(support);
     i->support_id = id; i->action_result = rc;
     i->performed = i->action_pending = i->ack_prepaid = true;
     i->busy = false;
     /* Physical cursor/ref/identity journal already persisted before this seam. */
+    wl_columnar_eval_stack_init_paid_progress(grant);
     int footer = wl_evaluation_control_charge_attempt(support, id, 0);
     return rc ? rc : footer ? footer : i->cause;
 }
@@ -6988,7 +7034,7 @@ wl_columnar_eval_stack_prepared_init_action(
     if (!wl_columnar_eval_stack_prepared_init_output(frame, owner, complete,
         sizeof(*complete))) return EINVAL;
     return wl_columnar_eval_stack_prepared_init_action_proven(frame, owner,
-               support, id, cancel, complete);
+               support, id, cancel, complete, NULL);
 }
 
 int
@@ -8938,10 +8984,10 @@ wl_columnar_eval_stack_auto_initializer_action_owned(wl_col_session_t *session,
     /* Delay both transport writes until the last use of the proof. A
      * pending action belongs to an earlier call, never to this attempt. */
     bool pending = i->action_pending;
+    const wl_columnar_eval_stack_init_grant_t live = {
+        support, support_owner, id
+    };
     if (!pending) {
-        const wl_columnar_eval_stack_init_grant_t live = {
-            support, support_owner, id
-        };
         rc = wl_columnar_eval_stack_init_sample(&live);
         if (rc) return rc;
     }
@@ -8950,6 +8996,7 @@ wl_columnar_eval_stack_auto_initializer_action_owned(wl_col_session_t *session,
         rc = wl_evaluation_control_charge_attempt(support, id,
                 WL_COLUMNAR_EVAL_STACK_PREPARED_INIT_ACTION_WORK);
         if (rc) goto reply;
+        wl_columnar_eval_stack_init_paid_progress(&live);
         wl_columnar_eval_stack_auto_t *a = wl_columnar_eval_stack_automatic(f);
         wl_columnar_eval_serial_framed_attempt_t *ctx = &f->framed;
         i->before_phase = WL_COLUMNAR_EVAL_STACK_PREPARED_INIT_CANCELLED;
@@ -8960,18 +9007,22 @@ wl_columnar_eval_stack_auto_initializer_action_owned(wl_col_session_t *session,
         if (!ctx->child.semantic_result) ctx->child.semantic_result = i->cause;
         if (!f->filter.execution_result) f->filter.execution_result = i->cause;
         if (!f->filter.semantic_result) f->filter.semantic_result = i->cause;
+        wl_columnar_eval_stack_init_paid_progress(&live);
         a->launch = NULL; a->launch_id = a->launch_identity = 0;
         a->launch_protocol = i->cause;
         a->phase = WL_COLUMNAR_EVAL_STACK_AUTO_SKIPPED;
         ctx->inner_protocol = 0; ctx->pending_funding = NULL;
         ctx->pending_funding_id = 0;
         ctx->phase = WL_COLUMNAR_EVAL_SERIAL_FRAMED_CHILD;
+        wl_columnar_eval_stack_init_paid_progress(&live);
         wl_evaluation_control_release(i->launch);
+        wl_columnar_eval_stack_init_paid_progress(&live);
         i->launch_consumed = true;
         i->support = support; i->support_id = id;
         i->support_identity = wl_evaluation_control_identity(support);
         i->action_result = 0;
         i->performed = i->action_pending = i->ack_prepaid = true;
+        wl_columnar_eval_stack_init_paid_progress(&live);
         rc = wl_evaluation_control_charge_attempt(support, id, 0);
     } else {
         bool complete = false;
@@ -8979,7 +9030,7 @@ wl_columnar_eval_stack_auto_initializer_action_owned(wl_col_session_t *session,
             || request->action == WL_COLUMNAR_EVAL_SERIAL_FRAMED_NATIVE_CLEANUP
             || i->cause;
         rc = wl_columnar_eval_stack_prepared_init_action_proven(f,
-                &f->framed.child, support, id, cancel, &complete);
+                &f->framed.child, support, id, cancel, &complete, &live);
     }
 reply:
     request->reply->kind = WL_COLUMNAR_EVAL_SERIAL_FRAMED_REPLY_PREPARED_MORE;

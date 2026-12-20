@@ -1774,6 +1774,8 @@ entry_turn_action(entry_fixture_t *f,
             /* Inspection, replay and ACK only see a completed grant. */
             wl_columnar_eval_stack_test_init_samples = 0;
             wl_columnar_eval_stack_test_init_cancel_at = 1;
+            wl_columnar_eval_stack_test_paid_samples = 0;
+            wl_columnar_eval_stack_test_paid_cancel_at = 1;
             uint64_t original = initializer_view.original_identity;
             uint64_t allocation =
                 wl_evaluation_control_identity(grant->control);
@@ -1847,6 +1849,8 @@ entry_turn_action(entry_fixture_t *f,
                     f->session, initializer_frame, &request, grant->control,
                     grant->id, original, allocation, &f->initializer_outcome));
             CHECK(!wl_columnar_eval_stack_test_init_samples);
+            CHECK(!wl_columnar_eval_stack_test_paid_samples);
+            wl_columnar_eval_stack_test_paid_cancel_at = 0;
             wl_columnar_eval_stack_test_init_cancel_at = 0;
             if (f->initializer_outcome.launch_consumed)
                 f->previous.previous_valid = false;

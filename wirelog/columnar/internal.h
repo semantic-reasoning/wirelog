@@ -10138,6 +10138,9 @@ int wl_columnar_eval_stack_framed_writable(
 #ifdef WL_SESSION_TEST_HOOKS
 extern unsigned wl_columnar_eval_stack_test_init_cancel_at;
 extern unsigned wl_columnar_eval_stack_test_init_samples;
+extern unsigned wl_columnar_eval_stack_test_paid_cancel_at;
+extern unsigned wl_columnar_eval_stack_test_paid_samples;
+extern unsigned wl_columnar_eval_stack_test_paid_stops;
 extern void (*wl_columnar_eval_stack_test_unary_prepared_checkpoint)(
     wl_columnar_eval_stack_unary_prepared_t *);
 typedef struct {

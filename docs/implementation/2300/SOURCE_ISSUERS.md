@@ -438,3 +438,82 @@ only. They cannot be spent as a common balance or used to infer performed
 work, observation distance or inherited carry. This instrumentation is
 absent from production. It covers only the paths reached on the test
 thread and does not prove that every possible issuer is reached.
+
+### Paid automatic actions and the FINISH boundary
+
+The session keeps the exact MAIN allocation attached to the step, with
+the same attempt id, from rebegin through the synchronous action. The
+stack receives the grant separately from the transport. No other actor
+can charge, reset or finish that private control during the action. An
+asynchronous cancellation can still change its cancellation word.
+
+A successful 256 charge commits one action. A subsequent support stop
+belongs to MAIN and cannot be used as an Original cause. Each paid
+observation checks the owner and active id and samples that cancellation
+word. On cancellation it records the sticky stop through the locked
+observer. The normal footer still returns the support status after the
+physical journal. An action error retains precedence. If Original
+validation itself returns EBUSY, the debit remains but no physical
+transition or ACK is manufactured.
+
+| Paid point | Construction or cancellation | Consuming the retained launch |
+| --- | --- | --- |
+| First | Before Original validation | Before saving launch identity |
+| Second | After validation | After recording semantic results |
+| Third | After phase selection, before execution | After clearing the pending binding, before releasing the launch |
+| Fourth | After physical execution | After release |
+| Fifth | After the one-use ACK journal | After the consumed flag and ACK journal |
+
+An ended Original has two additional observations around the completed
+report read. An active successor cannot be charged in its place. ADMIT
+has one extra observation before every strong reference claim, including
+a retry. Only the first ADMIT charge can spend the Original's 256. A
+lost compare-exchange acquires no reference and repeats only the claim.
+The last cancellation chunk has one additional observation before
+releasing an acquired reference. The independent component entry points
+have no parent grant and retain their original reference acquisition.
+
+#### Successful scalar intervals
+
+Use the 76-unit endpoint allowance above for two automatic support
+samples on the non-stopped path. The paid helper ignores the returned
+status in production, saving the branch on exit. There is no lease or
+recursive payer in these rows. The table separates bounded local work
+from the remaining nested and return paths.
+
+| Interval | Interior allowance | With endpoints |
+| --- | --- | ---: |
+| Second to third, construction | Status and cancellation decisions 24, cause and phase stores 14, before-phase, busy and pointer setup 20 | 134 |
+| Third to fourth, CAPTURE | Phase dispatch 12, binding pair 24, top and index casts and stores 18, next phase and exit 10 | 140 |
+| Third to fourth, CLEAR | Phase dispatch 12, length and clamp 20, address and call 16, at most 64 byte stores, cursor update and final-step branch 26 | 214 |
+| Third to fourth, PUBLISH | Dispatch and reference guard 20, seven pointer, flag and phase stores at up to eight each, completion and exit 10 | 162 |
+| One failed strong claim to the next observation | Call and argument 6, null and reference read 22, zero and saturation guards 16, CAS arguments, intrinsic and selection 32, return, status and retry 12 | 164 |
+| Fourth to fifth, normal action | Support pointer, allocation identity call and id 30, result and three journal flags 24, busy store 6 | 136 |
+
+For CLEAR only the actual last chunk is touched. The scalar byte count
+does not certify the target's emitted memory helper. The retry row bounds
+a single lost claim, with no assumption about the number of contenders.
+These rows do not bound slow stop returns, the ADMIT nested charge,
+platform actor copies, the live entry and return through the dispatcher
+or the entire delayed ACK. None of the new observations grants monetary
+credit. The earlier 267 lower is assigned at most once to its support.
+The retained launch and the Original have distinct outstanding promises.
+
+#### Settlement and fault witnesses
+
+A pending retained initializer now asks FINISH for an observed report.
+The last check and publication occur under the same controller lock.
+A repeated FINISH on an inactive generation reads the sealed result.
+Session still delivers REPORT separately, completes its outer observation
+and only then offers the paid ACK. A refusal without a physical action
+has no ACK. No paid sample runs during replay, inspection or ACK.
+
+On each public route the fixture cancels immediately before or after
+FINISH and separately at each paid ordinal. Each ordinal trial first
+refuses one short support. The fixture changes the Original reference
+count twice during ADMIT and demands three claim attempts. It checks the
+number of observations returning cancellation, not just the eventual
+FINISH status. Ordinal nine must never fire in these active-Original
+histories. Successful and last-CLEAR cancellation runs require exact
+debits, two rejected ACK offers per paid action, the expected launch
+disposition, reference balance and healthy successor results.
