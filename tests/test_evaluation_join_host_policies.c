@@ -184,7 +184,7 @@ run_cap(shape_t shape, unsigned limit, unsigned stop, bool strict)
 
 enum resource_point {
     LOCAL_OOM, PEER_DENIAL, BEFORE_RESERVE, DENIED, ADMITTED, BEFORE_ACK,
-    AFTER_ACK
+    AFTER_ACK, FRAME_MOVED, FRAME_COMMITTED
 };
 static enum resource_point point;
 static bool exhaustion;
@@ -201,6 +201,17 @@ stop_original(wl_evaluation_control_t *control)
         CHECK(wl_evaluation_control_charge(control, UINT64_MAX)
             == WL_EVALUATION_CONTROL_WORK_LIMIT);
     else wl_evaluation_control_request_cancel(control);
+}
+
+static void
+at_frame(wl_evaluation_control_t *control, unsigned phase, uint64_t progress)
+{
+    (void)progress;
+    if (stopped || !control) return;
+    if ((point == FRAME_MOVED && phase == WL_COLUMNAR_EVAL_STACK_MOVED_PHASE)
+        || (point == FRAME_COMMITTED &&
+        phase == WL_COLUMNAR_EVAL_STACK_COMMITTED_PHASE))
+        stop_original(control);
 }
 
 static void
@@ -278,6 +289,8 @@ run_resource(enum resource_point phase, bool work_limit)
     uint64_t baseline = wl_columnar_memory_reserved(gov);
     wl_columnar_join_pipeline_test_numeric_checkpoint = at_join;
     wl_columnar_memory_governor_test_checkpoint = at_admission;
+    if (point == FRAME_MOVED || point == FRAME_COMMITTED)
+        wl_columnar_eval_stack_test_checkpoint = at_frame;
     if (oom) {
         CHECK(wl_session_step(session) == EAGAIN);
         wl_columnar_memory_reservation_t refused;
@@ -290,6 +303,7 @@ run_resource(enum resource_point phase, bool work_limit)
     wl_columnar_join_test_attempt_fail_allocation = -1;
     wl_columnar_join_pipeline_test_numeric_checkpoint = NULL;
     wl_columnar_memory_governor_test_checkpoint = NULL;
+    wl_columnar_eval_stack_test_checkpoint = NULL;
     if (peer.governor) CHECK(wl_columnar_memory_rollback(&peer));
     int stop = exhaustion ? WL_EVALUATION_CONTROL_WORK_LIMIT
         : WL_EVALUATION_CONTROL_CANCELLED;
@@ -332,7 +346,7 @@ main(int argc, char **argv)
         configure("WIRELOG_JOIN_OUTPUT_LIMIT", "1");
         run_resource(LOCAL_OOM, false);
         run_resource(PEER_DENIAL, false);
-        for (int i = BEFORE_RESERVE; i <= AFTER_ACK; ++i) {
+        for (int i = BEFORE_RESERVE; i <= FRAME_COMMITTED; ++i) {
             run_resource(i, false);
             run_resource(i, true);
         }

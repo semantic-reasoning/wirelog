@@ -5314,3 +5314,35 @@ the CAS tail and a 14-unit budget (one short of 15) retain 14 units
 for fresh reserve and 12 for growth. The token matches its prior state,
 including the owner of the original 32 bytes on growth. Peer rollback
 and original release independently restore the aggregate to zero.
+
+### E11 and F09 — unpublished controlled frame retirement (#2303)
+
+In `eval_stack.c`, `wl_columnar_eval_stack_cleanup_begin_attempt_controlled`
+precharges entry and setup (128 and 160), one allocation (160), and 224
+per zeroing slice of at most 16 bytes. The last slice can leave at most
+15 bytes of unused capacity in the charge. Token initialization, move and
+external binding cost 128, 192 and 160. With a governor, reserve and commit
+add 240 and 160 plus their own attempt charges (74, 54, 84 per total CAS
+on reserve, and 29 for publication on each path). The checked session sum
+precedes acquisition. The external allocator and free bodies are opaque.
+`test_frame_literal_admissions` checks each exact prefix and one short.
+
+On failure, the token is either local or moved back once before free.
+The move checks two identities and two states, transfers a fixed set of
+fields and empties the source. The frame address is saved as an integer
+before the sole possible free. No frame is dereferenced afterward.
+For a private RESERVED token, `wl_columnar_memory_governor_refund_private`
+validates the token and empty owner, subtracts exactly its own bytes once
+and publishes RELEASED. For COMMITTED, `wl_columnar_memory_release_frame`
+uses the fixed allocation proof above. The final retained reference drops
+once. These mandatory operations neither poll a replacement attempt nor
+refund work. This proof excludes the uncontrolled constructor.
+
+`eval_cleanup/test_frame_abort_refund` stops before allocation, after
+allocation, after token movement, after commit and immediately before
+publication. It checks physical retirement at the credit hook, one refund,
+a surviving 17-byte peer, no published owner and an exact-cost retry.
+`evaluation_join_resource_policies` also stops real controlled STEP at
+the moved and committed frame seams for cancellation and exhausted work.
+It checks the report, unpublished output, baseline, all pairs on retry
+and zero credit at teardown using the empirical allowance above.

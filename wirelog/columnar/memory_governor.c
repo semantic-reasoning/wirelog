@@ -3054,6 +3054,7 @@ wl_columnar_memory_governor_refund_private(
         || atomic_load_explicit(&token->owner_bits, memory_order_relaxed)
         != (uint64_t)(uintptr_t)owner)
         abort();
+    WL_MEMORY_TEST_POINT(token, WL_COLUMNAR_MEMORY_TEST_PRIVATE_REFUND);
     wl_columnar_memory_governor_return_private_bytes(token->governor,
         token->bytes);
     atomic_store_explicit(&token->state,
