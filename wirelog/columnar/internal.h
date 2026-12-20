@@ -4371,8 +4371,9 @@ int wl_columnar_eval_stack_cleanup_finish_receipted(
     wl_columnar_eval_stack_cleanup_frame_t **,
     const wl_columnar_eval_cleanup_receipt_key_t *,
     wl_columnar_eval_cleanup_outcome_t *);
-/* Refuses while any active frame remains. A finite continuation-first sweep
- * precedes disposal across all pending frames; no promotion or allocation. */
+/* Refuses while any active frame remains. Finish consumes continuation
+ * owners before pending publication. Retry visits each pending frame once
+ * without promotion or allocation. */
 int
 wl_columnar_eval_stack_cleanup_retry(wl_col_session_t *sess);
 typedef struct wl_columnar_retained_eval_entry {

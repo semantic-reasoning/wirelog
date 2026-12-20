@@ -344,6 +344,96 @@ test_deferred_publishing_cleanup(void)
 }
 
 static void
+test_indexed_nested_retry(void)
+{
+    wl_col_session_t *s = new_session();
+    for (unsigned cycle = 0; cycle < 3; ++cycle) {
+        wl_columnar_eval_stack_cleanup_frame_t *frames[3] = {0};
+        wl_columnar_eval_cleanup_receipt_key_t keys[3];
+        wl_columnar_source_access_reader_t held[3] = {0};
+        struct reader_context cross = {0};
+        uint64_t costs[3];
+        for (unsigned i = 0; i < 3; ++i) {
+            uint64_t baseline = reserved(s);
+            CHECK(
+                !
+                wl_columnar_eval_stack_cleanup_begin_receipted_attempt_controlled
+                (
+                    s, &frames[i], NULL, 17+i, 100+i, &keys[i]));
+            eval_stack_t *stack =
+                wl_columnar_eval_stack_cleanup_stack(frames[i]);
+            col_rel_t *r = NULL;
+            CHECK(!wl_columnar_relation_new_auto_governed("wide",
+                i == 1 ? 257 : 1, 1, false, s->memory_governor, &r));
+            costs[i] = reserved(s) - baseline;
+            CHECK(r && !col_rel_source_reader_acquire(r, &held[i]));
+            if (i == 0) {
+                wl_columnar_continuation_producer_t producer = {
+                    .context = &cross, .produce = unused_produce,
+                    .destroy = release_reader
+                };
+                wl_columnar_continuation_cursor_t cursor = {0};
+                wl_columnar_continuation_t *continuation =
+                    wl_columnar_continuation_create(&producer, &cursor);
+                CHECK(continuation && !eval_stack_push_continuation(stack,
+                    continuation));
+            }
+            if (i == 1) CHECK(!col_rel_source_reader_acquire(r, &cross.reader));
+            CHECK(!eval_stack_push(stack, r, true));
+            CHECK(!wl_columnar_eval_stack_cleanup_receipt_prepare(frames[i],
+                &keys[i], EOVERFLOW, i == 1));
+        }
+        uint64_t bytes = reserved(s);
+        CHECK(bytes > s->cleanup_reserved_bytes && costs[1] > costs[0]);
+        for (unsigned i = 3; i-- > 0;) {
+            wl_columnar_eval_cleanup_outcome_t outcome;
+            CHECK(wl_columnar_eval_stack_cleanup_finish_receipted(&frames[i],
+                &keys[i], &outcome) == EBUSY && !frames[i] &&
+                outcome ==
+                WL_COLUMNAR_EVAL_CLEANUP_OUTCOME_TRANSFERRED_TO_PENDING);
+            CHECK(cross.destroyed == (i == 0));
+        }
+        CHECK(s->cleanup_pending_count == 3 && reserved(s) == bytes);
+        wl_columnar_eval_stack_cleanup_frame_t *middle =
+            s->cleanup_pending_owners[1];
+        CHECK(middle && s->cleanup_pending == s->cleanup_pending_owners[0]);
+        s->cleanup_pending_owners[1] = NULL;
+        CHECK(wl_columnar_eval_stack_cleanup_receipt_retry(s,
+            &keys[1]) == ENOENT);
+        s->cleanup_pending_owners[1] = s->cleanup_pending;
+        CHECK(wl_columnar_eval_stack_cleanup_receipt_retry(s,
+            &keys[1]) == EINVAL);
+        s->cleanup_pending_owners[1] = middle;
+        CHECK(wl_columnar_eval_stack_cleanup_receipt_retry(s,
+            &keys[1]) == EBUSY);
+        CHECK(reserved(s) == bytes && s->cleanup_pending_count == 3);
+        const unsigned order[] = {1, 2, 0};
+        for (unsigned j = 0; j < 3; ++j) {
+            unsigned i = order[j];
+            CHECK(!col_rel_source_reader_release(&held[i]));
+            CHECK(!wl_columnar_eval_stack_cleanup_receipt_retry(s, &keys[i]));
+            CHECK(!wl_columnar_eval_stack_cleanup_receipt_retry(s, &keys[i]));
+            CHECK(s->cleanup_pending_count == 2-j &&
+                !s->cleanup_pending_owners[i]);
+            bytes -= costs[i];
+            CHECK(reserved(s) == bytes && cross.destroyed == 1);
+            wl_columnar_eval_cleanup_receipt_t receipt;
+            CHECK(!wl_columnar_eval_stack_cleanup_receipt_read(s, &keys[i],
+                &receipt));
+            CHECK(receipt.state == WL_COLUMNAR_EVAL_CLEANUP_RECEIPT_FREED &&
+                receipt.result == EOVERFLOW && receipt.committed == (i == 1) &&
+                !receipt.cleanup_result);
+            CHECK(!wl_columnar_eval_stack_cleanup_receipt_ack(s, &keys[i]));
+            CHECK(wl_columnar_eval_stack_cleanup_receipt_ack(s,
+                &keys[i]) == ENOENT);
+        }
+        CHECK(!s->cleanup_pending && !s->cleanup_reserved_bytes &&
+            !reserved(s));
+    }
+    destroy_session(s);
+}
+
+static void
 test_worker_pending_owner_copy(void)
 {
     wl_col_session_t *s = new_session();
@@ -1837,6 +1927,7 @@ main(void)
     test_progress_past_refusal();
     test_continuation_reader_cleanup();
     test_deferred_publishing_cleanup();
+    test_indexed_nested_retry();
     test_worker_pending_owner_copy();
     test_frame_literal_admissions();
     test_frame_all_interruptions();
