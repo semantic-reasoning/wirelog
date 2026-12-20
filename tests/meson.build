@@ -1369,6 +1369,10 @@ test('public_api_exports', py3,
      args: [meson.project_source_root() / 'scripts/ci/check-public-api-exports.py'],
      suite: 'abi')
 
+test('error_model', py3,
+     args: [meson.project_source_root() / 'scripts/ci/check-error-model.py'],
+     suite: 'abi')
+
 # Issue #785: cross-facade test parity.  Every test_* function in
 # tests/test_wirelog_easy.c must either pair with a same-named
 # function in tests/test_wirelog_advanced.c or carry a

@@ -2,8 +2,7 @@
 
 This document is the current user-facing policy for wirelog error reporting,
 diagnostics/logging safety, signal and fork constraints, and restart handoff.
-It describes the current contract; it does not claim a complete stable
-error-code taxonomy.
+The table below covers every public `wirelog_error_t` value.
 
 ## Error Boundaries
 
@@ -30,21 +29,36 @@ status. Pointer-returning APIs may return NULL and optionally write a
 `wirelog_error_t` to an out-parameter. Easy and advanced session APIs return
 `wirelog_error_t` directly where applicable.
 
-`WIRELOG_ERR_ITERATION_LIMIT` (#2345) is a distinct non-success: an
-evaluation in the call reached the fixed-point iteration limit before
-convergence was established, and the call delivered no snapshot rows.  The
-limit is fixed, so retrying with the same input reaches it again.
+### Error codes and retries
 
-Current guidance:
+`WIRELOG_OK` is the only success value. Treat every nonzero code as a
+failure, including codes the host does not recognize. Released values and
+enumerator names never change and are never reused. A minor release may
+add codes.
 
-- Check every public API return value that can fail.
-- Treat `WIRELOG_OK` as success and all other values as failure.
-- Use `wirelog_error_string()` for user-facing or diagnostic text when a
-  `wirelog_error_t` is available.
-- Do not depend on logs being enabled, ordered, or present for correctness.
+| Name | Value | Meaning | First release | When to retry |
+| --- | ---: | --- | --- | --- |
+| `WIRELOG_OK` | 0 | The call succeeded. | 0.10.0 | No retry needed. |
+| `WIRELOG_ERR_PARSE` | 1 | The parser rejected the program. | 0.10.0 | Correct the source first. |
+| `WIRELOG_ERR_INVALID_IR` | 2 | The program or its intermediate representation is invalid for this operation. | 0.10.0 | Correct the program or rebuild a valid program handle first. |
+| `WIRELOG_ERR_EXEC` | 3 | Execution failed, including invalid arguments or session state. | 0.10.0 | Diagnose and correct the arguments, state or execution failure first. |
+| `WIRELOG_ERR_MEMORY` | 4 | A memory allocation failed. | 0.10.0 | Free memory or reduce the allocation demand first. |
+| `WIRELOG_ERR_IO` | 5 | An input or output operation failed. | 0.10.0 | Restore access and account for any partial output before retrying. |
+| `WIRELOG_ERR_COMPOUND_SATURATED` | 6 | The compound arena reached its epoch limit. | 0.30.0 | Start a fresh session and rebuild its compound handles. |
+| `WIRELOG_ERR_COMPOUND_BUSY` | 7 | The compound arena is temporarily frozen. | 0.30.0 | Wait for the arena to thaw before allocating again. |
+| `WIRELOG_ERR_MEMORY_BUDGET` | 8 | The configured managed-memory budget denied admission. | 0.72.0 | Release managed memory, reduce demand or configure a larger budget. |
+| `WIRELOG_ERR_ITERATION_LIMIT` | 9 | Evaluation reached the fixed iteration limit before convergence. A capped snapshot delivers no rows and a capped step reports no delta. | 0.73.0 | Change the input or program. The same input reaches the same limit. |
+| `WIRELOG_ERR_UNKNOWN` | 255 | The library reported an unspecified failure. | 0.10.0 | Diagnose the cause before retrying. |
 
-The enum is intentionally small today. Future work may refine taxonomy and
-mapping, but this document does not freeze a full code-by-code policy.
+Check the operation's rollback and handle lifetime rules before retrying.
+A failure code alone does not guarantee that repeating a call is safe.
+
+`wirelog_error_name(code)` returns the exact name above as a static string.
+For example, 255 returns `"WIRELOG_ERR_UNKNOWN"`. An undefined value returns
+NULL. Hosts loading older libraries should resolve the lookup as an optional
+symbol and retain the numeric status if the symbol or name is unavailable.
+Use `wirelog_error_string()` for display only. Its wording may change.
+Logs may be disabled or incomplete.
 
 Host source inspection (#2321) returns its own
 `wirelog_source_query_status_t` rather than `wirelog_error_t`, so that a

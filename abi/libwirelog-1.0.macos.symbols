@@ -20,6 +20,7 @@ wirelog_easy_source_key_exists
 wirelog_easy_source_validate
 wirelog_easy_source_visit
 wirelog_easy_step
+wirelog_error_name
 wirelog_extension_last_error
 wirelog_extension_register
 wirelog_extension_registry_create

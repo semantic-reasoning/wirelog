@@ -126,9 +126,10 @@ typedef enum {
  * Feature macro for WIRELOG_ERR_ITERATION_LIMIT (#2345).  Its presence means
  * the facades listed with that value report the fixed-point iteration limit
  * instead of WIRELOG_OK and deliver no snapshot rows for the capped call.
- * The macro describes the headers; to check the library a host actually
- * loaded, test that wirelog_error_string(WIRELOG_ERR_ITERATION_LIMIT) is not
- * the text returned for an unknown code.
+ * The macro describes the headers. If the loaded library exports
+ * wirelog_error_name(), a non-NULL result for WIRELOG_ERR_ITERATION_LIMIT
+ * confirms runtime support. Older libraries may support the code without
+ * exporting the lookup.
  */
 #define WIRELOG_ITERATION_LIMIT_VERSION 1
 
@@ -350,6 +351,15 @@ wirelog_result_free(wirelog_result_t *result);
 WIRELOG_API const char *
 wirelog_version_string(void);
 
+/**
+ * Return the stable enumerator name for a code defined by this library,
+ * including "WIRELOG_OK" and "WIRELOG_ERR_UNKNOWN", or NULL for an
+ * undefined value. The returned string is static and must not be freed.
+ */
+WIRELOG_API const char *
+wirelog_error_name(wirelog_error_t error);
+
+/** Return display text for diagnostics. Use wirelog_error_name() for identity. */
 WIRELOG_API const char *
 wirelog_error_string(wirelog_error_t error);
 
