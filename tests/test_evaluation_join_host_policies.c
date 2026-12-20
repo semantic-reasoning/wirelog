@@ -6,6 +6,7 @@
 #include "../wirelog/columnar/join_pipeline.h"
 #include "../wirelog/exec_plan_gen.h"
 #include "../wirelog/session.h"
+#include "../wirelog/thread.h"
 #include "../wirelog/session_options.h"
 #include "../wirelog/wirelog.h"
 #include <errno.h>
@@ -183,7 +184,8 @@ run_cap(shape_t shape, unsigned limit, unsigned stop, bool strict)
 }
 
 enum resource_point {
-    LOCAL_OOM, PEER_DENIAL, BEFORE_RESERVE, DENIED, ADMITTED, BEFORE_ACK,
+    LOCAL_OOM, PEER_DENIAL, PEER_DURING_BODY, BEFORE_RESERVE, DENIED, ADMITTED,
+    BEFORE_ACK,
     AFTER_ACK, FRAME_MOVED, FRAME_COMMITTED
 };
 static enum resource_point point;
@@ -224,11 +226,28 @@ at_admission(wl_evaluation_control_t *control,
         stop_original(control);
 }
 
+static void *
+deny_peer(void *arg)
+{
+    wl_columnar_memory_reservation_t refused;
+    wl_columnar_memory_reservation_init(&refused);
+    CHECK(!wl_columnar_memory_reserve(arg, budget, &refused));
+    return NULL;
+}
+
 static void
 at_join(wl_evaluation_control_t *control, unsigned event,
     uint64_t gen, uint32_t extent, uint64_t work)
 {
     checkpoint(control, event, gen, extent, work);
+    if (event == WL_COLUMNAR_JOIN_PIPELINE_TEST_KEYS
+        && point == PEER_DURING_BODY) {
+        /* The peer refusal is strictly inside this STEP body. */
+        wl_thread_t thread;
+        CHECK(!wl_thread_create(&thread, deny_peer, gov));
+        CHECK(!wl_thread_join(&thread));
+        wl_columnar_join_test_attempt_fail_allocation = 0;
+    }
     if (event == WL_COLUMNAR_JOIN_PIPELINE_TEST_KEYS
         && point >= BEFORE_RESERVE && point <= ADMITTED) {
         CHECK(!peer.governor);
@@ -251,7 +270,8 @@ run_resource(enum resource_point phase, bool work_limit)
 {
     point = phase;
     exhaustion = work_limit;
-    bool oom = point == LOCAL_OOM || point == PEER_DENIAL;
+    bool oom = point == LOCAL_OOM || point == PEER_DENIAL ||
+        point == PEER_DURING_BODY;
     wirelog_error_t error;
     wirelog_program_t *program = wirelog_parse_string(
         ".decl a(k:int64,x:int64)\n.decl b(k:int64,y:int64)\n"
@@ -291,12 +311,9 @@ run_resource(enum resource_point phase, bool work_limit)
     wl_columnar_memory_governor_test_checkpoint = at_admission;
     if (point == FRAME_MOVED || point == FRAME_COMMITTED)
         wl_columnar_eval_stack_test_checkpoint = at_frame;
-    if (oom) {
+    if (oom && point != PEER_DURING_BODY) {
         CHECK(wl_session_step(session) == EAGAIN);
-        wl_columnar_memory_reservation_t refused;
-        wl_columnar_memory_reservation_init(&refused);
-        if (point == PEER_DENIAL)
-            CHECK(!wl_columnar_memory_reserve(gov, budget, &refused));
+        if (point == PEER_DENIAL) deny_peer(gov);
         wl_columnar_join_test_attempt_fail_allocation = 0;
     }
     int rc = finish(session);
@@ -309,6 +326,8 @@ run_resource(enum resource_point phase, bool work_limit)
         : WL_EVALUATION_CONTROL_CANCELLED;
     int expected = oom ? ENOMEM : point == DENIED ? ENOSPC
         : point == AFTER_ACK ? EOVERFLOW : stop;
+    if (rc != expected) fprintf(stderr, "point %d got %d expected %d\n", point,
+            rc, expected);
     CHECK(rc == expected && stopped == !oom);
     wl_evaluation_control_report_t report;
     CHECK(!wl_evaluation_control_report(options.evaluation_control, &report));
@@ -318,6 +337,7 @@ run_resource(enum resource_point phase, bool work_limit)
     CHECK(report.stop_reason == (oom || (point == AFTER_ACK && !exhaustion)
         ? 0 : stop));
     CHECK(wl_columnar_memory_denials(gov) == (point == PEER_DENIAL ||
+        point == PEER_DURING_BODY ||
         point == DENIED));
     CHECK(wl_session_budget_denied(session) == (point == DENIED));
     CHECK(s->memory_budget_denied == (point == DENIED));
@@ -346,6 +366,7 @@ main(int argc, char **argv)
         configure("WIRELOG_JOIN_OUTPUT_LIMIT", "1");
         run_resource(LOCAL_OOM, false);
         run_resource(PEER_DENIAL, false);
+        run_resource(PEER_DURING_BODY, false);
         for (int i = BEFORE_RESERVE; i <= FRAME_COMMITTED; ++i) {
             run_resource(i, false);
             run_resource(i, true);

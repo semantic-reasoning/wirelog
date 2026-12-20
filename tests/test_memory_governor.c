@@ -1712,6 +1712,36 @@ controlled_governor(wl_columnar_memory_governor_t *g, uint64_t limit)
         &resolution) == 0);
 }
 static void
+test_denial_scope(void)
+{
+    TEST("serial denial scope filters governors and restores nested owners");
+    wl_columnar_memory_governor_t g, other;
+    controlled_governor(&g, 32);
+    controlled_governor(&other, 32);
+    wl_columnar_memory_governor_denial_scope_t outer = {.governor = &g};
+    wl_columnar_memory_governor_denial_scope_t inner = {.governor = &g};
+    wl_columnar_memory_reservation_t refused;
+    wl_columnar_memory_reservation_init(&refused);
+    WL_COLUMNAR_MEMORY_GOVERNOR_CHECK(
+        !wl_columnar_memory_governor_exchange_denial_scope(&outer));
+    WL_COLUMNAR_MEMORY_GOVERNOR_CHECK(!wl_columnar_memory_reserve(&other,
+        33, &refused) && !outer.denied);
+    WL_COLUMNAR_MEMORY_GOVERNOR_CHECK(
+        wl_columnar_memory_governor_exchange_denial_scope(&inner) == &outer);
+    WL_COLUMNAR_MEMORY_GOVERNOR_CHECK(!wl_columnar_memory_reserve(&g,
+        33, &refused) && inner.denied && !outer.denied);
+    WL_COLUMNAR_MEMORY_GOVERNOR_CHECK(
+        wl_columnar_memory_governor_exchange_denial_scope(&outer) == &inner);
+    WL_COLUMNAR_MEMORY_GOVERNOR_CHECK(!wl_columnar_memory_reserve(&g,
+        33, &refused) && outer.denied);
+    WL_COLUMNAR_MEMORY_GOVERNOR_CHECK(
+        wl_columnar_memory_governor_exchange_denial_scope(NULL) == &outer);
+    WL_COLUMNAR_MEMORY_GOVERNOR_CHECK(wl_columnar_memory_denials(&g) == 2
+        && wl_columnar_memory_denials(&other) == 1);
+    PASS();
+}
+
+static void
 test_controlled_reserve_lifecycle(void)
 {
     TEST("controlled fresh/released stop lifecycle and exact work");
@@ -4088,6 +4118,7 @@ main(void)
     test_growth_races();
     wl_columnar_memory_governor_test_work_checkpoint = controlled_work_point;
     wl_columnar_memory_governor_test_checkpoint = controlled_point;
+    test_denial_scope();
     test_controlled_reserve_lifecycle();
     test_controlled_contention();
     test_controlled_private_restore();

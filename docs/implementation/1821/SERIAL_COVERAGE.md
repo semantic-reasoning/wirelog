@@ -5346,3 +5346,26 @@ a surviving 17-byte peer, no published owner and an exact-cost retry.
 the moved and committed frame seams for cancellation and exhausted work.
 It checks the report, unpublished output, baseline, all pairs on retry
 and zero credit at teardown using the empirical allowance above.
+
+### E13 — concurrent peer refusal during a serial STEP (#2303)
+
+This supersedes the two-sample rule above for a controlled single-worker
+session without a coordinator. `col_session_step_invocation` installs a
+stack-owned governor observer immediately around `col_session_step_body`.
+Two thread-local pointer exchanges bracket one synchronous body. Each
+`wl_columnar_memory_note_denial` checks at most one governor identity
+and sets one bit in addition to the existing aggregate increment. There
+is no traversal of outer scopes, allocation or retry. The previous pointer
+is restored before processing any result including EAGAIN. The session bit
+retains local evidence across cleanup turns. Aggregate diagnostics and
+the multiworker fallback are unchanged.
+
+`evaluation_join_resource_policies` joins a real peer thread at key
+preparation before forcing the local allocation to fail. The shared
+denial count advances once. STEP and the control report both say ENOMEM,
+both session denial indicators are clear, and the existing nonpublication,
+retry and teardown checks apply. `memory_governor/test_denial_scope`
+checks nested owner restoration and exclusion of a different governor.
+`controlled_recovery` retains the genuine denial across calls.
+Same-thread unscoped calls on the same governor and recovered speculative
+denials are separate from concurrent peer attribution.
