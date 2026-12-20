@@ -23,6 +23,13 @@ All notable changes to wirelog are documented in this file.
   succeeds instead of failing with `WIRELOG_ERR_EXEC`.  It still fails that
   way for a name the result has no entry for: an unknown relation, or one
   that heads no rule (#2514).
+- `wirelog_load_facts_from_csv()` and `wirelog_result_write_csv()` use the
+  slot types an inline compound column declares, such as
+  `f(symbol, float) inline`.  They treated every slot as `int64`, so the
+  loader rejected text and decimals and stored an integer in a float slot as
+  raw bits, and the writer printed a float slot as an integer.  The CLI now
+  prints such slots by type and, in watch mode, reads `float` columns and
+  slots as decimal text instead of as integers (found in #2514).
 
 ### Performance
 

@@ -901,13 +901,8 @@ atom_physical_column_count(const wl_parser_ast_node_t *atom,
 static const char *
 user_var_name(const char *name);
 
-/* #2231: the declared type of physical lane @lane of @rel.  A scalar column
- * has its own type; a slot of an `inline` compound has its declared slot
- * type, or int64 when the compound gives none (`f/2 inline`, #1037); a
- * `side` compound column holds an integer handle.  Returns false when
- * @lane is past the relation's physical width. */
-static bool
-fact_lane_type(const wl_ir_relation_info_t *rel, uint32_t lane,
+bool
+wl_ir_relation_lane_type(const wl_ir_relation_info_t *rel, uint32_t lane,
     wirelog_column_type_t *out)
 {
     uint32_t phys = 0;
@@ -1060,7 +1055,7 @@ validate_fact_arities(struct wirelog_program *program,
         for (uint32_t c = 0; rc == 0 && c < node->child_count; c++) {
             const wl_parser_ast_node_t *arg = node->children[c];
             wirelog_column_type_t lane_type;
-            if (!fact_lane_type(rel, c, &lane_type))
+            if (!wl_ir_relation_lane_type(rel, c, &lane_type))
                 continue;
             if (arg->type == WL_PARSER_AST_NODE_FLOAT
                 && lane_type != WIRELOG_TYPE_FLOAT) {
@@ -1805,13 +1800,13 @@ validate_rule_value_domains(struct wirelog_program *program,
 /* #2231: a literal written as a rule-head argument follows the rules an
  * inline fact follows (validate_fact_arities()).  A head has no compound
  * term grammar, so head position k is physical lane k, typed by
- * fact_lane_type().  An integer in a float lane is converted when the rule
- * is lowered; this pass rejects what cannot be stored: an integer binary64
- * cannot represent exactly, a float in a lane that is not float, a string
- * in a float lane, and an integer outside 32 bits in an int32 lane.  In a
- * head with an aggregate this checks the literal group-by keys: REDUCE
- * emits its columns in head order, so a key's head position is its lane,
- * and the aggregate argument is not a literal. */
+ * wl_ir_relation_lane_type().  An integer in a float lane is converted when
+ * the rule is lowered; this pass rejects what cannot be stored: an integer
+ * binary64 cannot represent exactly, a float in a lane that is not float, a
+ * string in a float lane, and an integer outside 32 bits in an int32 lane.
+ * In a head with an aggregate this checks the literal group-by keys: REDUCE
+ * emits its columns in head order, so a key's head position is its lane, and
+ * the aggregate argument is not a literal. */
 static int
 validate_head_constants(struct wirelog_program *program,
     const wl_parser_ast_node_t *ast)
@@ -1831,7 +1826,7 @@ validate_head_constants(struct wirelog_program *program,
             const wl_parser_ast_node_t *arg = head->children[c];
             wirelog_column_type_t lane_type;
             const char *why = NULL;
-            if (!fact_lane_type(rel, c, &lane_type))
+            if (!wl_ir_relation_lane_type(rel, c, &lane_type))
                 continue;
             if (arg->type == WL_PARSER_AST_NODE_FLOAT
                 && lane_type != WIRELOG_TYPE_FLOAT)
@@ -3832,7 +3827,7 @@ build_group_key_project(const wl_parser_ast_node_t *head,
         if (col != UINT32_MAX) {
             p->project_indices[k] = col;
         } else if (arg->type == WL_PARSER_AST_NODE_INTEGER && head_rel
-            && fact_lane_type(head_rel, i, &lane_type)
+            && wl_ir_relation_lane_type(head_rel, i, &lane_type)
             && lane_type == WIRELOG_TYPE_FLOAT) {
             p->project_exprs[k] = wl_ir_expr_create(WL_IR_EXPR_CONST_FLOAT);
             if (p->project_exprs[k])
@@ -4641,7 +4636,7 @@ convert_rule(const wl_parser_ast_node_t *rule_node,
                     if (root->project_exprs[i] && head_rel
                         && head->children[i]->type
                         == WL_PARSER_AST_NODE_INTEGER
-                        && fact_lane_type(head_rel, i, &lane_type)
+                        && wl_ir_relation_lane_type(head_rel, i, &lane_type)
                         && lane_type == WIRELOG_TYPE_FLOAT) {
                         wl_ir_expr_t *f = wl_ir_expr_create(
                             WL_IR_EXPR_CONST_FLOAT);

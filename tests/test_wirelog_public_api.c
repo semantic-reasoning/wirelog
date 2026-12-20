@@ -668,6 +668,76 @@ test_empty_relation_fills_on_a_later_evaluation(void)
     return failures;
 }
 
+/* Issue #1037 lets an inline compound name its slot types.  The CSV loader
+ * and writer use them: a float slot is a float, and a symbol slot holds the
+ * id of the interned text, which the writer prints as it does for a symbol
+ * column. */
+static int
+test_inline_slot_types_reach_csv(void)
+{
+    static const struct {
+        const char *compound;
+        const char *vars;
+        const char *in;
+        const char *out; /* NULL: the loader refuses @in.  <abc> stands for
+                          * the id of that symbol. */
+    } cases[] = {
+        { "pair(float, float)", "A, B", "1,2.5,3.5,4.5\n", "1,2.5,3.5,4.5\n" },
+        { "pair(float, float)", "A, B", "1,2,3,4\n", "1,2,3,4\n" },
+        { "box(float)", "A", "1,2.5,4.5\n", "1,2.5,4.5\n" },
+        { "pair(int64, float)", "A, B", "1,2,3.5,4.5\n", "1,2,3.5,4.5\n" },
+        { "pair(symbol, float)", "A, B", "1,abc,3.5,4.5\n",
+          "1,<abc>,3.5,4.5\n" },
+        { "pair/2", "A, B", "1,2,3,4.5\n", "1,2,3,4.5\n" },
+        { "pair/2", "A, B", "1,2.5,3,4.5\n", NULL },
+        { "pair/2", "A, B", "1,abc,3,4.5\n", NULL },
+    };
+    int failures = 0;
+
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        char source[512];
+        snprintf(source, sizeof(source),
+            ".decl n(i: int64, c: %s inline, z: float)\n"
+            ".decl o(i: int64, c: %s inline, z: float)\n"
+            "o(I, %s, Z) :- n(I, %s, Z).\n"
+            ".decl k(s: symbol)\nk(\"abc\").\n"
+            ".decl id(s: symbol)\nid(S) :- k(S).\n",
+            cases[i].compound, cases[i].compound, cases[i].vars,
+            cases[i].vars);
+        wirelog_error_t err = WIRELOG_ERR_UNKNOWN;
+        wirelog_program_t *program = wirelog_parse_string(source, &err);
+        wirelog_executor_t *executor
+            = program ? wirelog_executor_create(program, &err) : NULL;
+        bool loaded = executor && csv_put(csv_path, cases[i].in)
+            && wirelog_load_facts_from_csv(executor, "n", csv_path, &err);
+        if (!executor || loaded != (cases[i].out != NULL)
+            || (!loaded && err != WIRELOG_ERR_IO)) {
+            fprintf(stderr, "inline case %zu: loaded=%d err=%d\n", i, loaded,
+                (int)err);
+            failures++;
+        } else if (loaded) {
+            wirelog_result_t *result = wirelog_evaluate(executor, &err);
+            const int64_t *id = (const int64_t *)
+                wirelog_result_get_relation(result, "id");
+            const char *symbol = strstr(cases[i].out, "<abc>");
+            char rows[64];
+            snprintf(rows, sizeof(rows), "%s", cases[i].out);
+            if (symbol && id)
+                snprintf(rows, sizeof(rows), "%.*s%" PRId64 "%s",
+                    (int)(symbol - cases[i].out), cases[i].out, *id,
+                    symbol + strlen("<abc>"));
+            csv_expect_t want = { "o", 1, rows };
+            failures += result && id
+                ? check_result(cases[i].compound, result, &want, 1) : 1;
+            wirelog_result_free(result);
+        }
+        remove(csv_path);
+        wirelog_executor_free(executor);
+        wirelog_program_free(program);
+    }
+    return failures;
+}
+
 int
 main(void)
 {
@@ -686,6 +756,7 @@ main(void)
     failures += test_executor_invalid_memory_budget_is_exec_error();
     failures += test_empty_derived_relations_are_in_the_result();
     failures += test_empty_relation_fills_on_a_later_evaluation();
+    failures += test_inline_slot_types_reach_csv();
     if (failures == 0)
         printf("test_wirelog_public_api: OK\n");
     return failures == 0 ? 0 : 1;

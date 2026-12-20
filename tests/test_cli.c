@@ -687,6 +687,50 @@ test_run_pipeline_string_output(void)
     PASS();
 }
 
+/* Run @src, whose printed output must be exactly @want. */
+static void
+check_pipeline_output(const char *src, bool delta, const char *want)
+{
+    char outpath[512];
+    test_tmppath(outpath, sizeof(outpath), "wirelog_test_typed_out.txt");
+    FILE *f = fopen(outpath, "w");
+    if (!f) {
+        FAIL("cannot create output file");
+        return;
+    }
+    int rc = wl_run_pipeline(src, 1, delta, false, 0, f);
+    fclose(f);
+
+    char *raw = wl_read_file(outpath);
+    char *output = normalize_line_endings(raw);
+    if (rc == 0 && output && strcmp(output, want) == 0) {
+        PASS();
+    } else {
+        char msg[256];
+        snprintf(msg, sizeof(msg), "rc=%d, output '%s'", rc,
+            output ? output : "(none)");
+        FAIL(msg);
+    }
+    free(output);
+    free(raw);
+    remove(outpath);
+}
+
+static void
+test_run_pipeline_inline_slot_types(void)
+{
+    static const char src[] =
+        ".decl n(a: int64, c: pair(symbol, float) inline, z: symbol)\n"
+        "n(1, \"zz\", 2.5, \"t\").\n"
+        ".decl o(a: int64, c: pair(symbol, float) inline, z: symbol)\n"
+        "o(A, S, F, Z) :- n(A, S, F, Z).\n";
+
+    TEST("wl_run_pipeline prints typed inline slots");
+    check_pipeline_output(src, false, "o(1, \"zz\", 2.5, \"t\")\n");
+    TEST("a delta run prints typed inline slots");
+    check_pipeline_output(src, true, "+o(1, \"zz\", 2.5, \"t\")\n");
+}
+
 static void
 test_run_pipeline_mixed_type_output(void)
 {
@@ -1162,6 +1206,7 @@ main(void)
     printf("\n--- Pipeline with String Output ---\n");
     test_run_pipeline_string_output();
     test_run_pipeline_mixed_type_output();
+    test_run_pipeline_inline_slot_types();
 
     printf("\n--- Pipeline with Symbol Output (US-004) ---\n");
     test_run_pipeline_symbol_output();
