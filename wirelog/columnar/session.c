@@ -531,6 +531,7 @@ typedef struct wl_columnar_session_observed_transaction {
     uint8_t degrees[COL_STACK_MAX];
     /* Construction markers describe completed work; phase ordinals do not. */
     bool arrays_ready, originals_started, schema_started;
+    const wl_columnar_session_cold_relation_t *schema_cold;
     bool seed_selected, seed_route_started, seed_init_succeeded, seed_end_done;
     bool seed_final_moved, seed_alias_rebound, seed_rule_retired;
     bool seed_finish_ready, seed_disposal_ready, seed_direct_public_return;
@@ -2699,6 +2700,9 @@ bool wl_columnar_session_test_fail_seed_arena_allocation;
 void (*wl_columnar_session_test_before_successor_registration)(col_rel_t *);
 void (*wl_columnar_session_test_staging_prepared)(wl_evaluation_control_t *);
 uint32_t wl_columnar_session_test_iteration_limit;
+void (*wl_columnar_session_test_schema_byte)(wl_evaluation_control_t *, size_t,
+    char, char);
+void (*wl_columnar_session_test_denial_scan)(void);
 void (*wl_columnar_session_test_candidate_stamp)(col_rel_t *, bool, int);
 void (*wl_columnar_session_test_iteration_checkpoint)(
     wl_evaluation_control_t *, uint32_t, bool);
@@ -10619,8 +10623,12 @@ wl_columnar_session_budget_denied(const void *session)
 {
     const wl_col_session_t *sess = session;
 
-    if (!sess || sess->memory_budget_denied)
+    if (!sess || sess->memory_budget_denied || sess->controlled_denial_report)
         return sess != NULL && sess->memory_budget_denied;
+#ifdef WL_SESSION_TEST_HOOKS
+    if (wl_columnar_session_test_denial_scan)
+        wl_columnar_session_test_denial_scan();
+#endif
     for (uint32_t i = 0; i < sess->tdd_workers_count; i++) {
         if (sess->tdd_workers[i].memory_budget_denied)
             return true;
@@ -10643,6 +10651,11 @@ wl_columnar_session_budget_denial_clear(wl_col_session_t *sess)
 {
     if (!sess)
         return;
+#ifdef WL_SESSION_TEST_HOOKS
+    if (wl_columnar_session_test_denial_scan)
+        wl_columnar_session_test_denial_scan();
+#endif
+    sess->controlled_denial_report = false;
     sess->memory_budget_denied = false;
     for (uint32_t i = 0; i < sess->tdd_workers_count; i++)
         sess->tdd_workers[i].memory_budget_denied = false;
@@ -12277,6 +12290,8 @@ col_controlled_step_default_preflight_action(wl_col_session_t *sess,
         if (step->default_preflight_name_byte == UINT32_MAX)
             return ENOTSUP;
         uint32_t offset = step->default_preflight_name_byte;
+        if (!offset && sess->controlled_denial_report)
+            candidate->memory_budget_denial_pending = false;
         char wanted = relation->name[offset];
         char actual = candidate->name[offset];
         if (wanted != actual) {
@@ -26018,6 +26033,9 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
                 tx->index++; return 0;
             }
             if (!r->name) return EINVAL;
+            /* Retire stale evidence on the first paid visit to this slot. */
+            if (sess->controlled_denial_report && !tx->op && !tx->other &&
+                !tx->byte) r->memory_budget_denial_pending = false;
             uint32_t limit = tx->op == 1 ? plan->edb_count :
                 tx->seed_selected && tx->op >= 2 ? 1 : tx->count;
             if (tx->other == limit) {
@@ -26199,6 +26217,7 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
     case WL_SESSION_OBSERVED_LEASES:     /* Acquire stable descriptor and source readers for the original view. */
         if (tx->index == tx->old_count) {
             tx->schema_started = true;
+            tx->byte = 0;
             tx->index = tx->op = 0; tx->phase = WL_SESSION_OBSERVED_SCHEMA;
             return 0;
         }
@@ -26299,16 +26318,36 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
             /* A cold binding has no relation in the registry, so its entry
              * stays empty; the composed child reads it from the spill
              * (#2301). */
-            if (!r && wl_columnar_session_cold_find(sess,
-                tx->entries[i].name)) {
+            if (!r) {
+                /* Sealing is closed before STEP. Each funded SCHEMA turn
+                * visits one byte, including a mismatch or terminator. */
+                const char *name = tx->entries[i].name;
+                if (!tx->schema_cold) tx->schema_cold = sess->cold_relation;
+                if (!name || !tx->schema_cold) return ENOTSUP;
+                char want = name[tx->byte];
+                char have = tx->schema_cold->name[tx->byte];
+#ifdef WL_SESSION_TEST_HOOKS
+                if (wl_columnar_session_test_schema_byte)
+                    wl_columnar_session_test_schema_byte(control, tx->byte,
+                        want, have);
+#endif
+                if (want != have) {
+                    tx->byte = 0;
+                    tx->schema_cold = tx->schema_cold->next;
+                    return tx->schema_cold ? 0 : ENOTSUP;
+                }
+                if (want) {
+                    if (tx->byte == SIZE_MAX) return EOVERFLOW;
+                    tx->byte++; return 0;
+                }
+                tx->schema_cold = NULL; tx->byte = 0;
                 tx->index++; tx->op = 0; return 0;
             }
             /* Inferred type counts describe compiler context, not a physical
              * declaration. Actual arity (including nonempty nullary input)
              * remains owned by the source and its raw mutation validator. */
-            if (!r ||
-                (!undeclared && (plan->edb_column_type_counts[i] != width
-                || (width && !plan->edb_column_types[i])))) return ENOTSUP;
+            if (!undeclared && (plan->edb_column_type_counts[i] != width
+                || (width && !plan->edb_column_types[i]))) return ENOTSUP;
             if (!undeclared && tx->op < width) {
                 wirelog_column_type_t type =
                     plan->edb_column_types[i][tx->op];
@@ -41126,10 +41165,14 @@ col_session_step_invocation(wl_session_t *session)
         && sess->controlled_denial_attempt
         && attempt != sess->controlled_denial_attempt)
         sess->controlled_denial_open = false;
+    bool serial = sess->num_workers == 1 && !sess->coordinator;
     if (!sess->controlled_denial_open) {
         /* A new attempt replaces the last one's report, as an uncontrolled
          * STEP does when it begins. */
-        wl_columnar_session_budget_denial_clear(sess);
+        if (serial) {
+            sess->controlled_denial_report = true;
+            sess->memory_budget_denied = false;
+        } else wl_columnar_session_budget_denial_clear(sess);
         sess->controlled_denial_seen = false;
         sess->controlled_denial_attempt = attempt;
         sess->controlled_denial_open = true;
@@ -41141,7 +41184,6 @@ col_session_step_invocation(wl_session_t *session)
     ready_observed = wl_session_source_ready_backend_progress(session,
             WL_EVALUATION_CONTROL_SOURCE_READY_BACKEND_BODY);
     if (ready_observed) return ready_observed;
-    bool serial = sess->num_workers == 1 && !sess->coordinator;
     wl_columnar_memory_governor_denial_scope_t scope = {
         .governor = wl_columnar_memory_governor_ref_get(sess->memory_governor)
     };
@@ -41165,8 +41207,10 @@ col_session_step_invocation(wl_session_t *session)
             WL_EVALUATION_CONTROL_SOURCE_READY_SETUP);
         return rc;
     }
-    rc = col_session_apply_budget_outcome(sess, rc,
-            sess->controlled_denial_seen);
+    /* A committed STEP cannot start a new fallible registry pass. */
+    if (serial && !rc) sess->memory_budget_denied = false;
+    else rc = col_session_apply_budget_outcome(sess, rc,
+                sess->controlled_denial_seen);
     if (!col_controlled_step_debt(sess)) {
         sess->controlled_denial_open = false;
         sess->controlled_denial_attempt = 0;
@@ -43352,6 +43396,9 @@ col_session_snapshot_controlled(wl_session_t *session,
         }
         if (wl_session_source_finance_charge(&source, 224)) abort();
     }
+    /* Stable delivery reports its own payload admissions. Only evaluation
+     * can consult relation and arrangement evidence again. */
+    if (evaluating) sess->controlled_denial_report = false;
     sess->memory_budget_denied = false;
     wl_columnar_controlled_step_t *prior = sess->controlled_step;
     wl_columnar_session_snapshot_payload_t payload = {0};

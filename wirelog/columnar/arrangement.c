@@ -3746,6 +3746,8 @@ wl_columnar_arrangement_diff_image(
         if (!entry->diff_arr || !entry->key_count || !entry->key_cols
             || !entry->generation || entry->generation == UINT64_MAX)
             return EINVAL;
+        if (sess->controlled_denial_report)
+            entry->diff_arr->memory_budget_denial_pending = false;
         for (uint32_t j = 0; j < i; ++j) {
             rc = wl_columnar_arrangement_diff_pay(control, id, 0, j);
             if (rc) return rc;

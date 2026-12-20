@@ -8066,6 +8066,8 @@ test_controlled_recovery_exe = executable(
   link_with: [testlib_prod],
 )
 # Each builder sweep visits every entry through its own terminal sentinel.
+test('controlled_recovery_serial_report', test_controlled_recovery_exe,
+     args: ['serial-report'], suite: ['unit', 'tsan'], timeout: 120)
 test('controlled_recovery', test_controlled_recovery_exe,
      args: ['recovery'], suite: ['unit', 'tsan'], timeout: 120)
 foreach phase : ['shape', 'retained']
@@ -8146,6 +8148,8 @@ test_evaluation_cold_sources_exe = executable(
   link_with: [testlib_prod],
   override_options: ['b_lto=false'],
 )
+test('evaluation_cold_schema_registry', test_evaluation_cold_sources_exe,
+     args: ['schema_registry'], suite: ['unit', 'tsan'], timeout: 120)
 # None of these sweeps creates a thread, so the PR TSan lanes skip them
 # through suite tsan-pr-exempt (#2478): build-primary proves on every PR that
 # they stay thread-free, and the main and Tier 1 TSan legs still run them.

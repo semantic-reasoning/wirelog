@@ -1409,6 +1409,9 @@ int wl_columnar_relation_test_commit_replacement_locked(col_rel_t *dst,
 #endif
 
 #ifdef WL_SESSION_TEST_HOOKS
+extern void (*wl_columnar_session_test_schema_byte)(wl_evaluation_control_t *,
+    size_t, char, char);
+extern void (*wl_columnar_session_test_denial_scan)(void);
 extern void (*wl_columnar_session_test_candidate_stamp)(col_rel_t *, bool, int);
 void wl_columnar_relation_test_fail_next_governed_timestamp_alloc(void);
 bool wl_columnar_relation_test_governed_timestamp_alloc_pending(void);
@@ -3611,6 +3614,8 @@ typedef struct wl_col_session_t {
      * The shared governor can record unrelated refusals between calls. */
     bool controlled_denial_open;
     bool controlled_denial_seen;
+    /* Serial STEP and subsequent stable SNAPSHOT own the scalar report. */
+    bool controlled_denial_report;
     uint64_t controlled_denial_attempt;
     /* Operation-local denial while privately staging an advanced incremental
      * bulk removal.  The temporary delta is discarded before generic session
