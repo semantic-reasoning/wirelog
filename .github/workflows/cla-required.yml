@@ -34,6 +34,6 @@ jobs:
     runs-on: ubuntu-26.04
     steps:
       # Trusted code only. Never check out or execute the PR's source here.
-      - uses: semantic-reasoning/sr-cla@3861944a9ce5067ba9c803937b4147224bf8cb4c
+      - uses: semantic-reasoning/sr-cla@12c97ac4e17f99bdc9ba960d408738b0c0685ee3
         with:
           token: ${{ github.token }}
