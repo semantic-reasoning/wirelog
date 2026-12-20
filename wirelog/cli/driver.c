@@ -20,7 +20,9 @@
 #include "../session_facts.h"
 #include "../wirelog.h"
 
+#include <errno.h>
 #include <inttypes.h>
+#include <math.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -164,29 +166,20 @@ find_relation(const wirelog_program_t *prog, const char *name)
  * by name, and that #962 fixed there.  Every renderer below goes through
  * this instead (#1036).
  *
- * An inline compound's slots are raw int64 payload, not the declared type of
- * the compound as a whole, which is the same expansion io_ctx.c applies to
- * the .input column types.  A physical index past the declared width has no
- * declared type at all; INT64 renders it verbatim rather than reverse-
- * interning a value that is not an intern id.
+ * An inline compound's slot has the type its `.decl` names for it (#1037),
+ * or int64, which is the same expansion io_ctx.c applies to the .input
+ * column types.  A physical index past the declared width has no declared
+ * type at all; INT64 renders it verbatim rather than reverse-interning a
+ * value that is not an intern id.
  */
 static wirelog_column_type_t
 physical_column_type(const wl_ir_relation_info_t *rel, uint32_t phys)
 {
-    if (!rel)
-        return WIRELOG_TYPE_INT64;
+    wirelog_column_type_t type = WIRELOG_TYPE_INT64;
 
-    uint32_t at = 0;
-    for (uint32_t c = 0; c < rel->column_count; c++) {
-        bool inl = (rel->columns[c].compound_kind
-            == WIRELOG_COMPOUND_KIND_INLINE);
-        uint32_t width = inl ? rel->columns[c].compound_arity : 1;
-
-        if (phys < at + width)
-            return inl ? WIRELOG_TYPE_INT64 : rel->columns[c].type;
-        at += width;
-    }
-    return WIRELOG_TYPE_INT64;
+    if (rel)
+        (void)wl_ir_relation_lane_type(rel, phys, &type);
+    return type;
 }
 
 /* Write a single tuple as a CSV row to the given file */
@@ -356,12 +349,11 @@ parse_watch_line(char *line, char *relation_out, size_t rel_buf_size,
         if (vlen == 0)
             continue;
 
-        /* Type-aware parsing: intern strings when schema is known */
-        bool is_string = false;
-        if (physical_column_type(rel_info, col) == WIRELOG_TYPE_STRING)
-            is_string = true;
+        /* Type-aware parsing: intern strings and read floats as decimal text
+         * when the schema is known */
+        wirelog_column_type_t type = physical_column_type(rel_info, col);
 
-        if (is_string && intern) {
+        if (type == WIRELOG_TYPE_STRING && intern) {
             /* Strip surrounding double-quotes if present */
             if (vlen >= 2 && token[0] == '"' && token[vlen - 1] == '"') {
                 token[vlen - 1] = '\0';
@@ -371,6 +363,17 @@ parse_watch_line(char *line, char *relation_out, size_t rel_buf_size,
             if (id < 0)
                 return -1;
             values[col] = id;
+        } else if (type == WIRELOG_TYPE_FLOAT) {
+            /* The same values io/csv_reader.c accepts, zero without a sign. */
+            char *endptr = NULL;
+            errno = 0;
+            double value = strtod(token, &endptr);
+            if (endptr == token || *endptr != '\0' || errno == ERANGE
+                || !isfinite(value))
+                return -1;
+            if (value == 0.0)
+                value = 0.0;
+            memcpy(&values[col], &value, sizeof(value));
         } else {
             char *endptr = NULL;
             values[col] = (int64_t)strtoll(token, &endptr, 10);

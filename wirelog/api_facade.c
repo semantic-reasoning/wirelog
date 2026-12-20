@@ -423,16 +423,10 @@ result_set_types_from_program(wirelog_result_t *result,
             (void)wl_columnar_memory_release(&pending);
             return false;
         }
-        uint32_t k = 0;
-        for (uint32_t c = 0; c < decl->column_count && k < out->cols; c++) {
-            wirelog_column_t *col = &decl->columns[c];
-            uint32_t width = col->compound_kind == WIRELOG_COMPOUND_KIND_INLINE
-                ? col->compound_arity : 1;
-            for (uint32_t slot = 0; slot < width && k < out->cols; slot++)
-                types[k++] = width > 1 ? WIRELOG_TYPE_INT64 : col->type;
+        for (uint32_t k = 0; k < out->cols; k++) {
+            types[k] = WIRELOG_TYPE_INT64;
+            (void)wl_ir_relation_lane_type(decl, k, &types[k]);
         }
-        while (k < out->cols)
-            types[k++] = WIRELOG_TYPE_INT64;
         if (!result_publish_admission(result, &pending, target)) {
             free(types);
             return false;
@@ -769,9 +763,9 @@ wirelog_load_facts_from_csv(wirelog_executor_t *executor,
     wirelog_column_type_t *types = NULL;
     /* Physical width (#985), and physical-indexed types to match: this is
      * the CSV row stride and the stride the rows are inserted at, so an
-     * inline compound column contributes compound_arity int64 slots rather
-     * than one column of its declared type.  Same expansion as
-     * wirelog_io_ctx_create_for_relation() (io/io_ctx.c). */
+     * inline compound column contributes compound_arity slots, each of its
+     * declared slot type or int64, rather than one column.  Same expansion
+     * as wirelog_io_ctx_create_for_relation() (io/io_ctx.c). */
     uint32_t phys = wl_ir_relation_physical_width(rel);
     if (phys > 0 && rel->columns) {
         types = (wirelog_column_type_t *)malloc(
@@ -780,15 +774,9 @@ wirelog_load_facts_from_csv(wirelog_executor_t *executor,
             set_error(error, WIRELOG_ERR_MEMORY);
             return false;
         }
-        uint32_t k = 0;
-        for (uint32_t i = 0; i < rel->column_count; i++) {
-            if (rel->columns[i].compound_kind
-                == WIRELOG_COMPOUND_KIND_INLINE) {
-                for (uint32_t j = 0; j < rel->columns[i].compound_arity; j++)
-                    types[k++] = WIRELOG_TYPE_INT64;
-            } else {
-                types[k++] = rel->columns[i].type;
-            }
+        for (uint32_t k = 0; k < phys; k++) {
+            types[k] = WIRELOG_TYPE_INT64;
+            (void)wl_ir_relation_lane_type(rel, k, &types[k]);
         }
     }
 

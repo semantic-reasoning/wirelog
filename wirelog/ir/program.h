@@ -356,6 +356,15 @@ int
 wl_ir_program_add_magic_relation(struct wirelog_program *prog, const char *name,
     uint32_t column_count);
 
+/* #2231: the declared type of physical lane @lane of @rel.  A scalar column
+ * has its own type; a slot of an `inline` compound has its declared slot
+ * type, or int64 when the compound gives none (`f/2 inline`, #1037); a
+ * `side` compound column holds an integer handle.  Returns false and leaves
+ * @out alone when @lane is past the relation's physical width. */
+bool
+wl_ir_relation_lane_type(const wl_ir_relation_info_t *rel, uint32_t lane,
+    wirelog_column_type_t *out);
+
 /**
  * wl_ir_program_add_magic_rule:
  * Add a new rule with the given head relation and IR tree.
