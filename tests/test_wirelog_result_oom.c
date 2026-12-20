@@ -1,21 +1,28 @@
-/* Failure-injection coverage for issue #1418 public result admission. */
+/* Failure-injection coverage for issue #1418 public result admission and the
+ * empty relations of #2514. */
 
 #include <stddef.h>
+#include <stdint.h>
 #include <stdio.h>
 
+#include "wirelog/columnar/memory_governor.h"
 #include "wirelog/wirelog.h"
 
 void *__real_malloc(size_t size);
 void *__real_calloc(size_t count, size_t size);
 void *__real_realloc(void *ptr, size_t size);
+bool __real_wl_columnar_memory_reserve(wl_columnar_memory_governor_t *governor,
+    uint64_t bytes, wl_columnar_memory_reservation_t *reservation);
 
 static long fail_at = -1;
 static long allocation_calls;
+static long deny_at = -1;
+static long reserve_calls;
 
 void *
 __wrap_malloc(size_t size)
 {
-    if (fail_at >= 0 && allocation_calls++ == fail_at)
+    if (allocation_calls++ == fail_at)
         return NULL;
     return __real_malloc(size);
 }
@@ -23,7 +30,7 @@ __wrap_malloc(size_t size)
 void *
 __wrap_calloc(size_t count, size_t size)
 {
-    if (fail_at >= 0 && allocation_calls++ == fail_at)
+    if (allocation_calls++ == fail_at)
         return NULL;
     return __real_calloc(count, size);
 }
@@ -31,9 +38,110 @@ __wrap_calloc(size_t count, size_t size)
 void *
 __wrap_realloc(void *ptr, size_t size)
 {
-    if (fail_at >= 0 && allocation_calls++ == fail_at)
+    if (allocation_calls++ == fail_at)
         return NULL;
     return __real_realloc(ptr, size);
+}
+
+/* A denied call asks the governor for more than any budget holds, so the
+ * refusal is its own. */
+bool
+__wrap_wl_columnar_memory_reserve(wl_columnar_memory_governor_t *governor,
+    uint64_t bytes, wl_columnar_memory_reservation_t *reservation)
+{
+    if (reserve_calls++ == deny_at)
+        bytes = UINT64_MAX;
+    return __real_wl_columnar_memory_reserve(governor, bytes, reservation);
+}
+
+/* One relation with a row and nine without.  The nine outgrow the first
+ * relation table, so adding them covers its growth, the names and the type
+ * arrays. */
+static const char *const empty_names[] = {
+    "e0", "e1", "e2", "e3", "e4", "e5", "e6", "e7", "e8",
+};
+#define EMPTY_COUNT (sizeof(empty_names) / sizeof(empty_names[0]))
+#define EMPTY_HEAD(name) \
+        ".decl " name "(x: int64, y: float)\n" \
+        name "(X, Y) :- n(X, Y), X > 5.\n"
+
+static int
+check_denied(wirelog_executor_t *executor, const char *what, long call)
+{
+    wirelog_error_t error = WIRELOG_ERR_UNKNOWN;
+    allocation_calls = 0;
+    reserve_calls = 0;
+    wirelog_result_t *result = wirelog_evaluate(executor, &error);
+    if (!result && error == WIRELOG_ERR_MEMORY)
+        return 0;
+    fprintf(stderr, "%s %ld: result=%d error=%d\n", what, call,
+        result != NULL, (int)error);
+    wirelog_result_free(result);
+    return 1;
+}
+
+static int
+test_empty_relation_denial(void)
+{
+    static const char source[] =
+        ".decl n(x: int64, y: float)\nn(1, 2.5).\n"
+        ".decl p(x: int64, y: float)\np(X, Y) :- n(X, Y).\n"
+        EMPTY_HEAD("e0") EMPTY_HEAD("e1") EMPTY_HEAD("e2")
+        EMPTY_HEAD("e3") EMPTY_HEAD("e4") EMPTY_HEAD("e5")
+        EMPTY_HEAD("e6") EMPTY_HEAD("e7") EMPTY_HEAD("e8");
+
+    wirelog_error_t error = WIRELOG_ERR_UNKNOWN;
+    wirelog_program_t *program = wirelog_parse_string(source, &error);
+    wirelog_executor_t *executor
+        = program ? wirelog_executor_create(program, &error) : NULL;
+    int failures = 1;
+    if (!executor)
+        goto done;
+
+    /* Evaluated twice: the first run also allocates for the evaluation
+     * itself, and the second, with nothing new to evaluate, allocates for
+     * the result. */
+    wirelog_result_free(wirelog_evaluate(executor, &error));
+    allocation_calls = 0;
+    reserve_calls = 0;
+    wirelog_result_t *clean = wirelog_evaluate(executor, &error);
+    long allocations = allocation_calls;
+    long reservations = reserve_calls;
+    bool complete = clean && error == WIRELOG_OK;
+    wirelog_result_free(clean);
+    /* Every empty relation has at least a name to allocate and admit. */
+    if (!complete || allocations < (long)EMPTY_COUNT
+        || reservations < (long)EMPTY_COUNT) {
+        fprintf(stderr, "clean run: complete=%d allocations=%ld "
+            "reservations=%ld\n", complete, allocations, reservations);
+        goto done;
+    }
+
+    failures = 0;
+    for (fail_at = 0; fail_at < allocations; fail_at++)
+        failures += check_denied(executor, "allocation", fail_at);
+    fail_at = -1;
+    for (deny_at = 0; deny_at < reservations; deny_at++)
+        failures += check_denied(executor, "reservation", deny_at);
+    deny_at = -1;
+
+    /* Nothing stays denied: a clean run still has every relation. */
+    wirelog_result_t *after = wirelog_evaluate(executor, &error);
+    for (size_t i = 0; i < EMPTY_COUNT; i++)
+        if (!wirelog_result_write_csv(after, empty_names[i], "/dev/null",
+            &error)) {
+            fprintf(stderr, "%s is missing after the sweep\n",
+                empty_names[i]);
+            failures++;
+        }
+    if (wirelog_result_relation_cardinality(after, "p") != 1)
+        failures++;
+    wirelog_result_free(after);
+
+done:
+    wirelog_executor_free(executor);
+    wirelog_program_free(program);
+    return failures;
 }
 
 int
@@ -120,6 +228,8 @@ main(void)
     wirelog_result_free(result);
     wirelog_executor_free(executor);
     wirelog_program_free(program);
+    if (test_empty_relation_denial() != 0)
+        return 1;
     puts("test_wirelog_result_oom: OK");
     return 0;
 

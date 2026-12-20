@@ -6542,7 +6542,8 @@ if host_machine.system() == 'linux'
     dependencies: [threads_dep, zlib_dep, nanoarrow_dep, xxhash_dep,
                     mbedtls_dep, math_dep],
     link_args: ['-Wl,--wrap=malloc', '-Wl,--wrap=calloc',
-                '-Wl,--wrap=realloc'],
+                '-Wl,--wrap=realloc',
+                '-Wl,--wrap=wl_columnar_memory_reserve'],
     override_options: ['b_lto=false'],
   )
   test('wirelog_result_oom', test_wirelog_result_oom_exe, suite: 'unit')

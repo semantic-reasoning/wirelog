@@ -442,6 +442,28 @@ result_set_types_from_program(wirelog_result_t *result,
     return true;
 }
 
+/* Issue #2514: the snapshot reports rows, so a rule head that derived none
+ * has no entry yet.  Add one with no rows for each head the plan evaluates.
+ * This runs after the snapshot because a head without a `.decl` may have no
+ * width in the program: where rows exist, they have set it. */
+static bool
+result_add_empty_relations(wirelog_result_t *result, const wl_plan_t *plan,
+    const wirelog_program_t *program)
+{
+    for (uint32_t s = 0; s < plan->stratum_count; s++) {
+        const wl_plan_stratum_t *stratum = &plan->strata[s];
+        for (uint32_t r = 0; r < stratum->relation_count; r++) {
+            const char *name = stratum->relations[r].name;
+            if (find_result_relation(result, name))
+                continue;
+            if (!ensure_result_relation(result, name,
+                wl_ir_relation_physical_width(find_relation(program, name))))
+                return false;
+        }
+    }
+    return true;
+}
+
 typedef struct {
     wirelog_result_t *result;
     bool failed;
@@ -842,7 +864,8 @@ wirelog_evaluate(wirelog_executor_t *executor, wirelog_error_t *error)
                 wl_session_budget_denied(executor->session), capped));
         return NULL;
     }
-    if (!result_set_types_from_program(result, executor->program)) {
+    if (!result_add_empty_relations(result, executor->plan, executor->program)
+        || !result_set_types_from_program(result, executor->program)) {
         wirelog_result_free(result);
         set_error(error, WIRELOG_ERR_MEMORY);
         return NULL;

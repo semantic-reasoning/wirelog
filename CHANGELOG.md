@@ -18,6 +18,12 @@ All notable changes to wirelog are documented in this file.
 
 ### Fixed
 
+- `wirelog_evaluate()` now keeps an entry for a derived relation that has no
+  rows, so `wirelog_result_write_csv()` writes an empty file for it and
+  succeeds instead of failing with `WIRELOG_ERR_EXEC`.  It still fails that
+  way for a name the result has no entry for: an unknown relation, or one
+  that heads no rule (#2514).
+
 ### Performance
 
 ### Security
