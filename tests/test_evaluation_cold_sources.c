@@ -6285,9 +6285,86 @@ inline_cases(const char *run, const char *part)
     wl_columnar_session_test_observed_transaction_checkpoint = NULL;
 }
 
+static unsigned schema_bytes, schema_misses, schema_matches, schema_stop;
+static unsigned denial_scans;
+
+static void
+denial_scan(void)
+{
+    denial_scans++;
+}
+
+static void
+schema_byte(wl_evaluation_control_t *control, size_t offset, char want,
+    char have)
+{
+    schema_bytes++;
+    if (want != have) schema_misses++;
+    if (!want && !have) schema_matches++;
+    if (offset != 80 || !schema_stop) return;
+    if (schema_stop == 1 && want == have) return;
+    if (schema_stop == 2 && want != have) return;
+    if (schema_stop == 1) wl_evaluation_control_request_cancel(control);
+    else CHECK(wl_evaluation_control_charge(control, UINT64_MAX) ==
+            WL_EVALUATION_CONTROL_WORK_LIMIT);
+    schema_stop = 0;
+}
+
+static void
+schema_registry(void)
+{
+    char a[82], b[82], text[600];
+    memset(a, 'a', 80); a[80] = 0;
+    memcpy(b, a, 80); b[80] = 'b'; b[81] = 0;
+    snprintf(text, sizeof(text), ".decl %s(x:int64,y:int64)\n"
+        ".decl %s(y:int64,z:int64)\n.decl out(x:int64,z:int64)\n"
+        "out(x,z) :- %s(x,y), %s(y,z).\n", a, b, a, b);
+    qcase_t c = { .cold = b, .width = 2, .rows = 13, .right = a,
+                  .right_width = 2, .right_rows = 13, .both = true,
+                  .head = "out" };
+    where = "schema_registry";
+    for (unsigned mode = 1; mode <= 2; ++mode) {
+        fixture_t f;
+        fixture(&f, text);
+        both_left_via = mode == 1 ? VIA_LOAD : VIA_SEAL;
+        prepare(&f, &c, both_left_via);
+        CHECK(!until_done(f.raw) && head_rows(f.raw, "out") == 13);
+        wl_columnar_memory_governor_t *g =
+            wl_columnar_memory_governor_ref_get(f.governor);
+        uint64_t before = wl_columnar_memory_reserved(g);
+        denial_scans = schema_bytes = schema_matches = schema_misses = 0;
+        schema_stop = mode;
+        wl_columnar_session_test_schema_byte = schema_byte;
+        wl_columnar_session_test_denial_scan = denial_scan;
+        capture_t got = {0};
+        int rc = wl_session_snapshot(f.s, capture_tuple, &got);
+        CHECK(!schema_stop && rc == (mode == 1 ?
+            WL_EVALUATION_CONTROL_CANCELLED :
+            WL_EVALUATION_CONTROL_WORK_LIMIT));
+        CHECK(!got.rows && !head_rows(f.s,
+            "out") && !wl_session_budget_denied(f.s));
+        CHECK(wl_columnar_memory_reserved(g) == before);
+        CHECK(!wl_evaluation_control_reset(f.control));
+        schema_bytes = schema_matches = schema_misses = 0;
+        CHECK(!wl_session_snapshot(f.s, capture_tuple, &got) && got.rows == 13);
+        CHECK(schema_matches == 2 && schema_misses == 1 && schema_bytes == 244);
+        denial_scans = 0;
+        CHECK(!until_done(f.s));
+        CHECK(!wl_session_budget_denied(f.s) && !denial_scans);
+        wl_columnar_session_test_schema_byte = NULL;
+        wl_columnar_session_test_denial_scan = NULL;
+        expect_heads(&f, &c);
+        fixture_destroy(&f);
+    }
+}
+
 int
 main(int argc, char **argv)
 {
+    if (argc == 2 && !strcmp(argv[1], "schema_registry")) {
+        schema_registry();
+        return 0;
+    }
     wl_columnar_ops_test_cold_scan_checkpoint = cold_checkpoint;
     wl_columnar_ops_test_reduce_attempt_checkpoint = reduce_checkpoint;
     wl_columnar_join_test_attempt_checkpoint = join_checkpoint;

@@ -929,10 +929,63 @@ test_refused_private_growth(void)
     }
 }
 
+static unsigned legacy_scans;
+static void
+legacy_scan(void)
+{
+    legacy_scans++;
+}
+
+static void
+test_serial_denial_report(void)
+{
+    fixture_t f;
+    open_chain(&f, 3);
+    wl_col_session_t *s = col(&f);
+    col_rel_t *edge = session_find_rel(s, "edge");
+    CHECK(edge);
+    edge->memory_budget_denial_pending = true;
+    wl_columnar_session_test_denial_scan = legacy_scan;
+    CHECK(wl_session_budget_denied(f.session) && legacy_scans);
+    legacy_scans = 0;
+    int rc;
+    unsigned calls = 0;
+    do {
+        CHECK(++calls < SLICE_CAP);
+        rc = wl_session_step(f.session);
+        CHECK(!wl_session_budget_denied(f.session));
+    } while (rc == EAGAIN);
+    CHECK(!rc && calls > 1 && !legacy_scans && s->controlled_denial_report);
+    /* Stable delivery cannot consume an unused cache descriptor. */
+    col_diff_arrangement_t unused = { .memory_budget_denial_pending = true };
+    col_diff_arr_entry_t entry = { .diff_arr = &unused };
+    CHECK(!s->diff_arr_count);
+    col_diff_arr_entry_t *saved = s->diff_arr_entries;
+    uint32_t cap = s->diff_arr_cap;
+    s->diff_arr_entries = &entry;
+    s->diff_arr_count = s->diff_arr_cap = 1;
+    CHECK(!wl_session_snapshot(f.session, ignore_tuple, NULL));
+    CHECK(!wl_session_budget_denied(f.session) && !legacy_scans);
+    s->diff_arr_entries = saved;
+    s->diff_arr_count = 0; s->diff_arr_cap = cap;
+    legacy_scans = 0;
+    CHECK(rows(&f, "path") == closure_size(&f));
+    CHECK(!insert_edge(&f, 5, 6));
+    CHECK(legacy_scans && !s->controlled_denial_report);
+    CHECK(!wl_session_budget_denied(f.session));
+    wl_columnar_session_test_denial_scan = NULL;
+    CHECK(!drive(&f, ACT_NONE, 0, NULL));
+    CHECK(rows(&f, "path") == closure_size(&f));
+    fixture_close(&f);
+}
+
 int
 main(int argc, char **argv)
 {
     if (argc == 2 && strcmp(argv[1], "recovery")) {
+        if (!strcmp(argv[1], "serial-report")) {
+            test_serial_denial_report(); return 0;
+        }
         unsigned phase;
         if (!strcmp(argv[1], "builder-shape"))
             phase = WL_COLUMNAR_RELATION_MANAGED_BINARY_BUILD_SHAPE;

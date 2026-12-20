@@ -5431,3 +5431,39 @@ and cross-route lease, replacement and overflow interactions. In particular
 test_evaluation_cold_sources.c edb_head_cases still asserts refusal for
 two_heads and recursive EDB heads. Refusal proves no committed delivery
 for those cases and cannot qualify their integrated resource lifecycle.
+
+### E13 and F09 — serial denial reporting and cold schema lookup (#2303)
+
+In session.c, col_session_step_invocation opens a serial report with two
+scalar stores. While it owns the report, wl_columnar_session_budget_denied
+reads only session fields. A successful return clears the session flag
+without a fallible post-publication walk. The scoped denial observation
+and the existing transfers from private owners remain live across EAGAIN.
+The legacy clear invalidates the report before mutation, as does entry
+into evaluating snapshot work. Stable SNAPSHOT delivery keeps the scalar
+report and resets its value for payload admissions, so an unused cache
+flag cannot resurface. Workers retain the existing aggregation.
+
+The first default target byte and observed LOOKUP visit can each clear one
+stale relation flag within the existing charged action. In arrangement.c
+wl_columnar_arrangement_diff_image clears one unpinned arrangement flag
+after its entry debit and validation. Untouched descriptors are not an
+authority for the serial STEP report. controlled_recovery_serial_report
+uses a stale flag, counts legacy scans across every recursive STEP and poll
+(zero), and checks snapshot, mutation and successor evaluation. The other
+controlled_recovery cases cover real denials, ENOMEM and quiescent reads.
+
+WL_SESSION_OBSERVED_SCHEMA now resolves a missing resident input using
+one cold node and one byte pair per 256-unit turn, including each mismatch
+and terminator. The list is closed to sealing before execution and owned
+by the session. The transaction retains a borrowed cursor, resets the byte
+on each link, rejects end of list and checks SIZE_MAX before increment.
+A match clears both fields. A failed transaction owns no cold storage and
+a fresh zeroed transaction starts at the head. Resident checks still visit
+one declared lane per turn. evaluation_cold_schema_registry drives evaluating
+SNAPSHOT on two sealed or loaded names sharing 80 bytes. It forces a stop
+on the mismatch or matching prefix, checks zero delivery and credit parity,
+then observes 244 comparisons (81 + 82 + 81) and full JOIN content on retry.
+
+This replaces the serial denial scan caveat above. Admission-time cold plan
+validation and raw lookup callers outside SCHEMA are separate boundaries.
