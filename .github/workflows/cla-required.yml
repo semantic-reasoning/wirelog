@@ -1,9 +1,9 @@
 name: CLA Required
 
 on:
-  pull_request_target:
-    branches: [main, "1.0"]
-    types: [opened, reopened, synchronize, ready_for_review, edited]
+  workflow_run:
+    workflows: ["CLA request"]
+    types: [completed]
   issue_comment:
     types: [created]
   workflow_dispatch:
@@ -22,15 +22,18 @@ permissions:
 jobs:
   cla-signoff-gate:
     # The action publishes the stable "CLA signoff gate" check on the PR HEAD.
-    # This evaluator job is deliberately named differently: comment/target
+    # This evaluator job is deliberately named differently: comment/workflow_run
     # workflow runs are not themselves reliable PR-head checks.
     name: CLA registry evaluator
     if: >-
-      github.event_name != 'issue_comment' ||
-      (github.event.issue.pull_request && github.event.comment.body == '/cla recheck')
+      (github.event_name != 'workflow_run' ||
+       (github.event.workflow_run.event == 'pull_request' &&
+        github.event.workflow_run.conclusion == 'success')) &&
+      (github.event_name != 'issue_comment' ||
+       (github.event.issue.pull_request && github.event.comment.body == '/cla recheck'))
     runs-on: ubuntu-26.04
     steps:
       # Trusted code only. Never check out or execute the PR's source here.
-      - uses: semantic-reasoning/sr-cla@367df706bcb50842c4103530a0656f4ce50cae70
+      - uses: semantic-reasoning/sr-cla@3861944a9ce5067ba9c803937b4147224bf8cb4c
         with:
           token: ${{ github.token }}

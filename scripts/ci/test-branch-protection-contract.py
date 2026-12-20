@@ -23,6 +23,7 @@ spec = importlib.util.spec_from_file_location(
 correctness = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(correctness)
 CI_PR = Path(".github/workflows/ci-pr.yml")
+CLA_REQUEST = Path(".github/workflows/cla-request.yml")
 CLA_WORKFLOW = Path(".github/workflows/cla-required.yml")
 LINT_PR = Path(".github/workflows/lint-pr.yml")
 PERF_WORKFLOW = Path(".github/workflows/perf-suite-required.yml")
@@ -137,7 +138,7 @@ def check_codeowners(root: Path) -> None:
 
 def check_branches(root: Path) -> None:
     assert_branches(read(root, CI_PR), "ci-pr.yml")
-    assert_branches(read(root, CLA_WORKFLOW), "cla-required.yml", "pull_request_target")
+    assert_branches(read(root, CLA_REQUEST), "cla-request.yml")
 
 
 def check_cla_workflow(root: Path) -> None:
@@ -158,7 +159,23 @@ def check_cla_workflow(root: Path) -> None:
     require(set(permission_block.strip().splitlines()) == {
         "contents: read", "  pull-requests: read", "  checks: write"},
             "CLA permissions must be contents/read, pull-requests/read and checks/write")
-    trigger = pull_request_block(text, "pull_request_target")
+    request = strip_yaml_comments(read(root, CLA_REQUEST))
+    require(request.startswith("name: CLA request\non:\n  pull_request:\n")
+            and re.findall(r"(?m)^  [\w-]+:$", request) == ["  pull_request:", "  request:"],
+            "CLA request must be triggered only by pull_request")
+    require(request.endswith('permissions: {}\njobs:\n  request:\n    runs-on: ubuntu-26.04\n'
+                             '    steps:\n      - run: echo "Request CLA verification"'),
+            "CLA request must only signal completion with empty permissions")
+    require(workflow_block(text, "workflow_run").strip() ==
+            'workflow_run:\n    workflows: ["CLA request"]\n    types: [completed]'
+            and not re.search(r"(?m)^  pull_request(?:_target)?:", text),
+            "CLA evaluator must follow the completed CLA request workflow")
+    run_guard = ("(github.event_name != 'workflow_run' || "
+                 "(github.event.workflow_run.event == 'pull_request' && "
+                 "github.event.workflow_run.conclusion == 'success')) &&")
+    require(run_guard in re.sub(r"\s+", " ", job),
+            "CLA evaluator must require successful PR runs")
+    trigger = pull_request_block(request)
     require("types: [opened, reopened, synchronize, ready_for_review, edited]" in trigger,
             "CLA must recheck base edits as well as new heads")
     require("issue_comment:" in text and "workflow_dispatch:" in text
@@ -428,6 +445,7 @@ def check_contract(root: Path) -> None:
 CONTRACT_FILES = (
     CODEOWNERS,
     CI_PR,
+    CLA_REQUEST,
     CLA_WORKFLOW,
     LINT_PR,
     PERF_WORKFLOW,
@@ -482,8 +500,33 @@ class BranchProtectionContractTests(unittest.TestCase):
 
     def test_cla_base_edit_trigger_is_required(self) -> None:
         self.assert_mutation_fails(
-            CLA_WORKFLOW, lambda text: text.replace(", edited]", "]"),
+            CLA_REQUEST, lambda text: text.replace(", edited]", "]"),
             "base edits",
+        )
+
+    def test_cla_request_is_unprivileged(self) -> None:
+        self.assert_mutation_fails(
+            CLA_REQUEST, lambda text: text.replace("permissions: {}", "permissions: write-all"),
+            "only signal",
+        )
+
+    def test_cla_request_checkout_is_rejected(self) -> None:
+        self.assert_mutation_fails(
+            CLA_REQUEST, lambda text: text.replace("    steps:",
+                "    steps:\n      - uses: actions/checkout@v5"),
+            "only signal",
+        )
+
+    def test_cla_upstream_is_required(self) -> None:
+        self.assert_mutation_fails(
+            CLA_WORKFLOW, lambda text: text.replace("CLA request", "CI"),
+            "completed CLA request",
+        )
+
+    def test_cla_run_guard_is_required(self) -> None:
+        self.assert_mutation_fails(
+            CLA_WORKFLOW, lambda text: text.replace("'success'", "'failure'"),
+            "successful PR runs",
         )
 
     def test_cla_checkout_is_rejected(self) -> None:

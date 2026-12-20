@@ -475,6 +475,12 @@ synthetic PR targeting `1.0` and verify:
 4. Merge is blocked while any required check is failing or pending.
 5. Linear-history and signed-commit constraints are enforced.
 
+The CLA request workflow runs on pull_request with empty token permissions
+and a single echo step. After it succeeds, the default branch's workflow_run
+evaluator matches the source repository ID, branch and commit to live open PRs.
+This handles fork runs with no associated PR number and skips superseded heads.
+If merge conflicts prevent the request from running, use a recheck below.
+
 The pinned sr-cla checker publishes `CLA signoff gate` on the current PR head,
 separately from its `CLA registry evaluator` workflow job. It reads public
 records, requires the pinned agreement hash, and fails closed on missing consent,
