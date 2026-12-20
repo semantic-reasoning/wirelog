@@ -3290,6 +3290,10 @@ wl_columnar_eval_delta_observer_publish(wl_col_session_t *sess)
     if (!observer || observer->delivered || !observer->prepared)
         return;
     observer->delivered = true;
+    /* External callbacks may share this governor. Keep their refusals out
+     * of the committing STEP while preserving aggregate diagnostics. */
+    wl_columnar_memory_governor_denial_scope_t *prior_scope =
+        wl_columnar_memory_governor_exchange_denial_scope(NULL);
     sess->delta_publish_active = true;
     if (!observer->cancelled) {
         for (size_t i = 0; i < observer->event_count
@@ -3324,6 +3328,7 @@ wl_columnar_eval_delta_observer_publish(wl_col_session_t *sess)
         }
     }
     sess->delta_publish_active = false;
+    wl_columnar_memory_governor_exchange_denial_scope(prior_scope);
 }
 
 size_t

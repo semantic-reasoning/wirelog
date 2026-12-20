@@ -5403,3 +5403,31 @@ all 78 distinct positive output deltas with full-width content and a further
 STEP emits none. The exact-success and one-byte-short cases distinguish
 one and two real refusals. The fixture checks zero governor credit after
 destruction. Its turn ceiling is a watchdog, not an admission formula.
+
+### E13 and F09 — committed observer delivery under pressure (#2303)
+
+In session.c, WL_SESSION_OBSERVED_CUTOFF advances delivery by one event
+per funded turn before the final registry charge and zero-cost stop check.
+In eval_delta.c, wl_columnar_eval_delta_observer_publish marks delivery
+once. The prepaid loop reads one event descriptor or one stream cell and
+invokes at most one external callback per iteration. It allocates nothing
+and does no row-width traversal. Callback work is external. Two constant
+time thread-local exchanges suspend STEP denial attribution across that
+loop and restore it on the single exit, including callback cancellation.
+No stop or admission check is added after cutoff.
+
+The delivery-pressure lifecycle case runs the two-head JOIN alongside
+an uncontrolled reference. On the first positive event the callback holds
+all remaining credit, forces a one-byte refusal, then requests cancellation.
+On retraction it reverses the order. Both delivery passes check signed
+relation-qualified content and uniqueness, committed relation rows, aggregate
+denials, clean STEP attribution and report, reset without replay, checked
+destruction and zero residual credit. The 512 MiB budget is fixture capacity.
+
+Remaining E11/E13/F09 evidence includes the synchronous registry and
+arrangement scans in wl_columnar_session_budget_denial_clear and
+wl_columnar_session_budget_denied, nested reader checks in receipt retry,
+and cross-route lease, replacement and overflow interactions. In particular
+test_evaluation_cold_sources.c edb_head_cases still asserts refusal for
+two_heads and recursive EDB heads. Refusal proves no committed delivery
+for those cases and cannot qualify their integrated resource lifecycle.

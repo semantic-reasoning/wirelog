@@ -289,7 +289,8 @@ finish(wl_session_t *session)
 }
 
 static void
-init(fixture_t *f, bool observed)
+init_governed(fixture_t *f, bool observed,
+    wl_columnar_memory_governor_ref_t *ref)
 {
     memset(f, 0, sizeof(*f));
     static const char source_format[] =
@@ -335,6 +336,7 @@ init(fixture_t *f, bool observed)
     CHECK(!wl_evaluation_control_create(0, &f->control));
     wl_session_options_t options;
     wl_session_options_init(&options); options.evaluation_control = f->control;
+    options.memory_governor = ref;
     CHECK(!wl_session_create_with_options(wl_backend_columnar(), f->plan, 1,
         &options, &f->sessions[0]));
     CHECK(!wl_session_create(wl_backend_columnar(), f->plan, 1,
@@ -358,6 +360,12 @@ init(fixture_t *f, bool observed)
         if (observed) wl_session_set_delta_cb(f->sessions[i], capture,
                 &f->events[i]);
     }
+}
+
+static void
+init(fixture_t *f, bool observed)
+{
+    init_governed(f, observed, NULL);
 }
 
 static void
@@ -392,6 +400,92 @@ step_pair(fixture_t *f, const state_t *old, bool observed,
         if (observed) expect_events(&f->events[i], old, &f->state);
         memset(&f->events[i], 0, sizeof(f->events[i]));
     }
+}
+
+typedef struct {
+    fixture_t *fixture;
+    wl_columnar_memory_governor_t *governor;
+    wl_columnar_memory_reservation_t peer;
+    bool cancel_first;
+    bool injected;
+    unsigned events;
+} delivery_pressure_t;
+
+static void
+delivery_event(const char *name, const int64_t *row, uint32_t width, int diff,
+    void *userdata)
+{
+    delivery_pressure_t *p = userdata;
+    capture(name, row, width, diff, &p->fixture->events[0]);
+    if (head_index(name) == 2) return;
+    ++p->events;
+    CHECK(diff == (p->cancel_first ? -1 : 1));
+    if (p->injected) return;
+    p->injected = true;
+    /* The first visible event is past the public commit cutoff. */
+    if (p->cancel_first)
+        wl_evaluation_control_request_cancel(p->fixture->control);
+    uint64_t used = wl_columnar_memory_reserved(p->governor);
+    const uint64_t budget = UINT64_C(512) << 20;
+    CHECK(used && used < budget);
+    CHECK(wl_columnar_memory_reserve(p->governor, budget - used, &p->peer));
+    wl_columnar_memory_reservation_t refused;
+    wl_columnar_memory_reservation_init(&refused);
+    CHECK(!wl_columnar_memory_reserve(p->governor, 1, &refused));
+    if (!p->cancel_first)
+        wl_evaluation_control_request_cancel(p->fixture->control);
+}
+
+static void
+delivery_pressure(void)
+{
+    const uint64_t budget = UINT64_C(512) << 20;
+    wl_columnar_memory_resolution_t resolution = {
+        .budget_bytes = budget, .usable_bytes = budget,
+        .mode = WL_COLUMNAR_MEMORY_MODE_ENFORCING
+    };
+    wl_columnar_memory_governor_ref_t *ref =
+        wl_columnar_memory_governor_ref_create(&resolution);
+    CHECK(ref);
+    fixture_t f;
+    init_governed(&f, true, ref);
+    delivery_pressure_t p = {
+        .fixture = &f, .governor = wl_columnar_memory_governor_ref_get(ref)
+    };
+    wl_session_set_delta_cb(f.sessions[0], delivery_event, &p);
+    state_t before = {0};
+    for (unsigned round = 0; round < 2; ++round) {
+        if (round) {
+            before = f.state;
+            for (unsigned i = 0; i < 2; ++i)
+                CHECK(!wl_session_remove(f.sessions[i], "b",
+                    (int64_t[]){1, 7}, 1, 2));
+            f.state.b[7] = false;
+        }
+        p.cancel_first = round != 0;
+        p.injected = false;
+        p.events = 0;
+        wl_columnar_memory_reservation_init(&p.peer);
+        uint64_t prior = wl_columnar_memory_denials(p.governor);
+        step_pair(&f, &before, true, 2);
+        CHECK(p.injected && p.events > 1);
+        CHECK(!((wl_col_session_t *)f.sessions[0])->controlled_denial_seen);
+        CHECK(wl_columnar_memory_denials(p.governor) == prior + 1);
+        CHECK(!wl_session_budget_denied(f.sessions[0]));
+        wl_evaluation_control_report_t report;
+        CHECK(!wl_evaluation_control_report(f.control, &report));
+        CHECK(report.consumed && !report.result && !report.execution_status
+            && !report.cleanup_status);
+        CHECK(wl_columnar_memory_rollback(&p.peer));
+        unsigned delivered = p.events;
+        CHECK(!wl_evaluation_control_reset(f.control));
+        CHECK(!finish(f.sessions[0]) && p.events == delivered);
+        expect_events(&f.events[0], &f.state, &f.state);
+        verify(f.sessions[0], &f.state);
+    }
+    destroy(&f);
+    CHECK(!wl_columnar_memory_reserved(p.governor));
+    wl_columnar_memory_governor_ref_release(ref);
 }
 
 static void
@@ -2862,6 +2956,7 @@ main(int argc, char **argv)
     } else if (!strcmp(argv[1], "successors")) {
         successors(false); successors(true);
     } else if (!strcmp(argv[1], "snapshots")) snapshots();
+    else if (!strcmp(argv[1], "delivery-pressure")) delivery_pressure();
     else if (!strcmp(argv[1], "recovery")) recovery();
     else if (!strcmp(argv[1], "funding")) funding();
     else if (!strcmp(argv[1], "snapshot-recovery")) snapshot_recovery();
