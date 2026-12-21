@@ -128,7 +128,21 @@ class CheckExtraLogTests(unittest.TestCase):
                 paid.append(f"PAID {route} {case} cut {cut} settled {len(turns)} "
                             f"debit {256 * len(turns)} samples {sum(turns)} stops {stops} "
                             f"cancelled {len(hits)} lost {2 * turns.count(8)}\r\n")
-        return main + "".join(paid)
+        turns = 30 if steps == 7 else 28
+        claim = (f"CLAIM {route} launch 2 finish 2 completed 2 lost 12 settled {turns} "
+                 f"debit {256 * turns} retained {turns} deferred {2 * turns}\r\n")
+        return main + claim + "".join(paid)
+
+    def test_claim_receipts(self):
+        rows = self.histories("default")
+        claim = next(line for line in rows.splitlines() if line.startswith("CLAIM "))
+        for bad in ("", claim + "\n" + claim, claim.replace("default", "recursive"),
+                    claim.replace("launch 2", "launch 1"), claim.replace("finish 2", "finish 1"),
+                    claim.replace("completed 2", "completed 3"), claim.replace("lost 12", "lost 9"),
+                    claim.replace("settled 30", "settled 29"), claim.replace("7680", "7424"),
+                    claim.replace("retained 30", "retained 29"), claim.replace("deferred 60", "deferred 58")):
+            with self.subTest(bad=bad), self.assertRaises(SystemExit):
+                k3["session_profile"]("default", 7, rows.replace(claim, bad))
 
     def test_paid_receipts(self):
         rows = self.histories("default")
