@@ -230,13 +230,11 @@ Two patterns are supported:
   order. The ordering operators (`<`, `>`, `<=`, `>=`) and the ordering
   aggregates `min()`/`max()` therefore compare `string`/`symbol` columns
   **lexicographically**, not by id — see `docs/SYNTAX.md`, "Comparison
-  Operators". Id order still leaks through in two places. A column with no
-  declared type, of a relation with no `.decl` and no inline facts: the
-  engine has nothing to compare but the ids, so the result is as unstable
-  as they are -- declare the relation. And a
-  comparison with one string and one numeric operand whose types are not
-  both known at load: it stays an integer comparison, described in
-  `docs/SYNTAX.md`; when both are known the rule is rejected (#2231).
+  Operators". Id order still leaks through in two places. A column whose
+  type remains unknown after rule inference is compared by id. Declare
+  the relation to establish the symbol type. A comparison between a string
+  and a number also uses integer order when either type is unknown at load
+  time. When both types are known, the compiler rejects the rule (#2231).
 
   A column declared `symbol` whose values were never interned is the
   aggregate's version of the same caveat as the digests below: `min()` and

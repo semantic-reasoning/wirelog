@@ -2135,6 +2135,19 @@ wl_ops_scratch_release(wl_ops_scratch_t *scratch)
     }
 }
 
+static wirelog_column_type_t
+wl_ops_reduce_type(const wl_plan_op_t *op)
+{
+    if (op->agg_fn != WIRELOG_AGG_COUNT
+        && op->agg_operand_type == WL_PLAN_AGG_OPERAND_FLOAT)
+        return WIRELOG_TYPE_FLOAT;
+    if ((op->agg_fn == WIRELOG_AGG_MIN || op->agg_fn == WIRELOG_AGG_MAX)
+        && op->agg_operand_type == WL_PLAN_AGG_OPERAND_STRING
+        && op->agg_result_type != WL_PLAN_AGG_OPERAND_SCALAR)
+        return WIRELOG_TYPE_STRING;
+    return WIRELOG_TYPE_INT64;
+}
+
 int
 col_op_reduce(const wl_plan_op_t *op, eval_stack_t *stack,
     wl_col_session_t *sess)
@@ -2247,8 +2260,7 @@ col_op_reduce(const wl_plan_op_t *op, eval_stack_t *stack,
             types[out_col] = (in->column_types && src < in->ncols)
                 ? in->column_types[src] : WIRELOG_TYPE_INT64;
         }
-        types[agg_index] = float_agg ? WIRELOG_TYPE_FLOAT
-                                     : WIRELOG_TYPE_INT64;
+        types[agg_index] = wl_ops_reduce_type(op);
         int type_rc = col_rel_set_column_types(out, types, ocols);
         free(types);
         if (type_rc != 0) {
@@ -3678,8 +3690,7 @@ wl_columnar_ops_reduce_attempt_start_owned(const wl_plan_op_t *op,
         uint32_t key = c > ai ? c - 1u : c;
         uint32_t source = op->group_by_indices && c != ai
             ? op->group_by_indices[key] : key;
-        types[c] = c ==
-            ai ? (floating ? WIRELOG_TYPE_FLOAT : WIRELOG_TYPE_INT64)
+        types[c] = c == ai ? wl_ops_reduce_type(op)
             : source < source_width && source_types
             ? source_types[source] : WIRELOG_TYPE_INT64;
         rc = wl_columnar_ops_reduce_attempt_tail(control, id, 33, c);

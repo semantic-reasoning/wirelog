@@ -49,8 +49,8 @@ static const aggregate_t cases[] = {
      {2.75, 8.0/3.0, 3}},
     {"count", "v", WIRELOG_TYPE_STRING, WIRELOG_TYPE_INT64, {4, 3, 1}},
     {"sum", "v", WIRELOG_TYPE_STRING, WIRELOG_TYPE_INT64, {4, 2, 2}},
-    {"min", "v", WIRELOG_TYPE_STRING, WIRELOG_TYPE_INT64, {1, 1, 2}},
-    {"max", "v", WIRELOG_TYPE_STRING, WIRELOG_TYPE_INT64, {0, 0, 2}},
+    {"min", "v", WIRELOG_TYPE_STRING, WIRELOG_TYPE_STRING, {1, 1, 2}},
+    {"max", "v", WIRELOG_TYPE_STRING, WIRELOG_TYPE_STRING, {0, 0, 2}},
     {"sum", "strlen(v)", WIRELOG_TYPE_STRING, WIRELOG_TYPE_INT64, {18, 14, 4}},
     {"sum", "v + 1", WIRELOG_TYPE_INT64, WIRELOG_TYPE_INT64, {15, 11, 4}}
 };

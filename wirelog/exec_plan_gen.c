@@ -678,8 +678,8 @@ cmp_to_tag(wirelog_cmp_op_t op, wl_ir_coltype_t lhs, wl_ir_coltype_t rhs)
     /*
      * Anything else keeps the integer opcode, but says so.  Rejecting these
      * at lowering time would break programs that work today: head and
-     * intermediate relations need no .decl, undeclared relations have no
-     * column types at all, and a rule over an undeclared integer relation
+     * intermediate relations need no .decl, inference can leave unresolved
+     * lanes, and a rule over an undeclared integer relation
      * evaluates perfectly well.  A warning is the most that can be done
      * without breaking them, and the UNKNOWN sentinel is what makes the two
      * cases distinguishable -- a conflict between two known types is a
@@ -917,6 +917,7 @@ agg_operand_from_coltype(wl_ir_coltype_t t)
         return WL_PLAN_AGG_OPERAND_FLOAT;
     case WL_IR_COLTYPE_STRING:
         return WL_PLAN_AGG_OPERAND_STRING;
+    case WL_IR_COLTYPE_MIXED:
     case WL_IR_COLTYPE_UNKNOWN:
         break;
     }
@@ -1409,11 +1410,13 @@ typedef struct {
      * the REDUCEs are emitted (Issue #975).  See agg_spec_observe(). */
     wl_plan_agg_spec_t agg;
     bool agg_vetoed;
+    const wl_ir_relation_info_t *head;
 } op_list_t;
 
 static int
-op_list_init(op_list_t *list)
+op_list_init(op_list_t *list, const wl_ir_relation_info_t *head)
 {
+    list->head = head;
     list->capacity = 8;
     list->count = 0;
     memset(&list->agg, 0, sizeof(list->agg));
@@ -1454,7 +1457,7 @@ op_list_init(op_list_t *list)
  * Two disagreements are not the same thing and are not treated the same:
  *
  *   UNKNOWN against a known domain is not a conflict.  UNKNOWN means no
- *   producer typed the operand -- an undeclared relation -- not that it is
+ *   producer established the operand type. It need not be
  *   numeric.  The rule that does know wins, in either direction, so the
  *   answer no longer depends on which rule came last.
  *
@@ -2257,15 +2260,25 @@ translate_ir_node(const wirelog_ir_node_t *node, op_list_t *ops,
             if (agg_rc != 0)
                 return -1;
         }
-        op->agg_result_type = op->agg_fn == WIRELOG_AGG_COUNT
-            ? WL_PLAN_AGG_OPERAND_SCALAR : op->agg_operand_type;
+        op->agg_result_type = op->agg_operand_type;
+        if (op->agg_fn == WIRELOG_AGG_COUNT
+            || (op->agg_fn == WIRELOG_AGG_SUM
+            && op->agg_operand_type == WL_PLAN_AGG_OPERAND_STRING))
+            op->agg_result_type = WL_PLAN_AGG_OPERAND_SCALAR;
+        /* Mixed symbol/integer rules share a raw lane. Each MIN/MAX still
+         * orders its own operand by the original domain. */
+        if (op->agg_result_type == WL_PLAN_AGG_OPERAND_STRING && ops->head
+            && op->aggregate_index < ops->head->inferred_width
+            && ops->head->inferred_types[op->aggregate_index] ==
+            WL_IR_COLTYPE_UNKNOWN)
+            op->agg_result_type = WL_PLAN_AGG_OPERAND_SCALAR;
 
         /*
          * Say so once, here, when an ordering aggregate cannot be typed --
          * matching the ordering-comparison diagnostic of #962 rather than
          * logging per row.  As there, refusing to lower these would break
-         * programs that work today: undeclared relations have no column
-         * types at all, and min() over an undeclared integer relation
+         * programs that work today: inference may leave a lane untyped,
+         * and min() over an undeclared integer relation
          * evaluates perfectly well.
          */
         if ((op->agg_fn == WIRELOG_AGG_MIN || op->agg_fn == WIRELOG_AGG_MAX)
@@ -4800,13 +4813,30 @@ plan_build_idb_schemas(wl_plan_t *plan, const struct wirelog_program *prog)
         plan->idb_schema_count++;
         dst->width = width;
         dst->declared = rel->has_decl;
-        if (!rel->has_decl || width == 0)
+        if (width == 0)
             continue;
-        wirelog_column_type_t *types = (wirelog_column_type_t *)calloc(
-            rel->column_count, sizeof(*types));
+        if (!rel->has_decl) {
+            if (width != rel->inferred_width)
+                continue;
+            /* Only FLOAT requires pre-typing before append. Keep first-row
+             * adoption for integer and symbol heads (#2334). */
+            bool has_float = false;
+            for (uint32_t c = 0; c < width; c++)
+                has_float |= rel->inferred_types[c] == WL_IR_COLTYPE_FLOAT;
+            if (!has_float)
+                continue;
+        }
+        wirelog_column_type_t *types = calloc(width, sizeof(*types));
         if (!types)
             return ENOMEM;
-        for (uint32_t c = 0; c < rel->column_count; c++) {
+        for (uint32_t c = 0; c < width; c++) {
+            if (!rel->has_decl) {
+                wl_ir_coltype_t domain = rel->inferred_types[c];
+                types[c] = domain == WL_IR_COLTYPE_FLOAT ? WIRELOG_TYPE_FLOAT
+                    : domain == WL_IR_COLTYPE_STRING ? WIRELOG_TYPE_STRING
+                    : WIRELOG_TYPE_INT64;
+                continue;
+            }
             wirelog_column_type_t type = rel->columns[c].type;
             types[c] = type == WIRELOG_TYPE_STRING
                 || type == WIRELOG_TYPE_FLOAT ? type : WIRELOG_TYPE_INT64;
@@ -5233,6 +5263,7 @@ wl_plan_from_program_with_snapshot(struct wirelog_program *prog,
         for (uint32_t u = 0; u < unique_count; u++) {
             const char *rel_name = unique_names[u];
 
+            const wl_ir_relation_info_t *head = NULL;
             /* Find the relation_irs[] index for this relation */
             wirelog_ir_node_t *ir_root = NULL;
             for (uint32_t ri = 0; ri < prog->relation_count; ri++) {
@@ -5240,6 +5271,7 @@ wl_plan_from_program_with_snapshot(struct wirelog_program *prog,
                     && strcmp(prog->relations[ri].name, rel_name) == 0
                     && prog->relation_irs && prog->relation_irs[ri]) {
                     ir_root = prog->relation_irs[ri];
+                    head = &prog->relations[ri];
                     break;
                 }
             }
@@ -5266,7 +5298,7 @@ wl_plan_from_program_with_snapshot(struct wirelog_program *prog,
 
             if (ir_root) {
                 op_list_t ol;
-                if (op_list_init(&ol) != 0) {
+                if (op_list_init(&ol, head) != 0) {
                     free((void *)unique_names);
                     /* Clean up already-built relations */
                     for (uint32_t v = 0; v < u; v++) {

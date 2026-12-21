@@ -63,6 +63,7 @@ static int tests_failed = 0;
 typedef struct {
     const char *rel;
     const wl_ir_relation_info_t *info;
+    wl_col_session_t *session;
     const wl_intern_t *intern;
     char rows[MAX_ROWS][ROW_TEXT];
     uint32_t count;
@@ -96,6 +97,8 @@ capture_cb(const char *relation, const int64_t *row, uint32_t ncols,
         cap->overflow = true;
         return;
     }
+    const col_rel_t *runtime = cap->session
+        ? session_find_rel(cap->session, relation) : NULL;
     char *out = cap->rows[cap->count++];
     size_t len = 0;
     out[0] = '\0';
@@ -104,6 +107,8 @@ capture_cb(const char *relation, const int64_t *row, uint32_t ncols,
         wirelog_column_type_t type = WIRELOG_TYPE_INT64;
         if (cap->info && c < cap->info->column_count)
             type = cap->info->columns[c].type;
+        else if (runtime && runtime->column_types && c < runtime->ncols)
+            type = runtime->column_types[c];
         render_value(value, sizeof(value), type, row[c], cap->intern);
         int n = snprintf(out + len, ROW_TEXT - len, "%s%s", c ? "," : "",
                 value);
@@ -180,6 +185,7 @@ run_program(const char *src, const char *rel, uint32_t workers,
         return false;
     }
     cap.rel = rel;
+    cap.session = COL_SESSION(sess);
     cap.info = find_info(prog, rel);
     cap.intern = prog->intern;
     res->rc = wl_session_snapshot(sess, capture_cb, &cap);
@@ -796,14 +802,13 @@ test_self_join_deep_copy(void)
 /* ======================================================================== */
 
 /*
- * A head with no `.decl` has no declared types.  Its placeholder starts
+ * A head without a declaration or inferred FLOAT lanes starts
  * with the width of the rule heads and no lane types, and at two or more
  * workers the owner exchange lets the first rows published into it define
  * them.  Before #2334 the placeholder was
  * zero-width, and the owner exchange met a recursive-first result labelled
  * differently in a later round and failed with EINVAL at two or more
- * workers.  Rows of an undeclared string relation render as intern ids,
- * so these runs are compared with one worker.
+ * workers. Compare these runs with one worker.
  */
 static void
 test_undeclared_heads(void)
@@ -1146,7 +1151,7 @@ test_incremental(void)
 
 /* The plan records a starting schema for pure IDBs only: not for an EDB,
  * an IDB with inline facts, or an undeclared IDB whose rule heads disagree
- * on the arity or aggregate.  An undeclared IDB gets its width and no lane
+ * on the arity or aggregate.  A mixed symbol/integer IDB gets its width and no lane
  * types, also when the fusion pass has turned a rule's root into a
  * FLATMAP.  A nullary IDB with a `.decl` gets width 0 and no lane types,
  * the width a host insert before its first evaluation must match
@@ -1226,6 +1231,172 @@ test_plan_idb_schemas(void)
     printf(" PASS\n");
 }
 
+/* #2520: compare identical programs with and without the intermediate
+ * declaration. Both the stored bits and the runtime types must agree. */
+static void
+check_inference(const char *prefix, const char *decl, const char *rules,
+    const char *name, const char *expected)
+{
+    char src[1024];
+    static run_result_t control, actual;
+    for (uint32_t workers = 1; workers <= 4; workers *= 2) {
+        tests_run++;
+        snprintf(src, sizeof(src), "%s%s%s", prefix, decl, rules);
+        bool ok = run_program(src, name, workers, &control) && !control.rc;
+        snprintf(src, sizeof(src), "%s%s", prefix, rules);
+        ok = run_program(src, name, workers, &actual) && ok && !actual.rc
+            && actual.typed && actual.type_count == control.type_count
+            && !memcmp(actual.types, control.types, sizeof(actual.types))
+            && !strcmp(actual.text, control.text)
+            && !strcmp(actual.text, expected);
+        if (ok)
+            tests_passed++;
+        else {
+            tests_failed++;
+            printf(
+                " FAIL: %u workers, %s expected [%s], got [%s] (control [%s])\n",
+                workers, rules, expected, actual.text, control.text);
+        }
+    }
+}
+
+static void
+test_inferred_domains(void)
+{
+    const char *src = ".decl n(a: int64, b: float)\n"
+        "n(1, 2.5). n(2, 0.5).\n"
+        ".decl e(a: int64, c: int64)\ne(1, 2). e(2, 3).\n";
+    const char *decl = ".decl r(a: int64, b: float)\n";
+    const char *walk = "1,2.5 2,0.5 2,2.5 3,0.5 3,2.5";
+    check_inference(src, decl,
+        "r(X,Y) :- n(X,Y).\nr(Z,Y) :- r(X,Y), e(X,Z).\n", "r", walk);
+    check_inference(src, decl,
+        "r(Z,Y) :- r(X,Y), e(X,Z).\nr(X,Y) :- n(X,Y).\n", "r", walk);
+    check_inference(src, decl,
+        "r(X,Y) :- n(X,Y).\nr(X,Y) :- r(X,Y), n(X,Y).\n",
+        "r", "1,2.5 2,0.5");
+    check_inference(src, decl,
+        "r(X,Y) :- n(X,Y).\nr(Z,Y) :- r(X,Y), e(X,Z), Y > 1.0.\n",
+        "r", "1,2.5 2,0.5 2,2.5 3,2.5");
+    check_inference(src, decl,
+        "r(Z,Y + 1.0) :- r(X,Y), e(X,Z).\nr(X,Y) :- n(X,Y).\n",
+        "r", "1,2.5 2,0.5 2,3.5 3,1.5 3,4.5");
+    check_inference(src, decl,
+        "r(X,Y) :- n(X,Y).\nq(X,Y) :- r(X,Y), Y > 1.0.\n", "q", "1,2.5");
+    check_inference(src, decl,
+        "q(X,Y + 1.0) :- r(X,Y).\nr(X,Y) :- n(X,Y).\n",
+        "q", "1,3.5 2,1.5");
+    check_inference(src, decl,
+        "s(X,Y) :- r(X,Y).\nr(Z,Y) :- s(X,Y), e(X,Z).\n"
+        "r(X,Y) :- n(X,Y).\n", "r", walk);
+
+    check_inference(src, decl,
+        ".decl q(a: int64, b: float)\n"
+        "q(X,Y + 1.0 * 2.0) :- r(X,Y).\nr(X,Y) :- n(X,Y).\n",
+        "q", "1,4.5 2,2.5");
+
+    src = ".decl n(a: int64, s: symbol, b: float)\n"
+        "n(1,\"x\",2.5). n(2,\"x\",0.5). n(3,\"y\",-1.5).\n"
+        "o(S,B) :- n(_,S,B).\n";
+    decl = ".decl o(s: symbol, b: float)\n";
+    check_inference(src, decl, "q(S,sum(B)) :- o(S,B).\n", "q",
+        "\"x\",3 \"y\",-1.5");
+    check_inference(src, decl, "q(S,min(B)) :- o(S,B).\n", "q",
+        "\"x\",0.5 \"y\",-1.5");
+    check_inference(src, decl, "q(S,max(B)) :- o(S,B).\n", "q",
+        "\"x\",2.5 \"y\",-1.5");
+    check_inference(src, decl,
+        "a(sum(B), S) :- o(S,B).\nq(S,F) :- a(F,S), F > 1.0.\n",
+        "q", "\"x\",3");
+    check_inference(src, ".decl q(a: symbol)\n",
+        "q(min(S)) :- n(_,S,_).\n", "q", "\"x\"");
+    check_inference(src, ".decl q(a: symbol)\n",
+        "q(max(S)) :- n(_,S,_).\n", "q", "\"y\"");
+    check_inference(".decl n(a: int64, c: p(symbol, float) inline)\n"
+        "n(1,\"x\",2.5).\n", ".decl q(f: float)\n",
+        "q(F) :- n(_,_,F), F > 1.0.\n", "q", "2.5");
+    check_inference(".decl n(c: p(symbol, float) inline, i: int64)\n"
+        "n(\"x\",2.5,7).\n", ".decl q(f: float, x: int64)\n",
+        "q(F,I) :- n(_,F,I), F > 1.0.\n", "q", "2.5,7");
+}
+
+static void
+test_inference_boundaries(void)
+{
+    /* Mixed raw IDs keep integer ordering in either join order. */
+    const char *joins[] = { "r(X), m(X)", "m(X), r(X)" };
+    for (unsigned i = 0; i < 2; i++) {
+        char src[256];
+        static run_result_t result;
+        snprintf(src, sizeof(src),
+            "n(\"z\"). n(\"a\"). m(0). m(1).\nr(X) :- n(X).\n"
+            "q(X) :- %s.\nt(min(X)) :- q(X).\n", joins[i]);
+        tests_run++;
+        if (run_program(src, "t", 1, &result) && !result.rc
+            && result.type_count == 1 && result.types[0] == WIRELOG_TYPE_INT64
+            && !strcmp(result.text, "0"))
+            tests_passed++;
+        else {
+            tests_failed++;
+            printf(" FAIL: mixed join ordering for %s\n", joins[i]);
+        }
+    }
+
+    const char *rules[] = {
+        "r(X) :- n(X).\nr(1) :- n(_).\n",
+        "r(1) :- n(_).\nr(X) :- n(X).\n"
+    };
+    for (unsigned i = 0; i < 2; i++) {
+        char src[256], msg[256] = { 0 };
+        wirelog_error_t err;
+        snprintf(src, sizeof(src), ".decl n(f: float)\n%s", rules[i]);
+        wirelog_program_t *prog = wl_ir_parse_string_err(src, &err, msg,
+                sizeof(msg));
+        tests_run++;
+        if (!prog && err == WIRELOG_ERR_PARSE && strstr(msg, "'r'")
+            && strstr(msg, ".decl"))
+            tests_passed++;
+        else {
+            tests_failed++;
+            printf(" FAIL: expected float conflict for r, got %s\n", msg);
+        }
+        if (prog)
+            wirelog_program_free(prog);
+    }
+
+    wirelog_error_t err;
+    wirelog_program_t *prog = wirelog_parse_string(
+        "a(X) :- b(X).\nb(X) :- a(X).\n"
+        ".decl n(f: float)\nr(F) :- n(F).\n", &err);
+    wl_plan_t *plan = NULL;
+    unsigned matched = 0;
+    if (prog && wl_plan_from_program(prog, &plan) == 0) {
+        for (uint32_t i = 0; i < plan->idb_schema_count; i++) {
+            const wl_plan_idb_schema_t *s = &plan->idb_schemas[i];
+            if (s->declared || s->width != 1)
+                continue;
+            if (!strcmp(s->name, "r") && s->column_types
+                && s->column_types[0] == WIRELOG_TYPE_FLOAT)
+                matched |= 1;
+            if (!strcmp(s->name, "a") && !s->column_types)
+                matched |= 2;
+            if (!strcmp(s->name, "b") && !s->column_types)
+                matched |= 4;
+        }
+    }
+    tests_run++;
+    if (matched == 7)
+        tests_passed++;
+    else {
+        tests_failed++;
+        printf(" FAIL: unresolved cycle or inferred float schema\n");
+    }
+    if (plan)
+        wl_plan_free(plan);
+    if (prog)
+        wirelog_program_free(prog);
+}
+
 int
 main(void)
 {
@@ -1245,6 +1416,8 @@ main(void)
     test_idb_types();
     test_incremental();
     test_plan_idb_schemas();
+    test_inferred_domains();
+    test_inference_boundaries();
     printf("\n%d tests: %d passed, %d failed\n", tests_run, tests_passed,
         tests_failed);
     return tests_failed ? 1 : 0;

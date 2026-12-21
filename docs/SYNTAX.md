@@ -65,8 +65,8 @@ Features:
 - **Arithmetic**: `x + 1`, `x * y`, `x % 2` in head or comparisons
 - **Aggregation**: `min(x)`, `max(x)`, `sum(x)`, `count(x)`, and
   `average(x)` in head (at most one per head — see below). `average` requires
-  a `float` operand, declared or inferred from facts, and returns a binary64
-  value.
+  a `float` operand, declared or inferred from facts or rules, and returns a
+  binary64 value.
 - **Wildcards**: `_` for anonymous variables
 - **Plan marker**: `.plan` before a rule for optimization hints
 
@@ -208,6 +208,23 @@ Two scope notes:
   are complementary: an arity check accepts `t(g, min(v), max(v))`, and the
   aggregate-count check accepts `cc(y, min(c))`.
 
+### Types of derived columns
+
+When a relation has neither a declaration nor facts, the compiler propagates
+column types through rules until no new types are known. This includes
+mutually recursive rules, arithmetic and aggregate results. For example,
+if `n` holds floats, `r(X) :- n(X).` followed by `q(sum(X)) :- r(X).`
+sums floating-point values. A typed inline slot supplies the same type
+whether read through its compound term or as a separate argument.
+
+A cycle without a typed source can leave a column untyped. Rules mixing
+integer and symbol values in one column retain the legacy untyped behavior.
+If a join binds a variable to both an inferred symbol and an integer,
+downstream rules also treat the projected column as untyped.
+A float cannot share a column with either representation. Use a consistent
+`.decl` and matching rules to resolve that conflict. Inference does not
+grant permission to insert host rows before evaluation.
+
 ### Group-by keys
 
 Every argument of an aggregate head other than the aggregate is a group-by
@@ -233,7 +250,7 @@ rejected. A scalar extension call in a key is rejected with
 ### `average()`
 
 `average(x)` and `AVG(x)` require `x` to be a `float` column, declared or
-inferred from the float facts of an undeclared relation, and return the
+inferred from facts or rules, and return the
 arithmetic mean as a 64-bit IEEE-754 value. Integer and symbol operands are
 rejected during lowering; use `sum` and `count` when an integer result is
 intended. Float inputs must be finite, and `-0.0` is canonicalized to `0.0`.
@@ -897,8 +914,8 @@ host inserts into it are stored unchanged. Such an integer digests its
 `int64` representation instead — the same answer the numeric form would
 have given, and the query still runs rather than failing — unless it
 equals the id of an interned string, in which case it digests that
-string's bytes. A column with no declared type at all — no `.decl` and
-no inline facts — digests the interned id, which is *not* stable across
+string's bytes. A column whose type remains unknown after inference
+digests the interned id, which is *not* stable across
 runs; `WL_LOG=EVAL:2` reports each digest that falls back this way, and
 `WL_LOG=EVAL:4` reports each value whose reverse lookup failed. Declare
 the relation.
@@ -1020,10 +1037,8 @@ comparison, so `WL_LOG=EVAL:2` names the aggregate, not each row.
 
 **Untyped columns compare by intern id.** Symbols are stored as interned
 integer ids, and ids are assigned in the order strings are first
-encountered. When a column has no declared type — the relation has no
-`.decl` and no inline facts, or the ordering operates on a value the
-declaration does not describe, such as an argument of an inline compound
-— the ordering operators fall back to comparing those ids, which orders
+encountered. When a column's type remains unknown after inference,
+as with an untyped inline compound slot, the ordering operators fall back to comparing those ids, which orders
 symbols by when they were first seen rather than alphabetically. That
 result is *not* stable: adding an unrelated earlier fact changes it.
 Declare the relation to get lexicographic ordering. `WL_LOG=EVAL:2`

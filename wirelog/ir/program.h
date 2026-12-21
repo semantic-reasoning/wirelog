@@ -63,6 +63,9 @@ typedef struct {
      * declared them. */
     bool has_decl;
     bool schema_from_facts;
+    /* Rule domains are independent of the declared host-facing schema. */
+    wl_ir_coltype_t *inferred_types;
+    uint32_t inferred_width;
     bool has_input;
     bool has_output;
     bool has_printsize;
