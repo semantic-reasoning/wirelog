@@ -1107,6 +1107,25 @@ wirelog_session_lookup_symbol(wirelog_session_t *session, const char *symbol,
                out_found);
 }
 
+wirelog_source_query_status_t
+wirelog_session_symbol_text(wirelog_session_t *session, int64_t id,
+    const char **out_text, bool *out_found)
+{
+    if (out_text)
+        *out_text = NULL;
+    if (out_found)
+        *out_found = false;
+    if (!session || !session->inner || !out_text || !out_found)
+        return WIRELOG_SOURCE_QUERY_INVALID_ARGUMENT;
+    const char *text = wl_intern_reverse(
+        COL_SESSION(session->inner)->intern, id);
+    if (text) {
+        *out_text = text;
+        *out_found = true;
+    }
+    return WIRELOG_SOURCE_QUERY_OK;
+}
+
 #ifdef WL_SESSION_TEST_HOOKS
 /* Tests inspect the inner session to prove a query changed nothing. */
 wl_session_t *wirelog_session_testhook_inner(wirelog_session_t *session);

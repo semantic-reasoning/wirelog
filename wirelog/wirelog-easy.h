@@ -545,6 +545,31 @@ WIRELOG_API wirelog_source_query_status_t
 wirelog_easy_lookup_symbol(wirelog_easy_session_t *s, const char *symbol,
     int64_t *out_id, bool *out_found);
 
+/**
+ * wirelog_easy_symbol_text:
+ * @s:         Open session.
+ * @id:        Symbol ID to resolve.
+ * @out_text:  (out) NUL-terminated string owned by the session's intern
+ *             table (do not free; valid until wirelog_easy_close(@s) is
+ *             called).  Reset to NULL on entry; meaningful only when found.
+ * @out_found: (out) True when @id is present in the intern table.  Reset to
+ *             false on entry.
+ *
+ * Reverse-map an interned symbol ID back to its text without interning or
+ * triggering evaluation.  Not finding an ID (including negative or
+ * out-of-range IDs) returns WIRELOG_SOURCE_QUERY_OK with *@out_found false
+ * and *@out_text NULL, distinct from an interned empty string ("").
+ * Lock-free and safe to call concurrently with writers or from inside delta,
+ * snapshot, and source-visit callbacks without returning
+ * WIRELOG_SOURCE_QUERY_BUSY.
+ *
+ * Returns: WIRELOG_SOURCE_QUERY_OK, WIRELOG_SOURCE_QUERY_INVALID_ARGUMENT, or
+ *          WIRELOG_SOURCE_QUERY_INITIALIZATION_FAILED.
+ */
+WIRELOG_API wirelog_source_query_status_t
+wirelog_easy_symbol_text(wirelog_easy_session_t *s, int64_t id,
+    const char **out_text, bool *out_found);
+
 #ifdef __cplusplus
 }
 #endif
