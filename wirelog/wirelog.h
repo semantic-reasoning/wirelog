@@ -259,7 +259,8 @@ wirelog_program_get_facts(const wirelog_program_t *prog, const char *relation,
  *
  * @param prog    Compiled program with inline facts
  * @param worker  wirelog_executor_t* to load facts into
- * @return 0 on success, -1 on error (NULL args or EDB load failure)
+ * @return 0 on success, nonzero on error (NULL args or EDB load failure);
+ *         the value is not a wirelog_error_t
  */
 WIRELOG_API int
 wirelog_load_all_facts(const wirelog_program_t *prog, void *worker);
@@ -275,7 +276,8 @@ wirelog_load_all_facts(const wirelog_program_t *prog, void *worker);
  *
  * @param prog    Compiled program with .input directives
  * @param worker  wirelog_executor_t* to load facts into
- * @return 0 on success, -1 on error (NULL args, missing file, parse error)
+ * @return 0 on success, nonzero on error (NULL args, missing file, parse
+ *         error); the value is not a wirelog_error_t
  */
 WIRELOG_API int
 wirelog_load_input_files(const wirelog_program_t *prog, void *worker);

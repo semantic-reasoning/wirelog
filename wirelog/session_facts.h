@@ -30,7 +30,8 @@ struct wirelog_program;
  *
  * Returns:
  *    0 on success.
- *   -1 on error (NULL args or insert failure).
+ *    -1, an errno value or WL_ERR_MEMORY_BUDGET on error (NULL args or
+ *    insert failure).
  */
 int
 wl_session_load_facts(wl_session_t *sess, const struct wirelog_program *prog);
@@ -45,7 +46,8 @@ wl_session_load_facts(wl_session_t *sess, const struct wirelog_program *prog);
  *
  * Returns:
  *    0 on success.
- *   -1 on error (NULL args, missing file, parse error, or insert failure).
+ *    -1, an errno value or WL_ERR_MEMORY_BUDGET on error (NULL args, missing
+ *    file, parse error, or insert failure).
  */
 int
 wl_session_load_input_files(wl_session_t *sess,

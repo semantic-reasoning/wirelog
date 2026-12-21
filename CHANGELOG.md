@@ -56,6 +56,9 @@ All notable changes to wirelog are documented in this file.
   `WIRELOG_ERR_MEMORY` when a custom I/O adapter fails after the last symbol
   it interned was refused memory.  It returned `WIRELOG_ERR_IO` (found in
   #2525).
+- `wirelog_executor_create()` returns `WIRELOG_ERR_MEMORY` instead of
+  `WIRELOG_ERR_IO` when it cannot allocate the context an `.input` relation is
+  read through (found in #2525).
 - Rule heads without declarations now propagate float types through recursion,
   expressions and aggregates. This fixes sums that added raw bits as integers.
   Flat accesses to typed inline slots retain their types, and symbol `min()`

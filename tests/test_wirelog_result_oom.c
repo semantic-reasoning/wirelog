@@ -7,6 +7,7 @@
 #include <stdio.h>
 
 #include "wirelog/columnar/memory_governor.h"
+#include "wirelog/io/io_adapter.h"
 #include "wirelog/wirelog.h"
 
 void *__real_malloc(size_t size);
@@ -169,6 +170,60 @@ done:
     return failures;
 }
 
+static int
+read_no_rows(wirelog_io_ctx_t *ctx, int64_t **out_data, uint32_t *out_nrows,
+    void *user_data)
+{
+    (void)ctx;
+    (void)user_data;
+    *out_data = NULL;
+    *out_nrows = 0;
+    return 0;
+}
+
+/* Nothing is wrong with this input, so no allocation that fails while an
+ * executor loads it is an I/O error (#2525). */
+static int
+test_input_context_denial(void)
+{
+    static const wirelog_io_adapter_t adapter = {
+        .abi_version = WIRELOG_IO_ABI_VERSION,
+        .scheme = "norows2525",
+        .description = "no rows",
+        .read = read_no_rows,
+    };
+    wirelog_error_t error = WIRELOG_ERR_UNKNOWN;
+    wirelog_program_t *program = wirelog_parse_string(
+        ".decl e(x: int64)\n.input e(io=\"norows2525\")\n"
+        ".decl p(x: int64)\np(X) :- e(X).\n", &error);
+    int failures = 0;
+    if (!program || wirelog_io_register_adapter(&adapter) != 0) {
+        wirelog_program_free(program);
+        return 1;
+    }
+    for (fail_at = 0;; fail_at++) {
+        allocation_calls = 0;
+        error = WIRELOG_ERR_UNKNOWN;
+        wirelog_executor_t *executor = wirelog_executor_create(program,
+                &error);
+        bool reached = allocation_calls > fail_at;
+        wirelog_executor_free(executor);
+        if (!executor && error == WIRELOG_ERR_IO) {
+            fprintf(stderr, "executor allocation %ld: error=%d\n", fail_at,
+                (int)error);
+            failures++;
+        }
+        if (!reached) {
+            failures += executor == NULL;
+            break;
+        }
+    }
+    fail_at = -1;
+    (void)wirelog_io_unregister_adapter("norows2525");
+    wirelog_program_free(program);
+    return failures;
+}
+
 int
 main(void)
 {
@@ -253,7 +308,8 @@ main(void)
     wirelog_result_free(result);
     wirelog_executor_free(executor);
     wirelog_program_free(program);
-    if (test_empty_relation_denial() != 0)
+    if (test_empty_relation_denial() != 0
+        || test_input_context_denial() != 0)
         return 1;
     puts("test_wirelog_result_oom: OK");
     return 0;
