@@ -3544,6 +3544,53 @@ done:
     wl_columnar_memory_governor_ref_release(ref);
 }
 
+/* PARITY: paired -- test_refused_compound_is_budget_error (#2525). */
+static void
+test_refused_compound_is_budget_error(void)
+{
+    wl_columnar_memory_governor_ref_t *ref
+        = enforcing_governor(UINT64_MAX / 4u);
+    wl_session_options_t options;
+    wirelog_easy_open_opts_t opts = WIRELOG_EASY_OPEN_OPTS_INIT;
+    wirelog_easy_session_t *session = NULL;
+    wirelog_compound_arg_t arg = { WIRELOG_TYPE_INT64, 7 };
+    wirelog_error_t error = WIRELOG_ERR_UNKNOWN;
+    uint64_t handle = 0;
+    uint32_t denials = 0;
+
+    TEST("#2525 a refused compound is a budget error");
+    if (!ref) {
+        FAIL("governor allocation failed");
+        return;
+    }
+    wl_session_options_init(&options);
+    options.memory_governor = ref;
+    opts.eager_build = true;
+    wl_session_testhook_set_default_options(&options);
+    (void)wirelog_easy_open_opts(".decl i(x: int64)\n", &opts, &session);
+    wl_session_testhook_set_default_options(NULL);
+    wl_columnar_memory_governor_t *governor
+        = wl_columnar_memory_governor_ref_get(ref);
+    const uint64_t base = reserved_on(ref);
+    for (uint64_t slack = 0; session && slack < 262144u; slack += 7u) {
+        atomic_store_explicit(&governor->usable_bytes, base + slack,
+            memory_order_release);
+        error = wirelog_easy_make_compound(session, "f", 1, &arg, &handle);
+        if (error != WIRELOG_ERR_MEMORY_BUDGET)
+            break;
+        denials++;
+    }
+    if (error != WIRELOG_OK || denials == 0 || handle == 0) {
+        fprintf(stderr, "compound: error=%d after %u denials\n", (int)error,
+            denials);
+        FAIL("a refused compound was misreported");
+    } else {
+        PASS();
+    }
+    wirelog_easy_close(session);
+    wl_columnar_memory_governor_ref_release(ref);
+}
+
 static void
 test_fact_mutation_budget(void)
 {
@@ -3612,6 +3659,7 @@ main(void)
     test_executor_csv_budget_and_retry();
     test_refused_creation_is_budget_error();
     test_refused_remove_is_budget_error();
+    test_refused_compound_is_budget_error();
     test_refused_head_facts_are_budget_errors();
     test_injected_governor_overflow_maps_to_memory();
 

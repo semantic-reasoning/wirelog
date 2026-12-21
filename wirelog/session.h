@@ -977,6 +977,7 @@ wl_session_memory_governor(wl_session_t *session);
  *    step is pending retry, a delta callback is running, or a controlled
  *    host does not admit it.
  *    ENOMEM on allocation failure.
+ *    WL_ERR_MEMORY_BUDGET if the managed-memory budget refuses the memory.
  *    EINVAL or another errno-style value for invalid arguments/backend errors.
  */
 int

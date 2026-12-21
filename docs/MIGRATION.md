@@ -33,6 +33,22 @@ defines code 9 but lacks this lookup. Keep the numeric code in either case
 and treat every nonzero status as a failure. See the
 [error and retry table](ERROR_MODEL.md#error-codes-and-retries).
 
+### Handle budget refusals that had another code
+
+These refusals by the managed-memory budget now return
+`WIRELOG_ERR_MEMORY_BUDGET` (found in #2525):
+
+- Compound construction in the easy and advanced APIs returned
+  `WIRELOG_ERR_MEMORY`.
+- Session creation could return `WIRELOG_ERR_MEMORY`. For a rule head with an
+  inline fact it could return `WIRELOG_ERR_EXEC`, and in the basic API, for one
+  with an `.input` file, `WIRELOG_ERR_IO`.
+- An insert into or a remove from a rule head, and a remove with a delta
+  callback installed, could return `WIRELOG_ERR_EXEC`.
+
+If you handle the old code from one of these calls, handle
+`WIRELOG_ERR_MEMORY_BUDGET` as well.
+
 ## 0.72 -> 0.73
 
 ### Handle the fixed-point iteration limit

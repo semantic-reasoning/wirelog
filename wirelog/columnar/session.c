@@ -9885,7 +9885,7 @@ compound_arg_type_valid(wirelog_column_type_t type)
 }
 
 static int
-col_session_make_compound(wl_session_t *session, const char *functor,
+session_make_compound_row(wl_session_t *session, const char *functor,
     uint32_t arity, const wirelog_compound_arg_t *args, uint64_t *handle_out)
 {
     if (handle_out)
@@ -9964,6 +9964,32 @@ col_session_make_compound(wl_session_t *session, const char *functor,
     session_note_inserted_input(sess, side_rel, true);
     *handle_out = handle;
     return 0;
+}
+
+/* The arena and the side relation report a budget denial as they report a
+ * failed allocation, and ENOSPC already means a saturated arena.  Watch the
+ * governor on this thread to return a denial as its own code (#2525).  A
+ * call that recovers from a denial and then fails an allocation returns the
+ * denial's code too. */
+static int
+col_session_make_compound(wl_session_t *session, const char *functor,
+    uint32_t arity, const wirelog_compound_arg_t *args, uint64_t *handle_out)
+{
+    if (!session)
+        return EINVAL;
+    wl_columnar_memory_governor_denial_scope_t scope = {
+        .governor = wl_columnar_memory_governor_ref_get(
+            COL_SESSION(session)->memory_governor),
+        .denied = false,
+    };
+    wl_columnar_memory_governor_denial_scope_t *previous
+        = wl_columnar_memory_governor_exchange_denial_scope(&scope);
+    int rc = session_make_compound_row(session, functor, arity, args,
+            handle_out);
+    (void)wl_columnar_memory_governor_exchange_denial_scope(previous);
+    if (scope.denied && (rc == ENOMEM || rc == ENOSPC))
+        return WL_ERR_MEMORY_BUDGET;
+    return rc;
 }
 
 /*

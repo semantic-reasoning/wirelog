@@ -932,6 +932,8 @@ wirelog_session_make_compound(wirelog_session_t *session, const char *functor,
         return WIRELOG_ERR_COMPOUND_SATURATED;
     if (rc == EBUSY)
         return WIRELOG_ERR_COMPOUND_BUSY;
+    if (rc == WL_INTERN_ERR_MEMORY_BUDGET)
+        return WIRELOG_ERR_MEMORY_BUDGET;
     if (rc == ENOMEM)
         return WIRELOG_ERR_MEMORY;
     return WIRELOG_ERR_EXEC;
@@ -976,6 +978,8 @@ wirelog_session_make_compound_typed(wirelog_session_t *session,
         return WIRELOG_ERR_COMPOUND_SATURATED;
     if (rc == EBUSY)
         return WIRELOG_ERR_COMPOUND_BUSY;
+    if (rc == WL_INTERN_ERR_MEMORY_BUDGET)
+        return WIRELOG_ERR_MEMORY_BUDGET;
     if (rc == ENOMEM)
         return WIRELOG_ERR_MEMORY;
     return WIRELOG_ERR_EXEC;

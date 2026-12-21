@@ -342,6 +342,8 @@ wirelog_easy_make_compound(wirelog_easy_session_t *s, const char *functor,
         return WIRELOG_ERR_COMPOUND_SATURATED;
     if (rc == EBUSY)
         return WIRELOG_ERR_COMPOUND_BUSY;
+    if (rc == WL_INTERN_ERR_MEMORY_BUDGET)
+        return WIRELOG_ERR_MEMORY_BUDGET;
     if (rc == ENOMEM)
         return WIRELOG_ERR_MEMORY;
     if (handle_out)
