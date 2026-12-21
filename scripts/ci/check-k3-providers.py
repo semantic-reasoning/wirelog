@@ -253,6 +253,15 @@ def session_profile(route, steps, stdout):
     if len(rows) != 4 or any(rows["short", case] != rows["open", case] for case in ("ok", "abort")):
         raise SystemExit(f"{route}: missing or divergent MAIN histories")
     ok, abort = rows["open", "ok"], rows["open", "abort"]
+    # Each completed construction has two additional paid CLAIM turns.
+    # Lost launch and FINISH claims happen outside these MAIN debits.
+    constructions = ok[0] // (256 * (steps + 6))
+    turns = constructions * (steps + 8)
+    claim = (f"CLAIM {route} launch 2 finish 2 completed {constructions} "
+             f"lost {6 * constructions} settled {turns} debit {256 * turns} "
+             f"retained {turns} deferred {2 * turns}")
+    if [line for line in stdout.splitlines() if line.startswith("CLAIM ")] != [claim]:
+        raise SystemExit(f"{route}: missing or inconsistent CLAIM history")
     # Reconstruct the distribution from independent MAIN histories.
     # ADMIT loses two claims before succeeding. Only the final acquired
     # CANCEL releases the reference. The ninth ordinal must miss every turn.
@@ -268,7 +277,7 @@ def session_profile(route, steps, stdout):
             expected = actions, debit, samples, stops, cancelled, 2 * admits
             if paid_rows.get((case, cut)) != expected:
                 raise SystemExit(f"{route}: missing or inconsistent PAID history for {case} cut {cut}")
-    return (f"{route} MAIN ok/abort {ok[0]}/{abort[0]} per mode, 18 paid histories"
+    return (f"{route} MAIN ok/abort {ok[0]}/{abort[0]} per mode, {turns} contended turns, 18 paid histories"
             f" (issued/bank/empty/paid {ok[1:]}/{abort[1:]})")
 
 

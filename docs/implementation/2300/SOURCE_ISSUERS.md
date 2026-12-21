@@ -541,8 +541,10 @@ registration in one paid action, followed by the separately paid launch
 disposition. The ordinary CHILD consume cannot bypass either ACK.
 These bounds apply per turn. A competing thread can force further turns.
 
-The four session routes lose two launch claims, then six Original claims
-per successful construction, with one short grant before each action,
+Each session route loses two launch claims before construction and two
+more at FINISH after publication. The fixture counts one successful FINISH
+claim per construction. Each construction loses six Original claims
+with one short grant before each action,
 two denied ACKs and cancellation before each support FINISH. They compare
 the Original total with the uncontended session and count each additional
 support debit. Separate cases stop the Original before the first resumed

@@ -270,7 +270,7 @@ static unsigned init_settlements, init_ack_deferrals;
 static unsigned init_finishes, init_seals;
 
 static wl_columnar_eval_serial_framed_attempt_t *init_launch_ctx;
-static unsigned init_launch_losses;
+static unsigned init_launch_losses, init_finish_losses, init_finish_wins;
 
 static void
 init_launch_race(wl_evaluation_control_t *funding)
@@ -286,12 +286,21 @@ init_launch_claim(wl_columnar_eval_serial_framed_attempt_t *ctx,
     CHECK(ctx->phase == WL_COLUMNAR_EVAL_SERIAL_FRAMED_CHILD
         && !ctx->pending_funding && !wl_evaluation_control_test_retain_claim);
     init_launch_ctx = ctx;
-    if (init_launch_losses >= 2) return;
+    wl_columnar_eval_stack_test_auto_observation_t view;
+    CHECK(!wl_columnar_eval_stack_test_auto_observe(ctx->frame, ctx->session,
+        &view) && !view.launch && !view.initializer_pending);
+    bool finishing = view.committed && !view.finish && view.operation ==
+        &ctx->plan->ops[ctx->child.cursor];
+    unsigned *losses = finishing ? &init_finish_losses : &init_launch_losses;
+    if (*losses >= 2) {
+        if (finishing && after && !result) ++init_finish_wins;
+        return;
+    }
     if (!after) wl_evaluation_control_test_retain_claim = init_launch_race;
     else {
         CHECK(result == EAGAIN);
         wl_evaluation_control_release(funding);
-        ++init_launch_losses;
+        ++*losses;
     }
 }
 
@@ -756,7 +765,7 @@ init_session_case(const init_program_t *program, bool snapshot,
     init_finishes = init_seals = 0;
     if (injected->claim_turns) {
         init_launch_ctx = NULL;
-        init_launch_losses = 0;
+        init_launch_losses = init_finish_losses = init_finish_wins = 0;
         wl_columnar_eval_stack_test_launch_claim = init_launch_claim;
     }
     wl_columnar_session_test_prepared_init_finish = init_finish;
@@ -981,6 +990,12 @@ test_prepared_init_session(init_route_row_t row)
         && o.ledger.cancelled_reports == o.ledger.settled
         && o.ledger.debit == UINT64_C(256) * o.ledger.settled
         && o.refused == o.ledger.settled);
+    CHECK(init_finish_losses == 2 && init_finish_wins == o.constructions);
+    printf("CLAIM %s launch %u finish %u completed %u lost %u settled %u"
+        " debit %" PRIu64 " retained %u deferred %u\n",
+        init_route_names[row], init_launch_losses, init_finish_losses,
+        init_finish_wins, o.ledger.lost_claims, o.ledger.settled,
+        o.ledger.debit, o.ledger.retained, o.ledger.deferred);
     /* Stop while parked without the reference. No target to clear. */
     claims.mode = INIT_INJECT_CANCEL;
     claims.stage = 2u;
