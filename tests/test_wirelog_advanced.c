@@ -3262,6 +3262,96 @@ test_refused_compound_is_budget_error(void)
     return rc;
 }
 
+enum { TYPED_BATCH = 100, TYPED_STORED = 70 };
+
+/* One batch of TYPED_BATCH rows that no other call inserts. */
+static wirelog_error_t
+typed_batch(wirelog_session_t *session, const char *relation, bool remove)
+{
+    static uint32_t types[] = { WIRELOG_TYPE_INT64, WIRELOG_TYPE_INT64 };
+    static uint32_t offsets[] = { 0, 1 };
+    static uint64_t lanes[TYPED_BATCH][2];
+    wirelog_typed_row_v1_t rows[TYPED_BATCH];
+    for (uint32_t i = 0; i < TYPED_BATCH; i++) {
+        lanes[i][0] = 1000u + i;
+        lanes[i][1] = i;
+        rows[i] = (wirelog_typed_row_v1_t){
+            sizeof(rows[i]), 1, 0, 2, 2, 2, types, offsets, types, lanes[i]
+        };
+    }
+    return remove
+        ? wirelog_session_remove_typed(session, relation, rows, TYPED_BATCH,
+               NULL)
+        : wirelog_session_insert_typed(session, relation, rows, TYPED_BATCH,
+               NULL);
+}
+
+static wirelog_error_t
+insert_typed_input(wirelog_session_t *session)
+{
+    return typed_batch(session, "i", false);
+}
+
+static wirelog_error_t
+remove_typed_input(wirelog_session_t *session)
+{
+    return typed_batch(session, "i", true);
+}
+
+static wirelog_error_t
+insert_typed_head(wirelog_session_t *session)
+{
+    return typed_batch(session, "d", false);
+}
+
+/* With a delta callback, removing a row reserves managed memory, so a
+ * refused batch cannot be undone row by row (#2525). */
+static int
+test_refused_typed_batch_is_budget_error(void)
+{
+    static const char source[] =
+        ".decl i(x: int64, y: int64)\n.decl d(x: int64, y: int64)\n"
+        "d(X, Y) :- i(X, Y).\n";
+    wirelog_program_t *prog = parse_or_die(source, "T-2525");
+    wl_columnar_memory_governor_ref_t *ref
+        = enforcing_governor(UINT64_MAX / 4u);
+    wirelog_session_t *session = open_with_governor(prog, ref);
+    int rc = 1;
+    if (!session
+        || wirelog_session_set_typed_delta_cb(session, ignore_typed_tuple,
+        NULL) != WIRELOG_OK)
+        goto done;
+    for (int64_t i = 0; i < TYPED_STORED; i++) {
+        int64_t row[2] = { i, i };
+        if (wirelog_session_insert(session, "i", row, 1, 2) != WIRELOG_OK
+            || wirelog_session_insert(session, "d", row, 1, 2) != WIRELOG_OK)
+            goto done;
+    }
+    if (check_refusals(session, ref, "typed insert", insert_typed_input) != 0
+        || check_refusals(session, ref, "typed insert into a rule head",
+        insert_typed_head) != 0
+        || check_refusals(session, ref, "typed batch remove",
+        remove_typed_input) != 0)
+        goto done;
+    /* One remove took each row back, so no refused insert left a copy. */
+    for (uint32_t i = 0; i < TYPED_BATCH; i++) {
+        int64_t row[2] = { 1000 + (int64_t)i, i };
+        uint64_t count = UINT64_MAX;
+        if (wirelog_session_source_count(session, "i", row, 2, UINT64_MAX,
+            &count) != WIRELOG_SOURCE_QUERY_OK || count != 0) {
+            fprintf(stderr, "T-2525: a refused typed insert kept a row\n");
+            goto done;
+        }
+    }
+    rc = 0;
+done:
+    if (session)
+        wirelog_session_destroy(session);
+    wirelog_program_free(prog);
+    wl_columnar_memory_governor_ref_release(ref);
+    return rc;
+}
+
 static int
 test_injected_governor_denial_maps_to_memory(void)
 {
@@ -3697,6 +3787,7 @@ main(void)
     failures += test_refused_creation_is_budget_error();
     failures += test_refused_remove_is_budget_error();
     failures += test_refused_compound_is_budget_error();
+    failures += test_refused_typed_batch_is_budget_error();
     failures += test_bulk_insert_error_mapping();
     failures += test_bulk_incremental_remove_budget_mapping();
     failures += test_typed_float_ingress();

@@ -401,8 +401,8 @@ wirelog_session_remove(wirelog_session_t *session, const char *relation,
  * logical/physical schema must match the relation; callbacks and input
  * buffers are used synchronously and never retained.  On failure, @error
  * receives the first invalid row/column and a bounded diagnostic message.
- * Budget denial returns WIRELOG_ERR_MEMORY_BUDGET after earlier typed rows
- * have been rolled back. */
+ * Budget denial returns WIRELOG_ERR_MEMORY_BUDGET.  A batch applies
+ * atomically: a failed call leaves the relation unchanged. */
 WIRELOG_API wirelog_error_t
 wirelog_session_insert_typed(wirelog_session_t *session,
     const char *relation, const wirelog_typed_row_v1_t *rows,
@@ -552,10 +552,7 @@ wirelog_session_make_compound_typed(wirelog_session_t *session,
  * `int64` or `symbol`/`string` (other integer widths are UNSUPPORTED), and no
  * inline facts for that relation in the program the session was created
  * from.  A relation that had any inline fact stays UNSUPPORTED even after
- * every fact is removed; facts on other relations do not matter.  A typed
- * batch (wirelog_session_insert_typed / _remove_typed) that fails after
- * applying a row also makes its relation UNSUPPORTED for the session's
- * lifetime, because its rollback can leave rows no host call requested.
+ * every fact is removed; facts on other relations do not matter.
  * Controlled sessions are UNSUPPORTED, and so is every relation of a session
  * in which any relation has been sealed or is being or has been loaded as
  * cold input, since each closes the whole session to further inserts.

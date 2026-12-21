@@ -367,23 +367,11 @@ wl_source_origin_free(wl_source_origin_t *origin)
     origin->count = 0;
 }
 
-void
-wl_source_origin_revoke(wl_source_origin_t *origin, const char *relation)
-{
-    if (!origin || !relation)
-        return;
-    for (uint32_t i = 0; i < origin->count; i++)
-        if (origin->names[i] && strcmp(origin->names[i], relation) == 0) {
-            free(origin->names[i]);
-            origin->names[i] = NULL;
-        }
-}
-
 static bool
 source_origin_certifies(const wl_source_origin_t *origin, const char *relation)
 {
     for (uint32_t i = 0; origin && i < origin->count; i++)
-        if (origin->names[i] && strcmp(origin->names[i], relation) == 0)
+        if (strcmp(origin->names[i], relation) == 0)
             return true;
     return false;
 }

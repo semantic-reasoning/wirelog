@@ -393,47 +393,19 @@ session_typed_rows(wirelog_session_t *session, const char *relation,
             memcpy(&converted[index], &lane, sizeof(lane));
         }
     }
-    int rc = 0;
-    bool budget_denied = false;
-    bool rollback_failed = false;
-    for (uint32_t r = 0; r < num_rows && rc == 0; r++) {
-        int64_t *row = &converted[(size_t)r * physical_nlanes];
-        rc = remove ? wl_session_remove(session->inner, relation, row, 1,
-                physical_nlanes)
-            : wl_session_insert(session->inner, relation, row, 1,
-                physical_nlanes);
-        if (rc != 0) {
-            budget_denied = wl_session_budget_denied(session->inner);
-            /* Issue #2321: undoing a typed remove re-inserts each earlier
-             * row, including one whose remove matched nothing, and undoing
-             * an insert removes an equal occurrence rather than the one
-             * appended.  The relation's stored rows may then no longer be
-             * the result of host requests, so stop certifying it. */
-            if (r > 0)
-                wl_source_origin_revoke(&session->source_origin, relation);
-            for (uint32_t rollback = 0; rollback < r; rollback++) {
-                int inverse = remove
-                    ? wl_session_insert(session->inner, relation,
-                        &converted[(size_t)rollback * physical_nlanes], 1,
-                        physical_nlanes)
-                    : wl_session_remove(session->inner, relation,
-                        &converted[(size_t)rollback * physical_nlanes], 1,
-                        physical_nlanes);
-                if (inverse != 0) {
-                    rollback_failed = true;
-                    break;
-                }
-            }
-        }
-    }
+    /* One call for the whole batch: the backend applies it atomically, and a
+     * refused one leaves nothing to undo.  With a delta callback, undoing an
+     * insert would itself need managed memory (#2525). */
+    int rc = remove ? wl_session_remove(session->inner, relation, converted,
+            num_rows, physical_nlanes)
+        : wl_session_insert(session->inner, relation, converted, num_rows,
+            physical_nlanes);
     free(converted);
     typed_layout_free(&layout);
     if (rc == 0)
         return WIRELOG_OK;
-    if (rollback_failed)
-        return WIRELOG_ERR_EXEC;
     return (wirelog_error_t)wl_facade_fact_mutation_error_code(rc,
-               budget_denied);
+               wl_session_budget_denied(session->inner));
 }
 
 static const wl_compute_backend_t *

@@ -58,13 +58,12 @@ wl_session_load_input_files(wl_session_t *sess,
  * before it loads them, the names of the user-declared relations that carry
  * no inline facts.  Only those relations' source rows are attributable to
  * host calls alone.  The set is bounded by the relation count, owns copies of
- * the names, and is never widened: later edits to a borrowed program cannot
- * certify a relation, and wl_source_origin_revoke() withdraws a relation
- * whose stored rows a failed host batch may have changed in ways no host
- * call requested.
+ * the names, and never changes: later edits to a borrowed program cannot
+ * certify a relation, and a failed host batch leaves the stored rows as they
+ * were.
  */
 typedef struct wl_source_origin {
-    char **names; /* owned; NULL entries are revoked */
+    char **names; /* owned */
     uint32_t count;
 } wl_source_origin_t;
 
@@ -75,9 +74,6 @@ wl_source_origin_capture(const struct wirelog_program *prog,
 
 void
 wl_source_origin_free(wl_source_origin_t *origin);
-
-void
-wl_source_origin_revoke(wl_source_origin_t *origin, const char *relation);
 
 /*
  * Validate @relation for inspection against the program metadata, in the
