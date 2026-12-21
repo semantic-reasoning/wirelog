@@ -3399,6 +3399,73 @@ test_refused_creation_is_budget_error(void)
     PASS();
 }
 
+/* An insert into a rule head first creates a session-private copy of the
+ * relation.  A budget that refuses any part of it is a budget denial. */
+static bool
+head_insert_refusals_are_budget_denials(void)
+{
+    static const char source[] =
+        ".decl i(x: int64, y: int64)\n.decl d(x: int64, y: int64)\n"
+        "d(X, Y) :- i(X, Y).\n";
+    const int64_t row[2] = { 1, 2 };
+    wl_columnar_memory_governor_ref_t *ref
+        = enforcing_governor(UINT64_MAX / 4u);
+    wl_session_options_t options;
+    wirelog_easy_open_opts_t opts = WIRELOG_EASY_OPEN_OPTS_INIT;
+    wirelog_easy_session_t *session = NULL;
+    uint32_t denials = 0;
+    bool ok = false;
+
+    if (!ref)
+        return false;
+    wl_session_options_init(&options);
+    options.memory_governor = ref;
+    opts.eager_build = true;
+    wl_session_testhook_set_default_options(&options);
+    wirelog_error_t error = wirelog_easy_open_opts(source, &opts, &session);
+    wl_session_testhook_set_default_options(NULL);
+    wl_columnar_memory_governor_t *governor
+        = wl_columnar_memory_governor_ref_get(ref);
+    const uint64_t base = reserved_on(ref);
+    for (uint64_t slack = 0; session && slack < 65536u; slack += 7u) {
+        atomic_store_explicit(&governor->usable_bytes, base + slack,
+            memory_order_release);
+        error = wirelog_easy_insert(session, "d", row, 2);
+        if (error == WIRELOG_OK) {
+            ok = denials > 0;
+            break;
+        }
+        if (error != WIRELOG_ERR_MEMORY_BUDGET) {
+            fprintf(stderr, "insert with %llu bytes: error=%d\n",
+                (unsigned long long)slack, (int)error);
+            break;
+        }
+        denials++;
+    }
+    wirelog_easy_close(session);
+    wl_columnar_memory_governor_ref_release(ref);
+    return ok;
+}
+
+/* PARITY: facade-only -- the columnar insert path is shared; the easy facade
+ * is the shortest way in (#2525). */
+static void
+test_refused_head_facts_are_budget_errors(void)
+{
+    /* Inline facts for a rule head go through the same insert at creation. */
+    static const char source[] =
+        ".decl i(x: int64, y: int64)\ni(1, 2).\n"
+        ".decl d(x: int64, y: int64)\nd(3, 4).\nd(X, Y) :- i(X, Y).\n";
+    TEST("#2525 a refused fact for a rule head is a budget error");
+    if (!head_insert_refusals_are_budget_denials()
+        || !creation_refusals_are_budget_denials(source, false, 499u)
+        || !creation_refusals_are_budget_denials(source, true, 499u)) {
+        FAIL("a refused rule-head fact was misreported");
+        return;
+    }
+    PASS();
+}
+
 static void
 test_fact_mutation_budget(void)
 {
@@ -3466,6 +3533,7 @@ main(void)
     test_injected_governor_executor();
     test_executor_csv_budget_and_retry();
     test_refused_creation_is_budget_error();
+    test_refused_head_facts_are_budget_errors();
     test_injected_governor_overflow_maps_to_memory();
 
     test_open_close_null_safe();

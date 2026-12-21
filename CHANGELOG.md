@@ -21,6 +21,10 @@ All notable changes to wirelog are documented in this file.
 - Creating a session reports a budget that refuses its compound arena as
   `WIRELOG_ERR_MEMORY_BUDGET`.  All three facades returned
   `WIRELOG_ERR_MEMORY` (found in #2525).
+- A budget that refuses a fact for a relation that also heads a rule is
+  reported as `WIRELOG_ERR_MEMORY_BUDGET`.  Inserts and removes in the easy
+  and advanced APIs, and session creation for an inline fact, could return
+  `WIRELOG_ERR_EXEC` (found in #2525).
 - Rule heads without declarations now propagate float types through recursion,
   expressions and aggregates. This fixes sums that added raw bits as integers.
   Flat accesses to typed inline slots retain their types, and symbol `min()`

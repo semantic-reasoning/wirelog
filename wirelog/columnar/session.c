@@ -4614,7 +4614,9 @@ session_head_strata(const wl_plan_t *plan, const char *relation)
     return mask;
 }
 
-/* Register an empty session-private relation called @name. */
+/* Register an empty session-private relation called @name.  A budget that
+ * refuses it returns ENOSPC and is recorded on the session, which the facades
+ * need to report a budget error (#2525). */
 static int
 session_private_rel_create(wl_col_session_t *sess, const char *prefix,
     const char *relation)
@@ -4623,18 +4625,21 @@ session_private_rel_create(wl_col_session_t *sess, const char *prefix,
     wl_columnar_session_private_name_t key;
     int rc = wl_columnar_session_private_name_prepare(&key, prefix, relation,
             sess->memory_governor);
-    if (rc != 0)
-        return rc;
-    rc = wl_columnar_relation_alloc_governed(&rel, key.name,
-            sess->memory_governor);
-    wl_columnar_session_private_name_discard(&key);
-    if (rc != 0)
-        return rc;
-    rc = session_add_rel(sess, rel);
-    if (rc != 0) {
-        rc = rc == ENOMEM && rel->memory_budget_denial_pending ? ENOSPC : rc;
-        col_rel_destroy(rel);
+    if (rc == 0) {
+        rc = wl_columnar_relation_alloc_governed(&rel, key.name,
+                sess->memory_governor);
+        wl_columnar_session_private_name_discard(&key);
     }
+    if (rc == 0) {
+        rc = session_add_rel(sess, rel);
+        if (rc != 0) {
+            rc = rc == ENOMEM && rel->memory_budget_denial_pending
+                ? ENOSPC : rc;
+            col_rel_destroy(rel);
+        }
+    }
+    if (rc == ENOSPC)
+        sess->memory_budget_denied = true;
     return rc;
 }
 
