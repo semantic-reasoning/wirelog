@@ -308,6 +308,17 @@ wirelog_executor_create(wirelog_program_t *program, wirelog_error_t *error);
 WIRELOG_API void
 wirelog_executor_free(wirelog_executor_t *executor);
 
+/**
+ * Load the rows of a comma-separated file into a relation.
+ *
+ * Returns false and sets @error on failure: WIRELOG_ERR_MEMORY_BUDGET if the
+ * managed-memory budget refuses memory for the symbols or the rows,
+ * WIRELOG_ERR_MEMORY if an allocation for them fails,
+ * WIRELOG_ERR_INVALID_IR if the program has no such relation, WIRELOG_ERR_IO
+ * for any other failure to read the rows, such as a missing file or text that
+ * does not parse, and WIRELOG_ERR_EXEC for a NULL argument or if the session
+ * refuses the rows for another reason.
+ */
 WIRELOG_API bool
 wirelog_load_facts_from_csv(wirelog_executor_t *executor,
     const char *relation_name, const char *csv_file,
