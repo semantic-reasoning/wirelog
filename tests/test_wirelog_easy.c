@@ -3783,6 +3783,64 @@ test_refused_compound_is_budget_error(void)
     wl_columnar_memory_governor_ref_release(ref);
 }
 
+/* PARITY: facade-only -- the advanced API has no symbol row helpers. */
+static void
+test_refused_symbol_is_budget_error(void)
+{
+    static wirelog_error_t (*const calls[])(wirelog_easy_session_t *s,
+        const char *relation, ...)
+        = { wirelog_easy_insert_sym, wirelog_easy_remove_sym };
+    static const char *const symbols[] = { "inserted", "removed" };
+    wl_columnar_memory_governor_ref_t *ref
+        = enforcing_governor(UINT64_MAX / 4u);
+    wl_session_options_t options;
+    wirelog_easy_open_opts_t opts = WIRELOG_EASY_OPEN_OPTS_INIT;
+    wirelog_easy_session_t *session = NULL;
+
+    TEST("#2525 a refused symbol is a budget error");
+    if (!ref) {
+        FAIL("governor allocation failed");
+        return;
+    }
+    wl_session_options_init(&options);
+    options.memory_governor = ref;
+    opts.eager_build = true;
+    wl_session_testhook_set_default_options(&options);
+    (void)wirelog_easy_open_opts(".decl n(x: symbol)\n", &opts, &session);
+    wl_session_testhook_set_default_options(NULL);
+    if (!session) {
+        FAIL("fixture setup failed");
+        goto done;
+    }
+    wl_columnar_memory_governor_t *governor
+        = wl_columnar_memory_governor_ref_get(ref);
+    for (size_t i = 0; i < sizeof(calls) / sizeof(calls[0]); i++) {
+        const uint64_t base = reserved_on(ref);
+        uint32_t denials = 0;
+        wirelog_error_t error = WIRELOG_ERR_UNKNOWN;
+        for (uint64_t slack = 0; slack < 65536u; slack++) {
+            atomic_store_explicit(&governor->usable_bytes, base + slack,
+                memory_order_release);
+            error = calls[i](session, "n", symbols[i], (const char *)NULL);
+            if (error != WIRELOG_ERR_MEMORY_BUDGET)
+                break;
+            denials++;
+        }
+        atomic_store_explicit(&governor->usable_bytes, UINT64_MAX / 4u,
+            memory_order_release);
+        if (error != WIRELOG_OK || denials == 0) {
+            fprintf(stderr, "symbol %s: error=%d after %u denials\n",
+                symbols[i], (int)error, denials);
+            FAIL("a refused symbol was misreported");
+            goto done;
+        }
+    }
+    PASS();
+done:
+    wirelog_easy_close(session);
+    wl_columnar_memory_governor_ref_release(ref);
+}
+
 static void
 test_fact_mutation_budget(void)
 {
@@ -3852,6 +3910,7 @@ main(void)
     test_refused_creation_is_budget_error();
     test_refused_remove_is_budget_error();
     test_refused_compound_is_budget_error();
+    test_refused_symbol_is_budget_error();
     test_refused_head_facts_are_budget_errors();
     test_evaluate_result_budget_denial();
     test_load_csv_budget_denial();

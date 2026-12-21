@@ -65,6 +65,9 @@ These refusals by the managed-memory budget now return
   with an `.input` file, `WIRELOG_ERR_IO`.
 - An insert into or a remove from a rule head, and a remove with a delta
   callback installed, could return `WIRELOG_ERR_EXEC`.
+- `wirelog_easy_insert_sym()` and `wirelog_easy_remove_sym()` returned
+  `WIRELOG_ERR_EXEC` for a refused symbol. They now also return
+  `WIRELOG_ERR_MEMORY` when an allocation for a symbol fails.
 
 If you handle the old code from one of these calls, handle
 `WIRELOG_ERR_MEMORY_BUDGET` as well.

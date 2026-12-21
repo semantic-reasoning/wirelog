@@ -42,6 +42,10 @@ All notable changes to wirelog are documented in this file.
 - `wirelog_easy_make_compound()`, `wirelog_session_make_compound()` and
   `wirelog_session_make_compound_typed()` report a budget denial as
   `WIRELOG_ERR_MEMORY_BUDGET` instead of `WIRELOG_ERR_MEMORY` (found in #2525).
+- `wirelog_easy_insert_sym()` and `wirelog_easy_remove_sym()` return
+  `WIRELOG_ERR_MEMORY_BUDGET` when the budget refuses a new symbol and
+  `WIRELOG_ERR_MEMORY` when an allocation for it fails.  Both returned
+  `WIRELOG_ERR_EXEC` (found in #2525).
 - Rule heads without declarations now propagate float types through recursion,
   expressions and aggregates. This fixes sums that added raw bits as integers.
   Flat accesses to typed inline slots retain their types, and symbol `min()`

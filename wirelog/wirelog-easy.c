@@ -403,13 +403,13 @@ collect_sym_row(wirelog_easy_session_t *s, va_list ap, int64_t *row,
         const char *sym = va_arg(ap, const char *);
         if (sym == NULL)
             break;
-        /* Interning a never-seen symbol after plan build is rejected by
-         * wirelog_easy_intern, but if the caller pre-interned the symbol via
-         * wirelog_easy_intern() before the first step, wl_intern_put() simply
-         * returns the existing id. */
-        int64_t id = wl_intern_put(s->intern_mut, sym);
-        if (id < 0)
-            return WIRELOG_ERR_EXEC;
+        /* A symbol may be new here, or already have an id from the program
+         * or from wirelog_easy_intern(). */
+        int64_t id;
+        int rc = wl_intern_put_checked(s->intern_mut, sym, &id);
+        if (rc != 0)
+            return (wirelog_error_t)wl_facade_fact_mutation_error_code(rc,
+                       false);
         row[n++] = id;
     }
     *ncols = n;
