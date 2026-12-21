@@ -517,3 +517,34 @@ FINISH status. Ordinal nine must never fire in these active-Original
 histories. Successful and last-CLEAR cancellation runs require exact
 debits, two rejected ACK offers per paid action, the expected launch
 disposition, reference balance and healthy successor results.
+
+#### Contended launch and Original references
+
+The launch uses one strong reference claim per CHILD turn. Losing the
+claim ends the turn before the launch, pending request or initializer is
+installed. The numeric child stays at the same operation. A later turn
+must pass the funding and owner checks again.
+
+For the automatic initializer, ADMIT pays the Original once. ADMIT and
+CLAIM each try at most three strong claims. Every try has its own paid
+observation, including the first try on a resumed CLAIM. After three
+losses the journal records CLAIM and the parent settles the support and
+delivers its ACK. A subsequent CLAIM needs a new support generation. It
+repeats the live proof, including the disjoint 267 lower above, and keeps
+the same launch and Original generation. It never repeats the Original
+debit. An unsuccessful reference claim earns no additional credit.
+
+With L lost claims before success, ADMIT and CLAIM together require
+1 + floor(L / 3) paid actions. The physical acquisition occurs once.
+Cancellation in CLAIM owns no reference and no target bytes. It ends
+registration in one paid action, followed by the separately paid launch
+disposition. The ordinary CHILD consume cannot bypass either ACK.
+These bounds apply per turn. A competing thread can force further turns.
+
+The four session routes lose two launch claims, then six Original claims
+per successful construction, with one short grant before each action,
+two denied ACKs and cancellation before each support FINISH. They compare
+the Original total with the uncontended session and count each additional
+support debit. Separate cases stop the Original before the first resumed
+CLAIM and check both a retry and destruction. The tests exercise the
+automatic filter JOIN. The batch host requires its own COMMIT payment.

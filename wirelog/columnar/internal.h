@@ -10039,6 +10039,7 @@ typedef enum {
     WL_COLUMNAR_EVAL_STACK_PREPARED_INIT_INERT,
     WL_COLUMNAR_EVAL_STACK_PREPARED_INIT_CAPTURE,
     WL_COLUMNAR_EVAL_STACK_PREPARED_INIT_ADMIT,
+    WL_COLUMNAR_EVAL_STACK_PREPARED_INIT_CLAIM,
     WL_COLUMNAR_EVAL_STACK_PREPARED_INIT_CLEAR,
     WL_COLUMNAR_EVAL_STACK_PREPARED_INIT_RESTORE,
     WL_COLUMNAR_EVAL_STACK_PREPARED_INIT_PUBLISH,
@@ -10132,6 +10133,9 @@ int wl_columnar_eval_stack_framed_writable(
     const wl_columnar_eval_stack_cleanup_frame_t *, const wl_col_session_t *,
     const wl_columnar_eval_serial_framed_attempt_t *);
 #ifdef WL_SESSION_TEST_HOOKS
+extern void (*wl_columnar_eval_stack_test_launch_claim)(
+    wl_columnar_eval_serial_framed_attempt_t *, wl_evaluation_control_t *,
+    bool, int);
 extern unsigned wl_columnar_eval_stack_test_init_cancel_at;
 extern unsigned wl_columnar_eval_stack_test_init_samples;
 extern unsigned wl_columnar_eval_stack_test_paid_cancel_at;
