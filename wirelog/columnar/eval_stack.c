@@ -6677,6 +6677,10 @@ wl_columnar_eval_stack_prepared_init_register(
     if (i->identity != i || i->frame != frame ||
         i->session != frame->session) return EINVAL;
     if (i->target || i->action_pending) return EBUSY;
+    if (!join && owner->join_host) {
+        int rc = wl_columnar_join_pipeline_commit_admit(owner, frame);
+        if (rc) return rc;
+    }
     wl_columnar_eval_stack_recursive_progress(frame);
     i->identity = i; i->frame = frame; i->session = frame->session;
     i->target = target; i->owner = owner;

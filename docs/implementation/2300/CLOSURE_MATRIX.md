@@ -367,10 +367,22 @@ relation. The fixture substitutes a different slot, a different borrowed
 relation and a stale receipt relation in separate trials. The host never
 dereferences the substituted slot. Only streaming hosts set output_in_frame.
 
-The parked driver runs before the next host turn. It does not establish
-the production COMMIT turn's Original1 payment or replace the session's
-responsibility for the launch and support lifetimes. The production driver
-and whole-call cost and carry remain open. The two stack positions fit in bytes under COL_STACK_MAX. The plan
+The parked driver runs before the next host turn. At registration the
+authenticated pending batch host charges its COMMIT unit to the Original
+if the direct host has not already paid it. A retry or direct resumption
+polls the same generation with zero work. No payment authorizes publication
+after cancellation. The payment belongs to the host until its retirement.
+It is distinct from the 256-unit Original ADMIT on each construction.
+
+For each delta form, the fixture measures the host prefix before registration
+and repeats with that limit and with one more unit. The prefix is empirical.
+The one-unit difference is exact. A short registration cannot select a
+target. Exact payment allows registration and cancellation before ADMIT.
+Three successive faulted constructions on one host consume 257, 256 and
+256 Original units respectively through construction alone. The session
+handoff, whole-call cost and carry remain open.
+
+The two stack positions fit in bytes under COL_STACK_MAX. The plan
 cursor and byte offsets retain their full widths.
 
 The fourth #2367 bundle (Refs #2367 only) adds thread identity tests to
