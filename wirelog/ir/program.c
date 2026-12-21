@@ -296,6 +296,7 @@ relation_info_free(wl_ir_relation_info_t *info)
         }
         free(info->columns);
     }
+    free(info->inferred_types);
     free(info->slot_types); /* Issue #1037 */
     free(info->slot_type_declared);
     if (info->input_param_names) {
@@ -1382,6 +1383,7 @@ validate_head_arities(struct wirelog_program *program,
 typedef struct {
     const char *name;
     wl_ir_coltype_t domain;
+    const wl_ir_coltype_t *source; /* borrowed rule lane during inference */
     const char *rel;
     uint32_t col;
     wirelog_column_type_t type;
@@ -1391,6 +1393,7 @@ typedef struct {
     domain_binding_t *vars;
     uint32_t count;
     uint32_t capacity;
+    bool inferring;
 } domain_env_t;
 
 static const char *
@@ -1425,6 +1428,7 @@ domain_word(wl_ir_coltype_t domain)
         return "float";
     case WL_IR_COLTYPE_SCALAR:
         return "numeric";
+    case WL_IR_COLTYPE_MIXED:
     case WL_IR_COLTYPE_UNKNOWN:
         break;
     }
@@ -1535,7 +1539,28 @@ domain_of_value(const wl_parser_ast_node_t *node, domain_env_t *env)
     switch (node->type) {
     case WL_PARSER_AST_NODE_VARIABLE: {
         domain_binding_t *b = domain_env_find(env, node->name);
-        return b ? b->domain : WL_IR_COLTYPE_UNKNOWN;
+        if (!b)
+            return WL_IR_COLTYPE_UNKNOWN;
+        wl_ir_coltype_t result = b->source ? *b->source : b->domain;
+        /* Inference sees every positive binding. A raw symbol/integer
+         * join must not give downstream aggregates a domain chosen by
+         * the order of the atoms. */
+        if (env->inferring) {
+            for (uint32_t i = 0; i < env->count; i++) {
+                const domain_binding_t *other = &env->vars[i];
+                if (other == b || strcmp(other->name, node->name) != 0)
+                    continue;
+                wl_ir_coltype_t type = other->source ? *other->source
+                                                    : other->domain;
+                if (type == WL_IR_COLTYPE_UNKNOWN || type == result)
+                    continue;
+                if (result == WL_IR_COLTYPE_UNKNOWN)
+                    result = type;
+                else
+                    return WL_IR_COLTYPE_MIXED;
+            }
+        }
+        return result;
     }
     case WL_PARSER_AST_NODE_INTEGER:
         return WL_IR_COLTYPE_SCALAR;
@@ -1547,10 +1572,13 @@ domain_of_value(const wl_parser_ast_node_t *node, domain_env_t *env)
         /* As the plan generator types it: float only when every operand
          * is; no arithmetic yields a symbol. */
         bool all_float = node->child_count > 0;
-        for (uint32_t i = 0; i < node->child_count; i++)
-            if (domain_of_value(node->children[i], env)
-                != WL_IR_COLTYPE_FLOAT)
+        for (uint32_t i = 0; i < node->child_count; i++) {
+            wl_ir_coltype_t type = domain_of_value(node->children[i], env);
+            if (env->inferring && type == WL_IR_COLTYPE_UNKNOWN)
+                return WL_IR_COLTYPE_UNKNOWN;
+            if (type != WL_IR_COLTYPE_FLOAT)
                 all_float = false;
+        }
         return all_float ? WL_IR_COLTYPE_FLOAT : WL_IR_COLTYPE_SCALAR;
     }
     case WL_PARSER_AST_NODE_STR_FUNCTION:
@@ -1669,13 +1697,17 @@ domain_check_body_atom(struct wirelog_program *program,
     return 0;
 }
 
+static void
+bind_head_inputs(struct wirelog_program *program,
+    const wl_parser_ast_node_t *rule, domain_env_t *env);
+
 static int
 domain_check_rule(struct wirelog_program *program,
     const wl_parser_ast_node_t *rule)
 {
     const wl_parser_ast_node_t *head = rule->children[0];
     const char *head_name = head && head->name ? head->name : "?";
-    domain_env_t env = { NULL, 0, 0 };
+    domain_env_t env = { 0 };
     int rc = 0;
 
     env.capacity = count_variable_nodes(rule);
@@ -1699,6 +1731,11 @@ domain_check_rule(struct wirelog_program *program,
             rc = domain_check_body_atom(program, b->children[0],
                     head_name, &env);
     }
+
+    /* Include inferred and inline operands before checking a declared
+     * arithmetic result. Otherwise a float expression looks integral. */
+    if (rc == 0)
+        bind_head_inputs(program, rule, &env);
 
     /* Pass B: a variable bound by nothing else takes the type of the
      * expression an `=` gives it.  Two rounds cover one chained `=`. */
@@ -2132,6 +2169,206 @@ check_body_atom_width(struct wirelog_program *program,
     return -1;
 }
 
+static wl_ir_coltype_t
+declared_inline_slot_coltype(const wl_ir_relation_info_t *rel_info,
+    uint32_t logical_idx, uint32_t slot_idx)
+{
+    if (!rel_info || !rel_info->slot_types || !rel_info->slot_type_declared
+        || logical_idx >= rel_info->column_count || slot_idx >= 4)
+        return WL_IR_COLTYPE_UNKNOWN;
+
+    uint32_t index = logical_idx * 4u + slot_idx;
+    if (index >= rel_info->slot_type_count
+        || !rel_info->slot_type_declared[index])
+        return WL_IR_COLTYPE_UNKNOWN;
+    return wl_ir_coltype_from_column_type(rel_info->slot_types[index]);
+}
+
+/* A flat atom indexes physical slots. In logical form the explicit
+ * compound terms expand separately, so the other arguments stay logical. */
+static wl_ir_coltype_t
+atom_coltype(const wl_ir_relation_info_t *rel, const wl_parser_ast_node_t *atom,
+    uint32_t arg)
+{
+    if (!rel)
+        return WL_IR_COLTYPE_UNKNOWN;
+    if (arg < rel->inferred_width)
+        return rel->inferred_types[arg];
+    if (!rel->columns)
+        return WL_IR_COLTYPE_UNKNOWN;
+    if (atom->child_count > rel->column_count) {
+        uint32_t lane = arg;
+        for (uint32_t c = 0; c < rel->column_count; c++) {
+            const wirelog_column_t *col = &rel->columns[c];
+            if (col->compound_kind == WIRELOG_COMPOUND_KIND_INLINE) {
+                if (lane < col->compound_arity)
+                    return declared_inline_slot_coltype(rel, c, lane);
+                lane -= col->compound_arity;
+            } else {
+                if (lane == 0)
+                    return col->compound_kind == WIRELOG_COMPOUND_KIND_NONE
+                           ? wl_ir_coltype_from_column_type(col->type)
+                           : WL_IR_COLTYPE_UNKNOWN;
+                lane--;
+            }
+        }
+    }
+    if (arg >= rel->column_count)
+        return WL_IR_COLTYPE_UNKNOWN;
+    const wirelog_column_t *col = &rel->columns[arg];
+    if (col->compound_kind == WIRELOG_COMPOUND_KIND_NONE)
+        return wl_ir_coltype_from_column_type(col->type);
+    if (col->compound_kind == WIRELOG_COMPOUND_KIND_INLINE &&
+        col->compound_arity == 1)
+        return declared_inline_slot_coltype(rel, arg, 0);
+    return WL_IR_COLTYPE_UNKNOWN;
+}
+
+/* Bind positive body variables using the same physical positions as SCAN.
+ * Equality bindings have already been substituted by the parser. */
+static void
+bind_head_input(domain_env_t *env, const wl_parser_ast_node_t *arg,
+    wl_ir_coltype_t type, const wl_ir_coltype_t *source)
+{
+    if ((!source && type == WL_IR_COLTYPE_UNKNOWN) || !arg->name
+        || arg->type != WL_PARSER_AST_NODE_VARIABLE
+        || (!env->inferring && domain_env_find(env, arg->name)))
+        return;
+    domain_binding_t *binding = &env->vars[env->count++];
+    binding->name = arg->name;
+    binding->domain = type;
+    binding->source = source;
+}
+
+static void
+bind_head_inputs(struct wirelog_program *program,
+    const wl_parser_ast_node_t *rule, domain_env_t *env)
+{
+    for (uint32_t i = 1; i < rule->child_count; i++) {
+        const wl_parser_ast_node_t *atom = rule->children[i];
+        if (atom->type != WL_PARSER_AST_NODE_ATOM || !atom->name)
+            continue;
+        const wl_ir_relation_info_t *rel = find_relation_info(program,
+                atom->name);
+        if (!rel)
+            continue;
+        for (uint32_t c = 0; c < atom->child_count; c++) {
+            const wl_parser_ast_node_t *arg = atom->children[c];
+            if (arg->type == WL_PARSER_AST_NODE_COMPOUND_TERM
+                && c < rel->column_count && rel->columns
+                && rel->columns[c].compound_kind ==
+                WIRELOG_COMPOUND_KIND_INLINE) {
+                for (uint32_t k = 0; k < arg->child_count; k++)
+                    bind_head_input(env, arg->children[k],
+                        declared_inline_slot_coltype(rel, c, k), NULL);
+            } else {
+                bind_head_input(env, arg, atom_coltype(rel, atom, c),
+                    c < rel->inferred_width ? &rel->inferred_types[c] : NULL);
+            }
+        }
+    }
+}
+
+typedef struct {
+    const wl_parser_ast_node_t *head;
+    wl_ir_relation_info_t *rel;
+    domain_env_t env;
+} head_rule_t;
+
+/* #2520. Resolve names once. The bindings point at the producing lanes,
+ * so every pass sees new information even in recursive components. A lane
+ * moves from unknown to a concrete domain at most once, then possibly to
+ * mixed integer/symbol (legacy raw IDs). FLOAT cannot share those bits. */
+static int
+infer_head_domains(struct wirelog_program *program,
+    const wl_parser_ast_node_t *ast, const uint32_t *heads)
+{
+    bool needed = false;
+    for (uint32_t i = 0; i < program->relation_count; i++) {
+        if (heads[i] <= 1 || heads[i] == UINT32_MAX)
+            continue;
+        wl_ir_relation_info_t *rel = &program->relations[i];
+        rel->inferred_width = heads[i] - 1;
+        rel->inferred_types = calloc(rel->inferred_width,
+                sizeof(*rel->inferred_types));
+        if (!rel->inferred_types)
+            return -1;
+        needed = true;
+    }
+    if (!needed)
+        return 0;
+
+    uint32_t count = 0;
+    int rc = -1;
+    head_rule_t *rules = calloc(program->rule_count, sizeof(*rules));
+    if (!rules)
+        return -1;
+    for (uint32_t i = 0; i < ast->child_count; i++) {
+        const wl_parser_ast_node_t *rule = ast->children[i];
+        if (rule->type != WL_PARSER_AST_NODE_RULE || !rule->child_count)
+            continue;
+        const wl_parser_ast_node_t *head = rule->children[0];
+        wl_ir_relation_info_t *rel = find_relation_info(program, head->name);
+        if (!rel || !rel->inferred_types)
+            continue;
+        if (count >= program->rule_count)
+            goto done;
+        head_rule_t *r = &rules[count++];
+        r->head = head;
+        r->rel = rel;
+        r->env.inferring = true;
+        r->env.capacity = count_variable_nodes(rule);
+        if (r->env.capacity) {
+            r->env.vars = calloc(r->env.capacity, sizeof(*r->env.vars));
+            if (!r->env.vars)
+                goto done;
+        }
+        bind_head_inputs(program, rule, &r->env);
+    }
+
+    bool changed;
+    do {
+        changed = false;
+        for (uint32_t i = 0; i < count; i++) {
+            head_rule_t *r = &rules[i];
+            for (uint32_t c = 0; c < r->rel->inferred_width; c++) {
+                wl_ir_coltype_t next = domain_of_value(r->head->children[c],
+                        &r->env);
+                wl_ir_coltype_t *lane = &r->rel->inferred_types[c];
+                if (next == WL_IR_COLTYPE_UNKNOWN || next == *lane)
+                    continue;
+                if (*lane != WL_IR_COLTYPE_UNKNOWN) {
+                    if (next == WL_IR_COLTYPE_FLOAT
+                        || *lane == WL_IR_COLTYPE_FLOAT) {
+                        wl_ir_program_set_error(program,
+                            "conflicting float and non-float rules for column %u"
+                            " of '%s'. Specify a consistent .decl", c,
+                            r->rel->name);
+                        goto done;
+                    }
+                    next = WL_IR_COLTYPE_MIXED;
+                }
+                if (next != *lane) {
+                    *lane = next;
+                    changed = true;
+                }
+            }
+        }
+    } while (changed);
+    for (uint32_t i = 0; i < program->relation_count; i++) {
+        wl_ir_relation_info_t *rel = &program->relations[i];
+        for (uint32_t c = 0; c < rel->inferred_width; c++)
+            if (rel->inferred_types[c] == WL_IR_COLTYPE_MIXED)
+                rel->inferred_types[c] = WL_IR_COLTYPE_UNKNOWN;
+    }
+    rc = 0;
+done:
+    for (uint32_t i = 0; i < count; i++)
+        free(rules[i].env.vars);
+    free(rules);
+    return rc;
+}
+
 /* The head width of each relation typed neither by a `.decl` nor by inline
  * facts is recorded as width + 1, so that 0 means "no head" and UINT32_MAX
  * "heads of different widths".  An aggregate is one head argument and one
@@ -2182,6 +2419,8 @@ validate_body_arities(struct wirelog_program *program,
         if (rc == 0)
             rc = check_mismatched_terms(program, node);
     }
+    if (rc == 0)
+        rc = infer_head_domains(program, ast, heads);
     free(heads);
     return rc;
 }
@@ -2691,42 +2930,6 @@ inline_term_nests_compound(const wl_parser_ast_node_t *arg,
         if (arg->children[c]->type == WL_PARSER_AST_NODE_COMPOUND_TERM)
             return true;
     return false;
-}
-
-/*
- * The comparison lattice value of logical column @logical_idx, or UNKNOWN
- * when the relation was never declared, was declared with fewer columns than
- * the atom uses, or the column is a compound without explicit slot types.
- * Compound columns carry no useful top-level `type`: type_name_to_column_type()
- * does not recognise "pair/2 inline" and falls through to its INT32 default,
- * so reporting that would be reporting a parser artifact as a declaration
- * (Issue #962).
- */
-static wl_ir_coltype_t
-declared_coltype(const wl_ir_relation_info_t *rel_info, uint32_t logical_idx)
-{
-    if (!rel_info || !rel_info->columns
-        || logical_idx >= rel_info->column_count)
-        return WL_IR_COLTYPE_UNKNOWN;
-    const wirelog_column_t *col = &rel_info->columns[logical_idx];
-    if (col->compound_kind != WIRELOG_COMPOUND_KIND_NONE)
-        return WL_IR_COLTYPE_UNKNOWN;
-    return wl_ir_coltype_from_column_type(col->type);
-}
-
-static wl_ir_coltype_t
-declared_inline_slot_coltype(const wl_ir_relation_info_t *rel_info,
-    uint32_t logical_idx, uint32_t slot_idx)
-{
-    if (!rel_info || !rel_info->slot_types || !rel_info->slot_type_declared
-        || logical_idx >= rel_info->column_count || slot_idx >= 4)
-        return WL_IR_COLTYPE_UNKNOWN;
-
-    uint32_t index = logical_idx * 4u + slot_idx;
-    if (index >= rel_info->slot_type_count
-        || !rel_info->slot_type_declared[index])
-        return WL_IR_COLTYPE_UNKNOWN;
-    return wl_ir_coltype_from_column_type(rel_info->slot_types[index]);
 }
 
 static uint32_t
@@ -3342,7 +3545,7 @@ build_atom_scan(const wl_parser_ast_node_t *atom,
             var_names[phys_idx] = dup_required_name(arg->name);
             if (!scan->column_names[phys_idx] || !var_names[phys_idx])
                 goto fail_scan_build;
-            scan->column_types[phys_idx] = declared_coltype(rel_info, i);
+            scan->column_types[phys_idx] = atom_coltype(rel_info, atom, i);
             phys_idx++;
         } else if (rel_info && i < rel_info->column_count
             && rel_info->columns[i].compound_kind
@@ -3400,7 +3603,7 @@ build_atom_scan(const wl_parser_ast_node_t *atom,
             // NOLINTNEXTLINE(clang-analyzer-security.ArrayBound)
             physical_args[phys_idx] = arg;
             scan->column_names[phys_idx] = NULL;
-            scan->column_types[phys_idx] = declared_coltype(rel_info, i);
+            scan->column_types[phys_idx] = atom_coltype(rel_info, atom, i);
             var_names[phys_idx] = NULL;
             phys_idx++;
         }

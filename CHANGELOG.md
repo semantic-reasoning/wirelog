@@ -18,6 +18,11 @@ All notable changes to wirelog are documented in this file.
 
 ### Fixed
 
+- Rule heads without declarations now propagate float types through recursion,
+  expressions and aggregates. This fixes sums that added raw bits as integers.
+  Flat accesses to typed inline slots retain their types, and symbol `min()`
+  and `max()` results retain their symbol type (#2520).
+
 - `wirelog_evaluate()` now keeps an entry for a derived relation that has no
   rows, so `wirelog_result_write_csv()` writes an empty file for it and
   succeeds instead of failing with `WIRELOG_ERR_EXEC`.  It still fails that

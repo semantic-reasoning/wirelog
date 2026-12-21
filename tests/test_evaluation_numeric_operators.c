@@ -5703,7 +5703,8 @@ reduce_string_compiler_cases(void)
                         !out->timestamps);
                     uint32_t ai = reduce->aggregate_index <
                         out->ncols ? reduce->aggregate_index : grouped;
-                    CHECK(out->column_types[ai] == WIRELOG_TYPE_INT64
+                    CHECK(out->column_types[ai] == (kind < 2 || kind == 3
+                        ? WIRELOG_TYPE_STRING : WIRELOG_TYPE_INT64)
                         && out->columns[ai][0] ==
                         (kind == 0 ||
                         kind == 3 ? a : kind == 1 ? z : kind == 4 ? 4 : z + a));
@@ -5870,7 +5871,9 @@ reduce_string_rank_matrix(void)
                             f.frame)->items[0].rel;
                         col_rel_t *expected_raw = raw.items[0].rel;
                         CHECK(actual->nrows == 1 && actual->ncols == 1
-                            && actual->column_types[0] == WIRELOG_TYPE_INT64
+                            && actual->column_types[0] == (kind < 2 &&
+                            shape != 7
+                            ? WIRELOG_TYPE_STRING : WIRELOG_TYPE_INT64)
                             && !actual->timestamps && !actual->has_graph_column
                             && expected_raw->nrows == 1 &&
                             expected_raw->ncols == 1

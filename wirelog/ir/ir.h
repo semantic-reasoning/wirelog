@@ -95,6 +95,7 @@ typedef enum {
     WL_IR_COLTYPE_SCALAR = 1,  /* int/uint/bool: compared by value */
     WL_IR_COLTYPE_STRING = 2,  /* interned symbol id: compared by content */
     WL_IR_COLTYPE_FLOAT = 3,   /* binary64 value, kept distinct for typing */
+    WL_IR_COLTYPE_MIXED = 4,   /* transient integer/symbol conflict */
 } wl_ir_coltype_t;
 
 /**

@@ -6403,9 +6403,9 @@ wl_columnar_session_idb_schema(const wl_col_session_t *sess, const char *name);
 /*
  * The empty relation an IDB @name of @sess's stratum starts as before any
  * rule has produced rows for it (Issue #2334).  When the session's plan
- * lists @name in plan->idb_schemas, it has that width and, for a declared
- * relation, those lane types; an undeclared one has no lane types until
- * rows are published into it (see tdd_idb_adopts_first_rows() in eval.c).
+ * lists @name in plan->idb_schemas, it has that width and any declared
+ * or inferred lane types supplied by the plan. Untyped placeholders adopt
+ * the first published rows' types (see tdd_idb_adopts_first_rows()).
  * Otherwise, and for a NULL @sess or a session without a plan, it is
  * zero-width and untyped, and the first rows published into it define its
  * schema.  The caller registers it.  Returns 0, EINVAL for a NULL @name or

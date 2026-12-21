@@ -74,9 +74,7 @@
  *       the intern table grows underneath it.
  *
  *   test_undeclared_relation
- *       An undeclared relation has no column types at all, so min() has
- *       nothing to compare but ids.  Documented in docs/SEMANTICS.md; the
- *       requirement here is only that such a program keeps working.
+ *       A symbol carried through an undeclared head retains string order.
  *
  *   test_inline_compound_relation
  *       A `symbol` column positioned after an inline compound, which
@@ -692,14 +690,6 @@ test_undeclared_relation(void)
 {
     TEST("min() over an undeclared relation keeps working");
 
-    /*
-     * `M` has no .decl, so it has no column types and min() has nothing to
-     * compare but ids -- the fallback docs/SEMANTICS.md documents, reported
-     * once at plan generation under WL_LOG=EVAL.  What must hold is that
-     * the program still evaluates and still produces its group: the failure
-     * mode guarded against is a string comparison applied to an untyped
-     * column, which drops every row.
-     */
     static const char *src =
         S_FACTS
         "M(g, v) :- S(g, v).\n"
@@ -709,8 +699,7 @@ test_undeclared_relation(void)
     collect_t c;
     ASSERT(eval_relation(src, "T", &c) == 0, "evaluation failed");
     ASSERT(c.count == 1, "expected exactly one group");
-    ASSERT(saw(&c, "g|aa") || saw(&c, "g|mm") || saw(&c, "g|zz"),
-        "expected one of the three values, not an empty or bogus row");
+    ASSERT(saw(&c, "g|aa"), "expected the lexicographic minimum");
     PASS();
 }
 

@@ -777,10 +777,10 @@ typedef struct {
  *
  * For a relation with a `.decl` (@declared), @column_types has @width
  * entries in canonical form: STRING and FLOAT lanes as declared, every
- * other lane INT64, the meaning of an untyped lane.  A relation without
- * one has no declared types: @width is the arity its rule heads agree on
- * and @column_types is NULL, and the first rows published into the empty
- * relation define its lane types.
+ * other lane INT64. An undeclared head keeps @declared false and uses
+ * the agreed rule arity. If a FLOAT lane is inferred, its placeholder
+ * needs canonical types before the first append. Otherwise @column_types
+ * remains NULL and the first published rows supply the types.
  *
  * A relation declared with no columns has an entry of @width 0 with
  * @declared set and @column_types NULL (#2231).  Its placeholder starts
