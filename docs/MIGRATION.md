@@ -71,6 +71,8 @@ These refusals by the managed-memory budget now return
 - `wirelog_session_insert_typed()` with several rows and a delta callback
   installed could return `WIRELOG_ERR_EXEC` and keep some of the rows. A
   refused batch now leaves the relation unchanged.
+- `wirelog_executor_create()` returned `WIRELOG_ERR_IO` when a custom I/O
+  adapter failed after the budget refused the last symbol it interned.
 
 If you handle the old code from one of these calls, handle
 `WIRELOG_ERR_MEMORY_BUDGET` as well.

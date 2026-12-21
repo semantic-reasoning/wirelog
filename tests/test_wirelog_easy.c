@@ -16,6 +16,7 @@
 #include "../wirelog/columnar/internal.h"
 #include "../wirelog/exec_plan_gen.h"
 #include "../wirelog/io/csv_reader.h"
+#include "../wirelog/io/io_adapter.h"
 #include "../wirelog/intern.h"
 #include "../wirelog/session.h"
 #include "test_tmpdir.h"
@@ -3841,6 +3842,83 @@ done:
     wl_columnar_memory_governor_ref_release(ref);
 }
 
+static int64_t
+intern_long_symbol(wirelog_io_ctx_t *ctx)
+{
+    char symbol[4096];
+    memset(symbol, 's', sizeof(symbol) - 1u);
+    symbol[sizeof(symbol) - 1u] = '\0';
+    return wirelog_io_ctx_intern_string(ctx, symbol);
+}
+
+static int
+validate_long_symbol(wirelog_io_ctx_t *ctx, char *errbuf, size_t errbuf_len,
+    void *user_data)
+{
+    (void)errbuf;
+    (void)errbuf_len;
+    (void)user_data;
+    return intern_long_symbol(ctx) < 0 ? -1 : 0;
+}
+
+/* Read one row whose only value is a new 4 KiB symbol. */
+static int
+read_long_symbol(wirelog_io_ctx_t *ctx, int64_t **out_data,
+    uint32_t *out_nrows, void *user_data)
+{
+    (void)user_data;
+    int64_t id = intern_long_symbol(ctx);
+    if (id < 0)
+        return -1;
+    int64_t *data = (int64_t *)malloc(sizeof(*data));
+    if (!data)
+        return -1;
+    data[0] = id;
+    *out_data = data;
+    *out_nrows = 1;
+    return 0;
+}
+
+/* PARITY: facade-only -- the easy API opens no .input files. */
+static void
+test_refused_adapter_symbol_is_budget_error(void)
+{
+    static const wirelog_io_adapter_t adapters[] = {
+        {
+            .abi_version = WIRELOG_IO_ABI_VERSION,
+            .scheme = "budget2525",
+            .description = "one long symbol",
+            .read = read_long_symbol,
+        },
+        {
+            .abi_version = WIRELOG_IO_ABI_VERSION,
+            .scheme = "budget2525",
+            .description = "one long symbol, interned while validating",
+            .read = read_long_symbol,
+            .validate = validate_long_symbol,
+        },
+    };
+    TEST("#2525 a symbol refused in an I/O adapter is a budget error");
+    for (size_t i = 0; i < sizeof(adapters) / sizeof(adapters[0]); i++) {
+        if (wirelog_io_register_adapter(&adapters[i]) != 0) {
+            FAIL("adapter registration failed");
+            return;
+        }
+        /* The step is smaller than the symbol, so one budget refuses only
+         * the symbol. */
+        bool ok = creation_refusals_are_budget_denials(
+            ".decl e(x: symbol)\n.input e(io=\"budget2525\")\n"
+            ".decl p(x: symbol)\np(X) :- e(X).\n", false, 1009u);
+        (void)wirelog_io_unregister_adapter("budget2525");
+        if (!ok) {
+            fprintf(stderr, "adapter: %s\n", adapters[i].description);
+            FAIL("a refused adapter symbol was misreported");
+            return;
+        }
+    }
+    PASS();
+}
+
 static void
 test_fact_mutation_budget(void)
 {
@@ -3911,6 +3989,7 @@ main(void)
     test_refused_remove_is_budget_error();
     test_refused_compound_is_budget_error();
     test_refused_symbol_is_budget_error();
+    test_refused_adapter_symbol_is_budget_error();
     test_refused_head_facts_are_budget_errors();
     test_evaluate_result_budget_denial();
     test_load_csv_budget_denial();

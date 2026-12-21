@@ -157,6 +157,16 @@ wl_session_load_facts(wl_session_t *sess, const struct wirelog_program *prog)
     return 0;
 }
 
+/* The load error for an adapter callback that failed with @rc, given the
+ * status of the last symbol it interned. */
+static int
+adapter_failure_rc(int rc, int intern_status)
+{
+    if (intern_status == WL_INTERN_ERR_MEMORY_BUDGET)
+        return WL_ERR_MEMORY_BUDGET;
+    return rc == ENOMEM || intern_status == ENOMEM ? ENOMEM : -1;
+}
+
 int
 wl_session_load_input_files(wl_session_t *sess,
     const struct wirelog_program *prog)
@@ -207,8 +217,10 @@ wl_session_load_input_files(wl_session_t *sess,
                 fprintf(stderr,
                     "error: validation failed for '%s': %s\n",
                     rel->name, errbuf);
+                int intern_status = ctx->intern_status;
                 wirelog_io_ctx_destroy(ctx);
-                return wl_session_input_load_fail(sess, -1);
+                return wl_session_input_load_fail(sess,
+                           adapter_failure_rc(-1, intern_status));
             }
         }
 
@@ -266,7 +278,9 @@ wl_session_load_input_files(wl_session_t *sess,
         int64_t *data = NULL;
         uint32_t nrows = 0;
 
+        ctx->intern_status = 0;
         int rc = adapter->read(ctx, &data, &nrows, adapter->user_data);
+        int intern_status = ctx->intern_status;
         wirelog_io_ctx_destroy(ctx);
 
         if (rc != 0) {
@@ -274,8 +288,8 @@ wl_session_load_input_files(wl_session_t *sess,
                 "error: adapter '%s' failed to read data for '%s'\n",
                 scheme, rel->name);
             free(data);
-            return wl_session_input_load_fail(sess, rc == ENOMEM
-                ? ENOMEM : -1);
+            return wl_session_input_load_fail(sess,
+                       adapter_failure_rc(rc, intern_status));
         }
 
         if (nrows > 0 && data) {

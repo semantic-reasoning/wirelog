@@ -191,8 +191,12 @@ int64_t
 wirelog_io_ctx_intern_string(wirelog_io_ctx_t *ctx, const char *utf8)
 {
     /* STRING columns store the raw ID, including zero. NULL or failure
-     * returns -1, as in wl_intern_put(). */
-    return ctx ? wl_intern_put(ctx->intern, utf8) : -1;
+     * returns -1, as in wl_intern_put().  The context keeps the reason for
+     * the loader, because an adapter cannot pass it on (#2525). */
+    int64_t id = -1;
+    if (ctx)
+        ctx->intern_status = wl_intern_put_checked(ctx->intern, utf8, &id);
+    return id;
 }
 
 void *

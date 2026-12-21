@@ -29,6 +29,7 @@ struct wirelog_io_ctx {
     wl_intern_t            *intern;          /* borrowed, not owned */
     void                   *platform_ctx;
     wl_columnar_memory_governor_t *memory_governor; /* borrowed */
+    int intern_status; /* of the latest wirelog_io_ctx_intern_string() */
 };
 
 wirelog_io_ctx_t *wirelog_io_ctx_create_test(

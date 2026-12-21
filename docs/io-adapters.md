@@ -62,7 +62,7 @@ internals:
 | `wirelog_io_ctx_num_cols(ctx)` | Physical row stride: `int64_t` slots per tuple (see below) |
 | `wirelog_io_ctx_col_type(ctx, i)` | Type of physical slot `i` (`WIRELOG_TYPE_INT64`, `WIRELOG_TYPE_STRING`, ...) |
 | `wirelog_io_ctx_param(ctx, key)` | `.input` parameter lookup (e.g. `"filename"`, `"delimiter"`) |
-| `wirelog_io_ctx_intern_string(ctx, utf8)` | Store the raw session ID directly in a `WIRELOG_TYPE_STRING` slot. Zero is valid. NULL arguments or intern failure return `-1`. |
+| `wirelog_io_ctx_intern_string(ctx, utf8)` | Store the raw session ID directly in a `WIRELOG_TYPE_STRING` slot. Zero is valid. NULL arguments or intern failure return `-1`. If `read()` or `validate()` fails and the last string it interned was refused memory, the load reports that memory error. |
 | `wirelog_io_ctx_platform(ctx)` | Platform context pointer (e.g. `JavaVM *` on Android) |
 | `wirelog_io_ctx_set_platform(ctx, ptr)` | Set platform context pointer; returns 0 on success |
 
