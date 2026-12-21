@@ -1517,8 +1517,15 @@ inferred_prior(unsigned lane, bool observed)
         for (uint32_t i = 0; i < ctx[side].plan->idb_schema_count; i++)
             if (!strcmp(ctx[side].plan->idb_schemas[i].name, "pre"))
                 prior = &ctx[side].plan->idb_schemas[i];
-        CHECK(prior && !prior->declared && prior->width == width &&
-            !prior->column_types);
+        CHECK(prior && !prior->declared && prior->width == width);
+        /* #2520: only a FLOAT lane requires a typed placeholder. */
+        if (lane == 2) {
+            CHECK(prior->column_types
+                && prior->column_types[0] == WIRELOG_TYPE_INT64
+                && prior->column_types[1] == WIRELOG_TYPE_FLOAT);
+        } else {
+            CHECK(!prior->column_types);
+        }
         CHECK(!step(ctx[side].session) && ctx[side].calls == 1
             && ctx[side].changes[old_value] == (int)observed);
         wl_col_session_t *s = COL_SESSION(ctx[side].session);
@@ -1578,21 +1585,29 @@ reject_prior_lane(bool strings)
         ".decl input(x:string)\n.decl out(x:int64)\ninput(\"abc\").\n"
         "pre(x):-input(x). out(strlen(x)):-pre(x). out(x):-out(x)." :
         ".decl input(k:int64,x:float)\n.decl out(x:int64)\ninput(1,1.5).\n"
-        "pre(k,x):-input(k,x). out(x+1):-pre(k,x). out(x):-out(x).";
+        "pre(k,x):-input(k,x). out(k+1):-pre(k,x),x>0.0. out(x):-out(x).";
     context_t ctx = {0};
     open_session(&ctx, source, true, false);
     const wl_plan_stratum_t *stratum = &ctx.plan->strata[1];
     const wl_plan_body_t *body = &stratum->bodies[0];
     const wl_plan_relation_t *head = &stratum->relations[0];
-    CHECK(body->op_count == head->op_count &&
-        body->ops[0].op == WL_PLAN_OP_VARIABLE
+    CHECK(body->op_count == head->op_count && body->op_count > 1
+        && body->ops[0].op == WL_PLAN_OP_VARIABLE
         && !strcmp(body->ops[0].relation_name, "pre"));
-    const wl_plan_expr_buffer_t *original = &head->ops[1].map_exprs[0];
-    const wl_plan_expr_buffer_t *lowered = &body->ops[1].map_exprs[0];
+    /* Exercise the FLOAT lane in a comparison, keeping the output integral. */
+    const wl_plan_op_t *op = &head->ops[1], *copy = &body->ops[1];
+    CHECK(op->op == copy->op
+        && op->op == (strings ? WL_PLAN_OP_MAP : WL_PLAN_OP_FILTER));
+    const wl_plan_expr_buffer_t *original = strings ? op->map_exprs
+        : &op->filter_expr;
+    const wl_plan_expr_buffer_t *lowered = strings ? copy->map_exprs
+        : &copy->filter_expr;
+    CHECK(original && lowered && original->size && lowered->size
+        && original->data && lowered->data);
     uint8_t saved = original->data[0];
-    CHECK(saved == lowered->data[0] &&
-        (saved == WL_PLAN_EXPR_VAR || saved == WL_PLAN_EXPR_VAR_STRING
-        || saved == WL_PLAN_EXPR_VAR_FLOAT));
+    CHECK(saved == lowered->data[0] && (strings
+        ? saved == WL_PLAN_EXPR_VAR || saved == WL_PLAN_EXPR_VAR_STRING
+        : saved == WL_PLAN_EXPR_VAR_FLOAT));
     original->data[0] = lowered->data[0] =
         strings ? WL_PLAN_EXPR_VAR_FLOAT : WL_PLAN_EXPR_VAR_STRING;
     CHECK(step(ctx.session) == ENOTSUP);
@@ -1605,7 +1620,7 @@ reject_prior_lane(bool strings)
         strings ? WL_PLAN_EXPR_VAR_STRING : WL_PLAN_EXPR_VAR_FLOAT;
     CHECK(!step(ctx.session));
     out = session_find_rel(s, "out");
-    CHECK(out && out->nrows == 1);
+    CHECK(out && out->nrows == 1 && out->columns[0][0] == (strings ? 3 : 2));
     original->data[0] = lowered->data[0] = saved;
     close_session(&ctx);
 }
