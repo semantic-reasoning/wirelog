@@ -3219,6 +3219,49 @@ test_refused_remove_is_budget_error(void)
     return rc;
 }
 
+static wirelog_error_t
+make_compound_raw(wirelog_session_t *session)
+{
+    wirelog_compound_arg_t arg = { WIRELOG_TYPE_INT64, 7 };
+    uint64_t handle = 0;
+    return wirelog_session_make_compound(session, "f", 1, &arg, &handle);
+}
+
+static wirelog_error_t
+make_compound_typed(wirelog_session_t *session)
+{
+    wirelog_typed_compound_arg_v1_t arg = { WIRELOG_TYPE_INT64, 7 };
+    uint64_t handle = 0;
+    return wirelog_session_make_compound_typed(session, "f", 1, &arg, 1,
+               &handle);
+}
+
+/* Paired with the test of this name in test_wirelog_easy.c (#2525).  Each
+ * form gets a new session, whose arena has yet to reserve its payload. */
+static int
+test_refused_compound_is_budget_error(void)
+{
+    static wirelog_error_t (*const calls[])(wirelog_session_t *session)
+        = { make_compound_raw, make_compound_typed };
+    wirelog_program_t *prog = parse_or_die(PROG_SRC, "T-2525");
+    wl_columnar_memory_governor_ref_t *ref
+        = enforcing_governor(UINT64_MAX / 4u);
+    int rc = 0;
+    for (size_t i = 0; i < sizeof(calls) / sizeof(calls[0]); i++) {
+        wirelog_session_t *session = open_with_governor(prog, ref);
+        if (!session) {
+            rc = 1;
+            break;
+        }
+        rc |= check_refusals(session, ref, i == 0 ? "raw compound"
+            : "typed compound", calls[i]);
+        wirelog_session_destroy(session);
+    }
+    wirelog_program_free(prog);
+    wl_columnar_memory_governor_ref_release(ref);
+    return rc;
+}
+
 static int
 test_injected_governor_denial_maps_to_memory(void)
 {
@@ -3653,6 +3696,7 @@ main(void)
     failures += test_denied_eval_interning_maps_to_memory();
     failures += test_refused_creation_is_budget_error();
     failures += test_refused_remove_is_budget_error();
+    failures += test_refused_compound_is_budget_error();
     failures += test_bulk_insert_error_mapping();
     failures += test_bulk_incremental_remove_budget_mapping();
     failures += test_typed_float_ingress();

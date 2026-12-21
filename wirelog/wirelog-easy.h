@@ -216,7 +216,8 @@ wirelog_easy_intern(wirelog_easy_session_t *s, const char *sym);
  *
  * Returns: WIRELOG_OK on success, WIRELOG_ERR_COMPOUND_SATURATED when the arena
  * refuses allocation after epoch saturation, WIRELOG_ERR_COMPOUND_BUSY when it
- * is temporarily frozen, WIRELOG_ERR_MEMORY for allocation failure, or
+ * is temporarily frozen, WIRELOG_ERR_MEMORY for allocation failure,
+ * WIRELOG_ERR_MEMORY_BUDGET on a governed admission denial, or
  * WIRELOG_ERR_EXEC for invalid arguments, plan/session build failure,
  * side-relation registration failure, or insertion failure.
  */

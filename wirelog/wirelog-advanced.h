@@ -520,6 +520,7 @@ wirelog_session_snapshot(wirelog_session_t *session,
  * Returns: WIRELOG_OK on success; WIRELOG_ERR_COMPOUND_SATURATED if
  * the arena epoch saturated; WIRELOG_ERR_COMPOUND_BUSY if the arena is
  * temporarily frozen; WIRELOG_ERR_MEMORY on allocation failure;
+ * WIRELOG_ERR_MEMORY_BUDGET on a governed admission denial;
  * WIRELOG_ERR_EXEC on invalid arguments or session-side errors.
  */
 WIRELOG_API wirelog_error_t
