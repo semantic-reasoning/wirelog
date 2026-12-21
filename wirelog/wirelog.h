@@ -323,7 +323,10 @@ wirelog_load_facts_from_csv(wirelog_executor_t *executor,
  * Returns NULL and sets @error on failure.  If an evaluation reaches the
  * fixed-point iteration limit, it returns NULL with
  * WIRELOG_ERR_ITERATION_LIMIT and no partial result; the limit is fixed, so
- * evaluating the same input again reaches it again.
+ * evaluating the same input again reaches it again.  If the managed-memory
+ * budget refuses memory for the result, the error is
+ * WIRELOG_ERR_MEMORY_BUDGET; if an allocation for it fails, it is
+ * WIRELOG_ERR_MEMORY.
  */
 WIRELOG_API wirelog_result_t *
 wirelog_evaluate(wirelog_executor_t *executor, wirelog_error_t *error);
