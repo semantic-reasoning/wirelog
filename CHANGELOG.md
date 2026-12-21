@@ -6,6 +6,12 @@ All notable changes to wirelog are documented in this file.
 
 ### Added
 
+- Public symbol reverse-mapping calls `wirelog_intern_reverse()`,
+  `wirelog_session_symbol_text()`, and `wirelog_easy_symbol_text()` to map
+  interned symbol IDs back to their NUL-terminated text without interning or
+  triggering evaluation, including from inside delta, snapshot, and
+  source-visit callbacks (#2515).
+
 - `wirelog_error_name()` returns a stable enumerator name or NULL for an
   undefined code. The [error model](docs/ERROR_MODEL.md#error-codes-and-retries)
   lists every public status and when to retry (#2512).
