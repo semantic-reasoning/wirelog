@@ -8249,10 +8249,17 @@ col_session_create_internal(const wl_plan_t *plan, uint32_t num_workers,
      * tests/test_compound_arena.c; max_epochs=0 selects the library
      * default (WL_COMPOUND_EPOCH_MAX + 1). */
     uint32_t compound_max_epochs = session_compound_max_epochs_from_env();
-    sess->compound_arena = wl_arena_compound_arena_create_managed_ref(
-        0x53455353u, 4096u, compound_max_epochs, sess->memory_governor);
-    if (!sess->compound_arena)
+    wl_columnar_memory_admission_status_t arena_status;
+    sess->compound_arena = wl_arena_compound_arena_create_managed_ref_status(
+        0x53455353u, 4096u, compound_max_epochs, sess->memory_governor,
+        &arena_status);
+    if (!sess->compound_arena) {
+        if (arena_status == WL_COLUMNAR_MEMORY_ADMISSION_DENIED)
+            relation_create_rc = ENOSPC;
+        else if (arena_status == WL_COLUMNAR_MEMORY_ADMISSION_OVERFLOW)
+            relation_create_rc = EOVERFLOW;
         goto oom;
+    }
     WL_LOG(WL_LOG_SEC_SESSION, WL_LOG_INFO,
         "event=compound_arena_init seed=0x%08x default_gen_cap=%u "
         "max_epochs=%u",

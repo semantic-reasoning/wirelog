@@ -3082,6 +3082,47 @@ next:
     return rc;
 }
 
+/* Paired with test_refused_creation_is_budget_error in test_wirelog_easy.c:
+ * every budget too small for a session refuses it as a budget denial, also
+ * where it is the compound arena, about 230 KB, that does not fit (#2525). */
+static int
+test_refused_creation_is_budget_error(void)
+{
+    uint32_t denials = 0;
+    for (uint64_t usable = 1; usable < UINT64_C(4) << 20; usable += 4001u) {
+        wirelog_program_t *prog = parse_or_die(PROG_SRC, "T-2525");
+        wirelog_session_t *session = NULL;
+        wl_session_options_t options;
+        wl_columnar_memory_governor_ref_t *ref = enforcing_governor(usable);
+        if (!prog || !ref) {
+            wirelog_program_free(prog);
+            wl_columnar_memory_governor_ref_release(ref);
+            return 1;
+        }
+        wl_session_options_init(&options);
+        options.memory_governor = ref;
+        wl_session_testhook_set_default_options(&options);
+        wirelog_error_t error = wirelog_session_create(prog,
+                WIRELOG_BACKEND_COLUMNAR, 1, &session);
+        wl_session_testhook_set_default_options(NULL);
+        bool created = session != NULL;
+        if (session)
+            wirelog_session_destroy(session);
+        wirelog_program_free(prog);
+        wl_columnar_memory_governor_ref_release(ref);
+        if (created)
+            return error == WIRELOG_OK && denials > 0 ? 0 : 1;
+        if (error != WIRELOG_ERR_MEMORY_BUDGET) {
+            fprintf(stderr, "T-2525: creation with %llu bytes: error=%d\n",
+                (unsigned long long)usable, (int)error);
+            return 1;
+        }
+        denials++;
+    }
+    fprintf(stderr, "T-2525: no budget below 4 MB created a session\n");
+    return 1;
+}
+
 static int
 test_injected_governor_denial_maps_to_memory(void)
 {
@@ -3514,6 +3555,7 @@ main(void)
     failures += test_injected_governor_denial_maps_to_memory();
     failures += test_injected_governor_overflow_maps_to_memory();
     failures += test_denied_eval_interning_maps_to_memory();
+    failures += test_refused_creation_is_budget_error();
     failures += test_bulk_insert_error_mapping();
     failures += test_bulk_incremental_remove_budget_mapping();
     failures += test_typed_float_ingress();

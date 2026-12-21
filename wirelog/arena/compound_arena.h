@@ -314,6 +314,16 @@ wl_arena_compound_arena_create_managed_ref(uint32_t session_seed,
     uint32_t default_gen_cap, uint32_t max_epochs,
     wl_columnar_memory_governor_ref_t *governor);
 
+/** As above, and set @status_out, when not NULL, to the governor's verdict if
+ * it refuses the arena, so a caller can tell that from a failed allocation.
+ * Any other outcome leaves it at WL_COLUMNAR_MEMORY_ADMISSION_OK, except that
+ * a NULL @governor gives WL_COLUMNAR_MEMORY_ADMISSION_INVALID. */
+wl_compound_arena_t *
+wl_arena_compound_arena_create_managed_ref_status(uint32_t session_seed,
+    uint32_t default_gen_cap, uint32_t max_epochs,
+    wl_columnar_memory_governor_ref_t *governor,
+    wl_columnar_memory_admission_status_t *status_out);
+
 /** Consume the unique owner, close new ordinary admission, and reclaim after
  * all admitted operations/holds drain. NULL-safe. Owner teardown is serialized;
  * never call again through an unowned pointer. Initial raw-pointer admission

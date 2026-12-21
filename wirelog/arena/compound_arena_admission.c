@@ -93,7 +93,8 @@ static wl_compound_arena_t *
 compound_arena_create_managed(uint32_t session_seed,
     uint32_t default_gen_cap, uint32_t max_epochs,
     wl_columnar_memory_governor_t *governor,
-    wl_columnar_memory_governor_ref_t *owner)
+    wl_columnar_memory_governor_ref_t *owner,
+    wl_columnar_memory_admission_status_t *status_out)
 {
     wl_compound_arena_admission_t *admission;
     wl_columnar_memory_admission_status_t status;
@@ -101,6 +102,8 @@ compound_arena_create_managed(uint32_t session_seed,
     uint64_t gens_bytes;
     uint64_t fixed_bytes;
 
+    if (status_out)
+        *status_out = WL_COLUMNAR_MEMORY_ADMISSION_OK;
     if (!governor)
         return wl_compound_arena_create(session_seed, default_gen_cap,
                    max_epochs);
@@ -126,6 +129,8 @@ compound_arena_create_managed(uint32_t session_seed,
             &admission->reservation);
     if (status != WL_COLUMNAR_MEMORY_ADMISSION_OK
         && status != WL_COLUMNAR_MEMORY_ADMISSION_ADVISORY) {
+        if (status_out)
+            *status_out = status;
         free(admission);
         return NULL;
     }
@@ -153,7 +158,7 @@ wl_compound_arena_create_managed(uint32_t session_seed,
     wl_columnar_memory_governor_t *governor)
 {
     return compound_arena_create_managed(session_seed, default_gen_cap,
-               max_epochs, governor, NULL);
+               max_epochs, governor, NULL, NULL);
 }
 
 wl_compound_arena_t *
@@ -161,9 +166,22 @@ wl_arena_compound_arena_create_managed_ref(uint32_t session_seed,
     uint32_t default_gen_cap, uint32_t max_epochs,
     wl_columnar_memory_governor_ref_t *governor)
 {
-    if (!governor)
+    return wl_arena_compound_arena_create_managed_ref_status(session_seed,
+               default_gen_cap, max_epochs, governor, NULL);
+}
+
+wl_compound_arena_t *
+wl_arena_compound_arena_create_managed_ref_status(uint32_t session_seed,
+    uint32_t default_gen_cap, uint32_t max_epochs,
+    wl_columnar_memory_governor_ref_t *governor,
+    wl_columnar_memory_admission_status_t *status_out)
+{
+    if (!governor) {
+        if (status_out)
+            *status_out = WL_COLUMNAR_MEMORY_ADMISSION_INVALID;
         return NULL;
+    }
     return compound_arena_create_managed(session_seed, default_gen_cap,
                max_epochs, wl_columnar_memory_governor_ref_get(governor),
-               governor);
+               governor, status_out);
 }

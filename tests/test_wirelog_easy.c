@@ -3333,6 +3333,72 @@ test_invalid_memory_budget(void)
     wirelog_easy_close(session);
 }
 
+/* Create an executor (@easy false) or an eager easy session for @source under
+ * every @step-th budget from zero, until one is large enough.  Each refused
+ * creation must report a budget denial. */
+static bool
+creation_refusals_are_budget_denials(const char *source, bool easy,
+    uint64_t step)
+{
+    uint32_t denials = 0;
+    for (uint64_t usable = 1; usable < UINT64_C(4) << 20; usable += step) {
+        wirelog_error_t error = WIRELOG_ERR_UNKNOWN;
+        wirelog_program_t *program = NULL;
+        wirelog_executor_t *executor = NULL;
+        wirelog_easy_session_t *session = NULL;
+        wl_session_options_t options;
+        wl_columnar_memory_governor_ref_t *ref = enforcing_governor(usable);
+        if (!ref)
+            return false;
+        wl_session_options_init(&options);
+        options.memory_governor = ref;
+        if (easy) {
+            wirelog_easy_open_opts_t opts = WIRELOG_EASY_OPEN_OPTS_INIT;
+            opts.eager_build = true;
+            wl_session_testhook_set_default_options(&options);
+            error = wirelog_easy_open_opts(source, &opts, &session);
+        } else {
+            program = wirelog_parse_string(source, &error);
+            wl_session_testhook_set_default_options(&options);
+            executor = program ? wirelog_executor_create(program, &error)
+                               : NULL;
+        }
+        wl_session_testhook_set_default_options(NULL);
+        bool created = easy ? session != NULL : executor != NULL;
+        wirelog_easy_close(session);
+        wirelog_executor_free(executor);
+        wirelog_program_free(program);
+        wl_columnar_memory_governor_ref_release(ref);
+        if (created)
+            return error == WIRELOG_OK && denials > 0;
+        if (error != WIRELOG_ERR_MEMORY_BUDGET) {
+            fprintf(stderr, "%s creation with %llu bytes: error=%d\n",
+                easy ? "easy" : "executor", (unsigned long long)usable,
+                (int)error);
+            return false;
+        }
+        denials++;
+    }
+    return false;
+}
+
+/* PARITY: paired -- test_refused_creation_is_budget_error (#2525). */
+static void
+test_refused_creation_is_budget_error(void)
+{
+    static const char source[] =
+        ".decl n(x: int64, y: float)\nn(1, 2.5).\n"
+        ".decl p(x: int64, y: float)\np(X, Y) :- n(X, Y).\n";
+    TEST("#2525 a refused session creation is a budget error");
+    /* The compound arena is the widest step, about 230 KB. */
+    if (!creation_refusals_are_budget_denials(source, false, 4001u)
+        || !creation_refusals_are_budget_denials(source, true, 4001u)) {
+        FAIL("a refused creation was misreported");
+        return;
+    }
+    PASS();
+}
+
 static void
 test_fact_mutation_budget(void)
 {
@@ -3399,6 +3465,7 @@ main(void)
     test_inline_fact_budget_denial_maps_and_retries();
     test_injected_governor_executor();
     test_executor_csv_budget_and_retry();
+    test_refused_creation_is_budget_error();
     test_injected_governor_overflow_maps_to_memory();
 
     test_open_close_null_safe();
