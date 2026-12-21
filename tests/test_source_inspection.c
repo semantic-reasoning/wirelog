@@ -782,7 +782,7 @@ test_failures_leave_no_receipts(void)
 }
 
 static void
-test_typed_rollback_revokes(void)
+test_refused_typed_insert_changes_nothing(void)
 {
     wirelog_program_t *prog = parse(EDB_HEAD_SRC);
     wl_columnar_memory_governor_ref_t *ref = enforcing_governor();
@@ -792,9 +792,9 @@ test_typed_rollback_revokes(void)
     CHECK(e != NULL, "e registered");
     if (!e)
         goto out;
-    /* Fill e to one row short of its capacity, so a two-row typed batch
-     * appends its first row in place and needs a governed growth for the
-     * second. */
+    /* Fill e to one row short of its capacity, so the first row of a two-row
+     * typed batch would fit in place and the second needs a governed
+     * growth. */
     ins1(s, "e", 1);
     while (e->nrows + 1 < e->capacity)
         ins1(s, "e", 1);
@@ -821,13 +821,11 @@ test_typed_rollback_revokes(void)
     wirelog_error_t err = wirelog_session_insert_typed(s, "e", rows, 2,
             NULL);
     starve(cs, false);
-    CHECK(err != WIRELOG_OK, "second typed row denied");
-    /* The rollback may or may not have restored e; either way its rows are
-     * no longer certified as host requests alone. */
-    CHECK(count1(s, "e", 8) == UINT64_MAX - WIRELOG_SOURCE_QUERY_UNSUPPORTED,
-        "typed rollback revokes the relation: %llu",
+    CHECK(err == WIRELOG_ERR_MEMORY_BUDGET, "typed batch denied: %d",
+        (int)err);
+    CHECK(count1(s, "e", 8) == 0, "no row of the batch stays: %llu",
         (unsigned long long)count1(s, "e", 8));
-    CHECK(count1(s, "h", 8) == 0, "other relations stay certified");
+    CHECK(count1(s, "e", 1) == before, "earlier rows stay");
 out:
     wirelog_session_destroy(s);
     wirelog_program_free(prog);
@@ -1263,11 +1261,10 @@ test_recursive_and_negation_shapes(void)
 }
 
 static void
-test_typed_remove_of_derived_row_revokes(void)
+test_refused_typed_remove_changes_nothing(void)
 {
-    /* Undoing a typed remove re-inserts a derived-only head row that no
-     * host call inserted; the relation must stop being certified rather
-     * than report that phantom. */
+    /* A refused typed remove must not turn a derived-only head row into one
+     * the host inserted. */
     wirelog_program_t *prog = parse(EDB_HEAD_SRC);
     wl_columnar_memory_governor_ref_t *ref = enforcing_governor();
     wirelog_session_t *s = open_governed(prog, ref);
@@ -1277,8 +1274,8 @@ test_typed_remove_of_derived_row_revokes(void)
     step(s);
     CHECK(count1(s, "h", 8) == 0, "derived-only before");
     /* Retire derived-only rows with untyped removes until `$out$h` is one
-     * row short of its capacity: the typed batch's first remove then
-     * appends in place and its second needs a governed growth. */
+     * row short of its capacity: the first row of the typed batch would
+     * then fit in place and the second needs a governed growth. */
     int64_t next = 10;
     rem1(s, "h", next++);
     col_rel_t *retired = wl_columnar_session_retired_rows(cs, "h");
@@ -1308,11 +1305,11 @@ test_typed_remove_of_derived_row_revokes(void)
     starve(cs, true);
     wirelog_error_t err = wirelog_session_remove_typed(s, "h", rows, 2, NULL);
     starve(cs, false);
-    CHECK(err != WIRELOG_OK, "second typed remove denied");
-    CHECK(count1(s, "h", 8) == UINT64_MAX - WIRELOG_SOURCE_QUERY_UNSUPPORTED,
-        "typed remove rollback revokes: %llu",
+    CHECK(err == WIRELOG_ERR_MEMORY_BUDGET, "typed remove denied: %d",
+        (int)err);
+    CHECK(count1(s, "h", 8) == 0, "the derived row is not a host row: %llu",
         (unsigned long long)count1(s, "h", 8));
-    CHECK(count1(s, "e", 8) == 1, "other relation still certified");
+    CHECK(count1(s, "e", 8) == 1, "the other relation is unchanged");
 out:
     wirelog_session_destroy(s);
     wirelog_program_free(prog);
@@ -1366,7 +1363,7 @@ main(void)
     test_queries_change_nothing();
     test_sealed_cold_and_controlled();
     test_failures_leave_no_receipts();
-    test_typed_rollback_revokes();
+    test_refused_typed_insert_changes_nothing();
     test_key_exists();
     test_key_schema_refusal();
     test_adapter_symbols();
@@ -1374,7 +1371,7 @@ main(void)
     test_unit2_reentry();
     test_failed_step_with_callback_and_snapshot();
     test_recursive_and_negation_shapes();
-    test_typed_remove_of_derived_row_revokes();
+    test_refused_typed_remove_changes_nothing();
     test_engine_written_relation_refused();
     if (failures) {
         fprintf(stderr, "%d check(s) failed\n", failures);

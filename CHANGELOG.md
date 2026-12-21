@@ -46,6 +46,12 @@ All notable changes to wirelog are documented in this file.
   `WIRELOG_ERR_MEMORY_BUDGET` when the budget refuses a new symbol and
   `WIRELOG_ERR_MEMORY` when an allocation for it fails.  Both returned
   `WIRELOG_ERR_EXEC` (found in #2525).
+- `wirelog_session_insert_typed()` and `wirelog_session_remove_typed()` apply
+  a batch in one step.  With a delta callback installed, a refused insert of
+  several rows could keep some of them and return `WIRELOG_ERR_EXEC`; it now
+  keeps none and returns `WIRELOG_ERR_MEMORY_BUDGET`.  A failed typed batch no
+  longer makes its relation unsupported for source inspection (found in
+  #2525).
 - Rule heads without declarations now propagate float types through recursion,
   expressions and aggregates. This fixes sums that added raw bits as integers.
   Flat accesses to typed inline slots retain their types, and symbol `min()`
