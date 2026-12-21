@@ -202,7 +202,7 @@ wl_session_load_input_files(wl_session_t *sess,
             fprintf(stderr,
                 "error: failed to create I/O context for '%s'\n",
                 rel->name);
-            return wl_session_input_load_fail(sess, -1);
+            return wl_session_input_load_fail(sess, ENOMEM);
         }
         wirelog_io_ctx_set_memory_governor(ctx,
             wl_session_memory_governor(sess));
