@@ -6724,6 +6724,9 @@ typedef struct {
 } wl_columnar_eval_stack_init_grant_t;
 
 #ifdef WL_SESSION_TEST_HOOKS
+void (*wl_columnar_eval_stack_test_launch_claim)(
+    wl_columnar_eval_serial_framed_attempt_t *, wl_evaluation_control_t *,
+    bool, int);
 unsigned wl_columnar_eval_stack_test_init_cancel_at;
 unsigned wl_columnar_eval_stack_test_init_samples;
 unsigned wl_columnar_eval_stack_test_paid_cancel_at;
@@ -6919,15 +6922,23 @@ wl_columnar_eval_stack_prepared_init_action_proven(
         i->phase = WL_COLUMNAR_EVAL_STACK_PREPARED_INIT_ADMIT;
         break;
     case WL_COLUMNAR_EVAL_STACK_PREPARED_INIT_ADMIT:
-        rc = wl_evaluation_control_charge_attempt(i->original, i->original_id,
-                256);
+    case WL_COLUMNAR_EVAL_STACK_PREPARED_INIT_CLAIM:
+        /* CLAIM carries the already debited ADMIT through settlement.
+         * No reference or target bytes belong to us until a claim wins. */
+        if (i->phase == WL_COLUMNAR_EVAL_STACK_PREPARED_INIT_ADMIT)
+            rc = wl_evaluation_control_charge_attempt(i->original,
+                    i->original_id, 256);
         if (!rc && grant) {
-            /* One strong claim per observation. A lost race has no
-             * effect on the already successful Original charge. */
-            do {
+            for (unsigned attempt = 0; attempt < 3; ++attempt) {
                 wl_columnar_eval_stack_init_paid_progress(grant);
                 rc = wl_evaluation_control_retain_try(i->original);
-            } while (rc == EAGAIN);
+                if (rc != EAGAIN) break;
+            }
+            if (rc == EAGAIN) {
+                i->phase = WL_COLUMNAR_EVAL_STACK_PREPARED_INIT_CLAIM;
+                rc = 0;
+                break;
+            }
         } else if (!rc) rc = wl_evaluation_control_retain(i->original);
         if (rc) {
             if (!i->cause) i->cause = rc;
@@ -6982,9 +6993,9 @@ wl_columnar_eval_stack_prepared_init_action_proven(
         *complete = true;
         break;
     case WL_COLUMNAR_EVAL_STACK_PREPARED_INIT_CANCEL: {
-        /* Before genuine Original ADMIT no target bytes belong to this new
-        * constructor. Abort only registration; preserve its complete prior
-        * INERT/ACKED receipt and never release an unacquired reference. */
+        /* Before reference acquisition no target bytes belong to this new
+         * constructor. Abort only registration; preserve its complete prior
+         * INERT/ACKED receipt and never release an unacquired reference. */
         if (!i->admitted) {
             if (i->acquired_ref) abort();
             i->cancelled = true;
@@ -8724,7 +8735,21 @@ wl_columnar_eval_stack_auto_select(
     wl_columnar_eval_stack_recursive_progress(f);
     if (!wl_columnar_eval_cleanup_receipt_key_equal(&actual_key,
         &ctx->cleanup_receipt_key)) return EINVAL;
-    rc = wl_evaluation_control_retain(funding);
+#ifdef WL_SESSION_TEST_HOOKS
+    if (wl_columnar_eval_stack_test_launch_claim)
+        wl_columnar_eval_stack_test_launch_claim(ctx, funding, false, 0);
+#endif
+    rc = wl_evaluation_control_retain_try(funding);
+#ifdef WL_SESSION_TEST_HOOKS
+    if (wl_columnar_eval_stack_test_launch_claim)
+        wl_columnar_eval_stack_test_launch_claim(ctx, funding, true, rc);
+#endif
+    if (rc == EAGAIN) {
+        /* No launch exists yet. Yield this CHILD turn without advancing
+        * the numeric action or exposing a synthetic pending receipt. */
+        *selected = true;
+        return 0;
+    }
     if (rc) return rc;
     a->launch = funding; a->launch_id = id;
     wl_columnar_eval_stack_recursive_progress(f);
@@ -9204,11 +9229,11 @@ wl_columnar_eval_stack_auto_consume(
     *consumed = false;
     wl_columnar_eval_stack_auto_t *a =
         wl_columnar_eval_stack_automatic(ctx->frame);
+    /* Cancellation retains the launch through a separately paid action
+     * and its ACK. Neither a stale CHILD nor a short grant can consume it. */
+    if (wl_columnar_eval_stack_auto_initializer_pending(ctx->frame))
+        return EBUSY;
     if (!a->launch) return 0;
-    bool initialized_cancel = a->phase == WL_COLUMNAR_EVAL_STACK_AUTO_CANCELLED;
-    if (initialized_cancel) a->phase = WL_COLUMNAR_EVAL_STACK_AUTO_WAIT_CONSUME;
-    else if (wl_columnar_eval_stack_auto_initializer_pending(
-            ctx->frame)) return EBUSY;
     int rc = wl_columnar_eval_stack_auto_fund(funding, id, ctx->control, 128);
     if (rc) return rc;
     if (a->identity != a || a->frame != ctx->frame || a->busy
@@ -9221,8 +9246,7 @@ wl_columnar_eval_stack_auto_consume(
      * genuine original cause before a reset can make a later poll ambiguous.
      * A refused support-funded FINISH constructor remains retryable. */
     a->abort_requested = a->abort_requested || abort_intent ||
-        initialized_cancel
-        || (a->receipt.result_saved && a->receipt.first_result)
+        (a->receipt.result_saved && a->receipt.first_result)
         || (!a->finish && a->launch_protocol);
     if (a->abort_requested) {
         wl_columnar_eval_plan_numeric_attempt_t *n = &ctx->child;
@@ -9246,8 +9270,6 @@ wl_columnar_eval_stack_auto_consume(
             == ctx->attempt_id)
             wl_evaluation_control_request_cancel(ctx->control);
     }
-    if (initialized_cancel &&
-        !a->launch_protocol) a->launch_protocol = a->stop_result;
     wl_evaluation_control_t *launch = a->launch;
     a->launch = NULL; a->launch_id = a->launch_identity = 0;
     a->phase = a->launch_protocol ? (a->finish

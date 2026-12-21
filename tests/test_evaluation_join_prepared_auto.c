@@ -235,7 +235,7 @@ enum {
 
 typedef struct {
     unsigned mode, construction, stage;
-    unsigned refusals, paid_cut;
+    unsigned refusals, paid_cut, claim_turns;
     unsigned birth_faults;
     bool birth_mutex, close, successors, stop_open;
     bool stop_before_finish, stop_after_finish;
@@ -269,6 +269,32 @@ static uint64_t init_support, init_support_id;
 static unsigned init_settlements, init_ack_deferrals;
 static unsigned init_finishes, init_seals;
 
+static wl_columnar_eval_serial_framed_attempt_t *init_launch_ctx;
+static unsigned init_launch_losses;
+
+static void
+init_launch_race(wl_evaluation_control_t *funding)
+{
+    wl_evaluation_control_test_retain_claim = NULL;
+    CHECK(!wl_evaluation_control_retain(funding));
+}
+
+static void
+init_launch_claim(wl_columnar_eval_serial_framed_attempt_t *ctx,
+    wl_evaluation_control_t *funding, bool after, int result)
+{
+    CHECK(ctx->phase == WL_COLUMNAR_EVAL_SERIAL_FRAMED_CHILD
+        && !ctx->pending_funding && !wl_evaluation_control_test_retain_claim);
+    init_launch_ctx = ctx;
+    if (init_launch_losses >= 2) return;
+    if (!after) wl_evaluation_control_test_retain_claim = init_launch_race;
+    else {
+        CHECK(result == EAGAIN);
+        wl_evaluation_control_release(funding);
+        ++init_launch_losses;
+    }
+}
+
 /* Move the observed reference count in both directions. Both strong
  * claims must lose, then the third succeeds against the original count. */
 static wl_evaluation_control_t *init_claim_control;
@@ -278,6 +304,12 @@ init_contend(wl_evaluation_control_t *control)
 {
     CHECK(control == init_claim_control);
     ++init_ledger.lost_claims;
+    if (init_plan.claim_turns) {
+        CHECK(++init_claims <= 3);
+        CHECK(!wl_evaluation_control_retain(control));
+        if (init_claims == 3) wl_evaluation_control_test_retain_claim = NULL;
+        return;
+    }
     if (!init_claims++) CHECK(!wl_evaluation_control_retain(control));
     else {
         CHECK(init_claims == 2);
@@ -323,6 +355,14 @@ init_ack(wl_col_session_t *session, uint64_t support, uint64_t id,
                 &launch, &identity);
         wl_evaluation_control_report_t report;
         bool paid_stop = false;
+        if (init_plan.claim_turns && init_claim_control) {
+            CHECK(init_claims == 3 && !wl_evaluation_control_test_retain_claim
+                && view.phase == WL_COLUMNAR_EVAL_STACK_PREPARED_INIT_CLAIM
+                && !view.physical_published && !view.physical_cancelled);
+            for (unsigned k = 0; k < 3; ++k)
+                wl_evaluation_control_release(init_claim_control);
+            init_claim_control = NULL;
+        }
         if (init_plan.paid_cut) {
             unsigned expected = 5;
             if (view.action == WL_COLUMNAR_EVAL_STACK_PREPARED_INIT_ADMIT) {
@@ -422,6 +462,15 @@ init_limit(const wl_col_session_t *session,
         wl_columnar_session_test_prepared_support(session, &id, &launch_id,
             &launch_identity);
     CHECK(launch_identity && launch_id && main_support);
+    if (init_plan.claim_turns && view.physical_cancelled) {
+        /* A saved CHILD pointer must not consume a cancelled launch.
+         * Its distinct paid disposition and ACK still belong to MAIN. */
+        CHECK(init_launch_ctx && init_launch_ctx->frame ==
+            session->cleanup_active);
+        bool consumed = true;
+        CHECK(wl_columnar_eval_stack_auto_consume(init_launch_ctx,
+            main_support, id, false, &consumed) == EBUSY && !consumed);
+    }
     if (!init_retry && view.phase ==
         WL_COLUMNAR_EVAL_STACK_PREPARED_INIT_CAPTURE) {
         init_launch_id = launch_id;
@@ -498,8 +547,12 @@ init_limit(const wl_col_session_t *session,
         }
         return limit - 1u;
     }
-    if (init_plan.paid_cut &&
-        view.phase == WL_COLUMNAR_EVAL_STACK_PREPARED_INIT_ADMIT) {
+    if ((init_plan.paid_cut &&
+        view.phase == WL_COLUMNAR_EVAL_STACK_PREPARED_INIT_ADMIT)
+        || (init_plan.claim_turns && init_index <= init_plan.claim_turns &&
+        (view.phase == WL_COLUMNAR_EVAL_STACK_PREPARED_INIT_ADMIT ||
+        view.phase == WL_COLUMNAR_EVAL_STACK_PREPARED_INIT_CLAIM) &&
+        !init_injected)) {
         init_claim_control = original;
         init_claims = 0;
         wl_evaluation_control_test_retain_claim = init_contend;
@@ -701,6 +754,11 @@ init_session_case(const init_program_t *program, bool snapshot,
     wl_columnar_session_test_prepared_init_limit = init_limit;
     init_settlements = init_ack_deferrals = 0;
     init_finishes = init_seals = 0;
+    if (injected->claim_turns) {
+        init_launch_ctx = NULL;
+        init_launch_losses = 0;
+        wl_columnar_eval_stack_test_launch_claim = init_launch_claim;
+    }
     wl_columnar_session_test_prepared_init_finish = init_finish;
     wl_columnar_session_test_prepared_init_ack = init_ack;
     wl_columnar_session_test_main_birth = init_main_birth;
@@ -719,6 +777,9 @@ init_session_case(const init_program_t *program, bool snapshot,
         CHECK(!wl_evaluation_control_reset(control));
     }
     wl_columnar_session_test_prepared_init_limit = NULL;
+    wl_columnar_eval_stack_test_launch_claim = NULL;
+    if (injected->claim_turns) CHECK(init_launch_losses == 2);
+    init_launch_ctx = NULL;
     wl_columnar_session_test_prepared_init_ack = NULL;
     wl_columnar_session_test_prepared_init_finish = NULL;
     wl_columnar_eval_stack_test_paid_cancel_at = 0;
@@ -904,6 +965,33 @@ test_prepared_init_session(init_route_row_t row)
     CHECK(healthy.births == 1u && healthy.births_active == general);
     CHECK(healthy.busy_refused == !snapshot);
     CHECK(healthy.constructions > 1u);
+    /* Six lost claims require two further paid turns per construction.
+     * Each turn must survive one denied support and two denied ACKs.
+     * The Original pays ADMIT exactly once. */
+    init_plan_t claims = {
+        .construction = 1u, .claim_turns = 2u, .refusals = 1u,
+        .successors = true, .stop_before_finish = true
+    };
+    init_session_case(program, snapshot, observed, &claims, &o);
+    CHECK(!o.result && o.consumed == healthy.consumed
+        && o.constructions == healthy.constructions
+        && o.ledger.admit == healthy.constructions
+        && o.ledger.lost_claims == 6u * healthy.constructions
+        && o.ledger.settled == healthy.calls + 2u * healthy.constructions
+        && o.ledger.cancelled_reports == o.ledger.settled
+        && o.ledger.debit == UINT64_C(256) * o.ledger.settled
+        && o.refused == o.ledger.settled);
+    /* Stop while parked without the reference. No target to clear. */
+    claims.mode = INIT_INJECT_CANCEL;
+    claims.stage = 2u;
+    for (unsigned close = 0; close < 2; ++close) {
+        claims.close = close != 0;
+        init_session_case(program, snapshot, observed, &claims, &o);
+        CHECK(o.result == WL_EVALUATION_CONTROL_CANCELLED
+            && o.ledger.admit == 1 && o.ledger.lost_claims == 3
+            && !o.ledger.clear && o.ledger.cancel == 1
+            && o.ledger.launch == 1 && o.ledger.settled == 4);
+    }
     /* A stop between action and FINISH belongs to that paid MAIN.
      * A stop after publication cannot rewrite its report or affect reuse. */
     for (unsigned after = 0; after < 2; ++after) {
