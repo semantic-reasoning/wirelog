@@ -3617,10 +3617,6 @@ typedef struct wl_col_session_t {
     /* Serial STEP and subsequent stable SNAPSHOT own the scalar report. */
     bool controlled_denial_report;
     uint64_t controlled_denial_attempt;
-    /* Operation-local denial while privately staging an advanced incremental
-     * bulk removal.  The temporary delta is discarded before generic session
-     * budget inspection can see it. */
-    bool remove_staging_budget_denied;
     /* Delta-seeded evaluation (issue #83).
      * When true, FORCE_DELTA at iteration 0 pushes empty (not full) for
      * relations without a delta, so evaluation propagates deltas only.

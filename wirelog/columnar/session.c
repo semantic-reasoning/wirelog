@@ -10571,7 +10571,7 @@ col_session_remove_incremental(wl_session_t *session, const char *relation,
 incremental_release:
     wl_columnar_session_private_name_discard(&key);
     if (budget_denied)
-        sess->remove_staging_budget_denied = true;
+        sess->memory_budget_denied = true;
     if (previous_reader.owner)
         (void)col_rel_source_reader_release(&previous_reader);
     if (registration.retirement.relation

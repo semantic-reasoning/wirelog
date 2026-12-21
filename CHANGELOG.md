@@ -25,6 +25,10 @@ All notable changes to wirelog are documented in this file.
   reported as `WIRELOG_ERR_MEMORY_BUDGET`.  Inserts and removes in the easy
   and advanced APIs, and session creation for an inline fact, could return
   `WIRELOG_ERR_EXEC` (found in #2525).
+- A budget that refuses a remove made with a delta callback installed is
+  reported as `WIRELOG_ERR_MEMORY_BUDGET`.  `wirelog_easy_remove()` and
+  `wirelog_session_remove_typed()` could return `WIRELOG_ERR_EXEC` (found in
+  #2525).
 - Rule heads without declarations now propagate float types through recursion,
   expressions and aggregates. This fixes sums that added raw bits as integers.
   Flat accesses to typed inline slots retain their types, and symbol `min()`
