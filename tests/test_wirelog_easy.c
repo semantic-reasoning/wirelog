@@ -3466,6 +3466,105 @@ test_refused_head_facts_are_budget_errors(void)
     PASS();
 }
 
+/* One relation with a row and several without, so result admission covers
+* the result object, table growth, names, rows and type arrays (#2514). */
+static const char evaluate_budget_src[] =
+    ".decl n(x: int64, y: float)\nn(1, 2.5).\n"
+    ".decl p(x: int64, y: float)\np(X, Y) :- n(X, Y).\n"
+    "e0(X, Y) :- n(X, Y), X > 5.\ne1(X, Y) :- n(X, Y), X > 5.\n"
+    "e2(X, Y) :- n(X, Y), X > 5.\ne3(X, Y) :- n(X, Y), X > 5.\n"
+    "e4(X, Y) :- n(X, Y), X > 5.\ne5(X, Y) :- n(X, Y), X > 5.\n"
+    "e6(X, Y) :- n(X, Y), X > 5.\ne7(X, Y) :- n(X, Y), X > 5.\n"
+    "e8(X, Y) :- n(X, Y), X > 5.\n";
+
+/* PARITY: facade-only -- wirelog_evaluate() result admission (#2525). */
+static void
+test_evaluate_result_budget_denial(void)
+{
+    const uint64_t roomy = UINT64_MAX / 4u;
+    wirelog_error_t error = WIRELOG_ERR_UNKNOWN;
+    wirelog_program_t *program = NULL;
+    wirelog_executor_t *executor = NULL;
+    wirelog_result_t *result = NULL;
+    wl_session_options_t options;
+    wl_columnar_memory_governor_ref_t *ref = enforcing_governor(roomy);
+    wl_columnar_memory_governor_t *governor = NULL;
+    uint32_t denials = 0;
+    char path[512];
+
+    TEST("#2525 wirelog_evaluate reports a refused result as a budget error");
+    program = wirelog_parse_string(evaluate_budget_src, &error);
+    if (!ref || !program) {
+        FAIL("fixture setup failed");
+        goto done;
+    }
+    wl_session_options_init(&options);
+    options.memory_governor = ref;
+    wl_session_testhook_set_default_options(&options);
+    executor = wirelog_executor_create(program, &error);
+    wl_session_testhook_set_default_options(NULL);
+    if (!executor || error != WIRELOG_OK) {
+        FAIL("executor creation failed");
+        goto done;
+    }
+    /* The first evaluation also reserves for evaluating; later ones reserve
+     * only for their result. */
+    result = wirelog_evaluate(executor, &error);
+    if (!result || error != WIRELOG_OK) {
+        FAIL("warm evaluation failed");
+        goto done;
+    }
+    wirelog_result_free(result);
+    result = NULL;
+
+    governor = wl_columnar_memory_governor_ref_get(ref);
+    const uint64_t base = reserved_on(ref);
+    /* Every budget between none and enough for the result refuses one of
+     * its admissions: each must report a budget denial and give back what
+     * it took.  Names take a few bytes, so step by one. */
+    for (uint64_t slack = 0;; slack++) {
+        if (slack > 65536u) {
+            FAIL("no budget below 64 KiB admitted the result");
+            goto done;
+        }
+        atomic_store_explicit(&governor->usable_bytes, base + slack,
+            memory_order_release);
+        error = WIRELOG_ERR_UNKNOWN;
+        result = wirelog_evaluate(executor, &error);
+        if (result)
+            break;
+        denials++;
+        if (error != WIRELOG_ERR_MEMORY_BUDGET || reserved_on(ref) != base) {
+            fprintf(stderr, "slack %llu: error=%d reserved=%llu base=%llu\n",
+                (unsigned long long)slack, (int)error,
+                (unsigned long long)reserved_on(ref),
+                (unsigned long long)base);
+            FAIL("refused result was misreported or leaked");
+            goto done;
+        }
+    }
+    if (error != WIRELOG_OK || denials == 0
+        || wirelog_result_relation_cardinality(result, "p") != 1) {
+        FAIL("the first admitted result is incomplete");
+        goto done;
+    }
+    /* Only a relation the result holds writes a file. */
+    if (write_csv_fixture(path, sizeof(path), "wirelog_eval_budget.csv", "")
+        != 0 || !wirelog_result_write_csv(result, "e8", path, &error)) {
+        remove(path);
+        FAIL("the first admitted result lacks an empty relation");
+        goto done;
+    }
+    remove(path);
+    PASS();
+done:
+    wirelog_result_free(result);
+    wirelog_executor_free(executor);
+    wirelog_program_free(program);
+    if (ref)
+        wl_columnar_memory_governor_ref_release(ref);
+}
+
 static void
 ignore_delta(const char *relation, const int64_t *row, uint32_t ncols,
     int32_t diff, void *user_data)
@@ -3661,6 +3760,7 @@ main(void)
     test_refused_remove_is_budget_error();
     test_refused_compound_is_budget_error();
     test_refused_head_facts_are_budget_errors();
+    test_evaluate_result_budget_denial();
     test_injected_governor_overflow_maps_to_memory();
 
     test_open_close_null_safe();

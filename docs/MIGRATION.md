@@ -33,6 +33,20 @@ defines code 9 but lacks this lookup. Keep the numeric code in either case
 and treat every nonzero status as a failure. See the
 [error and retry table](ERROR_MODEL.md#error-codes-and-retries).
 
+### Handle budget refusals from the basic API
+
+`wirelog_evaluate()` now returns `WIRELOG_ERR_MEMORY_BUDGET` when the
+managed-memory budget refuses memory for its result. It returned
+`WIRELOG_ERR_MEMORY`, which now means only that an allocation or an
+overflowing request failed (#2525).
+
+If you handle `WIRELOG_ERR_MEMORY` from this call, handle
+`WIRELOG_ERR_MEMORY_BUDGET` as well. A retry needs a larger budget or less
+managed memory in use, not more free system memory. A budget can apply
+without `WIRELOG_MEMORY_BUDGET`: the library also takes one from a cgroup,
+`RLIMIT_AS`, or a Windows job limit. See
+[Selecting a budget](MEMORY.md#selecting-a-budget).
+
 ### Handle budget refusals that had another code
 
 These refusals by the managed-memory budget now return

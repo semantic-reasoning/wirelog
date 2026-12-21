@@ -12,6 +12,11 @@ All notable changes to wirelog are documented in this file.
 
 ### Changed
 
+- `wirelog_evaluate()` returns `WIRELOG_ERR_MEMORY_BUDGET` instead of
+  `WIRELOG_ERR_MEMORY` when the managed-memory budget refuses memory for the
+  result.  The budget can come from a cgroup, `RLIMIT_AS` or a Windows job
+  limit as well as from `WIRELOG_MEMORY_BUDGET` (#2525).
+
 ### Deprecated
 
 ### Removed

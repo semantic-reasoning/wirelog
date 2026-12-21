@@ -61,6 +61,9 @@ struct wirelog_result {
     wl_columnar_memory_governor_ref_t *memory_governor;
     wl_columnar_memory_reservation_t reservation;
     uint64_t charged_bytes;
+    /* The last refused admission was a budget denial, not an overflowing or
+     * invalid request (#2525). */
+    bool budget_denied;
 };
 
 static void
@@ -112,12 +115,29 @@ result_admit(wirelog_result_t *result, uint64_t target,
     if (target <= result->charged_bytes)
         return true;
     governor = wl_columnar_memory_governor_ref_get(result->memory_governor);
-    if (!wl_columnar_memory_reserve(governor, target, pending)
-        || !wl_columnar_memory_commit(pending, result)) {
+    wl_columnar_memory_admission_status_t status
+        = wl_columnar_memory_reserve_checked(governor, target, pending);
+    if (status != WL_COLUMNAR_MEMORY_ADMISSION_OK
+        && status != WL_COLUMNAR_MEMORY_ADMISSION_ADVISORY) {
+        result->budget_denied = status == WL_COLUMNAR_MEMORY_ADMISSION_DENIED;
+        (void)wl_columnar_memory_release(pending);
+        return false;
+    }
+    if (!wl_columnar_memory_commit(pending, result)) {
+        result->budget_denied = false;
         (void)wl_columnar_memory_release(pending);
         return false;
     }
     return true;
+}
+
+/* Error for a result that could not get its memory: the governor refused the
+ * budget, or an allocation or an overflowing request failed. */
+static wirelog_error_t
+result_memory_error(const wirelog_result_t *result)
+{
+    return result->budget_denied ? WIRELOG_ERR_MEMORY_BUDGET
+                                 : WIRELOG_ERR_MEMORY;
 }
 
 static bool
@@ -828,10 +848,11 @@ wirelog_evaluate(wirelog_executor_t *executor, wirelog_error_t *error)
     wl_columnar_memory_governor_ref_retain(result->memory_governor);
     wl_columnar_memory_reservation_init(&result->reservation);
     if (!result_admit(result, sizeof(*result), &result->reservation)) {
+        wirelog_error_t code = result_memory_error(result);
         (void)wl_columnar_memory_release(&result->reservation);
         wl_columnar_memory_governor_ref_release(result->memory_governor);
         free(result);
-        set_error(error, WIRELOG_ERR_MEMORY);
+        set_error(error, code);
         return NULL;
     }
     result->charged_bytes = sizeof(*result);
@@ -846,20 +867,23 @@ wirelog_evaluate(wirelog_executor_t *executor, wirelog_error_t *error)
             &ctx);
     bool capped = col_session_cap_scope_close(executor->session, &cap_scope);
     if (snapshot_rc != 0 || ctx.failed || capped) {
-        wirelog_result_free(result);
-        set_error(error, ctx.failed ? WIRELOG_ERR_MEMORY
-                                    : (wirelog_error_t)
-            wl_facade_session_error_code_with_cap(
+        wirelog_error_t code;
+        if (ctx.failed)
+            code = result_memory_error(result);
+        else
+            code = (wirelog_error_t)wl_facade_session_error_code_with_cap(
                 snapshot_rc,
-                col_session_get_expression_status(
-                    executor->session),
-                wl_session_budget_denied(executor->session), capped));
+                col_session_get_expression_status(executor->session),
+                wl_session_budget_denied(executor->session), capped);
+        wirelog_result_free(result);
+        set_error(error, code);
         return NULL;
     }
     if (!result_add_empty_relations(result, executor->plan, executor->program)
         || !result_set_types(result, executor->program, executor->session)) {
+        wirelog_error_t code = result_memory_error(result);
         wirelog_result_free(result);
-        set_error(error, WIRELOG_ERR_MEMORY);
+        set_error(error, code);
         return NULL;
     }
 

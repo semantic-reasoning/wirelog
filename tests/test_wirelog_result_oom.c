@@ -1,5 +1,6 @@
-/* Failure-injection coverage for issue #1418 public result admission and the
- * empty relations of #2514. */
+/* Failure-injection coverage for issue #1418 public result admission, the
+ * empty relations of #2514, and the error a refused admission reports
+ * (#2525). */
 
 #include <stddef.h>
 #include <stdint.h>
@@ -11,13 +12,17 @@
 void *__real_malloc(size_t size);
 void *__real_calloc(size_t count, size_t size);
 void *__real_realloc(void *ptr, size_t size);
-bool __real_wl_columnar_memory_reserve(wl_columnar_memory_governor_t *governor,
-    uint64_t bytes, wl_columnar_memory_reservation_t *reservation);
+wl_columnar_memory_admission_status_t
+__real_wl_columnar_memory_reserve_checked(
+    wl_columnar_memory_governor_t *governor, uint64_t bytes,
+    wl_columnar_memory_reservation_t *reservation);
 
 static long fail_at = -1;
 static long allocation_calls;
 static long deny_at = -1;
 static long reserve_calls;
+/* Report the denied call as a budget denial instead of the overflow it is. */
+static bool deny_as_budget;
 
 void *
 __wrap_malloc(size_t size)
@@ -44,14 +49,24 @@ __wrap_realloc(void *ptr, size_t size)
 }
 
 /* A denied call asks the governor for more than any budget holds, so the
- * refusal is its own. */
-bool
-__wrap_wl_columnar_memory_reserve(wl_columnar_memory_governor_t *governor,
-    uint64_t bytes, wl_columnar_memory_reservation_t *reservation)
+ * refusal is its own.  The governor calls that an overflow; with
+ * deny_as_budget it is reported as the denial an exhausted budget gives,
+ * with the reservation left released either way. */
+wl_columnar_memory_admission_status_t
+__wrap_wl_columnar_memory_reserve_checked(
+    wl_columnar_memory_governor_t *governor, uint64_t bytes,
+    wl_columnar_memory_reservation_t *reservation)
 {
-    if (reserve_calls++ == deny_at)
-        bytes = UINT64_MAX;
-    return __real_wl_columnar_memory_reserve(governor, bytes, reservation);
+    if (reserve_calls++ != deny_at)
+        return __real_wl_columnar_memory_reserve_checked(governor, bytes,
+                   reservation);
+    wl_columnar_memory_admission_status_t status
+        = __real_wl_columnar_memory_reserve_checked(governor, UINT64_MAX,
+            reservation);
+    if (deny_as_budget && status != WL_COLUMNAR_MEMORY_ADMISSION_OK
+        && status != WL_COLUMNAR_MEMORY_ADMISSION_ADVISORY)
+        return WL_COLUMNAR_MEMORY_ADMISSION_DENIED;
+    return status;
 }
 
 /* One relation with a row and nine without.  The nine outgrow the first
@@ -66,13 +81,14 @@ static const char *const empty_names[] = {
         name "(X, Y) :- n(X, Y), X > 5.\n"
 
 static int
-check_denied(wirelog_executor_t *executor, const char *what, long call)
+check_denied(wirelog_executor_t *executor, const char *what, long call,
+    wirelog_error_t expected)
 {
     wirelog_error_t error = WIRELOG_ERR_UNKNOWN;
     allocation_calls = 0;
     reserve_calls = 0;
     wirelog_result_t *result = wirelog_evaluate(executor, &error);
-    if (!result && error == WIRELOG_ERR_MEMORY)
+    if (!result && error == expected)
         return 0;
     fprintf(stderr, "%s %ld: result=%d error=%d\n", what, call,
         result != NULL, (int)error);
@@ -119,10 +135,19 @@ test_empty_relation_denial(void)
 
     failures = 0;
     for (fail_at = 0; fail_at < allocations; fail_at++)
-        failures += check_denied(executor, "allocation", fail_at);
+        failures += check_denied(executor, "allocation", fail_at,
+                WIRELOG_ERR_MEMORY);
     fail_at = -1;
+    /* A request the governor cannot represent is a memory error; a budget
+     * that refuses one is a budget error (#2525). */
     for (deny_at = 0; deny_at < reservations; deny_at++)
-        failures += check_denied(executor, "reservation", deny_at);
+        failures += check_denied(executor, "overflowing reservation",
+                deny_at, WIRELOG_ERR_MEMORY);
+    deny_as_budget = true;
+    for (deny_at = 0; deny_at < reservations; deny_at++)
+        failures += check_denied(executor, "denied reservation", deny_at,
+                WIRELOG_ERR_MEMORY_BUDGET);
+    deny_as_budget = false;
     deny_at = -1;
 
     /* Nothing stays denied: a clean run still has every relation. */

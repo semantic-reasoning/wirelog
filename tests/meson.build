@@ -6543,7 +6543,7 @@ if host_machine.system() == 'linux'
                     mbedtls_dep, math_dep],
     link_args: ['-Wl,--wrap=malloc', '-Wl,--wrap=calloc',
                 '-Wl,--wrap=realloc',
-                '-Wl,--wrap=wl_columnar_memory_reserve'],
+                '-Wl,--wrap=wl_columnar_memory_reserve_checked'],
     override_options: ['b_lto=false'],
   )
   test('wirelog_result_oom', test_wirelog_result_oom_exe, suite: 'unit')
