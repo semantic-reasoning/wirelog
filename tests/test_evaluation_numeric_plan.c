@@ -18370,8 +18370,25 @@ prepared_batch_clear(wl_columnar_eval_stack_cleanup_frame_t *frame,
     if (turn == 2) prepared_batch_blocked(f);
 }
 
+/* A repeated COMMIT debit at the exact limit would prevent this hook.
+ * Later work may independently hit the same limit. */
+static uint64_t prepared_batch_paid;
 static void
-prepared_batch_parked(fixture_t *f, bool stop)
+prepared_batch_resume(wl_evaluation_control_t *control, unsigned event,
+    uint64_t generation, uint32_t extent, uint64_t work)
+{
+    (void)generation; (void)extent; (void)work;
+    if (event != WL_COLUMNAR_JOIN_PIPELINE_TEST_BEFORE_COMMIT) return;
+    fixture_t *f = prepared_batch_fixture;
+    uint64_t consumed;
+    CHECK(control == f->operation && !prepared_batch_hits++
+        && !wl_evaluation_control_test_active_consumed(control,
+        f->operation_id, &consumed) && consumed == prepared_batch_paid);
+}
+
+static void
+prepared_batch_parked(fixture_t *f, bool stop, uint64_t *prefix,
+    unsigned boundary)
 {
     bool delta = false;
     for (unsigned turn = 0; wl_columnar_join_pipeline_numeric_delta_owned(
@@ -18381,11 +18398,54 @@ prepared_batch_parked(fixture_t *f, bool stop)
         composed_action(f);
     }
     CHECK(delta == prepared_batch_delta && !f->pending_protocol);
+    uint64_t before, after;
+    CHECK(!wl_evaluation_control_test_active_consumed(f->operation,
+        f->operation_id, &before));
+    if (boundary) {
+        CHECK(before == *prefix);
+        wl_columnar_eval_stack_unary_prepared_t trial = {0};
+        bool selected = false;
+        int rc = wl_columnar_eval_stack_unary_prepared_begin(&trial,
+                f->frame, &f->record, &selected);
+        CHECK(!wl_evaluation_control_test_active_consumed(f->operation,
+            f->operation_id, &after));
+        CHECK(!trial.identity && !trial.committed);
+        if (boundary == 1) {
+            CHECK(rc == WL_EVALUATION_CONTROL_WORK_LIMIT && !selected &&
+                before == after &&
+                !wl_columnar_eval_stack_auto_initializer_pending(
+                    f->frame));
+        } else {
+            CHECK(!rc && selected && after == before + 1);
+            prepared_batch_paid = after;
+            wl_columnar_join_pipeline_test_numeric_checkpoint =
+                prepared_batch_resume;
+            bool done = false;
+            int owner = 0;
+            wl_evaluation_control_t *grant = control_new(256, &owner);
+            uint64_t id = wl_evaluation_control_active_attempt_id(grant);
+            CHECK(wl_columnar_eval_stack_unary_prepared_init_cancel_owned(
+                    f->frame, &f->record, grant, id, &done) ==
+                WL_EVALUATION_CONTROL_CANCELLED && done);
+            CHECK(!wl_evaluation_control_finish(grant, &owner, 0, 0));
+            CHECK(!wl_columnar_eval_stack_unary_prepared_init_action_ack_owned(
+                    f->frame, &f->record, grant, id));
+            CHECK(!wl_evaluation_control_detach(grant, &owner));
+            wl_evaluation_control_release(grant);
+            CHECK(!wl_columnar_eval_stack_auto_initializer_pending(f->frame));
+        }
+        return;
+    }
+    *prefix = before;
     /* The actual host is quiescent. In separate trials break the slot,
      * the borrowed relation, and the receipt snapshot. Restore before drain. */
     for (unsigned fault = 0; fault < 3; ++fault) {
         wl_columnar_eval_stack_unary_prepared_t stale = {0};
+        CHECK(!wl_evaluation_control_test_active_consumed(f->operation,
+            f->operation_id, &before));
         CHECK(!test_prepared_begin_staged(&stale, f->frame, &f->record));
+        CHECK(!wl_evaluation_control_test_active_consumed(f->operation,
+            f->operation_id, &after) && after - before == (fault ? 256 : 257));
         if (fault) prepared_until(&stale,
                 WL_COLUMNAR_EVAL_STACK_PREPARED_SEAL_LATCH);
         col_rel_t *other = f->input;
@@ -18444,8 +18504,10 @@ test_prepared_batch_publication(void)
     CHECK(program && !wl_plan_from_program(program, &plan));
     const wl_plan_relation_t *body = composed_find_relation(plan, "output");
     CHECK(body && body->op_count == 5 && body->ops[1].op == WL_PLAN_OP_JOIN);
-    for (unsigned route = 0; route < 9; ++route) {
+    uint64_t prefixes[3] = {0};
+    for (unsigned route = 0; route < 15; ++route) {
         unsigned mode = route % 3;
+        unsigned boundary = route < 9 ? 0 : route < 12 ? 1 : 2;
         wl_plan_op_t ops[5]; memcpy(ops, body->ops, sizeof(ops));
         wl_plan_relation_t relation = *body; relation.ops = ops;
         if (mode != 2) relation.op_count = 2;
@@ -18458,7 +18520,8 @@ test_prepared_batch_publication(void)
         }
         const double values[] = {1, 2};
         fixture_t f;
-        composed_fixture(&f, composed_source("a", 2, values, 2, false), 0);
+        composed_fixture(&f, composed_source("a", 2, values, 2, false),
+            boundary ? prefixes[mode] + boundary - 1u : 0);
         col_rel_t *delta = composed_source("$d$a", 2, values, 1, false);
         col_rel_t *right = composed_source("b", 2, values, 2, false);
         right->columns[1][0] = 7;
@@ -18477,14 +18540,16 @@ test_prepared_batch_publication(void)
         if (route <
             3) wl_columnar_join_pipeline_test_numeric_checkpoint =
                 prepared_batch_check;
-        else prepared_batch_parked(&f, route >= 6);
+        else prepared_batch_parked(&f, route >= 6, &prefixes[mode], boundary);
         composed_run(&f);
         wl_columnar_join_pipeline_test_numeric_checkpoint = NULL;
         prepared_batch_fixture = NULL;
-        CHECK(prepared_batch_hits == (route < 3) &&
+        CHECK(prepared_batch_hits == (route < 3 || boundary == 2) &&
             prepared_batch_commits == (route < 3));
         if (route >= 6) {
-            CHECK(f.record.semantic_result == WL_EVALUATION_CONTROL_CANCELLED);
+            CHECK(f.record.semantic_result == (boundary ?
+                WL_EVALUATION_CONTROL_WORK_LIMIT :
+                WL_EVALUATION_CONTROL_CANCELLED));
             composed_close(&f); col_rel_destroy(right); col_rel_destroy(delta);
             continue;
         }

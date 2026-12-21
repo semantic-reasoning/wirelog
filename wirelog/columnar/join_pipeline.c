@@ -1212,7 +1212,7 @@ typedef struct {
     const col_rel_t *left;
     col_rel_t *full, *delta, *right;
     bool left_delta, used_delta, forced_empty, result_delta, committed,
-        row_fits;
+        row_fits, commit_paid;
     wl_columnar_relation_scalar_source_t left_source, right_source, source;
     bool left_initialized, right_initialized, source_initialized;
     uint32_t *keys;
@@ -3315,6 +3315,27 @@ wl_columnar_join_pipeline_numeric_delta_owned(const void *owner,
     return 0;
 }
 
+/* A parked receipt and the direct host share the same COMMIT turn.
+ * Even after payment the exact Original must still permit publication. */
+static int
+wl_columnar_join_host_commit_admit(wl_columnar_join_host_t *h)
+{
+    int rc = wl_columnar_join_host_original(h, h->commit_paid ? 0 : 1);
+    if (!rc) h->commit_paid = true;
+    return rc;
+}
+
+int
+wl_columnar_join_pipeline_commit_admit(
+    const wl_columnar_eval_plan_numeric_attempt_t *r,
+    const wl_columnar_eval_stack_cleanup_frame_t *frame)
+{
+    bool delta = false;
+    int rc = wl_columnar_join_pipeline_numeric_delta_owned(r, frame, &delta);
+    if (rc) return rc;
+    return wl_columnar_join_host_commit_admit(r->join_host);
+}
+
 static wl_columnar_join_batch_sink_ack_result_t
 wl_columnar_join_pipeline_host_ack(wl_columnar_join_host_t *h,
     wl_evaluation_control_t *funding, uint64_t funding_id)
@@ -3451,7 +3472,9 @@ wl_columnar_join_pipeline_numeric_step_body(
             || h->phase == WL_COLUMNAR_JOIN_HOST_CONSUMER_ACK;
         /* The probe's Original1 belongs after the two read-only funding
          * boundaries. A retry must not charge that unit a second time. */
-        rc = wl_columnar_join_host_original(h,
+        rc = h->phase == WL_COLUMNAR_JOIN_HOST_COMMIT
+            ? wl_columnar_join_host_commit_admit(h)
+            : wl_columnar_join_host_original(h,
                 h->phase == WL_COLUMNAR_JOIN_HOST_CONSUMER_STEP
                 || wl_columnar_join_host_probe_start(h) ? 0 : 1);
         if (!rc) {
