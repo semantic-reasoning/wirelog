@@ -6491,6 +6491,14 @@ test_wirelog_advanced_spill_exe = executable(
 )
 test('wirelog_advanced_spill', test_wirelog_advanced_spill_exe,
   suite: ['unit', 'tsan'], timeout: 120)
+
+test_public_symbol_text_exe = executable(
+  'test_public_symbol_text', files('test_public_symbol_text.c'),
+  include_directories: [wirelog_inc],
+  link_with: wirelog_lib,
+)
+test('public_symbol_text', test_public_symbol_text_exe,
+  suite: ['unit', 'abi'])
 # #2287: the spill fixtures must not inherit the bounded join knob.
 test('wirelog_advanced_spill_join_batch_env', test_wirelog_advanced_spill_exe,
   env: ['WIRELOG_JOIN_BATCH_BYTES=224'],
