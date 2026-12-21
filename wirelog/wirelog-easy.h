@@ -272,8 +272,9 @@ wirelog_easy_remove(wirelog_easy_session_t *s, const char *relation,
  *
  * Variadic helper that interns each symbol then inserts the resulting row.
  *
- * Returns the same result as wirelog_easy_insert(), or WIRELOG_ERR_EXEC
- * if symbol interning fails.
+ * Returns the same result as wirelog_easy_insert().  A failure to intern a
+ * symbol is WIRELOG_ERR_MEMORY_BUDGET on a governed admission denial,
+ * WIRELOG_ERR_MEMORY on allocation failure, or WIRELOG_ERR_EXEC otherwise.
  */
 WIRELOG_API wirelog_error_t
 wirelog_easy_insert_sym(wirelog_easy_session_t *s, const char *relation, ...);
@@ -283,8 +284,9 @@ wirelog_easy_insert_sym(wirelog_easy_session_t *s, const char *relation, ...);
  *
  * Variadic counterpart of wirelog_easy_insert_sym for retraction.
  *
- * Returns the same result as wirelog_easy_remove(), or WIRELOG_ERR_EXEC
- * if symbol interning fails.
+ * Returns the same result as wirelog_easy_remove().  A failure to intern a
+ * symbol is WIRELOG_ERR_MEMORY_BUDGET on a governed admission denial,
+ * WIRELOG_ERR_MEMORY on allocation failure, or WIRELOG_ERR_EXEC otherwise.
  */
 WIRELOG_API wirelog_error_t
 wirelog_easy_remove_sym(wirelog_easy_session_t *s, const char *relation, ...);
