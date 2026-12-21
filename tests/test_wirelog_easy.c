@@ -3467,6 +3467,84 @@ test_refused_head_facts_are_budget_errors(void)
 }
 
 static void
+ignore_delta(const char *relation, const int64_t *row, uint32_t ncols,
+    int32_t diff, void *user_data)
+{
+    (void)relation;
+    (void)row;
+    (void)ncols;
+    (void)diff;
+    (void)user_data;
+}
+
+/* PARITY: paired -- test_refused_remove_is_budget_error (#2525). */
+static void
+test_refused_remove_is_budget_error(void)
+{
+    static const char source[] =
+        ".decl i(x: int64, y: int64)\n.decl d(x: int64, y: int64)\n"
+        "d(X, Y) :- i(X, Y).\n";
+    /* An input relation and a rule head, which also keeps retired rows. */
+    static const char *const relations[] = { "i", "d" };
+    const int64_t row[2] = { 1, 2 };
+    wl_columnar_memory_governor_ref_t *ref
+        = enforcing_governor(UINT64_MAX / 4u);
+    wl_session_options_t options;
+    wirelog_easy_open_opts_t opts = WIRELOG_EASY_OPEN_OPTS_INIT;
+    wirelog_easy_session_t *session = NULL;
+
+    TEST("#2525 a refused remove with a delta callback is a budget error");
+    if (!ref) {
+        FAIL("governor allocation failed");
+        return;
+    }
+    wl_session_options_init(&options);
+    options.memory_governor = ref;
+    opts.eager_build = true;
+    wl_session_testhook_set_default_options(&options);
+    (void)wirelog_easy_open_opts(source, &opts, &session);
+    wl_session_testhook_set_default_options(NULL);
+    if (!session
+        || wirelog_easy_set_delta_cb(session, ignore_delta, NULL) != WIRELOG_OK
+        || wirelog_easy_insert(session, "i", row, 2) != WIRELOG_OK
+        || wirelog_easy_insert(session, "d", row, 2) != WIRELOG_OK
+        || wirelog_easy_step(session) != WIRELOG_OK) {
+        FAIL("fixture setup failed");
+        goto done;
+    }
+    wl_columnar_memory_governor_t *governor
+        = wl_columnar_memory_governor_ref_get(ref);
+    for (size_t k = 0; k < sizeof(relations) / sizeof(relations[0]); k++) {
+        const uint64_t base = reserved_on(ref);
+        uint32_t denials = 0;
+        wirelog_error_t error = WIRELOG_ERR_UNKNOWN;
+        for (uint64_t slack = 0; slack < 65536u; slack += 7u) {
+            atomic_store_explicit(&governor->usable_bytes, base + slack,
+                memory_order_release);
+            error = wirelog_easy_remove(session, relations[k], row, 2);
+            if (error != WIRELOG_ERR_MEMORY_BUDGET)
+                break;
+            denials++;
+        }
+        atomic_store_explicit(&governor->usable_bytes, UINT64_MAX / 4u,
+            memory_order_release);
+        /* A step publishes the removal before another relation's. */
+        if (error == WIRELOG_OK)
+            error = wirelog_easy_step(session);
+        if (error != WIRELOG_OK || denials == 0) {
+            fprintf(stderr, "remove from %s: error=%d after %u denials\n",
+                relations[k], (int)error, denials);
+            FAIL("a refused remove was misreported");
+            goto done;
+        }
+    }
+    PASS();
+done:
+    wirelog_easy_close(session);
+    wl_columnar_memory_governor_ref_release(ref);
+}
+
+static void
 test_fact_mutation_budget(void)
 {
     const char *src = ".decl src(x: int64)\n";
@@ -3533,6 +3611,7 @@ main(void)
     test_injected_governor_executor();
     test_executor_csv_budget_and_retry();
     test_refused_creation_is_budget_error();
+    test_refused_remove_is_budget_error();
     test_refused_head_facts_are_budget_errors();
     test_injected_governor_overflow_maps_to_memory();
 

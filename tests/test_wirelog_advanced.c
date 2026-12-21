@@ -3123,6 +3123,102 @@ test_refused_creation_is_budget_error(void)
     return 1;
 }
 
+/* Repeat @call under budgets that grow from none until it succeeds.  Each
+ * refusal must be a budget error. */
+static int
+check_refusals(wirelog_session_t *session,
+    wl_columnar_memory_governor_ref_t *ref, const char *what,
+    wirelog_error_t (*call)(wirelog_session_t *session))
+{
+    wl_columnar_memory_governor_t *governor
+        = wl_columnar_memory_governor_ref_get(ref);
+    const uint64_t base = reserved_on(ref);
+    wirelog_error_t error = WIRELOG_ERR_UNKNOWN;
+    uint32_t denials = 0;
+    for (uint64_t slack = 0; slack < 262144u; slack += 7u) {
+        atomic_store_explicit(&governor->usable_bytes, base + slack,
+            memory_order_release);
+        error = call(session);
+        if (error != WIRELOG_ERR_MEMORY_BUDGET)
+            break;
+        denials++;
+    }
+    atomic_store_explicit(&governor->usable_bytes, UINT64_MAX / 4u,
+        memory_order_release);
+    if (error == WIRELOG_OK && denials > 0)
+        return 0;
+    fprintf(stderr, "T-2525: %s: error=%d after %u denials\n", what,
+        (int)error, denials);
+    return 1;
+}
+
+static wirelog_session_t *
+open_with_governor(wirelog_program_t *prog,
+    wl_columnar_memory_governor_ref_t *ref)
+{
+    wirelog_session_t *session = NULL;
+    wl_session_options_t options;
+    if (!prog || !ref)
+        return NULL;
+    wl_session_options_init(&options);
+    options.memory_governor = ref;
+    wl_session_testhook_set_default_options(&options);
+    (void)wirelog_session_create(prog, WIRELOG_BACKEND_COLUMNAR, 1, &session);
+    wl_session_testhook_set_default_options(NULL);
+    return session;
+}
+
+static const int64_t refused_row[2] = { 1, 2 };
+
+static wirelog_error_t
+remove_raw(wirelog_session_t *session)
+{
+    return wirelog_session_remove(session, "i", refused_row, 1, 2);
+}
+
+static wirelog_error_t
+remove_typed(wirelog_session_t *session)
+{
+    uint32_t types[] = { WIRELOG_TYPE_INT64, WIRELOG_TYPE_INT64 };
+    uint32_t offsets[] = { 0, 1 };
+    uint64_t lanes[] = { 1, 2 };
+    wirelog_typed_row_v1_t row = {
+        sizeof(row), 1, 0, 2, 2, 2, types, offsets, types, lanes
+    };
+    return wirelog_session_remove_typed(session, "i", &row, 1, NULL);
+}
+
+/* Paired with the test of this name in test_wirelog_easy.c.  With a delta
+ * callback a remove first stages the rows it will report (#2525). */
+static int
+test_refused_remove_is_budget_error(void)
+{
+    static const char source[] =
+        ".decl i(x: int64, y: int64)\n.decl d(x: int64, y: int64)\n"
+        "d(X, Y) :- i(X, Y).\n";
+    wirelog_program_t *prog = parse_or_die(source, "T-2525");
+    wl_columnar_memory_governor_ref_t *ref
+        = enforcing_governor(UINT64_MAX / 4u);
+    wirelog_session_t *session = open_with_governor(prog, ref);
+    struct delta_state deltas = { 0 };
+    int rc = 1;
+    if (session
+        && wirelog_session_set_delta_cb(session, count_deltas, &deltas)
+        == WIRELOG_OK
+        && wirelog_session_insert(session, "i", refused_row, 1, 2)
+        == WIRELOG_OK
+        && check_refusals(session, ref, "raw remove", remove_raw) == 0
+        && wirelog_session_insert(session, "i", refused_row, 1, 2)
+        == WIRELOG_OK
+        && check_refusals(session, ref, "typed remove", remove_typed) == 0)
+        rc = 0;
+    if (session)
+        wirelog_session_destroy(session);
+    wirelog_program_free(prog);
+    wl_columnar_memory_governor_ref_release(ref);
+    return rc;
+}
+
 static int
 test_injected_governor_denial_maps_to_memory(void)
 {
@@ -3556,6 +3652,7 @@ main(void)
     failures += test_injected_governor_overflow_maps_to_memory();
     failures += test_denied_eval_interning_maps_to_memory();
     failures += test_refused_creation_is_budget_error();
+    failures += test_refused_remove_is_budget_error();
     failures += test_bulk_insert_error_mapping();
     failures += test_bulk_incremental_remove_budget_mapping();
     failures += test_typed_float_ingress();
