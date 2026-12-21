@@ -50,10 +50,11 @@ typedef struct wl_columnar_memory_governor_ref
  * using that owner; once the table is the only holder of that governor,
  * the next attach rebinds it (Issue #1469): the retained footprint is
  * admitted under the new governor first and only then credited back to
- * the orphaned one, so a denied rebind (ENOMEM/EOVERFLOW) leaves both
- * unchanged; EINVAL reports an attached table with no retained bytes,
- * which the #1431 invariant rules out.  EALREADY means @governor already
- * owns the table. */
+ * the orphaned one, so a refused rebind leaves both unchanged.  A budget
+ * denial is WL_INTERN_ERR_MEMORY_BUDGET and a total the governor cannot
+ * represent is EOVERFLOW.  EINVAL reports an attached table with no
+ * retained bytes, which the #1431 invariant rules out.  EALREADY means
+ * @governor already owns the table. */
 int
 wl_intern_attach_memory_governor(
     wl_intern_t *intern,

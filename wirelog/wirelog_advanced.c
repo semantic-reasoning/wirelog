@@ -477,8 +477,9 @@ wirelog_session_create_impl(wirelog_program_t *program,
             num_workers > 0 ? num_workers : 1, snapshot, options, &inner);
     if (rc != 0 || !inner) {
         wl_plan_free(plan);
-        /* EOVERFLOW here is governor budget exhaustion, not representation
-         * overflow: session creation reports the distinction at this edge. */
+        /* Session creation reports a budget denial with its own code, apart
+         * from an allocation failure (ENOMEM) and from a governor total that
+         * overflows (EOVERFLOW). */
         return rc == WL_INTERN_ERR_MEMORY_BUDGET
             ? WIRELOG_ERR_MEMORY_BUDGET
             : rc == ENOMEM ? WIRELOG_ERR_MEMORY

@@ -76,6 +76,10 @@ All notable changes to wirelog are documented in this file.
 
 ### Documentation
 
+- `docs/MEMORY.md` names the public error of session creation and of a string
+  result that cannot be interned: `WIRELOG_ERR_MEMORY_BUDGET` when the budget
+  refuses it, not `WIRELOG_ERR_MEMORY` (#2525).
+
 ## [0.73.0] - 2026-12-14
 
 ### Added
