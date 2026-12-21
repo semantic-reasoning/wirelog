@@ -755,3 +755,23 @@ wirelog_easy_lookup_symbol(wirelog_easy_session_t *s, const char *symbol,
     return wl_source_lookup_symbol(s->session, s->intern_mut, symbol, out_id,
                out_found);
 }
+
+wirelog_source_query_status_t
+wirelog_easy_symbol_text(wirelog_easy_session_t *s, int64_t id,
+    const char **out_text, bool *out_found)
+{
+    if (out_text)
+        *out_text = NULL;
+    if (out_found)
+        *out_found = false;
+    if (!s || !out_text || !out_found)
+        return WIRELOG_SOURCE_QUERY_INVALID_ARGUMENT;
+    if (s->init_failed)
+        return WIRELOG_SOURCE_QUERY_INITIALIZATION_FAILED;
+    const char *text = wl_intern_reverse(s->intern_mut, id);
+    if (text) {
+        *out_text = text;
+        *out_found = true;
+    }
+    return WIRELOG_SOURCE_QUERY_OK;
+}

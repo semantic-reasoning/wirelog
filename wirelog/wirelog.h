@@ -202,13 +202,33 @@ typedef struct wl_intern wirelog_intern_t;
 
 /**
  * Get the program's symbol intern table for reverse-mapping
- * interned integer IDs back to their original strings.
+ * interned integer IDs back to their original strings with
+ * wirelog_intern_reverse().
  *
  * @param prog  Compiled program
  * @return Intern table (owned by program, do not free), or NULL
  */
 WIRELOG_API const wirelog_intern_t *
 wirelog_program_get_intern(const wirelog_program_t *prog);
+
+/**
+ * Reverse-map an interned symbol ID back to its NUL-terminated text.
+ *
+ * Read-only: never interns strings and never triggers evaluation.
+ * Lock-free and safe to call concurrently with writers or evaluation
+ * workers, as well as from inside delta, snapshot, and source-visit
+ * callbacks.  An empty string ("") returns a valid non-NULL pointer,
+ * distinct from NULL (not found).
+ *
+ * @param intern  Intern table from wirelog_program_get_intern() (may be NULL)
+ * @param id      Symbol ID to resolve
+ * @return NUL-terminated string owned by @p intern (do not free; valid until
+ *         the owning program and any live session/result pins are freed), or
+ *         NULL if @p intern is NULL or @p id is negative, unknown, or out of
+ *         range
+ */
+WIRELOG_API const char *
+wirelog_intern_reverse(const wirelog_intern_t *intern, int64_t id);
 
 /* ======================================================================== */
 /* Fact Extraction API                                                      */

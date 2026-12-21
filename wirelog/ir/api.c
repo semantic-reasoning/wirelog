@@ -377,6 +377,12 @@ wirelog_program_get_intern(const wirelog_program_t *prog)
     return prog->intern;
 }
 
+const char *
+wirelog_intern_reverse(const wirelog_intern_t *intern, int64_t id)
+{
+    return wl_intern_reverse(intern, id);
+}
+
 /* ======================================================================== */
 /* Cleanup                                                                  */
 /* ======================================================================== */
