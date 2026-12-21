@@ -37,6 +37,7 @@ int wl_facade_session_error_code_with_budget(int rc, int expr_status,
     bool budget_denied);
 int wl_facade_session_error_code_with_cap(int rc, int expr_status,
     bool budget_denied, bool capped);
+int wl_facade_fact_mutation_error_code(int rc, bool budget_denied);
 
 struct wirelog_executor {
     uint64_t magic;
@@ -808,7 +809,10 @@ wirelog_load_facts_from_csv(wirelog_executor_t *executor,
             &data, &nrows, &ncols, executor->program->intern);
     free(types);
     if (rc != 0) {
-        set_error(error, rc == -3 ? WIRELOG_ERR_MEMORY : WIRELOG_ERR_IO);
+        /* Interning a symbol is the reader's governed admission. */
+        set_error(error, rc == WL_CSV_ERR_MEMORY ? WIRELOG_ERR_MEMORY
+                         : rc == WL_CSV_ERR_BUDGET ? WIRELOG_ERR_MEMORY_BUDGET
+                                                   : WIRELOG_ERR_IO);
         return false;
     }
 
@@ -816,7 +820,8 @@ wirelog_load_facts_from_csv(wirelog_executor_t *executor,
             ncols);
     free(data);
     if (rc != 0) {
-        set_error(error, WIRELOG_ERR_EXEC);
+        set_error(error, (wirelog_error_t)wl_facade_fact_mutation_error_code(
+                rc, wl_session_budget_denied(executor->session)));
         return false;
     }
     set_error(error, WIRELOG_OK);

@@ -3565,6 +3565,99 @@ done:
         wl_columnar_memory_governor_ref_release(ref);
 }
 
+/* Load @path into @relation with no budget left, expect a budget denial that
+ * reserves nothing, then load it again with room. */
+static bool
+load_denied_then_retried(wirelog_executor_t *executor,
+    wl_columnar_memory_governor_ref_t *ref, const char *relation,
+    const char *path)
+{
+    wl_columnar_memory_governor_t *governor
+        = wl_columnar_memory_governor_ref_get(ref);
+    const uint64_t base = reserved_on(ref);
+    wirelog_error_t error = WIRELOG_ERR_UNKNOWN;
+    atomic_store_explicit(&governor->usable_bytes, base, memory_order_release);
+    bool loaded = wirelog_load_facts_from_csv(executor, relation, path, &error);
+    uint64_t after = reserved_on(ref);
+    atomic_store_explicit(&governor->usable_bytes, UINT64_MAX / 4u,
+        memory_order_release);
+    if (loaded || error != WIRELOG_ERR_MEMORY_BUDGET || after != base) {
+        fprintf(stderr, "%s: loaded=%d error=%d reserved=%llu base=%llu\n",
+            relation, loaded, (int)error, (unsigned long long)after,
+            (unsigned long long)base);
+        return false;
+    }
+    error = WIRELOG_ERR_UNKNOWN;
+    return wirelog_load_facts_from_csv(executor, relation, path, &error)
+           && error == WIRELOG_OK;
+}
+
+/* PARITY: facade-only -- wirelog_load_facts_from_csv() admission (#2525). */
+static void
+test_load_csv_budget_denial(void)
+{
+    /* q interns a new symbol, which the reader admits; i has none, so its
+     * rows are refused by the session.  d heads a rule, so the session first
+     * refuses the private copy it keeps of such a relation. */
+    static const char source[] =
+        ".decl q(s: symbol, y: int64)\n.decl i(x: int64, y: int64)\n"
+        ".decl d(x: int64, y: int64)\nd(X, Y) :- q(_, X), i(X, Y).\n"
+        "rq(S, Y) :- q(S, Y).\nri(X, Y) :- i(X, Y).\n";
+    wirelog_error_t error = WIRELOG_ERR_UNKNOWN;
+    wirelog_program_t *program = NULL;
+    wirelog_executor_t *executor = NULL;
+    wirelog_result_t *result = NULL;
+    wl_session_options_t options;
+    wl_columnar_memory_governor_ref_t *ref = enforcing_governor(
+        UINT64_MAX / 4u);
+    char symbols[512];
+    char ints[512];
+    bool files = false;
+
+    TEST("#2525 wirelog_load_facts_from_csv reports a budget denial");
+    program = wirelog_parse_string(source, &error);
+    files = write_csv_fixture(symbols, sizeof(symbols),
+            "wirelog_load_budget_s.csv", "new-symbol,1\n") == 0
+        && write_csv_fixture(ints, sizeof(ints), "wirelog_load_budget_i.csv",
+            "1,2\n3,4\n") == 0;
+    if (!ref || !program || !files) {
+        FAIL("fixture setup failed");
+        goto done;
+    }
+    wl_session_options_init(&options);
+    options.memory_governor = ref;
+    wl_session_testhook_set_default_options(&options);
+    executor = wirelog_executor_create(program, &error);
+    wl_session_testhook_set_default_options(NULL);
+    if (!executor) {
+        FAIL("executor creation failed");
+        goto done;
+    }
+    if (!load_denied_then_retried(executor, ref, "q", symbols)
+        || !load_denied_then_retried(executor, ref, "i", ints)
+        || !load_denied_then_retried(executor, ref, "d", ints)) {
+        FAIL("a refused load was misreported or could not be retried");
+        goto done;
+    }
+    result = wirelog_evaluate(executor, &error);
+    if (!result || wirelog_result_relation_cardinality(result, "rq") != 1
+        || wirelog_result_relation_cardinality(result, "ri") != 2) {
+        FAIL("the retried loads are incomplete");
+        goto done;
+    }
+    PASS();
+done:
+    if (files) {
+        remove(symbols);
+        remove(ints);
+    }
+    wirelog_result_free(result);
+    wirelog_executor_free(executor);
+    wirelog_program_free(program);
+    if (ref)
+        wl_columnar_memory_governor_ref_release(ref);
+}
+
 static void
 ignore_delta(const char *relation, const int64_t *row, uint32_t ncols,
     int32_t diff, void *user_data)
@@ -3761,6 +3854,7 @@ main(void)
     test_refused_compound_is_budget_error();
     test_refused_head_facts_are_budget_errors();
     test_evaluate_result_budget_denial();
+    test_load_csv_budget_denial();
     test_injected_governor_overflow_maps_to_memory();
 
     test_open_close_null_safe();

@@ -40,7 +40,13 @@ managed-memory budget refuses memory for its result. It returned
 `WIRELOG_ERR_MEMORY`, which now means only that an allocation or an
 overflowing request failed (#2525).
 
-If you handle `WIRELOG_ERR_MEMORY` from this call, handle
+`wirelog_load_facts_from_csv()` also returns `WIRELOG_ERR_MEMORY_BUDGET` for a
+budget refusal. It returned `WIRELOG_ERR_IO` when the budget refused a new
+symbol and `WIRELOG_ERR_EXEC` when it refused the rows. An allocation that
+fails while the rows are inserted is now `WIRELOG_ERR_MEMORY`, not
+`WIRELOG_ERR_EXEC`.
+
+If you handle these codes from either call, handle
 `WIRELOG_ERR_MEMORY_BUDGET` as well. A retry needs a larger budget or less
 managed memory in use, not more free system memory. A budget can apply
 without `WIRELOG_MEMORY_BUDGET`: the library also takes one from a cgroup,

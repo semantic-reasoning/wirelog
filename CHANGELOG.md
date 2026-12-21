@@ -16,6 +16,11 @@ All notable changes to wirelog are documented in this file.
   `WIRELOG_ERR_MEMORY` when the managed-memory budget refuses memory for the
   result.  The budget can come from a cgroup, `RLIMIT_AS` or a Windows job
   limit as well as from `WIRELOG_MEMORY_BUDGET` (#2525).
+- `wirelog_load_facts_from_csv()` returns `WIRELOG_ERR_MEMORY_BUDGET` when that
+  budget refuses memory.  It returned `WIRELOG_ERR_IO` for a refused symbol
+  and `WIRELOG_ERR_EXEC` for refused rows.  An allocation that fails while the
+  rows are inserted is now `WIRELOG_ERR_MEMORY`, not `WIRELOG_ERR_EXEC`
+  (#2525).
 
 ### Deprecated
 
