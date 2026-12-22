@@ -88,10 +88,16 @@ TSAN_LANES = (
 
 
 def job_block(text: str, name: str) -> str:
-    match = re.search(r"^  " + re.escape(name) + r":\n(.*?)(?=^  \S|\Z)",
+    # A job ends at the next job key, not at a two-space comment, which
+    # YAML lets sit between the keys of one job.  The comment and blank
+    # lines just before the next job key describe that job, so drop them.
+    match = re.search(r"^  " + re.escape(name) + r":\n(.*?)(?=^  [\w-]+:\n|\Z)",
                       text, re.MULTILINE | re.DOTALL)
     assert match, f"missing {name} job"
-    return match[1]
+    lines = match[1].splitlines(keepends=True)
+    while lines and (not lines[-1].strip() or lines[-1].startswith("  #")):
+        lines.pop()
+    return "".join(lines)
 
 
 def build_matrix(text: str) -> str:
@@ -609,12 +615,27 @@ def validate_sanitizer_shards(text: str, compiler: str, label: str) -> None:
     assert "run: &configure_asan_ubsan >\n" in step_block(matrix, "Configure with sanitizers")
     assert "run: *configure_asan_ubsan\n" in step_block(shards, "Configure with sanitizers")
     assert "      fail-fast: false\n" in shards and "        shard: [1, 2]\n" in shards
-    test = step_block(shards, "Test with sanitizers")
-    assert ("        run: meson test -C builddir-san --no-rebuild --exclude sbom_snapshot "
-            "--slice ${{ matrix.shard }}/2 --print-errorlogs --num-processes 4 "
-            "--timeout-multiplier 2\n") in test, \
-        f"{label} sanitizer shards must cover the full test catalog"
-    assert "    timeout-minutes: 350\n" in shards and "        timeout-minutes: 250\n" in test
+    # Pin the whole test step, so that no edit to it can skip the tests or
+    # let a finding leave the shard green.
+    test = "".join(line for line in step_block(shards, "Test with sanitizers")
+                   .splitlines(keepends=True) if not line.lstrip().startswith("#"))
+    assert test == (
+        "      - name: Test with sanitizers\n"
+        "        timeout-minutes: 250\n"
+        "        run: meson test -C builddir-san --no-rebuild --exclude sbom_snapshot "
+        "--slice ${{ matrix.shard }}/2 --print-errorlogs --num-processes 4 "
+        "--timeout-multiplier 2\n"
+        "        env:\n"
+        "          ASAN_OPTIONS: abort_on_error=1:halt_on_error=1\n"
+        "          UBSAN_OPTIONS: abort_on_error=1:halt_on_error=1:print_stacktrace=1\n"
+        "\n"), f"{label} sanitizer shards must cover the full test catalog"
+    assert "    timeout-minutes: 350\n" in shards
+    # The collector trusts needs.<shards>.result, which continue-on-error
+    # would turn into success for a failed shard.
+    assert "continue-on-error" not in "".join(
+        line for line in shards.splitlines(keepends=True)
+        if not line.lstrip().startswith("#")), \
+        f"{label} sanitizer shards must not continue on error"
     catalog = step_block(shards, f"Record {label} sanitizer test catalog")
     assert "meson test -C builddir-san --no-rebuild --list --exclude sbom_snapshot |\n" in catalog
     assert f"sha256sum > sanitizer-{compiler}-catalog.sha256\n" in catalog
@@ -771,6 +792,26 @@ class CiPrBuildTimeoutTests(unittest.TestCase):
         validate_gcc_sanitizer_shards(mutated)
         with self.assertRaisesRegex(AssertionError, "Clang sanitizer shards must cover"):
             validate_clang_sanitizer_shards(mutated)
+
+    def test_sanitizer_shard_test_step_cannot_pass_a_finding(self):
+        step = "        timeout-minutes: 250\n        run: meson test -C builddir-san"
+        for job, check in (("sanitizer-gcc-shards", validate_gcc_sanitizer_shards),
+                           ("sanitizer-clang-shards", validate_clang_sanitizer_shards)):
+            shards = job_block(self.text, job)
+            for old, new in (
+                    (step, step.replace("\n", "\n        continue-on-error: true\n", 1)),
+                    (step, step.replace("\n", "\n        if: false\n", 1)),
+                    (step, step.replace("\n", "\n        shell: 'true {0}'\n", 1)),
+                    ("    timeout-minutes: 350\n",
+                     "    timeout-minutes: 350\n    continue-on-error: true\n"),
+                    ("    timeout-minutes: 350\n",
+                     "    timeout-minutes: 350\n  # note\n    continue-on-error: true\n")):
+                with self.subTest(job=job, new=new):
+                    self.assertEqual(shards.count(old), 1)
+                    mutated = self.text.replace(shards, shards.replace(old, new), 1)
+                    self.assertNotEqual(mutated, self.text)
+                    with self.assertRaisesRegex(AssertionError, "sanitizer shards must"):
+                        check(mutated)
 
     def test_clang_sanitizer_shards_stay_hosted(self):
         mutated = self._mutate_clang_shards(
