@@ -350,6 +350,56 @@ init_finish(wl_evaluation_control_t *control, uint64_t id, bool sealed)
     }
 }
 
+/* The MAIN report stays frozen even if MAIN itself stopped. Bind each
+ * observer report to the retained launch before the parent can drop it. */
+static const char *init_ack_route;
+static unsigned init_ack_commits;
+static char init_ack_kind;
+
+static void
+init_ack_receipt(wl_col_session_t *session, int result)
+{
+    uint64_t id, launch, identity;
+    wl_evaluation_control_t *main_support =
+        wl_columnar_session_test_prepared_support(session, &id, &launch,
+            &identity);
+    wl_evaluation_control_t *observer = session->k3_emergency_grants[3];
+    wl_evaluation_control_report_t paid, seen;
+    CHECK(id == init_support_id && launch == init_launch_id &&
+        identity == init_launch_identity &&
+        wl_evaluation_control_identity(main_support) == init_support &&
+        !wl_evaluation_control_active_attempt_id(main_support) &&
+        !wl_evaluation_control_report(main_support, &paid) &&
+        paid.attempt_id == id && paid.limit == 256 && paid.consumed == 256 &&
+        paid.result == WL_EVALUATION_CONTROL_CANCELLED &&
+        !paid.execution_status && !paid.cleanup_status);
+    CHECK(wl_evaluation_control_identity(observer) == init_observer_identity &&
+        init_observer_identity != identity &&
+        init_observer_identity != init_support &&
+        init_observer_identity != wl_evaluation_control_identity(
+            session->base.evaluation_control) &&
+        !wl_evaluation_control_active_attempt_id(observer) &&
+        !wl_evaluation_control_report(observer, &seen) &&
+        seen.attempt_id == init_observer_generation + 1 &&
+        seen.limit == 1 && !seen.consumed && !seen.execution_status &&
+        !seen.cleanup_status && seen.result == result &&
+        (int)seen.stop_reason == result);
+    init_observer_generation = seen.attempt_id;
+}
+
+static void
+init_ack_committed(wl_col_session_t *session)
+{
+    init_ack_receipt(session, 0);
+    ++init_ack_commits;
+    CHECK(init_ack_commits == init_settlements);
+    printf("ACK %s %s %u %c generation %" PRIu64 "\n", init_ack_route,
+        init_plan.close ? "close" : init_plan.mode == INIT_INJECT_CANCEL ?
+        "retry" : "ok", init_ack_commits, init_ack_kind,
+        init_observer_generation);
+    init_support = init_support_id = 0;
+}
+
 static bool
 init_ack(wl_col_session_t *session, uint64_t support, uint64_t id,
     bool retry)
@@ -418,6 +468,8 @@ init_ack(wl_col_session_t *session, uint64_t support, uint64_t id,
                 WL_COLUMNAR_EVAL_STACK_PREPARED_INIT_CANCELLED);
             ++init_ledger.launch;
         }
+        init_ack_kind = view.launch_consumed ? 'L' :
+            view.physical_published ? 'P' : 'A';
         init_ack_trial = 0;
         init_support = support; init_support_id = id;
         ++init_settlements;
@@ -428,6 +480,7 @@ init_ack(wl_col_session_t *session, uint64_t support, uint64_t id,
         /* Run the real settled request and consuming proof with the wrong
          * launch disposition. The next attempt must see this same ACK. */
         CHECK(wl_columnar_session_test_prepared_stale_ack(session) == EINVAL);
+        if (init_plan.claim_turns) init_ack_receipt(session, 0);
         ++init_ack_deferrals;
         return true;
     }
@@ -437,23 +490,8 @@ init_ack(wl_col_session_t *session, uint64_t support, uint64_t id,
         view.physical_published || view.launch_consumed)) {
         CHECK(!wl_evaluation_control_test_finance_birth_fail);
         CHECK(!wl_columnar_eval_stack_test_ack_finish_cancel);
-        wl_evaluation_control_t *observer = session->k3_emergency_grants[3];
-        uint64_t identity = wl_evaluation_control_identity(observer);
-        wl_evaluation_control_report_t report;
-        CHECK(identity && identity != support &&
-            !wl_evaluation_control_active_attempt_id(observer) &&
-            !wl_evaluation_control_report(observer, &report) &&
-            report.attempt_id && !report.consumed);
-        if (!init_ack_trial) {
-            /* The second stale tuple settled on this same private slot. */
-            CHECK(!report.result);
-            init_observer_identity = identity;
-            init_observer_generation = report.attempt_id;
-        } else {
-            CHECK(identity == init_observer_identity &&
-                report.attempt_id ==
-                init_observer_generation + init_ack_trial &&
-                report.result == WL_EVALUATION_CONTROL_CANCELLED);
+        if (init_ack_trial) {
+            init_ack_receipt(session, WL_EVALUATION_CONTROL_CANCELLED);
             unsigned expected = init_ack_trial;
             if (expected > INIT_ACK_SAMPLES) expected = INIT_ACK_SAMPLES;
             CHECK(wl_columnar_eval_stack_test_init_samples == expected);
@@ -469,7 +507,7 @@ init_ack(wl_col_session_t *session, uint64_t support, uint64_t id,
         } else ++init_ack_verified;
         if (init_ack_trial <= INIT_ACK_SAMPLES + 1) return false;
     }
-    init_support = init_support_id = 0;
+    if (!init_plan.claim_turns) init_support = init_support_id = 0;
     return false;
 }
 
@@ -807,6 +845,12 @@ init_session_case(const init_program_t *program, bool snapshot,
     init_finishes = init_seals = 0;
     init_ack_verified = 0;
     if (injected->claim_turns) {
+        init_ack_commits = 0;
+        init_observer_generation = 0;
+        init_observer_identity = wl_evaluation_control_identity(
+            ((wl_col_session_t *)session)->k3_emergency_grants[3]);
+        CHECK(init_observer_identity);
+        wl_columnar_eval_stack_test_ack_committed = init_ack_committed;
         init_launch_ctx = NULL;
         init_launch_losses = init_finish_losses = init_finish_wins = 0;
         wl_columnar_eval_stack_test_launch_claim = init_launch_claim;
@@ -831,6 +875,8 @@ init_session_case(const init_program_t *program, bool snapshot,
     wl_columnar_session_test_prepared_init_limit = NULL;
     wl_columnar_eval_stack_test_launch_claim = NULL;
     if (injected->claim_turns) {
+        wl_columnar_eval_stack_test_ack_committed = NULL;
+        CHECK(init_ack_commits == init_settlements);
         CHECK(init_launch_losses == 2);
         CHECK(init_ack_verified ==
             (out->result ? 2u : 1u + init_constructions));
@@ -1024,6 +1070,7 @@ test_prepared_init_session(init_route_row_t row)
     /* Six lost claims require two further paid turns per construction.
      * Each turn must survive one denied support and two denied ACKs.
      * The Original pays ADMIT exactly once. */
+    init_ack_route = init_route_names[row];
     init_plan_t claims = {
         .construction = 1u, .claim_turns = 2u, .refusals = 1u,
         .successors = true, .stop_before_finish = true

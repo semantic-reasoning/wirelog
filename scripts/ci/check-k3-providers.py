@@ -262,6 +262,23 @@ def session_profile(route, steps, stdout):
              f"retained {turns} deferred {2 * turns}")
     if [line for line in stdout.splitlines() if line.startswith("CLAIM ")] != [claim]:
         raise SystemExit(f"{route}: missing or inconsistent CLAIM history")
+    # Each paid turn has two stale ACKs followed by one discharge. The
+    # first turn, each publication and the cancelled launch also reject
+    # 23 live samples and one final observation. A refused MAIN has no ACK.
+    acks = [line for line in stdout.splitlines() if line.startswith("ACK ")]
+    if len(acks) != turns + 8:
+        raise SystemExit(f"{route}: missing or duplicate ACK histories")
+    cursor = 0
+    for case, count in (("ok", turns), ("retry", 4), ("close", 4)):
+        generation = 0
+        for ordinal in range(1, count + 1):
+            terminal = ordinal % (steps + 8) == 0 if case == "ok" else ordinal == 4
+            kind = ("P" if case == "ok" else "L") if terminal else "A"
+            generation += 3 + (24 if ordinal == 1 or terminal else 0)
+            expected = f"ACK {route} {case} {ordinal} {kind} generation {generation}"
+            if acks[cursor] != expected:
+                raise SystemExit(f"{route}: inconsistent ACK history for {case} turn {ordinal}")
+            cursor += 1
     # Reconstruct the distribution from independent MAIN histories.
     # ADMIT loses two claims before succeeding. Only the final acquired
     # CANCEL releases the reference. The ninth ordinal must miss every turn.
@@ -277,7 +294,7 @@ def session_profile(route, steps, stdout):
             expected = actions, debit, samples, stops, cancelled, 2 * admits
             if paid_rows.get((case, cut)) != expected:
                 raise SystemExit(f"{route}: missing or inconsistent PAID history for {case} cut {cut}")
-    return (f"{route} MAIN ok/abort {ok[0]}/{abort[0]} per mode, {turns} contended turns, 18 paid histories"
+    return (f"{route} MAIN ok/abort {ok[0]}/{abort[0]} per mode, {turns} contended turns, {cursor} ACKs, 18 paid histories"
             f" (issued/bank/empty/paid {ok[1:]}/{abort[1:]})")
 
 

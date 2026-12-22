@@ -131,7 +131,35 @@ class CheckExtraLogTests(unittest.TestCase):
         turns = 30 if steps == 7 else 28
         claim = (f"CLAIM {route} launch 2 finish 2 completed 2 lost 12 settled {turns} "
                  f"debit {256 * turns} retained {turns} deferred {2 * turns}\r\n")
-        return main + claim + "".join(paid)
+        # Independent fixture for two healthy publications and two
+        # cancelled dispositions. Generations restart in each session.
+        acks = []
+        for case in ("ok", "retry", "close"):
+            if case == "ok":
+                phases = ("A" * (14 if steps == 7 else 13) + "P") * 2
+            else:
+                phases = "AAAL"
+            end = 0
+            for i, phase in enumerate(phases, 1):
+                end += 27 if i == 1 or phase != "A" else 3
+                acks.append(f"ACK {route} {case} {i} {phase} generation {end}\r\n")
+        return main + claim + "".join(acks + paid)
+
+    def test_ack_receipts(self):
+        rows = self.histories("default")
+        first = "ACK default ok 1 A generation 27"
+        second = "ACK default ok 2 A generation 30"
+        for old, new in ((first, ""), (first, first + "\r\n" + first),
+                         (first, second), (first, first.replace("default", "snapshot")),
+                         ("generation 27", "generation 26"),
+                         ("ok 15 P", "ok 15 A"), ("ok 30 P", "ok 30 L"),
+                         ("retry 4 L", "retry 4 P"), ("close 4 L", "retry 4 L"),
+                         ("close 4 L generation 60", "close 4 L generation 59"),
+                         ("retry 1 A generation 27", "retry 1 A generation 189"),
+                         (first + "\r\n" + second, second + "\r\n" + first)):
+            self.assertIn(old, rows)
+            with self.subTest(old=old, new=new), self.assertRaises(SystemExit):
+                k3["session_profile"]("default", 7, rows.replace(old, new, 1))
 
     def test_claim_receipts(self):
         rows = self.histories("default")

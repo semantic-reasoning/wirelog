@@ -6732,6 +6732,7 @@ void (*wl_columnar_eval_stack_test_launch_claim)(
     wl_columnar_eval_serial_framed_attempt_t *, wl_evaluation_control_t *,
     bool, int);
 bool wl_columnar_eval_stack_test_ack_finish_cancel;
+void (*wl_columnar_eval_stack_test_ack_committed)(wl_col_session_t *);
 unsigned wl_columnar_eval_stack_test_init_cancel_at;
 unsigned wl_columnar_eval_stack_test_init_samples;
 unsigned wl_columnar_eval_stack_test_paid_cancel_at;
@@ -9162,12 +9163,15 @@ wl_columnar_eval_stack_auto_initializer_session_ack(
      * resets cancellation between attempts. No new allocation identity is
      * available during terminal Snapshot recovery. */
     wl_evaluation_control_t **slot = &session->k3_emergency_grants[3];
-    uint64_t generation = 0;
-    int opened = wl_evaluation_control_reset(*slot);
-    if (!opened) opened = wl_evaluation_control_begin_record(*slot,
-                (const void *)slot,
-                &generation);
-    if (opened) return opened;
+    int reset = wl_evaluation_control_reset(*slot);
+    if (reset) return reset;
+    /* Observe the private generation under its BEGIN lock before entering
+     * the proof. A latched stop still requires the matching FINISH. */
+    wl_evaluation_control_attempt_begin_result_t opened =
+        wl_evaluation_control_private_source_begin_observed(*slot,
+            (const void *)slot);
+    if (opened.protocol) return opened.protocol;
+    uint64_t generation = opened.attempt_id;
     const wl_columnar_eval_stack_init_grant_t observer = {
         *slot, (const void *)slot, generation
     };
@@ -9191,6 +9195,10 @@ wl_columnar_eval_stack_auto_initializer_session_ack(
     if (report.result) return EAGAIN;
     wl_columnar_eval_stack_prepared_init_ack_commit(f);
     request->reply->kind = WL_COLUMNAR_EVAL_SERIAL_FRAMED_REPLY_PREPARED_MORE;
+#ifdef WL_SESSION_TEST_HOOKS
+    if (wl_columnar_eval_stack_test_ack_committed)
+        wl_columnar_eval_stack_test_ack_committed(session);
+#endif
     return 0;
 }
 
