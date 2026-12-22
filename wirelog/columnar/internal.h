@@ -10322,7 +10322,7 @@ int wl_columnar_eval_stack_auto_close_ready(
     wl_columnar_eval_serial_framed_attempt_t *, wl_evaluation_control_t *,
     uint64_t);
 int wl_columnar_eval_stack_auto_consume(
-    wl_columnar_eval_serial_framed_attempt_t *, wl_evaluation_control_t *,
+    wl_columnar_eval_serial_framed_attempt_t *, int, wl_evaluation_control_t *,
     uint64_t, bool, bool *);
 bool wl_columnar_eval_stack_auto_error_drain(
     const wl_columnar_eval_serial_framed_attempt_t *);

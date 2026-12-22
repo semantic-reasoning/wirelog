@@ -557,7 +557,7 @@ init_limit(const wl_col_session_t *session,
         CHECK(init_launch_ctx && init_launch_ctx->frame ==
             session->cleanup_active);
         bool consumed = true;
-        CHECK(wl_columnar_eval_stack_auto_consume(init_launch_ctx,
+        CHECK(wl_columnar_eval_stack_auto_consume(init_launch_ctx, 0,
             main_support, id, false, &consumed) == EBUSY && !consumed);
     }
     if (!init_retry && view.phase ==
@@ -1028,7 +1028,7 @@ auto_cut(wl_columnar_eval_serial_framed_attempt_t *ctx,
     CHECK(!wl_columnar_eval_stack_test_auto_observe(ctx->frame, ctx->session,
         view) && !view->busy);
     unsigned lane = !view->launch ? 0u : view->finish ? 2u : 1u;
-    if (ordinal == 1)
+    if (ordinal == 1 || ordinal == 12)
         CHECK(!wl_evaluation_control_test_active_consumed(grant, id,
             &auto_cuts.prefix));
     if (ordinal != auto_cuts.stops[lane] + 1u) return;
@@ -1038,7 +1038,7 @@ auto_cut(wl_columnar_eval_serial_framed_attempt_t *ctx,
             ctx->pending_action == WL_COLUMNAR_EVAL_SERIAL_FRAMED_CHILD);
         uint64_t identity =
             wl_evaluation_control_identity(ctx->pending_funding);
-        if (ordinal == 1) {
+        if (ordinal == 1 || !auto_cuts.launch_identity[lane]) {
             auto_cuts.launch_identity[lane] = identity;
             auto_cuts.launch_generation[lane] = view->launch_id;
         }
@@ -1048,7 +1048,7 @@ auto_cut(wl_columnar_eval_serial_framed_attempt_t *ctx,
     }
     CHECK(!wl_evaluation_control_test_active_consumed(grant, id,
         &auto_cuts.consumed) && auto_cuts.consumed ==
-        auto_cuts.prefix + (ordinal > 6 ? 192u : 0u));
+        auto_cuts.prefix + (ordinal > 6 && ordinal <= 11 ? 192u : 0u));
     auto_cuts.grant = grant;
     auto_cuts.id = id;
     auto_cuts.attempt = ctx->attempt_id;
@@ -1166,7 +1166,7 @@ test_prepared_init_session(init_route_row_t row)
     CHECK(!o.result && o.consumed == healthy.consumed &&
         o.constructions == healthy.constructions && o.calls == healthy.calls &&
         !auto_cuts.grant && auto_cuts.stops[0] == 6 &&
-        auto_cuts.stops[1] == 11 && auto_cuts.stops[2] == 11);
+        auto_cuts.stops[1] == 13 && auto_cuts.stops[2] == 13);
     /* Six lost claims require two further paid turns per construction.
      * Each turn must survive one denied support and two denied ACKs.
      * The Original pays ADMIT exactly once. */
@@ -1597,7 +1597,7 @@ static uint64_t
 abort_consume_limit(const wl_col_session_t *session,
     wl_columnar_eval_serial_framed_host_action_t action, uint64_t limit)
 {
-    if (!session->cleanup_active || abort_consume_stage == 3) return limit;
+    if (!session->cleanup_active || abort_consume_stage == 5) return limit;
     wl_columnar_eval_stack_test_auto_observation_t observation;
     CHECK(!wl_columnar_eval_stack_test_auto_observe(session->cleanup_active,
         session, &observation));
@@ -1658,9 +1658,23 @@ test_production_abort_consume(void)
     CHECK(wl_session_try_destroy(&session) == EBUSY && session);
     CHECK(wl_columnar_session_test_host_abort((wl_col_session_t *)session)
         == WL_EVALUATION_CONTROL_WORK_LIMIT);
+    /* The one-short ABORT left the CHILD parked. Stop each of its two
+     * terminal observations at the exact 896-unit host threshold. */
+    memset(&auto_cuts, 0, sizeof(auto_cuts));
+    auto_cuts.stops[1] = 11;
+    wl_columnar_eval_stack_test_auto_cut = auto_cut;
+    wl_columnar_session_test_framed_grant_finished = auto_cut_finished;
+    for (unsigned cut = 12; cut <= 13; ++cut) {
+        CHECK(wl_columnar_session_test_host_abort((wl_col_session_t *)session)
+            == WL_EVALUATION_CONTROL_CANCELLED);
+        CHECK(!auto_cuts.grant && auto_cuts.stops[1] == cut &&
+            auto_cuts.consumed == 896);
+    }
     CHECK(!wl_columnar_session_test_host_abort((wl_col_session_t *)session));
+    wl_columnar_eval_stack_test_auto_cut = NULL;
+    wl_columnar_session_test_framed_grant_finished = NULL;
     wl_columnar_session_test_framed_grant_limit = NULL;
-    CHECK(abort_consume_stage == 3);
+    CHECK(abort_consume_stage == 5);
     CHECK(drive(session, false, NULL) == WL_EVALUATION_CONTROL_CANCELLED);
     wl_col_session_t *columnar = (wl_col_session_t *)session;
     CHECK(!session_find_rel(columnar, "output") && !columnar->cleanup_active

@@ -9381,7 +9381,7 @@ wl_columnar_eval_stack_auto_maintain(
 
 int
 wl_columnar_eval_stack_auto_consume(
-    wl_columnar_eval_serial_framed_attempt_t *ctx,
+    wl_columnar_eval_serial_framed_attempt_t *ctx, int child_protocol,
     wl_evaluation_control_t *funding, uint64_t id, bool abort_intent,
     bool *consumed)
 {
@@ -9401,16 +9401,24 @@ wl_columnar_eval_stack_auto_consume(
         || ctx->pending_funding_id != a->launch_id
         || ctx->pending_action != WL_COLUMNAR_EVAL_SERIAL_FRAMED_CHILD)
         return EBUSY;
+    /* The constructor return belongs to the saved CHILD, independently
+     * of the completed grant report checked by the framed caller. */
+    if (a->launch_protocol != child_protocol ||
+        wl_evaluation_control_identity(a->launch) != a->launch_identity)
+        return EINVAL;
+    rc = wl_columnar_eval_stack_auto_cut(ctx, funding, id, 12);
+    if (rc) return rc;
     /* Preparation can fail without a separate ABORT request. Carry that
      * genuine original cause before a reset can make a later poll ambiguous.
      * A refused support-funded FINISH constructor remains retryable. */
-    a->abort_requested = a->abort_requested || abort_intent ||
+    bool aborting = a->abort_requested || abort_intent ||
         (a->receipt.result_saved && a->receipt.first_result)
         || (!a->finish && a->launch_protocol);
-    if (a->abort_requested) {
-        wl_columnar_eval_plan_numeric_attempt_t *n = &ctx->child;
-        wl_columnar_filter_context_t *c = &ctx->frame->filter;
-        int cause = ctx->primary_result ? ctx->primary_result
+    wl_columnar_eval_plan_numeric_attempt_t *n = &ctx->child;
+    wl_columnar_filter_context_t *c = &ctx->frame->filter;
+    int cause = 0;
+    if (aborting) {
+        cause = ctx->primary_result ? ctx->primary_result
             : n->semantic_result ? n->semantic_result
             : c->execution_result ? c->execution_result
             : c->semantic_result ? c->semantic_result
@@ -9418,6 +9426,13 @@ wl_columnar_eval_stack_auto_consume(
             ? a->receipt.first_result : a->stop_result ? a->stop_result
             : !a->finish && a->launch_protocol ? a->launch_protocol
             : WL_EVALUATION_CONTROL_CANCELLED;
+    }
+    /* A stop must leave both the cause and the launch available for retry.
+     * Once committed there is no fallible edge before release. */
+    rc = wl_columnar_eval_stack_auto_cut(ctx, funding, id, 13);
+    if (rc) return rc;
+    a->abort_requested = aborting;
+    if (aborting) {
         if (!ctx->primary_result) ctx->primary_result = cause;
         if (!n->semantic_result) n->semantic_result = cause;
         if (!c->execution_result)
