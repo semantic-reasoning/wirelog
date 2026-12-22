@@ -6,8 +6,9 @@ name: CI PR
 #   rc-changelog-freeze
 #   └─ lint
 #      ├─ tsan-native (ubuntu-26.04 gcc, advisory compile smoke)
-#      │  ├─ sanitizer-matrix (multi-OS ASan/UBSan)
-#      │  └─ sanitizer-gcc-shards (Linux x64 ASan/UBSan) -> sanitizer-gcc
+#      │  ├─ sanitizer-matrix (ARM64 GCC and macOS Clang ASan/UBSan)
+#      │  ├─ sanitizer-gcc-shards (Linux x64 ASan/UBSan) -> sanitizer-gcc
+#      │  └─ sanitizer-clang-shards (Linux x64 ASan/UBSan) -> sanitizer-clang
 #      ├─ tsan-{gcc,clang} (ubuntu-26.04; per compiler one build, then three GCC or three Clang shards and one collector)
 #      ├─ build-primary (ubuntu-26.04 gcc, SBOM/size/path-a/clang-tidy gates, TSan exemption proof)
 #      ├─ build-arm (ubuntu-26.04-arm gcc, ABI #681)
@@ -861,7 +862,8 @@ jobs:
   # Phase: Sanitizer Matrix (starts after tsan-native)
   # ASan + UBSan validation; runs after the tsan-native advisory leg and
   # parallel with the plain builds and the TSan lanes.
-  # Linux: GCC + Clang + ARM64 GCC; macOS: Clang
+  # Matrix: Linux ARM64 GCC and macOS Clang.  Linux x64 GCC and Clang run in
+  # two test shards each (sanitizer-gcc-shards, sanitizer-clang-shards).
   # ==========================================================================
   sanitizer-matrix:
     name: Sanitizers / ${{ matrix.os }} / ${{ matrix.compiler }}
@@ -872,11 +874,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # Linux - Clang
-          - os: ubuntu-26.04
-            compiler: clang
-            cc: clang
-
           # Linux ARM64 - GCC
           - os: ubuntu-26.04-arm
             compiler: gcc
@@ -895,9 +892,6 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y ninja-build libmbedtls-dev abigail-tools
-          if [ "${{ matrix.compiler }}" = "clang" ]; then
-            sudo apt-get install -y clang
-          fi
 
       - name: Install dependencies (macOS)
         if: runner.os == 'macOS'
@@ -948,13 +942,7 @@ jobs:
         # exclusion is built from the configured test list at run time.
         run: |
           rest="$(meson introspect --tests builddir-san | jq -r '.[].name' | grep -Fxv sbom_snapshot | tr '\n' ' ')"
-          # Shared Linux x64 runners can expose 44 CPUs. Keep the same
-          # test concurrency as the four-core hosted sanitizer runs.
-          test_jobs=()
-          if [[ "$RUNNER_OS" == Linux && "$RUNNER_ARCH" == X64 ]]; then
-            test_jobs=(--num-processes 4 --timeout-multiplier 2)
-          fi
-          meson test -C builddir-san $rest --print-errorlogs "${test_jobs[@]}"
+          meson test -C builddir-san $rest --print-errorlogs
         env:
           ASAN_OPTIONS: abort_on_error=1:halt_on_error=1
           UBSAN_OPTIONS: abort_on_error=1:halt_on_error=1:print_stacktrace=1
@@ -1074,6 +1062,116 @@ jobs:
 
       - name: Require identical GCC sanitizer test catalogs
         run: cmp sanitizer-catalogs/sanitizer-gcc-catalog-{1,2}/sanitizer-gcc-catalog.sha256
+
+  # The Linux x64 Clang sanitizer job reached GitHub's six-hour limit in run
+  # 50758689135 (job 156725051138).  As for GCC, both slices use the full test
+  # catalog and identical flags.  These jobs request the label GitHub provides
+  # for its hosted runners; see "Runner pools (#2510)" in docs/CI_TELEMETRY.md.
+  sanitizer-clang-shards:
+    name: Sanitizers / ubuntu-26.04 / clang / shard ${{ matrix.shard }} of 2
+    needs: [tsan-native, build-scope]
+    if: ${{ needs.build-scope.outputs.build-required == 'true' }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
+
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install dependencies (Linux)
+        run: bash scripts/ci/install-ubuntu-26.04-packages.sh ninja-build libmbedtls-dev abigail-tools clang
+
+      - name: Set up Meson 1.12.0
+        uses: ./.github/actions/setup-meson
+
+      - name: Record shard toolchain
+        run: |
+          set -euo pipefail
+          clang_version=$(clang --version | sed -n 1p)
+          {
+            echo "runner: ${RUNNER_NAME:-unknown} (${RUNNER_ENVIRONMENT:-unknown})"
+            echo "clang: $clang_version"
+          } | tee sanitizer-clang-toolchain.txt
+
+      - name: Configure with sanitizers
+        run: *configure_asan_ubsan
+        env:
+          CC: clang
+
+      - name: Build with sanitizers
+        run: meson compile -C builddir-san
+
+      - name: Record Clang sanitizer test catalog
+        run: |
+          set -o pipefail
+          meson test -C builddir-san --no-rebuild --list --exclude sbom_snapshot |
+            sha256sum > sanitizer-clang-catalog.sha256
+
+      - name: Test with sanitizers
+        # The pinned SBOM snapshot is already required in build-primary.
+        timeout-minutes: 250
+        run: meson test -C builddir-san --no-rebuild --exclude sbom_snapshot --slice ${{ matrix.shard }}/2 --print-errorlogs --num-processes 4 --timeout-multiplier 2
+        env:
+          ASAN_OPTIONS: abort_on_error=1:halt_on_error=1
+          UBSAN_OPTIONS: abort_on_error=1:halt_on_error=1:print_stacktrace=1
+
+      - name: Upload Clang sanitizer test catalog digest
+        uses: actions/upload-artifact@v7
+        with:
+          name: sanitizer-clang-catalog-${{ matrix.shard }}
+          path: |
+            sanitizer-clang-catalog.sha256
+            sanitizer-clang-toolchain.txt
+          overwrite: true
+          if-no-files-found: error
+
+  sanitizer-clang:
+    name: Sanitizers / ubuntu-26.04 / clang
+    needs: [build-scope, sanitizer-clang-shards]
+    if: ${{ always() && needs.build-scope.outputs.build-required == 'true' }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    steps:
+      - name: Require both Clang sanitizer shards to succeed
+        env:
+          SHARDS: ${{ needs.sanitizer-clang-shards.result }}
+        run: test "$SHARDS" = success
+
+      - name: Download Clang sanitizer test catalog digests
+        uses: actions/download-artifact@v7
+        with:
+          pattern: sanitizer-clang-catalog-*
+          path: sanitizer-catalogs
+
+      - name: Report Clang sanitizer shard toolchains
+        # Reports only; fails only when a shard left no record.  Printed
+        # before the comparison so that a catalog mismatch shows which
+        # toolchains ran.
+        run: |
+          set -euo pipefail
+          {
+            echo '### Clang sanitizer shard toolchains'
+            echo
+            echo '```'
+            for k in 1 2; do
+              d="sanitizer-catalogs/sanitizer-clang-catalog-$k"
+              if [ ! -s "$d/sanitizer-clang-toolchain.txt" ]; then
+                echo "::error::shard $k recorded no toolchain" >&2
+                exit 1
+              fi
+              sed "s/^/shard $k: /" "$d/sanitizer-clang-toolchain.txt"
+              echo "shard $k: catalog $(cat "$d/sanitizer-clang-catalog.sha256")"
+            done
+            echo '```'
+          } > toolchains.md
+          cat toolchains.md
+          cat toolchains.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Require identical Clang sanitizer test catalogs
+        run: cmp sanitizer-catalogs/sanitizer-clang-catalog-{1,2}/sanitizer-clang-catalog.sha256
 
   # ==========================================================================
   # Phase 3b: TSan
@@ -1589,7 +1687,8 @@ jobs:
   # ==========================================================================
   # Phase 3b (advisory): TSan compile smoke with -Dthreads=native
   # Runs right after lint, in parallel with the gating tsan leg, preserving
-  # its advisory compile-smoke semantics while sanitizer-matrix follows it.
+  # its advisory compile-smoke semantics while sanitizer-matrix and the
+  # sanitizer shard jobs follow it.
   #
   # WHY THIS LEG EXISTS:
   #   The normal TSan job above forces -Dthreads=posix because libtsan's

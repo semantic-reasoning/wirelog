@@ -576,32 +576,62 @@ def validate(text: str) -> None:
     validate_linux_clang_shards(text)
     validate_tsan_shards(text)
     validate_gcc_sanitizer_shards(text)
+    validate_clang_sanitizer_shards(text)
 
 
 def validate_gcc_sanitizer_shards(text: str) -> None:
+    validate_sanitizer_shards(text, "gcc", "GCC")
+
+
+def validate_clang_sanitizer_shards(text: str) -> None:
+    validate_sanitizer_shards(text, "clang", "Clang")
+    shards = job_block(text, "sanitizer-clang-shards")
+    # The Clang shards stay on the hosted label, so fork pull requests keep
+    # running them; the self-hosted pool's fork guard must not appear here.
+    assert "    runs-on: ubuntu-26.04\n" in shards, \
+        "Clang sanitizer shards must request the hosted ubuntu-26.04 label"
+    assert "self-hosted" not in shards and "head.repo.full_name" not in shards, \
+        "Clang sanitizer shards must stay off the self-hosted pool"
+    assert "    if: ${{ needs.build-scope.outputs.build-required == 'true' }}\n" in shards
+    install = step_block(shards, "Install dependencies (Linux)")
+    assert re.search(r"install-ubuntu-26\.04-packages\.sh [^\n]*\bclang\n", install), \
+        "Clang sanitizer shards must install clang"
+    assert "          CC: clang\n" in step_block(shards, "Configure with sanitizers")
+
+
+def validate_sanitizer_shards(text: str, compiler: str, label: str) -> None:
     matrix = job_block(text, "sanitizer-matrix")
-    shards = job_block(text, "sanitizer-gcc-shards")
-    collector = job_block(text, "sanitizer-gcc")
-    assert re.search(r"^          - os: ubuntu-26\.04\n            compiler: gcc$",
-                     matrix, re.MULTILINE) is None, "GCC must run only in its dedicated shards"
+    shards = job_block(text, f"sanitizer-{compiler}-shards")
+    collector = job_block(text, f"sanitizer-{compiler}")
+    assert re.search(r"^          - os: ubuntu-26\.04\n            compiler: "
+                     + compiler + "$", matrix, re.MULTILINE) is None, \
+        f"{label} must run only in its dedicated shards"
     assert "run: &configure_asan_ubsan >\n" in step_block(matrix, "Configure with sanitizers")
     assert "run: *configure_asan_ubsan\n" in step_block(shards, "Configure with sanitizers")
     assert "      fail-fast: false\n" in shards and "        shard: [1, 2]\n" in shards
     test = step_block(shards, "Test with sanitizers")
     assert ("        run: meson test -C builddir-san --no-rebuild --exclude sbom_snapshot "
             "--slice ${{ matrix.shard }}/2 --print-errorlogs --num-processes 4 "
-            "--timeout-multiplier 2\n") in test, "GCC sanitizer shards must cover the full test catalog"
+            "--timeout-multiplier 2\n") in test, \
+        f"{label} sanitizer shards must cover the full test catalog"
     assert "    timeout-minutes: 350\n" in shards and "        timeout-minutes: 250\n" in test
-    catalog = step_block(shards, "Record GCC sanitizer test catalog")
+    catalog = step_block(shards, f"Record {label} sanitizer test catalog")
     assert "meson test -C builddir-san --no-rebuild --list --exclude sbom_snapshot |\n" in catalog
-    assert "sha256sum > sanitizer-gcc-catalog.sha256\n" in catalog
-    assert "    name: Sanitizers / ubuntu-26.04 / gcc\n" in collector
-    assert "    needs: [build-scope, sanitizer-gcc-shards]\n" in collector
+    assert f"sha256sum > sanitizer-{compiler}-catalog.sha256\n" in catalog
+    upload = step_block(shards, f"Upload {label} sanitizer test catalog digest")
+    assert f"          name: sanitizer-{compiler}-catalog-${{{{ matrix.shard }}}}\n" in upload, \
+        f"{label} shards must upload under their own artifact name"
+    download = step_block(collector, f"Download {label} sanitizer test catalog digests")
+    assert f"          pattern: sanitizer-{compiler}-catalog-*\n" in download, \
+        f"{label} collector must download only its own artifacts"
+    assert f"    name: Sanitizers / ubuntu-26.04 / {compiler}\n" in collector
+    assert f"    needs: [build-scope, sanitizer-{compiler}-shards]\n" in collector
     assert "if: ${{ always() && needs.build-scope.outputs.build-required == 'true' }}" in collector
-    assert "          SHARDS: ${{ needs.sanitizer-gcc-shards.result }}\n" in collector
+    assert f"          SHARDS: ${{{{ needs.sanitizer-{compiler}-shards.result }}}}\n" in collector
     assert '        run: test "$SHARDS" = success\n' in collector
-    assert ("run: cmp sanitizer-catalogs/sanitizer-gcc-catalog-{1,2}/sanitizer-gcc-catalog.sha256\n"
-            in step_block(collector, "Require identical GCC sanitizer test catalogs"))
+    assert (f"run: cmp sanitizer-catalogs/sanitizer-{compiler}-catalog-{{1,2}}/"
+            f"sanitizer-{compiler}-catalog.sha256\n"
+            in step_block(collector, f"Require identical {label} sanitizer test catalogs"))
 
 
 def call_end(text: str, start: int):
@@ -725,6 +755,40 @@ class CiPrBuildTimeoutTests(unittest.TestCase):
                                     "--exclude sbom_snapshot --slice 1/2")
         with self.assertRaisesRegex(AssertionError, "full test catalog"):
             validate_gcc_sanitizer_shards(mutated)
+
+    def _mutate_clang_shards(self, old, new):
+        shards = job_block(self.text, "sanitizer-clang-shards")
+        self.assertEqual(shards.count(old), 1)
+        mutated = self.text.replace(shards, shards.replace(old, new))
+        self.assertNotEqual(mutated, self.text)
+        self.assertEqual(job_block(mutated, "sanitizer-gcc-shards"),
+                         job_block(self.text, "sanitizer-gcc-shards"))
+        return mutated
+
+    def test_clang_sanitizer_cannot_skip_a_partition(self):
+        mutated = self._mutate_clang_shards("--slice ${{ matrix.shard }}/2",
+                                            "--slice 1/2")
+        validate_gcc_sanitizer_shards(mutated)
+        with self.assertRaisesRegex(AssertionError, "Clang sanitizer shards must cover"):
+            validate_clang_sanitizer_shards(mutated)
+
+    def test_clang_sanitizer_shards_stay_hosted(self):
+        mutated = self._mutate_clang_shards(
+            "    runs-on: ubuntu-26.04\n",
+            "    runs-on: [self-hosted, X64, ubuntu-26.04-ci]\n")
+        with self.assertRaisesRegex(AssertionError, "hosted ubuntu-26.04 label"):
+            validate_clang_sanitizer_shards(mutated)
+
+    def test_clang_sanitizer_cannot_return_to_the_matrix(self):
+        old = "        include:\n          # Linux ARM64 - GCC\n"
+        self.assertEqual(self.text.count(old), 1)
+        mutated = self.text.replace(old, (
+            "        include:\n          - os: ubuntu-26.04\n"
+            "            compiler: clang\n            cc: clang\n\n"
+            "          # Linux ARM64 - GCC\n"))
+        validate_gcc_sanitizer_shards(mutated)
+        with self.assertRaisesRegex(AssertionError, "Clang must run only"):
+            validate_clang_sanitizer_shards(mutated)
 
     def test_global_timeout_is_rejected(self):
         mutated = self.text.replace(
