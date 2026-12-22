@@ -209,6 +209,12 @@ def read_sources() -> dict:
             for path in sorted(WORKFLOW_DIR.glob("*.yml"))}
 
 
+def main_builds_wait(job):
+    """A Main TSan build starts only after the whole ASan/UBSan phase."""
+    return ("\n    needs: [sanitizer-matrix, sanitizer-gcc, sanitizer-clang]\n" in job
+            and "\n    if: always() && !cancelled()\n" in job)
+
+
 class TsanTimeoutPolicyTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -231,8 +237,15 @@ class TsanTimeoutPolicyTests(unittest.TestCase):
                 job = re.search(rf"^  {job_name}:\n(.*?)(?=^  \S|\Z)",
                                 self.sources["ci-main.yml"], re.MULTILINE | re.DOTALL)
                 self.assertIsNotNone(job)
-                self.assertIn("\n    needs: [sanitizer-matrix]\n", job[1])
-                self.assertIn("\n    if: always() && !cancelled()\n", job[1])
+                self.assertTrue(main_builds_wait(job[1]))
+                # Every ASan/UBSan job, and both conditions, are load-bearing.
+                for old, new in (
+                        ("sanitizer-matrix, ", ""), (", sanitizer-gcc,", ","),
+                        (", sanitizer-clang]", "]"),
+                        ("    if: always() && !cancelled()\n", "")):
+                    self.assertEqual(job[1].count(old), 1, old)
+                    self.assertFalse(main_builds_wait(job[1].replace(old, new, 1)),
+                                     old)
 
     def test_main_shard_matrix_matches_build_and_collector(self):
         workflow = self.sources["ci-main.yml"]
