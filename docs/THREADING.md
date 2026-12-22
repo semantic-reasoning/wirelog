@@ -1490,7 +1490,7 @@ can make without a second thread. These include:
 - a signal handler that clobbers `errno`.
 
 The main and Tier 1 TSan legs still run them. Main's leg runs after each
-push to main, needs the sanitizer matrix and has `continue-on-error`, so a
+push to main, needs the ASan/UBSan jobs and has `continue-on-error`, so a
 finding of that kind in an exempt test surfaces only after merge and does
 not fail that workflow.
 
@@ -1510,7 +1510,7 @@ probe and 3,020 without it.
 
 ### Main TSan sharding (#2479)
 
-The advisory Main TSan phase starts after the sanitizer matrix. GCC uses
+The advisory Main TSan phase starts after the ASan/UBSan jobs. GCC uses
 eight shards and Clang uses six, each over the complete Meson inventory.
 Each compiler builds once, publishes the ordered unsliced inventory, and
 shares the same build tree with its shards. A workspace or runner environment mismatch

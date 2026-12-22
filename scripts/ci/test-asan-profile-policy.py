@@ -29,6 +29,113 @@ def sanitizer_job(text, job):
     return jobs[0]
 
 
+def step_block(job, name):
+    starts = [m.start() for m in re.finditer(
+        r"^      - name: " + re.escape(name) + r"\n", job, re.MULTILINE)]
+    assert len(starts) == 1, f"expected exactly one '{name}' step"
+    rest = job[starts[0]:]
+    end = re.search(r"^      - ", rest[1:], re.MULTILINE)
+    return rest if not end else rest[:end.start() + 1]
+
+
+def code_lines(block):
+    return "".join(line for line in block.splitlines(keepends=True)
+                   if not line.lstrip().startswith("#"))
+
+
+def validate_main_shards(text, compiler, label):
+    """ci-main.yml runs Linux x64 ASan/UBSan as two advisory shards and a
+    collector per compiler; the macOS leg stays in sanitizer-matrix."""
+    matrix = sanitizer_job(text, "sanitizer-matrix")
+    shards = sanitizer_job(text, f"sanitizer-{compiler}-shards")
+    collector = sanitizer_job(text, f"sanitizer-{compiler}")
+    assert "- os: ubuntu-26.04\n" not in matrix, \
+        f"{label} must run only in its dedicated shards"
+    assert "run: &configure_asan_ubsan >\n" in step_block(
+        matrix, "Configure with sanitizers")
+    assert text.index("&configure_asan_ubsan") < text.index("*configure_asan_ubsan"), \
+        "the configure anchor must precede its aliases"
+    configure = step_block(shards, "Configure with sanitizers")
+    assert "run: *configure_asan_ubsan\n" in configure
+    assert f"          CC: {compiler}\n" in configure, f"{label} shards must set CC"
+    assert shards.startswith(
+        f"    name: Sanitizers / ubuntu-26.04 / {compiler} / shard "
+        "${{ matrix.shard }} of 2\n")
+    for line in ("    needs: [mbedtls-enabled]\n", "    runs-on: ubuntu-26.04\n",
+                 "    continue-on-error: true\n", "    timeout-minutes: 350\n",
+                 "      fail-fast: false\n", "        shard: [1, 2]\n"):
+        assert line in shards, f"{label} shards: missing {line.strip()}"
+    assert "self-hosted" not in shards, f"{label} shards must stay hosted"
+    install = step_block(shards, "Install dependencies (Linux)")
+    assert ("        run: bash scripts/ci/install-ubuntu-26.04-packages.sh "
+            "ninja-build abigail-tools" + (" clang" if compiler == "clang" else "")
+            + "\n") in install, f"{label} shards: unexpected packages"
+    assert "uses: ./.github/actions/setup-meson\n" in step_block(
+        shards, "Set up Meson 1.12.0")
+    # Pin the whole test step, so that no edit to it can skip the tests or
+    # let a finding leave the shard green.
+    assert code_lines(step_block(shards, "Test with sanitizers")) == (
+        "      - name: Test with sanitizers\n"
+        "        timeout-minutes: 250\n"
+        "        run: meson test -C builddir --no-rebuild --exclude sbom_snapshot "
+        "--slice ${{ matrix.shard }}/2 --print-errorlogs --num-processes 4 "
+        "--timeout-multiplier 2\n"
+        "        env:\n"
+        "          ASAN_OPTIONS: abort_on_error=1:halt_on_error=1\n"
+        "          UBSAN_OPTIONS: abort_on_error=1:halt_on_error=1:print_stacktrace=1\n"
+        "\n"), f"{label} sanitizer shards must cover the full test catalog"
+    catalog = step_block(shards, f"Record {label} sanitizer test catalog")
+    assert ("meson test -C builddir --no-rebuild --list --exclude sbom_snapshot |\n"
+            in catalog)
+    assert f"sha256sum > sanitizer-{compiler}-catalog.sha256\n" in catalog
+    upload = step_block(shards, f"Upload {label} sanitizer test catalog digest")
+    assert (f"          name: sanitizer-{compiler}-catalog-${{{{ matrix.shard }}}}\n"
+            in upload), f"{label} shards must upload under their own artifact name"
+    assert "          if-no-files-found: error\n" in upload
+    assert collector.startswith(f"    name: Sanitizers / ubuntu-26.04 / {compiler}\n")
+    for line in (f"    needs: [sanitizer-{compiler}-shards]\n",
+                 "    if: always() && !cancelled()\n", "    runs-on: ubuntu-26.04\n",
+                 "    continue-on-error: true\n"):
+        assert line in collector, f"{label} collector: missing {line.strip()}"
+    # The shards have job-level continue-on-error, so the collector reads
+    # their own conclusions from the job list rather than needs.
+    require = step_block(collector, f"Require both {label} sanitizer shards to succeed")
+    # Pin the whole step, so that no edit to it can let it pass a failed shard.
+    assert code_lines(require) == (
+        f"      - name: Require both {label} sanitizer shards to succeed\n"
+        "        env:\n"
+        "          GH_TOKEN: ${{ github.token }}\n"
+        "        run: |\n"
+        "          set -euo pipefail\n"
+        "          gh api --paginate \\\n"
+        '            "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?'
+        'filter=latest&per_page=100" \\\n'
+        "            -q '.jobs[] | [.name, (.conclusion // \"none\")] | @tsv' "
+        "> jobs.tsv\n"
+        "          for k in 1 2; do\n"
+        f'            name="Sanitizers / ubuntu-26.04 / {compiler} / shard $k of 2"\n'
+        "            got=$(awk -F '\\t' -v n=\"$name\" '$1 == n { print $2 }' "
+        "jobs.tsv)\n"
+        '            if [ "$got" != success ]; then\n'
+        '              echo "::error::$name: ${got:-missing}" >&2\n'
+        "              exit 1\n"
+        "            fi\n"
+        "          done\n"
+        "\n"), f"{label} collector must fail when a shard did not succeed"
+    download = step_block(collector, f"Download {label} sanitizer test catalog digests")
+    assert f"          pattern: sanitizer-{compiler}-catalog-*\n" in download, \
+        f"{label} collector must download only its own artifacts"
+    assert code_lines(step_block(
+        collector, f"Require identical {label} sanitizer test catalogs")) == (
+        f"      - name: Require identical {label} sanitizer test catalogs\n"
+        f"        run: cmp sanitizer-catalogs/sanitizer-{compiler}-catalog-{{1,2}}/"
+        f"sanitizer-{compiler}-catalog.sha256\n"
+        "\n"), f"{label} collector must compare both catalogs"
+
+
+MAIN_LANES = (("gcc", "GCC"), ("clang", "Clang"))
+
+
 def setup_commands(job):
     lines = job.splitlines()
     commands = []
@@ -88,14 +195,118 @@ class AsanProfilePolicyTests(unittest.TestCase):
 
     def test_actual_workflows(self):
         validate(self.sources)
+        for compiler, label in MAIN_LANES:
+            validate_main_shards(self.sources["ci-main.yml"], compiler, label)
+
+    def main_mutant(self, job_id, old, new):
+        text = self.sources["ci-main.yml"]
+        job = sanitizer_job(text, job_id)
+        self.assertEqual(job.count(old), 1, f"anchor drift in {job_id}: {old!r}")
+        return text.replace(job, job.replace(old, new, 1), 1)
+
+    def test_main_shard_mutants_rejected(self):
+        slice_ = "--slice ${{ matrix.shard }}/2"
+        cases = [
+            ("shards", slice_, "--slice 1/2"),
+            ("shards", " --exclude sbom_snapshot --slice", " --slice"),
+            ("shards", " --num-processes 4", ""),
+            ("shards", " --timeout-multiplier 2", ""),
+            ("shards", "    runs-on: ubuntu-26.04\n",
+             "    runs-on: [self-hosted, X64, ubuntu-26.04-ci]\n"),
+            ("shards", "    continue-on-error: true\n", ""),
+            ("shards", "        timeout-minutes: 250\n", ""),
+            ("shards", "    timeout-minutes: 350\n", "    timeout-minutes: 360\n"),
+            ("shards", "        shard: [1, 2]\n", "        shard: [1]\n"),
+            ("shards", "run: *configure_asan_ubsan\n", "run: meson setup builddir\n"),
+            ("shards", "UBSAN_OPTIONS: abort_on_error=1:halt_on_error=1:print_stacktrace=1",
+             "UBSAN_OPTIONS: print_stacktrace=1"),
+            ("collector", "    continue-on-error: true\n", ""),
+            ("collector", "    if: always() && !cancelled()\n", ""),
+            ("collector", "jobs?filter=latest", "jobs?filter=all"),
+            ("collector", "          for k in 1 2; do\n            name=",
+             "          for k in 1; do\n            name="),
+            ("collector", "              exit 1\n            fi\n          done\n",
+             "              true\n            fi\n          done\n"),
+            ("collector", "'$1 == n { print $2 }'", "'$1 == n { print \"success\" }'"),
+            ("collector", " jobs.tsv)\n", " jobs.tsv)\n            got=success\n"),
+            ("collector", '(.conclusion // "none")', '"success"'),
+            ("collector", "        env:\n          GH_TOKEN:",
+             "        continue-on-error: true\n        env:\n          GH_TOKEN:"),
+            ("collector", "        env:\n          GH_TOKEN:",
+             "        if: false\n        env:\n          GH_TOKEN:"),
+            ("collector", "        run: cmp ", "        if: false\n        run: cmp "),
+            ("collector", "        run: cmp ", "        continue-on-error: true\n        run: cmp "),
+            ("shards", "        timeout-minutes: 250\n",
+             "        timeout-minutes: 250\n        continue-on-error: true\n"),
+            ("shards", "        timeout-minutes: 250\n",
+             "        timeout-minutes: 250\n        if: false\n"),
+            ("shards", "        timeout-minutes: 250\n",
+             "        timeout-minutes: 250\n        shell: 'true {0}'\n"),
+        ]
+        for compiler, label in MAIN_LANES:
+            other = "gcc" if compiler == "clang" else "clang"
+            jobs = {"shards": f"sanitizer-{compiler}-shards",
+                    "collector": f"sanitizer-{compiler}"}
+            lane_cases = cases + [
+                ("shards", f"CC: {compiler}\n", f"CC: {other}\n"),
+                ("shards", f"name: sanitizer-{compiler}-catalog-",
+                 f"name: sanitizer-{other}-catalog-"),
+                ("collector", f"    needs: [sanitizer-{compiler}-shards]\n",
+                 "    needs: [mbedtls-enabled]\n"),
+                ("collector", f"pattern: sanitizer-{compiler}-catalog-*",
+                 "pattern: sanitizer-*-catalog-*"),
+            ]
+            if compiler == "clang":
+                lane_cases.append(("shards", "abigail-tools clang\n", "abigail-tools\n"))
+            for kind, old, new in lane_cases:
+                text = self.main_mutant(jobs[kind], old, new)
+                with self.subTest(compiler=compiler, kind=kind, old=old):
+                    with self.assertRaises(AssertionError):
+                        validate_main_shards(text, compiler, label)
+                # The mutation is confined to one lane.
+                validate_main_shards(text, other, "GCC" if other == "gcc" else "Clang")
+
+    def test_main_shard_structure_mutants_rejected(self):
+        text = self.sources["ci-main.yml"]
+        matrix = sanitizer_job(text, "sanitizer-matrix")
+        row = "        include:\n"
+        self.assertEqual(matrix.count(row), 1)
+        for compiler, label in MAIN_LANES:
+            with self.subTest(compiler=compiler, mutation="linux row restored"):
+                restored = text.replace(matrix, matrix.replace(
+                    row, row + "          - os: ubuntu-26.04\n            compiler: "
+                    + compiler + "\n            cc: " + compiler + "\n", 1), 1)
+                with self.assertRaises(AssertionError):
+                    validate_main_shards(restored, compiler, label)
+            with self.subTest(compiler=compiler, mutation="ledger check uses needs"):
+                collector = sanitizer_job(text, f"sanitizer-{compiler}")
+                step = step_block(collector, f"Require both {label} sanitizer shards to succeed")
+                trusting = text.replace(step, (
+                    f"      - name: Require both {label} sanitizer shards to succeed\n"
+                    "        env:\n"
+                    f"          SHARDS: ${{{{ needs.sanitizer-{compiler}-shards.result }}}}\n"
+                    '        run: test "$SHARDS" = success\n\n'), 1)
+                self.assertNotEqual(trusting, text)
+                with self.assertRaises(AssertionError):
+                    validate_main_shards(trusting, compiler, label)
+        # Moving the shard jobs above the anchor breaks the YAML alias.
+        start = text.index("\n  sanitizer-gcc-shards:\n")
+        end = text.index("\n  # ====", start)
+        block = text[start:end]
+        head = text.index("\n  sanitizer-matrix:\n")
+        moved = text[:start] + text[end:]
+        moved = moved[:head] + block + moved[head:]
+        self.assertNotEqual(moved, text)
+        with self.assertRaisesRegex(AssertionError, "anchor must precede"):
+            validate_main_shards(moved, "gcc", "GCC")
 
     def test_main_linux_x64_test_worker_limit(self):
         main = self.sources["ci-main.yml"]
+        # The Linux x64 sanitizer legs set the same options on their shard
+        # test lines, which validate_main_shards pins.
         for job_id, command, options in (
             ("build-matrix", "meson test -C builddir --print-errorlogs",
              "--num-processes 4"),
-            ("sanitizer-matrix", "meson test -C builddir $rest --print-errorlogs",
-             "--num-processes 4 --timeout-multiplier 2"),
         ):
             with self.subTest(job=job_id):
                 job = "".join(

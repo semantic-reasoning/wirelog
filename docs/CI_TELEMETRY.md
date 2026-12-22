@@ -1699,6 +1699,22 @@ shards, the Clang shards request the hosted `ubuntu-26.04` label.  Each
 pull request now builds the instrumented Clang configuration twice instead
 of once.
 
+`ci-main.yml` ran its Linux x64 GCC and Clang ASan/UBSan legs unsplit.  In
+the twelve CI Main runs from 50478759462 to 50941875405, each of the two
+legs was cancelled at the six-hour cap three times, both of them in run
+50718188682.  Each now runs the same way as in pull requests: two slices
+with a 250-minute test deadline in jobs limited to 350 minutes, and a
+collector that keeps the old name (`Sanitizers / ubuntu-26.04 / gcc` or
+`Sanitizers / ubuntu-26.04 / clang`) and compares the slices' catalog
+digests.  All of these jobs request the hosted `ubuntu-26.04` label and keep
+CI Main's `continue-on-error`.  Rather than rely on `needs`, each collector
+reads its shards' conclusions from the run's job list, which records a failed
+job as `failure` even under `continue-on-error`, as it did for the GCC leg in
+run 50797253790.  The macOS leg stays in `sanitizer-matrix`, and the Main
+TSan builds now wait for the two collectors as well as that matrix.  Each
+push to `main` builds each instrumented Linux configuration twice instead of
+once, and the four shards run at the same time as the macOS leg.
+
 ## Runner pools (#2510)
 
 Before #2510, GitHub-hosted runners and the organization's self-hosted runners
@@ -1719,7 +1735,9 @@ request:
   `ubuntu-latest`.  This includes `sanitizer-clang-shards` and its
   collector, `Sanitizers / ubuntu-26.04 / clang`.  They were split out of
   `sanitizer-matrix` after #2510; the collector kept the old job name, and
-  the two shards have new names.
+  the two shards have new names.  `ci-main.yml` likewise splits GCC and Clang
+  out of its `sanitizer-matrix`: all four shards have new names and request
+  `ubuntu-26.04`, and the two collectors keep the old job names.
 
 Until the self-hosted runners stop carrying `ubuntu-latest`, `ubuntu-26.04` and
 `windows-latest`, a job that requests one of those labels can still be served
