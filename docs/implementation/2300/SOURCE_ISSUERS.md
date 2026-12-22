@@ -1,6 +1,6 @@
 # Source issuance and handoff inventory (#2370)
 
-Baseline `a6593393`, including #2501 and #2500. The units below are call
+Census on the branch based on `330961bd`, including the session ACK observer. The units below are call
 sites and branches, not unique controllers. An operation can use more
 than one. These inventories overlap. Adding their sizes does not yield
 a path length. They do not certify optimized caller cost or carry.
@@ -122,8 +122,8 @@ There are five prefix samples A through E followed by the fifteen
 numbered samples below on a successful live non-REDUCE action. Only
 the explicit attached support may be sampled. Its owner keeps the
 allocation alive. Frame authentication, exclusion of the Original and
-retained launch, and the pending-action check precede A. Replay, ACK
-and REDUCE retain the general geometry checks.
+retained launch, and the pending-action check precede A. Replay and REDUCE retain the general geometry checks. A session ACK uses
+its own live observer for the same checks as the automatic action.
 
 A precedes the embedded-owner checks. B precedes the request range,
 C is inside that range and D follows it. Only then may the driver
@@ -171,7 +171,8 @@ The live grant now samples after the slot, index and framed checks. The
 existing sample after registered lookup remains. The serial fixture
 injects cancellation at each of the twenty samples on a fresh grant, checks
 zero support and Original debit, and retries the same retained launch.
-Inspection, replay and completed ACK have no live grant to sample.
+Inspection and replay have no live grant. Session ACK uses a separate
+observer after support FINISH.
 
 A separate lower bound concerns positive work before a successful
 256-unit support debit. Count only these disjoint comparisons once.
@@ -260,7 +261,8 @@ and its return. The distinct framed comparisons below are additional.
 | Six to seven | Equality 96, negation and branch 2 | 174 |
 | Seven to eight | Framed call 10, five pairs 35, three AND operations with decisions 6, two stores 2, two field-result guards 6, two inactive REDUCE guards 10, equality 96, return, negation and branch 3 | 244 |
 
-These four adjacent intervals cover only live key validation. The
+These four adjacent intervals cover live key validation on the action and
+on the separate session ACK observer. The
 launch report, prepared-owner proof and work after the final sample
 remain separate obligations.
 
@@ -338,6 +340,51 @@ support generation with the same incorrect request id and verifies EINVAL
 and an untouched reply before retrying the correct generation.
 No completed grant is sampled. Removing the second inspection reduces
 the return work but does not turn FINISH or a caller return into a credit.
+
+### Independent observation of the delayed session ACK
+
+The parent keeps its settled MAIN, outcome and previous launch through
+each failed ACK. At creation a controlled session with a JOIN in relation or
+body operations attaches a private control even for unrewritten recursive
+plans that need neither the two frame reserves nor metadata. It uses the
+address of slot 3 as owner. Workers inherit no slot. Creation unwind and
+CLOSE retire this attachment through the existing grant release path.
+
+After building its request the exclusive parent resets cancellation on
+the inactive slot and calls begin_record with that stable owner. This
+direct issuance is separate from the lexical starts in the census.
+Its limit of one permits BEGIN. Only the completed support paid for the
+action and discharge. The observer consumes zero. Opening a fresh
+allocation here can strand Snapshot recovery after identity exhaustion.
+Repeated attempts advance the private generation on the same allocation.
+
+On a live non-REDUCE ACK the observer is distinct from MAIN, the launch
+and the Original. It samples the cancellation word of its own active
+generation. It shares A through E and 1 through 14 with the action proof.
+In particular, the three complete key comparisons and framed field
+checks formerly costing at least 266 together now span the intervals
+5–6, 6–7 and 7–8, bounded above by 219, 174 and 244 respectively under
+the assumptions of the live key table. The registered slot veto ends at
+9. No comparison or sample earns credit.
+
+The four remaining samples follow the saved identity tuple, the parent
+outcome, the inactive support guards and the exact completed report.
+The final locked check belongs to the observer. It can still stop the
+ACK after all 23 samples. The parent retries a stopped observation or
+final cancellation with the same settled support. A malformed tuple
+keeps its error. Only after successful settlement can the stack clear the
+obligation and write the reply. The parent then releases its last launch
+reference only for a consumed disposition. The manual serial test driver
+has a separate test-only entry without a session observer.
+
+Each of the four session fixtures cancels at each of the 23 sample
+ordinals and immediately
+before observer FINISH. The same support identity and generation must
+survive every refusal. These histories cover the first action, physical
+publication and cancelled launch consumption, including successor and
+destruction checks. This splits the key interval. It does not certify
+creation and CLOSE, actor ABI, nested payers, refusal returns, final
+settlement and release or correlated carry.
 
 ### MAIN opening and failed support ownership
 
