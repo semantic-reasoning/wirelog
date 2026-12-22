@@ -6720,7 +6720,7 @@ wl_columnar_eval_stack_prepared_init_register(
 
 /* Stack-local through the automatic action and its paid footer.
  * The issuing owner keeps this new support attached until the host returns.
- * An inspection, replay or delayed ACK has no live support to sample. */
+ * Delayed session ACK uses its own private observer in the same shape. */
 typedef struct {
     wl_evaluation_control_t *support;
     const void *owner;
@@ -6731,6 +6731,7 @@ typedef struct {
 void (*wl_columnar_eval_stack_test_launch_claim)(
     wl_columnar_eval_serial_framed_attempt_t *, wl_evaluation_control_t *,
     bool, int);
+bool wl_columnar_eval_stack_test_ack_finish_cancel;
 unsigned wl_columnar_eval_stack_test_init_cancel_at;
 unsigned wl_columnar_eval_stack_test_init_samples;
 unsigned wl_columnar_eval_stack_test_paid_cancel_at;
@@ -7073,9 +7074,10 @@ wl_columnar_eval_stack_unary_prepared_init_cancel_owned(
 }
 
 static int
-wl_columnar_eval_stack_prepared_init_ack_proven(
+wl_columnar_eval_stack_prepared_init_ack_check(
     wl_columnar_eval_stack_cleanup_frame_t *frame,
-    wl_evaluation_control_t *support, uint64_t id)
+    wl_evaluation_control_t *support, uint64_t id,
+    const wl_columnar_eval_stack_init_grant_t *observer)
 {
     wl_columnar_eval_stack_prepared_initializer_t *i =
         wl_columnar_eval_stack_initializer(frame);
@@ -7083,12 +7085,23 @@ wl_columnar_eval_stack_prepared_init_ack_proven(
         || i->support != support || i->support_id != id
         || wl_evaluation_control_identity(support) != i->support_identity
         || wl_evaluation_control_active_attempt_id(support)) return EBUSY;
+    int sampled = wl_columnar_eval_stack_init_sample(observer);
+    if (sampled) return sampled;
     wl_evaluation_control_report_t report;
     int rc = wl_evaluation_control_report(support, &report);
     if (rc || report.attempt_id != id || report.execution_status
         || report.cleanup_status
         || report.consumed != WL_COLUMNAR_EVAL_STACK_PREPARED_INIT_ACTION_WORK)
         return EINVAL;
+    return 0;
+}
+
+static void
+wl_columnar_eval_stack_prepared_init_ack_commit(
+    wl_columnar_eval_stack_cleanup_frame_t *frame)
+{
+    wl_columnar_eval_stack_prepared_initializer_t *i =
+        wl_columnar_eval_stack_initializer(frame);
     /* Discharge only the fixed one-use obligation prepaid by that action.
      * No target/ref/Original/finance action occurs after its real FINISH. */
     i->action_pending = i->performed = i->ack_prepaid = false;
@@ -7107,7 +7120,6 @@ wl_columnar_eval_stack_prepared_init_ack_proven(
             i->phase = WL_COLUMNAR_EVAL_STACK_PREPARED_INIT_INERT;
         }
     }
-    return 0;
 }
 
 int
@@ -7118,7 +7130,10 @@ wl_columnar_eval_stack_unary_prepared_init_action_ack_owned(
 {
     int rc = wl_columnar_eval_stack_prepared_init_prove(frame, owner, NULL);
     if (rc) return rc;
-    return wl_columnar_eval_stack_prepared_init_ack_proven(frame, support, id);
+    rc = wl_columnar_eval_stack_prepared_init_ack_check(frame, support, id,
+            NULL);
+    if (!rc) wl_columnar_eval_stack_prepared_init_ack_commit(frame);
+    return rc;
 }
 
 int
@@ -8883,7 +8898,8 @@ static int
 wl_columnar_eval_stack_auto_initializer_prove(wl_col_session_t *session,
     wl_columnar_eval_stack_cleanup_frame_t *f,
     const wl_columnar_eval_serial_framed_host_request_t *request,
-    wl_evaluation_control_t *support, uint64_t id, const void *support_owner)
+    wl_evaluation_control_t *support, uint64_t id, const void *support_owner,
+    const wl_columnar_eval_stack_init_grant_t *observer)
 {
     if (!f || !session || session->cleanup_active != f || !request)
         return EINVAL;
@@ -8905,7 +8921,10 @@ wl_columnar_eval_stack_auto_initializer_prove(wl_col_session_t *session,
         support, support_owner, id
     };
     const wl_columnar_eval_stack_init_grant_t *grant =
-        support_owner && !i->action_pending ? &live : NULL;
+        support_owner && !i->action_pending ? &live : observer;
+    if (observer && (!i->action_pending || observer->support == support
+        || observer->support == launch || observer->support == ctx->control))
+        return EINVAL;
     /* Authenticate the frame and exclude replay, Original and launch
      * before touching support. Never obtain a control from transport. */
     if (grant && !session->base.source_reduce_candidate) {
@@ -8995,7 +9014,7 @@ wl_columnar_eval_stack_auto_initializer_action_owned(wl_col_session_t *session,
 {
     if (!support_owner) return EINVAL;
     int rc = wl_columnar_eval_stack_auto_initializer_prove(session, f, request,
-            support, id, support_owner);
+            support, id, support_owner, NULL);
     if (rc) return rc;
     /* The proof pins the embedded receipt and framed child. Any live
      * prepared_unary and numeric_plan_owner must be those same objects.
@@ -9070,17 +9089,18 @@ reply:
     return rc;
 }
 
-int
-wl_columnar_eval_stack_auto_initializer_action_ack_owned(
+static int
+wl_columnar_eval_stack_auto_initializer_ack_verify(
     wl_col_session_t *session,
     wl_columnar_eval_stack_cleanup_frame_t *f,
     const wl_columnar_eval_serial_framed_host_request_t *request,
     wl_evaluation_control_t *support, uint64_t id,
     uint64_t original_identity, uint64_t support_identity,
-    const wl_columnar_eval_stack_prepared_init_action_outcome_t *outcome)
+    const wl_columnar_eval_stack_prepared_init_action_outcome_t *outcome,
+    const wl_columnar_eval_stack_init_grant_t *observer)
 {
     int rc = wl_columnar_eval_stack_auto_initializer_prove(session, f, request,
-            support, id, NULL);
+            support, id, NULL, observer);
     if (rc) return rc;
     /* Bind the parent journal to the same live proof before discharging
      * the one-use ACK. In particular the parent uses launch_consumed to
@@ -9090,16 +9110,88 @@ wl_columnar_eval_stack_auto_initializer_action_ack_owned(
     if (i->plan != f->framed.plan || i->original != request->operation
         || i->original_id != request->operation_id
         || i->original_identity != original_identity
-        || i->support_identity != support_identity || i->support_id != id
-        || !outcome || !outcome->selected || !outcome->performed
+        || i->support_identity != support_identity ||
+        i->support_id != id) return EINVAL;
+    rc = wl_columnar_eval_stack_init_sample(observer);
+    if (rc) return rc;
+    if (!outcome || !outcome->selected || !outcome->performed
         || !outcome->needs_ack || outcome->published != i->published
         || outcome->cancelled != i->cancelled
         || outcome->semantic_cause != i->cause
         || outcome->launch_consumed != i->launch_consumed) return EINVAL;
-    rc = wl_columnar_eval_stack_prepared_init_ack_proven(f, support, id);
+    rc = wl_columnar_eval_stack_init_sample(observer);
     if (rc) return rc;
+    rc = wl_columnar_eval_stack_prepared_init_ack_check(f, support, id,
+            observer);
+    return rc ? rc : wl_columnar_eval_stack_init_sample(observer);
+}
+
+#ifdef WL_SESSION_TEST_HOOKS
+int
+wl_columnar_eval_stack_auto_initializer_action_ack_owned(
+    wl_col_session_t *session,
+    wl_columnar_eval_stack_cleanup_frame_t *f,
+    const wl_columnar_eval_serial_framed_host_request_t *request,
+    wl_evaluation_control_t *support, uint64_t id,
+    uint64_t original_identity, uint64_t support_identity,
+    const wl_columnar_eval_stack_prepared_init_action_outcome_t *outcome)
+{
+    int rc = wl_columnar_eval_stack_auto_initializer_ack_verify(session, f,
+            request, support,
+            id, original_identity, support_identity, outcome, NULL);
+    if (rc) return rc;
+    wl_columnar_eval_stack_prepared_init_ack_commit(f);
     request->reply->kind = WL_COLUMNAR_EVAL_SERIAL_FRAMED_REPLY_PREPARED_MORE;
-    return rc;
+    return 0;
+}
+
+#endif
+
+int
+wl_columnar_eval_stack_auto_initializer_session_ack(
+    wl_col_session_t *session,
+    wl_columnar_eval_stack_cleanup_frame_t *f,
+    const wl_columnar_eval_serial_framed_host_request_t *request,
+    wl_evaluation_control_t *support, uint64_t id,
+    uint64_t original_identity, uint64_t support_identity,
+    const wl_columnar_eval_stack_prepared_init_action_outcome_t *outcome)
+{
+    if (!session || !f || session->cleanup_active != f || !request)
+        return EINVAL;
+    /* This private slot never leaves the session. Only its exclusive owner
+     * resets cancellation between attempts. No new allocation identity is
+     * available during terminal Snapshot recovery. */
+    wl_evaluation_control_t **slot = &session->k3_emergency_grants[3];
+    uint64_t generation = 0;
+    int opened = wl_evaluation_control_reset(*slot);
+    if (!opened) opened = wl_evaluation_control_begin_record(*slot,
+                (const void *)slot,
+                &generation);
+    if (opened) return opened;
+    const wl_columnar_eval_stack_init_grant_t observer = {
+        *slot, (const void *)slot, generation
+    };
+    int rc = wl_columnar_eval_stack_auto_initializer_ack_verify(session, f,
+            request, support,
+            id, original_identity, support_identity, outcome, &observer);
+#ifdef WL_SESSION_TEST_HOOKS
+    if (!rc && wl_columnar_eval_stack_test_ack_finish_cancel) {
+        wl_columnar_eval_stack_test_ack_finish_cancel = false;
+        wl_evaluation_control_request_cancel(observer.support);
+    }
+#endif
+    /* No reference escapes. Settle before touching either journal. */
+    wl_evaluation_control_report_t report;
+    int finished = wl_evaluation_control_private_source_finish_report(slot,
+            generation, &report);
+    if (finished) return finished;
+    if (rc == WL_EVALUATION_CONTROL_CANCELLED ||
+        rc == WL_EVALUATION_CONTROL_WORK_LIMIT) return EAGAIN;
+    if (rc) return rc;
+    if (report.result) return EAGAIN;
+    wl_columnar_eval_stack_prepared_init_ack_commit(f);
+    request->reply->kind = WL_COLUMNAR_EVAL_SERIAL_FRAMED_REPLY_PREPARED_MORE;
+    return 0;
 }
 
 int

@@ -268,6 +268,9 @@ static unsigned init_births, init_births_active;
 static uint64_t init_support, init_support_id;
 static unsigned init_settlements, init_ack_deferrals;
 static unsigned init_finishes, init_seals;
+static unsigned init_ack_trial, init_ack_verified;
+static uint64_t init_observer_identity, init_observer_generation;
+enum { INIT_ACK_SAMPLES = 23 };
 
 static wl_columnar_eval_serial_framed_attempt_t *init_launch_ctx;
 static unsigned init_launch_losses, init_finish_losses, init_finish_wins;
@@ -415,6 +418,7 @@ init_ack(wl_col_session_t *session, uint64_t support, uint64_t id,
                 WL_COLUMNAR_EVAL_STACK_PREPARED_INIT_CANCELLED);
             ++init_ledger.launch;
         }
+        init_ack_trial = 0;
         init_support = support; init_support_id = id;
         ++init_settlements;
         return false;
@@ -426,6 +430,44 @@ init_ack(wl_col_session_t *session, uint64_t support, uint64_t id,
         CHECK(wl_columnar_session_test_prepared_stale_ack(session) == EINVAL);
         ++init_ack_deferrals;
         return true;
+    }
+    /* Retry exactly the same completed MAIN. Lose
+     * every live observation and the final settlement in turn. */
+    if (init_plan.claim_turns && (init_settlements == 1 ||
+        view.physical_published || view.launch_consumed)) {
+        CHECK(!wl_evaluation_control_test_finance_birth_fail);
+        CHECK(!wl_columnar_eval_stack_test_ack_finish_cancel);
+        wl_evaluation_control_t *observer = session->k3_emergency_grants[3];
+        uint64_t identity = wl_evaluation_control_identity(observer);
+        wl_evaluation_control_report_t report;
+        CHECK(identity && identity != support &&
+            !wl_evaluation_control_active_attempt_id(observer) &&
+            !wl_evaluation_control_report(observer, &report) &&
+            report.attempt_id && !report.consumed);
+        if (!init_ack_trial) {
+            /* The second stale tuple settled on this same private slot. */
+            CHECK(!report.result);
+            init_observer_identity = identity;
+            init_observer_generation = report.attempt_id;
+        } else {
+            CHECK(identity == init_observer_identity &&
+                report.attempt_id ==
+                init_observer_generation + init_ack_trial &&
+                report.result == WL_EVALUATION_CONTROL_CANCELLED);
+            unsigned expected = init_ack_trial;
+            if (expected > INIT_ACK_SAMPLES) expected = INIT_ACK_SAMPLES;
+            CHECK(wl_columnar_eval_stack_test_init_samples == expected);
+        }
+        wl_columnar_eval_stack_test_init_samples = 0;
+        wl_columnar_eval_stack_test_init_cancel_at = 0;
+        ++init_ack_trial;
+        if (init_ack_trial <= INIT_ACK_SAMPLES)
+            wl_columnar_eval_stack_test_init_cancel_at = init_ack_trial;
+        else if (init_ack_trial == INIT_ACK_SAMPLES + 1) {
+            wl_columnar_eval_stack_test_init_cancel_at = INIT_ACK_SAMPLES + 1;
+            wl_columnar_eval_stack_test_ack_finish_cancel = true;
+        } else ++init_ack_verified;
+        if (init_ack_trial <= INIT_ACK_SAMPLES + 1) return false;
     }
     init_support = init_support_id = 0;
     return false;
@@ -763,6 +805,7 @@ init_session_case(const init_program_t *program, bool snapshot,
     wl_columnar_session_test_prepared_init_limit = init_limit;
     init_settlements = init_ack_deferrals = 0;
     init_finishes = init_seals = 0;
+    init_ack_verified = 0;
     if (injected->claim_turns) {
         init_launch_ctx = NULL;
         init_launch_losses = init_finish_losses = init_finish_wins = 0;
@@ -787,7 +830,11 @@ init_session_case(const init_program_t *program, bool snapshot,
     }
     wl_columnar_session_test_prepared_init_limit = NULL;
     wl_columnar_eval_stack_test_launch_claim = NULL;
-    if (injected->claim_turns) CHECK(init_launch_losses == 2);
+    if (injected->claim_turns) {
+        CHECK(init_launch_losses == 2);
+        CHECK(init_ack_verified ==
+            (out->result ? 2u : 1u + init_constructions));
+    }
     init_launch_ctx = NULL;
     wl_columnar_session_test_prepared_init_ack = NULL;
     wl_columnar_session_test_prepared_init_finish = NULL;

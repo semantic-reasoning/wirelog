@@ -4288,14 +4288,16 @@ wl_columnar_session_serial_join_body(const wl_plan_body_t *body)
 
 static int
 session_ops_count_controlled_diff_join_candidates(const wl_plan_op_t *ops,
-    uint32_t count, uint64_t *candidates, bool *ordinary)
+    uint32_t count, uint64_t *candidates, bool *ordinary, bool *has_join)
 {
     if (!candidates)
         return EINVAL;
     for (uint32_t i = 0; ops && i < count; i++) {
         const wl_plan_op_t *op = &ops[i];
-        if (ordinary && op->op == WL_PLAN_OP_JOIN)
-            *ordinary = true;
+        if (op->op == WL_PLAN_OP_JOIN) {
+            *has_join = true;
+            if (ordinary) *ordinary = true;
+        }
         if (op->op == WL_PLAN_OP_JOIN && op->right_relation
             && !op->materialized && op->key_count == 1
             && op->left_keys && op->left_keys[0]
@@ -4310,7 +4312,7 @@ session_ops_count_controlled_diff_join_candidates(const wl_plan_op_t *ops,
 
 static int
 session_plan_controlled_diff_join_capacity(const wl_plan_t *plan, bool batching,
-    uint32_t *capacity, bool *ordinary)
+    uint32_t *capacity, bool *ordinary, bool *has_join)
 {
     uint64_t candidates = 0;
     int rc;
@@ -4326,7 +4328,7 @@ session_plan_controlled_diff_join_capacity(const wl_plan_t *plan, bool batching,
             const wl_plan_relation_t *relation = &stratum->relations[r];
             rc = session_ops_count_controlled_diff_join_candidates(
                 relation->ops, relation->op_count, &candidates,
-                stratum->is_recursive ? NULL : ordinary);
+                stratum->is_recursive ? NULL : ordinary, has_join);
             if (rc != 0)
                 return rc;
         }
@@ -4337,7 +4339,8 @@ session_plan_controlled_diff_join_capacity(const wl_plan_t *plan, bool batching,
                 body->ops, body->op_count, &candidates,
                 wl_columnar_session_serial_join_body(body) || (batching &&
                 body->lineage ==
-                WL_PLAN_BODY_LINEAGE_K_FUSION_EQUIVALENT) ? ordinary : NULL);
+                WL_PLAN_BODY_LINEAGE_K_FUSION_EQUIVALENT) ? ordinary : NULL,
+                has_join);
             if (rc != 0)
                 return rc;
         }
@@ -4352,7 +4355,7 @@ session_plan_controlled_diff_join_capacity(const wl_plan_t *plan, bool batching,
 }
 
 static int
-session_diff_arr_registry_init(wl_col_session_t *sess)
+session_diff_arr_registry_init(wl_col_session_t *sess, bool *has_join)
 {
     uint32_t capacity;
     uint64_t bytes;
@@ -4360,7 +4363,7 @@ session_diff_arr_registry_init(wl_col_session_t *sess)
         return EINVAL;
     int rc = session_plan_controlled_diff_join_capacity(sess->plan,
             sess->join_batch_bytes != 0,
-            &capacity, &sess->base.source_ordinary_join_candidate);
+            &capacity, &sess->base.source_ordinary_join_candidate, has_join);
     if (rc != 0 || capacity == 0)
         return rc;
     if (!wl_columnar_memory_size_mul(capacity,
@@ -7831,7 +7834,7 @@ wl_columnar_session_k3_grant_release(void *payload)
 static int
 wl_columnar_session_k3_grants_close(wl_col_session_t *sess)
 {
-    for (unsigned i = 0; i < 3; ++i) {
+    for (unsigned i = 0; i < 4; ++i) {
         wl_evaluation_control_t **slot = &sess->k3_emergency_grants[i];
         if (!*slot) continue;
         if (sess->base.evaluation_control &&
@@ -8190,7 +8193,8 @@ col_session_create_internal(const wl_plan_t *plan, uint32_t num_workers,
     sess->mat_cache.ledger = &sess->mem_ledger;
     (void)col_mat_cache_attach_reclaimer(&sess->mat_cache);
     ledger_charge_allocators(sess);
-    relation_create_rc = session_diff_arr_registry_init(sess);
+    bool has_join = false;
+    relation_create_rc = session_diff_arr_registry_init(sess, &has_join);
     if (relation_create_rc != 0)
         goto oom;
     relation_create_rc = ENOMEM;
@@ -8412,11 +8416,14 @@ col_session_create_internal(const wl_plan_t *plan, uint32_t num_workers,
         options->evaluation_control
         && sess->num_workers == 1 &&
         wl_columnar_session_has_preserved_fusion(plan);
-    if (sess->base.source_k3_failure_candidate ||
-        sess->base.source_ordinary_join_candidate) {
-        /* Two physical frame grants can overlap. The independently registered
-        * negative parent needs its own metadata grant while both are held. */
-        for (unsigned i = 0; i < 3; ++i) {
+    /* Unrewritten recursive plans can dispatch a prepared JOIN without
+    * qualifying for ordinary or fusion grants. Keep that classification
+    * intact and reserve only the independent ACK slot in that case. */
+    bool frames = sess->base.source_k3_failure_candidate ||
+        sess->base.source_ordinary_join_candidate;
+    bool ack = has_join && options && options->evaluation_control;
+    if (frames || ack) {
+        for (unsigned i = frames ? 0 : 3; i < (ack ? 4u : 3u); ++i) {
             wl_evaluation_control_t *reserve = NULL;
             relation_create_rc = wl_evaluation_control_create(1, &reserve);
             if (relation_create_rc) goto oom;
@@ -9054,6 +9061,7 @@ col_worker_session_create(wl_col_session_t *coordinator,
     out_worker->k3_emergency_grants[0] = NULL;
     out_worker->k3_emergency_grants[1] = NULL;
     out_worker->k3_emergency_grants[2] = NULL;
+    out_worker->k3_emergency_grants[3] = NULL;
     out_worker->snapshot_source_funding = NULL;
     out_worker->snapshot_source_funding_id = 0;
     out_worker->base.owns_evaluation_control = false;
@@ -33279,7 +33287,7 @@ wl_columnar_session_prepared_parent_ack(wl_col_session_t *sess,
     wl_columnar_eval_serial_framed_host_request_t request;
     int rc = wl_columnar_session_prepared_parent_request(sess, step, &request);
     if (rc) return rc;
-    return wl_columnar_eval_stack_auto_initializer_action_ack_owned(sess,
+    return wl_columnar_eval_stack_auto_initializer_session_ack(sess,
                p->action_frame, &request, f->control, f->id,
                p->control_identity, f->allocation_identity, outcome);
 }

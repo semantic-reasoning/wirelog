@@ -3966,8 +3966,9 @@ typedef struct wl_col_session_t {
     uint64_t seed_none_identity[16];
     /* Slots 0 and 1 rotate between the actual K3 host and its pending
      * receipt. Slot 2 pays the enclosing native-error metadata operation
-     * while both child slots are occupied. Its session slot retains ownership. */
-    wl_evaluation_control_t *k3_emergency_grants[3];
+     * while both child slots are occupied. Slot 3 observes delayed initializer
+     * ACKs independently of the completed support and retained launch. */
+    wl_evaluation_control_t *k3_emergency_grants[4];
 } wl_col_session_t;
 
 /* Distinct unpublished destination, immutable non-owning source fields.
@@ -10136,6 +10137,7 @@ int wl_columnar_eval_stack_framed_writable(
 extern void (*wl_columnar_eval_stack_test_launch_claim)(
     wl_columnar_eval_serial_framed_attempt_t *, wl_evaluation_control_t *,
     bool, int);
+extern bool wl_columnar_eval_stack_test_ack_finish_cancel;
 extern unsigned wl_columnar_eval_stack_test_init_cancel_at;
 extern unsigned wl_columnar_eval_stack_test_init_samples;
 extern unsigned wl_columnar_eval_stack_test_paid_cancel_at;
@@ -10291,7 +10293,14 @@ int wl_columnar_eval_stack_auto_initializer_action_owned(
     const wl_columnar_eval_serial_framed_host_request_t *,
     wl_evaluation_control_t *, uint64_t, const void *,
     wl_columnar_eval_stack_prepared_init_action_outcome_t *);
+#ifdef WL_SESSION_TEST_HOOKS
 int wl_columnar_eval_stack_auto_initializer_action_ack_owned(
+    wl_col_session_t *, wl_columnar_eval_stack_cleanup_frame_t *,
+    const wl_columnar_eval_serial_framed_host_request_t *,
+    wl_evaluation_control_t *, uint64_t, uint64_t, uint64_t,
+    const wl_columnar_eval_stack_prepared_init_action_outcome_t *);
+#endif
+int wl_columnar_eval_stack_auto_initializer_session_ack(
     wl_col_session_t *, wl_columnar_eval_stack_cleanup_frame_t *,
     const wl_columnar_eval_serial_framed_host_request_t *,
     wl_evaluation_control_t *, uint64_t, uint64_t, uint64_t,
