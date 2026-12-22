@@ -656,3 +656,37 @@ construction count and Original debit and complete its successor calls.
 The tests establish retry behavior. Scalar bounds on actor and binding
 calls, refusal and return costs and the simultaneous Source carry still
 require separate proof.
+
+### Final consumption of the retained CHILD
+
+The framed caller checks that the pending grant is inactive and its
+completed report matches the pending generation. That report cannot
+authenticate the constructor's return code. On an automatic launch,
+the stack additionally matches the pending CHILD to the registered
+launch pointer, generation, allocation identity and saved protocol.
+A different protocol returns EINVAL before any automatic abort or
+release. A refused FINISH constructor retains its own nonzero protocol
+through consumption and can then retry FINISH. Cancelled initialization
+uses its separate prepaid disposition and ACK.
+
+Non-REDUCE consumption observes the current Native grant after the
+launch proof (12) and after choosing the abort disposition and cause
+locally (13). Neither observation charges work. Both precede the first
+automatic state write. From there the same turn records the disposition,
+resets the pending fields and releases the launch once. The facade may
+already have recorded native cleanup intent at entry.
+
+On the tested framed route two 384-unit host charges precede the
+128-unit automatic consume. A limit of 895 refuses that last charge.
+With 896 the ABORT fixture stops at each observation in succession,
+checks the completed Native debit of 896 and preserved launch, then
+retries successfully at 896. The four session fixtures extend the
+six selection and twenty-two maintenance stops above with two final
+consumption stops each for publication and FINISH. The serial fixture
+also submits stale ADVANCE and ABORT protocols after publication, a
+refused FINISH constructor and completed FINISH. Each refusal preserves
+the launch reference count and Original debit before a correct retry.
+
+These tests do not price the nested validation, release, stopped return
+or the caller's inherited Source work. The 896 threshold is specific to
+this host path.

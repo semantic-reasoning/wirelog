@@ -874,7 +874,8 @@ wl_columnar_eval_serial_framed_consume_result_internal(
     rc = wl_columnar_eval_serial_framed_fund(funding, funding_id, ctx->control);
     if (rc) return rc;
     bool consumed = false;
-    rc = wl_columnar_eval_stack_auto_consume(ctx, funding, funding_id,
+    rc = wl_columnar_eval_stack_auto_consume(ctx, child_protocol, funding,
+            funding_id,
             abort_intent, &consumed);
     (void)wl_evaluation_control_extrema_grant_cut(funding, funding_id);
     if (rc || consumed) return rc;

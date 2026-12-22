@@ -22049,6 +22049,41 @@ test_entry_automatic_begin_failure_turnover(void)
     entry_destroy(&f);
 }
 
+/* Replay only the wrong constructor return. A stale ABORT must not
+ * acquire authority over the Original or retire the held CHILD. */
+static void
+entry_stale_launch(entry_fixture_t *f)
+{
+    wl_columnar_eval_serial_framed_host_request_t saved = f->previous;
+    wl_evaluation_control_t *launch = saved.previous_funding;
+    uint64_t refs, work;
+    CHECK(saved.previous_valid && launch && saved.previous_funding_id &&
+        !wl_evaluation_control_test_references(launch, &refs) &&
+        !wl_evaluation_control_test_active_consumed(f->operation, f->id,
+        &work));
+    for (unsigned aborting = 0; aborting < 2; ++aborting) {
+        f->previous.previous_protocol = saved.previous_protocol ? 0 : EOVERFLOW;
+        CHECK(entry_turn_action(f, aborting ?
+            WL_COLUMNAR_EVAL_SERIAL_FRAMED_ABORT :
+            WL_COLUMNAR_EVAL_SERIAL_FRAMED_ADVANCE, 896) == EINVAL);
+        f->previous.previous_protocol = saved.previous_protocol;
+        wl_columnar_eval_stack_test_auto_observation_t view;
+        uint64_t current, used;
+        CHECK(!wl_columnar_eval_stack_test_auto_observe(
+                f->session->cleanup_active,
+                f->session, &view) && view.launch == launch &&
+            view.launch_id == saved.previous_funding_id &&
+            view.launch_protocol == saved.previous_protocol &&
+            !view.abort_requested && !view.busy &&
+            !wl_evaluation_control_test_references(launch, &current) &&
+            current == refs &&
+            !wl_evaluation_control_test_active_consumed(f->operation, f->id,
+            &used) &&
+            used == work && !wl_evaluation_control_observe_attempt(f->operation,
+            f->id));
+    }
+}
+
 static void
 test_entry_automatic_prepared_funding(unsigned peer_count)
 {
@@ -22269,6 +22304,7 @@ test_entry_automatic_prepared_funding(unsigned peer_count)
     CHECK(!memcmp(&f.previous, &previous, sizeof(previous)));
     CHECK(!wl_evaluation_control_report(launch, &after)
         && !memcmp(&before, &after, sizeof(before)));
+    entry_stale_launch(&f);
     CHECK(!entry_turn(&f, false, 896));
     CHECK(!wl_columnar_eval_stack_test_auto_observe(f.session->cleanup_active,
         f.session, &observed) && !observed.launch);
@@ -22290,6 +22326,7 @@ test_entry_automatic_prepared_funding(unsigned peer_count)
         f.session, &observed) && observed.launch && observed.finish
         && observed.receipt_phase == WL_COLUMNAR_EVAL_STACK_PREPARED_ACKED);
     entry_automatic_parked_geometry(&f);
+    entry_stale_launch(&f);
     CHECK(!entry_turn(&f, false, 896));
     CHECK(!entry_turn(&f, false, 1600));
     CHECK(!wl_columnar_eval_stack_test_auto_observe(f.session->cleanup_active,
@@ -22306,6 +22343,7 @@ test_entry_automatic_prepared_funding(unsigned peer_count)
     }
     CHECK(observed.finish && observed.launch);
     entry_automatic_parked_geometry(&f);
+    entry_stale_launch(&f);
     entry_complete(&f);
     CHECK(!f.reply.execution_result && f.reply.committed);
     const col_rel_t *output = session_find_rel(f.session, "output");
