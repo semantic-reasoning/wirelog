@@ -8638,6 +8638,31 @@ wl_columnar_eval_stack_auto_fund(wl_evaluation_control_t *funding, uint64_t id,
     return wl_evaluation_control_charge_attempt(funding, id, work);
 }
 
+#ifdef WL_SESSION_TEST_HOOKS
+void (*wl_columnar_eval_stack_test_auto_cut)(
+    wl_columnar_eval_serial_framed_attempt_t *, wl_evaluation_control_t *,
+    uint64_t, unsigned);
+#endif
+
+/* The serial Source body has already finished on maintenance entry.
+ * Only this turn's active Native grant can observe these checks. Leave
+ * the REDUCE progress protocol and all positive admissions unchanged. */
+static int
+wl_columnar_eval_stack_auto_cut(
+    wl_columnar_eval_serial_framed_attempt_t *ctx,
+    wl_evaluation_control_t *funding, uint64_t id, unsigned ordinal)
+{
+    if (!ctx->session) return EINVAL;
+    if (ctx->session->base.source_reduce_candidate) return 0;
+#ifdef WL_SESSION_TEST_HOOKS
+    if (wl_columnar_eval_stack_test_auto_cut)
+        wl_columnar_eval_stack_test_auto_cut(ctx, funding, id, ordinal);
+#else
+    (void)ordinal;
+#endif
+    return wl_evaluation_control_observe_attempt(funding, id);
+}
+
 static int
 wl_columnar_eval_stack_auto_bind(
     wl_columnar_eval_serial_framed_attempt_t *ctx,
@@ -8654,19 +8679,29 @@ wl_columnar_eval_stack_auto_bind(
         || f->identity != f || f->session != ctx->session
         || ctx->session->cleanup_active != f) return EINVAL;
     wl_columnar_eval_stack_recursive_progress(f);
-    if (!wl_columnar_eval_serial_framed_owner_valid(ctx, f)
-        || f->numeric_plan_owner != n
+    rc = wl_columnar_eval_stack_auto_cut(ctx, funding, id, 1);
+    if (rc) return rc;
+    if (!wl_columnar_eval_serial_framed_owner_valid(ctx, f)) return EINVAL;
+    rc = wl_columnar_eval_stack_auto_cut(ctx, funding, id, 2);
+    if (rc) return rc;
+    if (f->numeric_plan_owner != n
         || !wl_columnar_eval_plan_numeric_owner_valid(n, f)) return EINVAL;
     wl_columnar_eval_stack_recursive_progress(f);
+    rc = wl_columnar_eval_stack_auto_cut(ctx, funding, id, 3);
+    if (rc) return rc;
     if (n->session != ctx->session || n->control != ctx->control
         || n->attempt_id != ctx->attempt_id || n->plan != ctx->plan
         || n->private_bindings != ctx->private_bindings
         || !n->plan || !n->plan->ops || n->cursor >= n->end
         || n->end > n->plan->op_count || n->composed_busy)
         return EINVAL;
+    rc = wl_columnar_eval_stack_auto_cut(ctx, funding, id, 4);
+    if (rc) return rc;
     if (ctx->capture_out && !wl_columnar_eval_stack_frame_copy_output(f,
         (const void *)ctx->capture_out,
         sizeof(*ctx->capture_out))) return EINVAL;
+    rc = wl_columnar_eval_stack_auto_cut(ctx, funding, id, 5);
+    if (rc) return rc;
     if (a->busy) return EBUSY;
     const wl_columnar_eval_private_bindings_t *bindings = n->private_bindings;
     if (a->saved_binding) {
@@ -8685,6 +8720,10 @@ wl_columnar_eval_stack_auto_bind(
             || wl_evaluation_control_active_attempt_id(ctx->control)
             != ctx->attempt_id)
             return EINVAL;
+    }
+    rc = wl_columnar_eval_stack_auto_cut(ctx, funding, id, 6);
+    if (rc) return rc;
+    if (!a->saved_binding && bindings) {
         a->saved_binding = bindings;
         a->saved_binding_generation = bindings->generation;
     }
@@ -9230,21 +9269,37 @@ wl_columnar_eval_stack_auto_maintain(
         || request->previous_funding_id != a->launch_id
         || request->previous_protocol != a->launch_protocol) return EINVAL;
     wl_columnar_eval_stack_recursive_progress(f);
+    rc = wl_columnar_eval_stack_auto_cut(ctx, request->funding,
+            request->funding_id, 7);
+    if (rc) return rc;
     if (ctx->phase != WL_COLUMNAR_EVAL_SERIAL_FRAMED_PENDING
         || ctx->pending_action != WL_COLUMNAR_EVAL_SERIAL_FRAMED_CHILD
         || ctx->pending_funding != a->launch
         || ctx->pending_funding_id != a->launch_id
         || request->funding == a->launch) return EINVAL;
     wl_columnar_eval_stack_recursive_progress(f);
+    rc = wl_columnar_eval_stack_auto_cut(ctx, request->funding,
+            request->funding_id, 8);
+    if (rc) return rc;
     if (wl_evaluation_control_identity(a->launch) != a->launch_identity
         || wl_evaluation_control_active_attempt_id(a->launch)) return EINVAL;
     wl_columnar_eval_stack_recursive_progress(f);
+    rc = wl_columnar_eval_stack_auto_cut(ctx, request->funding,
+            request->funding_id, 9);
+    if (rc) return rc;
     if (wl_evaluation_control_report(a->launch, &report)
         || report.attempt_id != a->launch_id || report.cleanup_status
-        || (report.execution_status && report.execution_status != EOVERFLOW)
-        || ctx->child.cursor != a->cursor
+        || (report.execution_status &&
+        report.execution_status != EOVERFLOW)) return EINVAL;
+    rc = wl_columnar_eval_stack_auto_cut(ctx, request->funding,
+            request->funding_id, 10);
+    if (rc) return rc;
+    if (ctx->child.cursor != a->cursor
         || &ctx->child.plan->ops[a->cursor] != a->operation) return EINVAL;
     wl_columnar_eval_stack_recursive_progress(f);
+    rc = wl_columnar_eval_stack_auto_cut(ctx, request->funding,
+            request->funding_id, 11);
+    if (rc) return rc;
     request->reply->kind = WL_COLUMNAR_EVAL_SERIAL_FRAMED_REPLY_PREPARED_MORE;
     rc = wl_columnar_eval_stack_auto_fund(request->funding,
             request->funding_id, request->operation, 128);

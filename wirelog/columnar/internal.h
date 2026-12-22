@@ -10138,6 +10138,9 @@ extern void (*wl_columnar_eval_stack_test_launch_claim)(
     wl_columnar_eval_serial_framed_attempt_t *, wl_evaluation_control_t *,
     bool, int);
 extern bool wl_columnar_eval_stack_test_ack_finish_cancel;
+extern void (*wl_columnar_eval_stack_test_auto_cut)(
+    wl_columnar_eval_serial_framed_attempt_t *, wl_evaluation_control_t *,
+    uint64_t, unsigned);
 extern void (*wl_columnar_eval_stack_test_ack_committed)(wl_col_session_t *);
 extern unsigned wl_columnar_eval_stack_test_init_cancel_at;
 extern unsigned wl_columnar_eval_stack_test_init_samples;
