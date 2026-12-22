@@ -990,15 +990,16 @@ def linux_clang_shard_node(graph):
 
 
 GCC_SANITIZER_NODE = "Sanitizers / ubuntu-26.04 / gcc"
+CLANG_SANITIZER_NODE = "Sanitizers / ubuntu-26.04 / clang"
 
 
-def gcc_sanitizer_shard_node(graph):
-    """Read the GCC sanitizer shard name and count from ci-pr.yml."""
+def sanitizer_shard_node(graph, collector):
+    """Read a sanitizer collector's shard name and count from ci-pr.yml."""
     found = [(name, int(match[1])) for name in graph
              for match in [re.fullmatch(
-                 re.escape(GCC_SANITIZER_NODE) + r" / shard "
+                 re.escape(collector) + r" / shard "
                  r"\$\{\{ matrix\.shard \}\} of (\d+)", name)] if match]
-    assert len(found) == 1, f"expected one GCC sanitizer shard node, got {found}"
+    assert len(found) == 1, f"expected one {collector} shard node, got {found}"
     return found[0]
 
 
@@ -1123,7 +1124,7 @@ class DependencyGraph(unittest.TestCase):
             self.assertNotIn(spurious, self.graph)
 
     def test_every_node_resolves_against_a_real_run(self):
-        # The captured run predates the Linux Clang, TSan and GCC sanitizer
+        # The captured run predates the Linux Clang build, TSan and sanitizer
         # shards and the #2473 exemption job. Add their current names.
         _, jobs = fixture("run-success")
         node, count = linux_clang_shard_node(self.graph)
@@ -1135,19 +1136,23 @@ class DependencyGraph(unittest.TestCase):
             names += [shard_node.replace("${{ matrix.shard }}", str(k))
                       for k in range(1, shard_count + 1)]
         names.append(EXEMPTION_NODE)
-        sanitizer_node, sanitizer_count = gcc_sanitizer_shard_node(self.graph)
-        sanitizer_shards = [sanitizer_node.replace("${{ matrix.shard }}", str(k))
-                            for k in range(1, sanitizer_count + 1)]
-        names.extend(sanitizer_shards)
+        shards_of = {}
+        for collector in (GCC_SANITIZER_NODE, CLANG_SANITIZER_NODE):
+            node, count = sanitizer_shard_node(self.graph, collector)
+            shards_of[collector] = [node.replace("${{ matrix.shard }}", str(k))
+                                    for k in range(1, count + 1)]
+            names.extend(shards_of[collector])
         edges, drift = tool.match_graph_to_jobs(self.graph, names)
         self.assertEqual(drift["nodes_without_job"], [])
         self.assertEqual(drift["jobs_without_node"], [])
         self.assertEqual(set(edges), set(names))
-        self.assertEqual(set(edges[GCC_SANITIZER_NODE]),
-                         {"Detect build-triggering changes", *sanitizer_shards})
-        for shard in sanitizer_shards:
-            self.assertEqual(set(edges[shard]), {
-                "Detect build-triggering changes", "TSan-native / ubuntu-26.04 / gcc"})
+        for collector, shards in shards_of.items():
+            self.assertEqual(set(edges[collector]),
+                             {"Detect build-triggering changes", *shards})
+            for shard in shards:
+                self.assertEqual(set(edges[shard]), {
+                    "Detect build-triggering changes",
+                    "TSan-native / ubuntu-26.04 / gcc"})
 
     def test_matrix_placeholders_match_expanded_names(self):
         pattern = tool.name_pattern("Build / ${{ matrix.os }} / ${{ m }}")
@@ -1269,14 +1274,15 @@ class CriticalPath(unittest.TestCase):
         # every edge on the reported chain is known: the number is final.
         # Flagging it because some unrelated edge elsewhere was unavailable
         # would attach a caveat that does not apply to the value shown.
-        # The capture predates the Linux Clang, TSan and GCC sanitizer shards
-        # and the #2473 exemption check. GitHub reports each skipped matrix
+        # The capture predates the Linux Clang build, TSan and sanitizer
+        # shards and the #2473 exemption check. GitHub reports each skipped matrix
         # under its unexpanded name. The collectors run and fail.
         run, jobs = fixture("run-skip-cascade")
         jobs = copy.deepcopy(jobs)
         graph = tool.extract_graph(self.WORKFLOW)
         jobs["jobs"] = [j for j in jobs["jobs"] if j["name"] not in {
-            "TSan / ubuntu-26.04 / ${{ matrix.compiler }}", GCC_SANITIZER_NODE}]
+            "TSan / ubuntu-26.04 / ${{ matrix.compiler }}", GCC_SANITIZER_NODE,
+            CLANG_SANITIZER_NODE}]
         cascade_row = {
             "conclusion": "skipped", "status": "completed", "steps": [],
             "created_at": "2026-09-11T07:14:47Z",
@@ -1290,8 +1296,12 @@ class CriticalPath(unittest.TestCase):
         jobs["jobs"] += [
             {"name": linux_clang_shard_node(graph)[0], **cascade_row},
             {"name": "Build / ubuntu-26.04 / clang", **collector_row},
-            {"name": gcc_sanitizer_shard_node(graph)[0], **cascade_row},
-            {"name": GCC_SANITIZER_NODE, **collector_row}]
+            {"name": sanitizer_shard_node(graph, GCC_SANITIZER_NODE)[0],
+             **cascade_row},
+            {"name": GCC_SANITIZER_NODE, **collector_row},
+            {"name": sanitizer_shard_node(graph, CLANG_SANITIZER_NODE)[0],
+             **cascade_row},
+            {"name": CLANG_SANITIZER_NODE, **collector_row}]
         for shard_node, compiler, _count in tsan_shard_nodes(graph):
             jobs["jobs"] += [
                 {"name": f"TSan / ubuntu-26.04 / {compiler} / build",

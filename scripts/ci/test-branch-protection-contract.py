@@ -199,6 +199,8 @@ CONCRETE_BUILD_JOBS = (
     "sanitizer-matrix",
     "sanitizer-gcc-shards",
     "sanitizer-gcc",
+    "sanitizer-clang-shards",
+    "sanitizer-clang",
     # The TSan lanes build in the *-build jobs and the shards need them
     # (rebuilding only when their workspace differs), so the build-scope gate
     # lands on the build jobs.
