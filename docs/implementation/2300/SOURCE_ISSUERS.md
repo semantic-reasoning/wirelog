@@ -351,8 +351,12 @@ address of slot 3 as owner. Workers inherit no slot. Creation unwind and
 CLOSE retire this attachment through the existing grant release path.
 
 After building its request the exclusive parent resets cancellation on
-the inactive slot and calls begin_record with that stable owner. This
-direct issuance is separate from the lexical starts in the census.
+the inactive slot and calls
+`wl_evaluation_control_private_source_begin_observed` with that stable
+owner. It publishes the active generation and observes cancellation
+under the same mutex. A stop latches on this generation. The proof
+must still return through its matching FINISH. This direct issuance
+is separate from the lexical starts in the census.
 Its limit of one permits BEGIN. Only the completed support paid for the
 action and discharge. The observer consumes zero. Opening a fresh
 allocation here can strand Snapshot recovery after identity exhaustion.
@@ -377,14 +381,27 @@ obligation and write the reply. The parent then releases its last launch
 reference only for a consumed disposition. The manual serial test driver
 has a separate test-only entry without a session observer.
 
-Each of the four session fixtures cancels at each of the 23 sample
-ordinals and immediately
-before observer FINISH. The same support identity and generation must
-survive every refusal. These histories cover the first action, physical
-publication and cancelled launch consumption, including successor and
-destruction checks. This splits the key interval. It does not certify
-creation and CLOSE, actor ABI, nested payers, refusal returns, final
-settlement and release or correlated carry.
+The contended session fixtures bind every observer report to the same
+completed MAIN and retained launch until discharge. The post-commit hook
+runs after the reply is written and before the parent releases the launch.
+It checks the stopped MAIN still reports 256 consumed and the observer
+reports zero. Every observer generation advances by one on its original
+allocation. A refused MAIN creates no observer generation.
+
+The K3 verifier checks one ordered ACK record per paid turn. A normal
+turn uses three generations for two stale requests and one discharge.
+The first turn and each publication or cancelled launch additionally
+stop at each of the 23 samples and immediately before FINISH. Each such
+turn therefore advances by 27 generations. For N completed constructions
+and S clear steps, expect N × (S + 8) paid turns and a final generation of
+3 × N × (S + 8) + 24 × (N + 1). For cancellation during CLAIM the four
+turns end at generations 27, 30, 33 and 60, independently for retry and
+immediate CLOSE. The records mark publication with P, consumed launch
+with L and all other actions with A.
+
+These histories establish issuance order and one-use disposition. They
+leave the scalar bounds for creation, CLOSE, actor ABI, nested payers,
+refusal returns, final settlement, release and correlated carry open.
 
 ### MAIN opening and failed support ownership
 
