@@ -1008,6 +1008,95 @@ init_emit(init_route_row_t row, bool opening, bool cancelled,
         r->issued, r->bank, r->finished, r->empty, r->paid, r->reported);
 }
 
+/* Cancel each successive owner and launch observation, then let the
+ * same CHILD progress with fresh grants. Never retain a test reference. */
+static struct {
+    unsigned stops[3];
+    uint64_t id, consumed, original, attempt, prefix;
+    uint64_t launch_identity[3], launch_generation[3];
+    wl_evaluation_control_t *grant;
+    wl_columnar_eval_stack_test_auto_observation_t before;
+} auto_cuts;
+
+static void
+auto_cut(wl_columnar_eval_serial_framed_attempt_t *ctx,
+    wl_evaluation_control_t *grant, uint64_t id, unsigned ordinal)
+{
+    CHECK(!auto_cuts.grant && grant != ctx->control &&
+        grant != ctx->pending_funding);
+    wl_columnar_eval_stack_test_auto_observation_t *view = &auto_cuts.before;
+    CHECK(!wl_columnar_eval_stack_test_auto_observe(ctx->frame, ctx->session,
+        view) && !view->busy);
+    unsigned lane = !view->launch ? 0u : view->finish ? 2u : 1u;
+    if (ordinal == 1)
+        CHECK(!wl_evaluation_control_test_active_consumed(grant, id,
+            &auto_cuts.prefix));
+    if (ordinal != auto_cuts.stops[lane] + 1u) return;
+    if (lane) {
+        CHECK(ctx->pending_funding == view->launch &&
+            ctx->pending_funding_id == view->launch_id &&
+            ctx->pending_action == WL_COLUMNAR_EVAL_SERIAL_FRAMED_CHILD);
+        uint64_t identity =
+            wl_evaluation_control_identity(ctx->pending_funding);
+        if (ordinal == 1) {
+            auto_cuts.launch_identity[lane] = identity;
+            auto_cuts.launch_generation[lane] = view->launch_id;
+        }
+        CHECK(identity && identity == auto_cuts.launch_identity[lane] &&
+            view->launch_id == auto_cuts.launch_generation[lane] &&
+            !wl_evaluation_control_active_attempt_id(ctx->pending_funding));
+    }
+    CHECK(!wl_evaluation_control_test_active_consumed(grant, id,
+        &auto_cuts.consumed) && auto_cuts.consumed ==
+        auto_cuts.prefix + (ordinal > 6 ? 192u : 0u));
+    auto_cuts.grant = grant;
+    auto_cuts.id = id;
+    auto_cuts.attempt = ctx->attempt_id;
+    CHECK(!wl_evaluation_control_test_active_consumed(ctx->control,
+        ctx->attempt_id, &auto_cuts.original));
+    ++auto_cuts.stops[lane];
+    wl_evaluation_control_request_cancel(grant);
+}
+
+static void
+auto_cut_finished(const wl_col_session_t *session,
+    wl_columnar_eval_serial_framed_host_action_t action,
+    wl_evaluation_control_t *grant, int protocol)
+{
+    (void)action;
+    if (!auto_cuts.grant) return;
+    wl_evaluation_control_report_t report;
+    CHECK(grant == auto_cuts.grant &&
+        protocol == WL_EVALUATION_CONTROL_CANCELLED &&
+        !wl_evaluation_control_report(grant, &report) &&
+        report.attempt_id == auto_cuts.id && report.result == protocol &&
+        report.consumed == auto_cuts.consumed);
+    uint64_t consumed;
+    CHECK(!wl_evaluation_control_test_active_consumed(
+            session->base.evaluation_control, auto_cuts.attempt, &consumed) &&
+        consumed == auto_cuts.original);
+    wl_columnar_eval_stack_test_auto_observation_t after;
+    const wl_columnar_eval_stack_test_auto_observation_t *before =
+        &auto_cuts.before;
+    CHECK(!wl_columnar_eval_stack_test_auto_observe(session->cleanup_active,
+        session, &after) && !after.busy && after.receipt == before->receipt &&
+        after.launch == before->launch &&
+        after.launch_id == before->launch_id &&
+        after.saved_binding == before->saved_binding &&
+        after.saved_binding_generation == before->saved_binding_generation &&
+        after.cursor == before->cursor && after.phase == before->phase &&
+        after.operation == before->operation &&
+        after.abort_requested == before->abort_requested &&
+        after.launch_protocol == before->launch_protocol &&
+        after.initializer_pending == before->initializer_pending &&
+        after.committed == before->committed &&
+        after.finish == before->finish &&
+        after.receipt_phase == before->receipt_phase &&
+        after.parent_phase == before->parent_phase &&
+        after.numeric_phase == before->numeric_phase);
+    auto_cuts.grant = NULL;
+}
+
 /* The session parent's initializer on one route, defined by the branch the
  * step takes and asserted at every action:
  *
@@ -1067,6 +1156,17 @@ test_prepared_init_session(init_route_row_t row)
     CHECK(healthy.births == 1u && healthy.births_active == general);
     CHECK(healthy.busy_refused == !snapshot);
     CHECK(healthy.constructions > 1u);
+    memset(&auto_cuts, 0, sizeof(auto_cuts));
+    wl_columnar_eval_stack_test_auto_cut = auto_cut;
+    wl_columnar_session_test_framed_grant_finished = auto_cut_finished;
+    init_session_case(program, snapshot, observed,
+        &(init_plan_t){.construction = 1u, .successors = true}, &o);
+    wl_columnar_eval_stack_test_auto_cut = NULL;
+    wl_columnar_session_test_framed_grant_finished = NULL;
+    CHECK(!o.result && o.consumed == healthy.consumed &&
+        o.constructions == healthy.constructions && o.calls == healthy.calls &&
+        !auto_cuts.grant && auto_cuts.stops[0] == 6 &&
+        auto_cuts.stops[1] == 11 && auto_cuts.stops[2] == 11);
     /* Six lost claims require two further paid turns per construction.
      * Each turn must survive one denied support and two denied ACKs.
      * The Original pays ADMIT exactly once. */

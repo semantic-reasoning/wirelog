@@ -614,3 +614,45 @@ the Original total with the uncontended session and count each additional
 support debit. Separate cases stop the Original before the first resumed
 CLAIM and check both a retry and destruction. The tests exercise the
 automatic filter JOIN. The batch host requires its own COMMIT payment.
+
+### Native observation across a retained launch
+
+The serial dispatcher calls `wl_columnar_eval_serial_source_body` before
+entering automatic maintenance. That call finishes any active Source
+body. The launch is also inactive. Neither can observe maintenance.
+For non-REDUCE plans, selection and maintenance check the current
+Native grant with `wl_evaluation_control_observe_attempt` and its exact
+attempt ID. REDUCE keeps its existing progress protocol.
+
+| Observation | Checks just completed | Native debit since entry |
+| --- | --- | ---: |
+| 1 | Embedded frame, session and active cleanup frame | 320 |
+| 2 | Framed owner including thread | 320 |
+| 3 | Numeric owner including thread | 320 |
+| 4 | Child, plan, range and cursor | 320 |
+| 5 | Capture output range when present | 320 |
+| 6 | Busy guard and saved or new binding proof, before saving a binding | 320 |
+| 7 | Previous reply and launch tuple | 512 |
+| 8 | Pending CHILD, funding and distinct current grant | 512 |
+| 9 | Launch identity and inactive status | 512 |
+| 10 | Completed launch report and status | 512 |
+| 11 | Cursor and operation identity | 512 |
+
+The first six checks share the 128-unit entry and 192-unit binding
+admissions. Only maintenance uses 7–11, after its next 192-unit
+admission. These totals omit caller charges. The two later 128-unit
+admissions still follow the PREPARED_MORE reply write. A stop at 7–11
+leaves the original reply untouched. The host retires the failed grant
+and retries with the previous launch still held. No observation pays
+for work, transfers a claim or clears accumulated Source work.
+
+Each of the four initializer session fixtures cancels six selection
+turns, eleven publication maintenance turns and eleven FINISH maintenance
+turns. It checks the frozen grant against live consumption at the cut,
+the 192-unit increase from the first observation on each maintenance
+turn, the unchanged Original total and the launch identity and generation
+across the eleven stops. The session must then match the uncontended
+construction count and Original debit and complete its successor calls.
+The tests establish retry behavior. Scalar bounds on actor and binding
+calls, refusal and return costs and the simultaneous Source carry still
+require separate proof.
