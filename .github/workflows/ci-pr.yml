@@ -937,9 +937,10 @@ jobs:
         # Syft here can make its redundant scan time out under sanitizer load,
         # so sbom_snapshot is excluded here; every other test still runs,
         # including the other sbom-suite contract checks.
-        # Distro meson (1.10.x on ubuntu-26.04) has no `meson test --exclude`,
-        # and `--no-suite sbom` would drop those contract checks too, so the
-        # exclusion is built from the configured test list at run time.
+        # `--no-suite sbom` would drop those contract checks too, so the
+        # exclusion is built from the configured test list at run time.  This
+        # job runs the pinned setup-meson Meson, whose `meson test --exclude`
+        # would also work; scripts/ci/test-required-gates.sh pins this form.
         run: |
           rest="$(meson introspect --tests builddir-san | jq -r '.[].name' | grep -Fxv sbom_snapshot | tr '\n' ' ')"
           meson test -C builddir-san $rest --print-errorlogs
