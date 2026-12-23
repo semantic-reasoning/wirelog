@@ -177,8 +177,15 @@ assert 'the generated baseline retains the declared workflow-tools action refere
     test "$(grep -Fxc './workflow-tools/.github/actions/setup-meson@UNKNOWN:NOASSERTION' "$out/snapshot.txt")" -eq 1
 refute 'the generated baseline excludes nested workflow-tools workflow files' \
     grep -Fq './workflow-tools/.github/workflows/' "$out/snapshot.txt"
-assert 'the committed baseline retains the declared workflow-tools action reference once' \
-    test "$(grep -Fxc './workflow-tools/.github/actions/setup-meson@UNKNOWN:NOASSERTION' "$root/sbom/snapshot.txt")" -eq 1
+# Syft lists a local action once per workflow file that declares it, so the
+# committed baseline carries one line per declaring workflow (today
+# release-tag.yml and tier1-sanitizers.yml) and none for the nested
+# checkout's own files.
+declaring=$(grep -lF 'uses: ./workflow-tools/.github/actions/setup-meson' \
+    "$root"/.github/workflows/*.yml | wc -l | tr -d ' ')
+assert 'a workflow declares the workflow-tools setup-meson action' test "$declaring" -ge 1
+assert 'the committed baseline retains the workflow-tools action reference once per declaring workflow' \
+    test "$(grep -Fxc './workflow-tools/.github/actions/setup-meson@UNKNOWN:NOASSERTION' "$root/sbom/snapshot.txt")" -eq "$declaring"
 refute 'the committed baseline excludes nested workflow-tools workflow files' \
     grep -Fq './workflow-tools/.github/workflows/' "$root/sbom/snapshot.txt"
 
