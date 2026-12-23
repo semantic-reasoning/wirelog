@@ -34,6 +34,7 @@
 #include "wirelog/wirelog.h"
 
 #include <inttypes.h>
+#include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -91,6 +92,23 @@ typedef struct {
     sym_table_t *syms;
 } result_set_t;
 
+/* Append to one result row.  A symbol long enough to truncate the row
+ * aborts the demo: advancing by the length vsnprintf would have written
+ * can pass the end of the row. */
+static void
+append_row(char *buf, size_t *off, const char *format, ...)
+{
+    va_list args;
+    va_start(args, format);
+    int n = vsnprintf(buf + *off, RESULT_LEN - *off, format, args);
+    va_end(args);
+    if (n < 0 || (size_t)n >= RESULT_LEN - *off) {
+        fprintf(stderr, "result row exceeds %d bytes\n", RESULT_LEN);
+        abort();
+    }
+    *off += (size_t)n;
+}
+
 static void
 format_tuple(result_set_t *rs, const char *relation, const int64_t *row,
     uint32_t ncols)
@@ -100,10 +118,11 @@ format_tuple(result_set_t *rs, const char *relation, const int64_t *row,
         abort();
     }
     char *buf = rs->rows[rs->n];
-    int off = snprintf(buf, RESULT_LEN, "%s(", relation);
+    size_t off = 0;
+    append_row(buf, &off, "%s(", relation);
     for (uint32_t i = 0; i < ncols; i++) {
         if (i > 0)
-            off += snprintf(buf + off, RESULT_LEN - off, ", ");
+            append_row(buf, &off, ", ");
         const char *str = sym_table_lookup(rs->syms, row[i]);
         if (!str) {
             fprintf(stderr,
@@ -112,9 +131,9 @@ format_tuple(result_set_t *rs, const char *relation, const int64_t *row,
                 relation, i, row[i]);
             abort();
         }
-        off += snprintf(buf + off, RESULT_LEN - off, "\"%s\"", str);
+        append_row(buf, &off, "\"%s\"", str);
     }
-    snprintf(buf + off, RESULT_LEN - off, ")");
+    append_row(buf, &off, ")");
     rs->n++;
 }
 

@@ -20,6 +20,8 @@
 #include "../wirelog/wirelog.h"
 
 #include <inttypes.h>
+#include <stdarg.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -147,6 +149,22 @@ eval_fingerprint_k(const char *src, uint32_t num_workers, uint64_t *out_fp,
  * Generate auth facts program with inserts/retracts
  * ================================================================ */
 
+/* Append to a fixed buffer.  Return false instead of advancing the cursor
+ * by the length vsnprintf would have written, which can pass the end of
+ * the buffer once a write is truncated. */
+static bool
+append_text(char *buf, size_t cap, size_t *used, const char *format, ...)
+{
+    va_list args;
+    va_start(args, format);
+    int n = vsnprintf(buf + *used, cap - *used, format, args);
+    va_end(args);
+    if (n < 0 || (size_t)n >= cap - *used)
+        return false;
+    *used += (size_t)n;
+    return true;
+}
+
 static char *
 make_auth_program_with_facts(int insert_count, int retract_count)
 {
@@ -156,8 +174,11 @@ make_auth_program_with_facts(int insert_count, int retract_count)
     if (!buf)
         return NULL;
 
-    int pos = 0;
-    pos += snprintf(buf + pos, buf_size - pos, "%s", AUTH_PROGRAM);
+    size_t pos = 0;
+    if (!append_text(buf, buf_size, &pos, "%s", AUTH_PROGRAM)) {
+        free(buf);
+        return NULL;
+    }
 
     /* Add inserts */
     for (int i = 0; i < insert_count; i++) {
@@ -168,14 +189,17 @@ make_auth_program_with_facts(int insert_count, int retract_count)
         int64_t scope_loc = i % 100;
         int64_t scope_risk = i % 4; /* 0-3, all allowed */
 
-        pos += snprintf(buf + pos, buf_size - pos,
-                "auth(%" PRId64 ", %" PRId64 ", %" PRId64 ", "
-                "%" PRId64 ", %" PRId64 ", %" PRId64 ").\n",
-                principal, resource, action,
-                scope_ts, scope_loc, scope_risk);
+        if (!append_text(buf, buf_size, &pos,
+            "auth(%" PRId64 ", %" PRId64 ", %" PRId64 ", "
+            "%" PRId64 ", %" PRId64 ", %" PRId64 ").\n",
+            principal, resource, action,
+            scope_ts, scope_loc, scope_risk)) {
+            free(buf);
+            return NULL;
+        }
     }
 
-    if (pos >= (int)buf_size - 128) {
+    if (pos >= buf_size - 128) {
         free(buf);
         return NULL;
     }
