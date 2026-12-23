@@ -1,6 +1,6 @@
 # Source issuance and handoff inventory (#2370)
 
-Census on the branch based on `330961bd`, including the session ACK observer. The units below are call
+Census on the branch based on `76db3ae0`, including the session ACK observer. The units below are call
 sites and branches, not unique controllers. An operation can use more
 than one. These inventories overlap. Adding their sizes does not yield
 a path length. They do not certify optimized caller cost or carry.
@@ -704,7 +704,7 @@ The caller must supply a fresh live grant to retry.
 | --- | --- |
 | 1 | Output isolation, pending veto, registered owner pointer and distinct support |
 | 2 | Numeric owner including actor |
-| 3 | Target disjoint from the allocation and owner |
+| 3 | External target disjoint from allocation and owner, or exact authenticated automatic receipt disjoint from owner |
 | 4 | Inert or acknowledged phase and actor if reused |
 | 5–7 | Parent, control and cursor fields, one group each |
 | 8–9 | Old and output entries |
@@ -736,14 +736,47 @@ delta and Original debit after every stop. The verifier checks the
 paired local prefixes and the independent zero or one unit difference.
 Those prefixes are measured host work, not portable admission bounds.
 
-In separate Linux C11 and POSIX Clang O2 translation units without LTO,
-BEGIN contains sixteen calls to observe_attempt. The COMMIT admission
-contains two calls to begin_cut and its nested delta proof contains
-one. Registration still calls identity and captures the actor. These
-static call sites and the component histories do not establish the
-inherited cost of the selecting caller, return and release, or the
-simultaneous Source and Native bound. Automatic selection still
-requires those proofs and an authorized embedded receipt.
+#### Holding the pending batch across the call
+
+A Linux Clang O2 build without LTO has one call from auto_select to
+unary_prepared_begin in each thread configuration. The stack translation
+unit retains seventeen held samples across selection and BEGIN, one
+locked observation in BEGIN and two current-thread calls in these
+functions combined. The pipeline contains three calls to begin_cut
+and a held sample between the operation and output checks. The same
+96 production translation units have 4,282 control and lexical-finance
+references in each configuration. The seven added references are
+four held samples, a launch identity lookup and the two calls in
+held_sample. The 178 references selected by the existing issuance
+and settlement inventory are unchanged. These counts are static.
+
+The last positive selection charge authenticates the active Native
+generation. A successful retain transfers no consumption. For the exact
+embedded receipt the selector samples after installing the launch and
+BEGIN samples after validating the output address. No external caller
+gets the embedded address exemption. Check 1 locks and rejects a
+preexisting stop. Checks 2 through 18 read the active generation and
+perform the cancellation RMW on that same support. Cancellation takes
+the locked slow path. Between 1 and 19 the owner executes synchronous
+predicates without a debit, handoff, reconfiguration or user callback.
+Check 19 locks again before the host attempts its Original payment.
+The six registration observations after that decision cannot revoke
+the result. On a non-batch component path there is no host payment.
+
+| Boundary | Active payer and retained obligation |
+| --- | --- |
+| Serial dispatch to CHILD | source_body finishes the active lexical generation before physical dispatch. No observation of the finished record is possible. The current Native grant pays selection 128, binding 192, then 128 and 128. |
+| Launch to registration | The pending numeric action stays frozen. Losing the retain yields before installing a launch. A failed BEGIN after retain has a protocol to consume, without a registered initializer. The admitted COMMIT belongs to the host until retirement. |
+| PREPARED_MORE | The parent retains the completed launch and its protocol. The current maintenance grant is separate and is released after settlement. The private Source return charges 80 and 72, or 80 and 96 with a registered unary tail. A short action has no paid ACK. |
+| MAIN to ACK | Each successful action spends 256 on its own generation. The 267 lower above retires incoming residual up to 256 before that store. It is unavailable to a second simultaneous promise. ACK uses a new private observer and validates the completed MAIN and launch. |
+| Launch consumption to retirement | The original pending numeric action survives CHILD consumption. A successful swap leaves RETIRE, and an error leaves the numeric owner responsible for rollback. The filter's WAIT_FINISH does not own the batch. |
+
+A failed offer contributes no new positive store. The per-action lower
+above applies to an actual successful initializer. It cannot be applied
+to a refusal, an arbitrary public return or a different payer. In
+particular, counting a completed launch as an active Source observer,
+or applying the same 267 to both a still outstanding Source promise and
+the Native action, would give an invalid carry proof.
 
 #### Interior successful intervals, observations 4 through 13
 
@@ -751,8 +784,10 @@ For production without test hooks or the meter, apply the
 [scalar convention](../2299/STRING_SOURCE_CARRY.md) to an active matching
 support with no latched error or stop, no recursive or outer extrema
 host, and successful mutex operations. The legacy recursive progress
-calls cannot observe this support. BEGIN therefore evaluates the same
-field predicates directly between actual cancellation samples. Other
+calls cannot observe this support. BEGIN evaluates the same field predicates directly between actual
+cancellation samples. The locked endpoint allowances below also cover
+the shorter successful held sample, which checks only generation and
+cancellation in this interval. Other
 callers retain the recursive progress calls.
 
 | From one successful cancellation RMW to the next | Scalar upper |

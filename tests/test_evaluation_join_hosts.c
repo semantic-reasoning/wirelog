@@ -17,6 +17,8 @@
                                       __FILE__, __LINE__, #x); abort(); \
                       } } while (0)
 
+#include "join_batch_funding.h"
+
 typedef struct {
     wirelog_program_t *program;
     wl_plan_t *plan;
@@ -2173,6 +2175,7 @@ public_grant_limit(const wl_col_session_t *session,
     CHECK(active && session == (wl_col_session_t *)active->session);
     if (stopped || action != WL_COLUMNAR_EVAL_SERIAL_FRAMED_ADVANCE
         || !session->cleanup_active) return proposed;
+    if (test_batch_maintenance(session)) return proposed;
     wl_columnar_eval_serial_framed_attempt_t *ctx = NULL;
     CHECK(!wl_columnar_eval_stack_framed_context(session->cleanup_active,
         (wl_col_session_t *)session, &ctx));
@@ -2650,6 +2653,7 @@ ack_boundary_limit(const wl_col_session_t *session,
 {
     if (action != WL_COLUMNAR_EVAL_SERIAL_FRAMED_ADVANCE ||
         !session->cleanup_active) return proposed;
+    if (test_batch_maintenance(session)) return proposed;
     wl_columnar_eval_serial_framed_attempt_t *ctx = NULL;
     CHECK(active && session == (wl_col_session_t *)active->session);
     CHECK(!wl_columnar_eval_stack_framed_context(session->cleanup_active,

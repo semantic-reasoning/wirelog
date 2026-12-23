@@ -39,6 +39,8 @@ void wl_columnar_join_pipeline_test_swap_batch_output(
     col_rel_t ***);
 #endif
 /* Admit the exact pending batch COMMIT before registering its receipt. */
+bool wl_columnar_join_pipeline_commit_ready(
+    const wl_columnar_eval_plan_numeric_attempt_t *);
 int wl_columnar_join_pipeline_commit_admit(
     const wl_columnar_eval_plan_numeric_attempt_t *,
     const wl_columnar_eval_stack_cleanup_frame_t *, wl_evaluation_control_t *,
@@ -122,6 +124,8 @@ extern void (*wl_columnar_join_pipeline_test_after_restore)(const void *,
     wl_columnar_eval_stack_cleanup_frame_t *, const void *);
 extern void (*wl_columnar_join_pipeline_test_dispatch_observe)(
     wl_evaluation_control_t *, uint64_t);
+void wl_columnar_join_pipeline_test_before_prepared_commit(
+    const wl_columnar_eval_stack_unary_prepared_t *);
 extern void (*wl_columnar_join_pipeline_test_numeric_checkpoint)(
     wl_evaluation_control_t *, unsigned, uint64_t, uint32_t, uint64_t);
 extern void (*wl_columnar_join_pipeline_test_first_error)(

@@ -22,6 +22,8 @@
                                       __FILE__, __LINE__, #x); abort(); \
                       } } while (0)
 
+#include "join_batch_funding.h"
+
 static wl_evaluation_control_t *active;
 static wl_session_t *active_session;
 static bool funding_test, short_grant, ordinary_decline, bare_gate_case;
@@ -214,6 +216,7 @@ funding_limit(const wl_col_session_t *session,
     if (action != WL_COLUMNAR_EVAL_SERIAL_FRAMED_ADVANCE ||
         !session->cleanup_active)
         return proposed;
+    if (test_batch_maintenance(session)) return proposed;
     wl_columnar_eval_serial_framed_attempt_t *root = NULL;
     CHECK(!wl_columnar_eval_stack_framed_context(session->cleanup_active,
         (wl_col_session_t *)session, &root));

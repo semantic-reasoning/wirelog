@@ -487,6 +487,28 @@ batch_event(wl_evaluation_control_t *control, unsigned event,
 {
     if (!inline_position || !path_child || !inline_batch_op) return;
     CHECK(control == controlled_session->evaluation_control);
+    if (event == WL_COLUMNAR_JOIN_PIPELINE_TEST_BEFORE_COMMIT ||
+        event == WL_COLUMNAR_JOIN_PIPELINE_TEST_AFTER_COMMIT) {
+        /* The automatic receipt owns the frame across the swap. Observe
+         * the frozen binding and operation without borrowing the child. */
+        wl_col_session_t *s = COL_SESSION(controlled_session);
+        wl_columnar_eval_stack_test_auto_observation_t view;
+        CHECK(!wl_columnar_eval_stack_test_auto_observe(s->cleanup_active, s,
+            &view));
+        bool after = event == WL_COLUMNAR_JOIN_PIPELINE_TEST_AFTER_COMMIT;
+        CHECK(view.busy && view.launch && view.launch_id &&
+            view.saved_binding == selected_bindings &&
+            view.saved_binding_generation == selected_bindings->generation &&
+            view.parent_phase == WL_COLUMNAR_EVAL_SERIAL_FRAMED_PENDING &&
+            view.numeric_phase ==
+            WL_COLUMNAR_EVAL_PLAN_NUMERIC_COMPOSE_PENDING &&
+            view.cursor < selected_plan->op_count &&
+            view.operation == &selected_plan->ops[view.cursor] &&
+            view.committed == after && view.receipt_phase == (after ?
+            WL_COLUMNAR_EVAL_STACK_PREPARED_COMMITTED_DRAIN :
+            WL_COLUMNAR_EVAL_STACK_PREPARED_SEALED));
+        return;
+    }
     wl_columnar_eval_serial_framed_attempt_t *r = actual_body();
     if (r->child.cursor >= selected_plan->op_count ||
         &selected_plan->ops[r->child.cursor] != inline_batch_op) return;

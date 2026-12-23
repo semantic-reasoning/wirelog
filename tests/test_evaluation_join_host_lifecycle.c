@@ -378,12 +378,24 @@ destroy(fixture_t *f)
     wl_plan_free(f->plan); wirelog_program_free(f->program);
 }
 
+static unsigned batch_admissions;
+static void
+batch_admission(wl_evaluation_control_t *funding, unsigned ordinal)
+{
+    CHECK(wl_evaluation_control_active_attempt_id(funding));
+    if (ordinal == 19) ++batch_admissions;
+}
+
 static void
 step_pair(fixture_t *f, const state_t *old, bool observed,
     unsigned expected_prepared)
 {
     trace();
+    batch_admissions = 0;
+    wl_columnar_eval_stack_test_begin_cut = batch_admission;
     CHECK(!finish(f->sessions[0]));
+    wl_columnar_eval_stack_test_begin_cut = NULL;
+    CHECK(batch_admissions == expected_prepared);
     wl_columnar_join_pipeline_test_numeric_checkpoint = NULL;
     verify(f->sessions[0], &f->state);
     if (prepared != expected_prepared || produced <= 2 || acked <= 2 ||

@@ -409,7 +409,7 @@ typedef struct wl_columnar_eval_stack_auto {
     uint32_t cursor;
     wl_columnar_eval_stack_auto_phase_t phase;
     int launch_protocol, stop_result;
-    bool busy, finish, abort_requested, declined;
+    bool busy, finish, abort_requested, declined, batch;
 } wl_columnar_eval_stack_auto_t;
 
 typedef struct wl_columnar_eval_stack_prepared_initializer {
@@ -7203,10 +7203,44 @@ wl_columnar_eval_stack_begin_cut(wl_evaluation_control_t *funding, uint64_t id,
 #ifdef WL_SESSION_TEST_HOOKS
     if (wl_columnar_eval_stack_test_begin_cut)
         wl_columnar_eval_stack_test_begin_cut(funding, ordinal);
-#else
-    (void)ordinal;
 #endif
+    /* The first locked check authenticates a clean support. No other
+     * debit or callback can intervene before the last locked check.
+     * Keep sampling cancellation while proving the numeric actor and
+     * the embedded target, including the nested delta proof. */
+    if (ordinal > 1 && ordinal < 19)
+        return wl_evaluation_control_held_sample(funding, id);
     return wl_evaluation_control_observe_attempt(funding, id);
+}
+
+/* Only the registered pending CHILD may use the automatic receipt. */
+static bool
+wl_columnar_eval_stack_begin_target(
+    wl_columnar_eval_stack_unary_prepared_t *p,
+    wl_columnar_eval_stack_cleanup_frame_t *frame,
+    const wl_columnar_eval_plan_numeric_attempt_t *owner,
+    wl_evaluation_control_t *funding, uint64_t id)
+{
+    const wl_columnar_eval_stack_auto_t *a =
+        wl_columnar_eval_stack_automatic(frame);
+    if (p != &a->receipt)
+        return wl_columnar_eval_stack_frame_copy_output(frame, p, sizeof(*p));
+    const wl_columnar_eval_serial_framed_attempt_t *ctx = &frame->framed;
+    return a->identity == a && a->frame == frame && a->busy && a->batch &&
+           !a->finish && a->launch == funding && a->launch_id == id &&
+           a->launch_identity == wl_evaluation_control_identity(funding) &&
+           owner == &ctx->child && ctx->identity == ctx &&
+           ctx->frame == frame &&
+           ctx->phase == WL_COLUMNAR_EVAL_SERIAL_FRAMED_PENDING &&
+           ctx->pending_action == WL_COLUMNAR_EVAL_SERIAL_FRAMED_CHILD &&
+           ctx->pending_funding == funding && ctx->pending_funding_id == id &&
+           owner->phase == WL_COLUMNAR_EVAL_PLAN_NUMERIC_COMPOSE_PENDING &&
+           owner->pending_action ==
+           WL_COLUMNAR_EVAL_PLAN_NUMERIC_COMPOSE_JOIN_BATCH &&
+           owner->plan && owner->plan->ops &&
+           owner->cursor < owner->plan->op_count &&
+           a->cursor == owner->cursor &&
+           a->operation == &owner->plan->ops[a->cursor];
 }
 
 int
@@ -7220,8 +7254,15 @@ wl_columnar_eval_stack_unary_prepared_begin(
         || !wl_columnar_eval_stack_unary_frame_valid(frame)
         || frame->session->cleanup_active != frame) return EINVAL;
     if (!wl_columnar_eval_stack_protocol_copy_output(frame, selected,
-        sizeof(*selected))
-        || !wl_columnar_eval_stack_copy_ranges_disjoint(p, sizeof(*p), selected,
+        sizeof(*selected))) return EINVAL;
+    const wl_columnar_eval_stack_auto_t *a =
+        wl_columnar_eval_stack_automatic(frame);
+    if (p == &a->receipt && a->busy && a->launch == funding &&
+        a->launch_id == id && funding && funding != owner->control) {
+        int stop = wl_evaluation_control_held_sample(funding, id);
+        if (stop) return stop;
+    }
+    if (!wl_columnar_eval_stack_copy_ranges_disjoint(p, sizeof(*p), selected,
         sizeof(*selected))
         || !wl_columnar_eval_stack_copy_ranges_disjoint(owner, sizeof(*owner),
         selected, sizeof(*selected))) return EINVAL;
@@ -7237,7 +7278,7 @@ wl_columnar_eval_stack_unary_prepared_begin(
     if (rc) return rc;
     rc = wl_columnar_eval_stack_begin_cut(funding, id, 2);
     if (rc) return rc;
-    if (!wl_columnar_eval_stack_frame_copy_output(frame, p, sizeof(*p))
+    if (!wl_columnar_eval_stack_begin_target(p, frame, owner, funding, id)
         || !wl_columnar_eval_stack_copy_ranges_disjoint(owner, sizeof(*owner),
         p, sizeof(*p))) return EINVAL;
     rc = wl_columnar_eval_stack_begin_cut(funding, id, 3);
@@ -8859,8 +8900,17 @@ wl_columnar_eval_stack_auto_select(
     *selected = false;
     /* Coarse discriminator belongs to the already paid framed CHILD turn. */
     const wl_columnar_eval_plan_numeric_attempt_t *n = &ctx->child;
-    if (n->phase != WL_COLUMNAR_EVAL_PLAN_NUMERIC_COMPOSE_UNARY_CHILD
-        || !n->plan || n->cursor >= n->end
+    bool batch = n->phase == WL_COLUMNAR_EVAL_PLAN_NUMERIC_COMPOSE_PENDING &&
+        n->pending_action == WL_COLUMNAR_EVAL_PLAN_NUMERIC_COMPOSE_JOIN_BATCH &&
+        ctx->controlled_materialized_batch_fallback &&
+        !ctx->native_cleanup && !ctx->inner_protocol &&
+        !ctx->primary_result && !ctx->abort_requested &&
+        !ctx->session->base.source_reduce_candidate &&
+        wl_columnar_join_pipeline_commit_ready(n);
+    if ((!batch &&
+        n->phase != WL_COLUMNAR_EVAL_PLAN_NUMERIC_COMPOSE_UNARY_CHILD)
+        || !n->plan || !n->plan->ops || n->cursor >= n->end ||
+        n->end > n->plan->op_count
         || n->plan->ops[n->cursor].op != WL_PLAN_OP_JOIN) return 0;
     int rc = wl_columnar_eval_stack_auto_fund(funding, id, ctx->control, 128);
     if (rc) return rc;
@@ -8875,15 +8925,17 @@ wl_columnar_eval_stack_auto_select(
     if (a->launch || f->prepared_unary || f->stream_host || c->busy)
         return EBUSY;
     bool same = a->operation == op && a->cursor == n->cursor;
-    bool finish = same && a->phase == WL_COLUMNAR_EVAL_STACK_AUTO_WAIT_FINISH
+    bool finish = !batch && same &&
+        a->phase == WL_COLUMNAR_EVAL_STACK_AUTO_WAIT_FINISH
         && c->stage == WL_COLUMNAR_FILTER_STAGE_FINISH
         && !c->control && !c->pin_owned && !c->output;
     wl_columnar_eval_stack_recursive_progress(f);
-    bool publication = (!same || a->phase == WL_COLUMNAR_EVAL_STACK_AUTO_UNUSED)
+    bool publication = batch ||
+        ((!same || a->phase == WL_COLUMNAR_EVAL_STACK_AUTO_UNUSED)
         && c->stage == WL_COLUMNAR_FILTER_STAGE_JOIN_DECIDE
         && c->join_disposition == WL_COLUMNAR_JOIN_DISPOSITION_REPLACE
         && !c->execution_result && !c->semantic_result && !c->cleanup_result
-        && f->unary_phase == WL_COLUMNAR_EVAL_STACK_UNARY_ACTIVE;
+        && f->unary_phase == WL_COLUMNAR_EVAL_STACK_UNARY_ACTIVE);
     if (!finish && !publication) return 0;
     rc = wl_columnar_eval_stack_auto_fund(funding, id, ctx->control, 128);
     if (rc) return rc;
@@ -8937,6 +8989,7 @@ wl_columnar_eval_stack_auto_select(
     a->operation = op; a->cursor = n->cursor;
     a->abort_requested = finish && a->abort_requested;
     wl_columnar_eval_stack_recursive_progress(f);
+    a->batch = batch;
     a->finish = finish; a->declined = false;
     a->stop_result = 0;
     a->busy = true;
@@ -8945,10 +8998,18 @@ wl_columnar_eval_stack_auto_select(
     ctx->pending_inner_consume = false;
     ctx->phase = WL_COLUMNAR_EVAL_SERIAL_FRAMED_PENDING;
     bool registered = false;
-    rc = finish ? wl_columnar_eval_stack_prepared_join_finish_begin_core(
-        &a->receipt, f, n, funding, id)
-        : wl_columnar_eval_stack_prepared_join_begin_core(&a->receipt, f, n,
-            &registered);
+    if (batch) {
+        rc = wl_evaluation_control_held_sample(funding, id);
+        if (!rc)
+            rc = wl_columnar_eval_stack_unary_prepared_begin(
+                &a->receipt, f, n, funding, id, &registered);
+    } else if (finish) {
+        rc = wl_columnar_eval_stack_prepared_join_finish_begin_core(
+            &a->receipt, f, n, funding, id);
+    } else {
+        rc = wl_columnar_eval_stack_prepared_join_begin_core(&a->receipt, f, n,
+                &registered);
+    }
     a->launch_protocol = rc;
     a->phase = registered ? WL_COLUMNAR_EVAL_STACK_AUTO_INITIALIZING :
         rc ? WL_COLUMNAR_EVAL_STACK_AUTO_WAIT_CONSUME :
@@ -9214,8 +9275,12 @@ wl_columnar_eval_stack_auto_initializer_action_owned(wl_col_session_t *session,
         i->launch_protocol = a->launch_protocol;
         if (!ctx->primary_result) ctx->primary_result = i->cause;
         if (!ctx->child.semantic_result) ctx->child.semantic_result = i->cause;
-        if (!f->filter.execution_result) f->filter.execution_result = i->cause;
-        if (!f->filter.semantic_result) f->filter.semantic_result = i->cause;
+        if (!a->batch) {
+            if (!f->filter.execution_result) f->filter.execution_result =
+                    i->cause;
+            if (!f->filter.semantic_result) f->filter.semantic_result =
+                    i->cause;
+        }
         wl_columnar_eval_stack_init_paid_progress(&live);
         a->launch = NULL; a->launch_id = a->launch_identity = 0;
         a->launch_protocol = i->cause;
@@ -9482,6 +9547,10 @@ wl_columnar_eval_stack_auto_maintain(
                 ? a->stop_result : WL_EVALUATION_CONTROL_CANCELLED,
                 request->funding, request->funding_id);
     } else if (p->phase == WL_COLUMNAR_EVAL_STACK_PREPARED_SEALED) {
+#ifdef WL_SESSION_TEST_HOOKS
+        if (a->batch)
+            wl_columnar_join_pipeline_test_before_prepared_commit(p);
+#endif
         rc = wl_evaluation_control_charge_attempt(p->control, p->attempt_id, 0);
         if (!rc) {
             wl_columnar_eval_stack_unary_commit_prepared_nofail(p);
@@ -9541,8 +9610,8 @@ wl_columnar_eval_stack_auto_consume(
     if (aborting) {
         cause = ctx->primary_result ? ctx->primary_result
             : n->semantic_result ? n->semantic_result
-            : c->execution_result ? c->execution_result
-            : c->semantic_result ? c->semantic_result
+            : !a->batch && c->execution_result ? c->execution_result
+            : !a->batch && c->semantic_result ? c->semantic_result
             : a->receipt.result_saved && a->receipt.first_result
             ? a->receipt.first_result : a->stop_result ? a->stop_result
             : !a->finish && a->launch_protocol ? a->launch_protocol
@@ -9556,10 +9625,11 @@ wl_columnar_eval_stack_auto_consume(
     if (aborting) {
         if (!ctx->primary_result) ctx->primary_result = cause;
         if (!n->semantic_result) n->semantic_result = cause;
-        if (!c->execution_result)
+        if (!a->batch && !c->execution_result)
             c->execution_result =
                 c->semantic_result ? c->semantic_result : cause;
-        if (!c->semantic_result) c->semantic_result = c->execution_result;
+        if (!a->batch &&
+            !c->semantic_result) c->semantic_result = c->execution_result;
         if (abort_intent &&
             wl_evaluation_control_active_attempt_id(ctx->control)
             == ctx->attempt_id)
@@ -9570,7 +9640,7 @@ wl_columnar_eval_stack_auto_consume(
     a->phase = a->launch_protocol ? (a->finish
         ? WL_COLUMNAR_EVAL_STACK_AUTO_WAIT_FINISH :
         WL_COLUMNAR_EVAL_STACK_AUTO_SKIPPED)
-        : a->finish ? WL_COLUMNAR_EVAL_STACK_AUTO_FINISHED :
+        : (a->finish || a->batch) ? WL_COLUMNAR_EVAL_STACK_AUTO_FINISHED :
         WL_COLUMNAR_EVAL_STACK_AUTO_WAIT_FINISH;
     /* The child itself was frozen, so it has no new inner receipt to consume. */
     ctx->inner_protocol = 0;

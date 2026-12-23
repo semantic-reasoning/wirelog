@@ -869,6 +869,15 @@ unsigned wl_evaluation_control_test_registration_samples;
 unsigned wl_evaluation_control_test_registration_stops;
 #endif
 
+int
+wl_evaluation_control_held_sample(wl_evaluation_control_t *control, uint64_t id)
+{
+    if (!id || wl_evaluation_control_active_attempt_id(control) != id)
+        return EINVAL;
+    if (!WL_EVALUATION_CONTROL_SAMPLE_CANCEL(control)) return 0;
+    return wl_evaluation_control_observe_attempt(control, id);
+}
+
 /* Registration is synchronous and the caller exclusively holds this
  * generation until return. Only cancellation can race it. Sample even
  * after a sticky stop, which observe_locked alone would short-circuit. */
