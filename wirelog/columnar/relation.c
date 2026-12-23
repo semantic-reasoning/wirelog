@@ -29816,7 +29816,8 @@ wl_columnar_session_seed_step(wl_columnar_session_seed_t *a)
             }
             if (a->working->ncols != a->rule->ncols)return EINVAL;
             a->rule_rows = a->rule->nrows;
-            if (!a->rule_rows) {
+            if (!a->rule_rows &&
+                !(a->recipe->recursive_identity && a->seed_rows)) {
                 a->phase = WL_COLUMNAR_SESSION_SEED_A_SORT;
                 a->stage = 0; return 0;
             }
@@ -29867,10 +29868,13 @@ wl_columnar_session_seed_step(wl_columnar_session_seed_t *a)
             /* insert_merge gives a bare head the actual result's width and
              * names with the ordinary initial capacity. It retains the old
              * head identity metadata and takes types only when rows append. */
-            const col_rel_t *donor = a->rule->ncols ? a->rule : a->target;
+            /* A recursive head stays bare until a nonempty round. */
+            bool adopt = a->rule->ncols &&
+                (!a->recipe->recursive_identity || a->rule->nrows);
+            const col_rel_t *donor = adopt ? a->rule : a->target;
             a->output = 0; a->stage = 13;
             rc = wl_columnar_session_seed_base_begin(a, donor,
-                    a->rule->ncols ? COL_REL_INIT_CAP : 0, 0,
+                    adopt ? COL_REL_INIT_CAP : 0, 0,
                     donor->schema_ok);
             if (!rc) a->base_build.types_present = false;
             return rc;
@@ -31106,7 +31110,8 @@ wl_columnar_session_seed_compact_final_step(wl_columnar_session_seed_t *a,
                 WL_COLUMNAR_SESSION_SEED_Q_EMPTY_LANES);
             return 0;
         }
-        if (q->old_capacity <= (uint64_t)q->rows*4) {
+        if (q->old_capacity <=
+            (uint64_t)q->rows*(a->recipe->recursive_identity ? 2u : 4u)) {
             /* This actor's earlier EAGAIN retains its phase/claim; no live
              * replacement can be concealed by this fresh shape skip. */
             if (a->governor &&
@@ -31120,7 +31125,8 @@ wl_columnar_session_seed_compact_final_step(wl_columnar_session_seed_t *a,
         }
         q->tight = q->rows*2;
         if (q->tight < q->rows) q->tight = UINT32_MAX;
-        if (q->tight < COL_REL_INIT_CAP) q->tight = COL_REL_INIT_CAP;
+        if (!a->recipe->recursive_identity && q->tight < COL_REL_INIT_CAP)
+            q->tight = COL_REL_INIT_CAP;
         q->phase++; return 0;
     case WL_COLUMNAR_SESSION_SEED_Q_NEW_GRID:
         if (!wl_columnar_memory_size_mul(q->width, q->tight,

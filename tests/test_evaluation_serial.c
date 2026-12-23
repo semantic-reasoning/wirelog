@@ -6584,7 +6584,7 @@ test_controlled_recursive_transaction_refusals(void)
         ".decl seed(x:int64)\n.decl a(x:int64)\n"
         "a(x) :- seed(x).\na(x+1) :- a(x).\n",
         ".decl seed(x:int64)\n.decl a(x:int64)\n"
-        "a(7).\na(x) :- seed(x).\na(x) :- a(x).\n"
+        "a(7).\na(x) :- seed(x).\na(x) :- a(x), x>0.\n"
     };
     for (unsigned shape = 0; shape < 4; ++shape) {
         wirelog_error_t error;
