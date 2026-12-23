@@ -18438,8 +18438,82 @@ prepared_batch_refusals(fixture_t *f, uint64_t before)
 }
 
 static void
+prepared_batch_cancel_registration(fixture_t *f)
+{
+    bool done = false;
+    int owner = 0;
+    wl_evaluation_control_t *grant = control_new(256, &owner);
+    uint64_t id = wl_evaluation_control_active_attempt_id(grant);
+    CHECK(wl_columnar_eval_stack_unary_prepared_init_cancel_owned(
+            f->frame, &f->record, grant, id, &done) ==
+        WL_EVALUATION_CONTROL_CANCELLED && done);
+    CHECK(!wl_evaluation_control_finish(grant, &owner, 0, 0));
+    CHECK(!wl_columnar_eval_stack_unary_prepared_init_action_ack_owned(
+            f->frame, &f->record, grant, id));
+    CHECK(!wl_evaluation_control_detach(grant, &owner));
+    wl_evaluation_control_release(grant);
+    CHECK(!wl_columnar_eval_stack_auto_initializer_pending(f->frame));
+}
+
+static void
+prepared_batch_registration(fixture_t *f, unsigned mode, unsigned stop,
+    unsigned boundary, uint64_t before)
+{
+    unsigned turns = boundary == 1 ? 1 : 2;
+    unsigned total = 0;
+    uint64_t after = 0;
+    for (unsigned turn = 0; turn < turns; ++turn) {
+        int owner = 0;
+        wl_evaluation_control_t *support = control_new(1, &owner);
+        uint64_t id = wl_evaluation_control_active_attempt_id(support);
+        wl_columnar_eval_stack_unary_prepared_t trial = {0};
+        bool selected = false;
+        wl_evaluation_control_test_registration_samples = 0;
+        wl_evaluation_control_test_registration_stops = 0;
+        wl_evaluation_control_test_registration_cancel_at = stop;
+        int rc = wl_columnar_eval_stack_unary_prepared_begin(&trial, f->frame,
+                &f->record, support, id, &selected);
+        wl_evaluation_control_test_registration_cancel_at = 0;
+        unsigned samples = wl_evaluation_control_test_registration_samples;
+        CHECK(samples == (boundary == 1 ? 1u : 6u) &&
+            wl_evaluation_control_test_registration_stops ==
+            samples - stop + 1);
+        total += samples;
+        wl_evaluation_control_report_t report;
+        CHECK(wl_evaluation_control_finish(support, &owner, 0, 0) ==
+            WL_EVALUATION_CONTROL_CANCELLED &&
+            !wl_evaluation_control_report(support, &report) &&
+            report.attempt_id == id && !report.consumed &&
+            report.stop_reason == WL_EVALUATION_CONTROL_CANCELLED);
+        CHECK(!wl_evaluation_control_detach(support, &owner));
+        wl_evaluation_control_release(support);
+        CHECK(!trial.identity && !trial.committed &&
+            !wl_evaluation_control_test_active_consumed(f->operation,
+            f->operation_id, &after));
+        if (boundary == 1) {
+            CHECK(rc == WL_EVALUATION_CONTROL_WORK_LIMIT && !selected &&
+                before == after &&
+                !wl_columnar_eval_stack_auto_initializer_pending(f->frame));
+        } else {
+            CHECK(!rc && selected && after == before + 1 &&
+                wl_columnar_eval_stack_auto_initializer_pending(f->frame));
+            prepared_batch_cancel_registration(f);
+            bool delta = false;
+            CHECK(!wl_columnar_join_pipeline_numeric_delta_owned(&f->record,
+                f->frame, &delta) && delta == prepared_batch_delta);
+            prepared_batch_paid = after;
+            wl_columnar_join_pipeline_test_numeric_checkpoint =
+                prepared_batch_resume;
+        }
+    }
+    printf(
+        "REGISTER %u stop %u samples %u before %" PRIu64 " after %" PRIu64 "\n",
+        mode, stop, total, before, after);
+}
+
+static void
 prepared_batch_parked(fixture_t *f, bool stop, uint64_t *prefix,
-    unsigned boundary, unsigned mode)
+    unsigned boundary, unsigned mode, unsigned stop_at)
 {
     bool delta = false;
     for (unsigned turn = 0; wl_columnar_join_pipeline_numeric_delta_owned(
@@ -18454,6 +18528,10 @@ prepared_batch_parked(fixture_t *f, bool stop, uint64_t *prefix,
         f->operation_id, &before));
     if (boundary) {
         CHECK(before == *prefix);
+        if (stop_at) {
+            prepared_batch_registration(f, mode, stop_at, boundary, before);
+            return;
+        }
         prepared_batch_refusals(f, before);
         wl_columnar_eval_stack_unary_prepared_t trial = {0};
         bool selected = false;
@@ -18475,19 +18553,7 @@ prepared_batch_parked(fixture_t *f, bool stop, uint64_t *prefix,
             prepared_batch_paid = after;
             wl_columnar_join_pipeline_test_numeric_checkpoint =
                 prepared_batch_resume;
-            bool done = false;
-            int owner = 0;
-            wl_evaluation_control_t *grant = control_new(256, &owner);
-            uint64_t id = wl_evaluation_control_active_attempt_id(grant);
-            CHECK(wl_columnar_eval_stack_unary_prepared_init_cancel_owned(
-                    f->frame, &f->record, grant, id, &done) ==
-                WL_EVALUATION_CONTROL_CANCELLED && done);
-            CHECK(!wl_evaluation_control_finish(grant, &owner, 0, 0));
-            CHECK(!wl_columnar_eval_stack_unary_prepared_init_action_ack_owned(
-                    f->frame, &f->record, grant, id));
-            CHECK(!wl_evaluation_control_detach(grant, &owner));
-            wl_evaluation_control_release(grant);
-            CHECK(!wl_columnar_eval_stack_auto_initializer_pending(f->frame));
+            prepared_batch_cancel_registration(f);
         }
         return;
     }
@@ -18560,9 +18626,16 @@ test_prepared_batch_publication(void)
     const wl_plan_relation_t *body = composed_find_relation(plan, "output");
     CHECK(body && body->op_count == 5 && body->ops[1].op == WL_PLAN_OP_JOIN);
     uint64_t prefixes[3] = {0};
-    for (unsigned route = 0; route < 15; ++route) {
+    for (unsigned route = 0; route < 36; ++route) {
         unsigned mode = route % 3;
         unsigned boundary = route < 9 ? 0 : route < 12 ? 1 : 2;
+        /* Repeat the refusal and every successful registration boundary
+         * with a fresh host, then exercise its paid probe after ACK. */
+        unsigned stop_at = 0;
+        if (route >= 15) {
+            boundary = route < 18 ? 1 : 2;
+            stop_at = route < 18 ? 1 : (route - 18) / 3 + 1;
+        }
         wl_plan_op_t ops[5]; memcpy(ops, body->ops, sizeof(ops));
         wl_plan_relation_t relation = *body; relation.ops = ops;
         if (mode != 2) relation.op_count = 2;
@@ -18596,7 +18669,7 @@ test_prepared_batch_publication(void)
             3) wl_columnar_join_pipeline_test_numeric_checkpoint =
                 prepared_batch_check;
         else prepared_batch_parked(&f, route >= 6, &prefixes[mode], boundary,
-                mode);
+                mode, stop_at);
         composed_run(&f);
         wl_columnar_join_pipeline_test_numeric_checkpoint = NULL;
         prepared_batch_fixture = NULL;

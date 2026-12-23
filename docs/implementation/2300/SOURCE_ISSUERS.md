@@ -782,3 +782,104 @@ This subtotal covers nine adjacent intervals on the stated successful
 path. It gives no performed-work credit and no bound on the caller's
 inherited promise, a failed return, or the remainder of BEGIN. Windows
 execution of the matching revision is independently required.
+
+#### Admission return and registration
+
+The synchronous caller keeps the same support generation active and
+exclusively attached until BEGIN returns. Only cancellation can race
+registration. The six registration samples check the saved generation
+and read cancellation with the production RMW even after a previous
+sample latched a stop. On cancellation the ordinary observer latches
+the status under the controller lock. Its return cannot reverse a
+completed host payment. The caller must FINISH the support and handle
+its report independently of the constructor result.
+
+| Sample | Immediately after |
+| --- | --- |
+| R1 | Host admission or refusal, or initializer availability for non-batch unary |
+| R2 | Target, owner, host and Original identity |
+| R3 | Plan, cursor, actor, prior target and scalar flags |
+| R4 | Key, cursors, causes and admission flags |
+| R5 | Remaining journal flags and CAPTURE phase |
+| R6 | Selection output |
+
+On a one-short Original the constructor returns WORK_LIMIT even if R1
+observes cancellation. There is no target. Once COMMIT succeeds the
+constructor publishes its registration and returns success through R6.
+A stopped support still requires initializer disposition and ACK. The
+registered target remains at its inert address. An already paid host
+probes the Original on retry. JOIN retains its recursive progress
+protocol and receives no registration support here.
+
+On the same ordinary successful path as the previous table, the
+interval from observation 19 to R1 includes the nested Original charge.
+The Original sample itself does not cut this Native interval.
+
+| Source operations between the two support RMWs | Upper |
+| --- | ---: |
+| Complete the locked observation, unlock, return through begin_cut and test rc | 40 |
+| Host admission, conditional work selection and Original call fronts | 28 |
+| Input and two extrema TLS guards in charge_attempt | 12 |
+| Mutex wrappers, including calls, at 21 each | 42 |
+| Active and generation checks, conditional and locked call | 18 |
+| Locked kernel through payment, receipt elision and return | 62 |
+| Result binding and charge return | 4 |
+| Host paid flag, nested returns and admission result binding | 14 |
+| Funding branch, R1 call, active ID proof and cancellation front | 36 |
+| Total | 256 |
+
+The nested call fronts allow five for the host selection, ten for the
+work selector and call, and thirteen for the two parent field chains,
+work and direct call. The [locked kernel](../2299/STRING_SOURCE_CARRY.md)
+uses 56 through the accepted store. A production receipt expands to
+a void expression. The finite-limit refusal stores the stop and binds
+rc instead of doing the overflow test and consumed update. A paid
+zero probe still performs the kernel checks. The 36 includes the
+active-generation accessor and its acquire load or Interlocked read.
+This worksheet assumes a live, matching generation with no preexisting
+error and no recursive or outer extrema host.
+
+For consecutive registration samples reserve 48 for the two ends,
+including the first cancellation comparison and return and the next
+funding branch and active ID proof. On a stopped grant add up to 104
+for the call to observe_attempt. Its call front uses four, input and TLS
+guards 12, mutex wrappers 42, active-generation check and locked call
+18, accounting check, sticky stop check and locked return 16, and
+result binding, return and unused result at most 12. This last case
+assumes the stop is already latched. The **first** stop on a clean
+grant reaches a second real cancellation RMW in observe_locked.
+The prefix from the registration RMW through that locked sample fits
+the same 104 (only one mutex wrapper). From that locked sample allow
+12 for the branch, stop store, return and binding plus 24 for unlock
+and four for returning. Neither a sticky status nor a failed check
+alone supplies another RMW.
+
+| Interior | Operations including stores | Upper | With both ends and sticky call |
+| --- | --- | ---: | ---: |
+| R1 to R2 | Admission test, identity, frame, session, target, owner, host, Original pair and identity accessor | 80 | 232 |
+| R2 to R3 | Binding pair, plan, cursor, phase, operation index, actor, prior phase and commit, join and scalar flags | 102 | 254 |
+| R3 to R4 | Key and reset of cursors, causes and six flags | 96 | 248 |
+| R4 to R5 | Seven journal and phase stores | 56 | 208 |
+| R5 to R6 | Selection store | 8 | 160 |
+
+For R2 to R3 allow eight for the binding pair, 18 for plan, cursor and
+phase, 13 for the operation index, 36 for the system thread call and
+transfer of up to 16 actor bytes, 12 for the two prior fields and 15
+for join and scalar flags including the snapshot ownership read. Count
+subscript and address separately, and count both the logical operator
+and its short-circuit decision. The actor allowance covers the target
+and call, member destination and 32
+byte reads and writes. R3 to R4 allows 48 for five 64-bit field copies
+including addressing, and 48 for eleven chained scalar resets.
+The bounds include cancellation inside registration. They do not
+price the caller past R6, a recursive or outer extrema host, or
+inherited Source carry.
+
+The lifecycle test adds 21 REGISTER rows on fresh hosts. Three refusals
+cancel at R1. On the three output shapes, each of R1 through R6 stops
+both a first admission and a paid replay after explicit initializer
+cancellation and ACK. The 39 stopped supports report zero work. The
+fixture checks the actual RMW count after each stop, the independent
+Original debit, retained delta and eventual direct host resumption.
+The provider verifier reconstructs those rows from the earlier three
+host prefixes and requires the same single cumulative debit.

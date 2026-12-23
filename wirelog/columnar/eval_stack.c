@@ -6720,18 +6720,24 @@ wl_columnar_eval_stack_prepared_init_register(
     if (i->identity != i || i->frame != frame ||
         i->session != frame->session) return EINVAL;
     if (i->target || i->action_pending) return EBUSY;
+    int admission = 0;
     if (!join && owner->join_host) {
-        int rc = wl_columnar_join_pipeline_commit_admit(owner, frame, funding,
+        admission = wl_columnar_join_pipeline_commit_admit(owner, frame,
+                funding,
                 id);
-        if (rc) return rc;
     }
-    wl_columnar_eval_stack_recursive_progress(frame);
+    if (funding) wl_evaluation_control_registration_sample(funding, id);
+    else wl_columnar_eval_stack_recursive_progress(frame);
+    /* Keep Original refusal separate from a stop on this support.
+     * Once admitted, finish registration and report that stop at FINISH. */
+    if (admission) return admission;
     i->identity = i; i->frame = frame; i->session = frame->session;
     i->target = target; i->owner = owner;
     i->batch_host = join ? NULL : owner->join_host;
     i->original = owner->control; i->original_id = owner->attempt_id;
     i->original_identity = wl_evaluation_control_identity(owner->control);
-    wl_columnar_eval_stack_recursive_progress(frame);
+    if (funding) wl_evaluation_control_registration_sample(funding, id);
+    else wl_columnar_eval_stack_recursive_progress(frame);
     i->binding = NULL; i->binding_generation = 0;
     i->plan = owner->plan; i->cursor = owner->cursor;
     i->numeric_phase = owner->phase;
@@ -6746,19 +6752,23 @@ wl_columnar_eval_stack_prepared_init_register(
     i->prior_target_phase = target->phase;
     i->prior_target_committed = target->committed;
     i->join = join; i->scalar_ready = !join && frame->unary_snapshot.owned;
-    wl_columnar_eval_stack_recursive_progress(frame);
+    if (funding) wl_evaluation_control_registration_sample(funding, id);
+    else wl_columnar_eval_stack_recursive_progress(frame);
     i->key = frame->framed.cleanup_receipt_key;
     i->clear_cursor = i->restore_cursor = i->cancel_cursor = 0;
     i->cause = i->action_result = 0;
     i->acquired_ref = i->admitted = i->busy = false;
     i->action_pending = i->performed = i->ack_prepaid = false;
-    wl_columnar_eval_stack_recursive_progress(frame);
+    if (funding) wl_evaluation_control_registration_sample(funding, id);
+    else wl_columnar_eval_stack_recursive_progress(frame);
     i->original_frozen = i->original_report_valid = false;
     i->published = i->cancelled = i->launch_consumed = false;
     i->phase = WL_COLUMNAR_EVAL_STACK_PREPARED_INIT_CAPTURE;
     i->before_phase = WL_COLUMNAR_EVAL_STACK_PREPARED_INIT_INERT;
-    wl_columnar_eval_stack_recursive_progress(frame);
+    if (funding) wl_evaluation_control_registration_sample(funding, id);
+    else wl_columnar_eval_stack_recursive_progress(frame);
     *selected = true;
+    if (funding) wl_evaluation_control_registration_sample(funding, id);
     return 0;
 }
 

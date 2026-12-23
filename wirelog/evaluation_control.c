@@ -863,6 +863,36 @@ wl_evaluation_control_observe_attempt(wl_evaluation_control_t *control,
     return rc;
 }
 
+#ifdef WL_SESSION_TEST_HOOKS
+unsigned wl_evaluation_control_test_registration_cancel_at;
+unsigned wl_evaluation_control_test_registration_samples;
+unsigned wl_evaluation_control_test_registration_stops;
+#endif
+
+/* Registration is synchronous and the caller exclusively holds this
+ * generation until return. Only cancellation can race it. Sample even
+ * after a sticky stop, which observe_locked alone would short-circuit. */
+void
+wl_evaluation_control_registration_sample(wl_evaluation_control_t *control,
+    uint64_t id)
+{
+    if (!id || wl_evaluation_control_active_attempt_id(control) != id) return;
+#ifdef WL_SESSION_TEST_HOOKS
+    if (wl_evaluation_control_test_registration_cancel_at &&
+        wl_evaluation_control_test_registration_samples + 1 ==
+        wl_evaluation_control_test_registration_cancel_at)
+        wl_evaluation_control_request_cancel(control);
+#endif
+    bool cancelled = WL_EVALUATION_CONTROL_SAMPLE_CANCEL(control) != 0;
+#ifdef WL_SESSION_TEST_HOOKS
+    if (wl_evaluation_control_test_registration_cancel_at) {
+        ++wl_evaluation_control_test_registration_samples;
+        if (cancelled) ++wl_evaluation_control_test_registration_stops;
+    }
+#endif
+    if (cancelled) (void)wl_evaluation_control_observe_attempt(control, id);
+}
+
 static bool
 wl_evaluation_control_is_stop(int status)
 {

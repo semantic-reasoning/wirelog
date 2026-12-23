@@ -93,6 +93,17 @@ BATCH 2 delta 0 stops 19 before 30 after 31
 """
 
 
+REGISTRATION = """REGISTER 0 stop 1 samples 1 before 12 after 12
+REGISTER 1 stop 1 samples 1 before 20 after 20
+REGISTER 2 stop 1 samples 1 before 30 after 30
+""" + "".join(
+    f"REGISTER 0 stop {cut} samples 12 before 12 after 13\n"
+    f"REGISTER 1 stop {cut} samples 12 before 20 after 21\n"
+    f"REGISTER 2 stop {cut} samples 12 before 30 after 31\n"
+    for cut in (1, 2, 3, 4, 5, 6)
+)
+
+
 class CheckExtraLogTests(unittest.TestCase):
     def make_builddir(self, root):
         builddir = Path(root) / "builddir"
@@ -114,7 +125,7 @@ class CheckExtraLogTests(unittest.TestCase):
 
     linux = ("prepared owner 392 B (7 steps), work 256 B (4 steps), owner thread id 8 B\n"
              "prepared unary turns 13 support 3328 original 256\n"
-             "prepared JOIN turns 13 support 3328 original 256\n") + BATCH
+             "prepared JOIN turns 13 support 3328 original 256\n") + BATCH + REGISTRATION
 
     @staticmethod
     def histories(route, steps=7):
@@ -221,13 +232,17 @@ class CheckExtraLogTests(unittest.TestCase):
         win32 = ("windows", "msvc", "thread_msvc.c")
         wide = ("prepared owner 416 B (7 steps), work 272 B (5 steps), owner thread id 16 B\n"
                 "prepared unary turns 13 support 3328 original 256\n"
-                "prepared JOIN turns 13 support 3328 original 256\n") + BATCH
+                "prepared JOIN turns 13 support 3328 original 256\n") + BATCH + REGISTRATION
         narrow = ("prepared owner 368 B (6 steps), work 240 B (4 steps), owner thread id 4 B\n"
                   "prepared unary turns 12 support 3072 original 256\n"
-                  "prepared JOIN turns 12 support 3072 original 256\n") + BATCH
+                  "prepared JOIN turns 12 support 3072 original 256\n") + BATCH + REGISTRATION
         self.assertIn("3328 total", profile(c11, wide))
         self.assertIn("3072 total", profile(win32, narrow.replace("\n", "\r\n")))
         for bad in ("", narrow, wide + wide, wide + BATCH, wide.replace(BATCH, ""),
+                    wide + REGISTRATION, wide.replace(REGISTRATION, ""),
+                    wide.replace("stop 6 samples 12", "stop 6 samples 11"),
+                    wide.replace("samples 1 before 12 after 12", "samples 1 before 12 after 13"),
+                    wide.replace("samples 12 before 20 after 21", "samples 12 before 20 after 22"),
                     wide.replace("stops 19", "stops 9"), wide.replace("delta 1", "delta 0"),
                     wide.replace("after 13", "after 12"), wide.replace("after 30", "after 31"),
                     wide.replace("before 20 after 21", "before 25 after 26"), wide.replace("5 steps", "4 steps"),
