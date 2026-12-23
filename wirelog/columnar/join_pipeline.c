@@ -3286,9 +3286,10 @@ wl_columnar_join_pipeline_test_swap_batch_output(
 }
 #endif
 
-int
-wl_columnar_join_pipeline_numeric_delta_owned(const void *owner,
-    const wl_columnar_eval_stack_cleanup_frame_t *frame, bool *delta)
+static int
+wl_columnar_join_pipeline_numeric_delta_prove(const void *owner,
+    const wl_columnar_eval_stack_cleanup_frame_t *frame, bool *delta,
+    wl_evaluation_control_t *funding, uint64_t id)
 {
     const wl_columnar_eval_plan_numeric_attempt_t *r = owner;
     if (!delta || !r || !wl_columnar_eval_plan_numeric_owner_valid(r, frame)
@@ -3298,6 +3299,10 @@ wl_columnar_join_pipeline_numeric_delta_owned(const void *owner,
         || r->join_host_initialized_bytes !=
         sizeof(wl_columnar_join_host_t) + 1u)
         return EINVAL;
+    if (funding) {
+        int rc = wl_columnar_eval_stack_begin_cut(funding, id, 18);
+        if (rc) return rc;
+    }
     const wl_columnar_join_host_t *h = r->join_host;
     if (h->identity != h || h->parent != r ||
         h->phase != WL_COLUMNAR_JOIN_HOST_COMMIT
@@ -3315,6 +3320,14 @@ wl_columnar_join_pipeline_numeric_delta_owned(const void *owner,
     return 0;
 }
 
+int
+wl_columnar_join_pipeline_numeric_delta_owned(const void *owner,
+    const wl_columnar_eval_stack_cleanup_frame_t *frame, bool *delta)
+{
+    return wl_columnar_join_pipeline_numeric_delta_prove(owner, frame, delta,
+               NULL, 0);
+}
+
 /* A parked receipt and the direct host share the same COMMIT turn.
  * Even after payment the exact Original must still permit publication. */
 static int
@@ -3328,10 +3341,17 @@ wl_columnar_join_host_commit_admit(wl_columnar_join_host_t *h)
 int
 wl_columnar_join_pipeline_commit_admit(
     const wl_columnar_eval_plan_numeric_attempt_t *r,
-    const wl_columnar_eval_stack_cleanup_frame_t *frame)
+    const wl_columnar_eval_stack_cleanup_frame_t *frame,
+    wl_evaluation_control_t *funding, uint64_t id)
 {
     bool delta = false;
-    int rc = wl_columnar_join_pipeline_numeric_delta_owned(r, frame, &delta);
+    int rc = wl_columnar_eval_stack_begin_cut(funding, id, 17);
+    if (rc) return rc;
+    rc = wl_columnar_join_pipeline_numeric_delta_prove(r, frame, &delta,
+            funding, id);
+    if (rc) return rc;
+    /* No fallible support check after paying COMMIT. */
+    rc = wl_columnar_eval_stack_begin_cut(funding, id, 19);
     if (rc) return rc;
     return wl_columnar_join_host_commit_admit(r->join_host);
 }

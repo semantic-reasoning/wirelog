@@ -10026,10 +10026,15 @@ typedef struct {
     bool committed, result_saved, alias_complete, old_held, output_held;
 } wl_columnar_eval_stack_unary_prepared_status_t;
 
+/* BEGIN observes the caller's active support. It neither debits that
+* support nor borrows the initializer's subsequent work allowance. */
+int wl_columnar_eval_stack_begin_cut(wl_evaluation_control_t *, uint64_t,
+    unsigned);
 int wl_columnar_eval_stack_unary_prepared_begin(
     wl_columnar_eval_stack_unary_prepared_t *,
     wl_columnar_eval_stack_cleanup_frame_t *,
-    const wl_columnar_eval_plan_numeric_attempt_t *, bool *);
+    const wl_columnar_eval_plan_numeric_attempt_t *, wl_evaluation_control_t *,
+    uint64_t, bool *);
 /* Normal ordinary JOIN context at its real JOIN_DECIDE boundary. This
  * primitive does not itself select or own an automatic session driver. */
 int wl_columnar_eval_stack_unary_prepared_join_begin(
@@ -10134,6 +10139,8 @@ int wl_columnar_eval_stack_framed_writable(
     const wl_columnar_eval_stack_cleanup_frame_t *, const wl_col_session_t *,
     const wl_columnar_eval_serial_framed_attempt_t *);
 #ifdef WL_SESSION_TEST_HOOKS
+extern void (*wl_columnar_eval_stack_test_begin_cut)(wl_evaluation_control_t *,
+    unsigned);
 extern void (*wl_columnar_eval_stack_test_launch_claim)(
     wl_columnar_eval_serial_framed_attempt_t *, wl_evaluation_control_t *,
     bool, int);

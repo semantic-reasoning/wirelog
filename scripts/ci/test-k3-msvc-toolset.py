@@ -84,6 +84,15 @@ class MsvcC11ToolsetTests(unittest.TestCase):
                 environment()
 
 
+BATCH = """BATCH 0 delta 1 stops 19 before 12 after 12
+BATCH 1 delta 0 stops 19 before 20 after 20
+BATCH 2 delta 0 stops 19 before 30 after 30
+BATCH 0 delta 1 stops 19 before 12 after 13
+BATCH 1 delta 0 stops 19 before 20 after 21
+BATCH 2 delta 0 stops 19 before 30 after 31
+"""
+
+
 class CheckExtraLogTests(unittest.TestCase):
     def make_builddir(self, root):
         builddir = Path(root) / "builddir"
@@ -105,7 +114,7 @@ class CheckExtraLogTests(unittest.TestCase):
 
     linux = ("prepared owner 392 B (7 steps), work 256 B (4 steps), owner thread id 8 B\n"
              "prepared unary turns 13 support 3328 original 256\n"
-             "prepared JOIN turns 13 support 3328 original 256\n")
+             "prepared JOIN turns 13 support 3328 original 256\n") + BATCH
 
     @staticmethod
     def histories(route, steps=7):
@@ -212,13 +221,16 @@ class CheckExtraLogTests(unittest.TestCase):
         win32 = ("windows", "msvc", "thread_msvc.c")
         wide = ("prepared owner 416 B (7 steps), work 272 B (5 steps), owner thread id 16 B\n"
                 "prepared unary turns 13 support 3328 original 256\n"
-                "prepared JOIN turns 13 support 3328 original 256\n")
+                "prepared JOIN turns 13 support 3328 original 256\n") + BATCH
         narrow = ("prepared owner 368 B (6 steps), work 240 B (4 steps), owner thread id 4 B\n"
                   "prepared unary turns 12 support 3072 original 256\n"
-                  "prepared JOIN turns 12 support 3072 original 256\n")
+                  "prepared JOIN turns 12 support 3072 original 256\n") + BATCH
         self.assertIn("3328 total", profile(c11, wide))
         self.assertIn("3072 total", profile(win32, narrow.replace("\n", "\r\n")))
-        for bad in ("", narrow, wide + wide, wide.replace("5 steps", "4 steps"),
+        for bad in ("", narrow, wide + wide, wide + BATCH, wide.replace(BATCH, ""),
+                    wide.replace("stops 19", "stops 9"), wide.replace("delta 1", "delta 0"),
+                    wide.replace("after 13", "after 12"), wide.replace("after 30", "after 31"),
+                    wide.replace("before 20 after 21", "before 25 after 26"), wide.replace("5 steps", "4 steps"),
                     wide.replace("7 steps", "6 steps"), wide.replace("JOIN", "unary"),
                     wide.replace("3328", "3327", 1), wide.replace("original 256", "original 0")):
             with self.subTest(bad=bad), self.assertRaises(SystemExit):

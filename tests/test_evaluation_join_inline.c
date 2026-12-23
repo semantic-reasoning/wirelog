@@ -16,6 +16,8 @@
                                       __FILE__, __LINE__, #x); abort(); \
                       } } while (0)
 
+#include "prepared_begin.h"
+
 typedef struct { int64_t x, y; int sign; } row_t;
 typedef struct { row_t rows[32]; unsigned count; } capture_t;
 typedef struct {
@@ -723,7 +725,7 @@ prepared_commit_witness(void)
     memset(&prepared_target, 0, sizeof(prepared_target));
     bool selected = false, done = false;
     CHECK(!wl_columnar_eval_stack_auto_initializer_pending(frame) &&
-        !wl_columnar_eval_stack_unary_prepared_begin(&prepared_target, frame,
+        !test_unary_begin(&prepared_target, frame,
         owner, &selected) && selected &&
         wl_columnar_eval_stack_auto_initializer_pending(frame));
     /* Every case: a commit while the initializer is pending is refused before
