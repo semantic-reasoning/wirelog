@@ -12,6 +12,50 @@ and the serial LFTJ contract in #2298. Their current acceptance records are
 retain their historical scope. Worker coordination (#1822) and the remaining
 serial umbrella (#2293) retain their own acceptance obligations.
 
+## Serial acceptance baseline for #2305
+
+Freeze the inventory at `dd5a9bdb6420afdfc4494d64851060a4e1b78124` for
+comparison with the final integrated tree. It contains E01–E13, O01–O12,
+F01–F10, F02a–d, F04a, F05a, F06a, F07a–b and C01–C07. These 51 entries
+include mixed predicates. Keep the serial payload in E12 and the preparation
+and dispatch work in F10 even where worker scheduling or host code is external.
+Reconcile additions and changes per predicate on the final SHA.
+
+PR #2290 merged as `81f244c65ccf47e316e987efe2e20ce470244b95`, an ancestor
+of this baseline. For E06 see [linear UNION qualification](#g3b-default-generated-linear-union-qualification)
+and `test_controlled_recursive_union_heads` for actual branch selection, exact
+heads and signed events. Nonlinear plans still require separate #2302 evidence.
+
+### E10 and F10 stable snapshot checks
+
+In `wirelog/columnar/session.c`, the completed single-worker fixture reaches
+`col_session_snapshot_controlled` and `wl_session_snapshot_prepare`. The first
+256 units pay for bootstrap, then one each for the first stratum and entry.
+With 257 units the entry charge fails. With 258 the first entry checkpoint
+cancels. Each row prepays eight dispatch units before controlled gather.
+Preparation ends source leases even on failure. Only a successful final poll
+admits the prepaid delivery batch. The session frees value and metadata storage
+and finishes the attempt. Callback bodies remain cooperative.
+
+In `tests/test_evaluation_serial.c`, `test_controlled_snapshot_preparation`
+checks zero callbacks and unchanged registry identity across ten stops,
+including cancellation during name comparison, allocation, row gathering
+and cutoff. Each reset and unlimited retry checks the raw sequence against
+two named heads with 128 distinct four-column rows each, verifies reservation
+balance and writer access, and compares successful work reports. Repeated
+work is a reproducibility check for this fixture. The duplicate projection
+separately requires three deliveries per row of one head, including with
+the staging governor detached.
+
+The INT32 recursive fixtures in `evaluation_retry` and
+`evaluation_snapshot_cutoff` establish raw STEP and evaluating/stable SNAPSHOT
+controls for exactly `reach(1,2)`, `reach(2,3)` and `reach(1,3)`, once each,
+with STEP weight +1. Their controlled ENOTSUP assertions prove only refusal
+and state preservation. They cannot qualify supported recursive execution.
+
+This is interim evidence. Recheck #1953 and all integrated route, resource
+and platform evidence (#2294–#2304) before final #2305 and #2293 acceptance.
+
 ## Reading the matrix
 
 **R** means required serial work; **P** means parallel ownership in #1822;

@@ -1,6 +1,5 @@
-/* #1821: raw evaluating/stable snapshots and explicit whole controlled gate.
- * Actual one-relation cancellation/retry lives in evaluation_serial. Whole
- * controlled snapshot stable/base_nrows/observer delivery is deferred. */
+/* INT32 reach fixture: raw positive control and attached-control refusal.
+ * See evaluation_serial for supported controlled routes. */
 #include "evaluation_guard_fixture.h"
 #include "../wirelog/backend.h"
 #include "../wirelog/columnar/internal.h"
@@ -30,6 +29,7 @@ extern void (*wl_columnar_eval_serial_test_after_plan)(wl_col_session_t *,
 extern void (*wl_columnar_session_test_before_stable_emit)(wl_col_session_t *);
 
 static int failed;
+static unsigned reach_mask;
 static unsigned tuples;
 static unsigned plan_hits;
 static unsigned stable_hits;
@@ -50,11 +50,9 @@ static void
 on_tuple(const char *relation, const int64_t *row, uint32_t ncols,
     void *user_data)
 {
-    (void)relation;
-    (void)row;
-    (void)ncols;
     (void)user_data;
     tuples++;
+    reach_mask |= wl_test_reach_bit(relation, row, ncols);
 }
 
 static void
@@ -139,17 +137,16 @@ main(void)
     expect("raw evaluating snapshot",
         !wl_session_snapshot(ref, on_tuple, NULL));
     wl_columnar_eval_serial_test_after_plan = NULL;
-    unsigned reference = tuples;
     expect("raw evaluating path emits real tuples and executes plan",
-        reference > 0 && plan_hits > 0);
-    tuples = stable_hits = plan_hits = 0;
+        tuples == 3 && reach_mask == 7 && plan_hits > 0);
+    reach_mask = tuples = stable_hits = plan_hits = 0;
     wl_columnar_eval_serial_test_after_plan = on_plan;
     wl_columnar_session_test_before_stable_emit = on_stable_emit;
     expect("raw stable snapshot", !wl_session_snapshot(ref, on_tuple, NULL));
     wl_columnar_session_test_before_stable_emit = NULL;
     wl_columnar_eval_serial_test_after_plan = NULL;
     expect("raw stable path preserves tuples without evaluation",
-        tuples == reference && stable_hits > 0 && !plan_hits);
+        tuples == 3 && reach_mask == 7 && stable_hits > 0 && !plan_hits);
     wl_session_destroy(ref);
 
     wl_evaluation_control_t *control = NULL;

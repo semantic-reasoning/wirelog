@@ -13202,9 +13202,21 @@ snapshot_prepare_checkpoint(wl_evaluation_control_t *control,
     }
 }
 
+static unsigned
+snapshot_head_index(const char *name)
+{
+    CHECK(name);
+    if (!strcmp(name, "first_snapshot_result_with_a_long_common_prefix"))
+        return 0;
+    CHECK(!strcmp(name, "second_snapshot_result_with_a_long_common_prefix"));
+    return 1;
+}
+
 typedef struct {
     size_t rows;
-    uint64_t hash;
+    unsigned counts[2][128];
+    /* A validated (head, row) pair fits in one byte. Keep delivery order. */
+    uint8_t sequence[384];
 } snapshot_wide_capture_t;
 
 static void
@@ -13212,12 +13224,22 @@ snapshot_wide_capture(const char *name, const int64_t *row,
     uint32_t width, void *data)
 {
     snapshot_wide_capture_t *capture = data;
-    CHECK(name && row && width == 4);
-    for (const unsigned char *p = (const unsigned char *)name; *p; ++p)
-        capture->hash = capture->hash * 31 + *p;
+    unsigned head = snapshot_head_index(name);
+    CHECK(row && width == 4 && row[0] >= 0 && row[0] < 128 * 4);
+    unsigned index = (unsigned)row[0] / 4;
     for (uint32_t i = 0; i < width; ++i)
-        capture->hash = capture->hash * 31 + (uint64_t)row[i];
-    ++capture->rows;
+        CHECK(row[i] == 4 * index + i);
+    CHECK(capture->rows < sizeof(capture->sequence));
+    capture->sequence[capture->rows++] = (uint8_t)(128 * head + index);
+    ++capture->counts[head][index];
+}
+
+static void
+check_snapshot_sequence(const snapshot_wide_capture_t *actual,
+    const snapshot_wide_capture_t *expected)
+{
+    CHECK(actual->rows == expected->rows);
+    CHECK(!memcmp(actual->sequence, expected->sequence, expected->rows));
 }
 
 static void
@@ -13244,6 +13266,9 @@ test_controlled_snapshot_preparation(void)
     snapshot_wide_capture_t expected = {0};
     CHECK(!wl_session_snapshot(reference, snapshot_wide_capture, &expected));
     CHECK(expected.rows == 256);
+    for (unsigned i = 0; i < 128; ++i)
+        CHECK(expected.counts[0][i] == 1 && expected.counts[1][i] == 1);
+    uint64_t retry_work = 0;
     wl_evaluation_control_t *control = NULL;
     CHECK(!wl_evaluation_control_create(0, &control));
     wl_columnar_memory_resolution_t resolution = {
@@ -13301,7 +13326,7 @@ test_controlled_snapshot_preparation(void)
             : mode < 4 ? WL_EVALUATION_CONTROL_CANCELLED
             : mode < 6 ? ENOMEM : mode == 6 ? EBUSY : mode == 7 ? ENOSPC
             : WL_EVALUATION_CONTROL_CANCELLED));
-        CHECK(!actual.rows && !actual.hash && col->rels == registry
+        CHECK(!actual.rows && col->rels == registry
             && col->nrels == count && !col->cleanup_pending
             && !wl_evaluation_control_active_attempt_id(control));
         wl_evaluation_control_report_t report;
@@ -13321,8 +13346,15 @@ test_controlled_snapshot_preparation(void)
         CHECK(!wl_evaluation_control_reset(control));
         CHECK(!wl_evaluation_control_configure(control, 0));
         CHECK(!wl_session_snapshot(session, snapshot_wide_capture, &actual));
-        CHECK(actual.rows == expected.rows && actual.hash == expected.hash
-            && wl_columnar_memory_reserved(g) == reserved);
+        check_snapshot_sequence(&actual, &expected);
+        CHECK(wl_columnar_memory_reserved(g) == reserved);
+        /* Compare like-for-like unlimited stable retries, not a primitive
+         * work bound or an allowance for other plans. */
+        CHECK(!wl_evaluation_control_report(control, &report)
+            && !report.result && !report.cleanup_status && report.consumed
+            && report.stop_reason == WL_EVALUATION_CONTROL_NONE);
+        if (!mode) retry_work = report.consumed;
+        CHECK(report.consumed == retry_work);
         for (uint32_t i = 0; i < col->nrels; ++i) {
             if (!col->rels[i]) continue;
             wl_columnar_source_access_writer_t check = {0};
@@ -13351,9 +13383,11 @@ test_controlled_snapshot_preparation(void)
         &projected_expected));
     CHECK(!wl_session_snapshot(session, snapshot_wide_capture,
         &projected_actual));
-    CHECK(projected_expected.rows == 384
-        && projected_actual.rows == projected_expected.rows
-        && projected_actual.hash == projected_expected.hash);
+    unsigned head = snapshot_head_index(projected_relations[0].name);
+    CHECK(projected_expected.rows == 384);
+    for (unsigned i = 0; i < 128; ++i)
+        CHECK(projected_expected.counts[head][i] == 3);
+    check_snapshot_sequence(&projected_actual, &projected_expected);
     /* Exercise the staging allocator's optional-governor branch separately
      * from the still-owned relation storage credits. */
     col->memory_governor = NULL;
@@ -13361,9 +13395,8 @@ test_controlled_snapshot_preparation(void)
     CHECK(!wl_session_snapshot(session, snapshot_wide_capture,
         &projected_actual));
     col->memory_governor = governor;
-    CHECK(projected_actual.rows == projected_expected.rows
-        && projected_actual.hash == projected_expected.hash
-        && wl_columnar_memory_reserved(g) == reserved);
+    check_snapshot_sequence(&projected_actual, &projected_expected);
+    CHECK(wl_columnar_memory_reserved(g) == reserved);
     plan->stratum_count = 0;
     projected_actual = (snapshot_wide_capture_t){0};
     CHECK(!wl_session_snapshot(session, snapshot_wide_capture,
