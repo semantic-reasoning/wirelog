@@ -642,6 +642,8 @@ typedef struct {
     bool declared_int64;
     /* The canonical IDB schema normalizes integer declarations to INT64. */
     bool declared_unary_int32;
+    /* Width zero alone also describes an unknown declaration. */
+    bool declared_nullary;
     /* Borrowed canonical IDB lane types for recursive aggregate heads. */
     const wirelog_column_type_t *extrema_column_types;
     uint32_t recursive_reduce_width;

@@ -330,6 +330,134 @@ run_integer_projection(void)
 }
 
 static void
+nullary_event(const char *name, const int64_t *row, uint32_t width, int sign,
+    void *data)
+{
+    CHECK(!width);
+    (void)row;
+    const int64_t dummy = 0;
+    capture(name, &dummy, 1, sign, data);
+}
+
+static void
+run_nullary(void)
+{
+    static const char *const programs[] = {
+        ".decl input()\n.decl out()\nout():-input().\nout():-out().\n",
+        ".decl input()\n.decl a()\n.decl b()\n"
+        "a():-input().\na():-b().\nb():-a().\n",
+        ".decl input(x:int64)\n.decl out()\n"
+        "out():-input(x),x>0.\nout():-out().\n"
+    };
+    const int64_t rows[] = {1, 1, -1};
+    for (unsigned alter = 0; alter < 2; alter++) {
+        fixture_t bad;
+        fixture_init_text(&bad, programs[2], 1, false, 1);
+        wl_plan_relation_t head = bad.plan->strata[0].relations[0];
+        uint32_t i = 0;
+        while (i < head.op_count && head.ops[i].op !=
+            (alter ? WL_PLAN_OP_FILTER : WL_PLAN_OP_VARIABLE)) ++i;
+        CHECK(i < head.op_count);
+        wl_plan_op_t *op = (wl_plan_op_t *)&head.ops[i];
+        const char *saved = op->relation_name;
+        if (alter) {
+            CHECK(op->filter_expr.size);
+            op->filter_expr.data[0] ^= 1;
+        } else op->relation_name = "other";
+        CHECK(step(&bad) == ENOTSUP);
+        if (alter) op->filter_expr.data[0] ^= 1;
+        else op->relation_name = saved;
+        fixture_close(&bad);
+    }
+    for (unsigned shape = 0; shape < 3; shape++)
+        for (unsigned observed = 0; observed < 2; observed++) {
+            fixture_t f;
+            unsigned heads = shape == 1 ? 2 : 1;
+            unsigned width = shape == 2 ? 1 : 0;
+            fixture_init_text(&f, programs[shape], heads, false, 1);
+            CHECK(f.plan->stratum_count == 1 && f.plan->strata[0].is_recursive
+                && f.plan->strata[0].relation_count == heads);
+            for (unsigned h = 0; h < heads; h++)
+                CHECK(f.plan->strata[0].bodies[h].declared_nullary);
+            f.observed = observed;
+            if (observed) {
+                wl_session_set_delta_cb(f.session, nullary_event, &f.actual);
+                wl_session_set_delta_cb(f.reference, nullary_event,
+                    &f.expected);
+            }
+            for (unsigned state = 0; state < 3; state++) {
+                f.actual.count = f.expected.count = 0;
+                if (state == 1) {
+                    CHECK(!wl_session_insert(f.session, "input", rows, 3,
+                        width));
+                    CHECK(!wl_session_insert(f.reference, "input", rows, 3,
+                        width));
+                    wl_columnar_session_test_observed_transaction_checkpoint =
+                        cancel_recursive_child;
+                    CHECK(step(&f) == WL_EVALUATION_CONTROL_CANCELLED);
+                    CHECK(!f.actual.count);
+                    CHECK(
+                        !
+                        wl_columnar_session_test_observed_transaction_checkpoint);
+                    for (unsigned h = 0; h < heads; h++) {
+                        col_rel_t *old =
+                            session_find_rel(COL_SESSION(f.session),
+                                head_name(&f, h));
+                        CHECK(old && !old->nrows);
+                    }
+                    CHECK(!wl_evaluation_control_reset(f.control));
+                } else if (state == 2) {
+                    /* Leave only the rejected negative input in the FILTER case. */
+                    unsigned removed = width ? 2 : 3;
+                    CHECK(!wl_session_remove(f.session, "input", rows, removed,
+                        width));
+                    CHECK(!wl_session_remove(f.reference, "input", rows,
+                        removed,
+                        width));
+                    CHECK(!wl_evaluation_control_reset(f.control));
+                    CHECK(!wl_evaluation_control_configure(f.control,
+                        UINT64_C(1000000000)));
+                    wl_columnar_session_test_observed_transaction_checkpoint =
+                        exhaust_recursive_child;
+                    CHECK(step(&f) == WL_EVALUATION_CONTROL_WORK_LIMIT);
+                    CHECK(!f.actual.count);
+                    CHECK(
+                        !
+                        wl_columnar_session_test_observed_transaction_checkpoint);
+                    for (unsigned h = 0; h < heads; h++) {
+                        col_rel_t *old =
+                            session_find_rel(COL_SESSION(f.session),
+                                head_name(&f, h));
+                        CHECK(old && old->nrows == 1);
+                    }
+                    CHECK(!wl_evaluation_control_reset(f.control));
+                    CHECK(!wl_evaluation_control_configure(f.control, 0));
+                }
+                CHECK(!step(&f) && !wl_session_step(f.reference));
+                for (unsigned h = 0; h < heads; ++h) {
+                    const char *name = head_name(&f, h);
+                    col_rel_t *a = session_find_rel(COL_SESSION(f.session),
+                            name);
+                    col_rel_t *b = session_find_rel(COL_SESSION(f.reference),
+                            name);
+                    CHECK(a && b && !a->ncols && !b->ncols
+                        && a->nrows == (state == 1) && a->nrows == b->nrows);
+                }
+                CHECK(f.actual.count == f.expected.count);
+                qsort(f.actual.events, f.actual.count, sizeof(event_t),
+                    event_order);
+                qsort(f.expected.events, f.expected.count, sizeof(event_t),
+                    event_order);
+                CHECK(!memcmp(f.actual.events, f.expected.events,
+                    f.actual.count * sizeof(event_t)));
+                if (state) check_events(&f, 0, state == 1 ? 1 : -1);
+                else CHECK(!f.actual.count);
+            }
+            fixture_close(&f);
+        }
+}
+
+static void
 run_rows(void)
 {
     for (unsigned heads = 1; heads <= 2; heads++)
@@ -4582,6 +4710,9 @@ main(int argc, char **argv)
     }
     if (argc == 2 && !strcmp(argv[1], "trim-recovery")) {
         run_string_map_recovery(&trim_case); return 0;
+    }
+    if (argc == 2 && !strcmp(argv[1], "nullary")) {
+        run_nullary(); return 0;
     }
     if (argc == 2 && !strcmp(argv[1], "integer")) {
         run_integer_projection(); return 0;
