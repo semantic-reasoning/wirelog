@@ -1623,6 +1623,135 @@ run_numeric_rules(void)
     fixture_close(&divergent);
 }
 
+typedef struct {
+    unsigned count;
+    struct { char name[4]; int64_t row[4]; int diff; } events[16];
+} wide_events_t;
+
+static void
+wide_delta(const char *name, const int64_t *row, uint32_t width, int diff,
+    void *data)
+{
+    wide_events_t *e = data;
+    CHECK(e->count < 16 && width <= 4 && strlen(name) < 4);
+    strcpy(e->events[e->count].name, name);
+    memcpy(e->events[e->count].row, row, width*sizeof(*row));
+    e->events[e->count++].diff = diff;
+}
+
+static void
+run_wide(void)
+{
+    static const char *const programs[] = {
+        ".decl input(x:string,y:string)\n.decl out(x:string,y:string)\n"
+        "input(\"z\",\"a\").\nout(x,y):-input(x,y).\nout(y,x):-out(x,y).\n",
+        ".decl input(x:string,y:int64)\n.decl out(x:string,y:int64)\n"
+        "input(\"z\",1).\nout(x,y):-input(x,y).\nout(x,y):-out(x,y).\n",
+        ".decl input(x:int64,y:string,z:float)\n.decl a(x:int64,y:string,z:float)\n"
+        ".decl b(x:int64,y:string,z:float)\ninput(2,\"hello\",1.5).\n"
+        "a(x,y,z):-input(x,y,z).\na(x,y,z):-b(x,y,z).\nb(x,y,z):-a(x,y,z).\n",
+        ".decl input(x:string,y:int64)\n.decl out(x:string,y:int64)\n"
+        "input(\"z\",1).\nout(x,y+3):-input(x,y),y>0.\nout(x,y):-out(x,y).\n"
+    };
+    fixture_t invalid;
+    fixture_init_text(&invalid, programs[2], 2, false, 1);
+    const wl_plan_op_t *map = &invalid.plan->strata[0].bodies[0].ops[1];
+    CHECK(map->op == WL_PLAN_OP_MAP && map->map_expr_count == 3);
+    uint8_t *last = map->map_exprs[2].data;
+    CHECK(last && *last == WL_PLAN_EXPR_VAR_FLOAT);
+    *last = WL_PLAN_EXPR_VAR;
+    assert_refused(&invalid, false);
+    *last = WL_PLAN_EXPR_VAR_FLOAT;
+    fixture_close(&invalid);
+    fixture_init_text(&invalid, programs[3], 1, false, 1);
+    map = &invalid.plan->strata[0].bodies[0].ops[2];
+    CHECK(map->op == WL_PLAN_OP_MAP && map->map_expr_count == 2);
+    CHECK(map->map_exprs[1].size);
+    last = map->map_exprs[1].data + map->map_exprs[1].size - 1;
+    CHECK(*last == WL_PLAN_EXPR_ARITH_ADD);
+    *last = WL_PLAN_EXPR_ARITH_SUB;
+    assert_refused(&invalid, false);
+    *last = WL_PLAN_EXPR_ARITH_ADD;
+    fixture_close(&invalid);
+    for (unsigned i = 0; i < 4; ++i)
+        for (unsigned observed = 0; observed < 2; ++observed) {
+            fixture_t f;
+            fixture_init_text(&f, programs[i], i == 2 ? 2 : 1, false, 1);
+            CHECK(f.plan->strata[0].is_recursive);
+            wide_events_t actual = {0}, expected = {0};
+            if (observed) {
+                wl_session_set_delta_cb(f.session, wide_delta, &actual);
+                wl_session_set_delta_cb(f.reference, wide_delta, &expected);
+            }
+            col_rel_t *input = session_find_rel((wl_col_session_t *)f.session,
+                    "input");
+            int64_t row[3];
+            uint32_t width = i == 2 ? 3 : 2;
+            CHECK(input && input->ncols == width && input->nrows == 1);
+            for (uint32_t c = 0; c < width; ++c) row[c] = input->columns[c][0];
+            for (unsigned remove = 0; remove <= 1; ++remove) {
+                if (remove) {
+                    CHECK(!wl_session_remove(f.session, "input", row, 1,
+                        width));
+                    CHECK(!wl_session_remove(f.reference, "input", row, 1,
+                        width));
+                }
+                col_rel_t *old = session_find_rel((wl_col_session_t *)f.session,
+                        head_name(&f, 0));
+                col_relation_snapshot_t before = {0};
+                if (old) before = wl_columnar_relation_snapshot(old);
+                CHECK(!wl_evaluation_control_reset(f.control));
+                CHECK(!wl_evaluation_control_configure(f.control,
+                    UINT64_C(1000000000)));
+                wl_columnar_session_test_observed_transaction_checkpoint =
+                    remove ? exhaust_recursive_child : cancel_recursive_child;
+                int rc = step(&f);
+                if (rc !=
+                    (remove ? WL_EVALUATION_CONTROL_WORK_LIMIT :
+                    WL_EVALUATION_CONTROL_CANCELLED))
+                    fprintf(stderr, "wide %u turn %u stop=%d\n", i, remove, rc);
+                CHECK(rc ==
+                    (remove ? WL_EVALUATION_CONTROL_WORK_LIMIT :
+                    WL_EVALUATION_CONTROL_CANCELLED)
+                    && !wl_columnar_session_test_observed_transaction_checkpoint
+                    && !actual.count);
+                CHECK(old == session_find_rel((wl_col_session_t *)f.session,
+                    head_name(&f, 0)) &&
+                    (!old || wl_columnar_relation_snapshot_equal(before,
+                    wl_columnar_relation_snapshot(old))));
+                CHECK(!wl_evaluation_control_reset(f.control));
+                CHECK(!wl_evaluation_control_configure(f.control, 0));
+                rc = step(&f);
+                if (rc) fprintf(stderr, "wide %u turn %u rc=%d\n", i, remove,
+                        rc);
+                CHECK(!rc && !wl_session_step(f.reference));
+                for (unsigned h = 0; h < f.heads; ++h) {
+                    col_rel_t *a =
+                        session_find_rel((wl_col_session_t *)f.session,
+                            head_name(&f, h));
+                    col_rel_t *b =
+                        session_find_rel((wl_col_session_t *)f.reference,
+                            head_name(&f, h));
+                    CHECK(a && b && a->ncols == width && b->ncols == width &&
+                        a->nrows == (remove ? 0u : i ? 1u : 2u) &&
+                        a->nrows == b->nrows);
+                    if (i == 3 && !remove) CHECK(a->columns[1][0] == 4);
+                    for (uint32_t c = 0; c < width; ++c) {
+                        CHECK(a->column_types && b->column_types &&
+                            a->column_types[c] == b->column_types[c]);
+                        for (uint32_t r = 0; r < a->nrows; ++r)
+                            CHECK(a->columns[c][r] == b->columns[c][r]);
+                    }
+                }
+                CHECK(actual.count == observed*((i == 1 || i == 3) ? 1u : 2u) &&
+                    !memcmp(&actual, &expected, sizeof(actual)));
+                memset(&actual, 0, sizeof(actual));
+                memset(&expected, 0, sizeof(expected));
+            }
+            fixture_close(&f);
+        }
+}
+
 static void
 run_refusals(void)
 {
@@ -1631,10 +1760,6 @@ run_refusals(void)
         "input(3).\na(x):-input(x).\na(x):-b(x).\nb(x):-a(x).\n",
         ".decl out(x:string)\ninput(\"z\").\ninput(\"a\").\n"
         "out(x):-input(x).\nout(x):-out(x).\n",
-        ".decl input(x:string,y:string)\n.decl out(x:string,y:string)\n"
-        "input(\"z\",\"a\").\nout(x,y):-input(x,y).\nout(x,y):-out(x,y).\n",
-        ".decl input(x:string,y:int64)\n.decl out(x:string,y:int64)\n"
-        "input(\"z\",1).\nout(x,y):-input(x,y).\nout(x,y):-out(x,y).\n",
         ".decl input(x:string)\ninput(\"z\").\nout(x):-input(x).\nout(x):-out(x).\n",
         ".decl input(x:string)\n.decl a(x:string)\n.decl b(x:string)\n"
         ".decl c(x:string)\ninput(\"z\").\na(x):-input(x).\na(trim(x)):-b(x).\nb(x):-c(x).\nc(x):-a(x).\n",
@@ -4870,6 +4995,9 @@ main(int argc, char **argv)
     }
     if (argc == 2 && !strcmp(argv[1], "integer")) {
         run_integer_projection(); return 0;
+    }
+    if (argc == 2 && !strcmp(argv[1], "wide")) {
+        run_wide(); return 0;
     }
     if (argc == 2 && !strcmp(argv[1], "numeric-rules")) {
         run_numeric_rules(); return 0;

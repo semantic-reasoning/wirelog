@@ -328,6 +328,20 @@ execution and an independent equijoin. It checks schema, a subsequent
 signed deletion and governor cleanup. The allowance reaches the hook
 and is not an independent work bound.
 
+### E06 heterogeneous projections (#2302)
+
+A declared scalar input and one or two recursive heads with the same
+physical schema may carry multiple string, integer and binary64 lanes.
+The host matches each schema by name, verifies one source or output
+column per action and uses the registered typed constructor for the empty
+bottom. Each direct projection on both tapes must name its actual index
+and preserve the destination type. Decimal column names have at most ten
+digits. Direct index checks compare at most 10 digits. Computed maps
+and filters use the controlled byte comparison and scalar decoder.
+`evaluation_recursive_wide` covers swapped columns, mutual feedback, an
+altered final lane, cancellation, work exhaustion and signed deletion
+against raw execution.
+
 ### E06 numeric FILTER and MAP (#2302)
 
 The typed host compares both compiler tapes and uses the controlled scalar
