@@ -27,6 +27,7 @@
 #include "wirelog/wirelog-easy.h"
 #include "wirelog/columnar/internal.h"
 
+#include <stdarg.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -230,6 +231,23 @@ graph_parallel_ran(wirelog_easy_session_t *s, const char *strategy)
            && inner->tdd_workers_count == 0;
 }
 
+/* Append to a fixed buffer.  Abort instead of advancing the cursor by the
+ * length vsnprintf would have written, which can pass the end of the
+ * buffer once a write is truncated. */
+static void
+append_text(char *buf, size_t cap, size_t *used, const char *format, ...)
+{
+    va_list args;
+    va_start(args, format);
+    int n = vsnprintf(buf + *used, cap - *used, format, args);
+    va_end(args);
+    if (n < 0 || (size_t)n >= cap - *used) {
+        fprintf(stderr, "fixture text does not fit in %zu bytes\n", cap);
+        abort();
+    }
+    *used += (size_t)n;
+}
+
 /* Independent finite-set evaluation of the recursive rules. The seeds are
  * deliberately unsorted: global-read workers must not sort borrowed heads. */
 static void
@@ -240,23 +258,24 @@ test_seeded_graph(uint32_t workers, bool seeded, bool snapshot_only,
     bool edge[GRAPH_NODES][GRAPH_NODES] = { { false } };
     bool expected[GRAPH_NODES][GRAPH_NODES] = { { false } };
     char program[4096];
-    size_t used = (size_t)snprintf(program, sizeof(program),
-            ".decl edge(x: int32, y: int32)\n"
-            ".decl tc(x: int32, y: int32)\n.output tc\n"
-            "tc(x,y) :- edge(x,y).\n%s%s",
-            nonlinear ? "tc(x,z) :- tc(x,y), tc(y,z).\n"
+    size_t used = 0;
+    append_text(program, sizeof(program), &used,
+        ".decl edge(x: int32, y: int32)\n"
+        ".decl tc(x: int32, y: int32)\n.output tc\n"
+        "tc(x,y) :- edge(x,y).\n%s%s",
+        nonlinear ? "tc(x,z) :- tc(x,y), tc(y,z).\n"
         : "tc(x,z) :- tc(x,y), edge(y,z).\n"
-            "tc(x,z) :- edge(x,y), tc(y,z).\n",
-            seeded ? "tc(1001,0).\ntc(1000,1001).\n" : "");
+        "tc(x,z) :- edge(x,y), tc(y,z).\n",
+        seeded ? "tc(1001,0).\ntc(1000,1001).\n" : "");
     for (unsigned i = 0; i < 23; i++) {
         edge[i][i + 1] = true;
-        used += (size_t)snprintf(program + used, sizeof(program) - used,
-                "edge(%u,%u).\n", i, i + 1);
+        append_text(program, sizeof(program), &used, "edge(%u,%u).\n", i,
+            i + 1);
     }
     for (unsigned i = 0; i <= 20; i += 2) {
         edge[i][i + 3] = true;
-        used += (size_t)snprintf(program + used, sizeof(program) - used,
-                "edge(%u,%u).\n", i, i + 3);
+        append_text(program, sizeof(program), &used, "edge(%u,%u).\n", i,
+            i + 3);
     }
     memcpy(expected, edge, sizeof(expected));
     if (seeded) {

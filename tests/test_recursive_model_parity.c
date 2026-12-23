@@ -27,6 +27,7 @@
 #include "plan_fixture.h"
 #include "test_tdd_knobs.h"
 
+#include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -822,6 +823,23 @@ test_step_with_static_rule_evaluated(void)
         FAIL("the step did not run on two or more workers");
 }
 
+/* Append to a fixed buffer.  Abort instead of advancing the cursor by the
+ * length vsnprintf would have written, which can pass the end of the
+ * buffer once a write is truncated. */
+static void
+append_text(char *buf, size_t cap, size_t *used, const char *format, ...)
+{
+    va_list args;
+    va_start(args, format);
+    int n = vsnprintf(buf + *used, cap - *used, format, args);
+    va_end(args);
+    if (n < 0 || (size_t)n >= cap - *used) {
+        fprintf(stderr, "fixture text does not fit in %zu bytes\n", cap);
+        abort();
+    }
+    *used += (size_t)n;
+}
+
 /* A rule that reads only relations with no new rows is still skipped after
  * the first iteration. */
 static void
@@ -840,11 +858,10 @@ test_static_rule_still_skipped(void)
 
     TEST("static rule in a recursive relation is skipped after iteration 0");
     for (int i = 0; i < 30; i++)
-        n += (size_t)snprintf(data + n, sizeof(data) - n, "e %d %d;", i,
-                i + 1);
+        append_text(data, sizeof(data), &n, "e %d %d;", i, i + 1);
     for (int i = 100; i < 150; i++)
-        n += (size_t)snprintf(data + n, sizeof(data) - n,
-                "f %d 1 %d; g %d %d;", i, i, i, i + 1000);
+        append_text(data, sizeof(data), &n, "f %d 1 %d; g %d %d;", i, i, i,
+            i + 1000);
 
     /* One worker: each worker session counts its own skips, so only a
      * one-worker session reports the count for the whole evaluation. */
