@@ -26163,7 +26163,8 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
                     (head->declared_types[col] == WIRELOG_TYPE_FLOAT) ||
                     (left->data[0] == WL_PLAN_EXPR_VAR_STRING &&
                     head->declared_types[col] != WIRELOG_TYPE_STRING) ||
-                    len != n || memcmp(left->data+3, name, len)) return ENOTSUP;
+                    len != n || memcmp(left->data+3, name,
+                    len) != 0) return ENOTSUP;
             } else {
                 rc = wl_columnar_expr_recursive_scalar_attempt_controlled(left,
                         head->declared_types, head->width, 0,
