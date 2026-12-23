@@ -3446,7 +3446,6 @@ rewrite_multiway_delta(wl_plan_t *plan)
                                 && rel->ops[o].op != WL_PLAN_OP_LFTJ
                                 && rel->ops[o].op != WL_PLAN_OP_EXCHANGE;
                         body->lineage = WL_PLAN_BODY_LINEAGE_OTHER_REWRITE;
-                        body->recursive_lftj_opaque = NULL;
                         body->equivalent_k_fusion_opaque = NULL;
                         body->equivalent_k = 0;
 #if ENABLE_K_FUSION
@@ -4239,9 +4238,6 @@ rewrite_lftj_chains(wl_plan_t *plan)
             /* Swap in the rewritten op list */
             if (st->bodies) {
                 st->bodies[r].lineage = WL_PLAN_BODY_LINEAGE_OTHER_REWRITE;
-                if (st->is_recursive && ni && new_ops[0].op == WL_PLAN_OP_LFTJ)
-                    st->bodies[r].recursive_lftj_opaque =
-                        new_ops[0].opaque_data;
                 st->bodies[r].equivalent_k_fusion_opaque = NULL;
                 st->bodies[r].equivalent_k = 0;
             }
@@ -4371,6 +4367,7 @@ plan_bodies_free(wl_plan_body_t *bodies, uint32_t count)
     if (!bodies)
         return;
     for (uint32_t r = 0; r < count; r++) {
+        free(bodies[r].recursive_lftj_slots);
         if (!bodies[r].ops)
             continue;
         for (uint32_t o = 0; o < bodies[r].op_count; o++)
@@ -5502,6 +5499,30 @@ wl_plan_from_program_with_snapshot(struct wirelog_program *prog,
         return -1;
     }
     rewrite_insert_exchanges(plan);
+
+    /* Record final positions only after all tape-moving rewrites. */
+    for (uint32_t s = 0; s < plan->stratum_count; ++s) {
+        const wl_plan_stratum_t *st = &plan->strata[s];
+        if (!st->is_recursive || !st->bodies) continue;
+        for (uint32_t r = 0; r < st->relation_count; ++r) {
+            wl_plan_body_t *body = &st->bodies[r];
+            const wl_plan_relation_t *rel = &st->relations[r];
+            if (body->lineage != WL_PLAN_BODY_LINEAGE_OTHER_REWRITE) continue;
+            for (uint32_t i = 0; i < rel->op_count; ++i) {
+                if (rel->ops[i].op != WL_PLAN_OP_LFTJ) continue;
+                if (!body->recursive_lftj_slots) {
+                    body->recursive_lftj_slots = calloc(rel->op_count,
+                            sizeof(*body->recursive_lftj_slots));
+                    if (!body->recursive_lftj_slots) {
+                        wl_plan_free(plan);
+                        return -1;
+                    }
+                    body->recursive_lftj_count = rel->op_count;
+                }
+                body->recursive_lftj_slots[i] = rel->ops[i].opaque_data;
+            }
+        }
+    }
 
     prog->plan_error[0] = '\0';
     *out = plan;

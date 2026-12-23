@@ -651,9 +651,10 @@ typedef struct {
      * exact generated K-fusion object is borrowed, never freed by this body.
      * Zero/hand-built bodies claim no rewritten-body equivalence. */
     wl_plan_body_lineage_t lineage;
-    /* Borrowed compiler-generated EDB chain at the start of a recursive
-     * tape. A subsequent rewrite must not inherit this admission. */
-    const void *recursive_lftj_opaque;
+    /* Owned table indexed by final operator slot. The plan owns the
+     * borrowed static EDB chain payloads. Other slots are NULL. */
+    const void **recursive_lftj_slots;
+    uint32_t recursive_lftj_count;
     const void *equivalent_k_fusion_opaque;
     uint32_t equivalent_k;
     /* Flat serial expansion, borrowed after JOIN projection folding. */
