@@ -25546,9 +25546,19 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
             const wl_plan_stratum_t *stratum = &plan->strata[tx->si];
             const wl_plan_body_t *body = stratum->is_recursive
                 ? &stratum->bodies[tx->ri] : NULL;
-            const wl_plan_op_t *source_ops = body ? body->ops : source->ops;
+            /* Run the generated static EDB chain in the framed child.
+            * Its shorter tape fits the preserved-body reservation. */
+            bool static_chain = body && body->declared_int64 &&
+                body->lineage == WL_PLAN_BODY_LINEAGE_OTHER_REWRITE &&
+                body->recursive_lftj_opaque && source->ops &&
+                source->op_count &&
+                source->op_count < body->op_count &&
+                source->ops[0].op == WL_PLAN_OP_LFTJ &&
+                source->ops[0].opaque_data == body->recursive_lftj_opaque;
+            bool lowered = body && !static_chain;
+            const wl_plan_op_t *source_ops = lowered ? body->ops : source->ops;
             uint32_t source_count =
-                body ? body->op_count : source->op_count;
+                lowered ? body->op_count : source->op_count;
             if (!tx->op) {
                 head->stratum = tx->si; head->ordinal = tx->ri;
                 head->recursive = stratum->is_recursive;
@@ -25717,7 +25727,8 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
                 }
                 if ((original->op == WL_PLAN_OP_K_FUSION
                     && !wl_columnar_session_preserved_k_fusion(body, original))
-                    || original->op == WL_PLAN_OP_LFTJ)
+                    || (original->op == WL_PLAN_OP_LFTJ &&
+                    (!static_chain || tx->audit_op != 1)))
                     return ENOTSUP;
                 if (original->op == WL_PLAN_OP_K_FUSION) {
                     if (head->preserved_fusion
@@ -25805,6 +25816,8 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
                 !(body->declared_nullary && recursive_op->op == WL_PLAN_OP_MAP
                 && !recursive_op->project_count && !recursive_op->map_expr_count
                 && !recursive_op->opaque_data && !recursive_op->materialized) &&
+                !(static_chain && !tx->op && !recursive_op->materialized &&
+                recursive_op->delta_mode == WL_DELTA_AUTO) &&
                 !wl_columnar_session_recursive_positive_op(recursive_op))
                 return ENOTSUP;
             if (recursive_op->op == WL_PLAN_OP_JOIN) {
@@ -25941,8 +25954,9 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
             }
             tx->column = 0;
             tx->ops[tx->filled_ops + tx->op] = source_ops[tx->op];
-            tx->ops[tx->filled_ops +
-                tx->op].delta_mode = WL_DELTA_FORCE_FULL;
+            if (!static_chain || tx->op)
+                tx->ops[tx->filled_ops +
+                    tx->op].delta_mode = WL_DELTA_FORCE_FULL;
             if (++tx->op == source_count) {
                 if (body && tx->seed_selected) {
                     /* The seed actor unions the private input shadow once.
@@ -27073,7 +27087,7 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
             !(tx->recursive_snapshot_insert &&
             op->delta_mode == WL_DELTA_FORCE_EMPTY_AFTER_SEED))
             tx->frontier_sources[head->op_base+tx->op] = 0;
-        if (op->op == WL_PLAN_OP_VARIABLE) {
+        if (op->op == WL_PLAN_OP_VARIABLE || op->op == WL_PLAN_OP_LFTJ) {
             if (tx->degree_depth == COL_STACK_MAX) return ENOBUFS;
             tx->degrees[tx->degree_depth++] = recursive ? 1 : 0;
         } else if (op->op == WL_PLAN_OP_CONCAT) {

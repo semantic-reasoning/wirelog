@@ -407,8 +407,8 @@ key_bits(bool floating, unsigned key)
 }
 
 static void
-fixture_init(fixture_t *f, bool wide, bool floating, bool observed,
-    bool timestamps, bool empty)
+fixture_init_plan(fixture_t *f, bool wide, bool floating, bool observed,
+    bool timestamps, bool empty, bool recursive)
 {
     memset(f, 0, sizeof(*f));
     f->floating = floating;
@@ -447,6 +447,8 @@ fixture_init(fixture_t *f, bool wide, bool floating, bool observed,
         text_add(text, sizeof(text), &used, ")");
     }
     text_add(text, sizeof(text), &used, ".\n");
+    if (recursive) text_add(text, sizeof(text), &used,
+            "output(k,v,w,z) :- output(k,v,w,z).\n");
     wirelog_error_t error;
     f->program = wirelog_parse_string(text, &error);
     CHECK(f->program && !wl_plan_from_program(f->program, &f->plan));
@@ -496,6 +498,13 @@ fixture_init(fixture_t *f, bool wide, bool floating, bool observed,
             }
         }
     }
+}
+
+static void
+fixture_init(fixture_t *f, bool wide, bool floating, bool observed,
+    bool timestamps, bool empty)
+{
+    fixture_init_plan(f, wide, floating, observed, timestamps, empty, false);
 }
 
 static void
@@ -721,6 +730,62 @@ stop_checkpoint(wl_evaluation_control_t *control,
     if (stop_work) CHECK(wl_evaluation_control_charge(control, UINT64_MAX)
             == WL_EVALUATION_CONTROL_WORK_LIMIT);
     else wl_evaluation_control_request_cancel(control);
+}
+
+static void
+test_recursive(void)
+{
+    fixture_t rejected;
+    fixture_init_plan(&rejected, false, false, true, false, false, true);
+    wl_plan_body_t *body = rejected.plan->strata[0].bodies;
+    const void *payload = body->recursive_lftj_opaque;
+    CHECK(payload &&
+        payload == rejected.plan->strata[0].relations[0].ops[0].opaque_data);
+    body->recursive_lftj_opaque = NULL;
+    CHECK(finish_step(rejected.session) == ENOTSUP && !rejected.events.count);
+    body->recursive_lftj_opaque = payload;
+    fixture_destroy(&rejected);
+    for (unsigned work = 0; work < 2; ++work) {
+        fixture_t f;
+        fixture_init_plan(&f, false, false, true, false, false, true);
+        CHECK(f.plan->strata[0].is_recursive);
+        CHECK(!wl_evaluation_control_configure(f.control,
+            UINT64_C(1000000000)));
+        stopping = &f;
+        stop_target = WL_COLUMNAR_LFTJ_ATTEMPT_JOIN;
+        stop_work = work;
+        stop_hit = false;
+        wl_columnar_lftj_test_attempt_checkpoint = stop_checkpoint;
+        int rc = finish_step(f.session);
+        wl_columnar_lftj_test_attempt_checkpoint = NULL;
+        stopping = NULL;
+        if (!stop_hit) fprintf(stderr, "missed LFTJ stop rc=%d\n", rc);
+        CHECK(stop_hit && rc == (work ? WL_EVALUATION_CONTROL_WORK_LIMIT
+            : WL_EVALUATION_CONTROL_CANCELLED));
+        CHECK(!f.events.count &&
+            !session_find_rel((wl_col_session_t *)f.session, "output"));
+        CHECK(!wl_evaluation_control_reset(f.control));
+        CHECK(!wl_evaluation_control_configure(f.control, 0));
+        CHECK(!finish_step(f.session) && !wl_session_step(f.raw));
+        capture_t expected = oracle(&f), actual = head_capture(f.session);
+        capture_t raw = head_capture(f.raw);
+        CHECK(expected.count);
+        equal(&actual, &expected);
+        equal(&raw, &expected);
+        equal(&f.events, &expected);
+        head_schema_equal(&f);
+        /* Remove a key with a single match after a successful retry. */
+        f.events.count = 0;
+        CHECK(!wl_session_remove(f.session, "b", f.data[1], 1, 2));
+        CHECK(!wl_session_remove(f.raw, "b", f.data[1], 1, 2));
+        CHECK(!finish_step(f.session) && !wl_session_step(f.raw));
+        actual = head_capture(f.session);
+        raw = head_capture(f.raw);
+        equal(&actual, &raw);
+        CHECK(actual.count + 1 == expected.count && f.events.count == 1 &&
+            f.events.rows[0].diff == -1 && f.events.rows[0].cells[0] == 3);
+        fixture_destroy(&f);
+    }
 }
 
 static void
@@ -3354,7 +3419,8 @@ test_lftj_postcut_delivery(void)
 int
 main(int argc, char **argv)
 {
-    if (argc > 2 || (argc == 2 && strcmp(argv[1], "domains")
+    if (argc > 2 || (argc == 2 && strcmp(argv[1],
+        "recursive") && strcmp(argv[1], "domains")
         && strcmp(argv[1], "recovery") && strcmp(argv[1], "failures")
         && strcmp(argv[1], "native") && strcmp(argv[1], "admission")
         && strcmp(argv[1], "qualification")
@@ -3367,13 +3433,14 @@ main(int argc, char **argv)
         && strcmp(argv[1], "policy-suffix") && strcmp(argv[1],
         "microsteps"))) {
         fprintf(stderr,
-            "usage: %s [domains|recovery|failures|admission|native|"
+            "usage: %s [recursive|domains|recovery|failures|admission|native|"
             "metadata-native|policy|policy-two|policy-errors|"
             "policy-errors-unbatched|policy-errors-batched|policy-metadata|"
             "policy-suffix|qualification|microsteps]\n",
             argv[0]);
         return EXIT_FAILURE;
     }
+    if (argc == 1 || !strcmp(argv[1], "recursive")) test_recursive();
     if (argc == 1 || !strcmp(argv[1], "domains")) {
         test_generic_begin_prefix();
         test_session_initial();

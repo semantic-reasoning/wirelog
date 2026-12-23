@@ -3446,6 +3446,7 @@ rewrite_multiway_delta(wl_plan_t *plan)
                                 && rel->ops[o].op != WL_PLAN_OP_LFTJ
                                 && rel->ops[o].op != WL_PLAN_OP_EXCHANGE;
                         body->lineage = WL_PLAN_BODY_LINEAGE_OTHER_REWRITE;
+                        body->recursive_lftj_opaque = NULL;
                         body->equivalent_k_fusion_opaque = NULL;
                         body->equivalent_k = 0;
 #if ENABLE_K_FUSION
@@ -4238,6 +4239,9 @@ rewrite_lftj_chains(wl_plan_t *plan)
             /* Swap in the rewritten op list */
             if (st->bodies) {
                 st->bodies[r].lineage = WL_PLAN_BODY_LINEAGE_OTHER_REWRITE;
+                if (st->is_recursive && ni && new_ops[0].op == WL_PLAN_OP_LFTJ)
+                    st->bodies[r].recursive_lftj_opaque =
+                        new_ops[0].opaque_data;
                 st->bodies[r].equivalent_k_fusion_opaque = NULL;
                 st->bodies[r].equivalent_k = 0;
             }

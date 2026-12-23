@@ -6648,11 +6648,13 @@ test_controlled_recursive_transaction_nonlinear_view(void)
     CHECK(!wl_plan_from_program(program, &owner));
     CHECK(!wl_plan_from_program(program, &raw_plan));
     CHECK(owner->stratum_count == 1 && owner->strata[0].relation_count == 1);
-    bool fusion = false;
-    for (uint32_t i = 0; i < owner->strata[0].relations[0].op_count; ++i)
-        fusion |= owner->strata[0].relations[0].ops[i].op ==
-            WL_PLAN_OP_K_FUSION;
-    CHECK(fusion);
+    const wl_plan_relation_t *generated = &owner->strata[0].relations[0];
+    CHECK(generated->op_count == 2 &&
+        generated->ops[0].op == WL_PLAN_OP_K_FUSION
+        && generated->ops[1].op == WL_PLAN_OP_EXCHANGE);
+    const wl_plan_op_k_fusion_t *fusion = generated->ops[0].opaque_data;
+    const wl_plan_op_exchange_t *exchange = generated->ops[1].opaque_data;
+    CHECK(fusion && fusion->k == 2 && exchange && !exchange->num_workers);
     wl_evaluation_control_t *control = NULL;
     CHECK(!wl_evaluation_control_create(0, &control));
     wl_session_options_t options;
@@ -6677,8 +6679,6 @@ test_controlled_recursive_transaction_nonlinear_view(void)
     }
     CHECK(literal_pairs == (UINT32_C(1) << 20) - 1);
     wl_session_destroy(session);
-    CHECK(!wl_evaluation_control_reset(control));
-    CHECK(!wl_evaluation_control_configure(control, UINT64_C(1000000000)));
 
     wl_plan_t view = *owner;
     wl_plan_stratum_t stratum = owner->strata[0];
@@ -6686,41 +6686,96 @@ test_controlled_recursive_transaction_nonlinear_view(void)
     relation.ops = stratum.bodies[0].ops;
     relation.op_count = stratum.bodies[0].op_count;
     stratum.relations = &relation; view.strata = &stratum;
-    CHECK(!wl_session_create_with_options(wl_backend_columnar(), &view, 1,
-        &options, &session));
-    wl_session_t *reference = NULL;
-    CHECK(!wl_session_create(wl_backend_columnar(), raw_plan, 1, &reference));
-    CHECK(!wl_session_insert(session, "links", edges, 6, 2));
-    CHECK(!wl_session_insert(reference, "links", edges, 6, 2));
-    observed_multi_capture_t *actual = calloc(1, sizeof(*actual));
-    observed_multi_capture_t *expected = calloc(1, sizeof(*expected));
-    CHECK(actual && expected);
-    wl_session_set_delta_cb(session, observed_multi_capture, actual);
-    wl_session_set_delta_cb(reference, observed_multi_capture, expected);
-    observed_multi_stop_phase = 24; observed_multi_stop_index = 2;
-    observed_multi_stop_work = true;
-    wl_columnar_session_test_observed_transaction_checkpoint =
-        observed_multi_stop;
-    CHECK(observed_multi_step(session) == WL_EVALUATION_CONTROL_WORK_LIMIT);
-    CHECK(!wl_columnar_session_test_observed_transaction_checkpoint &&
-        !actual->count);
-    CHECK(!session_find_rel((wl_col_session_t *)session, "reach"));
-    observed_multi_stop_work = false;
-    CHECK(!wl_evaluation_control_reset(control));
-    CHECK(!wl_evaluation_control_configure(control, 0));
-    CHECK(!observed_multi_step(session) && !wl_session_step(reference));
-    CHECK(actual->count == 20 && actual->count == expected->count);
-    qsort(actual->events, actual->count, sizeof(actual->events[0]),
-        observed_multi_order);
-    qsort(expected->events, expected->count, sizeof(expected->events[0]),
-        observed_multi_order);
-    CHECK(!memcmp(actual->events, expected->events,
-        actual->count * sizeof(actual->events[0])));
-    wl_session_destroy(session); wl_session_destroy(reference);
+    /* Exercise both stops on the compiler-owned plan, then the body view. */
+    for (unsigned route = 0; route < 3; ++route) {
+        CHECK(!wl_evaluation_control_reset(control));
+        CHECK(!wl_evaluation_control_configure(control, UINT64_C(1000000000)));
+        CHECK(!wl_session_create_with_options(wl_backend_columnar(),
+            route == 2 ? &view : owner, 1,
+            &options, &session));
+        wl_session_t *reference = NULL;
+        CHECK(!wl_session_create(wl_backend_columnar(), raw_plan, 1,
+            &reference));
+        CHECK(!wl_session_insert(session, "links", edges, 6, 2));
+        CHECK(!wl_session_insert(reference, "links", edges, 6, 2));
+        observed_multi_capture_t *actual = calloc(1, sizeof(*actual));
+        observed_multi_capture_t *expected = calloc(1, sizeof(*expected));
+        CHECK(actual && expected);
+        wl_session_set_delta_cb(session, observed_multi_capture, actual);
+        wl_session_set_delta_cb(reference, observed_multi_capture, expected);
+        observed_multi_stop_phase = 24; observed_multi_stop_index = 2;
+        observed_multi_stop_work = route != 1;
+        wl_columnar_session_test_observed_transaction_checkpoint =
+            observed_multi_stop;
+        CHECK(observed_multi_step(session) == (observed_multi_stop_work ?
+            WL_EVALUATION_CONTROL_WORK_LIMIT :
+            WL_EVALUATION_CONTROL_CANCELLED));
+        CHECK(!wl_columnar_session_test_observed_transaction_checkpoint &&
+            !actual->count);
+        CHECK(!session_find_rel((wl_col_session_t *)session, "reach"));
+        observed_multi_stop_work = false;
+        CHECK(!wl_evaluation_control_reset(control));
+        CHECK(!wl_evaluation_control_configure(control, 0));
+        CHECK(!observed_multi_step(session) && !wl_session_step(reference));
+        CHECK(actual->count == 20 && actual->count == expected->count);
+        qsort(actual->events, actual->count, sizeof(actual->events[0]),
+            observed_multi_order);
+        qsort(expected->events, expected->count, sizeof(expected->events[0]),
+            observed_multi_order);
+        CHECK(!memcmp(actual->events, expected->events,
+            actual->count * sizeof(actual->events[0])));
+        if (route == 0) {
+            for (unsigned insert = 0; insert < 2; ++insert) {
+                actual->count = expected->count = 0;
+                wl_session_t *both[] = {session, reference};
+                for (unsigned i = 0; i < 2; ++i) {
+                    int rc = insert ? wl_session_insert(both[i], "links", edges,
+                            1, 2)
+                        : wl_session_remove(both[i], "links", edges, 1, 2);
+                    CHECK(!rc);
+                }
+                const col_rel_t *before =
+                    session_find_rel((wl_col_session_t *)session, "reach");
+                CHECK(before && before->nrows == (insert ? 16 : 20));
+                col_relation_snapshot_t snapshot =
+                    wl_columnar_relation_snapshot(before);
+                observed_multi_stop_phase = 24; observed_multi_stop_index = 1;
+                wl_columnar_session_test_observed_transaction_checkpoint =
+                    observed_multi_stop;
+                CHECK(observed_multi_step(session) ==
+                    WL_EVALUATION_CONTROL_CANCELLED);
+                CHECK(
+                    !wl_columnar_session_test_observed_transaction_checkpoint &&
+                    !actual->count &&
+                    before == session_find_rel((wl_col_session_t *)session,
+                    "reach")
+                    && wl_columnar_relation_snapshot_equal(snapshot,
+                    wl_columnar_relation_snapshot(before)));
+                CHECK(!wl_evaluation_control_reset(control));
+                CHECK(!observed_multi_step(session) &&
+                    !wl_session_step(reference));
+                CHECK(actual->count == 4 && expected->count == 4);
+                qsort(actual->events, 4, sizeof(actual->events[0]),
+                    observed_multi_order);
+                qsort(expected->events, 4, sizeof(expected->events[0]),
+                    observed_multi_order);
+                CHECK(!memcmp(actual->events, expected->events,
+                    4*sizeof(actual->events[0])));
+                for (unsigned i = 0; i < 4; ++i) {
+                    const observed_multi_event_t *event = &actual->events[i];
+                    CHECK(!strcmp(event->name, "reach") && event->width == 2 &&
+                        event->diff == (insert ? 1 : -1) &&
+                        event->row[0] == 1 &&
+                        event->row[1] == (int64_t)i+2);
+                }
+            }
+        }
+        wl_session_destroy(session); wl_session_destroy(reference);
+        free(actual); free(expected);
+    }
     wl_evaluation_control_release(control);
     /* Only the original plans own the body operations and names. */
     wl_plan_free(owner); wl_plan_free(raw_plan); wirelog_program_free(program);
-    free(actual); free(expected);
 }
 
 static void
@@ -24155,6 +24210,10 @@ main(int argc, char **argv)
     }
     if (argc == 2 && !strcmp(argv[1], "--completion-contract")) {
         test_completion_backend_contract();
+        return 0;
+    }
+    if (argc == 2 && !strcmp(argv[1], "--nonlinear-recovery")) {
+        test_controlled_recursive_transaction_nonlinear_view();
         return 0;
     }
     /* Meson registers the three recursive stop matrices independently. */
