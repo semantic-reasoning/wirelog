@@ -640,6 +640,8 @@ typedef struct {
      * hand-built bodies leave declared_int64 false. No allocation ownership. */
     uint32_t declared_width;
     bool declared_int64;
+    /* The canonical IDB schema normalizes integer declarations to INT64. */
+    bool declared_unary_int32;
     /* Borrowed canonical IDB lane types for recursive aggregate heads. */
     const wirelog_column_type_t *extrema_column_types;
     uint32_t recursive_reduce_width;

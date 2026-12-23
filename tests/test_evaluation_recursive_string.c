@@ -1,4 +1,4 @@
-/* Real retained recursive STEP integration for declared unary STRING heads. */
+/* Real retained recursive STEP integration for declared unary projections. */
 #define _POSIX_C_SOURCE 200809L
 #include "../wirelog/columnar/internal.h"
 #include "../wirelog/exec_plan_gen.h"
@@ -178,6 +178,9 @@ step(fixture_t *f)
 static void
 check_rows(fixture_t *f, const int64_t *values, uint32_t count)
 {
+    wirelog_column_type_t lane =
+        f->plan->edb_column_types[0][0] == WIRELOG_TYPE_INT32
+        ? WIRELOG_TYPE_INT64 : WIRELOG_TYPE_STRING;
     for (unsigned h = 0; h < f->heads; h++) {
         col_rel_t *a = session_find_rel((wl_col_session_t *)f->session,
                 head_name(f, h));
@@ -187,8 +190,8 @@ check_rows(fixture_t *f, const int64_t *values, uint32_t count)
             && a->nrows == count && b->nrows == count && a->schema_ok &&
             b->schema_ok
             && a->column_types && b->column_types
-            && a->column_types[0] == WIRELOG_TYPE_STRING
-            && b->column_types[0] == WIRELOG_TYPE_STRING
+            && a->column_types[0] == lane
+            && b->column_types[0] == lane
             && !a->timestamps && !a->has_graph_column
             && a->compound_kind == WIRELOG_COMPOUND_KIND_NONE
             && a->sorted_nrows == count && a->storage_owner == a);
@@ -218,6 +221,112 @@ check_events(fixture_t *f, int64_t value, int diff)
             && f->actual.events[h].value == value &&
             f->actual.events[h].diff == diff);
     }
+}
+
+static void
+cancel_recursive_child(wl_evaluation_control_t *control, unsigned phase,
+    uint32_t index, const wl_columnar_eval_private_bindings_t *bindings)
+{
+    (void)index;
+    if (phase == 24 && bindings) {
+        wl_columnar_session_test_observed_transaction_checkpoint = NULL;
+        wl_evaluation_control_request_cancel(control);
+    }
+}
+
+static void
+exhaust_recursive_child(wl_evaluation_control_t *control, unsigned phase,
+    uint32_t index, const wl_columnar_eval_private_bindings_t *bindings)
+{
+    (void)index;
+    if (phase == 24 && bindings) {
+        wl_columnar_session_test_observed_transaction_checkpoint = NULL;
+        CHECK(wl_evaluation_control_charge(control, UINT64_MAX)
+            == WL_EVALUATION_CONTROL_WORK_LIMIT);
+    }
+}
+
+static void
+run_integer_projection(void)
+{
+    /* The existing INT64 head route accepts an INT32 input independently. */
+    fixture_t mixed;
+    fixture_init_text(&mixed, ".decl input(x:int32)\n.decl out(x:int64)\n"
+        "input(3).\nout(x):-input(x).\nout(x):-out(x).\n", 1, true, 1);
+    const int64_t value = 3;
+    CHECK(!step(&mixed) && !wl_session_step(mixed.reference));
+    check_rows(&mixed, &value, 1);
+    check_events(&mixed, value, 1);
+    fixture_close(&mixed);
+
+    const char *const programs[] = {
+        ".decl input(x:int32)\n.decl out(x:int32)\n"
+        "out(x):-input(x).\nout(x):-out(x).\n",
+        ".decl input(x:int32)\n.decl a(x:int32)\n.decl b(x:int32)\n"
+        "a(x):-input(x).\na(x):-b(x).\nb(x):-a(x).\n"
+    };
+    const int64_t facts[] = {-7, 4, -7}, more = 11;
+    const int64_t all[] = {-7, 4, 11}, remove[] = {-7, -7};
+    for (unsigned heads = 1; heads <= 2; heads++)
+        for (unsigned observed = 0; observed < 2; observed++) {
+            fixture_t f;
+            fixture_init_text(&f, programs[heads - 1], heads, observed, 1);
+            CHECK(f.plan->stratum_count == 1 && f.plan->strata[0].is_recursive
+                && f.plan->strata[0].relation_count == heads);
+            CHECK(!wl_session_insert(f.session, "input", facts, 3, 1)
+                && !wl_session_insert(f.reference, "input", facts, 3, 1));
+            CHECK(!wl_session_step(f.reference));
+            for (unsigned h = 0; h < heads; ++h)
+                CHECK(f.plan->strata[0].bodies[h].declared_unary_int32);
+            wl_columnar_session_test_observed_transaction_checkpoint =
+                cancel_recursive_child;
+            int rc = step(&f);
+            CHECK(rc == WL_EVALUATION_CONTROL_CANCELLED);
+            CHECK(!wl_columnar_session_test_observed_transaction_checkpoint
+                && !f.actual.count);
+            for (unsigned h = 0; h < heads; h++)
+                CHECK(!session_find_rel(COL_SESSION(f.session), head_name(&f,
+                    h)));
+            wl_evaluation_control_report_t report;
+            CHECK(!wl_evaluation_control_report(f.control, &report)
+                && report.result == rc && report.stop_reason == rc
+                && report.consumed && !report.cleanup_status);
+            CHECK(!wl_evaluation_control_reset(f.control));
+            CHECK(!step(&f));
+            check_rows(&f, all, 2);
+            CHECK(f.actual.count == (observed ? 2 * heads : 0));
+            f.actual.count = f.expected.count = 0;
+            CHECK(!wl_session_insert(f.session, "input", &more, 1, 1)
+                && !wl_session_insert(f.reference, "input", &more, 1, 1));
+            CHECK(!wl_evaluation_control_reset(f.control));
+            CHECK(!wl_evaluation_control_configure(f.control,
+                UINT64_C(1000000000)));
+            wl_columnar_session_test_observed_transaction_checkpoint =
+                exhaust_recursive_child;
+            CHECK(step(&f) == WL_EVALUATION_CONTROL_WORK_LIMIT);
+            CHECK(!wl_columnar_session_test_observed_transaction_checkpoint
+                && !f.actual.count);
+            check_rows(&f, all, 2);
+            CHECK(!wl_evaluation_control_report(f.control, &report)
+                && report.result == WL_EVALUATION_CONTROL_WORK_LIMIT
+                && report.stop_reason == report.result &&
+                !report.cleanup_status);
+            CHECK(!wl_evaluation_control_reset(f.control));
+            CHECK(!wl_evaluation_control_configure(f.control, 0));
+            CHECK(!step(&f) && !wl_session_step(f.reference));
+            check_rows(&f, all, 3); check_events(&f, more, 1);
+            f.actual.count = f.expected.count = 0;
+            CHECK(!wl_session_remove(f.session, "input", remove, 2, 1)
+                && !wl_session_remove(f.reference, "input", remove, 2, 1));
+            CHECK(!step(&f) && !wl_session_step(f.reference));
+            check_rows(&f, all + 1, 2); check_events(&f, -7, -1);
+            f.actual.count = f.expected.count = 0;
+            CHECK(!wl_session_remove(f.session, "input", all + 1, 2, 1)
+                && !wl_session_remove(f.reference, "input", all + 1, 2, 1));
+            CHECK(!step(&f) && !wl_session_step(f.reference));
+            check_rows(&f, NULL, 0);
+            fixture_close(&f);
+        }
 }
 
 static void
@@ -1233,6 +1342,12 @@ static void
 run_refusals(void)
 {
     static const char *const rejected[] = {
+        ".decl input(x:int32)\n.decl a(x:int32)\n.decl b(x:int64)\n"
+        "input(3).\na(x):-input(x).\na(x):-b(x).\nb(x):-a(x).\n",
+        ".decl input(x:int32)\n.decl out(x:int32)\ninput(3).\n"
+        "out(x+1):-input(x).\nout(x):-out(x).\n",
+        ".decl input(x:int32)\n.decl out(x:int32)\ninput(3).\n"
+        "out(x):-input(x),x>0.\nout(x):-out(x).\n",
         ".decl out(x:string)\ninput(\"z\").\ninput(\"a\").\n"
         "out(x):-input(x).\nout(x):-out(x).\n",
         ".decl input(x:float)\n.decl out(x:float)\ninput(1.5).\n"
@@ -4467,6 +4582,9 @@ main(int argc, char **argv)
     }
     if (argc == 2 && !strcmp(argv[1], "trim-recovery")) {
         run_string_map_recovery(&trim_case); return 0;
+    }
+    if (argc == 2 && !strcmp(argv[1], "integer")) {
+        run_integer_projection(); return 0;
     }
     if (argc == 2 && !strcmp(argv[1], "rows")) {
         run_rows(); return 0;

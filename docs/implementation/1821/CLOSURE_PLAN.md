@@ -330,8 +330,10 @@ Qualification fixtures in `evaluation_serial`:
   later-round stop/resume against an independent unchanged raw plan. The same
   fixture verifies the default K_FUSION plan is refused. This proves ordinary
   scheduler semantics, not default optimizer reachability.
-- `test_controlled_recursive_transaction_refusals`: typed/nullary recursion,
-  expanding arithmetic MAP and mixed fact/rule IDBs fail without publication.
+- `test_controlled_recursive_transaction_refusals`: mixed declarations,
+  nullary recursion and mixed fact/rule IDBs remain gated. Expanding arithmetic
+  stops on work exhaustion or the iteration cap. For the homogeneous INT32
+  identity case see [E06 STEP coverage](SERIAL_COVERAGE.md#e06-unary-int32-identity-step-2302).
   `test_controlled_recursive_step_general_join_chain` executes the formerly
   refused renamed three-JOIN body through the general unobserved route.
 
