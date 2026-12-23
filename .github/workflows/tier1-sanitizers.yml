@@ -24,7 +24,9 @@ permissions:
 # `coverage` take check-test-shards.py and the setup-meson action from a
 # second checkout of github.workflow_sha, so a tag older than these tools is
 # still verified with them; the tests run from inputs.ref.  The MSan job
-# uses inputs.ref's own setup-meson action.
+# uses inputs.ref's own setup-meson action.  Measurements, the shard formula
+# and the re-sharding rule: docs/CI_TELEMETRY.md, "Tier 1 release
+# sanitizers".
 #
 # Job budget (minutes): 350 = 15 setup + build step + test step + 10 for
 # verify and upload.  TSan: 30 + 295.  ASan/UBSan: 110 + 215.

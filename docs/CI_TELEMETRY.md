@@ -1786,3 +1786,238 @@ collector of a fixed shape:
   backtick, `$(`, `;`, `&` or `|`, with `V` set to the job's result.
 
 The test checks that shape; it does not run the shell.
+
+## Tier 1 release sanitizers
+
+`release-tag.yml` calls `tier1-sanitizers.yml`, whose ASan/UBSan and TSan
+lanes each ran the whole suite in one job with Meson's default process
+count, TSan at `--timeout-multiplier 4` and ASan/UBSan unscaled. Neither
+v0.72.0 nor v0.73.0 passed it.
+
+### Observed facts
+
+Minutes come from the job logs' timestamps and are rounded to whole
+minutes: build from the start of the `meson compile` step to the start of
+the `meson test` step, test from there to the last result line. "At once"
+is summed test time over test-step time, the average number of tests
+running.
+
+| release | lane | job | runner | build | test | reported | TIMEOUT | at once |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| v0.72.0 | ASan x64 gcc | 138959512333 | i401-6 | 39 | 32 | all | 22 | 13.6 |
+| v0.72.0 | TSan x64 gcc | 138959512399 | i401-6-3 | 6 | 108 | all | 22 | 13.7 |
+| v0.72.0 | TSan x64 clang | 138959512238 | i401-6-2 | 9 | 70 | all | 0 | 12.2 |
+| v0.72.0 | TSan arm64 gcc | 138959512212 | hosted | 10 | 121 | all | 0 | 3.1 |
+| v0.72.0 | TSan macOS | 138959512136 | hosted | 10 | 213 | all | 0 | 2.6 |
+| v0.73.0 | TSan x64 gcc | 151349811873 | a401 | 6 | 314 | 1,397/2,858 | 54 | 8.3 |
+| v0.73.0 | TSan x64 clang | 151349811925 | atlas-perf | 4 | 162 | all | 2 | 15.6 |
+| v0.73.0 | TSan arm64 gcc | 151349811860 | hosted | 11 | 339 | 1,257/2,858 | 2 | 3.1 |
+| v0.73.0 | TSan macOS | 151349811975 | hosted | 4 | 336 | 1,232/2,829 | 6 | 3.9 |
+| v0.73.0 | ASan x64 gcc | 151349811929 | hosted | 73 | 157 | all | 0 | 3.8 |
+| v0.73.0 | ASan x64 clang | 151349811939 | hosted | 69 | 273 | 2,827/2,856 | 43 | 3.8 |
+| v0.73.0 | ASan arm64 gcc | 151349811999 | hosted | 62 | 124 | all | 0 | 3.6 |
+| v0.73.0 | ASan macOS | 151349811897 | hosted | 41 | 158 | all | 0 | 2.9 |
+
+The `ubuntu-latest` label was answered by self-hosted runners (named) and
+by hosted `ubuntu-26.04` images, with different toolchains: the
+`semantic-reasoning-i401-6*` and `i406-d2` runners built v0.72.0 and
+v0.73.0 with gcc 13.3.0 or clang 18.1.3, while `a401`, `atlas-perf` and
+the hosted image built with gcc 15.2.0 or clang 21.1.8. The unfinished
+v0.73.0 jobs all stopped at 08:19 UTC, 321 to 352 minutes after they
+started. Scaling each unfinished TSan lane's test step by its scheduled
+over its reported tests gives 643 to 772 minutes for the whole suite;
+weighting the reported tests by main run 50041251216's hosted gcc
+durations instead gives 630 to 1,236.
+
+Over the tests that passed in both and took over 5 s on main, v0.73.0's
+x64 gcc TSan job on `a401` took 1.46x the summed time of main run
+50041251216's hosted gcc shards, and v0.73.0's x64 clang job on
+`atlas-perf` took 0.70x the summed time of that run's hosted clang
+shards.
+
+### Decision: shard every lane
+
+Each lane runs `meson test --slice K/N` in N shard jobs that each build
+their own tree, at four Meson processes on Linux and min(4, CPUs) on
+macOS. TSan runs at `--timeout-multiplier 16` on Linux and macOS (basis in
+`docs/THREADING.md`, "TSan test timeout policy"), ASan/UBSan at 2. The
+whole suite runs in every lane; ASan/UBSan leaves out only
+`sbom_snapshot`, whose Syft scan the release SBOM job already runs.
+
+Each shard job has 350 minutes: 15 for checkouts, packages and Meson, the
+build step, the test step and 10 for verify, outcome and upload. TSan's
+build step has 30 minutes against 4 to 11 measured before the rehearsal
+and up to 20 in it, leaving 295 for the test step; ASan/UBSan's has 110
+against 39 to 73 measured before the rehearsal (73 times 1.46 is 107) and
+up to 94 in it (ASan x64 gcc, below), leaving 215. A shard whose setup and
+build took longer than 45 (TSan) or 125 (ASan/UBSan) minutes fails before
+its test step instead of losing its evidence to the job limit. The
+`coverage` job has 20 minutes.
+
+The shard count of a lane is the smallest N with
+
+    1.3 x W / N <= 0.5 x T
+
+- W is the lane's whole-suite test-step minutes at four processes, from
+  the runs named below;
+- 1.3 is the allowance for the slowest shard over the mean;
+- T is the test-step budget, 295 or 215 minutes;
+- 0.5 is the re-sharding trigger below, so a lane starts at or under it.
+  It also keeps 1.3 x W / N inside the budget on a runner up to twice as
+  slow as W's; the largest summed slowdown measured above is 1.46x, but a
+  replay of one slow runner's own durations can exceed the budget (below).
+
+For TSan, W is a replay of Meson's scheduling (list order, four processes,
+a non-parallel test runs alone) over per-test durations. The x64 lanes use
+main run 50041251216's hosted shards, so their W is the hosted class's.
+The arm64 and macOS lanes use the larger of v0.73.0's own and main's gcc
+duration for each test, scale a v0.73.0 TIMEOUT row by the multiplier then
+planned (12 on Linux, 16 on macOS) over 4, and take the tests v0.73.0 did
+not reach from main's gcc shards times the lane's summed ratio over the
+tests both ran, raised to at least 1: arm64's is 0.95 and is used as 1.00,
+macOS's is 1.07. For ASan/UBSan, W is v0.73.0's measured test step; x64
+clang's is a lower bound because the job did not finish.
+
+| lane | W | N by the formula | planned N | 1.3 x W / N | of T | replay slowest |
+| --- | --- | --- | --- | --- | --- | --- |
+| TSan x64 gcc | 1,061 | 10 | 10 | 138 | 47% | 142 |
+| TSan x64 clang | 941 | 9 | 10 | 122 | 41% | 126 |
+| TSan arm64 gcc | 1,114 | 10 | 10 | 145 | 49% | 147 |
+| TSan macOS | 1,333 | 12 | 13 | 133 | 45% | 184 |
+| ASan x64 gcc | 157 | 2 | 2 | 102 | 47% | 81 |
+| ASan x64 clang | 273 | 4 | 4 | 89 | 41% | 89 |
+| ASan arm64 gcc | 124 | 2 | 2 | 81 | 38% | 63 |
+| ASan macOS | 158 | 2 | 2 | 103 | 48% | 65 |
+
+Two lanes were not planned at the formula's count. TSan x64 clang keeps
+ten shards: main's hosted clang shards took 1.7x as long (median per test)
+in run 50041251216 as in run 49705366951, and W is the slower run. TSan
+macOS was planned at thirteen: the replay put the slowest of twelve shards
+at 225 minutes, 1.65x their mean, because the longest tests fall into one
+slice, and the slowest of thirteen at 184. ASan x64 clang takes four where
+three were planned: three would put it at 118 minutes, 55% of T. The
+rehearsal below changed three of the planned counts.
+
+The ASan/UBSan replays use v0.73.0's per-test durations with its TIMEOUT
+rows doubled and its mean for the tests it did not report, and so differ
+from 1.3 x W / N. Replays are hypotheses fit to past runs; the macOS
+replay was over the trigger, and the release rehearsal (below) decided
+that lane.
+
+Both x64 gcc release jobs ran on self-hosted runners, and v0.73.0's on
+`a401` took 1.46x the hosted summed time (above). Replaying `a401`'s own
+v0.73.0 durations at ten shards puts the slowest shard at 192 minutes with
+its TIMEOUT rows as measured and at 336 with them scaled by the 12 then
+planned over 4, against a 295-minute test step. Whether ten shards hold
+when the lane lands on that class was left to the release rehearsal
+(below).
+
+### Rehearsal (run 50260290377)
+
+On 2026-12-18 a throwaway workflow called `tier1-sanitizers.yml` as this
+change had it before its rebase onto the `ubuntu-26.04` label change, at
+the planned counts. Test-step minutes come from each shard's uploaded
+`results.jsonl`, from the first test's start to the last test's end:
+
+| lane | shards run | runner | slowest test step | mean | of T |
+| --- | --- | --- | --- | --- | --- |
+| TSan x64 gcc | 10 of 10 | 7 hosted, 3 self-hosted | 236 | 120 | 80% |
+| TSan x64 clang | 10 of 10 | hosted | 125 | 94 | 42% |
+| TSan arm64 gcc | 10 of 10 | hosted | 124 | 105 | 42% |
+| TSan macOS | 11 of 13 | hosted | 185 | 144 | 63% |
+| ASan x64 gcc | 2 of 2 | hosted | 159 | 117 | 74% |
+| ASan x64 clang | 4 of 4 | 3 hosted, 1 self-hosted | 53 | 45 | 25% |
+| ASan arm64 gcc | 2 of 2 | hosted | 65 | 52 | 30% |
+| ASan macOS | 2 of 2 | hosted | 70 | 60 | 33% |
+
+TSan x64 gcc's slowest shard ran on `semantic-reasoning-i401-6-2`; its
+slowest hosted shard took 158 minutes. Every shard that ran passed. Two
+macOS TSan shards never started: GitHub cancelled them after 705 and 955
+minutes in the queue with "The job was not acquired by Runner of type
+hosted even after multiple attempts", alongside notices that "jobs
+targeting macOS arm64 runners may experience longer queue times". At most
+three macOS jobs ran at once, and the run took 18.5 hours. `macos-latest`
+reported three CPUs, so the macOS shards ran three Meson processes, not
+four.
+
+Three lanes exceeded the re-sharding trigger. A replay of Meson's
+scheduling over this run's own per-test durations reproduces each
+measured shard's test step to within 0.1 minute, and sets the new counts:
+
+- ASan x64 gcc: three shards, slowest 83 minutes (39% of T).
+- TSan x64 gcc: fourteen shards, slowest 106 minutes (36% of T), over the
+  durations of both the hosted and the self-hosted shards; thirteen would
+  put it at 152 and fifteen at 155. The figure depends on where the
+  longest tests fall in the list: a few tests added to it can move the
+  slowest of fourteen past the trigger without a change of runner.
+- TSan macOS: ten shards, at three processes. This lane takes fewer
+  shards than the rule, because each extra macOS job is one more job the
+  hosted macOS pool may fail to acquire. The 438 tests of the two shards
+  that never ran are filled in from their neighbours in list order. Ten is
+  the fewest shards whose slowest replayed shard stays inside T with those
+  filled-in durations doubled, 271 minutes (92% of T), and under the 85%
+  trigger below without doubling, 225 (76%). Nine would put it at 312 and
+  251, eight at 309 and 261, seven at 369 and 287: on the undoubled figures
+  alone seven to nine also fit inside T, so ten is a margin choice.
+The lanes now run 55 shard jobs, 12 of them macOS.
+
+The rehearsal's build steps took up to 20 minutes for TSan against 30, and
+up to 94 for ASan/UBSan against 110, on an ASan x64 gcc shard. Each ASan
+x64 gcc shard builds the whole tree, so three shards are three chances to
+reach the build budget; a shard that does fails before its test step and
+needs a re-run.
+
+### Evidence and re-runs
+
+Each shard records its slice with `check-test-shards.py plan --lane`,
+which also records the lane, `b_sanitize`, the host CPU family, the C
+compiler id and version, and the runner's name, environment and CPU count.
+It uploads its evidence as `tier1-<lane>-shard-<K>-a<attempt>` whatever
+its steps concluded, unless the job itself is cancelled first. `coverage`
+downloads every attempt's evidence of the run, takes the latest attempt of
+each shard, and runs `aggregate --lane` for all eight lanes before it
+fails on a lane that is not proven or a shard job that did not succeed.
+The aggregate fails if a shard is missing, two folders claim one shard and
+attempt, or the shards disagree on the lane's sanitizer, CPU family or
+compiler id. The compiler version is not compared, because one runner
+label mixes toolchains (above); each shard's runner, CPU count and
+compiler version are listed. A shard whose earlier attempt failed, or left
+no evidence, is listed as "passed on re-run" in the job summary and the
+aggregate output.
+
+The shard jobs and `coverage` take `check-test-shards.py` and the
+`setup-meson` action from a checkout of `github.workflow_sha`, while the
+MSan job uses `inputs.ref`'s own `setup-meson`; the tests run from the
+`inputs.ref` checkout, which must resolve to `inputs.expected_sha`, the
+SHA all evidence binds to. v0.73.0, which predates `--lane` and
+`--exclude`, was configured (not built) with Meson 1.12.0 and planned,
+verified and aggregated with these tools offline.
+
+### Re-sharding rule
+
+Raise a lane's shard count when any of its shards' test steps exceeds 50%
+of its budget, 147 of 295 minutes for TSan or 107 of 215 for ASan/UBSan,
+to the fewest shards whose slowest shard, in a replay of Meson's
+scheduling over that run's per-test durations, stays at or under the
+trigger. TSan macOS is the exception (above): raise it when a shard's test
+step exceeds 85% of its budget, 251 of 295 minutes, to the fewest shards
+whose replay stays at or under 251 and stays inside the budget with any
+test the run did not measure filled in from its neighbours and doubled.
+The replay reproduces a run it was fitted to; it does not show that
+per-test durations hold from one run or runner to the next. The counts are
+pinned in `scripts/ci/test-tier1-sanitizers-contract.py` (lanes, shard
+lists, coverage aggregates) and, for TSan,
+`scripts/ci/test-tsan-timeout-policy.py` (each job's `--slice`).
+
+### Not verified by the rehearsal
+
+- That `actions/download-artifact` without a run ID returns earlier
+  attempts' artifacts in a re-run attempt, and that a re-run of failed
+  jobs leaves the passing shards' artifacts in place. The rehearsal was
+  not re-run.
+- That `github.workflow_sha` in this called workflow names the commit of
+  the caller's workflow file, the same commit release-tag.yml's own
+  `Checkout workflow tools` steps use. The rehearsal's caller and the
+  called workflow were on one commit, so it could not tell them apart.
+- That the hosted macOS pool acquires all twelve macOS shards of a run.
+  It did not acquire two of the rehearsal's fifteen.
