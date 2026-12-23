@@ -68,7 +68,7 @@ def validate_main_shards(text, compiler, label):
     assert "self-hosted" not in shards, f"{label} shards must stay hosted"
     install = step_block(shards, "Install dependencies (Linux)")
     assert ("        run: bash scripts/ci/install-ubuntu-26.04-packages.sh "
-            "ninja-build abigail-tools" + (" clang" if compiler == "clang" else "")
+            "ninja-build abigail-tools" + (" clang libclang-rt-dev" if compiler == "clang" else "")
             + "\n") in install, f"{label} shards: unexpected packages"
     assert "uses: ./.github/actions/setup-meson\n" in step_block(
         shards, "Set up Meson 1.12.0")
@@ -257,7 +257,9 @@ class AsanProfilePolicyTests(unittest.TestCase):
                  "pattern: sanitizer-*-catalog-*"),
             ]
             if compiler == "clang":
-                lane_cases.append(("shards", "abigail-tools clang\n", "abigail-tools\n"))
+                for remaining in ("clang", "libclang-rt-dev"):
+                    lane_cases.append(("shards", " clang libclang-rt-dev\n",
+                                       f" {remaining}\n"))
             for kind, old, new in lane_cases:
                 text = self.main_mutant(jobs[kind], old, new)
                 with self.subTest(compiler=compiler, kind=kind, old=old):
