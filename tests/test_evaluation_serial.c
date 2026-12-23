@@ -6578,7 +6578,7 @@ static void
 test_controlled_recursive_transaction_refusals(void)
 {
     static const char *const sources[] = {
-        ".decl seed(x:int32)\n.decl a(x:int32)\n"
+        ".decl seed(x:int64)\n.decl a(x:int32)\n"
         "a(x) :- seed(x).\na(x) :- a(x).\n",
         ".decl seed()\n.decl a()\na() :- seed().\na() :- a().\n",
         ".decl seed(x:int64)\n.decl a(x:int64)\n"

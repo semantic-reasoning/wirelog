@@ -518,7 +518,7 @@ typedef struct wl_columnar_session_observed_transaction {
     uint32_t snapshot_input, snapshot_export_index;
     bool exporting_snapshot;
     bool round_frontiers, frontier_started;
-    bool string_projection, ordered_string_heads, string_frontiers,
+    bool typed_projection, ordered_string_heads, string_frontiers,
         linear_int64_map, recursive_scalar_maps, scalar_round,
         optional_join_projection, input_is_join_operand;
     uint32_t scalar_strata, scalar_iterations, pending_prior_strata;
@@ -11499,10 +11499,20 @@ wl_columnar_session_preflight_recursive_special(void *payload)
     return 0;
 }
 
+/* The shape check authenticates homogeneous declarations. Raw sessions
+ * store a plain INT32 input in untyped INT64 lanes. Its identity MAP and
+ * recursive heads must use that physical type, including the empty bottom. */
+static wirelog_column_type_t
+wl_columnar_session_projection_lane(const wl_plan_t *plan)
+{
+    return plan->edb_column_types[0][0] == WIRELOG_TYPE_INT32
+           ? WIRELOG_TYPE_INT64 : WIRELOG_TYPE_STRING;
+}
+
 /* Fixed routing hint only. Names, bodies and actual reader-held sources are
  * audited separately before a typed child can run. No Source/C1 admission. */
 static bool
-wl_columnar_session_string_projection_shape(const wl_col_session_t *sess)
+wl_columnar_session_typed_projection_shape(const wl_col_session_t *sess)
 {
     if (sess->base.source_c1_admission || sess->join_batch_bytes
         || sess->num_workers != 1 || sess->coordinator) return false;
@@ -11515,25 +11525,24 @@ wl_columnar_session_string_projection_shape(const wl_col_session_t *sess)
         || !plan->strata || !plan->idb_schemas
         || !plan->edb_declared_width || plan->edb_declared_width[0] != 1
         || !plan->edb_column_type_counts || plan->edb_column_type_counts[0] != 1
-        || !plan->edb_column_types || !plan->edb_column_types[0]
-        || plan->edb_column_types[0][0] != WIRELOG_TYPE_STRING) return false;
+        || !plan->edb_column_types || !plan->edb_column_types[0]) return false;
+    wirelog_column_type_t declared = plan->edb_column_types[0][0];
+    if (declared != WIRELOG_TYPE_STRING && declared != WIRELOG_TYPE_INT32)
+        return false;
     const wl_plan_stratum_t *st = &plan->strata[0];
     if (!st->is_recursive || !st->is_monotone || st->has_aggregate
         || !st->relations || !st->bodies || !st->relation_count
         || st->relation_count > 2 ||
         plan->idb_schema_count != st->relation_count)
         return false;
-    const wl_plan_idb_schema_t *a = &plan->idb_schemas[0];
-    if (!a->declared || a->width != 1 || !a->column_types
-        || a->column_types[0] != WIRELOG_TYPE_STRING
-        || st->bodies[0].declared_width != 1 || st->bodies[0].declared_int64)
-        return false;
-    if (st->relation_count == 2) {
-        const wl_plan_idb_schema_t *b = &plan->idb_schemas[1];
-        if (!b->declared || b->width != 1 || !b->column_types
-            || b->column_types[0] != WIRELOG_TYPE_STRING
-            || st->bodies[1].declared_width != 1 ||
-            st->bodies[1].declared_int64)
+    for (uint32_t i = 0; i < st->relation_count; ++i) {
+        const wl_plan_idb_schema_t *schema = &plan->idb_schemas[i];
+        const wl_plan_body_t *body = &st->bodies[i];
+        if (!schema->declared || schema->width != 1 || !schema->column_types
+            || schema->column_types[0] !=
+            wl_columnar_session_projection_lane(plan)
+            || body->declared_width != 1 || body->declared_int64
+            || body->declared_unary_int32 != (declared == WIRELOG_TYPE_INT32))
             return false;
     }
     return true;
@@ -11602,7 +11611,7 @@ wl_columnar_session_preflight_recursive_one(void *payload)
         && (!stratum->bodies || !stratum->bodies[0].declared_int64)
         && !(stratum->has_aggregate && stratum->bodies &&
         stratum->bodies[0].recursive_reduce_width)
-        && !wl_columnar_session_string_projection_shape(p->session)) return 0;
+        && !wl_columnar_session_typed_projection_shape(p->session)) return 0;
     p->shape = true;
     return 0;
 }
@@ -13814,7 +13823,7 @@ wl_columnar_session_string_pair(const wl_col_session_t *sess,
     return !sess->base.source_c1_admission && !sess->join_batch_bytes
            && !step->snapshot_owned && !step->snapshot && !step->snapshot_retry
            && step->general_observed && step->transaction_initialized && tx
-           && tx->string_projection && tx->head_count == 2
+           && tx->typed_projection && tx->head_count == 2
            && !tx->seed_route_started;
 }
 
@@ -22500,7 +22509,7 @@ wl_columnar_session_string_prepublication(const wl_col_session_t *sess,
         || step->observed_origin.attempt_id != step->operation_id)
         return false;
     const wl_columnar_session_observed_transaction_t *tx = step->transaction;
-    if (!tx->string_projection || tx->seed_selected || tx->committed
+    if (!tx->typed_projection || tx->seed_selected || tx->committed
         || !tx->arrays_ready || !tx->schema_started || !tx->originals_started
         || !tx->heads || !tx->entries || !tx->originals
         || tx->head_count < 1 || tx->head_count > 2
@@ -22638,7 +22647,7 @@ wl_columnar_session_recursive_retirement_ended(const wl_col_session_t *sess,
             sess->base.evaluation_control)
         == step->operation_id) return false;
     const wl_columnar_session_observed_transaction_t *tx = step->transaction;
-    if (!tx->string_projection || tx->seed_selected || tx->committed
+    if (!tx->typed_projection || tx->seed_selected || tx->committed
         || !tx->round_active || tx->phase != WL_SESSION_RECURSIVE_RETIRE
         || !tx->heads || tx->head_count < 1 || tx->head_count > 2
         || tx->round_index >= tx->head_count || tx->child_active
@@ -25280,9 +25289,9 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
             tx->ri++; tx->op = 0;
             if (body && !body->declared_int64 &&
                 !body->recursive_reduce_width) {
-                if (!wl_columnar_session_string_projection_shape(sess))
+                if (!wl_columnar_session_typed_projection_shape(sess))
                     return ENOTSUP;
-                tx->string_projection = true;
+                tx->typed_projection = true;
             }
             if (wl_columnar_session_fused_group(r, body)) {
                 /* Every compiler copy adds one final CONSOLIDATE. Projection
@@ -25452,7 +25461,7 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
             tx->index = tx->other = tx->op = 0;
             tx->byte = 0;
             tx->row = tx->audit_op = 0;
-            tx->phase = tx->string_projection ? WL_SESSION_STRING_SCHEMA
+            tx->phase = tx->typed_projection ? WL_SESSION_STRING_SCHEMA
                 : WL_SESSION_OBSERVED_NAMES;
             const wl_columnar_session_observed_head_t *head = tx->heads;
             if (plan->edb_count == 1 && plan->stratum_count == 1
@@ -25744,7 +25753,7 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
                     &recursive_op->map_exprs[tx->column];
                 /* STRING_BODY authenticates both expression tapes and the
                  * result type before executing either branch. */
-                if (tx->string_projection) {
+                if (tx->typed_projection) {
                     tx->column++; return 0;
                 }
                 char expected[32];
@@ -25853,7 +25862,9 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
         const wl_plan_relation_t *original =
             &plan->strata[0].relations[tx->index];
         if (!schema->declared || schema->width != 1 || !schema->column_types
-            || schema->column_types[0] != WIRELOG_TYPE_STRING || !body
+            || schema->column_types[0] !=
+            wl_columnar_session_projection_lane(plan)
+            || !body
             || body->declared_width != 1 || body->declared_int64
             || body->lineage != WL_PLAN_BODY_LINEAGE_LOWERED
             || body->op_count < 3
@@ -25888,7 +25899,8 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
         }
         uint8_t arm = head->string_second_variable ? 2 : 1;
         if (op->op == WL_PLAN_OP_FILTER) {
-            if (!op->filter_expr.data ||
+            if (plan->edb_column_types[0][0] != WIRELOG_TYPE_STRING ||
+                !op->filter_expr.data ||
                 !peer->filter_expr.data
                 || op->filter_expr.size != peer->filter_expr.size)
                 return ENOTSUP;
@@ -25909,6 +25921,8 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
             if (expr->size != peer_expr->size) return ENOTSUP;
             if (!wl_columnar_session_string_identity_expr(expr)
                 || !wl_columnar_session_string_identity_expr(peer_expr)) {
+                if (plan->edb_column_types[0][0] != WIRELOG_TYPE_STRING)
+                    return ENOTSUP;
                 int order = 0;
                 rc = wl_columnar_expr_bytes_compare_attempt_controlled(
                     expr->data, peer_expr->data, expr->size, &order, control,
@@ -25943,7 +25957,7 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
                     tx->index].public_relation;
             if (public_head &&
                 !wl_columnar_session_unary_projection_relation(public_head,
-                WIRELOG_TYPE_STRING))
+                wl_columnar_session_projection_lane(plan)))
                 return ENOTSUP;
             tx->column = 1; return 0;
         }
@@ -25990,7 +26004,7 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
             ? entry->relation : entry->public_relation;
         if ((tx->other < plan->edb_count || r)
             && !wl_columnar_session_unary_projection_relation(
-                r, WIRELOG_TYPE_STRING)) return ENOTSUP;
+                r, wl_columnar_session_projection_lane(plan))) return ENOTSUP;
         tx->op++; tx->other = 0; tx->byte = 0; return 0;
     }
     case WL_SESSION_RECURSIVE_FUSED_COPIES:
@@ -26100,7 +26114,7 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
                     !step->snapshot_retry))
                     && !sess->base.source_c1_admission &&
                     !sess->join_batch_bytes;
-                bool named_delta = (tx->string_projection || unary_seed ||
+                bool named_delta = (tx->typed_projection || unary_seed ||
                     tx->recursive_scalar_maps)
                     && !strncmp(r->name, "$d$", 3);
                 if (tx->op == (named_delta ? 4u : 3u)) {
@@ -26139,7 +26153,7 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
             }
             /* Host head inserts create this real seed shadow. Whole-round
              * pure-IDB execution must refuse it, not retire or ignore it. */
-            if ((tx->string_projection || tx->linear_int64_map ||
+            if ((tx->typed_projection || tx->linear_int64_map ||
                 tx->recursive_scalar_maps) && tx->op == 3
                 && tx->other >= plan->edb_count) return ENOTSUP;
             /* Any other transaction would retire the shadow with the head it
@@ -26309,8 +26323,9 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
                     wirelog_column_type_t expected = head->preserved_body &&
                         head->preserved_body->recursive_reduce_width &&
                         head->declared_types
-                        ? head->declared_types[c] : tx->string_projection
-                        ? WIRELOG_TYPE_STRING : WIRELOG_TYPE_INT64;
+                        ? head->declared_types[c] : tx->typed_projection
+                        ? wl_columnar_session_projection_lane(plan) :
+                        WIRELOG_TYPE_INT64;
                     if ((r->column_types ? r->column_types[c] != expected
                         : expected != WIRELOG_TYPE_INT64) ||
                         (r->nrows && !r->columns[c]))
@@ -26318,7 +26333,7 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
                     return 0;
                 }
                 tx->column = 0;
-                if (tx->string_projection && tx->head_count == 2) {
+                if (tx->typed_projection && tx->head_count == 2) {
                     tx->ordered_string_heads = true;
                     tx->string_frontiers = true;
                 }
@@ -26347,7 +26362,7 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
                 tx->phase = WL_SESSION_SNAPSHOT_PROJECTION;
                 return 0;
             }
-            tx->append_active = !tx->string_projection &&
+            tx->append_active = !tx->typed_projection &&
                 !tx->linear_int64_map && !tx->recursive_scalar_maps &&
                 step->append_proven &&
                 sess->diff_enabled
@@ -26358,7 +26373,7 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
                 && input->relation_identity == step->append_identity
                 && input->base_nrows == step->append_begin
                 && input->base_nrows <= input->nrows;
-            tx->phase = tx->string_projection ? WL_SESSION_STRING_SOURCES
+            tx->phase = tx->typed_projection ? WL_SESSION_STRING_SOURCES
                 : tx->append_active ? WL_SESSION_APPEND_AUDIT
                 : WL_SESSION_OBSERVED_EVALUATE;
             return 0;
@@ -26752,7 +26767,7 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
                     tx->heads[tx->head].stratum);
             tx->round_frontiers = tx->string_frontiers || tx->scalar_round ||
                 tx->linear_int64_map ||
-                (sess->diff_enabled && !tx->string_projection);
+                (sess->diff_enabled && !tx->typed_projection);
             tx->phase = WL_SESSION_RECURSIVE_RANGE;
             return 0;
         }
@@ -27042,11 +27057,12 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
                     step->operation_id);
             if (rc) return rc;
         } else {
-            if (tx->string_projection || tx->linear_int64_map) {
-                const wirelog_column_type_t type = tx->string_projection
-                    ? WIRELOG_TYPE_STRING : WIRELOG_TYPE_INT64;
+            if (tx->typed_projection || tx->linear_int64_map) {
+                const wirelog_column_type_t type = tx->typed_projection
+                    ? wl_columnar_session_projection_lane(plan) :
+                    WIRELOG_TYPE_INT64;
 #ifdef WL_SESSION_TEST_HOOKS
-                if (tx->string_projection &&
+                if (tx->typed_projection &&
                     wl_columnar_session_test_string_bottom_checkpoint)
                     wl_columnar_session_test_string_bottom_checkpoint(sess,
                         control, step->operation_id, tx->round, i, true, 0,
@@ -27058,7 +27074,7 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
                     head->plan.name, 1, &type, sess->memory_governor,
                     &head->previous, control, step->operation_id);
 #ifdef WL_SESSION_TEST_HOOKS
-                if (tx->string_projection &&
+                if (tx->typed_projection &&
                     wl_columnar_session_test_string_bottom_checkpoint)
                     wl_columnar_session_test_string_bottom_checkpoint(sess,
                         control, step->operation_id, tx->round, i, false, rc,
@@ -27090,11 +27106,11 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
         if (!a || !b || a->ncols != head->width || b->ncols != head->width)
             return EINVAL;
         if (tx->column < head->width && tx->row == 0) {
-            if (tx->string_projection) {
+            if (tx->typed_projection) {
                 if (!wl_columnar_session_unary_projection_relation(a,
-                    WIRELOG_TYPE_STRING)
+                    wl_columnar_session_projection_lane(plan))
                     || !wl_columnar_session_unary_projection_relation(b,
-                    WIRELOG_TYPE_STRING))
+                    wl_columnar_session_projection_lane(plan)))
                     return ENOTSUP;
             } else {
                 bool aggregate = head->preserved_body &&
@@ -34836,7 +34852,7 @@ wl_columnar_session_test_string_custody(const wl_col_session_t *sess,
         return 0;
     const wl_columnar_session_observed_transaction_t *tx = step->transaction;
     out->committed = tx->committed;
-    if (!step->general_observed || !tx->string_projection
+    if (!step->general_observed || !tx->typed_projection
         || !tx->arrays_ready || !tx->schema_started || !tx->originals_started
         || !tx->heads || !tx->entries || !tx->originals
         || tx->head_count < 1 || tx->head_count > 2
@@ -38162,7 +38178,7 @@ wl_columnar_session_string_cutoff_work_ended(const wl_col_session_t *sess,
     if (tx->rollback_result != WL_EVALUATION_CONTROL_WORK_LIMIT
         || tx->phase != WL_SESSION_OBSERVED_CUTOFF
         || step->transaction_initialized_bytes != sizeof(*tx)
-        || !tx->string_projection || tx->seed_selected
+        || !tx->typed_projection || tx->seed_selected
         || step->snapshot || step->snapshot_retry
         || sess->base.source_c1_admission || sess->join_batch_bytes
         || !tx->arrays_ready || !tx->originals_started || !tx->schema_started
@@ -41394,7 +41410,7 @@ wl_columnar_session_string_committed_pending(const wl_col_session_t *sess,
             sess->base.evaluation_control) == step->operation_id)
         return false;
     const wl_columnar_session_observed_transaction_t *tx = step->transaction;
-    if (!tx->committed || !tx->string_projection || tx->seed_selected
+    if (!tx->committed || !tx->typed_projection || tx->seed_selected
         || !((tx->phase == WL_SESSION_OBSERVED_RETIRE &&
         tx->index <= tx->old_count)
         || (tx->phase == WL_SESSION_OBSERVED_FINISH

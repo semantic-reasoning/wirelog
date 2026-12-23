@@ -303,6 +303,34 @@ recursive negation/aggregates, non-INT64/nullary recursive heads and default
 optimizer integration remain open. The complete G3a evidence and next G3b work
 are recorded in [the closure plan](CLOSURE_PLAN.md#g3a-implementation-and-qualification-2026-10-27).
 
+### E06 unary INT32 identity STEP (#2302)
+
+A single declared INT32 input and one or two homogeneous unary heads can
+use the retained projection transaction on a monotone recursive stratum.
+The original and preserved tapes must agree on the variable names and
+identity projections. The existing one-worker, no-batch, no-Source/C1 and
+STEP restrictions remain. FILTER and computed MAP on these declarations,
+mixed schemas, nullary heads and mixed fact/rule IDBs need separate coverage.
+
+The compiler reads the original unary INT32 declaration from the IR even
+after normalizing the IDB schema.
+The plain input uses untyped integer storage. The raw head schema, private
+bottom, named delta and round comparisons all use physical INT64 lanes.
+Admission checks at most two descriptors. The transaction checks one name
+byte or operator at a time and the identity expression has exactly seven
+bytes. No new row scan is introduced. Existing child charges, round barriers,
+prepublication disposal and post-cutoff retirement remain with the retained
+STEP transaction.
+
+`evaluation_recursive_int32_identity` drives generated single and mutual
+recursion with and without observers. It cancels in an active recursive
+child and injects a work denial in an append attempt. The large host
+allowance only reaches the checkpoint. It checks nonpublication, retry
+after reset, duplicate and negative values, signed insert/remove events,
+empty results and final governor release against a raw session.
+`evaluation_recursive_string_refusals` also checks that INT32 FILTER and
+computed MAP cannot enter the STRING expression evaluator.
+
 ### G3b first bundle: controlled prefix-discovery consolidation
 
 Audited on `567a5570` plus this bundle. O08 now has an ordinary controlled
