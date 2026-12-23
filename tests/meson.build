@@ -8999,6 +8999,7 @@ seed_hosts_exe = executable('test_evaluation_seed_hosts',
 # depends on how many actual turns a profile discovers. Keep the full no-arg
 # runner available locally, with bounded CI jobs under allocator perturbation.
 foreach family : [
+  'recursive-identity',
   'healthy-successor',
   'maintenance-overflows',
   'maintenance-credit',

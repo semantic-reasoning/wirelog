@@ -325,6 +325,81 @@ static bool report_equal(const wl_evaluation_control_report_t *a,
            a->execution_status == b->execution_status &&
            a->cleanup_status == b->cleanup_status;
 }
+static void recursive_identity(void) {
+    static const char program[] =
+        ".decl input(x:int64)\n.decl out(x:int64)\n"
+        "out(7). out(x):-input(x). out(x):-out(x).";
+    const int64_t values[] = {4, 7};
+    for (unsigned loaded = 0; loaded <= 1; ++loaded)
+        for (unsigned observed = 0; observed <= 1; ++observed) {
+            load_facts = loaded;
+            fixture_t f = create(program, observed, true);
+            load_facts = true;
+            fixture_hook(&f, observed);
+            CHECK(f.plan->strata[0].is_recursive && f.plan->edb_count == 2);
+            CHECK(!complete(&f) && !wl_session_step(f.raw));
+            equal(&f);
+            CHECK(f.events == loaded * observed);
+            for (unsigned turn = 0; turn < 3; ++turn) {
+                f.events = f.positive = f.negative = 0;
+                f.injected = false;
+                if (turn == 1) {
+                    CHECK(!wl_session_remove(f.session, "input", values, 2, 1));
+                    CHECK(!wl_session_remove(f.raw, "input", values, 2, 1));
+                } else {
+                    CHECK(!wl_session_insert(f.session, "input", values, 2, 1));
+                    CHECK(!wl_session_insert(f.raw, "input", values, 2, 1));
+                }
+                col_rel_t *old = session_find_rel(COL_SESSION(f.session),
+                        "out");
+                CHECK(old);
+                col_relation_snapshot_t before =
+                    wl_columnar_relation_snapshot(old);
+                f.phase = 92;
+                f.mode = turn == 1;
+                CHECK(!wl_evaluation_control_reset(f.control));
+                CHECK(!wl_evaluation_control_configure(f.control,
+                    UINT64_C(1000000000)));
+                wl_columnar_session_test_observed_transaction_checkpoint =
+                    checkpoint;
+                int rc = complete(&f);
+                wl_columnar_session_test_observed_transaction_checkpoint = NULL;
+                CHECK(f.injected && !f.events && rc == (f.mode ?
+                    WL_EVALUATION_CONTROL_WORK_LIMIT :
+                    WL_EVALUATION_CONTROL_CANCELLED));
+                CHECK(old == session_find_rel(COL_SESSION(f.session), "out")
+                    && wl_columnar_relation_snapshot_equal(before,
+                    wl_columnar_relation_snapshot(old)));
+                CHECK(!wl_evaluation_control_reset(f.control));
+                CHECK(!wl_evaluation_control_configure(f.control, 0));
+                CHECK(!complete(&f) && !wl_session_step(f.raw));
+                equal(&f);
+                col_rel_t *out = session_find_rel(COL_SESSION(f.session),
+                        "out");
+                CHECK(out->nrows == (turn == 1 ? loaded : 2));
+                if (turn != 1) CHECK(out->columns[0][0] == 4 &&
+                        out->columns[0][1] == 7);
+                else if (loaded) CHECK(out->columns[0][0] == 7);
+                CHECK(f.events == observed * (2 - loaded));
+                CHECK((turn == 1 ? f.negative : f.positive) == f.events);
+            }
+            if (loaded) {
+                f.events = f.positive = f.negative = 0;
+                CHECK(!wl_session_remove(f.session, "out", values+1, 1, 1));
+                CHECK(!wl_session_remove(f.raw, "out", values+1, 1, 1));
+                CHECK(!complete(&f) && !wl_session_step(f.raw));
+                equal(&f);
+                CHECK(!f.events);
+                CHECK(!wl_session_insert(f.session, "out", values+1, 1, 1));
+                CHECK(!wl_session_insert(f.raw, "out", values+1, 1, 1));
+                CHECK(!complete(&f) && !wl_session_step(f.raw));
+                equal(&f);
+                CHECK(!f.events);
+            }
+            destroy(&f);
+        }
+}
+
 static void positives(void) {
     const char *sources[] = {
         numeric,
@@ -2918,6 +2993,7 @@ static const seed_family_t seed_families[] = {
     {"maintenance-native-underflows", maintenance_native_underflows},
     {"maintenance-refusals", maintenance_recovery_refusals},
     {"maintenance-native-dispose", maintenance_native_dispose_overflows},
+    {"recursive-identity", recursive_identity},
     {"positives", positives},
     {"retirement", seed_retirement},
     {"declared-lifecycle", declared_lifecycle},

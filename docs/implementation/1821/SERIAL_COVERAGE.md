@@ -353,6 +353,22 @@ work exhaustion on removal. They check the previous public results, retry
 against raw contents and signed deliveries, and release governor reservations.
 The allowance reaches an active child and does not establish a cost formula.
 
+### #2302 mixed recursive seed
+
+For a unary INT64 input unioned with a fact-bearing head and its own
+identity, the private seed actor computes the fixed point in one union.
+The input rule must precede the identity rule.
+PLAN validates both six-slot tapes and advances variable names one byte per
+action. The private copy removes only the identity feedback. The input
+shadow supplies current facts so deleted derived rows cannot become facts.
+The existing seed actor owns metadata, compaction, delivery and cleanup
+under the same 256-unit control quantum. Other feedback shapes stay gated.
+
+`evaluation_seed_hosts_recursive-identity` stops before attachment, checks
+the old relation and zero events, then retries insert, delete and reinsert
+against raw execution with and without loaded facts and observation.
+The large host allowance enables checkpoint injection, not an exact cost oracle.
+
 ### G3b first bundle: controlled prefix-discovery consolidation
 
 Audited on `567a5570` plus this bundle. O08 now has an ordinary controlled

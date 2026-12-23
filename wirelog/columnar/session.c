@@ -11710,6 +11710,20 @@ wl_columnar_session_seed_shape_metadata(const wl_plan_t *plan)
            && r->ops[r->op_count - 1].op == WL_PLAN_OP_CONSOLIDATE;
 }
 
+/* A single unary seed union its own identity reaches the least fixed
+ * point after adding the independent input. Session construction only
+ * selects the existing seed owner. PLAN authenticates both tapes below. */
+static bool
+wl_columnar_session_seed_identity_shape(const wl_plan_stratum_t *st)
+{
+    return st->is_recursive && st->is_monotone && !st->has_aggregate
+           && st->bodies && st->bodies[0].declared_int64
+           && st->bodies[0].declared_width == 1
+           && st->bodies[0].lineage == WL_PLAN_BODY_LINEAGE_LOWERED
+           && st->bodies[0].ops && st->bodies[0].op_count == 6
+           && st->relations[0].ops && st->relations[0].op_count == 6;
+}
+
 /* A routing hint only, as above: a program with two or more EDBs whose single
  * nonrecursive relation, from one rule or from several with the same head
  * joined by a CONCAT, has a head that is one of the EDBs, and whose ops are
@@ -11720,9 +11734,13 @@ static bool
 wl_columnar_session_seed_edb_head_metadata(const wl_plan_t *plan)
 {
     if (!plan || plan->edb_count < 2 || plan->stratum_count != 1
-        || !plan->strata || plan->strata[0].is_recursive
+        || !plan->strata
         || plan->strata[0].relation_count != 1
         || !plan->strata[0].relations || !plan->edb_relations) return false;
+    if (plan->strata[0].is_recursive)
+        return plan->edb_count == 2 && plan->edb_column_type_counts &&
+               plan->edb_column_types && plan->edb_declared_width &&
+               wl_columnar_session_seed_identity_shape(&plan->strata[0]);
     const wl_plan_relation_t *r = &plan->strata[0].relations[0];
     if (!r->name || !r->ops || r->op_count < 2
         || r->ops[0].op != WL_PLAN_OP_VARIABLE
@@ -23534,6 +23552,7 @@ wl_columnar_session_seed_host_action(wl_col_session_t *sess,
         tx->seed_recipe.reset = sess->delta_cb
             ? WL_COLUMNAR_SESSION_SEED_DETACH_OBSERVED
             : WL_COLUMNAR_SESSION_SEED_RESET_PLAIN;
+        tx->seed_recipe.recursive_identity = sess->plan->strata[0].is_recursive;
         tx->seed_recipe.name = tx->heads[0].plan.name;
         tx->seed_recipe.target_snapshot =
             tx->originals[tx->seed_model_original].snapshot;
@@ -25102,6 +25121,26 @@ wl_columnar_session_recursive_extrema_action(wl_col_session_t *sess,
     return 0;
 }
 
+/* One slot of the six-op identity union. The two VARIABLE names are
+* matched separately against the charged seed and input bindings. */
+static bool
+wl_columnar_session_seed_identity_slot(const wl_plan_op_t *op, uint32_t index)
+{
+    if (op->opaque_data || op->materialized || op->delta_mode != WL_DELTA_AUTO)
+        return false;
+    switch (index) {
+    case 0: case 2:
+        return op->op == WL_PLAN_OP_VARIABLE && op->relation_name;
+    case 1: case 3:
+        return op->op == WL_PLAN_OP_MAP && op->project_count == 1
+               && op->project_indices && !op->project_indices[0]
+               && wl_columnar_session_observer_identity_map(op);
+    case 4: return op->op == WL_PLAN_OP_CONCAT;
+    case 5: return op->op == WL_PLAN_OP_CONSOLIDATE;
+    default: return false;
+    }
+}
+
 static int
 wl_columnar_session_observed_action(wl_col_session_t *sess,
     wl_columnar_controlled_step_t *step)
@@ -25536,8 +25575,40 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
                     plan->edb_count + tx->filled_heads].name = source->name;
             }
             /* Audit every rewritten slot separately from the preserved body. */
+            if (body && tx->seed_selected &&
+                !wl_columnar_session_seed_identity_shape(
+                    stratum)) return ENOTSUP;
             if (body && tx->audit_op < source->op_count) {
                 const wl_plan_op_t *original = &source->ops[tx->audit_op];
+                if (tx->seed_selected) {
+                    if (plan->edb_count != 2 || tx->seed_other_slot >= 2)
+                        return ENOTSUP;
+                    uint32_t slot = tx->seed_other_slot;
+                    if (plan->edb_declared_width[slot] != 1 ||
+                        plan->edb_column_type_counts[slot] != 1 ||
+                        !plan->edb_column_types[slot] ||
+                        plan->edb_column_types[slot][0] != WIRELOG_TYPE_INT64)
+                        return ENOTSUP;
+                    uint32_t pos = tx->audit_op;
+                    const wl_plan_op_t *saved = &body->ops[pos];
+                    if (!wl_columnar_session_seed_identity_slot(original, pos)
+                        || !wl_columnar_session_seed_identity_slot(saved, pos))
+                        return ENOTSUP;
+                    if (original->op == WL_PLAN_OP_VARIABLE) {
+                        const char *name = pos ? source->name :
+                            plan->edb_relations[tx->seed_other_slot];
+                        if (!name ||
+                            name[tx->byte] != original->relation_name[tx->byte]
+                            || name[tx->byte] != saved->relation_name[tx->byte])
+                            return ENOTSUP;
+                        if (name[tx->byte]) {
+                            if (tx->byte == SIZE_MAX) return EOVERFLOW;
+                            tx->byte++; return 0;
+                        }
+                        tx->byte = 0;
+                    }
+                    tx->audit_op++; return 0;
+                }
                 if (body->declared_nullary) {
                     const wl_plan_op_t *saved = &body->ops[tx->audit_op];
                     if (saved->op != original->op || original->opaque_data ||
@@ -25873,6 +25944,15 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
             tx->ops[tx->filled_ops +
                 tx->op].delta_mode = WL_DELTA_FORCE_FULL;
             if (++tx->op == source_count) {
+                if (body && tx->seed_selected) {
+                    /* The seed actor unions the private input shadow once.
+                     * Reading the old public model here would resurrect
+                     * retracted rows. Drop only the proven self arm. */
+                    tx->ops[tx->filled_ops+2] = tx->ops[tx->filled_ops+5];
+                    head->plan.op_count = 3;
+                    head->recursive = false;
+                    head->preserved_body = NULL;
+                }
                 if (body && head->emitted_prefilters != head->prefilter_count)
                     return ENOTSUP;
                 uint32_t capacity = head->fusion_capacity > source_count ?
