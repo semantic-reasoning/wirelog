@@ -327,6 +327,21 @@ execution and an independent equijoin. It checks schema, a subsequent
 signed deletion and governor cleanup. The allowance reaches the hook
 and is not an independent work bound.
 
+### E06 unary FLOAT identity STEP (#2302)
+
+The same one-worker typed projection path admits a declared binary64 input
+and homogeneous unary FLOAT heads. Both MAP tapes must use the exact
+seven-byte FLOAT variable encoding for column zero. The ordinary variable
+opcode, filters and computed FLOAT maps remain outside this route. No
+floating-point conversion or ordering primitive is added.
+
+`evaluation_recursive_float_identity` checks cancellation during the first
+round, work exhaustion after removal, the unchanged public head, raw schema
+and bitwise value parity, signed delivery on retry and governor cleanup.
+It separately replaces the variable opcode on each tape to check rejection
+before child execution. The same charged actions and empirical allowance
+as the INT32 identity case apply.
+
 ### E06 unary INT32 identity STEP (#2302)
 
 A single declared INT32 input and one or two homogeneous unary heads can

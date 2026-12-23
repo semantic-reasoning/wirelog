@@ -11505,8 +11505,8 @@ wl_columnar_session_preflight_recursive_special(void *payload)
 static wirelog_column_type_t
 wl_columnar_session_projection_lane(const wl_plan_t *plan)
 {
-    return plan->edb_column_types[0][0] == WIRELOG_TYPE_INT32
-           ? WIRELOG_TYPE_INT64 : WIRELOG_TYPE_STRING;
+    wirelog_column_type_t declared = plan->edb_column_types[0][0];
+    return declared == WIRELOG_TYPE_INT32 ? WIRELOG_TYPE_INT64 : declared;
 }
 
 /* Fixed routing hint only. Names, bodies and actual reader-held sources are
@@ -11527,7 +11527,8 @@ wl_columnar_session_typed_projection_shape(const wl_col_session_t *sess)
         || !plan->edb_column_type_counts || plan->edb_column_type_counts[0] != 1
         || !plan->edb_column_types || !plan->edb_column_types[0]) return false;
     wirelog_column_type_t declared = plan->edb_column_types[0][0];
-    if (declared != WIRELOG_TYPE_STRING && declared != WIRELOG_TYPE_INT32)
+    if (declared != WIRELOG_TYPE_STRING && declared != WIRELOG_TYPE_INT32 &&
+        declared != WIRELOG_TYPE_FLOAT)
         return false;
     const wl_plan_stratum_t *st = &plan->strata[0];
     if (!st->is_recursive || !st->is_monotone || st->has_aggregate
@@ -11549,10 +11550,11 @@ wl_columnar_session_typed_projection_shape(const wl_col_session_t *sess)
 }
 
 static bool
-wl_columnar_session_string_identity_expr(const wl_plan_expr_buffer_t *expr)
+wl_columnar_session_identity_expr(const wl_plan_expr_buffer_t *expr,
+    uint8_t opcode)
 {
     uint16_t length;
-    if (!expr->data || expr->size != 7 || expr->data[0] != WL_PLAN_EXPR_VAR)
+    if (!expr->data || expr->size != 7 || expr->data[0] != opcode)
         return false;
     memcpy(&length, expr->data + 1, sizeof(length));
     return length == 4 && memcmp(expr->data + 3, "col0", 4) == 0;
@@ -26061,8 +26063,10 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
             const wl_plan_expr_buffer_t *expr = &body->ops[tx->op].map_exprs[0];
             const wl_plan_expr_buffer_t *peer_expr = &peer->map_exprs[0];
             if (expr->size != peer_expr->size) return ENOTSUP;
-            if (!wl_columnar_session_string_identity_expr(expr)
-                || !wl_columnar_session_string_identity_expr(peer_expr)) {
+            uint8_t opcode = plan->edb_column_types[0][0] == WIRELOG_TYPE_FLOAT
+                ? WL_PLAN_EXPR_VAR_FLOAT : WL_PLAN_EXPR_VAR;
+            if (!wl_columnar_session_identity_expr(expr, opcode)
+                || !wl_columnar_session_identity_expr(peer_expr, opcode)) {
                 if (plan->edb_column_types[0][0] != WIRELOG_TYPE_STRING)
                     return ENOTSUP;
                 int order = 0;
