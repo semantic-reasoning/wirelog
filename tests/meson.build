@@ -7657,6 +7657,10 @@ test('evaluation_merge_ack_main_stops', test_evaluation_serial_exe,
      args: ['--merge-ack-main-stops'],
      env: ['WIRELOG_JOIN_BATCH_BYTES=', 'WIRELOG_JOIN_BATCH_STRICT='],
      suite: ['unit', 'tsan', 'tsan-pr-exempt'], timeout: 120)
+test('evaluation_recursive_nonlinear_recovery', test_evaluation_serial_exe,
+     args: ['--nonlinear-recovery'],
+     env: ['WIRELOG_JOIN_BATCH_BYTES=', 'WIRELOG_JOIN_BATCH_STRICT='],
+     suite: ['unit', 'tsan', 'tsan-pr-exempt'], timeout: 120)
 test('evaluation_recursive_transaction_stops', test_evaluation_serial_exe,
      args: ['--recursive-transaction-stops'],
      env: ['WIRELOG_JOIN_BATCH_BYTES=', 'WIRELOG_JOIN_BATCH_STRICT='],
@@ -8005,7 +8009,7 @@ test_evaluation_lftj_hosts_exe = executable(
 # Keep the policy campaigns and disjoint batch0/1 error-order partitions
 # under separate 60s watchdogs; no policy cases are omitted or duplicated.
 # the executable's manual `policy` alias still runs their complete union.
-foreach lftj_host_case : ['domains', 'recovery', 'failures', 'admission', 'native', 'metadata-native', 'microsteps', 'policy-two', 'policy-errors-unbatched', 'policy-errors-batched', 'policy-metadata', 'policy-suffix', 'qualification']
+foreach lftj_host_case : ['recursive', 'domains', 'recovery', 'failures', 'admission', 'native', 'metadata-native', 'microsteps', 'policy-two', 'policy-errors-unbatched', 'policy-errors-batched', 'policy-metadata', 'policy-suffix', 'qualification']
   test('evaluation_lftj_hosts_' + lftj_host_case,
        test_evaluation_lftj_hosts_exe, args: [lftj_host_case],
        suite: ['unit', 'tsan', 'evaluation_lftj_hosts']

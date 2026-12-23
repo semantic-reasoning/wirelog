@@ -128,9 +128,9 @@ expressions. The numeric/composed child validation remains authoritative.
 | O07 / S05 / CONCAT | Composed dispatcher → `wl_columnar_merge_concat_attempt_start_owned`; stack union inputs | Session/frame; charged source/copy/handoff; Q256 managed copies, complete ownership combinations U; F | `test_generated_union`, `test_entry_generated_operators`; owned/borrowed/segmented/typed combinations G5; UNION bodies whose branch reads an INLINE EDB (#2301), `evaluation_compound_sources`; CONCAT inputs there are MAP outputs with no compound layout; `evaluation_source_shapes` and a search found no direct compound, segmented or timestamped/weighted CONCAT input in controlled single-worker sessions, and spill sources stay excluded; see "Source shapes in controlled single-worker sessions (#2301)" |
 | O08 / S05 / CONSOLIDATE | `wl_columnar_filter_consolidate_attempt_start_owned`; sort/dedup, ordinary versus differential selection | Session/frame ordinary; charged comparison/copy, cleanup U; F | `evaluation_consolidate`, `evaluation_numeric_plan`: `test_owned_consolidate_successor`; differential branch F04, remaining representations G5/G6; the same compound-sourced UNION and single-rule bodies (#2301), with NONE inputs; no direct compound, segmented or timestamped/weighted input found in controlled single-worker sessions (#2301), see "Source shapes in controlled single-worker sessions (#2301)" |
 | O09 / S04 / SEMIJOIN | Same owned probe child as ANTIJOIN, membership output | Session enum admitted, restricted scalar child; A child charges, whole host/config bound U; F | `test_entry_generated_operators`; SIP/predicate/fallback session qualification G5 |
-| O10 / S07,S13 / K_FUSION | Raw `col_op_k_fusion`; rejected by controlled session operator preflight | P scheduling, R serial payload; Refused; no controlled session owner | Admission matrix proves refusal before frame; #1822 for coordination, serial fallback G3/G4 |
-| O11 / S06 / LFTJ | Real default serial session → framed composed LFTJ child; source resolution/readers, allocation, copy, merge-sort, seek/join, output and retirement | Session/frame, nonrecursive one-worker admitted domain; A scalar work and sliced preparation; complete changed source uppers ≤256 plus named narrow native/library boundaries; S/F/L/O | `evaluation_lftj_hosts` domains/recovery/failures/admission/native/metadata-native/microsteps/policy/qualification, numeric-plan exact oracles; [#2298 acceptance](../2298/LFTJ_ACCEPTANCE.md) |
-| O12 / S07 / EXCHANGE | Exact recursive manifest terminal zero-worker exchange; other session uses refused | R serial terminal implemented; P redistribution; transition charge, no multiworker proof; S/F | Recursive manifest/publication fixtures and admission matrix; serial nonrecursive handling G3, worker behavior #1822 |
+| O10 / S07,S13 / K_FUSION | Authenticated serial recursive body and delta copies | R serial payload, P scheduling | `evaluation_recursive_nonlinear_recovery` and `evaluation_recursive_scalar_fusion`, worker coordination #1822 |
+| O11 / S06 / LFTJ | Real default serial session → framed composed LFTJ child; source resolution/readers, allocation, copy, merge-sort, seek/join, output and retirement | Session/frame, one-worker domain including recursive static EDB prefix; A scalar work and sliced preparation; complete changed source uppers ≤256 plus named narrow native/library boundaries; S/F/L/O | `evaluation_lftj_hosts` domains/recovery/failures/admission/native/metadata-native/microsteps/policy/qualification, numeric-plan exact oracles; [#2298 acceptance](../2298/LFTJ_ACCEPTANCE.md) |
+| O12 / S07 / EXCHANGE | Terminal zero-worker exchange in generated recursive plans | R serial transition, P redistribution | Recursive manifest and default nonlinear recovery, worker behavior #1822 |
 
 ## Fallback and representation edges
 
@@ -295,13 +295,37 @@ comparisons; at most 64 host actions run per turn. Child and receipt helpers
 retain their own established poll bounds. Allocation/cleanup exclusions and
 G6 nested audits are not closed by this host integration.
 
-`test_controlled_recursive_transaction_nonlinear_view` uses an explicitly
-unoptimized internal plan view and a separate unchanged raw reference. Default
-K_FUSION remains refused, so this is not optimized dispatch coverage. Actual
-trace/arrangement and differential retraction (E07/F04), mixed fact/rule IDBs,
-recursive negation/aggregates, non-INT64/nullary recursive heads and default
-optimizer integration remain open. The complete G3a evidence and next G3b work
+`evaluation_recursive_nonlinear_recovery` checks the default two-copy
+K_FUSION followed by a zero-worker EXCHANGE and retains a separate body view.
+At the later-round checkpoint it injects cancellation and work exhaustion
+on the default plan. Neither publishes a relation or callback. After reset,
+20 relation-qualified signed events match the independent raw session.
+Removing and restoring the edge from 1 to 2 also stops before publication.
+Each retry delivers exactly four signed pairs with source 1.
+The uninterrupted run independently verifies the Cartesian set of pairs.
+The host allowance reaches the checkpoint and is empirical.
+`evaluation_recursive_scalar_fusion` exercises the scalar delta copies.
+`recursive_extrema_retry` and `evaluation_join_probes_recursive-anti`
+exercise recursive extrema and stratified negation respectively.
+The complete G3a evidence and next G3b work
 are recorded in [the closure plan](CLOSURE_PLAN.md#g3a-implementation-and-qualification-2026-10-27).
+
+### E05 / O11 recursive static LFTJ (#2302)
+
+A recursive INT64 head whose first operation is a compiler-rewritten
+EDB chain can run the shorter generated tape in the existing controlled
+LFTJ child. The immutable plan owns the payload. Admission checks the
+compiler's borrowed identity and available tape capacity, then audits
+one slot per action. The static chain contributes degree zero to the
+frontier stack. Other LFTJ positions and unrecognized rewrites stay gated.
+The managed child retains its own input, memory and cleanup accounting
+under O11. No raw operator runs in the controlled attempt.
+
+`evaluation_lftj_hosts_recursive` stops during product emission, verifies
+zero delivery and no public head, resets and compares results with raw
+execution and an independent equijoin. It checks schema, a subsequent
+signed deletion and governor cleanup. The allowance reaches the hook
+and is not an independent work bound.
 
 ### E06 unary INT32 identity STEP (#2302)
 

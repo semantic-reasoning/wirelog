@@ -325,11 +325,10 @@ Qualification fixtures in `evaluation_serial`:
   two recursive strata with an acyclic consumer, and exact/one-short budgets.
   Whole-session budgets are empirically calibrated, not independent cost oracles;
   unchanged primitive suites retain the source-derived boundary checks.
-- `test_controlled_recursive_transaction_nonlinear_view`: an explicitly
-  unoptimized borrowed internal plan view executes nonlinear recursion with
-  later-round stop/resume against an independent unchanged raw plan. The same
-  fixture verifies the default K_FUSION plan is refused. This proves ordinary
-  scheduler semantics, not default optimizer reachability.
+- `evaluation_recursive_nonlinear_recovery` runs the compiler-owned two-copy
+  K_FUSION and terminal zero-worker EXCHANGE plan. It checks all 20 pairs,
+  stops before publication, and compares signed retry events to raw execution.
+  A separate borrowed body view retains the unoptimized control.
 - `test_controlled_recursive_transaction_refusals`: mixed declarations,
   zero width without a declaration and mixed fact/rule IDBs beyond the unary identity union remain gated. Expanding arithmetic
   stops on work exhaustion or the iteration cap. For the homogeneous INT32
