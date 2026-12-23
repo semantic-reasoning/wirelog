@@ -2885,7 +2885,6 @@ fail:
             independent = NULL;
         }
     } else {
-        free(boundaries);
         col_rel_destroy(alias);
         col_rel_destroy(arena_relation);
         col_rel_destroy(independent);
