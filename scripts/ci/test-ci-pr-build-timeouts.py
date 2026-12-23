@@ -258,6 +258,10 @@ def validate_tsan_shard_lane(text: str, build_job: str, shards_job: str,
         assert re.search(r"(?:apt-get install -y|install-ubuntu-26\.04-packages\.sh) [^\n]* zstd$",
                          install, re.MULTILINE), \
             f"{job} must install zstd for the shared tree"
+        if build_job == "tsan-clang-build":
+            assert ("        run: bash scripts/ci/install-ubuntu-26.04-packages.sh "
+                    "ninja-build libmbedtls-dev clang libclang-rt-dev zstd\n") in install, \
+                f"{job} must install clang and libclang-rt-dev"
     assert "upload-artifact" in upload \
         and re.search(r"^          name: " + build_job + r"$", upload,
                       re.MULTILINE), \
@@ -600,8 +604,9 @@ def validate_clang_sanitizer_shards(text: str) -> None:
         "Clang sanitizer shards must stay off the self-hosted pool"
     assert "    if: ${{ needs.build-scope.outputs.build-required == 'true' }}\n" in shards
     install = step_block(shards, "Install dependencies (Linux)")
-    assert re.search(r"install-ubuntu-26\.04-packages\.sh [^\n]*\bclang\n", install), \
-        "Clang sanitizer shards must install clang"
+    assert ("        run: bash scripts/ci/install-ubuntu-26.04-packages.sh "
+            "ninja-build libmbedtls-dev abigail-tools clang libclang-rt-dev\n") in install, \
+        "Clang sanitizer shards must install clang and libclang-rt-dev"
     assert "          CC: clang\n" in step_block(shards, "Configure with sanitizers")
 
 
@@ -785,6 +790,14 @@ class CiPrBuildTimeoutTests(unittest.TestCase):
         self.assertEqual(job_block(mutated, "sanitizer-gcc-shards"),
                          job_block(self.text, "sanitizer-gcc-shards"))
         return mutated
+
+    def test_clang_sanitizer_requires_compiler_and_runtime(self):
+        for remaining in ("clang", "libclang-rt-dev"):
+            with self.subTest(remaining=remaining):
+                mutated = self._mutate_clang_shards(
+                    " clang libclang-rt-dev\n", f" {remaining}\n")
+                with self.assertRaisesRegex(AssertionError, "install clang and libclang-rt-dev"):
+                    validate_clang_sanitizer_shards(mutated)
 
     def test_clang_sanitizer_cannot_skip_a_partition(self):
         mutated = self._mutate_clang_shards("--slice ${{ matrix.shard }}/2",
@@ -1119,6 +1132,14 @@ class TsanShardTests(unittest.TestCase):
             "tar -I 'zstd"),
             "object payloads")
 
+    def test_clang_tsan_build_and_fallback_require_compiler_and_runtime(self):
+        for job in ("tsan-clang-build", "tsan-clang-shards"):
+            for remaining in ("clang", "libclang-rt-dev"):
+                with self.subTest(job=job, remaining=remaining):
+                    self.rejects(self.mutate_block(
+                        job, " clang libclang-rt-dev zstd\n", f" {remaining} zstd\n"),
+                        "install clang and libclang-rt-dev")
+
     def test_shared_tree_keeps_its_archive_format(self):
         cases = (
             (TSAN_LANES[0][0], "-I 'zstd -T0 -12 --long=31'", "-z", "zstd archive"),
@@ -1127,7 +1148,8 @@ class TsanShardTests(unittest.TestCase):
             (TSAN_LANES[1][0], "          overwrite: true\n", "", "re-run"),
             (TSAN_LANES[0][0], "          retention-days: 7\n", "          retention-days: 1\n",
              "outlive a day"),
-            (TSAN_LANES[1][1], " clang zstd\n", " clang\n", "install zstd"),
+            (TSAN_LANES[1][0], " libclang-rt-dev zstd\n", " libclang-rt-dev\n", "install zstd"),
+            (TSAN_LANES[1][1], " libclang-rt-dev zstd\n", " libclang-rt-dev\n", "install zstd"),
         )
         for job, old, new, message in cases:
             with self.subTest(job=job, old=old):
