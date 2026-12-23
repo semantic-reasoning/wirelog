@@ -331,6 +331,28 @@ empty results and final governor release against a raw session.
 `evaluation_recursive_string_refusals` also checks that INT32 FILTER and
 computed MAP cannot enter the STRING expression evaluator.
 
+### E06 and F08 declared nullary recursion (#2302)
+
+`evaluation_recursive_nullary_0` and `evaluation_recursive_nullary_1`
+exercise default generated zero-column STEP with differential execution
+disabled and enabled. The compiler records an explicit declaration so an
+unknown width cannot enter the nullary path. The host checks one original
+and preserved operator pair per PLAN action, including the zero-output MAP.
+Source names and filter bytes are compared one byte per action.
+This covers unchanged VARIABLE, FILTER, MAP, CONCAT and CONSOLIDATE tapes.
+
+Full comparison uses cardinality after consolidation. Two present nullary
+tuples match without reading a column. Frontier difference advances both
+cursors in one action or emits an unmatched tuple through the charged
+append helper with a non-null placeholder. The original transaction retains
+source leases, round barriers, disposal and publication ownership.
+
+The tests cover empty, duplicate and filtered inputs, single and mutual
+recursion, observed and unobserved calls, cancellation on insert and injected
+work exhaustion on removal. They check the previous public results, retry
+against raw contents and signed deliveries, and release governor reservations.
+The allowance reaches an active child and does not establish a cost formula.
+
 ### G3b first bundle: controlled prefix-discovery consolidation
 
 Audited on `567a5570` plus this bundle. O08 now has an ordinary controlled

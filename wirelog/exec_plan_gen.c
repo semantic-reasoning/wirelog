@@ -4428,6 +4428,8 @@ plan_stratum_record_bodies(wl_plan_stratum_t *st, const wirelog_program_t *prog,
                     && info->columns[c].compound_kind ==
                     WIRELOG_COMPOUND_KIND_NONE;
             bodies[r].declared_int64 = scalar;
+            bodies[r].declared_nullary = info->has_decl &&
+                !info->column_count && !info->has_graph_column;
             bodies[r].declared_unary_int32 = info->has_decl &&
                 info->column_count == 1 && info->columns &&
                 info->columns[0].type == WIRELOG_TYPE_INT32 &&

@@ -6593,6 +6593,12 @@ test_controlled_recursive_transaction_refusals(void)
         CHECK(program);
         wl_plan_t *plan = NULL;
         CHECK(!wl_plan_from_program(program, &plan));
+        if (shape == 1) {
+            /* Zero width without compiler declaration evidence is ambiguous. */
+            wl_plan_body_t *body = (wl_plan_body_t *)plan->strata[0].bodies;
+            CHECK(body->declared_nullary);
+            body->declared_nullary = false;
+        }
         wl_evaluation_control_t *control = NULL;
         CHECK(!wl_evaluation_control_create(100000, &control));
         wl_session_options_t options;

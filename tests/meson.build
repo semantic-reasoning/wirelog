@@ -9136,6 +9136,11 @@ evaluation_recursive_string_exe = executable('test_evaluation_recursive_string',
   c_args: ['-DWL_SESSION_TEST_HOOKS=1'],
   dependencies: [nanoarrow_dep, threads_dep, xxhash_dep, mbedtls_dep, math_dep],
   link_with: [testlib_prod])
+foreach diff : ['0', '1']
+  test('evaluation_recursive_nullary_' + diff, evaluation_recursive_string_exe,
+    args: ['nullary'], env: ['WIRELOG_DIFF_ENABLED=' + diff],
+    suite: ['unit', 'tsan'], timeout: 120)
+endforeach
 test('evaluation_recursive_int32_identity', evaluation_recursive_string_exe,
   args: ['integer'], suite: ['unit', 'tsan'], timeout: 120)
 test('evaluation_recursive_string_upper', evaluation_recursive_string_exe,

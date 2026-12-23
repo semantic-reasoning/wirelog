@@ -11608,7 +11608,8 @@ wl_columnar_session_preflight_recursive_one(void *payload)
     if (!stratum->is_recursive) return 0;
     p->done = true;
     if (p->plan->stratum_count == 1 && stratum->relation_count == 1
-        && (!stratum->bodies || !stratum->bodies[0].declared_int64)
+        && (!stratum->bodies || (!stratum->bodies[0].declared_int64
+        && !stratum->bodies[0].declared_nullary))
         && !(stratum->has_aggregate && stratum->bodies &&
         stratum->bodies[0].recursive_reduce_width)
         && !wl_columnar_session_typed_projection_shape(p->session)) return 0;
@@ -25264,8 +25265,12 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
             uint32_t count = body ? body->op_count : r->op_count;
             if (!r->name || !ops || !count
                 || ops[count - 1].op != WL_PLAN_OP_CONSOLIDATE
-                || (body && !body->declared_width &&
+                || (body && !body->declared_width && !body->declared_nullary &&
                 !body->recursive_reduce_width)) return ENOTSUP;
+            if (body && body->declared_nullary &&
+                (body->declared_width || body->recursive_reduce_width ||
+                body->lineage != WL_PLAN_BODY_LINEAGE_LOWERED ||
+                !r->ops || r->op_count != count)) return ENOTSUP;
             if (!body && step->snapshot && sess->delta_cb) {
                 if (!tx->nonrecursive_slice_scalar) {
                     rc = wl_columnar_session_plan_requires_scalar(r, control,
@@ -25287,7 +25292,7 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
                 return 0;
             }
             tx->ri++; tx->op = 0;
-            if (body && !body->declared_int64 &&
+            if (body && !body->declared_int64 && !body->declared_nullary &&
                 !body->recursive_reduce_width) {
                 if (!wl_columnar_session_typed_projection_shape(sess))
                     return ENOTSUP;
@@ -25533,6 +25538,46 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
             /* Audit every rewritten slot separately from the preserved body. */
             if (body && tx->audit_op < source->op_count) {
                 const wl_plan_op_t *original = &source->ops[tx->audit_op];
+                if (body->declared_nullary) {
+                    const wl_plan_op_t *saved = &body->ops[tx->audit_op];
+                    if (saved->op != original->op || original->opaque_data ||
+                        original->materialized) return ENOTSUP;
+                    switch (original->op) {
+                    case WL_PLAN_OP_VARIABLE:
+                        if (!saved->relation_name || !original->relation_name ||
+                            saved->relation_name[tx->byte] !=
+                            original->relation_name[tx->byte]) return ENOTSUP;
+                        if (saved->relation_name[tx->byte]) {
+                            if (tx->byte == SIZE_MAX) return EOVERFLOW;
+                            tx->byte++; return 0;
+                        }
+                        tx->byte = 0;
+                        break;
+                    case WL_PLAN_OP_FILTER:
+                        if (!saved->filter_expr.data ||
+                            !original->filter_expr.data
+                            || saved->filter_expr.size !=
+                            original->filter_expr.size)
+                            return ENOTSUP;
+                        if (tx->byte < saved->filter_expr.size) {
+                            if (saved->filter_expr.data[tx->byte] !=
+                                original->filter_expr.data[tx->byte]) return
+                                    ENOTSUP;
+                            tx->byte++; return 0;
+                        }
+                        tx->byte = 0;
+                        break;
+                    case WL_PLAN_OP_CONCAT:
+                    case WL_PLAN_OP_CONSOLIDATE: break;
+                    case WL_PLAN_OP_MAP:
+                        if (original->project_count ||
+                            original->map_expr_count ||
+                            saved->project_count || saved->map_expr_count)
+                            return ENOTSUP;
+                        break;
+                    default: return ENOTSUP;
+                    }
+                }
                 if (original->op == WL_PLAN_OP_ANTIJOIN && stratum->is_monotone)
                     return ENOTSUP;
                 if (tx->audit_op == 0 && wl_columnar_session_fused_group(source,
@@ -25686,6 +25731,9 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
                 recursive_op->aggregate_index &&
                 source->recursive_agg.group_by_count ==
                 recursive_op->group_by_count))) &&
+                !(body->declared_nullary && recursive_op->op == WL_PLAN_OP_MAP
+                && !recursive_op->project_count && !recursive_op->map_expr_count
+                && !recursive_op->opaque_data && !recursive_op->materialized) &&
                 !wl_columnar_session_recursive_positive_op(recursive_op))
                 return ENOTSUP;
             if (recursive_op->op == WL_PLAN_OP_JOIN) {
@@ -27142,7 +27190,8 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
             tx->phase = WL_SESSION_RECURSIVE_FRONTIER; return 0;
         }
         if (a->nrows != b->nrows) tx->round_changed = true;
-        else if (tx->row - 1 < b->nrows) {
+        /* Equal cardinalities settle a nullary set without reading a lane. */
+        else if (head->width && tx->row - 1 < b->nrows) {
             if (a->columns[tx->column][tx->row - 1]
                 != b->columns[tx->column][tx->row -
                 1]) tx->round_changed = true;
@@ -27214,6 +27263,15 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
             tx->round_index++; tx->row = tx->column = 0;
             tx->phase = WL_SESSION_RECURSIVE_COMPARE; return 0;
         }
+        if (!head->width) {
+            if (tx->old_row == a->nrows)
+                tx->phase = WL_SESSION_RECURSIVE_EMIT;
+            else {
+                tx->old_row++;
+                tx->new_row++;
+            }
+            return 0;
+        }
         if (tx->old_row == a->nrows) {
             tx->column = 0; tx->phase = WL_SESSION_RECURSIVE_GATHER;
             return 0;
@@ -27240,8 +27298,9 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
     }
     case WL_SESSION_RECURSIVE_EMIT: {
         col_rel_t *r = tx->heads[tx->round_index].next_frontier;
-        rc = wl_columnar_relation_append_row_controlled(r, r->row_scratch,
-                control);
+        const int64_t empty = 0;
+        rc = wl_columnar_relation_append_row_controlled(r,
+                r->ncols ? r->row_scratch : &empty, control);
         if (rc) return rc;
         if (tx->heads[tx->round_index].snapshot_delta) {
             tx->phase = WL_SESSION_SNAPSHOT_EXPORT_ROW; return 0;
@@ -27253,8 +27312,10 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
         /* Raw insertion concatenates newly derived rows in sub-pass order;
         * a later stratum may observe that order in its extension calls. */
         wl_columnar_session_observed_head_t *head = &tx->heads[tx->round_index];
+        const int64_t empty = 0;
         rc = wl_columnar_relation_append_row_controlled(head->snapshot_delta,
-                head->next_frontier->row_scratch, control);
+                head->width ? head->next_frontier->row_scratch : &empty,
+                control);
         if (rc) return rc;
         tx->new_row++; tx->column = 0;
         tx->phase = WL_SESSION_RECURSIVE_DIFFERENCE; return 0;
