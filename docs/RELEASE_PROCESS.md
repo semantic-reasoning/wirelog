@@ -241,11 +241,27 @@ When cutting a release tag:
    without one. That status reads `authoritative-runner-unavailable` on every
    run today, because `GITHUB_TOKEN` cannot read the runner inventory API and
    the job fails closed rather than guess; it becomes a live check only once a
-   repo-scoped PAT is wired in as a secret. The
-   reusable Tier-1 sanitizer workflow verifies the
-   ASan/UBSan Linux GCC, Linux Clang, Linux ARM64 GCC, and macOS Apple
-   Clang legs plus the Linux GCC/Clang, Linux ARM64 GCC, and macOS Apple
-   Clang TSan legs and MSan parser/CSV/intern/compound-arena smoke.
+   repo-scoped PAT is wired in as a secret. The reusable Tier-1 sanitizer
+   workflow verifies the ASan/UBSan Linux GCC, Linux Clang, Linux ARM64 GCC,
+   and macOS Apple Clang legs plus the Linux GCC/Clang, Linux ARM64 GCC, and
+   macOS Apple Clang TSan legs and MSan parser/CSV/intern/compound-arena
+   smoke. Each TSan leg runs the whole suite, and each ASan/UBSan leg all of it
+   but the `sbom_snapshot` scan that the SBOM job runs, in 2 to 14 shard jobs
+   of `meson test --slice K/N`, 55 in all. The `Shard coverage` job proves per
+   leg that the shards ran every scheduled test. Expect the workflow to take
+   most of a day: the rehearsal took 18.5 hours, with at most three macOS jobs
+   running at once, and each shard job may take up to 350 minutes. Hosted macOS
+   capacity can also leave a shard unstarted: in the rehearsal GitHub cancelled
+   two macOS shards it never acquired, after about 12 and 16 hours in the
+   queue. If a shard fails or is cancelled that way, use **Re-run failed
+   jobs**: `Shard coverage` takes each shard's latest attempt and lists every
+   shard whose earlier attempt failed as "passed on re-run" in its job summary
+   and log, so the release manager can review them. A re-run shard may land on
+   another runner with another compiler version; that is allowed, and the
+   summary lists each shard's runner and compiler version. When a shard's test
+   step takes more than half its budget (more than 85% for macOS TSan),
+   re-shard that leg as `docs/CI_TELEMETRY.md`, "Tier 1 release sanitizers",
+   describes.
    The aggregate gate fails on any missing or unsuccessful required job.
    After it passes, the workflow builds the deterministic source archive,
    attests its provenance, downloads the attestation bundle, signs the archive
