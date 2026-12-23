@@ -6,6 +6,21 @@
 #include "../wirelog/columnar/internal.h"
 #include "../wirelog/evaluation_control.h"
 
+#include <string.h>
+
+/* Exact closure of edge(1,2), edge(2,3) for the INT32 gate fixtures.
+ * Three callbacks covering all three bits imply one delivery per tuple. */
+static inline unsigned
+wl_test_reach_bit(const char *relation, const int64_t *row, uint32_t width)
+{
+    if (!relation || strcmp(relation, "reach") || !row || width != 2)
+        return 0;
+    if (row[0] == 1 && row[1] == 2) return 1;
+    if (row[0] == 2 && row[1] == 3) return 2;
+    if (row[0] == 1 && row[1] == 3) return 4;
+    return 0;
+}
+
 static inline uint64_t
 wl_test_evaluation_guard_mix(uint64_t hash, uint64_t value)
 {

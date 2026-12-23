@@ -1,6 +1,5 @@
-/* #1821: raw observer reference and fail-closed whole controlled STEP.
- * Mid-relation cutoff/retry is now exercised through the real aware entry in
- * evaluation_serial. Whole controlled delta-observer delivery remains deferred. */
+/* INT32 reach fixture: raw positive control and attached-control refusal.
+ * See evaluation_serial for supported controlled routes. */
 #include "evaluation_guard_fixture.h"
 #include "../wirelog/columnar/internal.h"
 #include "../wirelog/evaluation_control.h"
@@ -22,6 +21,7 @@ extern void (*wl_columnar_eval_serial_test_after_plan)(wl_col_session_t *,
     eval_stack_t *, eval_entry_t *);
 
 static int failed;
+static unsigned reach_mask;
 static unsigned delta_events;
 static unsigned cancel_at_boundary;      /* 1 = before the cutoff, 2 = after */
 static unsigned boundary_hits;
@@ -42,12 +42,10 @@ static void
 count_delta(const char *relation, const int64_t *row, uint32_t ncols, int diff,
     void *user_data)
 {
-    (void)relation;
-    (void)row;
-    (void)ncols;
-    (void)diff;
     (void)user_data;
     delta_events++;
+    if (diff == 1)
+        reach_mask |= wl_test_reach_bit(relation, row, ncols);
 }
 
 static void
@@ -129,7 +127,8 @@ main(void)
     expect("raw reference step", !wl_session_step(ref));
     wl_columnar_eval_delta_test_observer_boundary = NULL;
     wl_columnar_eval_serial_test_after_plan = NULL;
-    expect("raw observer emits real events", delta_events > 0);
+    expect("raw observer emits each reach tuple once with weight +1",
+        delta_events == 3 && reach_mask == 7);
     expect("raw observer visits both sides of its cutoff",
         boundary_hits > 0 && boundary2_hits > 0);
     expect("raw plan actually executes", plan_hits > 0);
