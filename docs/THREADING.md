@@ -1582,7 +1582,8 @@ when it runs the suite under POSIX ThreadSanitizer.
 | PR GCC | `--timeout-multiplier 8` |
 | PR Clang | `--timeout-multiplier 8` |
 | Main | `--timeout-multiplier 8` |
-| Tier 1 | `--timeout-multiplier 4` |
+| Tier 1 Linux | `--timeout-multiplier 16` |
+| Tier 1 macOS | `--timeout-multiplier 16` |
 
 The PR GCC factor accounts for measured variation between Linux runners.
 In run 47396933919, one GCC shard hit 12 individual watchdogs and the
@@ -1632,7 +1633,8 @@ separately from the complete publication and retry sweeps.
 The ABI test `tsan_timeout_policy` checks the table against the PR, main
 and Tier 1 workflows, including the compiler, full-suite command, the PR
 legs' single `--no-suite tsan-pr-exempt`, slice and runtime options in each
-PR job.
+PR job, and the slice and multiplier of each Tier 1 job.
+`tier1_sanitizers_contract` pins the Tier 1 lanes, shard counts and budgets.
 
 The `tsan-native` compile-smoke leg in `ci-pr.yml` is **excluded by design**
 and the same gate fails if a multiplier is ever added to it.
@@ -1666,16 +1668,42 @@ the gcc-versus-clang spread across uncensored tests in the same run is only
 2.30x -- above the 1.79x spread, but resting on the observation that did not
 fail. 3 is therefore the floor: it puts that ceiling at 3.45x and stays
 clear of the spread even if the censored run was half as fast again. 4 sits
-above the floor and leaves room for the `ubuntu-24.04-arm` and
-`macos-latest` legs, whose TSan durations have never been measured because
-that workflow is not exercised by PR CI.
+above the floor. It was Tier 1's factor until the release lanes were
+measured (below).
 
-The longest declared timeout among tests that execute under TSan is
-1,800 seconds for the stress soak tests. The 36,000-second
-`doop_w2_gate` skips under TSan. A hung soak can consume up to 120 minutes
-at the default factor or 240 minutes on the PR GCC job. A shard that
-reaches its test-step deadline first fails the required check. Race
-diagnostics still stop the test immediately through `halt_on_error=1`.
+**Basis for the Tier 1 factor of 16.** Tier 1 gates a release and is
+blocking, and a timed-out shard costs a re-run of hours, so its factor
+sits above PR's and main's 8:
+
+- In main run 50041251216 on hosted x64, the largest ratio of a passing
+  test's duration to its declared timeout was 7.76x:
+  `evaluation_cold_evaluating_both_sources` took 2,326.65 s of its 300 s
+  in a Clang shard. The same test timed out at 8x in a GCC shard of that
+  run, so its GCC ratio was above 8. Linux was first set at 12, which
+  put the Clang measurement at 65% of the scaled timeout.
+- Some tests are slower on macOS. In v0.73.0's macOS TSan job (job
+  151349811975), passing tests that took over 30 s on main's hosted GCC run
+  took a median 1.04x and a 95th percentile 1.73x (nearest rank) as long.
+  Among those that took over 600 s on main, the four with the highest ratios
+  took 1.67x to 1.94x. 7.76x times 1.94 is 15.1, under macOS's 16.
+- In the release rehearsal (run 50260290377, `docs/CI_TELEMETRY.md`,
+  "Tier 1 release sanitizers") the highest ratio of a passing test's
+  duration to its declared timeout was 11.99x, on Linux at 12:
+  `evaluation_cold_evaluating_both_sources` took 3,596.36 s of its 300 s
+  on the self-hosted runner `semantic-reasoning-i401-6`, 3.6 s short of a
+  TIMEOUT. The other lanes' highest were 7.18x (x64 gcc on hosted
+  runners), 7.05x (x64 clang), 5.85x (arm64 gcc) and 8.78x (macOS, at
+  16). Linux therefore runs at 16 as well, which puts 11.99x at 75% of
+  the scaled timeout.
+
+The longest declared timeout among tests that execute under TSan is 1,800
+seconds for the stress soak tests. The 36,000-second `doop_w2_gate` skips
+under TSan. At the PR and main factor of 8 a hung soak can consume up to
+240 minutes. At Tier 1's factor its scaled timeout, 480 minutes, is longer
+than the shard's 295-minute test step, so a hung soak there ends as that
+step's timeout rather than as a test TIMEOUT. A shard that reaches its
+test-step deadline first fails its check. Race diagnostics still stop the
+test immediately through `halt_on_error=1`.
 
 **What this does not do.** It does not mask sanitizer findings:
 `TSAN_OPTIONS=halt_on_error=1` aborts on a race immediately, independently

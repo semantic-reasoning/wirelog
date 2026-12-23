@@ -34,24 +34,36 @@ REPO = Path(__file__).resolve().parents[2]
 WORKFLOW_DIR = REPO / ".github/workflows"
 THREADING_DOC = REPO / "docs/THREADING.md"
 
-MULTIPLIER = 4
+TIER1_LINUX_MULTIPLIER = 16
+TIER1_MACOS_MULTIPLIER = 16
 PR_MULTIPLIER = 8
 MAIN_MULTIPLIER = 8
 # Meson accepts both spellings.  main uses the long one; accept either so a
 # maintainer who reaches for `-t` is not blocked, but pin the VALUE so the
 # legs cannot drift apart or away from the documented number.
 MULTIPLIER_RE = re.compile(r"(?:--timeout-multiplier[= ]|-t )(\S+)")
-RUNTIME_COMMAND = (
-    f"meson test -C builddir-tsan --timeout-multiplier {MULTIPLIER} "
-    "--print-errorlogs")
+# Tier 1 (release) runs its whole suite in shard jobs that each build their
+# own tree: fourteen slices on x64 gcc and ten on every other lane; macOS
+# caps its processes at min(4, CPUs) in a step.  The lanes and counts are
+# pinned in scripts/ci/test-tier1-sanitizers-contract.py.
+TIER1_LINUX_COMMAND = (
+    f"meson test -C builddir-tsan --timeout-multiplier {TIER1_LINUX_MULTIPLIER} "
+    "--no-rebuild --slice ${{ matrix.shard }}/${{ matrix.count }} --print-errorlogs "
+    "--num-processes 4")
+TIER1_MACOS_COMMAND = (
+    f"meson test -C builddir-tsan --timeout-multiplier {TIER1_MACOS_MULTIPLIER} "
+    "--no-rebuild --slice ${{ matrix.shard }}/10 --print-errorlogs "
+    "--num-processes ${{ steps.procs.outputs.count }}")
+TIER1 = {"tsan-linux": (TIER1_LINUX_MULTIPLIER, TIER1_LINUX_COMMAND),
+         "tsan-macos": (TIER1_MACOS_MULTIPLIER, TIER1_MACOS_COMMAND)}
 # ci-pr's gating TSan legs run sharded over a build tree the lane's build job
 # ships once: the whole suite except the thread-free suite tsan-pr-exempt
 # (#2473), plus one positional slice per shard and `--no-rebuild` (a shard
-# must never rebuild; the tree is shipped without the object payloads), so
-# Main slices its complete inventory while Tier 1 still runs unsliced.  That the slices cover every scheduled test is proven
-# by check-test-shards.py, and that the excluded tests create no thread by
-# check-tsan-exemptions.py: prove in build-primary, match in
-# tsan-exempt-verify (see
+# must never rebuild; the tree is shipped without the object payloads).
+# Main and Tier 1 slice their complete inventory.  That the slices cover
+# every scheduled test is proven by check-test-shards.py, and that the PR's
+# excluded tests create no thread by check-tsan-exemptions.py: prove in
+# build-primary, match in tsan-exempt-verify (see
 # scripts/ci/test-ci-pr-build-timeouts.py::validate_tsan_shards).
 PR_EXCLUSION = "--no-suite tsan-pr-exempt"
 PR_COMMAND = (
@@ -72,20 +84,22 @@ NATIVE_COMMAND = (
 # new one is policed.
 RUNTIME_LEGS = {
     # ci-pr carries two sharded legs (gcc and clang), so two whole-suite
-    # (sliced) invocations; the other gating workflows each carry one.
+    # (sliced) invocations; Tier 1 carries one per multiplier (Linux and
+    # macOS); ci-main carries one.
     "ci-pr.yml": 2,
     "ci-main.yml": 1,
-    "tier1-sanitizers.yml": 1,
+    "tier1-sanitizers.yml": 2,
 }
 
 # Runtime TSan configurations per gating workflow.  Each ci-pr lane
 # configures in its build job and again in its shards' rebuild steps, which
 # run only on a runner whose workspace differs from the build job's and which
-# test-ci-pr-build-timeouts.py pins identical to the build job's.
+# test-ci-pr-build-timeouts.py pins identical to the build job's.  Each
+# Tier 1 TSan job configures its own tree in every shard.
 RUNTIME_SETUPS = {
     "ci-pr.yml": 4,
     "ci-main.yml": 2,
-    "tier1-sanitizers.yml": 1,
+    "tier1-sanitizers.yml": 2,
 }
 
 RUNTIME_RE = re.compile(r"meson test -C builddir-tsan(?![\w-])[^\n]*")
@@ -113,6 +127,12 @@ def runtime_setups(text: str) -> list:
             parts.append(flags.rstrip(" \\"))
         commands.append(" ".join(parts))
     return commands
+
+
+def job_of(text: str, position: int) -> str:
+    """The id of the job whose block contains `position`."""
+    jobs = re.findall(r"^  ([\w-]+):\n", text[:position], re.MULTILINE)
+    return jobs[-1] if jobs else ""
 
 
 def validate(sources: dict, doc: str) -> None:
@@ -151,8 +171,13 @@ def validate(sources: dict, doc: str) -> None:
             assert multiplier, (
                 f"{name}: unscaled runtime TSan invocation, every leg must "
                 f"carry its timeout multiplier: {command!r}")
+            job = job_of(text, match.start())
+            tier1 = TIER1.get(job) if name == "tier1-sanitizers.yml" else None
+            assert name in ("ci-pr.yml", "ci-main.yml") or tier1, (
+                f"{name}: runtime TSan invocation outside a known leg (job {job!r}): "
+                f"{command!r}")
             factor = {"ci-pr.yml": PR_MULTIPLIER,
-                      "ci-main.yml": MAIN_MULTIPLIER}.get(name, MULTIPLIER)
+                      "ci-main.yml": MAIN_MULTIPLIER}.get(name) or tier1[0]
             assert multiplier[1] == str(factor), (
                 f"{name}: runtime TSan multiplier must be exactly "
                 f"{factor}, found {multiplier[1]!r}; update "
@@ -164,8 +189,12 @@ def validate(sources: dict, doc: str) -> None:
                     f"{command!r}")
 
             expected = {"ci-pr.yml": PR_COMMAND,
-                        "ci-main.yml": MAIN_COMMAND}.get(name, RUNTIME_COMMAND)
+                        "ci-main.yml": MAIN_COMMAND}.get(name) or tier1[1]
             normalized = MULTIPLIER_RE.sub(f"--timeout-multiplier {multiplier[1]}", command)
+            if tier1:
+                assert re.search(r" --slice \$\{\{ matrix\.shard \}\}/"
+                                 r"(\d+|\$\{\{ matrix\.count \}\}) ", command), (
+                    f"{name}: Tier 1 must slice its whole suite across shards: {command!r}")
             assert normalized == expected, f"{name}: runtime TSan must run the whole suite: {command!r}"
             step = "run: " + command + "\n        env:\n          TSAN_OPTIONS: halt_on_error=1:second_deadlock_stack=1\n"
             start = text.rfind("\n", 0, match.start()) + 1
@@ -199,7 +228,8 @@ def validate(sources: dict, doc: str) -> None:
 
     # Require the documented factor to match its specific lane.
     for lane, factor in (("PR GCC", PR_MULTIPLIER), ("PR Clang", PR_MULTIPLIER),
-                         ("Main", MAIN_MULTIPLIER), ("Tier 1", MULTIPLIER)):
+                         ("Main", MAIN_MULTIPLIER), ("Tier 1 Linux", TIER1_LINUX_MULTIPLIER),
+                         ("Tier 1 macOS", TIER1_MACOS_MULTIPLIER)):
         assert f"| {lane} | `--timeout-multiplier {factor}` |" in doc, (
             f"docs/THREADING.md must document the {lane} multiplier")
 
@@ -264,10 +294,12 @@ class TsanTimeoutPolicyTests(unittest.TestCase):
                         self.assertIn(f"\n        shard: {list(range(1, count + 1))}\n", job[1])
 
     def test_unscaled_revert_is_rejected(self):
-        sources = self.mutate("tier1-sanitizers.yml", RUNTIME_COMMAND,
-                              RUNTIME_COMMAND.replace(f" --timeout-multiplier {MULTIPLIER}", ""))
-        with self.assertRaisesRegex(AssertionError, "unscaled"):
-            validate(sources, self.doc)
+        for job, (factor, command) in TIER1.items():
+            with self.subTest(job=job):
+                sources = self.mutate("tier1-sanitizers.yml", command,
+                                      command.replace(f" --timeout-multiplier {factor}", ""))
+                with self.assertRaisesRegex(AssertionError, "unscaled"):
+                    validate(sources, self.doc)
 
     def test_partial_revert_in_one_workflow_is_rejected(self):
         sources = self.mutate("ci-main.yml", MAIN_COMMAND,
@@ -276,7 +308,7 @@ class TsanTimeoutPolicyTests(unittest.TestCase):
             validate(sources, self.doc)
 
     def test_different_multiplier_is_rejected(self):
-        for factor in (MULTIPLIER, 5):
+        for factor in (TIER1_LINUX_MULTIPLIER, 5):
             with self.subTest(factor=factor):
                 sources = self.mutate("ci-pr.yml", PR_COMMAND, PR_COMMAND.replace(
                     f"--timeout-multiplier {PR_MULTIPLIER}", f"-t {factor}"))
@@ -285,11 +317,12 @@ class TsanTimeoutPolicyTests(unittest.TestCase):
 
     def test_main_and_tier1_reject_wrong_allowance(self):
         cases = (
-            ("ci-main.yml", MAIN_COMMAND, MAIN_MULTIPLIER, MULTIPLIER),
-            ("tier1-sanitizers.yml", RUNTIME_COMMAND, MULTIPLIER, PR_MULTIPLIER),
+            ("ci-main.yml", MAIN_COMMAND, MAIN_MULTIPLIER, TIER1_LINUX_MULTIPLIER),
+            ("tier1-sanitizers.yml", TIER1_LINUX_COMMAND, TIER1_LINUX_MULTIPLIER, PR_MULTIPLIER),
+            ("tier1-sanitizers.yml", TIER1_MACOS_COMMAND, TIER1_MACOS_MULTIPLIER, 12),
         )
         for name, original, expected_factor, wrong_factor in cases:
-            with self.subTest(workflow=name):
+            with self.subTest(workflow=name, factor=expected_factor):
                 wrong = original.replace(
                     f"--timeout-multiplier {expected_factor}",
                     f"--timeout-multiplier {wrong_factor}")
@@ -298,11 +331,40 @@ class TsanTimeoutPolicyTests(unittest.TestCase):
 
     def test_unexpected_slice_or_filter_is_rejected(self):
         for name in ("ci-main.yml", "tier1-sanitizers.yml", "ci-pr.yml"):
-            original = {"ci-main.yml": MAIN_COMMAND, "ci-pr.yml": PR_COMMAND}.get(name, RUNTIME_COMMAND)
+            original = {"ci-main.yml": MAIN_COMMAND, "ci-pr.yml": PR_COMMAND}.get(
+                name, TIER1_LINUX_COMMAND)
             for addition in (" --slice 1/2", " --slice 1/2 --slice 1/2", " --no-suite tsan-pr-exempt", " || true"):
                 with self.subTest(name=name, addition=addition):
                     with self.assertRaisesRegex(AssertionError, "whole suite"):
                         validate(self.mutate(name, original, original + addition), self.doc)
+
+    def test_tier1_must_slice(self):
+        for job, (_, command) in TIER1.items():
+            with self.subTest(job=job):
+                unsliced = re.sub(r" --slice \S+", "", command)
+                self.assertNotEqual(unsliced, command)
+                with self.assertRaisesRegex(AssertionError, "Tier 1 must slice"):
+                    validate(self.mutate("tier1-sanitizers.yml", command, unsliced), self.doc)
+
+    def test_tier1_multiplier_is_bound_to_its_job(self):
+        # Swapping the two jobs' commands keeps both commands in the file;
+        # only the job each one sits in can tell.  Both run at 16, so the
+        # slice and the process count, not the multiplier, set them apart.
+        text = self.sources["tier1-sanitizers.yml"]
+        swapped = (text.replace(TIER1_LINUX_COMMAND, "@LINUX@")
+                   .replace(TIER1_MACOS_COMMAND, TIER1_LINUX_COMMAND)
+                   .replace("@LINUX@", TIER1_MACOS_COMMAND))
+        self.assertNotEqual(swapped, text)
+        with self.assertRaisesRegex(AssertionError, "exactly|whole suite"):
+            validate(dict(self.sources, **{"tier1-sanitizers.yml": swapped}), self.doc)
+
+    def test_tier1_leg_outside_a_known_job_is_rejected(self):
+        sources = dict(self.sources)
+        sources["tier1-sanitizers.yml"] += (
+            "\n  tsan-extra:\n    steps:\n      - name: x\n        run: "
+            + TIER1_LINUX_COMMAND + "\n")
+        with self.assertRaisesRegex(AssertionError, "outside a known leg"):
+            validate(sources, self.doc)
 
     def test_pr_runtime_options_and_shell_are_bound_to_each_compiler(self):
         for old, new in (("run: " + PR_COMMAND, "run: false || " + PR_COMMAND),
@@ -327,7 +389,7 @@ class TsanTimeoutPolicyTests(unittest.TestCase):
             "ci-pr.yml", NATIVE_COMMAND,
             NATIVE_COMMAND.replace(
                 "threading_doc",
-                f"threading_doc --timeout-multiplier {MULTIPLIER}"))
+                f"threading_doc --timeout-multiplier {TIER1_LINUX_MULTIPLIER}"))
         with self.assertRaisesRegex(AssertionError, "must not be scaled"):
             validate(sources, self.doc)
 
@@ -386,7 +448,7 @@ class TsanTimeoutPolicyTests(unittest.TestCase):
     def test_exclusion_only_in_pr_lanes(self):
         for name in ("ci-main.yml", "tier1-sanitizers.yml"):
             with self.subTest(workflow=name):
-                original = MAIN_COMMAND if name == "ci-main.yml" else RUNTIME_COMMAND
+                original = MAIN_COMMAND if name == "ci-main.yml" else TIER1_LINUX_COMMAND
                 sources = self.mutate(name, original, original + " " + PR_EXCLUSION)
                 with self.assertRaisesRegex(AssertionError, "whole suite"):
                     validate(sources, self.doc)
@@ -406,7 +468,7 @@ class TsanTimeoutPolicyTests(unittest.TestCase):
             validate(sources, self.doc)
 
     def test_doc_drift_is_rejected(self):
-        for original in (MULTIPLIER, PR_MULTIPLIER):
+        for original in (TIER1_LINUX_MULTIPLIER, TIER1_MACOS_MULTIPLIER, PR_MULTIPLIER):
             with self.subTest(factor=original):
                 with self.assertRaisesRegex(AssertionError, "must document"):
                     validate(self.sources, self.doc.replace(

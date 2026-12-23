@@ -15,6 +15,19 @@ on:
 permissions:
   contents: read
 
+# Every TSan lane runs the whole suite as `meson test --slice K/N` in N
+# shard jobs.  Each shard builds its own tree, records its slice with
+# check-test-shards.py, and uploads attempt-qualified evidence; `coverage`
+# proves per lane that the latest attempt of every shard ran its slice and
+# that the slices cover the lane's whole list.  The TSan shard jobs and
+# `coverage` take check-test-shards.py and the setup-meson action from a
+# second checkout of github.workflow_sha, so a tag older than these tools is
+# still verified with them; the tests run from inputs.ref.  The other jobs
+# use inputs.ref's own setup-meson action.
+#
+# TSan job budget (minutes): 350 = 15 setup + 30 build step + 295 test step
+# + 10 for verify and upload.
+
 jobs:
   asan-ubsan:
     name: ASan/UBSan / ${{ matrix.os }} / ${{ matrix.compiler }}
@@ -99,31 +112,53 @@ jobs:
           ASAN_OPTIONS: abort_on_error=1:halt_on_error=1:print_stacktrace=1
           UBSAN_OPTIONS: abort_on_error=1:halt_on_error=1:print_stacktrace=1
 
-  tsan:
-    name: TSan / ${{ matrix.compiler }}
-    runs-on: ${{ matrix.runs_on }}
+  tsan-linux:
+    name: TSan / ${{ matrix.lane }} / shard ${{ matrix.shard }} of ${{ matrix.count }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 350
     strategy:
       fail-fast: false
       matrix:
         include:
-          - compiler: gcc
-            cc: gcc
-            runs_on: ubuntu-26.04
-            platform: linux
-          - compiler: clang
-            cc: clang
-            runs_on: ubuntu-26.04
-            platform: linux
-          - compiler: arm64-gcc
-            cc: gcc
-            runs_on: ubuntu-24.04-arm
-            platform: linux
-          - compiler: apple-clang
-            cc: clang
-            runs_on: macos-latest
-            platform: macos
+          - {lane: tsan-x64-gcc, os: ubuntu-26.04, cc: gcc, count: 14, shard: 1}
+          - {lane: tsan-x64-gcc, os: ubuntu-26.04, cc: gcc, count: 14, shard: 2}
+          - {lane: tsan-x64-gcc, os: ubuntu-26.04, cc: gcc, count: 14, shard: 3}
+          - {lane: tsan-x64-gcc, os: ubuntu-26.04, cc: gcc, count: 14, shard: 4}
+          - {lane: tsan-x64-gcc, os: ubuntu-26.04, cc: gcc, count: 14, shard: 5}
+          - {lane: tsan-x64-gcc, os: ubuntu-26.04, cc: gcc, count: 14, shard: 6}
+          - {lane: tsan-x64-gcc, os: ubuntu-26.04, cc: gcc, count: 14, shard: 7}
+          - {lane: tsan-x64-gcc, os: ubuntu-26.04, cc: gcc, count: 14, shard: 8}
+          - {lane: tsan-x64-gcc, os: ubuntu-26.04, cc: gcc, count: 14, shard: 9}
+          - {lane: tsan-x64-gcc, os: ubuntu-26.04, cc: gcc, count: 14, shard: 10}
+          - {lane: tsan-x64-gcc, os: ubuntu-26.04, cc: gcc, count: 14, shard: 11}
+          - {lane: tsan-x64-gcc, os: ubuntu-26.04, cc: gcc, count: 14, shard: 12}
+          - {lane: tsan-x64-gcc, os: ubuntu-26.04, cc: gcc, count: 14, shard: 13}
+          - {lane: tsan-x64-gcc, os: ubuntu-26.04, cc: gcc, count: 14, shard: 14}
+          - {lane: tsan-x64-clang, os: ubuntu-26.04, cc: clang, count: 10, shard: 1}
+          - {lane: tsan-x64-clang, os: ubuntu-26.04, cc: clang, count: 10, shard: 2}
+          - {lane: tsan-x64-clang, os: ubuntu-26.04, cc: clang, count: 10, shard: 3}
+          - {lane: tsan-x64-clang, os: ubuntu-26.04, cc: clang, count: 10, shard: 4}
+          - {lane: tsan-x64-clang, os: ubuntu-26.04, cc: clang, count: 10, shard: 5}
+          - {lane: tsan-x64-clang, os: ubuntu-26.04, cc: clang, count: 10, shard: 6}
+          - {lane: tsan-x64-clang, os: ubuntu-26.04, cc: clang, count: 10, shard: 7}
+          - {lane: tsan-x64-clang, os: ubuntu-26.04, cc: clang, count: 10, shard: 8}
+          - {lane: tsan-x64-clang, os: ubuntu-26.04, cc: clang, count: 10, shard: 9}
+          - {lane: tsan-x64-clang, os: ubuntu-26.04, cc: clang, count: 10, shard: 10}
+          - {lane: tsan-arm64-gcc, os: ubuntu-24.04-arm, cc: gcc, count: 10, shard: 1}
+          - {lane: tsan-arm64-gcc, os: ubuntu-24.04-arm, cc: gcc, count: 10, shard: 2}
+          - {lane: tsan-arm64-gcc, os: ubuntu-24.04-arm, cc: gcc, count: 10, shard: 3}
+          - {lane: tsan-arm64-gcc, os: ubuntu-24.04-arm, cc: gcc, count: 10, shard: 4}
+          - {lane: tsan-arm64-gcc, os: ubuntu-24.04-arm, cc: gcc, count: 10, shard: 5}
+          - {lane: tsan-arm64-gcc, os: ubuntu-24.04-arm, cc: gcc, count: 10, shard: 6}
+          - {lane: tsan-arm64-gcc, os: ubuntu-24.04-arm, cc: gcc, count: 10, shard: 7}
+          - {lane: tsan-arm64-gcc, os: ubuntu-24.04-arm, cc: gcc, count: 10, shard: 8}
+          - {lane: tsan-arm64-gcc, os: ubuntu-24.04-arm, cc: gcc, count: 10, shard: 9}
+          - {lane: tsan-arm64-gcc, os: ubuntu-24.04-arm, cc: gcc, count: 10, shard: 10}
 
     steps:
+      - name: Start shard budget
+        run: echo "SHARD_START=$(date +%s)" >> "$GITHUB_ENV"
+
       - name: Checkout exact tag commit
         uses: actions/checkout@v5
         with:
@@ -140,22 +175,24 @@ jobs:
           test "$actual_sha" = "$EXPECTED_SHA"
           echo "verified $actual_sha"
 
+      - name: Checkout workflow tools
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: workflow-tools
+          fetch-depth: 1
+          persist-credentials: false
+
       - name: Install TSan dependencies
         run: |
-          if [ "${{ matrix.platform }}" = "linux" ]; then
-            sudo apt-get update
-            sudo apt-get install -y ninja-build libmbedtls-dev
-            if [ "${{ matrix.compiler }}" = "clang" ]; then
-              sudo apt-get install -y clang
-            fi
-          else
-            brew install ninja mbedtls coreutils gnu-tar
-            echo "$(brew --prefix coreutils)/libexec/gnubin" >> "$GITHUB_PATH"
-            echo "$(brew --prefix gnu-tar)/libexec/gnubin" >> "$GITHUB_PATH"
+          sudo apt-get update
+          sudo apt-get install -y ninja-build libmbedtls-dev
+          if [ "${{ matrix.cc }}" = "clang" ]; then
+            sudo apt-get install -y clang
           fi
 
       - name: Set up Meson 1.12.0
-        uses: ./.github/actions/setup-meson
+        uses: ./workflow-tools/.github/actions/setup-meson
 
       # -Dexamples=false: skip the examples/ demos under sanitizers (each re-compiles the
       # full wirelog_sources instrumented); they are already covered by the non-sanitized legs.
@@ -173,12 +210,201 @@ jobs:
           CC: ${{ matrix.cc }}
 
       - name: Build TSan
+        id: build
+        timeout-minutes: 30
         run: meson compile -C builddir-tsan
 
-      - name: Test TSan
-        run: meson test -C builddir-tsan --timeout-multiplier 4 --print-errorlogs
+      - name: Plan TSan shard
+        id: plan
+        env:
+          EXPECTED_SHA: ${{ inputs.expected_sha }}
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: >-
+          python3 workflow-tools/scripts/ci/check-test-shards.py plan --builddir builddir-tsan
+          --shard ${{ matrix.shard }} --count ${{ matrix.count }} --sha "$EXPECTED_SHA"
+          --lane ${{ matrix.lane }} --compiler ${{ matrix.cc }} --run-id "$GITHUB_RUN_ID"
+          --run-attempt "$GITHUB_RUN_ATTEMPT" --runner-name "$RUNNER_NAME"
+          --runner-environment "$RUNNER_ENVIRONMENT" --nproc "$(getconf _NPROCESSORS_ONLN)"
+          --out shard-evidence
+
+      - name: Reserve the test budget
+        run: |
+          elapsed=$(( $(date +%s) - SHARD_START ))
+          if [ "$elapsed" -gt $(( 45 * 60 )) ]; then
+            echo "::error::setup and build took ${elapsed}s, over their 45-minute budget"
+            exit 1
+          fi
+
+      # --no-rebuild: the build step above has its own budget; the test step
+      # must not spend its time compiling.
+      - name: Test TSan shard
+        id: test
+        timeout-minutes: 295
+        run: meson test -C builddir-tsan --timeout-multiplier 16 --no-rebuild --slice ${{ matrix.shard }}/${{ matrix.count }} --print-errorlogs --num-processes 4
         env:
           TSAN_OPTIONS: halt_on_error=1:second_deadlock_stack=1
+
+      - name: Verify shard coverage
+        id: verify
+        if: ${{ always() && steps.plan.outcome == 'success' }}
+        run: >-
+          python3 workflow-tools/scripts/ci/check-test-shards.py verify --evidence shard-evidence
+          --testlog builddir-tsan/meson-logs/testlog.json
+
+      - name: Record step outcomes
+        if: ${{ always() }}
+        env:
+          BUILD: ${{ steps.build.outcome }}
+          PLAN: ${{ steps.plan.outcome }}
+          TEST: ${{ steps.test.outcome }}
+          VERIFY: ${{ steps.verify.outcome }}
+        run: >-
+          mkdir -p shard-evidence &&
+          python3 -c 'import json, os; print(json.dumps({k.lower(): os.environ[k]
+          for k in ("BUILD", "PLAN", "TEST", "VERIFY")}))' > shard-evidence/outcome.json
+
+      - name: Upload shard evidence
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: tier1-${{ matrix.lane }}-shard-${{ matrix.shard }}-a${{ github.run_attempt }}
+          path: shard-evidence
+          retention-days: 30
+          if-no-files-found: error
+
+  tsan-macos:
+    name: TSan / ${{ matrix.lane }} / shard ${{ matrix.shard }} of 10
+    runs-on: macos-latest
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix:
+        lane: [tsan-macos-apple-clang]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+        include:
+          - {lane: tsan-macos-apple-clang, cc: clang}
+
+    steps:
+      - name: Start shard budget
+        run: echo "SHARD_START=$(date +%s)" >> "$GITHUB_ENV"
+
+      - name: Checkout exact tag commit
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.ref }}
+          fetch-depth: 0
+
+      - name: Verify checkout identity
+        shell: bash
+        env:
+          EXPECTED_SHA: ${{ inputs.expected_sha }}
+        run: |
+          set -euo pipefail
+          actual_sha="$(git rev-parse HEAD)"
+          test "$actual_sha" = "$EXPECTED_SHA"
+          echo "verified $actual_sha"
+
+      - name: Checkout workflow tools
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: workflow-tools
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Install TSan dependencies
+        run: |
+          brew install ninja mbedtls coreutils gnu-tar
+          echo "$(brew --prefix coreutils)/libexec/gnubin" >> "$GITHUB_PATH"
+          echo "$(brew --prefix gnu-tar)/libexec/gnubin" >> "$GITHUB_PATH"
+
+      - name: Set up Meson 1.12.0
+        uses: ./workflow-tools/.github/actions/setup-meson
+
+      # -Dexamples=false: skip the examples/ demos under sanitizers (each re-compiles the
+      # full wirelog_sources instrumented); they are already covered by the non-sanitized legs.
+      - name: Configure TSan
+        run: |
+          meson setup builddir-tsan \
+            -Db_sanitize=thread \
+            -Db_lundef=false \
+            -Dthreads=posix \
+            -Doptimization=1 \
+            -Dtests=true \
+            -Dexamples=false \
+            --buildtype=debug
+        env:
+          CC: ${{ matrix.cc }}
+
+      - name: Build TSan
+        id: build
+        timeout-minutes: 30
+        run: meson compile -C builddir-tsan
+
+      - name: Plan TSan shard
+        id: plan
+        env:
+          EXPECTED_SHA: ${{ inputs.expected_sha }}
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: >-
+          python3 workflow-tools/scripts/ci/check-test-shards.py plan --builddir builddir-tsan
+          --shard ${{ matrix.shard }} --count 10 --sha "$EXPECTED_SHA"
+          --lane ${{ matrix.lane }} --compiler ${{ matrix.cc }} --run-id "$GITHUB_RUN_ID"
+          --run-attempt "$GITHUB_RUN_ATTEMPT" --runner-name "$RUNNER_NAME"
+          --runner-environment "$RUNNER_ENVIRONMENT" --nproc "$(getconf _NPROCESSORS_ONLN)"
+          --out shard-evidence
+
+      - name: Cap test processes
+        id: procs
+        run: |
+          count=$(getconf _NPROCESSORS_ONLN)
+          if [ "$count" -gt 4 ]; then count=4; fi
+          echo "count=$count" >> "$GITHUB_OUTPUT"
+
+      - name: Reserve the test budget
+        run: |
+          elapsed=$(( $(date +%s) - SHARD_START ))
+          if [ "$elapsed" -gt $(( 45 * 60 )) ]; then
+            echo "::error::setup and build took ${elapsed}s, over their 45-minute budget"
+            exit 1
+          fi
+
+      # --no-rebuild: the build step above has its own budget; the test step
+      # must not spend its time compiling.
+      - name: Test TSan shard
+        id: test
+        timeout-minutes: 295
+        run: meson test -C builddir-tsan --timeout-multiplier 16 --no-rebuild --slice ${{ matrix.shard }}/10 --print-errorlogs --num-processes ${{ steps.procs.outputs.count }}
+        env:
+          TSAN_OPTIONS: halt_on_error=1:second_deadlock_stack=1
+
+      - name: Verify shard coverage
+        id: verify
+        if: ${{ always() && steps.plan.outcome == 'success' }}
+        run: >-
+          python3 workflow-tools/scripts/ci/check-test-shards.py verify --evidence shard-evidence
+          --testlog builddir-tsan/meson-logs/testlog.json
+
+      - name: Record step outcomes
+        if: ${{ always() }}
+        env:
+          BUILD: ${{ steps.build.outcome }}
+          PLAN: ${{ steps.plan.outcome }}
+          TEST: ${{ steps.test.outcome }}
+          VERIFY: ${{ steps.verify.outcome }}
+        run: >-
+          mkdir -p shard-evidence &&
+          python3 -c 'import json, os; print(json.dumps({k.lower(): os.environ[k]
+          for k in ("BUILD", "PLAN", "TEST", "VERIFY")}))' > shard-evidence/outcome.json
+
+      - name: Upload shard evidence
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: tier1-${{ matrix.lane }}-shard-${{ matrix.shard }}-a${{ github.run_attempt }}
+          path: shard-evidence
+          retention-days: 30
+          if-no-files-found: error
 
   msan-fuzz:
     name: MSan fuzz smoke / clang
@@ -232,3 +458,66 @@ jobs:
             --print-errorlogs
         env:
           MSAN_OPTIONS: abort_on_error=1:halt_on_error=1:print_stacktrace=1:exit_code=86
+
+  # Runs even when a shard job failed, so that the summary shows every lane;
+  # it fails if any shard job did not succeed or any lane is not proven.
+  coverage:
+    name: Shard coverage
+    needs: [tsan-linux, tsan-macos]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    steps:
+      - name: Checkout workflow tools
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: workflow-tools
+          fetch-depth: 1
+          persist-credentials: false
+
+      # Every attempt's artifacts: a re-run of failed jobs leaves the passing
+      # shards' earlier uploads in place, and aggregate takes the latest
+      # attempt of each shard.
+      - name: Download shard evidence
+        uses: actions/download-artifact@v7
+        with:
+          pattern: tier1-*
+          path: evidence
+
+      - name: Aggregate every lane and require every shard job
+        if: ${{ !cancelled() }}
+        env:
+          EXPECTED_SHA: ${{ inputs.expected_sha }}
+          TSAN_LINUX_RESULT: ${{ needs.tsan-linux.result }}
+          TSAN_MACOS_RESULT: ${{ needs.tsan-macos.result }}
+        run: |
+          status=0
+          aggregate() {
+            lane=$1 count=$2 compiler=$3
+            shift 3
+            mkdir -p "lanes/$lane"
+            if compgen -G "evidence/tier1-$lane-shard-*" > /dev/null; then
+              mv evidence/tier1-"$lane"-shard-* "lanes/$lane/"
+            fi
+            python3 workflow-tools/scripts/ci/check-test-shards.py aggregate \
+              --count "$count" --lane "$lane" --compiler "$compiler" \
+              --run-id "$GITHUB_RUN_ID" --run-attempt "$GITHUB_RUN_ATTEMPT" \
+              --sha "$EXPECTED_SHA" --summary "$GITHUB_STEP_SUMMARY" "$@" \
+              "lanes/$lane" || status=1
+          }
+          aggregate tsan-x64-gcc 14 gcc
+          aggregate tsan-x64-clang 10 clang
+          aggregate tsan-arm64-gcc 10 gcc
+          aggregate tsan-macos-apple-clang 10 clang
+          if [ -d evidence ] && [ -n "$(ls -A evidence)" ]; then
+            echo "::error::evidence from no known lane: $(ls evidence)"
+            status=1
+          fi
+          for job in "tsan-linux=$TSAN_LINUX_RESULT" "tsan-macos=$TSAN_MACOS_RESULT"; do
+            if [ "${job#*=}" != success ]; then
+              echo "::error::shard job ${job%%=*} concluded '${job#*=}'; every shard must succeed"
+              status=1
+            fi
+          done
+          exit "$status"
