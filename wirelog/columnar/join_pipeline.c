@@ -3266,9 +3266,21 @@ wl_columnar_join_pipeline_commit_prepared_nofail(
     h->output = NULL;
     h->output_slot = NULL;
     h->phase = WL_COLUMNAR_JOIN_HOST_RETIRE;
+    /* A legacy in-host test driver reports its own transition on return. */
+    if (!h->busy)
+        WL_COLUMNAR_JOIN_HOST_HOOK(h,
+            WL_COLUMNAR_JOIN_PIPELINE_TEST_AFTER_COMMIT);
 }
 
 #ifdef WL_SESSION_TEST_HOOKS
+void
+wl_columnar_join_pipeline_test_before_prepared_commit(
+    const wl_columnar_eval_stack_unary_prepared_t *receipt)
+{
+    const wl_columnar_join_host_t *h = receipt->batch_host;
+    WL_COLUMNAR_JOIN_HOST_HOOK(h, WL_COLUMNAR_JOIN_PIPELINE_TEST_BEFORE_COMMIT);
+}
+
 void
 wl_columnar_join_pipeline_test_swap_batch_output(
     const wl_columnar_eval_plan_numeric_attempt_t *r,
@@ -3285,6 +3297,22 @@ wl_columnar_join_pipeline_test_swap_batch_output(
     }
 }
 #endif
+
+/* A phase discriminator only. COMMIT admission later rechecks the
+ * pending action, output slot, delta and host identity under support. */
+bool
+wl_columnar_join_pipeline_commit_ready(
+    const wl_columnar_eval_plan_numeric_attempt_t *r)
+{
+    if (!r->controlled_materialized_batch_fallback || r->composed_busy ||
+        r->join_host_busy || r->semantic_result || !r->join_host ||
+        r->join_host_initialized_bytes != sizeof(wl_columnar_join_host_t) + 1u)
+        return false;
+    const wl_columnar_join_host_t *h = r->join_host;
+    return h->identity == h && h->parent == r && !h->busy &&
+           h->phase == WL_COLUMNAR_JOIN_HOST_COMMIT && !h->result &&
+           !h->committed;
+}
 
 static int
 wl_columnar_join_pipeline_numeric_delta_prove(const void *owner,
@@ -3309,8 +3337,13 @@ wl_columnar_join_pipeline_numeric_delta_prove(const void *owner,
         || (h->streaming && h->tail_end <= r->cursor)
         || r->join_host_tail_count !=
         (h->streaming ? h->tail_end - r->cursor : 0)
-        || h->op != &r->plan->ops[r->cursor] || h->op->op != WL_PLAN_OP_JOIN
-        || h->result || h->used_delta || !h->unary_started
+        || h->op != &r->plan->ops[r->cursor] || h->op->op != WL_PLAN_OP_JOIN)
+        return EINVAL;
+    if (funding) {
+        int rc = wl_evaluation_control_held_sample(funding, id);
+        if (rc) return rc;
+    }
+    if (h->result || h->used_delta || !h->unary_started
         || h->unary_finished || h->committed || !h->prepare.drained
         || (h->streaming && !h->output_in_frame)
         || !wl_columnar_eval_stack_batch_output_matches(frame, h->output_slot,

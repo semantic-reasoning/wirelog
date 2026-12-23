@@ -222,9 +222,25 @@ class CheckExtraLogTests(unittest.TestCase):
         with path.open("w", encoding="utf-8") as log:
             for name in names:
                 stdout = self.linux if name == "evaluation_prepared_lifecycle" else ""
+                if name.startswith("evaluation_join_inline_prepared_"):
+                    route, kind = name.split("_")[-2:]
+                    counts = "44 paid 40 commit 38" if kind == "kind1" else "35 paid 31 commit 29"
+                    stdout = f"AUTO {route} {kind} begin {counts} denied 2"
                 if name.startswith("evaluation_join_prepared_init_"):
                     stdout = self.histories(name.rsplit("_", 1)[-1])
                 print(json.dumps({"name": f"wirelog:{name}", "result": "OK", "stdout": stdout}), file=log)
+
+    def test_batch_history(self):
+        history = k3["batch_history"]
+        name = "evaluation_join_inline_prepared_plain_kind0"
+        line = "AUTO plain kind0 begin 35 paid 31 commit 29 denied 2"
+        self.assertEqual(history(name, line + "\r\n"), line)
+        for bad in ("", line + "\n" + line, line.replace("plain", "snapshot"),
+                    line.replace("kind0", "kind1"), line.replace("35", "34"),
+                    line.replace("31", "30"), line.replace("29", "30"),
+                    line.replace("denied 2", "denied 1")):
+            with self.assertRaises(SystemExit):
+                history(name, bad)
 
     def test_prepared_profiles(self):
         profile = k3["prepared_profile"]

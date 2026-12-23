@@ -259,10 +259,8 @@ The #2367 prepared-initializer bundle (Refs #2367 only) delivers:
 
 It did not close #2367. It left two items, both now tracked in #2370:
 
-- the unary BEGIN has no production caller; wiring it enables a new route. The
-  selected numeric unary FINISH funding of #2369 (PR #2485) is now on main, but
-  the third #2367 bundle below records what still blocks the wiring; this
-  bundle does not wire it;
+- automatic selection of the unary BEGIN at the batch COMMIT boundary,
+  including the session handoff described below
 - the cost and qualification predicates of thread identity and of prepared
   Native initialization, which the fourth #2367 bundle below lists and hands to
   #2370.
@@ -292,41 +290,10 @@ The second #2367 bundle (Refs #2367 only) delivers:
   observed transaction refuses a rule head whose `$in$` seed shadow holds host
   rows instead of losing those rows; `docs/SEMANTICS.md` states the refusal.
 
-The third #2367 bundle (Refs #2367 only) adds a test-hook reachability
-witness for the unary BEGIN. The unary BEGIN still has no production caller:
-
-- `evaluation_join_inline_prepared_{plain,snapshot}_kind{0,1}`, also in the K3
-  provider list, call `wl_columnar_eval_stack_unary_prepared_begin` from the
-  JOIN host's BEFORE_COMMIT test hook while the streamed batch-fallback
-  selectors run. That hook is shared by the streaming and non-streaming host
-  paths, and the stream is checked per run, not per hook call. The BEGIN
-  accepts that state with the framed child as its owner, at a JOIN operation
-  with a join host. In these fixtures the unary input is not owned, so the
-  BEGIN's owned-input readiness clauses are not exercised;
-- the host's commits rotate through three cases. A cancellation before ADMIT
-  takes one action and charges the Original nothing. A cancellation after
-  ADMIT and the first CLEAR clears the whole target again in CLEAR_CHUNK steps
-  and keeps ADMIT's 256 debit. A one-short support at CAPTURE is refused,
-  consumes nothing and leaves the target untouched, and is followed by the
-  second case. While the initializer is pending, the host's numeric JOIN commit
-  is refused with EBUSY; after each cancellation no initializer is pending, the
-  host commits and the STEP and Snapshot results equal the reference session's;
-- the selectors run the healthy histories only, not the stop and fault
-  histories of the streamed selectors.
-
-Wiring the BEGIN at that host state stays open, blocked by:
-
-- support funding: a construction takes STEPS+6 actions, each under a fresh
-  support generation distinct from the Original. The session rebegins that
-  support on the framed JOIN-auto routes of the four
-  `evaluation_join_prepared_init_*` rows; a host-driven receipt would need the
-  host to yield at COMMIT for an interval with no whole-call bound, predicate 4
-  of the fourth #2367 bundle below;
-- the support charge in `eval_stack.c`, which requires the four-profile cost
-  and carry qualification before automatic activation;
-- automatic handoff from COMMIT to the session and back through terminal
-  drain, including cancellation, Snapshot and CLOSE. The component witnesses
-  below use an explicit test driver.
+The third #2367 bundle originally exercised the unary BEGIN from a test
+hook on the busy COMMIT stack. The four prepared INLINE selectors now
+observe the production caller described below. Explicit constructor tests
+remain in `evaluation_prepared_lifecycle`.
 
 ### Batch publication through the unary receipt (#2370)
 
@@ -379,8 +346,49 @@ and repeats with that limit and with one more unit. The prefix is empirical.
 The one-unit difference is exact. A short registration cannot select a
 target. Exact payment allows registration and cancellation before ADMIT.
 Three successive faulted constructions on one host consume 257, 256 and
-256 Original units respectively through construction alone. The session
-handoff, whole-call cost and carry remain open.
+256 Original units respectively through construction alone. The direct component cannot witness the session
+handoff. The following fixtures exercise that handoff.
+
+#### Automatic batch selection and recovery
+
+The non-REDUCE framed CHILD selects the batch receipt after OLD_PREPARE
+has returned, before consuming the pending JOIN_BATCH action. A live,
+quiescent host in COMMIT is necessary. The operation, extent, output
+slot, relation and delta undergo the same funded checks at admission
+and before sealing. The embedded target exception belongs only to the
+pending CHILD with its matching launch and numeric owner. A test cannot
+supply an arbitrary pointer into the frame.
+
+The session retains the launch while its initializer and ACK run. The
+batch owns its semantic result independently of the filter context.
+After the swap the host is already in RETIRE. Consuming the launch
+does not consume the outstanding numeric action. The next numeric
+turn does that once. An abort before the swap drains the private
+output. An abort after the swap still rolls back the session image.
+
+Each `evaluation_join_inline_prepared_{plain,snapshot}_kind{0,1}`
+process runs one normal history and eight interrupted histories. Each
+has three healthy stages including retries. Kind 1 has one additional
+delta path per history. Two consecutive 255 offers at CAPTURE leave
+zero consumption, the same target and the same launch. A filter JOIN
+can precede the batch and is excluded by the actual host pointer.
+Cancellation and WORK exhaustion each run at admission, CAPTURE,
+CLEAR and after private publication. The Original increases by one
+between the final admission check and CAPTURE and by another 256 before
+CLEAR. The interrupted calls preserve the old head, input metadata and
+pending changes without delivery. The retries compare results to the
+uncontrolled session. Checked destruction follows every history.
+
+| Per selector | Admission attempts | Reached CLEAR | Private swaps | Short offers |
+| --- | ---: | ---: | ---: | ---: |
+| Kind 0 | 35 | 31 | 29 | 2 |
+| Kind 1 | 44 | 40 | 38 | 2 |
+
+The K3 provider check requires all four AUTO records. The host lifecycle
+successor and strict-mode fixtures also compare actual BEGIN admissions
+to expected JOIN counts, including the invalidated arrangement held
+under a pin. See [the issuer inventory](SOURCE_ISSUERS.md) for accounting
+and the limits of this evidence.
 
 The two stack positions fit in bytes under COL_STACK_MAX. The plan
 cursor and byte offsets retain their full widths.
@@ -438,8 +446,8 @@ Handed to #2370, with no accepted upper for any of them:
    initializer, ACK and auto-maintain producers, and the rebinding of the old
    receipts.
 
-Handoff item 5, the Source matrix, is outside this list. The unary BEGIN still
-has no production caller; its wiring moved to #2370.
+Handoff item 5, the Source matrix, is outside this list. The batch caller
+above is part of #2370 and inherits these obligations.
 
 The fifth #2367 bundle closes the issue. It extends the four
 `evaluation_join_prepared_init_*` routes, which until then stopped the first
@@ -462,15 +470,15 @@ construction at five chosen actions and refused one support once:
 - in every run the Original's reference count returns to its value before the
   session existed.
 
-The acceptance items of #2367 and their evidence, with the unary BEGIN covered
+The acceptance items of #2367 and their historical evidence, with the unary BEGIN covered
 at component and test-hook level as the issue's scope change states:
 
 | Acceptance item | Evidence |
 | --- | --- |
-| Both BEGIN routes, default and recursive callers, adoption, failed acquisition and every constructor stage, with cancellation, work denial and retry | `evaluation_prepared_lifecycle` runs the component matrix on both BEGIN entry points. The four session routes run the matrix above; the observed and snapshot routes adopt their parent, and `evaluation_join_prepared_parent_parked` adopts a PARKED one. `evaluation_join_inline_prepared_*` reach the unary BEGIN from a production JOIN host through a test hook. |
+| Both BEGIN routes, default and recursive callers, adoption, failed acquisition and every constructor stage, with cancellation, work denial and retry | `evaluation_prepared_lifecycle` runs the component matrix on both BEGIN entry points. The four session routes run the matrix above; the observed and snapshot routes adopt their parent, and `evaluation_join_prepared_parent_parked` adopts a PARKED one. The original `evaluation_join_inline_prepared_*` hook invoked BEGIN. The #2370 selectors now observe the production caller. |
 | Original identity, live references, MAIN reservation and cleanup ownership through repeated refusal, FINISH and successor calls | The reference and consumption checks above and in the component matrix; the identity tests of the fourth bundle. `test_prepared_join_finish_boundaries`, `_authority`, `_funding_turnover` and `_partial_decline` in `evaluation_numeric_plan` cover FINISH. `evaluation_join_prepared_auto_domains` covers launch consume and ended-Original cleanup. |
 | MSVC build and tests on the full actor layout; native, GCC and sanitizer runs of the changed routes | The [Windows handoff record](windows-handoff-2364/WINDOWS_HANDOFF.md) gives the layouts, the results of the lifecycle, initializer, parked-parent and domains tests on real default and C11 builds, and what did not run: no complete C11 full suite since these bundles. Every registration named in the first row is in the K3 provider list, which PR CI runs on Linux and on the MSVC native, MSVC C11 and MinGW builds. The ASan/UBSan jobs run them too, and the PR ThreadSanitizer jobs run all of them except `evaluation_join_inline_prepared_*`, which create no thread and are in the `tsan-pr-exempt` suite. |
-| Bounded work and funding evidence for newly enabled intervals, and an exact Source handoff | Each initializer action and its ACK is paid by one fixed 256 support charge, and each clear step is at most 64 bytes. No new production route is enabled. The six predicates of the fourth bundle name what #2370 still has to qualify, including whether that charge covers the action's full cost and a whole-call bound. |
+| Bounded work and funding evidence for newly enabled intervals, and an exact Source handoff | Each initializer action and its ACK is paid by one fixed 256 support charge, and each clear step is at most 64 bytes. The #2367 bundles enabled no new production route. The six predicates of the fourth bundle name what #2370 still has to qualify, including whether that charge covers the action's full cost and a whole-call bound. |
 
 Not covered: a promotion at observed preflight phase 5, constructions between
 the first and the last, and the limits the fourth bundle states. The L.PARENT

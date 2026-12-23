@@ -3709,8 +3709,8 @@ foreach join_stream_family : ['streamed', 'pressure', 'cap']
   endforeach
 endforeach
 
-# Unary prepared initializer reachability witness at the streamed JOIN host
-# commit (#2367); the selector runs the healthy history only.
+# Production batch BEGIN, repeated CAPTURE denial and cancellation or
+# exhaustion before and after the private COMMIT, followed by a retry.
 foreach join_prepared_route : ['plain', 'snapshot']
   foreach join_prepared_kind : ['0', '1']
     test('evaluation_join_inline_prepared_' + join_prepared_route + '_kind' +

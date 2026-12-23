@@ -161,6 +161,19 @@ def provider(builddir):
     return system, compiler, threads.pop()
 
 
+def batch_history(name, stdout):
+    route, kind = name.removeprefix("evaluation_join_inline_prepared_").split("_kind")
+    # Three healthy stages in each of nine histories. Left insertion
+    # adds one batch per history. Eight stopped calls reach admission,
+    # four reach CLEAR and two publish privately before stopping.
+    healthy = 9 * (3 + int(kind))
+    expected = (f"AUTO {route} kind{kind} begin {healthy + 8} paid {healthy + 4} "
+                f"commit {healthy + 2} denied 2")
+    if [row for row in stdout.splitlines() if row.startswith("AUTO ")] != [expected]:
+        raise SystemExit(f"{name}: missing or inconsistent production batch history")
+    return expected
+
+
 def prepared_profile(actual, stdout, sessions=None):
     """Reconcile physical layout with the two independently paid BEGIN histories."""
     lines = [line for line in stdout.splitlines() if line.startswith("prepared ")]
@@ -347,6 +360,7 @@ def check(builddir, expected, extra_logs=()):
         log_paths.append(path)
     lifecycle = ""
     sessions = {}
+    batches = []
     results = {}
     for path in log_paths:
         if not path.is_file():
@@ -361,6 +375,8 @@ def check(builddir, expected, extra_logs=()):
                     results[name] = result["result"]
                     if name == "evaluation_prepared_lifecycle":
                         lifecycle = result.get("stdout") or ""
+                    elif name.startswith("evaluation_join_inline_prepared_"):
+                        batches.append(batch_history(name, result.get("stdout") or ""))
                     elif name.startswith("evaluation_join_prepared_init_"):
                         sessions[name] = result.get("stdout") or ""
     failures = {name: results.get(name, "MISSING") for name in TESTS if results.get(name) != "OK"}
@@ -368,6 +384,7 @@ def check(builddir, expected, extra_logs=()):
         raise SystemExit(f"{builddir}: {failures}")
     message = f"JOIN {actual}: {len(results)} tests passed ({os.getenv('GITHUB_SHA', 'local')})"
     message += f" - {prepared_profile(actual, lifecycle, sessions)}"
+    message += " - " + ", ".join(sorted(batches))
     print(message, flush=True)
     if os.getenv("GITHUB_STEP_SUMMARY"):
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
