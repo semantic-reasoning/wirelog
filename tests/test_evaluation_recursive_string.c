@@ -180,7 +180,7 @@ check_rows(fixture_t *f, const int64_t *values, uint32_t count)
 {
     wirelog_column_type_t lane =
         f->plan->edb_column_types[0][0] == WIRELOG_TYPE_INT32
-        ? WIRELOG_TYPE_INT64 : WIRELOG_TYPE_STRING;
+        ? WIRELOG_TYPE_INT64 : f->plan->edb_column_types[0][0];
     for (unsigned h = 0; h < f->heads; h++) {
         col_rel_t *a = session_find_rel((wl_col_session_t *)f->session,
                 head_name(f, h));
@@ -1467,6 +1467,87 @@ assert_refused(fixture_t *f, bool snapshot)
 }
 
 static void
+run_float_projection(void)
+{
+    static const char text[] = ".decl input(x:float)\n.decl out(x:float)\n"
+        "input(1.5).\nout(x):-input(x).\nout(x):-out(x).\n";
+    const int64_t bits = INT64_C(0x3ff8000000000000);
+    for (unsigned observed = 0; observed < 2; ++observed) {
+        fixture_t f;
+        fixture_init_text(&f, text, 1, observed, 1);
+        CHECK(f.plan->strata[0].is_recursive &&
+            f.plan->idb_schemas[0].column_types[0] == WIRELOG_TYPE_FLOAT);
+        wl_columnar_session_test_observed_transaction_checkpoint =
+            cancel_recursive_child;
+        CHECK(step(&f) == WL_EVALUATION_CONTROL_CANCELLED &&
+            !wl_columnar_session_test_observed_transaction_checkpoint &&
+            !f.actual.count && !session_find_rel((wl_col_session_t *)f.session,
+            "out"));
+        CHECK(!wl_evaluation_control_reset(f.control));
+        CHECK(!step(&f) && !wl_session_step(f.reference));
+        check_rows(&f, &bits, 1);
+        check_events(&f, bits, 1);
+        f.actual.count = f.expected.count = 0;
+        CHECK(!wl_session_remove(f.session, "input", &bits, 1, 1));
+        CHECK(!wl_session_remove(f.reference, "input", &bits, 1, 1));
+        CHECK(!wl_evaluation_control_reset(f.control));
+        CHECK(!wl_evaluation_control_configure(f.control,
+            UINT64_C(1000000000)));
+        wl_columnar_session_test_observed_transaction_checkpoint =
+            exhaust_recursive_child;
+        CHECK(step(&f) == WL_EVALUATION_CONTROL_WORK_LIMIT &&
+            !wl_columnar_session_test_observed_transaction_checkpoint &&
+            !f.actual.count);
+        check_rows(&f, &bits, 1);
+        CHECK(!wl_evaluation_control_reset(f.control));
+        CHECK(!wl_evaluation_control_configure(f.control, 0));
+        CHECK(!step(&f) && !wl_session_step(f.reference));
+        check_rows(&f, NULL, 0);
+        check_events(&f, bits, -1);
+        fixture_close(&f);
+    }
+    {
+        fixture_t f;
+        fixture_init_text(&f, ".decl input(x:float)\n.decl a(x:float)\n"
+            ".decl b(x:float)\ninput(1.5).\na(x):-input(x).\n"
+            "a(x):-b(x).\nb(x):-a(x).\n", 2, true, 1);
+        CHECK(f.plan->strata[0].is_recursive &&
+            f.plan->strata[0].relation_count == 2);
+        /* Numeric order of the negative lanes reverses their bit order. */
+        const double numbers[] = {-3.5, -1.25, 1.5};
+        int64_t sorted[3];
+        memcpy(sorted, numbers, sizeof(sorted));
+        const int64_t rows[] = {sorted[1], sorted[0], sorted[1]};
+        CHECK(!wl_session_insert(f.session, "input", rows, 3, 1) &&
+            !wl_session_insert(f.reference, "input", rows, 3, 1));
+        CHECK(!step(&f) && !wl_session_step(f.reference));
+        check_rows(&f, sorted, 3);
+        CHECK(f.actual.count == 6);
+        f.actual.count = f.expected.count = 0;
+        CHECK(!wl_session_remove(f.session, "input", sorted, 1, 1) &&
+            !wl_session_remove(f.reference, "input", sorted, 1, 1));
+        CHECK(!step(&f) && !wl_session_step(f.reference));
+        check_rows(&f, sorted + 1, 2);
+        check_events(&f, sorted[0], -1);
+        fixture_close(&f);
+    }
+    for (unsigned saved = 0; saved < 2; ++saved) {
+        fixture_t f;
+        fixture_init_text(&f, text, 1, true, 1);
+        const wl_plan_stratum_t *st = &f.plan->strata[0];
+        const wl_plan_op_t *ops =
+            saved ? st->bodies[0].ops : st->relations[0].ops;
+        CHECK(ops[1].op == WL_PLAN_OP_MAP && ops[1].map_expr_count == 1);
+        uint8_t *code = ops[1].map_exprs[0].data;
+        CHECK(code[0] == WL_PLAN_EXPR_VAR_FLOAT);
+        code[0] = WL_PLAN_EXPR_VAR;
+        assert_refused(&f, false);
+        code[0] = WL_PLAN_EXPR_VAR_FLOAT;
+        fixture_close(&f);
+    }
+}
+
+static void
 run_refusals(void)
 {
     static const char *const rejected[] = {
@@ -1479,7 +1560,7 @@ run_refusals(void)
         ".decl out(x:string)\ninput(\"z\").\ninput(\"a\").\n"
         "out(x):-input(x).\nout(x):-out(x).\n",
         ".decl input(x:float)\n.decl out(x:float)\ninput(1.5).\n"
-        "out(x):-input(x).\nout(x):-out(x).\n",
+        "out(x):-input(x),x>0.0.\nout(x):-out(x).\n",
         ".decl input(x:string,y:string)\n.decl out(x:string,y:string)\n"
         "input(\"z\",\"a\").\nout(x,y):-input(x,y).\nout(x,y):-out(x,y).\n",
         ".decl input(x:string,y:int64)\n.decl out(x:string,y:int64)\n"
@@ -4713,6 +4794,9 @@ main(int argc, char **argv)
     }
     if (argc == 2 && !strcmp(argv[1], "nullary")) {
         run_nullary(); return 0;
+    }
+    if (argc == 2 && !strcmp(argv[1], "float-identity")) {
+        run_float_projection(); return 0;
     }
     if (argc == 2 && !strcmp(argv[1], "integer")) {
         run_integer_projection(); return 0;

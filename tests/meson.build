@@ -9146,6 +9146,8 @@ foreach diff : ['0', '1']
     args: ['nullary'], env: ['WIRELOG_DIFF_ENABLED=' + diff],
     suite: ['unit', 'tsan'], timeout: 120)
 endforeach
+test('evaluation_recursive_float_identity', evaluation_recursive_string_exe,
+  args: ['float-identity'], suite: ['unit', 'tsan'], timeout: 120)
 test('evaluation_recursive_int32_identity', evaluation_recursive_string_exe,
   args: ['integer'], suite: ['unit', 'tsan'], timeout: 120)
 test('evaluation_recursive_string_upper', evaluation_recursive_string_exe,
