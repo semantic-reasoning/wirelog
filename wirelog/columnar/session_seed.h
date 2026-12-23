@@ -10,7 +10,7 @@ typedef enum {
 } wl_columnar_session_seed_reset_t;
 typedef struct {
     wl_columnar_session_seed_reset_t reset;
-    bool recursive_identity;
+    bool recursive_set;
     const char *name;
     col_relation_snapshot_t target_snapshot;
 } wl_columnar_session_seed_recipe_t;

@@ -57,6 +57,7 @@ typedef struct {
     wl_columnar_memory_governor_ref_t *governor;
     wl_columnar_memory_governor_ref_t *actual_governors[2];
     unsigned events, positive, negative, effects;
+    uint64_t event_mask;
     unsigned phase, mode, hits, init_word;
     bool injected, published, denied_witness, end_on_event;
     unsigned denied_site;
@@ -100,6 +101,7 @@ static void event(const char *name, const int64_t *row, uint32_t width,
     fixture_t *f = data;
     CHECK(!strcmp(name,
         "out") && width == 1 && row && (diff == 1 || diff == -1));
+    if (*row >= 0 && *row < 64) f->event_mask |= UINT64_C(1) << *row;
     f->events++;
     f->positive += diff == 1;
     f->negative += diff == -1;
@@ -193,16 +195,18 @@ static int complete(fixture_t *f) {
     fputc('\n', stderr);
     abort();
 }
-static void equal(fixture_t *f) {
+static void equal_model(fixture_t *f, bool exact_capacity) {
     col_rel_t *a = session_find_rel(COL_SESSION(f->session), "out");
     col_rel_t *b = session_find_rel(COL_SESSION(f->raw), "out");
     CHECK(a && b && a->ncols == b->ncols && a->nrows == b->nrows);
-    if (!f->ordinary && (a->capacity != b->capacity ||
+    if (exact_capacity && !f->ordinary && (a->capacity != b->capacity ||
         a->timestamp_capacity != b->timestamp_capacity))
         fprintf(stderr, "raw geometry capacity%u/%u TS%u/%u source%s\n",
             a->capacity, b->capacity, a->timestamp_capacity,
             b->timestamp_capacity, f->source);
-    if (!f->ordinary)
+    CHECK(a->capacity >= a->nrows && (!a->timestamps ||
+        a->timestamp_capacity == a->capacity));
+    if (exact_capacity && !f->ordinary)
         CHECK(a->capacity == b->capacity &&
             a->timestamp_capacity == b->timestamp_capacity);
     if (!f->ordinary) {
@@ -249,6 +253,9 @@ static void equal(fixture_t *f) {
         CHECK(!memcmp(a->timestamps, b->timestamps,
             a->nrows * sizeof(*a->timestamps)));
 }
+static void equal(fixture_t *f) {
+    equal_model(f, true);
+}
 static void destroy(fixture_t *f) {
     active = NULL;
     wl_columnar_session_test_observed_transaction_checkpoint = NULL;
@@ -282,7 +289,7 @@ static void checkpoint(wl_evaluation_control_t *control, unsigned phase,
     (void)index;
     (void)bindings;
     fixture_t *f = active;
-    if (!f || f->injected || phase != f->phase)
+    if (!f || f->injected || phase != f->phase || (phase == 24 && index < 1))
         return;
     CHECK(control == f->control);
     CHECK(!wl_columnar_session_test_seed_host_view(COL_SESSION(f->session),
@@ -325,6 +332,136 @@ static bool report_equal(const wl_evaluation_control_report_t *a,
            a->execution_status == b->execution_status &&
            a->cleanup_status == b->cleanup_status;
 }
+extern void (*wl_columnar_session_test_candidate_stamp)(col_rel_t *, bool, int);
+extern void (*wl_columnar_session_test_frontier_round)(const wl_col_session_t *,
+    uint32_t, const col_rel_t *, const col_rel_t *, const col_rel_t *);
+static void seed_frontier(const wl_col_session_t *sess, uint32_t round,
+    const col_rel_t *a, const col_rel_t *b, const col_rel_t *delta) {
+    CHECK(sess == COL_SESSION(active->session) && !round && a->nrows >= 2 &&
+        a->columns[0][0] == 5 && b->nrows == 2 && !delta->nrows);
+    active->hits++;
+}
+static void deny_stamp(col_rel_t *r, bool before, int rc) {
+    fixture_t *f = active;
+    wl_columnar_memory_governor_t *g =
+        wl_columnar_memory_governor_ref_get(f->governor);
+    CHECK(g == wl_columnar_memory_governor_ref_get(r->memory_governor));
+    if (before) {
+        f->saved_usable = atomic_load_explicit(&g->usable_bytes,
+                memory_order_acquire);
+        f->denial_before = wl_columnar_memory_denials(g);
+        atomic_store_explicit(&g->usable_bytes, wl_columnar_memory_reserved(g),
+            memory_order_release);
+    } else {
+        atomic_store_explicit(&g->usable_bytes, f->saved_usable,
+            memory_order_release);
+        CHECK(rc == ENOMEM && r->memory_budget_denial_pending);
+        f->injected = true;
+    }
+}
+static void recursive_feedback(void) {
+    {
+        fixture_t f =
+            create(
+            ".decl out(x:int64)\nout(5). out(2). out(5). out(x):-out(x).", true,
+            true);
+        fixture_hook(&f, true);
+        wl_columnar_session_test_frontier_round = seed_frontier;
+        CHECK(!complete(&f) && f.hits == 1 && !wl_session_step(f.raw));
+        wl_columnar_session_test_frontier_round = NULL;
+        equal_model(&f, false);
+        destroy(&f);
+    }
+    for (unsigned observed = 0; observed < 2; ++observed) {
+        fixture_t f =
+            create(".decl out(x:int64)\nout(2). out(x+1):-out(x),x<5.",
+                observed, true);
+        fixture_hook(&f, observed);
+        CHECK(f.plan->edb_count == 1 && f.plan->strata[0].is_recursive);
+        wl_columnar_memory_governor_t *g =
+            wl_columnar_memory_governor_ref_get(f.governor);
+        uint64_t reserved = wl_columnar_memory_reserved(g);
+        col_rel_t *old = session_find_rel(COL_SESSION(f.session), "out");
+        wl_columnar_session_test_candidate_stamp = deny_stamp;
+        int denial = complete(&f);
+        wl_columnar_session_test_candidate_stamp = NULL;
+        wl_evaluation_control_report_t report;
+        CHECK(denial == ENOSPC && f.injected && !f.events &&
+            wl_columnar_memory_denials(g) > f.denial_before &&
+            wl_columnar_memory_reserved(g) == reserved &&
+            old == session_find_rel(COL_SESSION(f.session), "out") &&
+            !wl_evaluation_control_report(f.control,
+            &report) && !report.cleanup_status);
+        CHECK(!wl_evaluation_control_reset(f.control));
+        CHECK(!complete(&f) && !wl_session_step(f.raw));
+        equal_model(&f, false);
+        CHECK(f.events == observed*4 && f.event_mask == observed*60);
+        destroy(&f);
+    }
+    const char *const programs[] = {
+        ".decl input(x:int64)\n.decl out(x:int64)\n"
+        "out(2). out(x):-input(x). out(x+1):-out(x),x<5.",
+        ".decl input(x:int64)\n.decl out(x:int64)\n"
+        "out(2). out(x+1):-out(x),x<5. out(x):-input(x)."
+    };
+    for (unsigned reverse = 0; reverse < 2; ++reverse)
+        for (unsigned observed = 0; observed < 2; ++observed) {
+            fixture_t f = create(programs[reverse], observed, true);
+            fixture_hook(&f, observed);
+            CHECK(f.plan->strata[0].is_recursive && f.plan->edb_count == 2);
+            const int64_t fact = 2, overlap = 4;
+            CHECK(!wl_session_insert(f.session, "input", &overlap, 1, 1));
+            CHECK(!wl_session_insert(f.raw, "input", &overlap, 1, 1));
+            for (unsigned turn = 0; turn < 3; ++turn) {
+                f.events = f.positive = f.negative = 0;
+                f.event_mask = 0;
+                f.injected = false;
+                if (turn == 1) {
+                    CHECK(!wl_session_remove(f.session, "out", &fact, 1, 1));
+                    CHECK(!wl_session_remove(f.raw, "out", &fact, 1, 1));
+                } else if (turn == 2) {
+                    CHECK(!wl_session_insert(f.session, "out", &fact, 1, 1));
+                    CHECK(!wl_session_insert(f.raw, "out", &fact, 1, 1));
+                }
+                col_rel_t *old = session_find_rel(COL_SESSION(f.session),
+                        "out");
+                CHECK(old);
+                col_relation_snapshot_t before =
+                    wl_columnar_relation_snapshot(old);
+                f.phase = turn == 2 ? 92 : 24;
+                f.mode = turn == 1;
+                CHECK(!wl_evaluation_control_reset(f.control));
+                CHECK(!wl_evaluation_control_configure(f.control,
+                    UINT64_C(1000000000)));
+                wl_columnar_session_test_observed_transaction_checkpoint =
+                    checkpoint;
+                int rc = complete(&f);
+                wl_columnar_session_test_observed_transaction_checkpoint = NULL;
+                CHECK(f.injected && !f.events && rc == (f.mode ?
+                    WL_EVALUATION_CONTROL_WORK_LIMIT :
+                    WL_EVALUATION_CONTROL_CANCELLED));
+                CHECK(old == session_find_rel(COL_SESSION(f.session), "out") &&
+                    wl_columnar_relation_snapshot_equal(before,
+                    wl_columnar_relation_snapshot(old)));
+                CHECK(!wl_evaluation_control_reset(f.control));
+                CHECK(!wl_evaluation_control_configure(f.control, 0));
+                CHECK(!complete(&f) && !wl_session_step(f.raw));
+                /* Private compaction and serial merge leave different spare capacity. */
+                equal_model(&f, false);
+                col_rel_t *out = session_find_rel(COL_SESSION(f.session),
+                        "out");
+                CHECK(out->nrows == (turn == 1 ? 2u : 4u));
+                for (unsigned r = 0; r < out->nrows; ++r)
+                    CHECK(out->columns[0][r] ==
+                        (turn == 1 ? 4 : 2) + (int64_t)r);
+                CHECK(f.events == observed*(turn ? 2u : 4u) &&
+                    f.event_mask == observed*(turn ? 12u : 60u));
+                CHECK((turn == 1 ? f.negative : f.positive) == f.events);
+            }
+            destroy(&f);
+        }
+}
+
 static void recursive_identity(void) {
     static const char program[] =
         ".decl input(x:int64)\n.decl out(x:int64)\n"
@@ -2993,6 +3130,7 @@ static const seed_family_t seed_families[] = {
     {"maintenance-native-underflows", maintenance_native_underflows},
     {"maintenance-refusals", maintenance_recovery_refusals},
     {"maintenance-native-dispose", maintenance_native_dispose_overflows},
+    {"recursive-feedback", recursive_feedback},
     {"recursive-identity", recursive_identity},
     {"positives", positives},
     {"retirement", seed_retirement},

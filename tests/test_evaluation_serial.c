@@ -6598,6 +6598,11 @@ test_controlled_recursive_transaction_refusals(void)
             wl_plan_body_t *body = (wl_plan_body_t *)plan->strata[0].bodies;
             CHECK(body->declared_nullary);
             body->declared_nullary = false;
+        } else if (shape == 3) {
+            /* A legal filtered seed rule must match its preserved tape. */
+            const wl_plan_op_t *op = &plan->strata[0].bodies[0].ops[2];
+            CHECK(op->op == WL_PLAN_OP_VARIABLE && op->relation_name);
+            ((char *)op->relation_name)[0] = 'z';
         }
         wl_evaluation_control_t *control = NULL;
         CHECK(!wl_evaluation_control_create(100000, &control));

@@ -423,19 +423,27 @@ The allowance reaches an active child and does not establish a cost formula.
 
 ### #2302 mixed recursive seed
 
-For a unary INT64 input unioned with a fact-bearing head and its own
-identity, the private seed actor computes the fixed point in one union.
-The input rule must precede the identity rule.
-PLAN validates both six-slot tapes and advances variable names one byte per
-action. The private copy removes only the identity feedback. The input
-shadow supplies current facts so deleted derived rows cannot become facts.
-The existing seed actor owns metadata, compaction, delivery and cleanup
-under the same 256-unit control quantum. Other feedback shapes stay gated.
+A single fact-bearing unary INT64 head can recurse from its own facts
+or combine them with a unary input in either rule order. PLAN compares
+both compiler tapes slot by slot, including charged variable names, filters
+and scalar maps. The private bottom copies current facts from the input
+shadow. The first difference probes one fact per paid action because
+insertions may be unordered or repeated. With F facts and C candidates this
+can cost F × C comparisons in total. Later rounds read the preceding frontier, suppress static arms
+and accumulate the full prior set. This keeps old derived rows out of
+the initial facts after deletion. Only the converged candidate reaches
+the seed actor for compaction, delivery and retirement. The observer
+authenticates the shared head slot and stamped candidate at the normal
+baseline and event boundaries. Existing 256-unit seed actions and child
+charges apply.
 
-`evaluation_seed_hosts_recursive-identity` stops before attachment, checks
-the old relation and zero events, then retries insert, delete and reinsert
-against raw execution with and without loaded facts and observation.
-The large host allowance enables checkpoint injection, not an exact cost oracle.
+`evaluation_seed_hosts_recursive-feedback` exercises arithmetic feedback,
+an overlapping input, cancellation during rounds and before attachment,
+work exhaustion after deletion and signed retry with and without observation.
+It compares schema, timestamps and rows with serial execution. Private
+compaction may retain different spare capacity from a serial merge.
+`evaluation_seed_hosts_recursive-identity` also checks exact capacity for
+identity rules. The checkpoint allowance is empirical.
 
 ### G3b first bundle: controlled prefix-discovery consolidation
 
