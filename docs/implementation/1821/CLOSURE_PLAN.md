@@ -330,7 +330,7 @@ Qualification fixtures in `evaluation_serial`:
   stops before publication, and compares signed retry events to raw execution.
   A separate borrowed body view retains the unoptimized control.
 - `test_controlled_recursive_transaction_refusals`: mixed declarations,
-  zero width without a declaration and mixed fact/rule IDBs beyond the unary identity union remain gated. Expanding arithmetic
+  zero width without a declaration and altered mixed fact/rule tapes remain gated. Expanding arithmetic
   stops on work exhaustion or the iteration cap. For the homogeneous INT32
   identity case see [E06 STEP coverage](SERIAL_COVERAGE.md#e06-unary-int32-identity-step-2302).
   `test_controlled_recursive_step_general_join_chain` executes the formerly
