@@ -204,8 +204,19 @@ def prepared_profile(actual, stdout, sessions=None):
             raise SystemExit(f"{actual}: inconsistent batch COMMIT debit")
         if not paid:
             prefixes.append(before)
+    # A failed admission still samples its support once. Each successful
+    # pair observes all six groups on both the paid turn and its replay.
+    registrations = [line for line in stdout.splitlines() if line.startswith("REGISTER ")]
+    expected = []
+    for stage in range(7):
+        for mode, before in enumerate(prefixes):
+            expected.append(
+                f"REGISTER {mode} stop {stage or 1} samples {12 if stage else 1} "
+                f"before {before} after {before + int(stage != 0)}")
+    if registrations != expected:
+        raise SystemExit(f"{actual}: inconsistent batch registration histories")
     summary = f"{lines[0]}, unary and JOIN each {turns} supports ({turns * 256} total), Original 256"
-    summary += ", batch BEGIN 114 stops, COMMIT 0/1 on three shapes"
+    summary += ", batch BEGIN 114 stops, COMMIT 0/1 on three shapes, 39 stopped registration grants"
     if sessions is not None:
         for route in ("default", "recursive", "observed", "snapshot"):
             name = "evaluation_join_prepared_init_" + route

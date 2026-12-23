@@ -157,6 +157,15 @@ int wl_evaluation_control_charge(wl_evaluation_control_t *control,
 /* Sample cancellation and the sticky outcome of the exact active attempt. */
 int wl_evaluation_control_observe_attempt(wl_evaluation_control_t *control,
     uint64_t expected_attempt_id);
+/* The caller keeps the exact generation active through registration.
+ * Cancellation remains visible to FINISH even after the point of no return. */
+void wl_evaluation_control_registration_sample(wl_evaluation_control_t *,
+    uint64_t);
+#ifdef WL_SESSION_TEST_HOOKS
+extern unsigned wl_evaluation_control_test_registration_cancel_at;
+extern unsigned wl_evaluation_control_test_registration_samples;
+extern unsigned wl_evaluation_control_test_registration_stops;
+#endif
 /* Charge only if expected_attempt_id is still active; stale calls mutate nothing. */
 /* A genuine precommit host financial refusal can be claimed only by the
  * attached operation owner for the same live generation. No charge, reset
