@@ -4367,7 +4367,7 @@ plan_bodies_free(wl_plan_body_t *bodies, uint32_t count)
     if (!bodies)
         return;
     for (uint32_t r = 0; r < count; r++) {
-        free(bodies[r].recursive_lftj_slots);
+        free((void *)bodies[r].recursive_lftj_slots);
         if (!bodies[r].ops)
             continue;
         for (uint32_t o = 0; o < bodies[r].op_count; o++)
@@ -5523,7 +5523,8 @@ wl_plan_from_program_with_snapshot(struct wirelog_program *prog,
             for (uint32_t i = 0; i < rel->op_count; ++i) {
                 if (rel->ops[i].op != WL_PLAN_OP_LFTJ) continue;
                 if (!body->recursive_lftj_slots) {
-                    body->recursive_lftj_slots = calloc(rel->op_count,
+                    body->recursive_lftj_slots =
+                        (const void **)calloc(rel->op_count,
                             sizeof(*body->recursive_lftj_slots));
                     if (!body->recursive_lftj_slots) {
                         wl_plan_free(plan);
