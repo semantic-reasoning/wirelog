@@ -1,5 +1,5 @@
-/* INT32 reach fixture: raw positive control and attached-control refusal.
- * See evaluation_serial for supported controlled routes. */
+/* #1821 and #2302. Exercise the generated INT32 join and retain the
+ * no-side-effect gate for plans without declaration evidence. */
 #include "evaluation_guard_fixture.h"
 #include "../wirelog/columnar/internal.h"
 #include "../wirelog/evaluation_control.h"
@@ -23,6 +23,30 @@ extern void (*wl_columnar_eval_serial_test_after_plan)(wl_col_session_t *,
 static int failed;
 static unsigned reach_mask;
 static unsigned delta_events;
+static int signed_events;
+static bool stopped;
+extern void (*wl_columnar_session_test_observed_transaction_checkpoint)(
+    wl_evaluation_control_t *, unsigned, uint32_t,
+    const wl_columnar_eval_private_bindings_t *);
+
+static void stop_round(wl_evaluation_control_t *control, unsigned phase,
+    uint32_t index, const wl_columnar_eval_private_bindings_t *bindings)
+{
+    (void)bindings;
+    if (phase == 24 && index && !stopped) {
+        stopped = true;
+        wl_evaluation_control_request_cancel(control);
+    }
+}
+
+static int finish_step(wl_session_t *session)
+{
+    for (unsigned i = 0; i < 100000; i++) {
+        int rc = wl_session_step(session);
+        if (rc != EAGAIN) return rc;
+    }
+    return ETIMEDOUT;
+}
 static unsigned cancel_at_boundary;      /* 1 = before the cutoff, 2 = after */
 static unsigned boundary_hits;
 static unsigned boundary2_hits;
@@ -43,9 +67,12 @@ count_delta(const char *relation, const int64_t *row, uint32_t ncols, int diff,
     void *user_data)
 {
     (void)user_data;
+    unsigned bit = wl_test_reach_bit(relation, row, ncols);
+    expect("unique reachable pair", bit && !(reach_mask & bit));
+    expect("unit delta weight", diff == 1 || diff == -1);
+    reach_mask |= bit;
+    signed_events += diff;
     delta_events++;
-    if (diff == 1)
-        reach_mask |= wl_test_reach_bit(relation, row, ncols);
 }
 
 static void
@@ -128,11 +155,68 @@ main(void)
     wl_columnar_eval_delta_test_observer_boundary = NULL;
     wl_columnar_eval_serial_test_after_plan = NULL;
     expect("raw observer emits each reach tuple once with weight +1",
-        delta_events == 3 && reach_mask == 7);
+        delta_events == 3 && reach_mask == 7 && signed_events == 3);
     expect("raw observer visits both sides of its cutoff",
         boundary_hits > 0 && boundary2_hits > 0);
     expect("raw plan actually executes", plan_hits > 0);
+    wl_session_set_delta_cb(ref, NULL, NULL);
+    const col_rel_t *raw = session_find_rel(COL_SESSION(ref), "reach");
+    if (!expect("physical integer join",
+        plan->strata[0].bodies[0].declared_int32_join &&
+        raw && raw->nrows == 3 && raw->ncols == 2)) return 1;
+    for (unsigned cb = 0; cb < 2; cb++) {
+        wl_evaluation_control_t *control = NULL;
+        if (wl_evaluation_control_create(0, &control)) return 1;
+        wl_session_t *base = make_controlled(plan, control, cb != 0);
+        if (!base || wl_session_insert(base, "edge", edges, 2, 2)) return 1;
+        for (unsigned turn = 0; turn < 3; turn++) {
+            if (turn == 1 && wl_session_remove(base, "edge", edges+2, 1,
+                2)) return 1;
+            if (turn == 2 && wl_session_insert(base, "edge", edges+2, 1,
+                2)) return 1;
+            if (turn == 1 && wl_session_remove(ref, "edge", edges+2, 1,
+                2)) return 1;
+            if (turn == 2 && wl_session_insert(ref, "edge", edges+2, 1,
+                2)) return 1;
+            if (turn && wl_session_step(ref)) return 1;
+            raw = session_find_rel(COL_SESSION(ref), "reach");
+            col_rel_t *old = session_find_rel(COL_SESSION(base), "reach");
+            col_relation_snapshot_t before = {0};
+            if (old) before = wl_columnar_relation_snapshot(old);
+            delta_events = 0; signed_events = 0; reach_mask = 0;
+            stopped = false;
+            wl_columnar_session_test_observed_transaction_checkpoint =
+                stop_round;
+            int rc = finish_step(base);
+            wl_columnar_session_test_observed_transaction_checkpoint = NULL;
+            expect("INT32 round cancelled before delivery", stopped &&
+                rc == WL_EVALUATION_CONTROL_CANCELLED && !delta_events &&
+                session_find_rel(COL_SESSION(base), "reach") == old &&
+                (!old || wl_columnar_relation_snapshot_equal(before,
+                wl_columnar_relation_snapshot(old))));
+            if (wl_evaluation_control_reset(control) ||
+                finish_step(base))return 1;
+            const col_rel_t *out = session_find_rel(COL_SESSION(base), "reach");
+            if (!expect("canonical INT32 head",
+                out && raw && raw->ncols == 2 && out->ncols == 2 &&
+                out->nrows == raw->nrows &&
+                out->nrows == (turn == 1?1u:3u))) return 1;
+            for (unsigned i = 0; i < out->nrows; i++)
+                for (unsigned j = 0; j < 2; j++)
+                    expect("INT32 raw row parity",
+                        out->columns[j][i] == raw->columns[j][i]);
+            expect("signed changes",
+                reach_mask == cb*(turn?6u:7u) &&
+                delta_events == cb*(turn?2u:3u) &&
+                signed_events == (int)cb*(turn == 1?-2:turn == 2?2:3));
+        }
+        wl_session_destroy(base);
+        wl_evaluation_control_release(control);
+    }
     wl_session_destroy(ref);
+    /* Remove the compiler's join declaration evidence for refusal checks. */
+    if (!plan->strata[0].bodies[0].declared_int32_join) return 1;
+    plan->strata[0].bodies[0].declared_int32_join = false;
 
     for (unsigned callback = 0; callback < 2; ++callback) {
         wl_evaluation_control_t *control = NULL;

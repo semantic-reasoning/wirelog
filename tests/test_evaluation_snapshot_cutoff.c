@@ -148,6 +148,9 @@ main(void)
     expect("raw stable path preserves tuples without evaluation",
         tuples == 3 && reach_mask == 7 && stable_hits > 0 && !plan_hits);
     wl_session_destroy(ref);
+    /* Remove the compiler's join declaration evidence for refusal checks. */
+    if (!plan->strata[0].bodies[0].declared_int32_join) return 1;
+    plan->strata[0].bodies[0].declared_int32_join = false;
 
     wl_evaluation_control_t *control = NULL;
     if (wl_evaluation_control_create(0, &control)) return 1;

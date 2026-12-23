@@ -11632,7 +11632,8 @@ wl_columnar_session_preflight_recursive_one(void *payload)
     p->done = true;
     if (p->plan->stratum_count == 1 && stratum->relation_count == 1
         && (!stratum->bodies || (!stratum->bodies[0].declared_int64
-        && !stratum->bodies[0].declared_nullary))
+        && !stratum->bodies[0].declared_nullary &&
+        !stratum->bodies[0].declared_int32_join))
         && !(stratum->has_aggregate && stratum->bodies &&
         stratum->bodies[0].recursive_reduce_width)
         && !wl_columnar_session_typed_projection_shape(p->session)) return 0;
@@ -25359,14 +25360,16 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
                     if (count < n) count = n;
                 }
             }
-            if (!tx->has_join_atoms && body && body->declared_int64 &&
+            if (!tx->has_join_atoms && body &&
+                (body->declared_int64 || body->declared_int32_join) &&
                 count >= 4 &&
                 tx->op < count) {
                 tx->has_join_atoms = ops[tx->op++].op == WL_PLAN_OP_JOIN;
                 return 0;
             }
             tx->ri++; tx->op = 0;
-            if (body && !body->declared_int64 && !body->declared_nullary &&
+            if (body && !body->declared_int64 && !body->declared_int32_join &&
+                !body->declared_nullary &&
                 !body->recursive_reduce_width) {
                 if (!wl_columnar_session_typed_projection_shape(sess))
                     return ENOTSUP;

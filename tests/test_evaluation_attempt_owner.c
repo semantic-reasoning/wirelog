@@ -81,6 +81,9 @@ main(void)
             !wl_session_snapshot(raw, count_tuple, &live));
     failed += expect("raw snapshot is nonempty", live.count > 0);
     wl_session_destroy(raw);
+    /* Remove the compiler's join declaration evidence for refusal checks. */
+    if (!plan->strata[0].bodies[0].declared_int32_join) return 1;
+    plan->strata[0].bodies[0].declared_int32_join = false;
 
     wl_evaluation_control_t *control = NULL;
     if (wl_evaluation_control_create(0, &control)) return 1;

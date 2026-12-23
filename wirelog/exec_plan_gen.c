@@ -4429,6 +4429,18 @@ plan_stratum_record_bodies(wl_plan_stratum_t *st, const wirelog_program_t *prog,
                     && info->columns[c].compound_kind ==
                     WIRELOG_COMPOUND_KIND_NONE;
             bodies[r].declared_int64 = scalar;
+            bool wide_int32 = info->has_decl && info->column_count > 1 &&
+                info->columns && !info->has_graph_column && st->is_recursive &&
+                !st->has_aggregate && st->is_monotone;
+            for (uint32_t c = 0; wide_int32 && c < info->column_count; ++c)
+                wide_int32 = info->columns[c].type == WIRELOG_TYPE_INT32 &&
+                    info->columns[c].compound_kind ==
+                    WIRELOG_COMPOUND_KIND_NONE;
+            for (uint32_t j = 0; wide_int32 && j < rel->op_count; ++j)
+                if (ops[j].op == WL_PLAN_OP_JOIN) {
+                    bodies[r].declared_int32_join = true;
+                    break;
+                }
             bodies[r].declared_nullary = info->has_decl &&
                 !info->column_count && !info->has_graph_column;
             bodies[r].declared_unary_int32 = info->has_decl &&
