@@ -9148,6 +9148,8 @@ foreach diff : ['0', '1']
 endforeach
 test('evaluation_recursive_float_identity', evaluation_recursive_string_exe,
   args: ['float-identity'], suite: ['unit', 'tsan'], timeout: 120)
+test('evaluation_recursive_numeric_rules', evaluation_recursive_string_exe,
+  args: ['numeric-rules'], suite: ['unit', 'tsan'], timeout: 120)
 test('evaluation_recursive_int32_identity', evaluation_recursive_string_exe,
   args: ['integer'], suite: ['unit', 'tsan'], timeout: 120)
 test('evaluation_recursive_string_upper', evaluation_recursive_string_exe,

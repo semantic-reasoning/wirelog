@@ -26057,8 +26057,7 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
         }
         uint8_t arm = head->string_second_variable ? 2 : 1;
         if (op->op == WL_PLAN_OP_FILTER) {
-            if (plan->edb_column_types[0][0] != WIRELOG_TYPE_STRING ||
-                !op->filter_expr.data ||
+            if (!op->filter_expr.data ||
                 !peer->filter_expr.data
                 || op->filter_expr.size != peer->filter_expr.size)
                 return ENOTSUP;
@@ -26067,9 +26066,15 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
                 op->filter_expr.data, peer->filter_expr.data,
                 op->filter_expr.size, &order, control, step->operation_id);
             if (rc || order) return rc ? rc : ENOTSUP;
-            rc = wl_columnar_expr_recursive_filter_attempt_controlled(
+            wirelog_column_type_t lane =
+                wl_columnar_session_projection_lane(plan);
+            rc = lane == WIRELOG_TYPE_STRING ?
+                wl_columnar_expr_recursive_filter_attempt_controlled(
                 op->filter_expr.data, op->filter_expr.size, control,
-                step->operation_id);
+                step->operation_id) :
+                wl_columnar_expr_recursive_scalar_attempt_controlled(
+                &op->filter_expr, &lane, 1, 0, lane, false, true,
+                control, step->operation_id);
             if (rc) return rc;
             head->string_computed_arms |= arm;
         }
@@ -26081,15 +26086,22 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
                 ? WL_PLAN_EXPR_VAR_FLOAT : WL_PLAN_EXPR_VAR;
             if (!wl_columnar_session_identity_expr(expr, opcode)
                 || !wl_columnar_session_identity_expr(peer_expr, opcode)) {
-                if (plan->edb_column_types[0][0] != WIRELOG_TYPE_STRING)
+                wirelog_column_type_t lane =
+                    wl_columnar_session_projection_lane(plan);
+                if (lane == WIRELOG_TYPE_FLOAT &&
+                    wl_columnar_session_identity_expr(expr, WL_PLAN_EXPR_VAR))
                     return ENOTSUP;
                 int order = 0;
                 rc = wl_columnar_expr_bytes_compare_attempt_controlled(
                     expr->data, peer_expr->data, expr->size, &order, control,
                     step->operation_id);
                 if (rc || order) return rc ? rc : ENOTSUP;
-                rc = wl_columnar_expr_recursive_string_map_attempt_controlled(
-                    expr, control, step->operation_id);
+                rc = lane == WIRELOG_TYPE_STRING ?
+                    wl_columnar_expr_recursive_string_map_attempt_controlled(
+                    expr, control, step->operation_id) :
+                    wl_columnar_expr_recursive_scalar_attempt_controlled(
+                    expr, &lane, 1, 0, lane, false, false, control,
+                    step->operation_id);
                 if (rc) return rc;
                 head->string_computed_arms |= arm;
             }
@@ -27304,9 +27316,9 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
         if (a->nrows != b->nrows) tx->round_changed = true;
         /* Equal cardinalities settle a nullary set without reading a lane. */
         else if (head->width && tx->row - 1 < b->nrows) {
-            if (a->columns[tx->column][tx->row - 1]
-                != b->columns[tx->column][tx->row -
-                1]) tx->round_changed = true;
+            if (!wl_columnar_value_equal(a, tx->column,
+                a->columns[tx->column][tx->row-1], b, tx->column,
+                b->columns[tx->column][tx->row-1])) tx->round_changed = true;
             if (++tx->column == head->width) {
                 tx->column = 0; tx->row++;
             }
@@ -27390,9 +27402,12 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
         }
         int64_t av = a->columns[tx->column][tx->old_row];
         int64_t bv = b->columns[tx->column][tx->new_row];
-        if (av < bv) {
+        int order = b->column_types &&
+            b->column_types[tx->column] == WIRELOG_TYPE_FLOAT
+            ? wl_columnar_float_compare_bits(av, bv) : (av > bv) - (av < bv);
+        if (order < 0) {
             tx->old_row++; tx->column = 0;
-        }else if (av > bv) {
+        }else if (order > 0) {
             tx->column = 0; tx->phase = WL_SESSION_RECURSIVE_GATHER;
         } else if (++tx->column == head->width) {
             tx->old_row++; tx->new_row++; tx->column = 0;
