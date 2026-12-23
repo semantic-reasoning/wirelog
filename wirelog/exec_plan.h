@@ -642,6 +642,8 @@ typedef struct {
     bool declared_int64;
     /* The canonical IDB schema normalizes integer declarations to INT64. */
     bool declared_unary_int32;
+    /* A plain wide INT32 join head has canonical INT64 storage. */
+    bool declared_int32_join;
     /* Width zero alone also describes an unknown declaration. */
     bool declared_nullary;
     /* Borrowed canonical IDB lane types for recursive aggregate heads. */

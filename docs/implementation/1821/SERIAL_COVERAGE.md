@@ -284,8 +284,8 @@ G3a implements the ordinary recursive fixed-point transaction bundle, with
 declaration-derived positive-arity INT64 schema, synchronous full-body rounds
 and transactional publication. G3b retains real differential trace/arrangement
 and incremental retraction execution (E07/F04). Full recomputation is not
-evidence for those paths. K_FUSION/LFTJ, other recursive types and mixed
-fact/rule IDBs remain separate gaps. See CLOSURE_PLAN.md for the recorded split.
+evidence for those paths. The #2302 sections below extend this original
+baseline with optimized plans, typed heads and mixed fact/rule feedback.
 
 
 G3a source audit: `a9ec399d`. The exact binary unobserved fast path (E05)
@@ -305,8 +305,28 @@ Each retry delivers exactly four signed pairs with source 1.
 The uninterrupted run independently verifies the Cartesian set of pairs.
 The host allowance reaches the checkpoint and is empirical.
 `evaluation_recursive_scalar_fusion` exercises the scalar delta copies.
-`recursive_extrema_retry` and `evaluation_join_probes_recursive-anti`
-exercise recursive extrema and stratified negation respectively.
+The following generated tests exercise the operator and expression
+intersections in #2302. They use the ordinary planner unless marked as
+additional controls.
+
+| Composition | Execution and recovery evidence |
+| --- | --- |
+| Recursive MIN/MAX | `recursive_extrema_types`, `recursive_extrema_retry`, `recursive_extrema_signed_retry` and `recursive_extrema_cap_retry` exercise declared types, interrupted evaluation, signed changes and iteration limits. |
+| Stratified negation | `evaluation_join_probes_recursive-anti` interrupts a held right source inside ANTIJOIN, checks the forced-full mode, fused copies, signed history and multiple strata. The flat planner is an extra control. |
+| Language boundary | `stratify` rejects self-negation. `recursive_agg_contract` and its no-fusion control reject illegal shared aggregate SCCs and accept stratified consumers. |
+| Storage and expressions | The generated typed and mixed cases below exercise controlled scalar decoding, reader-held physical schemas, current facts, governor denial and private retirement. |
+
+### E06 integer JOIN feedback (#2302)
+
+An explicitly declared multi-column INT32 head with a positive JOIN uses
+canonical INT64 storage. The compiler records this separately from the
+original INT64 declaration and the unary projection path. The transaction
+retains the existing charged JOIN audit and frozen rounds.
+`evaluation_retry` cancels a later round on original input, deletion and
+reinsertion. It verifies the three reachable pairs, the surviving pair
+and signed changes with and without observation. The refusal tests remove
+the declaration evidence after testing the generated plan.
+
 The complete G3a evidence and next G3b work
 are recorded in [the closure plan](CLOSURE_PLAN.md#g3a-implementation-and-qualification-2026-10-27).
 

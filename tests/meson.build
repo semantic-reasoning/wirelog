@@ -7226,9 +7226,8 @@ test_evaluation_attempt_owner_exe = executable(
 
 test('evaluation_attempt_owner', test_evaluation_attempt_owner_exe)
 
-# Preserve the raw observer reference and verify unsupported whole controlled
-# calls have no plan/observer/report effects. Aware-entry retry has its own
-# actual generated-plan fixture in evaluation_serial.
+# Exercise generated INT32 joins with interruption and signed retry. Removing
+# declaration evidence must leave plan, observer and report state untouched.
 test_evaluation_retry_exe = executable(
   'test_evaluation_retry',
   files('test_evaluation_retry.c'),

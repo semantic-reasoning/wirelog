@@ -267,6 +267,15 @@ those distinct operators. Optimized K_FUSION/LFTJ routes, recursive aggregates,
 negation, other recursive representations and mixed fact/rule IDBs remain open.
 This split follows recovery/ownership boundaries; it does not close G3 or #1821.
 
+## Recursive host integration update (#2302)
+
+The dated G3a scope below describes the original bridge. The current
+[recursive coverage ledger](SERIAL_COVERAGE.md#e06-integer-join-feedback-2302)
+records additional generated optimizer, typed, nullary and mixed seed
+routes and the recursive aggregate and anti-join controls. The historical
+deferrals below predate these tests. Independent differential ownership
+and multi-worker execution remain outside this serial integration.
+
 ## G3a implementation and qualification (2026-10-27)
 
 Production implementation is audited at `a9ec399d` after two atomic commits;
