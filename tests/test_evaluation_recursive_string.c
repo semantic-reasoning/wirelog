@@ -1548,19 +1548,89 @@ run_float_projection(void)
 }
 
 static void
+run_numeric_rules(void)
+{
+    static const char *const programs[] = {
+        ".decl input(x:int32)\n.decl out(x:int32)\ninput(3).\n"
+        "out(x+1):-input(x).\nout(x):-out(x).\n",
+        ".decl input(x:int32)\n.decl out(x:int32)\ninput(3).\n"
+        "out(x):-input(x),x>0.\nout(x+1):-out(x),x<5.\n",
+        ".decl input(x:float)\n.decl out(x:float)\ninput(1.5).\n"
+        "out(x):-input(x),x>0.0.\nout(x):-out(x).\n",
+        ".decl input(x:float)\n.decl out(x:float)\ninput(1.5).\n"
+        "out(x):-input(x).\nout(x+1.0):-out(x),x<3.5.\n",
+        ".decl input(x:int32)\n.decl out(x:int32)\ninput(3).\n"
+        "out(x):-input(x),x<0.\nout(x):-out(x).\n"
+    };
+    const int64_t ints[] = {3, 4, 5};
+    const double nums[] = {1.5, 2.5, 3.5};
+    int64_t floats[3];
+    memcpy(floats, nums, sizeof(floats));
+    for (unsigned i = 0; i < 5; ++i) {
+        fixture_t f;
+        fixture_init_text(&f, programs[i], 1, true, 1);
+        CHECK(f.plan->strata[0].is_recursive);
+        wl_columnar_session_test_observed_transaction_checkpoint =
+            cancel_recursive_child;
+        int rc = step(&f);
+        if (rc != WL_EVALUATION_CONTROL_CANCELLED) fprintf(stderr,
+                "case %u stop %d\n", i, rc);
+        CHECK(rc == WL_EVALUATION_CONTROL_CANCELLED &&
+            !wl_columnar_session_test_observed_transaction_checkpoint &&
+            !f.actual.count && !session_find_rel((wl_col_session_t *)f.session,
+            "out"));
+        CHECK(!wl_evaluation_control_reset(f.control));
+        rc = step(&f);
+        if (rc) fprintf(stderr, "case %u rc %d\n", i, rc);
+        CHECK(!rc && !wl_session_step(f.reference));
+        const int64_t *values = i == 2 || i == 3 ? floats : ints;
+        unsigned count = i == 4 ? 0 : (i % 2 ? 3 : 1);
+        check_rows(&f, values + (i == 0), count);
+        CHECK(f.actual.count == count);
+        f.actual.count = f.expected.count = 0;
+        CHECK(!wl_session_remove(f.session, "input", values, 1, 1));
+        CHECK(!wl_session_remove(f.reference, "input", values, 1, 1));
+        CHECK(!step(&f) && !wl_session_step(f.reference));
+        check_rows(&f, NULL, 0);
+        CHECK(f.actual.count == count);
+        for (unsigned j = 0; j < count;
+            j++) CHECK(f.actual.events[j].diff == -1);
+        fixture_close(&f);
+    }
+    fixture_t negative;
+    fixture_init_text(&negative, ".decl input(x:float)\n.decl out(x:float)\n"
+        "input(0.0).\nout(x):-input(x).\nout(x-1.0):-out(x),x> -3.0.\n", 1,
+        true, 1);
+    CHECK(!step(&negative) && !wl_session_step(negative.reference));
+    const double descending[] = {-3., -2., -1., 0.};
+    int64_t sorted[4];
+    memcpy(sorted, descending, sizeof(sorted));
+    check_rows(&negative, sorted, 4);
+    fixture_close(&negative);
+
+    fixture_t divergent;
+    fixture_init_text(&divergent, ".decl input(x:int32)\n.decl out(x:int32)\n"
+        "input(1).\nout(x):-input(x).\nout(x+1):-out(x).\n", 1, true, 1);
+    CHECK(!wl_evaluation_control_configure(divergent.control, 100000));
+    CHECK(step(&divergent) == WL_EVALUATION_CONTROL_WORK_LIMIT);
+    CHECK(!wl_evaluation_control_reset(divergent.control));
+    CHECK(!wl_evaluation_control_configure(divergent.control, 0));
+    wl_columnar_session_test_iteration_limit = 3;
+    CHECK(step(&divergent) == EOVERFLOW);
+    wl_columnar_session_test_iteration_limit = 0;
+    CHECK(!divergent.actual.count &&
+        !session_find_rel((wl_col_session_t *)divergent.session, "out"));
+    fixture_close(&divergent);
+}
+
+static void
 run_refusals(void)
 {
     static const char *const rejected[] = {
         ".decl input(x:int32)\n.decl a(x:int32)\n.decl b(x:int64)\n"
         "input(3).\na(x):-input(x).\na(x):-b(x).\nb(x):-a(x).\n",
-        ".decl input(x:int32)\n.decl out(x:int32)\ninput(3).\n"
-        "out(x+1):-input(x).\nout(x):-out(x).\n",
-        ".decl input(x:int32)\n.decl out(x:int32)\ninput(3).\n"
-        "out(x):-input(x),x>0.\nout(x):-out(x).\n",
         ".decl out(x:string)\ninput(\"z\").\ninput(\"a\").\n"
         "out(x):-input(x).\nout(x):-out(x).\n",
-        ".decl input(x:float)\n.decl out(x:float)\ninput(1.5).\n"
-        "out(x):-input(x),x>0.0.\nout(x):-out(x).\n",
         ".decl input(x:string,y:string)\n.decl out(x:string,y:string)\n"
         "input(\"z\",\"a\").\nout(x,y):-input(x,y).\nout(x,y):-out(x,y).\n",
         ".decl input(x:string,y:int64)\n.decl out(x:string,y:int64)\n"
@@ -4800,6 +4870,9 @@ main(int argc, char **argv)
     }
     if (argc == 2 && !strcmp(argv[1], "integer")) {
         run_integer_projection(); return 0;
+    }
+    if (argc == 2 && !strcmp(argv[1], "numeric-rules")) {
+        run_numeric_rules(); return 0;
     }
     if (argc == 2 && !strcmp(argv[1], "rows")) {
         run_rows(); return 0;

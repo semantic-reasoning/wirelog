@@ -328,13 +328,27 @@ execution and an independent equijoin. It checks schema, a subsequent
 signed deletion and governor cleanup. The allowance reaches the hook
 and is not an independent work bound.
 
+### E06 numeric FILTER and MAP (#2302)
+
+The typed host compares both compiler tapes and uses the controlled scalar
+decoder to check references, stack arity and destination type before running
+numeric arms. Effectful scalar calls stay outside this admission. Each
+decoded instruction retains the scalar byte-region checks. Round comparison
+uses typed equality and the sorted frontier uses binary64 ordering on FLOAT
+lanes, one cell per action.
+
+`evaluation_recursive_numeric_rules` exercises generated INT32 and FLOAT
+seed and feedback arithmetic, empty filters, descending negative outputs,
+cancellation, signed deletion, and raw retry parity. A divergent program
+checks configured work exhaustion and the legacy iteration cap separately.
+
 ### E06 unary FLOAT identity STEP (#2302)
 
 The same one-worker typed projection path admits a declared binary64 input
 and homogeneous unary FLOAT heads. Both MAP tapes must use the exact
 seven-byte FLOAT variable encoding for column zero. The ordinary variable
-opcode, filters and computed FLOAT maps remain outside this route. No
-floating-point conversion or ordering primitive is added.
+opcode remains invalid for FLOAT identities. The numeric rule audit above
+handles computed expressions separately.
 
 `evaluation_recursive_float_identity` checks cancellation during the first
 round, work exhaustion after removal, the unchanged public head, raw schema
@@ -349,8 +363,8 @@ A single declared INT32 input and one or two homogeneous unary heads can
 use the retained projection transaction on a monotone recursive stratum.
 The original and preserved tapes must agree on the variable names and
 identity projections. The existing one-worker, no-batch, no-Source/C1 and
-STEP restrictions remain. FILTER and computed MAP on these declarations,
-mixed schemas, nullary heads and mixed fact/rule IDBs need separate coverage.
+STEP restrictions remain. Numeric rules, mixed schemas, nullary heads
+and mixed fact/rule IDBs have separate admission predicates.
 
 The compiler reads the original unary INT32 declaration from the IR even
 after normalizing the IDB schema.
@@ -368,8 +382,8 @@ child and injects a work denial in an append attempt. The large host
 allowance only reaches the checkpoint. It checks nonpublication, retry
 after reset, duplicate and negative values, signed insert/remove events,
 empty results and final governor release against a raw session.
-`evaluation_recursive_string_refusals` also checks that INT32 FILTER and
-computed MAP cannot enter the STRING expression evaluator.
+`evaluation_recursive_numeric_rules` checks INT32 FILTER and computed MAP
+through the numeric scalar audit.
 
 ### E06 and F08 declared nullary recursion (#2302)
 
