@@ -129,7 +129,7 @@ expressions. The numeric/composed child validation remains authoritative.
 | O08 / S05 / CONSOLIDATE | `wl_columnar_filter_consolidate_attempt_start_owned`; sort/dedup, ordinary versus differential selection | Session/frame ordinary; charged comparison/copy, cleanup U; F | `evaluation_consolidate`, `evaluation_numeric_plan`: `test_owned_consolidate_successor`; differential branch F04, remaining representations G5/G6; the same compound-sourced UNION and single-rule bodies (#2301), with NONE inputs; no direct compound, segmented or timestamped/weighted input found in controlled single-worker sessions (#2301), see "Source shapes in controlled single-worker sessions (#2301)" |
 | O09 / S04 / SEMIJOIN | Same owned probe child as ANTIJOIN, membership output | Session enum admitted, restricted scalar child; A child charges, whole host/config bound U; F | `test_entry_generated_operators`; SIP/predicate/fallback session qualification G5 |
 | O10 / S07,S13 / K_FUSION | Authenticated serial recursive body and delta copies | R serial payload, P scheduling | `evaluation_recursive_nonlinear_recovery` and `evaluation_recursive_scalar_fusion`, worker coordination #1822 |
-| O11 / S06 / LFTJ | Real default serial session → framed composed LFTJ child; source resolution/readers, allocation, copy, merge-sort, seek/join, output and retirement | Session/frame, one-worker domain including recursive static EDB prefix; A scalar work and sliced preparation; complete changed source uppers ≤256 plus named narrow native/library boundaries; S/F/L/O | `evaluation_lftj_hosts` domains/recovery/failures/admission/native/metadata-native/microsteps/policy/qualification, numeric-plan exact oracles; [#2298 acceptance](../2298/LFTJ_ACCEPTANCE.md) |
+| O11 / S06 / LFTJ | Real default serial session → framed composed LFTJ child; source resolution/readers, allocation, copy, merge-sort, seek/join, output and retirement | Session/frame, one-worker domain including recursive static EDB chains; A scalar work and sliced preparation; complete changed source uppers ≤256 plus named narrow native/library boundaries; S/F/L/O | `evaluation_lftj_hosts` domains/recovery/failures/admission/native/metadata-native/microsteps/policy/qualification, numeric-plan exact oracles; [#2298 acceptance](../2298/LFTJ_ACCEPTANCE.md) |
 | O12 / S07 / EXCHANGE | Terminal zero-worker exchange in generated recursive plans | R serial transition, P redistribution | Recursive manifest and default nonlinear recovery, worker behavior #1822 |
 
 ## Fallback and representation edges
@@ -312,16 +312,17 @@ are recorded in [the closure plan](CLOSURE_PLAN.md#g3a-implementation-and-qualif
 
 ### E05 / O11 recursive static LFTJ (#2302)
 
-A recursive INT64 head whose first operation is a compiler-rewritten
-EDB chain can run the shorter generated tape in the existing controlled
-LFTJ child. The immutable plan owns the payload. Admission checks the
-compiler's borrowed identity and available tape capacity, then audits
-one slot per action. The static chain contributes degree zero to the
-frontier stack. Other LFTJ positions and unrecognized rewrites stay gated.
+A recursive INT64 head with static EDB chains can run the shorter generated
+tape in the controlled LFTJ child. After the final rewrite the compiler
+records each borrowed payload by slot in a plan-owned table. Admission checks
+capacity and validates one slot per action, including non-LFTJ positions.
+Each chain contributes degree zero to the frontier stack. The audit also
+checks a terminal EXCHANGE for zero workers before omitting it from execution.
 The managed child retains its own input, memory and cleanup accounting
 under O11. No raw operator runs in the controlled attempt.
 
-`evaluation_lftj_hosts_recursive` stops during product emission, verifies
+`evaluation_lftj_hosts_recursive` stops during product emission in the first,
+later and second static chain, rejects swapped payloads, verifies
 zero delivery and no public head, resets and compares results with raw
 execution and an independent equijoin. It checks schema, a subsequent
 signed deletion and governor cleanup. The allowance reaches the hook

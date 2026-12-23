@@ -25552,15 +25552,21 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
             * Its shorter tape fits the preserved-body reservation. */
             bool static_chain = body && body->declared_int64 &&
                 body->lineage == WL_PLAN_BODY_LINEAGE_OTHER_REWRITE &&
-                body->recursive_lftj_opaque && source->ops &&
-                source->op_count &&
-                source->op_count < body->op_count &&
-                source->ops[0].op == WL_PLAN_OP_LFTJ &&
-                source->ops[0].opaque_data == body->recursive_lftj_opaque;
+                body->recursive_lftj_slots && source->ops && source->op_count &&
+                source->op_count == body->recursive_lftj_count &&
+                source->op_count < body->op_count;
+            if (body && body->recursive_lftj_slots && !static_chain)
+                return ENOTSUP;
             bool lowered = body && !static_chain;
             const wl_plan_op_t *source_ops = lowered ? body->ops : source->ops;
             uint32_t source_count =
                 lowered ? body->op_count : source->op_count;
+            if (static_chain) {
+                if (source->ops[source_count - 1].op == WL_PLAN_OP_EXCHANGE)
+                    --source_count;
+                if (!source_count || source->ops[source_count - 1].op !=
+                    WL_PLAN_OP_CONSOLIDATE) return ENOTSUP;
+            }
             if (!tx->op) {
                 head->stratum = tx->si; head->ordinal = tx->ri;
                 head->recursive = stratum->is_recursive;
@@ -25592,6 +25598,13 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
                     stratum)) return ENOTSUP;
             if (body && tx->audit_op < source->op_count) {
                 const wl_plan_op_t *original = &source->ops[tx->audit_op];
+                if (static_chain) {
+                    const void *payload =
+                        body->recursive_lftj_slots[tx->audit_op];
+                    if ((original->op == WL_PLAN_OP_LFTJ) != (payload != NULL)
+                        || (payload && original->opaque_data != payload))
+                        return ENOTSUP;
+                }
                 if (tx->seed_selected) {
                     if (plan->edb_count != 2 || tx->seed_other_slot >= 2)
                         return ENOTSUP;
@@ -25730,7 +25743,7 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
                 if ((original->op == WL_PLAN_OP_K_FUSION
                     && !wl_columnar_session_preserved_k_fusion(body, original))
                     || (original->op == WL_PLAN_OP_LFTJ &&
-                    (!static_chain || tx->audit_op != 1)))
+                    !static_chain))
                     return ENOTSUP;
                 if (original->op == WL_PLAN_OP_K_FUSION) {
                     if (head->preserved_fusion
@@ -25818,7 +25831,8 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
                 !(body->declared_nullary && recursive_op->op == WL_PLAN_OP_MAP
                 && !recursive_op->project_count && !recursive_op->map_expr_count
                 && !recursive_op->opaque_data && !recursive_op->materialized) &&
-                !(static_chain && !tx->op && !recursive_op->materialized &&
+                !(static_chain && recursive_op->op == WL_PLAN_OP_LFTJ &&
+                !recursive_op->materialized &&
                 recursive_op->delta_mode == WL_DELTA_AUTO) &&
                 !wl_columnar_session_recursive_positive_op(recursive_op))
                 return ENOTSUP;
@@ -25956,7 +25970,7 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
             }
             tx->column = 0;
             tx->ops[tx->filled_ops + tx->op] = source_ops[tx->op];
-            if (!static_chain || tx->op)
+            if (!static_chain || recursive_op->op != WL_PLAN_OP_LFTJ)
                 tx->ops[tx->filled_ops +
                     tx->op].delta_mode = WL_DELTA_FORCE_FULL;
             if (++tx->op == source_count) {
