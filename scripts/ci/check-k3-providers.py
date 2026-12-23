@@ -187,7 +187,25 @@ def prepared_profile(actual, stdout, sessions=None):
     for route, line in zip(("unary", "JOIN"), lines[1:]):
         if line != f"prepared {route} turns {turns} support {turns * 256} original 256":
             raise SystemExit(f"{actual}: inconsistent prepared {route} receipts")
+    # The calibrated prefix is local to each host shape. Only the change
+    # on the final COMMIT is a primitive tariff, independent of the ABI.
+    batch = [line for line in stdout.splitlines() if line.startswith("BATCH ")]
+    if len(batch) != 6:
+        raise SystemExit(f"{actual}: missing or duplicate batch COMMIT evidence")
+    prefixes = []
+    for index, line in enumerate(batch):
+        paid, mode = divmod(index, 3)
+        match = re.fullmatch(
+            rf"BATCH {mode} delta {int(mode == 0)} stops 19 before (\d+) after (\d+)", line)
+        if not match:
+            raise SystemExit(f"{actual}: inconsistent batch BEGIN history")
+        before, after = map(int, match.groups())
+        if not before or after != before + paid or (paid and before != prefixes[mode]):
+            raise SystemExit(f"{actual}: inconsistent batch COMMIT debit")
+        if not paid:
+            prefixes.append(before)
     summary = f"{lines[0]}, unary and JOIN each {turns} supports ({turns * 256} total), Original 256"
+    summary += ", batch BEGIN 114 stops, COMMIT 0/1 on three shapes"
     if sessions is not None:
         for route in ("default", "recursive", "observed", "snapshot"):
             name = "evaluation_join_prepared_init_" + route

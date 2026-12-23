@@ -57,6 +57,8 @@ extern void (*wl_columnar_eval_serial_test_framed_checkpoint)(
                               #x); abort(); \
                       } } while (0)
 
+#include "prepared_begin.h"
+
 static void (*serial_memory_checkpoint)(wl_columnar_memory_reservation_t *,
     unsigned);
 
@@ -145,7 +147,7 @@ test_prepared_construct_staged(wl_columnar_eval_stack_unary_prepared_t *p,
 {
     bool selected = false;
     int rc = join ? wl_columnar_eval_stack_unary_prepared_join_begin(p, frame,
-            owner, &selected) : wl_columnar_eval_stack_unary_prepared_begin(p,
+            owner, &selected) : test_unary_begin(p,
             frame, owner, &selected);
     if (!selected) return rc;
     int cause = rc;

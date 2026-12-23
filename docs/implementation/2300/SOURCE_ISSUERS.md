@@ -690,3 +690,95 @@ the launch reference count and Original debit before a correct retry.
 These tests do not price the nested validation, release, stopped return
 or the caller's inherited Source work. The 896 threshold is specific to
 this host path.
+
+### Batch BEGIN before registration
+
+A quiescent batch COMMIT still has a numeric PENDING action. Its
+pending action is JOIN_BATCH, and the host owns the COMMIT phase.
+Consuming that action first would invalidate the delta proof. The
+constructor takes a separate active support and its generation. It
+rejects the Original as that support. A stop leaves selection false.
+The caller must supply a fresh live grant to retry.
+
+| Live support observation | Proof just completed |
+| --- | --- |
+| 1 | Output isolation, pending veto, registered owner pointer and distinct support |
+| 2 | Numeric owner including actor |
+| 3 | Target disjoint from the allocation and owner |
+| 4 | Inert or acknowledged phase and actor if reused |
+| 5–7 | Parent, control and cursor fields, one group each |
+| 8–9 | Old and output entries |
+| 10–11 | Old and output readers |
+| 12–13 | Snapshots and canonical identities |
+| 14 | Pending and stream vetoes, inert filter and active unary actor |
+| 15 | Original attempt, plan bounds, stack and retirement slot |
+| 16 | Scalar retirement eligibility when the old entry is owned |
+| 17 | Initializer identity and availability on a batch host |
+| 18 | Pending batch action and host initialization extent |
+| 19 | Host COMMIT, tail extent, operation, drain and output identity |
+
+The first sixteen apply to unary construction. The last three belong
+to batch admission. An ordinary delta query has no BEGIN support.
+The host samples the Original after observation 19 and charges one
+unit on first admission or probes an already paid COMMIT. No fallible
+support check separates that payment from registration. The subsequent
+initializer still needs its own supports and Original admission of 256.
+None of the nineteen observations pays for work or clears Source carry.
+
+Run the Meson test `evaluation_prepared_lifecycle` and the provider
+check on the same build. The six BATCH rows cover unprojected,
+projected and streamed shapes in that order, first one short and
+then exact. The first shape publishes delta and the others publish
+full results on the matching successful routes. Each boundary run
+cancels nineteen fresh observers in sequence before the final attempt.
+Each completed observer reports zero work. The host retains the same
+delta and Original debit after every stop. The verifier checks the
+paired local prefixes and the independent zero or one unit difference.
+Those prefixes are measured host work, not portable admission bounds.
+
+In separate Linux C11 and POSIX Clang O2 translation units without LTO,
+BEGIN contains sixteen calls to observe_attempt. The COMMIT admission
+contains two calls to begin_cut and its nested delta proof contains
+one. Registration still calls identity and captures the actor. These
+static call sites and the component histories do not establish the
+inherited cost of the selecting caller, return and release, or the
+simultaneous Source and Native bound. Automatic selection still
+requires those proofs and an authorized embedded receipt.
+
+#### Interior successful intervals, observations 4 through 13
+
+For production without test hooks or the meter, apply the
+[scalar convention](../2299/STRING_SOURCE_CARRY.md) to an active matching
+support with no latched error or stop, no recursive or outer extrema
+host, and successful mutex operations. The legacy recursive progress
+calls cannot observe this support. BEGIN therefore evaluates the same
+field predicates directly between actual cancellation samples. Other
+callers retain the recursive progress calls.
+
+| From one successful cancellation RMW to the next | Scalar upper |
+| --- | ---: |
+| Finish the conditional, read stop, return, assign rc | 12 |
+| Unlock including caller, mutex wrapper and system call front | 24 |
+| Return through observe_attempt and begin_cut, assign and test rc | 12 |
+| One field group including call, return and malformed-state branch | 84 |
+| Both call fronts to enter observe_attempt and its input and TLS guards | 32 |
+| Lock on the same terms as unlock | 24 |
+| Active generation match, conditional and locked observer call | 20 |
+| Accounting and stop guards and cancellation intrinsic front | 28 |
+| Total | 236 |
+
+Each group has at most eight field tests. Eight units per field cover
+the base, up to two member calculations, load, negation or comparison
+with a literal, logical operator and short-circuit branch. The remaining
+20 cover the target and argument including an entry address, return
+and caller test. Each mutex allowance includes the null guard, argument
+address, call, assignment, result comparison, conditional and return.
+The C11 and pthread wrappers have the same shape. The Windows critical
+section wrappers omit the result comparison. Both cancellation fronts
+fit the same allowance including the MSVC pointer cast. Thread-library
+and atomic interiors are opaque under the linked convention.
+
+This subtotal covers nine adjacent intervals on the stated successful
+path. It gives no performed-work credit and no bound on the caller's
+inherited promise, a failed return, or the remainder of BEGIN. Windows
+execution of the matching revision is independently required.

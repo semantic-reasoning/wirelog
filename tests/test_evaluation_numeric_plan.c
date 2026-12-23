@@ -23,6 +23,8 @@
                               #x); abort(); \
                       } } while (0)
 
+#include "prepared_begin.h"
+
 void
 wl_columnar_memory_test_hook(wl_columnar_memory_reservation_t *token,
     unsigned phase)
@@ -65,7 +67,7 @@ test_prepared_construct_staged(wl_columnar_eval_stack_unary_prepared_t *p,
 {
     bool selected = false;
     int rc = join ? wl_columnar_eval_stack_unary_prepared_join_begin(p, frame,
-            owner, &selected) : wl_columnar_eval_stack_unary_prepared_begin(p,
+            owner, &selected) : test_unary_begin(p,
             frame, owner, &selected);
     if (!selected) return rc;
     int cause = rc;
@@ -13353,7 +13355,7 @@ init_case_begin(init_case_t *c, bool *selected)
     fixture_t *f = init_case_fixture(c);
     return c->join ? wl_columnar_eval_stack_unary_prepared_join_begin(
         init_case_target(c), f->frame, &f->record, selected)
-        : wl_columnar_eval_stack_unary_prepared_begin(
+        : test_unary_begin(
         init_case_target(c), f->frame, &f->record, selected);
 }
 
@@ -18386,9 +18388,58 @@ prepared_batch_resume(wl_evaluation_control_t *control, unsigned event,
         f->operation_id, &consumed) && consumed == prepared_batch_paid);
 }
 
+static unsigned begin_stop, begin_seen;
+
+static void
+prepared_batch_stop(wl_evaluation_control_t *grant, unsigned ordinal)
+{
+    CHECK(ordinal == ++begin_seen);
+    if (ordinal == begin_stop) wl_evaluation_control_request_cancel(grant);
+}
+
+static void
+prepared_batch_refusals(fixture_t *f, uint64_t before)
+{
+    wl_columnar_eval_stack_unary_prepared_t trial = {0};
+    bool accepted = true;
+    CHECK(wl_columnar_eval_stack_unary_prepared_begin(&trial, f->frame,
+        &f->record, f->operation, f->operation_id, &accepted) == EINVAL &&
+        !accepted);
+    trial.work.output_generation = 1;
+    CHECK(test_unary_begin(&trial, f->frame, &f->record, &accepted) == EINVAL
+        && !accepted);
+    trial.identity = &trial;
+    trial.phase = WL_COLUMNAR_EVAL_STACK_PREPARED_ACKED;
+    trial.thread_valid = true;
+    trial.owner_thread = init_actor_current();
+    CHECK(test_unary_begin(&trial, f->frame, &f->record, &accepted) == EBUSY
+        && !accepted);
+    trial.work.output_generation = 0;
+    wl_columnar_eval_stack_test_begin_cut = prepared_batch_stop;
+    for (begin_stop = 1; begin_stop <= 19; ++begin_stop) {
+        begin_seen = 0;
+        bool selected = true;
+        CHECK(test_unary_begin(&trial, f->frame, &f->record, &selected) ==
+            WL_EVALUATION_CONTROL_CANCELLED);
+        uint64_t used;
+        bool delta;
+        CHECK(!selected && begin_seen == begin_stop &&
+            trial.identity == &trial &&
+            trial.phase == WL_COLUMNAR_EVAL_STACK_PREPARED_ACKED &&
+            !trial.committed &&
+            !wl_columnar_eval_stack_auto_initializer_pending(
+                f->frame) && !wl_columnar_join_pipeline_numeric_delta_owned(
+                &f->record, f->frame,
+                &delta) && delta == prepared_batch_delta &&
+            !wl_evaluation_control_test_active_consumed(f->operation,
+            f->operation_id, &used) && used == before);
+    }
+    wl_columnar_eval_stack_test_begin_cut = NULL;
+}
+
 static void
 prepared_batch_parked(fixture_t *f, bool stop, uint64_t *prefix,
-    unsigned boundary)
+    unsigned boundary, unsigned mode)
 {
     bool delta = false;
     for (unsigned turn = 0; wl_columnar_join_pipeline_numeric_delta_owned(
@@ -18403,13 +18454,17 @@ prepared_batch_parked(fixture_t *f, bool stop, uint64_t *prefix,
         f->operation_id, &before));
     if (boundary) {
         CHECK(before == *prefix);
+        prepared_batch_refusals(f, before);
         wl_columnar_eval_stack_unary_prepared_t trial = {0};
         bool selected = false;
-        int rc = wl_columnar_eval_stack_unary_prepared_begin(&trial,
+        int rc = test_unary_begin(&trial,
                 f->frame, &f->record, &selected);
         CHECK(!wl_evaluation_control_test_active_consumed(f->operation,
             f->operation_id, &after));
         CHECK(!trial.identity && !trial.committed);
+        printf(
+            "BATCH %u delta %u stops %u before %" PRIu64 " after %" PRIu64 "\n",
+            mode, (unsigned)delta, begin_seen, before, after);
         if (boundary == 1) {
             CHECK(rc == WL_EVALUATION_CONTROL_WORK_LIMIT && !selected &&
                 before == after &&
@@ -18540,7 +18595,8 @@ test_prepared_batch_publication(void)
         if (route <
             3) wl_columnar_join_pipeline_test_numeric_checkpoint =
                 prepared_batch_check;
-        else prepared_batch_parked(&f, route >= 6, &prefixes[mode], boundary);
+        else prepared_batch_parked(&f, route >= 6, &prefixes[mode], boundary,
+                mode);
         composed_run(&f);
         wl_columnar_join_pipeline_test_numeric_checkpoint = NULL;
         prepared_batch_fixture = NULL;

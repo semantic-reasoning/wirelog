@@ -41,7 +41,8 @@ void wl_columnar_join_pipeline_test_swap_batch_output(
 /* Admit the exact pending batch COMMIT before registering its receipt. */
 int wl_columnar_join_pipeline_commit_admit(
     const wl_columnar_eval_plan_numeric_attempt_t *,
-    const wl_columnar_eval_stack_cleanup_frame_t *);
+    const wl_columnar_eval_stack_cleanup_frame_t *, wl_evaluation_control_t *,
+    uint64_t);
 int wl_columnar_join_pipeline_numeric_delta_owned(const void *,
     const wl_columnar_eval_stack_cleanup_frame_t *, bool *);
 enum {
