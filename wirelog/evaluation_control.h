@@ -165,7 +165,8 @@ int wl_evaluation_control_held_sample(wl_evaluation_control_t *, uint64_t);
  * final decision only irreversible settlement may use this neutral read. */
 void wl_evaluation_control_held_progress(wl_evaluation_control_t *, uint64_t);
 
-/* Synchronous only, from committed CHILD release until the grant's FINISH.
+/* Synchronous only, while the caller owns the live Native generation
+ * through predispatch refusal or the committed CHILD return.
  * Neither the private control nor its replacement can be the Native payer. */
 typedef struct {
     wl_evaluation_control_t *grant;

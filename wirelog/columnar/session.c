@@ -14826,7 +14826,12 @@ wl_columnar_session_body_source_return_phase(wl_col_session_t *sess,
     bool price_refused = rc != 0;
     if (!rc && rotate &&
         source->active) rc = wl_session_source_finance_finish(source);
-    if (!rc && rotate) rc = wl_session_source_finance_rebegin(source);
+    if (!rc && rotate) {
+        rc = wl_session_source_finance_rebegin(source);
+        if (rc == EOVERFLOW && ordinary && selected &&
+            !wl_session_source_join_return_exhausted(&sess->base, source, NULL))
+            return;
+    }
     if (!rc) return;
     if (!selected || wl_session_source_join_return_refusal(&sess->base, source,
         rc))
@@ -15195,7 +15200,18 @@ col_controlled_step_host_action_financed_body(wl_col_session_t *sess,
             wl_session_source_join_return_end(&sess->base, source);
             return EAGAIN;
         }
-        if (wl_session_source_finance_rebegin(source)) abort();
+        int reopened = wl_session_source_finance_rebegin(source);
+        if (reopened) {
+            /* No gateway ran. Close this grant and retry the same tuple
+             * with a new lexical owner, without publishing a reply. */
+            const wl_evaluation_control_held_t unused = {grant, grant_id};
+            if (reopened != EOVERFLOW || !ordinary_body ||
+                wl_session_source_join_return_exhausted(&sess->base, source,
+                &unused)) abort();
+            wl_session_source_join_return_end(&sess->base, source);
+            source_rc = EAGAIN;
+            goto request_refused;
+        }
 #ifdef WL_SESSION_TEST_HOOKS
         if (body && wl_columnar_session_test_request_cut)
             wl_columnar_session_test_request_cut(body, true);
@@ -15369,7 +15385,10 @@ col_controlled_step_host_action_financed_body(wl_col_session_t *sess,
         * refusal handling and an unconditional Native sample at 9. */
         int rotation = wl_session_source_finance_rebegin_held(source, grant,
                 grant_id);
-        if (rotation && ((!entered_gateway && !ordinary_return) ||
+        if (rotation == EOVERFLOW && ordinary_return) {
+            if (wl_session_source_join_return_exhausted(&sess->base, source,
+                held)) abort();
+        } else if (rotation && ((!entered_gateway && !ordinary_return) ||
             wl_session_source_join_return_refusal(&sess->base, source,
             rotation))) abort();
     } else if (source) {

@@ -619,6 +619,8 @@ extern void (*wl_session_test_late_progress)(wl_evaluation_control_t *,
 int wl_session_source_finance_dispose(wl_session_source_finance_t *);
 /* The preallocated K3 emergency subject pays the actual first-host private
  * settlement or a fixed remaining host region after a genuine denial. */
+int wl_session_source_join_return_exhausted(wl_session_t *,
+    wl_session_source_finance_t *, const wl_evaluation_control_held_t *);
 int wl_session_source_join_return_refusal(wl_session_t *,
     wl_session_source_finance_t *,
     int refusal);

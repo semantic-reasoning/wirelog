@@ -1108,7 +1108,7 @@ static struct {
     unsigned point, stop, completed, drain, late, denial, receipts;
     uint64_t reserve, generation, private_id, private_paid, samples;
     wl_evaluation_control_t *private_control;
-    bool finish, terminal;
+    bool finish, terminal, exhausted_late;
 } disposal;
 
 static void
@@ -1142,7 +1142,7 @@ disposal_sample(wl_evaluation_control_t *grant, uint64_t id, unsigned point)
     if (point == 21) {
         CHECK(disposal.point == 11 && !disposal.terminal &&
             wl_evaluation_control_test_held_samples() - disposal.samples ==
-            (disposal.denial ? 0u : 1u));
+            (disposal.denial || disposal.exhausted_late ? 0u : 1u));
         disposal.terminal = true;
     } else if (point >= 12) {
         CHECK(disposal.point == 4 && point == 12 + disposal.drain);
@@ -1312,6 +1312,75 @@ disposal_end(void)
     wl_columnar_session_test_framed_grant_finished = NULL;
 }
 
+extern void (*wl_columnar_session_test_ordinary_finance_entry)(
+    const wl_col_session_t *, unsigned, bool, bool);
+
+extern void (*wl_session_test_exhausted_return)(
+    const wl_session_source_finance_t *,
+    const wl_evaluation_control_report_t *);
+
+static unsigned generations_left;
+
+static void
+seed_ordinary_rotation(const wl_col_session_t *session, unsigned action,
+    bool child, bool after)
+{
+    (void)child;
+    if (after || !session->cleanup_active ||
+        action != WL_COLUMNAR_EVAL_SERIAL_FRAMED_ADVANCE) return;
+    wl_columnar_eval_stack_test_auto_observation_t view;
+    CHECK(!wl_columnar_eval_stack_test_auto_observe(session->cleanup_active,
+        session, &view));
+    if (!view.launch || view.finish ||
+        view.receipt_phase != WL_COLUMNAR_EVAL_STACK_PREPARED_ACKED) return;
+    wl_columnar_session_test_ordinary_finance_entry = NULL;
+    wl_evaluation_control_test_finance_birth_attempt_id =
+        UINT64_MAX - generations_left;
+}
+
+static void
+rotation_closed(const wl_session_source_finance_t *record,
+    const wl_evaluation_control_report_t *report)
+{
+    /* Independent sums for request, gateway and late/return generations. */
+    static const unsigned work[] = {0, 105+100+140, 120+56+56+176+40+112+112,
+                                    157+80};
+    CHECK(generations_left <= 3 && !disposal.private_control &&
+        !record->active && !record->id && record->attached &&
+        report->attempt_id == UINT64_MAX &&
+        report->consumed == work[generations_left] &&
+        record->charged == report->consumed && report->limit == record->limit &&
+        !report->result && !report->execution_status &&
+        !report->cleanup_status &&
+        !report->stop_reason);
+    CHECK(!wl_evaluation_control_retain(record->control));
+    disposal.private_control = record->control;
+    disposal.private_paid = report->consumed;
+    disposal.exhausted_late = generations_left == 2;
+}
+
+static void
+rotation_receipt(const wl_session_t *session, uint64_t identity,
+    const wl_evaluation_control_report_t *report)
+{
+    (void)session;
+    static const unsigned work[][5] = {
+        {0}, {224}, {224, 157, 80, 72, 176}, {224, 72, 176}, {0}
+    };
+    CHECK(disposal.private_control && identity &&
+        identity != wl_evaluation_control_identity(disposal.private_control) &&
+        report->attempt_id && report->limit == 256 && !report->result &&
+        !report->stop_reason && !report->cleanup_status &&
+        !report->execution_status && disposal.receipts < 5 &&
+        report->consumed == work[generations_left][disposal.receipts]);
+    if (disposal.receipts)
+        CHECK(disposal.reserve == identity &&
+            report->attempt_id == disposal.generation + 1);
+    disposal.reserve = identity;
+    disposal.generation = report->attempt_id;
+    ++disposal.receipts;
+}
+
 static unsigned abort_consume_stage;
 static const void *pending_launch;
 static uint64_t pending_launch_id;
@@ -1476,6 +1545,41 @@ test_prepared_init_session(init_route_row_t row)
     CHECK(healthy.births == 1u && healthy.births_active == general);
     CHECK(healthy.busy_refused == !snapshot);
     CHECK(healthy.constructions > 1u);
+    /* Exhaust before dispatch, during LATE, after LATE, or leave exactly
+     * enough generations. Only the first case may repeat the gateway request. */
+    for (generations_left = 1; generations_left <= 4; ++generations_left) {
+        static const unsigned counts[] = {0, 1, 5, 3, 0};
+        disposal_start(0, false);
+        wl_session_test_late_progress = NULL;
+        wl_session_test_k3_return_receipt = rotation_receipt;
+        wl_session_test_exhausted_return = rotation_closed;
+        wl_columnar_session_test_ordinary_finance_entry =
+            seed_ordinary_rotation;
+        init_session_case(program, snapshot, observed,
+            &(init_plan_t){.construction = 1u, .successors = true}, &o);
+        CHECK(!wl_columnar_session_test_ordinary_finance_entry &&
+            !o.result && o.consumed == healthy.consumed &&
+            o.constructions == healthy.constructions &&
+            o.calls == healthy.calls &&
+            disposal.receipts == counts[generations_left] &&
+            disposal.paid == 896 && disposal.terminal);
+        if (generations_left < 4) {
+            wl_evaluation_control_report_t report;
+            CHECK(disposal.private_control &&
+                !wl_evaluation_control_active_attempt_id(
+                    disposal.private_control) &&
+                !wl_evaluation_control_report(disposal.private_control,
+                &report) &&
+                report.attempt_id == UINT64_MAX && !report.result &&
+                !report.stop_reason &&
+                report.consumed == disposal.private_paid);
+            wl_evaluation_control_release(disposal.private_control);
+            disposal.private_control = NULL;
+        }
+        wl_session_test_exhausted_return = NULL;
+        wl_session_test_k3_return_receipt = NULL;
+        disposal_end();
+    }
     memset(&auto_cuts, 0, sizeof(auto_cuts));
     wl_columnar_eval_stack_test_auto_cut = auto_cut;
     wl_columnar_session_test_framed_grant_finished = auto_cut_finished;
@@ -2173,9 +2277,6 @@ bound_exhaust_identities(void)
     wl_evaluation_control_release(probe);
     CHECK(!wl_evaluation_control_test_seed_next_identity(UINT64_MAX));
 }
-
-extern void (*wl_columnar_session_test_ordinary_finance_entry)(
-    const wl_col_session_t *, unsigned, bool, bool);
 
 static void
 bound_before_private_birth(const wl_col_session_t *session, unsigned action,
