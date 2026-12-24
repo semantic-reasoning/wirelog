@@ -5741,3 +5741,20 @@ The fixed host debit covers dispatch. It does not establish a width bound
 for arbitrary raw col_rel_destroy_checked payloads. The wide case above
 qualifies ownership and accounting. Scalar retirement, raw pooled/alias
 teardown and integrated route-specific costs remain distinct.
+
+### Binary recursive fact heads (#2301)
+
+The earlier recursive refusal for `d(x,z) :- d(x,y), c(y,z)` is historical.
+For two declared binary INT64 inputs the controlled seed route checks
+the folded JOIN against the preserved body. It checks one name byte or
+one fixed slot per audit action, including two four-byte keys, two
+seven-byte variable projections and a zero-worker EXCHANGE. The first
+difference probes one fact cell per action, so equal first columns do
+not suppress a new second column. Later rounds use the canonical merge.
+No additional callback, allocation or cancellation allowance is needed.
+
+`evaluation_cold_edb_head_sources` checks malformed projection and worker
+metadata refusal, cancellation and work exhaustion during JOIN, unpublished
+state and credits, retry, exact signed closure through edge removal and
+restoration, overlapping explicit facts, timestamps when present and
+snapshot parity. This qualifies this compiler shape only.

@@ -6168,6 +6168,108 @@ edb_batch_cases(void)
     CHECK(!unsetenv("WIRELOG_JOIN_BATCH_BYTES"));
 }
 
+static unsigned recursive_mask;
+static int recursive_weight;
+static void
+recursive_delta(const char *name, const int64_t *row, uint32_t width, int diff,
+    void *data)
+{
+    (void)data;
+    CHECK(!strcmp(name,
+        "d") && row && width == 2 && row[0] == 9 && row[1] >= 9 &&
+        row[1] <= 12);
+    unsigned bit = 1u << (row[1]-9);
+    CHECK(!(recursive_mask&bit) && (diff == 1 || diff == -1));
+    recursive_mask |= bit;
+    recursive_weight += diff;
+}
+static void
+edb_recursive_join(void)
+{
+    where = "edb_head/recursive";
+    const char *text = EDB_D("x:int64,z:int64") "d(x,z) :- d(x,y), c(y,z).\n";
+    for (unsigned bad = 0; bad < 2; bad++) {
+        fixture_t f;
+        fixture(&f, text);
+        const wl_plan_op_t *ops = f.plan->strata[0].relations[0].ops;
+        CHECK(ops[1].project_count == 2 && ops[3].opaque_data);
+        if (bad) ((wl_plan_op_exchange_t *)ops[3].opaque_data)->num_workers = 2;
+        else ((uint32_t *)ops[1].project_indices)[1] = 0;
+        uint64_t held = reserved(&f);
+        hooks_clear();
+        CHECK(until_done(f.s) == ENOTSUP && !join_checkpoints &&
+            held == reserved(&f));
+        fixture_destroy(&f);
+    }
+    for (unsigned observed = 0; observed < 2; observed++) {
+        fixture_t f;
+        fixture(&f, text);
+        const wl_plan_stratum_t *st = f.plan->strata;
+        CHECK(st->is_recursive && st->relations[0].op_count == 4 &&
+            st->relations[0].ops[1].op == WL_PLAN_OP_JOIN &&
+            st->relations[0].ops[3].op == WL_PLAN_OP_EXCHANGE &&
+            st->bodies[0].ops[2].op == WL_PLAN_OP_MAP);
+        int64_t edges[] = {9, 10, 10, 11, 11, 12};
+        CHECK(!wl_session_insert(f.s, "c", edges, 3, 2));
+        CHECK(!wl_session_insert(f.raw, "c", edges, 3, 2));
+        if (observed) wl_session_set_delta_cb(f.s, recursive_delta, NULL);
+        for (unsigned turn = 0; turn < 3; turn++) {
+            if (turn) for (unsigned i = 0; i < 2; i++) {
+                    wl_session_t *s = i?f.raw:f.s;
+                    CHECK(!(turn == 1?wl_session_remove(s, "c", edges+2, 1,
+                        2):wl_session_insert(s, "c", edges+2, 1, 2)));
+                }
+            recursive_mask = 0; recursive_weight = 0;
+            CHECK(!until_done(f.raw));
+            uint64_t held = reserved(&f);
+            image_t *before, *after;
+            edb_image(f.s, &before);
+            hooks_clear(); stop_child = 2; stop_at = 1;
+            stop_mode = turn == 1?2:1;
+            int rc = until_done(f.s);
+            CHECK(stop_hit &&
+                rc ==
+                (turn ==
+                1?WL_EVALUATION_CONTROL_WORK_LIMIT:
+                WL_EVALUATION_CONTROL_CANCELLED));
+            edb_image(f.s, &after);
+            CHECK(image_equal(before,
+                after) && !recursive_mask && held == reserved(&f));
+            free(before); free(after);
+            hooks_clear(); stop_child = 0;
+            CHECK(!wl_evaluation_control_reset(f.control));
+            CHECK(!until_done(f.s) && join_checkpoints && edb_equal(&f));
+            const col_rel_t *d = session_find_rel((wl_col_session_t *)f.s, "d");
+            const col_rel_t *raw = session_find_rel((wl_col_session_t *)f.raw,
+                    "d");
+            CHECK(d && raw && d->nrows == (turn == 1?2u:4u) && d->ncols == 2);
+            CHECK(!!d->timestamps == !!raw->timestamps);
+            if (d->timestamps) CHECK(!memcmp(d->timestamps, raw->timestamps,
+                    d->nrows*sizeof(*d->timestamps)));
+            for (unsigned i = 0; i < d->nrows; i++)
+                CHECK(d->columns[0][i] == 9 &&
+                    d->columns[1][i] == 9+(int64_t)i);
+            CHECK(recursive_mask == observed*(turn?12u:15u) &&
+                recursive_weight == (int)observed*(turn == 1?-2:turn?2:4));
+        }
+        recursive_mask = 0;
+        edb_change(&f, "d", 9, 11, true);
+        edb_change(&f, "c", 10, 11, false);
+        CHECK(!recursive_mask);
+        edb_change(&f, "d", 9, 11, false);
+        CHECK(recursive_mask == observed*12u);
+        fixture_destroy(&f);
+    }
+    fixture_t f;
+    fixture(&f, text);
+    fill(&f, "c", 2, PROG_ROWS, true);
+    capture_t a = {0, 0}, b = {0, 0};
+    CHECK(!wl_session_snapshot(f.s, capture_tuple, &a));
+    CHECK(!wl_session_snapshot(f.raw, capture_tuple, &b));
+    CHECK(a.rows && a.rows == b.rows && a.hash == b.hash);
+    fixture_destroy(&f);
+}
+
 /* Argument "edb_head": the admitted programs equal the uncontrolled
  * session, resident and, for the single-rule bodies, sealed and loaded,
  * with a STEP first and with a SNAPSHOT first; over resident inputs also
@@ -6187,8 +6289,7 @@ edb_head_cases(void)
     edb_refused("two_heads", EDB_D("y:int64,x:int64")
         ".decl e(x:int64)\nd(y,x) :- c(x,y), x > 1.\ne(x) :- d(x,y).\n",
         false);
-    edb_refused("recursive", EDB_D("x:int64,z:int64")
-        "d(x,z) :- d(x,y), c(y,z).\n", false);
+    edb_recursive_join();
     edb_refused("two_heads", EDB_D("y:int64,x:int64")
         ".decl e(x:int64)\nd(y,x) :- c(x,y), x > 1.\ne(x) :- d(x,y).\n",
         true);

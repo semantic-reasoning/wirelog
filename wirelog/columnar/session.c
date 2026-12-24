@@ -2164,6 +2164,8 @@ wl_columnar_session_recursive_capture_union(wl_col_session_t *sess,
     head->body_emitted = emitted;
     if (tx->recursive_snapshot_insert &&
         emitted) head->snapshot_insert_emitted = true;
+    if (tx->seed_selected && width == 2)
+        return sess->plan->edb_column_types[tx->seed_slot];
     return tx->recursive_scalar_maps ? head->declared_types : &unary;
 }
 
@@ -11742,7 +11744,11 @@ wl_columnar_session_seed_recursive_shape(const wl_plan_stratum_t *st)
 {
     return st->is_recursive && st->is_monotone && !st->has_aggregate
            && st->bodies && st->bodies[0].declared_int64
-           && st->bodies[0].declared_width == 1
+           && (st->bodies[0].declared_width == 1 ||
+           (st->bodies[0].declared_width == 2 && st->bodies[0].op_count == 4 &&
+           st->relations[0].op_count == 4 && st->relations[0].ops &&
+           st->relations[0].ops[1].op == WL_PLAN_OP_JOIN &&
+           st->relations[0].ops[3].op == WL_PLAN_OP_EXCHANGE))
            && st->bodies[0].lineage == WL_PLAN_BODY_LINEAGE_LOWERED
            && st->bodies[0].ops && st->bodies[0].op_count >= 3
            && st->relations[0].ops &&
@@ -25183,6 +25189,90 @@ wl_columnar_session_recursive_extrema_action(wl_col_session_t *sess,
     return 0;
 }
 
+/* A binary seed JOIN folds the final projection into JOIN and appends
+ * a serial EXCHANGE. Authenticate that rewrite against the preserved
+ * body one slot or relation-name byte at a time. Both keys and both
+ * projected variables have fixed four-byte column names. */
+static int
+wl_columnar_session_seed_join_slot(const wl_plan_t *plan,
+    const wl_plan_relation_t *source, const wl_plan_body_t *body,
+    uint32_t seed, uint32_t pos, size_t *byte, bool *done)
+{
+    if (seed >= 2 || pos >= 4 || source->op_count != 4 ||
+        body->op_count != 4) return ENOTSUP;
+    const wl_plan_op_t *op = &source->ops[pos], *saved = &body->ops[pos];
+    if (op->materialized || saved->materialized || saved->opaque_data ||
+        (pos != 3 && op->opaque_data) || op->delta_mode != WL_DELTA_AUTO ||
+        saved->delta_mode != WL_DELTA_AUTO) return ENOTSUP;
+    if (pos < 2) {
+        uint32_t slot = pos?1-seed:seed;
+        const char *name = plan->edb_relations[slot];
+        const char *a = pos?op->right_relation:op->relation_name;
+        const char *b = pos?saved->right_relation:saved->relation_name;
+        if (!name || !a || !b || a[*byte] != b[*byte] ||
+            a[*byte] != name[*byte])
+            return ENOTSUP;
+        if (a[*byte]) {
+            if (*byte == SIZE_MAX) return EOVERFLOW;
+            (*byte)++; return 0;
+        }
+        *byte = 0;
+        if (plan->edb_declared_width[slot] != 2 ||
+            plan->edb_column_type_counts[slot] != 2 ||
+            !plan->edb_column_types[slot] ||
+            plan->edb_column_types[slot][0] != WIRELOG_TYPE_INT64 ||
+            plan->edb_column_types[slot][1] !=
+            WIRELOG_TYPE_INT64) return ENOTSUP;
+    }
+    switch (pos) {
+    case 0:
+        if (op->op != WL_PLAN_OP_VARIABLE ||
+            saved->op != WL_PLAN_OP_VARIABLE) return ENOTSUP;
+        break;
+    case 1:
+        if (op->op != WL_PLAN_OP_JOIN || saved->op != WL_PLAN_OP_JOIN ||
+            saved->project_count || op->project_count != 2 ||
+            !op->project_indices ||
+            op->right_filter_expr.size || saved->right_filter_expr.size ||
+            op->key_count != 1 || saved->key_count != 1 ||
+            !op->left_keys || !op->right_keys || !saved->left_keys ||
+            !saved->right_keys)
+            return ENOTSUP;
+        for (unsigned i = 0; i < 2; i++) {
+            const char *a = i?op->right_keys[0]:op->left_keys[0];
+            const char *b = i?saved->right_keys[0]:saved->left_keys[0];
+            if (!a || !b || (strncmp(a, "col0", 5) != 0 && strncmp(a, "col1",
+                5) != 0)
+                || strncmp(a, b, 5) != 0) return ENOTSUP;
+        }
+        break;
+    case 2:
+        if (op->op != WL_PLAN_OP_CONSOLIDATE || saved->op != WL_PLAN_OP_MAP ||
+            saved->map_expr_count != 2 || !saved->map_exprs ||
+            saved->project_count != 2 ||
+            !saved->project_indices) return ENOTSUP;
+        for (unsigned i = 0; i < 2; i++) {
+            const wl_plan_expr_buffer_t *expr = &saved->map_exprs[i];
+            uint32_t lane = saved->project_indices[i];
+            if (lane >= 4 || lane != source->ops[1].project_indices[i] ||
+                !expr->data || expr->size != 7 ||
+                expr->data[0] != WL_PLAN_EXPR_VAR) return ENOTSUP;
+            uint16_t len;
+            memcpy(&len, expr->data+1, sizeof(len));
+            if (len != 4 || memcmp(expr->data+3, "col", 3) != 0 ||
+                expr->data[6] != '0'+lane) return ENOTSUP;
+        }
+        break;
+    case 3:
+        if (op->op != WL_PLAN_OP_EXCHANGE || !op->opaque_data ||
+            ((const wl_plan_op_exchange_t *)op->opaque_data)->num_workers ||
+            saved->op != WL_PLAN_OP_CONSOLIDATE) return ENOTSUP;
+        break;
+    default: return ENOTSUP;
+    }
+    *done = true; return 0;
+}
+
 static int
 wl_columnar_session_observed_action(wl_col_session_t *sess,
     wl_columnar_controlled_step_t *step)
@@ -25651,6 +25741,16 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
                     uint32_t slot = plan->edb_count ==
                         1 ? tx->seed_slot : tx->seed_other_slot;
                     if (slot >= plan->edb_count) return EINVAL;
+                    if (body->declared_width == 2) {
+                        if (plan->edb_count != 2) return ENOTSUP;
+                        bool done = false;
+                        rc = wl_columnar_session_seed_join_slot(plan, source,
+                                body,
+                                tx->seed_slot, tx->audit_op, &tx->byte, &done);
+                        if (rc) return rc;
+                        if (done) tx->audit_op++;
+                        return 0;
+                    }
                     if (plan->edb_declared_width[slot] != 1 ||
                         plan->edb_column_type_counts[slot] != 1 ||
                         !plan->edb_column_types[slot] ||
@@ -27542,14 +27642,17 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
             return 0;
         }
         /* The initial fact shadow preserves insertion order and duplicates.
-         * Probe one unary fact per paid action. From the second round both
+         * Probe one fact cell per paid action. From the second round both
          * sides are canonical and the linear merge below applies. */
         if (tx->seed_selected && !tx->round) {
             if (tx->old_row == a->nrows) {
                 tx->old_row = 0;
                 tx->phase = WL_SESSION_RECURSIVE_GATHER;
-            } else if (a->columns[0][tx->old_row++] ==
-                b->columns[0][tx->new_row]){
+            } else if (a->columns[tx->column][tx->old_row] !=
+                b->columns[tx->column][tx->new_row]){
+                tx->column = 0; tx->old_row++;
+            } else if (++tx->column == head->width) {
+                tx->column = 0;
                 tx->old_row = 0;
                 tx->new_row++;
             }
