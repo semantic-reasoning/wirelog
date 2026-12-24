@@ -219,13 +219,9 @@
  * seal or load makes either one return WL_COLUMNAR_SPILL_BUSY, and after it an
  * insert into the right input returns ENOTSUP.
  *
- * Refusals: seal and begin return WL_COLUMNAR_SPILL_UNSUPPORTED under control,
- * and WL_COLUMNAR_SPILL_OK uncontrolled, for a cold right input read by a
- * second JOIN, a cold right input read again by a later JOIN, after an
- * equality FILTER over the resident input and with no prefix, a head that is
- * also an EDB in a program with three EDBs and in one with two heads, and a
- * constant or an arithmetic head column after a later JOIN that reads a cold
- * right input, with no prefix. Both sessions refuse a SUM over a JOIN, a cold
+ * The later_maps and edb_head runs cover terminal integer expressions
+ * and chained heads over sealed and loaded inputs.
+ * Both sessions refuse a SUM over a JOIN, a cold
  * right input after an equality FILTER on its JOIN key, a COUNT after a later
  * JOIN that reads a cold right input, a JOIN with no key, a JOIN with no key
  * after a one-key JOIN with the cold input on the left and after a two-key
@@ -332,10 +328,7 @@
  * from an edited plan is refused under control while the uncontrolled STEP
  * returns ENOTSUP; and of the input of the self-JOIN and a cold input of a
  * later JOIN, both are admitted under control in either order, and two copies
- * are scanned. Refused under control only: the self-JOIN with a constant or an
- * arithmetic head column after a later JOIN of the copy, with no prefix, after
- * a JOIN of it or of a resident input, whose MAP lane, not a plain column, the
- * suffix audit refuses; refused by both sessions: a SUM after it, a constant
+ * are scanned. Both sessions refuse a SUM after it, a constant
  * in the copy's input, a comparison that the planner emits after the JOIN, and
  * an assignment between the atoms, which it emits as a FILTER and a MAP after
  * the JOIN.
@@ -379,10 +372,7 @@
  * control, the right input sealed second or first, while the uncontrolled STEP
  * returns ENOTSUP. Refused under control only: with a later JOIN of the copy,
  * the right input sealed or loaded first while the first input has no row and
- * no column, as when the first input is loaded next, which is then admitted; a
- * constant or an arithmetic head column after a later JOIN of the copy, with
- * no prefix, the first input sealed first, whose MAP lane, not a plain column,
- * the suffix audit refuses.
+ * no column, as when the first input is loaded next, which is then admitted.
  *
  * Turns, run with the arguments "turns" and "turns_last", one per seal order:
  * over two cold inputs whose JOINs read them in turns, stops at every
@@ -505,13 +495,8 @@
  * return ENOSPC the same way; a cancellation inside a spill read and a read
  * fault over a loaded c return their codes with d and every reservation
  * unchanged; and after each a reset and a STEP give the uncontrolled d and a
- * clean STEP's reservations. A program whose head is also an EDB and that the
- * session does not route to the seed route, with two heads or an unsupported
- * recursive body, is refused with
- * ENOTSUP by the SNAPSHOT, the STEP and the STEP with a delta callback, in
- * that order and again, with every reservation unchanged and the session
- * destroyable; the projection in such a session still equals the uncontrolled
- * one. A two-EDB JOIN whose head is not an EDB passes no checkpoint of the
+ * clean STEP's reservations. The two-head cases compare both outputs across
+ * cancellation, work limits and retry. A two-EDB JOIN whose head is not an EDB passes no checkpoint of the
  * observed transaction.
  *
  * Not checked here: more than one worker; a MAP whose lanes, or a REDUCE whose
@@ -3877,37 +3862,6 @@ static const refusal_t refusals[] = {
     {"right_after_filter", ".decl a(x:int64,y:int64)\n"
      ".decl c(y:int64,z:int64)\n.decl out(x:int64,z:int64)\n"
      "out(x,z) :- a(x,y), y = 3, c(y,z).\n", "c", 2, true},
-    /* A self-JOIN of the cold input, refused under control only: with a
-     * constant or arithmetic head column after a later JOIN of the copy,
-     * with no prefix, whose MAP lane, not a plain column, the suffix audit
-     * refuses. */
-    {"self_const_head_twice", ".decl c(x:int64,y:int64)\n"
-     ".decl out(x:int64,k:int64)\n"
-     "out(x,5) :- c(x,y), c(y,z), c(z,u).\n", "c", 2, false, "VJJMC",
-     1},
-    {"self_between_const", ".decl c(x:int64,y:int64)\n"
-     ".decl a(y:int64,z:int64)\n.decl out(x:int64,k:int64)\n"
-     "out(x,5) :- c(x,y), a(y,z), c(z,u).\n", "c", 2, false, "VJJMC",
-     1},
-    {"self_between_arith", ".decl c(x:int64,y:int64)\n"
-     ".decl a(y:int64,z:int64)\n.decl out(x:int64,k:int64)\n"
-     "out(x,u+1) :- c(x,y), a(y,z), c(z,u).\n", "c", 2, false,
-     "VJJMC", 1},
-    {"self_arith_head_twice", ".decl c(x:int64,y:int64)\n"
-     ".decl out(x:int64,k:int64)\n"
-     "out(x,u+1) :- c(x,y), c(y,z), c(z,u).\n", "c", 2, false,
-     "VJJMC", 1},
-    /* A constant or arithmetic head column after a later JOIN that reads a
-     * cold right input, with no prefix: the suffix audit refuses its MAP
-     * lane, not a plain column, under control only. */
-    {"right_second_const_head", ".decl a(x:int64,y:int64,w:int64)\n"
-     ".decl c(v:int64,z:int64)\n.decl out(x:int64,k:int64)\n"
-     "out(x,5) :- a(x,y,w), a(y,v,u), c(v,z).\n", "c", 2, false,
-     "VJJMC", 1},
-    {"right_second_arith_head", ".decl a(x:int64,y:int64,w:int64)\n"
-     ".decl c(v:int64,z:int64)\n.decl out(x:int64,k:int64)\n"
-     "out(x,z+1) :- a(x,y,w), a(y,v,u), c(v,z).\n", "c", 2, false,
-     "VJJMC", 1},
     /* A self-JOIN refused uncontrolled too: a SUM after it, a constant in
      * the copy's input, a comparison that the planner emits after the JOIN,
      * and an assignment between the atoms, which it emits as a FILTER and a
@@ -4004,21 +3958,6 @@ static const refusal_t refusals[] = {
     {"join_sum", ".decl c(x:int64,y:int64)\n.decl r(y:int64,z:int64)\n"
      ".decl out(x:int64,n:int64)\nout(x,sum(z)) :- c(x,y), r(y,z).\n",
      "c", 2, true},
-    /* A head that is also an EDB in a program that the seed route does not
-     * take: two heads. */
-    {"head_is_edb_two_heads", ".decl c(x:int64,y:int64)\n"
-     ".decl d(y:int64,x:int64)\n.decl e(x:int64)\nd(9,9).\n"
-     "d(y,x) :- c(x,y), x > 1.\ne(x) :- d(x,y).\n", "c", 2},
-    /* Two cold inputs, refused under control only, the input named here
-     * sealed second: a constant or an arithmetic head column after a later
-     * JOIN of the second, with no prefix, whose MAP lane, not a plain
-     * column, the suffix audit refuses. */
-    {"both_const_head_twice", BOTH2 ".decl out(x:int64,k:int64)\n"
-     "out(x,5) :- a(x,y), c(y,z), c(z,u).\n", "c", 2, false, "VJJMC",
-     1, "a", 2},
-    {"both_arith_head_twice", BOTH2 ".decl out(x:int64,k:int64)\n"
-     "out(x,u+1) :- a(x,y), c(y,z), c(z,u).\n", "c", 2, false,
-     "VJJMC", 1, "a", 2},
 };
 
 #define NREFUSALS (sizeof(refusals) / sizeof(refusals[0]))
@@ -6287,6 +6226,105 @@ edb_distinct_negative(void)
     fixture_destroy(&f);
 }
 
+static const qcase_t later_maps[] = {
+    {"self_const_head_twice", ".decl c(x:int64,y:int64)\n"
+     ".decl out(x:int64,k:int64)\n"
+     "out(x,5) :- c(x,y), c(y,z), c(z,u).\n", "c", 2, 13, "VJJMC", 0, "out",
+     NULL, NULL, 0, 0, 0, false, .self = 2},
+    {"self_between_const", ".decl c(x:int64,y:int64)\n"
+     ".decl a(y:int64,z:int64)\n.decl out(x:int64,k:int64)\n"
+     "out(x,5) :- c(x,y), a(y,z), c(z,u).\n", "c", 2, 13, "VJJMC", 0, "out",
+     NULL, "a", 2, 13, 0, false, .self = 1},
+    {"self_between_arith", ".decl c(x:int64,y:int64)\n"
+     ".decl a(y:int64,z:int64)\n.decl out(x:int64,k:int64)\n"
+     "out(x,u+1) :- c(x,y), a(y,z), c(z,u).\n", "c", 2, 13, "VJJMC", 0, "out",
+     NULL, "a", 2, 13, 0, false, .self = 1},
+    {"self_arith_head_twice", ".decl c(x:int64,y:int64)\n"
+     ".decl out(x:int64,k:int64)\n"
+     "out(x,u+1) :- c(x,y), c(y,z), c(z,u).\n", "c", 2, 13, "VJJMC", 0, "out",
+     NULL, NULL, 0, 0, 0, false, .self = 2},
+    {"right_second_const_head", ".decl a(x:int64,y:int64,w:int64)\n"
+     ".decl c(v:int64,z:int64)\n.decl out(x:int64,k:int64)\n"
+     "out(x,5) :- a(x,y,w), a(y,v,u), c(v,z).\n", "c", 2, 13, "VJJMC", 0, "out",
+     NULL, "a", 3, 13, 0, true, .second = true},
+    {"right_second_arith_head", ".decl a(x:int64,y:int64,w:int64)\n"
+     ".decl c(v:int64,z:int64)\n.decl out(x:int64,k:int64)\n"
+     "out(x,z+1) :- a(x,y,w), a(y,v,u), c(v,z).\n", "c", 2, 13, "VJJMC", 0,
+     "out", NULL, "a", 3, 13, 0, true, .second = true},
+    {"both_const_head_twice", BOTH2 ".decl out(x:int64,k:int64)\n"
+     "out(x,5) :- a(x,y), c(y,z), c(z,u).\n", "c", 2, 13, "VJJMC", 0, "out",
+     NULL, "a", 2, 13, 0, true, .twice = true, .both = true},
+    {"both_arith_head_twice", BOTH2 ".decl out(x:int64,k:int64)\n"
+     "out(x,u+1) :- a(x,y), c(y,z), c(z,u).\n", "c", 2, 13, "VJJMC", 0, "out",
+     NULL, "a", 2, 13, 0, true, .twice = true, .both = true},
+};
+
+static void
+later_map_cases(void)
+{
+    for (unsigned i = 0; i < sizeof(later_maps)/sizeof(later_maps[0]); i++){
+        const qcase_t *c = &later_maps[i];
+        if (c->both) run_both(c);
+        else {
+            run_qcase(c, VIA_SEAL);
+            run_qcase(c, VIA_LOAD);
+        }
+    }
+    /* Reject malformed or differently typed lanes before taking ownership
+     * of the cold input. Restoring the compiler lane permits sealing. */
+    for (unsigned bad = 0; bad < 5; bad++){
+        fixture_t f;
+        fixture(&f, later_maps[3].text);
+        fill(&f, "c", 2, 13, true);
+        const wl_plan_relation_t *rp = f.plan->strata[0].relations;
+        CHECK(rp->op_count == 5 && rp->ops[3].map_expr_count == 2);
+        wl_plan_expr_buffer_t *expr = &rp->ops[3].map_exprs[1];
+        CHECK(expr->size == 17);
+        wl_plan_expr_buffer_t saved = *expr;
+        uint8_t bytes[18] = {0};
+        memcpy(bytes, expr->data, expr->size);
+        expr->data = bytes;
+        switch (bad){
+        case 0: expr->size--; break;
+        case 1: expr->size++; break;
+        case 2: bytes[0] = WL_PLAN_EXPR_VAR_FLOAT; break;
+        case 3: bytes[6] = '9'; break;
+        default: bytes[16] = WL_PLAN_EXPR_ARITH_MOD; break;
+        }
+        uint64_t held = reserved(&f);
+        CHECK(wl_columnar_session_seal_join_input(f.s, "c", NULL,
+            NULL) == WL_COLUMNAR_SPILL_UNSUPPORTED);
+        CHECK(held == reserved(&f));
+        *expr = saved;
+        cold_input(&f, "c", 2, 13, 0, false, VIA_SEAL);
+        fixture_destroy(&f);
+    }
+    /* Cancel after the computed MAP and before the registry swap. */
+    fixture_t f;
+    const qcase_t *c = &later_maps[3];
+    fixture(&f, c->text);
+    prepare(&f, c, VIA_LOAD);
+    CHECK(!until_done(f.raw));
+    capture_t delivery = {0, 0};
+    uint64_t held = reserved(&f);
+    hooks_clear();
+    wl_columnar_session_test_observed_transaction_checkpoint = tx_checkpoint;
+    downstream_phase = 11;
+    tx_stop_hit = false;
+    CHECK(wl_session_snapshot(f.s, capture_tuple,
+        &delivery) == WL_EVALUATION_CONTROL_CANCELLED);
+    downstream_phase = 0;
+    wl_columnar_session_test_observed_transaction_checkpoint = NULL;
+    CHECK(tx_stop_hit && !delivery.rows && !head_rows(f.s,
+        "out") && held == reserved(&f));
+    CHECK(!wl_evaluation_control_reset(f.control));
+    CHECK(!wl_session_snapshot(f.s, capture_tuple, &delivery) && delivery.rows);
+    expect_heads(&f, c);
+    fixture_destroy(&f);
+    stop_case(&later_maps[0], VIA_SEAL, 1, 0);
+    stop_case(&later_maps[5], VIA_LOAD, 2, 2);
+}
+
 static unsigned downstream_mask;
 static int downstream_weight;
 static void
@@ -6311,9 +6349,51 @@ edb_downstream(void)
         ".decl e(x:int64)\nd(y,x) :- c(x,y), x > 1.\ne(x) :- d(x,y).\n",
         EDB_D("y:int64,x:int64")
         ".decl e(x:int64)\ne(7).\nd(y,x) :- c(x,y), x > 1.\ne(x) :- d(x,y).\n",
-        ".decl e(x:int64)\n.decl d(y:int64,x:int64)\n.decl c(x:int64,y:int64)\n"
-        "e(7).\nd(9,9).\nd(y,x) :- c(x,y), x > 1.\ne(x) :- d(x,y).\n"
+        (
+            ".decl e(x:int64)\n.decl d(y:int64,x:int64)\n.decl c(x:int64,y:int64)\n"
+            "e(7).\nd(9,9).\nd(y,x) :- c(x,y), x > 1.\ne(x) :- d(x,y).\n")
     };
+    /* The input can be sealed or loaded before either head is evaluated.
+     * Stop after both candidates exist, while the public images are old. */
+    for (unsigned both = 0; both < 2; both++) for (unsigned load_input = 0;
+            load_input < 2; load_input++){
+            fixture_t f;
+            fixture(&f, programs[both]);
+            if (!load_input) fill(&f, "c", 2, 13, true);
+            cold_input(&f, "c", 2, 13, 0, false, load_input?VIA_LOAD:VIA_SEAL);
+            image_t *old_d, *old_e, *now;
+            edb_image(f.s, &old_d);
+            old_e = malloc(sizeof(*old_e)); now = malloc(sizeof(*now));
+            CHECK(old_e && now);
+            image_of(f.s, "e", old_e);
+            CHECK(!until_done(f.raw));
+            uint64_t held = reserved(&f);
+            hooks_clear();
+            capture_t delivery = {0, 0};
+            downstream_phase = 11;
+            tx_stop_mode = load_input?2:1;
+            tx_stop_hit = false;
+            int rc = wl_session_snapshot(f.s, capture_tuple, &delivery);
+            downstream_phase = 0;
+            tx_stop_mode = 0;
+            CHECK(tx_stop_hit && checkpoints && !delivery.rows &&
+                held == reserved(&f));
+            CHECK(rc ==
+                (load_input?WL_EVALUATION_CONTROL_WORK_LIMIT:
+                WL_EVALUATION_CONTROL_CANCELLED));
+            image_of(f.s, "d", now); CHECK(image_equal(old_d, now));
+            image_of(f.s, "e", now); CHECK(image_equal(old_e, now));
+            CHECK(!wl_evaluation_control_reset(f.control));
+            hooks_clear();
+            CHECK(!wl_session_snapshot(f.s, capture_tuple,
+                &delivery) && checkpoints && delivery.rows &&
+                edb_equal(&f));
+            image_of(f.s, "e", now); image_of(f.raw, "e", old_e);
+            CHECK(now->count && image_equal(now, old_e));
+            snapshot_check(&f);
+            free(old_d); free(old_e); free(now);
+            fixture_destroy(&f);
+        }
     for (unsigned mode = 0; mode < 12; mode++){
         unsigned observed = mode&1;
         if (mode & 2) CHECK(!setenv("WIRELOG_JOIN_BATCH_BYTES", "256", 1));
@@ -6773,6 +6853,7 @@ main(int argc, char **argv)
         const char *name;
         void (*run)(void);
     } right_parts[] = {
+        {"later_maps", later_map_cases},
         {"right", right_cases},
         {"right_after_filter", right_after_filter_cases},
         {"right_second", right_second_cases},

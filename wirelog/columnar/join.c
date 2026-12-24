@@ -2074,6 +2074,38 @@ wl_columnar_join_scan_key(const wl_col_session_t *s,
     return wl_columnar_join_auto_key(width, name);
 }
 
+/* A terminal computed lane cannot feed another key or predicate. Check
+ * the actual bytecode column, not the output ordinal in project_indices.
+ * The ordinary controlled MAP evaluates the expression after the JOIN. */
+static bool
+wl_columnar_join_cold_integer_lane(const wl_col_session_t *s,
+    const wl_plan_relation_t *rp, uint32_t stage, uint32_t lane, uint32_t width)
+{
+    const wl_plan_op_t *map = &rp->ops[stage];
+    if (stage+2 != rp->op_count ||
+        rp->ops[stage+1].op != WL_PLAN_OP_CONSOLIDATE ||
+        rp->ops[stage-1].op != WL_PLAN_OP_JOIN || !map->map_exprs ||
+        map->map_expr_count != map->project_count ||
+        map->project_indices[lane] >= width)
+        return false;
+    const wl_plan_expr_buffer_t *expr = &map->map_exprs[lane];
+    if (!expr->data) return false;
+    const uint32_t literal = 1+sizeof(int64_t);
+    if (expr->size == literal) return expr->data[0] == WL_PLAN_EXPR_CONST_INT;
+    /* VAR(colN), CONST_INT, ADD. A uint32 column has at most ten digits. */
+    if (expr->size < 7+literal+1 || expr->size > 16+literal+1 ||
+        expr->data[0] != WL_PLAN_EXPR_VAR ||
+        expr->data[expr->size-1] != WL_PLAN_EXPR_ARITH_ADD) return false;
+    wl_plan_expr_buffer_t var = *expr;
+    var.size -= literal+1;
+    uint32_t column;
+    wirelog_column_type_t type;
+    return expr->data[var.size] == WL_PLAN_EXPR_CONST_INT &&
+           wl_columnar_eval_plan_aggregate_column(&var, width, &column) &&
+           wl_columnar_join_scan_type(s, rp, stage, column, &type, false) &&
+           type == WIRELOG_TYPE_INT64;
+}
+
 /* With `cold` set, a JOIN whose right input is not `cold` may carry a right
  * filter, which changes no width or type that the audit computes. */
 static bool
@@ -2119,8 +2151,9 @@ wl_columnar_join_cold_suffix(const wl_col_session_t *s,
                 wirelog_column_type_t type;
                 if (!wl_columnar_join_scan_type(s, rp, i,
                     op->project_indices[c], &type, reduction) ||
-                    !wl_columnar_eval_plan_cold_map_lane(op, c, width,
-                    type)) return false;
+                    (!wl_columnar_eval_plan_cold_map_lane(op, c, width, type) &&
+                    (reduction || !wl_columnar_join_cold_integer_lane(s, rp, i,
+                    c, width)))) return false;
             }
         } else if (op->op == WL_PLAN_OP_FILTER) {
             wl_columnar_eval_plan_cold_predicate_t predicate;
