@@ -300,7 +300,7 @@ typedef struct {
     bool ordinary_native_refused;
 } wl_session_source_finance_t;
 
-/* Only the ordinary released CHILD may lend its still-active LATE record.
+/* An ordinary CHILD can lend LATE after release or Native refusal.
  * Revalidate it after every operation capable of transferring ownership. */
 static inline void
 wl_session_source_late_sample(const wl_session_source_finance_t *late)
@@ -311,7 +311,7 @@ wl_session_source_late_sample(const wl_session_source_finance_t *late)
 
 int wl_session_source_reduce_finish_grant(const wl_session_t *,
     wl_evaluation_control_t *, const void *owner, uint64_t id,
-    const wl_session_source_finance_t *late);
+    const wl_session_source_finance_t *late, bool held_grant);
 
 int wl_session_source_reduce_snapshot_poll(const wl_session_t *,
     const wl_session_source_finance_t *);

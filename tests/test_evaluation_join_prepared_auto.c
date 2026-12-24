@@ -1012,6 +1012,7 @@ init_emit(init_route_row_t row, bool opening, bool cancelled,
  * same CHILD progress with fresh grants. Never retain a test reference. */
 static struct {
     unsigned stops[3];
+    bool limit;
     uint64_t id, consumed, original, attempt, prefix;
     uint64_t launch_identity[3], launch_generation[3];
     wl_evaluation_control_t *grant;
@@ -1067,7 +1068,8 @@ auto_cut_finished(const wl_col_session_t *session,
     if (!auto_cuts.grant) return;
     wl_evaluation_control_report_t report;
     CHECK(grant == auto_cuts.grant &&
-        protocol == WL_EVALUATION_CONTROL_CANCELLED &&
+        protocol == (auto_cuts.limit ? WL_EVALUATION_CONTROL_WORK_LIMIT :
+        WL_EVALUATION_CONTROL_CANCELLED) &&
         !wl_evaluation_control_report(grant, &report) &&
         report.attempt_id == auto_cuts.id && report.result == protocol &&
         report.consumed == auto_cuts.consumed);
@@ -1310,6 +1312,111 @@ disposal_end(void)
     wl_columnar_session_test_framed_grant_finished = NULL;
 }
 
+static unsigned abort_consume_stage;
+static const void *pending_launch;
+static uint64_t pending_launch_id;
+
+/* The outer gateway has paid 384. The second HOST384 is accepted only
+ * before the last sample. Neither payment consumes a retained launch. */
+static unsigned pending_seen, pending_stop;
+static uint64_t pending_refs, pending_samples;
+static uint64_t payer_identity[16], payer_id[16];
+static unsigned payers;
+
+static void
+pending_payer(wl_evaluation_control_t *grant, uint64_t id)
+{
+    uint64_t identity = wl_evaluation_control_identity(grant);
+    CHECK(identity && id && payers < 16);
+    for (unsigned i = 0; i < payers; ++i)
+        CHECK(payer_identity[i] != identity || payer_id[i] != id);
+    payer_identity[payers] = identity;
+    payer_id[payers++] = id;
+}
+
+static void
+pending_sample(const wl_columnar_eval_serial_framed_attempt_t *ctx,
+    wl_evaluation_control_t *grant, uint64_t id, unsigned point)
+{
+    CHECK(point == ++pending_seen && grant != ctx->control &&
+        grant != pending_launch && ctx->pending_funding == pending_launch &&
+        ctx->pending_funding_id == pending_launch_id &&
+        ctx->pending_action == WL_COLUMNAR_EVAL_SERIAL_FRAMED_CHILD);
+    if (point == 1) pending_payer(grant, id);
+    uint64_t refs, paid;
+    CHECK(!wl_evaluation_control_test_references(ctx->pending_funding, &refs));
+    if (!pending_refs) pending_refs = refs;
+    CHECK(refs >= 2 && refs == pending_refs);
+    CHECK(!wl_evaluation_control_test_active_consumed(grant, id, &paid) &&
+        paid == (point == 8 ? 768u : 384u));
+    if (point != pending_stop) return;
+    CHECK(!auto_cuts.grant && !wl_columnar_eval_stack_test_auto_observe(
+            ctx->frame, ctx->session, &auto_cuts.before));
+    auto_cuts.id = id;
+    auto_cuts.grant = grant;
+    auto_cuts.consumed = paid;
+    auto_cuts.attempt = ctx->attempt_id;
+    CHECK(!wl_evaluation_control_test_active_consumed(ctx->control,
+        ctx->attempt_id, &auto_cuts.original));
+    pending_samples = wl_evaluation_control_test_held_samples();
+    if (!auto_cuts.limit) wl_evaluation_control_request_cancel(grant);
+}
+
+/* Exercise the same launch through the production ADVANCE classifier. */
+static const struct {
+    unsigned point, limit;
+} retry_cases[] = {
+    {1, 896}, {2, 896}, {3, 896}, {4, 896}, {4, 896}, {4, 896},
+    {5, 896}, {6, 896}, {7, 896}, {8, 896}, {7, 767}, {8, 895}, {0, 896}
+};
+static unsigned retries, retry_samples;
+
+static uint64_t
+retry_limit(const wl_col_session_t *session,
+    wl_columnar_eval_serial_framed_host_action_t action, uint64_t limit)
+{
+    if (action != WL_COLUMNAR_EVAL_SERIAL_FRAMED_ADVANCE ||
+        !session->cleanup_active || disposal.completed) return limit;
+    wl_columnar_eval_stack_test_auto_observation_t view;
+    CHECK(!wl_columnar_eval_stack_test_auto_observe(session->cleanup_active,
+        session, &view));
+    if (!view.launch || view.finish ||
+        view.receipt_phase != WL_COLUMNAR_EVAL_STACK_PREPARED_ACKED)
+        return limit;
+    if (!retries) {
+        pending_launch = view.launch;
+        pending_launch_id = view.launch_id;
+    }
+    CHECK(view.launch == pending_launch && view.launch_id == pending_launch_id);
+    pending_seen = 0;
+    CHECK(retries < sizeof(retry_cases) / sizeof(retry_cases[0]));
+    pending_stop = retry_cases[retries].point;
+    auto_cuts.limit = retry_cases[retries].limit < 896;
+    wl_columnar_eval_serial_test_pending_sample = pending_sample;
+    return retry_cases[retries].limit;
+}
+
+static void
+retry_finished(const wl_col_session_t *session,
+    wl_columnar_eval_serial_framed_host_action_t action,
+    wl_evaluation_control_t *grant, int protocol)
+{
+    if (!wl_columnar_eval_serial_test_pending_sample) return;
+    CHECK(action == WL_COLUMNAR_EVAL_SERIAL_FRAMED_ADVANCE);
+    if (pending_stop) {
+        CHECK(auto_cuts.grant && pending_seen == pending_stop &&
+            wl_evaluation_control_test_held_samples() - pending_samples ==
+            retry_samples);
+        auto_cut_finished(session, action, grant, protocol);
+        ++retries;
+    } else {
+        CHECK(pending_seen == 8 && disposal.launch == pending_launch &&
+            disposal.refs == pending_refs && disposal.paid == 896);
+        disposal_finished(session, action, grant, protocol);
+    }
+    wl_columnar_eval_serial_test_pending_sample = NULL;
+}
+
 /* The session parent's initializer on one route, defined by the branch the
  * step takes and asserted at every action:
  *
@@ -1380,6 +1487,21 @@ test_prepared_init_session(init_route_row_t row)
         o.constructions == healthy.constructions && o.calls == healthy.calls &&
         !auto_cuts.grant && auto_cuts.stops[0] == 6 &&
         auto_cuts.stops[1] == 13 && auto_cuts.stops[2] == 13);
+    memset(&auto_cuts, 0, sizeof(auto_cuts));
+    disposal_start(0, false);
+    pending_refs = payers = retries = 0;
+    /* 33 held reads plus both sides of capture and one parent check.
+     * Observed STEP reaches four more binding and key checks. */
+    retry_samples = observed ? 40 : 36;
+    wl_columnar_session_test_framed_grant_limit = retry_limit;
+    wl_columnar_session_test_framed_grant_finished = retry_finished;
+    init_session_case(program, snapshot, observed,
+        &(init_plan_t){.construction = 1u, .successors = true}, &o);
+    wl_columnar_session_test_framed_grant_limit = NULL;
+    disposal_end();
+    CHECK(!auto_cuts.grant && retries == 12 && payers == 13 &&
+        !o.result && o.consumed == healthy.consumed &&
+        o.constructions == healthy.constructions && o.calls == healthy.calls);
     const struct {
         unsigned stop, denial;
         bool finish;
@@ -1827,41 +1949,6 @@ test_prepared_parent_parked(void)
         && o.retry.cp49 == 1u && !o.retry.preflight_count);
 }
 
-static unsigned abort_consume_stage;
-static const void *abort_launch;
-static uint64_t abort_launch_id;
-
-/* The outer gateway has paid 384. The second HOST384 is accepted only
- * before the last sample. Neither payment consumes a retained launch. */
-static unsigned pending_seen, pending_stop;
-static uint64_t pending_refs;
-
-static void
-pending_sample(const wl_columnar_eval_serial_framed_attempt_t *ctx,
-    wl_evaluation_control_t *grant, uint64_t id, unsigned point)
-{
-    CHECK(point == ++pending_seen && grant != ctx->control &&
-        grant != abort_launch && ctx->pending_funding == abort_launch &&
-        ctx->pending_funding_id == abort_launch_id &&
-        ctx->pending_action == WL_COLUMNAR_EVAL_SERIAL_FRAMED_CHILD);
-    uint64_t refs, paid;
-    CHECK(!wl_evaluation_control_test_references(ctx->pending_funding, &refs));
-    if (!pending_refs) pending_refs = refs;
-    CHECK(refs >= 2 && refs == pending_refs);
-    CHECK(!wl_evaluation_control_test_active_consumed(grant, id, &paid) &&
-        paid == (point == 8 ? 768u : 384u));
-    if (point != pending_stop) return;
-    CHECK(!auto_cuts.grant && !wl_columnar_eval_stack_test_auto_observe(
-            ctx->frame, ctx->session, &auto_cuts.before));
-    auto_cuts.id = id;
-    auto_cuts.grant = grant;
-    auto_cuts.consumed = paid;
-    auto_cuts.attempt = ctx->attempt_id;
-    CHECK(!wl_evaluation_control_test_active_consumed(ctx->control,
-        ctx->attempt_id, &auto_cuts.original));
-    wl_evaluation_control_request_cancel(grant);
-}
-
 static uint64_t
 abort_consume_limit(const wl_col_session_t *session,
     wl_columnar_eval_serial_framed_host_action_t action, uint64_t limit)
@@ -1875,15 +1962,15 @@ abort_consume_limit(const wl_col_session_t *session,
         WL_COLUMNAR_EVAL_STACK_PREPARED_ACKED) return limit;
     if (abort_consume_stage == 0
         && action == WL_COLUMNAR_EVAL_SERIAL_FRAMED_ADVANCE) {
-        abort_launch = observation.launch;
-        abort_launch_id = observation.launch_id;
+        pending_launch = observation.launch;
+        pending_launch_id = observation.launch_id;
         wl_evaluation_control_request_cancel(session->base.evaluation_control);
         ++abort_consume_stage;
         return 895;
     }
     if (action == WL_COLUMNAR_EVAL_SERIAL_FRAMED_ABORT) {
-        CHECK(observation.launch == abort_launch
-            && observation.launch_id == abort_launch_id);
+        CHECK(observation.launch == pending_launch
+            && observation.launch_id == pending_launch_id);
         CHECK(!wl_evaluation_control_active_attempt_id(
                 (wl_evaluation_control_t *)observation.launch));
         unsigned stage = abort_consume_stage++;
@@ -1914,7 +2001,7 @@ test_production_abort_consume(unsigned stop)
     const int64_t edges[] = {1, 2, 2, 3, 3, 4};
     CHECK(!wl_session_insert(session, "edge", edges, 3, 2));
     abort_consume_stage = 0;
-    abort_launch = NULL;
+    pending_launch = NULL;
     wl_columnar_session_test_framed_grant_limit = abort_consume_limit;
     int result = EAGAIN;
     for (unsigned turn = 0; abort_consume_stage == 0; ++turn) {
@@ -1930,12 +2017,13 @@ test_production_abort_consume(unsigned stop)
     memset(&auto_cuts, 0, sizeof(auto_cuts));
     wl_columnar_session_test_framed_grant_finished = auto_cut_finished;
     wl_columnar_eval_serial_test_pending_sample = pending_sample;
-    pending_refs = 0;
+    pending_refs = payers = 0;
     for (pending_stop = 1; pending_stop <= 8; ++pending_stop) {
         pending_seen = 0;
         CHECK(wl_columnar_session_test_host_abort((wl_col_session_t *)session)
             == WL_EVALUATION_CONTROL_CANCELLED);
-        CHECK(!auto_cuts.grant && pending_seen == pending_stop);
+        CHECK(!auto_cuts.grant && pending_seen == pending_stop &&
+            wl_evaluation_control_test_held_samples() - pending_samples == 23);
     }
     wl_columnar_eval_serial_test_pending_sample = NULL;
     /* The one-short ABORT left the CHILD parked. Stop each of its two

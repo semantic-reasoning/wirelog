@@ -762,6 +762,107 @@ remaining capacity and failed checks supply no refund. The upper on
 elapsed scalar work between cancellation observations is a separate
 obligation, including the actual actor transfer between P3 and P4.
 
+#### Stopped consumption and the next ordinary CHILD attempt
+
+The first HOST384 and BODY settlement precede the retained predicate.
+A failed P1–P8, second HOST384, automatic 128 or check 12–13 can
+return CANCELLED or WORK_LIMIT before the launch is removed. The
+facade now distinguishes that Native stop from release. A protocol
+error, an unsuccessful BODY or a missing automatic launch cannot
+set the refusal bit. The direct consumer has no reply. Both bits
+are cleared at the two reply reuse sites. In the request worksheet
+allow an extra 12 for the two pre-dispatch writes and 12 for the
+two facade writes, each pair in its own interval. The last request
+and fresh-generation maxima become 191 and 252.
+
+On refusal the old reference, protocol and inactive grant generation
+still belong to the pending tuple. The payer remains live, including
+during receipt capture. The ABORT poll after physical consumption is
+unreachable. A late price or FINISH cannot clear the previous tuple.
+The next payer must pass the full entry proof and pay again.
+
+For the ordinary non-REDUCE scope use the larger mutex and atomic
+fronts, no outer host, no retirement lease, no REDUCE cleanup ID,
+no first bootstrap and no independent receipt ACK. Include a held
+tail of 12 and the next guarded ID and Native RMW front of 44 where
+both ends are held. A stopped predicate already latched the result.
+The following reads check progress without re-entering the lock.
+
+| Native interval on refusal | Scalar allowances | Upper |
+| --- | --- | ---: |
+| Positive cancellation read to locked read at P2–P8 | Branch and call 14, argument and TLS guards 30, lock 21, active and generation 19, kernel through RMW 24 | 108 |
+| Last locked read to first held progress | Stop or failed finite comparison and result 38, unlock and return 31, pending or automatic unwind including unmatched extrema cut 60, stop classification 24, held front 44 | 197 |
+| First held progress to facade read, then to host read, each | Endpoints 56, bit store or return 12, call exits and protocol binding 24, reply and disposition predicates 32 | 124 |
+| Host read through inactive BODY classification | Endpoints 56, null host and bridge tests 32, frame progress 32, ordinary predicates and completed write 56 | 176 |
+| Across ordinary reply assignment | Endpoints 56, 17 fields at five per field, both bases and redirection 16, branches 12 | 169 |
+| Without Source, host read through reply bypass | Endpoints 56, dispatch and inactive tests 40, frame progress 32, branches 16 | 144 |
+| After reply through entry to capture | Endpoints 56, bootstrap and ACK tests 36, frame progress 32, loan setup 22 | 146 |
+| Within parent and binding proof, each | Endpoints 56, frame progress 32, calls and exits 32, body and observe predicates 18, longest predicate group 96 | 234 |
+| Key validation through return | Endpoints 56, frame progress 32, dispatch and child 32, five key checks 52, empty slot and five-field copy 46 | 218 |
+| Capture return to 8 | Endpoints 56, outer, bootstrap and ACK predicates 30, frame progress 32 | 118 |
+
+The reply contains three result or kind scalars, three booleans,
+five key fields and six status fields. The parent checks separate
+session and phase, operation and mode, child extent, binding identity
+and generation, and plan and dynamic entries. Each group uses at
+most eight scalar predicates with their branches. For the last group
+allow 24 for the indexed plan comparison within the 96. A failed
+group exits to the caller's read. The key copy requires successful
+authentication and an empty slot. No observer has permission to
+publish a key on failure.
+
+An inactive ordinary BODY follows the same held rebegin, LATE price
+and registration as a release. Allow four extra units at the selection
+of 9 for the additional disposition test, taking 208 to 212. The
+BEGIN interior and the 249 charge interval are unchanged. The three
+short registration and return observations each bracket the private
+locked check with held Native reads. Refusal skips the sticky latch
+at 11. It reaches the same post-decision and terminal reads. With
+no Source the rotation and charge are absent. Between 8 and 9 and
+between 9 and 10 allow 56 for endpoints, 32 for the selection and
+absent record branches and 24 for setup or dispatch, at most 112
+each. The finisher uses the explicit held flag even with no LATE
+record. The ordinary terminal bounds below cover the shorter null
+record path as well. Neither a failed BEGIN nor a replacement payment
+can borrow the successful BEGIN or private price proof.
+
+For the ordinary retry take the combined incoming split from the
+[BOOT lower](ORDINARY_JOIN_PARENT.md#outstanding-combined-work-at-boot).
+Use 248, 95, 104 and 120 before BANK 248, 88, 104 and private 105.
+The combined residuals are at most 256, 249, 249 and 234. The
+[ordinary 135 floor](K3_FRAME_ACCOUNTING.md#outstanding-accepted-work)
+before 100, 140, 120, 56, 56, 176, 40, 112 and 112 leaves 199, 204,
+189, 110, 56, 176, 81, 112 and 112. Keep each accepted HOST384 in
+the Native report as a BODY tariff. No new private price is assigned
+to it. A refused 128 leaves at most 112. With an accepted 128 and
+a later stop use the successful prefix above, leaving at most 128.
+
+Before an ordinary accepted 157, count only five complete held reads
+after the failed predicate and the finite positive debit through
+its store. The reads are in the consumer, facade and host, before
+the reply copy and after it. Each contributes at least 16 from three
+call-front units, four for ID and short-circuit, five for the active
+accessor and return, two for comparison and branch and two for the
+cancellation access. The 80-unit debit lower gives at least 160,
+enough to retire either residual. The ordinary 135 floor before
+80, 72 and 176 leaves 102, 72 and 176. Allow another 10 on STEP
+without using any work credit. Carry 186 on STEP or 176 on Snapshot
+through the boundary into the next BOOT. This is closed under
+repetition. On the no-Source ABORT fixture there is no LATE price.
+Before another attempt the same first three reads, the two capture
+boundary reads and the reads at 7, 8 and 9 supply at least 128.
+An earlier refusal never receives the lower for an unexecuted debit.
+
+The four prepared histories each cancel P1–P8 including three
+consecutive P4 stops and use limits 767, 895 and 896. They require
+13 distinct paying generations, an unchanged launch until the last
+attempt, one disposition and matching successor content. From the
+stopped predicate the held-read counter covers 33 reads outside
+capture, two at its boundaries and either one or five inside the
+parent and key proof. The parked ABORT uses 16 outside capture and
+seven across it. The counters include private progress where present.
+They test execution of the branches independently of the scalar caps.
+
 #### Irreversible launch disposition and return
 
 The last refusal point is 13. After it the retained reference and
