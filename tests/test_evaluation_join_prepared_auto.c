@@ -1111,6 +1111,86 @@ static struct {
     bool finish, terminal, exhausted_late;
 } disposal;
 
+extern void (*wl_columnar_session_test_request_cut)(
+    const wl_session_source_finance_t *, bool);
+extern void (*wl_columnar_session_test_ordinary_settled)(void);
+
+static struct {
+    const char *scenario;
+    uint64_t request, source, grant, generation, previous;
+    unsigned turns;
+    bool selected;
+} trace;
+
+static void
+trace_request(const wl_session_source_finance_t *source, bool after)
+{
+    if (after || !source->ordinary_join) return;
+    trace.request = wl_evaluation_control_test_payment_count();
+    trace.source = wl_evaluation_control_identity(source->control);
+}
+
+/* Select only a grant authenticated by the retained-launch fixture or
+ * the failed predispatch rotation. No control is retained by this trace. */
+static void
+trace_select(const wl_evaluation_control_t *grant, uint64_t generation)
+{
+    if (!trace.scenario) return;
+    CHECK(!trace.selected && trace.source && trace.request >= 6);
+    trace.selected = true;
+    trace.grant = grant ? wl_evaluation_control_identity(grant) : 0;
+    trace.generation = generation;
+}
+
+static void
+trace_settled(void)
+{
+    if (!trace.selected) return;
+    uint64_t end = wl_evaluation_control_test_payment_count();
+    uint64_t first = trace.turns ? trace.previous : trace.request - 6;
+    CHECK(first <= trace.request - 6 && trace.request <= end);
+    printf("K3PATH %s %u", trace.scenario, ++trace.turns);
+    for (uint64_t i = first; i < end; ++i) {
+        wl_evaluation_control_test_payment_t payment =
+            wl_evaluation_control_test_payment(i);
+        char role;
+        if (payment.bank) role = 'B';
+        else if (payment.identity == trace.source) role = 'S';
+        else if (payment.identity == trace.grant &&
+            payment.attempt == trace.generation) role = 'N';
+        else {
+            CHECK(payment.identity && payment.identity == disposal.reserve);
+            role = 'R';
+        }
+        printf(" %c%" PRIu64 ".%" PRIu64 ".%" PRIu64 ".%" PRIu64,
+            role, payment.work, payment.identity, payment.attempt,
+            payment.lifetime);
+    }
+    putchar('\n');
+    trace.previous = end;
+    trace.selected = false;
+}
+
+static void
+trace_begin(const char *scenario)
+{
+    memset(&trace, 0, sizeof(trace));
+    trace.scenario = scenario;
+    wl_evaluation_control_test_trace_payments(true);
+    wl_columnar_session_test_request_cut = trace_request;
+    wl_columnar_session_test_ordinary_settled = trace_settled;
+}
+
+static void
+trace_end(unsigned turns)
+{
+    CHECK(!trace.selected && trace.turns == turns);
+    wl_columnar_session_test_ordinary_settled = NULL;
+    wl_columnar_session_test_request_cut = NULL;
+    wl_evaluation_control_test_trace_payments(false);
+    trace.scenario = NULL;
+}
+
 static void
 disposal_cut(wl_columnar_eval_serial_framed_attempt_t *ctx,
     wl_evaluation_control_t *grant, uint64_t id, unsigned ordinal)
@@ -1251,6 +1331,7 @@ disposal_finished(const wl_col_session_t *session,
 {
     (void)action;
     if (!disposal.grant) return;
+    trace_select(grant, disposal.id);
     /* Two Native reads follow the decision at 11. Only a still-live
      * LATE generation can contribute the other three. */
     if (disposal.late == 4) {
@@ -1357,6 +1438,7 @@ rotation_closed(const wl_session_source_finance_t *record,
     disposal.private_control = record->control;
     disposal.private_paid = report->consumed;
     disposal.exhausted_late = generations_left == 2;
+    if (generations_left == 1) trace_select(NULL, 0);
 }
 
 static void
@@ -1470,12 +1552,23 @@ retry_finished(const wl_col_session_t *session,
     wl_columnar_eval_serial_framed_host_action_t action,
     wl_evaluation_control_t *grant, int protocol)
 {
+    /* The same retained launch crosses a real STATUS between attempts.
+     * Bind its independent grant before the next ADVANCE replaces it. */
+    if (retries && !disposal.completed &&
+        action == WL_COLUMNAR_EVAL_SERIAL_FRAMED_STATUS) {
+        wl_evaluation_control_report_t report;
+        CHECK(!wl_evaluation_control_report(grant, &report) &&
+            !report.result && report.consumed == 768);
+        trace_select(grant, report.attempt_id);
+        return;
+    }
     if (!wl_columnar_eval_serial_test_pending_sample) return;
     CHECK(action == WL_COLUMNAR_EVAL_SERIAL_FRAMED_ADVANCE);
     if (pending_stop) {
         CHECK(auto_cuts.grant && pending_seen == pending_stop &&
             wl_evaluation_control_test_held_samples() - pending_samples ==
             retry_samples);
+        trace_select(grant, payer_id[payers - 1]);
         auto_cut_finished(session, action, grant, protocol);
         ++retries;
     } else {
@@ -1549,6 +1642,9 @@ test_prepared_init_session(init_route_row_t row)
      * enough generations. Only the first case may repeat the gateway request. */
     for (generations_left = 1; generations_left <= 4; ++generations_left) {
         static const unsigned counts[] = {0, 1, 5, 3, 0};
+        static const char *const names[] = {NULL, "max1", "max2", "max3",
+                                            "max4"};
+        trace_begin(names[generations_left]);
         disposal_start(0, false);
         wl_session_test_late_progress = NULL;
         wl_session_test_k3_return_receipt = rotation_receipt;
@@ -1557,6 +1653,7 @@ test_prepared_init_session(init_route_row_t row)
             seed_ordinary_rotation;
         init_session_case(program, snapshot, observed,
             &(init_plan_t){.construction = 1u, .successors = true}, &o);
+        trace_end(generations_left == 1 ? 2 : 1);
         CHECK(!wl_columnar_session_test_ordinary_finance_entry &&
             !o.result && o.consumed == healthy.consumed &&
             o.constructions == healthy.constructions &&
@@ -1593,6 +1690,7 @@ test_prepared_init_session(init_route_row_t row)
         auto_cuts.stops[1] == 13 && auto_cuts.stops[2] == 13);
     memset(&auto_cuts, 0, sizeof(auto_cuts));
     disposal_start(0, false);
+    trace_begin("retry");
     pending_refs = payers = retries = 0;
     /* 33 held reads plus both sides of capture and one parent check.
      * Observed STEP reaches four more binding and key checks. */
@@ -1603,6 +1701,7 @@ test_prepared_init_session(init_route_row_t row)
         &(init_plan_t){.construction = 1u, .successors = true}, &o);
     wl_columnar_session_test_framed_grant_limit = NULL;
     disposal_end();
+    trace_end(25);
     CHECK(!auto_cuts.grant && retries == 12 && payers == 13 &&
         !o.result && o.consumed == healthy.consumed &&
         o.constructions == healthy.constructions && o.calls == healthy.calls);
@@ -1620,12 +1719,15 @@ test_prepared_init_session(init_route_row_t row)
     for (unsigned lane = 0; lane < sizeof(cases) / sizeof(cases[0]); ++lane) {
         disposal_start(cases[lane].stop, cases[lane].finish);
         disposal.denial = cases[lane].denial;
+        bool trace_denial = disposal.denial && !disposal.stop;
+        if (trace_denial) trace_begin(disposal.denial == 1 ? "short" : "late");
         if (disposal.denial) wl_session_test_k3_return_receipt =
                 disposal_receipt;
         init_session_case(program, snapshot, observed,
             &(init_plan_t){.construction = 1u, .successors = true}, &o);
         disposal_end();
         wl_session_test_k3_return_receipt = NULL;
+        if (trace_denial) trace_end(1);
         CHECK(disposal.late == 4);
         CHECK(!o.result && o.consumed == healthy.consumed &&
             o.constructions == healthy.constructions &&
@@ -2606,8 +2708,6 @@ bound_metadata_refusal(wl_session_t *session, bool factory)
     CHECK(columnar->delta_cb == callback && columnar->delta_data == userdata);
 }
 
-extern void (*wl_columnar_session_test_request_cut)(
-    const wl_session_source_finance_t *, bool);
 extern void (*wl_columnar_eval_serial_test_body_native)(
     const wl_columnar_eval_serial_framed_host_request_t *,
     const wl_session_source_finance_t *);

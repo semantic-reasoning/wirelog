@@ -6,10 +6,13 @@ import json
 import os
 from pathlib import Path
 import re
+import runpy
 import shutil
 import subprocess
 import tempfile
 
+
+check_paths = runpy.run_path(str(Path(__file__).with_name("check-k3-receipts.py")))["check_paths"]
 
 SELECTORS = [
     "root", "root-sticky", "root-sticky-cancel", "root-sticky-ended",
@@ -235,6 +238,8 @@ def prepared_profile(actual, stdout, sessions=None):
         for route in ("default", "recursive", "observed", "snapshot"):
             name = "evaluation_join_prepared_init_" + route
             summary += ", " + session_profile(route, steps, sessions.get(name, ""))
+            check_paths(route, sessions.get(name, ""))
+        summary += ", 128 retained payment windows"
     return summary
 
 

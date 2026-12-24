@@ -96,7 +96,7 @@ static _Thread_local int wl_observation_meter_in_charge;
  * each issuance, including rearm. Staging, parking and reading a completed
  * report never create or retire a slot. No callbacks under the payer lock. */
 typedef struct {
-    uint64_t identity, attempt, limit, paid;
+    uint64_t identity, attempt, limit, paid, lifetime;
     const void *owner;
     const wl_evaluation_control_source_bank_t *bank;
 } wl_evaluation_control_test_slot_t;
@@ -107,6 +107,39 @@ static WL_EVALUATION_CONTROL_SOURCE_THREAD_LOCAL struct {
     bool enabled;
     wl_evaluation_control_test_receipts_t counts;
 } wl_receipts;
+
+/* Retain only the selected history's trailing payments. Slot ordinals
+ * distinguish BANK attempt-one reissues even when FINISH swaps slots.
+ * Owner, attempt and limit have already been matched by wl_receipt_find. */
+static WL_EVALUATION_CONTROL_SOURCE_THREAD_LOCAL struct {
+    wl_evaluation_control_test_payment_t events[64];
+    uint64_t count;
+    bool enabled;
+} wl_payments;
+
+void
+wl_evaluation_control_test_trace_payments(bool enabled)
+{
+    if (enabled == wl_payments.enabled || wl_receipts.enabled) abort();
+    wl_payments.count = 0;
+    wl_payments.enabled = enabled;
+}
+
+uint64_t
+wl_evaluation_control_test_payment_count(void)
+{
+    if (!wl_payments.enabled || !wl_receipts.enabled) abort();
+    return wl_payments.count;
+}
+
+wl_evaluation_control_test_payment_t
+wl_evaluation_control_test_payment(uint64_t index)
+{
+    uint64_t end = wl_evaluation_control_test_payment_count();
+    /* Never silently truncate an interval to the size of the ring. */
+    if (index >= end || end - index > 64) abort();
+    return wl_payments.events[index % 64];
+}
 
 void
 wl_evaluation_control_test_receipts_begin(void)
@@ -134,7 +167,8 @@ wl_receipt_issue(const wl_evaluation_control_t *c)
     for (unsigned i = 0; i < wl_receipts.live; ++i)
         if (wl_receipts.slots[i].identity == c->identity) abort();
     wl_receipts.slots[wl_receipts.live++] = (wl_evaluation_control_test_slot_t){
-        c->identity, c->attempt_id, c->attempt_limit, 0, c->owner,
+        c->identity, c->attempt_id, c->attempt_limit, 0,
+        wl_receipts.counts.issued + 1, c->owner,
         c->source_bank_class
     };
     ++wl_receipts.counts.issued;
@@ -161,6 +195,14 @@ wl_receipt_pay(const wl_evaluation_control_t *c, uint64_t work)
     wl_evaluation_control_test_slot_t *slot = wl_receipt_find(c);
     if (work > UINT64_MAX - wl_receipts.counts.paid ||
         slot->paid + work != c->consumed) abort();
+    if (wl_payments.enabled) {
+        if (wl_payments.count == UINT64_MAX) abort();
+        wl_payments.events[wl_payments.count++ % 64] =
+            (wl_evaluation_control_test_payment_t){
+            slot->identity, slot->attempt, slot->lifetime, work,
+            slot->bank != NULL
+        };
+    }
     slot->paid += work;
     wl_receipts.counts.paid += work;
 }

@@ -60,6 +60,17 @@ int wl_evaluation_control_retain_try(wl_evaluation_control_t *control);
 typedef struct {
     uint64_t issued, bank, finished, empty, paid, reported;
 } wl_evaluation_control_test_receipts_t;
+/* The window ends at the current positive payment. A caller must supply
+ * its first sequence number and prove the entire interval was retained. */
+typedef struct {
+    uint64_t identity, attempt, lifetime, work;
+    bool bank;
+} wl_evaluation_control_test_payment_t;
+void wl_evaluation_control_test_trace_payments(bool);
+uint64_t wl_evaluation_control_test_payment_count(void);
+wl_evaluation_control_test_payment_t wl_evaluation_control_test_payment(
+    uint64_t);
+
 void wl_evaluation_control_test_receipts_begin(void);
 wl_evaluation_control_test_receipts_t wl_evaluation_control_test_receipts_end(
     void);

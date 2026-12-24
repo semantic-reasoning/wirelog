@@ -1180,6 +1180,14 @@ test('ci_pr_build_timeout_contract', py3,
      args: [meson.project_source_root() / 'scripts/ci/test-ci-pr-build-timeouts.py'],
      suite: 'abi')
 
+# Use the real production and hooked Clang commands from this build.
+if host_machine.system() == 'linux' and cc.get_id() == 'clang'
+  test('ci_k3_issuers', py3,
+       args: [meson.project_source_root() / 'scripts/ci/check-k3-issuers.py',
+              meson.project_build_root()],
+       suite: 'abi', timeout: 180)
+endif
+
 test('ci_k3_msvc_c11_toolset', py3,
      args: [meson.project_source_root() / 'scripts/ci/test-k3-msvc-toolset.py'],
      suite: 'abi')
