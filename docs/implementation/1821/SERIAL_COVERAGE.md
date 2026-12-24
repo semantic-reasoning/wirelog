@@ -5896,3 +5896,26 @@ one or two explicit fact heads. It checks no snapshot delivery before
 publication, restored credits and a successful reset and retry. Spill
 mode excludes delta observation in both sessions, so signed event tests
 use resident inputs.
+
+### Empty declared left input and repeated cold right reads (#2301)
+
+The right-input admission check now uses the same type and width lookup
+as the JOIN source for a registered left relation with no columns or rows.
+STEP and SNAPSHOT recheck the binding after loading closes. The existing
+key and suffix checks still apply. Admission borrows the plan metadata,
+allocates no rows and leaves scan accounting and copy ownership unchanged.
+
+`evaluation_cold_twice_sources` checks empty output width, types and
+snapshot parity after sealing and loading for two reads, a filter, three
+reads and composite keys. Three plans that also require the missing input
+on the right return ENOTSUP on both routes at STEP when that input
+remains absent. The controlled check precedes any scan and retains credits.
+Loading that input before STEP permits alternating reads. For an intervening
+third relation the test checks both populated and absent bindings. The
+execution check looks up each right binding in the existing cold list or
+resident registry without allocating a hash.
+`evaluation_cold_both_right_first_sources` and
+`evaluation_cold_later_maps_sources` also load the left after the right
+and check populated results. The MAP suite rejects a valid variable that
+points at a symbol instead of an integer, checks credit preservation and
+retries with the original operand.

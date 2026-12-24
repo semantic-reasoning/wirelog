@@ -289,8 +289,8 @@
  * denials on both routes behave as with one such JOIN; the full STEP consumes
  * the same work on both routes; a STRING left key at the later JOIN from an
  * edited plan is refused under control; and over a first input never inserted
- * the controlled session refuses the seal or load, the uncontrolled STEP
- * returning ENOTSUP or no head row.
+ * both sessions return an empty result unless a JOIN needs the absent
+ * input on its right, which fails STEP in both sessions.
  *
  * Self, run with the argument "self": the rule's first input may be the cold
  * input itself, which one JOIN or more of the rule read again as their right
@@ -370,9 +370,8 @@
  * one scan; the full STEP consumes the same work on both routes; and a STRING
  * left key at a later JOIN of the copy from an edited plan is refused under
  * control, the right input sealed second or first, while the uncontrolled STEP
- * returns ENOTSUP. Refused under control only: with a later JOIN of the copy,
- * the right input sealed or loaded first while the first input has no row and
- * no column, as when the first input is loaded next, which is then admitted.
+ * returns ENOTSUP. The repeated right input can be sealed or loaded
+ * first while the left input is empty and will be loaded next.
  *
  * Turns, run with the arguments "turns" and "turns_last", one per seal order:
  * over two cold inputs whose JOINs read them in turns, stops at every
@@ -2952,15 +2951,32 @@ second_absent_case(via_t via, const char *name)
     fixture_destroy(&f);
 }
 
-/* A cold right input read twice over a resident first input declared but
- * never inserted. The uncontrolled session admits the seal or load; its
- * STEP checks the left input of each JOIN of the cold input, and returns
- * ENOTSUP where a later one's left key is not a column of the earlier
- * JOINs' output, completing with no head row otherwise. Over such an input
- * the output of a controlled JOIN has none of its columns, so a later JOIN
- * of the copy would resolve its keys against other columns than the
- * uncontrolled one: the controlled session refuses the seal or load, and
- * its STEP returns what it returns in a session that never tried. */
+static void
+twice_third_case(via_t via, bool populated)
+{
+    where = "twice_third";
+    fixture_t f;
+    fixture(&f, ".decl a(x:int64,y:int64)\n.decl c(y:int64,z:int64)\n"
+        ".decl b(z:int64,v:int64)\n.decl out(x:int64,u:int64)\n"
+        "out(x,u) :- a(x,y), c(y,z), b(z,v), c(v,u).\n");
+    if (populated) fill(&f, "b", 2, 13, true);
+    if (via == VIA_SEAL) fill(&f, "c", 2, 13, true);
+    cold_input(&f, "c", 2, 13, 0, false, via);
+    int expected = populated ? 0 : ENOTSUP;
+    CHECK(until_done(f.raw) == expected);
+    hooks_clear();
+    uint64_t held = reserved(&f);
+    CHECK(until_done(f.s) == expected);
+    if (populated) CHECK(checkpoints && join_checkpoints);
+    else CHECK(!checkpoints && held == reserved(&f));
+    CHECK(!head_rows(f.raw, "out") && !head_rows(f.s, "out"));
+    if (populated) snapshot_check(&f);
+    fixture_destroy(&f);
+}
+
+/* A repeated cold right input can join against an empty declared
+ * left. An intervening read of the absent left as a right input still
+ * returns ENOTSUP in both sessions at STEP. */
 static void
 twice_absent_case(via_t via, const char *name, int raw_rc)
 {
@@ -2970,30 +2986,27 @@ twice_absent_case(via_t via, const char *name, int raw_rc)
     const qcase_t *c = find_qcase(name);
     fixture_t f;
     fixture(&f, case_text(c));
-    if (via == VIA_SEAL) {
-        fill(&f, c->cold, c->width, c->rows, true);
-        CHECK(wl_columnar_session_seal_join_input(f.raw, c->cold, NULL,
-            NULL) == WL_COLUMNAR_SPILL_OK);
-        CHECK(wl_columnar_session_seal_join_input(f.s, c->cold, NULL,
-            NULL) == WL_COLUMNAR_SPILL_UNSUPPORTED);
-    } else {
-        CHECK(load(f.raw, c->cold, c->width, c->rows) ==
-            WL_COLUMNAR_SPILL_OK);
-        CHECK(load(f.s, c->cold, c->width, c->rows) ==
-            WL_COLUMNAR_SPILL_UNSUPPORTED);
-    }
-    CHECK(until_done(f.raw) == raw_rc && head_rows(f.raw, "out") == 0);
+    if (via == VIA_SEAL) fill(&f, c->cold, c->width, c->rows, true);
+    cold_input(&f, c->cold, c->width, c->rows, 0, false, via);
+    CHECK(until_done(f.raw) == raw_rc);
     hooks_clear();
-    int rc = until_done(f.s);
-    CHECK(!checkpoints);
-    fixture_t g;
-    fixture(&g, case_text(c));
-    if (via == VIA_SEAL) fill(&g, c->cold, c->width, c->rows, false);
-    int expected = until_done(g.s);
-    if (rc != expected)
-        fprintf(stderr, "%s: rc %d, unsealed %d\n", where, rc, expected);
-    CHECK(rc == expected);
-    fixture_destroy(&g);
+    uint64_t held = reserved(&f);
+    CHECK(until_done(f.s) == raw_rc);
+    if (raw_rc) {
+        CHECK(!checkpoints && held == reserved(&f));
+        CHECK(!head_rows(f.raw, "out") && !head_rows(f.s, "out"));
+    } else {
+        CHECK(checkpoints && join_checkpoints);
+        CHECK(!head_rows(f.raw, "out") && !head_rows(f.s, "out"));
+        const col_rel_t *a = session_find_rel((wl_col_session_t *)f.s, "out");
+        const col_rel_t *b = session_find_rel((wl_col_session_t *)f.raw, "out");
+        CHECK(a && b && a->ncols == b->ncols);
+        for (uint32_t col = 0; col < a->ncols; col++)
+            CHECK((a->column_types ? a->column_types[col] :
+                WIRELOG_TYPE_INT64) ==
+                (b->column_types ? b->column_types[col] : WIRELOG_TYPE_INT64));
+        snapshot_check(&f);
+    }
     fixture_destroy(&f);
 }
 
@@ -3146,12 +3159,7 @@ both_key_type_case(int kind)
     fixture_destroy(&f);
 }
 
-/* Two cold inputs of a rule that reads the second at a later JOIN too, the
- * second sealed or loaded first while the first input has no row and no
- * column, as when it is to be loaded: under control that second input is
- * refused, as the cold right rule refuses such a rule over a first input
- * with neither, and the first input, loaded next, is admitted; the STEP
- * gives what the uncontrolled session with both cold gives. */
+/* Seal or load the repeated right input before loading the left. */
 static void
 both_late_left_case(via_t via)
 {
@@ -3162,25 +3170,14 @@ both_late_left_case(via_t via)
         ".decl out(x:int64,u:int64)\nout(x,u) :- a(x,y), c(y,z), c(z,u).\n";
     fixture_t f;
     fixture(&f, text);
-    if (via == VIA_SEAL) {
-        fill(&f, "c", 2, 20, true);
-        CHECK(wl_columnar_session_seal_join_input(f.raw, "c", NULL, NULL) ==
-            WL_COLUMNAR_SPILL_OK);
-        CHECK(wl_columnar_session_seal_join_input(f.s, "c", NULL, NULL) ==
-            WL_COLUMNAR_SPILL_UNSUPPORTED);
-    } else {
-        CHECK(load(f.raw, "c", 2, 20) == WL_COLUMNAR_SPILL_OK);
-        CHECK(load(f.s, "c", 2, 20) == WL_COLUMNAR_SPILL_UNSUPPORTED);
-        /* The refused load leaves c declared and empty in the controlled
-         * session; fill it there as the uncontrolled one holds it. */
-        fill_fan(&f, "c", 2, 20, 0, false, false);
-    }
+    if (via == VIA_SEAL) fill(&f, "c", 2, 20, true);
+    cold_input(&f, "c", 2, 20, 0, false, via);
     CHECK(load(f.raw, "a", 2, 20) == WL_COLUMNAR_SPILL_OK);
     CHECK(load(f.s, "a", 2, 20) == WL_COLUMNAR_SPILL_OK);
     CHECK(!until_done(f.raw));
     hooks_clear();
     CHECK(!until_done(f.s));
-    CHECK(checkpoints > 0 && !right_scan_seen);
+    CHECK(checkpoints > 0 && right_scan_seen);
     image_t *a = malloc(sizeof(*a)), *b = malloc(sizeof(*b));
     CHECK(a && b);
     image_of(f.s, "out", a);
@@ -4433,6 +4430,8 @@ twice_cases(void)
     for (int v = 0; v < 2; v++) {
         via_t via = v ? VIA_LOAD : VIA_SEAL;
         key_type_case(via, 2);
+        twice_third_case(via, true);
+        twice_third_case(via, false);
         twice_absent_case(via, "right_twice", 0);
         twice_absent_case(via, "right_twice_after_filter", 0);
         twice_absent_case(via, "right_thrice", 0);
@@ -4517,10 +4516,7 @@ self_denials_and_parity(void)
     cold_self_both_case(false);
 }
 
-/* A both case in every order and with each route for each input, but
- * the ones its seals do not admit: a seal needs rows, and with a later
- * JOIN of the second input that input is refused when it comes first and
- * the first input is loaded after it, which both_late_left_case pins. */
+/* Try both input orders and both transports. Sealing needs resident rows. */
 static void
 run_both(const qcase_t *c)
 {
@@ -4531,7 +4527,6 @@ run_both(const qcase_t *c)
                 both_left_via = lv ? VIA_LOAD : VIA_SEAL;
                 if (!c->width && lv) continue;
                 if (c->width && !lv && !c->right_rows) continue;
-                if (c->twice && order && lv) continue;
                 run_qcase(c, v ? VIA_LOAD : VIA_SEAL);
             }
     both_left_first = true;
@@ -6298,6 +6293,32 @@ later_map_cases(void)
         *expr = saved;
         cold_input(&f, "c", 2, 13, 0, false, VIA_SEAL);
         fixture_destroy(&f);
+    }
+    /* The tag is a valid VAR but col2 belongs to the symbol lane of a.
+     * Restore the integer operand col7 and retry the same seal. */
+    {
+        fixture_t typed;
+        fixture(&typed, ".decl a(x:int64,y:int64,w:symbol)\n"
+            ".decl c(v:int64,z:int64)\n.decl out(x:int64,k:int64)\n"
+            "a(1,2,\"p\"). a(2,3,\"q\").\n"
+            "out(x,z+1) :- a(x,y,w), a(y,v,u), c(v,z).\n");
+        fill(&typed, "c", 2, 13, true);
+        const wl_plan_relation_t *rp = typed.plan->strata[0].relations;
+        CHECK(rp->op_count == 5 && rp->ops[3].map_expr_count == 2);
+        const wl_plan_expr_buffer_t *var = &rp->ops[3].map_exprs[1];
+        CHECK(var->size == 17 && var->data[0] == WL_PLAN_EXPR_VAR &&
+            var->data[6] == '7');
+        var->data[6] = '2';
+        uint64_t before = reserved(&typed);
+        CHECK(wl_columnar_session_seal_join_input(typed.s, "c", NULL,
+            NULL) == WL_COLUMNAR_SPILL_UNSUPPORTED);
+        CHECK(before == reserved(&typed));
+        var->data[6] = '7';
+        cold_input(&typed, "c", 2, 13, 0, false, VIA_SEAL);
+        CHECK(!until_done(typed.s) && !until_done(typed.raw));
+        CHECK(head_rows(typed.s, "out") > 0);
+        expect_heads(&typed, &later_maps[5]);
+        fixture_destroy(&typed);
     }
     /* Cancel after the computed MAP and before the registry swap. */
     fixture_t f;

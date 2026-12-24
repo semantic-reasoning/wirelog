@@ -3497,6 +3497,17 @@ wl_columnar_session_cold_join_rule(const wl_col_session_t *sess,
     return wl_columnar_session_cold_layout(sess, name);
 }
 
+/* A read-only lookup during admission must not build the relation hash. */
+static const col_rel_t *
+wl_columnar_session_cold_resident(const wl_col_session_t *sess,
+    const char *name)
+{
+    for (uint32_t i = 0; i < sess->nrels; i++)
+        if (sess->rels[i] && !strcmp(sess->rels[i]->name, name))
+            return sess->rels[i];
+    return NULL;
+}
+
 /* A controlled JOIN of a cold right input (#2301): a JOIN of the rule at `at`,
  * its first or a later one, after a VARIABLE over another input that is
  * resident or declared, not this one (a self-JOIN) and not another cold one,
@@ -3517,12 +3528,10 @@ wl_columnar_session_cold_join_rule(const wl_col_session_t *sess,
  * of the rule may read the input as their right input too. With no prefix, no
  * right filter and one key at every JOIN, such a rule must then also pass the
  * suffix audit, as the prefix audit compares the key types of the rule's first
- * JOIN only. Over a first input declared but never inserted, the output of a
- * controlled JOIN holds none of that input's columns, while the uncontrolled
- * one takes them from its declaration, so a later JOIN of the input would
- * resolve its keys against other columns; a rule that reads the input again is
- * refused while its first input has neither a column nor a row or is not
- * registered. The composed attempt runs the ops before this JOIN over the
+ * JOIN only. A registered empty left input can use its declared width
+ * when each right input has its own schema. A separate right
+ * read of an unloaded relation cannot use that substitution.
+ * The composed attempt runs the ops before this JOIN over the
  * resident input, copies the cold input whole into the frame's cold right
  * slot, and every controlled JOIN of the rule that reads the input reads the
  * copy. Another JOIN of the rule may read another cold input as its right
@@ -3550,12 +3559,32 @@ wl_columnar_session_cold_right_rule(const wl_col_session_t *sess,
             rp->ops[i].right_relation &&
             !strcmp(rp->ops[i].right_relation, name);
     if (again) {
-        const col_rel_t *left = NULL;
-        for (uint32_t i = 0; !left && i < sess->nrels; i++)
-            if (sess->rels[i] &&
-                !strcmp(sess->rels[i]->name, rp->ops[0].relation_name))
-                left = sess->rels[i];
-        if (!left || (!left->ncols && !left->nrows)) return false;
+        const col_rel_t *left = wl_columnar_session_cold_resident(sess,
+                rp->ops[0].relation_name);
+        if (!left) return false;
+        if (!left->ncols && !left->nrows) {
+            /* Match the empty-left fallback in wl_columnar_join_source.
+             * The ordinary schema audit below still checks each key. */
+            uint32_t width = 0;
+            if (!wl_columnar_session_cold_declared_types(sess, left->name,
+                &width) ||
+                !width) return false;
+            /* Sealing the other input first must leave the caller free
+             * to load the left as well. STEP and SNAPSHOT close admission
+             * and recheck all bindings before consuming any source. */
+            if (sess->cold_seal_closed) {
+                for (uint32_t i = first_join; i < rp->op_count; i++) {
+                    const wl_plan_op_t *op = &rp->ops[i];
+                    if (op->op != WL_PLAN_OP_JOIN) continue;
+                    const char *right = op->right_relation;
+                    if (!right) return false;
+                    if (wl_columnar_session_cold_find(sess, right)) continue;
+                    const col_rel_t *r = wl_columnar_session_cold_resident(sess,
+                            right);
+                    if (!r || !r->ncols) return false;
+                }
+            }
+        }
     }
     for (uint32_t i = 0; i < rp->op_count; i++) {
         if ((rp->ops[i].op == WL_PLAN_OP_REDUCE &&
