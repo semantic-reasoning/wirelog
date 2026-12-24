@@ -9621,6 +9621,7 @@ wl_columnar_eval_stack_auto_consume(
      * Once committed there is no fallible edge before release. */
     rc = wl_columnar_eval_stack_auto_cut(ctx, funding, id, 13);
     if (rc) return rc;
+    const bool observe = !ctx->session->base.source_reduce_candidate;
     a->abort_requested = aborting;
     if (aborting) {
         if (!ctx->primary_result) ctx->primary_result = cause;
@@ -9635,6 +9636,7 @@ wl_columnar_eval_stack_auto_consume(
             == ctx->attempt_id)
             wl_evaluation_control_request_cancel(ctx->control);
     }
+    if (observe) wl_columnar_eval_serial_consumed_sample(funding, id, 1);
     wl_evaluation_control_t *launch = a->launch;
     a->launch = NULL; a->launch_id = a->launch_identity = 0;
     a->phase = a->launch_protocol ? (a->finish
@@ -9648,8 +9650,10 @@ wl_columnar_eval_stack_auto_consume(
     ctx->phase = WL_COLUMNAR_EVAL_SERIAL_FRAMED_CHILD;
     wl_evaluation_control_extrema_recursive_progress(ctx->control,
         ctx->attempt_id);
+    if (observe) wl_columnar_eval_serial_consumed_sample(funding, id, 2);
     wl_evaluation_control_release(launch);
     *consumed = true;
+    if (observe) wl_columnar_eval_serial_consumed_sample(funding, id, 3);
     wl_evaluation_control_extrema_recursive_progress(ctx->control,
         ctx->attempt_id);
     return 0;

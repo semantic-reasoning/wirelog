@@ -10233,6 +10233,8 @@ typedef struct {
     int execution_result;
     int cleanup_result;
     bool committed;
+    /* The retained CHILD was consumed even if the paying grant stops later. */
+    bool automatic_consumed;
     wl_columnar_eval_cleanup_receipt_key_t cleanup_receipt_key;
     wl_columnar_eval_serial_framed_status_t status;
 } wl_columnar_eval_serial_framed_host_reply_t;
@@ -10328,6 +10330,13 @@ bool wl_columnar_eval_stack_auto_present(
 int wl_columnar_eval_stack_auto_close_ready(
     wl_columnar_eval_serial_framed_attempt_t *, wl_evaluation_control_t *,
     uint64_t);
+/* Mandatory return path after the last fallible CHILD check. */
+void wl_columnar_eval_serial_consumed_sample(wl_evaluation_control_t *,
+    uint64_t, unsigned);
+#ifdef WL_SESSION_TEST_HOOKS
+extern void (*wl_columnar_eval_serial_test_consumed_sample)(
+    wl_evaluation_control_t *, uint64_t, unsigned);
+#endif
 int wl_columnar_eval_stack_auto_consume(
     wl_columnar_eval_serial_framed_attempt_t *, int, wl_evaluation_control_t *,
     uint64_t, bool, bool *);

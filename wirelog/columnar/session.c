@@ -15205,11 +15205,15 @@ col_controlled_step_host_action_financed_body(wl_col_session_t *sess,
         host->native_id = grant_id;
     }
     if (lent) (void)wl_evaluation_control_extrema_grant_cut(grant, grant_id);
+    /* A refusal before the facade resets the reply cannot inherit an ACK. */
+    request.reply->automatic_consumed = false;
     int protocol = source
         ? wl_columnar_eval_serial_framed_relation_source(relation, sess, false,
             &request, source)
         : wl_columnar_eval_serial_framed_relation(relation, sess, false,
             &request);
+    bool released = consume && request.reply->automatic_consumed;
+    if (released) wl_columnar_eval_serial_consumed_sample(grant, grant_id, 6);
     if (host && lent) {
         if (host->recursive) (void)
             wl_evaluation_control_extrema_recursive_host_progress(grant,
@@ -15250,6 +15254,7 @@ col_controlled_step_host_action_financed_body(wl_col_session_t *sess,
         step->reply = ordinary_reply;
         request.reply = &step->reply;
     }
+    if (released) wl_columnar_eval_serial_consumed_sample(grant, grant_id, 7);
     bool first_bootstrap = !source
         && action == WL_COLUMNAR_EVAL_SERIAL_FRAMED_ADVANCE
         && step->reply.kind == WL_COLUMNAR_EVAL_SERIAL_FRAMED_REPLY_MORE
@@ -15317,6 +15322,7 @@ col_controlled_step_host_action_financed_body(wl_col_session_t *sess,
         }
     }
     wl_session_source_reduce_frame_progress(&sess->base);
+    if (released) wl_columnar_eval_serial_consumed_sample(grant, grant_id, 8);
     if (source) {
         /* A rejected gateway may have returned before its BODY handoff. Its
          * actual checked settlement also precedes the independent LATE phase. */
@@ -15324,9 +15330,18 @@ col_controlled_step_host_action_financed_body(wl_col_session_t *sess,
             source->active ? 81 : 0,
             true, entered_gateway != NULL || ordinary_return, ordinary_return);
     }
+    if (released) {
+        wl_columnar_eval_serial_consumed_sample(grant, grant_id, 9);
+        /* LATE now owns its own generation. Its next positive charge
+        * handles a refused payment via the existing return owner. */
+        if (source && source->active == source)
+            (void)wl_evaluation_control_held_sample(source->control,
+                source->id);
+    }
     if (source) wl_columnar_session_body_source_return_phase(sess, source,
             sess->cleanup_active ? 157 : 48, false,
             entered_gateway != NULL || ordinary_return, ordinary_return);
+    if (released) wl_columnar_eval_serial_consumed_sample(grant, grant_id, 10);
     wl_session_source_finance_t *late = ordinary_return ? source : NULL;
     int birth_rc = col_controlled_step_join_birth_register(sess, step, relation,
             &request,
@@ -15364,6 +15379,7 @@ col_controlled_step_host_action_financed_body(wl_col_session_t *sess,
             sess->base.evaluation_control,
             step->operation_id, 0);
     wl_columnar_session_ordinary_return_observe(sess, late);
+    if (released) wl_columnar_eval_serial_consumed_sample(grant, grant_id, 11);
     int finish_rc = first_bootstrap
         ? wl_evaluation_control_finish_observe_original(grant, step, grant_id,
             sess->base.evaluation_control, step->operation_id)
@@ -15426,7 +15442,8 @@ col_controlled_step_host_action_financed_body(wl_col_session_t *sess,
         return protocol;
     }
 
-    if (!consume || !protocol) {
+    /* A late stop on the paying grant cannot undo physical consumption. */
+    if (!consume || !protocol || released) {
         if (ordinary_return || observed_tail)
             col_controlled_step_grant_release_observed(step,
                 &step->previous_funding, source, ordinary_return ? sess : NULL);

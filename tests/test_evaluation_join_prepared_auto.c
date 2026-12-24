@@ -1097,6 +1097,103 @@ auto_cut_finished(const wl_col_session_t *session,
     auto_cuts.grant = NULL;
 }
 
+/* Observe both sides of the irreversible launch release without retaining
+ * the launch. The session still owns previous_funding through grant FINISH. */
+static struct {
+    wl_columnar_eval_serial_framed_attempt_t *ctx;
+    wl_evaluation_control_t *grant, *launch;
+    uint64_t id, refs, paid;
+    unsigned point, stop, completed;
+    bool finish;
+} disposal;
+
+static void
+disposal_cut(wl_columnar_eval_serial_framed_attempt_t *ctx,
+    wl_evaluation_control_t *grant, uint64_t id, unsigned ordinal)
+{
+    if (ordinal != 13 || disposal.completed) return;
+    wl_columnar_eval_stack_test_auto_observation_t view;
+    CHECK(!wl_columnar_eval_stack_test_auto_observe(ctx->frame, ctx->session,
+        &view));
+    if (view.finish != disposal.finish) return;
+    CHECK(!disposal.grant && ctx->pending_funding == view.launch &&
+        ctx->pending_funding_id == view.launch_id && view.launch_id &&
+        grant != view.launch && grant != ctx->control);
+    disposal.ctx = ctx;
+    disposal.launch = ctx->pending_funding;
+    disposal.grant = grant;
+    disposal.id = id;
+    CHECK(!wl_evaluation_control_test_references(disposal.launch,
+        &disposal.refs) && disposal.refs >= 2);
+    CHECK(!wl_evaluation_control_test_active_consumed(grant, id,
+        &disposal.paid));
+}
+
+static void
+disposal_sample(wl_evaluation_control_t *grant, uint64_t id, unsigned point)
+{
+    if (!disposal.grant) return;
+    uint64_t refs, paid;
+    CHECK(grant == disposal.grant && id == disposal.id &&
+        point == disposal.point + 1u);
+    disposal.point = point;
+    CHECK(!wl_evaluation_control_test_active_consumed(grant, id, &paid)
+        && paid == disposal.paid);
+    CHECK(!wl_evaluation_control_test_references(disposal.launch, &refs)
+        && refs == disposal.refs - (point >= 3 ? 1u : 0u));
+    const wl_columnar_eval_serial_framed_attempt_t *ctx = disposal.ctx;
+    if (point == 1) {
+        CHECK(ctx->pending_funding == disposal.launch &&
+            ctx->pending_funding_id);
+    } else {
+        CHECK(!ctx->pending_funding && !ctx->pending_funding_id &&
+            ctx->phase == WL_COLUMNAR_EVAL_SERIAL_FRAMED_CHILD);
+    }
+    if (point == disposal.stop) wl_evaluation_control_request_cancel(grant);
+}
+
+static void
+disposal_finished(const wl_col_session_t *session,
+    wl_columnar_eval_serial_framed_host_action_t action,
+    wl_evaluation_control_t *grant, int protocol)
+{
+    (void)action;
+    if (!disposal.grant) return;
+    wl_evaluation_control_report_t report;
+    int expected = disposal.stop ? WL_EVALUATION_CONTROL_CANCELLED : 0;
+    CHECK(session == disposal.ctx->session && disposal.point == 11 &&
+        grant == disposal.grant && protocol == expected &&
+        !wl_evaluation_control_report(grant, &report) &&
+        report.attempt_id == disposal.id && report.result == expected &&
+        report.consumed == disposal.paid);
+    wl_columnar_eval_stack_test_auto_observation_t view;
+    CHECK(!wl_columnar_eval_stack_test_auto_observe(session->cleanup_active,
+        session, &view) && !view.launch && !view.launch_id);
+    disposal.grant = disposal.launch = NULL;
+    disposal.ctx = NULL;
+    ++disposal.completed;
+}
+
+static void
+disposal_start(unsigned stop, bool finish)
+{
+    memset(&disposal, 0, sizeof(disposal));
+    disposal.stop = stop;
+    disposal.finish = finish;
+    wl_columnar_eval_stack_test_auto_cut = disposal_cut;
+    wl_columnar_eval_serial_test_consumed_sample = disposal_sample;
+    wl_columnar_session_test_framed_grant_finished = disposal_finished;
+}
+
+static void
+disposal_end(void)
+{
+    CHECK(disposal.completed == 1 && !disposal.grant);
+    wl_columnar_eval_stack_test_auto_cut = NULL;
+    wl_columnar_eval_serial_test_consumed_sample = NULL;
+    wl_columnar_session_test_framed_grant_finished = NULL;
+}
+
 /* The session parent's initializer on one route, defined by the branch the
  * step takes and asserted at every action:
  *
@@ -1167,6 +1264,15 @@ test_prepared_init_session(init_route_row_t row)
         o.constructions == healthy.constructions && o.calls == healthy.calls &&
         !auto_cuts.grant && auto_cuts.stops[0] == 6 &&
         auto_cuts.stops[1] == 13 && auto_cuts.stops[2] == 13);
+    for (unsigned lane = 0; lane < 2; ++lane) {
+        disposal_start(lane ? 11 : 1, lane != 0);
+        init_session_case(program, snapshot, observed,
+            &(init_plan_t){.construction = 1u, .successors = true}, &o);
+        disposal_end();
+        CHECK(!o.result && o.consumed == healthy.consumed &&
+            o.constructions == healthy.constructions &&
+            o.calls == healthy.calls);
+    }
     /* Six lost claims require two further paid turns per construction.
      * Each turn must survive one denied support and two denied ACKs.
      * The Original pays ADMIT exactly once. */
@@ -1624,7 +1730,7 @@ abort_consume_limit(const wl_col_session_t *session,
 }
 
 static void
-test_production_abort_consume(void)
+test_production_abort_consume(unsigned stop)
 {
     const char *text = ".decl edge(x:int64,y:int64)\n"
         ".decl output(x:int64,y:int64)\n"
@@ -1670,9 +1776,11 @@ test_production_abort_consume(void)
         CHECK(!auto_cuts.grant && auto_cuts.stops[1] == cut &&
             auto_cuts.consumed == 896);
     }
-    CHECK(!wl_columnar_session_test_host_abort((wl_col_session_t *)session));
-    wl_columnar_eval_stack_test_auto_cut = NULL;
-    wl_columnar_session_test_framed_grant_finished = NULL;
+    disposal_start(stop, false);
+    CHECK(wl_columnar_session_test_host_abort((wl_col_session_t *)session)
+        == (stop ? WL_EVALUATION_CONTROL_CANCELLED : 0));
+    disposal_end();
+    CHECK(disposal.paid == 896);
     wl_columnar_session_test_framed_grant_limit = NULL;
     CHECK(abort_consume_stage == 5);
     CHECK(drive(session, false, NULL) == WL_EVALUATION_CONTROL_CANCELLED);
@@ -3059,7 +3167,8 @@ domains_tests(void)
         for (unsigned observed = 0; observed < 2; ++observed)
             for (unsigned empty = 0; empty < 2; ++empty)
                 test_generated(snapshot, observed, empty);
-    test_production_abort_consume();
+    for (unsigned stop = 0; stop <= 11; ++stop)
+        test_production_abort_consume(stop);
     test_dynamic_bound_failure(0);
     test_dynamic_bound_failure(1);
     test_dynamic_bound_failure(2);
