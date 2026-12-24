@@ -4555,22 +4555,33 @@ wl_session_source_finance_rebegin(wl_session_source_finance_t *record)
     return wl_session_source_finance_rebegin_held(record, NULL, 0);
 }
 
-int
-wl_session_source_finance_dispose(wl_session_source_finance_t *record)
+static int
+wl_session_source_finance_dispose_held(wl_session_source_finance_t *record,
+    const wl_evaluation_control_held_t *held)
 {
     if (!record || !record->control) return 0;
     int rc = record->active ? wl_session_source_finance_finish(record) : 0;
     if (record->active) return rc ? rc : EINVAL;
+    wl_session_source_held_progress(held);
     if (record->ordinary_join) wl_session_source_join_parent_tail();
+    wl_session_source_held_progress(held);
     if (record->attached) {
         int detached = wl_evaluation_control_detach(record->control, record);
         if (detached) return detached;
         record->attached = false;
     }
+    wl_session_source_held_progress(held);
     if (record->ordinary_join) wl_session_source_join_parent_tail();
+    wl_session_source_held_progress(held);
     wl_evaluation_control_release(record->control);
     record->control = NULL;
     return rc;
+}
+
+int
+wl_session_source_finance_dispose(wl_session_source_finance_t *record)
+{
+    return wl_session_source_finance_dispose_held(record, NULL);
 }
 
 #ifdef WL_SESSION_TEST_HOOKS
@@ -4639,6 +4650,8 @@ static WL_SESSION_THREAD_LOCAL struct {
     bool ordinary;
 } wl_session_source_join_refused;
 #ifdef WL_SESSION_TEST_HOOKS
+void (*wl_session_test_exhausted_return)(const wl_session_source_finance_t *,
+    const wl_evaluation_control_report_t *);
 void (*wl_session_test_k3_return_receipt)(const wl_session_t *, uint64_t,
     const wl_evaluation_control_report_t *);
 #endif
@@ -4657,9 +4670,12 @@ wl_session_source_join_return_paid(wl_session_t *session,
     wl_evaluation_control_t **owner = &scope->admission->k3_failure_source;
     wl_evaluation_control_t *reserve = *owner;
     if (record && (!record->control || record->control == reserve ||
-        record->control == session->evaluation_control ||
-        (refusal != EBUSY && refusal != WL_EVALUATION_CONTROL_WORK_LIMIT &&
-        refusal != WL_EVALUATION_CONTROL_CANCELLED))) return EINVAL;
+        record->control == session->evaluation_control)) return EINVAL;
+    if (record && refusal && refusal != EBUSY &&
+        refusal != WL_EVALUATION_CONTROL_WORK_LIMIT &&
+        refusal != WL_EVALUATION_CONTROL_CANCELLED) return EINVAL;
+    if (record && !refusal && (record->active || record->recovery_body))
+        return EINVAL;
     wl_session_source_held_progress(held);
     int rc = wl_evaluation_control_begin(reserve, (const void *)owner);
     if (rc) return rc;
@@ -4671,8 +4687,8 @@ wl_session_source_join_return_paid(wl_session_t *session,
         if (record->recovery_body) {
             rc = wl_session_source_k3_recovery_store(session, record, refusal);
         } else if (!record->active) {
-            /* FINISH already froze the exact stopped private generation. */
-            rc = wl_session_source_finance_dispose(record);
+            /* FINISH already froze the exact private generation. */
+            rc = wl_session_source_finance_dispose_held(record, held);
         } else {
             wl_evaluation_control_lexical_finance_result_t closed = refusal ==
                 EBUSY
@@ -4711,12 +4727,11 @@ wl_session_source_join_return_paid(wl_session_t *session,
 }
 
 static int
-wl_session_source_join_return_refusal_internal(wl_session_t *session,
+wl_session_source_join_register_return(wl_session_t *session,
     wl_session_source_finance_t *record, int refusal,
     const wl_evaluation_control_held_t *held)
 {
-    if (!record || !refusal ||
-        wl_session_source_join_refused.record) return EINVAL;
+    if (!record || wl_session_source_join_refused.record) return EINVAL;
     bool ordinary = record->ordinary_join;
     int rc = wl_session_source_join_return_paid(session, record, refusal, 224,
             held);
@@ -4726,6 +4741,45 @@ wl_session_source_join_return_refusal_internal(wl_session_t *session,
         wl_session_source_join_refused.ordinary = ordinary;
     }
     return rc;
+}
+
+static int
+wl_session_source_join_return_refusal_internal(wl_session_t *session,
+    wl_session_source_finance_t *record, int refusal,
+    const wl_evaluation_control_held_t *held)
+{
+    if (!refusal) return EINVAL;
+    return wl_session_source_join_register_return(session, record, refusal,
+               held);
+}
+
+/* A failed rebegin issued no generation. Authenticate the last successful
+ * FINISH before transferring the remaining prices. Zero denotes disposal
+ * of that inactive owner, never a synthetic stop on its frozen report. */
+int
+wl_session_source_join_return_exhausted(wl_session_t *session,
+    wl_session_source_finance_t *record,
+    const wl_evaluation_control_held_t *held)
+{
+    if (!session || !record || !record->ordinary_join ||
+        !record->observed_host || record->preserved_body ||
+        record->recovery_body || !record->control || !record->attached ||
+        record->active || record->id || !record->limit) return EINVAL;
+    wl_session_source_held_progress(held);
+    wl_evaluation_control_report_t report;
+    int rc = wl_evaluation_control_financier_report_owned(record->control,
+            record, UINT64_MAX, &report);
+    wl_session_source_held_progress(held);
+    if (rc || report.limit != record->limit ||
+        report.consumed != record->charged || report.result ||
+        report.execution_status || report.cleanup_status ||
+        report.stop_reason) return EINVAL;
+    wl_session_source_held_progress(held);
+#ifdef WL_SESSION_TEST_HOOKS
+    if (wl_session_test_exhausted_return)
+        wl_session_test_exhausted_return(record, &report);
+#endif
+    return wl_session_source_join_register_return(session, record, 0, held);
 }
 
 int

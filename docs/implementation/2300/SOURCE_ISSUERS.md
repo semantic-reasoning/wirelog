@@ -964,8 +964,32 @@ unchanged debit and single launch decrement, the frozen grant result
 and healthy successor calls. The standalone financial fixture exhausts
 the private generation counter. It checks both points, rejected reset,
 the unchanged private report, the independent cancelled Native report
-and successful reuse. This primitive failure is not a claim that an
-exhausted private counter was reached by the session.
+and successful reuse.
+
+#### Exhaustion of a fresh ordinary private owner
+
+The four session routes seed a fresh private allocation with one to
+four remaining generations before ADVANCE on an ACKed launch. Production
+birth starts with an empty counter. The test forces the boundary while
+leaving the actual BEGIN, charges, FINISH and dispatch in place.
+Only a failed rebegin with EOVERFLOW on the attached inactive owner
+can enter this settlement. The completed generation must be UINT64_MAX,
+with matching limit and debit and a clean result. Its report stays
+unchanged. The admission reserve pays 224 to dispose of the owner.
+It uses a separate generation for each remaining return price.
+
+| Available generations | Last private debit at failure | Reserve debits in order | Disposition |
+| --- | --- | --- | --- |
+| 1 | 105 + 100 + 140 | 224 | Release unused grant and retry before dispatch |
+| 2 | 120 + 56 + 56 + 176 + 40 + 112 + 112 | 224, 157, 80, 72, 176 | Preserve the gateway result |
+| 3 | 157 + 80 | 224, 72, 176 | Preserve the gateway result |
+| 4 | No failure | None | Normal return |
+
+Every history checks the same Original total as its healthy control,
+one consumed launch, a finished Native grant charged 896, output and
+successor calls. These fixtures exclude parked and recovery allocations
+and exhaustion of the reserve itself. A successful payment on the
+reserve does not imply a cut on the held Native generation.
 
 #### LATE pricing and replacement after consumption
 

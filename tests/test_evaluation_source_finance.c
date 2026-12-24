@@ -482,6 +482,17 @@ legacy_finish_cases(wl_session_t *session)
     CHECK(late_point == 2 && !exhausted.active && !exhausted.id &&
         !wl_evaluation_control_report(exhausted.control, &after));
     report_same(before, after);
+    /* Seeding only the counter cannot authenticate an older FINISH.
+     * A copy of the record also lacks the attachment's owner identity. */
+    exhausted.ordinary_join = exhausted.observed_host = true;
+    wl_session_source_finance_t copy = exhausted;
+    CHECK(wl_session_source_join_return_exhausted(session, &copy,
+        NULL) == EINVAL);
+    CHECK(wl_session_source_join_return_exhausted(session, &exhausted, NULL) ==
+        EINVAL);
+    CHECK(!wl_evaluation_control_report(exhausted.control, &after));
+    report_same(before, after);
+    exhausted.ordinary_join = exhausted.observed_host = false;
     wl_evaluation_control_registration_sample(payer, held);
     CHECK(wl_evaluation_control_finish(payer, &payer, 0, 0) ==
         WL_EVALUATION_CONTROL_CANCELLED);
