@@ -506,9 +506,8 @@
  * fault over a loaded c return their codes with d and every reservation
  * unchanged; and after each a reset and a STEP give the uncontrolled d and a
  * clean STEP's reservations. A program whose head is also an EDB and that the
- * session does not route to the seed route, with three EDBs, with two heads,
- * recursive, with a negated atom, and with two FILTERs or two same-head rules
- * in a session created with WIRELOG_JOIN_BATCH_BYTES set, is refused with
+ * session does not route to the seed route, with two heads or an unsupported
+ * recursive body, is refused with
  * ENOTSUP by the SNAPSHOT, the STEP and the STEP with a delta callback, in
  * that order and again, with every reservation unchanged and the session
  * destroyable; the projection in such a session still equals the uncontrolled
@@ -556,6 +555,7 @@
  * do not construct, an allocation failure inside the JOIN of a cold first
  * input, and a cold input whose column names are not positional. */
 #include "../wirelog/columnar/internal.h"
+#include "../wirelog/columnar/join_pipeline.h"
 #include "../wirelog/exec_plan_gen.h"
 #include "../wirelog/session.h"
 #include "../wirelog/session_facts.h"
@@ -5643,8 +5643,8 @@ general_step_cases(void)
 
 /* Programs whose head d is also an EDB holding the base fact d(9,9), each
  * with c filled as fill() fills it (#2301). `cold` names c for the
- * single-rule bodies that the cold rules admit, NULL for the same-head rules
- * that both sessions refuse to seal over. */
+ * single-rule bodies that the cold rules admit, NULL for same-head rules
+ * and negative reads that both sessions refuse to seal over. */
 typedef struct {
     const char *name, *text, *cold, *extra;
 } edb_prog_t;
@@ -5655,6 +5655,8 @@ typedef struct {
         cols ")\nd(9,9).\n"
 
 static const edb_prog_t edb_progs[] = {
+    {"antijoin", EDB_D("y:int64,x:int64")
+     "d(y,x) :- c(x,y), !c(y,x).\n", NULL, NULL},
     {"filters", EDB_D("y:int64,x:int64")
      "d(y,x) :- c(x,y), x > 1, x < 90.\n", "c", NULL},
     {"count", EDB_D("x:int64,n:int64") "d(x,count(y)) :- c(x,y).\n", "c", NULL},
@@ -5699,6 +5701,10 @@ static void
 edb_prepare(fixture_t *f, const edb_prog_t *p, int via)
 {
     fixture(f, p->text);
+    if (!strcmp(p->name, "antijoin")) {
+        const wl_plan_relation_t *r = f->plan->strata[0].relations;
+        CHECK(r->op_count == 4 && r->ops[1].op == WL_PLAN_OP_ANTIJOIN);
+    }
     if (via != VIA_LOAD) fill(f, "c", 2, PROG_ROWS, true);
     if (p->extra) fill(f, p->extra, 2, PROG_ROWS, true);
     if (via >= 0) cold_input(f, "c", 2, PROG_ROWS, 0, false, (via_t)via);
@@ -6018,6 +6024,150 @@ edb_refused(const char *name, const char *text, bool join_batch)
     fixture_destroy(&f);
 }
 
+static unsigned seed_events, seed_mask;
+static int seed_weight;
+static void
+seed_delta(const char *name, const int64_t *row, uint32_t width, int diff,
+    void *data)
+{
+    (void)data;
+    CHECK(!strcmp(name, "d") && width == 2 && row && (diff == 1 || diff == -1));
+    CHECK((row[0] == 9 && row[1] == 9) || (row[0] == 4 && row[1] == 3));
+    unsigned bit = row[0] == 9?1u:2u;
+    CHECK(!(seed_mask & bit));
+    seed_mask |= bit;
+    seed_events++;
+    seed_weight += diff;
+}
+
+/* A reverse edge suppresses the derived row. A base fact can keep it live. */
+static void
+edb_anti_changes(void)
+{
+    where = "edb_head/antijoin/mutation";
+    fixture_t f;
+    fixture(&f, find_edb_prog("antijoin")->text);
+    int64_t row[2] = {3, 4};
+    CHECK(!wl_session_insert(f.s, "c", row, 1, 2));
+    CHECK(!wl_session_insert(f.raw, "c", row, 1, 2));
+    CHECK(wl_columnar_session_seal_join_input(f.s, "c", NULL,
+        NULL) == WL_COLUMNAR_SPILL_UNSUPPORTED);
+    CHECK(wl_columnar_session_seal_join_input(f.raw, "c", NULL,
+        NULL) == WL_COLUMNAR_SPILL_UNSUPPORTED);
+    wl_session_set_delta_cb(f.s, seed_delta, NULL);
+    CHECK(!until_done(f.s) && !until_done(f.raw) && edb_equal(&f));
+    CHECK(seed_events == 2 && seed_weight == 2 && seed_mask == 3);
+    row[0] = 4; row[1] = 3;
+    for (unsigned mode = 1; mode <= 2; mode++) {
+        bool insert = mode == 1;
+        for (unsigned i = 0; i < 2; i++) {
+            wl_session_t *s = i?f.raw:f.s;
+            CHECK(!(insert?wl_session_insert(s, "c", row, 1,
+                2):wl_session_remove(s, "c", row, 1, 2)));
+        }
+        const col_rel_t *old = session_find_rel((wl_col_session_t *)f.s, "d");
+        CHECK(old);
+        col_relation_snapshot_t before = wl_columnar_relation_snapshot(old);
+        uint64_t held = reserved(&f);
+        seed_mask = seed_events = 0; seed_weight = 0;
+        hooks_clear();
+        stop_child = 2; stop_at = 1; stop_mode = mode;
+        int rc = until_done(f.s);
+        CHECK(stop_hit &&
+            rc ==
+            (insert?WL_EVALUATION_CONTROL_CANCELLED:
+            WL_EVALUATION_CONTROL_WORK_LIMIT));
+        CHECK(!seed_events && held == reserved(&f) &&
+            old == session_find_rel((wl_col_session_t *)f.s, "d") &&
+            wl_columnar_relation_snapshot_equal(before,
+            wl_columnar_relation_snapshot(old)));
+        hooks_clear(); stop_child = 0;
+        CHECK(!wl_evaluation_control_reset(f.control));
+        CHECK(!until_done(f.s) && !until_done(f.raw) && edb_equal(&f));
+        CHECK(seed_mask == 2 && seed_events == 1 &&
+            seed_weight == (insert?-1:1));
+    }
+    seed_mask = seed_events = 0; seed_weight = 0;
+    edb_change(&f, "d", 4, 3, true);
+    edb_change(&f, "c", 4, 3, true);
+    CHECK(!seed_events);
+    edb_change(&f, "d", 4, 3, false);
+    CHECK(seed_mask == 2 && seed_events == 1 && seed_weight == -1);
+    fixture_destroy(&f);
+}
+
+static unsigned batch_hits, batch_mode;
+static void
+batch_stop(wl_evaluation_control_t *control, unsigned phase,
+    uint64_t generation,
+    uint32_t rows, uint64_t work)
+{
+    (void)generation; (void)rows; (void)work;
+    if (phase != WL_COLUMNAR_JOIN_PIPELINE_TEST_PRODUCE ||
+        ++batch_hits != 1) return;
+    if (batch_mode == 1) wl_evaluation_control_request_cancel(control);
+    if (batch_mode == 2) CHECK(wl_evaluation_control_charge(control,
+            UINT64_MAX) == WL_EVALUATION_CONTROL_WORK_LIMIT);
+}
+static void
+edb_batch_cases(void)
+{
+    CHECK(!setenv("WIRELOG_JOIN_BATCH_BYTES", "65536", 1));
+    wl_columnar_join_pipeline_test_numeric_checkpoint = batch_stop;
+    for (size_t i = 0; i < NEDB_PROGS; i++) {
+        const edb_prog_t *p = &edb_progs[i];
+        edb_parity(p, -1, false);
+        edb_parity(p, -1, true);
+        edb_lifecycle(p);
+    }
+    CHECK(batch_hits);
+    CHECK(!setenv("WIRELOG_JOIN_BATCH_STRICT", "1", 1));
+    const edb_prog_t *join = find_edb_prog("three_join");
+    for (unsigned mode = 1; mode <= 2; mode++) {
+        edb_where(join, -1, "batch_stop");
+        fixture_t f;
+        edb_prepare(&f, join, -1);
+        wl_col_session_t *sess = (wl_col_session_t *)f.s;
+        CHECK(sess->join_batch_seed_candidate && sess->join_batch_strict);
+        CHECK(!until_done(f.raw));
+        uint64_t held = reserved(&f);
+        image_t *before, *after;
+        edb_image(f.s, &before);
+        batch_hits = 0; batch_mode = mode;
+        int rc = until_done(f.s);
+        batch_mode = 0;
+        CHECK(batch_hits &&
+            rc ==
+            (mode ==
+            1?WL_EVALUATION_CONTROL_CANCELLED:
+            WL_EVALUATION_CONTROL_WORK_LIMIT));
+        edb_image(f.s, &after);
+        CHECK(image_equal(before, after) && held == reserved(&f));
+        free(before); free(after);
+        CHECK(!wl_evaluation_control_reset(f.control));
+        batch_hits = 0;
+        CHECK(!until_done(f.s) && batch_hits && edb_equal(&f) &&
+            !sess->join_batch_fallback_count);
+        fixture_destroy(&f);
+    }
+    wl_columnar_join_pipeline_test_numeric_checkpoint = NULL;
+    where = "edb_head/strict_product";
+    fixture_t f;
+    fixture(&f, EDB_D3("x:int64,z:int64") "d(x,z) :- c(x,y), r(a,z).\n");
+    fill(&f, "c", 2, 2, true);
+    fill(&f, "r", 2, 2, true);
+    uint64_t held = reserved(&f);
+    image_t *before, *after;
+    edb_image(f.s, &before);
+    CHECK(until_done(f.s) == ENOTSUP && until_done(f.raw) == ENOTSUP);
+    edb_image(f.s, &after);
+    CHECK(image_equal(before, after) && held == reserved(&f));
+    free(before); free(after);
+    fixture_destroy(&f);
+    CHECK(!unsetenv("WIRELOG_JOIN_BATCH_STRICT"));
+    CHECK(!unsetenv("WIRELOG_JOIN_BATCH_BYTES"));
+}
+
 /* Argument "edb_head": the admitted programs equal the uncontrolled
  * session, resident and, for the single-rule bodies, sealed and loaded,
  * with a STEP first and with a SNAPSHOT first; over resident inputs also
@@ -6039,26 +6189,11 @@ edb_head_cases(void)
         false);
     edb_refused("recursive", EDB_D("x:int64,z:int64")
         "d(x,z) :- d(x,y), c(y,z).\n", false);
-    edb_refused("antijoin", EDB_D("y:int64,x:int64")
-        "d(y,x) :- c(x,y), !c(y,x).\n", false);
-    edb_refused("filters", find_edb_prog("filters")->text, true);
-    edb_refused("three_join", find_edb_prog("three_join")->text, true);
-    edb_refused("same_head", find_edb_prog("same_head")->text, true);
-    /* The narrow seed shape keeps the seed route in a join-batch
-     * session. */
-    {
-        where = "edb_head/swap/join_batch";
-        CHECK(!setenv("WIRELOG_JOIN_BATCH_BYTES", "65536", 1));
-        fixture_t f;
-        fixture(&f, find_edb_prog("swap")->text);
-        CHECK(!unsetenv("WIRELOG_JOIN_BATCH_BYTES"));
-        fill(&f, "c", 2, PROG_ROWS, true);
-        tx_checkpoints = 0;
-        CHECK(!until_done(f.s) && tx_checkpoints > 0);
-        CHECK(!until_done(f.raw));
-        CHECK(edb_equal(&f));
-        fixture_destroy(&f);
-    }
+    edb_refused("two_heads", EDB_D("y:int64,x:int64")
+        ".decl e(x:int64)\nd(y,x) :- c(x,y), x > 1.\ne(x) :- d(x,y).\n",
+        true);
+    edb_anti_changes();
+    edb_batch_cases();
     /* A two-EDB single-rule program whose head is not an EDB keeps the
      * plain route, and the seed shape the general one. */
     {
@@ -6094,6 +6229,8 @@ edb_stop_cases(const char *run)
         unsigned parts; /* Those of edb_stops, and 8 the denials and the
                          * reads. */
     } runs[] = {
+        {"_antijoin", "antijoin", false, 11},
+        {"_batch", "three_join", false, 11},
         {"_filters", "filters", false, 11},
         {"_filters_cold", "filters", true, 11},
         {"_count", "count", false, 15},
@@ -6111,11 +6248,14 @@ edb_stop_cases(const char *run)
     const edb_prog_t *p = find_edb_prog(runs[i].name);
     wl_columnar_session_test_observed_transaction_checkpoint = tx_checkpoint;
     int via = runs[i].cold ? (int)VIA_SEAL : -1;
-    edb_stops(p, via, 3, runs[i].parts & 7);
+    bool batch = !strcmp(run, "_batch");
+    if (batch) CHECK(!setenv("WIRELOG_JOIN_BATCH_BYTES", "256", 1));
+    edb_stops(p, via, batch ? 12 : 3, runs[i].parts & 7);
     if (runs[i].parts & 8) {
         edb_denials(p, via);
         if (runs[i].cold) edb_reads(p);
     }
+    if (batch) CHECK(!unsetenv("WIRELOG_JOIN_BATCH_BYTES"));
     wl_columnar_session_test_observed_transaction_checkpoint = NULL;
 }
 

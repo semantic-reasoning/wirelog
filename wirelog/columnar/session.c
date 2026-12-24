@@ -8460,7 +8460,8 @@ col_session_create_internal(const wl_plan_t *plan, uint32_t num_workers,
         sess->plan_default_seed_route = narrow_seed ||
             (has_edb_head && wl_columnar_session_seed_edb_head_metadata(plan));
         sess->join_batch_seed_candidate = sess->base.source_c1_admission &&
-            sess->join_batch_bytes && narrow_seed && has_edb_head;
+            sess->join_batch_bytes && has_edb_head &&
+            sess->plan_default_seed_route && !plan->strata[0].is_recursive;
         sess->edb_head_unrouted = has_edb_head &&
             !wl_columnar_session_seed_route_taken(sess);
     }
@@ -11759,7 +11760,8 @@ wl_columnar_session_seed_recursive_shape(const wl_plan_stratum_t *st)
 /* A routing hint only, as above: a program with two or more EDBs whose single
  * nonrecursive relation, from one rule or from several with the same head
  * joined by a CONCAT, has a head that is one of the EDBs, and whose ops are
- * VARIABLE, FILTER, MAP, JOIN, REDUCE, CONCAT and CONSOLIDATE only (#2301). In
+ * VARIABLE, FILTER, MAP, JOIN, REDUCE, CONCAT and CONSOLIDATE, or a
+ * single ANTIJOIN followed by projection and consolidation (#2301). In
  * the cases tried the seed route keeps such a head's base facts apart from its
  * derived rows, as the uncontrolled session does. */
 static bool
@@ -11780,6 +11782,10 @@ wl_columnar_session_seed_edb_head_metadata(const wl_plan_t *plan)
         || r->ops[r->op_count - 1].op != WL_PLAN_OP_CONSOLIDATE) return false;
     for (uint32_t i = 0; i < r->op_count; i++)
         switch (r->ops[i].op) {
+        case WL_PLAN_OP_ANTIJOIN:
+            if (i != 1 || r->op_count != 4 ||
+                r->ops[2].op != WL_PLAN_OP_MAP) return false;
+            break;
         case WL_PLAN_OP_VARIABLE:
         case WL_PLAN_OP_FILTER:
         case WL_PLAN_OP_MAP:
@@ -11799,9 +11805,9 @@ wl_columnar_session_seed_edb_head_metadata(const wl_plan_t *plan)
 
 /* Whether the general observed transaction of this session takes the seed
  * route for its plan: the condition at COUNT, and the one the STEP and
- * SNAPSHOT entries and the cold seal check against. A session with join
- * batching or C1 admission takes it only for the narrow seed shape and only
- * when its creation marked the seed candidate. */
+ * SNAPSHOT entries and the cold seal check against. Configured batching
+ * uses the nonrecursive seed hint recorded at creation. The controlled
+ * JOIN child still enforces the actual producer and strict policy. */
 static bool
 wl_columnar_session_seed_route_taken(const wl_col_session_t *sess)
 {

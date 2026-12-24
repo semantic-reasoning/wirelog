@@ -5443,6 +5443,37 @@ outside the narrow seed shape (refused at STEP/SNAPSHOT entries with `ENOTSUP`),
 an aggregate after a later JOIN (refused by both sessions), and more than one
 worker.
 
+### Resident EDB heads with negation and configured batching (#2301)
+
+This extends the two preceding EDB-head entries. A single nonrecursive
+fact-bearing head may use VARIABLE, ANTIJOIN, MAP and CONSOLIDATE. The
+seed actor retains direct facts while the existing controlled probe checks
+the negative source. Both sessions refuse sealing the self-probed input.
+The rule does not authorize a negative read of a spill-backed source.
+
+With a nonzero JOIN batch budget the single nonrecursive seed route uses
+the same plan hint as ordinary execution. Paid matching still establishes
+the EDB slot and the observed transaction still leases its inputs. The
+hint selects no worker or fallback. The controlled JOIN producer owns its
+batch and enforces strict mode. Cold sealing with batching remains excluded.
+There is no new per-row scan in admission. The existing 256-unit seed
+packets, probe and producer charges, private publication and mandatory
+retirement apply.
+
+- `evaluation_cold_edb_head_sources` compares STEP, evaluating SNAPSHOT
+  and resident mutation histories with and without batching against raw
+  sessions. The reverse-edge case interrupts a probe after a mutation and
+  verifies signed removal, reinsertion and overlap with a direct fact.
+  Strict keyed JOIN stops at PRODUCE on both cancellation and exhaustion,
+  retains the previous head and reservation, and retries without fallback.
+  A strict product returns ENOTSUP in both sessions.
+- `evaluation_cold_edb_head_stops_antijoin_sources` and
+  `evaluation_cold_edb_head_stops_batch_sources` sample every third and twelfth
+  transaction checkpoint respectively and sweep governor denials. The first uses a
+  resident self-probe, the second a resident three-EDB keyed JOIN. The
+  transaction allowance is empirical. These cases do not establish
+  multihead or recursive publication.
+
 ### E11 and F09 — fixed frame credit after physical retirement (#2303)
 
 For published frames with a governor, both constructors in `eval_stack.c`
