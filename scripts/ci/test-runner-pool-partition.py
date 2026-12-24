@@ -58,7 +58,7 @@ ROOT = Path(__file__).resolve().parents[2]
 WORKFLOWS = ROOT / ".github" / "workflows"
 
 HOSTED = frozenset({"ubuntu-26.04", "ubuntu-26.04-arm", "ubuntu-24.04-arm",
-                    "macos-latest", "macos-15", "windows-latest"})
+                    "macos-latest", "windows-latest"})
 SELF_CI_LINUX = ("self-hosted", "X64", "ubuntu-26.04-ci")
 SELF_CI_WINDOWS = ("self-hosted", "X64", "Windows-ci")
 SELF_CI = frozenset({SELF_CI_LINUX, SELF_CI_WINDOWS})
