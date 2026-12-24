@@ -1103,7 +1103,9 @@ static struct {
     wl_columnar_eval_serial_framed_attempt_t *ctx;
     wl_evaluation_control_t *grant, *launch;
     uint64_t id, refs, paid;
-    unsigned point, stop, completed, drain, late;
+    unsigned point, stop, completed, drain, late, denial, receipts;
+    uint64_t reserve, generation, private_id, private_paid, samples;
+    wl_evaluation_control_t *private_control;
     bool finish;
 } disposal;
 
@@ -1157,16 +1159,71 @@ disposal_sample(wl_evaluation_control_t *grant, uint64_t id, unsigned point)
     if (point == disposal.stop) wl_evaluation_control_request_cancel(grant);
 }
 
+extern void (*wl_session_test_k3_return_receipt)(const wl_session_t *,
+    uint64_t, const wl_evaluation_control_report_t *);
+
 static void
-disposal_late(wl_evaluation_control_t *grant, uint64_t id, unsigned point,
-    const wl_session_source_finance_t *record)
+disposal_receipt(const wl_session_t *session, uint64_t identity,
+    const wl_evaluation_control_report_t *report)
 {
     if (!disposal.grant) return;
-    CHECK(disposal.point == 8 && point == disposal.late + 1 && point <= 2);
+    CHECK(disposal.denial && session == &disposal.ctx->session->base);
+    CHECK(identity && report->attempt_id && report->limit == 256 &&
+        !report->result && !report->stop_reason && !report->execution_status &&
+        !report->cleanup_status);
+    if (!disposal.receipts) {
+        CHECK(report->consumed == 224);
+        disposal.reserve = identity;
+    } else {
+        CHECK(disposal.receipts == 1 && disposal.denial == 1 &&
+            disposal.reserve == identity && report->consumed == 157 &&
+            report->attempt_id == disposal.generation + 1);
+    }
+    uint64_t samples = wl_evaluation_control_test_held_samples();
+    /* The replacement has one dispatch and six reserve checks. The
+     * one-short refusal starts at point four and also seals the old owner. */
+    if (disposal.receipts) CHECK(samples - disposal.samples == 7);
+    else if (disposal.denial == 1) CHECK(samples - disposal.samples == 11);
+    disposal.samples = samples;
+    disposal.generation = report->attempt_id;
+    ++disposal.receipts;
+}
+
+static void
+disposal_late(wl_evaluation_control_t *grant, uint64_t id, unsigned point,
+    wl_session_source_finance_t *record)
+{
+    if (!disposal.grant) return;
+    CHECK(disposal.point == (point <= 2 ? 8u : 9u) &&
+        point == disposal.late + 1 && point <= 4);
     CHECK(record->control && record->control != grant && record->attached &&
-        !record->active && (!!record->id == (point == 2)));
+        (!!record->active == (point > 2)) && (!!record->id == (point >= 2)));
     CHECK(wl_evaluation_control_active_attempt_id(record->control) ==
         record->id);
+    if (point == 3) {
+        CHECK(!record->charged && record->limit >= 157 &&
+            record->limit <= 2048);
+        if (disposal.denial) {
+            disposal.private_control = record->control;
+            disposal.private_id = record->id;
+            CHECK(!wl_evaluation_control_retain(record->control));
+        }
+        if (disposal.denial == 1) {
+            while (record->limit - record->charged > 156) {
+                uint64_t work = record->limit - record->charged - 156;
+                CHECK(!wl_session_source_finance_charge(record,
+                    work > 256 ? 256 : work));
+            }
+        }
+    }
+    if (point == 4) {
+        CHECK(record->charged ==
+            (disposal.denial == 1 ? record->limit - 156 : 157));
+        disposal.private_paid = record->charged;
+        disposal.samples = wl_evaluation_control_test_held_samples();
+        if (disposal.denial ==
+            2) wl_evaluation_control_request_cancel(record->control);
+    }
     CHECK(grant == disposal.grant && id == disposal.id);
     uint64_t paid, refs;
     CHECK(!wl_evaluation_control_test_active_consumed(grant, id, &paid) &&
@@ -1195,6 +1252,22 @@ disposal_finished(const wl_col_session_t *session,
     wl_columnar_eval_stack_test_auto_observation_t view;
     CHECK(!wl_columnar_eval_stack_test_auto_observe(session->cleanup_active,
         session, &view) && !view.launch && !view.launch_id);
+    if (disposal.denial) {
+        CHECK(disposal.private_control &&
+            disposal.reserve !=
+            wl_evaluation_control_identity(disposal.private_control));
+        CHECK(disposal.receipts == (disposal.denial == 1 ? 2u : 1u));
+        CHECK(!wl_evaluation_control_report(disposal.private_control,
+            &report) &&
+            report.attempt_id == disposal.private_id &&
+            report.consumed == disposal.private_paid &&
+            report.stop_reason ==
+            (disposal.denial ==
+            1 ? WL_EVALUATION_CONTROL_WORK_LIMIT :
+            WL_EVALUATION_CONTROL_CANCELLED));
+        wl_evaluation_control_release(disposal.private_control);
+        disposal.private_control = NULL;
+    }
     disposal.grant = disposal.launch = NULL;
     disposal.ctx = NULL;
     ++disposal.completed;
@@ -1292,13 +1365,18 @@ test_prepared_init_session(init_route_row_t row)
         o.constructions == healthy.constructions && o.calls == healthy.calls &&
         !auto_cuts.grant && auto_cuts.stops[0] == 6 &&
         auto_cuts.stops[1] == 13 && auto_cuts.stops[2] == 13);
-    const unsigned stops[] = {1, 11, 8, 17, 18};
+    const unsigned stops[] = {1, 11, 8, 17, 18, 9, 19, 20, 0, 0};
     for (unsigned lane = 0; lane < sizeof(stops) / sizeof(stops[0]); ++lane) {
         disposal_start(stops[lane], lane == 1);
+        if (lane >= 8) {
+            disposal.denial = lane - 7;
+            wl_session_test_k3_return_receipt = disposal_receipt;
+        }
         init_session_case(program, snapshot, observed,
             &(init_plan_t){.construction = 1u, .successors = true}, &o);
         disposal_end();
-        CHECK(disposal.late == 2);
+        wl_session_test_k3_return_receipt = NULL;
+        CHECK(disposal.late == 4);
         CHECK(!o.result && o.consumed == healthy.consumed &&
             o.constructions == healthy.constructions &&
             o.calls == healthy.calls);

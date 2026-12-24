@@ -4296,9 +4296,34 @@ wl_session_source_finance_start(wl_session_t *session,
                limit, NULL);
 }
 
-int
-wl_session_source_finance_charge(wl_session_source_finance_t *record,
-    uint64_t work)
+#ifdef WL_SESSION_TEST_HOOKS
+void (*wl_session_test_late_progress)(wl_evaluation_control_t *,
+    uint64_t, unsigned, wl_session_source_finance_t *);
+#endif
+
+static void
+wl_session_source_late_progress(wl_session_source_finance_t *record,
+    wl_evaluation_control_t *grant, uint64_t id, unsigned point)
+{
+#ifdef WL_SESSION_TEST_HOOKS
+    if (wl_session_test_late_progress)
+        wl_session_test_late_progress(grant, id, point, record);
+#else
+    (void)record;
+    (void)point;
+#endif
+    wl_evaluation_control_held_progress(grant, id);
+}
+
+static void
+wl_session_source_held_progress(const wl_evaluation_control_held_t *held)
+{
+    if (held) wl_evaluation_control_held_progress(held->grant, held->id);
+}
+
+static inline int
+wl_session_source_finance_charge_internal(wl_session_source_finance_t *record,
+    uint64_t work, const wl_evaluation_control_held_t *held)
 {
     WL_OBSERVATION_METER_MARK();
     /* Unsigned subtraction rejects zero and amounts above the quantum
@@ -4335,12 +4360,24 @@ wl_session_source_finance_charge(wl_session_source_finance_t *record,
             rc = wl_evaluation_control_extrema_parent_charge(record->control,
                     record->id,
                     work, &parent);
-        } else rc = wl_evaluation_control_charge_attempt(record->control,
+        } else {
+            if (held) wl_session_source_late_progress(record, held->grant,
+                    held->id, 3);
+            rc = wl_evaluation_control_charge_attempt(record->control,
                     record->id, work);
+        }
     }
     if (!rc) record->charged += work;
+    if (held) wl_session_source_late_progress(record, held->grant, held->id, 4);
     if (related) wl_session_source_finance_progress(scope, host);
     return rc;
+}
+
+int
+wl_session_source_finance_charge(wl_session_source_finance_t *record,
+    uint64_t work)
+{
+    return wl_session_source_finance_charge_internal(record, work, NULL);
 }
 
 int
@@ -4459,25 +4496,6 @@ wl_session_source_finance_retire_status(wl_session_source_finance_t *record,
     record->control = NULL; record->attached = false;
     record->active = NULL; record->id = 0;
     return retired.result;
-}
-
-#ifdef WL_SESSION_TEST_HOOKS
-void (*wl_session_test_late_progress)(wl_evaluation_control_t *,
-    uint64_t, unsigned, const wl_session_source_finance_t *);
-#endif
-
-static void
-wl_session_source_late_progress(const wl_session_source_finance_t *record,
-    wl_evaluation_control_t *grant, uint64_t id, unsigned point)
-{
-#ifdef WL_SESSION_TEST_HOOKS
-    if (wl_session_test_late_progress)
-        wl_session_test_late_progress(grant, id, point, record);
-#else
-    (void)record;
-    (void)point;
-#endif
-    wl_evaluation_control_held_progress(grant, id);
 }
 
 int
@@ -4621,7 +4639,8 @@ void (*wl_session_test_k3_return_receipt)(const wl_session_t *, uint64_t,
  * and consumes no new process identity on either STEP or SNAPSHOT. */
 static int
 wl_session_source_join_return_paid(wl_session_t *session,
-    wl_session_source_finance_t *record, int refusal, uint64_t work)
+    wl_session_source_finance_t *record, int refusal, uint64_t work,
+    const wl_evaluation_control_held_t *held)
 {
     wl_session_source_scope_t *scope = wl_session_source_scope;
     if (!wl_session_source_operation_scope_owned(session) ||
@@ -4633,10 +4652,13 @@ wl_session_source_join_return_paid(wl_session_t *session,
         record->control == session->evaluation_control ||
         (refusal != EBUSY && refusal != WL_EVALUATION_CONTROL_WORK_LIMIT &&
         refusal != WL_EVALUATION_CONTROL_CANCELLED))) return EINVAL;
+    wl_session_source_held_progress(held);
     int rc = wl_evaluation_control_begin(reserve, (const void *)owner);
     if (rc) return rc;
+    wl_session_source_held_progress(held);
     uint64_t id = wl_evaluation_control_active_attempt_id(reserve);
     int paid = wl_evaluation_control_charge_attempt(reserve, id, work);
+    wl_session_source_held_progress(held);
     if (!paid && record) {
         if (record->recovery_body) {
             rc = wl_session_source_k3_recovery_store(session, record, refusal);
@@ -4649,17 +4671,20 @@ wl_session_source_join_return_paid(wl_session_t *session,
                 ? wl_evaluation_control_lexical_finance_seal_paid(
                 record->control, record,
                 sizeof(*record), record->id, record->limit, record->charged)
-                : wl_evaluation_control_lexical_finance_predispatch_refused(
+                : wl_evaluation_control_lexical_finance_predispatch_refused_held
+                (
                 record->control,
                 record, sizeof(*record), record->id, record->limit,
-                record->charged, refusal);
+                record->charged, refusal, held);
             if (!closed.closed || !closed.report_valid) rc = EINVAL;
             else *record = (wl_session_source_finance_t){0};
         }
     }
+    wl_session_source_held_progress(held);
     if (wl_evaluation_control_financier_finish_commit(reserve,
         (const void *)owner,
         id)) abort();
+    wl_session_source_held_progress(held);
     wl_evaluation_control_report_t report;
     if (wl_evaluation_control_financier_report_owned(reserve,
         (const void *)owner, id,
@@ -4668,6 +4693,7 @@ wl_session_source_join_return_paid(wl_session_t *session,
         report.limit != 256 ||
         report.consumed != (paid ? 0 : work) || report.execution_status ||
         report.cleanup_status) abort();
+    wl_session_source_held_progress(held);
 #ifdef WL_SESSION_TEST_HOOKS
     if (wl_session_test_k3_return_receipt)
         wl_session_test_k3_return_receipt(session,
@@ -4676,14 +4702,16 @@ wl_session_source_join_return_paid(wl_session_t *session,
     return paid ? paid : rc;
 }
 
-int
-wl_session_source_join_return_refusal(wl_session_t *session,
-    wl_session_source_finance_t *record, int refusal)
+static int
+wl_session_source_join_return_refusal_internal(wl_session_t *session,
+    wl_session_source_finance_t *record, int refusal,
+    const wl_evaluation_control_held_t *held)
 {
     if (!record || !refusal ||
         wl_session_source_join_refused.record) return EINVAL;
     bool ordinary = record->ordinary_join;
-    int rc = wl_session_source_join_return_paid(session, record, refusal, 224);
+    int rc = wl_session_source_join_return_paid(session, record, refusal, 224,
+            held);
     if (!rc) {
         wl_session_source_join_refused.scope = wl_session_source_scope;
         wl_session_source_join_refused.record = record;
@@ -4692,23 +4720,42 @@ wl_session_source_join_return_refusal(wl_session_t *session,
     return rc;
 }
 
+int
+wl_session_source_join_return_refusal(wl_session_t *session,
+    wl_session_source_finance_t *record, int refusal)
+{
+    return wl_session_source_join_return_refusal_internal(session, record,
+               refusal, NULL);
+}
+
 void
-wl_session_source_join_return_observe(wl_session_t *session,
-    wl_session_source_finance_t *record)
+wl_session_source_join_return_observe_held(wl_session_t *session,
+    wl_session_source_finance_t *record,
+    const wl_evaluation_control_held_t *held)
 {
     if (!record || !record->active) return;
     if (wl_session_source_scope && wl_session_source_scope->session == session)
         wl_session_source_reduce_cleanup_original(wl_session_source_scope);
+    wl_session_source_held_progress(held);
     int rc = wl_evaluation_control_observe_attempt(record->control, record->id);
-    if (rc && wl_session_source_join_return_refusal(session, record,
-        rc)) abort();
+    wl_session_source_held_progress(held);
+    if (rc && wl_session_source_join_return_refusal_internal(session, record,
+        rc, held)) abort();
     if (wl_session_source_scope && wl_session_source_scope->session == session)
         wl_session_source_reduce_cleanup_original(wl_session_source_scope);
 }
 
-int
-wl_session_source_join_return_work(wl_session_t *session,
-    const wl_session_source_finance_t *record, uint64_t work)
+void
+wl_session_source_join_return_observe(wl_session_t *session,
+    wl_session_source_finance_t *record)
+{
+    wl_session_source_join_return_observe_held(session, record, NULL);
+}
+
+static int
+wl_session_source_join_return_work_internal(wl_session_t *session,
+    const wl_session_source_finance_t *record, uint64_t work,
+    const wl_evaluation_control_held_t *held)
 {
     if (!record ||
         wl_session_source_join_refused.scope != wl_session_source_scope ||
@@ -4717,7 +4764,33 @@ wl_session_source_join_return_work(wl_session_t *session,
         !(wl_session_source_join_refused.ordinary &&
         (work == 80 || work == 81 || work == 126 || work == 170 ||
         work == 176 || work == 192)))) return EINVAL;
-    return wl_session_source_join_return_paid(session, NULL, 0, work);
+    return wl_session_source_join_return_paid(session, NULL, 0, work, held);
+}
+
+int
+wl_session_source_join_return_work(wl_session_t *session,
+    const wl_session_source_finance_t *record, uint64_t work)
+{
+    return wl_session_source_join_return_work_internal(session, record, work,
+               NULL);
+}
+
+void
+wl_session_source_join_return_price_held(wl_session_t *session,
+    wl_session_source_finance_t *record, uint64_t work,
+    const wl_evaluation_control_held_t *held)
+{
+    if (record->control) {
+        int rc = wl_session_source_finance_charge_internal(record, work, held);
+        if (!rc) return;
+        if (wl_session_source_join_return_refusal_internal(session, record,
+            rc, held)) abort();
+    }
+    /* The private payment failed or an earlier refusal already transferred
+    * the work. Only the registered return owner may replace that price. */
+    wl_session_source_held_progress(held);
+    if (wl_session_source_join_return_work_internal(session, record, work,
+        held)) abort();
 }
 
 void

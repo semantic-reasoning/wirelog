@@ -866,6 +866,65 @@ the unchanged private report, the independent cancelled Native report
 and successful reuse. This primitive failure is not a claim that an
 exhausted private counter was reached by the session.
 
+#### LATE pricing and replacement after consumption
+
+The ordinary path holds the exact Native grant from 9 through 11.
+It samples that grant after the sticky observer, after observing
+the private generation and on either side of the private attempt
+charge. The first private check still uses the private ID. Holding
+the Native grant confers no right to reuse a stopped Source.
+
+The frame is live in the four prepared histories. The LATE price
+is 157. Each history distinguishes the following two interruptions.
+
+| Intervention | Private report | Emergency reserve before Native FINISH |
+| --- | --- | --- |
+| Pay down to exactly 156 remaining before the 157 call | WORK_LIMIT, consumed limit minus 156 | 224, then 157 on the same allocation with the next ID |
+| Cancel after the successful 157 store | CANCELLED, consumed 157 | Only 224 |
+
+The test fills the first generation with real payments of at most
+256, including the record journal. Neither intervention changes the
+Original debit, the already consumed CHILD or the successor results.
+The extra reference is held only to inspect the private report after
+settlement. Separate runs stop the paying grant at 9 and immediately
+before and after the price. All runs retain the single launch release.
+
+A payment failure seals the private record under the 224 reserve.
+Only the exact registered refusal permits the replacement price.
+Cancellation after payment is discovered by the ordinary observation
+at registration. That observation may clear the record. Read the
+current record again on each later entry. Do not keep a private ID
+across the handoff. The caller still latches Native cancellation at
+10 and 11 before FINISH.
+
+For the one-short case, from immediately before the fourth LATE
+sample through the 224 report, the test counts eleven generation-
+checked Native RMWs. These are the fourth sample itself, six around
+the emergency BEGIN, payment, disposition, FINISH and report, and
+four inside sealing. The latter precede the private lock, precede
+publication after validating the private owner, precede unlock and
+precede releasing the two private references. Neither a mutex nor
+a test callback is nested under that private lock by the new samples.
+The replacement adds seven, one before dispatch and six in the
+emergency path. Counters are thread-local in test builds only.
+
+For an ordinary finite LATE debit, use the positive endpoints in
+[K3 frame accounting](K3_FRAME_ACCOUNTING.md) between the third
+and fourth LATE samples. Retain 107 and 74 including the return
+journal. Allow 56 for the two Native sample ends and 12 for the
+held context and dispatch. The resulting 249 covers the inner
+successful attempt. A one-short WORK_LIMIT stores the stop in
+place of overflow and consumed work. It does not add a price or
+discharge the work still owed.
+
+The admission observation, frame getter, authentication and key
+checks remain in place on routes that reach them. The four prepared
+histories take the short return after the initial ordinary observation,
+with no cleanup owner to register. Their receipts do not qualify a
+frameless 48 payment, an exhausted private counter, a failed reserve
+or an independent fresh cleanup birth. Counting observations alone
+does not bound the calls between them.
+
 ### Batch BEGIN before registration
 
 A quiescent batch COMMIT still has a numeric PENDING action. Its

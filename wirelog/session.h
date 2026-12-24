@@ -587,6 +587,12 @@ void wl_session_source_status_complete(const wl_session_t *, uint64_t);
 int wl_session_source_finance_retire_status(wl_session_source_finance_t *,
     const wl_session_source_status_owner_t *, uint64_t);
 int wl_session_source_finance_charge(wl_session_source_finance_t *, uint64_t);
+
+void wl_session_source_join_return_price_held(wl_session_t *,
+    wl_session_source_finance_t *, uint64_t,
+    const wl_evaluation_control_held_t *);
+void wl_session_source_join_return_observe_held(wl_session_t *,
+    wl_session_source_finance_t *, const wl_evaluation_control_held_t *);
 int wl_session_source_finance_finish(wl_session_source_finance_t *);
 /* Only final locally owned, unexposed active Source destruction. */
 int wl_session_source_finance_retire_active_owned(
@@ -598,7 +604,7 @@ int wl_session_source_finance_rebegin_held(wl_session_source_finance_t *,
     wl_evaluation_control_t *, uint64_t);
 #ifdef WL_SESSION_TEST_HOOKS
 extern void (*wl_session_test_late_progress)(wl_evaluation_control_t *,
-    uint64_t, unsigned, const wl_session_source_finance_t *);
+    uint64_t, unsigned, wl_session_source_finance_t *);
 #endif
 int wl_session_source_finance_dispose(wl_session_source_finance_t *);
 /* The preallocated K3 emergency subject pays the actual first-host private
