@@ -528,10 +528,8 @@ jobs:
           $env:CC = 'cl'
           $env:CXX = 'cl'
           if ('${{ needs.build-scope.outputs.k3-providers }}' -eq 'true') {
-            $env:LINK = '/MAP:k3-wirelog.map'
-            meson compile -C builddir wirelog:shared_library
+            python scripts/ci/check-k3-providers.py windows builddir --link-map
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            Remove-Item Env:LINK
           }
           meson compile -C builddir
 

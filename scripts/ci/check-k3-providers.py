@@ -412,6 +412,29 @@ def msvc_image(builddir, actual):
     return dlls[0]
 
 
+def link_msvc(builddir, actual, env):
+    """Give each parallel DLL link its own map, only for this target build."""
+    if actual[:2] != ("windows", "msvc"):
+        raise SystemExit(f"{builddir}: expected MSVC, got {actual}")
+    dll = msvc_image(builddir, actual)
+    if not dll.resolve().is_relative_to(builddir.resolve()):
+        raise SystemExit(f"{builddir}: unexpected production DLL path {dll}")
+    # Ninja cannot see a change to LINK. Force a fresh production link if
+    # this build tree was already compiled without a map.
+    dll.unlink(missing_ok=True)
+    subprocess.run(["meson", "compile", "-C", str(builddir), "wirelog:shared_library"],
+                   check=True, env=dict(env, LINK="/MAP"))
+
+
+def msvc_map(builddir, dll):
+    name = dll.with_suffix(".map").name
+    candidates = {(parent / name).resolve() for parent in (builddir, dll.parent)}
+    maps = [p for p in candidates if p.is_file()]
+    if len(maps) != 1:
+        raise SystemExit(f"{builddir}: expected exactly one {name}, found {maps}")
+    return maps[0]
+
+
 def msvc_records(commands, dll, mutex):
     """Only production compile records, including both session translation units."""
     required = {"columnar/eval_stack.c", "columnar/eval_serial.c", "columnar/eval_plan.c",
@@ -460,7 +483,7 @@ def capture_msvc(builddir, actual, env, directory, profile):
     dll = msvc_image(builddir, actual)
     commands = json.loads((builddir / "compile_commands.json").read_text(encoding="utf-8"))
     records = msvc_records(commands, dll, actual[2])
-    link_map = builddir / "k3-wirelog.map"
+    link_map = msvc_map(builddir, dll)
     symbols = link_map.read_bytes()
     # A /GL object contains compiler intermediate data. Only disassemble the
     # linked image. Keep the map for static and folded addresses as well.
@@ -490,8 +513,7 @@ def run_focused(builddir, expected, options, env):
         raise SystemExit(f"{builddir}: compiled {provider(builddir)}, expected {expected}")
     capture = expected[1] == "msvc" and env.get("WL_K3_ABI_DIR")
     if capture:
-        subprocess.run(["meson", "compile", "-C", str(builddir), "wirelog:shared_library"],
-                       check=True, env=dict(env, LINK="/MAP:k3-wirelog.map"))
+        link_msvc(builddir, expected, env)
     subprocess.run(["meson", "test", "-C", str(builddir), "--print-errorlogs", *TESTS],
                    check=True, env=env)
     check(builddir, {expected}, msvc_env=env)
@@ -552,7 +574,14 @@ def main():
     parser.add_argument("builddir", type=Path)
     parser.add_argument("--extra-log", action="append", default=[],
                         help="additional Meson logbase under meson-logs/ to read alongside testlog.json")
+    parser.add_argument("--link-map", action="store_true",
+                        help="only link the production MSVC DLL with a per-image map")
     args = parser.parse_args()
+    if args.link_map:
+        if args.system != "windows":
+            parser.error("--link-map requires windows")
+        link_msvc(args.builddir, provider(args.builddir), os.environ)
+        return
     if args.system == "linux":
         check(args.builddir, {("linux", cc, threads) for cc in ("gcc", "clang")
                               for threads in ("thread_c11.c", "thread_posix.c")},

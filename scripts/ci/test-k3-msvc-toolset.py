@@ -7,7 +7,7 @@ import runpy
 import shutil
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 
 k3 = runpy.run_path(str(Path(__file__).with_name("check-k3-providers.py")))
@@ -18,6 +18,72 @@ K3_TESTS = k3["TESTS"]
 
 
 class LinkedActorTests(unittest.TestCase):
+    def test_map_matches_versioned_image_only(self):
+        link_map = k3["msvc_map"]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            sub = root / "bin"
+            sub.mkdir()
+            dll = sub / "wirelog-1.dll"
+            for other in ("libxxhash.map", "nanoarrow.map", "wirelog.map", "k3-wirelog.map"):
+                (root / other).touch()
+            with self.assertRaises(SystemExit):
+                link_map(root, dll)
+            expected = root / "wirelog-1.map"
+            expected.touch()
+            self.assertEqual(link_map(root, dll), expected)
+            self.assertEqual(link_map(sub / "..", root / dll.name), expected)
+            local = dll.with_suffix(".map")
+            local.touch()
+            with self.assertRaises(SystemExit):
+                link_map(root, dll)
+            expected.unlink()
+            self.assertEqual(link_map(root, dll), local)
+
+    def test_map_per_image_only_during_link(self):
+        build = k3["link_msvc"]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            dll = root / "wirelog-1.dll"
+            env = {"LINK": "/DEBUG", "CL": "/std:c11"}
+            for mutex in ("thread_c11.c", "thread_msvc.c"):
+                dll.touch()
+                actual = ("windows", "msvc", mutex)
+                with patch.dict(build.__globals__, msvc_image=lambda *_: dll), \
+                        patch("subprocess.run") as run:
+                    build(root, actual, env)
+                    self.assertFalse(dll.exists())
+                    run.assert_called_once_with(
+                        ["meson", "compile", "-C", str(root), "wirelog:shared_library"],
+                        check=True, env={"LINK": "/MAP", "CL": "/std:c11"})
+                    self.assertEqual(env["LINK"], "/DEBUG")
+            with patch.dict(build.__globals__, msvc_image=lambda *_: root.parent / dll.name):
+                with self.assertRaises(SystemExit):
+                    build(root, actual, env)
+
+    def test_map_for_default_and_alternate_msvc_only(self):
+        main, focused = k3["main"], k3["run_focused"]
+        link = Mock()
+        primary = ("windows", "msvc", "thread_msvc.c")
+        alternate = ("windows", "msvc", "thread_c11.c")
+        mingw = ("windows", "gcc", "thread_msvc.c")
+        with patch.dict(main.__globals__, provider=lambda _: primary, link_msvc=link), \
+                patch("sys.argv", ["check-k3-providers.py", "windows", "builddir", "--link-map"]):
+            main()
+            link.assert_called_once_with(Path("builddir"), primary, os.environ)
+        for actual in (alternate, mingw):
+            link.reset_mock()
+            env = {"WL_K3_ABI_DIR": "out"}
+            with patch.dict(focused.__globals__, provider=lambda _: actual,
+                            link_msvc=link, check=Mock()), patch("subprocess.run") as run:
+                focused(Path("extra"), actual, [], env)
+                if actual == alternate:
+                    link.assert_called_once_with(Path("extra"), alternate, env)
+                else:
+                    link.assert_not_called()
+                self.assertEqual([c.args[0][1] for c in run.call_args_list], ["setup", "test"])
+                self.assertNotIn("LINK", env)
+
     def test_production_commands(self):
         dll = Path("wirelog-1.dll")
         sources = ["columnar/eval_stack.c", "columnar/eval_plan.c", "columnar/eval_serial.c",
