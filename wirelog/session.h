@@ -271,9 +271,6 @@ int wl_session_source_snapshot_body_progress(const wl_session_t *);
 bool wl_session_source_reduce_cleanup_loan(
     wl_evaluation_control_extrema_grant_t *,
     wl_session_t *, wl_evaluation_control_t *, const void *, uint64_t);
-int wl_session_source_reduce_finish_grant(const wl_session_t *,
-    wl_evaluation_control_t *,
-    const void *owner, uint64_t id);
 void wl_session_source_reduce_parent_progress(const wl_session_t *);
 void wl_session_source_reduce_frame_progress(const wl_session_t *);
 void wl_session_source_reduce_cleanup_bound(wl_session_t *, uint64_t, bool,
@@ -302,6 +299,19 @@ typedef struct {
     bool observed_host, ordinary_join, ordinary_stop, ordinary_finish_busy;
     bool ordinary_native_refused;
 } wl_session_source_finance_t;
+
+/* Only the ordinary released CHILD may lend its still-active LATE record.
+ * Revalidate it after every operation capable of transferring ownership. */
+static inline void
+wl_session_source_late_sample(const wl_session_source_finance_t *late)
+{
+    if (late && late->active == late && late->control && late->id)
+        wl_evaluation_control_held_progress(late->control, late->id);
+}
+
+int wl_session_source_reduce_finish_grant(const wl_session_t *,
+    wl_evaluation_control_t *, const void *owner, uint64_t id,
+    const wl_session_source_finance_t *late);
 
 int wl_session_source_reduce_snapshot_poll(const wl_session_t *,
     const wl_session_source_finance_t *);
