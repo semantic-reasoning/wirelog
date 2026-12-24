@@ -1089,7 +1089,11 @@ wl_session_source_reduce_finish_grant(const wl_session_t *session,
         return wl_evaluation_control_finish_observe_parent(grant, owner, id,
                    &parent);
     }
-    if (late) wl_session_source_late_sample(late);
+    if (late) {
+        /* Keep the final Native read outside the private FINISH interval. */
+        wl_evaluation_control_held_progress(grant, id);
+        wl_session_source_late_sample(late);
+    }
     int result = wl_evaluation_control_finish(grant, owner, 0, 0);
     if (late) wl_session_source_late_sample(late);
     return result;

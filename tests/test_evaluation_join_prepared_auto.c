@@ -1106,7 +1106,7 @@ static struct {
     unsigned point, stop, completed, drain, late, denial, receipts;
     uint64_t reserve, generation, private_id, private_paid, samples;
     wl_evaluation_control_t *private_control;
-    bool finish;
+    bool finish, terminal;
 } disposal;
 
 static void
@@ -1137,7 +1137,12 @@ disposal_sample(wl_evaluation_control_t *grant, uint64_t id, unsigned point)
     if (!disposal.grant) return;
     uint64_t refs, paid;
     CHECK(grant == disposal.grant && id == disposal.id);
-    if (point >= 12) {
+    if (point == 21) {
+        CHECK(disposal.point == 11 && !disposal.terminal &&
+            wl_evaluation_control_test_held_samples() - disposal.samples ==
+            (disposal.denial ? 0u : 1u));
+        disposal.terminal = true;
+    } else if (point >= 12) {
         CHECK(disposal.point == 4 && point == 12 + disposal.drain);
         ++disposal.drain;
     } else {
@@ -1244,15 +1249,16 @@ disposal_finished(const wl_col_session_t *session,
 {
     (void)action;
     if (!disposal.grant) return;
-    /* After 11 only a live LATE owner can be sampled. The two refused
-     * paths have already closed it and moved to the mandatory reserve. */
+    /* Two Native reads follow the decision at 11. Only a still-live
+     * LATE generation can contribute the other three. */
     if (disposal.late == 4) {
         uint64_t delta = wl_evaluation_control_test_held_samples() -
             disposal.samples;
-        CHECK(delta == (disposal.denial ? 0u : 3u));
+        CHECK(disposal.terminal && delta == (disposal.denial ? 2u : 5u));
     }
     wl_evaluation_control_report_t report;
-    int expected = disposal.stop ? WL_EVALUATION_CONTROL_CANCELLED : 0;
+    int expected = disposal.stop && disposal.stop != 21 ?
+        WL_EVALUATION_CONTROL_CANCELLED : 0;
     CHECK(session == disposal.ctx->session && disposal.point == 11 &&
         grant == disposal.grant && protocol == expected &&
         !wl_evaluation_control_report(grant, &report) &&
@@ -1382,7 +1388,8 @@ test_prepared_init_session(init_route_row_t row)
         {17, 0, false}, {18, 0, false}, {9, 0, false},
         {19, 0, false}, {20, 0, false}, {10, 0, false},
         {0, 1, false}, {0, 2, false}, {8, 1, false}, {8, 2, false},
-        {9, 1, false}, {10, 2, false}, {11, 1, true}, {11, 2, true}
+        {9, 1, false}, {10, 2, false}, {11, 1, true}, {11, 2, true},
+        {21, 0, false}, {21, 1, false}, {21, 2, true}
     };
     for (unsigned lane = 0; lane < sizeof(cases) / sizeof(cases[0]); ++lane) {
         disposal_start(cases[lane].stop, cases[lane].finish);
