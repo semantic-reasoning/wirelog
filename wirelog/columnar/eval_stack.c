@@ -9662,9 +9662,13 @@ wl_columnar_eval_stack_auto_consume(
 /* Called only after the actual facade authenticated this native frame/context.
  * Semantic error alone is not authority: the registered consumed receipt and
  * exact completed JOIN remain necessary throughout the real error drain. */
+/* A committed ABORT still has to identify the actual drain owner.
+ * Its grant remains active even after cancellation. Never return early
+ * because of a late stop or route the poll to the stopped Original. */
 bool
-wl_columnar_eval_stack_auto_error_drain(
-    const wl_columnar_eval_serial_framed_attempt_t *ctx)
+wl_columnar_eval_stack_auto_error_drain_observed(
+    const wl_columnar_eval_serial_framed_attempt_t *ctx,
+    wl_evaluation_control_t *grant, uint64_t id)
 {
     const wl_columnar_eval_stack_allocation_t *allocation =
         (const void *)ctx->frame;
@@ -9672,11 +9676,13 @@ wl_columnar_eval_stack_auto_error_drain(
     wl_evaluation_control_extrema_recursive_progress(ctx->control,
         ctx->attempt_id);
     if (a->identity != a || a->frame != ctx->frame || !a->abort_requested
-        || !ctx->primary_result || !ctx->plan ||
-        a->cursor >= ctx->plan->op_count
+        || !ctx->primary_result || !ctx->plan) return false;
+    if (grant) wl_columnar_eval_serial_consumed_sample(grant, id, 12);
+    if (a->cursor >= ctx->plan->op_count
         || a->operation != &ctx->plan->ops[a->cursor]
         || a->operation->op != WL_PLAN_OP_JOIN || a->launch || a->busy)
         return false;
+    if (grant) wl_columnar_eval_serial_consumed_sample(grant, id, 13);
     wl_evaluation_control_extrema_recursive_progress(ctx->control,
         ctx->attempt_id);
     if (!((a->receipt.identity == &a->receipt
@@ -9686,11 +9692,13 @@ wl_columnar_eval_stack_auto_error_drain(
         && !a->receipt.identity
         && a->receipt.phase == WL_COLUMNAR_EVAL_STACK_PREPARED_INERT)))
         return false;
+    if (grant) wl_columnar_eval_serial_consumed_sample(grant, id, 14);
     if (ctx->child_bound) {
         const wl_columnar_eval_plan_numeric_attempt_t *n = &ctx->child;
         if (n->identity != n || n->frame != ctx->frame || n->plan != ctx->plan
             || ctx->frame->numeric_plan_owner != n || !n->semantic_result)
             return false;
+        if (grant) wl_columnar_eval_serial_consumed_sample(grant, id, 15);
         wl_columnar_eval_plan_numeric_phase_t phase = n->phase ==
             WL_COLUMNAR_EVAL_PLAN_NUMERIC_COMPOSE_PENDING ? n->pending_action :
             n->phase;
@@ -9720,6 +9728,13 @@ wl_columnar_eval_stack_auto_error_drain(
            && phase <= WL_COLUMNAR_EVAL_SERIAL_FRAMED_SCRATCH_REFERENCE)
            || (phase >= WL_COLUMNAR_EVAL_SERIAL_FRAMED_CANDIDATE_ABORT
            && phase <= WL_COLUMNAR_EVAL_SERIAL_FRAMED_DONE);
+}
+
+bool
+wl_columnar_eval_stack_auto_error_drain(
+    const wl_columnar_eval_serial_framed_attempt_t *ctx)
+{
+    return wl_columnar_eval_stack_auto_error_drain_observed(ctx, NULL, 0);
 }
 
 int

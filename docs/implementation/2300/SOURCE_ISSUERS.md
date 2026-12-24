@@ -731,6 +731,24 @@ rows after reset. Each of the four session fixtures stops publication
 at 1 and FINISH at 11 and compares the Original debit and construction
 history with the uninterrupted session, including successor calls.
 
+On a committed ABORT, five additional Native samples subdivide
+the work between 4 and 5. These are labelled 12 through 16 in the
+disposal test, separately from the earlier fallible launch checks.
+The first two check the frame and plan, then the live cursor,
+operation and absence of a launch. The third follows the receipt
+check. Only a bound numeric child reaches the fourth, after the
+numeric identity and saved cause are known. The fifth follows the
+drain decision, including an early negative decision. A positive
+decision preserves the child's existing cause. A negative decision
+still uses the Original to record the abort. No other caller of
+the read-only drain predicate supplies a paying grant.
+
+The parked ABORT has a bound numeric child. It must visit all five
+checks in order inside 4–5 even when cancellation is already sticky.
+Each check is also the first cancellation site on a fresh run. The
+fixture requires the exact 896 debit and one fewer launch reference
+at every such site, the cancelled grant report and a healthy successor.
+
 ### Batch BEGIN before registration
 
 A quiescent batch COMMIT still has a numeric PENDING action. Its

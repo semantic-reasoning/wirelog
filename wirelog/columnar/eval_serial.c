@@ -2054,9 +2054,16 @@ wl_columnar_eval_serial_framed_relation_internal(const wl_plan_relation_t *rp,
                 if (reply->automatic_consumed)
                     wl_columnar_eval_serial_consumed_sample(request->funding,
                         request->funding_id, 4);
-                if (!protocol && request->action ==
-                    WL_COLUMNAR_EVAL_SERIAL_FRAMED_ABORT
-                    && !wl_columnar_eval_stack_auto_error_drain(ctx)) {
+                bool abort_child = !protocol && request->action ==
+                    WL_COLUMNAR_EVAL_SERIAL_FRAMED_ABORT;
+                bool drain = abort_child &&
+                    wl_columnar_eval_stack_auto_error_drain_observed(
+                    ctx, reply->automatic_consumed ? request->funding : NULL,
+                    request->funding_id);
+                if (abort_child && reply->automatic_consumed)
+                    wl_columnar_eval_serial_consumed_sample(request->funding,
+                        request->funding_id, 16);
+                if (abort_child && !drain) {
                     ctx->abort_requested = true;
                     if (!ctx->primary_result)
                         ctx->primary_result =
