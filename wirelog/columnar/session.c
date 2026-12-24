@@ -16050,6 +16050,7 @@ wl_columnar_session_k3_frame_observe(wl_col_session_t *sess,
 /* The captured plan was audited one operation at a time. A direct head
  * uses the same per-relation proof made by default preflight. */
 #ifdef WL_SESSION_TEST_HOOKS
+void (*wl_columnar_session_test_ordinary_settled)(void);
 void (*wl_columnar_session_test_ordinary_finance_entry)(
     const wl_col_session_t *, unsigned, bool, bool);
 void (*wl_columnar_session_test_ordinary_join_source_begin)(
@@ -16671,8 +16672,13 @@ col_controlled_step_host_action(wl_col_session_t *sess,
             (first_plain_body || resumed_body) ? &entered_gateway : NULL,
             ordinary_host ? &ordinary_completed : NULL);
     if (ordinary_host && !ordinary_completed && !source.control &&
-        protocol == EAGAIN)
+        protocol == EAGAIN) {
+#ifdef WL_SESSION_TEST_HOOKS
+        if (wl_columnar_session_test_ordinary_settled)
+            wl_columnar_session_test_ordinary_settled();
+#endif
         return EAGAIN;
+    }
     if (ordinary_host && !ordinary_completed &&
         (protocol == WL_EVALUATION_CONTROL_CANCELLED ||
         protocol == WL_EVALUATION_CONTROL_WORK_LIMIT)) {
@@ -16775,6 +16781,10 @@ col_controlled_step_host_action(wl_col_session_t *sess,
                 wl_session_source_join_return_end(&sess->base, &source);
             } else if (wl_session_source_finance_dispose(&source)) abort();
         }
+#ifdef WL_SESSION_TEST_HOOKS
+        if (wl_columnar_session_test_ordinary_settled)
+            wl_columnar_session_test_ordinary_settled();
+#endif
         return ordinary_parent ?
                wl_columnar_session_ordinary_parent_outcome(sess, step, action,
                    protocol, &outgoing, ordinary_completed) : protocol;

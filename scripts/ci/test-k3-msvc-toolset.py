@@ -340,6 +340,102 @@ class CheckExtraLogTests(unittest.TestCase):
             with self.subTest(bad=bad), self.assertRaises(SystemExit):
                 profile("default", 7, bad)
 
+    @staticmethod
+    def payment_windows(route):
+        # Independent fixture. Each block names one lifetime. The two
+        # interleaved HOST charges share a payer with the automatic fee.
+        generic = "" if route == "snapshot" else " G10"
+        request = "B248 B88 B104 A105 A100 A140"
+        gateway = request + " C120 C56 C56 C176 C40"
+        advance = gateway + " C112 N384 C112"
+        paid = advance + " N384 N128"
+        tail = " D157 D80 E72 E176" + generic
+        turns = [("max1", 1, request + " U224"),
+                 ("max1", 2, (generic.replace("G", "H") + " " + paid + tail).strip()),
+                 ("max2", 1, paid + " U224 V157 W80 X72" + generic + " Y176"),
+                 ("max3", 1, paid + " D157 D80 U224 V72" + generic + " W176"),
+                 ("max4", 1, paid + tail)]
+        for i in range(1, 26):
+            if i % 2 == 0:
+                path = gateway + " C96 N384 N384"
+            elif i == 25:
+                path = paid
+            else:
+                path = advance + (" N384" if i in (19, 23) else "")
+            turns.append(("retry", i, path + tail))
+        turns += [("short", 1, paid + " D256 D256 D4 U224 V157 W80 X72" + generic + " Y176"),
+                  ("late", 1, paid + " D157 U224 V80 W72" + generic + " X176")]
+        lines = []
+        for i, (case, turn, path) in enumerate(turns, 1):
+            row = ["K3PATH", case, str(turn)]
+            for block in path.split():
+                letter, work = block[0], block[1:]
+                lifetime = 100 * i + ord(letter)
+                if letter in "BGH":
+                    role, owner, generation = "B", 1, 1
+                elif letter in "ACDE":
+                    start = 2**64 - int(case[3]) if case.startswith("max") and turn == 1 else 1
+                    role, owner, generation = "S", 10 * i, start + "ACDE".index(letter)
+                elif letter == "N":
+                    role, owner, generation = "N", 10 * i + 1, 1
+                else:
+                    role, owner, generation = "R", 10 * i + 2, 1 + "UVWXY".index(letter)
+                row.append(f"{role}{work}.{owner}.{generation}.{lifetime}")
+            lines.append(" ".join(row))
+        return "\r\n".join(lines) + "\r\n"
+
+    def test_physical_census_rejects_drift(self):
+        audit = runpy.run_path(str(Path(__file__).with_name("check-k3-issuers.py")))
+        check = audit["check_sites"]
+        stores = []
+        for event, names in (("issue", audit["ISSUE"]), ("finish", audit["FINISH"])):
+            for name in names.split():
+                target = {"extrema_reserve_begin": "fresh", "finish_observe_parent": "grant"}
+                stores.append((name, "store", event, target.get(name, "control")))
+        stores.extend([("charge_locked", "store", "pay", "control", "work"),
+                       ("source_observation_open_from", "store", "pay", "control", "10"),
+                       ("source_standby_attach_owned", "store", "pay", "lane->control", "10")])
+        production = stores + [(f, "zero", kind, *args) for f, _, kind, *args in stores if kind == "issue"]
+        hooks = [(f, "hook", kind, *args) for f, _, kind, *args in stores]
+        instrumented = [h for h in hooks if h[2] == "finish"] + production
+        instrumented += [h for h in hooks if h[2] != "finish"]
+        check(production, instrumented)
+        for bad in (instrumented[1:], instrumented + [hooks[0]],
+                    instrumented[1:] + instrumented[:1],
+                    instrumented[:-1] + [(*instrumented[-1][:3], "control", "10")]):
+            with self.assertRaises(SystemExit):
+                check(production, bad)
+        with self.assertRaises(SystemExit):
+            check(production + [("new", "store", "issue", "control")], instrumented)
+
+    def test_retained_session_payments(self):
+        check = k3["check_paths"]
+        rows = self.payment_windows("default")
+        check("default", rows)
+        check("snapshot", self.payment_windows("snapshot"))
+        for source, replacement in (
+                ("S140.", "S141."), ("N384.", "S384."),
+                ("R224.12.1.", "R224.12.2."), ("R224.12.", "R224.10."),
+                ("B10.1.1.271", "B10.1.1.166"),
+                ("B88.1.1.166 B104.1.1.166", "B104.1.1.166 B88.1.1.166"),
+                ("K3PATH retry 2 ", "K3PATH retry 1 "), ("S256.", "S255.")):
+            with self.subTest(source=source):
+                self.assertIn(source, rows)
+                with self.assertRaises(SystemExit):
+                    check("default", rows.replace(source, replacement, 1))
+        for bad in ("", rows + rows, rows.split("\n", 1)[1], rows.rstrip()[:-12],
+                    self.payment_windows("snapshot")):
+            with self.assertRaises(SystemExit):
+                check("default", bad)
+        # The first 224 reaches exactly 256. Without the post-payment
+        # floor, the next STEP10 violates the bound at that very store.
+        advance = check.__globals__["advance"]
+        residual = advance(frozenset([204]), 224, 172)
+        self.assertEqual(residual, {256})
+        with self.assertRaises(SystemExit):
+            advance(residual, 10, 0)
+        self.assertEqual(advance(residual, 10, 10), {256})
+
     def write_log(self, path, names):
         with path.open("w", encoding="utf-8") as log:
             for name in names:
@@ -349,7 +445,8 @@ class CheckExtraLogTests(unittest.TestCase):
                     counts = "44 paid 40 commit 38" if kind == "kind1" else "35 paid 31 commit 29"
                     stdout = f"AUTO {route} {kind} begin {counts} denied 2"
                 if name.startswith("evaluation_join_prepared_init_"):
-                    stdout = self.histories(name.rsplit("_", 1)[-1])
+                    route = name.rsplit("_", 1)[-1]
+                    stdout = self.histories(route) + self.payment_windows(route)
                 print(json.dumps({"name": f"wirelog:{name}", "result": "OK", "stdout": stdout}), file=log)
 
     def test_batch_history(self):

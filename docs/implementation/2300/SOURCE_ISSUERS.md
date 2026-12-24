@@ -1,9 +1,70 @@
 # Source issuance and handoff inventory (#2370)
 
-Census on the branch based on `76db3ae0`, including the session ACK observer. The units below are call
+The census includes the session ACK observer. The units below are call
 sites and branches, not unique controllers. An operation can use more
 than one. These inventories overlap. Adding their sizes does not yield
 a path length. They do not certify optimized caller cost or carry.
+
+## Reproducing the physical census and retained payment windows
+
+On a Linux Clang build with tests enabled, run
+`meson test -C builddir ci_k3_issuers ci_k3_msvc_c11_toolset`.
+[The census](../../../scripts/ci/check-k3-issuers.py) uses the Meson
+compilation database to check direct BEGIN references in the production
+library. Eight BANK callers and attached birth, three columnar callers
+and two session callers make 14. Forwarding through begin_record and
+fused starts are separate. In evaluation_control.c the compiler sees 13
+activations with zero initialization, 12 deactivations and three positive
+store sites. The two direct 10 stores bypass charge_locked. The hooked
+build must contain the same physical stores plus matching receipt calls
+on the same expressions in the same functions. The test-only counter
+seed is excluded. This is a lexical check of direct operations. It cannot
+establish control-flow dominance or count dynamic generations.
+
+The normal provider command runs the [payment checker](../../../scripts/ci/check-k3-receipts.py)
+on the four prepared session logs. Each positive store first matches its
+live receipt's owner, allocation, attempt, limit and accumulated debit.
+The issue ordinal survives slot compaction and distinguishes successive
+BANK uses of attempt one. The trace records scalar values under the lock.
+The test reads them after settlement. It rejects a window that no longer
+fits in the ring. The first window starts six stores before the request
+cut, at BOOT248. Each subsequent window starts at the preceding end,
+including payments before the next BOOT. A missing window fails the run.
+
+Each route supplies 32 windows. Generation exhaustion contributes five
+including the predispatch retry. The two private refusals contribute
+one each. The retained launch contributes thirteen ADVANCE calls with
+twelve intervening STATUS calls on distinct payers. STATUS shares the
+prefix through private 40, then uses private 96, two HOST384 debits,
+157, 80, 72 and 176. The 135 floor in
+[K3 frame accounting](K3_FRAME_ACCOUNTING.md#outstanding-accepted-work)
+leaves 96, 157, 102, 72 and 176 after those private stores. Both BODY
+tariffs stay in the grant report and supply no additional floor.
+
+For the conditional carry calculation use the [BOOT and retry floors](#stopped-consumption-and-the-next-ordinary-child-attempt).
+Collapse the 33,153 nonnegative Source and Native splits of at most 256
+to their totals before applying each disjoint floor once. For an emergency
+debit count 92 from the independent BEGIN and 80 through its accepted
+store. Between consecutive emergency debits count another 52 from two
+lock and unlock pairs in settlement and owned report retrieval. Use only
+172 for the last 176 when an intervening generic 10 is possible. The
+one-short fixture's 256, 256 and 4 are verified setup inputs and give
+no production credit.
+
+When the first generation exhausts, 204 after private 140 becomes 256
+at reserve 224. STEP executes at least ten more scalar units before the
+next generic 10. Count the owned report lookup alone, including control,
+owner and expected-ID tests, the mutex call front, and the active and
+generation checks. These operations occur after 224 and before the
+next BOOT prefix. The residual stays at most 256. Snapshot omits the
+generic 10. At the second or third exhaustion, 128 or 102 before the
+emergency debit leaves 224, covered before the next reserve 157 or 72.
+No branch receives a refund for FINISH or for unused capacity.
+
+The incoming bound remains a premise. These windows establish neither
+the prefix before BOOT nor scalar spacing on the entire public call.
+The physical census and the selected observations do not enumerate all
+feasible issuer and finisher pairs.
 
 ## Lexical finance in the columnar backend
 
@@ -27,7 +88,8 @@ body_source_return_phase, host_action_financed_body, body_financier_resume
 and k3_recovery_body_begin (one each), plus two in
 `eval_serial.c` framed_relation_internal and one in `eval_stack.c`
 cleanup_receipt_host_internal. This gives 22 calls including the rows
-above. Rebegin advances an attached control. Fresh birth can return
+above. The held LATE call adds one more reference via rebegin_held.
+Both functions share the same physical BEGIN. Rebegin advances an attached control. Fresh birth can return
 attempt one again. Retain the control identity, owner and generation
 together. A successful charge advances the lexical total once. A
 refusal, FINISH and unused capacity never reduce work already consumed.
