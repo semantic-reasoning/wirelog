@@ -851,6 +851,9 @@ wl_columnar_eval_serial_framed_attempt_step(
 }
 
 #ifdef WL_SESSION_TEST_HOOKS
+void (*wl_columnar_eval_serial_test_pending_sample)(
+    const wl_columnar_eval_serial_framed_attempt_t *, wl_evaluation_control_t *,
+    uint64_t, unsigned);
 void (*wl_columnar_eval_serial_test_consumed_sample)(
     wl_evaluation_control_t *, uint64_t, unsigned);
 #endif
@@ -870,6 +873,24 @@ wl_columnar_eval_serial_consumed_sample(wl_evaluation_control_t *grant,
     wl_evaluation_control_registration_sample(grant, id);
 }
 
+/* The facade has authenticated the frame and paid the first HOST384.
+ * Recheck the complete grant after cleanup proof. Until the next debit
+ * the same generation remains held and only cancellation can race it. */
+int
+wl_columnar_eval_serial_pending_sample(
+    const wl_columnar_eval_serial_framed_attempt_t *ctx,
+    wl_evaluation_control_t *grant, uint64_t id, unsigned point)
+{
+#ifdef WL_SESSION_TEST_HOOKS
+    if (wl_columnar_eval_serial_test_pending_sample)
+        wl_columnar_eval_serial_test_pending_sample(ctx, grant, id, point);
+#else
+    (void)ctx;
+#endif
+    return point == 1 ? wl_evaluation_control_observe_attempt(grant, id)
+           : wl_evaluation_control_held_sample(grant, id);
+}
+
 static int
 wl_columnar_eval_serial_framed_consume_result_internal(
     wl_columnar_eval_serial_framed_attempt_t *ctx, int child_protocol,
@@ -877,7 +898,20 @@ wl_columnar_eval_serial_framed_consume_result_internal(
     bool *automatic_consumed)
 {
     (void)wl_evaluation_control_extrema_grant_cut(funding, funding_id);
-    int rc = wl_columnar_eval_serial_framed_validate_writable(ctx);
+    bool retained = automatic_consumed &&
+        !ctx->session->base.source_reduce_candidate &&
+        wl_columnar_eval_stack_auto_retained(ctx);
+    int rc;
+    if (retained) {
+        rc = wl_columnar_eval_serial_pending_sample(ctx, funding, funding_id,
+                1);
+        if (rc) return rc;
+        rc = wl_columnar_eval_stack_framed_writable_observed(ctx->frame,
+                ctx->session, ctx, funding, funding_id);
+        if (rc) return rc;
+        rc = wl_columnar_eval_serial_pending_sample(ctx, funding, funding_id,
+                4);
+    } else rc = wl_columnar_eval_serial_framed_validate_writable(ctx);
     if (rc) return rc;
     wl_session_source_reduce_frame_progress(&ctx->session->base);
     if (ctx->phase != WL_COLUMNAR_EVAL_SERIAL_FRAMED_PENDING
@@ -885,15 +919,35 @@ wl_columnar_eval_serial_framed_consume_result_internal(
         || wl_evaluation_control_active_attempt_id(ctx->pending_funding))
         return EBUSY;
     (void)wl_evaluation_control_extrema_grant_cut(funding, funding_id);
+    if (retained) {
+        rc = wl_columnar_eval_serial_pending_sample(ctx, funding, funding_id,
+                5);
+        if (rc) return rc;
+    }
     wl_evaluation_control_report_t report;
     rc = wl_evaluation_control_report(ctx->pending_funding, &report);
+    if (retained && !rc) {
+        int stop = wl_columnar_eval_serial_pending_sample(ctx, funding,
+                funding_id, 6);
+        if (stop) return stop;
+    }
     if (!wl_evaluation_control_extrema_grant_cut(funding, funding_id))
         wl_session_source_reduce_frame_progress(&ctx->session->base);
     if (rc || report.attempt_id != ctx->pending_funding_id
         || report.cleanup_status || (report.execution_status
         && report.execution_status != EOVERFLOW)) return EINVAL;
+    if (retained) {
+        rc = wl_columnar_eval_serial_pending_sample(ctx, funding, funding_id,
+                7);
+        if (rc) return rc;
+    }
     rc = wl_columnar_eval_serial_framed_fund(funding, funding_id, ctx->control);
     if (rc) return rc;
+    if (retained) {
+        rc = wl_columnar_eval_serial_pending_sample(ctx, funding, funding_id,
+                8);
+        if (rc) return rc;
+    }
     bool consumed = false;
     rc = wl_columnar_eval_stack_auto_consume(ctx, child_protocol, funding,
             funding_id,
