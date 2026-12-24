@@ -8272,6 +8272,7 @@ endforeach
 # about 20 seconds in a release build. The sanitizer leg applies no timeout
 # multiplier, so these sweeps have a limit of 600 seconds.
 foreach edb_part : ['edb_head', 'edb_head_stops_filters',
+                    'edb_head_stops_antijoin', 'edb_head_stops_batch',
                     'edb_head_stops_filters_cold', 'edb_head_stops_count',
                     'edb_head_stops_count_cold',
                     'edb_head_stops_count_cold_reduce',
