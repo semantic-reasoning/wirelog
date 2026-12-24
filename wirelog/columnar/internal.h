@@ -10244,6 +10244,8 @@ typedef struct {
     bool committed;
     /* The retained CHILD was consumed even if the paying grant stops later. */
     bool automatic_consumed;
+    /* Native stop after BODY, before releasing this retained CHILD. */
+    bool automatic_refused;
     wl_columnar_eval_cleanup_receipt_key_t cleanup_receipt_key;
     wl_columnar_eval_serial_framed_status_t status;
 } wl_columnar_eval_serial_framed_host_reply_t;

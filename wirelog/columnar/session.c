@@ -14623,18 +14623,21 @@ wl_columnar_session_observed_ack_valid(const wl_col_session_t *sess,
 static bool
 wl_columnar_session_observed_parent_proof(const wl_col_session_t *sess,
     const wl_columnar_controlled_step_t *step, bool observe,
-    const wl_session_source_finance_t *body, int *refusal)
+    const wl_session_source_finance_t *body, int *refusal,
+    const wl_evaluation_control_held_t *held)
 {
     if (!step || !sess || sess->controlled_step != step) return false;
     if (!body && !observe && step->transaction_initialized &&
         step->transaction &&
         step->transaction->phase != WL_SESSION_OBSERVED_EVALUATE) return false;
+    if (held) wl_evaluation_control_held_progress(held->grant, held->id);
     wl_session_source_reduce_frame_progress(&sess->base);
     if (!step->operation_active
         || !step->general_observed || !step->transaction_initialized
         || (step->snapshot_owned && !step->k3_ended_native) ||
         step->published || !step->operation_id
         || !step->operation_identity) return false;
+    if (held) wl_evaluation_control_held_progress(held->grant, held->id);
     wl_session_source_reduce_frame_progress(&sess->base);
     if (body) {
         *refusal = wl_columnar_session_body_observe(body);
@@ -14650,6 +14653,7 @@ wl_columnar_session_observed_parent_proof(const wl_col_session_t *sess,
         || !tx->heads || tx->head > tx->head_count ||
         tx->child_head >= tx->head_count)
         return false;
+    if (held) wl_evaluation_control_held_progress(held->grant, held->id);
     wl_session_source_reduce_frame_progress(&sess->base);
     if (body) {
         *refusal = wl_columnar_session_body_observe(body);
@@ -14664,6 +14668,7 @@ wl_columnar_session_observed_parent_proof(const wl_col_session_t *sess,
         || b->control != sess->base.evaluation_control
         || b->attempt_id != step->operation_id
         || b->generation != tx->generation) return false;
+    if (held) wl_evaluation_control_held_progress(held->grant, held->id);
     wl_session_source_reduce_frame_progress(&sess->base);
     if (body) {
         *refusal = wl_columnar_session_body_observe(body);
@@ -14686,15 +14691,18 @@ wl_columnar_session_observed_parent_current(const wl_col_session_t *sess,
     const wl_columnar_controlled_step_t *step, bool observe)
 {
     return wl_columnar_session_observed_parent_proof(sess, step, observe,
-               NULL, NULL);
+               NULL, NULL, NULL);
 }
 
 static void
 wl_columnar_session_observed_capture_key(wl_col_session_t *sess,
-    wl_columnar_controlled_step_t *step, bool observe)
+    wl_columnar_controlled_step_t *step, bool observe,
+    const wl_evaluation_control_held_t *held)
 {
-    if (!wl_columnar_session_observed_parent_current(sess, step, observe))
+    if (!wl_columnar_session_observed_parent_proof(sess, step, observe,
+        NULL, NULL, held))
         return;
+    if (held) wl_evaluation_control_held_progress(held->grant, held->id);
     wl_session_source_reduce_frame_progress(&sess->base);
     if (observe)
         (void)wl_evaluation_control_charge_attempt(
@@ -14997,7 +15005,7 @@ col_controlled_step_host_action_financed_body(wl_col_session_t *sess,
     bool observed_ack = action == WL_COLUMNAR_EVAL_SERIAL_FRAMED_RECEIPT_ACK
         && !step->join_cleanup.kind && !step->unary_cleanup.registered
         && wl_columnar_session_observed_parent_proof(sess, step, false,
-            body, &source_rc)
+            body, &source_rc, NULL)
         && step->transaction->child_active;
     if (source_rc) {
         (void)wl_evaluation_control_finish(grant, step, 0, 0);
@@ -15223,13 +15231,16 @@ col_controlled_step_host_action_financed_body(wl_col_session_t *sess,
     if (lent) (void)wl_evaluation_control_extrema_grant_cut(grant, grant_id);
     /* A refusal before the facade resets the reply cannot inherit an ACK. */
     request.reply->automatic_consumed = false;
+    request.reply->automatic_refused = false;
     int protocol = source
         ? wl_columnar_eval_serial_framed_relation_source(relation, sess, false,
             &request, source)
         : wl_columnar_eval_serial_framed_relation(relation, sess, false,
             &request);
     bool released = consume && request.reply->automatic_consumed;
+    bool refused = consume && request.reply->automatic_refused;
     if (released) wl_columnar_eval_serial_consumed_sample(grant, grant_id, 6);
+    else if (refused) wl_evaluation_control_held_progress(grant, grant_id);
     if (host && lent) {
         if (host->recursive) (void)
             wl_evaluation_control_extrema_recursive_host_progress(grant,
@@ -15267,10 +15278,12 @@ col_controlled_step_host_action_financed_body(wl_col_session_t *sess,
             goto request_refused;
         }
         *ordinary_completed = true;
+        if (refused) wl_evaluation_control_held_progress(grant, grant_id);
         step->reply = ordinary_reply;
         request.reply = &step->reply;
     }
     if (released) wl_columnar_eval_serial_consumed_sample(grant, grant_id, 7);
+    else if (refused) wl_evaluation_control_held_progress(grant, grant_id);
     bool first_bootstrap = !source
         && action == WL_COLUMNAR_EVAL_SERIAL_FRAMED_ADVANCE
         && step->reply.kind == WL_COLUMNAR_EVAL_SERIAL_FRAMED_REPLY_MORE
@@ -15309,7 +15322,18 @@ col_controlled_step_host_action_financed_body(wl_col_session_t *sess,
         }
     }
     wl_session_source_reduce_frame_progress(&sess->base);
-    wl_columnar_session_observed_capture_key(sess, step, first_bootstrap);
+    /* The observed parent can authenticate every binding before the
+     * receipt key is copied. BODY has already surrendered its control. */
+    wl_evaluation_control_held_t paying;
+    const wl_evaluation_control_held_t *held = NULL;
+    if (released || refused) {
+        paying.grant = grant;
+        paying.id = grant_id;
+        held = &paying;
+        wl_evaluation_control_held_progress(grant, grant_id);
+    }
+    wl_columnar_session_observed_capture_key(sess, step, first_bootstrap, held);
+    if (held) wl_evaluation_control_held_progress(grant, grant_id);
     if (outer) wl_evaluation_control_extrema_bridge_cut(outer->original,
             outer->original_id);
     if (first_bootstrap) wl_session_source_status_progress(&sess->base);
@@ -15339,7 +15363,8 @@ col_controlled_step_host_action_financed_body(wl_col_session_t *sess,
     }
     wl_session_source_reduce_frame_progress(&sess->base);
     if (released) wl_columnar_eval_serial_consumed_sample(grant, grant_id, 8);
-    if (released && source && source->control && !source->active) {
+    else if (refused) wl_evaluation_control_held_progress(grant, grant_id);
+    if (held && source && source->control && !source->active) {
         /* BODY is settled. The zero-work rotation still owes the same
         * refusal handling and an unconditional Native sample at 9. */
         int rotation = wl_session_source_finance_rebegin_held(source, grant,
@@ -15354,14 +15379,11 @@ col_controlled_step_host_action_financed_body(wl_col_session_t *sess,
             source->active ? 81 : 0,
             true, entered_gateway != NULL || ordinary_return, ordinary_return);
     }
-    wl_evaluation_control_held_t paying;
-    const wl_evaluation_control_held_t *held = NULL;
-    if (released) {
-        paying.grant = grant;
-        paying.id = grant_id;
-        held = &paying;
+    if (held) {
         if (ordinary_return) wl_session_source_late_sample(source);
-        wl_columnar_eval_serial_consumed_sample(grant, grant_id, 9);
+        if (released) wl_columnar_eval_serial_consumed_sample(grant, grant_id,
+                9);
+        else wl_evaluation_control_held_progress(grant, grant_id);
         /* LATE now owns its own generation. Its next positive charge
         * handles a refused payment via the existing return owner. */
         if (source && source->active == source)
@@ -15377,9 +15399,11 @@ col_controlled_step_host_action_financed_body(wl_col_session_t *sess,
             sess->cleanup_active ? 157 : 48, false,
             entered_gateway != NULL || ordinary_return, ordinary_return);
     wl_session_source_finance_t *late = ordinary_return ? source : NULL;
-    if (released) {
+    if (held) {
         wl_session_source_late_sample(late);
-        wl_columnar_eval_serial_consumed_sample(grant, grant_id, 10);
+        if (released) wl_columnar_eval_serial_consumed_sample(grant, grant_id,
+                10);
+        else wl_evaluation_control_held_progress(grant, grant_id);
     }
     int birth_rc = col_controlled_step_join_birth_register(sess, step, relation,
             &request,
@@ -15417,15 +15441,21 @@ col_controlled_step_host_action_financed_body(wl_col_session_t *sess,
             sess->base.evaluation_control,
             step->operation_id, 0);
     wl_columnar_session_held_return_observe(sess, late, held);
-    if (released) {
-        wl_session_source_late_sample(late);
-        wl_columnar_eval_serial_consumed_sample(grant, grant_id, 11);
+    if (held) {
+        if (released) {
+            wl_session_source_late_sample(late);
+            wl_columnar_eval_serial_consumed_sample(grant, grant_id, 11);
+        } else {
+            /* The failed predicate fixed the result. Keep the launch parked. */
+            wl_evaluation_control_held_progress(grant, grant_id);
+        }
         wl_session_source_late_sample(late);
         /* The stop decision is fixed. Even a transferred LATE record
          * leaves this grant live through dispatch and deactivation. */
-        if (late && !first_bootstrap) {
+        if (!first_bootstrap) {
 #ifdef WL_SESSION_TEST_HOOKS
-            if (wl_columnar_eval_serial_test_consumed_sample)
+            if (late && released &&
+                wl_columnar_eval_serial_test_consumed_sample)
                 wl_columnar_eval_serial_test_consumed_sample(grant, grant_id,
                     21);
 #endif
@@ -15436,7 +15466,7 @@ col_controlled_step_host_action_financed_body(wl_col_session_t *sess,
         ? wl_evaluation_control_finish_observe_original(grant, step, grant_id,
             sess->base.evaluation_control, step->operation_id)
         : wl_session_source_reduce_finish_grant(&sess->base, grant, step,
-            grant_id, released ? late : NULL);
+            grant_id, held ? late : NULL, held != NULL);
     wl_columnar_session_ordinary_return_observe(sess, late);
     if (finish_rc && !protocol) protocol = finish_rc;
     if (first_bootstrap)
@@ -16818,7 +16848,7 @@ col_controlled_step_host_action(wl_col_session_t *sess,
      * their checked FINISH/REPORT journal. */
     wl_session_source_reduce_frame_progress(&sess->base);
     int close_rc = wl_session_source_reduce_finish_grant(&sess->base,
-            source.control, &source, source.id, NULL);
+            source.control, &source, source.id, NULL, false);
     wl_session_source_reduce_frame_progress(&sess->base);
     if (wl_evaluation_control_detach(source.control, &source)) abort();
     wl_session_source_reduce_frame_progress(&sess->base);
@@ -36971,7 +37001,7 @@ wl_columnar_session_observed_owner_prove(wl_col_session_t *sess,
     const wl_session_source_finance_t *body = source &&
         source->observed_host ? source : NULL;
     if (!wl_columnar_session_observed_parent_proof(sess, step, false, body,
-        &rc)) goto invalid_proof;
+        &rc, NULL)) goto invalid_proof;
     if (body) {
         rc = wl_columnar_session_body_observe(body);
         if (rc) goto invalid_proof;

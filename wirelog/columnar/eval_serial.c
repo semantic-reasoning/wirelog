@@ -899,24 +899,27 @@ static int
 wl_columnar_eval_serial_framed_consume_result_internal(
     wl_columnar_eval_serial_framed_attempt_t *ctx, int child_protocol,
     wl_evaluation_control_t *funding, uint64_t funding_id, bool abort_intent,
-    bool *automatic_consumed)
+    wl_columnar_eval_serial_framed_host_reply_t *reply)
 {
     (void)wl_evaluation_control_extrema_grant_cut(funding, funding_id);
-    bool retained = automatic_consumed &&
+    bool retained = reply &&
         !ctx->session->base.source_reduce_candidate &&
         wl_columnar_eval_stack_auto_retained(ctx);
     int rc;
+    wl_evaluation_control_report_t report;
+    bool consumed = false;
+    wl_columnar_eval_serial_framed_phase_t action;
     if (retained) {
         rc = wl_columnar_eval_serial_pending_sample(ctx, funding, funding_id,
                 1);
-        if (rc) return rc;
+        if (rc) goto refused;
         rc = wl_columnar_eval_stack_framed_writable_observed(ctx->frame,
                 ctx->session, ctx, funding, funding_id);
-        if (rc) return rc;
+        if (rc) goto refused;
         rc = wl_columnar_eval_serial_pending_sample(ctx, funding, funding_id,
                 4);
     } else rc = wl_columnar_eval_serial_framed_validate_writable(ctx);
-    if (rc) return rc;
+    if (rc) goto refused;
     wl_session_source_reduce_frame_progress(&ctx->session->base);
     if (ctx->phase != WL_COLUMNAR_EVAL_SERIAL_FRAMED_PENDING
         || !ctx->pending_funding || ctx->pending_funding == funding
@@ -926,14 +929,16 @@ wl_columnar_eval_serial_framed_consume_result_internal(
     if (retained) {
         rc = wl_columnar_eval_serial_pending_sample(ctx, funding, funding_id,
                 5);
-        if (rc) return rc;
+        if (rc) goto refused;
     }
-    wl_evaluation_control_report_t report;
     rc = wl_evaluation_control_report(ctx->pending_funding, &report);
     if (retained && !rc) {
         int stop = wl_columnar_eval_serial_pending_sample(ctx, funding,
                 funding_id, 6);
-        if (stop) return stop;
+        if (stop) {
+            rc = stop;
+            goto refused;
+        }
     }
     if (!wl_evaluation_control_extrema_grant_cut(funding, funding_id))
         wl_session_source_reduce_frame_progress(&ctx->session->base);
@@ -943,25 +948,25 @@ wl_columnar_eval_serial_framed_consume_result_internal(
     if (retained) {
         rc = wl_columnar_eval_serial_pending_sample(ctx, funding, funding_id,
                 7);
-        if (rc) return rc;
+        if (rc) goto refused;
     }
     rc = wl_columnar_eval_serial_framed_fund(funding, funding_id, ctx->control);
-    if (rc) return rc;
+    if (rc) goto refused;
     if (retained) {
         rc = wl_columnar_eval_serial_pending_sample(ctx, funding, funding_id,
                 8);
-        if (rc) return rc;
+        if (rc) goto refused;
     }
-    bool consumed = false;
     rc = wl_columnar_eval_stack_auto_consume(ctx, child_protocol, funding,
             funding_id,
             abort_intent, &consumed);
     (void)wl_evaluation_control_extrema_grant_cut(funding, funding_id);
-    if (consumed && automatic_consumed &&
+    if (consumed && reply &&
         !ctx->session->base.source_reduce_candidate)
-        *automatic_consumed = true;
-    if (rc || consumed) return rc;
-    wl_columnar_eval_serial_framed_phase_t action = ctx->pending_action;
+        reply->automatic_consumed = true;
+    if (consumed) return rc;
+    if (rc) goto refused;
+    action = ctx->pending_action;
     ctx->pending_funding = NULL; ctx->pending_funding_id = 0;
     ctx->phase = action;
     if (action == WL_COLUMNAR_EVAL_SERIAL_FRAMED_CHILD) {
@@ -1042,6 +1047,16 @@ wl_columnar_eval_serial_framed_consume_result_internal(
         return EINVAL;
     }
     return 0;
+refused:
+    /* Only the authenticated automatic path holds a launch across a
+     * refused payment. Neither a protocol error nor a private BODY
+     * refusal is a stopped Native consumption. */
+    if (retained && (rc == WL_EVALUATION_CONTROL_CANCELLED ||
+        rc == WL_EVALUATION_CONTROL_WORK_LIMIT)) {
+        wl_evaluation_control_held_progress(funding, funding_id);
+        reply->automatic_refused = true;
+    }
+    return rc;
 }
 
 int
@@ -1796,6 +1811,7 @@ wl_columnar_eval_serial_framed_relation_internal(const wl_plan_relation_t *rp,
         request->reply->cleanup_result = 0;
         request->reply->committed = false;
         request->reply->automatic_consumed = false;
+        request->reply->automatic_refused = false;
         if (sess && sess->base.source_reduce_candidate)
             wl_session_source_reduce_frame_progress(&sess->base);
         wl_columnar_eval_cleanup_receipt_key_t *key =
@@ -2107,8 +2123,12 @@ wl_columnar_eval_serial_framed_relation_internal(const wl_plan_relation_t *rp,
                     wl_columnar_eval_serial_framed_consume_result_internal(ctx,
                         request->previous_protocol, request->funding,
                         request->funding_id, request->action ==
-                        WL_COLUMNAR_EVAL_SERIAL_FRAMED_ABORT,
-                        &reply->automatic_consumed);
+                        WL_COLUMNAR_EVAL_SERIAL_FRAMED_ABORT, reply);
+                if (reply->automatic_refused) {
+                    wl_evaluation_control_held_progress(request->funding,
+                        request->funding_id);
+                    return protocol;
+                }
                 if (reply->automatic_consumed)
                     wl_columnar_eval_serial_consumed_sample(request->funding,
                         request->funding_id, 4);
