@@ -967,6 +967,51 @@ grant report hook. Both settlement paths require zero after the
 private owner is gone. These counts are independent of the checks
 made while closing the refused generation.
 
+The two intervals use different payers. A private sample cannot
+bound the live Native grant. On a sticky stop the locked observation
+at 11 returns the existing stop without another cancellation RMW.
+Previously the two private samples and parent selection could leave
+the grant without a Native read through the entire FINISH.
+
+On this non-parent route 11 fixes the result. Read Native again after
+the caller's post-11 private sample and before the helper's pre-FINISH
+private sample. Match the live grant ID on both reads. Neither read
+can change a result after the decision, even if cancellation first
+arrives there. A cleared private record still selects this path but
+short-circuits before touching its former control.
+
+For an ordinary release with matching scope, no REDUCE cleanup ID,
+no outer Native record and successful mutexes, use the larger of
+the portable and MSVC fronts. Test hooks and the meter are absent.
+
+| Native interval | Scalar allowances | Total |
+| --- | --- | ---: |
+| 11 to first terminal read | Registration tail 12, sticky observer 104, whole private sample 72, dispatch and Native front 46 | 234 |
+| First to second terminal read | Tail 8, dispatch 24, scope 4, two scope checks 24, cleanup early exit 16, parent early exit 20, next Native front 46 | 142 |
+| Second through deactivation | Tail 8, private sample 72, FINISH call 6, inputs and lock 28, validation and status 48, report 46, absent outer record and active clear 24, exchange 20 | 252 |
+
+A fresh stop at 11 reaches the locked RMW within the observer
+allowance. From that RMW use 40 for the locked remainder in place
+of 104. Include the MSVC exchange helper, argument casts, sizeof,
+width switch, Interlocked call front and return in the last 20.
+The exchange is the end of ownership and earns no Source credit.
+
+Independently, for the private RMWs immediately surrounding FINISH
+allow 10 for the previous tail and next helper entry, 27 for the
+record check and call and 30 for the ID guard, accessor and next RMW.
+The FINISH call and null guard cost 14, lock and unlock 42, ownership,
+active and stop checks 26, accounting error and result 22, report 46,
+absent outer record 14, and deactivation including exchange and
+return 24. This totals 255. The seven-field report includes 15 for
+the inputs, 21 for temporary writes, reads and destination writes,
+nine for the base and field addresses and one spare.
+
+On all four routes cancel first after 11 on a live LATE record
+and on each transferred record. The grant still reports success.
+The test checks one or zero private reads before that interruption
+and five or two total reads after 11, unchanged work, one launch
+release and the healthy successor. A stop at 11 still cancels.
+
 ### Batch BEGIN before registration
 
 A quiescent batch COMMIT still has a numeric PENDING action. Its

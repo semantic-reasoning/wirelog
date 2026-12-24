@@ -160,8 +160,9 @@ int wl_evaluation_control_observe_attempt(wl_evaluation_control_t *control,
 /* Between locked checks of a successful support, with no intervening
  * debit, handoff or reconfiguration. Only cancellation can race the owner. */
 int wl_evaluation_control_held_sample(wl_evaluation_control_t *, uint64_t);
-/* Irreversible work between registration samples on an exclusively held
- * generation. The caller must latch cancellation before handoff or FINISH. */
+/* Progress on an exclusively held generation. Before the stop decision,
+ * the caller must latch cancellation before handoff or FINISH. After the
+ * final decision only irreversible settlement may use this neutral read. */
 void wl_evaluation_control_held_progress(wl_evaluation_control_t *, uint64_t);
 
 /* Synchronous only, from committed CHILD release until the grant's FINISH.

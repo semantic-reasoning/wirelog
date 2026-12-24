@@ -894,8 +894,8 @@ wl_evaluation_control_held_progress(wl_evaluation_control_t *control,
 {
     if (!id || wl_evaluation_control_active_attempt_id(control) != id) return;
     /* Keep the actual cancellation read even in optimized non-meter builds.
-     * Reset is excluded until FINISH. The next registration sample records
-     * the sticky result without acquiring a peer lock in this interval. */
+     * Reset is excluded until FINISH. Registration latches a pending stop.
+     * Terminal reads after that decision cannot change the disposition. */
     volatile uint64_t observed = WL_EVALUATION_CONTROL_SAMPLE_CANCEL(control);
     (void)observed;
 #ifdef WL_SESSION_TEST_HOOKS

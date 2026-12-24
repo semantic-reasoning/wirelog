@@ -15421,6 +15421,16 @@ col_controlled_step_host_action_financed_body(wl_col_session_t *sess,
         wl_session_source_late_sample(late);
         wl_columnar_eval_serial_consumed_sample(grant, grant_id, 11);
         wl_session_source_late_sample(late);
+        /* The stop decision is fixed. Even a transferred LATE record
+         * leaves this grant live through dispatch and deactivation. */
+        if (late && !first_bootstrap) {
+#ifdef WL_SESSION_TEST_HOOKS
+            if (wl_columnar_eval_serial_test_consumed_sample)
+                wl_columnar_eval_serial_test_consumed_sample(grant, grant_id,
+                    21);
+#endif
+            wl_evaluation_control_held_progress(grant, grant_id);
+        }
     }
     int finish_rc = first_bootstrap
         ? wl_evaluation_control_finish_observe_original(grant, step, grant_id,
