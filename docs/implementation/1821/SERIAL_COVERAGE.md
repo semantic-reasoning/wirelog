@@ -5871,3 +5871,28 @@ compact and release steps as the first. Both shadow updates are prepaid.
 No empirical host allowance replaces the primitive exact and one-short
 tests. This qualification covers the serial representation handoffs.
 It does not extend the language, worker protocol or installed API.
+
+### Terminal integer expressions after later cold JOINs (#2301)
+
+This supersedes the earlier controlled-only refusals for constant and
+arithmetic MAP lanes after a later JOIN. For a final MAP immediately
+between JOIN and CONSOLIDATE, seal and load may admit an INT64 literal or
+an INT64 variable followed by an INT64 literal and ADD. The latter checks
+the decoded column against the pre-MAP schema. Its projection index alone
+does not identify the operand. The audit examines at most 26 bytecode
+bytes per computed lane. Computed lanes cannot feed another key, filter
+or reduction through this exception. Controlled MAP still owns arithmetic
+and output materialization. No expression runs at admission.
+
+`evaluation_cold_later_maps_sources` covers eight generated plans through
+seal and load, including self, intervening resident, later right and two
+cold inputs. It verifies nonempty parity against raw execution, scan and
+JOIN stops and a cancelled evaluating SNAPSHOT after the MAP. Edited
+bytecode cases cover a truncated or extended expression, a floating tag,
+an invalid column and an unsupported operator. The original lane can be
+sealed after each refusal. `evaluation_cold_edb_head_sources` also checks
+both outputs of a projection chain over a sealed or loaded source with
+one or two explicit fact heads. It checks no snapshot delivery before
+publication, restored credits and a successful reset and retry. Spill
+mode excludes delta observation in both sessions, so signed event tests
+use resident inputs.

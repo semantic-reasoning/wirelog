@@ -8189,6 +8189,8 @@ cold_sources_suite = ['unit', 'tsan', 'tsan-pr-exempt']
 # timeout multiplier.
 test('evaluation_cold_sources', test_evaluation_cold_sources_exe,
      suite: cold_sources_suite, timeout: 600)
+test('evaluation_cold_later_maps_sources', test_evaluation_cold_sources_exe,
+     args: ['later_maps'], suite: ['unit', 'tsan'], timeout: 300)
 test('evaluation_cold_right_sources', test_evaluation_cold_sources_exe,
      args: ['right'], suite: cold_sources_suite, timeout: 300)
 test('evaluation_cold_right_after_filter_sources',
