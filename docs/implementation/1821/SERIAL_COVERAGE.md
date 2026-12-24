@@ -5433,11 +5433,10 @@ c(x,y), r(y,z).`), `three_join_count` (`d(x,count(z)) :- c(x,y), r(y,z).`),
 and `three_same_head` (`d(x,y) :- c(x,y), x > 1. d(x,y) :- r(x,y), y > 5.`),
 while `edb_head_stops_three_join` and `edb_head_stops_three_join_cold` verify
 observed-transaction cancellations, cold scan cancel/work stops, memory
-governor denials (`ENOSPC`), and spill read cancellations/faults. A join-batch
-session (`WIRELOG_JOIN_BATCH_BYTES` set) outside the narrow seed shape still
-refuses `three_join` with `ENOTSUP`.
+governor denials (`ENOSPC`), and spill read cancellations/faults. The earlier `three_join`
+batch refusal is superseded by the resident batching section below.
 
-Remaining open after this bundle: a head that is also an EDB in a program with
+Historical gaps at that point included a head that is also an EDB in a program with
 more than one relation or a recursive stratum, or in a join-batch/C1 session
 outside the narrow seed shape (refused at STEP/SNAPSHOT entries with `ENOTSUP`),
 an aggregate after a later JOIN (refused by both sessions), and more than one
@@ -5758,3 +5757,47 @@ metadata refusal, cancellation and work exhaustion during JOIN, unpublished
 state and credits, retry, exact signed closure through edge removal and
 restoration, overlapping explicit facts, timestamps when present and
 snapshot parity. This qualifies this compiler shape only.
+
+### One fact head feeding a downstream projection (#2301)
+
+This supersedes the earlier `two_heads` refusal in default and configured
+batch sessions. At session creation, two nonrecursive strata must each have
+one VARIABLE, optional FILTER, MAP and CONSOLIDATE. Exactly one of the
+two inputs is also the first head. It reads the other input. The second
+head is a pure IDB reading the first. The name checks use immutable plan
+metadata at creation. The controlled transaction still pays for its
+registry scan one byte at a time. No extra scan is hidden in an action.
+
+Only head zero aliases its EDB binding. Its explicit facts remain separate
+from its derived result. Head one reads that private result and has a
+distinct candidate slot after the inputs. Lookup, publication, rollback
+and retirement use the same mapping. Committed recovery checks the second
+candidate's registry slot and snapshot as well as the seed identity.
+The fixed extra slot check adds no loop. The 256-unit quantum, prepaid
+publication, callback and mandatory cleanup boundaries are unchanged.
+
+`evaluation_cold_edb_head_sources` interrupts evaluation of head one after
+head zero is ready, then interrupts registry staging with both candidates
+present. It checks both public images and held credits before
+retry, then compares both relations to raw execution and checks exact
+signed events for insert, removal and restoration. Cancellation during
+retirement preserves the committed result and the next STEP emits no
+duplicate changes. The test also checks denial
+before evaluating SNAPSHOT, no delivery, reset and retry. The same test
+changes a distinct ANTIJOIN negative source and closes a cycle through
+out-of-order binary seed facts.
+
+#### Representation evidence and limits
+
+| Predicate | Evidence and scope |
+| --- | --- |
+| O01, F07b | `source_access`, `evaluation_copy`, `evaluation_relation_creation` and `evaluation_output_materialization` exercise reader and owned storage contracts. The downstream test reads a private result and verifies its lifetime through stop and retry. |
+| O07, O08 | `evaluation_source_shapes` traces generated UNION and consolidation paths. Segment boundaries live on stack entries. `evaluation_consolidate` exercises segmented and timestamped inputs separately. The downstream projection introduces no new physical segment or weight layout. |
+| F07, F07a | `evaluation_compound_sources`, `evaluation_side_compounds` and `evaluation_cold_inline_sources` cover distinct INLINE, SIDE and cold readers. `spill_segments` and `session_spill` cover storage transitions. Signed callback checks here cover logical changes. Physical timestamp comparisons apply only where arrays exist. |
+| C05 | Existing adapters still hand off to session relations or extension callbacks. The new paths receive plan bindings, never transport buffers. Extension snapshot and expression tests exercise those handoffs. No new Arrow transport or foreign callback lifetime is qualified here. |
+
+A second fact-bearing head needs its own shadow and publication ownership.
+The `two_seed_heads` case with batching still succeeds raw and returns
+`ENOTSUP` under control before publication. This is an outstanding route,
+not evidence of parity. General multi-head plans, recursive batching and
+an exhaustive adapter cross-product are outside this evidence.

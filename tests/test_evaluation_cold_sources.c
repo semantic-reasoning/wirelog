@@ -4889,6 +4889,8 @@ static uint64_t tx_checkpoints, tx_stop_at, tx_bound;
 /* The stop at checkpoint tx_stop_at: 0 or 1 cancels, 2 the work limit. */
 static int tx_stop_mode;
 static bool tx_stop_hit;
+/* 8 evaluates the second head, 11 stages both results for publication. */
+static unsigned downstream_phase;
 
 /* With a bound set, a SNAPSHOT that passes more checkpoints of the observed
  * transaction than the bound fails the test rather than running until the
@@ -4897,10 +4899,9 @@ static void
 tx_checkpoint(wl_evaluation_control_t *control, unsigned phase,
     uint32_t index, const wl_columnar_eval_private_bindings_t *bindings)
 {
-    (void)phase;
-    (void)index;
-    (void)bindings;
-    if (++tx_checkpoints == tx_stop_at) {
+    if (++tx_checkpoints == tx_stop_at ||
+        (downstream_phase && !tx_stop_hit && phase == downstream_phase &&
+        (phase != 8 || (index == 1 && bindings)))) {
         tx_stop_hit = true;
         if (tx_stop_mode == 2)
             CHECK(wl_evaluation_control_charge(control, UINT64_MAX) ==
@@ -6045,6 +6046,7 @@ static void
 edb_anti_changes(void)
 {
     where = "edb_head/antijoin/mutation";
+    seed_events = seed_mask = 0; seed_weight = 0;
     fixture_t f;
     fixture(&f, find_edb_prog("antijoin")->text);
     int64_t row[2] = {3, 4};
@@ -6262,8 +6264,135 @@ edb_recursive_join(void)
     }
     fixture_t f;
     fixture(&f, text);
+    int64_t seeds[] = {9, 12, 9, 10}, cycle[] = {10, 11, 11, 12, 12, 9};
+    for (unsigned i = 0; i < 2; i++){
+        wl_session_t *s = i?f.raw:f.s;
+        CHECK(!wl_session_insert(s, "d", seeds, 2, 2));
+        CHECK(!wl_session_insert(s, "c", cycle, 3, 2));
+        CHECK(!until_done(s));
+    }
+    CHECK(edb_equal(&f) && session_find_rel((wl_col_session_t *)f.s,
+        "d")->nrows == 4);
+    fixture_destroy(&f);
+    fixture(&f, text);
     fill(&f, "c", 2, PROG_ROWS, true);
     capture_t a = {0, 0}, b = {0, 0};
+    CHECK(!wl_session_snapshot(f.s, capture_tuple, &a));
+    CHECK(!wl_session_snapshot(f.raw, capture_tuple, &b));
+    CHECK(a.rows && a.rows == b.rows && a.hash == b.hash);
+    fixture_destroy(&f);
+}
+
+static void
+edb_distinct_negative(void)
+{
+    where = "edb_head/negative_source";
+    fixture_t f;
+    fixture(&f, EDB_D3("y:int64,x:int64") "d(y,x) :- c(x,y), !r(y,x).\n");
+    seed_mask = seed_events = 0; seed_weight = 0;
+    wl_session_set_delta_cb(f.s, seed_delta, NULL);
+    edb_change(&f, "c", 3, 4, true);
+    CHECK(seed_mask == 3 && seed_weight == 2);
+    seed_mask = seed_events = 0; seed_weight = 0;
+    edb_change(&f, "r", 4, 3, true);
+    CHECK(seed_mask == 2 && seed_weight == -1);
+    seed_mask = seed_events = 0; seed_weight = 0;
+    edb_change(&f, "r", 4, 3, false);
+    CHECK(seed_mask == 2 && seed_weight == 1);
+    fixture_destroy(&f);
+}
+
+static unsigned downstream_mask;
+static int downstream_weight;
+static void
+downstream_delta(const char *name, const int64_t *row, uint32_t width, int diff,
+    void *data)
+{
+    (void)data;
+    bool first = strcmp(name, "d") == 0;
+    CHECK((first || strcmp(name, "e") == 0) && width == (first?2u:1u) && row);
+    CHECK((row[0] == 9 || row[0] == 4) &&
+        (!first || row[1] == (row[0] == 9?9:3)));
+    unsigned bit = (first?1u:4u)*(row[0] == 9?1u:2u);
+    CHECK(!(downstream_mask&bit) && (diff == 1 || diff == -1));
+    downstream_mask |= bit; downstream_weight += diff;
+}
+static void
+edb_downstream(void)
+{
+    where = "edb_head/downstream";
+    for (unsigned mode = 0; mode < 4; mode++){
+        unsigned observed = mode&1;
+        if (mode >= 2) CHECK(!setenv("WIRELOG_JOIN_BATCH_BYTES", "256", 1));
+        fixture_t f;
+        fixture(&f, EDB_D("y:int64,x:int64")
+            ".decl e(x:int64)\nd(y,x) :- c(x,y), x > 1.\ne(x) :- d(x,y).\n");
+        if (mode >= 2) CHECK(!unsetenv("WIRELOG_JOIN_BATCH_BYTES"));
+        CHECK(f.plan->stratum_count == 2);
+        if (observed) wl_session_set_delta_cb(f.s, downstream_delta, NULL);
+        for (unsigned turn = 0; turn < 3; turn++){
+            int64_t row[] = {3, 4};
+            for (unsigned i = 0; i < 2; i++){
+                wl_session_t *s = i?f.raw:f.s;
+                CHECK(!(turn == 1?wl_session_remove(s, "c", row, 1,
+                    2):wl_session_insert(s, "c", row, 1, 2)));
+            }
+            CHECK(!until_done(f.raw));
+            downstream_mask = 0; downstream_weight = 0;
+            image_t *a, *b, *x, *y;
+            edb_image(f.s, &a); b = malloc(sizeof(*b)); CHECK(b);
+            image_of(f.s, "e", b);
+            uint64_t held = reserved(&f);
+            x = malloc(sizeof(*x)); y = malloc(sizeof(*y)); CHECK(x && y);
+            for (unsigned stage = 0; stage < 2; stage++){
+                hooks_clear();
+                tx_stop_hit = false;
+                tx_stop_mode = turn == 1?2:1;
+                downstream_phase = stage?11:8;
+                int rc = until_done(f.s);
+                downstream_phase = 0;
+                tx_stop_mode = 0;
+                int expected = turn ==
+                    1?WL_EVALUATION_CONTROL_WORK_LIMIT:
+                    WL_EVALUATION_CONTROL_CANCELLED;
+                CHECK(tx_stop_hit && rc == expected);
+                image_of(f.s, "d", x);
+                image_of(f.s, "e", y);
+                CHECK(image_equal(a, x) && image_equal(b, y));
+                CHECK(!downstream_mask && held == reserved(&f));
+                hooks_clear();
+                CHECK(!wl_evaluation_control_reset(f.control));
+            }
+            /* Cancellation during retirement is past the publication cutoff. */
+            downstream_phase = 15;
+            tx_stop_hit = false;
+            CHECK(!until_done(f.s) && tx_stop_hit && edb_equal(&f));
+            downstream_phase = 0;
+            image_of(f.s, "e", x); image_of(f.raw, "e", y);
+            CHECK(image_equal(x, y));
+            CHECK(!wl_evaluation_control_reset(f.control));
+            CHECK(!until_done(f.s) && edb_equal(&f));
+            image_of(f.s, "e", x); image_of(f.raw, "e", y);
+            CHECK(image_equal(x, y));
+            CHECK(downstream_mask == observed*(turn?10u:15u) &&
+                downstream_weight == (int)observed*(turn == 1?-2:turn?2:4));
+            free(a); free(b); free(x); free(y);
+        }
+        fixture_destroy(&f);
+    }
+    fixture_t f;
+    fixture(&f, EDB_D("y:int64,x:int64")
+        ".decl e(x:int64)\nd(y,x) :- c(x,y), x > 1.\ne(x) :- d(x,y).\n");
+    fill(&f, "c", 2, PROG_ROWS, true);
+    capture_t a = {0, 0}, b = {0, 0};
+    wl_columnar_memory_reservation_t blocker;
+    wl_columnar_memory_reservation_init(&blocker);
+    CHECK(wl_columnar_memory_reserve(wl_columnar_memory_governor_ref_get(
+            f.governor), BUDGET-reserved(&f), &blocker));
+    CHECK(wl_session_snapshot(f.s, capture_tuple,
+        &a) == ENOSPC && !a.rows && wl_session_budget_denied(f.s));
+    CHECK(wl_columnar_memory_release(&blocker));
+    CHECK(!wl_evaluation_control_reset(f.control));
     CHECK(!wl_session_snapshot(f.s, capture_tuple, &a));
     CHECK(!wl_session_snapshot(f.raw, capture_tuple, &b));
     CHECK(a.rows && a.rows == b.rows && a.hash == b.hash);
@@ -6286,12 +6415,11 @@ edb_head_cases(void)
                 edb_parity(p, via, first != 0);
         edb_lifecycle(p);
     }
-    edb_refused("two_heads", EDB_D("y:int64,x:int64")
-        ".decl e(x:int64)\nd(y,x) :- c(x,y), x > 1.\ne(x) :- d(x,y).\n",
-        false);
+    edb_downstream();
+    edb_distinct_negative();
     edb_recursive_join();
-    edb_refused("two_heads", EDB_D("y:int64,x:int64")
-        ".decl e(x:int64)\nd(y,x) :- c(x,y), x > 1.\ne(x) :- d(x,y).\n",
+    edb_refused("two_seed_heads", EDB_D("y:int64,x:int64")
+        ".decl e(x:int64)\ne(7).\nd(y,x) :- c(x,y), x > 1.\ne(x) :- d(x,y).\n",
         true);
     edb_anti_changes();
     edb_batch_cases();
