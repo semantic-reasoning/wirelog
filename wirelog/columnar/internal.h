@@ -10342,6 +10342,9 @@ int wl_columnar_eval_stack_auto_consume(
     uint64_t, bool, bool *);
 bool wl_columnar_eval_stack_auto_error_drain(
     const wl_columnar_eval_serial_framed_attempt_t *);
+bool wl_columnar_eval_stack_auto_error_drain_observed(
+    const wl_columnar_eval_serial_framed_attempt_t *, wl_evaluation_control_t *,
+    uint64_t);
 /* Read-only observation of an actual registered native bound child debt.
  * Stored owner association is checked independently of the calling thread.
  * A nonzero first cause protects continuation; it never authorizes progress. */

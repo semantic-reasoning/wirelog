@@ -1103,7 +1103,7 @@ static struct {
     wl_columnar_eval_serial_framed_attempt_t *ctx;
     wl_evaluation_control_t *grant, *launch;
     uint64_t id, refs, paid;
-    unsigned point, stop, completed;
+    unsigned point, stop, completed, drain;
     bool finish;
 } disposal;
 
@@ -1134,9 +1134,14 @@ disposal_sample(wl_evaluation_control_t *grant, uint64_t id, unsigned point)
 {
     if (!disposal.grant) return;
     uint64_t refs, paid;
-    CHECK(grant == disposal.grant && id == disposal.id &&
-        point == disposal.point + 1u);
-    disposal.point = point;
+    CHECK(grant == disposal.grant && id == disposal.id);
+    if (point >= 12) {
+        CHECK(disposal.point == 4 && point == 12 + disposal.drain);
+        ++disposal.drain;
+    } else {
+        CHECK(point == disposal.point + 1u);
+        disposal.point = point;
+    }
     CHECK(!wl_evaluation_control_test_active_consumed(grant, id, &paid)
         && paid == disposal.paid);
     CHECK(!wl_evaluation_control_test_references(disposal.launch, &refs)
@@ -1780,7 +1785,7 @@ test_production_abort_consume(unsigned stop)
     CHECK(wl_columnar_session_test_host_abort((wl_col_session_t *)session)
         == (stop ? WL_EVALUATION_CONTROL_CANCELLED : 0));
     disposal_end();
-    CHECK(disposal.paid == 896);
+    CHECK(disposal.paid == 896 && disposal.drain == 5);
     wl_columnar_session_test_framed_grant_limit = NULL;
     CHECK(abort_consume_stage == 5);
     CHECK(drive(session, false, NULL) == WL_EVALUATION_CONTROL_CANCELLED);
@@ -3167,7 +3172,7 @@ domains_tests(void)
         for (unsigned observed = 0; observed < 2; ++observed)
             for (unsigned empty = 0; empty < 2; ++empty)
                 test_generated(snapshot, observed, empty);
-    for (unsigned stop = 0; stop <= 11; ++stop)
+    for (unsigned stop = 0; stop <= 16; ++stop)
         test_production_abort_consume(stop);
     test_dynamic_bound_failure(0);
     test_dynamic_bound_failure(1);
