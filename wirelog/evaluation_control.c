@@ -878,6 +878,16 @@ wl_evaluation_control_held_sample(wl_evaluation_control_t *control, uint64_t id)
     return wl_evaluation_control_observe_attempt(control, id);
 }
 
+#ifdef WL_SESSION_TEST_HOOKS
+static WL_EVALUATION_CONTROL_SOURCE_THREAD_LOCAL uint64_t wl_held_samples;
+
+uint64_t
+wl_evaluation_control_test_held_samples(void)
+{
+    return wl_held_samples;
+}
+#endif
+
 void
 wl_evaluation_control_held_progress(wl_evaluation_control_t *control,
     uint64_t id)
@@ -888,6 +898,9 @@ wl_evaluation_control_held_progress(wl_evaluation_control_t *control,
      * the sticky result without acquiring a peer lock in this interval. */
     volatile uint64_t observed = WL_EVALUATION_CONTROL_SAMPLE_CANCEL(control);
     (void)observed;
+#ifdef WL_SESSION_TEST_HOOKS
+    ++wl_held_samples;
+#endif
 }
 
 /* Registration is synchronous and the caller exclusively holds this
@@ -1398,7 +1411,8 @@ wl_evaluation_control_lexical_finance_seal(
     wl_evaluation_control_t *control,
     const void *owner, size_t owner_bytes, uint64_t id, uint64_t limit,
     uint64_t charged, bool predispatch, int partial_stop,
-    const void *park_owner, bool *parked)
+    const void *park_owner, bool *parked,
+    const wl_evaluation_control_held_t *held)
 {
     wl_evaluation_control_lexical_finance_result_t out = {.protocol = EINVAL};
     if (parked) *parked = false;
@@ -1410,6 +1424,7 @@ wl_evaluation_control_lexical_finance_seal(
         charged > limit
         || sizeof(*control) > UINTPTR_MAX - c || owner_bytes > UINTPTR_MAX - o
         || (c < o + owner_bytes && o < c + sizeof(*control))) return out;
+    if (held) wl_evaluation_control_held_progress(held->grant, held->id);
     if (wl_mutex_lock(&control->mutex)) {
         out.protocol = EIO;
         return out;
@@ -1423,6 +1438,7 @@ wl_evaluation_control_lexical_finance_seal(
         control->consumed == charged && !control->accounting_error &&
         (!partial_stop || (int)control->stop == partial_stop) &&
         refs >= 2) {
+        if (held) wl_evaluation_control_held_progress(held->grant, held->id);
         if (predispatch) {
             out.checkpoint_result = wl_evaluation_control_charge_locked(control,
                     0);
@@ -1455,8 +1471,10 @@ wl_evaluation_control_lexical_finance_seal(
         out.report_valid = true;
         out.protocol = 0;
     }
+    if (held) wl_evaluation_control_held_progress(held->grant, held->id);
     if (wl_mutex_unlock(&control->mutex)) abort();
     if (out.closed && (!park_owner || (parked && !*parked))) {
+        if (held) wl_evaluation_control_held_progress(held->grant, held->id);
         wl_evaluation_control_release(control);
         wl_evaluation_control_release(control);
     }
@@ -1471,7 +1489,7 @@ wl_evaluation_control_lexical_finance_seal_paid(
 {
     return wl_evaluation_control_lexical_finance_seal(control, owner,
                owner_bytes,
-               id, limit, charged, false, 0, NULL, NULL);
+               id, limit, charged, false, 0, NULL, NULL, NULL);
 }
 
 wl_evaluation_control_lexical_finance_result_t
@@ -1481,7 +1499,7 @@ wl_evaluation_control_lexical_finance_predispatch_owned(
 {
     return wl_evaluation_control_lexical_finance_seal(control, owner,
                owner_bytes,
-               id, limit, 0, true, 0, NULL, NULL);
+               id, limit, 0, true, 0, NULL, NULL, NULL);
 
 }
 
@@ -1496,7 +1514,7 @@ wl_evaluation_control_lexical_finance_park_paid(
                                                                     EINVAL};
     return wl_evaluation_control_lexical_finance_seal(control, owner,
                owner_bytes,
-               id, limit, charged, false, 0, park_owner, parked);
+               id, limit, charged, false, 0, park_owner, parked, NULL);
 }
 
 wl_evaluation_control_lexical_finance_result_t
@@ -1509,7 +1527,7 @@ wl_evaluation_control_lexical_finance_return_reserve(
         return (wl_evaluation_control_lexical_finance_result_t){.protocol =
                                                                     EINVAL};
     return wl_evaluation_control_lexical_finance_seal(control, owner, bytes,
-               id, limit, charged, false, stop, reserve_owner, NULL);
+               id, limit, charged, false, stop, reserve_owner, NULL, NULL);
 }
 
 wl_evaluation_control_lexical_finance_result_t
@@ -1518,12 +1536,22 @@ wl_evaluation_control_lexical_finance_predispatch_refused(
     const void *owner, size_t owner_bytes, uint64_t id, uint64_t limit,
     uint64_t charged, int stop)
 {
+    return wl_evaluation_control_lexical_finance_predispatch_refused_held(
+        control, owner, owner_bytes, id, limit, charged, stop, NULL);
+}
+
+wl_evaluation_control_lexical_finance_result_t
+wl_evaluation_control_lexical_finance_predispatch_refused_held(
+    wl_evaluation_control_t *control,
+    const void *owner, size_t owner_bytes, uint64_t id, uint64_t limit,
+    uint64_t charged, int stop, const wl_evaluation_control_held_t *held)
+{
     if (!wl_evaluation_control_is_stop(stop))
         return (wl_evaluation_control_lexical_finance_result_t){.protocol =
                                                                     EINVAL};
     return wl_evaluation_control_lexical_finance_seal(control, owner,
                owner_bytes,
-               id, limit, charged, false, stop, NULL, NULL);
+               id, limit, charged, false, stop, NULL, NULL, held);
 }
 
 #ifdef WL_SESSION_TEST_HOOKS

@@ -163,6 +163,13 @@ int wl_evaluation_control_held_sample(wl_evaluation_control_t *, uint64_t);
 /* Irreversible work between registration samples on an exclusively held
  * generation. The caller must latch cancellation before handoff or FINISH. */
 void wl_evaluation_control_held_progress(wl_evaluation_control_t *, uint64_t);
+
+/* Synchronous only, from committed CHILD release until the grant's FINISH.
+ * Neither the private control nor its replacement can be the Native payer. */
+typedef struct {
+    wl_evaluation_control_t *grant;
+    uint64_t id;
+} wl_evaluation_control_held_t;
 /* The caller keeps the exact generation active through registration.
  * Cancellation remains visible to FINISH even after the point of no return. */
 void wl_evaluation_control_registration_sample(wl_evaluation_control_t *,
@@ -170,6 +177,7 @@ void wl_evaluation_control_registration_sample(wl_evaluation_control_t *,
 #ifdef WL_SESSION_TEST_HOOKS
 extern unsigned wl_evaluation_control_test_registration_cancel_at;
 extern unsigned wl_evaluation_control_test_registration_samples;
+uint64_t wl_evaluation_control_test_held_samples(void);
 extern unsigned wl_evaluation_control_test_registration_stops;
 #endif
 /* Charge only if expected_attempt_id is still active; stale calls mutate nothing. */
@@ -476,6 +484,11 @@ wl_evaluation_control_lexical_finance_predispatch_refused(
     wl_evaluation_control_t *,
     const void *owner, size_t owner_bytes, uint64_t id, uint64_t limit,
     uint64_t charged, int stop);
+wl_evaluation_control_lexical_finance_result_t
+wl_evaluation_control_lexical_finance_predispatch_refused_held(
+    wl_evaluation_control_t *,
+    const void *owner, size_t owner_bytes, uint64_t id, uint64_t limit,
+    uint64_t charged, int stop, const wl_evaluation_control_held_t *);
 
 wl_evaluation_control_lexical_finance_result_t
 wl_evaluation_control_lexical_finance_retire_status(

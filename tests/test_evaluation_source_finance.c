@@ -17,7 +17,7 @@ static unsigned late_point;
 
 static void
 exhausted_rotation(wl_evaluation_control_t *grant, uint64_t id,
-    unsigned point, const wl_session_source_finance_t *record)
+    unsigned point, wl_session_source_finance_t *record)
 {
     CHECK(point == ++late_point && point <= 2);
     CHECK(record->control && record->control != grant && !record->active &&

@@ -14358,14 +14358,30 @@ void (*wl_columnar_session_test_ordinary_registration)(
 static void wl_columnar_session_body_source_return_phase(wl_col_session_t *,
     wl_session_source_finance_t *, uint64_t, bool, bool, bool);
 
+static void
+wl_columnar_session_held_return_observe(wl_col_session_t *sess,
+    wl_session_source_finance_t *late, const wl_evaluation_control_held_t *held)
+{
+    if (!held) {
+        wl_columnar_session_ordinary_return_observe(sess, late);
+        return;
+    }
+    wl_evaluation_control_held_progress(held->grant, held->id);
+    wl_session_source_reduce_frame_progress(&sess->base);
+    if (late) wl_session_source_join_return_observe_held(&sess->base, late,
+            held);
+    wl_evaluation_control_held_progress(held->grant, held->id);
+}
+
 static int
 col_controlled_step_join_birth_register(wl_col_session_t *sess,
     wl_columnar_controlled_step_t *step, const wl_plan_relation_t *plan,
     const wl_columnar_eval_serial_framed_host_request_t *request,
-    wl_session_source_finance_t *source, bool ordinary)
+    wl_session_source_finance_t *source, bool ordinary,
+    const wl_evaluation_control_held_t *held)
 {
     wl_session_source_finance_t *late = ordinary ? source : NULL;
-    wl_columnar_session_ordinary_return_observe(sess, late);
+    wl_columnar_session_held_return_observe(sess, late, held);
     wl_columnar_eval_stack_cleanup_frame_t *frame = sess->cleanup_active;
     if (!frame) return 0;
     if ((!sess->join_batch_bytes && !sess->base.source_c1_admission &&
@@ -14373,12 +14389,12 @@ col_controlled_step_join_birth_register(wl_col_session_t *sess,
         || step->recursive_route || (sess->join_batch_bytes
         && !request->controlled_materialized_batch_fallback)) return 0;
     wl_columnar_eval_serial_framed_attempt_t *ctx = NULL;
-    wl_columnar_session_ordinary_return_observe(sess, late);
+    wl_columnar_session_held_return_observe(sess, late, held);
     int rc = wl_columnar_eval_stack_framed_context(frame, sess, &ctx);
     if (rc == EBUSY && step->join_cleanup.frame == frame) return 0;
     if (rc) return rc;
     if (ctx->identity != ctx) return 0; /* No framed native owner born. */
-    wl_columnar_session_ordinary_return_observe(sess, late);
+    wl_columnar_session_held_return_observe(sess, late, held);
     /* The mutable getter above returned this exact frame's embedded ctx. */
     if (ordinary)
         rc = wl_columnar_eval_serial_framed_owner_valid(ctx,
@@ -14386,7 +14402,7 @@ col_controlled_step_join_birth_register(wl_col_session_t *sess,
     else
         rc = wl_columnar_eval_stack_framed_authenticate(frame, sess, ctx);
     if (rc) return rc;
-    wl_columnar_session_ordinary_return_observe(sess, late);
+    wl_columnar_session_held_return_observe(sess, late, held);
     if (!step->operation_active || ctx->plan != plan
         || ctx->control != request->operation ||
         ctx->attempt_id != step->operation_id
@@ -14396,7 +14412,7 @@ col_controlled_step_join_birth_register(wl_col_session_t *sess,
         || ctx->capture_out != request->capture_out
         || ctx->controlled_materialized_batch_fallback
         != request->controlled_materialized_batch_fallback) return EINVAL;
-    wl_columnar_session_ordinary_return_observe(sess, late);
+    wl_columnar_session_held_return_observe(sess, late, held);
     if (ctx->unary_native_cleanup || step->unary_cleanup.registered) {
         if (source) {
             /* Settle LATE157+80 before arbitration. Short mismatches cannot
@@ -14436,13 +14452,13 @@ col_controlled_step_join_birth_register(wl_col_session_t *sess,
         if (rc) return rc;
     }
     wl_columnar_eval_cleanup_receipt_key_t key;
-    wl_columnar_session_ordinary_return_observe(sess, late);
+    wl_columnar_session_held_return_observe(sess, late, held);
     rc =
         ordinary ? wl_columnar_eval_stack_cleanup_receipt_frame_birth_key(frame,
             &key,
             source) :
         wl_columnar_eval_stack_cleanup_receipt_key_for_frame(frame, &key);
-    wl_columnar_session_ordinary_return_observe(sess, late);
+    wl_columnar_session_held_return_observe(sess, late, held);
     if (rc) return rc;
     if (!key.session_generation || !key.receipt_id || !key.plan_epoch
         || key.operation_attempt_id != step->operation_id
@@ -14450,7 +14466,7 @@ col_controlled_step_join_birth_register(wl_col_session_t *sess,
         || !wl_columnar_session_join_cleanup_key_equal(&key,
         &ctx->cleanup_receipt_key)) return EINVAL;
     wl_columnar_session_observed_transaction_t *tx = step->transaction;
-    wl_columnar_session_ordinary_return_observe(sess, late);
+    wl_columnar_session_held_return_observe(sess, late, held);
     if (kind == WL_COLUMNAR_SESSION_JOIN_DYNAMIC) {
         if (!tx || !step->transaction_initialized || tx->committed
             || !tx->heads || tx->head >= tx->head_count
@@ -14458,14 +14474,14 @@ col_controlled_step_join_birth_register(wl_col_session_t *sess,
             || ctx->private_bindings != &tx->bindings
             || ctx->capture_out != &tx->heads[tx->head].candidate
             ) return EINVAL;
-        wl_columnar_session_ordinary_return_observe(sess, late);
+        wl_columnar_session_held_return_observe(sess, late, held);
         if (!wl_columnar_session_observed_bindings_cleanup_authorized(sess,
             &tx->bindings, plan, ctx->control, ctx->attempt_id, tx->generation))
             return EINVAL;
     } else if (tx || ctx->private_bindings || ctx->capture_only ||
         ctx->capture_out)
         return EINVAL;
-    wl_columnar_session_ordinary_return_observe(sess, late);
+    wl_columnar_session_held_return_observe(sess, late, held);
 #ifdef WL_SESSION_TEST_HOOKS
     if (ordinary && source->control &&
         wl_columnar_session_test_ordinary_registration)
@@ -14477,15 +14493,15 @@ col_controlled_step_join_birth_register(wl_col_session_t *sess,
         rc = wl_session_source_finance_charge(source, 192);
         if (rc) return rc;
     }
-    wl_columnar_session_ordinary_return_observe(sess, late);
+    wl_columnar_session_held_return_observe(sess, late, held);
     wl_columnar_session_join_journal_reset(p);
     p->receipt_acknowledged = false;
     p->receipt_index_valid = false; p->receipt_index = 0;
     p->frame = frame; p->context = ctx; p->plan = plan;
     p->control = ctx->control;
-    wl_columnar_session_ordinary_return_observe(sess, late);
+    wl_columnar_session_held_return_observe(sess, late, held);
     p->control_identity = wl_evaluation_control_identity(ctx->control);
-    wl_columnar_session_ordinary_return_observe(sess, late);
+    wl_columnar_session_held_return_observe(sess, late, held);
     p->attempt_id = ctx->attempt_id;
     p->operation_identity = ctx->operation_identity;
     p->key = key; p->transaction = tx;
@@ -14493,7 +14509,7 @@ col_controlled_step_join_birth_register(wl_col_session_t *sess,
     p->head = tx ? tx->head : 0; p->count = tx ? tx->count : 0;
     p->entries = tx ? tx->entries : NULL;
     p->thread = ctx->owner_thread; p->thread_valid = true;
-    wl_columnar_session_ordinary_return_observe(sess, late);
+    wl_columnar_session_held_return_observe(sess, late, held);
     p->phase = WL_COLUMNAR_SESSION_NATIVE_ERROR_INERT;
     p->result = 0; p->kind = kind;
     return 0;
@@ -15338,15 +15354,26 @@ col_controlled_step_host_action_financed_body(wl_col_session_t *sess,
             source->active ? 81 : 0,
             true, entered_gateway != NULL || ordinary_return, ordinary_return);
     }
+    wl_evaluation_control_held_t paying;
+    const wl_evaluation_control_held_t *held = NULL;
     if (released) {
+        paying.grant = grant;
+        paying.id = grant_id;
+        held = &paying;
         wl_columnar_eval_serial_consumed_sample(grant, grant_id, 9);
+        wl_evaluation_control_held_progress(grant, grant_id);
         /* LATE now owns its own generation. Its next positive charge
         * handles a refused payment via the existing return owner. */
         if (source && source->active == source)
             (void)wl_evaluation_control_held_sample(source->control,
                 source->id);
     }
-    if (source) wl_columnar_session_body_source_return_phase(sess, source,
+    if (held && ordinary_return) {
+        wl_evaluation_control_held_progress(grant, grant_id);
+        wl_session_source_join_return_price_held(&sess->base, source,
+            sess->cleanup_active ? 157 : 48, held);
+    } else if (source) wl_columnar_session_body_source_return_phase(sess,
+            source,
             sess->cleanup_active ? 157 : 48, false,
             entered_gateway != NULL || ordinary_return, ordinary_return);
     if (released) wl_columnar_eval_serial_consumed_sample(grant, grant_id, 10);
@@ -15354,9 +15381,9 @@ col_controlled_step_host_action_financed_body(wl_col_session_t *sess,
     int birth_rc = col_controlled_step_join_birth_register(sess, step, relation,
             &request,
             ordinary_return || (source && source->control) ? source : NULL,
-            ordinary_return);
+            ordinary_return, held);
     if (birth_rc && !protocol) protocol = birth_rc;
-    wl_columnar_session_ordinary_return_observe(sess, late);
+    wl_columnar_session_held_return_observe(sess, late, held);
     /* Journal actual receipt consumption before any financial finish hook. */
     if (action == WL_COLUMNAR_EVAL_SERIAL_FRAMED_RECEIPT_ACK && !protocol
         && step->reply.kind == WL_COLUMNAR_EVAL_SERIAL_FRAMED_REPLY_TERMINAL
@@ -15386,7 +15413,7 @@ col_controlled_step_host_action_financed_body(wl_col_session_t *sess,
         (void)wl_evaluation_control_charge_attempt(
             sess->base.evaluation_control,
             step->operation_id, 0);
-    wl_columnar_session_ordinary_return_observe(sess, late);
+    wl_columnar_session_held_return_observe(sess, late, held);
     if (released) wl_columnar_eval_serial_consumed_sample(grant, grant_id, 11);
     int finish_rc = first_bootstrap
         ? wl_evaluation_control_finish_observe_original(grant, step, grant_id,
