@@ -1731,10 +1731,10 @@ request:
   reserved; no job requests it.
 - Every other job requests one of the labels GitHub provides for its hosted
   runners: `ubuntu-26.04`, `ubuntu-26.04-arm`, `ubuntu-24.04-arm`,
-  `macos-latest`, `macos-15` or `windows-latest`.  No job requests
-  `ubuntu-latest`.  This includes `sanitizer-clang-shards` and its
-  collector, `Sanitizers / ubuntu-26.04 / clang`.  They were split out of
-  `sanitizer-matrix` after #2510; the collector kept the old job name, and
+  `macos-latest` or `windows-latest`.  No job requests `ubuntu-latest` or a
+  pinned macOS image such as `macos-15`.  This includes `sanitizer-clang-shards`
+  and its collector, `Sanitizers / ubuntu-26.04 / clang`.  They were split out
+  of `sanitizer-matrix` after #2510; the collector kept the old job name, and
   the two shards have new names.  `ci-main.yml` likewise splits GCC and Clang
   out of its `sanitizer-matrix`: all four shards have new names and request
   `ubuntu-26.04`, and the two collectors keep the old job names.

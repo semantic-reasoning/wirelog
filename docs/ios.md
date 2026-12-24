@@ -11,7 +11,7 @@ into default Meson targets.
 
 Prerequisites for a reproducible local build:
 
-- Xcode 16.4 (`DEVELOPER_DIR=/Applications/Xcode_16.4.app/Contents/Developer`)
+- Xcode 26.6 (`DEVELOPER_DIR=/Applications/Xcode_26.6.app/Contents/Developer`)
   because CI is pinned to that exact toolchain.
 - iOS minimum deployment target `13.0`.
 - Xcode command-line tools from `xcrun`.
@@ -190,9 +190,9 @@ APIs concurrently on one shared handle from multiple threads or tasks.
 
 ## Build flag notes
 
-- Xcode versions newer than 16.4 may emit `bitcode`-related warnings; avoid
-  forcing bitcode settings that are deprecated for current iOS toolchains.
-  Ensure the app target does not enable legacy bitcode generation.
+- Current Xcode versions may emit `bitcode`-related warnings; avoid forcing
+  bitcode settings that are deprecated for current iOS toolchains. Ensure the
+  app target does not enable legacy bitcode generation.
 - If you observe adapter or registration symbols being removed by aggressive linker
   pruning, verify `-dead_strip`/`-ObjC` policy and add an explicit
   `-force_load` for `libwirelog.a` when testing.
