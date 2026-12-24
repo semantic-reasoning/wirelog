@@ -1103,7 +1103,7 @@ static struct {
     wl_columnar_eval_serial_framed_attempt_t *ctx;
     wl_evaluation_control_t *grant, *launch;
     uint64_t id, refs, paid;
-    unsigned point, stop, completed, drain;
+    unsigned point, stop, completed, drain, late;
     bool finish;
 } disposal;
 
@@ -1158,6 +1158,27 @@ disposal_sample(wl_evaluation_control_t *grant, uint64_t id, unsigned point)
 }
 
 static void
+disposal_late(wl_evaluation_control_t *grant, uint64_t id, unsigned point,
+    const wl_session_source_finance_t *record)
+{
+    if (!disposal.grant) return;
+    CHECK(disposal.point == 8 && point == disposal.late + 1 && point <= 2);
+    CHECK(record->control && record->control != grant && record->attached &&
+        !record->active && (!!record->id == (point == 2)));
+    CHECK(wl_evaluation_control_active_attempt_id(record->control) ==
+        record->id);
+    CHECK(grant == disposal.grant && id == disposal.id);
+    uint64_t paid, refs;
+    CHECK(!wl_evaluation_control_test_active_consumed(grant, id, &paid) &&
+        paid == disposal.paid);
+    CHECK(!wl_evaluation_control_test_references(disposal.launch, &refs) &&
+        refs == disposal.refs - 1);
+    disposal.late = point;
+    if (disposal.stop == 16 + point)
+        wl_evaluation_control_request_cancel(grant);
+}
+
+static void
 disposal_finished(const wl_col_session_t *session,
     wl_columnar_eval_serial_framed_host_action_t action,
     wl_evaluation_control_t *grant, int protocol)
@@ -1187,6 +1208,7 @@ disposal_start(unsigned stop, bool finish)
     disposal.finish = finish;
     wl_columnar_eval_stack_test_auto_cut = disposal_cut;
     wl_columnar_eval_serial_test_consumed_sample = disposal_sample;
+    wl_session_test_late_progress = disposal_late;
     wl_columnar_session_test_framed_grant_finished = disposal_finished;
 }
 
@@ -1196,6 +1218,7 @@ disposal_end(void)
     CHECK(disposal.completed == 1 && !disposal.grant);
     wl_columnar_eval_stack_test_auto_cut = NULL;
     wl_columnar_eval_serial_test_consumed_sample = NULL;
+    wl_session_test_late_progress = NULL;
     wl_columnar_session_test_framed_grant_finished = NULL;
 }
 
@@ -1269,11 +1292,13 @@ test_prepared_init_session(init_route_row_t row)
         o.constructions == healthy.constructions && o.calls == healthy.calls &&
         !auto_cuts.grant && auto_cuts.stops[0] == 6 &&
         auto_cuts.stops[1] == 13 && auto_cuts.stops[2] == 13);
-    for (unsigned lane = 0; lane < 2; ++lane) {
-        disposal_start(lane ? 11 : 1, lane != 0);
+    const unsigned stops[] = {1, 11, 8, 17, 18};
+    for (unsigned lane = 0; lane < sizeof(stops) / sizeof(stops[0]); ++lane) {
+        disposal_start(stops[lane], lane == 1);
         init_session_case(program, snapshot, observed,
             &(init_plan_t){.construction = 1u, .successors = true}, &o);
         disposal_end();
+        CHECK(disposal.late == 2);
         CHECK(!o.result && o.consumed == healthy.consumed &&
             o.constructions == healthy.constructions &&
             o.calls == healthy.calls);

@@ -4461,8 +4461,28 @@ wl_session_source_finance_retire_status(wl_session_source_finance_t *record,
     return retired.result;
 }
 
+#ifdef WL_SESSION_TEST_HOOKS
+void (*wl_session_test_late_progress)(wl_evaluation_control_t *,
+    uint64_t, unsigned, const wl_session_source_finance_t *);
+#endif
+
+static void
+wl_session_source_late_progress(const wl_session_source_finance_t *record,
+    wl_evaluation_control_t *grant, uint64_t id, unsigned point)
+{
+#ifdef WL_SESSION_TEST_HOOKS
+    if (wl_session_test_late_progress)
+        wl_session_test_late_progress(grant, id, point, record);
+#else
+    (void)record;
+    (void)point;
+#endif
+    wl_evaluation_control_held_progress(grant, id);
+}
+
 int
-wl_session_source_finance_rebegin(wl_session_source_finance_t *record)
+wl_session_source_finance_rebegin_held(wl_session_source_finance_t *record,
+    wl_evaluation_control_t *grant, uint64_t id)
 {
     if (!record || !record->control || !record->attached || record->active ||
         record->id)
@@ -4471,8 +4491,10 @@ wl_session_source_finance_rebegin(wl_session_source_finance_t *record)
     bool tagged = scope && scope->reduce_cleanup_id && scope->reduce_host &&
         scope->reduce_host->record == record;
     if (tagged) wl_session_source_reduce_cleanup_original(scope);
+    if (grant) wl_session_source_late_progress(record, grant, id, 1);
     int rc = wl_evaluation_control_begin_record(record->control, record,
             &record->id);
+    if (grant) wl_session_source_late_progress(record, grant, id, 2);
     if (rc) {
         if (tagged) wl_session_source_reduce_cleanup_original(scope);
         return rc;
@@ -4499,6 +4521,12 @@ wl_session_source_finance_rebegin(wl_session_source_finance_t *record)
         record->id);
     if (tagged) wl_session_source_reduce_cleanup_original(scope);
     return record->id ? 0 : EINVAL;
+}
+
+int
+wl_session_source_finance_rebegin(wl_session_source_finance_t *record)
+{
+    return wl_session_source_finance_rebegin_held(record, NULL, 0);
 }
 
 int

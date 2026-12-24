@@ -878,6 +878,18 @@ wl_evaluation_control_held_sample(wl_evaluation_control_t *control, uint64_t id)
     return wl_evaluation_control_observe_attempt(control, id);
 }
 
+void
+wl_evaluation_control_held_progress(wl_evaluation_control_t *control,
+    uint64_t id)
+{
+    if (!id || wl_evaluation_control_active_attempt_id(control) != id) return;
+    /* Keep the actual cancellation read even in optimized non-meter builds.
+     * Reset is excluded until FINISH. The next registration sample records
+     * the sticky result without acquiring a peer lock in this interval. */
+    volatile uint64_t observed = WL_EVALUATION_CONTROL_SAMPLE_CANCEL(control);
+    (void)observed;
+}
+
 /* Registration is synchronous and the caller exclusively holds this
  * generation until return. Only cancellation can race it. Sample even
  * after a sticky stop, which observe_locked alone would short-circuit. */
