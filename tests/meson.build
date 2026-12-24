@@ -7628,9 +7628,12 @@ test('evaluation_successor_reader_acquire_work', test_evaluation_serial_exe,
      args: ['--successor-reader-acquire-work'],
      env: ['WIRELOG_JOIN_BATCH_BYTES=', 'WIRELOG_JOIN_BATCH_STRICT='],
      suite: ['unit', 'tsan'], timeout: 60)
+# On Windows the recovery sweep exceeded 60s alongside the batch and
+# observer tests (run 51535016285). Keep its watchdog and run it alone.
 test('evaluation_prepared_close_validation', test_evaluation_serial_exe,
      args: ['--staging-native-recovery'],
      env: ['WIRELOG_JOIN_BATCH_BYTES=', 'WIRELOG_JOIN_BATCH_STRICT='],
+     is_parallel: host_machine.system() != 'windows',
      suite: ['unit', 'tsan'], timeout: 60)
 # Give the cancellation and work-limit cases at each frontier phase a bounded
 # TSan budget. Append the other parts to preserve the older shard assignments.
