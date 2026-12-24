@@ -17,6 +17,62 @@ find_mingw_gcc = k3["find_mingw_gcc"]
 K3_TESTS = k3["TESTS"]
 
 
+class LinkedActorTests(unittest.TestCase):
+    def test_production_commands(self):
+        dll = Path("wirelog-1.dll")
+        sources = ["columnar/eval_stack.c", "columnar/eval_plan.c", "columnar/eval_serial.c",
+                   "columnar/session.c", "session.c", "evaluation_control.c", "thread_msvc.c"]
+        rows = [{"output": f"{dll}.p/{name.replace('/', '_')}.obj",
+                 "file": "../wirelog/" + name, "command": "cl /GL " + name} for name in sources]
+        hook = dict(rows[0], output="tests/testlib_prod.lib.p/eval_stack.obj",
+                    command="cl /DWL_SESSION_TEST_HOOKS")
+        records = k3["msvc_records"]
+        self.assertEqual(set(records([hook, *rows], dll, sources[-1])), set(sources))
+        for bad in (rows[1:], rows + rows[:1], [dict(rows[0], command=hook["command"]), *rows[1:]]):
+            with self.assertRaises(SystemExit):
+                records(bad, dll, sources[-1])
+        with self.assertRaises(SystemExit):
+            records(rows, dll, "thread_c11.c")
+
+    def test_production_provider(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            info = root / "meson-info"
+            info.mkdir()
+            dll = root / "wirelog-1.dll"
+            target = {"name": "wirelog", "type": "shared library", "filename": [str(dll)],
+                      "target_sources": [{"language": "c", "sources": ["thread_c11.c"]}]}
+            path = info / "intro-targets.json"
+            path.write_text(json.dumps([target]), encoding="utf-8")
+            actual = ("windows", "msvc", "thread_c11.c")
+            image = k3["msvc_image"]
+            self.assertEqual(image(root, actual), dll)
+            with self.assertRaises(SystemExit):
+                image(root, ("windows", "msvc", "thread_msvc.c"))
+            path.write_text(json.dumps([target, target]), encoding="utf-8")
+            with self.assertRaises(SystemExit):
+                image(root, actual)
+
+    def test_checkout_mismatch(self):
+        with patch("subprocess.check_output", return_value="a" * 40):
+            with self.assertRaisesRegex(SystemExit, "expected checkout"):
+                k3["capture_msvc"](Path("unused"), ("windows", "msvc", "thread_msvc.c"),
+                                   {"GITHUB_SHA": "b" * 40}, Path("unused"), "unused")
+
+    def test_linked_calls(self):
+        symbols = (b" 0001:00000000  wl_columnar_eval_stack_foo  0000000180001000 f x.obj\n"
+                   b" 0001:00000100  wl_columnar_eval_serial_bar  0000000180001100 f y.obj\n"
+                   b" 0001:00000200  wl_evaluation_control_end  0000000180001200 f z.obj\n")
+        code = [b"  0000000180001000: C3 ret", b"  0000000180001100: E8 00 00 00 00 call 0",
+                b"  0000000180001200: C3 ret"]
+        linked = k3["linked_addresses"]
+        self.assertEqual(len(linked(symbols, code)), 3)
+        for stale, missing in [(symbols, code[1:]), (symbols.split(b"\n", 1)[1], code),
+                               (symbols, []), (b"", code)]:
+            with self.assertRaises(SystemExit):
+                linked(stale, missing)
+
+
 class MsvcC11ToolsetTests(unittest.TestCase):
     def test_activated_tools_override_older_toolset_only_in_child(self):
         with tempfile.TemporaryDirectory() as tmp:

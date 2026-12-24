@@ -527,6 +527,12 @@ jobs:
           Get-Command cl.exe
           $env:CC = 'cl'
           $env:CXX = 'cl'
+          if ('${{ needs.build-scope.outputs.k3-providers }}' -eq 'true') {
+            $env:LINK = '/MAP:k3-wirelog.map'
+            meson compile -C builddir wirelog:shared_library
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            Remove-Item Env:LINK
+          }
           meson compile -C builddir
 
       # Record which bash meson will use. The suite's portability floor is the
@@ -603,9 +609,19 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if ($env:K3_PROVIDERS -eq 'true') {
             if ($env:WL_K3_MINGW_BIN) { $env:PATH = "$env:PATH;$env:WL_K3_MINGW_BIN" }
+            $env:WL_K3_ABI_DIR = Join-Path $env:RUNNER_TEMP 'k3-abi'
             python scripts/ci/check-k3-providers.py windows builddir
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
+
+      - name: Preserve linked K3 actor calls (Windows)
+        if: runner.os == 'Windows' && needs.build-scope.outputs.k3-providers == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: k3-msvc-${{ github.sha }}
+          path: ${{ runner.temp }}/k3-abi
+          if-no-files-found: error
+          retention-days: 14
 
       # Issue #1487: a shell gate that drifts from 3s to 110s still passes its
       # timeout (a hang detector, not a drift detector). Post-suite, this step

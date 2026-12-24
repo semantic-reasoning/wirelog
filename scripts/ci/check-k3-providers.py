@@ -1,6 +1,7 @@
 """Run and verify the public JOIN regressions on each actual mutex/atomic provider."""
 
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -340,7 +341,7 @@ def session_profile(route, steps, stdout):
             f" (issued/bank/empty/paid {ok[1:]}/{abort[1:]})")
 
 
-def check(builddir, expected, extra_logs=()):
+def check(builddir, expected, extra_logs=(), msvc_env=None):
     actual = provider(builddir)
     if actual not in expected:
         raise SystemExit(f"{builddir}: compiled {actual}, expected one of {sorted(expected)}")
@@ -385,6 +386,8 @@ def check(builddir, expected, extra_logs=()):
     message = f"JOIN {actual}: {len(results)} tests passed ({os.getenv('GITHUB_SHA', 'local')})"
     message += f" - {prepared_profile(actual, lifecycle, sessions)}"
     message += " - " + ", ".join(sorted(batches))
+    if actual[1] == "msvc" and msvc_env and msvc_env.get("WL_K3_ABI_DIR"):
+        capture_msvc(builddir, actual, msvc_env, Path(msvc_env["WL_K3_ABI_DIR"]), message)
     print(message, flush=True)
     if os.getenv("GITHUB_STEP_SUMMARY"):
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
@@ -392,14 +395,106 @@ def check(builddir, expected, extra_logs=()):
     return actual
 
 
+def msvc_image(builddir, actual):
+    """Identify the installed DLL, independently of the instrumented test archives."""
+    info = builddir / "meson-info"
+    targets = json.loads((info / "intro-targets.json").read_text(encoding="utf-8"))
+    images = [t for t in targets if t["name"] == "wirelog" and t["type"] == "shared library"]
+    if len(images) != 1:
+        raise SystemExit(f"{builddir}: expected one production wirelog DLL")
+    image = images[0]
+    dlls = [Path(f) for f in image["filename"] if f.lower().endswith(".dll")]
+    sources = {Path(f).name for group in image["target_sources"]
+               if group.get("language") == "c" for f in group["sources"]}
+    mutexes = sources & {"thread_c11.c", "thread_posix.c", "thread_msvc.c"}
+    if len(dlls) != 1 or mutexes != {actual[2]}:
+        raise SystemExit(f"{builddir}: production DLL/provider mismatch for {actual}")
+    return dlls[0]
+
+
+def msvc_records(commands, dll, mutex):
+    """Only production compile records, including both session translation units."""
+    required = {"columnar/eval_stack.c", "columnar/eval_serial.c", "columnar/eval_plan.c",
+                "columnar/session.c", "session.c", "evaluation_control.c", mutex}
+    records = {}
+    for row in commands:
+        output = Path(row["output"])
+        if output.parent.name != dll.name + ".p":
+            continue
+        source = Path(row["file"]).as_posix()
+        for name in required:
+            if not source.endswith("/wirelog/" + name):
+                continue
+            if name in records or "WL_SESSION_TEST_HOOKS" in row["command"]:
+                raise SystemExit(f"{dll}: ambiguous or instrumented production record for {name}")
+            records[name] = row["command"]
+    if records.keys() != required:
+        raise SystemExit(f"{dll}: missing production records {sorted(required - records.keys())}")
+    return records
+
+
+def linked_addresses(symbols, code):
+    """Match public and static map entries against executable addresses after LTCG."""
+    families = (b"wl_columnar_eval_stack_", b"wl_columnar_eval_serial_", b"wl_evaluation_control_")
+    entries = re.findall(rb"(?m)^\s*[0-9A-Fa-f]+:[0-9A-Fa-f]+\s+(\S+)\s+([0-9A-Fa-f]+)\s", symbols)
+    named = {name: int(addr, 16) for name, addr in entries if name.startswith(families)}
+    wanted = set(named.values())
+    present = set()
+    instruction = re.compile(rb"\s*([0-9A-Fa-f]+):")
+    for line in code:
+        match = instruction.match(line)
+        if match and (address := int(match[1], 16)) in wanted:
+            present.add(address)
+    resolved = {name.decode("ascii"): hex(addr) for name, addr in named.items() if addr in present}
+    for family in families:
+        if not any(name.startswith(family.decode("ascii")) for name in resolved):
+            raise SystemExit(f"No linked code for {family!r} in the production map")
+    return resolved
+
+
+def capture_msvc(builddir, actual, env, directory, profile):
+    """Preserve linked code, including LTCG inlining and actual actor call sites."""
+    revision = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+    if revision != env["GITHUB_SHA"]:
+        raise SystemExit(f"{builddir}: expected checkout {env['GITHUB_SHA']}, found {revision}")
+    dll = msvc_image(builddir, actual)
+    commands = json.loads((builddir / "compile_commands.json").read_text(encoding="utf-8"))
+    records = msvc_records(commands, dll, actual[2])
+    link_map = builddir / "k3-wirelog.map"
+    symbols = link_map.read_bytes()
+    # A /GL object contains compiler intermediate data. Only disassemble the
+    # linked image. Keep the map for static and folded addresses as well.
+    dest = directory / Path(actual[2]).stem
+    dest.mkdir(parents=True)
+    shutil.copyfile(link_map, dest / "wirelog.map")
+    for option in ("disasm", "imports"):
+        with (dest / f"{option}.txt").open("wb") as output:
+            subprocess.run(["dumpbin.exe", "/nologo", "/" + option, str(dll)],
+                           stdout=output, env=env, check=True)
+    with (dest / "disasm.txt").open("rb") as code:
+        addresses = linked_addresses(symbols, code)
+    compiler = json.loads((builddir / "meson-info/intro-compilers.json").read_text(
+        encoding="utf-8"))["host"]["c"]
+    manifest = {"addresses": addresses, "revision": revision, "provider": actual,
+                "compiler": compiler["version"], "profile": profile,
+                "commands": records, "CL": env.get("CL", ""), "image": dll.name,
+                "sha256": hashlib.sha256(dll.read_bytes()).hexdigest()}
+    (dest / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+    print(f"Linked K3 {actual} {revision} {dll.name} sha256 {manifest['sha256']}", flush=True)
+
+
 def run_focused(builddir, expected, options, env):
     subprocess.run(["meson", "setup", str(builddir), "-Dtests=true", "-Dexamples=false",
                     "-DmbedTLS=disabled", "-Db_lto=false", *options], check=True, env=env)
     if provider(builddir) != expected:
         raise SystemExit(f"{builddir}: compiled {provider(builddir)}, expected {expected}")
+    capture = expected[1] == "msvc" and env.get("WL_K3_ABI_DIR")
+    if capture:
+        subprocess.run(["meson", "compile", "-C", str(builddir), "wirelog:shared_library"],
+                       check=True, env=dict(env, LINK="/MAP:k3-wirelog.map"))
     subprocess.run(["meson", "test", "-C", str(builddir), "--print-errorlogs", *TESTS],
                    check=True, env=env)
-    check(builddir, {expected})
+    check(builddir, {expected}, msvc_env=env)
 
 
 def msvc_c11_environment():
@@ -466,7 +561,7 @@ def main():
 
     c11 = ("windows", "msvc", "thread_c11.c")
     win32 = ("windows", "msvc", "thread_msvc.c")
-    current = check(args.builddir, {c11, win32}, extra_logs=args.extra_log)
+    current = check(args.builddir, {c11, win32}, extra_logs=args.extra_log, msvc_env=os.environ)
     # Use the opposite mutex provider once. /std:c11 enables MSVC's C11
     # headers when the unqualified default build selected Win32 instead.
     if current == c11:
