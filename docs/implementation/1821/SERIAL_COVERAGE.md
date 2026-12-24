@@ -5821,3 +5821,53 @@ It stops at second preparation, evaluation, rebind and registry staging,
 checks unpublished images and held credits, then interrupts retirement and
 checks committed delivery across reset. Independent removal of overlapping
 facts tests each shadow. Evaluating SNAPSHOT checks denial and retry.
+
+### Recursive batching and representation audit (#2301)
+
+The binary seed JOIN above also admits configured batches in a controlled
+single-worker session. Both entry paths validate the same private plan
+after its paid body audit. The four-slot body becomes VARIABLE, JOIN, MAP,
+full-head VARIABLE, CONCAT and CONSOLIDATE. The full-head read must name
+the same relation and the union must be the transaction's declared INT64
+union. This is a fixed shape check. The JOIN producer retains strict
+policy and its ordinary work and output limits. Other recursive bodies
+do not acquire C1 admission through this exception.
+
+`evaluation_cold_edb_head_sources` repeats the recursive tests with strict
+batching. The numerical producer hook ignores round zero, then injects
+cancellation or work exhaustion in a later round. The test checks the
+unpublished image, credits, retry, signed changes, cycle and SNAPSHOT.
+The two-head tests also fail the second arena allocation before actor
+initialization. They require ENOMEM and the same rollback guarantees as
+a stop during evaluation.
+
+The following evidence supplements the representation table above.
+
+- O01 and F07b. CSV and adapter reads in `session_facts.c` hand physical
+  rows to `wl_session_insert`. The adapter allocation is freed after the
+  insertion. No adapter pointer is retained by VARIABLE. `io_dispatch`,
+  `io_adapter` and `csv_wide_columns` check this boundary. Empty, nullary
+  and stale inputs are covered by `evaluation_copy` and
+  `evaluation_relation_creation`. Reader authority and release remain
+  covered by `source_access` and `source_access_contract`.
+- O07, O08 and F07a. The recursive UNION uses a private full relation
+  beside the current projection. A physical segment descriptor belongs
+  to the stack entry, as described in the source-shapes audit. The copy
+  tests exercise signed multiplicity, iteration, worker and stratum.
+  `evaluation_consolidate` checks the retained representative against
+  saved timestamps and the raw result. These physical checks complement
+  signed deletion and re-insertion in the generated session tests.
+- C05. Arrow schema children are relation-owned in `relation.c`.
+  `evaluation_relation_creation` compares child names and formats and
+  tests invalid import metadata. `session_extension_snapshot`,
+  `evaluation_extension_lookup` and
+  `evaluation_expression_extensions_session_positive` exercise the
+  extension boundary. External transport and callback bodies are not
+  engine traversal steps. Neither new route changes their lifetime.
+
+The new paths retain the 256-unit control quantum. Each name step reads
+one byte per side. The second actor uses the same paid prepare, copy,
+compact and release steps as the first. Both shadow updates are prepaid.
+No empirical host allowance replaces the primitive exact and one-short
+tests. This qualification covers the serial representation handoffs.
+It does not extend the language, worker protocol or installed API.

@@ -4890,7 +4890,9 @@ static uint64_t tx_checkpoints, tx_stop_at, tx_bound;
 static int tx_stop_mode;
 static bool tx_stop_hit;
 /* 8 evaluates the second head, 11 stages both results for publication. */
+extern bool wl_columnar_session_test_fail_seed_arena_allocation;
 static unsigned downstream_phase, downstream_skip;
+static unsigned recursive_round;
 
 /* With a bound set, a SNAPSHOT that passes more checkpoints of the observed
  * transaction than the bound fails the test rather than running until the
@@ -4899,6 +4901,8 @@ static void
 tx_checkpoint(wl_evaluation_control_t *control, unsigned phase,
     uint32_t index, const wl_columnar_eval_private_bindings_t *bindings)
 {
+    /* Recursive child checkpoint reports the active zero-based round. */
+    if (phase == 24) recursive_round = index;
     if (++tx_checkpoints == tx_stop_at ||
         (downstream_phase && !tx_stop_hit && phase == downstream_phase &&
         (phase != 8 || (index == 1 && bindings)))) {
@@ -4906,6 +4910,10 @@ tx_checkpoint(wl_evaluation_control_t *control, unsigned phase,
             downstream_skip--; return;
         }
         tx_stop_hit = true;
+        if (downstream_phase == 84){
+            wl_columnar_session_test_fail_seed_arena_allocation = true;
+            return;
+        }
         if (tx_stop_mode == 2)
             CHECK(wl_evaluation_control_charge(control, UINT64_MAX) ==
                 WL_EVALUATION_CONTROL_WORK_LIMIT);
@@ -6066,6 +6074,7 @@ edb_anti_changes(void)
 }
 
 static unsigned batch_hits, batch_mode;
+static bool later_batch;
 static void
 batch_stop(wl_evaluation_control_t *control, unsigned phase,
     uint64_t generation,
@@ -6073,7 +6082,7 @@ batch_stop(wl_evaluation_control_t *control, unsigned phase,
 {
     (void)generation; (void)rows; (void)work;
     if (phase != WL_COLUMNAR_JOIN_PIPELINE_TEST_PRODUCE ||
-        ++batch_hits != 1) return;
+        (later_batch && !recursive_round) || ++batch_hits != 1) return;
     if (batch_mode == 1) wl_evaluation_control_request_cancel(control);
     if (batch_mode == 2) CHECK(wl_evaluation_control_charge(control,
             UINT64_MAX) == WL_EVALUATION_CONTROL_WORK_LIMIT);
@@ -6193,10 +6202,19 @@ edb_recursive_join(void)
             uint64_t held = reserved(&f);
             image_t *before, *after;
             edb_image(f.s, &before);
-            hooks_clear(); stop_child = 2; stop_at = 1;
-            stop_mode = turn == 1?2:1;
+            hooks_clear();
+            if (later_batch){
+                CHECK(((wl_col_session_t *)f.s)->join_batch_seed_candidate &&
+                    ((wl_col_session_t *)f.s)->join_batch_strict);
+                batch_hits = recursive_round = 0;
+                batch_mode = turn == 1?2:1;
+            }else{
+                stop_child = 2; stop_at = 1;
+                stop_mode = turn == 1?2:1;
+            }
             int rc = until_done(f.s);
-            CHECK(stop_hit &&
+            batch_mode = 0;
+            CHECK((later_batch ? batch_hits > 0 : stop_hit) &&
                 rc ==
                 (turn ==
                 1?WL_EVALUATION_CONTROL_WORK_LIMIT:
@@ -6322,8 +6340,8 @@ edb_downstream(void)
             x = malloc(sizeof(*x)); y = malloc(sizeof(*y)); CHECK(x && y);
             /* PREPARE and ARENA_FREE are reached once for each seed.
              * Stop inside the second actor as well as its consumer. */
-            static const unsigned phases[] = {8, 11, 88, 104};
-            for (unsigned stage = 0; stage < (both?4u:2u); stage++){
+            static const unsigned phases[] = {8, 11, 88, 104, 84};
+            for (unsigned stage = 0; stage < (both?5u:2u); stage++){
                 hooks_clear();
                 tx_stop_hit = false;
                 tx_stop_mode = turn == 1?2:1;
@@ -6335,6 +6353,8 @@ edb_downstream(void)
                 int expected = turn ==
                     1?WL_EVALUATION_CONTROL_WORK_LIMIT:
                     WL_EVALUATION_CONTROL_CANCELLED;
+                if (phases[stage] == 84) expected = ENOMEM;
+                CHECK(!wl_columnar_session_test_fail_seed_arena_allocation);
                 CHECK(tx_stop_hit && rc == expected);
                 image_of(f.s, "d", x);
                 image_of(f.s, "e", y);
@@ -6424,6 +6444,15 @@ edb_head_cases(void)
     edb_downstream();
     edb_distinct_negative();
     edb_recursive_join();
+    CHECK(!setenv("WIRELOG_JOIN_BATCH_BYTES", "65536", 1));
+    CHECK(!setenv("WIRELOG_JOIN_BATCH_STRICT", "1", 1));
+    wl_columnar_join_pipeline_test_numeric_checkpoint = batch_stop;
+    later_batch = true;
+    edb_recursive_join();
+    later_batch = false;
+    wl_columnar_join_pipeline_test_numeric_checkpoint = NULL;
+    CHECK(!unsetenv("WIRELOG_JOIN_BATCH_STRICT"));
+    CHECK(!unsetenv("WIRELOG_JOIN_BATCH_BYTES"));
     edb_anti_changes();
     edb_batch_cases();
     /* A two-EDB single-rule program whose head is not an EDB keeps the

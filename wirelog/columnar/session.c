@@ -2460,7 +2460,7 @@ static bool wl_columnar_session_preserved_k_fusion(const wl_plan_body_t *,
         head->union_op == &plan->ops[plan->op_count-2])))))
 
 static bool
-wl_columnar_session_recursive_reduce_batch(const wl_col_session_t *sess,
+wl_columnar_session_recursive_body_batch(const wl_col_session_t *sess,
     const wl_columnar_session_observed_transaction_t *tx,
     const wl_columnar_session_observed_head_t *head,
     const wl_plan_relation_t *plan)
@@ -2468,11 +2468,23 @@ wl_columnar_session_recursive_reduce_batch(const wl_col_session_t *sess,
     const wl_plan_body_t *body = head->preserved_body;
     /* The private frame transports the entire audited tape. The physical
      * evaluator authorizes each selected batch operator separately. */
-    if (sess->join_batch_strict || !body || !body->recursive_reduce_width ||
-        !head->recursive || body->lineage != WL_PLAN_BODY_LINEAGE_LOWERED ||
+    if (!body || !head->recursive ||
+        body->lineage != WL_PLAN_BODY_LINEAGE_LOWERED ||
         plan != &head->plan || plan->ops != tx->ops + head->op_base ||
-        body->recursive_reduce_width != head->width || !body->op_count)
-        return false;
+        !body->op_count) return false;
+    if (tx->seed_selected) {
+        /* Only the audited binary JOIN body followed by the private
+         * full-head union. Strict policy stays with the JOIN producer. */
+        if (!sess->join_batch_seed_candidate || !tx->round_frontiers ||
+            tx->head_count != 1 || !body->declared_int64 ||
+            body->declared_width != 2 || head->width != 2 ||
+            body->op_count != 4 ||
+            plan->op_count != 6 || plan->ops[0].op != WL_PLAN_OP_VARIABLE ||
+            plan->ops[1].op != WL_PLAN_OP_JOIN ||
+            plan->ops[2].op != WL_PLAN_OP_MAP ||
+            tx->bindings.declared_int64_union != &plan->ops[4]) return false;
+    } else if (sess->join_batch_strict || !body->recursive_reduce_width ||
+        body->recursive_reduce_width != head->width) return false;
     if (!tx->round_frontiers)
         return plan->op_count == body->op_count;
     if (body->op_count > UINT32_MAX - 2 ||
@@ -2498,7 +2510,7 @@ wl_columnar_session_observed_body_batch_current(const wl_col_session_t *sess,
         return false;
     const wl_columnar_session_observed_head_t *head = &tx->heads[tx->head];
     const wl_plan_body_t *body = head->preserved_body;
-    if (wl_columnar_session_recursive_reduce_batch(sess, tx, head, plan))
+    if (wl_columnar_session_recursive_body_batch(sess, tx, head, plan))
         return wl_columnar_session_observed_bindings_authorized(sess, bindings);
     /* The adjacent unary projection also runs as a private child of this
      * fused SCC. Its checked body has no JOIN requiring batch transport. */
@@ -2544,7 +2556,7 @@ wl_columnar_session_observed_body_batch_financed(const wl_col_session_t *sess,
     const wl_plan_body_t *body = head->preserved_body;
     rc = wl_evaluation_control_observe_attempt(funding, id);
     if (rc) return rc;
-    if (wl_columnar_session_recursive_reduce_batch(sess, tx, head, plan))
+    if (wl_columnar_session_recursive_body_batch(sess, tx, head, plan))
         return wl_columnar_session_observed_bindings_financed(sess, bindings,
                    funding, id);
     bool unary = tx->round_frontiers && tx->scalar_round && head->recursive &&
@@ -8487,9 +8499,15 @@ col_session_create_internal(const wl_plan_t *plan, uint32_t num_workers,
         bool has_edb_head = wl_columnar_session_plan_has_edb_head(plan);
         sess->plan_default_seed_route = narrow_seed ||
             (has_edb_head && wl_columnar_session_seed_edb_head_metadata(plan));
+        if (sess->num_workers == 1 && sess->join_batch_bytes && has_edb_head &&
+            plan->stratum_count == 1 && plan->edb_count == 2 &&
+            plan->strata[0].is_recursive && sess->plan_default_seed_route &&
+            plan->strata[0].bodies &&
+            plan->strata[0].bodies[0].declared_width == 2)
+            sess->base.source_c1_admission = true;
         sess->join_batch_seed_candidate = sess->base.source_c1_admission &&
             sess->join_batch_bytes && has_edb_head &&
-            sess->plan_default_seed_route && !plan->strata[0].is_recursive;
+            sess->plan_default_seed_route;
         sess->edb_head_unrouted = has_edb_head &&
             !wl_columnar_session_seed_route_taken(sess);
     }
@@ -11872,7 +11890,7 @@ wl_columnar_session_seed_edb_head_metadata(const wl_plan_t *plan)
 /* Whether the general observed transaction of this session takes the seed
  * route for its plan: the condition at COUNT, and the one the STEP and
  * SNAPSHOT entries and the cold seal check against. Configured batching
- * uses the nonrecursive seed hint recorded at creation. The controlled
+ * uses the seed hint recorded at creation. The controlled
  * JOIN child still enforces the actual producer and strict policy. */
 static bool
 wl_columnar_session_seed_route_taken(const wl_col_session_t *sess)
