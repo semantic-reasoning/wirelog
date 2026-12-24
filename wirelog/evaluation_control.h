@@ -160,6 +160,9 @@ int wl_evaluation_control_observe_attempt(wl_evaluation_control_t *control,
 /* Between locked checks of a successful support, with no intervening
  * debit, handoff or reconfiguration. Only cancellation can race the owner. */
 int wl_evaluation_control_held_sample(wl_evaluation_control_t *, uint64_t);
+/* Irreversible work between registration samples on an exclusively held
+ * generation. The caller must latch cancellation before handoff or FINISH. */
+void wl_evaluation_control_held_progress(wl_evaluation_control_t *, uint64_t);
 /* The caller keeps the exact generation active through registration.
  * Cancellation remains visible to FINISH even after the point of no return. */
 void wl_evaluation_control_registration_sample(wl_evaluation_control_t *,

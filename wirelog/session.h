@@ -592,6 +592,14 @@ int wl_session_source_finance_finish(wl_session_source_finance_t *);
 int wl_session_source_finance_retire_active_owned(
     wl_session_source_finance_t *);
 int wl_session_source_finance_rebegin(wl_session_source_finance_t *);
+/* The committed CHILD still owns the exact live Native grant. Its caller
+ * must take a registration sample after rotation, including on failure. */
+int wl_session_source_finance_rebegin_held(wl_session_source_finance_t *,
+    wl_evaluation_control_t *, uint64_t);
+#ifdef WL_SESSION_TEST_HOOKS
+extern void (*wl_session_test_late_progress)(wl_evaluation_control_t *,
+    uint64_t, unsigned, const wl_session_source_finance_t *);
+#endif
 int wl_session_source_finance_dispose(wl_session_source_finance_t *);
 /* The preallocated K3 emergency subject pays the actual first-host private
  * settlement or a fixed remaining host region after a genuine denial. */

@@ -15323,7 +15323,15 @@ col_controlled_step_host_action_financed_body(wl_col_session_t *sess,
     }
     wl_session_source_reduce_frame_progress(&sess->base);
     if (released) wl_columnar_eval_serial_consumed_sample(grant, grant_id, 8);
-    if (source) {
+    if (released && source && source->control && !source->active) {
+        /* BODY is settled. The zero-work rotation still owes the same
+        * refusal handling and an unconditional Native sample at 9. */
+        int rotation = wl_session_source_finance_rebegin_held(source, grant,
+                grant_id);
+        if (rotation && ((!entered_gateway && !ordinary_return) ||
+            wl_session_source_join_return_refusal(&sess->base, source,
+            rotation))) abort();
+    } else if (source) {
         /* A rejected gateway may have returned before its BODY handoff. Its
          * actual checked settlement also precedes the independent LATE phase. */
         wl_columnar_session_body_source_return_phase(sess, source,

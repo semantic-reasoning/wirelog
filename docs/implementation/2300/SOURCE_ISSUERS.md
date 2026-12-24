@@ -820,6 +820,52 @@ Each check is also the first cancellation site on a fresh run. The
 fixture requires the exact 896 debit and one fewer launch reference
 at every such site, the cancelled grant report and a healthy successor.
 
+#### Native progress during LATE rotation
+
+With a consumed automatic CHILD, a retained private control and
+an inactive BODY, the first return phase requests zero work and
+rotates directly. A successful BEGIN publishes the new private
+generation under its own lock. A failed BEGIN returns through the
+same refusal policy as before. The general phase still handles an
+active BODY, replacement finance and all unrelated returns.
+
+The Native grant is still active. Between 8 and 9 its cancellation
+field is sampled immediately before and after the private BEGIN,
+including a failed BEGIN. Match the active Native ID before each
+production RMW. Neither check takes the Native mutex, latches a
+private result or pays work. The sole owner cannot reset cancellation
+during an active generation. The next registration sample at 9 must
+latch cancellation before the owner can proceed to FINISH. FINISH
+alone does not sample. Never use either check as a private Source cut.
+
+For a successful untagged rotation with no extrema host or bridge,
+use the registration endpoints below. Allow 12 for the preceding
+sample tail and 36 for the next active ID check, plus eight for the
+extra wrapper and volatile transfer. Only 8 can add the 104 sticky
+observer cost. A fresh stop there reaches the locked cancellation
+sample with a shorter tail. Count the following interiors once.
+
+| Interval | Interior scalar caps | With endpoints |
+| --- | --- | ---: |
+| 8 to pre-BEGIN | Released and retained inactive tests 18, call 6, record guards 27, scope and tag 14, branch and progress arguments 10 | 235 |
+| Across BEGIN | Call and guards 16, inactive TLS and bridge selections 32, two mutex fronts 42, owner, activity and overflow checks 26, stores and active publication 48, untaken progress branches, result and next call 32 | 252 |
+| Post-BEGIN to 9 | Result and tag checks 12, record writes 10, null-host recursive progress 24, result and successful rotation checks 12, dispatch 10 | 124 |
+
+These caps use the larger portable mutex and MSVC atomic fronts.
+The interior counts cover a nullable scope with no REDUCE cleanup
+ID. The core overflow exit skips publication and the record writes.
+The last row does not extend through replacement finance on refusal.
+
+Each of the four prepared session routes cancels first at 8 and at
+each new point on separate runs. Verify the inactive record before
+BEGIN, the new active ID before the record is marked active, the
+unchanged debit and single launch decrement, the frozen grant result
+and healthy successor calls. The standalone financial fixture exhausts
+the private generation counter. It checks both points, rejected reset,
+the unchanged private report, the independent cancelled Native report
+and successful reuse. This primitive failure is not a claim that an
+exhausted private counter was reached by the session.
+
 ### Batch BEGIN before registration
 
 A quiescent batch COMMIT still has a numeric PENDING action. Its

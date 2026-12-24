@@ -13,6 +13,21 @@
 
 static unsigned operation_calls, close_calls;
 
+static unsigned late_point;
+
+static void
+exhausted_rotation(wl_evaluation_control_t *grant, uint64_t id,
+    unsigned point, const wl_session_source_finance_t *record)
+{
+    CHECK(point == ++late_point && point <= 2);
+    CHECK(record->control && record->control != grant && !record->active &&
+        !record->id &&
+        !wl_evaluation_control_active_attempt_id(record->control));
+    CHECK(id && id == wl_evaluation_control_active_attempt_id(grant));
+    if (point == 1) wl_evaluation_control_request_cancel(grant);
+    CHECK(wl_evaluation_control_reset(grant) == EBUSY);
+}
+
 static void
 report_same(wl_evaluation_control_report_t a, wl_evaluation_control_report_t b)
 {
@@ -443,6 +458,43 @@ legacy_finish_cases(wl_session_t *session)
         report_same(saved, actual);
         wl_evaluation_control_release(observer);
     }
+    /* A failed private BEGIN cannot roll back the committed Native debit.
+     * The caller still observes its held generation before FINISH. */
+    wl_session_source_finance_t exhausted = {0};
+    CHECK(!wl_session_source_finance_start(session, &exhausted, &policy, 32));
+    CHECK(!wl_session_source_finance_charge(&exhausted, 7) &&
+        !wl_session_source_finance_finish(&exhausted));
+    wl_evaluation_control_report_t before, after;
+    CHECK(!wl_evaluation_control_report(exhausted.control, &before));
+    CHECK(!wl_evaluation_control_test_seed_attempt_id(exhausted.control,
+        &exhausted, UINT64_MAX));
+    wl_evaluation_control_t *payer = NULL;
+    uint64_t held = 0;
+    CHECK(!wl_evaluation_control_create(128, &payer) &&
+        !wl_evaluation_control_attach(payer, &payer) &&
+        !wl_evaluation_control_begin_record(payer, &payer, &held) &&
+        !wl_evaluation_control_charge_attempt(payer, held, 128));
+    late_point = 0;
+    wl_session_test_late_progress = exhausted_rotation;
+    CHECK(wl_session_source_finance_rebegin_held(&exhausted, payer, held) ==
+        EOVERFLOW);
+    wl_session_test_late_progress = NULL;
+    CHECK(late_point == 2 && !exhausted.active && !exhausted.id &&
+        !wl_evaluation_control_report(exhausted.control, &after));
+    report_same(before, after);
+    wl_evaluation_control_registration_sample(payer, held);
+    CHECK(wl_evaluation_control_finish(payer, &payer, 0, 0) ==
+        WL_EVALUATION_CONTROL_CANCELLED);
+    CHECK(!wl_evaluation_control_report(payer, &after) &&
+        after.attempt_id == held && after.consumed == 128 &&
+        after.stop_reason == WL_EVALUATION_CONTROL_CANCELLED);
+    CHECK(!wl_evaluation_control_reset(payer) &&
+        !wl_evaluation_control_begin(payer, &payer) &&
+        !wl_evaluation_control_finish(payer, &payer, 0, 0) &&
+        !wl_evaluation_control_detach(payer, &payer));
+    wl_evaluation_control_release(payer);
+    CHECK(!wl_session_source_finance_dispose(&exhausted));
+
     /* Active implicit disposal completes and still retires both owner refs
      * on a legal financial stop; retain no observer until after its proof. */
     wl_session_source_finance_t stopped = {0};
