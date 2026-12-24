@@ -26,7 +26,8 @@ EXPECTED_TIMEOUTS = {
 # workflow's count sites together; docs/CI_TELEMETRY.md records why the count
 # is what it is.
 SHARD_COUNT = 5
-SHARD_JOB_TIMEOUT = 60
+# The self-hosted job budget includes compilation before the test step.
+SHARD_JOB_TIMEOUT = 600
 SHARD_TEST_STEP_TIMEOUT = 40
 COLLECT_TIMEOUT = 10
 SHARD_JOB = "build-linux-clang-shards"
@@ -993,13 +994,14 @@ class LinuxClangShardTests(unittest.TestCase):
             "continue-on-error")
 
     def test_shard_budget_is_pinned(self):
-        self.rejects(self.mutate("    timeout-minutes: 60\n    strategy:\n"
+        self.rejects(self.mutate(f"    timeout-minutes: {SHARD_JOB_TIMEOUT}\n"
+                                 "    strategy:\n"
                                  "      fail-fast: false\n      matrix:\n"
                                  "        shard:",
-                                 "    timeout-minutes: 90\n    strategy:\n"
+                                 "    timeout-minutes: 60\n    strategy:\n"
                                  "      fail-fast: false\n      matrix:\n"
                                  "        shard:"),
-                     "60-minute")
+                     f"{SHARD_JOB_TIMEOUT}-minute")
 
     def test_test_step_budget_is_pinned(self):
         self.rejects(self.mutate("        timeout-minutes: 40\n",
