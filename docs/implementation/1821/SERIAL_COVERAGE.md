@@ -5801,3 +5801,23 @@ The `two_seed_heads` case with batching still succeeds raw and returns
 `ENOTSUP` under control before publication. This is an outstanding route,
 not evidence of parity. General multi-head plans, recursive batching and
 an exhaustive adapter cross-product are outside this evidence.
+
+### Two explicit fact heads in a projection chain (#2301)
+
+This replaces the preceding `two_seed_heads` refusal. The same two-stratum
+shape admits three distinct EDBs when both heads have explicit facts.
+The transaction matches each head name one byte per paid action and aliases
+each head to its own EDB slot. The second rule reads the first private
+candidate. Its model, fact shadow and candidate remain separate from the
+first rule's. The next actor starts only after the preceding actor ends and
+its arena credit settles. Both actors share the transaction's maintenance
+control. Publication prepays one shadow update per fact head. Rollback
+restores both input bindings before disposing private candidates, starting
+with the active actor. Neither actor frees a published candidate.
+
+`evaluation_cold_edb_head_sources` compares both relations and signed events
+under both declaration orders, with and without batching and observation.
+It stops at second preparation, evaluation, rebind and registry staging,
+checks unpublished images and held credits, then interrupts retirement and
+checks committed delivery across reset. Independent removal of overlapping
+facts tests each shadow. Evaluating SNAPSHOT checks denial and retry.

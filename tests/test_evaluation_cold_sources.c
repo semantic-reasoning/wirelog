@@ -4890,7 +4890,7 @@ static uint64_t tx_checkpoints, tx_stop_at, tx_bound;
 static int tx_stop_mode;
 static bool tx_stop_hit;
 /* 8 evaluates the second head, 11 stages both results for publication. */
-static unsigned downstream_phase;
+static unsigned downstream_phase, downstream_skip;
 
 /* With a bound set, a SNAPSHOT that passes more checkpoints of the observed
  * transaction than the bound fails the test rather than running until the
@@ -4902,6 +4902,9 @@ tx_checkpoint(wl_evaluation_control_t *control, unsigned phase,
     if (++tx_checkpoints == tx_stop_at ||
         (downstream_phase && !tx_stop_hit && phase == downstream_phase &&
         (phase != 8 || (index == 1 && bindings)))) {
+        if (downstream_skip){
+            downstream_skip--; return;
+        }
         tx_stop_hit = true;
         if (tx_stop_mode == 2)
             CHECK(wl_evaluation_control_charge(control, UINT64_MAX) ==
@@ -5989,42 +5992,6 @@ edb_reads(const edb_prog_t *p)
     }
 }
 
-/* A program whose head is also an EDB and that the session's general
- * observed transaction does not route to the seed route is refused at the
- * STEP and SNAPSHOT entries, before any attempt or retry state: a refused
- * SNAPSHOT leaves later STEPs and SNAPSHOTs refused the same way, not busy,
- * every reservation unchanged and the session destroyable; the
- * uncontrolled session completes. With `join_batch` the session is created
- * with WIRELOG_JOIN_BATCH_BYTES set. */
-static void
-edb_refused(const char *name, const char *text, bool join_batch)
-{
-    snprintf(where_buf, sizeof(where_buf), "edb_head/refused/%s%s", name,
-        join_batch ? "/join_batch" : "");
-    where = where_buf;
-    if (join_batch) CHECK(!setenv("WIRELOG_JOIN_BATCH_BYTES", "65536", 1));
-    fixture_t f;
-    fixture(&f, text);
-    if (join_batch) CHECK(!unsetenv("WIRELOG_JOIN_BATCH_BYTES"));
-    fill(&f, "c", 2, PROG_ROWS, true);
-    if (strstr(text, ".decl r(")) fill(&f, "r", 2, PROG_ROWS, true);
-    uint64_t before = reserved(&f);
-    capture_t a = {0, 0};
-    hooks_clear();
-    tx_checkpoints = 0;
-    CHECK(wl_session_snapshot(f.s, capture_tuple, &a) == ENOTSUP);
-    CHECK(until_done(f.s) == ENOTSUP);
-    CHECK(wl_session_snapshot(f.s, capture_tuple, &a) == ENOTSUP);
-    wl_session_set_delta_cb(f.s, on_delta, NULL);
-    CHECK(until_done(f.s) == ENOTSUP);
-    wl_session_set_delta_cb(f.s, NULL, NULL);
-    CHECK(until_done(f.s) == ENOTSUP);
-    CHECK(!a.rows && !tx_checkpoints && !checkpoints);
-    CHECK(reserved(&f) == before);
-    CHECK(!until_done(f.raw));
-    fixture_destroy(&f);
-}
-
 static unsigned seed_events, seed_mask;
 static int seed_weight;
 static void
@@ -6311,9 +6278,9 @@ downstream_delta(const char *name, const int64_t *row, uint32_t width, int diff,
     (void)data;
     bool first = strcmp(name, "d") == 0;
     CHECK((first || strcmp(name, "e") == 0) && width == (first?2u:1u) && row);
-    CHECK((row[0] == 9 || row[0] == 4) &&
+    CHECK((row[0] == 9 || row[0] == 4 || (!first && row[0] == 7)) &&
         (!first || row[1] == (row[0] == 9?9:3)));
-    unsigned bit = (first?1u:4u)*(row[0] == 9?1u:2u);
+    unsigned bit = row[0] == 7?16u:(first?1u:4u)*(row[0] == 9?1u:2u);
     CHECK(!(downstream_mask&bit) && (diff == 1 || diff == -1));
     downstream_mask |= bit; downstream_weight += diff;
 }
@@ -6321,13 +6288,22 @@ static void
 edb_downstream(void)
 {
     where = "edb_head/downstream";
-    for (unsigned mode = 0; mode < 4; mode++){
+    static const char *const programs[] = {
+        EDB_D("y:int64,x:int64")
+        ".decl e(x:int64)\nd(y,x) :- c(x,y), x > 1.\ne(x) :- d(x,y).\n",
+        EDB_D("y:int64,x:int64")
+        ".decl e(x:int64)\ne(7).\nd(y,x) :- c(x,y), x > 1.\ne(x) :- d(x,y).\n",
+        ".decl e(x:int64)\n.decl d(y:int64,x:int64)\n.decl c(x:int64,y:int64)\n"
+        "e(7).\nd(9,9).\nd(y,x) :- c(x,y), x > 1.\ne(x) :- d(x,y).\n"
+    };
+    for (unsigned mode = 0; mode < 12; mode++){
         unsigned observed = mode&1;
-        if (mode >= 2) CHECK(!setenv("WIRELOG_JOIN_BATCH_BYTES", "256", 1));
+        if (mode & 2) CHECK(!setenv("WIRELOG_JOIN_BATCH_BYTES", "256", 1));
         fixture_t f;
-        fixture(&f, EDB_D("y:int64,x:int64")
-            ".decl e(x:int64)\nd(y,x) :- c(x,y), x > 1.\ne(x) :- d(x,y).\n");
-        if (mode >= 2) CHECK(!unsetenv("WIRELOG_JOIN_BATCH_BYTES"));
+        bool both = mode >= 4;
+        fixture(&f, programs[mode/4]);
+        CHECK(f.plan->edb_count == (both?3u:2u));
+        if (mode & 2) CHECK(!unsetenv("WIRELOG_JOIN_BATCH_BYTES"));
         CHECK(f.plan->stratum_count == 2);
         if (observed) wl_session_set_delta_cb(f.s, downstream_delta, NULL);
         for (unsigned turn = 0; turn < 3; turn++){
@@ -6344,11 +6320,15 @@ edb_downstream(void)
             image_of(f.s, "e", b);
             uint64_t held = reserved(&f);
             x = malloc(sizeof(*x)); y = malloc(sizeof(*y)); CHECK(x && y);
-            for (unsigned stage = 0; stage < 2; stage++){
+            /* PREPARE and ARENA_FREE are reached once for each seed.
+             * Stop inside the second actor as well as its consumer. */
+            static const unsigned phases[] = {8, 11, 88, 104};
+            for (unsigned stage = 0; stage < (both?4u:2u); stage++){
                 hooks_clear();
                 tx_stop_hit = false;
                 tx_stop_mode = turn == 1?2:1;
-                downstream_phase = stage?11:8;
+                downstream_phase = phases[stage];
+                downstream_skip = stage >= 2?1u:0u;
                 int rc = until_done(f.s);
                 downstream_phase = 0;
                 tx_stop_mode = 0;
@@ -6374,35 +6354,61 @@ edb_downstream(void)
             CHECK(!until_done(f.s) && edb_equal(&f));
             image_of(f.s, "e", x); image_of(f.raw, "e", y);
             CHECK(image_equal(x, y));
-            CHECK(downstream_mask == observed*(turn?10u:15u) &&
-                downstream_weight == (int)observed*(turn == 1?-2:turn?2:4));
+            CHECK(downstream_mask == observed*(turn?10u:both?31u:15u) &&
+                downstream_weight ==
+                (int)observed*(turn == 1?-2:turn?2:both?5:4));
             free(a); free(b); free(x); free(y);
+        }
+        if (both){
+            /* Each shadow can keep its own tuple alive after the source is
+             * removed. Release them separately and require one deletion each. */
+            const char *names[] = {"d", "e", "c", "d", "e"};
+            int64_t rows[][2] = {{4, 3}, {4, 0}, {3, 4}, {4, 3}, {4, 0}};
+            image_t *a = malloc(sizeof(*a)), *b = malloc(sizeof(*b));
+            CHECK(a && b);
+            for (unsigned k = 0; k < 5; k++){
+                downstream_mask = 0; downstream_weight = 0;
+                for (unsigned i = 0; i < 2; i++){
+                    wl_session_t *s = i?f.raw:f.s;
+                    uint32_t width = k == 1 || k == 4?1:2;
+                    CHECK(!(k < 2?wl_session_insert(s, names[k], rows[k], 1,
+                        width):
+                        wl_session_remove(s, names[k], rows[k], 1, width)));
+                    CHECK(!until_done(s));
+                }
+                image_of(f.s, "e", a); image_of(f.raw, "e", b);
+                CHECK(edb_equal(&f) && image_equal(a, b));
+                CHECK(downstream_mask == observed*(k == 3?2u:k == 4?8u:0u));
+                CHECK(downstream_weight == -(int)(observed && k >= 3));
+            }
+            free(a); free(b);
         }
         fixture_destroy(&f);
     }
-    fixture_t f;
-    fixture(&f, EDB_D("y:int64,x:int64")
-        ".decl e(x:int64)\nd(y,x) :- c(x,y), x > 1.\ne(x) :- d(x,y).\n");
-    fill(&f, "c", 2, PROG_ROWS, true);
-    capture_t a = {0, 0}, b = {0, 0};
-    wl_columnar_memory_reservation_t blocker;
-    wl_columnar_memory_reservation_init(&blocker);
-    CHECK(wl_columnar_memory_reserve(wl_columnar_memory_governor_ref_get(
-            f.governor), BUDGET-reserved(&f), &blocker));
-    CHECK(wl_session_snapshot(f.s, capture_tuple,
-        &a) == ENOSPC && !a.rows && wl_session_budget_denied(f.s));
-    CHECK(wl_columnar_memory_release(&blocker));
-    CHECK(!wl_evaluation_control_reset(f.control));
-    CHECK(!wl_session_snapshot(f.s, capture_tuple, &a));
-    CHECK(!wl_session_snapshot(f.raw, capture_tuple, &b));
-    CHECK(a.rows && a.rows == b.rows && a.hash == b.hash);
-    fixture_destroy(&f);
+    for (unsigned both = 0; both < 2; both++){
+        fixture_t f;
+        fixture(&f, programs[both]);
+        fill(&f, "c", 2, PROG_ROWS, true);
+        capture_t a = {0, 0}, b = {0, 0};
+        wl_columnar_memory_reservation_t blocker;
+        wl_columnar_memory_reservation_init(&blocker);
+        CHECK(wl_columnar_memory_reserve(wl_columnar_memory_governor_ref_get(
+                f.governor), BUDGET-reserved(&f), &blocker));
+        CHECK(wl_session_snapshot(f.s, capture_tuple,
+            &a) == ENOSPC && !a.rows && wl_session_budget_denied(f.s));
+        CHECK(wl_columnar_memory_release(&blocker));
+        CHECK(!wl_evaluation_control_reset(f.control));
+        CHECK(!wl_session_snapshot(f.s, capture_tuple, &a));
+        CHECK(!wl_session_snapshot(f.raw, capture_tuple, &b));
+        CHECK(a.rows && a.rows == b.rows && a.hash == b.hash);
+        fixture_destroy(&f);
+    }
 }
 
 /* Argument "edb_head": the admitted programs equal the uncontrolled
  * session, resident and, for the single-rule bodies, sealed and loaded,
  * with a STEP first and with a SNAPSHOT first; over resident inputs also
- * through the lifecycle. The refused programs, and the routes of two-EDB
+ * through the lifecycle. Also check the routes of two-EDB
  * programs whose head is not an EDB. */
 static void
 edb_head_cases(void)
@@ -6418,9 +6424,6 @@ edb_head_cases(void)
     edb_downstream();
     edb_distinct_negative();
     edb_recursive_join();
-    edb_refused("two_seed_heads", EDB_D("y:int64,x:int64")
-        ".decl e(x:int64)\ne(7).\nd(y,x) :- c(x,y), x > 1.\ne(x) :- d(x,y).\n",
-        true);
     edb_anti_changes();
     edb_batch_cases();
     /* A two-EDB single-rule program whose head is not an EDB keeps the
