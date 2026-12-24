@@ -834,8 +834,8 @@ field is sampled immediately before and after the private BEGIN,
 including a failed BEGIN. Match the active Native ID before each
 production RMW. Neither check takes the Native mutex, latches a
 private result or pays work. The sole owner cannot reset cancellation
-during an active generation. The next registration sample at 9 must
-latch cancellation before the owner can proceed to FINISH. FINISH
+during an active generation. Native progress at 9 and 10 precedes
+the required registration latch at 11 before FINISH. FINISH
 alone does not sample. Never use either check as a private Source cut.
 
 For a successful untagged rotation with no extrema host or bridge,
@@ -849,7 +849,7 @@ sample with a shorter tail. Count the following interiors once.
 | --- | --- | ---: |
 | 8 to pre-BEGIN | Released and retained inactive tests 18, call 6, record guards 27, scope and tag 14, branch and progress arguments 10 | 235 |
 | Across BEGIN | Call and guards 16, inactive TLS and bridge selections 32, two mutex fronts 42, owner, activity and overflow checks 26, stores and active publication 48, untaken progress branches, result and next call 32 | 252 |
-| Post-BEGIN to 9 | Result and tag checks 12, record writes 10, null-host recursive progress 24, result and successful rotation checks 12, dispatch 10 | 124 |
+| Post-BEGIN to 9 | Result and tag checks 12, record writes 10, null-host recursive progress 24, result and successful rotation checks 12, dispatch 10, held tuple setup and private sample 84 | 208 |
 
 These caps use the larger portable mutex and MSVC atomic fronts.
 The interior counts cover a nullable scope with no REDUCE cleanup
@@ -869,7 +869,7 @@ exhausted private counter was reached by the session.
 #### LATE pricing and replacement after consumption
 
 The ordinary path holds the exact Native grant from 9 through 11.
-It samples that grant after the sticky observer, after observing
+It samples that grant at 9, after observing
 the private generation and on either side of the private attempt
 charge. The first private check still uses the private ID. Holding
 the Native grant confers no right to reuse a stopped Source.
@@ -895,7 +895,7 @@ Cancellation after payment is discovered by the ordinary observation
 at registration. That observation may clear the record. Read the
 current record again on each later entry. Do not keep a private ID
 across the handoff. The caller still latches Native cancellation at
-10 and 11 before FINISH.
+11 before FINISH.
 
 For the one-short case, from immediately before the fourth LATE
 sample through the 224 report, the test counts eleven generation-
@@ -924,6 +924,48 @@ with no cleanup owner to register. Their receipts do not qualify a
 frameless 48 payment, an exhausted private counter, a failed reserve
 or an independent fresh cleanup birth. Counting observations alone
 does not bound the calls between them.
+
+#### The two live generations at Native FINISH
+
+The LATE generation and the paying Native generation have separate
+cancellation fields. A Native observation cannot substitute for a
+private one. After successful rotation check the newly active LATE
+generation before 9. Check it again after the charge outside the
+inner 249 interval, before 10. On refusal, re-read the record. The
+224 settlement can already have cleared it. No subsequent operation
+may rely on a captured private control pointer.
+
+Native 9 and 10 now perform a generation-checked cancellation RMW
+without entering the sticky observer. Neither the price nor the
+registration path spends another unit of that Native grant. Neither
+may hand it off or return before 11. At 11 the registration observer
+still records a first cancellation, including one requested at 9 or
+10. Reset cannot clear the request while the grant is active.
+
+On the successful ordinary branch, sample the live LATE control just
+before and after 11, then again before and after Native FINISH. The
+second pair is inside the session helper, after selecting the ordinary
+branch. The parent path retains its own finisher. A call completing
+the private controller itself has no peer. The new checks are outside
+the mutex and none read the Native slot after its active ID is cleared.
+
+For private-to-private progress immediately around 11 allow 56 for
+the two held endpoints, 28 for the record and generation guards
+outside them, 56 for the dispatch, active ID and cancellation RMW
+on the paying grant, and 104 for its sticky observer. The total is
+244. With no cancellation the 104 is unused. On a fresh stop
+allow another 12 for the short circuit, cancellation RMW and stop
+write in the locked observer, giving 256. The mutex fronts and
+the stop predicate are already in the 104.
+
+Each of the four session fixtures tests a fresh Native stop at 10.
+It also pairs a stop from 8 with each private interruption, stops
+at 9 with the one-short payment and at 10 with the accepted payment,
+and stops FINISH at 11 with each interruption. Starting at the hook
+for 11, exactly three successful private RMWs remain before the
+grant report hook. Both settlement paths require zero after the
+private owner is gone. These counts are independent of the checks
+made while closing the refused generation.
 
 ### Batch BEGIN before registration
 

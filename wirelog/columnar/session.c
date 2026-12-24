@@ -15360,8 +15360,8 @@ col_controlled_step_host_action_financed_body(wl_col_session_t *sess,
         paying.grant = grant;
         paying.id = grant_id;
         held = &paying;
+        if (ordinary_return) wl_session_source_late_sample(source);
         wl_columnar_eval_serial_consumed_sample(grant, grant_id, 9);
-        wl_evaluation_control_held_progress(grant, grant_id);
         /* LATE now owns its own generation. Its next positive charge
         * handles a refused payment via the existing return owner. */
         if (source && source->active == source)
@@ -15376,8 +15376,11 @@ col_controlled_step_host_action_financed_body(wl_col_session_t *sess,
             source,
             sess->cleanup_active ? 157 : 48, false,
             entered_gateway != NULL || ordinary_return, ordinary_return);
-    if (released) wl_columnar_eval_serial_consumed_sample(grant, grant_id, 10);
     wl_session_source_finance_t *late = ordinary_return ? source : NULL;
+    if (released) {
+        wl_session_source_late_sample(late);
+        wl_columnar_eval_serial_consumed_sample(grant, grant_id, 10);
+    }
     int birth_rc = col_controlled_step_join_birth_register(sess, step, relation,
             &request,
             ordinary_return || (source && source->control) ? source : NULL,
@@ -15414,12 +15417,16 @@ col_controlled_step_host_action_financed_body(wl_col_session_t *sess,
             sess->base.evaluation_control,
             step->operation_id, 0);
     wl_columnar_session_held_return_observe(sess, late, held);
-    if (released) wl_columnar_eval_serial_consumed_sample(grant, grant_id, 11);
+    if (released) {
+        wl_session_source_late_sample(late);
+        wl_columnar_eval_serial_consumed_sample(grant, grant_id, 11);
+        wl_session_source_late_sample(late);
+    }
     int finish_rc = first_bootstrap
         ? wl_evaluation_control_finish_observe_original(grant, step, grant_id,
             sess->base.evaluation_control, step->operation_id)
         : wl_session_source_reduce_finish_grant(&sess->base, grant, step,
-            grant_id);
+            grant_id, released ? late : NULL);
     wl_columnar_session_ordinary_return_observe(sess, late);
     if (finish_rc && !protocol) protocol = finish_rc;
     if (first_bootstrap)
@@ -16801,7 +16808,7 @@ col_controlled_step_host_action(wl_col_session_t *sess,
      * their checked FINISH/REPORT journal. */
     wl_session_source_reduce_frame_progress(&sess->base);
     int close_rc = wl_session_source_reduce_finish_grant(&sess->base,
-            source.control, &source, source.id);
+            source.control, &source, source.id, NULL);
     wl_session_source_reduce_frame_progress(&sess->base);
     if (wl_evaluation_control_detach(source.control, &source)) abort();
     wl_session_source_reduce_frame_progress(&sess->base);

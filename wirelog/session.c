@@ -1075,7 +1075,8 @@ wl_session_source_reduce_parent(const wl_session_source_scope_t *scope,
 
 int
 wl_session_source_reduce_finish_grant(const wl_session_t *session,
-    wl_evaluation_control_t *grant, const void *owner, uint64_t id)
+    wl_evaluation_control_t *grant, const void *owner, uint64_t id,
+    const wl_session_source_finance_t *late)
 {
     const wl_session_source_scope_t *scope = wl_session_source_scope;
     wl_evaluation_control_extrema_parent_t parent;
@@ -1088,7 +1089,10 @@ wl_session_source_reduce_finish_grant(const wl_session_t *session,
         return wl_evaluation_control_finish_observe_parent(grant, owner, id,
                    &parent);
     }
-    return wl_evaluation_control_finish(grant, owner, 0, 0);
+    if (late) wl_session_source_late_sample(late);
+    int result = wl_evaluation_control_finish(grant, owner, 0, 0);
+    if (late) wl_session_source_late_sample(late);
+    return result;
 }
 
 void

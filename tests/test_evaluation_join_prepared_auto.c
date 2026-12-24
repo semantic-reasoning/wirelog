@@ -1156,6 +1156,8 @@ disposal_sample(wl_evaluation_control_t *grant, uint64_t id, unsigned point)
         CHECK(!ctx->pending_funding && !ctx->pending_funding_id &&
             ctx->phase == WL_COLUMNAR_EVAL_SERIAL_FRAMED_CHILD);
     }
+    if (point ==
+        11) disposal.samples = wl_evaluation_control_test_held_samples();
     if (point == disposal.stop) wl_evaluation_control_request_cancel(grant);
 }
 
@@ -1242,6 +1244,13 @@ disposal_finished(const wl_col_session_t *session,
 {
     (void)action;
     if (!disposal.grant) return;
+    /* After 11 only a live LATE owner can be sampled. The two refused
+     * paths have already closed it and moved to the mandatory reserve. */
+    if (disposal.late == 4) {
+        uint64_t delta = wl_evaluation_control_test_held_samples() -
+            disposal.samples;
+        CHECK(delta == (disposal.denial ? 0u : 3u));
+    }
     wl_evaluation_control_report_t report;
     int expected = disposal.stop ? WL_EVALUATION_CONTROL_CANCELLED : 0;
     CHECK(session == disposal.ctx->session && disposal.point == 11 &&
@@ -1365,13 +1374,21 @@ test_prepared_init_session(init_route_row_t row)
         o.constructions == healthy.constructions && o.calls == healthy.calls &&
         !auto_cuts.grant && auto_cuts.stops[0] == 6 &&
         auto_cuts.stops[1] == 13 && auto_cuts.stops[2] == 13);
-    const unsigned stops[] = {1, 11, 8, 17, 18, 9, 19, 20, 0, 0};
-    for (unsigned lane = 0; lane < sizeof(stops) / sizeof(stops[0]); ++lane) {
-        disposal_start(stops[lane], lane == 1);
-        if (lane >= 8) {
-            disposal.denial = lane - 7;
-            wl_session_test_k3_return_receipt = disposal_receipt;
-        }
+    const struct {
+        unsigned stop, denial;
+        bool finish;
+    } cases[] = {
+        {1, 0, false}, {11, 0, true}, {8, 0, false},
+        {17, 0, false}, {18, 0, false}, {9, 0, false},
+        {19, 0, false}, {20, 0, false}, {10, 0, false},
+        {0, 1, false}, {0, 2, false}, {8, 1, false}, {8, 2, false},
+        {9, 1, false}, {10, 2, false}, {11, 1, true}, {11, 2, true}
+    };
+    for (unsigned lane = 0; lane < sizeof(cases) / sizeof(cases[0]); ++lane) {
+        disposal_start(cases[lane].stop, cases[lane].finish);
+        disposal.denial = cases[lane].denial;
+        if (disposal.denial) wl_session_test_k3_return_receipt =
+                disposal_receipt;
         init_session_case(program, snapshot, observed,
             &(init_plan_t){.construction = 1u, .successors = true}, &o);
         disposal_end();

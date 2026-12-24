@@ -870,7 +870,11 @@ wl_columnar_eval_serial_consumed_sample(wl_evaluation_control_t *grant,
 #else
     (void)point;
 #endif
-    wl_evaluation_control_registration_sample(grant, id);
+    /* These two observations span the private LATE phase. No Native
+     * payment or handoff intervenes before 11 latches the stop. */
+    if (point == 9 || point == 10)
+        wl_evaluation_control_held_progress(grant, id);
+    else wl_evaluation_control_registration_sample(grant, id);
 }
 
 /* The facade has authenticated the frame and paid the first HOST384.
