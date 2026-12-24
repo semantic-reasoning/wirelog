@@ -691,6 +691,46 @@ These tests do not price the nested validation, release, stopped return
 or the caller's inherited Source work. The 896 threshold is specific to
 this host path.
 
+#### Irreversible launch disposition and return
+
+The last refusal point is 13. After it the retained reference and
+the session's previous grant still name the same inactive allocation.
+The session owns the latter through FINISH of the paying grant, so
+release inside automatic consumption is a nonfinal decrement. The
+reply records that consumption separately from the new grant's status.
+Both the facade and the caller clear that bit before reuse. An early
+gateway rejection cannot inherit a successful disposition. A late
+cancellation cannot put the previous tuple back into the session.
+
+On the non-REDUCE route BODY has already finished before consumption.
+The following samples use the current Native grant and generation.
+They cannot fail the committed action. A cancellation remains visible
+in that grant's frozen report, including when first seen just before
+FINISH. Neither Original nor the old inactive launch pays for these
+observations.
+
+| Sample | State on entry |
+| --- | --- |
+| 1 | Abort disposition recorded, retained launch still pending |
+| 2 | Pending fields cleared, CHILD resumed, retained reference still held |
+| 3 | Retained reference released and consumption recorded |
+| 4–5 | Serial delivery before and after the optional ABORT poll |
+| 6–7 | Host return before and after ordinary reply handling |
+| 8–9 | Before and after the transition to LATE |
+| 10–11 | After LATE pricing and before the paying grant finishes |
+
+After 9, an active private LATE generation also samples its own
+cancellation field before its first charge. An absent private control
+uses the existing return owner. These samples add no debit. They do
+not discharge another generation's promise or replace its observation.
+
+The ABORT fixture runs the exact 896 path once uninterrupted and once
+per late stop. It checks the single decrement, the cleared receipt,
+the frozen result, the Original cancellation and the four literal
+rows after reset. Each of the four session fixtures stops publication
+at 1 and FINISH at 11 and compares the Original debit and construction
+history with the uninterrupted session, including successor calls.
+
 ### Batch BEGIN before registration
 
 A quiescent batch COMMIT still has a numeric PENDING action. Its

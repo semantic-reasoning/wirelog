@@ -850,10 +850,31 @@ wl_columnar_eval_serial_framed_attempt_step(
     }
 }
 
+#ifdef WL_SESSION_TEST_HOOKS
+void (*wl_columnar_eval_serial_test_consumed_sample)(
+    wl_evaluation_control_t *, uint64_t, unsigned);
+#endif
+
+/* After the disposition is fixed, cancellation is a result of this
+* grant's FINISH. It cannot make the old launch retryable again. */
+void
+wl_columnar_eval_serial_consumed_sample(wl_evaluation_control_t *grant,
+    uint64_t id, unsigned point)
+{
+#ifdef WL_SESSION_TEST_HOOKS
+    if (wl_columnar_eval_serial_test_consumed_sample)
+        wl_columnar_eval_serial_test_consumed_sample(grant, id, point);
+#else
+    (void)point;
+#endif
+    wl_evaluation_control_registration_sample(grant, id);
+}
+
 static int
 wl_columnar_eval_serial_framed_consume_result_internal(
     wl_columnar_eval_serial_framed_attempt_t *ctx, int child_protocol,
-    wl_evaluation_control_t *funding, uint64_t funding_id, bool abort_intent)
+    wl_evaluation_control_t *funding, uint64_t funding_id, bool abort_intent,
+    bool *automatic_consumed)
 {
     (void)wl_evaluation_control_extrema_grant_cut(funding, funding_id);
     int rc = wl_columnar_eval_serial_framed_validate_writable(ctx);
@@ -878,6 +899,9 @@ wl_columnar_eval_serial_framed_consume_result_internal(
             funding_id,
             abort_intent, &consumed);
     (void)wl_evaluation_control_extrema_grant_cut(funding, funding_id);
+    if (consumed && automatic_consumed &&
+        !ctx->session->base.source_reduce_candidate)
+        *automatic_consumed = true;
     if (rc || consumed) return rc;
     wl_columnar_eval_serial_framed_phase_t action = ctx->pending_action;
     ctx->pending_funding = NULL; ctx->pending_funding_id = 0;
@@ -968,7 +992,7 @@ wl_columnar_eval_serial_framed_consume_result(
     wl_evaluation_control_t *funding, uint64_t funding_id)
 {
     return wl_columnar_eval_serial_framed_consume_result_internal(ctx,
-               child_protocol, funding, funding_id, false);
+               child_protocol, funding, funding_id, false, NULL);
 }
 
 int
@@ -1713,6 +1737,7 @@ wl_columnar_eval_serial_framed_relation_internal(const wl_plan_relation_t *rp,
         request->reply->execution_result = EINVAL;
         request->reply->cleanup_result = 0;
         request->reply->committed = false;
+        request->reply->automatic_consumed = false;
         if (sess && sess->base.source_reduce_candidate)
             wl_session_source_reduce_frame_progress(&sess->base);
         wl_columnar_eval_cleanup_receipt_key_t *key =
@@ -2024,7 +2049,11 @@ wl_columnar_eval_serial_framed_relation_internal(const wl_plan_relation_t *rp,
                     wl_columnar_eval_serial_framed_consume_result_internal(ctx,
                         request->previous_protocol, request->funding,
                         request->funding_id, request->action ==
-                        WL_COLUMNAR_EVAL_SERIAL_FRAMED_ABORT);
+                        WL_COLUMNAR_EVAL_SERIAL_FRAMED_ABORT,
+                        &reply->automatic_consumed);
+                if (reply->automatic_consumed)
+                    wl_columnar_eval_serial_consumed_sample(request->funding,
+                        request->funding_id, 4);
                 if (!protocol && request->action ==
                     WL_COLUMNAR_EVAL_SERIAL_FRAMED_ABORT
                     && !wl_columnar_eval_stack_auto_error_drain(ctx)) {
@@ -2039,6 +2068,9 @@ wl_columnar_eval_serial_framed_relation_internal(const wl_plan_relation_t *rp,
                             ctx->attempt_id, 0);
                     }
                 }
+                if (reply->automatic_consumed)
+                    wl_columnar_eval_serial_consumed_sample(request->funding,
+                        request->funding_id, 5);
                 return protocol;
             }
             if (ctx->native_cleanup &&
