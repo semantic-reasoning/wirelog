@@ -477,7 +477,7 @@ def linked_addresses(symbols, code):
 
 def capture_msvc(builddir, actual, env, directory, profile):
     """Preserve linked code, including LTCG inlining and actual actor call sites."""
-    revision = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+    revision = subprocess.check_output(["git", "rev-parse", "HEAD"], encoding="utf-8").strip()
     if revision != env["GITHUB_SHA"]:
         raise SystemExit(f"{builddir}: expected checkout {env['GITHUB_SHA']}, found {revision}")
     dll = msvc_image(builddir, actual)
