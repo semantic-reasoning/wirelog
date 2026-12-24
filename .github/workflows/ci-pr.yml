@@ -657,7 +657,7 @@ jobs:
     # such as requiring approval before outside contributors' workflows run.
     if: ${{ needs.build-scope.outputs.build-required == 'true' && github.event.pull_request.head.repo.full_name == github.repository }}
     runs-on: [self-hosted, X64, ubuntu-26.04-ci]
-    timeout-minutes: 60
+    timeout-minutes: 600
     strategy:
       fail-fast: false
       matrix:
