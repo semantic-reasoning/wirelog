@@ -10135,6 +10135,15 @@ bool wl_columnar_eval_stack_frame_mutation_blocked(
     const wl_columnar_eval_stack_cleanup_frame_t *);
 int wl_columnar_eval_stack_numeric_writable(
     wl_columnar_eval_stack_cleanup_frame_t *, const void *);
+bool wl_columnar_eval_stack_auto_retained(
+    const wl_columnar_eval_serial_framed_attempt_t *);
+int wl_columnar_eval_serial_pending_sample(
+    const wl_columnar_eval_serial_framed_attempt_t *, wl_evaluation_control_t *,
+    uint64_t, unsigned);
+int wl_columnar_eval_stack_framed_writable_observed(
+    const wl_columnar_eval_stack_cleanup_frame_t *, const wl_col_session_t *,
+    const wl_columnar_eval_serial_framed_attempt_t *, wl_evaluation_control_t *,
+    uint64_t);
 int wl_columnar_eval_stack_framed_writable(
     const wl_columnar_eval_stack_cleanup_frame_t *, const wl_col_session_t *,
     const wl_columnar_eval_serial_framed_attempt_t *);
@@ -10334,6 +10343,9 @@ int wl_columnar_eval_stack_auto_close_ready(
 void wl_columnar_eval_serial_consumed_sample(wl_evaluation_control_t *,
     uint64_t, unsigned);
 #ifdef WL_SESSION_TEST_HOOKS
+extern void (*wl_columnar_eval_serial_test_pending_sample)(
+    const wl_columnar_eval_serial_framed_attempt_t *, wl_evaluation_control_t *,
+    uint64_t, unsigned);
 extern void (*wl_columnar_eval_serial_test_consumed_sample)(
     wl_evaluation_control_t *, uint64_t, unsigned);
 #endif

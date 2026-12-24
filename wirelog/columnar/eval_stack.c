@@ -6097,11 +6097,34 @@ wl_columnar_eval_stack_join_financial_owner(const wl_col_session_t *session,
     return owned ? 0 : EBUSY;
 }
 
+bool
+wl_columnar_eval_stack_auto_retained(
+    const wl_columnar_eval_serial_framed_attempt_t *ctx)
+{
+    const wl_columnar_eval_stack_allocation_t *allocation =
+        (const void *)ctx->frame;
+    const wl_columnar_eval_stack_auto_t *a = &allocation->automatic;
+    return ctx->pending_action == WL_COLUMNAR_EVAL_SERIAL_FRAMED_CHILD &&
+           a->launch && a->launch == ctx->pending_funding &&
+           a->launch_id == ctx->pending_funding_id;
+}
+
 int
 wl_columnar_eval_stack_framed_writable(
     const wl_columnar_eval_stack_cleanup_frame_t *frame,
     const wl_col_session_t *session,
     const wl_columnar_eval_serial_framed_attempt_t *expected)
+{
+    return wl_columnar_eval_stack_framed_writable_observed(frame, session,
+               expected, NULL, 0);
+}
+
+int
+wl_columnar_eval_stack_framed_writable_observed(
+    const wl_columnar_eval_stack_cleanup_frame_t *frame,
+    const wl_col_session_t *session,
+    const wl_columnar_eval_serial_framed_attempt_t *expected,
+    wl_evaluation_control_t *grant, uint64_t id)
 {
     if (!frame || !session || !expected) return EINVAL;
     if (session->cleanup_active != frame) return EBUSY;
@@ -6112,9 +6135,17 @@ wl_columnar_eval_stack_framed_writable(
         &frame->framed != expected) return EINVAL;
     if (session->base.source_reduce_candidate)
         wl_session_source_reduce_frame_progress(&session->base);
+    if (grant) {
+        int rc = wl_columnar_eval_serial_pending_sample(expected, grant, id, 2);
+        if (rc) return rc;
+    }
     if (wl_columnar_eval_stack_prepared_pending(frame)) return EBUSY;
     if (session->base.source_reduce_candidate)
         wl_session_source_reduce_frame_progress(&session->base);
+    if (grant) {
+        int rc = wl_columnar_eval_serial_pending_sample(expected, grant, id, 3);
+        if (rc) return rc;
+    }
     return wl_columnar_eval_serial_framed_owner_valid_observed(expected,
                frame, session) ? 0 : EINVAL;
 }

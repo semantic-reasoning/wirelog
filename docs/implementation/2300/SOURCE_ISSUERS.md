@@ -691,6 +691,77 @@ These tests do not price the nested validation, release, stopped return
 or the caller's inherited Source work. The 896 threshold is specific to
 this host path.
 
+#### Validation of the retained launch before HOST384
+
+For an authenticated pending CHILD the facade has checked the session,
+frame, owner, plan and previous tuple, accepted the first HOST384
+and finished the private BODY before entering the consumer. Restrict
+the extra checks to a non-REDUCE CHILD matching an automatic launch
+pointer and generation. The automatic state is embedded in the frame.
+The prepared pointer has already been cleared by ACK. Its absence
+does not mean the launch is gone.
+
+| Current Native sample | Last check or action |
+| --- | --- |
+| P1 | Complete locked check of the active generation after BODY |
+| P2 | Writable frame identity, stack extent and session |
+| P3 | No conflicting prepared owner or pending initializer |
+| P4 | Serial owner, actor and phase |
+| P5 | Inactive pending grant distinct from the payer |
+| P6 | Completed report read on the pending grant |
+| P7 | Report generation and statuses |
+| P8 | Second HOST384 accepted on the same payer |
+
+P2–P7 use the generation held after P1. A failed payment returns
+immediately. P8 starts from the successful locked check in that
+payment. Only cancellation can race the owner between those checks.
+No sample authorizes a mutation. The direct serial consumer has no
+facade admission and still validates the original writable frame.
+The automatic consumer still checks launch identity and protocol
+after its separate 128 payment.
+
+The parked ABORT cancels eight consecutive fresh grants, once at
+each point. The first seven report 384 and the eighth reports 768.
+The original launch identity, generation, reference count, receipt,
+cursor, phase and Original debit survive every stop. The same session
+then exercises both 896 refusals and the irreversible disposition.
+
+For the successful ordinary live ADVANCE, take the incoming combined
+residual immediately **after** the last private S112. Count no
+subsequent positive Source price before the 128 store. HOST384 is
+a distinct BODY tariff on the actual grant, as specified in
+[operator accounting](OPERATOR_SOURCE_ACCOUNTING.md). It remains in
+the frozen debit. Count only work performed, using these disjoint
+subsets across the two controls.
+
+| Performed subset | Lower |
+| --- | ---: |
+| Private charge suffix after the accepted S112 store | 22 |
+| Completed report read on the inactive launch, lock and unlock only | 26 |
+| Second finite HOST384 through the accepted store | 80 |
+| Entry to automatic consumption and validation before charging | 48 |
+| Finite 128 payment through the accepted store | 80 |
+| Total | 256 |
+
+The 22 is the [ordinary store suffix](K3_FRAME_ACCOUNTING.md).
+Each 80 uses five for the call, six for inputs and TLS checks,
+thirteen for the mutex, thirteen for generation and kernel call,
+and 45 for the finite kernel through its store, rounded down from
+82. The 48 uses three for the consumed flag, four for allocation
+binding, five for the pending call, fourteen for its three negative
+tests, four for the launch, seven for the funding call and fourteen
+for input and generation checks, rounded down from 51. Do not also
+take the 135 between-store lower from the frame worksheet.
+
+For an incoming bounded split (s,n), the combined remainder at the
+128 store is at most max(0,s+n−256)+128 = 128. For a sample refusal
+before 128, use just the executed prefix and do not add that price.
+The successful calculation does not cover a control replacement, a
+different private price or a new payment made by cleanup. FINISH,
+remaining capacity and failed checks supply no refund. The upper on
+elapsed scalar work between cancellation observations is a separate
+obligation, including the actual actor transfer between P3 and P4.
+
 #### Irreversible launch disposition and return
 
 The last refusal point is 13. After it the retained reference and
