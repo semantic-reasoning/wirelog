@@ -1165,7 +1165,15 @@ Original debit, healthy output and successors. The receipt checker
 rejects a repeated allocation, a premature switch and a skipped ID.
 
 The stopped ACK history adopts the final generation for a real 224
-payment before rearming on the new owner. The receipt-only STEP and
+payment before rearming on the new owner. It repeats on a fresh
+session with the last ID positioned at the zero-only close. The first
+run's observed turn count positions the fault and supplies no work
+credit. A monotonic seed of zero checks that the replacement remains
+unused. Separate K1 and flat K4 selectors exhaust the global namespace
+and finish a 224 proof on the last emergency generation. The following
+224 payment must use attempt one on a distinct allocation.
+
+The receipt-only STEP and
 Snapshot histories retain the terminal private report, fail replacement
 birth, then observe exactly one resumed ACK and removal of its full key.
 They verify nonpublication before a successful retry. These histories
