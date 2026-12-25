@@ -15,7 +15,105 @@ the controller nor a Native authorization escapes Core. Settlement or another
 transfer revokes the saved generation. A stop returns through the full locked
 generic checkpoint, which preserves the actual financial report.
 
-## Scalar upper between observations
+## Complete calls at the pending admission boundary
+
+The Linux Clang gate `ci_k3_call_bounds` uses the production translation
+units from the Meson compilation database. Its [ledger](../../../scripts/ci/k3-call-bounds.txt)
+lists the upper for each path, then the local cost of each reached
+statement. Nested functions contribute their own local costs on **each**
+call, including the two exclusivity checks. The gate compares predicates,
+branch choices, callees, stores and returns with this independent review
+surface. A new loop, indirect call, unknown callee, missing return or
+changed guard requires review. Negative fixtures also exercise recursion
+and a one-unit overflow.
+
+Use the [scalar convention](../2299/STRING_SOURCE_CARRY.md). Include
+literal and identifier reads, explicit casts, destination addresses,
+stores, load and arithmetic operations, direct targets, decisions, calls
+and returns. Count both operands of logical expressions even when C
+skips one. The resulting overestimate gives no observation credit.
+Lease initialization costs 12 scalar stores, 11 implicit zeroes and the
+explicit null expression. Count a handling cost for the comma and void
+expression left by the disabled meter. Expand both mutex wrappers. Only
+the actual system mutex calls and atomic interiors are opaque. The
+pthread ledger normalizes the two equivalent mutex names and success
+constant after counting their arguments. This is a source bound, with
+no credit for optimizer elimination or elapsed time.
+
+| Complete public call, from function entry through return | Upper |
+| --- | ---: |
+| STEP, foreign actor with a parked context | 165 |
+| STEP, foreign actor after ACK birth refusal | 189 |
+| STEP, foreign actor with a live ACK | 193 |
+| STEP, busy admission without a stopped ACK | 177 |
+| Snapshot and try_destroy during pending STEP, no source ticket | 185 and 142 |
+| STEP, Snapshot and try_destroy on admission lock failure | 117, 129 and 50 |
+| Unsupported controlled STEP and Snapshot | 73 and 101 |
+| Null STEP, null Snapshot and try_destroy with an empty slot | 52, 6 and 12 |
+
+For the pending cases the caller holds a valid controlled session.
+No retirement lease has been installed on this invocation. A pending
+STEP excludes Snapshot and CLOSE. The foreign parked check runs only
+under idle admission. It may refuse, never authorize a continuation.
+The original actor still authenticates its actual slot and generation.
+Previously the foreign parked path traversed retirement setup and both
+lease cuts. Expanding that path gave 327 even with no retirement ID.
+The regression performs three consecutive STEP, Snapshot and checked
+CLOSE refusals on another thread and checks no callback, slot loss,
+new ACK sample or ID change before resuming.
+
+On owner reentry with a live ACK the complete successful poll costs 87.
+The foreign and owner paths share the prefix through the call front.
+From 193 remove the foreign poll body (19), checked unlock body (7)
+and mutex unlock body (15). Keep all remaining post-call costs as
+slack. Adding 87 gives **239** through the return of the successful
+owner poll. Only the real cancellation sample is an observation.
+This bound ends before dispatch.
+
+### Rotation after synchronous settlement
+
+The old full replacement calls cost 343 for recovery and 279 for
+emergency settlement before the caller fronts. The recovery path now
+uses the immediately preceding successful FRAME_OBSERVE validation.
+No callback or ownership change intervenes. The operation scope must
+still name that exact recovery slot. Admission exclusion and the
+[private pair protocol](../../THREADING.md#admission-private-financial-pairs)
+protect the two members during exchange. No new controller lock or
+owner transfer is necessary. Both active publications, reference counts,
+attachment owners and the previous completion are checked.
+
+The nested successful rotation costs 193 for recovery or 191 for
+emergency settlement. The complete Core wrappers cost 251 and 219.
+The checker extracts the real call expressions. Including the direct
+target, call and argument, recovery costs **254**. Emergency settlement
+costs **222** at the three admission calls (including zero-only ACK close) and **224** at the scope call.
+These are whole call expressions. Surrounding generation guards, the
+caller's result bind and later checks still belong to its outer interval.
+Rotation never counts as a Source observation.
+
+### Correlated payment windows
+
+For a covered window let x be incoming Source plus Native carry, with
+both components nonnegative and x at most 256. A priced store with a
+disjoint performed floor L and work W maps x to max(0, x − L) + W.
+Every prefix therefore has the form max(B, x + D). Start B and D at
+zero. Update B to max(0, B − L) + W and add W − L to D. Check
+max(B, 256 + D) at every prefix, including a final payment before
+rearm. The receipt checker compares this expression with the actual
+inherited set for every checked window. An accepted window preserves
+the input domain, so any legal repetition of those same windows also
+preserves it. Denial, FINISH and rotation are the identity. No positive
+payment or floor is inferred from a refusal. Existing HOST384 and setup
+exclusions remain as described in the issuer worksheet.
+
+These bounds cover the listed calls on Linux C11 and POSIX. They do
+not certify a sequence of refusals as a new Source cut, the complete
+successful STEP or Snapshot, or the Windows profiles. In particular,
+the earlier successful reentry worksheet below predates the current
+admission guards. Its central row requires re-expansion before use on
+this implementation.
+
+## Earlier scalar upper between observations
 
 Use the scalar C convention in the [Source carry worksheet](../2299/STRING_SOURCE_CARRY.md).
 Include the mutex wrappers through the actual system-call fronts. Exclude

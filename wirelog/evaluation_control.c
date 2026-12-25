@@ -501,13 +501,16 @@ wl_evaluation_control_k3_reserve_create(uint64_t limit,
 static bool
 wl_evaluation_control_k3_exclusive(const wl_evaluation_control_t *control)
 {
+#ifdef _MSC_VER
     if (control->active || wl_evaluation_control_active_attempt_id(control))
         return false;
-#ifdef _MSC_VER
     return _InterlockedCompareExchange64(
         (volatile __int64 *)&control->references, 0, 0) == 2;
 #else
-    return atomic_load_explicit(&control->references,
+    return !control->active &&
+           !atomic_load_explicit(&control->active_attempt_id,
+               memory_order_acquire) &&
+           atomic_load_explicit(&control->references,
                memory_order_acquire) == 2;
 #endif
 }
@@ -521,44 +524,38 @@ int
 wl_evaluation_control_k3_reserve_rotate(wl_evaluation_control_t **slot,
     wl_evaluation_control_t **spare, uint64_t identity, uint64_t id)
 {
-    if (!slot || !spare || !*slot || !*spare || *slot == *spare) return EINVAL;
+    if (!slot || !spare) return EINVAL;
     wl_evaluation_control_t *old = *slot, *next = *spare;
     const void *home = (const void *)slot;
-    if (old->k3_home != home || next->k3_home != home ||
+    if (!old || !next || old == next ||
+        old->k3_home != home || next->k3_home != home ||
         old->identity != identity ||
         old->configured_limit != next->configured_limit ||
         (old->configured_limit == 256 ? id != UINT64_MAX :
         id <= UINT64_MAX - WL_SESSION_K3_RECOVERY_GENERATIONS)) return EINVAL;
-    /* The dormant member stays attached and inaccessible from its last
-     * quiescence check until this swap. No second mutex or owner transfer. */
-    if (next->owner != home || next->attempt_id ||
-        !wl_evaluation_control_k3_exclusive(next)) return EBUSY;
-    if (wl_mutex_lock(&old->mutex)) return EIO;
-    int rc = EBUSY;
-    if (old->owner == home && wl_evaluation_control_k3_exclusive(old) &&
-        old->attempt_id == id && old->completed.attempt_id == id &&
-        old->completed.limit == old->configured_limit) {
-        /* Keep the entire prior completion through the next BEGIN. Reset
-         * only the sealed, unobservable sequence and sticky request. */
-        (void)atomic_exchange_explicit(&old->cancelled, 0,
-            memory_order_relaxed);
-        old->attempt_id = 0;
-        *spare = old;
-        *slot = next;
-        rc = 0;
-    }
-    if (wl_mutex_unlock(&old->mutex)) abort();
+    /* Core alone holds both sealed controls after synchronous FINISH.
+     * Admission exclusion covers the entire swap, including the retired
+     * sequence. Neither ref2 alone nor an inactive public ID suffices. */
+    if (!wl_evaluation_control_k3_exclusive(next) ||
+        !wl_evaluation_control_k3_exclusive(old) ||
+        next->owner != home || next->attempt_id || old->owner != home ||
+        old->attempt_id != id || old->completed.attempt_id != id ||
+        old->completed.limit != old->configured_limit) return EBUSY;
+    (void)atomic_exchange_explicit(&old->cancelled, 0, memory_order_relaxed);
+    old->attempt_id = 0;
+    *spare = old;
+    *slot = next;
 #ifdef WL_SESSION_TEST_HOOKS
     unsigned *repeat = old->configured_limit == 256 ?
         &wl_evaluation_control_test_repeat_emergency :
         &wl_evaluation_control_test_repeat_recovery;
-    if (!rc && *repeat) {
+    if (*repeat) {
         --*repeat;
         if (wl_evaluation_control_test_seed_attempt_id(next, home,
             UINT64_MAX - 1)) abort();
     }
 #endif
-    return rc;
+    return 0;
 }
 
 int
@@ -5685,6 +5682,13 @@ wl_evaluation_control_source_observation_move_generic(
  * move can publish its saved generation. BANK's OPERATION control was created
  * before the session escaped and cannot be replaced or destroyed with this
  * context parked. A copy, another bank and another thread cannot sample it. */
+bool
+wl_evaluation_control_source_parked_foreign(
+    const wl_evaluation_control_source_context_t *slot)
+{
+    return slot->thread_cookie != &wl_evaluation_control_source_thread_cookie;
+}
+
 int
 wl_evaluation_control_source_observation_tick_parked(
     wl_evaluation_control_source_bank_t *bank,
