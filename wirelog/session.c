@@ -474,7 +474,8 @@ wl_session_source_ack_take(wl_session_admission_t *admission)
     return id;
 }
 
-static void wl_session_source_failure_replace(wl_session_admission_t *);
+static void wl_session_source_failure_replace(wl_session_admission_t *,
+    wl_evaluation_control_t *, uint64_t);
 
 /* A terminal completion or exclusive CLOSE may release a zero-only
  * reservation without adopting it. The admission gate proves exclusivity. */
@@ -497,7 +498,7 @@ wl_session_source_ack_complete(wl_session_admission_t *admission)
     admission->body_ack.id = 0;
     admission->body_ack.stopped = 0;
     admission->body_ack_parked = false;
-    if (id == UINT64_MAX) wl_session_source_failure_replace(admission);
+    if (id == UINT64_MAX) wl_session_source_failure_replace(admission, NULL, 0);
 }
 
 enum {
@@ -3449,12 +3450,13 @@ wl_session_source_k3_recovery_body(const wl_session_t *session)
  * the slot address across ACKs, never the value stored in the slot.
  * An adopted ACK has already relinquished its ID at this point. */
 static void
-wl_session_source_failure_replace(wl_session_admission_t *admission)
+wl_session_source_failure_replace(wl_session_admission_t *admission,
+    wl_evaluation_control_t *frame, uint64_t generation)
 {
     if (admission->body_ack.id || wl_evaluation_control_k3_reserve_rotate(
             &admission->k3_failure_source, &admission->k3_failure_spare,
             wl_evaluation_control_identity(admission->k3_failure_source),
-            UINT64_MAX, NULL, 0)) wl_session_gate_fatal();
+            UINT64_MAX, frame, generation)) wl_session_gate_fatal();
 }
 
 /* At most six generations per activation: request, gateway, one internal
@@ -3970,7 +3972,7 @@ wl_session_source_failure_paid(wl_session_t *session,
         wl_session_test_k3_failure_receipt(action,
             wl_evaluation_control_identity(source), &report);
 #endif
-    if (id == UINT64_MAX) wl_session_source_failure_replace(admission);
+    if (id == UINT64_MAX) wl_session_source_failure_replace(admission, NULL, 0);
     if (admission->body_ack.stopped) {
         if (action == WL_SESSION_K3_FAILURE_ACK && !rc)
             wl_session_source_ack_complete(admission);
@@ -4048,10 +4050,13 @@ wl_session_source_join_failure_proof(wl_session_t *session, unsigned action,
         if (!body_stop) body_stop = after;
     }
     if (id == UINT64_MAX) {
-        wl_session_source_failure_replace(admission);
-        if (body &&
-            !body_stop) body_stop =
-                wl_session_source_join_failure_body_sample(body);
+        /* Only the still-live, successfully sampled body spans the swap.
+         * Its checked observation below must latch a concurrent stop. */
+        if (body && !body_stop) {
+            wl_session_source_failure_replace(admission, body->control,
+                body->id);
+            body_stop = wl_session_source_join_failure_body_sample(body);
+        } else wl_session_source_failure_replace(admission, NULL, 0);
     }
     if (admission->body_ack.stopped)
         wl_session_source_ack_begin(admission, admission->body_ack.stopped);
@@ -4799,7 +4804,8 @@ wl_session_source_join_return_paid(wl_session_t *session,
             wl_evaluation_control_identity(reserve), &report);
 #endif
     if (id == UINT64_MAX) {
-        wl_session_source_failure_replace(scope->admission);
+        wl_session_source_failure_replace(scope->admission,
+            held ? held->grant : NULL, held ? held->id : 0);
         wl_session_source_held_progress(held);
     }
     return paid ? paid : rc;

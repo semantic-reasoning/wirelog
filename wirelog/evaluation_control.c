@@ -534,8 +534,8 @@ wl_evaluation_control_k3_reserve_rotate(wl_evaluation_control_t **slot,
         old->configured_limit != next->configured_limit ||
         (old->configured_limit == 256 ? id != UINT64_MAX :
         id <= UINT64_MAX - WL_SESSION_K3_RECOVERY_GENERATIONS)) return EINVAL;
-    /* Only recovery has a distinct paid frame. It stays live and
-     * synchronous across this terminal sample. No new work is authorized. */
+    /* Only a distinct, synchronously held generation spans the swap.
+     * Its caller retains the stop decision. Never sample the retired pair. */
     if (frame) wl_evaluation_control_held_progress(frame, generation);
     /* Core alone holds both sealed controls after synchronous FINISH.
      * Admission exclusion covers the entire swap, including the retired
