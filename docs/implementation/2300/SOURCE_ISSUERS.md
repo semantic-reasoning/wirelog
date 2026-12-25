@@ -1128,20 +1128,18 @@ Count the opening request, gateway, at most one cleanup or receipt split,
 LATE, unary registration and the return tail. A failed activation can
 use fewer. No successful rebegin can wrap within this budget. Below six
 remaining, check the inactive owner, allocation identity, completed
-attempt and exclusive pair of references. Move a never-started 672
-control from its own admission attachment into the stable body slot.
-Detach the old generation by exact ID before releasing the creation
-reference. A failed detach returns the replacement to its old slot.
-Neither a reset of the attempt counter nor a fresh global identity
-claim occurs under a failed frame.
+attempt and exclusive pair of references. The admission owns a sealed
+pair of 672 controllers. Rotation selects its dormant member without
+a new global identity, memory allocation or retry loop.
 
 The STEP and Snapshot selectors seed counters before real BEGIN calls.
 They exercise equality and both sides of the parking decision, failed
 replacement birth, and a cancelled recovery with zero, five or six
 generations left after global identity exhaustion. The allocation fault
-also runs the healthy successor sequence. The spare covers one handoff
-per admission. This evidence does not bound a second complete traversal
-of the 64-bit range or certify caller spacing across the handoff.
+also runs the healthy successor sequence. The repeat variant cancels
+four recovery attempts at the maximum ID. Each reentry visits the other
+allocation. On the third and fourth activations the last cancellation
+report must survive the next BEGIN. The fifth activation starts at one.
 
 #### Emergency payments across a final generation
 
@@ -1152,8 +1150,22 @@ FINISH. Only a checked final report at `UINT64_MAX` permits replacement.
 This applies to the zero-only ACK, metadata, proof and paid JOIN return.
 The next BEGIN reads the new slot. The old attempt number stays in the
 old report. No generation is transferred while active. No new physical
-BEGIN site or debit is needed for the swap. This is one handoff per
-admission and does not establish progress after a second exhaustion.
+BEGIN site or debit is needed for the swap.
+
+Both pairs maintain the same invariant. At creation both members are
+inactive with counter zero and two references. The current member
+alone can leave its home for a synchronous lexical activation. The
+recovery store consumes that record on return. A paid emergency action
+relinquishes its ACK before FINISH, and a zero-only close clears its ID
+before rotation. BANK holds only the stable home address across rearm.
+The dormant member has no active publication, pending job or loan.
+Check the matching home seal on both allocations, the current identity,
+completed ID and limit, quiescence and both reference counts. Clear the
+old cancellation and private counter, preserve the report and exchange
+the pointers. No operation that can refuse remains after the first
+write. The new dormant member therefore satisfies the same invariant
+for the next depletion. Ordinary Normal and Original sequences cannot
+use this transition. Each real BEGIN still creates a separate lifetime.
 
 In the `reserve` window the private owner reaches its final generation
 at the gateway. The emergency owner pays 224 and 157 on its last two
@@ -1170,8 +1182,11 @@ session with the last ID positioned at the zero-only close. The first
 run's observed turn count positions the fault and supplies no work
 credit. A monotonic seed of zero checks that the replacement remains
 unused. Separate K1 and flat K4 selectors exhaust the global namespace
-and finish a 224 proof on the last emergency generation. The following
-224 payment must use attempt one on a distinct allocation.
+and finish a 224 proof on the last emergency generation. K1 Snapshot checks one rotation. On the longer histories three more
+payments force the same boundary before a payment on attempt one.
+Adjacent allocations must differ. The standalone finance fixture also
+checks eight distinct issue ordinals, stale identity, live and borrowed
+refusals, frozen completion and ordinary Normal exhaustion.
 
 The receipt-only STEP and
 Snapshot histories retain the terminal private report, fail replacement
