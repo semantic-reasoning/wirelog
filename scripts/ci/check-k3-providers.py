@@ -40,6 +40,12 @@ SELECTORS = [
     "fusion-root-4-flat-ids-ack-step", "fusion-root-4-flat-ids-native-status-snapshot",
     "fusion-root-1-ids-status-step", "fusion-root-1-ids-native-ack-snapshot",
 ] + [
+    f"{boundary}-{route}"
+    for boundary in ("parked-limit-half", "parked-limit-high", "parked-limit-max",
+                     "live-ids-parked", "live-alloc-parked", "live-ids-reserve-depleted",
+                     "live-ids-reserve-depleted-short", "live-ids-reserve-depleted-exact")
+    for route in ("step", "snapshot")
+] + [
     f"live-{fault}-{route}-{action}"
     for fault in ("ids", "stop", "ids-roll", "stop-roll")
     for route in ("step", "snapshot")
@@ -82,6 +88,7 @@ TESTS = [f"evaluation_materialized_selectors_{mode}" for mode in SELECTORS] + [
     "evaluation_join_cache_scalar_plain", "evaluation_join_cache_scalar_observed",
     "evaluation_join_cache_scalar_snapshot",
     "evaluation_materialized_body_observed_batch-finance-exhaust-create-recovery-body",
+    "evaluation_materialized_body_observed_batch-finance-exhaust-create-recovery-spare",
     "evaluation_materialized_body_observed_batch-finance-exhaust-create",
     "evaluation_materialized_body_observed_batch-finance-exhaust-create-native-first",
     "evaluation_materialized_body_observed_batch-finance-exhaust-create-native-second",

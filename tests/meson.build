@@ -3874,7 +3874,7 @@ test('evaluation_materialized_body_inline_right_observed_batch_delivery',
      args: ['batch-delivery', 'right', 'observed'],
      suite: ['unit', 'tsan', 'evaluation_join_hosts', 'tsan-pr-exempt'], timeout: 120)
 
-foreach suffix : ['ended', 'successor', 'clamped', 'create', 'create-native-first', 'create-native-second', 'create-native-metadata', 'create-recovery-body', 'bank-settle-before', 'bank-settle-after', 'bank-finish-before', 'bank-finish-after', 'bank-ack-before', 'bank-ack-after']
+foreach suffix : ['ended', 'successor', 'clamped', 'create', 'create-native-first', 'create-native-second', 'create-native-metadata', 'create-recovery-body', 'create-recovery-spare', 'bank-settle-before', 'bank-settle-after', 'bank-finish-before', 'bank-finish-after', 'bank-ack-before', 'bank-ack-after']
   test('evaluation_materialized_body_observed_batch-finance-exhaust-' + suffix,
        test_evaluation_materialized_body_exe,
        args: ['batch-finance-exhaust-' + suffix, 'left', 'observed'],
@@ -9467,6 +9467,12 @@ foreach selector_case : ['hash', 'cache', 'natural', 'root', 'root-recovery', 'r
        suite: ['unit', 'tsan', 'evaluation_join_hosts'], timeout: 120)
 endforeach
 foreach route : ['step', 'snapshot']
+  foreach boundary : ['parked-limit-half', 'parked-limit-high', 'parked-limit-max', 'live-ids-parked', 'live-alloc-parked', 'live-ids-reserve-depleted', 'live-ids-reserve-depleted-short', 'live-ids-reserve-depleted-exact']
+    mode = boundary + '-' + route
+    test('evaluation_materialized_selectors_' + mode,
+         test_evaluation_materialized_selectors_exe, args: [mode],
+         suite: ['unit', 'tsan', 'evaluation_join_hosts'], timeout: 120)
+  endforeach
   foreach action : ['advance', 'status', 'ack']
     foreach fault : ['ids', 'stop', 'ids-roll', 'stop-roll']
       mode = 'live-' + fault + '-' + route + '-' + action
