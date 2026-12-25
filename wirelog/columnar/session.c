@@ -15873,11 +15873,11 @@ wl_columnar_session_k3_recovery_body_begin(wl_col_session_t *sess,
     wl_session_source_body_parked_t *spare =
         wl_session_source_k3_recovery_body(&sess->base);
     if (!spare || !spare->control) return EBUSY;
-    int rc = wl_columnar_session_k3_frame_cut(sess);
+    bool replace = spare->id > UINT64_MAX - WL_SESSION_K3_RECOVERY_GENERATIONS;
+    int rc = replace ? wl_session_source_k3_recovery_observe(&sess->base)
+        : wl_columnar_session_k3_frame_cut(sess);
     if (rc) return rc;
-    if (spare->id > UINT64_MAX - WL_SESSION_K3_RECOVERY_GENERATIONS) {
-        rc = wl_session_source_k3_recovery_replace(spare);
-        if (rc) return rc;
+    if (replace) {
         rc = wl_columnar_session_k3_frame_cut(sess);
         if (rc) return rc;
     }

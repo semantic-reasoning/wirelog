@@ -960,6 +960,49 @@ static void stop_serial_birth(const wl_col_session_t *sess, unsigned action,
 /* Seed before a real BEGIN. The subsequent park must authenticate the
  * actual report, including the last representable generation. */
 static bool depleted_recovery, parked_failure, repeated_recovery;
+/* Force both private sequences to end on the very same FRAME_OBSERVE.
+ * The final receipt must already see the exchanged recovery slot. */
+extern void (*wl_session_test_before_k3_rotation)(wl_session_t *);
+static wl_session_source_body_parked_t *dual_slot;
+static uint64_t dual_payer, dual_successor, dual_samples;
+static unsigned dual_reports;
+
+static void dual_receipt(unsigned action, uint64_t identity,
+    const wl_evaluation_control_report_t *report)
+{
+    CHECK(action == WL_SESSION_K3_FAILURE_FRAME_OBSERVE && identity &&
+        report->limit == 256 && report->consumed == 224 &&
+        !report->result && !report->stop_reason && !dual_slot->id &&
+        !dual_slot->identity && dual_slot->control);
+    uint64_t next = wl_evaluation_control_identity(dual_slot->control);
+    CHECK(next && next != recovery_identity);
+    if (!dual_reports) {
+        CHECK(report->attempt_id == UINT64_MAX &&
+            wl_evaluation_control_test_held_samples() - dual_samples == 3);
+        dual_payer = identity;
+        dual_successor = next;
+    } else {
+        CHECK(identity != dual_payer && report->attempt_id == 1 &&
+            next == dual_successor);
+        wl_session_test_k3_failure_receipt = NULL;
+        dual_slot = NULL;
+    }
+    ++dual_reports;
+}
+
+static void dual_seed(wl_session_t *session)
+{
+    dual_samples = wl_evaluation_control_test_held_samples();
+    wl_session_source_body_parked_t *slot =
+        wl_session_source_k3_recovery_body(session);
+    CHECK(slot && slot->id == UINT64_MAX && recovery_stops == 1 &&
+        slot->identity == recovery_identity &&
+        !wl_session_test_seed_k3_failure(session, UINT64_MAX - 1));
+    dual_slot = slot;
+    wl_session_test_before_k3_rotation = NULL;
+    wl_session_test_k3_failure_receipt = dual_receipt;
+}
+
 static uint64_t recovery_pair[2];
 static unsigned recovery_room;
 static uint64_t parked_id;
@@ -1838,6 +1881,8 @@ int main(int argc, char **argv) {
         if (repeated_recovery) wl_evaluation_control_test_repeat_recovery = 3;
         recovery_room = strstr(argv[1], "exact") ? 6 :
             strstr(argv[1], "short") ? 5 : 0;
+        bool dual = depleted_recovery && !repeated_recovery && !recovery_room;
+        if (dual) wl_session_test_before_k3_rotation = dual_seed;
         bool reserve_stop = strstr(argv[1], "reserve") != NULL;
         if (strstr(argv[1],
             "tail-cancel")) final_stop = WL_EVALUATION_CONTROL_CANCELLED;
@@ -1855,6 +1900,9 @@ int main(int argc, char **argv) {
             WL_COLUMNAR_EVAL_SERIAL_FRAMED_STATUS;
         natural(300, strstr(argv[1], "fusion4") ? 4 : 3,
             true, strstr(argv[1], "step") != NULL);
+        if (dual) CHECK(dual_reports == 2 && !dual_slot &&
+                !wl_session_test_before_k3_rotation &&
+                !wl_session_test_k3_failure_receipt);
         if (parked_failure) CHECK(parked_handoffs == 1);
         if (reserve_stop) {
             wl_evaluation_control_t *witness =
