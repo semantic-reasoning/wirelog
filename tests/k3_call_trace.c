@@ -6,7 +6,20 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* Standalone serial success histories only. A controller address denotes
+ * one occurrence from publication to retirement, even if a private slot
+ * repeatedly publishes id 1. Only its own accesses delimit its spans. */
+typedef struct {
+    const void *control;
+    const char *issuer;
+    unsigned long long id, last, peak, marks;
+} wl_k3_attempt_t;
+
 static _Thread_local struct {
+    const void *root;
+    wl_k3_attempt_t live[64], original, longest;
+    unsigned active, issued;
+    int fault;
     const char *api, *previous, *from, *to;
     unsigned long long total, gap, peak, prefix, marks, turns;
     unsigned depth;
@@ -17,12 +30,59 @@ static _Thread_local struct {
 } trace;
 
 void
-wl_k3_enter(const char *api)
+wl_k3_enter(const char *api, const void *root)
 {
     if (trace.depth++) return;
-    if (trace.api && strcmp(trace.api, api)) abort();
+    if (trace.api && (strcmp(trace.api, api) || trace.root != root)) abort();
+    trace.root = root;
+    trace.fault = getenv("WL_K3_FAULT_TRACE") != NULL;
     trace.api = api;
     if (!trace.turns++) trace.previous = "entry";
+}
+
+static void
+wl_k3_interval(wl_k3_attempt_t *a)
+{
+    unsigned long long interval = trace.total - a->last;
+    if (interval > a->peak) a->peak = interval;
+    a->last = trace.total;
+}
+
+void
+wl_k3_access(const void *control)
+{
+    if (!trace.depth || trace.fault) return;
+    for (unsigned i = 0; i < trace.active; ++i) {
+        wl_k3_attempt_t *a = &trace.live[i];
+        if (a->control != control) continue;
+        wl_k3_interval(a);
+        ++a->marks;
+        return;
+    }
+}
+
+void
+wl_k3_publish(const void *control, unsigned long long id, const char *issuer)
+{
+    if (!trace.depth || trace.fault) return;
+    for (unsigned i = 0; i < trace.active; ++i) {
+        wl_k3_attempt_t *a = &trace.live[i];
+        if (a->control != control) continue;
+        if (id) abort();
+        wl_k3_interval(a);
+        if (control == trace.root) {
+            if (trace.original.id) abort();
+            trace.original = *a;
+        } else if (a->peak > trace.longest.peak) trace.longest = *a;
+        trace.live[i] = trace.live[--trace.active];
+        return;
+    }
+    if (!id) return; /* Inactive initialization. */
+    if (trace.active >= sizeof(trace.live) / sizeof(*trace.live)) abort();
+    ++trace.issued;
+    trace.live[trace.active++] = (wl_k3_attempt_t){
+        control, issuer, id, trace.total, 0, 0
+    };
 }
 
 void
@@ -112,6 +172,14 @@ wl_k3_leave(int result)
         trace.api, result, trace.turns, trace.marks - 1, trace.total,
         trace.prefix, trace.peak, suffix, trace.from, trace.to,
         trace.peak_crossing ? trace.peak_crossing : "-");
+    if (!trace.fault) {
+        if (trace.active) abort();
+        fprintf(stderr, "PAYER %s %u %llu %llu %llu %s %llu\n",
+            trace.api, trace.issued, trace.original.id, trace.original.marks,
+            trace.original.peak,
+            trace.longest.issuer ? trace.longest.issuer : "-",
+            trace.longest.peak);
+    }
     memset(&trace, 0, sizeof(trace));
     return result;
 }

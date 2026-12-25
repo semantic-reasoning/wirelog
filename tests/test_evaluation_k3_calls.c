@@ -95,6 +95,13 @@ history(bool snapshot)
             !wl_evaluation_control_active_attempt_id(control));
         events.seen = 0;
         evaluate(session, false, expected);
+        wl_evaluation_control_report_t clean;
+        CHECK(!wl_evaluation_control_report(control, &clean) &&
+            !wl_evaluation_control_active_attempt_id(control) &&
+            clean.attempt_id == report.attempt_id + (snapshot ? 1u : 0u) &&
+            clean.consumed == (snapshot ? 0u : report.consumed) &&
+            clean.limit == report.limit && !clean.stop_reason &&
+            !clean.result && !clean.execution_status && !clean.cleanup_status);
         evaluate(session, true, expected);
         CHECK(!events.seen);
     }
