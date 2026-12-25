@@ -31,8 +31,9 @@ fits in the ring. The first window starts six stores before the request
 cut, at BOOT248. Each subsequent window starts at the preceding end,
 including payments before the next BOOT. A missing window fails the run.
 
-Each route supplies 32 windows. Generation exhaustion contributes five
-including the predispatch retry. The two private refusals contribute
+Each route supplies 33 windows. Generation exhaustion contributes six
+including the predispatch retry and a combined private and emergency
+exhaustion. The two private refusals contribute
 one each. The retained launch contributes thirteen ADVANCE calls with
 twelve intervening STATUS calls on distinct payers. STATUS shares the
 prefix through private 40, then uses private 96, two HOST384 debits,
@@ -1141,6 +1142,34 @@ generations left after global identity exhaustion. The allocation fault
 also runs the healthy successor sequence. The spare covers one handoff
 per admission. This evidence does not bound a second complete traversal
 of the 64-bit range or certify caller spacing across the handoff.
+
+#### Emergency payments across a final generation
+
+Core holds a distinct attached 256 standby for the emergency payment
+slot. BANK keeps the address of the slot through ACK observation and
+adoption. The active ID is cleared on adoption or after the zero-only
+FINISH. Only a checked final report at `UINT64_MAX` permits replacement.
+This applies to the zero-only ACK, metadata, proof and paid JOIN return.
+The next BEGIN reads the new slot. The old attempt number stays in the
+old report. No generation is transferred while active. No new physical
+BEGIN site or debit is needed for the swap. This is one handoff per
+admission and does not establish progress after a second exhaustion.
+
+In the `reserve` window the private owner reaches its final generation
+at the gateway. The emergency owner pays 224 and 157 on its last two
+generations. A different allocation pays 80, 72 and 176 on generations
+one through three. STEP still incurs BANK 10 before 176. The same
+performed-work floors as `max2` apply without credit for replacement.
+All four prepared histories check a single completed launch, the same
+Original debit, healthy output and successors. The receipt checker
+rejects a repeated allocation, a premature switch and a skipped ID.
+
+The stopped ACK history adopts the final generation for a real 224
+payment before rearming on the new owner. The receipt-only STEP and
+Snapshot histories retain the terminal private report, fail replacement
+birth, then observe exactly one resumed ACK and removal of its full key.
+They verify nonpublication before a successful retry. These histories
+do not certify the optimized caller cost of the slot transfer.
 
 #### The two live generations at Native FINISH
 
