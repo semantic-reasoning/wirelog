@@ -28,13 +28,15 @@ PAYERS = {
 DECLS = b"""
 extern void wl_k3_change(void);
 extern void wl_k3_enter(const char *, const void *);
-extern void wl_k3_publish(const void *,unsigned long long, const char *);
+extern void wl_k3_publish(const void *,unsigned long long, unsigned long long, const char *);
+extern void wl_k3_exchange(unsigned long long, unsigned long long, unsigned long long,
+                           unsigned long long, unsigned long long, unsigned long long);
 extern void wl_k3_access(const void *);
 extern int wl_k3_leave(int);
 extern void wl_k3_count(unsigned, const char *);
 extern void wl_k3_swapped(int *);
 extern void wl_k3_boundary(const char *, unsigned long long, unsigned long long);
-extern void wl_k3_switch(const char *);
+extern void wl_k3_switch(const char *,unsigned);
 """
 
 
@@ -72,6 +74,7 @@ def floor(node):
 def rewrite(source, tree, controller, production):
     edits = {}
     stores = Counter()
+    exchanges = 0
 
     def add(at, code):
         edits.setdefault(at, []).append(code.encode())
@@ -117,6 +120,10 @@ def rewrite(source, tree, controller, production):
             root = "0"
             if name in ("wl_session_step", "wl_session_snapshot"):
                 root = "session ? session->evaluation_control : 0"
+            elif name == "wl_session_try_destroy":
+                root = "session_slot && *session_slot ? (*session_slot)->evaluation_control : 0"
+            elif name == "wl_session_create_with_options":
+                root = "options ? options->evaluation_control : 0"
             add(start(body) + 1, f'wl_k3_enter("{name}",{root});')
         else:
             if name in SWAPS:
@@ -134,17 +141,24 @@ def rewrite(source, tree, controller, production):
                 while target.get("kind") in ("ImplicitCastExpr", "ParenExpr"):
                     target = target["inner"][0]
                 if target.get("referencedDecl", {}).get("name") in SWAPS:
-                    wrap(node, 'wl_k3_switch("' + name + '"),')
+                    action = (
+                        "action"
+                        if name
+                        in (
+                            "wl_session_source_failure_paid",
+                            "wl_session_source_join_failure_proof",
+                        )
+                        else "0"
+                    )
+                    wrap(node, f'wl_k3_switch("{name}",{action}),')
             if controller:
                 # Recycled private attempts may reuse an ID. Invalidate a
                 # pending sample on every activation or settlement, even
                 # on a different control. No handoff may split a live swap.
                 if node.get("opcode") == "=" and args[0].get("name") == "active":
                     wrap(node, "wl_k3_change(),")
-                if (
-                    production
-                    and kind == "AtomicExpr"
-                    and any(v.get("name") == "active_attempt_id" for v in walk(node))
+                if kind == "AtomicExpr" and any(
+                    v.get("name") == "active_attempt_id" for v in walk(node)
                 ):
                     token = spelling(node)
                     if token.startswith(
@@ -154,11 +168,32 @@ def rewrite(source, tree, controller, production):
                             "__c11_atomic_init",
                         )
                     ):
+                        # An unrelated rejection fixture temporarily corrupts the
+                        # active ID. Never interpret that edit as a real birth.
+                        if (
+                            not production
+                            and name == "wl_evaluation_control_test_source_retained_rejection"
+                        ):
+                            wrap(node, "abort(),")
+                            continue
                         control = receiver(args[0], "active_attempt_id")
                         value = token.removesuffix(")").split(",")[1].strip()
                         if value not in ("0", "1", control + "->attempt_id"):
                             raise ValueError(f"unknown publication {token}")
-                        wrap(node, f"wl_k3_publish({control},{value},__func__),")
+                        identity = "0" if value == "0" else control + "->identity"
+                        wrap(node, f"wl_k3_publish({control},{identity},{value},__func__),")
+                if (
+                    name == "wl_evaluation_control_k3_reserve_rotate"
+                    and node.get("opcode") == "="
+                    and spelling(args[0]) == "*slot"
+                    and spelling(args[1]) == "next"
+                ):
+                    exchanges += 1
+                    wrap(
+                        node,
+                        "wl_k3_exchange(old->identity,next->identity,old->completed.attempt_id,"
+                        "old->completed.consumed,old->completed.limit,frame ? frame->identity : 0),",
+                    )
                 atomic = store = False
                 if kind == "AtomicExpr" and any(
                     child.get("name") == "cancelled" for child in walk(node)
@@ -237,6 +272,8 @@ def rewrite(source, tree, controller, production):
                                     start(stmt),
                                     f"wl_k3_count({1 + floor(var['inner'][0])},__func__);",
                                 )
+    if controller and exchanges != 1:
+        raise ValueError("missing sealed pair exchange")
     if controller and stores != Counter(PAYERS):
         raise ValueError(f"payment site mismatch {stores}")
     pieces = [DECLS]
@@ -338,9 +375,10 @@ def check_success(stdout, trace):
     calls = []
     unresolved = 0
     parts = trace.splitlines()
-    if len(parts) != 2 * len(expected):
+    if len(parts) != 3 * len(expected):
         raise ValueError("missing lifetime or public result")
-    for i, line in enumerate(parts[::2]):
+    serial = 0
+    for i, line in enumerate(parts[::3]):
         (
             tag,
             name,
@@ -369,11 +407,31 @@ def check_success(stdout, trace):
         if int(marks) < 0 or (not int(marks) and (left, right) != ("entry", "return")):
             raise ValueError("invalid endpoints")
         payer, api, issued, generation, samples, original, issuer, private = parts[
-            2 * i + 1
+            3 * i + 1
         ].split()
         births, attempt, count, own, other = map(
             int, (issued, generation, samples, original, private)
         )
+        live, live_api, ordinal, *data = parts[3 * i + 2].split()
+        totals, peaks = list(map(int, data[::2])), list(map(int, data[1::2]))
+        serial += births
+        if (
+            live != "LIVE"
+            or live_api != name
+            or int(ordinal) != serial
+            or len(data) != 12
+            or sum(totals) != size
+            or any(
+                not 0 <= high <= value or bool(value) != bool(high)
+                for high, value in zip(peaks, totals, strict=True)
+            )
+            or bool(attempt) != bool(sum(totals[3:]))
+            or (not births and totals[0] != size)
+            or (births == int(bool(attempt)) and (totals[1] + totals[2] + sum(totals[4:])))
+            or peaks[3] > own
+            or peaks[1] > other
+        ):
+            raise ValueError(f"unreconciled live set at {i}")
         position = i % 11
         # A quiet STEP after an evaluating Snapshot begins a real
         # zero-work Original. After an evaluating STEP there is no BEGIN.
@@ -407,6 +465,120 @@ def check_success(stdout, trace):
     return unresolved
 
 
+def rotations(mode, lines):
+    """Match chronological receipts and both sides of each real assignment."""
+    paid = "wl_session_source_failure_paid"
+    proof = "wl_session_source_join_failure_proof"
+    native = "wl_session_source_join_return_paid"
+    ack = "wl_session_source_ack_complete"
+    # caller, action, consumption, limit, surviving Original, other live controls
+    recovery = (paid, 4, 0, 672, 1, 3)
+    metadata = (paid, 4, 224, 256, 1, 1)
+    expected = {
+        "live-ids-reserve-depleted-repeat-step": [recovery] * 4,
+        "live-ids-reserve-depleted-repeat-snapshot": [recovery] * 4,
+        "root-ack-stop-max": [(paid, 1, 224, 256, 1, 0), (ack, 0, 0, 256, 0, 0)],
+        "fusion-root-1-ids-max-proof-status-step": [(proof, 8, 224, 256, 1, 1)] + [metadata] * 3,
+        "fusion-root-1-ids-max-proof-native-ack-snapshot": [(proof, 20, 224, 256, 1, 2)],
+        "--prepared-init-default": [(native, 0, 157, 256, 1, 1)],
+        "--prepared-init-snapshot": [(native, 0, 157, 256, 1, 2)],
+    }[mode]
+    stream = iter(lines)
+    previous = ordinal = turn = recovery_key = 0
+    pairs = []
+    for i, row in enumerate(expected):
+        split = row[3] == 672 or row[0] == native or row[1] == 20
+        if split:
+            head = next(stream, "").split()
+            if len(head) != 7 or head[:2] != ["HEAD", row[0]] or head[5] != "0":
+                raise ValueError("missing exchange head")
+            pairs.append(head)
+        tag, caller, *args = next(stream, "").split()
+        (
+            call,
+            action,
+            old,
+            new,
+            generation,
+            serial,
+            work,
+            limit,
+            tail,
+            settled,
+            root,
+            others,
+            frame,
+            peak,
+            payments,
+        ) = map(int, args)
+        if (
+            tag != "OWNER"
+            or (caller, action, work, limit, root, others) != row
+            or min(old, new, call, settled) <= 0
+            or old == new
+            or generation != 2**64 - 1
+            or serial <= ordinal
+            or call < turn
+            or bool(frame) != split
+            or frame in (old, new)
+            or not 0 < tail <= peak <= 256
+            or payments != bool(work)
+        ):
+            raise ValueError(f"invalid retirement {mode} {i} {args}")
+        if previous and (row == metadata or row == recovery) and (old, new) != previous:
+            raise ValueError("wrong sealed pair")
+        previous, ordinal, turn = (new, old), serial, call
+        tag, key, ident, prefix = next(stream, "").split()
+        key, ident, prefix = map(int, (key, ident, prefix))
+        if tag != "NEXT":
+            raise ValueError("missing opening interval")
+        if row == metadata:
+            if (
+                not key
+                or key in (old, new)
+                or (recovery_key and key != recovery_key)
+                or ident != 1 + 4 * (i - 1)
+                or not 0 < prefix <= 256
+            ):
+                raise ValueError("wrong recovery generation")
+            recovery_key = key
+        elif caller == paid and action == 1:
+            if key != new or ident != 1 or not 0 < prefix <= 256:
+                raise ValueError("wrong successor ACK")
+        elif (key, ident, prefix) != (0, 0, 0):
+            raise ValueError("unexpected intervening birth")
+        swap = next(stream, "").split()
+        if (
+            len(swap) != 7
+            or swap[:2] != ["SWAP", caller]
+            or (split and (swap[2] != head[6] or swap[3] != "0"))
+            or prefix > int(swap[5])
+        ):
+            raise ValueError("wrong exchange endpoints")
+        pairs.append(swap)
+    if next(stream, None) is not None:
+        raise ValueError("unexpected exchange")
+    return pairs
+
+
+def reject_corrupt_rotations(mode, lines):
+    pos = next(i for i, line in enumerate(lines) if line.startswith("OWNER "))
+    for index, value in ((4, "0"), (6, "1"), (7, "0"), (-2, "257"), (-1, "2")):
+        bad = lines[pos].split()
+        bad[index] = value
+        try:
+            rotations(mode, lines[:pos] + [" ".join(bad)] + lines[pos + 1 :])
+        except ValueError:
+            continue
+        raise ValueError("accepted damaged retirement")
+    for bad_lines in (lines[:-1], lines[::-1], lines + lines[:1]):
+        try:
+            rotations(mode, bad_lines)
+        except ValueError:
+            continue
+        raise ValueError("accepted damaged exchange order")
+
+
 def run(build, work, jobs):
     prod = "libwirelog.a"
     hooks = "tests/libtestlib_prod.a"
@@ -428,8 +600,10 @@ def run(build, work, jobs):
     for invalid in (
         summary[:-1],
         summary[::-1],
-        summary[:27] + ["PAYER wl_session_step 1 2 13 257 - 0"] + summary[28:],
-        summary[:27] + ["PAYER wl_session_step 1 1 13 57 - 0"] + summary[28:],
+        summary[:40] + ["PAYER wl_session_step 1 2 13 257 - 0"] + summary[41:],
+        summary[:40] + ["PAYER wl_session_step 1 1 13 57 - 0"] + summary[41:],
+        summary[:41] + [summary[41] + " 0 0"] + summary[42:],
+        [summary[0], summary[1], summary[2].rsplit(" ", 1)[0] + " 2", *summary[3:]],
         summary + [summary[0]],
         [summary[0], summary[1].replace(" 0 ", " 1 ", 1), *summary[2:]],
     ):
@@ -478,25 +652,30 @@ def run(build, work, jobs):
             )
             if result.stdout != baseline:
                 raise ValueError(f"{mode} changed output or payments")
-            for line in result.stderr.splitlines():
-                if not line.startswith(("SWAP ", "HEAD ")):
-                    continue
-                tag, caller, left, before, body, after, right = line.split()
+            records = [
+                line
+                for line in result.stderr.splitlines()
+                if line.startswith(("SWAP ", "HEAD ", "OWNER ", "NEXT "))
+            ]
+            for line in records:
+                print(mode, line, flush=True)
+            pairs = rotations(mode, records)
+            reject_corrupt_rotations(mode, records)
+            for tag, caller, left, before, body, after, right in pairs:
                 if tag == "HEAD":
                     caller += "_head"
                 if int(before) < 0 or int(body) <= 0 or int(after) < 0:
                     raise ValueError("invalid rotation interval")
                 coverage[caller, left, right] += 1
                 over += int(before) + int(body) + int(after) > 256
-                print(mode, line, flush=True)
     e = "wl_evaluation_control_"
     paid, observed = e + "charge_locked/store", e + "charge_locked/atomic"
     body_sample, held = e + "owned_proof_sample/atomic", e + "held_progress/atomic"
     expected = Counter(
         {
             ("wl_session_source_failure_paid_head", held, held): 8,
-            ("wl_session_source_failure_paid", held, held): 8,
-            ("wl_session_source_failure_paid", paid, observed): 4,
+            ("wl_session_source_failure_paid", held, held): 11,
+            ("wl_session_source_failure_paid", held, observed): 1,
             ("wl_session_source_join_failure_proof", paid, "return"): 1,
             ("wl_session_source_join_failure_proof_head", body_sample, held): 1,
             ("wl_session_source_join_failure_proof", held, body_sample): 1,
@@ -504,7 +683,7 @@ def run(build, work, jobs):
             ("wl_session_source_join_return_paid", held, held): 2,
             (
                 "wl_session_source_ack_complete",
-                e + "private_source_sample/atomic",
+                held,
                 "return",
             ): 1,
         }

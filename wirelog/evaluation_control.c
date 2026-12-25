@@ -9322,6 +9322,19 @@ wl_evaluation_control_owned_proof_sample(wl_evaluation_control_t *control,
     return wl_evaluation_control_observe_attempt(control, id);
 }
 
+/* A separate private payment can outlive the host decision. Observe
+ * its exact active generation without changing that decision or counting
+ * this as a read of the held Native grant. The caller owns the slot. */
+void
+wl_evaluation_control_private_source_progress(wl_evaluation_control_t **slot,
+    uint64_t id)
+{
+    wl_evaluation_control_t *control = *slot;
+    if (!control || !id || control->owner != (const void *)slot ||
+        wl_evaluation_control_active_attempt_id(control) != id) abort();
+    WL_EVALUATION_CONTROL_NEUTRAL_READ(control);
+}
+
 int
 wl_evaluation_control_private_source_sample(wl_evaluation_control_t **slot,
     uint64_t id)
