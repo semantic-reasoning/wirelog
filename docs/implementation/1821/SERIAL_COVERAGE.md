@@ -187,6 +187,110 @@ until the product contract justifies exclusion.
 | C06 / S13 | Android/iOS cross builds, MSVC/Clang/GCC, debug/release/sanitizers; logging ceiling, fuzz/docs switches | R serial behavior/ABI qualification; build-only tooling is not a new evaluator route. Local tests below do not certify all targets; G6 and final #1824 qualification |
 | C07 / S07,S13 | Optimizer selects LFTJ, SIP, K_FUSION, EXCHANGE or materialized JOIN | R serial work follows O05/O09–O12/F05/F06; P redistribution. Refusal today is not permission to omit a default/supported optimizer result from final coverage, G3–G5 |
 
+## Mobile cross-build evidence (#2547)
+
+C03 and C06 cover three CI targets here. Both main runs built wirelog 0.74.0
+with Meson 1.12.0. The Android checkout was
+`2baaa42ac0fbfb815682b3fb607aee1624d2978c` and the iOS checkout was
+`725322956dfb29528693090a2cfbdb9f9ba1e38e`. The iOS workflow moved to
+`xcode-27` between runs. The following comparison returns an empty diff
+for the implementation, cross files and common build inputs.
+
+```sh
+git diff --exit-code 2baaa42ac 725322956 -- wirelog cross meson.build \
+  meson_options.txt subprojects .github/actions/setup-meson
+```
+
+| Successful job | Target and compiler | C03 thread implementation | C06 build and host checks |
+|---|---|---|---|
+| [Android arm64](https://github.com/semantic-reasoning/wirelog/actions/runs/51712872024/job/159860931335) | `aarch64-unknown-linux-android21`, NDK r27c Clang 18.0.3, LLD 18.0.3 | C11 probe linked, `thread_c11.c` | Linked `libwirelog.so` and `libasset_adapter.so`. Both passed minimum PT_LOAD alignment of `0x4000`. |
+| [Android x86_64](https://github.com/semantic-reasoning/wirelog/actions/runs/51712872024/job/159860930946) | `x86_64-unknown-linux-android21`, same NDK and toolchain | C11 probe linked, `thread_c11.c` | Linked `libwirelog.so`. `file` and `readelf -h` reported ELF64 x86-64. The 16 KiB gate applies only to arm64. |
+| [iOS device arm64](https://github.com/semantic-reasoning/wirelog/actions/runs/51736346290/job/159936772374) | `arm64-apple-ios13.0`, iPhoneOS 27.3 SDK, Xcode 27.3 (27C47), Apple Clang 21.0.0 (clang-2100.5.3.3), ld64 27200 | C11 probe failed to link, `thread_posix.c` | Linked `libwirelog.1.dylib`. Archive symbol check and Swift module typecheck passed. |
+
+All three builds also produced `libwirelog_static.a`. With `threads=native`,
+[thread selection](../../../wirelog/meson.build) uses a link probe for
+`thrd_create` and `thrd_join` and defines `WL_HAVE_C11_THREADS` on success.
+The iOS result exercises automatic fallback. Forced POSIX and runtime
+ownership checks belong to #2544.
+
+For each row the build log shows the selected thread object and the
+following ten units compiled separately for the dynamic library and the
+archive. In Ninja output, look for `wirelog_columnar_eval_serial.c.o`
+under both target directories, for example.
+
+- `evaluation_control.c`, `session.c`, `wirelog_advanced.c` and `io/io_adapter.c`
+- `columnar/session.c`, `columnar/eval_serial.c`, `columnar/eval_stack.c`,
+  `columnar/eval_plan.c`, `columnar/memory_governor.c` and `columnar/relation.c`
+
+### Reproduce the mobile checks
+
+The [root build](../../../meson.build) defaults to release, size optimization
+(`s`), LTO and no sanitizers. Both library targets define `WIRELOG_BUILDING`.
+The dynamic library defaults to hidden visibility on Android and default
+visibility on iOS. Embedded mode, IPC and the dynamic plugin loader were off.
+Android set the log ceiling to error. iOS retained trace.
+
+The [Android workflow at the tested SHA](https://github.com/semantic-reasoning/wirelog/blob/2baaa42ac0fbfb815682b3fb607aee1624d2978c/.github/workflows/android.yml)
+supplies NDK r27c at `NDK_PATH` on Linux x86-64. Run in a fresh checkout.
+The arm64 library and adapter use `-Wl,-z,max-page-size=16384`.
+
+```sh
+for abi in arm64 x86_64; do
+  sed -i "s|/opt/android-ndk-r27c|${NDK_PATH}|" "cross/android-$abi.ini"
+  meson setup "build-android-$abi" --cross-file "cross/android-$abi.ini" \
+    -Dandroid=true -Dtests=false -DmbedTLS=disabled -Dwirelog_log_max_level=error
+  meson compile -C "build-android-$abi"
+done
+bash scripts/ci/check-android-alignment.sh build-android-arm64/libwirelog.so
+file build-android-x86_64/libwirelog.so
+readelf -h build-android-x86_64/libwirelog.so
+```
+
+The workflow's asset adapter step also compiles and links the
+[JNI consumer](../../../examples/android/asset_adapter/asset_adapter.c)
+with `aarch64-linux-android21-clang -fPIC -shared`, the alignment flag,
+wirelog, Android and log libraries. It runs the same alignment script on
+the result. The [negative control](https://github.com/semantic-reasoning/wirelog/actions/runs/51712872024/job/159860931374)
+passed when that script rejected the host Linux library's `0x1000`
+alignment. Only the host tools ran.
+
+The [iOS workflow at the tested SHA](https://github.com/semantic-reasoning/wirelog/blob/725322956dfb29528693090a2cfbdb9f9ba1e38e/.github/workflows/ios.yml)
+uses the runner's default Xcode. Check the reported version and SDK before
+comparing a later run.
+
+```sh
+xcodebuild -version
+xcrun --sdk iphoneos --show-sdk-path
+meson setup builddir-ios --cross-file cross/ios-arm64.ini \
+  -Dios=true -Dtests=false -DmbedTLS=disabled
+meson compile -C builddir-ios
+scripts/ci/check-ios-symbols.sh builddir-ios
+cp tests/ios/swift_smoke.swift.fixture "$RUNNER_TEMP/swift_smoke.swift"
+xcrun --sdk iphoneos swiftc -target arm64-apple-ios13.0 -typecheck \
+  -I "$PWD" -I "$PWD/builddir-ios" -Xcc -Wno-incomplete-umbrella \
+  "$RUNNER_TEMP/swift_smoke.swift"
+```
+
+### ABI and runtime limits
+
+The [advanced API](../../../wirelog/wirelog-advanced.h) implementations
+of `wirelog_session_step`, `wirelog_session_snapshot` and
+`wirelog_session_snapshot_typed` compiled on each target. The consumer
+checks cover a narrower surface. Android's adapter uses the I/O context,
+registration and error APIs. On iOS, `nm` found `wirelog_io_register_adapter`,
+`wirelog_io_find_adapter` and `wirelog_io_unregister_adapter` in the archive.
+The [Swift fixture](../../../tests/ios/swift_smoke.swift.fixture) imports
+the [module](../../../wirelog/module.modulemap) and typechecks those calls,
+the adapter ABI version, struct initializer and C callback signature.
+Swift stops before linking. Neither job inspects all session exports or
+executes a target program.
+
+These jobs leave thread affinity, cancellation, work accounting, recovery
+and result delivery untested on devices. Simulator slices and XCFramework
+assembly belong to the separate [packaging helper](../../../scripts/package-ios-xcframework.sh).
+#2304 retains the combined configuration matrix and rerun on a single
+integrated candidate. #2305 retains final merged-SHA acceptance.
+
 ## Windows x64 serial qualification (#2545)
 
 For #2304, Windows x64 LLP64 at `2baaa42ac0fbfb815682b3fb607aee1624d2978c`
