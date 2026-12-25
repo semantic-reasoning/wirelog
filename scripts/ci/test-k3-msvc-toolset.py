@@ -354,7 +354,8 @@ class CheckExtraLogTests(unittest.TestCase):
                  ("max1", 2, (generic.replace("G", "H") + " " + paid + tail).strip()),
                  ("max2", 1, paid + " U224 V157 W80 X72" + generic + " Y176"),
                  ("max3", 1, paid + " D157 D80 U224 V72" + generic + " W176"),
-                 ("max4", 1, paid + tail)]
+                 ("max4", 1, paid + tail),
+                 ("reserve", 1, paid + " U224 V157 W80 X72" + generic + " Y176")]
         for i in range(1, 26):
             if i % 2 == 0:
                 path = gateway + " C96 N384 N384"
@@ -375,11 +376,19 @@ class CheckExtraLogTests(unittest.TestCase):
                     role, owner, generation = "B", 1, 1
                 elif letter in "ACDE":
                     start = 2**64 - int(case[3]) if case.startswith("max") and turn == 1 else 1
+                    if case == "reserve":
+                        start = 2**64 - 2
                     role, owner, generation = "S", 10 * i, start + "ACDE".index(letter)
                 elif letter == "N":
                     role, owner, generation = "N", 10 * i + 1, 1
                 else:
                     role, owner, generation = "R", 10 * i + 2, 1 + "UVWXY".index(letter)
+                    if case == "reserve":
+                        if letter in "UV":
+                            generation = 2**64 - 2 + "UV".index(letter)
+                        else:
+                            owner += 1
+                            generation = 1 + "WXY".index(letter)
                 row.append(f"{role}{work}.{owner}.{generation}.{lifetime}")
             lines.append(" ".join(row))
         return "\r\n".join(lines) + "\r\n"
@@ -408,12 +417,26 @@ class CheckExtraLogTests(unittest.TestCase):
         with self.assertRaises(SystemExit):
             check(production + [("new", "store", "issue", "control")], instrumented)
 
+    def test_window_carry(self):
+        envelope = runpy.run_path(str(Path(__file__).with_name("check-k3-receipts.py")))["envelope"]
+        self.assertEqual(envelope([]), (0, 0))
+        self.assertEqual(envelope([(248, 248), (88, 95)]), (241, -7))
+        self.assertEqual(envelope([(224, 256), (157, 224)] * 8), (157, -792))
+        # A final cheap payment must not hide an earlier one-short floor.
+        with self.assertRaisesRegex(SystemExit, "prefix overflow"):
+            envelope([(248, 247), (1, 256)])
+        # A negative net shift cannot hide a high base after a reset.
+        with self.assertRaisesRegex(SystemExit, "prefix overflow"):
+            envelope([(1, 256), (256, 0)])
+
     def test_retained_session_payments(self):
         check = k3["check_paths"]
         rows = self.payment_windows("default")
         check("default", rows)
         check("snapshot", self.payment_windows("snapshot"))
         for source, replacement in (
+                ("R80.63.1.", "R80.62.1."), ("R80.63.1.", "R80.63.2."),
+                ("R157.62.18446744073709551615.", "R157.63.18446744073709551615."),
                 ("S140.", "S141."), ("N384.", "S384."),
                 ("R224.12.1.", "R224.12.2."), ("R224.12.", "R224.10."),
                 ("B10.1.1.271", "B10.1.1.166"),

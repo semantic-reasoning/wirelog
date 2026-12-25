@@ -23,7 +23,7 @@ SELECTORS = [
     "native-race-step", "native-race-snapshot", "native-initial-step", "native-initial-snapshot",
     "native-initial-alloc-step", "native-initial-mutex-snapshot",
     "live-alloc-step-advance", "live-mutex-snapshot-ack",
-    "root-ack-stop-early", "root-ack-stop-out", "root-ack-stop-in", "root-ack-stop-roll",
+    "root-ack-stop-early", "root-ack-stop-out", "root-ack-stop-max", "root-ack-stop-in", "root-ack-stop-roll",
     "root-ack-stop-refusal",
     "root-ack-stop-refusal-in",
     "root-ack-stop-refusal-late",
@@ -39,6 +39,14 @@ SELECTORS = [
     "live-ids-fusion4-reserve-snapshot-status", "fusion-root-4-flat-step",
     "fusion-root-4-flat-ids-ack-step", "fusion-root-4-flat-ids-native-status-snapshot",
     "fusion-root-1-ids-status-step", "fusion-root-1-ids-native-ack-snapshot",
+    "fusion-root-1-ids-max-proof-status-step", "fusion-root-1-ids-max-proof-native-ack-snapshot",
+    "fusion-root-4-flat-ids-max-proof-ack-step", "fusion-root-4-flat-ids-max-proof-native-status-snapshot",
+] + [
+    f"{boundary}-{route}"
+    for boundary in ("parked-limit-half", "parked-limit-high", "parked-limit-max",
+                     "live-ids-parked", "live-alloc-parked", "live-alloc-parked-ack", "live-ids-reserve-depleted",
+                     "live-ids-reserve-depleted-repeat", "live-ids-reserve-depleted-short", "live-ids-reserve-depleted-exact")
+    for route in ("step", "snapshot")
 ] + [
     f"live-{fault}-{route}-{action}"
     for fault in ("ids", "stop", "ids-roll", "stop-roll")
@@ -82,6 +90,8 @@ TESTS = [f"evaluation_materialized_selectors_{mode}" for mode in SELECTORS] + [
     "evaluation_join_cache_scalar_plain", "evaluation_join_cache_scalar_observed",
     "evaluation_join_cache_scalar_snapshot",
     "evaluation_materialized_body_observed_batch-finance-exhaust-create-recovery-body",
+    "evaluation_materialized_body_observed_batch-finance-exhaust-create-recovery-spare",
+    "evaluation_materialized_body_observed_batch-finance-exhaust-create-failure-spare",
     "evaluation_materialized_body_observed_batch-finance-exhaust-create",
     "evaluation_materialized_body_observed_batch-finance-exhaust-create-native-first",
     "evaluation_materialized_body_observed_batch-finance-exhaust-create-native-second",
@@ -239,7 +249,7 @@ def prepared_profile(actual, stdout, sessions=None):
             name = "evaluation_join_prepared_init_" + route
             summary += ", " + session_profile(route, steps, sessions.get(name, ""))
             check_paths(route, sessions.get(name, ""))
-        summary += ", 128 retained payment windows"
+        summary += ", 132 retained payment windows"
     return summary
 
 

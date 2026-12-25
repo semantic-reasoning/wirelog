@@ -228,7 +228,7 @@ These exist so struct fields can be declared portably; the audit in
 
 Every `atomic_*` call site in `wirelog/` production sources. Counted
 mechanically by `scripts/ci/check-threading-doc.sh`; row count must
-match the script's count (currently **640**).
+match the script's count.
 
 Format: `file:function[#N]` | field | operation | order | justification.
 
@@ -669,7 +669,7 @@ concurrent alias removals cannot underflow the count.
 | `session.c:session_pool_rel_promote#3` | `src->storage_alias_borrows` | `atomic_store_explicit` | relaxed | Leave the closed pool tombstone with no child aliases |
 
 112 + 21 + 37 = **170 atomic call sites** in the summarized groups; the full
-symbol-anchored inventory below covers 640 sites.
+symbol-anchored inventory below covers all groups.
 
 The `#N` suffix counts all atomic sites in a symbol, regardless of operation;
 the first site remains unsuffixed. `scripts/ci/check-threading-doc.sh` uses
@@ -2103,7 +2103,6 @@ DONE. If a stop leaves the receipt holding a claim, its caller preserves that
 receipt and resumes with a fresh live maintenance attempt; it cannot abandon or
 reinitialize the receipt/token while the claim remains held.
 
-The complete current atomic-source inventory contains 640 call sites.
 
 ### Caller-attempt-bound single mutation admission
 
@@ -3170,8 +3169,8 @@ lane owns its controller attachment and is serialized by the BANK mutex;
 rearm additionally holds that controller's mutex. Only this constructor seals
 the class marker. Rearm requires inactive state, ref2, the matching private
 owner and a verified prior report with no callback or ID borrower. It resets
-only the unobservable private financial sequence. Generic/original/BODY IDs
-remain monotone. A context is noncopy, thread-bound external storage; it is
+only the unobservable private financial sequence. Ordinary Normal,
+Original and Native BODY IDs remain monotone. A context is noncopy, thread-bound external storage; it is
 never an engine permission or a saved callback. The TLS byte is only thread
 identity. SOURCE actions return before phase closure and receive no BANK,
 context or controller ID. The original owning slot outlives the BANK and
@@ -3271,6 +3270,31 @@ permission to free storage or observe a different operation's token.
 | `session.c:wl_columnar_session_terminal_action#2` | `tx->metadata_credit.state` | `atomic_load_explicit` | acquire | Distinguish actual RESERVED and COMMITTED header credit before moving its address-bound obligation; refund follows physical header free |
 
 
+### Admission-private financial pairs
+
+Only the K3 reserve constructor seals a controller to its permanent
+admission slot. Each pair has two creation and two attachment references.
+Core publishes one member at a time. The dormant member never enters a
+callback or a worker. For recovery, the synchronous host returns its
+lexical record and all financial borrows before rotation. For the emergency
+slot the checked ACK take or zero-only completion has retired the saved ID.
+The admission excludes concurrent operations. A live generation, retained
+reference or mismatch prevents a rotation. The admission's exclusive operation
+covers both sealed members from synchronous FINISH through the swap.
+Only the retired member's attempt counter and sticky request change.
+No worker, public accessor or separate owner can read that private counter.
+The prior completion stays intact. Quiescence and reference checks alone
+would not support doing this with a caller-visible control.
+The active slot address outlives both members, including
+partial construction rollback. Only the private attempt sequence restarts.
+The completed report survives until another real FINISH on that member.
+
+| Source anchor | Object | Atomic operation | Ordering | Synchronization purpose |
+| --- | --- | --- | --- | --- |
+| `evaluation_control.c:wl_evaluation_control_k3_exclusive` | `control->active_attempt_id` | `atomic_load_explicit` | acquire | Check the inactive publication before either sealed member changes role. |
+| `evaluation_control.c:wl_evaluation_control_k3_exclusive#2` | `control->references` | `atomic_load_explicit` | acquire | Verify creation and attachment are the only references before private rearm. MSVC uses a neutral Interlocked comparison. |
+| `evaluation_control.c:wl_evaluation_control_k3_reserve_rotate` | `old->cancelled` | `atomic_exchange_explicit` | relaxed | Clear the retired generation's sticky request only under the private seal, admission exclusion and ref2 proof. |
+
 ### Exact completed private-financier generation reuse
 
 A retained Normal financial allocation may renew only after its actual owner,
@@ -3300,7 +3324,7 @@ attempt counter; it does not inherit the sealed BANK class's rearm exception.
 The admitted BANK lane holds its mutex while one controller critical section
 proves the actual Source class, owner, creation/attachment reference pair,
 quiescence and prior verified report. Only that sealed class may reset its
-private counter. Real BEGIN publishes the complete active generation before
+private counter during BANK startup. K3 pair rotation uses the separate admission seal. Real BEGIN publishes the complete active generation before
 the actual locked zero check. Cancellation stays sticky. A refused initial
 check completes the actual seven-field report and publishes inactive before
 unlocking; no automatic context or positive coupon was published. Normal and

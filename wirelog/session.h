@@ -264,6 +264,7 @@ wl_session_source_body_parked_t *wl_session_source_body_parked(
     const wl_session_t *);
 wl_session_source_body_parked_t *wl_session_source_k3_recovery_body(
     const wl_session_t *);
+int wl_session_source_k3_recovery_observe(wl_session_t *);
 int wl_session_source_classifier_handoff(wl_session_t *);
 int wl_session_source_body_ack_progress(const wl_session_t *);
 int wl_session_source_body_ack_stop(wl_session_t *, bool discarding);
@@ -844,6 +845,16 @@ int wl_session_source_join_failure_proof(wl_session_t *, unsigned,
 int wl_session_source_join_failure_body_sample(
     const wl_session_source_finance_t *);
 int wl_session_source_k3_failure_metadata(wl_session_t *, unsigned);
+/* Neutral observation of a synchronous Core borrow, never a payment. */
+typedef struct {
+    const wl_session_t *session;
+    wl_evaluation_control_t *control;
+    uint64_t id;
+} wl_session_source_k3_borrow_t;
+const wl_session_source_k3_borrow_t *wl_session_source_k3_exchange(
+    const wl_session_source_k3_borrow_t *);
+void wl_session_source_k3_progress(const wl_session_t *);
+void wl_session_source_ack_progress(const wl_session_t *);
 int wl_session_source_footer(wl_session_t *);
 /* Actual admitted SOURCE scope only. Read callbacks do at most 40 scalar
  * actions and never perform Native work; errors have no direct-read fallback. */

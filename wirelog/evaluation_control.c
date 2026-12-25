@@ -35,6 +35,7 @@ struct wl_evaluation_control {
     bool active;
     wl_evaluation_control_report_t completed;
     const wl_evaluation_control_source_bank_t *source_bank_class;
+    const void *k3_home;
 };
 
 /* The active-generation and cancellation RMWs address aligned uint64 fields. */
@@ -469,6 +470,96 @@ wl_evaluation_control_attach(wl_evaluation_control_t *control,
         control->owner = owner;
     wl_mutex_unlock(&control->mutex);
     return rc;
+}
+
+/* Both members attach to the same permanent admission slot. Only the
+ * current one may be lent to a lexical body. Normal and BANK allocations
+ * never receive this constructor seal. */
+int
+wl_evaluation_control_k3_reserve_create(uint64_t limit,
+    wl_evaluation_control_t **slot, wl_evaluation_control_t **out)
+{
+    if (!slot || !out || *out || (limit != 256 && limit != 672)) return EINVAL;
+    if (out != slot && (!*slot || (*slot)->k3_home != (const void *)slot ||
+        (*slot)->configured_limit != limit)) return EINVAL;
+    wl_evaluation_control_t *control = NULL;
+    int rc = wl_evaluation_control_create(limit, &control);
+    if (rc) return rc;
+    rc = wl_evaluation_control_attach(control, (const void *)slot);
+    if (rc) {
+        wl_evaluation_control_release(control);
+        return rc;
+    }
+    control->k3_home = (const void *)slot;
+    *out = control;
+    return 0;
+}
+
+/* The admission excludes peer operations. No callback, held record or
+ * Native borrower may carry this private generation past its FINISH.
+ * A retained reference vetoes reuse even on a stopped generation. */
+static bool
+wl_evaluation_control_k3_exclusive(const wl_evaluation_control_t *control)
+{
+#ifdef _MSC_VER
+    if (control->active || wl_evaluation_control_active_attempt_id(control))
+        return false;
+    return _InterlockedCompareExchange64(
+        (volatile __int64 *)&control->references, 0, 0) == 2;
+#else
+    return !control->active &&
+           !atomic_load_explicit(&control->active_attempt_id,
+               memory_order_acquire) &&
+           atomic_load_explicit(&control->references,
+               memory_order_acquire) == 2;
+#endif
+}
+
+#ifdef WL_SESSION_TEST_HOOKS
+unsigned wl_evaluation_control_test_repeat_recovery;
+unsigned wl_evaluation_control_test_repeat_emergency;
+#endif
+
+int
+wl_evaluation_control_k3_reserve_rotate(wl_evaluation_control_t **slot,
+    wl_evaluation_control_t **spare, uint64_t identity, uint64_t id,
+    wl_evaluation_control_t *frame, uint64_t generation)
+{
+    if (!slot || !spare) return EINVAL;
+    wl_evaluation_control_t *old = *slot, *next = *spare;
+    const void *home = (const void *)slot;
+    if (!old || !next || old == next ||
+        old->k3_home != home || next->k3_home != home ||
+        old->identity != identity ||
+        old->configured_limit != next->configured_limit ||
+        (old->configured_limit == 256 ? id != UINT64_MAX :
+        id <= UINT64_MAX - WL_SESSION_K3_RECOVERY_GENERATIONS)) return EINVAL;
+    /* Only a distinct, synchronously held generation spans the swap.
+     * Its caller retains the stop decision. Never sample the retired pair. */
+    if (frame) wl_evaluation_control_held_progress(frame, generation);
+    /* Core alone holds both sealed controls after synchronous FINISH.
+     * Admission exclusion covers the entire swap, including the retired
+     * sequence. Neither ref2 alone nor an inactive public ID suffices. */
+    if (!wl_evaluation_control_k3_exclusive(next) ||
+        !wl_evaluation_control_k3_exclusive(old) ||
+        next->owner != home || next->attempt_id || old->owner != home ||
+        old->attempt_id != id || old->completed.attempt_id != id ||
+        old->completed.limit != old->configured_limit) return EBUSY;
+    (void)atomic_exchange_explicit(&old->cancelled, 0, memory_order_relaxed);
+    old->attempt_id = 0;
+    *spare = old;
+    *slot = next;
+#ifdef WL_SESSION_TEST_HOOKS
+    unsigned *repeat = old->configured_limit == 256 ?
+        &wl_evaluation_control_test_repeat_emergency :
+        &wl_evaluation_control_test_repeat_recovery;
+    if (*repeat) {
+        --*repeat;
+        if (wl_evaluation_control_test_seed_attempt_id(next, home,
+            UINT64_MAX - 1)) abort();
+    }
+#endif
+    return 0;
 }
 
 int
@@ -5595,6 +5686,13 @@ wl_evaluation_control_source_observation_move_generic(
  * move can publish its saved generation. BANK's OPERATION control was created
  * before the session escaped and cannot be replaced or destroyed with this
  * context parked. A copy, another bank and another thread cannot sample it. */
+bool
+wl_evaluation_control_source_parked_foreign(
+    const wl_evaluation_control_source_context_t *slot)
+{
+    return slot->thread_cookie != &wl_evaluation_control_source_thread_cookie;
+}
+
 int
 wl_evaluation_control_source_observation_tick_parked(
     wl_evaluation_control_source_bank_t *bank,
@@ -9222,6 +9320,19 @@ wl_evaluation_control_owned_proof_sample(wl_evaluation_control_t *control,
         wl_evaluation_control_active_attempt_id(control) != id) return EINVAL;
     if (!WL_EVALUATION_CONTROL_SAMPLE_CANCEL(control)) return 0;
     return wl_evaluation_control_observe_attempt(control, id);
+}
+
+/* A separate private payment can outlive the host decision. Observe
+ * its exact active generation without changing that decision or counting
+ * this as a read of the held Native grant. The caller owns the slot. */
+void
+wl_evaluation_control_private_source_progress(wl_evaluation_control_t **slot,
+    uint64_t id)
+{
+    wl_evaluation_control_t *control = *slot;
+    if (!control || !id || control->owner != (const void *)slot ||
+        wl_evaluation_control_active_attempt_id(control) != id) abort();
+    WL_EVALUATION_CONTROL_NEUTRAL_READ(control);
 }
 
 int

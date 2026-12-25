@@ -31,8 +31,9 @@ fits in the ring. The first window starts six stores before the request
 cut, at BOOT248. Each subsequent window starts at the preceding end,
 including payments before the next BOOT. A missing window fails the run.
 
-Each route supplies 32 windows. Generation exhaustion contributes five
-including the predispatch retry. The two private refusals contribute
+Each route supplies 33 windows. Generation exhaustion contributes six
+including the predispatch retry and a combined private and emergency
+exhaustion. The two private refusals contribute
 one each. The retained launch contributes thirteen ADVANCE calls with
 twelve intervening STATUS calls on distinct payers. STATUS shares the
 prefix through private 40, then uses private 96, two HOST384 debits,
@@ -77,7 +78,7 @@ Check the first column against the function containing each call.
 | Caller | Birth or continuation | Obligation |
 | --- | --- | --- |
 | col_controlled_step_host_action | String pair uses early. Otherwise observed selects the ordinary parent when the refusal output is supplied, or the lexical constructor when absent. | Keep the observer separate from the Native grant. A parked body and the K3 recovery reserve transfer an existing attachment and rebegin instead. |
-| col_controlled_step_finish | 240 | Both rebegin sites in finish_inner operate on that lexical record. |
+| col_controlled_step_finish_mode | 240 | Both rebegin sites in finish_inner operate on that lexical record. |
 | unary_forward_consume and join_forward_consume | 2304 each | Distinguish forwarding from terminal retirement and release. Neither limit is a per-action price. |
 | seed_maintenance_recover and seed_host_close | 240 each | The explicit generation finish clears the active owner before rebegin or detach. |
 | join_cleanup_dispatch and unary_cleanup_dispatch | Per-dispatch limit | Three rebegin sites each. Constructor refusal returns through the parent footer. |
@@ -1111,6 +1112,115 @@ with no cleanup owner to register. Their receipts do not qualify a
 frameless 48 payment, an exhausted private counter, a failed reserve
 or an independent fresh cleanup birth. Counting observations alone
 does not bound the calls between them.
+
+#### PARKED and recovery generation boundaries
+
+The private PARKED return keeps a completed generation through
+`UINT64_MAX / 2` inclusive. Above that threshold a clean return disposes
+of the allocation. A resumed request then needs a fresh lexical owner.
+If birth fails with ENOMEM or EOVERFLOW while a frame or receipt is held,
+authenticate that debt and the Original before latching the constructor
+error. The next turn uses the existing failed-Native recovery path.
+A retryable identity claim still retries before dispatch.
+
+For a recovery activation reserve six generation numbers before transfer.
+Count the opening request, gateway, at most one cleanup or receipt split,
+LATE, unary registration and the return tail. A failed activation can
+use fewer. No successful rebegin can wrap within this budget. Below six
+remaining, check the inactive owner, allocation identity, completed
+attempt and exclusive pair of references. The admission owns a sealed
+pair of 672 controllers. Rotation selects its dormant member without
+a new global identity, memory allocation or retry loop.
+
+On the replacement path the first validated FRAME_OBSERVE keeps its
+private 224 payment live through the exchange. The three same-generation
+samples in the [replacement ledger](K3_SOURCE_RETURN.md#rotation-of-a-settled-pair)
+leave that payment and the terminal decision unchanged. FINISH and any
+rotation of the 256 payer follow the exchange. The second FRAME_OBSERVE
+still runs before activation.
+
+The STEP and Snapshot selectors seed counters before real BEGIN calls.
+They exercise equality and both sides of the parking decision, failed
+replacement birth, and a cancelled recovery with zero, five or six
+generations left after global identity exhaustion. The zero-remaining
+case also forces the 256 payer to its last generation for the exchange.
+Its final receipt checks that three samples have occurred and the 672
+slot has changed. The next frame receipt must show a different 256
+allocation at generation one and the same new 672 slot. The allocation fault
+also runs the healthy successor sequence. The repeat variant cancels
+four recovery attempts at the maximum ID. Each reentry visits the other
+allocation. On the third and fourth activations the last cancellation
+report must survive the next BEGIN. The fifth activation starts at one.
+
+#### Emergency payments across a final generation
+
+Core holds a distinct attached 256 standby for the emergency payment
+slot. BANK keeps the address of the slot through ACK observation and
+adoption. The active ID is cleared on adoption or after the zero-only
+FINISH. Only a checked final report at `UINT64_MAX` permits replacement.
+This applies to the zero-only ACK, metadata, proof and paid JOIN return.
+The next BEGIN reads the new slot. The old attempt number stays in the
+old report. No generation is transferred while active. No new physical
+BEGIN site or debit is needed for the swap.
+
+A still-live Native grant or successfully checked proof body spans the
+emergency exchange on two routes. The [interval ledger](K3_SOURCE_RETURN.md#emergency-exchange-under-a-surviving-obligation)
+counts their own cancellation observations through this exchange.
+Neither one refunds the stopped Source. Without a live enclosing owner
+the exchange performs no middle observation.
+
+Before retirement the actor may sample a separate emergency payment.
+During synchronous settlement and ACK classification only the matching
+session can use the borrowed control and active ID. Recovery selectors
+borrow the new recovery generation instead. Restore the previous view
+before returning or ending the attempt. Native observation does not
+sample a concurrent 157 payment. That payment checks its slot owner
+and ID separately. None of these neutral reads authorizes new work.
+The [retirement and successor checks](K3_SOURCE_RETURN.md#retirement-and-successor-checks)
+separate the old active tail, the settled pair and any subsequent
+publication from the surrounding caller interval.
+
+Both pairs maintain the same invariant. At creation both members are
+inactive with counter zero and two references. The current member
+alone can leave its home for a synchronous lexical activation. The
+recovery store consumes that record on return. A paid emergency action
+relinquishes its ACK before FINISH, and a zero-only close clears its ID
+before rotation. BANK holds only the stable home address across rearm.
+The dormant member has no active publication, pending job or loan.
+Check the matching home seal on both allocations, the current identity,
+completed ID and limit, quiescence and both reference counts. Clear the
+old cancellation and private counter, preserve the report and exchange
+the pointers. No operation that can refuse remains after the first
+write. The new dormant member therefore satisfies the same invariant
+for the next depletion. Ordinary Normal and Original sequences cannot
+use this transition. Each real BEGIN still creates a separate lifetime.
+
+In the `reserve` window the private owner reaches its final generation
+at the gateway. The emergency owner pays 224 and 157 on its last two
+generations. A different allocation pays 80, 72 and 176 on generations
+one through three. STEP still incurs BANK 10 before 176. The same
+performed-work floors as `max2` apply without credit for replacement.
+All four prepared histories check a single completed launch, the same
+Original debit, healthy output and successors. The receipt checker
+rejects a repeated allocation, a premature switch and a skipped ID.
+
+The stopped ACK history adopts the final generation for a real 224
+payment before rearming on the new owner. It repeats on a fresh
+session with the last ID positioned at the zero-only close. The first
+run's observed turn count positions the fault and supplies no work
+credit. A monotonic seed of zero checks that the replacement remains
+unused. Separate K1 and flat K4 selectors exhaust the global namespace
+and finish a 224 proof on the last emergency generation. K1 Snapshot checks one rotation. On the longer histories three more
+payments force the same boundary before a payment on attempt one.
+Adjacent allocations must differ. The standalone finance fixture also
+checks eight distinct issue ordinals, stale identity, live and borrowed
+refusals, frozen completion and ordinary Normal exhaustion.
+
+The receipt-only STEP and
+Snapshot histories retain the terminal private report, fail replacement
+birth, then observe exactly one resumed ACK and removal of its full key.
+They verify nonpublication before a successful retry. These histories
+do not certify the optimized caller cost of the slot transfer.
 
 #### The two live generations at Native FINISH
 

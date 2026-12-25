@@ -15,7 +15,447 @@ the controller nor a Native authorization escapes Core. Settlement or another
 transfer revokes the saved generation. A stop returns through the full locked
 generic checkpoint, which preserves the actual financial report.
 
-## Scalar upper between observations
+## Complete calls at the pending admission boundary
+
+The Linux Clang gate `ci_k3_call_bounds` uses the production translation
+units from the Meson compilation database. Its [ledger](../../../scripts/ci/k3-call-bounds.txt)
+lists the upper for each path, then the local cost of each reached
+statement. Nested functions contribute their own local costs on **each**
+call, including the two exclusivity checks. The gate compares predicates,
+branch choices, callees, stores and returns with this independent review
+surface. A new loop, indirect call, unknown callee, missing return or
+changed guard requires review. Negative fixtures also exercise recursion
+and a one-unit overflow.
+
+Use the [scalar convention](../2299/STRING_SOURCE_CARRY.md). Include
+literal and identifier reads, explicit casts, destination addresses,
+stores, load and arithmetic operations, direct targets, decisions, calls
+and returns. Count both operands of logical expressions even when C
+skips one. The resulting overestimate gives no observation credit.
+Lease initialization costs 12 scalar stores, 11 implicit zeroes and the
+explicit null expression. Count a handling cost for the comma and void
+expression left by the disabled meter. Expand both mutex wrappers. Only
+the actual system mutex calls and atomic interiors are opaque. The
+pthread ledger normalizes the two equivalent mutex names and success
+constant after counting their arguments. This is a source bound, with
+no credit for optimizer elimination or elapsed time.
+
+| Complete public call, from function entry through return | Upper |
+| --- | ---: |
+| STEP, foreign actor with a parked context | 165 |
+| STEP, foreign actor after ACK birth refusal | 189 |
+| STEP, foreign actor with a live ACK | 193 |
+| STEP, busy admission without a stopped ACK | 177 |
+| Snapshot and try_destroy during pending STEP, no source ticket | 185 and 142 |
+| STEP, Snapshot and try_destroy on admission lock failure | 117, 129 and 50 |
+| Unsupported controlled STEP and Snapshot | 73 and 101 |
+| Null STEP, null Snapshot and try_destroy with an empty slot | 52, 6 and 12 |
+
+For the pending cases the caller holds a valid controlled session.
+No retirement lease has been installed on this invocation. A pending
+STEP excludes Snapshot and CLOSE. The foreign parked check runs only
+under idle admission. It may refuse, never authorize a continuation.
+The original actor still authenticates its actual slot and generation.
+Previously the foreign parked path traversed retirement setup and both
+lease cuts. Expanding that path gave 327 even with no retirement ID.
+The regression performs three consecutive STEP, Snapshot and checked
+CLOSE refusals on another thread and checks no callback, slot loss,
+new ACK sample or ID change before resuming.
+
+On owner reentry with a live ACK the complete successful poll costs 87.
+The foreign and owner paths share the prefix through the call front.
+From 193 remove the foreign poll body (19), checked unlock body (7)
+and mutex unlock body (15). Keep all remaining post-call costs as
+slack. Adding 87 gives **239** through the return of the successful
+owner poll. Only the real cancellation sample is an observation.
+This bound ends before dispatch.
+
+### Rotation of a settled pair
+
+Admission exclusion and the
+[private pair protocol](../../THREADING.md#admission-private-financial-pairs)
+protect both members during exchange. The caller checks both active
+publications, reference counts, attachment owners and the previous
+completion. The exchange needs no new controller lock or owner transfer.
+
+For recovery, Core takes the exact 672 pair from the authenticated
+operation admission. A successful 224 FRAME_OBSERVE payment and backend
+validation now precede the exchange on the same live frame. Three neutral
+cancellation RMWs check that frame's active generation, before the call,
+after the pair's home and threshold checks, and after the caller binds
+the result. The middle sample precedes both exclusivity checks. There is
+no callback between these checks and the swap. Even on its last generation
+the distinct 256 frame settles only after the third sample. The second
+FRAME_OBSERVE remains in place on success.
+
+The ledger charges the full caller assignment, the full recovery wrapper
+and both endpoint sample bodies to each adjacent interval. The successful
+bounds are **187** through the middle sample and **232** from there through
+the last sample. The observations authorize no new work and provide no
+refund. Costs before the first sample and after the third remain outside
+these two bounds.
+
+### Emergency exchange under a surviving obligation
+
+Emergency exchange follows the 256 generation's FINISH. In the prepared
+`reserve` history the last 157 has settled, while the same live Native
+grant spans the swap. In the failed Native constructor proof a distinct
+lexical body is still active. Its successful checked observations bracket
+the swap. Neither FINISH nor rotation is a successful observation.
+
+The [pre-fix ledger](https://github.com/semantic-reasoning/wirelog/blob/930ed575/scripts/ci/k3-call-bounds.txt)
+gives 229 and 227 for the corresponding call expressions. To derive a
+**lower** bound on these particular successful paths, inspect the branch
+choices. Every failure disjunction runs to its last operand, both
+exclusivity conjunctions run to completion and the identity and 256
+branches take the recorded arms. Every counted call runs. Drop two
+explicit casts, the implicit wrapper return and one unit each from
+the two slot reads and two slot writes. This leaves at least 222 for
+the Native call and 220 for the body call.
+
+* Native adds the final-ID test (4), next call front (3), held test (2),
+  inner call front (8), generation guard (10) and active ID accessor (9).
+  The interval costs **at least 258** before the next cancellation RMW.
+* Body adds the final-ID test (4), the next body call front (3), null
+  and three live-body tests (3 and 17), checked sample front (9) and
+  active ID accessor (9). Even omitting the ownership guard and caller
+  stop tests the interval costs **at least 265**.
+
+Core now forwards the exact live control and generation through the
+exchange. An intervening neutral RMW grants no new work. The checked
+body sample still latches a concurrent cancellation. On Linux C11 and
+POSIX the ledger includes both caller tails and the generation guards.
+It bounds Native at **208 and 214**, and the active proof body at
+**251 and 249**. The suffix omits the middle sample's ID guard, which
+precedes its cancellation RMW. Both parts include its RMW expression.
+A changed live argument or an eight-unit suffix increase fails the gate.
+
+With no live grant or successfully observed body there is no such cut.
+The bare rotation costs 193 and the wrapper 223. The call expressions
+alone cost 229 for zero-only ACK, metadata and absent or stopped body,
+and 235 for a missing held grant. Their outer bounds remain open.
+
+### Correlated payment windows
+
+For a covered window let x be incoming Source plus Native carry, with
+both components nonnegative and x at most 256. A priced store with a
+disjoint performed floor L and work W maps x to max(0, x − L) + W.
+Every prefix therefore has the form max(B, x + D). Start B and D at
+zero. Update B to max(0, B − L) + W and add W − L to D. Check
+max(B, 256 + D) at every prefix, including a final payment before
+rearm. The receipt checker compares this expression with the actual
+inherited set for every checked window. An accepted window preserves
+the input domain, so any legal repetition of those same windows also
+preserves it. Denial, FINISH and rotation are the identity. No positive
+payment or floor is inferred from a refusal. Existing HOST384 and setup
+exclusions remain as described in the issuer worksheet.
+
+These bounds cover the listed calls on Linux C11 and POSIX. They do
+not certify a sequence of refusals as a new Source cut, the complete
+successful STEP or Snapshot, or the Windows profiles. In particular,
+the earlier successful reentry worksheet below predates the current
+admission guards. Its central row requires re-expansion before use on
+this implementation.
+
+## Whole success histories and replacement neighborhoods
+
+The earlier local 254 recovery expression was **insufficient** for the interval.
+In the implementation at b8e36726 the successful threshold check adds
+eight, the result bind one and its test two. The subtotal is 265 before
+the FRAME_OBSERVE tails. An upper above 256 leaves the path open.
+
+Run the diagnostic from the repository in the project's Python environment.
+Use a separate static Clang build per provider. Both commands deliberately
+report unresolved intervals with a nonzero exit status.
+
+```sh
+for provider in native posix
+do
+    CC=clang meson setup "build-k3-$provider" --default-library=static \
+        -Db_lto=false -Dthreads="$provider" --buildtype=debugoptimized
+    python scripts/ci/check-k3-success.py "build-k3-$provider"
+done
+```
+
+The normal Meson test `evaluation_k3_calls` has two independent controlled
+sessions. One evaluates a nonempty two-JOIN chain with signed delivery
+through STEP. The other evaluates directly through Snapshot. Each removes
+and reinserts one input and checks literal output, a positive completed
+report, a subsequent clean STEP, a read-only Snapshot and checked CLOSE.
+The diagnostic relinks the fixture with the normal production archive
+without fault hooks, then compares the same fixture against a temporary
+instrumented copy. A different tuple, sign, callback multiplicity,
+terminal status or continuation count fails the comparison. Counts below
+exclude the client's input edits between operations.
+
+The probe uses Clang's preprocessed C AST. It counts a **subset** of
+the scalar convention, including function entries, reached simple
+declaration stores and call-free predicates, assignments and loop tests.
+It omits argument and return overhead, most member loads, expressions
+containing calls and opaque interiors. It takes only the mandatory left
+side of short circuits. A candidate boundary is a cancellation access or
+a potential payment store in the controller. Even a failed or unrelated
+sample may split the trace. This optimistic split gives **no** credit
+against the accounting contract. Neither a small count nor a matching
+result proves an upper. No hardware-instruction conversion is used.
+
+Production CALL lines give the API, result, number of invocations, number
+of candidate boundaries, total, entry prefix, peak including both ends,
+return suffix, peak endpoints and the function crossing 256. EAGAIN
+keeps the open interval. No successor call is charged for the client's
+time. The forced-generation histories separately use test objects,
+including test callbacks, to locate every replacement site. SWAP lines
+give the caller, previous candidate, counts before, inside and after the
+replacement, and next candidate or public return. For a live exchange, HEAD
+ends and SWAP starts inside the call at the middle sample. The probe
+requires a matching live controller identity and generation at all three
+samples. The missing outside portion at this shared endpoint is zero.
+These diagnostic rows
+include test overhead and use individual public calls. They establish
+reachability only. An observed held grant does not service Source.
+
+### Counterexamples on the rebased production sources
+
+Through 706dd881, Linux x86-64 Clang 23 C11 and POSIX produced identical
+results for these histories. The 22 completed operations included 11,150
+EAGAIN continuations. The temporary instrumented objects use -O1 and the
+production preprocessing flags. These are partial counts before any
+external or prepaid boundary classification.
+
+| Complete operation | Peak counted work | Location |
+| --- | ---: | --- |
+| Creation | 5,674 | Entry to return |
+| Evaluating STEP | 21,963 | Generic zero sample to the next locked charge sample |
+| Evaluating Snapshot | 5,115 | Locked payment to the next locked charge sample |
+| Clean STEP | 7,355 or 11,331 | Entry to return |
+| Read-only Snapshot | 1,703 or 1,756 | Entry to first candidate |
+| Checked CLOSE | 60,862 | Last locked payment to return |
+
+### Isolating a real violation after evaluating Snapshot
+
+Each production CALL has a PAYER row. Its fields are API, number of
+activations, Original attempt ID (zero if absent), Original candidates,
+Original peak, issuer of the largest other peak and that peak. STEP and
+Snapshot identify the Original through the session. For each active ID
+publication the probe starts a separate interval on that controller
+address. Clearing the ID ends the interval. Reusing the address or ID
+does not join attempts. Only cancellation accesses and positive payment
+stores on that controller split its spans. The probe retains the active
+set across EAGAIN and rejects overlapping publications on one controller
+or a live attempt at terminal return. This serial fixture does not
+establish ownership of all intervening work. Another controller can
+finance a nested operation while the Original is live.
+
+An unchanged STEP after an evaluating STEP has no activation. After
+evaluating Snapshot it has exactly one. Before the fix, attempts 2, 5
+and 8 each ran **1,174** counted units from publication to retirement
+without a payment or observation. The dispatch through the committed
+transaction and FINISH alone accounted for 1,104 between the BEGIN
+return and the FINISH call. There was no other grant, callback, input
+edit or public return in that span. This exceeds 256 on one live
+Original even excluding the unowned ends of the 11,331-unit call.
+
+For the quiet adopted DONE transaction, STEP now retains the ordinary
+BEGIN, owner binding and FINISH but skips repeat producer dispatch.
+Thirteen neutral held observations sample this same Original. They do
+not authorize a charge or change the completed result. All three attempts
+have zero consumption and no delivery. A wrong attempt or an injected
+257-unit gap fails the diagnostic. The current entry prefix is 9,029 and the
+suffix is 1,877. The largest live partial count is **57**.
+
+### Separate expansion for the quiet STEP witness
+
+The following worksheet applies only to attempts 2, 5 and 8 on the two
+Linux providers. The committed transaction is already adopted, there is
+no unbound parent, the recursive bootstrap and prepared retry tests are
+false, the ordinary FINISH path owns the current ID and the mutex calls
+succeed. The two producer loops are never entered. These are the branch
+choices of this reproducer. A changed predicate or route needs a fresh
+expansion.
+
+Expand the preprocessed expressions on this path, including each nested
+call. Count direct targets, decisions, returns, stores and argument
+expressions. Include even the address and load for destination members,
+one entry per function, both costs of every enclosing logical operator
+and the actual operands reached by short circuit. Charge declaration
+initializers at the declaration and the whole call front at the caller.
+The held sample and active ID accessor contribute 33 through the RMW
+and 3 on return. Include the preceding tail and the next front when both
+exist. The 17-unit system mutex wrapper includes the system call front.
+As in the call ledger, exclude only the opaque system and atomic interiors.
+
+| Successive endpoints | Local and nested contributions | Subtotal |
+| --- | --- | ---: |
+| Publication to first sample | BEGIN 24, unlock 17, drive 25, sample 33 | 99 |
+| ID binding | Drive 35, samples 36 | 71 |
+| Abort intent and completed owner | Drive 117, samples 36 | 153 |
+| Parent binding | Drive 48, parent live 51, samples 36 | 135 |
+| Handoff and old receipt | Drive 61, samples 36 | 97 |
+| Bookkeeping | Drive 28, samples 36 | 64 |
+| Finish selection | Drive 9, mode 42, main 19, debt 41, close 17, parent 51, samples 36 | 215 |
+| Error dispatch | Mode 42, dispatch 19, samples 36 | 97 |
+| Inner finish admission | Mode 15, inner 21, debt 41, close 17, samples 36 | 130 |
+| Bootstrap | Inner 17, bootstrap 66, reduce progress 31, samples 36 | 150 |
+| Retry | Inner 26, retention 8, custody 83, samples 36 | 153 |
+| Frontier | Inner 69, frontier 34, retirement 8, samples 36 | 147 |
+| Receipt checks | Inner 83, completed owner 17, samples 36 | 136 |
+| Last sample to active ID clear | Tail 3, inner 16, FINISH 167, lock 17, stop 10 | 213 |
+
+Allow an additional 40 in **every** row. This covers 11 for duplicating
+the sample expression across its split, 10 for the ID publication front
+and 19 for result transport. The two-field BEGIN result crosses three
+returns and a binding (at most four scalar reads or stores per transfer).
+The dispatch pair crosses one return and a binding in a separate row.
+FINISH writes the seven completion fields before clearing the ID, with
+the field initializers already expanded. Its own result returns after
+the clear. The largest sum is **255**. This manual bound is local to the
+live witness. The automated diagnostic checks the shape and partial
+counts and does not enforce the expanded worksheet.
+
+The 23,129 STEP span crosses public returns. Within the longest
+Original-only slice the initial evaluation counts 1,283, 10,814 and
+10,409 on turns 2,532 through 2,534. The middle turn includes 1,596
+in status observation and 1,242 in Original entry checks. The CLOSE tail first
+crosses 256 in `wl_columnar_eval_delta_observer_close_pending` and
+includes teardown after the last active attempt. No whole success
+history is certified by these results.
+
+### Forced replacement histories
+
+At b8e36726 the five replacement sites produced 17 forced intervals. Each
+of the eight recovery switches had a 203 prefix and 160 suffix. Emergency
+metadata, zero-only close and the body-free proof also crossed 256 in the
+fault builds. The two held returns and the proof with a body had shorter
+intervals bounded by samples of a different obligation. Treating any of
+these samples as a Source refund would hide the outstanding work.
+
+Through 7c2d29f6 the same 17 switches produce 28 intervals on each
+provider. All eight recovery switches have a prefix of 2, a first part
+of 35, a second part of 48 or 22, and a suffix of 5. The six longer
+emergency intervals remain above 256 in the fault builds. The two live
+Native returns and one live proof now also have a middle observation.
+The probe checks the three allocation and generation pairs and invalidates
+its match across any intervening controller activation or settlement.
+The production bounds above rely on the checked scalar ledger.
+
+### Live controllers in the 22 completed operations
+
+Each LIVE row names the API and the cumulative activation ordinal on
+the caller. Six pairs follow, each giving the total counted work and the
+largest contiguous slice. O denotes an active Original. P denotes one
+other active controller and M denotes two or more others. Classify
+each unit once, at the set of publications on this actor when it ran.
+An access to an active controller or a change in membership ends a
+slice. Neither ending resets any other controller's PAYER interval.
+A public retry preserves both the membership and the pending interval.
+The fixture has no overlapping public callers.
+
+The table shows totals, in execution order. A and B evaluate through
+STEP and Snapshot respectively. The three rounds use the initial input,
+removal and reinsertion. Read denotes the subsequent read-only Snapshot.
+In every row the six columns sum to CALL. Zero in the O column can
+mean that a private controller was already active when Original began.
+
+| Operation | CALL | None | P | M | O | O + P | O + M |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| A create | 5674 | 5578 | 96 | 0 | 0 | 0 | 0 |
+| A evaluate 1 | 65452525 | 25858 | 650949 | 47520 | 2277574 | 41656665 | 20793959 |
+| A quiet STEP 1 | 7868 | 7868 | 0 | 0 | 0 | 0 | 0 |
+| A read 1 | 13336 | 2924 | 0 | 0 | 8729 | 1683 | 0 |
+| A evaluate 2 | 73733626 | 26267 | 650949 | 47520 | 2716421 | 48783709 | 21508760 |
+| A quiet STEP 2 | 7868 | 7868 | 0 | 0 | 0 | 0 | 0 |
+| A read 2 | 12855 | 2924 | 0 | 0 | 8248 | 1683 | 0 |
+| A evaluate 3 | 83342310 | 26267 | 650949 | 47520 | 2543307 | 56043013 | 24031254 |
+| A quiet STEP 3 | 7868 | 7868 | 0 | 0 | 0 | 0 | 0 |
+| A read 3 | 13336 | 2924 | 0 | 0 | 8729 | 1683 | 0 |
+| A CLOSE | 67894 | 64484 | 3410 | 0 | 0 | 0 | 0 |
+| B create | 5674 | 5578 | 96 | 0 | 0 | 0 | 0 |
+| B evaluate 1 | 38896772 | 3102 | 6177 | 1269 | 0 | 12560455 | 26325769 |
+| B quiet STEP 1 | 11276 | 10818 | 0 | 0 | 458 | 0 | 0 |
+| B read 1 | 13262 | 2850 | 0 | 0 | 8729 | 1683 | 0 |
+| B evaluate 2 | 40772575 | 3306 | 4013 | 252 | 0 | 13909471 | 26855533 |
+| B quiet STEP 2 | 11276 | 10818 | 0 | 0 | 458 | 0 | 0 |
+| B read 2 | 12781 | 2850 | 0 | 0 | 8248 | 1683 | 0 |
+| B evaluate 3 | 40904621 | 3306 | 4013 | 252 | 0 | 13956284 | 26940766 |
+| B quiet STEP 3 | 11276 | 10818 | 0 | 0 | 458 | 0 | 0 |
+| B read 3 | 13262 | 2850 | 0 | 0 | 8729 | 1683 | 0 |
+| B CLOSE | 166436 | 95479 | 51121 | 19836 | 0 | 0 | 0 |
+
+The largest individual slices in column order were 60,823, 2,654,
+268, 22,506, 11,785 and 5,390. The 60,823 is after the last CLOSE
+settlement. The three 7,868 quiet calls in A have no publication at
+all. In B the corresponding calls have a single zero-work Original,
+458 units while live and a largest slice of 57. The 22,506 in A
+spans retries. These classifications locate exposure. In particular,
+no active publication does not establish an exemption, and a surviving
+Original does not automatically pay all nested work. The ledger does
+not use these totals to certify lifecycle costs, reentry, a mixed
+interval or a 256 upper.
+
+### Retirement and successor checks
+
+For the fault builds the actor clock advances only inside public calls.
+The live set can outlast the invocation. OWNER records the caller, turn,
+action, old and new allocation identities, completed generation, issuance
+ordinal, report consumption and limit, last matching access to retirement,
+retirement to wrapper entry, surviving Original and other count, middle
+frame identity, terminal peak and number of positive payments. The probe
+matches the actual slot store to one unused retirement on the old allocation.
+Neither member may still be live. The peak starts at the final positive
+payment or the last private ACK poll for a zero-only close. It includes
+all subsequent gaps on that generation through clearing its active ID.
+For exchanges with a frame the live identity and ID must match the three
+observations. NEXT identifies the first new activation between wrapper
+return and the next candidate and counts publication to that access.
+Three zeroes mean no such birth in this interval.
+
+The six long neighborhoods at 7c2d29f6 came from two selector modes.
+The table compares the old and new active tails. The settled column
+ends at wrapper entry. The next prefix belongs to a new publication.
+The last column is the current SWAP sum with hooks, including both
+outer ends. The columns overlap and must not be added together.
+
+| Mode and action | Consumed | Active tail before → after | Settled | Active peak now | Next prefix before → after | SWAP now |
+| --- | ---: | ---: | ---: | ---: | --- | ---: |
+| root ACK, settlement 1 | 224 | 324 → 55 | 53 | 69 | new ACK 1, 23 → 23 | 246 |
+| root ACK, unpaid close | 0 | 1384 → 55 | 53 | 90 | none | 183 |
+| status STEP, proof 8 | 224 | 34 → 34 | 22 | 87 | none | 1973 |
+| status STEP, metadata 4, first | 224 | 140 → 55 | 53 | 78 | recovery 1, 472 → 48 | 360 |
+| status STEP, metadata 4, second | 224 | 140 → 55 | 53 | 78 | recovery 5, 472 → 48 | 419 |
+| status STEP, metadata 4, third | 224 | 140 → 55 | 53 | 78 | recovery 9, 472 → 48 | 393 |
+
+In `root-ack-stop-max` the first payment leaves Original active. The
+second close has no surviving grant. On that close at 7c2d29f6, between
+the last private ACK poll and clearing its ID, the production classifier
+alone calls `wl_session_source_step_observe_entry` 19 times and
+`wl_session_source_classifier_progress` 11 times on the closed-scope
+branch. Count only entry, the scope initializer, the mandatory parts of
+the predicates and the capture-admission initializer. The first contributes
+1 + 2 + 5 + 2 + 3 each and the second 1 + 2 + 3 + 4 + 2 + 3.
+Thus **19 × 13 + 11 × 15 = 412** even without the test hooks, private
+FINISH or caller work. The stopped operation cannot supply an observation
+and no other generation interrupts this segment. This witnesses a real
+gap on the exercised path. It does not use all 1,384 as production work.
+
+In `fusion-root-1-ids-max-proof-status-step` Original and another
+controller survive. A zero store can split SWAP without observing the
+old payment. The proof suffix extends to public return. Each subsequent
+metadata exchange reverses the same pair. The following recovery opens
+on a third allocation. It cannot borrow the metadata receipt. Sampling
+its ID at successful rebegin shortens its first gap. The synchronous
+selectors retain that identity until they return. Their later work
+still needs independent bounds.
+
+The ACK actor now observes through classification and settlement, then
+drops the borrowed view before FINISH. A held Native return also samples
+its separate 157 payer through the checked slot. These reads do not
+increase consumption, repay Source, change the recorded stop or restart
+a retired generation. Four of the 28 diagnostic intervals still cross
+256. They span the proof return and the three metadata neighborhoods.
+Neither a small active tail nor a large hook-inclusive sum settles the
+remaining production costs.
+
+## Earlier scalar upper between observations
 
 Use the scalar C convention in the [Source carry worksheet](../2299/STRING_SOURCE_CARRY.md).
 Include the mutex wrappers through the actual system-call fronts. Exclude

@@ -304,7 +304,10 @@ static bool stop_ack, stop_on_resume, pending_ack_stop, arm_ack_stop, roll_ack,
 extern void (*wl_session_test_k3_ack_observer)(unsigned, uint64_t);
 extern void (*wl_session_test_k3_failure_receipt)(unsigned, uint64_t,
     const wl_evaluation_control_report_t *);
-static uint64_t ack_reserve_id;
+extern int wl_session_test_seed_k3_failure(const wl_session_t *, uint64_t);
+static uint64_t ack_reserve_id, ack_first_identity;
+static bool max_ack, replaced_ack;
+static unsigned zero_ack_turns;
 static unsigned ack_samples, ack_opens, ack_payments, ack_closes;
 static bool ack_taken, ack_paid, ack_foreign, refuse_ack, late_ack, tls_ack,
     entry_ack;
@@ -313,8 +316,10 @@ static void ack_observed(unsigned phase, uint64_t id)
 {
     CHECK(id);
     if (id != ack_reserve_id) {
-        CHECK(!ack_reserve_id ||
-            (ack_taken && ack_paid && id > ack_reserve_id));
+        if (max_ack && !ack_reserve_id) CHECK(id == UINT64_MAX);
+        CHECK(!ack_reserve_id || (ack_taken && ack_paid &&
+            (id > ack_reserve_id ||
+            (max_ack && ack_reserve_id == UINT64_MAX && id == 1))));
         ++ack_opens;
         ack_reserve_id = id;
         ack_taken = false;
@@ -335,6 +340,14 @@ static void ack_payment(unsigned action, uint64_t identity,
     if (!ack_taken || ack_paid) return;
     CHECK(identity && report && report->attempt_id == ack_reserve_id &&
         report->limit == 256 && report->consumed == 224 && !report->result);
+    if (max_ack) {
+        if (!ack_payments) ack_first_identity = identity;
+        else {
+            CHECK(identity != ack_first_identity &&
+                report->attempt_id == ack_payments);
+            replaced_ack = true;
+        }
+    }
     ack_paid = true;
     ++ack_payments;
 }
@@ -353,6 +366,11 @@ static void return_observed(const wl_session_t *session, bool step,
     if (cut == (early_ack ? 6u : 4u) && arm_ack_stop) {
         CHECK(!wl_evaluation_control_test_source_observation_cancel_at);
         arm_ack_stop = false;
+        if (zero_ack_turns)
+            CHECK(!wl_session_test_seed_k3_failure(session,
+                UINT64_MAX - zero_ack_turns));
+        if (max_ack) CHECK(!wl_session_test_seed_k3_failure(session,
+                UINT64_MAX - 1));
         if (refuse_ack) wl_evaluation_control_test_source_ack_refusals = 4;
         if (roll_ack) {
             wl_evaluation_control_t *control = root_session->evaluation_control;
@@ -372,11 +390,26 @@ static void return_observed(const wl_session_t *session, bool step,
     }
 }
 
+static void unexpected_delivery(const char *name, const int64_t *row,
+    uint32_t width, void *data)
+{
+    (void)name; (void)row; (void)width; (void)data;
+    CHECK(false);
+}
+
 static bool checked_parked_return;
 static void *foreign_body_step(void *unused)
 {
     (void)unused;
-    CHECK(wl_session_step(root_session) == EBUSY);
+    uint64_t id = ack_reserve_id;
+    unsigned samples = ack_samples;
+    for (unsigned i = 0; i < 3; ++i) {
+        wl_session_t *slot = root_session;
+        CHECK(wl_session_step(slot) == EBUSY);
+        CHECK(wl_session_snapshot(slot, unexpected_delivery, NULL) == EBUSY);
+        CHECK(wl_session_try_destroy(&slot) == EBUSY && slot == root_session);
+        CHECK(ack_reserve_id == id && ack_samples == samples);
+    }
     return NULL;
 }
 
@@ -869,10 +902,34 @@ extern void (*wl_columnar_session_test_ordinary_finance_entry)(
     const wl_col_session_t *, unsigned, bool, bool);
 static bool serial_ids, stop_native_birth;
 static unsigned serial_proofs;
+static bool max_proof, proof_replaced;
+static uint64_t proof_owner, proof_peer;
+static unsigned proof_turn, proof_rotations;
 
 static void serial_paid(unsigned check, uint64_t identity,
     const wl_evaluation_control_report_t *report)
 {
+    if (max_proof && !proof_replaced) {
+        CHECK(identity && report->limit == 256 && report->consumed == 224 &&
+            !report->result && !report->stop_reason);
+        if (!proof_owner) {
+            CHECK(check >= WL_SESSION_JOIN_FAILURE_NEW &&
+                check <= WL_SESSION_JOIN_FAILURE_LAST_RECEIPT &&
+                report->attempt_id == UINT64_MAX);
+            proof_owner = identity;
+        } else {
+            ++proof_turn;
+            if (proof_turn == 1) proof_peer = identity;
+            CHECK(proof_owner != proof_peer &&
+                identity == (proof_turn % 2 ? proof_peer : proof_owner));
+            if (proof_turn <
+                proof_rotations) CHECK(report->attempt_id == UINT64_MAX);
+            else {
+                CHECK(report->attempt_id == 1);
+                proof_replaced = true;
+            }
+        }
+    }
     if (check < WL_SESSION_JOIN_FAILURE_NEW ||
         check > WL_SESSION_JOIN_FAILURE_LAST_RECEIPT) return;
     CHECK(identity && report->attempt_id && report->limit == 256 &&
@@ -890,10 +947,157 @@ static void stop_serial_birth(const wl_col_session_t *sess, unsigned action,
         action == WL_COLUMNAR_EVAL_SERIAL_FRAMED_RECEIPT_ACK));
     wl_columnar_session_test_source_tail = NULL;
     wl_columnar_session_test_framed_grant_finished = check_native_grant;
+    if (max_proof) {
+        CHECK(!wl_session_test_seed_k3_failure(&sess->base, UINT64_MAX - 1));
+        wl_evaluation_control_test_repeat_emergency = proof_rotations - 1;
+    }
     wl_session_test_k3_failure_receipt = serial_paid;
     live_armed = false;
     ++live_seen;
     exhaust_id_namespace();
+}
+
+/* Seed before a real BEGIN. The subsequent park must authenticate the
+ * actual report, including the last representable generation. */
+static bool depleted_recovery, parked_failure, repeated_recovery;
+/* Force both private sequences to end on the very same FRAME_OBSERVE.
+ * The final receipt must already see the exchanged recovery slot. */
+extern void (*wl_session_test_before_k3_rotation)(wl_session_t *);
+static wl_session_source_body_parked_t *dual_slot;
+static uint64_t dual_payer, dual_successor, dual_samples;
+static unsigned dual_reports;
+
+static void dual_receipt(unsigned action, uint64_t identity,
+    const wl_evaluation_control_report_t *report)
+{
+    CHECK(action == WL_SESSION_K3_FAILURE_FRAME_OBSERVE && identity &&
+        report->limit == 256 && report->consumed == 224 &&
+        !report->result && !report->stop_reason && !dual_slot->id &&
+        !dual_slot->identity && dual_slot->control);
+    uint64_t next = wl_evaluation_control_identity(dual_slot->control);
+    CHECK(next && next != recovery_identity);
+    if (!dual_reports) {
+        CHECK(report->attempt_id == UINT64_MAX &&
+            wl_evaluation_control_test_held_samples() - dual_samples == 3);
+        dual_payer = identity;
+        dual_successor = next;
+    } else {
+        CHECK(identity != dual_payer && report->attempt_id == 1 &&
+            next == dual_successor);
+        wl_session_test_k3_failure_receipt = NULL;
+        dual_slot = NULL;
+    }
+    ++dual_reports;
+}
+
+static void dual_seed(wl_session_t *session)
+{
+    dual_samples = wl_evaluation_control_test_held_samples();
+    wl_session_source_body_parked_t *slot =
+        wl_session_source_k3_recovery_body(session);
+    CHECK(slot && slot->id == UINT64_MAX && recovery_stops == 1 &&
+        slot->identity == recovery_identity &&
+        !wl_session_test_seed_k3_failure(session, UINT64_MAX - 1));
+    dual_slot = slot;
+    wl_session_test_before_k3_rotation = NULL;
+    wl_session_test_k3_failure_receipt = dual_receipt;
+}
+
+static uint64_t recovery_pair[2];
+static unsigned recovery_room;
+static uint64_t parked_id;
+static uint64_t parked_identity, parked_epoch, parked_attempt;
+static unsigned parked_handoffs;
+static wl_col_session_t *receipt_session;
+static wl_columnar_eval_cleanup_receipt_key_t parked_key;
+
+static void seed_parked(wl_evaluation_control_t *original,
+    const wl_columnar_eval_private_bindings_t *bindings)
+{
+    CHECK(original && bindings->generation && bindings->attempt_id);
+    parked_epoch = bindings->generation;
+    parked_attempt = bindings->attempt_id;
+    if (!receipt_session)
+        wl_evaluation_control_test_finance_birth_attempt_id = parked_id - 4;
+    wl_columnar_session_test_before_body_finance = NULL;
+}
+
+static void parked_paid(const wl_session_source_finance_t *body)
+{
+    if (receipt_session) {
+        /* A borrower prevents parking on the terminal reply. Keep the real
+         * report through the next ACK, without changing an active ID. */
+        if (receipt_session->cleanup_active ||
+            receipt_session->cleanup_pending) return;
+        for (unsigned i = 0; i < WL_COLUMNAR_EVAL_STACK_CLEANUP_MAX_FRAMES;
+            ++i) {
+            const wl_columnar_eval_cleanup_receipt_t *r =
+                &receipt_session->cleanup_receipts[i];
+            if (r->state == WL_COLUMNAR_EVAL_CLEANUP_RECEIPT_FREED &&
+                r->key.operation_attempt_id == parked_attempt) {
+                CHECK(!parked_key.receipt_id);
+                parked_key = r->key;
+            }
+        }
+        if (!parked_key.receipt_id) return;
+        CHECK(!held_private && !wl_evaluation_control_retain(body->control));
+        held_private = body->control;
+        held_consumed = body->charged;
+        parked_id = body->id;
+    }
+    CHECK(body->id == parked_id && body->charged >= 176);
+    parked_identity = wl_evaluation_control_identity(body->control);
+    if (parked_failure) {
+        CHECK(live_armed);
+        live_armed = false;
+        ++live_seen;
+        wl_columnar_session_test_framed_grant_finished = check_native_grant;
+        if (native_alloc_failure)
+            wl_evaluation_control_test_finance_birth_fail =
+                native_alloc_failure;
+        else exhaust_id_namespace();
+    }
+    wl_columnar_session_test_body_financier_paid = NULL;
+}
+
+static void check_parked_resume(wl_col_session_t *session,
+    const wl_session_source_finance_t *body, unsigned action, uint64_t epoch)
+{
+    if (receipt_session) {
+        if (!held_private) {
+            CHECK(!parked_handoffs ||
+                action != WL_COLUMNAR_EVAL_SERIAL_FRAMED_RECEIPT_ACK);
+            return;
+        }
+        wl_evaluation_control_report_t report;
+        CHECK(action == WL_COLUMNAR_EVAL_SERIAL_FRAMED_RECEIPT_ACK &&
+            !session->cleanup_active && !session->cleanup_pending &&
+            !wl_evaluation_control_active_attempt_id(held_private) &&
+            !wl_evaluation_control_report(held_private, &report) &&
+            report.attempt_id == parked_id &&
+            report.consumed == held_consumed &&
+            !report.result);
+        wl_evaluation_control_release(held_private);
+        held_private = NULL;
+    }
+    CHECK(parked_identity && epoch == parked_epoch &&
+        wl_evaluation_control_active_attempt_id(
+            session->base.evaluation_control)
+        == parked_attempt && body->limit == 672 && !body->charged &&
+        body->active && body->attached &&
+        wl_evaluation_control_active_attempt_id(body->control) == body->id);
+    if (parked_id == UINT64_MAX / 2) {
+        CHECK(wl_evaluation_control_identity(body->control) ==
+            parked_identity &&
+            body->id == parked_id + 1);
+    } else {
+        CHECK(wl_evaluation_control_identity(body->control) !=
+            parked_identity &&
+            body->id == 1 && body->recovery_body == parked_failure);
+    }
+    ++parked_handoffs;
+    if (!receipt_session) wl_columnar_session_test_body_financier_resumed =
+            NULL;
 }
 
 static void fail_live_host(wl_col_session_t *sess,
@@ -904,16 +1108,36 @@ static void fail_live_host(wl_col_session_t *sess,
         wl_evaluation_control_test_k3_reserve_witness) {
         CHECK(source->control != wl_evaluation_control_test_k3_reserve_witness);
         uint64_t identity = wl_evaluation_control_identity(source->control);
-        if (!recovery_stops) {
+        if (repeated_recovery && recovery_stops < 5) {
+            unsigned lane = recovery_stops % 2;
+            if (recovery_stops < 2) recovery_pair[lane] = identity;
+            CHECK(identity && identity == recovery_pair[lane] &&
+                recovery_pair[0] != recovery_pair[1]);
+            if (recovery_stops >= 2) {
+                wl_evaluation_control_report_t prior;
+                CHECK(!wl_evaluation_control_report(source->control, &prior) &&
+                    prior.attempt_id == UINT64_MAX && !prior.consumed &&
+                    prior.result == WL_EVALUATION_CONTROL_CANCELLED);
+            }
+            CHECK(source->id == (recovery_stops == 4 ? 1 : UINT64_MAX));
+            if (recovery_stops < 4)
+                wl_evaluation_control_request_cancel(source->control);
+            ++recovery_stops;
+        } else if (!recovery_stops) {
             recovery_identity = identity; recovery_id = source->id;
             wl_evaluation_control_request_cancel(source->control);
             ++recovery_stops;
         } else if (recovery_stops == 1) {
             wl_evaluation_control_report_t report;
-            CHECK(identity == recovery_identity && source->id > recovery_id &&
-                !wl_evaluation_control_report(source->control, &report) &&
-                report.attempt_id == recovery_id && !report.consumed &&
-                report.result == WL_EVALUATION_CONTROL_CANCELLED);
+            if (depleted_recovery && recovery_room < 6) {
+                CHECK(recovery_id == UINT64_MAX - recovery_room &&
+                    identity != recovery_identity &&
+                    source->id == 1);
+            } else CHECK(identity == recovery_identity &&
+                    source->id > recovery_id &&
+                    !wl_evaluation_control_report(source->control, &report) &&
+                    report.attempt_id == recovery_id && !report.consumed &&
+                    report.result == WL_EVALUATION_CONTROL_CANCELLED);
             ++recovery_stops;
             if (final_stop) wl_columnar_session_test_source_tail =
                     retain_final_recovery;
@@ -1028,6 +1252,11 @@ static void natural(size_t length, unsigned k, bool controlled, bool observed) {
     bool funded_serial = (flat || k == 1) && controlled && workers == 1;
     CHECK(session->source_k3_failure_candidate == selected);
     CHECK((recovery && recovery->control) == (selected || funded_serial));
+    if (depleted_recovery) {
+        CHECK(recovery && recovery->control &&
+            !wl_evaluation_control_test_seed_attempt_id(recovery->control,
+            (const void *)&recovery->control, UINT64_MAX - 1 - recovery_room));
+    }
     if (funded_serial) {
         CHECK(session->source_ordinary_join_candidate);
         wl_columnar_session_test_source_tail = observe_serial_tail;
@@ -1127,7 +1356,15 @@ static void natural(size_t length, unsigned k, bool controlled, bool observed) {
             CHECK(!wl_evaluation_control_reset(control));
         }
         if (live_mode && phase == 1) {
-            if (serial_ids)
+            if (parked_failure) {
+                if (live_action == WL_COLUMNAR_EVAL_SERIAL_FRAMED_RECEIPT_ACK)
+                    receipt_session = COL_SESSION(session);
+                parked_id = UINT64_MAX;
+                wl_columnar_session_test_before_body_finance = seed_parked;
+                wl_columnar_session_test_body_financier_paid = parked_paid;
+                wl_columnar_session_test_body_financier_resumed =
+                    check_parked_resume;
+            } else if (serial_ids)
                 wl_columnar_session_test_ordinary_finance_entry =
                     stop_serial_birth;
             else if (exhaust_first) wl_columnar_session_test_plain_body_finance
@@ -1155,6 +1392,7 @@ static void natural(size_t length, unsigned k, bool controlled, bool observed) {
             CHECK(!wl_evaluation_control_report(control, &report) &&
                 report.result == expected && !report.cleanup_status);
             if (serial_ids) {
+                CHECK(!max_proof || proof_replaced);
                 CHECK(serial_proofs && paid_serial_tails &&
                     report.execution_status == EOVERFLOW &&
                     !wl_evaluation_control_active_attempt_id(control));
@@ -1192,12 +1430,27 @@ static void natural(size_t length, unsigned k, bool controlled, bool observed) {
             wl_columnar_source_access_writer_t writer = {0};
             CHECK(input && !col_rel_source_writer_acquire(input, &writer));
             CHECK(!wl_columnar_source_access_writer_release(&writer));
-            CHECK(!wl_session_try_destroy(&session));
-            wl_evaluation_control_release(control);
-            wl_plan_free(plan); wirelog_program_free(program);
-            CHECK(!wl_columnar_memory_reserved(
-                    wl_columnar_memory_governor_ref_get(ref)));
-            wl_columnar_memory_governor_ref_release(ref); return;
+            if (parked_failure && native_alloc_failure) {
+                if (receipt_session) {
+                    wl_columnar_eval_cleanup_receipt_t receipt;
+                    CHECK(parked_handoffs == 1 && !held_private &&
+                        parked_key.receipt_id &&
+                        wl_columnar_eval_stack_cleanup_receipt_read(
+                            receipt_session, &parked_key,
+                            &receipt) == ENOENT);
+                    receipt_session = NULL;
+                }
+                CHECK(!wl_evaluation_control_test_finance_birth_fail &&
+                    !wl_evaluation_control_reset(control));
+                live_mode = 0;
+            } else {
+                CHECK(!wl_session_try_destroy(&session));
+                wl_evaluation_control_release(control);
+                wl_plan_free(plan); wirelog_program_free(program);
+                CHECK(!wl_columnar_memory_reserved(
+                        wl_columnar_memory_governor_ref_get(ref)));
+                wl_columnar_memory_governor_ref_release(ref); return;
+            }
         }
         if (check_root && selected && (phase == 1 || phase == 3)) {
             root_fault = phase == 1 ? ENOMEM : EOVERFLOW;
@@ -1278,6 +1531,12 @@ static void natural(size_t length, unsigned k, bool controlled, bool observed) {
                     CHECK(!wl_evaluation_control_finish(control,
                         session->operation_admission, 0, 0));
                 }
+                /* The monotonic seed helper accepts zero only on an unused
+                 * control. It cannot rewind the previously exhausted one. */
+                if (zero_ack_turns)
+                    CHECK(ack_closes == 1 && ack_opens == zero_ack_turns &&
+                        ack_reserve_id == UINT64_MAX &&
+                        !wl_session_test_seed_k3_failure(session, 0));
                 CHECK(!arm_ack_stop && !pending_ack_stop &&
                     !wl_evaluation_control_test_source_observation_cancel_at &&
                     !wl_session_test_source_unstarted_reset_cancel(session,
@@ -1518,7 +1777,9 @@ int main(int argc, char **argv) {
         roll_ack = !strcmp(argv[1], "root-ack-stop-roll");
         stop_on_resume = incoming || roll_ack || !strcmp(argv[1],
                 "root-ack-stop-in");
-        CHECK(refuse_ack || early_ack || stop_on_resume || !strcmp(argv[1],
+        max_ack = !strcmp(argv[1], "root-ack-stop-max");
+        CHECK(max_ack || refuse_ack || early_ack || stop_on_resume ||
+            !strcmp(argv[1],
             "root-ack-stop-out"));
         stop_ack = check_root = true;
         wl_session_test_k3_ack_observer = ack_observed;
@@ -1526,9 +1787,25 @@ int main(int argc, char **argv) {
         natural(300, 3, true, true);
         if (refuse_ack) CHECK(refused_ack_steps == (stop_on_resume ? 3u : 2u) &&
                 !wl_evaluation_control_test_source_ack_refusals);
+        CHECK(!max_ack || replaced_ack);
         CHECK(ack_refusals == 1 && ack_reserve_id && ack_samples >= 3 &&
             ack_payments && ack_opens == ack_payments + ack_closes &&
             ack_closes <= 1 && (stop_on_resume || ack_foreign));
+        if (max_ack) {
+            /* Replay on a new session, placing MAX at the zero-only close.
+             * Use this build's turn count only to position the fault. */
+            CHECK(ack_closes == 1);
+            zero_ack_turns = ack_opens;
+            max_ack = false;
+            ack_reserve_id = ack_first_identity = 0;
+            ack_refusals = ack_samples = ack_opens = ack_payments = ack_closes =
+                0;
+            ack_taken = ack_paid = ack_foreign = false;
+            natural(300, 3, true, true);
+            CHECK(ack_refusals == 1 && ack_foreign &&
+                ack_opens == zero_ack_turns &&
+                ack_opens == ack_payments + 1 && ack_closes == 1);
+        }
         wl_session_test_k3_ack_observer = NULL;
         wl_session_test_k3_failure_receipt = NULL;
     }else if (!strncmp(argv[1], "root-sticky", 11)) {
@@ -1558,6 +1835,8 @@ int main(int argc, char **argv) {
         parallel_fusion = strstr(argv[1], "parallel") != NULL;
         expect_flat = strstr(argv[1], "flat") != NULL;
         serial_ids = strstr(argv[1], "ids") != NULL;
+        max_proof = strstr(argv[1], "max-proof") != NULL;
+        proof_rotations = k == 1 && strstr(argv[1], "snapshot") ? 1 : 4;
         if (serial_ids) {
             live_mode = 1;
             stop_native_birth = strstr(argv[1], "native") != NULL;
@@ -1567,6 +1846,14 @@ int main(int argc, char **argv) {
         }
         natural(300, k, !strstr(argv[1], "raw"),
             strstr(argv[1], "step") != NULL);
+    }else if (!strncmp(argv[1], "parked-limit-", 13)) {
+        parked_id = strstr(argv[1], "half") ? UINT64_MAX / 2 :
+            strstr(argv[1], "high") ? UINT64_MAX / 2 + 1 : UINT64_MAX;
+        wl_columnar_session_test_before_body_finance = seed_parked;
+        wl_columnar_session_test_body_financier_paid = parked_paid;
+        wl_columnar_session_test_body_financier_resumed = check_parked_resume;
+        natural(300, 3, true, strstr(argv[1], "step") != NULL);
+        CHECK(parked_handoffs == 1);
     }else if (!strncmp(argv[1], "original-pin-", 13)) {
         wl_columnar_session_test_plain_body_finance = check_pin_retry;
         natural(300, 3, true, strstr(argv[1], "step") != NULL);
@@ -1588,6 +1875,14 @@ int main(int argc, char **argv) {
                 "mutex") ? 2 : 0;
         natural(300, 3, true, strstr(argv[1], "step") != NULL);
     }else if (strstr(argv[1], "live-") == argv[1]) {
+        parked_failure = strstr(argv[1], "parked") != NULL;
+        depleted_recovery = strstr(argv[1], "depleted") != NULL;
+        repeated_recovery = strstr(argv[1], "depleted-repeat") != NULL;
+        if (repeated_recovery) wl_evaluation_control_test_repeat_recovery = 3;
+        recovery_room = strstr(argv[1], "exact") ? 6 :
+            strstr(argv[1], "short") ? 5 : 0;
+        bool dual = depleted_recovery && !repeated_recovery && !recovery_room;
+        if (dual) wl_session_test_before_k3_rotation = dual_seed;
         bool reserve_stop = strstr(argv[1], "reserve") != NULL;
         if (strstr(argv[1],
             "tail-cancel")) final_stop = WL_EVALUATION_CONTROL_CANCELLED;
@@ -1605,13 +1900,18 @@ int main(int argc, char **argv) {
             WL_COLUMNAR_EVAL_SERIAL_FRAMED_STATUS;
         natural(300, strstr(argv[1], "fusion4") ? 4 : 3,
             true, strstr(argv[1], "step") != NULL);
+        if (dual) CHECK(dual_reports == 2 && !dual_slot &&
+                !wl_session_test_before_k3_rotation &&
+                !wl_session_test_k3_failure_receipt);
+        if (parked_failure) CHECK(parked_handoffs == 1);
         if (reserve_stop) {
             wl_evaluation_control_t *witness =
                 wl_evaluation_control_test_k3_reserve_witness;
             wl_evaluation_control_report_t report;
             CHECK(!final_stop || (final_report && !final_recovery &&
                 !wl_session_test_k3_recovery_seal));
-            CHECK(recovery_stops == 2 &&
+            CHECK(recovery_stops == (repeated_recovery ? 5u : 2u) &&
+                !wl_evaluation_control_test_repeat_recovery &&
                 !wl_evaluation_control_test_k3_reserve_cancel && witness &&
                 !wl_evaluation_control_active_attempt_id(witness) &&
                 !wl_evaluation_control_report(witness, &report) &&

@@ -1182,6 +1182,10 @@ test('ci_pr_build_timeout_contract', py3,
 
 # Use the real production and hooked Clang commands from this build.
 if host_machine.system() == 'linux' and cc.get_id() == 'clang'
+  test('ci_k3_call_bounds', py3,
+       args: [meson.project_source_root() / 'scripts/ci/check-k3-call-bounds.py',
+              meson.project_build_root()],
+       suite: 'abi', timeout: 180)
   test('ci_k3_issuers', py3,
        args: [meson.project_source_root() / 'scripts/ci/check-k3-issuers.py',
               meson.project_build_root()],
@@ -3874,7 +3878,7 @@ test('evaluation_materialized_body_inline_right_observed_batch_delivery',
      args: ['batch-delivery', 'right', 'observed'],
      suite: ['unit', 'tsan', 'evaluation_join_hosts', 'tsan-pr-exempt'], timeout: 120)
 
-foreach suffix : ['ended', 'successor', 'clamped', 'create', 'create-native-first', 'create-native-second', 'create-native-metadata', 'create-recovery-body', 'bank-settle-before', 'bank-settle-after', 'bank-finish-before', 'bank-finish-after', 'bank-ack-before', 'bank-ack-after']
+foreach suffix : ['ended', 'successor', 'clamped', 'create', 'create-native-first', 'create-native-second', 'create-native-metadata', 'create-recovery-body', 'create-recovery-spare', 'create-failure-spare', 'bank-settle-before', 'bank-settle-after', 'bank-finish-before', 'bank-finish-after', 'bank-ack-before', 'bank-ack-after']
   test('evaluation_materialized_body_observed_batch-finance-exhaust-' + suffix,
        test_evaluation_materialized_body_exe,
        args: ['batch-finance-exhaust-' + suffix, 'left', 'observed'],
@@ -7553,6 +7557,16 @@ test_evaluation_serial_exe = executable(
            '-DWL_TEST_LFTJ_ADMISSION_HOOKS=1'],
   link_with: [testlib_prod_memory_hooks],
 )
+test_evaluation_k3_calls_exe = executable(
+  'test_evaluation_k3_calls', files('test_evaluation_k3_calls.c'),
+  include_directories: [wirelog_inc, wirelog_src_inc],
+  dependencies: [nanoarrow_dep, threads_dep, xxhash_dep, mbedtls_dep, math_dep],
+  link_with: [testlib_prod],
+)
+test('evaluation_k3_calls', test_evaluation_k3_calls_exe,
+     env: ['WIRELOG_JOIN_BATCH_BYTES=', 'WIRELOG_JOIN_BATCH_STRICT='],
+     suite: ['unit', 'tsan'], timeout: 120)
+
 test_evaluation_join_prepared_auto_exe = executable(
   'test_evaluation_join_prepared_auto', files('test_evaluation_join_prepared_auto.c'),
   include_directories: [wirelog_inc, wirelog_src_inc],
@@ -9456,17 +9470,23 @@ test_evaluation_materialized_flat_selector_exe = executable(
   dependencies: [nanoarrow_dep, threads_dep, xxhash_dep, mbedtls_dep, math_dep],
   link_with: [flat_planner, testlib_prod],
 )
-foreach flat_case : ['fusion-root-4-flat', 'fusion-root-4-flat-step', 'fusion-root-4-flat-ids-ack-step', 'fusion-root-4-flat-ids-native-status-snapshot']
+foreach flat_case : ['fusion-root-4-flat-ids-max-proof-ack-step', 'fusion-root-4-flat-ids-max-proof-native-status-snapshot', 'fusion-root-4-flat', 'fusion-root-4-flat-step', 'fusion-root-4-flat-ids-ack-step', 'fusion-root-4-flat-ids-native-status-snapshot']
   test('evaluation_materialized_selectors_' + flat_case,
        test_evaluation_materialized_flat_selector_exe, args: [flat_case],
        suite: ['unit', 'tsan', 'evaluation_join_hosts'], timeout: 120)
 endforeach
-foreach selector_case : ['hash', 'cache', 'natural', 'root', 'root-recovery', 'root-recovery-work', 'root-recovery-loan', 'root-sticky', 'root-sticky-cancel', 'root-sticky-ended', 'root-sticky-successor', 'request-copy-step', 'request-copy-snapshot', 'request-rebegin-step', 'request-rebegin-snapshot', 'native-race-step', 'native-race-snapshot', 'native-race-cancel-step', 'native-race-cancel-snapshot', 'native-race-tail-step', 'native-race-tail-snapshot', 'native-initial-step', 'native-initial-snapshot', 'native-initial-alloc-step', 'native-initial-mutex-snapshot', 'live-alloc-step-advance', 'live-mutex-snapshot-ack', 'original-pin-step', 'original-pin-snapshot', 'root-ack-stop-out', 'root-ack-stop-in', 'root-ack-stop-roll', 'live-alloc-reserve-step-status', 'live-alloc-reserve-snapshot-status', 'live-ids-reserve-step-status', 'live-ids-reserve-snapshot-status', 'live-ids-reserve-tail-cancel-step-status', 'live-ids-reserve-tail-work-snapshot-status', 'fusion-root-1-step', 'fusion-root-1-ids-status-step', 'fusion-root-1-ids-native-ack-snapshot', 'fusion-root-2-snapshot', 'fusion-root-4-step', 'fusion-root-4-snapshot', 'fusion-root-4-raw', 'fusion-root-4-parallel', 'fusion-root-5-step', 'fusion-root-6-snapshot', 'live-ids-fusion4-reserve-step-status', 'live-ids-fusion4-reserve-snapshot-status', 'root-ack-stop-early', 'root-ack-stop-refusal', 'root-ack-stop-refusal-in', 'root-ack-stop-refusal-late', 'root-ack-stop-refusal-tls', 'root-ack-stop-refusal-entry']
+foreach selector_case : ['hash', 'cache', 'natural', 'root', 'root-recovery', 'root-recovery-work', 'root-recovery-loan', 'root-sticky', 'root-sticky-cancel', 'root-sticky-ended', 'root-sticky-successor', 'request-copy-step', 'request-copy-snapshot', 'request-rebegin-step', 'request-rebegin-snapshot', 'native-race-step', 'native-race-snapshot', 'native-race-cancel-step', 'native-race-cancel-snapshot', 'native-race-tail-step', 'native-race-tail-snapshot', 'native-initial-step', 'native-initial-snapshot', 'native-initial-alloc-step', 'native-initial-mutex-snapshot', 'live-alloc-step-advance', 'live-mutex-snapshot-ack', 'original-pin-step', 'original-pin-snapshot', 'root-ack-stop-out', 'root-ack-stop-max', 'root-ack-stop-in', 'root-ack-stop-roll', 'live-alloc-reserve-step-status', 'live-alloc-reserve-snapshot-status', 'live-ids-reserve-step-status', 'live-ids-reserve-snapshot-status', 'live-ids-reserve-tail-cancel-step-status', 'live-ids-reserve-tail-work-snapshot-status', 'fusion-root-1-step', 'fusion-root-1-ids-status-step', 'fusion-root-1-ids-max-proof-status-step', 'fusion-root-1-ids-max-proof-native-ack-snapshot', 'fusion-root-1-ids-native-ack-snapshot', 'fusion-root-2-snapshot', 'fusion-root-4-step', 'fusion-root-4-snapshot', 'fusion-root-4-raw', 'fusion-root-4-parallel', 'fusion-root-5-step', 'fusion-root-6-snapshot', 'live-ids-fusion4-reserve-step-status', 'live-ids-fusion4-reserve-snapshot-status', 'root-ack-stop-early', 'root-ack-stop-refusal', 'root-ack-stop-refusal-in', 'root-ack-stop-refusal-late', 'root-ack-stop-refusal-tls', 'root-ack-stop-refusal-entry']
   test('evaluation_materialized_selectors_' + selector_case,
        test_evaluation_materialized_selectors_exe, args: [selector_case],
        suite: ['unit', 'tsan', 'evaluation_join_hosts'], timeout: 120)
 endforeach
 foreach route : ['step', 'snapshot']
+  foreach boundary : ['parked-limit-half', 'parked-limit-high', 'parked-limit-max', 'live-ids-parked', 'live-alloc-parked', 'live-alloc-parked-ack', 'live-ids-reserve-depleted', 'live-ids-reserve-depleted-repeat', 'live-ids-reserve-depleted-short', 'live-ids-reserve-depleted-exact']
+    mode = boundary + '-' + route
+    test('evaluation_materialized_selectors_' + mode,
+         test_evaluation_materialized_selectors_exe, args: [mode],
+         suite: ['unit', 'tsan', 'evaluation_join_hosts'], timeout: 120)
+  endforeach
   foreach action : ['advance', 'status', 'ack']
     foreach fault : ['ids', 'stop', 'ids-roll', 'stop-roll']
       mode = 'live-' + fault + '-' + route + '-' + action

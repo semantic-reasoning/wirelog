@@ -46,7 +46,7 @@ def expected(scenario, turn, step):
         # Fixture setup only. The early replacement must fit without credit.
         for work in (256, 256, 4):
             yield "S", 2, work, None
-    if scenario not in ("max2", "short"):
+    if scenario not in ("max2", "reserve", "short"):
         lower = 135 if status else (160 if stopped else 270)
         yield "S", 2, 157, lower
         if scenario != "late":
@@ -73,15 +73,32 @@ def advance(incoming, work, lower):
     return outgoing
 
 
+def envelope(stores):
+    """Bound every prefix for arbitrary correlated carry x in [0, 256].
+
+    Compose max(base, x + shift). An unpaid edge is the identity, even
+    across a refused call, FINISH, or a new issuance on a reused pair.
+    """
+    base = shift = 0
+    for work, lower in stores:
+        base = max(0, base - lower) + work
+        shift += work - lower
+        if max(base, 256 + shift) > 256:
+            raise SystemExit(f"K3 prefix overflow at {work} with floor {lower}")
+    return base, shift
+
+
 def check_paths(route, stdout):
     rows = iter(line.split() for line in stdout.splitlines() if line.startswith("K3PATH"))
     for case, count in (("max1", 2), ("max2", 1), ("max3", 1), ("max4", 1),
-                        ("retry", 25), ("short", 1), ("late", 1)):
+                        ("reserve", 1), ("retry", 25), ("short", 1), ("late", 1)):
         remaining = INPUTS
         identities, lifetimes, owners, slots = {}, {}, {}, {}
         for turn in range(1, count + 1):
             context = f"{route} {case} turn {turn}"
             row = next(rows, [])
+            stores = []
+            incoming = remaining
             plan = list(expected(case, turn, route != "snapshot"))
             if row[:3] != ["K3PATH", case, str(turn)] or len(row) != len(plan) + 3:
                 raise SystemExit(f"{context}: missing, reordered or truncated payment window")
@@ -96,6 +113,14 @@ def check_paths(route, stdout):
                 slot = turn, role, generation
                 first = MAX - int(case[-1]) + 1 if case.startswith("max") and turn == 1 else 1
                 wanted = 1 if role == "B" else generation + (first if role == "S" else 1)
+                if case == "reserve":
+                    if role == "S":
+                        wanted = MAX - 1 + generation
+                    elif role == "R":
+                        # Two payments on the exhausted controller, then
+                        # three on its independently attached replacement.
+                        owner = role, int(generation >= 2)
+                        wanted = (MAX - 1, MAX, 1, 2, 3)[generation]
                 if (match[1] != role or amount != work or attempt != wanted or
                         max(identity, attempt, ordinal) > MAX or
                         identities.setdefault(owner, identity) != identity or
@@ -104,7 +129,13 @@ def check_paths(route, stdout):
                         slots.setdefault(ordinal, slot) != slot):
                     raise SystemExit(f"{context}: unexpected payer, lifetime or price {entry}")
                 if floor is not None:
+                    stores.append((amount, floor))
                     remaining = advance(remaining, amount, floor)
+            # Every accepted window maps the entire input simplex into
+            # itself. Check the tighter inherited result independently.
+            base, shift = envelope(stores)
+            if remaining != frozenset(max(base, x + shift) for x in incoming):
+                raise SystemExit(f"{context}: carry composition mismatch")
         if max(remaining) != (186 if route != "snapshot" and case in ("retry", "max1", "max4") else 176):
             raise SystemExit(f"{context}: unexpected terminal carry")
     if next(rows, None) is not None:

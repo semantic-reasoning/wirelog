@@ -50,12 +50,25 @@ wl_evaluation_control_completion_generation_observe(wl_evaluation_control_t *,
 
 /* Limit 0 is unlimited. On failure *out is NULL. */
 int wl_evaluation_control_create(uint64_t limit, wl_evaluation_control_t **out);
+
+/* Private session pairs share a stable active slot. Only Core may rotate
+ * them, after FINISH and retirement of every synchronous borrower and ACK.
+ * The dormant member has no outstanding generation authority. */
+#define WL_SESSION_K3_RECOVERY_GENERATIONS 6u
+int wl_evaluation_control_k3_reserve_create(uint64_t limit,
+    wl_evaluation_control_t **slot, wl_evaluation_control_t **out);
+int wl_evaluation_control_k3_reserve_rotate(wl_evaluation_control_t **slot,
+    wl_evaluation_control_t **spare, uint64_t identity, uint64_t id,
+    wl_evaluation_control_t *frame, uint64_t generation);
 int wl_evaluation_control_retain(wl_evaluation_control_t *control);
 /* The caller holds a live allocation reference. One strong CAS: EAGAIN
  * acquires no reference. Success owns one additional lifetime reference;
  * neither result authorizes Native work or changes the attempt. */
 int wl_evaluation_control_retain_try(wl_evaluation_control_t *control);
 #ifdef WL_SESSION_TEST_HOOKS
+/* Skip dormant counter space before the next genuine BEGIN. */
+extern unsigned wl_evaluation_control_test_repeat_recovery;
+extern unsigned wl_evaluation_control_test_repeat_emergency;
 /* Single-thread test window, from before creation through final CLOSE. */
 typedef struct {
     uint64_t issued, bank, finished, empty, paid, reported;
@@ -888,6 +901,9 @@ int wl_evaluation_control_source_bank_create_parked(
     wl_evaluation_control_source_bank_t **out,
     wl_evaluation_control_source_context_t *slot,
     wl_evaluation_control_source_ack_reserve_t *ack);
+/* Negative filter only. Caller owns idle admission and a live slot. */
+bool wl_evaluation_control_source_parked_foreign(
+    const wl_evaluation_control_source_context_t *);
 int wl_evaluation_control_source_observation_tick_parked(
     wl_evaluation_control_source_bank_t *,
     wl_evaluation_control_source_context_t *);
@@ -1587,6 +1603,8 @@ int wl_evaluation_control_join_proof_sample(wl_evaluation_control_t **,
     const wl_evaluation_control_source_status_attempt_t *);
 int wl_evaluation_control_owned_proof_sample(wl_evaluation_control_t *,
     const void *, uint64_t);
+void wl_evaluation_control_private_source_progress(wl_evaluation_control_t **,
+    uint64_t);
 int wl_evaluation_control_private_source_sample(wl_evaluation_control_t **,
     uint64_t);
 
