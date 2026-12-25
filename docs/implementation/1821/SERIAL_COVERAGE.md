@@ -181,10 +181,10 @@ until the product contract justifies exclusion.
 |---|---|---|
 | C01 / S02,S13 | Numeric expression decoder accepts column numeric variables, INT/FLOAT/BOOL literals, integer/float arithmetic/comparison, CRC/hash and numeric aggregate tags; default returns ENOTSUP | R. `expr.c:wl_columnar_expr_attempt_decode` polls bytes/digits and evaluation instructions. String/symbol/extension/library expressions require explicit metered admission or refusal, G5; no unlimited expression fallback |
 | C02 / S13 | `crc32_variant` ethernet/castagnoli; `mbedTLS` disabled/enabled/auto | R. Both integer CRC fixtures exist; library crypto is not certified by numeric tests. Enabled-library paths need finite admission/error semantics or refusal before invocation, G5/G6 |
-| C03 / S13 | Native C11/POSIX/Windows threading, forced `threads=posix`; serial worker count versus coordinator/multiworker | R serial ABI/thread-affinity checks; P global worker allowance. Run the same serial contracts on supported backends; existing ABI-aware work formulas must not assume LP64, G6 |
+| C03 / S13 | Native C11/POSIX/Windows threading, forced `threads=posix`; serial worker count versus coordinator/multiworker | R serial ABI/thread-affinity checks; P global worker allowance. Run the same serial contracts on supported backends; existing ABI-aware work formulas must not assume LP64, G6. [#2543](#c03-and-c06-native-gcc-and-clang-serial-qualification-2543) runs the serial tests with the C11 backend on Linux x86_64 GCC and Clang |
 | C04 / S09,S13 | Batch bytes/strict, delta selectors/right-delta and output policy | Ordinary serial JOIN host qualifies actual chosen destination, strict refusal, local cap after committed sink ACK, private rollback and retry. Shared counters remain #1822; other operator policy intersections retain G6 |
 | C05 / S01,S13 | `embedded`, `ipc`, IO/plugin loader, Arrow/import/export and extension callbacks | IO/transport outside serial evaluation; R for resulting representations and expressions when consumed by an operator, H only for callback bodies. Qualification G5/G6; enabled options cannot bypass source/child admission. #2301: INLINE EDBs, with layouts from session creation and rows from host insertion, are consumed by VARIABLE and MAP; adapters unchanged |
-| C06 / S13 | Android/iOS cross builds, MSVC/Clang/GCC, debug/release/sanitizers; logging ceiling, fuzz/docs switches | R serial behavior/ABI qualification; build-only tooling is not a new evaluator route. Local tests below do not certify all targets; G6 and final #1824 qualification |
+| C06 / S13 | Android/iOS cross builds, MSVC/Clang/GCC, debug/release/sanitizers; logging ceiling, fuzz/docs switches | R serial behavior/ABI qualification; build-only tooling is not a new evaluator route. Local tests below do not certify all targets; G6 and final #1824 qualification. [#2543](#c03-and-c06-native-gcc-and-clang-serial-qualification-2543) records native Linux x86_64 GCC and Clang debug, release and ASan/UBSan rows |
 | C07 / S07,S13 | Optimizer selects LFTJ, SIP, K_FUSION, EXCHANGE or materialized JOIN | R serial work follows O05/O09–O12/F05/F06; P redistribution. Refusal today is not permission to omit a default/supported optimizer result from final coverage, G3–G5 |
 
 ## Mobile cross-build evidence (#2547)
@@ -339,6 +339,150 @@ The lifecycle executable printed a 4-byte owner ID, 368-byte owner and
 Its separate C11 configuration was outside this run. #2370 owns containing
 Source and Native cost certification. #2304 retains the combined matrix and
 same-candidate rerun, and #2305 retains merged-SHA acceptance.
+
+## C03 and C06: native GCC and Clang serial qualification (#2543)
+
+This section supplies #2304 with the native GCC and Clang rows for C03 and
+C06 on one Linux x86_64 host. The tested implementation is main commit
+`2baaa42ac`. Its tree and blob IDs are `wirelog/` `9723a214`, `tests/`
+`840ae16b` and `meson.build` `6e5e2ab0`; main commit `725322956` has the
+same IDs. The host runs glibc 2.44 (LP64), GCC 16.2.1, Clang 23.1.7 and
+Meson 1.13.1; CI pins Meson 1.12.0.
+
+Each build ran every Meson test whose command is `test_evaluation_control`,
+`test_evaluation_work`, `test_evaluation_serial` or
+`test_evaluation_retry`. That is 96 tests: one each for control, work and
+retry, and 93 for the serial executable. The 93 include `evaluation_serial`
+(`--registered`) and the stop matrices it skips and Meson registers
+separately, such as `evaluation_frontier_original_stops`,
+`evaluation_frontier_main_stops` and
+`evaluation_recursive_transaction_stops`. The test list came from
+`meson introspect --tests`, and each run had this form:
+
+```
+meson test -C $B --no-rebuild --print-errorlogs --num-processes 4 \
+  <the 96 names>
+```
+
+The arguments were not logged beyond the test list. Every test in every
+row finished within its Meson timeout without a multiplier, so no result
+depends on a timeout multiplier. The sanitizer rows set
+`ASAN_OPTIONS=abort_on_error=1:halt_on_error=1` and
+`UBSAN_OPTIONS=abort_on_error=1:halt_on_error=1:print_stacktrace=1`. The
+flags below come from `meson introspect --buildoptions` and
+`compile_commands.json` for `columnar/eval_serial.c`. Every row has
+`b_ndebug=false`, Meson reports `Threading backend: C11 <threads.h>`, and
+`mbedTLS` is disabled.
+
+| Row | Setup beyond `-Dtests=true` | Product flags in tests | Result | `evaluation_serial` |
+|---|---|---|---|---|
+| GCC debug | `--buildtype=debug -Db_lto=false -DmbedTLS=disabled` | `-O0 -g` | 96 OK | 173 s |
+| Clang debug | same | `-O0 -g` | 96 OK | 170 s |
+| GCC release | `-DmbedTLS=disabled` (project defaults) | `-Os` | 96 OK | 132 s |
+| Clang release | same | `-Oz` | 96 OK | 129 s |
+| GCC ASan/UBSan | CI anchor `configure_asan_ubsan` | `-O2 -g -fsanitize=address,undefined` | 96 OK | 321 s |
+| Clang ASan/UBSan | same | `-O2 -g -fsanitize=address,undefined` | 96 OK | 279 s |
+
+The CI anchor is `-Db_sanitize=address,undefined -Db_lundef=false
+-Db_lto=false -Dexamples=false --buildtype=debugoptimized`, defined in the
+`sanitizer-matrix` job and reused by the Linux x86_64 sanitizer shards.
+Durations were measured once on one shared host and are not bounds. The
+sanitizer logs contain no `runtime error`, `AddressSanitizer` or
+`LeakSanitizer` report.
+
+Meson maps `optimization=s` to `-Os` for GCC and to `-Oz` for Clang. In the
+release rows the production `libwirelog.so` objects also get `-flto=auto`
+(GCC) or `-flto` (Clang). The work, serial and retry executables do not
+run those objects. They link `testlib_prod` or
+`testlib_prod_memory_hooks`, which set `b_lto=false` and compile the test
+hooks in (`tests/meson.build`). The release rows therefore test non-LTO
+`-Os` or `-Oz` code from the same product sources.
+`test_evaluation_control` compiles `evaluation_control.c` itself and gets
+LTO in the release rows.
+
+Why the rows differ:
+
+- No PR or main CI job runs these tests at `-O0`. Their GCC and Clang
+  builds run them at `-Os`/`-Oz`, at `-O2` with ASan/UBSan and at `-O1`
+  under TSan; the `tsan-native` job builds at `-O0` but compiles only
+  `wirelog` and runs `threading_doc`. The tag-only `Tag / default` job
+  in `release-tag.yml` runs the full suite at `-O0` with the runner's
+  default compiler. For tag `v0.74.0` on `2baaa42ac` it used GCC 15.2.0
+  and passed. No CI job runs these tests with Clang at `-O0`. The debug
+  rows are therefore the only Clang `-O0` run and the only GCC `-O0` run
+  outside a release tag.
+- The release rows use the project default optimization levels.
+- The sanitizer rows check memory and undefined behavior on the same
+  routes.
+
+At this commit, no file under `wirelog/` tests `__OPTIMIZE__` or a
+`__SANITIZE_*` macro. Its only `NDEBUG` test is `util/log.h`, where it
+picks the log ceiling, and Meson passes that ceiling explicitly. Where
+product code tests compiler macros, GCC and Clang take the same branch,
+except a GCC-only branch in `expr_hash.c` that applies to aarch64 only. So
+the rows run the same source branches with different code generation. The
+four test files check results with `CHECK` macros or an `expect` helper,
+which do not depend on `NDEBUG`.
+
+The rows pass these route assertions in `tests/test_evaluation_serial.c`
+and the other three files:
+
+- **Controlled route, mid-work stop and retry.**
+  `test_controlled_session_join_step` cancels a 64 x 513 product JOIN at
+  phase 17 after exactly 128 checkpoint hits. It checks the CANCELLED
+  report with nonzero consumed work and no `output` relation. With the
+  allowance set to one less than that consumed work, the run stops with
+  WORK_LIMIT after 127 hits and still has no `output`. After reset with
+  limit 0 (no limit), the retry produces all 64 x 513 rows in order and
+  reports result 0. A keyed fixture whose keys all match, but whose
+  `y < 0` filter rejects every joined row, follows the same steps and
+  checks an empty `output`.
+- **Exact consumed work.** `test_controlled_recursive_two_join_step`
+  checks `report.consumed == expected_work` on success. With one less
+  allowance it stops at `expected_work - 1`, and the retry consumes
+  `expected_work` again. `expected_work` combines constants, `sizeof`
+  terms and plan-shape terms, none of which depend on the optimizer. The
+  same exact count therefore held at `-O0`, `-Os`/`-Oz` and instrumented
+  `-O2` for each compiler.
+- **Controls absent.** `test_controlled_recursive_transaction` compares
+  controlled stops and retry against a session made by `wl_session_create`
+  with no control, checking delta events and heads.
+  `test_evaluation_retry.c` runs a raw reference STEP. For the declared
+  INT32 join it then cancels a controlled step before delivery, resets,
+  retries and checks row parity with the raw session over three insert
+  and remove turns. Its second half clears the join declaration and
+  expects ENOTSUP, which proves refusal only. In `test_evaluation_work.c`,
+  a reader acquired with a NULL control succeeds.
+
+Both release builds also ran `meson test --suite abi`. GCC reported 136 OK
+and 2 skipped. Clang reported 137 OK and 2 skipped; the extra test is
+`ci_k3_issuers`, which is registered for Clang on Linux only. The relevant
+members passed:
+
+- `abi_symbols`, `abi_symbols_locale`, `abi_manifest`,
+  `public_api_exports` and `public_symbol_text`;
+- `log_abi_no_testhook_in_libwirelog` and `testhook_gate_selftest`;
+- `source_access_contract`, and `threading_doc` for C03.
+
+`log_abi_testhook_provenance` skipped because a release `libwirelog.so`
+has no line-number information for `wl_log_emit`. `release_template`
+skipped with "no published GitHub Release for v0.74.0 yet"; it can only
+enforce at a `vX.Y.Z` tag whose GitHub Release exists.
+
+These rows qualify GCC and Clang on Linux x86_64 with the C11 threading
+backend at serial width. MSVC and LLP64 are recorded in
+[Windows x64 serial qualification](#windows-x64-serial-qualification-2545),
+and the Android and iOS builds in
+[Mobile cross-build evidence](#mobile-cross-build-evidence-2547). They
+leave open:
+
+- forced `threads=posix` and TSan (#2544);
+- enabled `mbedTLS` and other optional libraries (#2546);
+- aarch64 and macOS native runs, an ILP32 target (no cross file or CI job
+  builds one), the `-Dwirelog_log_max_level=error` release ceiling, the
+  shipped LTO and hook-free library, Clang `-O0` and per-PR `-O0`
+  coverage in CI, the combined matrix and the same-candidate rerun
+  (#2304).
 
 ## Concrete remaining implementation groups
 
