@@ -522,7 +522,8 @@ unsigned wl_evaluation_control_test_repeat_emergency;
 
 int
 wl_evaluation_control_k3_reserve_rotate(wl_evaluation_control_t **slot,
-    wl_evaluation_control_t **spare, uint64_t identity, uint64_t id)
+    wl_evaluation_control_t **spare, uint64_t identity, uint64_t id,
+    wl_evaluation_control_t *frame, uint64_t generation)
 {
     if (!slot || !spare) return EINVAL;
     wl_evaluation_control_t *old = *slot, *next = *spare;
@@ -533,6 +534,9 @@ wl_evaluation_control_k3_reserve_rotate(wl_evaluation_control_t **slot,
         old->configured_limit != next->configured_limit ||
         (old->configured_limit == 256 ? id != UINT64_MAX :
         id <= UINT64_MAX - WL_SESSION_K3_RECOVERY_GENERATIONS)) return EINVAL;
+    /* Only recovery has a distinct paid frame. It stays live and
+     * synchronous across this terminal sample. No new work is authorized. */
+    if (frame) wl_evaluation_control_held_progress(frame, generation);
     /* Core alone holds both sealed controls after synchronous FINISH.
      * Admission exclusion covers the entire swap, including the retired
      * sequence. Neither ref2 alone nor an inactive public ID suffices. */

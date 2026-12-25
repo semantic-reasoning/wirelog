@@ -26,7 +26,7 @@ extern void wl_k3_enter(const char *);
 extern int wl_k3_leave(int);
 extern void wl_k3_count(unsigned, const char *);
 extern void wl_k3_swapped(int *);
-extern void wl_k3_boundary(const char *);
+extern void wl_k3_boundary(const char *, unsigned long long, unsigned long long);
 extern void wl_k3_switch(const char *);
 """
 
@@ -132,7 +132,20 @@ def rewrite(source, tree, controller):
                 if atomic or store:
                     if store:
                         stores[name] += 1
-                    wrap(node, 'wl_k3_boundary("' + name + ("/store" if store else "/atomic") + '"),')
+                    identity = (
+                        "control->identity,id"
+                        if name == "wl_evaluation_control_held_progress"
+                        else "0,0"
+                    )
+                    wrap(
+                        node,
+                        'wl_k3_boundary("'
+                        + name
+                        + ("/store" if store else "/atomic")
+                        + '",'
+                        + identity
+                        + "),",
+                    )
             # Never move a debit through a possible observation or call.
             if kind in ("IfStmt", "WhileStmt", "DoStmt", "SwitchStmt", "ForStmt"):
                 cond = args[-1 if kind == "DoStmt" else 2 if kind == "ForStmt" else 0]
@@ -325,9 +338,11 @@ def run(build, work, jobs):
             if result.stdout != baseline:
                 raise ValueError(f"{mode} changed output or payments")
             for line in result.stderr.splitlines():
-                if not line.startswith("SWAP "):
+                if not line.startswith(("SWAP ", "HEAD ")):
                     continue
-                _, caller, left, before, body, after, right = line.split()
+                tag, caller, left, before, body, after, right = line.split()
+                if tag == "HEAD":
+                    caller += "_head"
                 if int(before) < 0 or int(body) <= 0 or int(after) < 0:
                     raise ValueError("invalid rotation interval")
                 coverage[caller, left, right] += 1
@@ -338,7 +353,8 @@ def run(build, work, jobs):
     body_sample, held = e + "owned_proof_sample/atomic", e + "held_progress/atomic"
     expected = Counter(
         {
-            ("wl_columnar_session_k3_recovery_body_begin", paid, observed): 8,
+            ("wl_session_source_failure_paid_head", held, held): 8,
+            ("wl_session_source_failure_paid", held, held): 8,
             ("wl_session_source_failure_paid", paid, observed): 4,
             ("wl_session_source_join_failure_proof", paid, "return"): 1,
             ("wl_session_source_join_failure_proof", body_sample, body_sample): 1,
@@ -349,7 +365,7 @@ def run(build, work, jobs):
     if coverage != expected:
         raise ValueError(f"incomplete replacement coverage {coverage}")
     print(
-        f"{sum(coverage.values())} replacement intervals, {len({key[0] for key in coverage})} call sites, {over} above 256 in fault builds"
+        f"{sum(coverage.values())} intervals across 17 rotations at five sites, {over} above 256 in fault builds"
     )
     print(f"{unresolved} complete production histories have unresolved intervals above 256")
     return unresolved + over

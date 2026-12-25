@@ -1559,7 +1559,7 @@ reserve_pair(void)
     CHECK(!wl_evaluation_control_begin(normal, &normal));
     CHECK(!wl_evaluation_control_finish(normal, &normal, 0, 0));
     CHECK(wl_evaluation_control_k3_reserve_rotate(&normal, &spare,
-        wl_evaluation_control_identity(normal), UINT64_MAX) == EINVAL);
+        wl_evaluation_control_identity(normal), UINT64_MAX, NULL, 0) == EINVAL);
     CHECK(wl_evaluation_control_begin(normal, &normal) == EOVERFLOW);
     CHECK(!wl_evaluation_control_detach(normal, &normal));
     wl_evaluation_control_release(normal);
@@ -1573,7 +1573,7 @@ reserve_pair(void)
             UINT64_MAX - 1));
         CHECK(!wl_evaluation_control_begin(slot, &slot));
         CHECK(wl_evaluation_control_k3_reserve_rotate(&slot, &spare, identity,
-            UINT64_MAX) == EBUSY);
+            UINT64_MAX, NULL, 0) == EBUSY);
         CHECK(!wl_evaluation_control_charge_attempt(slot, UINT64_MAX, 224));
         wl_evaluation_control_test_payment_t p =
             wl_evaluation_control_test_payment(turn);
@@ -1585,17 +1585,18 @@ reserve_pair(void)
         CHECK(!wl_evaluation_control_report(slot, &frozen));
         CHECK(!wl_evaluation_control_retain(slot));
         CHECK(wl_evaluation_control_k3_reserve_rotate(&slot, &spare, identity,
-            UINT64_MAX) == EBUSY);
+            UINT64_MAX, NULL, 0) == EBUSY);
         wl_evaluation_control_release(slot);
         CHECK(!wl_evaluation_control_retain(spare));
         CHECK(wl_evaluation_control_k3_reserve_rotate(&slot, &spare, identity,
-            UINT64_MAX) == EBUSY);
+            UINT64_MAX, NULL, 0) == EBUSY);
         wl_evaluation_control_release(spare);
         CHECK(wl_evaluation_control_k3_reserve_rotate(&slot, &spare,
-            wl_evaluation_control_identity(next), UINT64_MAX) == EINVAL);
+            wl_evaluation_control_identity(next), UINT64_MAX, NULL,
+            0) == EINVAL);
         CHECK(slot == old && spare == next);
         CHECK(!wl_evaluation_control_k3_reserve_rotate(&slot, &spare, identity,
-            UINT64_MAX));
+            UINT64_MAX, NULL, 0));
         CHECK(slot == next && spare == old &&
             !wl_evaluation_control_report(spare, &report));
         report_same(report, frozen);

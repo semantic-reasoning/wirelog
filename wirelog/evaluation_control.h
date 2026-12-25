@@ -58,7 +58,8 @@ int wl_evaluation_control_create(uint64_t limit, wl_evaluation_control_t **out);
 int wl_evaluation_control_k3_reserve_create(uint64_t limit,
     wl_evaluation_control_t **slot, wl_evaluation_control_t **out);
 int wl_evaluation_control_k3_reserve_rotate(wl_evaluation_control_t **slot,
-    wl_evaluation_control_t **spare, uint64_t identity, uint64_t id);
+    wl_evaluation_control_t **spare, uint64_t identity, uint64_t id,
+    wl_evaluation_control_t *frame, uint64_t generation);
 int wl_evaluation_control_retain(wl_evaluation_control_t *control);
 /* The caller holds a live allocation reference. One strong CAS: EAGAIN
  * acquires no reference. Success owns one additional lifetime reference;

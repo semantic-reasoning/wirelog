@@ -70,26 +70,37 @@ slack. Adding 87 gives **239** through the return of the successful
 owner poll. Only the real cancellation sample is an observation.
 This bound ends before dispatch.
 
-### Rotation after synchronous settlement
+### Rotation of a settled pair
 
-The old full replacement calls cost 343 for recovery and 279 for
-emergency settlement before the caller fronts. The recovery path now
-uses the immediately preceding successful FRAME_OBSERVE validation.
-No callback or ownership change intervenes. The operation scope must
-still name that exact recovery slot. Admission exclusion and the
+Admission exclusion and the
 [private pair protocol](../../THREADING.md#admission-private-financial-pairs)
-protect the two members during exchange. No new controller lock or
-owner transfer is necessary. Both active publications, reference counts,
-attachment owners and the previous completion are checked.
+protect both members during exchange. The caller checks both active
+publications, reference counts, attachment owners and the previous
+completion. The exchange needs no new controller lock or owner transfer.
 
-The nested successful rotation costs 193 for recovery or 191 for
-emergency settlement. The complete Core wrappers cost 251 and 219.
-The checker extracts the real call expressions. Including the direct
-target, call and argument, recovery costs **254**. Emergency settlement
-costs **222** at the three admission calls (including zero-only ACK close) and **224** at the scope call.
-These are whole call expressions. Surrounding generation guards, the
-caller's result bind and later checks still belong to its outer interval.
-Rotation never counts as a Source observation.
+For recovery, Core takes the exact 672 pair from the authenticated
+operation admission. A successful 224 FRAME_OBSERVE payment and backend
+validation now precede the exchange on the same live frame. Three neutral
+cancellation RMWs check that frame's active generation, before the call,
+after the pair's home and threshold checks, and after the caller binds
+the result. The middle sample precedes both exclusivity checks. There is
+no callback between these checks and the swap. Even on its last generation
+the distinct 256 frame settles only after the third sample. The second
+FRAME_OBSERVE remains in place on success.
+
+The ledger charges the full caller assignment, the full recovery wrapper
+and both endpoint sample bodies to each adjacent interval. The successful
+bounds are **187** through the middle sample and **232** from there through
+the last sample. The observations authorize no new work and provide no
+refund. Costs before the first sample and after the third remain outside
+these two bounds.
+
+Emergency exchange occurs after the 256 generation finishes. The nested
+rotation costs 193 and the complete Core wrapper costs 224. The complete
+call expressions cost **227** at the three admission calls (including
+zero-only ACK close) and **229** at the scope call. The caller's guards
+and subsequent checks still belong to its outer interval. Neither FINISH
+nor the swap supplies an observation.
 
 ### Correlated payment windows
 
@@ -115,7 +126,7 @@ this implementation.
 
 ## Whole success histories and replacement neighborhoods
 
-The local 254 recovery expression is **insufficient** for the interval.
+The earlier local 254 recovery expression was **insufficient** for the interval.
 In the implementation at b8e36726 the successful threshold check adds
 eight, the result bind one and its test two. The subtotal is 265 before
 the FRAME_OBSERVE tails. An upper above 256 leaves the path open.
@@ -162,13 +173,17 @@ keeps the open interval. No successor call is charged for the client's
 time. The forced-generation histories separately use test objects,
 including test callbacks, to locate every replacement site. SWAP lines
 give the caller, previous candidate, counts before, inside and after the
-replacement, and next candidate or public return. These diagnostic rows
+replacement, and next candidate or public return. For recovery, HEAD
+ends and SWAP starts inside the call at the middle sample. The probe
+requires a matching live controller identity and generation at all three
+samples. The missing outside portion at this shared endpoint is zero.
+These diagnostic rows
 include test overhead and use individual public calls. They establish
 reachability only. An observed held grant does not service Source.
 
 ### Counterexamples on the rebased production sources
 
-Linux x86-64 Clang 23 C11 and POSIX at b8e36726, with the fixture above,
+Linux x86-64 Clang 23 C11 and POSIX, before and after the recovery change,
 produced identical results. The 22 completed operations included 11,150
 EAGAIN continuations. The temporary instrumented objects use -O1 and the
 production preprocessing flags. These are partial counts before any
@@ -191,12 +206,18 @@ gaps require a justified boundary or a change to the production path.
 The diagnostics do not show that the entire total belongs to a single
 active payer. No whole success history is certified by these results.
 
-The original five replacement sites produced 17 forced intervals. Each
+At b8e36726 the five replacement sites produced 17 forced intervals. Each
 of the eight recovery switches had a 203 prefix and 160 suffix. Emergency
 metadata, zero-only close and the body-free proof also crossed 256 in the
 fault builds. The two held returns and the proof with a body had shorter
 intervals bounded by samples of a different obligation. Treating any of
 these samples as a Source refund would hide the outstanding work.
+
+After the change the same 17 switches produce 25 intervals on each
+provider. All eight recovery switches have a prefix of 2, a first part
+of 35, a second part of 48 or 22, and a suffix of 5. The six longer
+emergency intervals remain above 256 in the fault builds. None of the
+four emergency sites has a certified enclosing bound from this probe.
 
 ## Earlier scalar upper between observations
 

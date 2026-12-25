@@ -1132,10 +1132,21 @@ attempt and exclusive pair of references. The admission owns a sealed
 pair of 672 controllers. Rotation selects its dormant member without
 a new global identity, memory allocation or retry loop.
 
+On the replacement path the first validated FRAME_OBSERVE keeps its
+private 224 payment live through the exchange. The three same-generation
+samples in the [replacement ledger](K3_SOURCE_RETURN.md#rotation-of-a-settled-pair)
+leave that payment and the terminal decision unchanged. FINISH and any
+rotation of the 256 payer follow the exchange. The second FRAME_OBSERVE
+still runs before activation.
+
 The STEP and Snapshot selectors seed counters before real BEGIN calls.
 They exercise equality and both sides of the parking decision, failed
 replacement birth, and a cancelled recovery with zero, five or six
-generations left after global identity exhaustion. The allocation fault
+generations left after global identity exhaustion. The zero-remaining
+case also forces the 256 payer to its last generation for the exchange.
+Its final receipt checks that three samples have occurred and the 672
+slot has changed. The next frame receipt must show a different 256
+allocation at generation one and the same new 672 slot. The allocation fault
 also runs the healthy successor sequence. The repeat variant cancels
 four recovery attempts at the maximum ID. Each reentry visits the other
 allocation. On the third and fourth activations the last cancellation
