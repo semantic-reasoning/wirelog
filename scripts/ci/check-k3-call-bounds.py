@@ -1,5 +1,6 @@
 """Bound selected complete controlled calls in the production Linux Clang AST."""
 
+import copy
 import json
 import runpy
 import sys
@@ -347,6 +348,115 @@ def recovery_interval(functions, backend, rows):
         rows.extend(f"  {cost} {label}" for cost, label in log)
 
 
+def emergency_intervals(functions, backend, rows):
+    """Expand the two final-ID branches from the preceding real observation."""
+    replace, choices = ROUTES["emergency-wrapper"]
+    proof = S + "source_join_failure_proof"
+    native = S + "source_join_return_paid"
+    body = S + "source_join_failure_body_sample"
+    owned = E + "owned_proof_sample"
+    held = S + "source_held_progress"
+    sites = {fn for fn, block in functions.items() if any(direct_calls(block, replace))}
+    require(
+        sites == {S + "source_ack_complete", PAID, proof, native},
+        "emergency caller inventory",
+    )
+    for caller in sorted(sites):
+        calls = list(direct_calls(functions[caller], replace))
+        require(len(calls) == (2 if caller == proof else 1), "unexpected rotation count")
+        # No live generation is implied by a stopped or absent body, a
+        # released grant, or a completed ACK. Bound only the expression.
+        inactive = calls[-1]
+        path = PathCost(
+            {**functions, caller: {"kind": "CompoundStmt", "inner": [inactive]}},
+            backend,
+            {**choices, caller: "00" if caller == native else ""},
+        )
+        upper = path.call(caller) - 1
+        require(upper <= 256, f"{caller} exceeded quantum at {upper}")
+        rows.append(f"{caller} {path.trace[caller][0][1]} {upper}")
+        if caller not in (native, proof):
+            continue
+
+        stmts = functions[caller]["inner"]
+        (i,) = (i for i, stmt in enumerate(stmts) if any(direct_calls(stmt, replace)))
+        require(i > 0, "missing preceding sample")
+        block = {"kind": "CompoundStmt", "inner": stmts[i - 1 : i + 1]}
+        path = PathCost(
+            {**functions, caller: block},
+            backend,
+            {
+                **choices,
+                ROTATE: "01010",
+                HELD: "0",
+                held: "1",
+                caller: "1111" if caller == proof else "111",
+                body: "00",
+                owned: "01",
+            },
+        )
+        total = path.call(caller)
+        log = path.trace[caller]
+        require(len(path.fronts) == (1 if caller == proof else 3), "missing live sample")
+        endpoint = owned if caller == proof else HELD
+        require(
+            any(
+                "__c11_atomic_fetch_add(&control->cancelled" in label
+                for _, label in path.trace[endpoint]
+            ),
+            "missing cancellation RMW",
+        )
+        rotate = path.trace[ROTATE]
+        (pivot,) = (
+            j for j, (_, label) in enumerate(rotate) if label == HELD + "(frame, generation)"
+        )
+        require(
+            sum(label.count(E + "k3_exclusive(") for _, label in rotate[pivot + 1 :]) == 2,
+            "missing post-sample exclusivity checks",
+        )
+
+        def local(name, trace=path.trace):
+            return sum(cost for cost, _ in trace[name])
+
+        # Keep the entire incoming sample body and all costs through
+        # the middle sample. Only the last endpoint and post-pivot
+        # rotation statements (including both exclusivity calls) drop out.
+        last_body = (
+            local(endpoint)
+            + local(E + "active_attempt_id")
+            + local(body if caller == proof else held)
+        )
+        post = sum(cost for cost, _ in rotate[pivot + 1 :]) + 2 * local(E + "k3_exclusive")
+        first = total - last_body - post
+        # For the suffix retain both complete sample bodies, the full
+        # wrapper and the caller's result store. Its arguments and the
+        # generation guard were evaluated strictly before the pivot.
+        pre = sum(cost for cost, _ in rotate[:pivot])
+        arguments = (
+            "admission, body->control, body->id"
+            if caller == proof
+            else "scope->admission, (held ? 1 held->grant), (held ? 1 held->id)"
+        )
+        require(log[-3][1] == f"{replace}({arguments})", "wrong live generation")
+        require(
+            path.trace[replace][0][1].endswith(", frame, generation)) = 0"),
+            "missing live forwarding",
+        )
+        last = total - last_body - pre - sum(cost for cost, _ in log[:-2])
+        # The middle sample has already validated the active ID before its RMW.
+        guard = path.trace[HELD][0]
+        require(
+            guard[1].startswith("if (!id || (" + E + "active_attempt_id("),
+            "missing ID guard",
+        )
+        last -= guard[0] + local(E + "active_attempt_id")
+        require(0 < first <= 256 and 0 < last <= 256, f"{caller} intervals {first} {last}")
+        rows.append(f"{caller} enclosing samples {first} {last}")
+        for name, entries in sorted(path.trace.items()):
+            rows.append(name)
+            rows.extend(f"  {cost} {label}" for cost, label in entries)
+
+
 def certificate(functions, backend):
     rows = []
     visited = {}
@@ -377,30 +487,7 @@ def certificate(functions, backend):
     upper = common + totals["poll-success"]
     require(upper <= 256, f"owner-through-poll exceeded quantum at {upper}")
     rows.append(f"owner-through-poll {upper}")
-    # Extract actual call expressions. The synthetic block's implicit
-    # return is outside the interval, so remove exactly that unit.
-    for role, callers in (
-        (
-            "emergency",
-            [
-                S + "source_ack_complete",
-                S + "source_failure_paid",
-                S + "source_join_failure_proof",
-                S + "source_join_return_paid",
-            ],
-        ),
-    ):
-        callee, choices = ROUTES[role + "-wrapper"]
-        sites = {fn for fn, body in functions.items() if any(direct_calls(body, callee))}
-        require(sites == set(callers), f"{callee} caller inventory changed {sites}")
-        for caller in callers:
-            (site,) = direct_calls(functions[caller], callee)
-            path = PathCost(
-                {**functions, caller: {"kind": "CompoundStmt", "inner": [site]}}, backend, choices
-            )
-            upper = path.call(caller) - 1
-            require(upper <= 256, f"{caller} exceeded quantum at {upper}")
-            rows.append(f"{caller} {path.trace[caller][0][1]} {upper}")
+    emergency_intervals(functions, backend, rows)
     recovery_interval(functions, backend, rows)
     for (function, body), routes in sorted(visited.items()):
         rows.append(f"\n{function} {' '.join(routes)}\n{body}")
@@ -414,7 +501,10 @@ def verify(functions, backend, reference):
         "K3 call ledger changed\n"
         + "".join(
             unified_diff(
-                reference.splitlines(True), actual.splitlines(True), fromfile="expected", tofile="actual"
+                reference.splitlines(True),
+                actual.splitlines(True),
+                fromfile="expected",
+                tofile="actual",
             )
         ),
     )
@@ -434,26 +524,53 @@ def negative_fixtures(functions, backend, reference):
         raise ValueError(f"accepted invalid fixture {message}")
 
     rotate = functions[ROTATE]["inner"]
-    # The actual recovery suffix costs 232. Add 25 statement units after
+    # The proof suffix costs 249. Add eight statement units after
     # the middle observation. The emergency path is still below 256.
     reject(
-        rotate[:-1] + [{"kind": "IntegerLiteral", "value": "0"}] * 25 + rotate[-1:],
-        "recovery intervals 187 257",
+        rotate[:-1] + [{"kind": "IntegerLiteral", "value": "0"}] * 8 + rotate[-1:],
+        "proof intervals 251 257",
         ROTATE,
     )
+    # Keeping the same branch and number of reads but substituting
+    # the settled id must not satisfy the active interval.
+    native = S + "source_join_return_paid"
+    wrong = copy.deepcopy(functions[native])
+    (site,) = direct_calls(wrong, S + "source_failure_replace")
+    site["inner"][-1]["inner"][1] = {
+        "kind": "DeclRefExpr",
+        "referencedDecl": {"name": "id"},
+    }
+    reject(wrong["inner"], "wrong live generation", native)
     reject(functions[HELD]["inner"][:1], "missing cancellation RMW", HELD)
     reject(original[:-1], "ledger changed")
     reject([{"kind": "ForStmt"}] + original, "unsupported expression")
     reject(
-        [{"kind": "IfStmt", "inner": [{"kind": "IntegerLiteral", "value": "1"}, {"kind": "NullStmt"}]}]
+        [
+            {
+                "kind": "IfStmt",
+                "inner": [
+                    {"kind": "IntegerLiteral", "value": "1"},
+                    {"kind": "NullStmt"},
+                ],
+            }
+        ]
         + original,
         "missing decision",
     )
     for callee in (STEP, "unknown_callback"):
-        target = {"kind": "DeclRefExpr", "referencedDecl": {"kind": "FunctionDecl", "name": callee}}
+        target = {
+            "kind": "DeclRefExpr",
+            "referencedDecl": {"kind": "FunctionDecl", "name": callee},
+        }
         reject([{"kind": "CallExpr", "inner": [target]}] + original, "unknown or recursive")
-    reject([{"kind": "CallExpr", "inner": [{"kind": "MemberExpr"}]}] + original, "indirect call")
-    reject([{"kind": "IntegerLiteral", "value": "0"}] * 64 + original, "exceeded quantum at 257")
+    reject(
+        [{"kind": "CallExpr", "inner": [{"kind": "MemberExpr"}]}] + original,
+        "indirect call",
+    )
+    reject(
+        [{"kind": "IntegerLiteral", "value": "0"}] * 64 + original,
+        "exceeded quantum at 257",
+    )
 
 
 if __name__ == "__main__":
@@ -461,4 +578,4 @@ if __name__ == "__main__":
     reference = Path(__file__).with_name("k3-call-bounds.txt").read_text()
     verify(functions, backend, reference)
     negative_fixtures(functions, backend, reference)
-    print(f"{backend} matched {len(ROUTES)} calls, seven compositions and nine negative fixtures")
+    print(f"{backend} matched {len(ROUTES)} calls, nine compositions and ten negative fixtures")

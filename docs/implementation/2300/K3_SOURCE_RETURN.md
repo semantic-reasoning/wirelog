@@ -95,12 +95,45 @@ the last sample. The observations authorize no new work and provide no
 refund. Costs before the first sample and after the third remain outside
 these two bounds.
 
-Emergency exchange occurs after the 256 generation finishes. The nested
-rotation costs 193 and the complete Core wrapper costs 224. The complete
-call expressions cost **227** at the three admission calls (including
-zero-only ACK close) and **229** at the scope call. The caller's guards
-and subsequent checks still belong to its outer interval. Neither FINISH
-nor the swap supplies an observation.
+### Emergency exchange under a surviving obligation
+
+Emergency exchange follows the 256 generation's FINISH. In the prepared
+`reserve` history the last 157 has settled, while the same live Native
+grant spans the swap. In the failed Native constructor proof a distinct
+lexical body is still active. Its successful checked observations bracket
+the swap. Neither FINISH nor rotation is a successful observation.
+
+The [pre-fix ledger](https://github.com/semantic-reasoning/wirelog/blob/930ed575/scripts/ci/k3-call-bounds.txt)
+gives 229 and 227 for the corresponding call expressions. To derive a
+**lower** bound on these particular successful paths, inspect the branch
+choices. Every failure disjunction runs to its last operand, both
+exclusivity conjunctions run to completion and the identity and 256
+branches take the recorded arms. Every counted call runs. Drop two
+explicit casts, the implicit wrapper return and one unit each from
+the two slot reads and two slot writes. This leaves at least 222 for
+the Native call and 220 for the body call.
+
+* Native adds the final-ID test (4), next call front (3), held test (2),
+  inner call front (8), generation guard (10) and active ID accessor (9).
+  The interval costs **at least 258** before the next cancellation RMW.
+* Body adds the final-ID test (4), the next body call front (3), null
+  and three live-body tests (3 and 17), checked sample front (9) and
+  active ID accessor (9). Even omitting the ownership guard and caller
+  stop tests the interval costs **at least 265**.
+
+Core now forwards the exact live control and generation through the
+exchange. An intervening neutral RMW grants no new work. The checked
+body sample still latches a concurrent cancellation. On Linux C11 and
+POSIX the ledger includes both caller tails and the generation guards.
+It bounds Native at **208 and 214**, and the active proof body at
+**251 and 249**. The suffix omits the middle sample's ID guard, which
+precedes its cancellation RMW. Both parts include its RMW expression.
+A changed live argument or an eight-unit suffix increase fails the gate.
+
+With no live grant or successfully observed body there is no such cut.
+The bare rotation costs 193 and the wrapper 223. The call expressions
+alone cost 229 for zero-only ACK, metadata and absent or stopped body,
+and 235 for a missing held grant. Their outer bounds remain open.
 
 ### Correlated payment windows
 
@@ -173,7 +206,7 @@ keeps the open interval. No successor call is charged for the client's
 time. The forced-generation histories separately use test objects,
 including test callbacks, to locate every replacement site. SWAP lines
 give the caller, previous candidate, counts before, inside and after the
-replacement, and next candidate or public return. For recovery, HEAD
+replacement, and next candidate or public return. For a live exchange, HEAD
 ends and SWAP starts inside the call at the middle sample. The probe
 requires a matching live controller identity and generation at all three
 samples. The missing outside portion at this shared endpoint is zero.
@@ -213,11 +246,14 @@ fault builds. The two held returns and the proof with a body had shorter
 intervals bounded by samples of a different obligation. Treating any of
 these samples as a Source refund would hide the outstanding work.
 
-After the change the same 17 switches produce 25 intervals on each
+After both repairs the same 17 switches produce 28 intervals on each
 provider. All eight recovery switches have a prefix of 2, a first part
 of 35, a second part of 48 or 22, and a suffix of 5. The six longer
-emergency intervals remain above 256 in the fault builds. None of the
-four emergency sites has a certified enclosing bound from this probe.
+emergency intervals remain above 256 in the fault builds. The two live
+Native returns and one live proof now also have a middle observation.
+The probe checks the three allocation and generation pairs and invalidates
+its match across any intervening controller activation or settlement.
+The production bounds above rely on the checked scalar ledger.
 
 ## Earlier scalar upper between observations
 

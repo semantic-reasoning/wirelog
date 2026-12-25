@@ -1163,6 +1163,12 @@ The next BEGIN reads the new slot. The old attempt number stays in the
 old report. No generation is transferred while active. No new physical
 BEGIN site or debit is needed for the swap.
 
+A still-live Native grant or successfully checked proof body spans the
+emergency exchange on two routes. The [interval ledger](K3_SOURCE_RETURN.md#emergency-exchange-under-a-surviving-obligation)
+counts their own cancellation observations through this exchange.
+Neither one refunds the stopped Source. Without a live enclosing owner
+the exchange performs no middle observation.
+
 Both pairs maintain the same invariant. At creation both members are
 inactive with counter zero and two references. The current member
 alone can leave its home for a synchronous lexical activation. The
