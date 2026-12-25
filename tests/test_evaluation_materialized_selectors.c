@@ -307,6 +307,7 @@ extern void (*wl_session_test_k3_failure_receipt)(unsigned, uint64_t,
 extern int wl_session_test_seed_k3_failure(const wl_session_t *, uint64_t);
 static uint64_t ack_reserve_id, ack_first_identity;
 static bool max_ack, replaced_ack;
+static unsigned zero_ack_turns;
 static unsigned ack_samples, ack_opens, ack_payments, ack_closes;
 static bool ack_taken, ack_paid, ack_foreign, refuse_ack, late_ack, tls_ack,
     entry_ack;
@@ -365,6 +366,9 @@ static void return_observed(const wl_session_t *session, bool step,
     if (cut == (early_ack ? 6u : 4u) && arm_ack_stop) {
         CHECK(!wl_evaluation_control_test_source_observation_cancel_at);
         arm_ack_stop = false;
+        if (zero_ack_turns)
+            CHECK(!wl_session_test_seed_k3_failure(session,
+                UINT64_MAX - zero_ack_turns));
         if (max_ack) CHECK(!wl_session_test_seed_k3_failure(session,
                 UINT64_MAX - 1));
         if (refuse_ack) wl_evaluation_control_test_source_ack_refusals = 4;
@@ -883,10 +887,25 @@ extern void (*wl_columnar_session_test_ordinary_finance_entry)(
     const wl_col_session_t *, unsigned, bool, bool);
 static bool serial_ids, stop_native_birth;
 static unsigned serial_proofs;
+static bool max_proof, proof_replaced;
+static uint64_t proof_owner;
 
 static void serial_paid(unsigned check, uint64_t identity,
     const wl_evaluation_control_report_t *report)
 {
+    if (max_proof && !proof_replaced) {
+        CHECK(identity && report->limit == 256 && report->consumed == 224 &&
+            !report->result && !report->stop_reason);
+        if (!proof_owner) {
+            CHECK(check >= WL_SESSION_JOIN_FAILURE_NEW &&
+                check <= WL_SESSION_JOIN_FAILURE_LAST_RECEIPT &&
+                report->attempt_id == UINT64_MAX);
+            proof_owner = identity;
+        } else {
+            CHECK(identity != proof_owner && report->attempt_id == 1);
+            proof_replaced = true;
+        }
+    }
     if (check < WL_SESSION_JOIN_FAILURE_NEW ||
         check > WL_SESSION_JOIN_FAILURE_LAST_RECEIPT) return;
     CHECK(identity && report->attempt_id && report->limit == 256 &&
@@ -904,6 +923,8 @@ static void stop_serial_birth(const wl_col_session_t *sess, unsigned action,
         action == WL_COLUMNAR_EVAL_SERIAL_FRAMED_RECEIPT_ACK));
     wl_columnar_session_test_source_tail = NULL;
     wl_columnar_session_test_framed_grant_finished = check_native_grant;
+    if (max_proof)
+        CHECK(!wl_session_test_seed_k3_failure(&sess->base, UINT64_MAX - 1));
     wl_session_test_k3_failure_receipt = serial_paid;
     live_armed = false;
     ++live_seen;
@@ -1286,6 +1307,7 @@ static void natural(size_t length, unsigned k, bool controlled, bool observed) {
             CHECK(!wl_evaluation_control_report(control, &report) &&
                 report.result == expected && !report.cleanup_status);
             if (serial_ids) {
+                CHECK(!max_proof || proof_replaced);
                 CHECK(serial_proofs && paid_serial_tails &&
                     report.execution_status == EOVERFLOW &&
                     !wl_evaluation_control_active_attempt_id(control));
@@ -1424,6 +1446,12 @@ static void natural(size_t length, unsigned k, bool controlled, bool observed) {
                     CHECK(!wl_evaluation_control_finish(control,
                         session->operation_admission, 0, 0));
                 }
+                /* The monotonic seed helper accepts zero only on an unused
+                 * control. It cannot rewind the previously exhausted one. */
+                if (zero_ack_turns)
+                    CHECK(ack_closes == 1 && ack_opens == zero_ack_turns &&
+                        ack_reserve_id == UINT64_MAX &&
+                        !wl_session_test_seed_k3_failure(session, 0));
                 CHECK(!arm_ack_stop && !pending_ack_stop &&
                     !wl_evaluation_control_test_source_observation_cancel_at &&
                     !wl_session_test_source_unstarted_reset_cancel(session,
@@ -1678,6 +1706,21 @@ int main(int argc, char **argv) {
         CHECK(ack_refusals == 1 && ack_reserve_id && ack_samples >= 3 &&
             ack_payments && ack_opens == ack_payments + ack_closes &&
             ack_closes <= 1 && (stop_on_resume || ack_foreign));
+        if (max_ack) {
+            /* Replay on a new session, placing MAX at the zero-only close.
+             * Use this build's turn count only to position the fault. */
+            CHECK(ack_closes == 1);
+            zero_ack_turns = ack_opens;
+            max_ack = false;
+            ack_reserve_id = ack_first_identity = 0;
+            ack_refusals = ack_samples = ack_opens = ack_payments = ack_closes =
+                0;
+            ack_taken = ack_paid = ack_foreign = false;
+            natural(300, 3, true, true);
+            CHECK(ack_refusals == 1 && ack_foreign &&
+                ack_opens == zero_ack_turns &&
+                ack_opens == ack_payments + 1 && ack_closes == 1);
+        }
         wl_session_test_k3_ack_observer = NULL;
         wl_session_test_k3_failure_receipt = NULL;
     }else if (!strncmp(argv[1], "root-sticky", 11)) {
@@ -1707,6 +1750,7 @@ int main(int argc, char **argv) {
         parallel_fusion = strstr(argv[1], "parallel") != NULL;
         expect_flat = strstr(argv[1], "flat") != NULL;
         serial_ids = strstr(argv[1], "ids") != NULL;
+        max_proof = strstr(argv[1], "max-proof") != NULL;
         if (serial_ids) {
             live_mode = 1;
             stop_native_birth = strstr(argv[1], "native") != NULL;

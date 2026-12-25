@@ -39,6 +39,8 @@ SELECTORS = [
     "live-ids-fusion4-reserve-snapshot-status", "fusion-root-4-flat-step",
     "fusion-root-4-flat-ids-ack-step", "fusion-root-4-flat-ids-native-status-snapshot",
     "fusion-root-1-ids-status-step", "fusion-root-1-ids-native-ack-snapshot",
+    "fusion-root-1-ids-max-proof-status-step", "fusion-root-1-ids-max-proof-native-ack-snapshot",
+    "fusion-root-4-flat-ids-max-proof-ack-step", "fusion-root-4-flat-ids-max-proof-native-status-snapshot",
 ] + [
     f"{boundary}-{route}"
     for boundary in ("parked-limit-half", "parked-limit-high", "parked-limit-max",
