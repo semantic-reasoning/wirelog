@@ -2,3 +2,5 @@ self-hosted-runner:
   labels:
     - perf
     - wirelog-perf
+    # GitHub-hosted label missing from actionlint 1.7.12.
+    - xcode-27

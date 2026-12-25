@@ -11,8 +11,8 @@ into default Meson targets.
 
 Prerequisites for a reproducible local build:
 
-- Xcode 26.6 (`DEVELOPER_DIR=/Applications/Xcode_26.6.app/Contents/Developer`)
-  because CI is pinned to that exact toolchain.
+- Xcode 27. CI uses the default toolchain on the `xcode-27` runner.
+  Check the iOS job log for the exact Xcode version and SDK path.
 - iOS minimum deployment target `13.0`.
 - Xcode command-line tools from `xcrun`.
 
