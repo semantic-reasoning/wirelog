@@ -109,8 +109,9 @@ eval_stack_pop(eval_stack_t *s)
     return e;
 }
 
-int
-eval_entry_dispose(eval_entry_t *entry)
+static int
+wl_columnar_eval_stack_dispose_observed(eval_entry_t *entry,
+    wl_evaluation_control_t *op, uint64_t id)
 {
     int rc;
 
@@ -121,7 +122,7 @@ eval_entry_dispose(eval_entry_t *entry)
         wl_columnar_continuation_destroy(entry->continuation);
         entry->continuation = NULL;
     } else if (entry->owned) {
-        rc = col_rel_destroy_checked(entry->rel);
+        rc = wl_columnar_relation_raw_drain(entry->rel, op, id);
         if (rc != 0)
             return rc;
         entry->rel = NULL;
@@ -132,6 +133,12 @@ eval_entry_dispose(eval_entry_t *entry)
     entry->seg_count = 0;
     entry->owned = false;
     return 0;
+}
+
+int
+eval_entry_dispose(eval_entry_t *entry)
+{
+    return wl_columnar_eval_stack_dispose_observed(entry, NULL, 0);
 }
 
 int
@@ -1046,6 +1053,22 @@ wl_columnar_eval_stack_unary_entry_copy(eval_entry_t *out,
     out->seg_count = in->seg_count;
     out->kind = in->kind;
     out->continuation = in->continuation;
+}
+
+static int
+wl_columnar_eval_stack_frame_dispose(
+    const wl_columnar_eval_stack_cleanup_frame_t *frame, eval_entry_t *entry)
+{
+    /* Manual frames can outlive their session's last operation. Only a
+     * framed loan or a receipt supplies an attempt to observe. */
+    if (frame->framed.identity == &frame->framed)
+        return wl_columnar_eval_stack_dispose_observed(entry,
+                   frame->framed.control, frame->framed.attempt_id);
+    if (frame->cleanup_receipt_index_key.receipt_id && frame->session)
+        return wl_columnar_eval_stack_dispose_observed(entry,
+                   frame->session->base.evaluation_control,
+                   frame->cleanup_receipt_index_key.operation_attempt_id);
+    return eval_entry_dispose(entry);
 }
 
 /* The framed owner lends the saved Original through the synchronous host
@@ -2005,7 +2028,8 @@ wl_columnar_eval_stack_unary_finish_body(
     eval_entry_t *entry = frame->unary_committed ? &frame->unary_retired
         : &frame->unary_output;
     wl_columnar_eval_stack_recursive_progress(frame);
-    int rc = alias ? EINVAL : eval_entry_dispose(entry);
+    int rc = alias ? EINVAL : wl_columnar_eval_stack_frame_dispose(frame,
+            entry);
     if (rc == 0)
         wl_columnar_eval_stack_unary_entry_clear(entry);
     wl_columnar_eval_stack_recursive_progress(frame);
@@ -3414,18 +3438,20 @@ wl_columnar_eval_stack_cleanup_continuations(
         wl_columnar_eval_stack_prepared_pending(frame)) return;
     wl_columnar_eval_stack_recursive_progress(frame);
     if (frame->result.kind == WL_COLUMNAR_EVAL_ENTRY_CONTINUATION)
-        (void)eval_entry_dispose(&frame->result);
+        (void)wl_columnar_eval_stack_frame_dispose(frame, &frame->result);
     if (frame->unary_output.kind == WL_COLUMNAR_EVAL_ENTRY_CONTINUATION)
-        (void)eval_entry_dispose(&frame->unary_output);
+        (void)wl_columnar_eval_stack_frame_dispose(frame, &frame->unary_output);
     wl_columnar_eval_stack_recursive_progress(frame);
     if (frame->unary_retired.kind == WL_COLUMNAR_EVAL_ENTRY_CONTINUATION)
-        (void)eval_entry_dispose(&frame->unary_retired);
+        (void)wl_columnar_eval_stack_frame_dispose(frame,
+            &frame->unary_retired);
     if (frame->cold_right.kind == WL_COLUMNAR_EVAL_ENTRY_CONTINUATION)
-        (void)eval_entry_dispose(&frame->cold_right);
+        (void)wl_columnar_eval_stack_frame_dispose(frame, &frame->cold_right);
     for (uint32_t i = 0; i < frame->stack.top; i++) {
         wl_columnar_eval_stack_recursive_progress(frame);
         if (frame->stack.items[i].kind == WL_COLUMNAR_EVAL_ENTRY_CONTINUATION)
-            (void)eval_entry_dispose(&frame->stack.items[i]);
+            (void)wl_columnar_eval_stack_frame_dispose(frame,
+                &frame->stack.items[i]);
     }
 }
 
@@ -3443,24 +3469,28 @@ wl_columnar_eval_stack_cleanup_dispose(
     }
 #endif
     wl_columnar_eval_stack_recursive_progress(frame);
-    int result = eval_entry_dispose(&frame->result);
+    int result = wl_columnar_eval_stack_frame_dispose(frame, &frame->result);
     wl_columnar_eval_stack_recursive_progress(frame);
-    int output_rc = eval_entry_dispose(&frame->unary_output);
+    int output_rc =
+        wl_columnar_eval_stack_frame_dispose(frame, &frame->unary_output);
     if (result == 0)
         result = output_rc;
     wl_columnar_eval_stack_recursive_progress(frame);
-    int retired_rc = eval_entry_dispose(&frame->unary_retired);
+    int retired_rc =
+        wl_columnar_eval_stack_frame_dispose(frame, &frame->unary_retired);
     if (result == 0)
         result = retired_rc;
     wl_columnar_eval_stack_recursive_progress(frame);
-    int cold_rc = eval_entry_dispose(&frame->cold_right);
+    int cold_rc = wl_columnar_eval_stack_frame_dispose(frame,
+            &frame->cold_right);
     if (result == 0)
         result = cold_rc;
     /* Visit lower entries even if a higher one refuses. Their destruction
      * can release dependencies needed by other pending frames. */
     for (uint32_t i = frame->stack.top; i > 0; i--) {
         wl_columnar_eval_stack_recursive_progress(frame);
-        int rc = eval_entry_dispose(&frame->stack.items[i - 1]);
+        int rc = wl_columnar_eval_stack_frame_dispose(frame,
+                &frame->stack.items[i - 1]);
         if (result == 0)
             result = rc;
     }
@@ -5105,7 +5135,7 @@ wl_columnar_eval_stack_binary_finish_owned(
         if (rc) return rc;
     }
     wl_evaluation_control_extrema_recursive_progress(funding, funding_id);
-    rc = eval_entry_dispose(entry);
+    rc = wl_columnar_eval_stack_frame_dispose(frame, entry);
     ctx->cleanup_result = rc;
     if (!rc) {
         wl_columnar_eval_stack_unary_entry_clear(entry);
@@ -5481,7 +5511,7 @@ wl_columnar_eval_stack_composed_cold_right_drop(
 #endif
     int rc = wl_evaluation_control_charge_attempt(funding, funding_id, 384);
     if (rc) return rc;
-    rc = eval_entry_dispose(&frame->cold_right);
+    rc = wl_columnar_eval_stack_frame_dispose(frame, &frame->cold_right);
     if (rc) return rc;
     wl_columnar_eval_stack_unary_entry_clear(&frame->cold_right);
     owner->cold_right_output = NULL;
@@ -5513,7 +5543,7 @@ wl_columnar_eval_stack_composed_source_abort_funded(
     int rc = wl_columnar_eval_stack_composed_source_abort_validate(frame,
             sess, owner);
     if (rc) return rc;
-    rc = eval_entry_dispose(&frame->result);
+    rc = wl_columnar_eval_stack_frame_dispose(frame, &frame->result);
     if (rc) return rc;
     wl_columnar_eval_stack_unary_entry_clear(&frame->result);
     owner->source_slot_borrowed = false; owner->source_output = NULL;
@@ -10259,13 +10289,20 @@ wl_columnar_eval_stack_framed_dispose_slot(
         return ENOTSUP;
     bool input = slot == 0 && ctx->input.rel == entry->rel;
     (void)wl_evaluation_control_extrema_grant_cut(funding, id);
-    if (wl_columnar_eval_stack_reduce_entry(frame, entry)) {
+    if (!ctx->raw_retirement.identity &&
+        wl_columnar_eval_stack_reduce_entry(frame, entry)) {
         rc = wl_columnar_eval_stack_reduce_entry_step(frame, entry, funding,
                 id);
         if (input && !entry->rel) ctx->input = (eval_entry_t){0};
         if (rc) return rc;
     }
     wl_evaluation_control_extrema_recursive_progress(funding, id);
+    if (entry->owned || ctx->raw_retirement.identity) {
+        rc = wl_columnar_relation_raw_step(&ctx->raw_retirement, &entry->rel);
+        if (input && !entry->rel) ctx->input = (eval_entry_t){0};
+        if (rc) return rc;
+        entry->owned = false;
+    }
     rc = eval_entry_dispose(entry);
     if (rc) return rc;
     *entry = (eval_entry_t){0};

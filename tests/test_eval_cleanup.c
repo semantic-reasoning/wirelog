@@ -1741,7 +1741,7 @@ test_frame_refund(void)
         wl_columnar_source_access_reader_t reader = {0};
         bool held = cycle % 2 != 0;
         if (held) {
-            col_rel_t *rel = col_rel_new_auto("held", 1);
+            col_rel_t *rel = col_rel_new_auto("held", 257);
             CHECK(rel && !col_rel_source_reader_acquire(rel, &reader));
             CHECK(!eval_stack_push(wl_columnar_eval_stack_cleanup_stack(frame),
                 rel, true));
@@ -1772,8 +1772,12 @@ test_frame_refund(void)
                     .action = WL_COLUMNAR_EVAL_SERIAL_FRAMED_RECEIPT_RETRY,
                     .receipt_key = key, .reply = &reply
                 };
+                uint64_t samples = wl_evaluation_control_test_held_samples();
                 int rc = wl_columnar_eval_serial_framed_relation(&plan, s,
                         false, &request);
+                if (turn ==
+                    2) CHECK(wl_evaluation_control_test_held_samples() -
+                        samples >= 257);
                 int stop = turn == 1 ? WL_EVALUATION_CONTROL_WORK_LIMIT : 0;
                 CHECK(rc == (turn == 0 ? EBUSY : stop));
                 CHECK(frame_finish(stop) == (stop ? 0 : 384));
@@ -1915,9 +1919,107 @@ test_scalar_finite_ledger_bridge(void)
     destroy_session(s);
 }
 
+static void
+test_raw_retirement(void)
+{
+    wl_col_session_t *s = new_session();
+    for (unsigned cycle = 0; cycle < 3; cycle++) {
+        col_rel_t *r = NULL;
+        CHECK(!wl_columnar_relation_new_auto_governed("wide", 257, 1,
+            true, s->memory_governor, &r));
+        r->mem_ledger = &s->mem_ledger;
+        col_rel_ledger_reconcile(r, 0);
+        uint64_t bytes = col_rel_owned_ledger_bytes(r);
+        uint64_t header = r->descriptor_reserved_bytes;
+        uint64_t total = reserved(s);
+        CHECK(bytes && header && total > header);
+        CHECK(r->schema_ok && r->schema.n_children == 257);
+        wl_columnar_relation_raw_t raw = {0};
+        wl_columnar_source_access_reader_t reader = {0};
+        CHECK(!col_rel_source_reader_acquire(r, &reader));
+        CHECK(wl_columnar_relation_raw_step(&raw, &r) == EBUSY);
+        CHECK(!raw.identity && reserved(s) == total);
+        CHECK(!col_rel_source_reader_release(&reader));
+        CHECK(wl_columnar_relation_raw_step(&raw, &r) == EAGAIN);
+        wl_columnar_relation_raw_t copy = raw;
+        col_rel_t *other = r;
+        CHECK(wl_columnar_relation_raw_step(&copy, &r) == EINVAL);
+        CHECK(wl_columnar_relation_raw_step(&raw, &other) == EINVAL);
+        CHECK(col_rel_destroy_checked(r) == EBUSY);
+        for (unsigned i = 0; i < 257; ++i) {
+            CHECK(r->columns[i] && reserved(s) == total);
+            CHECK(wl_columnar_relation_raw_step(&raw, &r) == EAGAIN);
+            CHECK(raw.column == i + 1 && !r->columns[i]);
+        }
+        atomic_store_explicit(&s->mem_ledger.writer_gate, 1,
+            memory_order_release);
+        for (unsigned i = 0; r->timestamps; i++) {
+            CHECK(i < 270);
+            int64_t children = r->schema.n_children;
+            CHECK(wl_columnar_relation_raw_step(&raw, &r) == EAGAIN);
+            CHECK(children - r->schema.n_children <= 1);
+        }
+        unsigned phase = raw.phase;
+        CHECK(!r->columns && raw.bytes == bytes);
+        CHECK(wl_columnar_relation_raw_step(&raw, &r) == EAGAIN);
+        CHECK(raw.phase == phase && reserved(s) == total);
+        atomic_store_explicit(&s->mem_ledger.writer_gate, 0,
+            memory_order_release);
+        for (unsigned i = 0; r; i++) {
+            CHECK(i < 12);
+            CHECK(wl_columnar_relation_raw_step(&raw, &r) == EAGAIN);
+        }
+        CHECK(raw.identity && reserved(s) == header);
+        CHECK(!wl_columnar_relation_raw_step(&raw, &r));
+        CHECK(!wl_columnar_relation_raw_step(&raw, &r));
+        CHECK(!raw.identity && !reserved(s));
+        CHECK(!atomic_load_explicit(
+                &s->mem_ledger.subsys_bytes[WL_MEM_SUBSYS_RELATION],
+                memory_order_relaxed));
+        CHECK(!atomic_load_explicit(
+                &s->mem_ledger.subsys_bytes[WL_MEM_SUBSYS_TIMESTAMP],
+                memory_order_relaxed));
+    }
+    destroy_session(s);
+}
+
+static void
+test_pool_retirement(void)
+{
+    wl_col_session_t *s = new_session();
+    delta_pool_t *pool = s->delta_pool;
+    col_rel_t *root = col_rel_new_auto("root", 1);
+    col_rel_t *local = col_rel_pool_new_auto(pool, NULL, "local", 1);
+    col_rel_t *view = col_rel_pool_new_auto(pool, NULL, "view", 1);
+    col_rel_t *peer = col_rel_pool_new_auto(pool, NULL, "peer", 1);
+    int64_t value = 42;
+    CHECK(root && local && view && peer && pool->slot_used == 3);
+    CHECK(!col_rel_append_row(root, &value));
+    CHECK(!col_rel_install_shared_view(view, root));
+    CHECK(!col_rel_install_shared_view(peer, root));
+    wl_columnar_source_access_reader_t reader = {0};
+    CHECK(!col_rel_source_reader_acquire(view, &reader));
+    CHECK(col_rel_pool_destroy_aliases_checked(pool, 0, 3) == EBUSY);
+    CHECK(!peer->relation_identity &&
+        col_rel_storage_alias_borrow_count(root) == 1);
+    CHECK(col_rel_destroy_checked(root) == EBUSY);
+    CHECK(root->columns[0][0] == value && view->columns[0][0] == value);
+    CHECK(!col_rel_source_reader_release(&reader));
+    CHECK(!col_rel_pool_destroy_aliases_checked(pool, 0, 3));
+    CHECK(!col_rel_storage_alias_borrow_count(root) &&
+        !view->relation_identity);
+    CHECK(!col_rel_pool_destroy_roots_checked(pool, 0, 3));
+    CHECK(!local->relation_identity && col_rel_destroy_checked(local) == EBUSY);
+    CHECK(!col_rel_destroy_checked(root));
+    CHECK(!col_rel_pool_destroy_roots_checked(pool, 0, 3));
+    destroy_session(s);
+}
+
 int
 main(void)
 {
+    test_raw_retirement();
+    test_pool_retirement();
     test_frame_abort_refund();
     test_frame_refund();
     test_scalar_finite_ledger_bridge();

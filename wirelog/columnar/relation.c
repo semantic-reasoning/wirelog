@@ -5991,98 +5991,306 @@ col_rel_free_heap_after_contents(col_rel_t *r)
     }
 }
 
-/*
- * col_rel_destroy:
- * Free contents and, if heap-allocated (pool_owned == false), the struct
- * itself.  Pool-owned structs have their memory reclaimed on pool_reset();
- * calling free() on them would corrupt the pool allocator.
- */
+typedef char wl_columnar_relation_raw_reset_bound[
+        sizeof(wl_columnar_relation_raw_t) <=
+        WL_EVALUATION_CONTROL_QUANTUM ? 1 : -1];
+
+/* Each caller owns its slot until DONE. Once the writer is acquired a
+ * suspension must keep the descriptor closed, even while a peer probes it.
+ * An alias drops its borrow only while holding a reader on the root. */
+enum {
+    WL_RAW_CLAIM, WL_RAW_LANES, WL_RAW_CHILDREN, WL_RAW_ARRAYS, WL_RAW_ALIAS,
+    WL_RAW_AUX, WL_RAW_LEDGER, WL_RAW_POOL_NAME, WL_RAW_DEDUP,
+    WL_RAW_METADATA, WL_RAW_RETAINED, WL_RAW_HEADER, WL_RAW_CLEAR,
+    WL_RAW_FREE, WL_RAW_REFUND, WL_RAW_DONE
+};
+
+static bool
+wl_columnar_relation_raw_lock(wl_columnar_source_access_gate_t *gate)
+{
+    uint64_t expected = 0;
+    return atomic_compare_exchange_strong_explicit(&gate->state, &expected,
+               WL_COLUMNAR_SOURCE_ACCESS_WRITER, memory_order_acquire,
+               memory_order_relaxed);
+}
+
+static int
+wl_columnar_relation_raw_claim(wl_columnar_relation_raw_t *s, col_rel_t *r)
+{
+    if (!wl_columnar_relation_raw_lock(&r->descriptor_access)) return EBUSY;
+    col_rel_t *owner = NULL;
+    int rc = col_rel_storage_owner_resolve(r, &owner);
+    if (rc) goto fail;
+    if (owner == r) {
+        rc = EBUSY;
+        if (!wl_columnar_relation_raw_lock(&r->source_access)) goto fail;
+        if (col_rel_storage_alias_borrow_count(r)) {
+            atomic_store_explicit(&r->source_access.state, 0,
+                memory_order_release);
+            goto fail;
+        }
+        s->phase = WL_RAW_LANES;
+    } else {
+        rc = EINVAL;
+        if (r->storage_owner_identity != owner->relation_identity ||
+            !col_rel_storage_alias_borrow_count(owner)) goto fail;
+        bool acquired = false;
+        rc = wl_columnar_source_access_gate_reader_try(&owner->source_access,
+                &acquired, EBUSY);
+        if (rc) {
+            if (rc != EAGAIN) rc = EBUSY;
+            goto fail;
+        }
+        wl_columnar_source_access_reader_initialize(&owner->source_access,
+            &s->reader, true);
+        /* The descriptor writer owns one live borrow and the root reader
+         * keeps the counter address valid through this single decrement. */
+        if (!atomic_fetch_sub_explicit(&owner->storage_alias_borrows, 1,
+            memory_order_acq_rel)) abort();
+        r->storage_owner = r;
+        r->storage_owner_identity = r->relation_identity;
+        r->storage_owner_generation = r->storage_generation;
+        s->phase = WL_RAW_LANES;
+    }
+    return 0;
+fail:
+    atomic_store_explicit(&r->descriptor_access.state, 0, memory_order_release);
+    return rc;
+}
+
+static void
+wl_columnar_relation_raw_lane(wl_columnar_relation_raw_t *s, col_rel_t *r)
+{
+    if (s->column == r->ncols) {
+        s->phase++;
+        return;
+    }
+    uint32_t c = s->column++;
+    if (!r->arena_owned && r->columns && (!r->col_shared || !r->col_shared[c])
+        && r->columns[c]) {
+        uint64_t bytes = (uint64_t)r->capacity * sizeof(int64_t);
+        s->bytes = bytes >
+            UINT64_MAX - s->bytes ? UINT64_MAX : s->bytes + bytes;
+        free(r->columns[c]);
+        r->columns[c] = NULL;
+    }
+    if (r->retract_backup_columns) {
+        free(r->retract_backup_columns[c]);
+        r->retract_backup_columns[c] = NULL;
+    }
+    if (r->merge_columns) {
+        free(r->merge_columns[c]);
+        r->merge_columns[c] = NULL;
+    }
+    if (r->col_names) {
+        free(r->col_names[c]);
+        r->col_names[c] = NULL;
+    }
+}
+
+/* The two clamped ledger events use one nonblocking writer admission.
+ * Never suspend with the ledger gate held. */
+static bool
+wl_columnar_relation_raw_ledger(col_rel_t *r, uint64_t bytes)
+{
+    wl_mem_ledger_t *l = r->mem_ledger;
+    if (!l || (!bytes && !r->ledger_ts_bytes)) return true;
+    uint64_t expected = 0;
+    if (!atomic_compare_exchange_strong_explicit(&l->writer_gate, &expected, 1,
+        memory_order_acquire, memory_order_relaxed)) return false;
+    if (bytes)
+        wl_columnar_mem_ledger_event_locked(l, WL_MEM_SUBSYS_RELATION, bytes,
+            false);
+    if (r->ledger_ts_bytes)
+        wl_columnar_mem_ledger_event_locked(l, WL_MEM_SUBSYS_TIMESTAMP,
+            r->ledger_ts_bytes, false);
+    (void)atomic_exchange_explicit(&l->writer_gate, 0, memory_order_release);
+    r->ledger_ts_bytes = 0;
+    return true;
+}
+
+static bool
+wl_columnar_relation_raw_credit(wl_columnar_memory_reservation_t *token)
+{
+    wl_columnar_memory_release_try_status_t rc =
+        wl_columnar_memory_release_try(token);
+    if (rc == WL_COLUMNAR_MEMORY_RELEASE_TRY_RETRY) return false;
+    if (rc != WL_COLUMNAR_MEMORY_RELEASE_TRY_OK) abort();
+    return true;
+}
+
+static void
+wl_columnar_relation_raw_payload(wl_columnar_relation_raw_t *s, col_rel_t *r)
+{
+    switch (s->phase) {
+    case WL_RAW_ALIAS: {
+        if (!s->reader.owner) break;
+        bool done = false;
+        int rc = wl_columnar_source_access_reader_release_step(&s->reader,
+                &done);
+        if (rc == EAGAIN) return;
+        if (rc || !done) abort();
+        break;
+    }
+    case WL_RAW_LANES:
+        wl_columnar_relation_raw_lane(s, r);
+        return;
+    case WL_RAW_CHILDREN:
+        /* Only split the flat nanoarrow schemas constructed by wirelog.
+         * Preserve the full object for a foreign release callback. */
+        if (r->schema_ok && r->schema.children && r->schema.n_children > 0) {
+            struct ArrowSchema expected;
+            ArrowSchemaInit(&expected);
+            if (r->schema.release == expected.release) {
+                struct ArrowSchema **child =
+                    &r->schema.children[--r->schema.n_children];
+                if (*child && (*child)->release) ArrowSchemaRelease(*child);
+                ArrowFree(*child);
+                *child = NULL;
+                return;
+            }
+        }
+        if (r->schema_ok) ArrowSchemaRelease(&r->schema);
+        r->schema_ok = false;
+        break;
+    case WL_RAW_ARRAYS:
+        free(r->name);
+        free((void *)r->columns);
+        free(r->col_shared);
+        free((void *)r->retract_backup_columns);
+        free((void *)r->merge_columns);
+        free((void *)r->col_names);
+        r->columns = NULL;
+        r->col_shared = NULL;
+        r->col_names = NULL;
+        break;
+    case WL_RAW_AUX:
+        free(r->retract_backup_timestamps);
+        free(r->row_scratch);
+        free(r->timestamps);
+        free(r->column_types);
+        free(r->dedup_slots);
+        free(r->compound_arity_map);
+        r->timestamps = NULL;
+        r->dedup_slots = NULL;
+        break;
+    case WL_RAW_LEDGER:
+        if (!wl_columnar_relation_raw_ledger(r, s->bytes)) return;
+        break;
+    case WL_RAW_POOL_NAME:
+        if (r->pool_name_reserved_bytes &&
+            !wl_columnar_relation_raw_credit(&r->pool_name_reservation)) return;
+        break;
+    case WL_RAW_DEDUP:
+        if (r->dedup_reserved_bytes &&
+            !wl_columnar_relation_raw_credit(&r->dedup_reservation)) return;
+        break;
+    case WL_RAW_METADATA:
+        if (r->metadata_reserved_bytes &&
+            !wl_columnar_relation_raw_credit(&r->metadata_reservation)) return;
+        break;
+    case WL_RAW_RETAINED:
+        if (r->retained_reserved_bytes &&
+            !wl_columnar_relation_raw_credit(&r->retained_reservation)) return;
+        break;
+    default:
+        abort();
+    }
+    s->phase++;
+}
+
+/* The slot is cleared at physical release. Only the cursor can spend the
+ * detached descriptor credit afterwards. Pool slots retain both writers. */
+static void
+wl_columnar_relation_raw_header(wl_columnar_relation_raw_t *s, col_rel_t **slot)
+{
+    col_rel_t *r = *slot;
+    switch (s->phase) {
+    case WL_RAW_HEADER:
+        s->governor = r->memory_governor;
+        if (r->descriptor_reserved_bytes) {
+            wl_columnar_memory_reservation_init(&s->descriptor);
+            if (r->pool_owned || !s->governor ||
+                !wl_columnar_memory_reservation_move(&s->descriptor,
+                &r->descriptor_reservation)) abort();
+            s->reserved = true;
+        }
+        s->phase = r->pool_owned ? WL_RAW_CLEAR : WL_RAW_FREE;
+        break;
+    case WL_RAW_CLEAR: {
+        size_t left = offsetof(col_rel_t, storage_alias_borrows) - s->offset;
+        size_t n = left < 64 ? left : 64;
+        memset((unsigned char *)r + s->offset, 0, n);
+        s->offset += n;
+        if (left == n) s->phase++;
+        break;
+    }
+    case WL_RAW_FREE:
+        if (s->offset) {
+            r->pool_owned = true;
+            r->view_generation = WL_COLUMNAR_REL_GENERATION_INVALID;
+            r->storage_generation = WL_COLUMNAR_REL_GENERATION_INVALID;
+            atomic_store_explicit(&r->storage_alias_borrows, 0,
+                memory_order_relaxed);
+            atomic_store_explicit(&r->source_access.state,
+                WL_COLUMNAR_SOURCE_ACCESS_WRITER, memory_order_release);
+            wl_columnar_memory_reservation_init(&r->retained_reservation);
+        } else free(r);
+        *slot = NULL;
+        s->target = NULL;
+        s->phase++;
+        break;
+    case WL_RAW_REFUND:
+        if (s->reserved &&
+            !wl_columnar_relation_raw_credit(&s->descriptor)) return;
+        if (s->governor) wl_columnar_memory_governor_ref_release(s->governor);
+        s->phase++;
+        break;
+    default:
+        abort();
+    }
+}
+
+int
+wl_columnar_relation_raw_step(wl_columnar_relation_raw_t *s, col_rel_t **slot)
+{
+    if (!s || !slot ||
+        (s->identity &&
+        (s->identity != s || s->slot != slot || s->target != *slot)))
+        return EINVAL;
+    if (!s->identity) {
+        if (!*slot) return 0;
+        int rc = wl_columnar_relation_raw_claim(s, *slot);
+        if (rc) return rc;
+        s->identity = s;
+        s->slot = slot;
+        s->target = *slot;
+    } else if (s->phase < WL_RAW_HEADER)
+        wl_columnar_relation_raw_payload(s, *slot);
+    else wl_columnar_relation_raw_header(s, slot);
+    if (s->phase != WL_RAW_DONE) return EAGAIN;
+    *s = (wl_columnar_relation_raw_t){0};
+    return 0;
+}
+
+int
+wl_columnar_relation_raw_drain(col_rel_t *r, wl_evaluation_control_t *op,
+    uint64_t id)
+{
+    if (!r) return 0;
+    wl_columnar_relation_raw_t s = {0};
+    int rc;
+    do {
+        if (op && id) wl_evaluation_control_held_progress(op, id);
+        rc = wl_columnar_relation_raw_step(&s, &r);
+    } while (rc == EAGAIN);
+    return rc;
+}
+
 int
 col_rel_destroy_checked(col_rel_t *r)
 {
-    col_rel_t *owner = NULL;
-    wl_columnar_source_access_writer_t descriptor_writer = { 0 };
-    wl_columnar_source_access_writer_t owner_writer = { 0 };
-    wl_columnar_source_access_reader_t owner_reader = { 0 };
-    bool owner_writer_held = false;
-    bool from_pool;
-    int rc;
-
-    if (!r)
-        return 0;
-    rc = wl_columnar_source_access_writer_acquire(&r->descriptor_access,
-            &descriptor_writer);
-    if (rc != 0)
-        return rc == EINVAL ? rc : EBUSY;
-    rc = col_rel_storage_owner_resolve(r, &owner);
-    if (rc != 0)
-        goto fail;
-    if (owner == r) {
-        rc = wl_columnar_source_access_writer_acquire(&owner->source_access,
-                &owner_writer);
-        if (rc != 0) {
-            rc = EBUSY;
-            goto fail;
-        }
-        owner_writer_held = true;
-        /* Recheck after exclusive owner admission. A concurrent publication
-         * cannot add a borrow between this check and terminal destruction. */
-        if (col_rel_storage_alias_borrow_count(owner) != 0) {
-            rc = EBUSY;
-            goto fail;
-        }
-    } else {
-        /* Alias retirement needs its own descriptor exclusively, but only a
-         * reader on the canonical owner: unrelated peer readers may coexist
-         * while this alias drops its borrow. */
-        rc = wl_columnar_source_access_reader_acquire(&owner->source_access,
-                &owner_reader);
-        if (rc != 0) {
-            rc = EBUSY;
-            goto fail;
-        }
-        rc = col_rel_storage_alias_release(r);
-        if (rc != 0)
-            goto fail;
-    }
-
-    from_pool = r->pool_owned;
-    col_rel_free_contents_impl(r, true); /* memset zeroes pool_owned */
-    if (owner_reader.owner) {
-        rc = wl_columnar_source_access_reader_release(&owner_reader);
-        if (rc != 0)
-            return EINVAL;
-    }
-    atomic_store_explicit(&r->source_access.state,
-        WL_COLUMNAR_SOURCE_ACCESS_WRITER, memory_order_release);
-    atomic_store_explicit(&r->descriptor_access.state,
-        WL_COLUMNAR_SOURCE_ACCESS_WRITER, memory_order_release);
-    if (!from_pool) {
-        col_rel_free_heap_after_contents(r);
-    } else {
-        /* Keep a pool slot inert until its owning pool resets/reuses it. */
-        r->pool_owned = true;
-        r->relation_identity = 0;
-        r->view_generation = WL_COLUMNAR_REL_GENERATION_INVALID;
-        r->storage_generation = WL_COLUMNAR_REL_GENERATION_INVALID;
-        r->storage_owner = NULL;
-        r->storage_owner_identity = 0;
-        r->storage_owner_generation = 0;
-        atomic_store_explicit(&r->storage_alias_borrows, 0,
-            memory_order_relaxed);
-        wl_columnar_memory_reservation_init(&r->retained_reservation);
-    }
-    /* If pool_owned: struct memory freed on pool_reset(), skip free(). */
-    return 0;
-
-fail:
-    if (owner_reader.owner)
-        (void)wl_columnar_source_access_reader_release(&owner_reader);
-    if (owner_writer_held)
-        (void)wl_columnar_source_access_writer_release(&owner_writer);
-    if (descriptor_writer.owner)
-        (void)wl_columnar_source_access_writer_release(&descriptor_writer);
-    return rc;
+    return wl_columnar_relation_raw_drain(r, NULL, 0);
 }
 
 void
@@ -6293,15 +6501,50 @@ wl_columnar_relation_retirement_commit(
     }
 }
 
+/* The terminal caller pins the slab until this pass finishes. Inspect
+ * one slot (including skips) or advance one pending release per turn. */
+typedef struct {
+    wl_columnar_relation_raw_t raw;
+    col_rel_t *pending;
+    uint32_t next;
+    int result;
+} wl_columnar_relation_pool_pass_t;
+
+static void
+wl_columnar_relation_pool_step(wl_columnar_relation_pool_pass_t *pass,
+    delta_pool_t *pool, bool aliases)
+{
+    if (!pass->pending && !pass->raw.identity) {
+        col_rel_t *r = (col_rel_t *)(pool->slab +
+            (size_t)pass->next++ * pool->slot_size);
+        if (!r->relation_identity && !r->storage_owner) return;
+        bool alias = r->storage_owner && r->storage_owner != r;
+        if (alias == aliases) pass->pending = r;
+        return;
+    }
+    int rc = wl_columnar_relation_raw_step(&pass->raw, &pass->pending);
+    if (rc == EAGAIN || !rc) return;
+    if (rc != EBUSY)
+        fprintf(stderr,
+            "wirelog: invalid pool relation during checked teardown "
+            "(slot=%u aliases=%d identity=%llu owner=%p rc=%d)\n",
+            pass->next - 1, aliases ? 1 : 0,
+            (unsigned long long)pass->pending->relation_identity,
+            (void *)pass->pending->storage_owner, rc);
+    if (!pass->result) pass->result = rc;
+    pass->pending = NULL;
+}
+
 static int
 col_rel_pool_destroy_pass_checked(delta_pool_t *pool, uint32_t first_slot,
     uint32_t slot_limit, bool aliases)
 {
-    int result = 0;
 
     if (!pool)
         return first_slot == 0 && slot_limit == 0 ? 0 : EINVAL;
     if (first_slot > slot_limit || slot_limit > pool->slot_used
+        || pool->slot_used > pool->slot_cap
+        || (slot_limit && pool->slot_size > SIZE_MAX / slot_limit)
         || (slot_limit > 0 && (!pool->slab
         || pool->slot_size < sizeof(col_rel_t)))) {
         fprintf(stderr,
@@ -6312,28 +6555,10 @@ col_rel_pool_destroy_pass_checked(delta_pool_t *pool, uint32_t first_slot,
         return EINVAL;
     }
 
-    for (uint32_t slot = first_slot; slot < slot_limit; slot++) {
-        col_rel_t *relation = (col_rel_t *)(pool->slab
-            + (size_t)slot * pool->slot_size);
-        if (relation->relation_identity == 0 && !relation->storage_owner)
-            continue; /* Already retired pool slot. */
-        bool is_alias = relation->storage_owner
-            && relation->storage_owner != relation;
-        if (is_alias != aliases)
-            continue;
-
-        int rc = col_rel_destroy_checked(relation);
-        if (rc != 0 && rc != EBUSY)
-            fprintf(stderr,
-                "wirelog: invalid pool relation during checked teardown "
-                "(slot=%u aliases=%d identity=%llu owner=%p rc=%d)\n",
-                slot, aliases ? 1 : 0,
-                (unsigned long long)relation->relation_identity,
-                (void *)relation->storage_owner, rc);
-        if (rc != 0 && result == 0)
-            result = rc;
-    }
-    return result;
+    wl_columnar_relation_pool_pass_t pass = { .next = first_slot };
+    while (pass.next < slot_limit || pass.pending || pass.raw.identity)
+        wl_columnar_relation_pool_step(&pass, pool, aliases);
+    return pass.result;
 }
 
 /* Pool-backed aliases must be retired before roots. Keep these as separate

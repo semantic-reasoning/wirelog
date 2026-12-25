@@ -768,8 +768,10 @@ wl_columnar_eval_serial_framed_attempt_step(
             *ctx->capture_out = ctx->candidate;
             ctx->candidate = NULL;
         }
-        if (ctx->candidate) {
-            rc = col_rel_destroy_checked(ctx->candidate);
+        if (ctx->candidate || ctx->raw_retirement.identity) {
+            rc = wl_columnar_relation_raw_step(&ctx->raw_retirement,
+                    &ctx->candidate);
+            if (rc == EAGAIN) return 0;
             if (rc) {
                 ctx->cleanup_result = rc;
                 return 0;

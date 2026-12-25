@@ -4510,6 +4510,26 @@ col_rel_destroy(col_rel_t *r);
  * retirement, but a peer descriptor's reader does not. */
 int
 col_rel_destroy_checked(col_rel_t *r);
+/* Zero-initialized, address-bound mandatory cleanup. A successful claim
+ * makes the slot and cursor inseparable until DONE, including the phase
+ * after the descriptor has been freed. Never copy or abandon a live cursor. */
+typedef struct wl_columnar_relation_raw {
+    struct wl_columnar_relation_raw *identity;
+    col_rel_t **slot;
+    col_rel_t *target;
+    wl_columnar_source_access_reader_t reader;
+    wl_columnar_memory_governor_ref_t *governor;
+    wl_columnar_memory_reservation_t descriptor;
+    uint64_t bytes;
+    size_t offset;
+    uint32_t column;
+    uint8_t phase;
+    bool reserved;
+} wl_columnar_relation_raw_t;
+
+int wl_columnar_relation_raw_step(wl_columnar_relation_raw_t *, col_rel_t **);
+int wl_columnar_relation_raw_drain(col_rel_t *, wl_evaluation_control_t *,
+    uint64_t);
 /* Prepare/cancel/commit an allocation-free retirement. Preparation rejects
  * pool, arena, shared-column, and alias-backed relations without mutation.
  * Commit consumes and frees an independent heap relation and cannot fail. */
@@ -9861,6 +9881,7 @@ typedef struct wl_columnar_eval_serial_framed_attempt {
     wl_columnar_relation_append_batch_t batch;
     wl_columnar_relation_private_batch_drain_t drain;
     wl_columnar_join_scratch_t scratch;
+    wl_columnar_relation_raw_t raw_retirement;
     col_rel_t *candidate;
     /* Nonowning snapshot; only the original stack entry owns this relation. */
     eval_entry_t input;

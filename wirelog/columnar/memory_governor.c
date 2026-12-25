@@ -3298,6 +3298,12 @@ wl_columnar_memory_governor_cleanup_credit(
 wl_columnar_memory_release_try_status_t
 wl_columnar_memory_release_try(wl_columnar_memory_reservation_t *reservation)
 {
+#ifdef WL_TEST_RELATION_RESIZE_HOOK
+    if (wl_columnar_memory_governor_test_refuse_release) {
+        wl_columnar_memory_governor_test_refuse_release = false;
+        return WL_COLUMNAR_MEMORY_RELEASE_TRY_INVALID;
+    }
+#endif
     return wl_columnar_memory_governor_release_try_observed(reservation,
                NULL, 0, NULL);
 }

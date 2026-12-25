@@ -6216,3 +6216,76 @@ resident registry without allocating a hash.
 and check populated results. The MAP suite rejects a valid variable that
 points at a symbol instead of an integer, checks credit preservation and
 retries with the original operand.
+
+### E11, E13 and F09 — checked relation retirement (#2541)
+
+The tested source and test tree is `de2c7408cca7da903c3ac27ad0b3a9123c4564b6`
+on main `2baaa42ac0fbfb815682b3fb607aee1624d2978c`. The PR records the
+commit including this ledger. This slice covers checked disposal of a raw
+relation after a frame or receipt has selected its slot.
+
+* ENTRY_DRAIN and CANDIDATE_ABORT take at most one raw step per paid
+  attempt action. The existing 384-unit host precharge is separate from
+  the 256-unit observation quantum. Refusal before dispatch permits zero
+  raw steps. After admission the maximum extra maintenance is the current
+  step. No raw step scans a relation, allocates rows, evaluates an operator
+  or publishes a candidate. The cursor binds its address, slot and target
+  through the final refund, even when the target has become null.
+* Claim tries the descriptor writer once and then one root writer or
+  reader. A root requires zero live borrows. An alias drops its borrow once
+  under the root reader and retains that reader through array release.
+  A busy gate leaves the slot intact. Each lane visits one active buffer,
+  one backup, one merge buffer and one name. Shared and arena data add
+  zero owned bytes. Each schema step releases one flat nanoarrow leaf or
+  the empty parent. Array and auxiliary steps each make at most six free
+  calls. Allocator internals and foreign callbacks have no engine work or
+  latency bound here. Wirelog builds flat primitive children on these paths.
+* Ledger admission tries one writer CAS, with at most two clamped events
+  (four counter loads and stores) under the gate. Each credit step tries
+  one token claim and at most one aggregate CAS. Contention retries the
+  same phase. Physical storage goes first. Descriptor credit moves to the
+  cursor before heap free. Pool headers clear at most 64 bytes per step
+  before terminal gate and tombstone publication. The cursor reset fits
+  256 bytes by construction. These are per-step bounds. Total steps depend
+  on width and contention.
+* Synchronous receipt finish and retry drain mandatory cleanup only.
+  With a live loan or receipt they sample the matching operation before
+  each raw step, even after a stop. Manual cleanup can outlive its control.
+  The prior 36-entry and 32-frame limits still apply. A refusal preserves
+  the primary result and commit bit while lower entries can release pins.
+  The synchronous pool pass checks geometry, then classifies one slot
+  (including skips) or advances one retirement. Session and worker teardown
+  run heap and pool alias passes before root passes. The slab stays pinned
+  until return. Quiescent teardown and fusion pool cleanup have no active
+  STEP grant. No constant bound on the entire terminal sweep is assumed.
+
+Run the following with both the native build and the Clang ASan/UBSan
+build, substituting the corresponding build directory for BUILD.
+
+```sh
+meson test -C BUILD -j10 --timeout-multiplier 4 --print-errorlogs \
+  eval_cleanup evaluation_physical_retirement evaluation_retry \
+  evaluation_serial evaluation_serial_join_batch_env \
+  evaluation_running_join_reduce_row evaluation_running_framed_source_end \
+  evaluation_cold_edb_head_sources evaluation_join_host_policies \
+  memory_admission_relation memory_admission_join source_access \
+  relation_mutation_set memory_governor evaluation_snapshot_cutoff \
+  evaluation_seed_hosts_retirement evaluation_seed_hosts_committed-end \
+  state_map_anchors source_access_contract evaluation_work evaluation_join \
+  evaluation_numeric_plan evaluation_numeric_operators controlled_recovery
+```
+
+`eval_cleanup` checks three 257-column cycles, ledger contention,
+physical-before-credit ordering, copied and redirected cursors, two
+pool aliases of a heap root and repeated pool retirement. The indexed
+receipt tests above cover both commit dispositions. The 383/384 check
+in `test_frame_refund` is exact for dispatch. In `evaluation_serial`,
+`test_entry_generated_join_abort_cleanup_retry` stops a nonempty JOIN
+before release and again between descriptor free and refund, checks
+unchanged inputs and absent output, then resets and retries. Its host
+turn count is a test guard. The JOIN policy, committed-end, recovery
+and snapshot cases retain their path-specific denial, delivery and
+cutoff checks. Raw retirement makes no admission request and writes no
+denial metadata. Whole-path Source accounting remains with #2370.
+Registry, other admission paths and integrated reconciliation remain
+with #2303 and its other children.
