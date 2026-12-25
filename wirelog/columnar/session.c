@@ -17760,12 +17760,16 @@ static int
 col_controlled_step_finish_inner(wl_col_session_t *sess,
     wl_columnar_controlled_step_t *step, int result,
     wl_session_source_finance_t *source, bool *return_paid,
-    bool *local_reset_completed)
+    bool *local_reset_completed, bool done)
 {
     if (source && wl_session_source_finance_charge(source, 64)) abort();
     if (wl_columnar_session_observer_main_debt(step)) return EAGAIN;
+    if (done) wl_evaluation_control_held_progress(sess->base.evaluation_control,
+            step->operation_id);
     if (wl_columnar_session_recursive_bootstrap_pending(sess, step))
         return EAGAIN;
+    if (done) wl_evaluation_control_held_progress(sess->base.evaluation_control,
+            step->operation_id);
     wl_columnar_session_prepared_parent_t *parent = &step->prepared_parent;
     bool retaining = wl_columnar_session_prepared_retry_retention(sess, step);
     if (retaining && !parent->retained_retry) {
@@ -17774,6 +17778,8 @@ col_controlled_step_finish_inner(wl_col_session_t *sess,
         parent->retained_report_valid = false;
         parent->retained_retry = true;
     }
+    if (done) wl_evaluation_control_held_progress(sess->base.evaluation_control,
+            step->operation_id);
     if (wl_columnar_session_frontier_pending(step)) return EAGAIN;
     wl_columnar_session_retirement_progress_t *p = &step->staging_progress;
     bool uncommitted = !p->identity || !p->begun ||
@@ -17803,6 +17809,8 @@ col_controlled_step_finish_inner(wl_col_session_t *sess,
         && !step->unary_cleanup.receipt_acknowledged)) return EAGAIN;
     /* The same attempt-bound debt for a relation's terminal receipt.
      * Defensive: the plain driver drains it before it can finish. */
+    if (done) wl_evaluation_control_held_progress(sess->base.evaluation_control,
+            step->operation_id);
     if (step->terminal_receipt_ack) return EAGAIN;
     /* A failed bootstrap can own a completed financial receipt without ever
      * creating a native frame. Retire only that exact serialized grant; it is
@@ -17845,6 +17853,8 @@ col_controlled_step_finish_inner(wl_col_session_t *sess,
              * completion. It never FINISHes id0 or a later successor. */
             rc = parent->retained_result;
         } else {
+            if (done) wl_evaluation_control_held_progress(
+                    sess->base.evaluation_control, step->operation_id);
             wl_evaluation_control_attempt_finish_result_t finish =
                 wl_evaluation_control_finish_attempt(
                 sess->base.evaluation_control,
@@ -18026,7 +18036,7 @@ wl_columnar_session_snapshot_finish_source(void *payload)
     if (f->phase != WL_COLUMNAR_SESSION_SNAPSHOT_FINISH_PENDING) return EINVAL;
     bool completed = false;
     int rc = col_controlled_step_finish_inner(p->session, step, f->cause,
-            NULL, NULL, &completed);
+            NULL, NULL, &completed, false);
     if (completed) {
         /* An entered callback/early EAGAIN is not a reset witness. The tail
          * above actually completed before this nofail selection packet. */
@@ -18165,8 +18175,8 @@ wl_columnar_session_snapshot_finish_outer(wl_col_session_t *sess,
 /* Only SOURCE finance is born by BANK. The original semantic transition stays
  * under its actual owner and saved generation, outside the constructor. */
 static int
-col_controlled_step_finish(wl_col_session_t *sess,
-    wl_columnar_controlled_step_t *step, int result)
+col_controlled_step_finish_mode(wl_col_session_t *sess,
+    wl_columnar_controlled_step_t *step, int result, bool done)
 {
     if (wl_columnar_session_main_selected(step)
         || wl_columnar_session_observer_main_debt(step)) return EAGAIN;
@@ -18187,6 +18197,8 @@ col_controlled_step_finish(wl_col_session_t *sess,
             return wl_columnar_session_observer_error_parent_return(sess, step,
                        closing);
     }
+    if (done) wl_evaluation_control_held_progress(sess->base.evaluation_control,
+            step->operation_id);
     wl_columnar_session_native_error_dispatch_result_t observer_error =
         wl_columnar_session_observer_error_finish_dispatch(sess, step);
     if (observer_error.selected) return observer_error.protocol;
@@ -18194,9 +18206,11 @@ col_controlled_step_finish(wl_col_session_t *sess,
      * successor metadata. Its maintenance receipt never authorizes a child. */
     if ((!sess->join_batch_bytes && !sess->base.source_c1_admission
         && !step->failed_retry_paid) || step->recursive_route) {
+        if (done) wl_evaluation_control_held_progress(
+                sess->base.evaluation_control, step->operation_id);
         bool reset_completed = false;
         int rc = col_controlled_step_finish_inner(sess, step, result, NULL,
-                NULL, &reset_completed);
+                NULL, &reset_completed, done);
         if (wl_columnar_session_completed_live(step)) {
             wl_columnar_session_completed_owner_t *c = &step->completed_owner;
             if (reset_completed && c->local_reset_completed) {
@@ -18287,7 +18301,7 @@ col_controlled_step_finish(wl_col_session_t *sess,
     step->finish_source_pending = false;
     bool return_paid = false;
     int rc = col_controlled_step_finish_inner(sess, step, result, &source,
-            &return_paid, NULL);
+            &return_paid, NULL, false);
     if (!return_paid && wl_session_source_finance_charge(&source, 176)) abort();
     uint64_t source_identity = wl_evaluation_control_identity(source.control);
     uint64_t source_id = source.id;
@@ -18328,6 +18342,13 @@ col_controlled_step_finish(wl_col_session_t *sess,
     int selected = rc ? rc : financial;
     wl_columnar_session_terminal_finish_observe(sess, step, selected);
     return selected;
+}
+
+static int
+col_controlled_step_finish(wl_col_session_t *sess,
+    wl_columnar_controlled_step_t *step, int result)
+{
+    return col_controlled_step_finish_mode(sess, step, result, false);
 }
 
 /* Each parent publishes exact selection before any hook; scalar storage stays
@@ -39599,6 +39620,38 @@ wl_columnar_session_financial_dispatch(wl_col_session_t *sess,
     return out;
 }
 
+/* After an evaluating Snapshot the adopted parent can retain a DONE
+ * transaction. A following unchanged STEP still has to BEGIN and FINISH
+ * a new zero-work Original. No producer, rollback or action can run in
+ * this state. Keep all ordinary admission, owner, reset and finish gates. */
+static bool
+wl_columnar_session_join_done(const wl_col_session_t *sess,
+    const wl_columnar_controlled_step_t *step)
+{
+    const wl_columnar_session_observed_transaction_t *tx = step->transaction;
+    return sess->base.source_ordinary_join_candidate &&
+           !sess->base.source_c1_admission && !sess->join_batch_bytes &&
+           step->general_observed && step->published && !step->snapshot &&
+           !step->snapshot_owned && !step->snapshot_retry &&
+           !step->successor_mutation_seen && !sess->pending_input_change &&
+           !sess->pending_full_input_eval && !step->transaction_discard &&
+           step->transaction_initialized && tx &&
+           step->transaction_initialized_bytes == sizeof(*tx) &&
+           tx->phase == WL_SESSION_OBSERVED_DONE && tx->committed &&
+           !tx->child_active && !tx->receipt_pending && !tx->receipt_ack &&
+           !tx->rollback && !tx->seed_selected &&
+           !step->completed_owner.identity &&
+           !step->completed_owner.ack_prepared &&
+           !step->retirement_native_count &&
+           !step->retirement_native_valid &&
+           !step->observed_origin.terminal_phase &&
+           !step->prepared_parent.retained_retry &&
+           !step->observer_cleanup_pending &&
+           !sess->cleanup_active && !sess->cleanup_pending &&
+           sess->controlled_step_reset.phase ==
+           WL_COLUMNAR_SESSION_STEP_RESET_NONE;
+}
+
 static int
 col_controlled_step_drive(wl_col_session_t *sess,
     wl_columnar_controlled_step_t *step, bool teardown)
@@ -39765,6 +39818,8 @@ col_controlled_step_drive(wl_col_session_t *sess,
             !wl_columnar_session_restartable_no_native_valid(sess, step))
             return EBUSY;
         if (!parent->retained_retry) step->refused = false;
+        bool done = step->complete && adopted && !teardown && !restartable &&
+            wl_columnar_session_join_done(sess, step);
         bool original_observed;
         wl_evaluation_control_attempt_begin_result_t begin =
             wl_session_source_original_entry_begin(&sess->base, step,
@@ -39789,13 +39844,20 @@ col_controlled_step_drive(wl_col_session_t *sess,
             }
             return rc;
         }
+        /* A fresh zero-work attempt on the already committed image has
+         * no unpaid entry. Observe only that Original until FINISH. */
+        done = done && !original_observed;
+        if (done) wl_evaluation_control_held_progress(control,
+                begin.attempt_id);
         step->ordinary_parent_stop = 0;
         step->operation_id = begin.attempt_id;
         if (!step->operation_id) return EINVAL;
         step->operation_active = true;
         step->matching_ended_completed = false;
-        wl_session_source_original_entry_observe(&sess->base, step,
-            WL_EVALUATION_CONTROL_ORIGINAL_ENTRY_ID);
+        if (done) wl_evaluation_control_held_progress(control,
+                begin.attempt_id);
+        else wl_session_source_original_entry_observe(&sess->base, step,
+                WL_EVALUATION_CONTROL_ORIGINAL_ENTRY_ID);
         if (parent->retained_retry) step->refused = false;
         /* Old cleanup may record abort intent before any parent is born.
          * Only a genuine new BEGIN consumes that entirely unbound intent;
@@ -39805,15 +39867,15 @@ col_controlled_step_drive(wl_col_session_t *sess,
             && !parent->session && !parent->step && !parent->control
             && !parent->control_identity && !parent->operation_identity
             && !parent->operation_id;
-        wl_session_source_original_entry_observe(&sess->base, step,
-            WL_EVALUATION_CONTROL_ORIGINAL_ENTRY_ABORT_HEAD);
+        if (!done) wl_session_source_original_entry_observe(&sess->base, step,
+                WL_EVALUATION_CONTROL_ORIGINAL_ENTRY_ABORT_HEAD);
         unbound_parent = unbound_parent && !parent->actor_valid
             && !parent->origin_owned && !parent->birth_called
             && !parent->retained_retry && !parent->retained_report_valid
             && !parent->retained_observer && !parent->action_frame
             && !parent->action_pending;
-        wl_session_source_original_entry_observe(&sess->base, step,
-            WL_EVALUATION_CONTROL_ORIGINAL_ENTRY_ABORT_MIDDLE);
+        if (!done) wl_session_source_original_entry_observe(&sess->base, step,
+                WL_EVALUATION_CONTROL_ORIGINAL_ENTRY_ABORT_MIDDLE);
         if (unbound_parent && !parent->action_outcome.needs_ack
             && !parent->finish_pending && !step->main_action.identity
             && !main->metadata.ready && !main->metadata.scheduled
@@ -39821,8 +39883,8 @@ col_controlled_step_drive(wl_col_session_t *sess,
             && !step->observed_origin.terminal_busy
             && !wl_columnar_session_close_live(step))
             parent->abort_requested = false;
-        wl_session_source_original_entry_observe(&sess->base, step,
-            WL_EVALUATION_CONTROL_ORIGINAL_ENTRY_ABORT_DONE);
+        if (!done) wl_session_source_original_entry_observe(&sess->base, step,
+                WL_EVALUATION_CONTROL_ORIGINAL_ENTRY_ABORT_DONE);
         if (!step->completed_owner.identity
             && step->completed_owner.phase ==
             WL_COLUMNAR_SESSION_COMPLETED_INERT
@@ -39834,8 +39896,10 @@ col_controlled_step_drive(wl_col_session_t *sess,
             && step->completed_owner.phase ==
             WL_COLUMNAR_SESSION_COMPLETED_RESERVED)
             step->completed_owner.operation_id = begin.attempt_id;
-        wl_session_source_original_entry_observe(&sess->base, step,
-            WL_EVALUATION_CONTROL_ORIGINAL_ENTRY_BINDING);
+        if (done) wl_evaluation_control_held_progress(control,
+                begin.attempt_id);
+        else wl_session_source_original_entry_observe(&sess->base, step,
+                WL_EVALUATION_CONTROL_ORIGINAL_ENTRY_BINDING);
         /* Save the actual successful BEGIN before any hook, footer or frame. */
         if (wl_columnar_session_prepared_parent_live(step) || adopted) {
             parent->operation_id = begin.attempt_id;
@@ -39847,8 +39911,10 @@ col_controlled_step_drive(wl_col_session_t *sess,
             parent->retained_report_valid = false;
             parent->retained_observer = NULL;
         }
-        wl_session_source_original_entry_observe(&sess->base, step,
-            WL_EVALUATION_CONTROL_ORIGINAL_ENTRY_PARENT);
+        if (done) wl_evaluation_control_held_progress(control,
+                begin.attempt_id);
+        else wl_session_source_original_entry_observe(&sess->base, step,
+                WL_EVALUATION_CONTROL_ORIGINAL_ENTRY_PARENT);
         if (restartable) {
             step->observed = sess->delta_cb != NULL;
             wl_columnar_session_step_reset_restart_started(sess, step,
@@ -39883,12 +39949,16 @@ col_controlled_step_drive(wl_col_session_t *sess,
             step->native_error_phase = WL_COLUMNAR_SESSION_NATIVE_ERROR_INERT;
             step->native_error_result = 0;
         }
+        if (done) wl_evaluation_control_held_progress(control,
+                begin.attempt_id);
         step->retirement_work_valid = false;
         step->primary_result = 0;
         step->staging_cancel_protocol_status = 0;
         step->successor_reader_end_status = 0;
-        wl_session_source_original_entry_observe(&sess->base, step,
-            WL_EVALUATION_CONTROL_ORIGINAL_ENTRY_BOOKKEEPING);
+        if (done) wl_evaluation_control_held_progress(control,
+                begin.attempt_id);
+        else wl_session_source_original_entry_observe(&sess->base, step,
+                WL_EVALUATION_CONTROL_ORIGINAL_ENTRY_BOOKKEEPING);
 #ifdef WL_SESSION_TEST_HOOKS
         if (sess->controlled_step_reset.phase ==
             WL_COLUMNAR_SESSION_STEP_RESET_HANDOFF
@@ -39896,6 +39966,7 @@ col_controlled_step_drive(wl_col_session_t *sess,
             wl_columnar_session_test_step_reset_phase(sess,
                 WL_COLUMNAR_SESSION_STEP_RESET_HANDOFF, 0, true);
 #endif
+        if (done) return col_controlled_step_finish_mode(sess, step, 0, true);
     } else if (wl_evaluation_control_active_attempt_id(control)
         != step->operation_id) {
         if (wl_columnar_session_k3_capture_ended(sess, step)) {

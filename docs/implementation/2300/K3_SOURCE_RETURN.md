@@ -216,8 +216,8 @@ reachability only. An observed held grant does not service Source.
 
 ### Counterexamples on the rebased production sources
 
-Linux x86-64 Clang 23 C11 and POSIX, before and after the recovery change,
-produced identical results. The 22 completed operations included 11,150
+Through 706dd881, Linux x86-64 Clang 23 C11 and POSIX produced identical
+results for these histories. The 22 completed operations included 11,150
 EAGAIN continuations. The temporary instrumented objects use -O1 and the
 production preprocessing flags. These are partial counts before any
 external or prepaid boundary classification.
@@ -231,13 +231,93 @@ external or prepaid boundary classification.
 | Read-only Snapshot | 1,703 or 1,756 | Entry to first candidate |
 | Checked CLOSE | 60,862 | Last locked payment to return |
 
-The clean STEP is the smallest reproducer by number of calls. Immediately
-after a successful nonempty evaluation, call STEP without editing input.
-It returns zero without a controller observation. The CLOSE tail first
-crosses 256 in `wl_columnar_eval_delta_observer_close_pending`. These
-gaps require a justified boundary or a change to the production path.
-The diagnostics do not show that the entire total belongs to a single
-active payer. No whole success history is certified by these results.
+### Isolating a real violation after evaluating Snapshot
+
+Each production CALL has a PAYER row. Its fields are API, number of
+activations, Original attempt ID (zero if absent), Original candidates,
+Original peak, issuer of the largest other peak and that peak. STEP and
+Snapshot identify the Original through the session. For each active ID
+publication the probe starts a separate interval on that controller
+address. Clearing the ID ends the interval. Reusing the address or ID
+does not join attempts. Only cancellation accesses and positive payment
+stores on that controller split its spans. The probe retains the active
+set across EAGAIN and rejects overlapping publications on one controller
+or a live attempt at terminal return. This serial fixture does not
+establish ownership of all intervening work. Another controller can
+finance a nested operation while the Original is live.
+
+An unchanged STEP after an evaluating STEP has no activation. After
+evaluating Snapshot it has exactly one. Before the fix, attempts 2, 5
+and 8 each ran **1,174** counted units from publication to retirement
+without a payment or observation. The dispatch through the committed
+transaction and FINISH alone accounted for 1,104 between the BEGIN
+return and the FINISH call. There was no other grant, callback, input
+edit or public return in that span. This exceeds 256 on one live
+Original even excluding the unowned ends of the 11,331-unit call.
+
+For the quiet adopted DONE transaction, STEP now retains the ordinary
+BEGIN, owner binding and FINISH but skips repeat producer dispatch.
+Thirteen neutral held observations sample this same Original. They do
+not authorize a charge or change the completed result. All three attempts
+have zero consumption and no delivery. A wrong attempt or an injected
+257-unit gap fails the diagnostic. The new entry prefix is 8,655 and the
+suffix is 1,594. The largest live partial count is **57**.
+
+### Separate expansion for the quiet STEP witness
+
+The following worksheet applies only to attempts 2, 5 and 8 on the two
+Linux providers. The committed transaction is already adopted, there is
+no unbound parent, the recursive bootstrap and prepared retry tests are
+false, the ordinary FINISH path owns the current ID and the mutex calls
+succeed. The two producer loops are never entered. These are the branch
+choices of this reproducer. A changed predicate or route needs a fresh
+expansion.
+
+Expand the preprocessed expressions on this path, including each nested
+call. Count direct targets, decisions, returns, stores and argument
+expressions. Include even the address and load for destination members,
+one entry per function, both costs of every enclosing logical operator
+and the actual operands reached by short circuit. Charge declaration
+initializers at the declaration and the whole call front at the caller.
+The held sample and active ID accessor contribute 33 through the RMW
+and 3 on return. Include the preceding tail and the next front when both
+exist. The 17-unit system mutex wrapper includes the system call front.
+As in the call ledger, exclude only the opaque system and atomic interiors.
+
+| Successive endpoints | Local and nested contributions | Subtotal |
+| --- | --- | ---: |
+| Publication to first sample | BEGIN 24, unlock 17, drive 25, sample 33 | 99 |
+| ID binding | Drive 35, samples 36 | 71 |
+| Abort intent and completed owner | Drive 117, samples 36 | 153 |
+| Parent binding | Drive 48, parent live 51, samples 36 | 135 |
+| Handoff and old receipt | Drive 61, samples 36 | 97 |
+| Bookkeeping | Drive 28, samples 36 | 64 |
+| Finish selection | Drive 9, mode 42, main 19, debt 41, close 17, parent 51, samples 36 | 215 |
+| Error dispatch | Mode 42, dispatch 19, samples 36 | 97 |
+| Inner finish admission | Mode 15, inner 21, debt 41, close 17, samples 36 | 130 |
+| Bootstrap | Inner 17, bootstrap 66, reduce progress 31, samples 36 | 150 |
+| Retry | Inner 26, retention 8, custody 83, samples 36 | 153 |
+| Frontier | Inner 69, frontier 34, retirement 8, samples 36 | 147 |
+| Receipt checks | Inner 83, completed owner 17, samples 36 | 136 |
+| Last sample to active ID clear | Tail 3, inner 16, FINISH 167, lock 17, stop 10 | 213 |
+
+Allow an additional 40 in **every** row. This covers 11 for duplicating
+the sample expression across its split, 10 for the ID publication front
+and 19 for result transport. The two-field BEGIN result crosses three
+returns and a binding (at most four scalar reads or stores per transfer).
+The dispatch pair crosses one return and a binding in a separate row.
+FINISH writes the seven completion fields before clearing the ID, with
+the field initializers already expanded. Its own result returns after
+the clear. The largest sum is **255**. This manual bound is local to the
+live witness. The automated diagnostic checks the shape and partial
+counts and does not enforce the expanded worksheet.
+
+The 21,963 STEP span crosses public returns. The CLOSE tail first
+crosses 256 in `wl_columnar_eval_delta_observer_close_pending` and
+includes teardown after the last active attempt. No whole success
+history is certified by these results.
+
+### Forced replacement histories
 
 At b8e36726 the five replacement sites produced 17 forced intervals. Each
 of the eight recovery switches had a 203 prefix and 160 suffix. Emergency

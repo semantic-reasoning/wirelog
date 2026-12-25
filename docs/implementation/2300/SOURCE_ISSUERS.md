@@ -78,7 +78,7 @@ Check the first column against the function containing each call.
 | Caller | Birth or continuation | Obligation |
 | --- | --- | --- |
 | col_controlled_step_host_action | String pair uses early. Otherwise observed selects the ordinary parent when the refusal output is supplied, or the lexical constructor when absent. | Keep the observer separate from the Native grant. A parked body and the K3 recovery reserve transfer an existing attachment and rebegin instead. |
-| col_controlled_step_finish | 240 | Both rebegin sites in finish_inner operate on that lexical record. |
+| col_controlled_step_finish_mode | 240 | Both rebegin sites in finish_inner operate on that lexical record. |
 | unary_forward_consume and join_forward_consume | 2304 each | Distinguish forwarding from terminal retirement and release. Neither limit is a per-action price. |
 | seed_maintenance_recover and seed_host_close | 240 each | The explicit generation finish clears the active owner before rebegin or detach. |
 | join_cleanup_dispatch and unary_cleanup_dispatch | Per-dispatch limit | Three rebegin sites each. Constructor refusal returns through the parent footer. |
