@@ -109,6 +109,7 @@ struct wl_session_admission {
     wl_evaluation_control_source_bank_t *source_bank;
     /* Separate Normal Source, privately attached to its stable Core slot. */
     wl_evaluation_control_t *k3_failure_source, *ordinary_snapshot_reserve;
+    wl_evaluation_control_t *k3_recovery_spare;
     bool body_ack_parked;
     const void *body_ack_actor;
     wl_evaluation_control_source_ack_reserve_t body_ack;
@@ -3432,6 +3433,49 @@ wl_session_source_k3_recovery_body(const wl_session_t *session)
            &session->operation_admission->k3_recovery_body : NULL;
 }
 
+/* Admission owns both slots. The spare has never begun and already owns
+ * its attachment. No identity claim or allocation is needed under a doomed
+ * frame. Keep the original slot intact until both transfers are checked. */
+static int
+wl_session_source_replace_private(wl_evaluation_control_t **slot, uint64_t id,
+    wl_evaluation_control_t **spare)
+{
+    wl_evaluation_control_t *old = *slot, *next = *spare;
+    if (!next) return EOVERFLOW;
+    int rc = wl_evaluation_control_transfer(next, (const void *)spare,
+            (const void *)slot);
+    if (rc) return rc;
+    rc = wl_evaluation_control_detach_attempt(old, (const void *)slot, id);
+    if (rc) {
+        if (wl_evaluation_control_transfer(next, (const void *)slot,
+            (const void *)spare)) abort();
+        return rc;
+    }
+    *slot = next;
+    *spare = NULL;
+    wl_evaluation_control_release(old);
+    return 0;
+}
+
+/* At most six generations per activation: request, gateway, one internal
+ * cleanup or receipt split, LATE, unary registration and the return tail.
+ * Ordinary PARKED bodies are already retired above UINT64_MAX / 2. */
+int
+wl_session_source_k3_recovery_replace(wl_session_t *session)
+{
+    if (!wl_session_source_operation_scope_owned(session)) return EINVAL;
+    wl_session_admission_t *admission = session->operation_admission;
+    wl_session_source_body_parked_t *body = &admission->k3_recovery_body;
+    if (body->id <=
+        UINT64_MAX - WL_SESSION_K3_RECOVERY_GENERATIONS) return EINVAL;
+    int rc = wl_evaluation_control_private_financier_parked_owned(body->control,
+            (const void *)&body->control, body->identity, body->id);
+    if (!rc) rc = wl_session_source_replace_private(&body->control, body->id,
+                &admission->k3_recovery_spare);
+    if (!rc) body->identity = body->id = 0;
+    return rc;
+}
+
 #ifdef WL_SESSION_TEST_HOOKS
 #define WL_SESSION_BODY_RETURN_WITNESS(s, p) do { \
             if ((s)->ordinary_return) { WL_SESSION_JOIN_PARENT_WITNESS(s, p); } \
@@ -5738,6 +5782,7 @@ wl_session_admission_retire_sources(wl_session_admission_t *admission)
     if (admission->body_ack.stopped) wl_session_source_ack_complete(admission);
     wl_evaluation_control_t **slots[] = {
         &admission->ordinary_snapshot_reserve,
+        &admission->k3_recovery_spare,
         &admission->k3_recovery_body.control, &admission->k3_failure_source,
     };
     for (unsigned i = 0; i < sizeof(slots) / sizeof(slots[0]); ++i) {
@@ -5763,7 +5808,7 @@ wl_session_admission_free(wl_session_admission_t *admission)
 {
     if (!admission) return;
     if (admission->source_bank || admission->k3_failure_source ||
-        admission->k3_recovery_body.control ||
+        admission->k3_recovery_spare || admission->k3_recovery_body.control ||
         admission->ordinary_snapshot_reserve ||
         admission->source_ticket.kind) wl_session_gate_fatal();
     wl_cond_destroy(&admission->idle);
@@ -8424,13 +8469,14 @@ wl_session_create_with_snapshot_options(const wl_compute_backend_t *backend,
             wl_evaluation_control_t **slots[] = {
                 &admission->k3_failure_source,
                 &admission->k3_recovery_body.control,
+                &admission->k3_recovery_spare,
                 &admission->ordinary_snapshot_reserve,
             };
-            const uint64_t limits[] = {256, 672, 240};
+            const uint64_t limits[] = {256, 672, 672, 240};
             unsigned count = ((*out)->source_ordinary_join_candidate ||
-                (*out)->source_reduce_candidate) ? 3 : 2;
+                (*out)->source_reduce_candidate) ? 4 : 3;
             unsigned first = ((*out)->source_k3_failure_candidate ||
-                (*out)->source_ordinary_join_candidate) ? 0 : 2;
+                (*out)->source_ordinary_join_candidate) ? 0 : 3;
             for (unsigned i = first; i < count && !rc; ++i) {
                 wl_evaluation_control_t *reserve = NULL;
                 rc = wl_evaluation_control_create(limits[i], &reserve);
