@@ -888,7 +888,8 @@ extern void (*wl_columnar_session_test_ordinary_finance_entry)(
 static bool serial_ids, stop_native_birth;
 static unsigned serial_proofs;
 static bool max_proof, proof_replaced;
-static uint64_t proof_owner;
+static uint64_t proof_owner, proof_peer;
+static unsigned proof_turn, proof_rotations;
 
 static void serial_paid(unsigned check, uint64_t identity,
     const wl_evaluation_control_report_t *report)
@@ -902,8 +903,16 @@ static void serial_paid(unsigned check, uint64_t identity,
                 report->attempt_id == UINT64_MAX);
             proof_owner = identity;
         } else {
-            CHECK(identity != proof_owner && report->attempt_id == 1);
-            proof_replaced = true;
+            ++proof_turn;
+            if (proof_turn == 1) proof_peer = identity;
+            CHECK(proof_owner != proof_peer &&
+                identity == (proof_turn % 2 ? proof_peer : proof_owner));
+            if (proof_turn <
+                proof_rotations) CHECK(report->attempt_id == UINT64_MAX);
+            else {
+                CHECK(report->attempt_id == 1);
+                proof_replaced = true;
+            }
         }
     }
     if (check < WL_SESSION_JOIN_FAILURE_NEW ||
@@ -923,8 +932,10 @@ static void stop_serial_birth(const wl_col_session_t *sess, unsigned action,
         action == WL_COLUMNAR_EVAL_SERIAL_FRAMED_RECEIPT_ACK));
     wl_columnar_session_test_source_tail = NULL;
     wl_columnar_session_test_framed_grant_finished = check_native_grant;
-    if (max_proof)
+    if (max_proof) {
         CHECK(!wl_session_test_seed_k3_failure(&sess->base, UINT64_MAX - 1));
+        wl_evaluation_control_test_repeat_emergency = proof_rotations - 1;
+    }
     wl_session_test_k3_failure_receipt = serial_paid;
     live_armed = false;
     ++live_seen;
@@ -933,7 +944,8 @@ static void stop_serial_birth(const wl_col_session_t *sess, unsigned action,
 
 /* Seed before a real BEGIN. The subsequent park must authenticate the
  * actual report, including the last representable generation. */
-static bool depleted_recovery, parked_failure;
+static bool depleted_recovery, parked_failure, repeated_recovery;
+static uint64_t recovery_pair[2];
 static unsigned recovery_room;
 static uint64_t parked_id;
 static uint64_t parked_identity, parked_epoch, parked_attempt;
@@ -1038,7 +1050,22 @@ static void fail_live_host(wl_col_session_t *sess,
         wl_evaluation_control_test_k3_reserve_witness) {
         CHECK(source->control != wl_evaluation_control_test_k3_reserve_witness);
         uint64_t identity = wl_evaluation_control_identity(source->control);
-        if (!recovery_stops) {
+        if (repeated_recovery && recovery_stops < 5) {
+            unsigned lane = recovery_stops % 2;
+            if (recovery_stops < 2) recovery_pair[lane] = identity;
+            CHECK(identity && identity == recovery_pair[lane] &&
+                recovery_pair[0] != recovery_pair[1]);
+            if (recovery_stops >= 2) {
+                wl_evaluation_control_report_t prior;
+                CHECK(!wl_evaluation_control_report(source->control, &prior) &&
+                    prior.attempt_id == UINT64_MAX && !prior.consumed &&
+                    prior.result == WL_EVALUATION_CONTROL_CANCELLED);
+            }
+            CHECK(source->id == (recovery_stops == 4 ? 1 : UINT64_MAX));
+            if (recovery_stops < 4)
+                wl_evaluation_control_request_cancel(source->control);
+            ++recovery_stops;
+        } else if (!recovery_stops) {
             recovery_identity = identity; recovery_id = source->id;
             wl_evaluation_control_request_cancel(source->control);
             ++recovery_stops;
@@ -1751,6 +1778,7 @@ int main(int argc, char **argv) {
         expect_flat = strstr(argv[1], "flat") != NULL;
         serial_ids = strstr(argv[1], "ids") != NULL;
         max_proof = strstr(argv[1], "max-proof") != NULL;
+        proof_rotations = k == 1 && strstr(argv[1], "snapshot") ? 1 : 4;
         if (serial_ids) {
             live_mode = 1;
             stop_native_birth = strstr(argv[1], "native") != NULL;
@@ -1791,6 +1819,8 @@ int main(int argc, char **argv) {
     }else if (strstr(argv[1], "live-") == argv[1]) {
         parked_failure = strstr(argv[1], "parked") != NULL;
         depleted_recovery = strstr(argv[1], "depleted") != NULL;
+        repeated_recovery = strstr(argv[1], "depleted-repeat") != NULL;
+        if (repeated_recovery) wl_evaluation_control_test_repeat_recovery = 3;
         recovery_room = strstr(argv[1], "exact") ? 6 :
             strstr(argv[1], "short") ? 5 : 0;
         bool reserve_stop = strstr(argv[1], "reserve") != NULL;
@@ -1817,7 +1847,8 @@ int main(int argc, char **argv) {
             wl_evaluation_control_report_t report;
             CHECK(!final_stop || (final_report && !final_recovery &&
                 !wl_session_test_k3_recovery_seal));
-            CHECK(recovery_stops == 2 &&
+            CHECK(recovery_stops == (repeated_recovery ? 5u : 2u) &&
+                !wl_evaluation_control_test_repeat_recovery &&
                 !wl_evaluation_control_test_k3_reserve_cancel && witness &&
                 !wl_evaluation_control_active_attempt_id(witness) &&
                 !wl_evaluation_control_report(witness, &report) &&

@@ -264,7 +264,6 @@ wl_session_source_body_parked_t *wl_session_source_body_parked(
     const wl_session_t *);
 wl_session_source_body_parked_t *wl_session_source_k3_recovery_body(
     const wl_session_t *);
-#define WL_SESSION_K3_RECOVERY_GENERATIONS 6u
 int wl_session_source_k3_recovery_replace(wl_session_t *);
 int wl_session_source_classifier_handoff(wl_session_t *);
 int wl_session_source_body_ack_progress(const wl_session_t *);

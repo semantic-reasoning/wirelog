@@ -9467,7 +9467,7 @@ foreach selector_case : ['hash', 'cache', 'natural', 'root', 'root-recovery', 'r
        suite: ['unit', 'tsan', 'evaluation_join_hosts'], timeout: 120)
 endforeach
 foreach route : ['step', 'snapshot']
-  foreach boundary : ['parked-limit-half', 'parked-limit-high', 'parked-limit-max', 'live-ids-parked', 'live-alloc-parked', 'live-alloc-parked-ack', 'live-ids-reserve-depleted', 'live-ids-reserve-depleted-short', 'live-ids-reserve-depleted-exact']
+  foreach boundary : ['parked-limit-half', 'parked-limit-high', 'parked-limit-max', 'live-ids-parked', 'live-alloc-parked', 'live-alloc-parked-ack', 'live-ids-reserve-depleted', 'live-ids-reserve-depleted-repeat', 'live-ids-reserve-depleted-short', 'live-ids-reserve-depleted-exact']
     mode = boundary + '-' + route
     test('evaluation_materialized_selectors_' + mode,
          test_evaluation_materialized_selectors_exe, args: [mode],

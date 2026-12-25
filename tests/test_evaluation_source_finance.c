@@ -1546,9 +1546,76 @@ finance_destroy(wl_session_t *session)
     free(session);
 }
 
+static void
+reserve_pair(void)
+{
+    wl_evaluation_control_t *slot = NULL, *spare = NULL, *normal = NULL;
+    CHECK(!wl_evaluation_control_k3_reserve_create(256, &slot, &slot));
+    CHECK(!wl_evaluation_control_k3_reserve_create(256, &slot, &spare));
+    CHECK(!wl_evaluation_control_create(256, &normal));
+    CHECK(!wl_evaluation_control_attach(normal, &normal));
+    CHECK(!wl_evaluation_control_test_seed_attempt_id(normal, &normal,
+        UINT64_MAX - 1));
+    CHECK(!wl_evaluation_control_begin(normal, &normal));
+    CHECK(!wl_evaluation_control_finish(normal, &normal, 0, 0));
+    CHECK(wl_evaluation_control_k3_reserve_rotate(&normal, &spare,
+        wl_evaluation_control_identity(normal), UINT64_MAX) == EINVAL);
+    CHECK(wl_evaluation_control_begin(normal, &normal) == EOVERFLOW);
+    CHECK(!wl_evaluation_control_detach(normal, &normal));
+    wl_evaluation_control_release(normal);
+    wl_evaluation_control_test_trace_payments(true);
+    wl_evaluation_control_test_receipts_begin();
+    uint64_t previous = 0;
+    for (unsigned turn = 0; turn < 8; ++turn) {
+        wl_evaluation_control_t *old = slot, *next = spare;
+        uint64_t identity = wl_evaluation_control_identity(old);
+        CHECK(!wl_evaluation_control_test_seed_attempt_id(slot, &slot,
+            UINT64_MAX - 1));
+        CHECK(!wl_evaluation_control_begin(slot, &slot));
+        CHECK(wl_evaluation_control_k3_reserve_rotate(&slot, &spare, identity,
+            UINT64_MAX) == EBUSY);
+        CHECK(!wl_evaluation_control_charge_attempt(slot, UINT64_MAX, 224));
+        wl_evaluation_control_test_payment_t p =
+            wl_evaluation_control_test_payment(turn);
+        CHECK(p.identity == identity && p.attempt == UINT64_MAX &&
+            p.lifetime > previous && p.work == 224);
+        previous = p.lifetime;
+        CHECK(!wl_evaluation_control_finish(slot, &slot, 0, 0));
+        wl_evaluation_control_report_t report, frozen;
+        CHECK(!wl_evaluation_control_report(slot, &frozen));
+        CHECK(!wl_evaluation_control_retain(slot));
+        CHECK(wl_evaluation_control_k3_reserve_rotate(&slot, &spare, identity,
+            UINT64_MAX) == EBUSY);
+        wl_evaluation_control_release(slot);
+        CHECK(!wl_evaluation_control_retain(spare));
+        CHECK(wl_evaluation_control_k3_reserve_rotate(&slot, &spare, identity,
+            UINT64_MAX) == EBUSY);
+        wl_evaluation_control_release(spare);
+        CHECK(wl_evaluation_control_k3_reserve_rotate(&slot, &spare,
+            wl_evaluation_control_identity(next), UINT64_MAX) == EINVAL);
+        CHECK(slot == old && spare == next);
+        CHECK(!wl_evaluation_control_k3_reserve_rotate(&slot, &spare, identity,
+            UINT64_MAX));
+        CHECK(slot == next && spare == old &&
+            !wl_evaluation_control_report(spare, &report));
+        report_same(report, frozen);
+    }
+    wl_evaluation_control_test_receipts_t counts =
+        wl_evaluation_control_test_receipts_end();
+    wl_evaluation_control_test_trace_payments(false);
+    CHECK(counts.issued == 8 && counts.finished == 8 &&
+        counts.paid == 8 * 224 &&
+        counts.reported == counts.paid);
+    CHECK(!wl_evaluation_control_detach(slot, &slot));
+    CHECK(!wl_evaluation_control_detach(spare, &slot));
+    wl_evaluation_control_release(slot);
+    wl_evaluation_control_release(spare);
+}
+
 int
 main(void)
 {
+    reserve_pair();
     const wl_compute_backend_t backend = {
         .name = "financial-scope-only",
         .session_create = finance_create,

@@ -45,7 +45,7 @@ SELECTORS = [
     f"{boundary}-{route}"
     for boundary in ("parked-limit-half", "parked-limit-high", "parked-limit-max",
                      "live-ids-parked", "live-alloc-parked", "live-alloc-parked-ack", "live-ids-reserve-depleted",
-                     "live-ids-reserve-depleted-short", "live-ids-reserve-depleted-exact")
+                     "live-ids-reserve-depleted-repeat", "live-ids-reserve-depleted-short", "live-ids-reserve-depleted-exact")
     for route in ("step", "snapshot")
 ] + [
     f"live-{fault}-{route}-{action}"

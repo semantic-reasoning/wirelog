@@ -35,6 +35,7 @@ struct wl_evaluation_control {
     bool active;
     wl_evaluation_control_report_t completed;
     const wl_evaluation_control_source_bank_t *source_bank_class;
+    const void *k3_home;
 };
 
 /* The active-generation and cancellation RMWs address aligned uint64 fields. */
@@ -468,6 +469,95 @@ wl_evaluation_control_attach(wl_evaluation_control_t *control,
     if (rc == 0)
         control->owner = owner;
     wl_mutex_unlock(&control->mutex);
+    return rc;
+}
+
+/* Both members attach to the same permanent admission slot. Only the
+ * current one may be lent to a lexical body. Normal and BANK allocations
+ * never receive this constructor seal. */
+int
+wl_evaluation_control_k3_reserve_create(uint64_t limit,
+    wl_evaluation_control_t **slot, wl_evaluation_control_t **out)
+{
+    if (!slot || !out || *out || (limit != 256 && limit != 672)) return EINVAL;
+    if (out != slot && (!*slot || (*slot)->k3_home != (const void *)slot ||
+        (*slot)->configured_limit != limit)) return EINVAL;
+    wl_evaluation_control_t *control = NULL;
+    int rc = wl_evaluation_control_create(limit, &control);
+    if (rc) return rc;
+    rc = wl_evaluation_control_attach(control, (const void *)slot);
+    if (rc) {
+        wl_evaluation_control_release(control);
+        return rc;
+    }
+    control->k3_home = (const void *)slot;
+    *out = control;
+    return 0;
+}
+
+/* The admission excludes peer operations. No callback, held record or
+ * Native borrower may carry this private generation past its FINISH.
+ * A retained reference vetoes reuse even on a stopped generation. */
+static bool
+wl_evaluation_control_k3_exclusive(const wl_evaluation_control_t *control)
+{
+    if (control->active || wl_evaluation_control_active_attempt_id(control))
+        return false;
+#ifdef _MSC_VER
+    return _InterlockedCompareExchange64(
+        (volatile __int64 *)&control->references, 0, 0) == 2;
+#else
+    return atomic_load_explicit(&control->references,
+               memory_order_acquire) == 2;
+#endif
+}
+
+#ifdef WL_SESSION_TEST_HOOKS
+unsigned wl_evaluation_control_test_repeat_recovery;
+unsigned wl_evaluation_control_test_repeat_emergency;
+#endif
+
+int
+wl_evaluation_control_k3_reserve_rotate(wl_evaluation_control_t **slot,
+    wl_evaluation_control_t **spare, uint64_t identity, uint64_t id)
+{
+    if (!slot || !spare || !*slot || !*spare || *slot == *spare) return EINVAL;
+    wl_evaluation_control_t *old = *slot, *next = *spare;
+    const void *home = (const void *)slot;
+    if (old->k3_home != home || next->k3_home != home ||
+        old->identity != identity ||
+        old->configured_limit != next->configured_limit ||
+        (old->configured_limit == 256 ? id != UINT64_MAX :
+        id <= UINT64_MAX - WL_SESSION_K3_RECOVERY_GENERATIONS)) return EINVAL;
+    /* The dormant member stays attached and inaccessible from its last
+     * quiescence check until this swap. No second mutex or owner transfer. */
+    if (next->owner != home || next->attempt_id ||
+        !wl_evaluation_control_k3_exclusive(next)) return EBUSY;
+    if (wl_mutex_lock(&old->mutex)) return EIO;
+    int rc = EBUSY;
+    if (old->owner == home && wl_evaluation_control_k3_exclusive(old) &&
+        old->attempt_id == id && old->completed.attempt_id == id &&
+        old->completed.limit == old->configured_limit) {
+        /* Keep the entire prior completion through the next BEGIN. Reset
+         * only the sealed, unobservable sequence and sticky request. */
+        (void)atomic_exchange_explicit(&old->cancelled, 0,
+            memory_order_relaxed);
+        old->attempt_id = 0;
+        *spare = old;
+        *slot = next;
+        rc = 0;
+    }
+    if (wl_mutex_unlock(&old->mutex)) abort();
+#ifdef WL_SESSION_TEST_HOOKS
+    unsigned *repeat = old->configured_limit == 256 ?
+        &wl_evaluation_control_test_repeat_emergency :
+        &wl_evaluation_control_test_repeat_recovery;
+    if (!rc && *repeat) {
+        --*repeat;
+        if (wl_evaluation_control_test_seed_attempt_id(next, home,
+            UINT64_MAX - 1)) abort();
+    }
+#endif
     return rc;
 }
 
