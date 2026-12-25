@@ -900,6 +900,9 @@ int wl_evaluation_control_source_bank_create_parked(
     wl_evaluation_control_source_bank_t **out,
     wl_evaluation_control_source_context_t *slot,
     wl_evaluation_control_source_ack_reserve_t *ack);
+/* Negative filter only. Caller owns idle admission and a live slot. */
+bool wl_evaluation_control_source_parked_foreign(
+    const wl_evaluation_control_source_context_t *);
 int wl_evaluation_control_source_observation_tick_parked(
     wl_evaluation_control_source_bank_t *,
     wl_evaluation_control_source_context_t *);

@@ -1,0 +1,269 @@
+foreign-parked 165
+foreign-refused 189
+foreign-held 193
+busy-step 177
+pending-snapshot 185
+pending-close 142
+step-lock-error 117
+snapshot-lock-error 129
+close-lock-error 50
+unsupported-step 73
+unsupported-snapshot 101
+null-step 52
+null-snapshot 6
+empty-close 12
+poll-success 87
+recovery 193
+emergency 191
+recovery-wrapper 251
+emergency-wrapper 219
+owner-through-poll 239
+wl_columnar_session_k3_recovery_body_begin wl_session_source_k3_recovery_replace(spare) 254
+wl_session_source_ack_complete wl_session_source_failure_replace(admission) 222
+wl_session_source_failure_paid wl_session_source_failure_replace(admission) 222
+wl_session_source_join_failure_proof wl_session_source_failure_replace(admission) 222
+wl_session_source_join_return_paid wl_session_source_failure_replace(scope->admission) 224
+
+wl_evaluation_control_active_attempt_id pending-close poll-success
+  3 if !control = 0
+  6 return __c11_atomic_load(&control->active_attempt_id, memory_order_acquire)
+
+wl_evaluation_control_extrema_bank_end foreign-parked foreign-refused foreign-held busy-step pending-snapshot step-lock-error snapshot-lock-error unsupported-step unsupported-snapshot null-step
+  8 if (!lease || (lease != wl_evaluation_control_extrema_bank)) = 1
+  1 return
+
+wl_evaluation_control_identity emergency-wrapper
+  6 return (control ? 1 control->identity)
+
+wl_evaluation_control_k3_exclusive recovery emergency recovery-wrapper emergency-wrapper
+  22 return ((!control->active && !__c11_atomic_load(&control->active_attempt_id, memory_order_acquire)) && (__c11_atomic_load(&control->references, memory_order_acquire) == 2))
+
+wl_evaluation_control_k3_reserve_rotate emergency emergency-wrapper
+  7 if (!slot || !spare) = 0
+  4 old = *slot
+  4 next = *spare
+  3 home = slot
+  53 if (((((((!old || !next) || (old == next)) || (old->k3_home != home)) || (next->k3_home != home)) || (old->identity != identity)) || (old->configured_limit != next->configured_limit)) || ((old->configured_limit == 256) ? 1 (id != 18446744073709551615))) = 0
+  55 if (((((((!wl_evaluation_control_k3_exclusive(next) || !wl_evaluation_control_k3_exclusive(old)) || (next->owner != home)) || next->attempt_id) || (old->owner != home)) || (old->attempt_id != id)) || (old->completed.attempt_id != id)) || (old->completed.limit != old->configured_limit)) = 0
+  7 __c11_atomic_exchange(&old->cancelled, memory_order_relaxed, 0)
+  4 (old->attempt_id = 0)
+  4 (*spare = old)
+  4 (*slot = next)
+  2 return 0
+
+wl_evaluation_control_k3_reserve_rotate recovery recovery-wrapper
+  7 if (!slot || !spare) = 0
+  4 old = *slot
+  4 next = *spare
+  3 home = slot
+  55 if (((((((!old || !next) || (old == next)) || (old->k3_home != home)) || (next->k3_home != home)) || (old->identity != identity)) || (old->configured_limit != next->configured_limit)) || ((old->configured_limit == 256) ? 0 (id <= (18446744073709551615 - 6)))) = 0
+  55 if (((((((!wl_evaluation_control_k3_exclusive(next) || !wl_evaluation_control_k3_exclusive(old)) || (next->owner != home)) || next->attempt_id) || (old->owner != home)) || (old->attempt_id != id)) || (old->completed.attempt_id != id)) || (old->completed.limit != old->configured_limit)) = 0
+  7 __c11_atomic_exchange(&old->cancelled, memory_order_relaxed, 0)
+  4 (old->attempt_id = 0)
+  4 (*spare = old)
+  4 (*slot = next)
+  2 return 0
+
+wl_evaluation_control_private_source_sample poll-success
+  13 if ((!slot || !*slot) || !id) = 0
+  4 control = *slot
+  14 if ((control->owner != slot) || (wl_evaluation_control_active_attempt_id(control) != id)) = 0
+  11 if !(0 , __c11_atomic_fetch_add(&control->cancelled, memory_order_relaxed, 0)) = 1
+  2 return 0
+
+wl_evaluation_control_source_parked_foreign foreign-parked
+  7 return (slot->thread_cookie != &wl_evaluation_control_source_thread_cookie)
+
+wl_mutex_lock foreign-parked foreign-refused foreign-held busy-step pending-snapshot pending-close
+  3 if !m = 0
+  6 result = mtx_lock(&m->m)
+  6 return ((result == thrd_success) ? 1 0)
+
+wl_mutex_lock step-lock-error snapshot-lock-error close-lock-error
+  3 if !m = 0
+  6 result = mtx_lock(&m->m)
+  7 return ((result == thrd_success) ? 0 -1)
+
+wl_mutex_unlock foreign-parked foreign-refused foreign-held busy-step pending-snapshot pending-close
+  3 if !m = 0
+  6 result = mtx_unlock(&m->m)
+  6 return ((result == thrd_success) ? 1 0)
+
+wl_session_admission_lock foreign-parked foreign-refused foreign-held busy-step pending-snapshot pending-close step-lock-error snapshot-lock-error close-lock-error
+  6 return wl_mutex_lock(&admission->mutex)
+
+wl_session_checked_unlock foreign-parked foreign-refused foreign-held busy-step pending-snapshot pending-close
+  6 if wl_mutex_unlock(&admission->mutex) = 0
+  1 fallthrough
+
+wl_session_operation_begin_controlled_snapshot pending-snapshot
+  4 admission = session->operation_admission
+  17 if ((!admission || !session->backend) || !session->backend->session_controlled_step_state) = 0
+  6 if (wl_session_admission_lock(admission) != 0) = 0
+  2 rc = 16
+  30 if ((((!admission->source_ticket.kind && !admission->closing) && !admission->active_operations) && !admission->controlled_step_pending) && !admission->exclusive_attempt) = 0
+  3 wl_session_checked_unlock(admission)
+  2 return rc
+
+wl_session_operation_begin_controlled_snapshot snapshot-lock-error
+  4 admission = session->operation_admission
+  17 if ((!admission || !session->backend) || !session->backend->session_controlled_step_state) = 0
+  6 if (wl_session_admission_lock(admission) != 0) = 1
+  2 return 5
+
+wl_session_operation_begin_controlled_snapshot unsupported-snapshot
+  4 admission = session->operation_admission
+  17 if ((!admission || !session->backend) || !session->backend->session_controlled_step_state) = 1
+  2 return 95
+
+wl_session_operation_begin_step busy-step
+  4 admission = session->operation_admission
+  3 if !admission = 0
+  4 if wl_session_admission_lock(admission) = 0
+  11 if (!admission->active_operations && admission->body_context.identity) = 0
+  11 if (!admission->active_operations && admission->body_ack.stopped) = 0
+  14 if ((admission->closing || admission->active_operations) || admission->exclusive_attempt) = 1
+  3 wl_session_checked_unlock(admission)
+  2 return 16
+
+wl_session_operation_begin_step foreign-refused
+  4 admission = session->operation_admission
+  3 if !admission = 0
+  4 if wl_session_admission_lock(admission) = 0
+  11 if (!admission->active_operations && admission->body_context.identity) = 0
+  11 if (!admission->active_operations && admission->body_ack.stopped) = 1
+  5 if admission->body_ack.id = 0
+  17 if (((admission->body_ack_actor != &wl_session_thread_cookie) || admission->closing) || admission->exclusive_attempt) = 1
+  2 (rc = 16)
+  2 if rc = 1
+  3 wl_session_checked_unlock(admission)
+  2 return rc
+
+wl_session_operation_begin_step foreign-held
+  4 admission = session->operation_admission
+  3 if !admission = 0
+  4 if wl_session_admission_lock(admission) = 0
+  11 if (!admission->active_operations && admission->body_context.identity) = 0
+  11 if (!admission->active_operations && admission->body_ack.stopped) = 1
+  5 if admission->body_ack.id = 1
+  4 (rc = wl_session_source_ack_poll(admission))
+  2 if rc = 1
+  3 wl_session_checked_unlock(admission)
+  2 return rc
+
+wl_session_operation_begin_step foreign-parked
+  4 admission = session->operation_admission
+  3 if !admission = 0
+  4 if wl_session_admission_lock(admission) = 0
+  11 if (!admission->active_operations && admission->body_context.identity) = 1
+  6 if wl_evaluation_control_source_parked_foreign(&admission->body_context) = 1
+  3 wl_session_checked_unlock(admission)
+  2 return 16
+
+wl_session_operation_begin_step step-lock-error
+  4 admission = session->operation_admission
+  3 if !admission = 0
+  4 if wl_session_admission_lock(admission) = 1
+  2 return 5
+
+wl_session_snapshot pending-snapshot snapshot-lock-error unsupported-snapshot
+  3 if !session = 0
+  2 previous = wl_session_source_scope
+  25 lease .bank = 0
+  10 result = wl_session_snapshot_run(session, callback, user_data, &scope, &lease)
+  4 wl_evaluation_control_extrema_bank_end(&lease)
+  4 if (wl_session_source_scope != previous) = 0
+  2 return result
+
+wl_session_snapshot null-snapshot
+  3 if !session = 1
+  3 return -1
+
+wl_session_snapshot_run pending-snapshot snapshot-lock-error unsupported-snapshot
+  7 controlled = (session->evaluation_control != 0)
+  6 (rc = (controlled ? 1 wl_session_operation_begin_controlled_snapshot(session)))
+  4 if (rc != 0) = 1
+  2 return rc
+
+wl_session_source_ack_poll poll-success
+  10 if (!admission || !admission->body_ack.id) = 0
+  7 if (admission->body_ack_actor != &wl_session_thread_cookie) = 0
+  10 rc = wl_evaluation_control_private_source_sample(&admission->k3_failure_source, admission->body_ack.id)
+  3 if !rc = 1
+  2 0
+  2 return rc
+
+wl_session_source_ack_poll foreign-held
+  10 if (!admission || !admission->body_ack.id) = 0
+  7 if (admission->body_ack_actor != &wl_session_thread_cookie) = 1
+  2 return 16
+
+wl_session_source_failure_replace emergency-wrapper
+  21 if (admission->body_ack.id || wl_evaluation_control_k3_reserve_rotate(&admission->k3_failure_source, &admission->k3_failure_spare, wl_evaluation_control_identity(admission->k3_failure_source), 18446744073709551615)) = 0
+  1 fallthrough
+
+wl_session_source_k3_recovery_replace recovery-wrapper
+  2 scope = wl_session_source_scope
+  25 if (((!scope || (scope->lane != WL_EVALUATION_CONTROL_SOURCE_OPERATION)) || !scope->admission) || (body != &scope->admission->k3_recovery_body)) = 0
+  4 admission = scope->admission
+  15 rc = wl_evaluation_control_k3_reserve_rotate(&body->control, &admission->k3_recovery_spare, body->identity, body->id)
+  3 if !rc = 1
+  7 (body->identity = (body->id = 0))
+  2 return rc
+
+wl_session_step foreign-parked foreign-refused foreign-held busy-step step-lock-error unsupported-step null-step
+  25 lease .bank = 0
+  6 rc = wl_session_step_scoped(session, &lease)
+  4 wl_evaluation_control_extrema_bank_end(&lease)
+  2 return rc
+
+wl_session_step_scoped foreign-parked foreign-refused foreign-held busy-step step-lock-error
+  3 if !session = 0
+  7 controlled = (session->evaluation_control != 0)
+  2 if controlled = 1
+  13 if (!session->backend || !session->backend->session_controlled_step_state) = 0
+  7 (rc = wl_session_operation_begin_step(session, &scope, lease))
+  2 if rc = 1
+  2 return rc
+
+wl_session_step_scoped unsupported-step
+  3 if !session = 0
+  7 controlled = (session->evaluation_control != 0)
+  2 if controlled = 1
+  13 if (!session->backend || !session->backend->session_controlled_step_state) = 1
+  2 return 95
+
+wl_session_step_scoped null-step
+  3 if !session = 1
+  3 return -1
+
+wl_session_try_destroy pending-close
+  3 if !session_slot = 0
+  4 session = *session_slot
+  3 if !session = 0
+  5 if !session->owns_operation_admission = 0
+  4 admission = session->operation_admission
+  3 if !admission = 0
+  4 if wl_session_admission_lock(admission) = 0
+  5 if admission->source_ticket.kind = 0
+  6 initial = (admission->close_phase == WL_SESSION_CLOSE_NONE)
+  6 resumed = (admission->close_phase == WL_SESSION_CLOSE_PARKED)
+  42 if ((((((!initial && !resumed) || (initial && admission->closing)) || admission->active_operations) || admission->exclusive_attempt) || admission->controlled_step_pending) || (session->evaluation_control && wl_evaluation_control_active_attempt_id(session->evaluation_control))) = 1
+  3 wl_session_checked_unlock(admission)
+  2 return 16
+
+wl_session_try_destroy close-lock-error
+  3 if !session_slot = 0
+  4 session = *session_slot
+  3 if !session = 0
+  5 if !session->owns_operation_admission = 0
+  4 admission = session->operation_admission
+  3 if !admission = 0
+  4 if wl_session_admission_lock(admission) = 1
+  2 return 5
+
+wl_session_try_destroy empty-close
+  3 if !session_slot = 0
+  4 session = *session_slot
+  3 if !session = 1
+  2 return 0
