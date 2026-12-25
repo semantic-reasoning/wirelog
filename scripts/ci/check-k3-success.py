@@ -19,11 +19,17 @@ PUBLIC = {"wl_session_" + op for op in ("step", "snapshot", "try_destroy", "crea
 SWAPS = {"wl_session_source_failure_replace", "wl_session_source_k3_recovery_replace"}
 PAYERS = {
     "wl_evaluation_control_" + name
-    for name in ("charge_locked", "source_observation_open_from", "source_standby_attach_owned")
+    for name in (
+        "charge_locked",
+        "source_observation_open_from",
+        "source_standby_attach_owned",
+    )
 }
 DECLS = b"""
 extern void wl_k3_change(void);
-extern void wl_k3_enter(const char *);
+extern void wl_k3_enter(const char *, const void *);
+extern void wl_k3_publish(const void *,unsigned long long, const char *);
+extern void wl_k3_access(const void *);
 extern int wl_k3_leave(int);
 extern void wl_k3_count(unsigned, const char *);
 extern void wl_k3_swapped(int *);
@@ -63,7 +69,7 @@ def floor(node):
     return 0
 
 
-def rewrite(source, tree, controller):
+def rewrite(source, tree, controller, production):
     edits = {}
     stores = Counter()
 
@@ -78,6 +84,28 @@ def rewrite(source, tree, controller):
         add(start(node), "(" + prefix + "(")
         add(end["offset"] + end["tokLen"], "))")
 
+    def spelling(node):
+        end = node["range"]["end"]
+        return source[start(node) : end["offset"] + end["tokLen"]].decode()
+
+    def receiver(node, field):
+        (member,) = (n for n in walk(node) if n.get("name") == field)
+        base = member["inner"][0]
+        if not plain(base) or any(
+            n["kind"]
+            not in (
+                "DeclRefExpr",
+                "MemberExpr",
+                "ImplicitCastExpr",
+                "ParenExpr",
+                "UnaryOperator",
+            )
+            or (n["kind"] == "UnaryOperator" and n["opcode"] != "*")
+            for n in walk(base)
+        ):
+            raise ValueError("unsafe controller expression")
+        return spelling(base)
+
     for fn in tree["inner"]:
         if fn["kind"] != "FunctionDecl":
             continue
@@ -86,10 +114,16 @@ def rewrite(source, tree, controller):
         if not body or name.startswith("__"):
             continue
         if name in PUBLIC:
-            add(start(body) + 1, 'wl_k3_enter("' + name + '");')
+            root = "0"
+            if name in ("wl_session_step", "wl_session_snapshot"):
+                root = "session ? session->evaluation_control : 0"
+            add(start(body) + 1, f'wl_k3_enter("{name}",{root});')
         else:
             if name in SWAPS:
-                add(start(body) + 1, "int wl_k3_token __attribute__((cleanup(wl_k3_swapped))) = 0;")
+                add(
+                    start(body) + 1,
+                    "int wl_k3_token __attribute__((cleanup(wl_k3_swapped))) = 0;",
+                )
             add(start(body) + 1, "wl_k3_count(1,__func__);")  # only the call itself
         for node in walk(body):
             kind, args = node.get("kind"), node.get("inner", [])
@@ -107,6 +141,24 @@ def rewrite(source, tree, controller):
                 # on a different control. No handoff may split a live swap.
                 if node.get("opcode") == "=" and args[0].get("name") == "active":
                     wrap(node, "wl_k3_change(),")
+                if (
+                    production
+                    and kind == "AtomicExpr"
+                    and any(v.get("name") == "active_attempt_id" for v in walk(node))
+                ):
+                    token = spelling(node)
+                    if token.startswith(
+                        (
+                            "__c11_atomic_store",
+                            "__c11_atomic_exchange",
+                            "__c11_atomic_init",
+                        )
+                    ):
+                        control = receiver(args[0], "active_attempt_id")
+                        value = token.removesuffix(")").split(",")[1].strip()
+                        if value not in ("0", "1", control + "->attempt_id"):
+                            raise ValueError(f"unknown publication {token}")
+                        wrap(node, f"wl_k3_publish({control},{value},__func__),")
                 atomic = store = False
                 if kind == "AtomicExpr" and any(
                     child.get("name") == "cancelled" for child in walk(node)
@@ -127,7 +179,11 @@ def rewrite(source, tree, controller):
                     and args[0].get("name") == "consumed"
                 ):
                     rhs = args[1]
-                    while rhs["kind"] in ("ImplicitCastExpr", "CStyleCastExpr", "ParenExpr"):
+                    while rhs["kind"] in (
+                        "ImplicitCastExpr",
+                        "CStyleCastExpr",
+                        "ParenExpr",
+                    ):
                         (rhs,) = rhs["inner"]
                     if node["opcode"] == "+=":
                         store = rhs.get("referencedDecl", {}).get("name") == "work"
@@ -136,11 +192,17 @@ def rewrite(source, tree, controller):
                     elif rhs.get("value") != "0":
                         raise ValueError("unknown payment amount")
                 if atomic or store:
+                    control = receiver(args[0], "cancelled" if atomic else "consumed")
+                    access = f"wl_k3_access({control})"
+                    if store and node["opcode"] == "+=":
+                        access = f"(work ? {access} : (void)0)"
+                    wrap(node, access + ",")
                     if store:
                         stores[name] += 1
                     identity = (
                         "control->identity,id"
-                        if name in (
+                        if name
+                        in (
                             "wl_evaluation_control_held_progress",
                             "wl_evaluation_control_owned_proof_sample",
                         )
@@ -171,7 +233,10 @@ def rewrite(source, tree, controller):
                     if stmt["kind"] == "DeclStmt" and plain(stmt):
                         for var in stmt["inner"]:
                             if var.get("init") and not var.get("storageClass"):
-                                add(start(stmt), f"wl_k3_count({1 + floor(var['inner'][0])},__func__);")
+                                add(
+                                    start(stmt),
+                                    f"wl_k3_count({1 + floor(var['inner'][0])},__func__);",
+                                )
     if controller and stores != Counter(PAYERS):
         raise ValueError(f"payment site mismatch {stores}")
     pieces = [DECLS]
@@ -199,9 +264,23 @@ def instrument(job):
     ast = json.loads(
         subprocess.check_output([*cc, "-Xclang", "-ast-dump=json", "-fsyntax-only", "-"], input=src)
     )
-    data = rewrite(src, ast, row["file"].endswith("/evaluation_control.c"))
+    data = rewrite(
+        src,
+        ast,
+        row["file"].endswith("/evaluation_control.c"),
+        row["output"].startswith("libwirelog.a.p/"),
+    )
     subprocess.run(
-        [*cc, "-O1", "-fPIC", *[f for f in args if f.startswith("-m")], "-c", "-", "-o", out],
+        [
+            *cc,
+            "-O1",
+            "-fPIC",
+            *[f for f in args if f.startswith("-m")],
+            "-c",
+            "-",
+            "-o",
+            out,
+        ],
         input=data,
         check=True,
     )
@@ -258,10 +337,24 @@ def check_success(stdout, trace):
         raise ValueError("extra public result")
     calls = []
     unresolved = 0
-    for line in trace.splitlines():
-        tag, name, result, turns, marks, total, prefix, peak, suffix, left, right, crossing = (
-            line.split()
-        )
+    parts = trace.splitlines()
+    if len(parts) != 2 * len(expected):
+        raise ValueError("missing lifetime or public result")
+    for i, line in enumerate(parts[::2]):
+        (
+            tag,
+            name,
+            result,
+            turns,
+            marks,
+            total,
+            prefix,
+            peak,
+            suffix,
+            left,
+            right,
+            crossing,
+        ) = line.split()
         size, first, maximum, last = map(int, (total, prefix, peak, suffix))
         if (
             tag != "CALL"
@@ -275,6 +368,36 @@ def check_success(stdout, trace):
             raise ValueError(f"inconsistent trace {line}")
         if int(marks) < 0 or (not int(marks) and (left, right) != ("entry", "return")):
             raise ValueError("invalid endpoints")
+        payer, api, issued, generation, samples, original, issuer, private = parts[
+            2 * i + 1
+        ].split()
+        births, attempt, count, own, other = map(
+            int, (issued, generation, samples, original, private)
+        )
+        position = i % 11
+        # A quiet STEP after an evaluating Snapshot begins a real
+        # zero-work Original. After an evaluating STEP there is no BEGIN.
+        after_snapshot = i >= 11
+        clean = position in (2, 5, 8)
+        expected_id = 0
+        if 0 < position < 10 and (after_snapshot or not clean):
+            expected_id = position if after_snapshot else position - (position + 1) // 3
+        if (
+            payer != "PAYER"
+            or api != name
+            or attempt != expected_id
+            or births < bool(attempt)
+            or min(count, own, other) < 0
+            or max(own, other) > size
+            or (not attempt and (count or own))
+            or (issuer == "-") != (other == 0)
+        ):
+            raise ValueError(f"invalid activation at {i}")
+        if clean and (
+            births != int(after_snapshot)
+            or (after_snapshot and (count != 13 or int(marks) != count or not 0 < own <= 256))
+        ):
+            raise ValueError(f"unexpected clean STEP at {i}")
         calls.append((name, int(turns)))
         unresolved += maximum > 256
     if not any(turns > 1 for _, turns in expected):
@@ -305,6 +428,8 @@ def run(build, work, jobs):
     for invalid in (
         summary[:-1],
         summary[::-1],
+        summary[:27] + ["PAYER wl_session_step 1 2 13 257 - 0"] + summary[28:],
+        summary[:27] + ["PAYER wl_session_step 1 1 13 57 - 0"] + summary[28:],
         summary + [summary[0]],
         [summary[0], summary[1].replace(" 0 ", " 1 ", 1), *summary[2:]],
     ):
@@ -338,12 +463,19 @@ def run(build, work, jobs):
                 "fusion-root-1-ids-max-proof-native-ack-snapshot",
             ],
         ),
-        (prepared, memory, common + overrides, ["--prepared-init-default", "--prepared-init-snapshot"]),
+        (
+            prepared,
+            memory,
+            common + overrides,
+            ["--prepared-init-default", "--prepared-init-snapshot"],
+        ),
     ):
         traced = link(build, work, binary, archive, probes)
         for mode in cases:
             baseline = subprocess.check_output([build / "tests" / binary, mode], env=env, text=True)
-            result = subprocess.run([traced, mode], env=env, capture_output=True, text=True, check=True)
+            result = subprocess.run(
+                [traced, mode], env=env, capture_output=True, text=True, check=True
+            )
             if result.stdout != baseline:
                 raise ValueError(f"{mode} changed output or payments")
             for line in result.stderr.splitlines():
@@ -370,7 +502,11 @@ def run(build, work, jobs):
             ("wl_session_source_join_failure_proof", held, body_sample): 1,
             ("wl_session_source_join_return_paid_head", held, held): 2,
             ("wl_session_source_join_return_paid", held, held): 2,
-            ("wl_session_source_ack_complete", e + "private_source_sample/atomic", "return"): 1,
+            (
+                "wl_session_source_ack_complete",
+                e + "private_source_sample/atomic",
+                "return",
+            ): 1,
         }
     )
     if coverage != expected:
