@@ -3454,24 +3454,20 @@ wl_session_source_failure_replace(wl_session_admission_t *admission)
     if (admission->body_ack.id || wl_evaluation_control_k3_reserve_rotate(
             &admission->k3_failure_source, &admission->k3_failure_spare,
             wl_evaluation_control_identity(admission->k3_failure_source),
-            UINT64_MAX)) wl_session_gate_fatal();
+            UINT64_MAX, NULL, 0)) wl_session_gate_fatal();
 }
 
 /* At most six generations per activation: request, gateway, one internal
  * cleanup or receipt split, LATE, unary registration and the return tail.
  * Ordinary PARKED bodies are already retired above UINT64_MAX / 2. */
-int
-wl_session_source_k3_recovery_replace(wl_session_source_body_parked_t *body)
+static int
+wl_session_source_k3_recovery_replace(wl_session_admission_t *admission,
+    wl_evaluation_control_t *frame, uint64_t generation)
 {
-    /* The immediately preceding FRAME_OBSERVE checked session ownership.
-     * Authenticate the exact recovery slot in that same operation. */
-    wl_session_source_scope_t *scope = wl_session_source_scope;
-    if (!scope || scope->lane != WL_EVALUATION_CONTROL_SOURCE_OPERATION ||
-        !scope->admission || body != &scope->admission->k3_recovery_body)
-        return EINVAL;
-    wl_session_admission_t *admission = scope->admission;
+    wl_session_source_body_parked_t *body = &admission->k3_recovery_body;
     int rc = wl_evaluation_control_k3_reserve_rotate(&body->control,
-            &admission->k3_recovery_spare, body->identity, body->id);
+            &admission->k3_recovery_spare, body->identity, body->id,
+            frame, generation);
     if (!rc) body->identity = body->id = 0;
     return rc;
 }
@@ -3902,6 +3898,7 @@ wl_session_source_footer(wl_session_t *session)
 }
 
 #ifdef WL_SESSION_TEST_HOOKS
+void (*wl_session_test_before_k3_rotation)(wl_session_t *);
 void (*wl_session_test_before_k3_failure_metadata)(wl_session_t *, unsigned);
 void (*wl_session_test_k3_failure_receipt)(unsigned, uint64_t,
     const wl_evaluation_control_report_t *);
@@ -3924,7 +3921,7 @@ wl_session_source_join_failure_body_sample(
  * fixed financial observer for the captured failed child can enter here. */
 static int
 wl_session_source_failure_paid(wl_session_t *session,
-    wl_session_admission_t *admission, unsigned action)
+    wl_session_admission_t *admission, unsigned action, bool replace)
 {
     wl_evaluation_control_t **owner = &admission->k3_failure_source;
     wl_evaluation_control_t *source = *owner;
@@ -3943,6 +3940,14 @@ wl_session_source_failure_paid(wl_session_t *session,
             admission->source_bank, owner, id);
     else if (!paid) rc = session->backend->session_k3_failure_metadata(session,
                 action);
+    /* Keep the known 224 FRAME_OBSERVE payer active across recovery.
+     * The inactive 672 pair has no borrower. Swapping it cannot retire
+     * the distinct observer, even at simultaneous generation exhaustion. */
+    if (replace && !paid && !rc) {
+        wl_evaluation_control_held_progress(source, id);
+        rc = wl_session_source_k3_recovery_replace(admission, source, id);
+        wl_evaluation_control_held_progress(source, id);
+    }
     wl_evaluation_control_report_t report;
     int finished;
     if (action == WL_SESSION_JOIN_FAILURE_PARENT_REARM) {
@@ -4054,8 +4059,9 @@ wl_session_source_join_failure_proof(wl_session_t *session, unsigned action,
 
 }
 
-int
-wl_session_source_k3_failure_metadata(wl_session_t *session, unsigned action)
+static int
+wl_session_source_k3_failure_metadata_run(wl_session_t *session,
+    unsigned action, bool replace)
 {
     wl_session_source_scope_t *scope = wl_session_source_scope;
     if (!wl_session_source_operation_scope_owned(session) ||
@@ -4070,7 +4076,25 @@ wl_session_source_k3_failure_metadata(wl_session_t *session, unsigned action)
     if (wl_session_test_before_k3_failure_metadata)
         wl_session_test_before_k3_failure_metadata(session, action);
 #endif
-    return wl_session_source_failure_paid(session, scope->admission, action);
+    return wl_session_source_failure_paid(session, scope->admission, action,
+               replace);
+}
+
+int
+wl_session_source_k3_failure_metadata(wl_session_t *session, unsigned action)
+{
+    return wl_session_source_k3_failure_metadata_run(session, action, false);
+}
+
+int
+wl_session_source_k3_recovery_observe(wl_session_t *session)
+{
+#ifdef WL_SESSION_TEST_HOOKS
+    if (wl_session_test_before_k3_rotation)
+        wl_session_test_before_k3_rotation(session);
+#endif
+    return wl_session_source_k3_failure_metadata_run(session,
+               WL_SESSION_K3_FAILURE_FRAME_OBSERVE, true);
 }
 
 int
@@ -7225,7 +7249,8 @@ wl_session_operation_end_step(wl_session_t *session,
         !admission->active_operations && !admission->source_ticket.kind &&
         !admission->parked_subject && !admission->completed_owner.selected) {
         if (wl_session_source_failure_paid(session, admission,
-            WL_SESSION_JOIN_FAILURE_PARENT_REARM)) wl_session_gate_fatal();
+            WL_SESSION_JOIN_FAILURE_PARENT_REARM,
+            false)) wl_session_gate_fatal();
         admission->ordinary_parent_rearm = false;
     }
     wl_session_checked_unlock(admission);

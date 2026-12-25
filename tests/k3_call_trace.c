@@ -11,7 +11,8 @@ static _Thread_local struct {
     unsigned long long total, gap, peak, prefix, marks, turns;
     unsigned depth;
     const char *rotation;
-    unsigned long long before, after;
+    unsigned long long before, after, identity, generation;
+    int split;
     const char *crossing, *peak_crossing;
 } trace;
 
@@ -52,16 +53,29 @@ wl_k3_swapped(int *marker)
 }
 
 void
-wl_k3_boundary(const char *site)
+wl_k3_boundary(const char *site, unsigned long long identity,
+    unsigned long long generation)
 {
     if (!trace.depth) return;
-    if (trace.rotation) {
+    if (trace.rotation && (!trace.after || trace.split) &&
+        (!identity || !generation || trace.identity != identity ||
+        trace.generation != generation)) abort();
+    if (trace.rotation && !trace.after) {
+        /* The recovery exchange has a live frame sample inside it.
+         * Preserve both connected pieces, including their outer ends. */
+        if (trace.split || trace.gap <= trace.before) abort();
+        fprintf(stderr, "HEAD %s %s %llu %llu 0 %s\n", trace.rotation,
+            trace.previous, trace.before, trace.gap - trace.before, site);
+        trace.before = 0;
+        trace.split = 1;
+    } else if (trace.rotation) {
         if (trace.after < trace.before) abort();
         fprintf(stderr, "SWAP %s %s %llu %llu %llu %s\n", trace.rotation,
             trace.previous, trace.before, trace.after - trace.before,
             trace.gap - trace.after, site);
         trace.rotation = NULL;
         trace.after = 0;
+        trace.split = 0;
     }
     if (!trace.marks++) trace.prefix = trace.gap;
     if (trace.gap >= trace.peak) {
@@ -71,6 +85,8 @@ wl_k3_boundary(const char *site)
         trace.to = site;
     }
     trace.crossing = NULL;
+    trace.identity = identity;
+    trace.generation = generation;
     trace.previous = site;
     trace.gap = 0;
 }
@@ -84,7 +100,7 @@ wl_k3_leave(int result)
         return result;
     }
     unsigned long long suffix = trace.gap;
-    wl_k3_boundary("return");
+    wl_k3_boundary("return", 0, 0);
     fprintf(stderr, "CALL %s %d %llu %llu %llu %llu %llu %llu %s %s %s\n",
         trace.api, result, trace.turns, trace.marks - 1, trace.total,
         trace.prefix, trace.peak, suffix, trace.from, trace.to,

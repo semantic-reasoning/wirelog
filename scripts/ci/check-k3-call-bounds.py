@@ -2,7 +2,6 @@
 
 import json
 import runpy
-import shlex
 import sys
 from difflib import unified_diff
 from pathlib import Path
@@ -24,16 +23,6 @@ def load(build):
     lease = False
     for row in db:
         path = (Path(row["directory"]) / row["file"]).resolve()
-        if path == root / "columnar/session.c" and row["output"].startswith(
-            ("libwirelog.so", "libwirelog.a.p/")
-        ):
-            args = row.get("arguments") or shlex.split(row["command"])
-            caller = "wl_columnar_session_k3_recovery_body_begin"
-            filtered = {**row, "arguments": ["-Xclang", "-ast-dump-filter=" + caller]}
-            filtered["arguments"] = [args[0], *filtered["arguments"], *args[1:]]
-            function = json.loads(dump(filtered, "=json"))
-            require(function["name"] == caller, "unexpected recovery caller")
-            (functions[caller],) = [body for body in function["inner"] if body["kind"] == "CompoundStmt"]
         if (
             path.parent != root
             or path.name not in {"session.c", "evaluation_control.c", "thread_c11.c", "thread_posix.c"}
@@ -130,14 +119,10 @@ ROUTES = {
     "empty-close": (DESTROY, {DESTROY: "01"}),
     "poll-success": (POLL, {POLL: "001", E + "private_source_sample": "001"}),
 }
-for role, branch in (("recovery", "0"), ("emergency", "1")):
-    ROUTES[role] = (ROTATE, {ROTATE: "0" + branch + "00"})
-
-
-ROUTES["recovery-wrapper"] = (
-    S + "source_k3_recovery_replace",
-    {**ROUTES["recovery"][1], S + "source_k3_recovery_replace": "01"},
-)
+HELD = E + "held_progress"
+RECOVERY = S + "source_k3_recovery_replace"
+PAID = S + "source_failure_paid"
+ROUTES["emergency"] = (ROTATE, {ROTATE: "01000"})
 ROUTES["emergency-wrapper"] = (
     S + "source_failure_replace",
     {**ROUTES["emergency"][1], S + "source_failure_replace": "0", E + "identity": "1"},
@@ -151,6 +136,7 @@ class PathCost:
         self.stack = []
         self.visited = set()
         self.trace = {}
+        self.fronts = []
         self.external = (
             {"mtx_lock", "mtx_unlock"}
             if backend == "thread_c11.c"
@@ -288,6 +274,8 @@ class PathCost:
             log.append((1, "fallthrough"))
         require(next(tape, None) is None, f"{name} unused decision")
         self.stack.pop()
+        if name == HELD:
+            self.fronts.append(sum(cost for cost, _ in log) + nested_total)
         self.trace[name] = tuple(log)
         return nested_total + sum(cost for cost, _ in log)
 
@@ -301,6 +289,62 @@ def direct_calls(node, callee):
             yield node
     for child in node.get("inner", []):
         yield from direct_calls(child, callee)
+
+
+def recovery_interval(functions, backend, rows):
+    """Enclose the replacement, including the caller, in real frame samples."""
+    sites = {fn for fn, body in functions.items() if any(direct_calls(body, RECOVERY))}
+    require(sites == {PAID}, f"unexpected recovery sites {sites}")
+    # Require the two outer samples and the assignment in one branch.
+    (branch,) = (
+        node
+        for node in functions[PAID]["inner"]
+        if node["kind"] == "IfStmt" and any(direct_calls(node, RECOVERY))
+    )
+    block = branch["inner"][1]
+    require(block["kind"] == "CompoundStmt", "missing paid recovery block")
+    guard = {**branch, "inner": [branch["inner"][0], {"kind": "NullStmt"}]}
+    proof = PathCost({**functions, PAID: guard}, backend, {PAID: "1"})
+    proof.call(PAID)
+    require(
+        proof.trace[PAID][0][1] == "if ((replace && !paid) && !rc) = 1",
+        "rotation without successful payment and frame validation",
+    )
+    choices = {HELD: "0", ROTATE: "00010", RECOVERY: "1"}
+    path = PathCost({**functions, PAID: block}, backend, choices)
+    total = path.call(PAID)
+    require(len(path.fronts) == 3, "missing frame observation")
+    first_call = HELD + "(source, id)"
+    require(
+        [label for _, label in path.trace[PAID]]
+        == [first_call, "(rc = " + RECOVERY + "(admission, source, id))", first_call, "fallthrough"],
+        "unmatched frame or settlement moved",
+    )
+    require(
+        any("__c11_atomic_fetch_add(&control->cancelled" in label for _, label in path.trace[HELD]),
+        "missing cancellation RMW",
+    )
+    # Charge both sample bodies completely on both sides of each RMW.
+    # The whole wrapper and the caller assignment are also conservatively
+    # counted on each side, including result stores and return overhead.
+    rotate = path.trace[ROTATE]
+    (pivot,) = (i for i, (_, text) in enumerate(rotate) if text == HELD + "(frame, generation)")
+    require(
+        sum(label.count(E + "k3_exclusive(") for _, label in rotate[pivot + 1 :]) == 2,
+        "missing post-sample exclusivity checks",
+    )
+    left = sum(cost for cost, _ in rotate[:pivot])
+    # Both exclusivity checks are after the middle sample.
+    right = sum(cost for cost, _ in rotate[pivot + 1 :]) + 2 * sum(
+        cost for cost, _ in path.trace[E + "k3_exclusive"]
+    )
+    first = total - right - path.fronts[2] - path.trace[PAID][-2][0]
+    last = total - left - path.fronts[0] - path.trace[PAID][0][0]
+    require(0 < first <= 256 and 0 < last <= 256, f"recovery intervals {first} {last}")
+    rows.append(f"recovery enclosing frame samples {first} {last}")
+    for name, log in sorted(path.trace.items()):
+        rows.append(name)
+        rows.extend(f"  {cost} {label}" for cost, label in log)
 
 
 def certificate(functions, backend):
@@ -336,7 +380,6 @@ def certificate(functions, backend):
     # Extract actual call expressions. The synthetic block's implicit
     # return is outside the interval, so remove exactly that unit.
     for role, callers in (
-        ("recovery", ["wl_columnar_session_k3_recovery_body_begin"]),
         (
             "emergency",
             [
@@ -358,6 +401,7 @@ def certificate(functions, backend):
             upper = path.call(caller) - 1
             require(upper <= 256, f"{caller} exceeded quantum at {upper}")
             rows.append(f"{caller} {path.trace[caller][0][1]} {upper}")
+    recovery_interval(functions, backend, rows)
     for (function, body), routes in sorted(visited.items()):
         rows.append(f"\n{function} {' '.join(routes)}\n{body}")
     return "\n".join(rows) + "\n"
@@ -380,8 +424,8 @@ def negative_fixtures(functions, backend, reference):
     # Perturb the production AST. Each change must trip its intended guard.
     original = functions[STEP]["inner"]
 
-    def reject(statements, message):
-        changed = {**functions, STEP: {"kind": "CompoundStmt", "inner": statements}}
+    def reject(statements, message, function=STEP):
+        changed = {**functions, function: {"kind": "CompoundStmt", "inner": statements}}
         try:
             verify(changed, backend, reference)
         except ValueError as error:
@@ -389,6 +433,15 @@ def negative_fixtures(functions, backend, reference):
             return
         raise ValueError(f"accepted invalid fixture {message}")
 
+    rotate = functions[ROTATE]["inner"]
+    # The actual recovery suffix costs 232. Add 25 statement units after
+    # the middle observation. The emergency path is still below 256.
+    reject(
+        rotate[:-1] + [{"kind": "IntegerLiteral", "value": "0"}] * 25 + rotate[-1:],
+        "recovery intervals 187 257",
+        ROTATE,
+    )
+    reject(functions[HELD]["inner"][:1], "missing cancellation RMW", HELD)
     reject(original[:-1], "ledger changed")
     reject([{"kind": "ForStmt"}] + original, "unsupported expression")
     reject(
@@ -408,4 +461,4 @@ if __name__ == "__main__":
     reference = Path(__file__).with_name("k3-call-bounds.txt").read_text()
     verify(functions, backend, reference)
     negative_fixtures(functions, backend, reference)
-    print(f"{backend} matched {len(ROUTES)} calls, six compositions and seven negative fixtures")
+    print(f"{backend} matched {len(ROUTES)} calls, seven compositions and nine negative fixtures")
