@@ -15875,6 +15875,12 @@ wl_columnar_session_k3_recovery_body_begin(wl_col_session_t *sess,
     if (!spare || !spare->control) return EBUSY;
     int rc = wl_columnar_session_k3_frame_cut(sess);
     if (rc) return rc;
+    if (spare->id > UINT64_MAX - WL_SESSION_K3_RECOVERY_GENERATIONS) {
+        rc = wl_session_source_k3_recovery_replace(&sess->base);
+        if (rc) return rc;
+        rc = wl_columnar_session_k3_frame_cut(sess);
+        if (rc) return rc;
+    }
     wl_evaluation_control_t *control = spare->control;
     if (spare->id) {
         rc = wl_evaluation_control_private_financier_parked_owned(control,
@@ -16679,6 +16685,7 @@ col_controlled_step_host_action(wl_col_session_t *sess,
     wl_session_source_reduce_frame_progress(&sess->base);
     int parent_refusal = 0;
     int rc;
+    bool replace_body = false;
     if (resumed_body && parked_source->control)
         rc = wl_columnar_session_body_financier_resume(sess, parked_source,
                 &source);
@@ -16688,14 +16695,30 @@ col_controlled_step_host_action(wl_col_session_t *sess,
     else if (string_pair)
         rc = wl_session_source_finance_start_early(&sess->base, &source,
                 &policy, limit, &owner, step->operation_id);
-    else rc = wl_session_source_finance_start_observed(&sess->base, &source,
-                &policy,
-                limit, ordinary_parent ? &parent_refusal : NULL);
+    else {
+        replace_body = resumed_body;
+        rc = wl_session_source_finance_start_observed(&sess->base, &source,
+                &policy, limit, ordinary_parent ? &parent_refusal : NULL);
+    }
     if (rc) {
         if (parent_refusal)
             return wl_columnar_session_ordinary_parent_failure(sess, step,
                        action, parent_refusal);
         (void)wl_session_source_footer(&sess->base);
+        /* An unparkable financier can leave a live frame or receipt.
+         * Retrying a permanent birth failure here would spin Snapshot.
+         * Authenticate the actual Native debt before transferring recovery
+         * to the same preallocated owners as a failed Native birth. */
+        if (replace_body && !source.control &&
+            (rc == ENOMEM || rc == EOVERFLOW) &&
+            wl_columnar_session_k3_host_held(sess, step, action)) {
+            int failed = wl_evaluation_control_host_failure(
+                sess->base.evaluation_control, sess->base.operation_admission,
+                step->operation_id, rc);
+            if (failed) return failed;
+            step->transaction->k3_native.cause = rc;
+            return EAGAIN;
+        }
         if (ordinary_host && !first_configured_body &&
             sess->base.source_ordinary_join_candidate &&
             !source.control &&

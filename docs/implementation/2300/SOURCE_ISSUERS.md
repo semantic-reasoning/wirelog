@@ -1112,6 +1112,36 @@ frameless 48 payment, an exhausted private counter, a failed reserve
 or an independent fresh cleanup birth. Counting observations alone
 does not bound the calls between them.
 
+#### PARKED and recovery generation boundaries
+
+The private PARKED return keeps a completed generation through
+`UINT64_MAX / 2` inclusive. Above that threshold a clean return disposes
+of the allocation. A resumed request then needs a fresh lexical owner.
+If birth fails with ENOMEM or EOVERFLOW while a frame or receipt is held,
+authenticate that debt and the Original before latching the constructor
+error. The next turn uses the existing failed-Native recovery path.
+A retryable identity claim still retries before dispatch.
+
+For a recovery activation reserve six generation numbers before transfer.
+Count the opening request, gateway, at most one cleanup or receipt split,
+LATE, unary registration and the return tail. A failed activation can
+use fewer. No successful rebegin can wrap within this budget. Below six
+remaining, check the inactive owner, allocation identity, completed
+attempt and exclusive pair of references. Move a never-started 672
+control from its own admission attachment into the stable body slot.
+Detach the old generation by exact ID before releasing the creation
+reference. A failed detach returns the replacement to its old slot.
+Neither a reset of the attempt counter nor a fresh global identity
+claim occurs under a failed frame.
+
+The STEP and Snapshot selectors seed counters before real BEGIN calls.
+They exercise equality and both sides of the parking decision, failed
+replacement birth, and a cancelled recovery with zero, five or six
+generations left after global identity exhaustion. The allocation fault
+also runs the healthy successor sequence. The spare covers one handoff
+per admission. This evidence does not bound a second complete traversal
+of the 64-bit range or certify caller spacing across the handoff.
+
 #### The two live generations at Native FINISH
 
 The LATE generation and the paying Native generation have separate
