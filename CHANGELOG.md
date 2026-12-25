@@ -6,6 +6,24 @@ All notable changes to wirelog are documented in this file.
 
 ### Added
 
+### Changed
+
+### Deprecated
+
+### Removed
+
+### Fixed
+
+### Performance
+
+### Security
+
+### Documentation
+
+## [0.74.0] - 2026-12-25
+
+### Added
+
 - Public symbol reverse-mapping calls `wirelog_intern_reverse()`,
   `wirelog_session_symbol_text()`, and `wirelog_easy_symbol_text()` to map
   interned symbol IDs back to their NUL-terminated text without interning or

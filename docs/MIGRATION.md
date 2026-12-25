@@ -1,13 +1,13 @@
 # Migration Guide
 
-**Last Updated:** 2026-12-20
+**Last Updated:** 2026-12-25
 
 This document describes breaking changes, opt-in features, and migration
 steps for each significant Wirelog release. Entries are ordered newest first.
 
 ---
 
-## After 0.73
+## 0.73 -> 0.74
 
 ### I/O adapter ABI 3
 
