@@ -264,7 +264,7 @@ wl_session_source_body_parked_t *wl_session_source_body_parked(
     const wl_session_t *);
 wl_session_source_body_parked_t *wl_session_source_k3_recovery_body(
     const wl_session_t *);
-int wl_session_source_k3_recovery_replace(wl_session_t *);
+int wl_session_source_k3_recovery_replace(wl_session_source_body_parked_t *);
 int wl_session_source_classifier_handoff(wl_session_t *);
 int wl_session_source_body_ack_progress(const wl_session_t *);
 int wl_session_source_body_ack_stop(wl_session_t *, bool discarding);

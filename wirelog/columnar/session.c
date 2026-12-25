@@ -15876,7 +15876,7 @@ wl_columnar_session_k3_recovery_body_begin(wl_col_session_t *sess,
     int rc = wl_columnar_session_k3_frame_cut(sess);
     if (rc) return rc;
     if (spare->id > UINT64_MAX - WL_SESSION_K3_RECOVERY_GENERATIONS) {
-        rc = wl_session_source_k3_recovery_replace(&sess->base);
+        rc = wl_session_source_k3_recovery_replace(spare);
         if (rc) return rc;
         rc = wl_columnar_session_k3_frame_cut(sess);
         if (rc) return rc;

@@ -417,6 +417,18 @@ class CheckExtraLogTests(unittest.TestCase):
         with self.assertRaises(SystemExit):
             check(production + [("new", "store", "issue", "control")], instrumented)
 
+    def test_window_carry(self):
+        envelope = runpy.run_path(str(Path(__file__).with_name("check-k3-receipts.py")))["envelope"]
+        self.assertEqual(envelope([]), (0, 0))
+        self.assertEqual(envelope([(248, 248), (88, 95)]), (241, -7))
+        self.assertEqual(envelope([(224, 256), (157, 224)] * 8), (157, -792))
+        # A final cheap payment must not hide an earlier one-short floor.
+        with self.assertRaisesRegex(SystemExit, "prefix overflow"):
+            envelope([(248, 247), (1, 256)])
+        # A negative net shift cannot hide a high base after a reset.
+        with self.assertRaisesRegex(SystemExit, "prefix overflow"):
+            envelope([(1, 256), (256, 0)])
+
     def test_retained_session_payments(self):
         check = k3["check_paths"]
         rows = self.payment_windows("default")

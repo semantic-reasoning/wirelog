@@ -3461,11 +3461,15 @@ wl_session_source_failure_replace(wl_session_admission_t *admission)
  * cleanup or receipt split, LATE, unary registration and the return tail.
  * Ordinary PARKED bodies are already retired above UINT64_MAX / 2. */
 int
-wl_session_source_k3_recovery_replace(wl_session_t *session)
+wl_session_source_k3_recovery_replace(wl_session_source_body_parked_t *body)
 {
-    if (!wl_session_source_operation_scope_owned(session)) return EINVAL;
-    wl_session_admission_t *admission = session->operation_admission;
-    wl_session_source_body_parked_t *body = &admission->k3_recovery_body;
+    /* The immediately preceding FRAME_OBSERVE checked session ownership.
+     * Authenticate the exact recovery slot in that same operation. */
+    wl_session_source_scope_t *scope = wl_session_source_scope;
+    if (!scope || scope->lane != WL_EVALUATION_CONTROL_SOURCE_OPERATION ||
+        !scope->admission || body != &scope->admission->k3_recovery_body)
+        return EINVAL;
+    wl_session_admission_t *admission = scope->admission;
     int rc = wl_evaluation_control_k3_reserve_rotate(&body->control,
             &admission->k3_recovery_spare, body->identity, body->id);
     if (!rc) body->identity = body->id = 0;
@@ -6295,8 +6299,16 @@ wl_session_operation_begin_step(wl_session_t *session,
         return 0;
     }
     if (wl_session_admission_lock(admission)) return EIO;
-    if (!admission->active_operations && admission->body_ack.stopped &&
-        !admission->body_context.identity) {
+    /* Only inspect the parked slot under idle admission. Reject a
+     * foreign caller before preparing a retirement lease. The actual
+     * owner still needs the authenticated parked tick below. */
+    if (!admission->active_operations && admission->body_context.identity) {
+        if (wl_evaluation_control_source_parked_foreign(
+                &admission->body_context)) {
+            wl_session_checked_unlock(admission);
+            return EBUSY;
+        }
+    } else if (!admission->active_operations && admission->body_ack.stopped) {
         /* A refused reserve BEGIN owns no generation. Resume only the
          * original actor's request before dispatching any Native work. */
         int rc;

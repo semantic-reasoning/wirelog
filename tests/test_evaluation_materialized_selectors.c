@@ -390,11 +390,26 @@ static void return_observed(const wl_session_t *session, bool step,
     }
 }
 
+static void unexpected_delivery(const char *name, const int64_t *row,
+    uint32_t width, void *data)
+{
+    (void)name; (void)row; (void)width; (void)data;
+    CHECK(false);
+}
+
 static bool checked_parked_return;
 static void *foreign_body_step(void *unused)
 {
     (void)unused;
-    CHECK(wl_session_step(root_session) == EBUSY);
+    uint64_t id = ack_reserve_id;
+    unsigned samples = ack_samples;
+    for (unsigned i = 0; i < 3; ++i) {
+        wl_session_t *slot = root_session;
+        CHECK(wl_session_step(slot) == EBUSY);
+        CHECK(wl_session_snapshot(slot, unexpected_delivery, NULL) == EBUSY);
+        CHECK(wl_session_try_destroy(&slot) == EBUSY && slot == root_session);
+        CHECK(ack_reserve_id == id && ack_samples == samples);
+    }
     return NULL;
 }
 

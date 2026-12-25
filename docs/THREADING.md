@@ -3279,15 +3279,20 @@ callback or a worker. For recovery, the synchronous host returns its
 lexical record and all financial borrows before rotation. For the emergency
 slot the checked ACK take or zero-only completion has retired the saved ID.
 The admission excludes concurrent operations. A live generation, retained
-reference or mismatch prevents a rotation. The old member's mutex protects
-the transition to dormant state. The dormant peer needs no mutation and
-no nested mutex. The active slot address outlives both members, including
+reference or mismatch prevents a rotation. The admission's exclusive operation
+covers both sealed members from synchronous FINISH through the swap.
+Only the retired member's attempt counter and sticky request change.
+No worker, public accessor or separate owner can read that private counter.
+The prior completion stays intact. Quiescence and reference checks alone
+would not support doing this with a caller-visible control.
+The active slot address outlives both members, including
 partial construction rollback. Only the private attempt sequence restarts.
 The completed report survives until another real FINISH on that member.
 
 | Source anchor | Object | Atomic operation | Ordering | Synchronization purpose |
 | --- | --- | --- | --- | --- |
-| `evaluation_control.c:wl_evaluation_control_k3_exclusive` | `control->references` | `atomic_load_explicit` | acquire | Verify creation and attachment are the only references before private rearm. MSVC uses a neutral Interlocked comparison. |
+| `evaluation_control.c:wl_evaluation_control_k3_exclusive` | `control->active_attempt_id` | `atomic_load_explicit` | acquire | Check the inactive publication before either sealed member changes role. |
+| `evaluation_control.c:wl_evaluation_control_k3_exclusive#2` | `control->references` | `atomic_load_explicit` | acquire | Verify creation and attachment are the only references before private rearm. MSVC uses a neutral Interlocked comparison. |
 | `evaluation_control.c:wl_evaluation_control_k3_reserve_rotate` | `old->cancelled` | `atomic_exchange_explicit` | relaxed | Clear the retired generation's sticky request only under the private seal, admission exclusion and ref2 proof. |
 
 ### Exact completed private-financier generation reuse

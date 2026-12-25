@@ -73,6 +73,21 @@ def advance(incoming, work, lower):
     return outgoing
 
 
+def envelope(stores):
+    """Bound every prefix for arbitrary correlated carry x in [0, 256].
+
+    Compose max(base, x + shift). An unpaid edge is the identity, even
+    across a refused call, FINISH, or a new issuance on a reused pair.
+    """
+    base = shift = 0
+    for work, lower in stores:
+        base = max(0, base - lower) + work
+        shift += work - lower
+        if max(base, 256 + shift) > 256:
+            raise SystemExit(f"K3 prefix overflow at {work} with floor {lower}")
+    return base, shift
+
+
 def check_paths(route, stdout):
     rows = iter(line.split() for line in stdout.splitlines() if line.startswith("K3PATH"))
     for case, count in (("max1", 2), ("max2", 1), ("max3", 1), ("max4", 1),
@@ -82,6 +97,8 @@ def check_paths(route, stdout):
         for turn in range(1, count + 1):
             context = f"{route} {case} turn {turn}"
             row = next(rows, [])
+            stores = []
+            incoming = remaining
             plan = list(expected(case, turn, route != "snapshot"))
             if row[:3] != ["K3PATH", case, str(turn)] or len(row) != len(plan) + 3:
                 raise SystemExit(f"{context}: missing, reordered or truncated payment window")
@@ -112,7 +129,13 @@ def check_paths(route, stdout):
                         slots.setdefault(ordinal, slot) != slot):
                     raise SystemExit(f"{context}: unexpected payer, lifetime or price {entry}")
                 if floor is not None:
+                    stores.append((amount, floor))
                     remaining = advance(remaining, amount, floor)
+            # Every accepted window maps the entire input simplex into
+            # itself. Check the tighter inherited result independently.
+            base, shift = envelope(stores)
+            if remaining != frozenset(max(base, x + shift) for x in incoming):
+                raise SystemExit(f"{context}: carry composition mismatch")
         if max(remaining) != (186 if route != "snapshot" and case in ("retry", "max1", "max4") else 176):
             raise SystemExit(f"{context}: unexpected terminal carry")
     if next(rows, None) is not None:
