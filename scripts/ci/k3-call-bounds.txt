@@ -14,12 +14,100 @@ null-snapshot 6
 empty-close 12
 poll-success 87
 emergency 193
-emergency-wrapper 224
+emergency-wrapper 223
 owner-through-poll 239
-wl_session_source_ack_complete wl_session_source_failure_replace(admission) 227
-wl_session_source_failure_paid wl_session_source_failure_replace(admission) 227
-wl_session_source_join_failure_proof wl_session_source_failure_replace(admission) 227
-wl_session_source_join_return_paid wl_session_source_failure_replace(scope->admission) 229
+wl_session_source_ack_complete wl_session_source_failure_replace(admission, 0, 0) 229
+wl_session_source_failure_paid wl_session_source_failure_replace(admission, 0, 0) 229
+wl_session_source_join_failure_proof wl_session_source_failure_replace(admission, 0, 0) 229
+wl_session_source_join_failure_proof enclosing samples 251 249
+wl_evaluation_control_active_attempt_id
+  3 if !control = 0
+  6 return __c11_atomic_load(&control->active_attempt_id, memory_order_acquire)
+wl_evaluation_control_held_progress
+  10 if (!id || (wl_evaluation_control_active_attempt_id(control) != id)) = 0
+  10 observed = (0 , __c11_atomic_fetch_add(&control->cancelled, memory_order_relaxed, 0))
+  2 observed
+  1 fallthrough
+wl_evaluation_control_identity
+  6 return (control ? 1 control->identity)
+wl_evaluation_control_k3_exclusive
+  22 return ((!control->active && !__c11_atomic_load(&control->active_attempt_id, memory_order_acquire)) && (__c11_atomic_load(&control->references, memory_order_acquire) == 2))
+wl_evaluation_control_k3_reserve_rotate
+  7 if (!slot || !spare) = 0
+  4 old = *slot
+  4 next = *spare
+  3 home = slot
+  53 if (((((((!old || !next) || (old == next)) || (old->k3_home != home)) || (next->k3_home != home)) || (old->identity != identity)) || (old->configured_limit != next->configured_limit)) || ((old->configured_limit == 256) ? 1 (id != 18446744073709551615))) = 0
+  2 if frame = 1
+  4 wl_evaluation_control_held_progress(frame, generation)
+  55 if (((((((!wl_evaluation_control_k3_exclusive(next) || !wl_evaluation_control_k3_exclusive(old)) || (next->owner != home)) || next->attempt_id) || (old->owner != home)) || (old->attempt_id != id)) || (old->completed.attempt_id != id)) || (old->completed.limit != old->configured_limit)) = 0
+  7 __c11_atomic_exchange(&old->cancelled, memory_order_relaxed, 0)
+  4 (old->attempt_id = 0)
+  4 (*spare = old)
+  4 (*slot = next)
+  2 return 0
+wl_evaluation_control_owned_proof_sample
+  25 if ((((!control || !owner) || !id) || (control->owner != owner)) || (wl_evaluation_control_active_attempt_id(control) != id)) = 0
+  11 if !(0 , __c11_atomic_fetch_add(&control->cancelled, memory_order_relaxed, 0)) = 1
+  2 return 0
+wl_session_source_failure_replace
+  23 if (admission->body_ack.id || wl_evaluation_control_k3_reserve_rotate(&admission->k3_failure_source, &admission->k3_failure_spare, wl_evaluation_control_identity(admission->k3_failure_source), 18446744073709551615, frame, generation)) = 0
+  1 fallthrough
+wl_session_source_join_failure_body_sample
+  3 if !body = 0
+  17 if ((!body->active || !body->attached) || !body->ordinary_join) = 0
+  10 return wl_evaluation_control_owned_proof_sample(body->control, body, body->id)
+wl_session_source_join_failure_proof
+  2 if body = 1
+  4 after = wl_session_source_join_failure_body_sample(body)
+  3 if !body_stop = 1
+  2 (body_stop = after)
+  4 if (id == 18446744073709551615) = 1
+  6 if (body && !body_stop) = 1
+  9 wl_session_source_failure_replace(admission, body->control, body->id)
+  4 (body_stop = wl_session_source_join_failure_body_sample(body))
+  1 fallthrough
+wl_session_source_join_return_paid wl_session_source_failure_replace(scope->admission, (held ? 0 0), (held ? 0 0)) 235
+wl_session_source_join_return_paid enclosing samples 208 214
+wl_evaluation_control_active_attempt_id
+  3 if !control = 0
+  6 return __c11_atomic_load(&control->active_attempt_id, memory_order_acquire)
+wl_evaluation_control_held_progress
+  10 if (!id || (wl_evaluation_control_active_attempt_id(control) != id)) = 0
+  10 observed = (0 , __c11_atomic_fetch_add(&control->cancelled, memory_order_relaxed, 0))
+  2 observed
+  1 fallthrough
+wl_evaluation_control_identity
+  6 return (control ? 1 control->identity)
+wl_evaluation_control_k3_exclusive
+  22 return ((!control->active && !__c11_atomic_load(&control->active_attempt_id, memory_order_acquire)) && (__c11_atomic_load(&control->references, memory_order_acquire) == 2))
+wl_evaluation_control_k3_reserve_rotate
+  7 if (!slot || !spare) = 0
+  4 old = *slot
+  4 next = *spare
+  3 home = slot
+  53 if (((((((!old || !next) || (old == next)) || (old->k3_home != home)) || (next->k3_home != home)) || (old->identity != identity)) || (old->configured_limit != next->configured_limit)) || ((old->configured_limit == 256) ? 1 (id != 18446744073709551615))) = 0
+  2 if frame = 1
+  4 wl_evaluation_control_held_progress(frame, generation)
+  55 if (((((((!wl_evaluation_control_k3_exclusive(next) || !wl_evaluation_control_k3_exclusive(old)) || (next->owner != home)) || next->attempt_id) || (old->owner != home)) || (old->attempt_id != id)) || (old->completed.attempt_id != id)) || (old->completed.limit != old->configured_limit)) = 0
+  7 __c11_atomic_exchange(&old->cancelled, memory_order_relaxed, 0)
+  4 (old->attempt_id = 0)
+  4 (*spare = old)
+  4 (*slot = next)
+  2 return 0
+wl_session_source_failure_replace
+  23 if (admission->body_ack.id || wl_evaluation_control_k3_reserve_rotate(&admission->k3_failure_source, &admission->k3_failure_spare, wl_evaluation_control_identity(admission->k3_failure_source), 18446744073709551615, frame, generation)) = 0
+  1 fallthrough
+wl_session_source_held_progress
+  2 if held = 1
+  8 wl_evaluation_control_held_progress(held->grant, held->id)
+  1 fallthrough
+wl_session_source_join_return_paid
+  3 wl_session_source_held_progress(held)
+  4 if (id == 18446744073709551615) = 1
+  15 wl_session_source_failure_replace(scope->admission, (held ? 1 held->grant), (held ? 1 held->id))
+  3 wl_session_source_held_progress(held)
+  1 fallthrough
 recovery enclosing frame samples 187 232
 wl_evaluation_control_active_attempt_id
   3 if !control = 0
@@ -220,7 +308,7 @@ wl_session_source_ack_poll foreign-held
   2 return 16
 
 wl_session_source_failure_replace emergency-wrapper
-  24 if (admission->body_ack.id || wl_evaluation_control_k3_reserve_rotate(&admission->k3_failure_source, &admission->k3_failure_spare, wl_evaluation_control_identity(admission->k3_failure_source), 18446744073709551615, 0, 0)) = 0
+  23 if (admission->body_ack.id || wl_evaluation_control_k3_reserve_rotate(&admission->k3_failure_source, &admission->k3_failure_spare, wl_evaluation_control_identity(admission->k3_failure_source), 18446744073709551615, frame, generation)) = 0
   1 fallthrough
 
 wl_session_step foreign-parked foreign-refused foreign-held busy-step step-lock-error unsupported-step null-step

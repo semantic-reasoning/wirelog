@@ -22,6 +22,7 @@ PAYERS = {
     for name in ("charge_locked", "source_observation_open_from", "source_standby_attach_owned")
 }
 DECLS = b"""
+extern void wl_k3_change(void);
 extern void wl_k3_enter(const char *);
 extern int wl_k3_leave(int);
 extern void wl_k3_count(unsigned, const char *);
@@ -101,6 +102,11 @@ def rewrite(source, tree, controller):
                 if target.get("referencedDecl", {}).get("name") in SWAPS:
                     wrap(node, 'wl_k3_switch("' + name + '"),')
             if controller:
+                # Recycled private attempts may reuse an ID. Invalidate a
+                # pending sample on every activation or settlement, even
+                # on a different control. No handoff may split a live swap.
+                if node.get("opcode") == "=" and args[0].get("name") == "active":
+                    wrap(node, "wl_k3_change(),")
                 atomic = store = False
                 if kind == "AtomicExpr" and any(
                     child.get("name") == "cancelled" for child in walk(node)
@@ -134,7 +140,10 @@ def rewrite(source, tree, controller):
                         stores[name] += 1
                     identity = (
                         "control->identity,id"
-                        if name == "wl_evaluation_control_held_progress"
+                        if name in (
+                            "wl_evaluation_control_held_progress",
+                            "wl_evaluation_control_owned_proof_sample",
+                        )
                         else "0,0"
                     )
                     wrap(
@@ -357,7 +366,9 @@ def run(build, work, jobs):
             ("wl_session_source_failure_paid", held, held): 8,
             ("wl_session_source_failure_paid", paid, observed): 4,
             ("wl_session_source_join_failure_proof", paid, "return"): 1,
-            ("wl_session_source_join_failure_proof", body_sample, body_sample): 1,
+            ("wl_session_source_join_failure_proof_head", body_sample, held): 1,
+            ("wl_session_source_join_failure_proof", held, body_sample): 1,
+            ("wl_session_source_join_return_paid_head", held, held): 2,
             ("wl_session_source_join_return_paid", held, held): 2,
             ("wl_session_source_ack_complete", e + "private_source_sample/atomic", "return"): 1,
         }

@@ -37,6 +37,13 @@ wl_k3_count(unsigned amount, const char *name)
 }
 
 void
+wl_k3_change(void)
+{
+    trace.identity = 0;
+    trace.generation = 0;
+}
+
+void
 wl_k3_switch(const char *site)
 {
     if (!trace.depth) return;
