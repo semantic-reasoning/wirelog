@@ -3445,42 +3445,16 @@ wl_session_source_k3_recovery_body(const wl_session_t *session)
            &session->operation_admission->k3_recovery_body : NULL;
 }
 
-/* Admission owns both slots. The spare has never begun and already owns
- * its attachment. No identity claim or allocation is needed under a doomed
- * frame. Keep the original slot intact until both transfers are checked. */
-static int
-wl_session_source_replace_private(wl_evaluation_control_t **slot, uint64_t id,
-    wl_evaluation_control_t **spare)
-{
-    wl_evaluation_control_t *old = *slot, *next = *spare;
-    if (!next) return EOVERFLOW;
-    int rc = wl_evaluation_control_transfer(next, (const void *)spare,
-            (const void *)slot);
-    if (rc) return rc;
-    rc = wl_evaluation_control_detach_attempt(old, (const void *)slot, id);
-    if (rc) {
-        if (wl_evaluation_control_transfer(next, (const void *)slot,
-            (const void *)spare)) abort();
-        return rc;
-    }
-    *slot = next;
-    *spare = NULL;
-    wl_evaluation_control_release(old);
-    return 0;
-}
-
 /* The checked FINISH has consumed the last generation. BANK retains
  * the slot address across ACKs, never the value stored in the slot.
  * An adopted ACK has already relinquished its ID at this point. */
 static void
 wl_session_source_failure_replace(wl_session_admission_t *admission)
 {
-    /* A second traversal has no standby. Keep the final FINISH valid
-     * even if the next BEGIN can no longer be serviced. */
-    if (!admission->k3_failure_spare) return;
-    if (admission->body_ack.id || wl_session_source_replace_private(
-            &admission->k3_failure_source, UINT64_MAX,
-            &admission->k3_failure_spare)) wl_session_gate_fatal();
+    if (admission->body_ack.id || wl_evaluation_control_k3_reserve_rotate(
+            &admission->k3_failure_source, &admission->k3_failure_spare,
+            wl_evaluation_control_identity(admission->k3_failure_source),
+            UINT64_MAX)) wl_session_gate_fatal();
 }
 
 /* At most six generations per activation: request, gateway, one internal
@@ -3492,12 +3466,8 @@ wl_session_source_k3_recovery_replace(wl_session_t *session)
     if (!wl_session_source_operation_scope_owned(session)) return EINVAL;
     wl_session_admission_t *admission = session->operation_admission;
     wl_session_source_body_parked_t *body = &admission->k3_recovery_body;
-    if (body->id <=
-        UINT64_MAX - WL_SESSION_K3_RECOVERY_GENERATIONS) return EINVAL;
-    int rc = wl_evaluation_control_private_financier_parked_owned(body->control,
-            (const void *)&body->control, body->identity, body->id);
-    if (!rc) rc = wl_session_source_replace_private(&body->control, body->id,
-                &admission->k3_recovery_spare);
+    int rc = wl_evaluation_control_k3_reserve_rotate(&body->control,
+            &admission->k3_recovery_spare, body->identity, body->id);
     if (!rc) body->identity = body->id = 0;
     return rc;
 }
@@ -5801,14 +5771,32 @@ wl_session_admission_create(void)
  * stable slot owns the sole created and attached references, including
  * constructor rollback. The real CLOSE lane admits the detach and final
  * release before the ordinary two-lane BANK retirement. */
+typedef struct {
+    wl_evaluation_control_t **slot, **home;
+    uint64_t limit;
+} wl_session_reserve_t;
+
+static void
+wl_session_reserves(wl_session_admission_t *a, wl_session_reserve_t slots[5])
+{
+    wl_evaluation_control_t **failure = &a->k3_failure_source;
+    wl_evaluation_control_t **body = &a->k3_recovery_body.control;
+    wl_evaluation_control_t **snapshot = &a->ordinary_snapshot_reserve;
+    slots[0] = (wl_session_reserve_t){failure, failure, 256};
+    slots[1] = (wl_session_reserve_t){body, body, 672};
+    slots[2] = (wl_session_reserve_t){&a->k3_recovery_spare, body, 672};
+    slots[3] = (wl_session_reserve_t){&a->k3_failure_spare, failure, 256};
+    slots[4] = (wl_session_reserve_t){snapshot, snapshot, 240};
+}
+
 static int
 wl_session_release_k3_failure_source(void *payload)
 {
-    wl_evaluation_control_t **slot = (wl_evaluation_control_t **)payload;
-    wl_evaluation_control_t *source = *slot;
-    int rc = wl_evaluation_control_detach(source, (const void *)slot);
+    wl_session_reserve_t *entry = payload;
+    wl_evaluation_control_t *source = *entry->slot;
+    int rc = wl_evaluation_control_detach(source, (const void *)entry->home);
     if (rc) return rc;
-    *slot = NULL;
+    *entry->slot = NULL;
     wl_evaluation_control_release(source);
     return 0;
 }
@@ -5817,13 +5805,10 @@ static int
 wl_session_admission_retire_sources(wl_session_admission_t *admission)
 {
     if (admission->body_ack.stopped) wl_session_source_ack_complete(admission);
-    wl_evaluation_control_t **slots[] = {
-        &admission->ordinary_snapshot_reserve,
-        &admission->k3_failure_spare, &admission->k3_recovery_spare,
-        &admission->k3_recovery_body.control, &admission->k3_failure_source,
-    };
-    for (unsigned i = 0; i < sizeof(slots) / sizeof(slots[0]); ++i) {
-        if (!*slots[i]) continue;
+    wl_session_reserve_t slots[5];
+    wl_session_reserves(admission, slots);
+    for (unsigned i = 5; i-- > 0;) {
+        if (!*slots[i].slot) continue;
         static const wl_evaluation_control_source_phase_policy_t policy = {
             208, 224, 160
         };
@@ -5831,7 +5816,7 @@ wl_session_admission_retire_sources(wl_session_admission_t *admission)
             wl_evaluation_control_source_bank_run_lexical(
             admission->source_bank,
             WL_EVALUATION_CONTROL_SOURCE_CLOSE, &policy,
-            wl_session_release_k3_failure_source, (void *)slots[i]);
+            wl_session_release_k3_failure_source, &slots[i]);
         if (result.financial_result) return result.financial_result;
         if (!result.action_called) return EINVAL;
         if (result.action_result) return result.action_result;
@@ -8504,26 +8489,25 @@ wl_session_create_with_snapshot_options(const wl_compute_backend_t *backend,
             ((*out)->source_k3_failure_candidate ||
             (*out)->source_ordinary_join_candidate ||
             (*out)->source_reduce_candidate)) {
-            wl_evaluation_control_t **slots[] = {
-                &admission->k3_failure_source,
-                &admission->k3_recovery_body.control,
-                &admission->k3_recovery_spare,
-                &admission->k3_failure_spare,
-                &admission->ordinary_snapshot_reserve,
-            };
-            const uint64_t limits[] = {256, 672, 672, 256, 240};
+            wl_session_reserve_t slots[5];
+            wl_session_reserves(admission, slots);
             unsigned count = ((*out)->source_ordinary_join_candidate ||
                 (*out)->source_reduce_candidate) ? 5 : 4;
             unsigned first = ((*out)->source_k3_failure_candidate ||
                 (*out)->source_ordinary_join_candidate) ? 0 : 4;
             for (unsigned i = first; i < count && !rc; ++i) {
+                if (slots[i].limit != 240) {
+                    rc = wl_evaluation_control_k3_reserve_create(slots[i].limit,
+                            slots[i].home, slots[i].slot);
+                    continue;
+                }
                 wl_evaluation_control_t *reserve = NULL;
-                rc = wl_evaluation_control_create(limits[i], &reserve);
+                rc = wl_evaluation_control_create(slots[i].limit, &reserve);
                 if (rc) break;
                 rc = wl_evaluation_control_attach(reserve,
-                        (const void *)slots[i]);
+                        (const void *)slots[i].home);
                 if (rc) wl_evaluation_control_release(reserve);
-                else *slots[i] = reserve;
+                else *slots[i].slot = reserve;
             }
             if (rc) {
                 /* The fresh backend has no public operations or Core ownership. */
