@@ -187,6 +187,55 @@ until the product contract justifies exclusion.
 | C06 / S13 | Android/iOS cross builds, MSVC/Clang/GCC, debug/release/sanitizers; logging ceiling, fuzz/docs switches | R serial behavior/ABI qualification; build-only tooling is not a new evaluator route. Local tests below do not certify all targets; G6 and final #1824 qualification |
 | C07 / S07,S13 | Optimizer selects LFTJ, SIP, K_FUSION, EXCHANGE or materialized JOIN | R serial work follows O05/O09–O12/F05/F06; P redistribution. Refusal today is not permission to omit a default/supported optimizer result from final coverage, G3–G5 |
 
+## Windows x64 serial qualification (#2545)
+
+For #2304, Windows x64 LLP64 at `2baaa42ac0fbfb815682b3fb607aee1624d2978c`
+passed 12 of 12 native tests. MSVC 19.52.37032, link 14.52.37032.0,
+Meson 1.11.1 and Ninja 1.12.0 used the default C dialect, static Wirelog,
+`/MD /O1 /GL /Gw /D__STDC_NO_ATOMICS__` and `/LTCG`. Run in an x64
+VS 2026 Developer PowerShell from the repository root.
+
+```powershell
+$env:CC = 'cl'
+meson setup build-2545 -Ddefault_library=static
+meson test -C build-2545 evaluation_work evaluation_source_finance evaluation_attempt_owner evaluation_attempt_identity evaluation_control evaluation_serial evaluation_retry evaluation_lifecycle
+meson test -C build-2545 --logbase extra2545 evaluation_prepared_lifecycle evaluation_recursive_two_join_work controlled_recovery_serial_report controlled_recovery
+```
+
+The local logs under `build-2545/meson-logs` are `testlog.txt` (8 passed)
+and `extra2545.txt` (4 passed). The C11 thread link probe failed. Meson
+selected Windows MSVC and compiled [thread_msvc.c](../../../wirelog/thread_msvc.c).
+The suite label `tsan` does not imply sanitizer instrumentation here.
+
+| Row | Executed evidence |
+|---|---|
+| C03 / S13 | [Prepared lifecycle](../../../tests/test_evaluation_numeric_plan.c) ran both BEGIN paths. A foreign thread's step, cancel and acknowledgement return EBUSY without spending peer support or changing target bytes. The owner completes the actions. [eval_stack.c](../../../wirelog/columnar/eval_stack.c) compares Windows thread IDs with GetCurrentThreadId. [Control](../../../tests/test_evaluation_control.c) separately retains a control for a cancelling peer, joins it and observes CANCELLED on charge and finish before detach and release. |
+| C06 / S13 | [Work](../../../tests/test_evaluation_work.c) checks append at 2×300, 300×2 and timestamped 1×103 (width × rows). One short charges only completed chunks and preserves row count and generation. Exact retry charges 604, 902 and 621 respectively and verifies payload. [Control](../../../tests/test_evaluation_control.c) charges UINT64_MAX then rejects one more with EOVERFLOW and reports UINT64_MAX. The prepared lifecycle reference hook rejects a 64-bit UINT32_MAX + 1 without changing the count. At UINT32_MAX actual retain returns EOVERFLOW without wrapping. |
+
+[Recursive two-JOIN STEP](../../../tests/test_evaluation_serial.c)
+(`test_controlled_recursive_two_join_step`) prices three stack allocations
+at 224 per started 16 bytes and 18 relation descriptors at 224 per started
+8 bytes alongside plan and operator work. Exact admission reports the
+predicted total and six path rows. A fresh session one unit short reports
+WORK_LIMIT and consumes exactly that smaller limit with no path published.
+Reset and unlimited retry on that session recover six rows and the original
+total. [Controlled recovery](../../../tests/test_controlled_recovery.c)
+also verifies that a stopped successor blocks mutation until retry.
+
+An executed local C probe included `wirelog/columnar/internal.h` with the
+serial test's include paths and defines from `compile_commands.json`,
+provided an empty memory test hook and linked the same test archive and
+dependencies. It measured `sizeof(long)` and `sizeof(uint32_t)` at 4 bytes,
+pointers, `size_t`, `uint64_t` and `int64_t` at 8, `col_delta_timestamp_t` at
+24 and `col_rel_t` at 904. The linked
+`wl_columnar_eval_stack_test_allocation_size()` returned 13232 bytes.
+The lifecycle executable printed a 4-byte owner ID, 368-byte owner and
+240-byte work object (6 and 4 clears of up to 64 bytes), matching the
+[native #2367 run](../2300/windows-handoff-2364/WINDOWS_HANDOFF.md#msvc-closing-run-for-2367).
+Its separate C11 configuration was outside this run. #2370 owns containing
+Source and Native cost certification. #2304 retains the combined matrix and
+same-candidate rerun, and #2305 retains merged-SHA acceptance.
+
 ## Concrete remaining implementation groups
 
 Each row above has a disposition and a group below. Package 1's inventory is
