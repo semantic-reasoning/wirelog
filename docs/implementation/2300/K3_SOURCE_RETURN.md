@@ -113,6 +113,91 @@ the earlier successful reentry worksheet below predates the current
 admission guards. Its central row requires re-expansion before use on
 this implementation.
 
+## Whole success histories and replacement neighborhoods
+
+The local 254 recovery expression is **insufficient** for the interval.
+In the implementation at b8e36726 the successful threshold check adds
+eight, the result bind one and its test two. The subtotal is 265 before
+the FRAME_OBSERVE tails. An upper above 256 leaves the path open.
+
+Run the diagnostic from the repository in the project's Python environment.
+Use a separate static Clang build per provider. Both commands deliberately
+report unresolved intervals with a nonzero exit status.
+
+```sh
+for provider in native posix
+do
+    CC=clang meson setup "build-k3-$provider" --default-library=static \
+        -Db_lto=false -Dthreads="$provider" --buildtype=debugoptimized
+    python scripts/ci/check-k3-success.py "build-k3-$provider"
+done
+```
+
+The normal Meson test `evaluation_k3_calls` has two independent controlled
+sessions. One evaluates a nonempty two-JOIN chain with signed delivery
+through STEP. The other evaluates directly through Snapshot. Each removes
+and reinserts one input and checks literal output, a positive completed
+report, a subsequent clean STEP, a read-only Snapshot and checked CLOSE.
+The diagnostic relinks the fixture with the normal production archive
+without fault hooks, then compares the same fixture against a temporary
+instrumented copy. A different tuple, sign, callback multiplicity,
+terminal status or continuation count fails the comparison. Counts below
+exclude the client's input edits between operations.
+
+The probe uses Clang's preprocessed C AST. It counts a **subset** of
+the scalar convention, including function entries, reached simple
+declaration stores and call-free predicates, assignments and loop tests.
+It omits argument and return overhead, most member loads, expressions
+containing calls and opaque interiors. It takes only the mandatory left
+side of short circuits. A candidate boundary is a cancellation access or
+a potential payment store in the controller. Even a failed or unrelated
+sample may split the trace. This optimistic split gives **no** credit
+against the accounting contract. Neither a small count nor a matching
+result proves an upper. No hardware-instruction conversion is used.
+
+Production CALL lines give the API, result, number of invocations, number
+of candidate boundaries, total, entry prefix, peak including both ends,
+return suffix, peak endpoints and the function crossing 256. EAGAIN
+keeps the open interval. No successor call is charged for the client's
+time. The forced-generation histories separately use test objects,
+including test callbacks, to locate every replacement site. SWAP lines
+give the caller, previous candidate, counts before, inside and after the
+replacement, and next candidate or public return. These diagnostic rows
+include test overhead and use individual public calls. They establish
+reachability only. An observed held grant does not service Source.
+
+### Counterexamples on the rebased production sources
+
+Linux x86-64 Clang 23 C11 and POSIX at b8e36726, with the fixture above,
+produced identical results. The 22 completed operations included 11,150
+EAGAIN continuations. The temporary instrumented objects use -O1 and the
+production preprocessing flags. These are partial counts before any
+external or prepaid boundary classification.
+
+| Complete operation | Peak counted work | Location |
+| --- | ---: | --- |
+| Creation | 5,674 | Entry to return |
+| Evaluating STEP | 21,963 | Generic zero sample to the next locked charge sample |
+| Evaluating Snapshot | 5,115 | Locked payment to the next locked charge sample |
+| Clean STEP | 7,355 or 11,331 | Entry to return |
+| Read-only Snapshot | 1,703 or 1,756 | Entry to first candidate |
+| Checked CLOSE | 60,862 | Last locked payment to return |
+
+The clean STEP is the smallest reproducer by number of calls. Immediately
+after a successful nonempty evaluation, call STEP without editing input.
+It returns zero without a controller observation. The CLOSE tail first
+crosses 256 in `wl_columnar_eval_delta_observer_close_pending`. These
+gaps require a justified boundary or a change to the production path.
+The diagnostics do not show that the entire total belongs to a single
+active payer. No whole success history is certified by these results.
+
+The original five replacement sites produced 17 forced intervals. Each
+of the eight recovery switches had a 203 prefix and 160 suffix. Emergency
+metadata, zero-only close and the body-free proof also crossed 256 in the
+fault builds. The two held returns and the proof with a body had shorter
+intervals bounded by samples of a different obligation. Treating any of
+these samples as a Source refund would hide the outstanding work.
+
 ## Earlier scalar upper between observations
 
 Use the scalar C convention in the [Source carry worksheet](../2299/STRING_SOURCE_CARRY.md).

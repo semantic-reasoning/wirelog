@@ -1,0 +1,113 @@
+/* Complete controlled calls with literal JOIN and signed-delta oracles. */
+#include "../wirelog/columnar/internal.h"
+#include "../wirelog/exec_plan_gen.h"
+#include "../wirelog/session.h"
+#include "../wirelog/session_options.h"
+#include "../wirelog/wirelog.h"
+#include <errno.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define CHECK(x) do { if (!(x)) { fprintf(stderr, "%s:%d: %s\n", \
+                                      __FILE__, __LINE__, #x); abort(); \
+                      } } while (0)
+
+typedef struct {
+    unsigned seen;
+    int sign;
+} output_t;
+
+static void
+delta(const char *name, const int64_t *row, uint32_t width, int difference,
+    void *data)
+{
+    if (strcmp(name, "output")) return;
+    output_t *out = data;
+    CHECK(width == 3 && difference == out->sign);
+    CHECK(row[0] == 10 || row[0] == 20);
+    CHECK(row[1] == row[0] * 10 && row[2] == row[0] * 100);
+    unsigned bit = row[0] == 10 ? 1u : 2u;
+    CHECK(!(out->seen & bit));
+    out->seen |= bit;
+}
+
+static void
+tuple(const char *name, const int64_t *row, uint32_t width, void *data)
+{
+    delta(name, row, width, 1, data);
+}
+
+static void
+evaluate(wl_session_t *session, bool snapshot, unsigned expected)
+{
+    output_t out = {0, 1};
+    int rc;
+    unsigned turns = 0;
+    do {
+        CHECK(++turns < 1000000);
+        rc = snapshot ? wl_session_snapshot(session, tuple, &out)
+            : wl_session_step(session);
+    } while (rc == EAGAIN);
+    CHECK(!rc && out.seen == (snapshot ? expected : 0));
+    printf("%s %u %u\n", snapshot ? "snapshot" : "step", turns, out.seen);
+}
+
+static void
+history(bool snapshot)
+{
+    const char *text = ".decl a(k:int64,x:int64)\n"
+        ".decl b(k:int64,t:int64,y:int64)\n"
+        ".decl c(t:int64,z:int64)\n"
+        ".decl output(x:int64,y:int64,z:int64)\n"
+        "output(x,y,z) :- a(k,x), b(k,t,y), c(t,z).\n";
+    wirelog_error_t error;
+    wirelog_program_t *program = wirelog_parse_string(text, &error);
+    wl_plan_t *plan = NULL;
+    CHECK(program && !wl_plan_from_program(program, &plan));
+    wl_evaluation_control_t *control = NULL;
+    CHECK(!wl_evaluation_control_create(0, &control));
+    wl_session_options_t options;
+    wl_session_options_init(&options);
+    options.evaluation_control = control;
+    wl_session_t *session = NULL;
+    CHECK(!wl_session_create_with_options(wl_backend_columnar(), plan, 1,
+        &options, &session));
+    CHECK(session->source_ordinary_join_candidate);
+    output_t events = {0, 1};
+    if (!snapshot) wl_session_set_delta_cb(session, delta, &events);
+    const int64_t a[] = {1, 10, 2, 20};
+    const int64_t b[] = {1, 7, 100, 2, 8, 200};
+    const int64_t c[] = {7, 1000, 8, 2000};
+    CHECK(!wl_session_insert(session, "a", a, 2, 2));
+    CHECK(!wl_session_insert(session, "b", b, 2, 3));
+    CHECK(!wl_session_insert(session, "c", c, 2, 2));
+    for (unsigned pass = 0; pass < 3; ++pass) {
+        if (pass == 1) CHECK(!wl_session_remove(session, "c", c, 1, 2));
+        if (pass == 2) CHECK(!wl_session_insert(session, "c", c, 1, 2));
+        events = (output_t){0, pass == 1 ? -1 : 1};
+        unsigned expected = pass == 1 ? 2u : 3u;
+        evaluate(session, snapshot, expected);
+        if (!snapshot) CHECK(events.seen == (pass ? 1u : 3u));
+        wl_evaluation_control_report_t report;
+        CHECK(!wl_evaluation_control_report(control, &report) &&
+            report.attempt_id && !report.result && report.consumed &&
+            !wl_evaluation_control_active_attempt_id(control));
+        events.seen = 0;
+        evaluate(session, false, expected);
+        evaluate(session, true, expected);
+        CHECK(!events.seen);
+    }
+    CHECK(!wl_session_try_destroy(&session) && !session);
+    wl_evaluation_control_release(control);
+    wl_plan_free(plan);
+    wirelog_program_free(program);
+}
+
+int
+main(void)
+{
+    history(false);
+    history(true);
+    return 0;
+}
