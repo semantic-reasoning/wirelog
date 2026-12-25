@@ -1169,6 +1169,17 @@ counts their own cancellation observations through this exchange.
 Neither one refunds the stopped Source. Without a live enclosing owner
 the exchange performs no middle observation.
 
+Before retirement the actor may sample a separate emergency payment.
+During synchronous settlement and ACK classification only the matching
+session can use the borrowed control and active ID. Recovery selectors
+borrow the new recovery generation instead. Restore the previous view
+before returning or ending the attempt. Native observation does not
+sample a concurrent 157 payment. That payment checks its slot owner
+and ID separately. None of these neutral reads authorizes new work.
+The [retirement and successor checks](K3_SOURCE_RETURN.md#retirement-and-successor-checks)
+separate the old active tail, the settled pair and any subsequent
+publication from the surrounding caller interval.
+
 Both pairs maintain the same invariant. At creation both members are
 inactive with counter zero and two references. The current member
 alone can leave its home for a synchronous lexical activation. The
