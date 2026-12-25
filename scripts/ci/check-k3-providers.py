@@ -23,7 +23,7 @@ SELECTORS = [
     "native-race-step", "native-race-snapshot", "native-initial-step", "native-initial-snapshot",
     "native-initial-alloc-step", "native-initial-mutex-snapshot",
     "live-alloc-step-advance", "live-mutex-snapshot-ack",
-    "root-ack-stop-early", "root-ack-stop-out", "root-ack-stop-in", "root-ack-stop-roll",
+    "root-ack-stop-early", "root-ack-stop-out", "root-ack-stop-max", "root-ack-stop-in", "root-ack-stop-roll",
     "root-ack-stop-refusal",
     "root-ack-stop-refusal-in",
     "root-ack-stop-refusal-late",
@@ -42,7 +42,7 @@ SELECTORS = [
 ] + [
     f"{boundary}-{route}"
     for boundary in ("parked-limit-half", "parked-limit-high", "parked-limit-max",
-                     "live-ids-parked", "live-alloc-parked", "live-ids-reserve-depleted",
+                     "live-ids-parked", "live-alloc-parked", "live-alloc-parked-ack", "live-ids-reserve-depleted",
                      "live-ids-reserve-depleted-short", "live-ids-reserve-depleted-exact")
     for route in ("step", "snapshot")
 ] + [
@@ -89,6 +89,7 @@ TESTS = [f"evaluation_materialized_selectors_{mode}" for mode in SELECTORS] + [
     "evaluation_join_cache_scalar_snapshot",
     "evaluation_materialized_body_observed_batch-finance-exhaust-create-recovery-body",
     "evaluation_materialized_body_observed_batch-finance-exhaust-create-recovery-spare",
+    "evaluation_materialized_body_observed_batch-finance-exhaust-create-failure-spare",
     "evaluation_materialized_body_observed_batch-finance-exhaust-create",
     "evaluation_materialized_body_observed_batch-finance-exhaust-create-native-first",
     "evaluation_materialized_body_observed_batch-finance-exhaust-create-native-second",
@@ -246,7 +247,7 @@ def prepared_profile(actual, stdout, sessions=None):
             name = "evaluation_join_prepared_init_" + route
             summary += ", " + session_profile(route, steps, sessions.get(name, ""))
             check_paths(route, sessions.get(name, ""))
-        summary += ", 128 retained payment windows"
+        summary += ", 132 retained payment windows"
     return summary
 
 
