@@ -17001,6 +17001,24 @@ test_entry_generated_join_abort_cleanup_retry(void)
     CHECK(cleanup_refused && !f.reply.committed
         && !session_rel_hash_lookup(f.session, "output"));
     CHECK(!col_rel_source_reader_release(&reader));
+    CHECK(ctx->phase == WL_COLUMNAR_EVAL_SERIAL_FRAMED_CANDIDATE_ABORT);
+    CHECK(entry_turn(&f, false, 383) == WL_EVALUATION_CONTROL_WORK_LIMIT);
+    CHECK(!ctx->raw_retirement.identity && ctx->candidate &&
+        !f.reply.committed);
+    bool detached = false;
+    for (unsigned i = 0; ctx->phase ==
+        WL_COLUMNAR_EVAL_SERIAL_FRAMED_CANDIDATE_ABORT; i++) {
+        CHECK(i < 100 && !entry_turn(&f, false, 0));
+        CHECK(!f.reply.committed && !session_rel_hash_lookup(f.session,
+            "output"));
+        if (ctx->raw_retirement.identity && !ctx->candidate) {
+            detached = true;
+            CHECK(entry_turn(&f, false,
+                383) == WL_EVALUATION_CONTROL_WORK_LIMIT);
+            CHECK(ctx->raw_retirement.identity && !ctx->candidate);
+        }
+    }
+    CHECK(detached && !ctx->raw_retirement.identity);
     entry_complete(&f);
     CHECK(f.reply.execution_result == WL_EVALUATION_CONTROL_CANCELLED
         && !f.reply.committed && !session_rel_hash_lookup(f.session, "output"));

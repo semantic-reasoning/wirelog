@@ -2748,9 +2748,10 @@ run_retirement(unsigned mode, unsigned heads, bool observed)
     unsigned selected_turn = 0;
     uint64_t original = 0;
     int rc = EAGAIN;
-    /* The healthy observed two-head run took 11,321 turns with funded
-     * composed FINISH. Keep the stopped and smaller histories at 10,000. */
-    const unsigned turn_limit = !mode && heads == 2 && observed ? 12500 : 10000;
+    /* With stepped raw retirement, healthy two-head runs took 10,040
+     * turns without an observer and 11,411 with one. Both use the same
+     * loop guard. Each MAIN action still has a 256-unit grant. */
+    const unsigned turn_limit = !mode && heads == 2 ? 12500 : 10000;
     unsigned turn = 0;
     for (; rc == EAGAIN && turn < turn_limit; turn++) {
         rc = wl_session_step(f.session);
@@ -2820,8 +2821,9 @@ run_retirement(unsigned mode, unsigned heads, bool observed)
     const int64_t all[] = {0, 1, 2}; check_rows(&f, all, 3);
     check_events(&f, 2, 1);
     printf(
-        "retirement mode%u heads%u observer%d witness_turn%u advances%u reports%u result%d retry_rows3 passed\n",
-        mode, heads, observed, selected_turn, state.advances, state.reports,
+        "retirement mode%u heads%u observer%d witness_turn%u turns%u advances%u reports%u result%d retry_rows3 passed\n",
+        mode, heads, observed, selected_turn, turn, state.advances,
+        state.reports,
         rc);
     fixture_close(&f);
 }
