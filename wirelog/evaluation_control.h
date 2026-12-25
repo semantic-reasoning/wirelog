@@ -1603,6 +1603,8 @@ int wl_evaluation_control_join_proof_sample(wl_evaluation_control_t **,
     const wl_evaluation_control_source_status_attempt_t *);
 int wl_evaluation_control_owned_proof_sample(wl_evaluation_control_t *,
     const void *, uint64_t);
+void wl_evaluation_control_private_source_progress(wl_evaluation_control_t **,
+    uint64_t);
 int wl_evaluation_control_private_source_sample(wl_evaluation_control_t **,
     uint64_t);
 
