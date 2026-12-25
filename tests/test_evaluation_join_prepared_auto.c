@@ -1106,7 +1106,8 @@ static struct {
     wl_evaluation_control_t *grant, *launch;
     uint64_t id, refs, paid;
     unsigned point, stop, completed, drain, late, denial, receipts;
-    uint64_t reserve, generation, private_id, private_paid, samples;
+    uint64_t reserve, prior_reserve, generation, private_id, private_paid,
+        samples;
     wl_evaluation_control_t *private_control;
     bool finish, terminal, exhausted_late;
 } disposal;
@@ -1159,7 +1160,8 @@ trace_settled(void)
         else if (payment.identity == trace.grant &&
             payment.attempt == trace.generation) role = 'N';
         else {
-            CHECK(payment.identity && payment.identity == disposal.reserve);
+            CHECK(payment.identity && (payment.identity == disposal.reserve ||
+                payment.identity == disposal.prior_reserve));
             role = 'R';
         }
         printf(" %c%" PRIu64 ".%" PRIu64 ".%" PRIu64 ".%" PRIu64,
@@ -1400,7 +1402,9 @@ extern void (*wl_session_test_exhausted_return)(
     const wl_session_source_finance_t *,
     const wl_evaluation_control_report_t *);
 
+extern int wl_session_test_seed_k3_failure(const wl_session_t *, uint64_t);
 static unsigned generations_left;
+static bool exhaust_reserve;
 
 static void
 seed_ordinary_rotation(const wl_col_session_t *session, unsigned action,
@@ -1415,6 +1419,8 @@ seed_ordinary_rotation(const wl_col_session_t *session, unsigned action,
     if (!view.launch || view.finish ||
         view.receipt_phase != WL_COLUMNAR_EVAL_STACK_PREPARED_ACKED) return;
     wl_columnar_session_test_ordinary_finance_entry = NULL;
+    if (exhaust_reserve)
+        CHECK(!wl_session_test_seed_k3_failure(&session->base, UINT64_MAX - 2));
     wl_evaluation_control_test_finance_birth_attempt_id =
         UINT64_MAX - generations_left;
 }
@@ -1455,7 +1461,14 @@ rotation_receipt(const wl_session_t *session, uint64_t identity,
         !report->stop_reason && !report->cleanup_status &&
         !report->execution_status && disposal.receipts < 5 &&
         report->consumed == work[generations_left][disposal.receipts]);
-    if (disposal.receipts)
+    if (exhaust_reserve && !disposal.receipts) {
+        CHECK(report->attempt_id == UINT64_MAX - 1);
+    } else if (exhaust_reserve && disposal.receipts == 2) {
+        CHECK(disposal.generation == UINT64_MAX &&
+            identity != disposal.reserve &&
+            report->attempt_id == 1);
+        disposal.prior_reserve = disposal.reserve;
+    } else if (disposal.receipts)
         CHECK(disposal.reserve == identity &&
             report->attempt_id == disposal.generation + 1);
     disposal.reserve = identity;
@@ -1640,11 +1653,15 @@ test_prepared_init_session(init_route_row_t row)
     CHECK(healthy.constructions > 1u);
     /* Exhaust before dispatch, during LATE, after LATE, or leave exactly
      * enough generations. Only the first case may repeat the gateway request. */
-    for (generations_left = 1; generations_left <= 4; ++generations_left) {
+    for (unsigned trial = 1; trial <= 5; ++trial) {
+        /* In the fifth history the old emergency owner pays 224 and 157.
+         * Its successor must pay 80, 72 and 176 without another gateway. */
+        exhaust_reserve = trial == 5;
+        generations_left = exhaust_reserve ? 2 : trial;
         static const unsigned counts[] = {0, 1, 5, 3, 0};
         static const char *const names[] = {NULL, "max1", "max2", "max3",
                                             "max4"};
-        trace_begin(names[generations_left]);
+        trace_begin(exhaust_reserve ? "reserve" : names[generations_left]);
         disposal_start(0, false);
         wl_session_test_late_progress = NULL;
         wl_session_test_k3_return_receipt = rotation_receipt;

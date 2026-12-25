@@ -109,7 +109,7 @@ struct wl_session_admission {
     wl_evaluation_control_source_bank_t *source_bank;
     /* Separate Normal Source, privately attached to its stable Core slot. */
     wl_evaluation_control_t *k3_failure_source, *ordinary_snapshot_reserve;
-    wl_evaluation_control_t *k3_recovery_spare;
+    wl_evaluation_control_t *k3_recovery_spare, *k3_failure_spare;
     bool body_ack_parked;
     const void *body_ack_actor;
     wl_evaluation_control_source_ack_reserve_t body_ack;
@@ -409,6 +409,15 @@ static int wl_session_source_unpaid_poll(wl_session_source_scope_t *,
 #ifdef WL_SESSION_TEST_HOOKS
 void (*wl_session_test_body_return_observed)(const wl_session_t *, bool,
     unsigned);
+int
+wl_session_test_seed_k3_failure(const wl_session_t *session, uint64_t id)
+{
+    wl_evaluation_control_t **owner =
+        &session->operation_admission->k3_failure_source;
+    return wl_evaluation_control_test_seed_attempt_id(*owner,
+               (const void *)owner, id);
+}
+
 void (*wl_session_test_k3_ack_observer)(unsigned, uint64_t);
 #define WL_SESSION_ACK_OBSERVED(phase, id) do { \
             if (wl_session_test_k3_ack_observer) \
@@ -465,6 +474,8 @@ wl_session_source_ack_take(wl_session_admission_t *admission)
     return id;
 }
 
+static void wl_session_source_failure_replace(wl_session_admission_t *);
+
 /* A terminal completion or exclusive CLOSE may release a zero-only
  * reservation without adopting it. The admission gate proves exclusivity. */
 static void
@@ -486,6 +497,7 @@ wl_session_source_ack_complete(wl_session_admission_t *admission)
     admission->body_ack.id = 0;
     admission->body_ack.stopped = 0;
     admission->body_ack_parked = false;
+    if (id == UINT64_MAX) wl_session_source_failure_replace(admission);
 }
 
 enum {
@@ -3457,6 +3469,20 @@ wl_session_source_replace_private(wl_evaluation_control_t **slot, uint64_t id,
     return 0;
 }
 
+/* The checked FINISH has consumed the last generation. BANK retains
+ * the slot address across ACKs, never the value stored in the slot.
+ * An adopted ACK has already relinquished its ID at this point. */
+static void
+wl_session_source_failure_replace(wl_session_admission_t *admission)
+{
+    /* A second traversal has no standby. Keep the final FINISH valid
+     * even if the next BEGIN can no longer be serviced. */
+    if (!admission->k3_failure_spare) return;
+    if (admission->body_ack.id || wl_session_source_replace_private(
+            &admission->k3_failure_source, UINT64_MAX,
+            &admission->k3_failure_spare)) wl_session_gate_fatal();
+}
+
 /* At most six generations per activation: request, gateway, one internal
  * cleanup or receipt split, LATE, unary registration and the return tail.
  * Ordinary PARKED bodies are already retired above UINT64_MAX / 2. */
@@ -3965,6 +3991,7 @@ wl_session_source_failure_paid(wl_session_t *session,
         wl_session_test_k3_failure_receipt(action,
             wl_evaluation_control_identity(source), &report);
 #endif
+    if (id == UINT64_MAX) wl_session_source_failure_replace(admission);
     if (admission->body_ack.stopped) {
         if (action == WL_SESSION_K3_FAILURE_ACK && !rc)
             wl_session_source_ack_complete(admission);
@@ -4040,6 +4067,12 @@ wl_session_source_join_failure_proof(wl_session_t *session, unsigned action,
     if (body) {
         int after = wl_session_source_join_failure_body_sample(body);
         if (!body_stop) body_stop = after;
+    }
+    if (id == UINT64_MAX) {
+        wl_session_source_failure_replace(admission);
+        if (body &&
+            !body_stop) body_stop =
+                wl_session_source_join_failure_body_sample(body);
     }
     if (admission->body_ack.stopped)
         wl_session_source_ack_begin(admission, admission->body_ack.stopped);
@@ -4767,6 +4800,10 @@ wl_session_source_join_return_paid(wl_session_t *session,
         wl_session_test_k3_return_receipt(session,
             wl_evaluation_control_identity(reserve), &report);
 #endif
+    if (id == UINT64_MAX) {
+        wl_session_source_failure_replace(scope->admission);
+        wl_session_source_held_progress(held);
+    }
     return paid ? paid : rc;
 }
 
@@ -5782,7 +5819,7 @@ wl_session_admission_retire_sources(wl_session_admission_t *admission)
     if (admission->body_ack.stopped) wl_session_source_ack_complete(admission);
     wl_evaluation_control_t **slots[] = {
         &admission->ordinary_snapshot_reserve,
-        &admission->k3_recovery_spare,
+        &admission->k3_failure_spare, &admission->k3_recovery_spare,
         &admission->k3_recovery_body.control, &admission->k3_failure_source,
     };
     for (unsigned i = 0; i < sizeof(slots) / sizeof(slots[0]); ++i) {
@@ -5808,7 +5845,8 @@ wl_session_admission_free(wl_session_admission_t *admission)
 {
     if (!admission) return;
     if (admission->source_bank || admission->k3_failure_source ||
-        admission->k3_recovery_spare || admission->k3_recovery_body.control ||
+        admission->k3_failure_spare || admission->k3_recovery_spare ||
+        admission->k3_recovery_body.control ||
         admission->ordinary_snapshot_reserve ||
         admission->source_ticket.kind) wl_session_gate_fatal();
     wl_cond_destroy(&admission->idle);
@@ -8470,13 +8508,14 @@ wl_session_create_with_snapshot_options(const wl_compute_backend_t *backend,
                 &admission->k3_failure_source,
                 &admission->k3_recovery_body.control,
                 &admission->k3_recovery_spare,
+                &admission->k3_failure_spare,
                 &admission->ordinary_snapshot_reserve,
             };
-            const uint64_t limits[] = {256, 672, 672, 240};
+            const uint64_t limits[] = {256, 672, 672, 256, 240};
             unsigned count = ((*out)->source_ordinary_join_candidate ||
-                (*out)->source_reduce_candidate) ? 4 : 3;
+                (*out)->source_reduce_candidate) ? 5 : 4;
             unsigned first = ((*out)->source_k3_failure_candidate ||
-                (*out)->source_ordinary_join_candidate) ? 0 : 3;
+                (*out)->source_ordinary_join_candidate) ? 0 : 4;
             for (unsigned i = first; i < count && !rc; ++i) {
                 wl_evaluation_control_t *reserve = NULL;
                 rc = wl_evaluation_control_create(limits[i], &reserve);
