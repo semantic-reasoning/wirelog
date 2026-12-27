@@ -57,8 +57,12 @@ TSAN_BUDGETS = {
     "tsan-gcc-shards": (3, 8, 330, 360),
     "tsan-clang-shards": (3, 8, 300, 330),
 }
-TSAN_BUILD_JOB_TIMEOUT = 45
-TSAN_BUILD_STEP_TIMEOUT = 30
+# (compile step minutes, shared build job minutes). The workspace fallback
+# uses the same compile step within the existing shard job wall clock.
+TSAN_BUILD_BUDGETS = {
+    "tsan-gcc-build": (75, 90),
+    "tsan-clang-build": (30, 45),
+}
 TSAN_COLLECT_TIMEOUT = 10
 TSAN_ARTIFACT_CEILING_BYTES = 1900000000
 # zstd's 2 GB window (--long=31) must be given to the decoder as well.
@@ -203,6 +207,7 @@ def validate_tsan_shard_lane(text: str, build_job: str, shards_job: str,
     workspace differs from the build job's; the collector gates the stable
     context on both and proves the slices covered every scheduled test."""
     n, multiplier, step_minutes, job_minutes = TSAN_BUDGETS[shards_job]
+    compile_minutes, build_minutes = TSAN_BUILD_BUDGETS[build_job]
     build = job_block(text, build_job)
     shards = job_block(text, shards_job)
     collect = job_block(text, collect_job)
@@ -226,15 +231,15 @@ def validate_tsan_shard_lane(text: str, build_job: str, shards_job: str,
              f"-- an extra one matches no runner and queues the lane "
              f"indeterminately")
     assert re.findall(r"^    timeout-minutes: (\d+)$", build, re.MULTILINE) \
-        == [str(TSAN_BUILD_JOB_TIMEOUT)], \
-        f"build job must keep a {TSAN_BUILD_JOB_TIMEOUT}-minute budget"
+        == [str(build_minutes)], \
+        f"build job must keep a {build_minutes}-minute budget"
     assert "setup-meson" in build and "apt-get install -y meson" not in build, \
         "build job must take the pinned Meson, never the runner image's"
     compile_step = step_block(build, "Build with TSan")
     assert re.findall(r"^        timeout-minutes: (\d+)$", compile_step,
-                      re.MULTILINE) == [str(TSAN_BUILD_STEP_TIMEOUT)], \
+                      re.MULTILINE) == [str(compile_minutes)], \
         "build step needs its own shorter budget"
-    assert TSAN_BUILD_STEP_TIMEOUT < TSAN_BUILD_JOB_TIMEOUT
+    assert compile_minutes < build_minutes
     package = step_block(build, "Package the shared build tree")
     assert 'echo "$GITHUB_WORKSPACE" > builddir-tsan/wirelog-workspace\n' in package \
         and package.index("wirelog-workspace") < package.index("tar "), \
@@ -1078,6 +1083,17 @@ class TsanShardTests(unittest.TestCase):
 
     def test_actual_workflow(self):
         validate_tsan_shards(self.text)
+
+    def test_gcc_build_budgets_and_fallback(self):
+        for job, old, new, message in (
+            ("tsan-gcc-build", 90, 45, "build job must keep"),
+            ("tsan-gcc-build", 75, 30, "build step needs"),
+            ("tsan-gcc-shards", 75, 30, "exactly as the build job"),
+        ):
+            with self.subTest(job=job, minutes=old):
+                self.rejects(self.mutate_block(
+                    job, f"timeout-minutes: {old}\n", f"timeout-minutes: {new}\n"),
+                    message)
 
     def test_shards_build_only_when_the_workspace_differs(self):
         rebuild_if = "        if: ${{ steps.tree.outputs.rebuild == 'true' }}\n"
