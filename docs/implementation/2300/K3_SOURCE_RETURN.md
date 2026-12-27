@@ -130,6 +130,12 @@ It bounds Native at **208 and 214**, and the active proof body at
 precedes its cancellation RMW. Both parts include its RMW expression.
 A changed live argument or an eight-unit suffix increase fails the gate.
 
+For metadata and body-free proof with a retained Original the two
+enclosing bounds are **185 and 232**. The three samples use that
+Original on the same actor and active generation. The enclosing bounds
+start at the first held call and end at the last one. They exclude the
+selection guard and the return to the outer caller.
+
 With no live grant or successfully observed body there is no such cut.
 The bare rotation costs 193 and the wrapper 223. The call expressions
 alone cost 229 for zero-only ACK, metadata and absent or stopped body,
@@ -262,8 +268,8 @@ STEP. The following interval bounds apply only to the resident path.
 Thirteen neutral held observations sample this same Original. They do
 not authorize a charge or change the completed result. All three attempts
 have zero consumption and no delivery. A wrong attempt or an injected
-257-unit gap fails the diagnostic. The current entry prefix is 9,029 and the
-suffix is 1,877. The largest live partial count is **57**.
+257-unit gap fails the diagnostic. The current entry prefix is 10,337 and the
+suffix is 1,962. The largest live partial count is **57**.
 
 ### Separate expansion for the quiet STEP witness
 
@@ -297,9 +303,9 @@ As in the call ledger, exclude only the opaque system and atomic interiors.
 | Finish selection | Drive 9, mode 42, main 19, debt 41, close 17, parent 51, samples 36 | 215 |
 | Error dispatch | Mode 42, dispatch 19, samples 36 | 97 |
 | Inner finish admission | Mode 15, inner 21, debt 41, close 17, samples 36 | 130 |
-| Bootstrap | Inner 17, bootstrap 66, reduce progress 31, samples 36 | 150 |
+| Bootstrap | Inner 17, bootstrap 66, reduce progress 54, samples 36 | 173 |
 | Retry | Inner 26, retention 8, custody 83, samples 36 | 153 |
-| Frontier | Inner 69, frontier 34, retirement 8, samples 36 | 147 |
+| Frontier | Inner 69, frontier 34, retirement 8, inactive Original check 40, samples 36 | 187 |
 | Receipt checks | Inner 83, completed owner 17, samples 36 | 136 |
 | Last sample to active ID clear | Tail 3, inner 16, FINISH 167, lock 17, stop 10 | 213 |
 
@@ -314,13 +320,22 @@ the clear. The largest sum is **255**. This manual bound is local to the
 live witness. The automated diagnostic checks the shape and partial
 counts and does not enforce the expanded worksheet.
 
-The 23,129 STEP span crosses public returns. Within the longest
-Original-only slice the initial evaluation counts 1,283, 10,814 and
-10,409 on turns 2,551 through 2,553. The middle turn includes 1,596
-in status observation and 1,242 in Original entry checks. The CLOSE tail first
-crosses 256 in `wl_columnar_eval_delta_observer_close_pending` and
-includes teardown after the last active attempt. No whole success
-history is certified by these results.
+The previous 23,129 STEP span crossed public returns. Its longest
+Original-only slice counted 22,506 on turns 2,551 through 2,553.
+The trace at 2e7ed68c entered `wl_session_source_status_observe` 114
+times within this slice. Counting only entry and the read and binding of
+the TLS scope gives **114 × 3 = 342**. No other controller was active
+and there was no matching observation across these retries. This is a
+production violation independent of the diagnostic's other counts.
+
+The admitted ordinary JOIN now binds its Original separately from the
+Native cleanup attempt, including the early BEGIN during dirty Snapshot.
+The actor retains it across EAGAIN, checks the active ID and drops the
+binding on completion. During the step reset the ID is retained outside
+the header and the Original is sampled between clears of up to 64 bytes.
+No payment, ACK or stop verdict is inferred from these neutral reads.
+The largest Original-only slice in the two histories is now 206.
+This partial count is not a whole-call upper.
 
 ### Cold JOIN checkpoint after Snapshot
 
@@ -331,24 +346,21 @@ attempt after six samples. FINISH reports that ID with zero work after
 fourteen samples. Neither STEP scans a cold input or runs a JOIN or REDUCE.
 
 For this additional interval, the production transaction is committed,
-has no child or selected seed, and is in DONE (17). Neither retirement
-predicate matches. The charge predicate stops at its first disjunction
-because 15 ≤ 17 < 18. The switch returns zero. On both Linux providers
-the two frame progress calls see no retirement and no reduce cleanup.
-Count the actual arms of the short circuits in the action. The test hook
-is absent in production.
+has no child or selected seed, and is in DONE (17). A terminal check
+after the test checkpoint returns through the second frame progress
+call. Both frames have no ordinary JOIN binding, retirement or reduce
+cleanup. The inactive binding adds at most 23 per frame (call front 6,
+entry 1, full predicate 15, return 1). The hook is absent in production.
 
 | Inside the additional interval | Units |
 | --- | ---: |
 | Dispatch, arguments and result binding | 6 |
 | Action entry, locals and both frame call fronts | 27 |
-| Extrema and seed tests | 52 |
-| Retirement selector and charge guard | 38 |
-| Switch and zero return | 6 |
-| Both frame progress bodies, including returns | 70 |
+| DONE predicate and zero return | 8 |
+| Both frame progress bodies, including returns | 116 |
 | Held sample endpoints and expression overlap | 36 + 11 |
 | Extra scalar result transport allowance | 4 |
-| Total | **250** |
+| Total | **208** |
 
 This interval crosses neither the BEGIN publication nor the FINISH
 report. It carries a single integer result. This local calculation
@@ -384,7 +396,7 @@ slice. Neither ending resets any other controller's PAYER interval.
 A public retry preserves both the membership and the pending interval.
 The fixture has no overlapping public callers.
 
-After rebasing onto eee40cc1 the two sessions include 11,207 EAGAIN
+With the retained Original on main 1f91a66b the two sessions include 11,207 EAGAIN
 continuations. The table shows totals in execution order. A and B evaluate through
 STEP and Snapshot respectively. The three rounds use the initial input,
 removal and reinsertion. Read denotes the subsequent read-only Snapshot.
@@ -394,38 +406,38 @@ mean that a private controller was already active when Original began.
 | Operation | CALL | None | P | M | O | O + P | O + M |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | A create | 5674 | 5578 | 96 | 0 | 0 | 0 | 0 |
-| A evaluate 1 | 66174572 | 25858 | 650949 | 47520 | 2283198 | 42164066 | 21002981 |
-| A quiet STEP 1 | 7868 | 7868 | 0 | 0 | 0 | 0 | 0 |
-| A read 1 | 13336 | 2924 | 0 | 0 | 8729 | 1683 | 0 |
-| A evaluate 2 | 74455673 | 26267 | 650949 | 47520 | 2722045 | 49291110 | 21717782 |
-| A quiet STEP 2 | 7868 | 7868 | 0 | 0 | 0 | 0 | 0 |
-| A read 2 | 12855 | 2924 | 0 | 0 | 8248 | 1683 | 0 |
-| A evaluate 3 | 84065144 | 26267 | 650949 | 47520 | 2548931 | 56551201 | 24240276 |
-| A quiet STEP 3 | 7868 | 7868 | 0 | 0 | 0 | 0 | 0 |
-| A read 3 | 13336 | 2924 | 0 | 0 | 8729 | 1683 | 0 |
-| A CLOSE | 70368 | 66958 | 3410 | 0 | 0 | 0 | 0 |
+| A evaluate 1 | 76499571 | 30763 | 780117 | 58960 | 2918414 | 50272793 | 22438524 |
+| A quiet STEP 1 | 10022 | 10022 | 0 | 0 | 0 | 0 | 0 |
+| A read 1 | 13432 | 3020 | 0 | 0 | 8729 | 1683 | 0 |
+| A evaluate 2 | 86954673 | 31276 | 780117 | 58960 | 3485693 | 59293029 | 23305598 |
+| A quiet STEP 2 | 10022 | 10022 | 0 | 0 | 0 | 0 | 0 |
+| A read 2 | 12951 | 3020 | 0 | 0 | 8248 | 1683 | 0 |
+| A evaluate 3 | 97817852 | 31276 | 780117 | 58960 | 3236627 | 67826768 | 25884104 |
+| A quiet STEP 3 | 10022 | 10022 | 0 | 0 | 0 | 0 | 0 |
+| A read 3 | 13432 | 3020 | 0 | 0 | 8729 | 1683 | 0 |
+| A CLOSE | 70429 | 67019 | 3410 | 0 | 0 | 0 | 0 |
 | B create | 5674 | 5578 | 96 | 0 | 0 | 0 | 0 |
-| B evaluate 1 | 39449795 | 3102 | 6177 | 1269 | 0 | 12780532 | 26658715 |
-| B quiet STEP 1 | 11279 | 10818 | 0 | 0 | 461 | 0 | 0 |
-| B read 1 | 13262 | 2850 | 0 | 0 | 8729 | 1683 | 0 |
-| B evaluate 2 | 41325598 | 3306 | 4013 | 252 | 0 | 14129548 | 27188479 |
-| B quiet STEP 2 | 11279 | 10818 | 0 | 0 | 461 | 0 | 0 |
-| B read 2 | 12781 | 2850 | 0 | 0 | 8248 | 1683 | 0 |
-| B evaluate 3 | 41457644 | 3306 | 4013 | 252 | 0 | 14176361 | 27273712 |
-| B quiet STEP 3 | 11279 | 10818 | 0 | 0 | 461 | 0 | 0 |
-| B read 3 | 13262 | 2850 | 0 | 0 | 8729 | 1683 | 0 |
-| B CLOSE | 168910 | 97953 | 51121 | 19836 | 0 | 0 | 0 |
+| B evaluate 1 | 43061944 | 3193 | 6748 | 1269 | 0 | 14707931 | 28342803 |
+| B quiet STEP 1 | 12685 | 12211 | 0 | 0 | 474 | 0 | 0 |
+| B read 1 | 13353 | 2941 | 0 | 0 | 8729 | 1683 | 0 |
+| B evaluate 2 | 45441928 | 3402 | 4330 | 252 | 0 | 16394157 | 29039787 |
+| B quiet STEP 2 | 12685 | 12211 | 0 | 0 | 474 | 0 | 0 |
+| B read 2 | 12872 | 2941 | 0 | 0 | 8248 | 1683 | 0 |
+| B evaluate 3 | 45583978 | 3402 | 4330 | 252 | 0 | 16447646 | 29128348 |
+| B quiet STEP 3 | 12685 | 12211 | 0 | 0 | 474 | 0 | 0 |
+| B read 3 | 13353 | 2941 | 0 | 0 | 8729 | 1683 | 0 |
+| B CLOSE | 184036 | 103826 | 57486 | 22724 | 0 | 0 | 0 |
 
-The largest individual slices in column order were 63,297, 2,654,
-268, 22,506, 11,785 and 5,390. The 63,297 is after the last CLOSE
-settlement. The three 7,868 quiet calls in A have no publication at
-all. In B the corresponding calls have a single zero-work Original,
-461 units while live and a largest slice of 57. The 22,506 in A
-spans retries. These classifications locate exposure. In particular,
-no active publication does not establish an exemption, and a surviving
-Original does not automatically pay all nested work. The ledger does
-not use these totals to certify lifecycle costs, reentry, a mixed
-interval or a 256 upper.
+The largest individual slices in column order were 63,297, 2,971,
+324, 206, 1,256 and 1,256. The 63,297 is after the last CLOSE
+settlement. The three 10,022 quiet calls in A have no publication.
+In B the corresponding calls have a single zero-work Original,
+474 units while live and a largest slice of 57. The largest CALL
+peaks for evaluating STEP and Snapshot are 12,680 and 2,996.
+A membership change need not be an observation. No active publication
+does not establish an exemption, and a surviving Original does not
+automatically pay all nested work. All 22 complete histories still
+contain unresolved intervals.
 
 ### Retirement and successor checks
 
@@ -447,17 +459,17 @@ Three zeroes mean no such birth in this interval.
 The six long neighborhoods at 7c2d29f6 came from two selector modes.
 The table compares the old and new active tails. The settled column
 ends at wrapper entry. The next prefix belongs to a new publication.
-The last column is the current SWAP sum with hooks, including both
+The last column sums HEAD and SWAP with hooks, including both
 outer ends. The columns overlap and must not be added together.
 
 | Mode and action | Consumed | Active tail before → after | Settled | Active peak now | Next prefix before → after | SWAP now |
 | --- | ---: | ---: | ---: | ---: | --- | ---: |
-| root ACK, settlement 1 | 224 | 324 → 55 | 53 | 69 | new ACK 1, 23 → 23 | 246 |
-| root ACK, unpaid close | 0 | 1384 → 55 | 53 | 90 | none | 183 |
-| status STEP, proof 8 | 224 | 34 → 34 | 22 | 87 | none | 1973 |
-| status STEP, metadata 4, first | 224 | 140 → 55 | 53 | 78 | recovery 1, 472 → 48 | 360 |
-| status STEP, metadata 4, second | 224 | 140 → 55 | 53 | 78 | recovery 5, 472 → 48 | 419 |
-| status STEP, metadata 4, third | 224 | 140 → 55 | 53 | 78 | recovery 9, 472 → 48 | 393 |
+| root ACK, settlement 1 | 224 | 324 → 55 | 55 | 77 | new ACK 1, 23 → 23 | 248 |
+| root ACK, unpaid close | 0 | 1384 → 55 | 53 | 100 | none | 183 |
+| status STEP, proof 8 | 224 | 34 → 34 | 45 | 139 | none | 84 |
+| status STEP, metadata 4, first | 224 | 140 → 55 | 72 | 98 | recovery 1, 472 → 48 | 84 |
+| status STEP, metadata 4, second | 224 | 140 → 55 | 72 | 98 | recovery 5, 472 → 48 | 84 |
+| status STEP, metadata 4, third | 224 | 140 → 55 | 72 | 98 | recovery 9, 472 → 48 | 58 |
 
 In `root-ack-stop-max` the first payment leaves Original active. The
 second close has no surviving grant. On that close at 7c2d29f6, between
@@ -485,10 +497,12 @@ The ACK actor now observes through classification and settlement, then
 drops the borrowed view before FINISH. A held Native return also samples
 its separate 157 payer through the checked slot. These reads do not
 increase consumption, repay Source, change the recorded stop or restart
-a retired generation. Four of the 28 diagnostic intervals still cross
-256. They span the proof return and the three metadata neighborhoods.
-Neither a small active tail nor a large hook-inclusive sum settles the
-remaining production costs.
+a retired generation. The four previously long diagnostic intervals
+now split at a matching Original sample. All 32 intervals over the
+17 exchanges are within 256 in both fault builds. The probe separately
+requires the recovery prefix after each metadata return. Neither an
+intervening sample nor an unrelated successor can replace this check.
+Only the expanded portions above have production bounds.
 
 ## Earlier scalar upper between observations
 

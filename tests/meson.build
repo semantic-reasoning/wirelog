@@ -7571,6 +7571,19 @@ test('evaluation_k3_calls', test_evaluation_k3_calls_exe,
      env: ['WIRELOG_JOIN_BATCH_BYTES=', 'WIRELOG_JOIN_BATCH_STRICT='],
      suite: ['unit', 'tsan'], timeout: 120)
 
+# Keep the ordinary fixture linkable against a hook-free production archive.
+# The second build checks exact Original observations across public retries.
+test_evaluation_k3_original_exe = executable(
+  'test_evaluation_k3_original', files('test_evaluation_k3_calls.c'),
+  include_directories: [wirelog_inc, wirelog_src_inc],
+  dependencies: [nanoarrow_dep, threads_dep, xxhash_dep, mbedtls_dep, math_dep],
+  c_args: ['-DWL_SESSION_TEST_HOOKS=1'],
+  link_with: [testlib_prod],
+)
+test('evaluation_k3_original', test_evaluation_k3_original_exe,
+     env: ['WIRELOG_JOIN_BATCH_BYTES=', 'WIRELOG_JOIN_BATCH_STRICT='],
+     suite: ['unit', 'tsan'], timeout: 120)
+
 test_evaluation_join_prepared_auto_exe = executable(
   'test_evaluation_join_prepared_auto', files('test_evaluation_join_prepared_auto.c'),
   include_directories: [wirelog_inc, wirelog_src_inc],

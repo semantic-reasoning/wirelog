@@ -114,6 +114,12 @@ struct wl_session_admission {
     const void *body_ack_actor;
     wl_evaluation_control_source_ack_reserve_t body_ack;
     wl_evaluation_control_source_context_t parked_ready;
+    /* Non-owning observation of an ordinary JOIN Original across EAGAIN.
+     * Only the admitted backend publishes this binding. It confers neither
+     * Native cleanup authority nor a Source receipt. */
+    uintptr_t join_original_root;
+    uint64_t join_original_id;
+    const void *join_original_actor;
     uint64_t source_status_attempt, extrema_retirement_id;
     wl_evaluation_control_t *extrema_retirement_native;
     uint64_t extrema_retirement_native_id;
@@ -547,10 +553,55 @@ enum {
     WL_SESSION_EXTREMA_CONSTRUCTOR = 4
 };
 
+/* The owning public call or idle admission under its mutex reads this
+ * binding. The active-generation check in Core also rejects a
+ * completed attempt during the tail between FINISH and admission release. */
+static void
+wl_session_source_join_original_cut(const wl_session_t *session,
+    const wl_session_admission_t *admission)
+{
+    if (admission && admission->join_original_id &&
+        admission->join_original_actor == &wl_session_thread_cookie)
+        wl_evaluation_control_join_original_progress(
+            session->evaluation_control,
+            admission->join_original_id);
+}
+
+void
+wl_session_source_join_original_progress(const void *root)
+{
+    const wl_session_source_scope_t *scope = wl_session_source_scope;
+    if (root && scope && scope->admission &&
+        scope->admission->join_original_root == (uintptr_t)root)
+        wl_session_source_join_original_cut(scope->session, scope->admission);
+}
+
+void
+wl_session_source_join_original_bind(const wl_session_t *session,
+    const void *root, uint64_t id)
+{
+    const wl_session_source_scope_t *scope = wl_session_source_scope;
+    if (!root || !scope || scope->session != session || !scope->admission ||
+        scope->admission != session->operation_admission ||
+        !session->owns_evaluation_control ||
+        !session->owns_operation_admission ||
+        !session->source_ordinary_join_candidate ||
+        session->source_c1_admission ||
+        scope->lane != WL_EVALUATION_CONTROL_SOURCE_OPERATION ||
+        !id || id != wl_evaluation_control_active_attempt_id(
+            session->evaluation_control)) return;
+    scope->admission->join_original_actor = &wl_session_thread_cookie;
+    scope->admission->join_original_root = (uintptr_t)root;
+    scope->admission->join_original_id = id;
+    wl_evaluation_control_join_original_progress(session->evaluation_control,
+        id);
+}
+
 static void
 wl_session_source_status_observe(const wl_session_t *session,
     wl_session_admission_t *admission)
 {
+    wl_session_source_join_original_cut(session, admission);
     wl_session_source_scope_t *scope = wl_session_source_scope;
     if (scope && scope->session == session && scope->reduce_host &&
         scope->reduce_host->recursive)
@@ -1160,6 +1211,7 @@ wl_session_source_reduce_frame_progress(const wl_session_t *session)
 {
     wl_session_source_scope_t *scope = wl_session_source_scope;
     if (!scope || scope->session != session) return;
+    wl_session_source_join_original_cut(session, scope->admission);
 #ifndef WL_OBSERVATION_METER
     /* Without the meter the bridge verdicts and host records are discarded,
      * and a bound cleanup does nothing. The retirement bank, the verdicts
@@ -1354,6 +1406,7 @@ wl_session_source_retirement_lease_cut(
 static void
 wl_session_source_retirement_step_cut(const wl_session_source_scope_t *scope)
 {
+    wl_session_source_join_original_cut(scope->session, scope->admission);
     wl_session_source_retirement_lease_cut(scope->retirement_lease);
 }
 
@@ -3503,6 +3556,27 @@ wl_session_source_failure_replace(wl_session_admission_t *admission,
             UINT64_MAX, frame, generation)) wl_session_gate_fatal();
 }
 
+/* Neither settlement nor the next recovery BEGIN services the Original.
+* A body-free proof or a metadata dispatch can keep it alive over both
+* exclusivity checks. Keep the stopped-ACK and Native paths separate. */
+static bool
+wl_session_source_join_original_rotate(wl_session_t *session,
+    wl_session_admission_t *admission, unsigned action)
+{
+    if (action != WL_SESSION_K3_FAILURE_FRAME_OBSERVE &&
+        action < WL_SESSION_JOIN_FAILURE_NEW) return false;
+    uint64_t generation = admission->join_original_id;
+    wl_evaluation_control_t *original = session->evaluation_control;
+    if (!generation ||
+        admission->join_original_actor != &wl_session_thread_cookie ||
+        wl_evaluation_control_active_attempt_id(original) != generation)
+        return false;
+    wl_evaluation_control_held_progress(original, generation);
+    wl_session_source_failure_replace(admission, original, generation);
+    wl_evaluation_control_held_progress(original, generation);
+    return true;
+}
+
 /* At most six generations per activation: request, gateway, one internal
  * cleanup or receipt split, LATE, unary registration and the return tail.
  * Ordinary PARKED bodies are already retired above UINT64_MAX / 2. */
@@ -4024,7 +4098,9 @@ wl_session_source_failure_paid(wl_session_t *session,
         wl_session_test_k3_failure_receipt(action,
             wl_evaluation_control_identity(source), &report);
 #endif
-    if (id == UINT64_MAX) wl_session_source_failure_replace(admission, NULL, 0);
+    if (id == UINT64_MAX &&
+        !wl_session_source_join_original_rotate(session, admission, action))
+        wl_session_source_failure_replace(admission, NULL, 0);
     if (admission->body_ack.stopped) {
         if (action == WL_SESSION_K3_FAILURE_ACK && !rc)
             wl_session_source_ack_complete(admission);
@@ -4108,7 +4184,9 @@ wl_session_source_join_failure_proof(wl_session_t *session, unsigned action,
             wl_session_source_failure_replace(admission, body->control,
                 body->id);
             body_stop = wl_session_source_join_failure_body_sample(body);
-        } else wl_session_source_failure_replace(admission, NULL, 0);
+        } else if (!wl_session_source_join_original_rotate(session,
+            admission, action))
+            wl_session_source_failure_replace(admission, NULL, 0);
     }
     if (admission->body_ack.stopped)
         wl_session_source_ack_begin(admission, admission->body_ack.stopped);
@@ -6478,6 +6556,7 @@ wl_session_operation_begin_step(wl_session_t *session,
         wl_session_checked_unlock(admission);
         return 0;
     }
+    wl_session_source_join_original_cut(session, admission);
     const void *parked_subject = admission->parked_subject;
     const wl_session_source_metadata_recipe_t *observation_recipe;
     /* Its real linked context excludes a retained BANK activation. */
@@ -6600,8 +6679,11 @@ wl_session_operation_begin_step(wl_session_t *session,
                 lease->bank,
                 &scope->bank_context, lease->original.control,
                 lease->original.id);
-        } else rc = wl_evaluation_control_source_metadata_enter_issued(
+        } else {
+            wl_session_source_join_original_cut(session, admission);
+            rc = wl_evaluation_control_source_metadata_enter_issued(
                 admission->source_bank, &scope->bank_context);
+        }
         if (rc) {
             /* Only this held reservation exists: no Scope/TLS was installed,
              * and non-OPEN never initialized context. Copy before unlock. */
@@ -6915,7 +6997,8 @@ initialize_step:
         wl_session_checked_unlock(admission);
         return EAGAIN;
     }
-    if (!scope->observation_open && admission->source_status_attempt)
+    if (!scope->observation_open && (admission->source_status_attempt ||
+        admission->join_original_id))
         wl_session_source_status_observe(session, admission);
     wl_session_checked_unlock(admission);
     return 0;
@@ -7229,6 +7312,14 @@ wl_session_operation_end_step(wl_session_t *session,
      * separately parked frame must not poison session admission as though it
      * were a continuation created by this STEP call. */
     admission->controlled_step_pending = continuation_pending;
+    wl_session_source_join_original_cut(session, admission);
+    if (!continuation_pending || (admission->join_original_id &&
+        admission->join_original_id != wl_evaluation_control_active_attempt_id(
+            session->evaluation_control))) {
+        admission->join_original_root = 0;
+        admission->join_original_id = 0;
+        admission->join_original_actor = NULL;
+    }
     if (!continuation_pending) {
         admission->extrema_retirement_id = 0;
         admission->extrema_retirement_owners = 0;
@@ -7254,7 +7345,7 @@ wl_session_operation_end_step(wl_session_t *session,
         if (wl_cond_signal(&admission->idle) != 0)
             wl_session_gate_fatal();
     wl_session_source_retirement_lease_cut(lease);
-    if (admission->source_status_attempt)
+    if (admission->source_status_attempt || admission->join_original_id)
         wl_session_source_status_observe(session, admission);
     if (body_scope) {
         /* A consumed receipt releases the Native lender. The admitted
@@ -9126,6 +9217,15 @@ wl_session_step_run(wl_session_t *session, wl_session_source_scope_t *scope,
                 ack = (wl_session_source_k3_borrow_t){session,
                                                       a->k3_failure_source,
                                                       a->body_ack.id};
+                wl_session_source_k3_borrow = &ack;
+                wl_session_source_k3_progress(session);
+            } else if (a && a->join_original_id &&
+                a->join_original_actor == &wl_session_thread_cookie &&
+                !previous) {
+                ack = (wl_session_source_k3_borrow_t){session,
+                                                      session->
+                                                      evaluation_control,
+                                                      a->join_original_id};
                 wl_session_source_k3_borrow = &ack;
                 wl_session_source_k3_progress(session);
             }

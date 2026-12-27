@@ -1283,6 +1283,7 @@ wl_columnar_session_reduce_cleanup_grant_end(
 static void
 wl_columnar_session_extrema_retirement_cut(const void *parent)
 {
+    wl_session_source_join_original_progress(parent);
     wl_columnar_controlled_step_t *step =
         wl_columnar_session_extrema_retirement;
     if (step && step == parent) {
@@ -15907,6 +15908,7 @@ wl_columnar_session_k3_recovery_body_begin(wl_col_session_t *sess,
         rc = wl_columnar_session_k3_frame_cut(sess);
         if (rc) return rc;
     }
+    wl_session_source_join_original_progress(sess->controlled_step);
     wl_evaluation_control_t *control = spare->control;
     if (spare->id) {
         rc = wl_evaluation_control_private_financier_parked_owned(control,
@@ -15915,6 +15917,7 @@ wl_columnar_session_k3_recovery_body_begin(wl_col_session_t *sess,
         rc = wl_evaluation_control_reset(control);
         if (rc) return rc;
     }
+    wl_session_source_join_original_progress(sess->controlled_step);
     rc = wl_evaluation_control_transfer(control, (const void *)&spare->control,
             source);
     if (rc) return rc;
@@ -25662,6 +25665,12 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
         wl_columnar_session_test_observed_transaction_checkpoint(control, 24,
             tx->round, &tx->bindings);
 #endif
+    /* The terminal transaction cannot enter a producer or charge another
+     * unit. Preserve both frame cuts around the real checkpoint. */
+    if (tx->phase == WL_SESSION_OBSERVED_DONE) {
+        wl_session_source_reduce_frame_progress(&sess->base);
+        return 0;
+    }
     if (tx->phase == WL_SESSION_RECURSIVE_EXTREMA) {
         bool scoped = wl_session_source_extrema_begin(control,
                 step->operation_id);
@@ -28521,7 +28530,6 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
         }
         step->complete = true; tx->phase = WL_SESSION_OBSERVED_DONE;
         return 0;
-    case WL_SESSION_OBSERVED_DONE: return 0;
     default: return EINVAL;
     }
 }
@@ -33735,9 +33743,11 @@ wl_columnar_session_prepared_parent_request(wl_col_session_t *sess,
      * initializer against this frame view and the retained outcome. */
     if (!p->action_settled) {
         wl_columnar_eval_stack_prepared_init_view_t initializer;
+        wl_session_source_join_original_progress(step);
         rc = wl_columnar_eval_stack_auto_initializer_inspect(p->action_frame,
                 sess, &initializer);
         if (rc) return rc;
+        wl_session_source_join_original_progress(step);
         const wl_plan_relation_t *plan = view.plan;
         if (!initializer.target || !initializer.numeric || !plan || !plan->ops
             || initializer.cursor >= plan->op_count
@@ -33750,6 +33760,7 @@ wl_columnar_session_prepared_parent_request(wl_col_session_t *sess,
             (initializer.support_identity != f->allocation_identity
             || initializer.support_id != f->id))) return EINVAL;
     }
+    wl_session_source_join_original_progress(step);
     *request = (wl_columnar_eval_serial_framed_host_request_t){
         .funding = f->control, .funding_id = f->id,
         .operation = p->control, .operation_id = p->operation_id,
@@ -36513,6 +36524,7 @@ wl_columnar_session_observed_drive(wl_col_session_t *sess,
             step->completed_owner = (wl_columnar_session_completed_owner_t){
                 .backend_active = backend_active
             };
+            wl_session_source_join_original_progress(step);
             wl_session_completed_owner_ticket_result_t ticket =
                 wl_session_completed_owner_ticket_reserve(&sess->base,
                     step->operation_identity, step->operation_id);
@@ -36598,6 +36610,7 @@ wl_columnar_session_observed_drive(wl_col_session_t *sess,
                 wl_columnar_session_test_main_birth(sess, false, NULL, 0, 0,
                     0);
 #endif
+            wl_session_source_join_original_progress(step);
             wl_evaluation_control_lexical_finance_birth_result_t born =
                 wl_evaluation_control_private_financier_birth_try(256, step);
             if (born.protocol) {
@@ -39900,8 +39913,12 @@ col_controlled_step_drive(wl_col_session_t *sess,
         step->matching_ended_completed = false;
         if (done) wl_evaluation_control_held_progress(control,
                 begin.attempt_id);
-        else wl_session_source_original_entry_observe(&sess->base, step,
+        else {
+            wl_session_source_join_original_bind(&sess->base, step,
+                begin.attempt_id);
+            wl_session_source_original_entry_observe(&sess->base, step,
                 WL_EVALUATION_CONTROL_ORIGINAL_ENTRY_ID);
+        }
         if (parent->retained_retry) step->refused = false;
         /* Old cleanup may record abort intent before any parent is born.
          * Only a genuine new BEGIN consumes that entirely unbound intent;
@@ -41272,6 +41289,10 @@ col_controlled_step(wl_col_session_t *sess,
             step->operation_active = true;
             step->matching_ended_completed = false;
             step->operation_id = begin.attempt_id;
+            /* A dirty Snapshot can begin before disposing the previous
+             * image. The later drive then inherits this exact attempt. */
+            wl_session_source_join_original_bind(&sess->base, step,
+                begin.attempt_id);
             if (snapshot) wl_columnar_session_snapshot_attempt_set(snapshot,
                     begin.attempt_id);
         }
@@ -41310,6 +41331,22 @@ col_controlled_step(wl_col_session_t *sess,
 #endif
                 observed = wl_session_source_snapshot_checkpoint(&sess->base);
                 if (!observed.selected || observed.financial_result) abort();
+            }
+        } else if (operation_active &&
+            sess->base.source_ordinary_join_candidate) {
+            /* Retain the generation outside the header being cleared. The
+             * admission stays exclusive. Do not consult a partially reset
+             * field or dispatch a callback until the header is restored. */
+            wl_evaluation_control_t *original = sess->base.evaluation_control;
+            wl_evaluation_control_join_original_progress(original,
+                operation_id);
+            for (size_t byte = 0; byte < sizeof(*step); ) {
+                size_t count = sizeof(*step) - byte;
+                if (count > 64) count = 64;
+                memset((unsigned char *)step + byte, 0, count);
+                byte += count;
+                wl_evaluation_control_join_original_progress(original,
+                    operation_id);
             }
         } else memset(step, 0, sizeof(*step));
         step->operation_id = operation_id;

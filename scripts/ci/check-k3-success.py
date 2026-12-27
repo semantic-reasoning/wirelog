@@ -147,6 +147,7 @@ def rewrite(source, tree, controller, production):
                         in (
                             "wl_session_source_failure_paid",
                             "wl_session_source_join_failure_proof",
+                            "wl_session_source_join_original_rotate",
                         )
                         else "0"
                     )
@@ -240,6 +241,7 @@ def rewrite(source, tree, controller, production):
                         in (
                             "wl_evaluation_control_held_progress",
                             "wl_evaluation_control_owned_proof_sample",
+                            "wl_evaluation_control_join_original_progress",
                         )
                         else "0,0"
                     )
@@ -458,6 +460,10 @@ def check_success(stdout, trace):
             or (after_snapshot and (count != 13 or int(marks) != count or not 0 < own <= 256))
         ):
             raise ValueError(f"unexpected clean STEP at {i}")
+        # A sole Original cannot borrow a payment from another controller.
+        # The trace only supplies a lower bound, never a coverage certificate.
+        if peaks[3] > 256:
+            raise ValueError(f"unobserved Original-only work at {i}: {peaks[3]}")
         calls.append((name, int(turns)))
         unresolved += maximum > 256
     if not any(turns > 1 for _, turns in expected):
@@ -475,12 +481,13 @@ def rotations(mode, lines):
     ack = "wl_session_source_ack_complete"
     # caller, action, consumption, limit, surviving Original, other live controls
     recovery = (paid, 4, 0, 672, 1, 3)
-    metadata = (paid, 4, 224, 256, 1, 1)
+    original = "wl_session_source_join_original_rotate"
+    metadata = (original, 4, 224, 256, 1, 1)
     expected = {
         "live-ids-reserve-depleted-repeat-step": [recovery] * 4,
         "live-ids-reserve-depleted-repeat-snapshot": [recovery] * 4,
         "root-ack-stop-max": [(paid, 1, 224, 256, 1, 0), (ack, 0, 0, 256, 0, 0)],
-        "fusion-root-1-ids-max-proof-status-step": [(proof, 8, 224, 256, 1, 1)] + [metadata] * 3,
+        "fusion-root-1-ids-max-proof-status-step": [(original, 8, 224, 256, 1, 1)] + [metadata] * 3,
         "fusion-root-1-ids-max-proof-native-ack-snapshot": [(proof, 20, 224, 256, 1, 2)],
         "--prepared-init-default": [(native, 0, 157, 256, 1, 1)],
         "--prepared-init-snapshot": [(native, 0, 157, 256, 1, 2)],
@@ -489,7 +496,7 @@ def rotations(mode, lines):
     previous = ordinal = turn = recovery_key = 0
     pairs = []
     for i, row in enumerate(expected):
-        split = row[3] == 672 or row[0] == native or row[1] == 20
+        split = row[3] == 672 or row[0] in (native, original) or row[1] == 20
         if split:
             head = next(stream, "").split()
             if len(head) != 7 or head[:2] != ["HEAD", row[0]] or head[5] != "0":
@@ -534,17 +541,7 @@ def rotations(mode, lines):
         key, ident, prefix = map(int, (key, ident, prefix))
         if tag != "NEXT":
             raise ValueError("missing opening interval")
-        if row == metadata:
-            if (
-                not key
-                or key in (old, new)
-                or (recovery_key and key != recovery_key)
-                or ident != 1 + 4 * (i - 1)
-                or not 0 < prefix <= 256
-            ):
-                raise ValueError("wrong recovery generation")
-            recovery_key = key
-        elif caller == paid and action == 1:
+        if caller == paid and action == 1:
             if key != new or ident != 1 or not 0 < prefix <= 256:
                 raise ValueError("wrong successor ACK")
         elif (key, ident, prefix) != (0, 0, 0):
@@ -558,6 +555,22 @@ def rotations(mode, lines):
         ):
             raise ValueError("wrong exchange endpoints")
         pairs.append(swap)
+        if row == metadata:
+            # The new Original samples bracket the swap. Still require
+            # the distinct recovery generation after the last sample.
+            opening, key, ident, prefix = next(stream, "").split()
+            key, ident, prefix = map(int, (key, ident, prefix))
+            if opening != "RECOVERY":
+                raise ValueError("missing recovery opening")
+            if (
+                not key
+                or key in (old, new)
+                or (recovery_key and key != recovery_key)
+                or ident != 1 + 4 * (i - 1)
+                or not 0 < prefix <= 256
+            ):
+                raise ValueError("wrong recovery generation")
+            recovery_key = key
     if next(stream, None) is not None:
         raise ValueError("unexpected exchange")
     return pairs
@@ -573,6 +586,16 @@ def reject_corrupt_rotations(mode, lines):
         except ValueError:
             continue
         raise ValueError("accepted damaged retirement")
+    for i, line in enumerate(lines):
+        if line.startswith("RECOVERY "):
+            for field, value in ((1, "0"), (2, "2"), (3, "257")):
+                bad = line.split()
+                bad[field] = value
+                try:
+                    rotations(mode, lines[:i] + [" ".join(bad)] + lines[i + 1 :])
+                except ValueError:
+                    continue
+                raise ValueError("accepted damaged recovery")
     for bad_lines in (lines[:-1], lines[::-1], lines + lines[:1]):
         try:
             rotations(mode, bad_lines)
@@ -599,7 +622,11 @@ def run(build, work, jobs):
     unresolved = check_success(baseline, result.stderr)
     print(result.stderr, end="", flush=True)
     summary = result.stderr.splitlines()
+    gap = summary[5].split()
+    # Inject a missed sample without touching the sums or the payer peak.
+    gap[10] = "257"
     for invalid in (
+        [*summary[:5], " ".join(gap), *summary[6:]],
         summary[:-1],
         summary[::-1],
         summary[:40] + ["PAYER wl_session_step 1 2 13 257 - 0"] + summary[41:],
@@ -659,7 +686,7 @@ def run(build, work, jobs):
             records = [
                 line
                 for line in result.stderr.splitlines()
-                if line.startswith(("SWAP ", "HEAD ", "OWNER ", "NEXT "))
+                if line.startswith(("SWAP ", "HEAD ", "OWNER ", "NEXT ", "RECOVERY "))
             ]
             for line in records:
                 print(mode, line, flush=True)
@@ -673,14 +700,15 @@ def run(build, work, jobs):
                 coverage[caller, left, right] += 1
                 over += int(before) + int(body) + int(after) > 256
     e = "wl_evaluation_control_"
-    paid, observed = e + "charge_locked/store", e + "charge_locked/atomic"
+    observed = e + "charge_locked/atomic"
     body_sample, held = e + "owned_proof_sample/atomic", e + "held_progress/atomic"
     expected = Counter(
         {
             ("wl_session_source_failure_paid_head", held, held): 8,
-            ("wl_session_source_failure_paid", held, held): 11,
+            ("wl_session_source_failure_paid", held, held): 8,
+            ("wl_session_source_join_original_rotate_head", held, held): 4,
+            ("wl_session_source_join_original_rotate", held, held): 4,
             ("wl_session_source_failure_paid", held, observed): 1,
-            ("wl_session_source_join_failure_proof", paid, "return"): 1,
             ("wl_session_source_join_failure_proof_head", body_sample, held): 1,
             ("wl_session_source_join_failure_proof", held, body_sample): 1,
             ("wl_session_source_join_return_paid_head", held, held): 2,

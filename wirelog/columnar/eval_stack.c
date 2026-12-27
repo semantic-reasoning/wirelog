@@ -9127,16 +9127,20 @@ wl_columnar_eval_stack_auto_initializer_inspect(
         &allocation->initializer;
     const wl_columnar_eval_stack_auto_t *a = &allocation->automatic;
     if (!wl_columnar_eval_stack_auto_initializer_pending(f)) return ENOENT;
+    wl_session_source_join_original_progress(session->controlled_step);
     int rc = wl_columnar_eval_stack_framed_authenticate(f, session, &f->framed);
     if (rc) return rc;
     if (a->identity != a || a->frame != f || (!a->launch && !i->launch_consumed)
         || a->busy || i->busy) return EBUSY;
+    wl_session_source_join_original_progress(session->controlled_step);
     if (i->target && (i->target != &a->receipt
         || wl_columnar_eval_stack_prepared_init_prove(f,
         &f->framed.child, NULL))) return EINVAL;
+    wl_session_source_join_original_progress(session->controlled_step);
     rc = wl_columnar_eval_stack_initializer_key_prove(f,
             &f->framed.cleanup_receipt_key, NULL);
     if (rc) return rc;
+    wl_session_source_join_original_progress(session->controlled_step);
     out->phase = a->phase == WL_COLUMNAR_EVAL_STACK_AUTO_CANCELLED ?
         WL_COLUMNAR_EVAL_STACK_PREPARED_INIT_CANCELLED : i->phase;
     out->action = i->before_phase;

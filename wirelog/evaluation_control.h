@@ -188,6 +188,10 @@ int wl_evaluation_control_held_sample(wl_evaluation_control_t *, uint64_t);
  * the caller must latch cancellation before handoff or FINISH. After the
  * final decision only irreversible settlement may use this neutral read. */
 void wl_evaluation_control_held_progress(wl_evaluation_control_t *, uint64_t);
+/* A retained JOIN Original is independent of the current private grant.
+ * A neutral cancellation read neither debits nor settles either payer. */
+void wl_evaluation_control_join_original_progress(wl_evaluation_control_t *,
+    uint64_t);
 
 /* Synchronous only, while the caller owns the live Native generation
  * through predispatch refusal or the committed CHILD return.
@@ -204,6 +208,7 @@ void wl_evaluation_control_registration_sample(wl_evaluation_control_t *,
 extern unsigned wl_evaluation_control_test_registration_cancel_at;
 extern unsigned wl_evaluation_control_test_registration_samples;
 uint64_t wl_evaluation_control_test_held_samples(void);
+uint64_t wl_evaluation_control_test_join_original_samples(void);
 extern unsigned wl_evaluation_control_test_registration_stops;
 #endif
 /* Charge only if expected_attempt_id is still active; stale calls mutate nothing. */

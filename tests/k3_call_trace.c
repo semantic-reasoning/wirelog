@@ -44,6 +44,9 @@ static _Thread_local struct {
     const char *rotation;
     unsigned long long before, after, identity, generation;
     int split;
+    /* A live Original closes the swap before the recovery grant exists.
+    * Independently retain the next opening through its first sample. */
+    int recovery_pending;
     const char *crossing, *peak_crossing;
 } trace;
 
@@ -133,7 +136,7 @@ wl_k3_publish(const void *control, wl_k3_units_t key, wl_k3_units_t id,
     if (!key ||
         ledger.active >= sizeof(ledger.live) / sizeof(*ledger.live)) abort();
     wl_k3_slice();
-    if (trace.rotation && trace.after) {
+    if ((trace.rotation && trace.after) || trace.recovery_pending) {
         if (trace.next_key) abort();
         trace.next_birth = ledger.clock;
         trace.next_key = key;
@@ -168,7 +171,7 @@ void
 wl_k3_switch(const char *site, unsigned action)
 {
     if (!trace.depth) return;
-    if (trace.rotation) abort();
+    if (trace.rotation || trace.recovery_pending) abort();
     trace.action = action;
     trace.next_key = trace.next_id = trace.next_birth = 0;
     trace.switch_at = ledger.clock;
@@ -189,7 +192,12 @@ wl_k3_exchange(wl_k3_units_t old, wl_k3_units_t next, wl_k3_units_t id,
     for (unsigned i = 0; i < ledger.active; ++i) {
         wl_k3_attempt_t *a = &ledger.live[i];
         if (a->key == old || a->key == next) abort();
-        if (a->control == trace.root) root = 1;
+        if (a->control == trace.root) {
+            root = 1;
+            if (!strcmp(trace.rotation,
+                "wl_session_source_join_original_rotate")
+                && frame != a->key) abort();
+        }
         if (a->key == frame && frame == trace.identity &&
             a->id == trace.generation) held = 1;
     }
@@ -238,6 +246,15 @@ wl_k3_boundary(const char *site, unsigned long long identity,
             !strcmp(site, "wl_evaluation_control_private_source_sample/atomic"))
             trace.access->terminal = 0;
     }
+    if (trace.recovery_pending && trace.next_key) {
+        if (!trace.access || trace.access->key != trace.next_key ||
+            trace.access->id != trace.next_id ||
+            strcmp(site, "wl_evaluation_control_held_progress/atomic"))
+            abort();
+        fprintf(stderr, "RECOVERY %llu %llu %llu\n", trace.next_key,
+            trace.next_id, ledger.clock - trace.next_birth);
+        trace.recovery_pending = 0;
+    }
     if (trace.rotation && (!trace.after || trace.split) &&
         (!identity || !generation || trace.identity != identity ||
         trace.generation != generation)) abort();
@@ -260,6 +277,9 @@ wl_k3_boundary(const char *site, unsigned long long identity,
         fprintf(stderr, "SWAP %s %s %llu %llu %llu %s\n", trace.rotation,
             trace.previous, trace.before, trace.after - trace.before,
             trace.gap - trace.after, site);
+        if (trace.action == 4 &&
+            !strcmp(trace.rotation, "wl_session_source_join_original_rotate"))
+            trace.recovery_pending = 1;
         trace.rotation = NULL;
         trace.after = 0;
         trace.split = 0;
@@ -306,6 +326,7 @@ wl_k3_leave(int result)
             fprintf(stderr, " %llu %llu", trace.work[i], trace.high[i]);
         fputc('\n', stderr);
     }
+    if (trace.recovery_pending) abort();
     memset(&trace, 0, sizeof(trace));
     return result;
 }
