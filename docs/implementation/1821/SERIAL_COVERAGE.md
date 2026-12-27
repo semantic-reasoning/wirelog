@@ -181,10 +181,10 @@ until the product contract justifies exclusion.
 |---|---|---|
 | C01 / S02,S13 | Numeric expression decoder accepts column numeric variables, INT/FLOAT/BOOL literals, integer/float arithmetic/comparison, CRC/hash and numeric aggregate tags; default returns ENOTSUP | R. `expr.c:wl_columnar_expr_attempt_decode` polls bytes/digits and evaluation instructions. String/symbol/extension/library expressions require explicit metered admission or refusal, G5; no unlimited expression fallback |
 | C02 / S13 | `crc32_variant` ethernet/castagnoli; `mbedTLS` disabled/enabled/auto | R. Both integer CRC fixtures exist; library crypto is not certified by numeric tests. Enabled-library paths need finite admission/error semantics or refusal before invocation, G5/G6 |
-| C03 / S13 | Native C11/POSIX/Windows threading, forced `threads=posix`; serial worker count versus coordinator/multiworker | R serial ABI/thread-affinity checks; P global worker allowance. Run the same serial contracts on supported backends; existing ABI-aware work formulas must not assume LP64, G6. [#2543](#c03-and-c06-native-gcc-and-clang-serial-qualification-2543) runs the serial tests with the C11 backend on Linux x86_64 GCC and Clang |
+| C03 / S13 | Native C11/POSIX/Windows threading, forced `threads=posix`; serial worker count versus coordinator/multiworker | R serial ABI/thread-affinity checks; P global worker allowance. Run the same serial contracts on supported backends; existing ABI-aware work formulas must not assume LP64, G6. [#2543](#c03-and-c06-native-gcc-and-clang-serial-qualification-2543) runs the serial tests with the C11 backend on Linux x86_64 GCC and Clang; [#2544](#c03-and-c06-c11-and-forced-posix-serial-ownership-2544) checks thread ownership and cancellation on the C11 and forced POSIX backends |
 | C04 / S09,S13 | Batch bytes/strict, delta selectors/right-delta and output policy | Ordinary serial JOIN host qualifies actual chosen destination, strict refusal, local cap after committed sink ACK, private rollback and retry. Shared counters remain #1822; other operator policy intersections retain G6 |
 | C05 / S01,S13 | `embedded`, `ipc`, IO/plugin loader, Arrow/import/export and extension callbacks | IO/transport outside serial evaluation; R for resulting representations and expressions when consumed by an operator, H only for callback bodies. Qualification G5/G6; enabled options cannot bypass source/child admission. #2301: INLINE EDBs, with layouts from session creation and rows from host insertion, are consumed by VARIABLE and MAP; adapters unchanged |
-| C06 / S13 | Android/iOS cross builds, MSVC/Clang/GCC, debug/release/sanitizers; logging ceiling, fuzz/docs switches | R serial behavior/ABI qualification; build-only tooling is not a new evaluator route. Local tests below do not certify all targets; G6 and final #1824 qualification. [#2543](#c03-and-c06-native-gcc-and-clang-serial-qualification-2543) records native Linux x86_64 GCC and Clang debug, release and ASan/UBSan rows |
+| C06 / S13 | Android/iOS cross builds, MSVC/Clang/GCC, debug/release/sanitizers; logging ceiling, fuzz/docs switches | R serial behavior/ABI qualification; build-only tooling is not a new evaluator route. Local tests below do not certify all targets; G6 and final #1824 qualification. [#2543](#c03-and-c06-native-gcc-and-clang-serial-qualification-2543) records native Linux x86_64 GCC and Clang debug, release and ASan/UBSan rows; [#2544](#c03-and-c06-c11-and-forced-posix-serial-ownership-2544) adds GCC TSan and forced POSIX rows |
 | C07 / S07,S13 | Optimizer selects LFTJ, SIP, K_FUSION, EXCHANGE or materialized JOIN | R serial work follows O05/O09–O12/F05/F06; P redistribution. Refusal today is not permission to omit a default/supported optimizer result from final coverage, G3–G5 |
 
 ## Serial options and runtime registration (#2546)
@@ -347,7 +347,8 @@ All three builds also produced `libwirelog_static.a`. With `threads=native`,
 [thread selection](../../../wirelog/meson.build) uses a link probe for
 `thrd_create` and `thrd_join` and defines `WL_HAVE_C11_THREADS` on success.
 The iOS result exercises automatic fallback. Forced POSIX and runtime
-ownership checks belong to #2544.
+ownership checks are recorded for Linux in
+[#2544](#c03-and-c06-c11-and-forced-posix-serial-ownership-2544).
 
 For each row the build log shows the selected thread object and the
 following ten units compiled separately for the dynamic library and the
@@ -612,13 +613,160 @@ and the Android and iOS builds in
 [Mobile cross-build evidence](#mobile-cross-build-evidence-2547). They
 leave open:
 
-- forced `threads=posix` and TSan (#2544);
+- forced `threads=posix` and TSan
+  ([#2544](#c03-and-c06-c11-and-forced-posix-serial-ownership-2544));
 - enabled `mbedTLS` and other optional libraries (#2546);
 - aarch64 and macOS native runs, an ILP32 target (no cross file or CI job
   builds one), the `-Dwirelog_log_max_level=error` release ceiling, the
   shipped LTO and hook-free library, Clang `-O0` and per-PR `-O0`
   coverage in CI, the combined matrix and the same-candidate rerun
   (#2304).
+
+## C03 and C06: C11 and forced POSIX serial ownership (#2544)
+
+This section supplies #2304 with C03 and C06 rows for the C11 and forced
+POSIX thread backends on one Linux x86_64 host. The product sources are
+those of main commit `eee40cc1b`: tree `wirelog/` `47964696` and
+`meson.build` `6e5e2ab0`. Only the test files change; the tested
+`tests/test_evaluation_retry.c` blob is `960679b4` and `tests/meson.build`
+is `9ca336bd`. The host runs glibc 2.44 (LP64), GCC 16.2.1 and Meson
+1.13.1.
+
+| Build | Setup beyond `-Dtests=true -Dexamples=false` | Selected source | Product flags in tests |
+|---|---|---|---|
+| C11 | `--buildtype=debug -Db_lto=false` | `thread_c11.c`, `-DWL_HAVE_C11_THREADS` | `-O0 -g` |
+| POSIX | same plus `-Dthreads=posix` | `thread_posix.c` | `-O0 -g` |
+| TSan | CI PR TSan setup with `CC=gcc` | `thread_posix.c` | `-O1 -g -fsanitize=thread` |
+| ASan/UBSan | CI anchor `configure_asan_ubsan` | `thread_c11.c`, `-DWL_HAVE_C11_THREADS` | `-O2 -g -fsanitize=address,undefined` |
+
+Meson printed `Threading backend: C11 <threads.h>` for the C11 build and
+`Threading backend: POSIX pthreads (forced via -Dthreads=posix)` for the
+POSIX build. The selected source and macro come from
+`compile_commands.json` for `columnar/eval_serial.c`. The TSan setup is
+`-Db_sanitize=thread -Db_lundef=false -Dthreads=posix -Doptimization=1
+--buildtype=debug`, as in `ci-pr.yml`.
+
+### The real attempt
+
+`threaded_cancellation` in
+[test_evaluation_retry.c](../../../tests/test_evaluation_retry.c) runs one peer
+thread against the declared INT32 join of a controlled session. The owner posts
+a command to the peer and waits on a mutex and condition variable until the peer
+has finished it, so every peer call is ordered against the owner's own step.
+Only the owner checks results. The case adds 16 assertions to the file's
+existing 105. Three check that the peer retains its own control reference, that
+its thread starts and that it joins; the other 13 cover:
+
+- **Wrong-thread refusal.** The owner steps until it returns `EAGAIN`
+  while the test-only retirement view reports native resources registered
+  for the active attempt. The peer's STEP, INSERT, checked destroy, control
+  reset and configure then each return `EBUSY`. The checked destroy leaves
+  its alias unchanged, and the attempt ID, its consumed work, the completed
+  report and the retirement view are all unchanged.
+- **Cancellation before publication.** At observed transaction phase 24
+  inside the owner's attempt, the peer repeats those refusals and then
+  calls `request_cancel`. The hook checks that the active attempt is the
+  one that parked. The step returns CANCELLED with the `reach` head
+  unchanged. The report names the same attempt with CANCELLED stop and
+  result and zero execution and cleanup status.
+- **Quiescent reset.** The peer's reset returns 0, and the owner's retry
+  matches an uncontrolled reference session row for row.
+- **Late request.** From inside the delta callback of a later attempt,
+  after its publication cutoff, the peer repeats the refusals and cancels.
+  That attempt still returns 0 and delivers both removals (signed sum -2),
+  and its report has no stop, result 0 and zero statuses. The next attempt
+  returns CANCELLED with the head unchanged. After a peer reset the owner's
+  retry matches the reference again.
+- **Ownership after drain.** The peer runs a STEP of its own to completion,
+  then the owner steps again; both match the reference.
+- **Retained control lifetime.** The first session is destroyed and a new
+  session attaches the same control and matches the reference. After that
+  session is destroyed and the creator releases its reference, the peer reads
+  the same report, attaches and detaches a key, reads a reference count of 1,
+  then cancels and releases that reference (not asserted).
+
+### Which comparator ran
+
+With gdb on the unsanitized binaries of an earlier revision of the test, the
+first thread comparison in the peer's parked STEP was the actor check of a
+parked financial offer in `wl_session_operation_begin_step`
+([session.c](../../../wirelog/session.c)), `thrd_equal` in the C11 build and
+`pthread_equal` in the POSIX build. The gdb runs stopped there. In the source
+the call returns right after that check, before backend entry, and the test
+asserts that it returned `EBUSY`. The test creates its one peer thread through
+`wl_thread_create`, which the build implements in `thread_c11.c` or
+`thread_posix.c`. The earlier revision differed in comments, in lacking the
+parked-attempt ID comparison, and in checking that the peer's final release
+cleared the test's own pointer where the committed test reads the reference
+count. The ID comparison calls no library function, and the reference count read
+runs after every call counted in this section.
+
+While the peer ran its own STEP after drain, the same binaries made 58,555
+thread comparisons on the peer thread, the same count in both builds. The
+most frequent were `wl_columnar_eval_serial_framed_thread` (25,323),
+`wl_columnar_session_main_actor` (7,929) and
+`wl_columnar_eval_plan_numeric_thread` (6,462). These are call counts, not
+a check of each call's result.
+
+The first `EAGAIN` of an attempt is not such a park. Before the step registers
+native resources, `wl_columnar_session_retirement_native_equal`
+([columnar/session.c](../../../wirelog/columnar/session.c)) accepts any thread,
+so a host-serialized STEP from another thread continues the attempt. A gdb run
+on an earlier revision of the test showed one such peer STEP charging 64 units
+at transaction initialization. The test does not assert this behavior.
+
+### Results
+
+The committed test passed `meson test evaluation_retry` on all four builds with
+121 assertions, 16 of them new; the TSan run took 45.8 s. Run directly 100 times
+in a row, with `MALLOC_PERTURB_` set to 2 through 101 in turn, it passed every
+run with 121 assertions on the C11 build (2.31 to 2.44 s) and on the POSIX build
+(2.22 to 2.33 s).
+
+With the earlier revision of the test, each build also ran 113 named tests with
+`--num-processes 4`, or 2 under a sanitizer: the 96 tests whose command is
+`test_evaluation_control`, `test_evaluation_work`, `test_evaluation_serial` or
+`test_evaluation_retry`, then `evaluation_attempt_owner`,
+`evaluation_attempt_identity`, `evaluation_join_scalar_recovery`,
+`evaluation_numeric_plan`, `evaluation_prepared_lifecycle`,
+`evaluation_observed_owner_recovery`, `controlled_recovery`,
+`controlled_recovery_serial_report`, `session_admission`,
+`evaluation_source_finance` and `threading_doc`, and six tests whose code
+reaches other owner-thread checks: `eval_cleanup`,
+`evaluation_output_materialization`, `evaluation_observer_resources`,
+`evaluation_physical_retirement`, `evaluation_recursive_string_source_1_0` and
+`evaluation_materialized_selectors_hash`. `evaluation_observed_owner_recovery`
+is in both of the first two groups, so Meson ran 112 distinct tests.
+
+| Build | Options | Result |
+|---|---|---|
+| C11 | none | 112 OK |
+| POSIX | none | 112 OK |
+| ASan/UBSan | `--timeout-multiplier 4` | 112 OK; no `runtime error`, `AddressSanitizer` or `LeakSanitizer` report |
+| TSan | `--timeout-multiplier 8`, `TSAN_OPTIONS=halt_on_error=1:second_deadlock_stack=1` | 111 OK, no ThreadSanitizer report; `evaluation_join_scalar_recovery` timed out at 960 s |
+
+`evaluation_join_scalar_recovery` also timed out at 960 s when run alone on this
+TSan build, and in a 106-test run on the unchanged main binaries (the same tests
+without the last six). Its executable does not contain the changed test file. In
+PR CI run 51758147230 on `33debfafe`, a commit on the #2541 branch, it passed
+under TSan in 591 s (GCC) and 378 s (Clang). The local timeout therefore says
+nothing about this change and leaves that test's TSan result to CI.
+
+Of the 112, 71 carry suite `tsan-pr-exempt`, which the PR TSan shards skip
+and the advisory main TSan job runs. `evaluation_retry` is not exempt, so
+the PR TSan shards run all 16 new assertions, within a 60 s timeout that
+those shards multiply by 8.
+
+The C11 rows are functional evidence only. TSan intercepts pthreads, and
+[THREADING.md](../../THREADING.md) records native C11 TSan as a
+compile-only advisory (issue #826).
+
+### Left to the parent and siblings
+
+These rows do not cover Clang, Windows or macOS with either backend, or
+the iOS automatic POSIX fallback at run time. #2304 owns the combined
+matrix and the same-candidate rerun. Operator-specific whole-path
+certificates stay with #2370 and parallel work sharing with #1822.
 
 ## Concrete remaining implementation groups
 
