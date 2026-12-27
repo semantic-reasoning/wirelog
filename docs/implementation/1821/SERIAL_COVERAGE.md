@@ -187,6 +187,142 @@ until the product contract justifies exclusion.
 | C06 / S13 | Android/iOS cross builds, MSVC/Clang/GCC, debug/release/sanitizers; logging ceiling, fuzz/docs switches | R serial behavior/ABI qualification; build-only tooling is not a new evaluator route. Local tests below do not certify all targets; G6 and final #1824 qualification. [#2543](#c03-and-c06-native-gcc-and-clang-serial-qualification-2543) records native Linux x86_64 GCC and Clang debug, release and ASan/UBSan rows |
 | C07 / S07,S13 | Optimizer selects LFTJ, SIP, K_FUSION, EXCHANGE or materialized JOIN | R serial work follows O05/O09–O12/F05/F06; P redistribution. Refusal today is not permission to omit a default/supported optimizer result from final coverage, G3–G5 |
 
+## Serial options and runtime registration (#2546)
+
+For #2304, C03 and C06 used Linux x86-64 LP64, glibc 2.44, GCC 16.2.1,
+GNU ld 2.47, Meson 1.13.1 and Ninja 1.13.2. The production revision is
+`eee40cc1b76f7daef6ac111939296d45dc77e857`. The test tree before this
+ledger entry is `db0d75b040cc3664c094806d4e61d1c1fd9a8fc9`.
+All builds used C11, `-O0 -g`, no LTO or sanitizer, the default trace
+ceiling and the native threading default. The C11 link probe succeeded.
+The compile database selects `thread_c11.c` and `WL_HAVE_C11_THREADS`.
+#2544 covers forced POSIX and thread ownership.
+
+| Build | mbedTLS option and selected provider | Embedded / IPC | CLI loader | CRC default | Focused / broader passes |
+|---|---|---|---|---|---|
+| base | disabled, none | off / off | off | Ethernet | 13 / 22 |
+| full | enabled, tfpsacrypto 1.2.0 | on / on | on | Castagnoli | 14 / 22 |
+| emb | auto, tfpsacrypto 1.2.0 | on / off | off | Ethernet | 2 / — |
+| ipc | disabled, none | off / on | off | Ethernet | 1 / — |
+
+### Which options change evaluation
+
+- **C02, provider.** [Meson](../../../meson.build) probes the PSA interface.
+  Both successful discoveries defined `WL_MBEDTLS_ENABLED=1` and linked
+  `libtfpsacrypto.so.2` into the expression test. The base build omitted
+  both. In [session_maps](../../../tests/test_evaluation_expression_crypto.c),
+  integer and string digest MAPs reach the provider on populated inputs.
+  Stops leave output unpublished. Reset and retry verify three rows, signed
+  updates and no duplicate event on a further step. Without the provider,
+  the populated MAP returns `ERANGE`, leaves no cleanup debt and recovers
+  after removing the inputs and resetting. The same binary exercises
+  HMAC, UUID, FILTER and helper faults according to the compiled branch.
+  PSA calls are cooperative boundaries. With provider discovery disabled
+  below, auto warned, omitted the macro and passed the disabled expression
+  checks. Explicit enabled failed setup at the required PSA link check.
+  The optional native `mbedTLS_prefix` provides another discovery method
+  for the same interface. These builds used no prefix.
+- **C02, CRC.** The variant sets the default macro in
+  [crc32.h](../../../wirelog/crc32.h). The two expression tags call
+  Ethernet and Castagnoli explicitly. `evaluation_numeric_operators`
+  compares both integer paths against the corresponding implementations
+  in both builds. `crc32_eval` also checks the language built-ins.
+- **C05, configuration.** In production C sources only
+  [api_facade.c](../../../wirelog/api_facade.c) tests `WIRELOG_EMBEDDED`
+  and `WIRELOG_IPC`. `wirelog_public_api` checks each linked getter against
+  independent expectations from Meson, including both mixed settings.
+  IPC enabled found zlib 1.4. The bundled nanoarrow subproject still
+  defaults to IPC disabled. Neither flag selects another serial operator.
+- **C05, I/O.** The desktop CLI compiles
+  [plugin_loader.c](../../../wirelog/cli/plugin_loader.c) only when enabled
+  on a supported host. Windows excludes dlopen and mobile builds omit the
+  CLI. [cli_adapter](../../../tests/test_cli_adapter.py) exercises the real
+  executable. An unregistered scheme fails before output. The disabled CLI
+  rejects the load option. The enabled CLI rejects the bad ABI fixture,
+  then a fresh invocation with the valid plugin records one read and emits
+  only `out(17)`. The marker distinguishes a read of an empty source from
+  skipping it. Registration and transport precede serial execution.
+  `io_dispatch` covers the in-process adapter path independently.
+- **C05, storage.** `evaluation_source_shapes` compares controlled and
+  ordinary sessions. [self_denials_and_parity](../../../tests/test_evaluation_cold_sources.c)
+  exercises sealed and loaded input. Its denial sweep requires `ENOSPC`,
+  the budget flag, an empty head and balanced credit before reset and retry.
+  `evaluation_cold_evaluating_sources` interrupts evaluating SNAPSHOT and
+  checks complete delivery or preserved registry and credit before retry.
+  In a separate `evaluation_cold_twice_sources` pass per build,
+  `twice_absent_case` compares missing inputs against the uncontrolled
+  session. An empty left input can preserve output types after a scan.
+  An absent required right input returns `ENOTSUP` before scanning and
+  retains the original credit.
+- **C05, extensions.** [session_positive and session_stops](../../../tests/test_evaluation_expression_extensions.c)
+  check both call tags, MAP and FILTER. All six ABI/route combinations
+  inject cancellation, work exhaustion, invalidation and overflow at
+  engine checkpoints. They check the previous generation and event count,
+  then reset, retry, retract and reinsert. A missing scalar binding returns
+  `WL_COLUMNAR_EXPR_MISSING_EXTENSION`. Callback failures and invalid
+  results have distinct internal statuses. The facade reports execution
+  errors separately from allocation failure. Snapshot retention, lookup
+  leases and callback lifetime have separate tests. Interruptibility inside
+  the external callback is outside this evidence.
+
+The observation meter instruments observations for #2370. Logging changes
+diagnostic emission. Examples, fuzz and documentation switches do not
+select a production evaluator. Android and iOS have separate build rows
+below. #2304 retains the integrated single-revision rerun.
+
+### Reproduce the option matrix
+
+Run from the repository root with the toolchain above. Meson records the
+selection in each build's `meson-logs/meson-log.txt`, `wirelog-config.h`
+and `compile_commands.json`. The table counts the `focus` and `broad`
+groups. Two additional source passes and one discovery fallback pass
+bring the total to 77. The rejected setup is counted separately.
+
+```bash
+setup_options() {
+  local dir="$1"
+  shift
+  CC=gcc meson setup "$dir" --buildtype=debug -Db_lto=false -Dexamples=false "$@"
+}
+setup_options build-base
+setup_options build-full -DmbedTLS=enabled -Dembedded=true -Dipc=enabled \
+  -Dio_plugin_dlopen=enabled -Dcrc32_variant=castagnoli
+setup_options build-emb -Dembedded=true -DmbedTLS=auto
+setup_options build-ipc -Dipc=enabled
+meson test -C build-emb --logbase focus wirelog_public_api evaluation_expression_crypto
+meson test -C build-ipc --logbase focus wirelog_public_api
+for b in build-base build-full; do
+  extra=()
+  if [[ $b == build-full ]]; then extra=(plugin_loader); fi
+  meson test -C "$b" -j10 --logbase focus --print-errorlogs \
+    wirelog_public_api cli_adapter evaluation_expression_crypto \
+    evaluation_extension_lookup session_extension_snapshot evaluation_source_shapes \
+    evaluation_cold_self_denials_sources evaluation_cold_evaluating_sources \
+    evaluation_expression_extensions_{session_positive,host_errors,public_errors} \
+    evaluation_expression_extensions_session_stops_{0,1}_0 "${extra[@]}"
+  meson test -C "$b" -j10 --logbase broad --print-errorlogs \
+    io_adapter io_dispatch extension_registry extension_filter extension_replay \
+    cli_version cli_parse_diagnostics error_model cryptographic_hashes symbol_digests \
+    crc32_eval crc32_parser evaluation_numeric_operators evaluation_expression_strings \
+    evaluation_cold_schema_registry evaluation_cold_edb_head_sources \
+    evaluation_expression_extensions evaluation_join_forward_refusals \
+    evaluation_expression_extensions_session_stops_{0,1}_{1,2}
+  meson test -C "$b" --no-rebuild --logbase absence evaluation_cold_twice_sources
+done
+
+# Hide provider metadata in these two fresh directories only.
+mkdir -p build-empty-pc
+no_provider() (
+  export PKG_CONFIG_LIBDIR="$PWD/build-empty-pc" PKG_CONFIG_PATH= CMAKE=/bin/false
+  setup_options "build-miss-$1" "-DmbedTLS=$1"
+)
+if no_provider enabled; then exit 1; fi
+grep -F 'mbedTLS enabled requires a linkable PSA Crypto provider' \
+  build-miss-enabled/meson-logs/meson-log.txt
+no_provider auto
+meson test -C build-miss-auto -j16 --logbase miss evaluation_expression_crypto
+```
+
 ## Mobile cross-build evidence (#2547)
 
 C03 and C06 cover three CI targets here. Both main runs built wirelog 0.74.0

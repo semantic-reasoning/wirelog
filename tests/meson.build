@@ -6540,6 +6540,10 @@ test('wirelog_advanced_spill_budget_join_aggregate', test_wirelog_advanced_spill
 test_wirelog_public_api_exe = executable(
   'test_wirelog_public_api',
   files('test_wirelog_public_api.c'),
+  c_args: [
+    '-DWL_TEST_EXPECT_EMBEDDED=' + (is_embedded ? '1' : '0'),
+    '-DWL_TEST_EXPECT_IPC=' + (ipc_option == 'enabled' ? '1' : '0'),
+  ],
   include_directories: [wirelog_inc, wirelog_src_inc],
   link_with: wirelog_lib,
 )
@@ -9686,3 +9690,15 @@ foreach part : ['2', '3', '4']
          suite: ['unit', 'tsan', 'tsan-pr-exempt'], timeout: 120)
   endforeach
 endforeach
+
+# Exercise the shipped CLI, since test_plugin_loader compiles its own loader.
+if not mobile_cross
+  adapter_args = [files('test_cli_adapter.py')[0], wirelog_cli.full_path()]
+  adapter_deps = [wirelog_cli]
+  if io_plugin_dlopen_option == 'enabled' and not is_windows
+    adapter_args += [mock_plugin_lib.full_path(), mock_plugin_bad_abi_lib.full_path()]
+    adapter_deps += [mock_plugin_lib, mock_plugin_bad_abi_lib]
+  endif
+  test('cli_adapter', baseline_py3, args: adapter_args, depends: adapter_deps,
+       suite: 'cli', timeout: 120)
+endif
