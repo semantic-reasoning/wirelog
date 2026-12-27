@@ -6803,6 +6803,10 @@ wl_columnar_eval_stack_prepared_init_register(
     i->plan = owner->plan; i->cursor = owner->cursor;
     i->numeric_phase = owner->phase;
     i->operation = &owner->plan->ops[owner->cursor];
+    /* Keep the complete by-value actor return in its own interval. The
+     * support remains held through registration. Only R3 latches a new
+     * stop here, including one racing this neutral observation. */
+    if (funding) wl_evaluation_control_held_progress(funding, id);
 #if defined(WL_HAVE_C11_THREADS)
     i->actor = thrd_current();
 #elif defined(_WIN32) || defined(_WIN64)

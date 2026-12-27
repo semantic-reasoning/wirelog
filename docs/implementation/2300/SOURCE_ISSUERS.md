@@ -1451,7 +1451,8 @@ its report independently of the constructor result.
 | --- | --- |
 | R1 | Host admission or refusal, or initializer availability for non-batch unary |
 | R2 | Target, owner, host and Original identity |
-| R3 | Plan, cursor, actor, prior target and scalar flags |
+| R2a | Binding, plan, cursor, numeric phase and operation index on funded registration only |
+| R3 | Actor, prior target and scalar flags |
 | R4 | Key, cursors, causes and admission flags |
 | R5 | Remaining journal flags and CAPTURE phase |
 | R6 | Selection output |
@@ -1510,23 +1511,47 @@ alone supplies another RMW.
 | Interior | Operations including stores | Upper | With both ends and sticky call |
 | --- | --- | ---: | ---: |
 | R1 to R2 | Admission test, identity, frame, session, target, owner, host, Original pair and identity accessor | 80 | 232 |
-| R2 to R3 | Binding pair, plan, cursor, phase, operation index, actor, prior phase and commit, join and scalar flags | 102 | 254 |
+| R2 to R2a | Binding pair, plan, cursor, phase and operation index | 39 | 191 |
+| R2a to R3 | Complete actor return, prior phase and commit, join and scalar flags | 107 | 155 |
 | R3 to R4 | Key and reset of cursors, causes and six flags | 96 | 248 |
 | R4 to R5 | Seven journal and phase stores | 56 | 208 |
 | R5 to R6 | Selection store | 8 | 160 |
 
-For R2 to R3 allow eight for the binding pair, 18 for plan, cursor and
-phase, 13 for the operation index, 36 for the system thread call and
-transfer of up to 16 actor bytes, 12 for the two prior fields and 15
-for join and scalar flags including the snapshot ownership read. Count
-subscript and address separately, and count both the logical operator
-and its short-circuit decision. The actor allowance covers the target
-and call, member destination and 32
-byte reads and writes. R3 to R4 allows 48 for five 64-bit field copies
+R2a is a neutral held observation of the same support. It never enters
+observe_attempt. Only R2 to R2a needs the preceding 104 sticky allowance.
+The 48 endpoint allowance includes the funding test and generation
+proof at either endpoint. R3 still latches a pending stop before R4.
+The six cancellation positions and the earlier Original decision are
+unchanged. No new support or performed-work credit is created.
+
+For R2 to R2a allow eight for the binding pair, 18 for plan, cursor and
+phase, and 13 for the operation index. For R2a to R3 reserve 80 for the
+actor, 12 for the two prior fields and 15 for join and scalar flags
+including the snapshot ownership read. The actor allowance covers up
+to 16 bytes each for the hidden result write, caller read and store,
+plus 32 for the call, argument and result addresses and binding. The
+thread library interior remains opaque. The same allowance covers the
+scalar return on Linux x86-64 and Windows DWORD. Count subscript and
+address separately and include the logical and short-circuit decisions.
+R3 to R4 allows 48 for five 64-bit field copies
 including addressing, and 48 for eleven chained scalar resets.
 The bounds include cancellation inside registration. They do not
 price the caller past R6, a recursive or outer extrema host, or
 inherited Source carry.
+
+The Windows provider check reads the production map and linked x64
+dump. It records seven sites in six callers under `actor_transfers` in
+each manifest. The counts refer to bytes read and written by explicit
+caller transfers or the corresponding DWORD operand width. C11 register
+uses the returned address and a full 16-byte copy. Each of the six
+C11 comparisons materializes two independent 16-byte operands and
+passes them by address. The check follows the import thunks and binds
+the two operands to the stored actor and the current result. Native
+Windows uses the DWORD returned by GetCurrentThreadId. The sites are
+registration, both comparisons in initializer proof, prepared and unary
+thread checks, numeric owner validation and framed owner validation.
+These are static sites. They do not count dynamic executions, prove
+all surrounding comparison costs or certify Source carry.
 
 The lifecycle test adds 21 REGISTER rows on fresh hosts. Three refusals
 cancel at R1. On the three output shapes, each of R1 through R6 stops
