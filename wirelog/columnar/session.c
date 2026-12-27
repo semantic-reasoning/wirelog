@@ -12167,6 +12167,8 @@ col_controlled_step_static_preflight_mode(wl_col_session_t *sess,
     rc = wl_columnar_session_preflight_read(mode, sess,
             wl_columnar_session_preflight_foreign_last, &p);
     if (rc) return rc;
+    if (sess->base.source_ordinary_join_candidate)
+        wl_session_source_join_snapshot_entry(&sess->base);
     bool shape;
     rc = wl_columnar_session_recursive_shape_read(sess, mode, &shape);
     if (rc) return rc;
@@ -41163,6 +41165,7 @@ col_controlled_step(wl_col_session_t *sess,
                 step);
         if (owner_guard) return owner_guard;
     }
+    if (snapshot) wl_session_source_join_snapshot_entry(&sess->base);
     wl_columnar_session_extrema_retirement_admitted(step);
     wl_session_source_reduce_parent_progress(&sess->base);
     if (step && step->retirement_begin_failure_pending)
@@ -41429,6 +41432,7 @@ col_controlled_step(wl_col_session_t *sess,
         fresh->general_observed = general;
         if (fresh->general_observed)
             fresh->recursive_route = false;
+        if (snapshot) wl_session_source_join_snapshot_entry(&sess->base);
         int bind = wl_columnar_session_metadata_bind_start(sess, fresh,
                 snapshot != NULL);
         if (bind) {

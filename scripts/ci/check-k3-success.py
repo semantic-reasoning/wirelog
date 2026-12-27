@@ -27,6 +27,11 @@ PAYERS = {
 }
 DECLS = b"""
 extern void wl_k3_change(void);
+extern int wl_k3_reporting(const void *);
+extern void wl_k3_report(const void *, unsigned long long, unsigned long long,
+    unsigned long long, unsigned long long, unsigned long long, unsigned long long, int);
+extern void wl_k3_payment(const void *, unsigned long long, unsigned long long,
+    unsigned long long, unsigned long long);
 extern void wl_k3_enter(const char *, const void *);
 extern void wl_k3_publish(const void *,unsigned long long, unsigned long long, const char *);
 extern void wl_k3_exchange(unsigned long long, unsigned long long, unsigned long long,
@@ -182,7 +187,19 @@ def rewrite(source, tree, controller, production):
                         if value not in ("0", "1", control + "->attempt_id"):
                             raise ValueError(f"unknown publication {token}")
                         identity = "0" if value == "0" else control + "->identity"
-                        wrap(node, f"wl_k3_publish({control},{identity},{value},__func__),")
+                        if production and value == "0":
+                            c = control
+                            wrap(
+                                node,
+                                f"wl_k3_reporting({c}) ? wl_k3_report({c},{c}->identity,"
+                                f"{c}->attempt_id,{c}->consumed,{c}->completed.attempt_id,"
+                                f"{c}->completed.consumed,{c}->completed.limit,"
+                                f"{c}->source_bank_class != 0) : (void)0,",
+                            )
+                        wrap(
+                            node,
+                            f"wl_k3_publish({control},{identity},{value},__func__),",
+                        )
                 if (
                     name == "wl_evaluation_control_k3_reserve_rotate"
                     and node.get("opcode") == "="
@@ -232,6 +249,13 @@ def rewrite(source, tree, controller, production):
                     access = f"wl_k3_access({control})"
                     if store and node["opcode"] == "+=":
                         access = f"(work ? {access} : (void)0)"
+                    if store and production:
+                        work = "work" if node["opcode"] == "+=" else "10"
+                        wrap(
+                            node,
+                            f"wl_k3_payment({control},{control}->identity,"
+                            f"{control}->attempt_id,{control}->consumed,{work}),",
+                        )
                     wrap(node, access + ",")
                     if store:
                         stores[name] += 1
@@ -353,9 +377,36 @@ def link(build, work, binary, archive, objects):
     )
     cmd[idx] = archive
     if objects:
-        cmd[idx:idx] = [str(obj) for obj in objects] + [str(ROOT / "tests/k3_call_trace.c")]
+        cmd[idx:idx] = [str(obj) for obj in objects] + [
+            str(ROOT / "tests/k3_call_trace.c")
+        ]
     subprocess.run(cmd, cwd=build, check=True)
     return dst
+
+
+def receipts(line, name, serial, births, original, clean):
+    """Partition FINISH reports by Original, BANK and remaining private issuers."""
+    tag, api, ordinal, *data = line.split()
+    if (tag, api, int(ordinal)) != ("BOOK", name, serial) or len(data) != 15:
+        raise ValueError(f"missing report partition at {serial}")
+    closed = 0
+    for position in range(0, 15, 5):
+        count, empty, stores, amount, reported = map(int, data[position : position + 5])
+        if (
+            not 0 <= empty <= count
+            or not 0 <= count - empty <= stores <= amount
+            or (count == empty) != (stores == 0)
+            or bool(stores) != bool(amount)
+            or amount != reported
+        ):
+            raise ValueError(f"unreconciled payment at {serial}")
+        if position == 0 and (
+            count != int(bool(original)) or empty != int(clean and bool(original))
+        ):
+            raise ValueError(f"wrong Original settlement at {serial}")
+        closed += count
+    if closed != births:
+        raise ValueError(f"unretired generation at {serial}")
 
 
 def check_success(stdout, trace):
@@ -379,10 +430,10 @@ def check_success(stdout, trace):
     calls = []
     unresolved = 0
     parts = trace.splitlines()
-    if len(parts) != 3 * len(expected):
+    if len(parts) != 4 * len(expected):
         raise ValueError("missing lifetime or public result")
     serial = 0
-    for i, line in enumerate(parts[::3]):
+    for i, line in enumerate(parts[::4]):
         (
             tag,
             name,
@@ -411,12 +462,12 @@ def check_success(stdout, trace):
         if int(marks) < 0 or (not int(marks) and (left, right) != ("entry", "return")):
             raise ValueError("invalid endpoints")
         payer, api, issued, generation, samples, original, issuer, private = parts[
-            3 * i + 1
+            4 * i + 1
         ].split()
         births, attempt, count, own, other = map(
             int, (issued, generation, samples, original, private)
         )
-        live, live_api, ordinal, *data = parts[3 * i + 2].split()
+        live, live_api, ordinal, *data = parts[4 * i + 2].split()
         totals, peaks = list(map(int, data[::2])), list(map(int, data[1::2]))
         serial += births
         if (
@@ -455,9 +506,15 @@ def check_success(stdout, trace):
             or (issuer == "-") != (other == 0)
         ):
             raise ValueError(f"invalid activation at {i}")
+        receipts(parts[4 * i + 3], name, serial, births, attempt, clean)
+        if after_snapshot and position in (1, 4, 7) and not 0 < peaks[1] <= 256:
+            raise ValueError(f"unobserved Snapshot financier at {i}: {peaks[1]}")
         if clean and (
             births != int(after_snapshot)
-            or (after_snapshot and (count != 13 or int(marks) != count or not 0 < own <= 256))
+            or (
+                after_snapshot
+                and (count != 13 or int(marks) != count or not 0 < own <= 256)
+            )
         ):
             raise ValueError(f"unexpected clean STEP at {i}")
         # A sole Original cannot borrow a payment from another controller.
@@ -616,22 +673,31 @@ def run(build, work, jobs):
     plain = link(build, work, fixture, prod, [])
     baseline = subprocess.check_output([plain], env=env, encoding="utf-8")
     traced = link(build, work, fixture, prod, shadow(build, work, prod, jobs))
-    result = subprocess.run([traced], env=env, capture_output=True, encoding="utf-8", check=True)
+    result = subprocess.run(
+        [traced], env=env, capture_output=True, encoding="utf-8", check=True
+    )
     if baseline != result.stdout:
         raise ValueError("instrumentation changed public results")
     unresolved = check_success(baseline, result.stderr)
     print(result.stderr, end="", flush=True)
     summary = result.stderr.splitlines()
-    gap = summary[5].split()
+    gap = summary[6].split()
+    private = summary[50].split()
+    private[6] = "257"
+    damaged = summary[7].split()
+    damaged[-1] = str(int(damaged[-1]) + 1)
     # Inject a missed sample without touching the sums or the payer peak.
     gap[10] = "257"
     for invalid in (
-        [*summary[:5], " ".join(gap), *summary[6:]],
+        [*summary[:6], " ".join(gap), *summary[7:]],
+        [*summary[:50], " ".join(private), *summary[51:]],
+        [*summary[:7], " ".join(damaged), *summary[8:]],
+        [*summary[:3], summary[7], *summary[4:]],
         summary[:-1],
         summary[::-1],
-        summary[:40] + ["PAYER wl_session_step 1 2 13 257 - 0"] + summary[41:],
-        summary[:40] + ["PAYER wl_session_step 1 1 13 57 - 0"] + summary[41:],
-        summary[:41] + [summary[41] + " 0 0"] + summary[42:],
+        summary[:53] + ["PAYER wl_session_step 1 2 13 257 - 0"] + summary[54:],
+        summary[:53] + ["PAYER wl_session_step 1 1 13 57 - 0"] + summary[54:],
+        summary[:54] + [summary[54] + " 0 0"] + summary[55:],
         [summary[0], summary[1], summary[2].rsplit(" ", 1)[0] + " 2", *summary[3:]],
         summary + [summary[0]],
         [summary[0], summary[1].replace(" 0 ", " 1 ", 1), *summary[2:]],

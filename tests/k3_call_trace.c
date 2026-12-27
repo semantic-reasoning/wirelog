@@ -14,6 +14,8 @@ typedef struct {
     const void *control;
     const char *issuer;
     unsigned long long key, id, serial, last, peak, marks, terminal, payments;
+    unsigned long long amount;
+    int reconciled;
 } wl_k3_attempt_t;
 
 /* The public diagnostic resets its CALL at a terminal return. In fault
@@ -34,6 +36,9 @@ static _Thread_local struct {
     const void *root;
     wl_k3_attempt_t original, longest;
     unsigned issued, action, exchanged;
+    struct {
+        wl_k3_units_t closed, empty, stores, paid, reported;
+    } receipt[3];
     wl_k3_attempt_t *access;
     wl_k3_units_t next_birth, next_key, next_id;
     wl_k3_units_t from_tick, work[6], high[6], switch_at;
@@ -102,6 +107,60 @@ wl_k3_access(const void *control)
     }
 }
 
+/* No test receipt hooks in the production build. Reconcile the actual
+ * scalar stores against the report before the atomic ID is cleared.
+ * Never read report fields on inactive initialization. */
+int
+wl_k3_reporting(const void *control)
+{
+    if (trace.depth && !trace.fault)
+        for (unsigned i = 0; i < ledger.active; ++i)
+            if (ledger.live[i].control == control) return 1;
+    return 0;
+}
+
+void
+wl_k3_payment(const void *control, wl_k3_units_t key, wl_k3_units_t id,
+    wl_k3_units_t before, wl_k3_units_t amount)
+{
+    if (!trace.depth || trace.fault || !amount) return;
+    for (unsigned i = 0; i < ledger.active; ++i) {
+        wl_k3_attempt_t *a = &ledger.live[i];
+        if (a->control != control) continue;
+        if (a->key != key || a->id != id || a->amount != before ||
+            a->reconciled || amount > ULLONG_MAX - before) abort();
+        a->amount += amount;
+        ++a->payments;
+        return;
+    }
+    abort();
+}
+
+void
+wl_k3_report(const void *control, wl_k3_units_t key, wl_k3_units_t id,
+    wl_k3_units_t consumed, wl_k3_units_t reported_id,
+    wl_k3_units_t reported, wl_k3_units_t limit, int bank)
+{
+    for (unsigned i = 0; i < ledger.active; ++i) {
+        wl_k3_attempt_t *a = &ledger.live[i];
+        if (a->control != control) continue;
+        if (a->key != key || a->id != id || a->reconciled ||
+            reported_id != id || consumed != a->amount ||
+            reported != consumed || (limit && reported > limit)) abort();
+        unsigned role = control == trace.root ? 0 : bank ? 1 : 2;
+        if (reported > ULLONG_MAX - trace.receipt[role].reported ||
+            a->payments > ULLONG_MAX - trace.receipt[role].stores) abort();
+        ++trace.receipt[role].closed;
+        if (!reported) ++trace.receipt[role].empty;
+        trace.receipt[role].stores += a->payments;
+        trace.receipt[role].paid += a->amount;
+        trace.receipt[role].reported += reported;
+        a->reconciled = 1;
+        return;
+    }
+    abort();
+}
+
 void
 wl_k3_publish(const void *control, wl_k3_units_t key, wl_k3_units_t id,
     const char *issuer)
@@ -111,7 +170,7 @@ wl_k3_publish(const void *control, wl_k3_units_t key, wl_k3_units_t id,
         wl_k3_attempt_t *a = &ledger.live[i];
         if (id && key == a->key) abort();
         if (a->control != control) continue;
-        if (id) abort();
+        if (id || (!trace.fault && !a->reconciled)) abort();
         wl_k3_slice();
         if (trace.fault && a->id >= ULLONG_MAX - 6) {
             unsigned j = ledger.cursor++ % 32;
@@ -144,7 +203,8 @@ wl_k3_publish(const void *control, wl_k3_units_t key, wl_k3_units_t id,
     }
     ++trace.issued;
     ledger.live[ledger.active++] = (wl_k3_attempt_t){
-        control, issuer, key, id, ++ledger.serial, ledger.clock, 0, 0, 0, 0
+        control, issuer, key, id, ++ledger.serial, ledger.clock, 0, 0, 0, 0, 0,
+        0
     };
 }
 
@@ -324,6 +384,13 @@ wl_k3_leave(int result)
         fprintf(stderr, "LIVE %s %llu", trace.api, ledger.serial);
         for (unsigned i = 0; i < 6; ++i)
             fprintf(stderr, " %llu %llu", trace.work[i], trace.high[i]);
+        fputc('\n', stderr);
+        fprintf(stderr, "BOOK %s %llu", trace.api, ledger.serial);
+        for (unsigned i = 0; i < 3; ++i)
+            fprintf(stderr, " %llu %llu %llu %llu %llu",
+                trace.receipt[i].closed, trace.receipt[i].empty,
+                trace.receipt[i].stores, trace.receipt[i].paid,
+                trace.receipt[i].reported);
         fputc('\n', stderr);
     }
     if (trace.recovery_pending) abort();
