@@ -2,9 +2,9 @@
 # SPDX-License-Identifier: LGPL-3.0-or-later
 """Check adapter selection in the production CLI with and without dlopen."""
 
-from pathlib import Path
 import subprocess
 import sys
+from pathlib import Path
 from tempfile import TemporaryDirectory
 
 
@@ -19,8 +19,11 @@ def main(cli, *plugins):
 
         def check(*args, error=None):
             run = subprocess.run(
-                [cli, *args, source], capture_output=True, text=True,
-                encoding="utf-8", timeout=60,
+                [cli, *args, source],
+                capture_output=True,
+                encoding="utf-8",
+                timeout=60,
+                check=False,
             )
             reads = run.stderr.splitlines().count("mock_plugin read")
             if error:
