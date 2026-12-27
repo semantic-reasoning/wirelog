@@ -44,11 +44,45 @@ evaluate(wl_session_t *session, bool snapshot, unsigned expected)
     output_t out = {0, 1};
     int rc;
     unsigned turns = 0;
+#ifdef WL_SESSION_TEST_HOOKS
+    uint64_t first = wl_evaluation_control_test_join_original_samples();
+    uint64_t retained = 0;
+    bool resumed = false;
+#endif
     do {
         CHECK(++turns < 1000000);
+#ifdef WL_SESSION_TEST_HOOKS
+        uint64_t before = wl_evaluation_control_test_join_original_samples();
+#endif
         rc = snapshot ? wl_session_snapshot(session, tuple, &out)
             : wl_session_step(session);
+#ifdef WL_SESSION_TEST_HOOKS
+        uint64_t id = wl_evaluation_control_active_attempt_id(
+            session->evaluation_control);
+        uint64_t after = wl_evaluation_control_test_join_original_samples();
+        if (!snapshot && id && rc == EAGAIN) {
+            if (id == retained && after > before) resumed = true;
+            retained = id;
+            /* A successor's ID cannot stand in for this live Original. */
+            wl_evaluation_control_join_original_progress(
+                session->evaluation_control, id + 1);
+            CHECK(wl_evaluation_control_test_join_original_samples() == after);
+        }
+#endif
     } while (rc == EAGAIN);
+#ifdef WL_SESSION_TEST_HOOKS
+    uint64_t last = wl_evaluation_control_test_join_original_samples();
+    if (retained) {
+        CHECK(resumed && last > first);
+        /* A completed occurrence cannot be sampled on the way out. */
+        wl_evaluation_control_join_original_progress(
+            session->evaluation_control,
+            retained);
+        CHECK(wl_evaluation_control_test_join_original_samples() == last);
+    } else if (!snapshot) {
+        CHECK(last == first);
+    }
+#endif
     CHECK(!rc && out.seen == (snapshot ? expected : 0));
     printf("%s %u %u\n", snapshot ? "snapshot" : "step", turns, out.seen);
 }
@@ -87,7 +121,13 @@ history(bool snapshot)
         if (pass == 2) CHECK(!wl_session_insert(session, "c", c, 1, 2));
         events = (output_t){0, pass == 1 ? -1 : 1};
         unsigned expected = pass == 1 ? 2u : 3u;
+#ifdef WL_SESSION_TEST_HOOKS
+        uint64_t cuts = wl_evaluation_control_test_join_original_samples();
+#endif
         evaluate(session, snapshot, expected);
+#ifdef WL_SESSION_TEST_HOOKS
+        CHECK(wl_evaluation_control_test_join_original_samples() > cuts);
+#endif
         if (!snapshot) CHECK(events.seen == (pass ? 1u : 3u));
         wl_evaluation_control_report_t report;
         CHECK(!wl_evaluation_control_report(control, &report) &&

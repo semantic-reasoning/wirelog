@@ -1013,6 +1013,14 @@ wl_evaluation_control_held_sample(wl_evaluation_control_t *control, uint64_t id)
 
 #ifdef WL_SESSION_TEST_HOOKS
 static WL_EVALUATION_CONTROL_SOURCE_THREAD_LOCAL uint64_t wl_held_samples;
+static WL_EVALUATION_CONTROL_SOURCE_THREAD_LOCAL uint64_t
+    wl_join_original_samples;
+
+uint64_t
+wl_evaluation_control_test_join_original_samples(void)
+{
+    return wl_join_original_samples;
+}
 
 uint64_t
 wl_evaluation_control_test_held_samples(void)
@@ -1033,6 +1041,20 @@ wl_evaluation_control_held_progress(wl_evaluation_control_t *control,
     (void)observed;
 #ifdef WL_SESSION_TEST_HOOKS
     ++wl_held_samples;
+#endif
+}
+
+/* The Original can coexist with a Native or Source child. Keep their
+ * observations separate even when the numeric generation is identical. */
+void
+wl_evaluation_control_join_original_progress(wl_evaluation_control_t *control,
+    uint64_t id)
+{
+    if (!id || wl_evaluation_control_active_attempt_id(control) != id) return;
+    volatile uint64_t observed = WL_EVALUATION_CONTROL_SAMPLE_CANCEL(control);
+    (void)observed;
+#ifdef WL_SESSION_TEST_HOOKS
+    ++wl_join_original_samples;
 #endif
 }
 

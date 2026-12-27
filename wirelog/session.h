@@ -400,6 +400,9 @@ int wl_session_source_original_entry(wl_session_t *, const void *root,
 wl_evaluation_control_attempt_begin_result_t
 wl_session_source_original_entry_begin(wl_session_t *, const void *root,
     wl_evaluation_control_t *, const void *owner, bool *selected);
+void wl_session_source_join_original_bind(const wl_session_t *, const void *,
+    uint64_t);
+void wl_session_source_join_original_progress(const void *);
 void wl_session_source_original_entry_observe(const wl_session_t *,
     const void *root, wl_evaluation_control_original_entry_cut_t);
 void wl_session_source_main_rebegin_arm(wl_session_t *, const void *root);

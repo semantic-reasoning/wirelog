@@ -356,12 +356,18 @@ def emergency_intervals(functions, backend, rows):
     body = S + "source_join_failure_body_sample"
     owned = E + "owned_proof_sample"
     held = S + "source_held_progress"
+    original = S + "source_join_original_rotate"
     sites = {fn for fn, block in functions.items() if any(direct_calls(block, replace))}
     require(
-        sites == {S + "source_ack_complete", PAID, proof, native},
+        sites == {S + "source_ack_complete", PAID, proof, native, original},
         "emergency caller inventory",
     )
-    for caller in sorted(sites):
+    # This helper requires the saved, live Original. Its single exchange
+    # has no inactive variant. Include both outer sample expressions and
+    # the return from the wrapper, even on the side preceding that return.
+    sources = {fn for fn, block in functions.items() if any(direct_calls(block, original))}
+    require(sources == {PAID, proof}, "Original handoff callers")
+    for caller in sorted(sites - {original}):
         calls = list(direct_calls(functions[caller], replace))
         require(len(calls) == (2 if caller == proof else 1), "unexpected rotation count")
         # No live generation is implied by a stopped or absent body, a
@@ -456,6 +462,33 @@ def emergency_intervals(functions, backend, rows):
             rows.append(name)
             rows.extend(f"  {cost} {label}" for cost, label in entries)
 
+    stmts = functions[original]["inner"]
+    require(len(list(direct_calls(functions[original], replace))) == 1, "Original handoff")
+    block = {"kind": "CompoundStmt", "inner": stmts[-4:-1]}
+    path = PathCost({**functions, original: block}, backend, {**choices, ROTATE: "01010", HELD: "0"})
+    total = path.call(original)
+    sample = HELD + "(original, generation)"
+    require(
+        [label for _, label in path.trace[original]]
+        == [sample, replace + "(admission, original, generation)", sample, "fallthrough"]
+        and len(path.fronts) == 3,
+        "wrong Original observation",
+    )
+    rotate = path.trace[ROTATE]
+    (pivot,) = (i for i, (_, label) in enumerate(rotate) if label == HELD + "(frame, generation)")
+    # Remove only the opposite endpoint body and the disjoint portion of
+    # rotate. Both cuts include the full middle sample and all caller work.
+    post = sum(c for c, _ in rotate[pivot + 1 :]) + 2 * sum(
+        c for c, _ in path.trace[E + "k3_exclusive"]
+    )
+    first = total - post - path.fronts[-1]
+    last = total - sum(c for c, _ in rotate[:pivot]) - path.fronts[0]
+    require(0 < first <= 256 and 0 < last <= 256, f"Original intervals {first} {last}")
+    rows.append(f"{original} enclosing samples {first} {last}")
+    for name, entries in sorted(path.trace.items()):
+        rows.append(name)
+        rows.extend(f"  {cost} {label}" for cost, label in entries)
+
 
 def certificate(functions, backend):
     rows = []
@@ -541,6 +574,11 @@ def negative_fixtures(functions, backend, reference):
         "referencedDecl": {"name": "id"},
     }
     reject(wrong["inner"], "wrong live generation", native)
+    handoff = S + "source_join_original_rotate"
+    shifted = copy.deepcopy(functions[handoff])
+    (swap,) = direct_calls(shifted, S + "source_failure_replace")
+    swap["inner"][-1] = {"kind": "IntegerLiteral", "value": "1"}
+    reject(shifted["inner"], "wrong Original observation", handoff)
     reject(functions[HELD]["inner"][:1], "missing cancellation RMW", HELD)
     reject(original[:-1], "ledger changed")
     reject([{"kind": "ForStmt"}] + original, "unsupported expression")
@@ -578,4 +616,4 @@ if __name__ == "__main__":
     reference = Path(__file__).with_name("k3-call-bounds.txt").read_text(encoding="utf-8")
     verify(functions, backend, reference)
     negative_fixtures(functions, backend, reference)
-    print(f"{backend} matched {len(ROUTES)} calls, nine compositions and ten negative fixtures")
+    print(f"{backend} matched {len(ROUTES)} calls, eleven compositions and eleven negative fixtures")
