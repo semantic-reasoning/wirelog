@@ -4820,6 +4820,7 @@ extern void (*wl_columnar_session_test_observed_transaction_checkpoint)(
     const wl_columnar_eval_private_bindings_t *);
 
 static uint64_t tx_checkpoints, tx_stop_at, tx_bound;
+static uint64_t tx_done_id, tx_done_samples;
 /* The stop at checkpoint tx_stop_at: 0 or 1 cancels, 2 the work limit. */
 static int tx_stop_mode;
 static bool tx_stop_hit;
@@ -4835,6 +4836,10 @@ static void
 tx_checkpoint(wl_evaluation_control_t *control, unsigned phase,
     uint32_t index, const wl_columnar_eval_private_bindings_t *bindings)
 {
+    if (phase == 17) { /* WL_SESSION_OBSERVED_DONE */
+        tx_done_id = wl_evaluation_control_active_attempt_id(control);
+        tx_done_samples = wl_evaluation_control_test_held_samples();
+    }
     /* Recursive child checkpoint reports the active zero-based round. */
     if (phase == 24) recursive_round = index;
     if (++tx_checkpoints == tx_stop_at ||
@@ -5201,12 +5206,30 @@ prog_head_rows(fixture_t *f)
     return heads;
 }
 
-/* A STEP, or a SNAPSHOT before it, equals the uncontrolled one; the first
- * STEP takes the route the program names; a second STEP completes without
- * an attempt; and the SNAPSHOT of the completed STEP reads the heads. After
+/* Each unchanged JOIN STEP after Snapshot owns a fresh zero-work Original.
+ * Verify the cold DONE checkpoint inside that same observed attempt. */
+static void
+prog_quiet_join(fixture_t *f)
+{
+    wl_evaluation_control_report_t report;
+    CHECK(!wl_evaluation_control_report(f->control, &report));
+    uint64_t previous = report.attempt_id;
+    uint64_t samples = wl_evaluation_control_test_held_samples();
+    tx_done_id = 0;
+    CHECK(!until_done(f->s));
+    CHECK(tx_done_id == previous + 1 && tx_done_samples - samples == 6);
+    CHECK(wl_evaluation_control_test_held_samples() - samples == 14);
+    CHECK(!wl_evaluation_control_active_attempt_id(f->control));
+    CHECK(!wl_evaluation_control_report(f->control, &report));
+    CHECK(report.attempt_id == tx_done_id && !report.result &&
+        !report.consumed);
+}
+
+/* A STEP, or a SNAPSHOT before it, equals the uncontrolled one. The first
+ * STEP takes the route the program names and the SNAPSHOT reads the heads. After
  * a SNAPSHOT before any STEP, each later STEP passes one checkpoint of the
- * observed transaction, as it does in a resident controlled session in the
- * cases tried, and no cold scan, JOIN or REDUCE checkpoint. */
+ * observed transaction for the cold bindings and no cold scan, JOIN or
+ * REDUCE checkpoint. Check the first and second STEP independently. */
 static void
 prog_parity(const prog_t *p, via_t via, bool swap, bool snapshot_first)
 {
@@ -5225,8 +5248,12 @@ prog_parity(const prog_t *p, via_t via, bool swap, bool snapshot_first)
         hooks_clear();
         tx_checkpoints = 0;
     }
-    CHECK(!until_done(f.s));
-    if (!snapshot_first) {
+    if (snapshot_first && p->join_stride) prog_quiet_join(&f);
+    else CHECK(!until_done(f.s));
+    if (snapshot_first) {
+        CHECK(!checkpoints && !join_checkpoints && !reduce_checkpoints &&
+            tx_checkpoints == 1);
+    } else {
         if (checkpoints == 0 || p->general != (tx_checkpoints > 0))
             fprintf(stderr, "%s: cold %llu tx %llu\n", where,
                 (unsigned long long)checkpoints,
@@ -5236,7 +5263,8 @@ prog_parity(const prog_t *p, via_t via, bool swap, bool snapshot_first)
     CHECK(!until_done(f.raw));
     hooks_clear();
     tx_checkpoints = 0;
-    CHECK(!until_done(f.s));
+    if (snapshot_first && p->join_stride) prog_quiet_join(&f);
+    else CHECK(!until_done(f.s));
     if (checkpoints || join_checkpoints || reduce_checkpoints ||
         tx_checkpoints != (snapshot_first ? 1u : 0u))
         fprintf(stderr, "%s: second STEP cold %llu join %llu reduce %llu "
