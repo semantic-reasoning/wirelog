@@ -19,7 +19,8 @@ def main(cli, *plugins):
 
         def check(*args, error=None):
             run = subprocess.run(
-                [cli, *args, source], capture_output=True, text=True, timeout=60
+                [cli, *args, source], capture_output=True, text=True,
+                encoding="utf-8", timeout=60,
             )
             reads = run.stderr.splitlines().count("mock_plugin read")
             if error:
