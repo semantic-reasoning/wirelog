@@ -75,10 +75,10 @@ python3 "$script_dir/size-profile.py" compare "$tmp/base-profile.json" "$tmp/hea
 scripts="$script_dir/check-text-size.sh"
 "$scripts" "$tmp/base-build/libwirelog.so" --measure-only --json "$tmp/base-size.json" --source-sha "$base_sha" --profile "$tmp/base-profile.json" || die "base library measurement failed"
 "$scripts" "$head_build/libwirelog.so" --measure-only --json "$tmp/head-size.json" --source-sha "$head_sha" --profile "$tmp/head-profile.json" || die "head library measurement failed"
-base_bytes=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["measured_bytes"])' "$tmp/base-size.json") || die "invalid base size output"
-head_bytes=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["measured_bytes"])' "$tmp/head-size.json") || die "invalid head size output"
-base_profile=$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); d.pop("source_sha",None); import hashlib; print(hashlib.sha256(json.dumps(d,sort_keys=True,separators=(",",":")).encode()).hexdigest())' "$tmp/base-profile.json")
-head_profile=$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); d.pop("source_sha",None); import hashlib; print(hashlib.sha256(json.dumps(d,sort_keys=True,separators=(",",":")).encode()).hexdigest())' "$tmp/head-profile.json")
+base_bytes=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1], encoding="utf-8"))["measured_bytes"])' "$tmp/base-size.json") || die "invalid base size output"
+head_bytes=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1], encoding="utf-8"))["measured_bytes"])' "$tmp/head-size.json") || die "invalid head size output"
+base_profile=$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1], encoding="utf-8")); d.pop("source_sha",None); import hashlib; print(hashlib.sha256(json.dumps(d,sort_keys=True,separators=(",",":")).encode()).hexdigest())' "$tmp/base-profile.json")
+head_profile=$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1], encoding="utf-8")); d.pop("source_sha",None); import hashlib; print(hashlib.sha256(json.dumps(d,sort_keys=True,separators=(",",":")).encode()).hexdigest())' "$tmp/head-profile.json")
 python3 "$script_dir/text-size-policy.py" --base-size "$base_bytes" --head-size "$head_bytes" \
     --baseline "$policy_baseline" --base-profile "$base_profile" --head-profile "$head_profile" \
     --base-sha "$base_sha" --head-sha "$head_sha" --mode "$policy_mode" --output "$report"

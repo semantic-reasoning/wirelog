@@ -92,7 +92,8 @@ class ValidatorTests(unittest.TestCase):
 
     def git(self, *args, input=None):
         result = subprocess.run(['git', '-C', str(self.repo), *args], input=input,
-                                text=input is not None, stdout=subprocess.PIPE,
+                                encoding="utf-8" if input is not None else None,
+                                stdout=subprocess.PIPE,
                                 stderr=subprocess.PIPE, check=True)
         return result.stdout.decode().strip() if isinstance(result.stdout, bytes) else result.stdout.strip()
 

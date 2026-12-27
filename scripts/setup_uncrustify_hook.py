@@ -35,6 +35,7 @@ def check_uncrustify_installed():
             ["uncrustify", "--version"],
             capture_output=True,
             text=True,
+            encoding="utf-8",
             timeout=5
         )
         return result.returncode == 0

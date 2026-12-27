@@ -87,7 +87,7 @@ def main():
 
         proc = subprocess.run(
             [args.cli, os.path.join(args.dir, args.program)],
-            cwd=tmp, capture_output=True, text=True)
+            cwd=tmp, capture_output=True, text=True, encoding="utf-8")
         if proc.returncode != 0:
             sys.stderr.write(proc.stdout)
             sys.stderr.write(proc.stderr)
