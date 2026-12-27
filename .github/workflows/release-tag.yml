@@ -482,7 +482,7 @@ jobs:
           # Must match ci-pr.yml's pin: sbom/snapshot.txt is sensitive to the
           # syft cataloger set, so two versions would disagree about the
           # baseline. test-required-gates.sh asserts they are equal.
-          SYFT_VERSION="1.50.0"
+          SYFT_VERSION="1.58.0"
           curl -sSfL \
             "https://github.com/anchore/syft/releases/download/v${SYFT_VERSION}/syft_${SYFT_VERSION}_linux_amd64.tar.gz" \
             | sudo tar -xz -C /usr/local/bin syft
