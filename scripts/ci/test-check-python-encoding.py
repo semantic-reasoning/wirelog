@@ -34,6 +34,20 @@ class PythonEncodingGateTest(unittest.TestCase):
     def test_repository_is_clean(self):
         self.assertEqual([], self.gate.scan(ROOT))
 
+    def test_action_example_and_setup_helpers_are_scanned(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            helpers = [
+                root / ".github/actions/setup/tool.py",
+                root / "examples/demo/golden_diff.py",
+                root / "scripts/setup.py",
+            ]
+            for path in helpers:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("import subprocess\nsubprocess.run(['tool'], text=True)\n",
+                                encoding="utf-8")
+            self.assertCountEqual(helpers, [item.path for item in self.gate.scan(root)])
+
     def test_deliberate_text_operations_are_reported(self):
         source = """
 import subprocess

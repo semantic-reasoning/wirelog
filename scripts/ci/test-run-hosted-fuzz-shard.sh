@@ -179,8 +179,8 @@ from pathlib import Path
 
 repo = Path(sys.argv[1])
 root = Path(sys.argv[2]).resolve()
-record = json.loads(Path(sys.argv[3]).read_text())
-record_from_file = json.loads(Path(sys.argv[4]).read_text())
+record = json.loads(Path(sys.argv[3]).read_text(encoding="utf-8"))
+record_from_file = json.loads(Path(sys.argv[4]).read_text(encoding="utf-8"))
 verifier_path = repo / "scripts" / "fuzz" / "verify-hosted-campaign.py"
 spec = importlib.util.spec_from_file_location("verifier", verifier_path)
 verifier = importlib.util.module_from_spec(spec)
@@ -207,8 +207,8 @@ assert not record["output_corpus_path"].startswith("/")
 input_snapshot = root / record["input_corpus_path"]
 output_corpus = root / record["output_corpus_path"]
 assert input_snapshot.resolve() != output_corpus.resolve()
-assert (input_snapshot / "seed").read_text() == "seed\n"
-assert (output_corpus / "generated").read_text() == "generated\n"
+assert (input_snapshot / "seed").read_text(encoding="utf-8") == "seed\n"
+assert (output_corpus / "generated").read_text(encoding="utf-8") == "generated\n"
 assert not (input_snapshot.stat().st_mode & stat.S_IWUSR)
 assert record["input_corpus_sha256"] == verifier.canonical_corpus_sha256(
     input_snapshot)
@@ -232,7 +232,7 @@ from pathlib import Path
 
 repo = Path(sys.argv[1])
 root = Path(sys.argv[2]).resolve()
-records = [json.loads(Path(path).read_text()) for path in sys.argv[3:]]
+records = [json.loads(Path(path).read_text(encoding="utf-8")) for path in sys.argv[3:]]
 verifier_path = repo / "scripts" / "fuzz" / "verify-hosted-campaign.py"
 spec = importlib.util.spec_from_file_location("verifier", verifier_path)
 verifier = importlib.util.module_from_spec(spec)
@@ -244,7 +244,7 @@ second_input = root / records[1]["input_corpus_path"]
 assert records[0]["output_corpus_sha256"] == records[1]["input_corpus_sha256"]
 assert verifier.canonical_corpus_sha256(first_output) == \
     verifier.canonical_corpus_sha256(second_input)
-assert (second_input / "generated").read_text() == "generated\n"
+assert (second_input / "generated").read_text(encoding="utf-8") == "generated\n"
 assert all(verifier.validate_record(record, index) == []
            for index, record in enumerate(records, start=1))
 report = verifier.verify(records, root)
@@ -289,9 +289,9 @@ import sys
 from pathlib import Path
 
 root = Path(sys.argv[1])
-record = json.loads(Path(sys.argv[2]).read_text())
+record = json.loads(Path(sys.argv[2]).read_text(encoding="utf-8"))
 crash = root / "corpora/campaign-fixture/parser/shard-4/crashes/crash-fixture"
-assert crash.read_text() == "crash\n"
+assert crash.read_text(encoding="utf-8") == "crash\n"
 assert record["workflow_conclusion"] == "failure"
 assert record["job_conclusion"] == "failure"
 assert record["termination_reason"] == "failed"

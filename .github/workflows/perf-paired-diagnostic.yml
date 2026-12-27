@@ -174,9 +174,9 @@ jobs:
           (cd "$repo" && python \
             "$GITHUB_WORKSPACE/scripts/perf/materialize-1913-diagnostic.py" \
             --side candidate) | tee "$materialization_dir/candidate.json"
-          base_wrapper="$(python -c 'import json,sys; print(json.load(open(sys.argv[1]))["wrapper_sha"])' \
+          base_wrapper="$(python -c 'import json,sys; print(json.load(open(sys.argv[1], encoding="utf-8"))["wrapper_sha"])' \
             "$materialization_dir/base.json")"
-          candidate_wrapper="$(python -c 'import json,sys; print(json.load(open(sys.argv[1]))["wrapper_sha"])' \
+          candidate_wrapper="$(python -c 'import json,sys; print(json.load(open(sys.argv[1], encoding="utf-8"))["wrapper_sha"])' \
             "$materialization_dir/candidate.json")"
           test "$base_wrapper" != "$candidate_wrapper"
           printf 'ORIGINAL_BASE_SHA=%s\nORIGINAL_CANDIDATE_SHA=%s\n' \

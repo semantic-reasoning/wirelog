@@ -33,7 +33,7 @@ base={"schema_version":1,"platform":{"system":"Linux"},"options":{"buildtype":"r
 for name, change in [("base",{}),("same",{}),("default",{"options":{"buildtype":"debugoptimized","mbedTLS":"disabled"}}),("feature",{"options":{"buildtype":"release","mbedTLS":"enabled"}}),("compiler",{"tools":{"c":{"id":"clang","version":"18","linker_id":"ld.bfd","linker_version":"ld 2"}}}),("linker",{"tools":{"c":{"id":"gcc","version":"14","linker_id":"lld","linker_version":"ld 2"}}}),("added",{"options":{"buildtype":"release","mbedTLS":"disabled","new-option":True}}),("removed",{"options":{"buildtype":"release"}})]:
     value=json.loads(json.dumps(base))
     for key,item in change.items(): value[key]=item
-    (root/f"{name}.json").write_text(json.dumps(value))
+    (root/f"{name}.json").write_text(json.dumps(value), encoding="utf-8")
 PY
 check 'identical normalized profiles compare' 0 python3 "$PROFILE" compare "$TMP/base.json" "$TMP/same.json"
 for variant in default feature compiler linker added removed; do

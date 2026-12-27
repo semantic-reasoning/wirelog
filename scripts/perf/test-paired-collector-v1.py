@@ -488,11 +488,11 @@ signal.signal(signal.SIGTERM, stop)
 signal.signal(signal.SIGHUP, stop)
 child = subprocess.Popen([sys.executable, '-c',
     "import signal; print('child-ready', flush=True); signal.pause()"],
-    stdout=subprocess.PIPE, text=True)
+    stdout=subprocess.PIPE, text=True, encoding='utf-8')
 assert child.stdout.readline() == 'child-ready\\n'
 print('active partial output', flush=True)
 print('active partial stderr', file=sys.stderr, flush=True)
-with open(os.environ['WIRELOG_TEST_READY'], 'w') as stream:
+with open(os.environ['WIRELOG_TEST_READY'], 'w', encoding='utf-8') as stream:
     stream.write(str(os.getpid()) + ' ' + str(child.pid) + '\\n')
 signal.pause()
 ''', encoding='utf-8')

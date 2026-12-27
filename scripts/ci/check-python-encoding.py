@@ -3,9 +3,8 @@
 
 The CI gates process repository files and subprocess evidence.  Every text
 operation must name its encoding so a runner's locale cannot change a verdict
-or corrupt an evidence artifact.  This AST check covers the Python gates and
-test helpers registered from this repository, plus the performance audit
-collector used by the release evidence workflow.
+or corrupt an evidence artifact.  This AST check covers CI gates, test and
+example helpers, local GitHub actions, setup tools and performance scripts.
 """
 from __future__ import annotations
 
@@ -169,7 +168,10 @@ def scan_file(path: Path) -> list[Violation]:
 
 
 def targets(root: Path) -> list[Path]:
-    paths = sorted((root / "scripts" / "ci").glob("*.py"))
+    paths = sorted((root / ".github" / "actions").rglob("*.py"))
+    paths += sorted((root / "examples").rglob("*.py"))
+    paths += sorted((root / "scripts").glob("*.py"))
+    paths += sorted((root / "scripts" / "ci").glob("*.py"))
     paths += sorted((root / "scripts" / "perf").glob("*.py"))
     paths += sorted((root / "scripts" / "fuzz").glob("*.py"))
     paths += sorted((root / "tests").glob("*.py"))

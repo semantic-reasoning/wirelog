@@ -47,7 +47,7 @@ class PerfNightlyDockerContract(unittest.TestCase):
             fake_docker.write_text(
                 f"#!{sys.executable}\n"
                 "import json, os, sys\n"
-                "with open(os.environ['DOCKER_CAPTURE'], 'a') as output:\n"
+                "with open(os.environ['DOCKER_CAPTURE'], 'a', encoding='utf-8') as output:\n"
                 "    output.write(json.dumps(sys.argv[1:]) + '\\n')\n"
                 "if sys.argv[1:3] == ['image', 'inspect']:\n"
                 "    print(json.dumps([{'Id': os.environ['FAKE_IMAGE_ID']}]))\n"

@@ -200,6 +200,7 @@ def default_git_commit(repo_root: Path) -> str:
         value = subprocess.check_output(
             ["git", "-C", str(repo_root), "rev-parse", "HEAD"],
             text=True,
+            encoding="utf-8",
             stderr=subprocess.DEVNULL,
         ).strip()
     except (OSError, subprocess.CalledProcessError):
