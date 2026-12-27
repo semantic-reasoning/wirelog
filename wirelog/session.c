@@ -553,6 +553,28 @@ enum {
     WL_SESSION_EXTREMA_CONSTRUCTOR = 4
 };
 
+/* The synchronous Snapshot financier can be the only active generation
+ * during ordinary JOIN admission, before the Original begins. Its binding
+ * is lexical. The outer driver still owns stop disposition and rebegin. */
+void
+wl_session_source_join_snapshot_entry(const wl_session_t *session)
+{
+    const wl_session_source_scope_t *scope = wl_session_source_scope;
+    if (!scope || !session || scope->session != session ||
+        !scope->admission || scope->admission->join_original_id) return;
+    const wl_session_source_snapshot_observation_t *b =
+        scope->snapshot_observation;
+    if (!b || !session->source_ordinary_join_candidate ||
+        b->session != session ||
+        scope->metadata_step || scope->session->source_c1_admission ||
+        b->scope != scope || b->identity != b ||
+        b->thread_cookie != &wl_session_thread_cookie ||
+        !b->control || !b->record || !b->record->active ||
+        !b->record->attached || b->record->control != b->control)
+        return;
+    wl_evaluation_control_held_progress(b->control, b->record->id);
+}
+
 /* The owning public call or idle admission under its mutex reads this
  * binding. The active-generation check in Core also rejects a
  * completed attempt during the tail between FINISH and admission release. */
@@ -1406,6 +1428,8 @@ wl_session_source_retirement_lease_cut(
 static void
 wl_session_source_retirement_step_cut(const wl_session_source_scope_t *scope)
 {
+    if (scope->snapshot_observation)
+        wl_session_source_join_snapshot_entry(scope->session);
     wl_session_source_join_original_cut(scope->session, scope->admission);
     wl_session_source_retirement_lease_cut(scope->retirement_lease);
 }
@@ -3675,6 +3699,8 @@ int
 wl_session_source_snapshot_body_progress(const wl_session_t *session)
 {
     wl_session_source_scope_t *scope = wl_session_source_scope;
+    if (scope && scope->session == session && scope->snapshot_observation)
+        wl_session_source_join_snapshot_entry(scope->session);
     if (scope && scope->session == session && scope->metadata_step &&
         scope->retirement_lease &&
         scope->retirement_lease->retirement) {

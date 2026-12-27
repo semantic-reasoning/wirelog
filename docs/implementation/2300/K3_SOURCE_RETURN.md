@@ -268,8 +268,8 @@ STEP. The following interval bounds apply only to the resident path.
 Thirteen neutral held observations sample this same Original. They do
 not authorize a charge or change the completed result. All three attempts
 have zero consumption and no delivery. A wrong attempt or an injected
-257-unit gap fails the diagnostic. The current entry prefix is 10,337 and the
-suffix is 1,962. The largest live partial count is **57**.
+257-unit gap fails the diagnostic. The current entry prefix is 10,893 and the
+suffix is 1,987. The largest live partial count is **57**.
 
 ### Separate expansion for the quiet STEP witness
 
@@ -406,38 +406,77 @@ mean that a private controller was already active when Original began.
 | Operation | CALL | None | P | M | O | O + P | O + M |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | A create | 5674 | 5578 | 96 | 0 | 0 | 0 | 0 |
-| A evaluate 1 | 76499571 | 30763 | 780117 | 58960 | 2918414 | 50272793 | 22438524 |
-| A quiet STEP 1 | 10022 | 10022 | 0 | 0 | 0 | 0 | 0 |
-| A read 1 | 13432 | 3020 | 0 | 0 | 8729 | 1683 | 0 |
-| A evaluate 2 | 86954673 | 31276 | 780117 | 58960 | 3485693 | 59293029 | 23305598 |
-| A quiet STEP 2 | 10022 | 10022 | 0 | 0 | 0 | 0 | 0 |
-| A read 2 | 12951 | 3020 | 0 | 0 | 8248 | 1683 | 0 |
-| A evaluate 3 | 97817852 | 31276 | 780117 | 58960 | 3236627 | 67826768 | 25884104 |
-| A quiet STEP 3 | 10022 | 10022 | 0 | 0 | 0 | 0 | 0 |
-| A read 3 | 13432 | 3020 | 0 | 0 | 8729 | 1683 | 0 |
-| A CLOSE | 70429 | 67019 | 3410 | 0 | 0 | 0 | 0 |
+| A evaluate 1 | 78355564 | 31629 | 806793 | 59260 | 3014515 | 51805593 | 22637774 |
+| A quiet STEP 1 | 10420 | 10420 | 0 | 0 | 0 | 0 | 0 |
+| A read 1 | 13465 | 3053 | 0 | 0 | 8729 | 1683 | 0 |
+| A evaluate 2 | 89210114 | 32126 | 806793 | 59260 | 3603602 | 61192142 | 23516191 |
+| A quiet STEP 2 | 10420 | 10420 | 0 | 0 | 0 | 0 | 0 |
+| A read 2 | 12984 | 3053 | 0 | 0 | 8248 | 1683 | 0 |
+| A evaluate 3 | 100291377 | 32126 | 806793 | 59260 | 3341602 | 69956614 | 26094982 |
+| A quiet STEP 3 | 10420 | 10420 | 0 | 0 | 0 | 0 | 0 |
+| A read 3 | 13465 | 3053 | 0 | 0 | 8729 | 1683 | 0 |
+| A CLOSE | 70447 | 67037 | 3410 | 0 | 0 | 0 | 0 |
 | B create | 5674 | 5578 | 96 | 0 | 0 | 0 | 0 |
-| B evaluate 1 | 43061944 | 3193 | 6748 | 1269 | 0 | 14707931 | 28342803 |
-| B quiet STEP 1 | 12685 | 12211 | 0 | 0 | 474 | 0 | 0 |
-| B read 1 | 13353 | 2941 | 0 | 0 | 8729 | 1683 | 0 |
-| B evaluate 2 | 45441928 | 3402 | 4330 | 252 | 0 | 16394157 | 29039787 |
-| B quiet STEP 2 | 12685 | 12211 | 0 | 0 | 474 | 0 | 0 |
-| B read 2 | 12872 | 2941 | 0 | 0 | 8248 | 1683 | 0 |
-| B evaluate 3 | 45583978 | 3402 | 4330 | 252 | 0 | 16447646 | 29128348 |
-| B quiet STEP 3 | 12685 | 12211 | 0 | 0 | 474 | 0 | 0 |
-| B read 3 | 13353 | 2941 | 0 | 0 | 8729 | 1683 | 0 |
-| B CLOSE | 184036 | 103826 | 57486 | 22724 | 0 | 0 | 0 |
+| B evaluate 1 | 45426405 | 3255 | 10360 | 1269 | 0 | 16435255 | 28976266 |
+| B quiet STEP 1 | 13266 | 12792 | 0 | 0 | 474 | 0 | 0 |
+| B read 1 | 13386 | 2974 | 0 | 0 | 8729 | 1683 | 0 |
+| B evaluate 2 | 48085711 | 3435 | 6244 | 252 | 0 | 18385309 | 29690471 |
+| B quiet STEP 2 | 13266 | 12792 | 0 | 0 | 474 | 0 | 0 |
+| B read 2 | 12905 | 2974 | 0 | 0 | 8248 | 1683 | 0 |
+| B evaluate 3 | 48234065 | 3435 | 6244 | 252 | 0 | 18444790 | 29779344 |
+| B quiet STEP 3 | 13266 | 12792 | 0 | 0 | 474 | 0 | 0 |
+| B read 3 | 13386 | 2974 | 0 | 0 | 8729 | 1683 | 0 |
+| B CLOSE | 184480 | 104213 | 57543 | 22724 | 0 | 0 | 0 |
 
-The largest individual slices in column order were 63,297, 2,971,
+The largest individual slices in column order were 63,297, 1,955,
 324, 206, 1,256 and 1,256. The 63,297 is after the last CLOSE
-settlement. The three 10,022 quiet calls in A have no publication.
+settlement. The three 10,420 quiet calls in A have no publication.
 In B the corresponding calls have a single zero-work Original,
 474 units while live and a largest slice of 57. The largest CALL
-peaks for evaluating STEP and Snapshot are 12,680 and 2,996.
+peaks for evaluating STEP and Snapshot are 12,968 and 2,302.
 A membership change need not be an observation. No active publication
 does not establish an exemption, and a surviving Original does not
 automatically pay all nested work. All 22 complete histories still
 contain unresolved intervals.
+
+### Snapshot entry before Original and full receipt reconciliation
+
+At 840faf67, Snapshot B had a single live financier before Original
+BEGIN. Its longest uninterrupted slice was 2,971 on removal and
+reinsertion. This included the admission checks, producer selection
+and preflight. An Original observation cannot serve this earlier
+financier. During this synchronous interval the outer driver retains
+the registered record. The entry checks sample its active ID at
+dispatch, preflight and before binding a fresh host. Neither the
+Original nor a successor inherits the elapsed prefix. The diagnostic
+now requires a positive P peak of at most 256 for all three evaluating
+Snapshots. The observed peak is 234 in each. This check covers neither
+the mixed intervals nor STEP's separate private reentry.
+
+Each BOOK follows LIVE, naming the public operation and last issuance
+ordinal. In order, the three groups below give counts of cleared IDs,
+empty reports, positive stores, summed debits and reported consumption.
+The probe matches each positive store to a live allocation and attempt
+and checks the prior balance. At ID clear it compares that occurrence
+with the completed attempt, current consumption and reported consumption.
+A new publication starts a distinct record even on the same allocation
+and numeric ID. The serial trace retains outstanding records across
+EAGAIN. Initialization with no live ID cannot create a receipt.
+
+| Controller at settlement | Closed | Empty | Positive stores | Debits | Reported |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Original | 15 | 3 | 34,534 | 4,630,056 | 4,630,056 |
+| BANK | 27,431 | 302 | 62,489 | 6,973,446 | 6,973,446 |
+| Other private | 86,558 | 8,125 | 252,974 | 36,243,664 | 36,243,664 |
+| Total | 114,004 | 8,430 | 349,997 | 47,847,166 | 47,847,166 |
+
+These sums check storage and settlement. They are not a shared tariff.
+In particular a non-BANK private controller may serve different roles.
+There is no deduction for unused capacity, zero, FINISH or reentry.
+The trace does not assign disjoint work floors or authorize inheritance
+beyond the correlated windows above. Outstanding examples include the
+1,955 private STEP slice across public retries, the CLOSE tail and
+the mixed 1,256 slices.
 
 ### Retirement and successor checks
 
@@ -465,7 +504,7 @@ outer ends. The columns overlap and must not be added together.
 | Mode and action | Consumed | Active tail before → after | Settled | Active peak now | Next prefix before → after | SWAP now |
 | --- | ---: | ---: | ---: | ---: | --- | ---: |
 | root ACK, settlement 1 | 224 | 324 → 55 | 55 | 77 | new ACK 1, 23 → 23 | 248 |
-| root ACK, unpaid close | 0 | 1384 → 55 | 53 | 100 | none | 183 |
+| root ACK, unpaid close | 0 | 1384 → 55 | 53 | 103 | none | 183 |
 | status STEP, proof 8 | 224 | 34 → 34 | 45 | 139 | none | 84 |
 | status STEP, metadata 4, first | 224 | 140 → 55 | 72 | 98 | recovery 1, 472 → 48 | 84 |
 | status STEP, metadata 4, second | 224 | 140 → 55 | 72 | 98 | recovery 5, 472 → 48 | 84 |
@@ -486,7 +525,8 @@ gap on the exercised path. It does not use all 1,384 as production work.
 
 In `fusion-root-1-ids-max-proof-status-step` Original and another
 controller survive. A zero store can split SWAP without observing the
-old payment. The proof suffix extends to public return. Each subsequent
+old payment. In the old trace the proof suffix extended to public return.
+It now ends at the same Original five units after SWAP. Each subsequent
 metadata exchange reverses the same pair. The following recovery opens
 on a third allocation. It cannot borrow the metadata receipt. Sampling
 its ID at successful rebegin shortens its first gap. The synchronous
