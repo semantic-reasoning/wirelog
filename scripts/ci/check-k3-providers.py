@@ -4,13 +4,12 @@ import argparse
 import hashlib
 import json
 import os
-from pathlib import Path
 import re
 import runpy
 import shutil
 import subprocess
 import tempfile
-
+from pathlib import Path
 
 check_paths = runpy.run_path(str(Path(__file__).with_name("check-k3-receipts.py")))["check_paths"]
 
@@ -490,6 +489,120 @@ def linked_addresses(symbols, code):
     return resolved
 
 
+def actor_transfer(block, current, equal, register):
+    """Check one x64 current-thread result through storage or both equality arguments."""
+    def stack_offset(operand):
+        match = re.fullmatch(r"\[rsp\+([0-9A-F]+)h\]", operand or "")
+        if not match or int(match[1], 16) % 16:
+            raise SystemExit("Unaligned actor slot")
+        return int(match[1], 16)
+
+    owner = r"\[(?:rbx|rdi|rsi|r1[2-5])\+[0-9A-F]+h\]"
+    pos = block.index(current)
+    if not equal:
+        # DWORD returned in EAX, never a pointer-sized handle.
+        op = "mov" if register else "cmp"
+        if pos + 1 == len(block) or not re.fullmatch(op + " dword ptr " + owner + ",eax", block[pos + 1]):
+            raise SystemExit("Missing DWORD actor endpoint")
+        return 4, 4
+
+    if not pos or not re.fullmatch(r"lea rcx,\[r(?:sp|bp)[^]]*\]", block[pos - 1]):
+        raise SystemExit("Missing thrd_current result slot")
+    slot = stack_offset(block[pos - 1].split(",")[1])
+    # Follow the optimized caller's two XMM transfers. Reject an unknown
+    # instruction in the window instead of assuming the registers survived.
+    values, arguments, stores = {}, {}, {}
+    for line in block[pos + 1:]:
+        if line == equal and not register:
+            break
+        if line == "xor ebp,ebp":
+            continue
+        if match := re.fullmatch(r"lea (r[cd]x),(\[r(?:sp|bp)[^]]*\])", line):
+            if register or match[1] in arguments:
+                raise SystemExit("Extra actor argument")
+            arguments[match[1]] = match[2]
+        elif match := re.fullmatch(r"movups (xmm\d+),xmmword ptr (\[[^]]+\])", line):
+            if match[1] in values or len(values) >= (1 if register else 2):
+                raise SystemExit("Extra actor load")
+            values[match[1]] = match[2]
+        elif match := re.fullmatch(r"movdqu xmmword ptr (\[[^]]+\]),(xmm\d+)", line):
+            if match[1] in stores or len(stores) >= (1 if register else 2):
+                raise SystemExit("Extra actor store")
+            stores[match[1]] = values.get(match[2])
+            if register:
+                if stores[match[1]] != "[rax]" or not re.fullmatch(owner, match[1]):
+                    raise SystemExit("Wrong registration copy")
+                return 16, 16
+        else:
+            raise SystemExit(f"Unverified thrd_t transfer at {line}")
+    else:
+        raise SystemExit("Incomplete thrd_t transfer")
+    left, right = arguments.get("rcx"), arguments.get("rdx")
+    if (len({stack_offset(left), stack_offset(right), slot}) != 3
+            or stores.get(right) != "[rax]" or not re.fullmatch(owner, stores.get(left) or "")):
+        raise SystemExit("Missing distinct thrd_equal arguments")
+    return 32, 32
+
+
+def linked_actors(symbols, code, threads):
+    """Bind the prepared owner checks to their actual production functions after LTCG."""
+    c11 = threads == "thread_c11.c"
+    sites = {"stack_prepared_init_register": 1, "stack_prepared_init_prove": 2,
+             "stack_prepared_thread": 1, "stack_unary_thread_valid": 1,
+             "plan_numeric_owner_valid_funded": 1, "serial_framed_owner_valid_observed": 1}
+    wanted = {"wl_columnar_eval_" + name: count for name, count in sites.items()}
+    functions, imports = {}, {}
+    entries = re.findall(rb"(?m)^ +\w+:\w+\s+(\S+)\s+([0-9A-Fa-f]+) +(f )?", symbols)
+    for raw, addr, function in entries:
+        name = raw.decode("ascii", "replace")
+        address = int(addr, 16)
+        if function:
+            functions.setdefault(address, set()).add(name)
+        if name in ("thrd_current", "thrd_equal", "__imp_thrd_current",
+                    "__imp_thrd_equal", "__imp_GetCurrentThreadId"):
+            if name in imports:
+                raise SystemExit(f"Ambiguous actor symbol {name}")
+            imports[name] = address
+    required = ({"thrd_current", "thrd_equal", "__imp_thrd_current", "__imp_thrd_equal"}
+                if c11 else {"__imp_GetCurrentThreadId"})
+    if not required <= imports.keys():
+        raise SystemExit("Incomplete actor imports")
+    current = (f'call {imports["thrd_current"]:016X}' if c11 else
+               f'call qword ptr [{imports["__imp_GetCurrentThreadId"]:016X}h]')
+    equal = f'call {imports["thrd_equal"]:016X}' if c11 else None
+    thunks = {imports[n]: f'jmp qword ptr [{imports["__imp_" + n]:016X}h]'
+              for n in ("thrd_current", "thrd_equal")} if c11 else {}
+    active = set()
+    blocks = {name: [] for name in wanted}
+    for raw in code:
+        match = re.match(rb"^\s*([0-9A-Fa-f]{16}): (?:[0-9A-Fa-f]{2} +)+(.+)", raw)
+        if not match:
+            continue
+        address = int(match[1], 16)
+        if address in functions:
+            active = functions[address].intersection(wanted)
+        if active or address in thunks:
+            line = " ".join(match[2].decode("ascii").split())
+            if address in thunks and thunks.pop(address) != line:
+                raise SystemExit("Wrong thread import thunk")
+            for name in active:
+                blocks[name].append((address, line))
+    if thunks:
+        raise SystemExit("Missing thread import thunk")
+    result = []
+    for name, count in wanted.items():
+        register = name.endswith("_register")
+        lines = [line for _, line in blocks[name]]
+        if lines.count(current) != count or (c11 and lines.count(equal) != (0 if register else count)):
+            raise SystemExit(f"{name}: missing or extra linked actor operation")
+        for idx, (address, line) in enumerate(blocks[name]):
+            if line != current:
+                continue
+            reads, writes = actor_transfer(lines[max(0, idx - 1):idx + 12], current, equal, register)
+            result.append({"caller": name, "call": hex(address), "reads": reads, "writes": writes})
+    return result
+
+
 def capture_msvc(builddir, actual, env, directory, profile):
     """Preserve linked code, including LTCG inlining and actual actor call sites."""
     revision = subprocess.check_output(["git", "rev-parse", "HEAD"], encoding="utf-8").strip()
@@ -513,7 +626,9 @@ def capture_msvc(builddir, actual, env, directory, profile):
         addresses = linked_addresses(symbols, code)
     compiler = json.loads((builddir / "meson-info/intro-compilers.json").read_text(
         encoding="utf-8"))["host"]["c"]
-    manifest = {"addresses": addresses, "revision": revision, "provider": actual,
+    with (dest / "disasm.txt").open("rb") as code:
+        transfers = linked_actors(symbols, code, actual[2])
+    manifest = {"actor_transfers": transfers, "addresses": addresses, "revision": revision, "provider": actual,
                 "compiler": compiler["version"], "profile": profile,
                 "commands": records, "CL": env.get("CL", ""), "image": dll.name,
                 "sha256": hashlib.sha256(dll.read_bytes()).hexdigest()}

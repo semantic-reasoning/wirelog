@@ -2,13 +2,12 @@
 
 import json
 import os
-from pathlib import Path
 import runpy
 import shutil
 import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import Mock, patch
-
 
 k3 = runpy.run_path(str(Path(__file__).with_name("check-k3-providers.py")))
 environment = k3["msvc_c11_environment"]
@@ -57,9 +56,11 @@ class LinkedActorTests(unittest.TestCase):
                         ["meson", "compile", "-C", str(root), "wirelog:shared_library"],
                         check=True, env={"LINK": "/MAP", "CL": "/std:c11"})
                     self.assertEqual(env["LINK"], "/DEBUG")
-            with patch.dict(build.__globals__, msvc_image=lambda *_: root.parent / dll.name):
-                with self.assertRaises(SystemExit):
-                    build(root, actual, env)
+            with (
+                patch.dict(build.__globals__, msvc_image=lambda *_: root.parent / dll.name),
+                self.assertRaises(SystemExit),
+            ):
+                build(root, actual, env)
 
     def test_map_for_default_and_alternate_msvc_only(self):
         main, focused = k3["main"], k3["run_focused"]
@@ -74,7 +75,7 @@ class LinkedActorTests(unittest.TestCase):
         for actual in (alternate, mingw):
             link.reset_mock()
             env = {"WL_K3_ABI_DIR": "out"}
-            with patch.dict(focused.__globals__, provider=lambda _: actual,
+            with patch.dict(focused.__globals__, provider=lambda _, expected=actual: expected,
                             link_msvc=link, check=Mock()), patch("subprocess.run") as run:
                 focused(Path("extra"), actual, [], env)
                 if actual == alternate:
@@ -120,10 +121,47 @@ class LinkedActorTests(unittest.TestCase):
                 image(root, actual)
 
     def test_checkout_mismatch(self):
-        with patch("subprocess.check_output", return_value="a" * 40):
-            with self.assertRaisesRegex(SystemExit, "expected checkout"):
-                k3["capture_msvc"](Path("unused"), ("windows", "msvc", "thread_msvc.c"),
-                                   {"GITHUB_SHA": "b" * 40}, Path("unused"), "unused")
+        with (
+            patch("subprocess.check_output", return_value="a" * 40),
+            self.assertRaisesRegex(SystemExit, "expected checkout"),
+        ):
+            k3["capture_msvc"](Path("unused"), ("windows", "msvc", "thread_msvc.c"),
+                               {"GITHUB_SHA": "b" * 40}, Path("unused"), "unused")
+
+    def test_linked_actor_transfers(self):
+        verify = k3["actor_transfer"]
+        current, equal = "call 10", "call 20"
+        load = "movups xmm0,xmmword ptr [rax]"
+        front = ["lea rcx,[rsp+40h]", current]
+        compare = [*front, "movups xmm1,xmmword ptr [rbx+18h]",
+                   "lea rdx,[rsp+20h]", "lea rcx,[rsp+30h]", load,
+                   "movdqu xmmword ptr [rsp+30h],xmm1",
+                   "movdqu xmmword ptr [rsp+20h],xmm0", equal]
+        store = [*front, load, "movdqu xmmword ptr [rbx+18h],xmm0"]
+        self.assertEqual(verify(compare, current, equal, False), (32, 32))
+        self.assertEqual(verify(store, current, equal, True), (16, 16))
+        for original, replacement in (("rcx,[rsp+40h]", "rdx,[rsp+40h]"),
+                                      ("rsp+30h", "rsp+28h"), ("rsp+30h", "rsp+20h"),
+                                      ("rbx+18h", "rsp+60h"), ("rsp+40h", "rsp+38h"),
+                                      ("xmmword", "qword"),
+                                      ("[rax]", "[rbx]"), ("],xmm1", "],xmm0"),
+                                      ("call 20", "call 30")):
+            with self.assertRaises(SystemExit):
+                verify([op.replace(original, replacement) for op in compare], current, equal, False)
+        for extra in (load, "movups xmm2,xmmword ptr [rax]", store[-1]):
+            with self.assertRaises(SystemExit):
+                verify([*compare[:-1], extra, equal], current, equal, False)
+        with self.assertRaises(SystemExit):
+            verify([*front, load, load, store[-1]], current, equal, True)
+        with self.assertRaises(SystemExit):
+            verify([*front, "xor ebx,ebx", load, store[-1]], current, equal, True)
+        for op in ("mov", "cmp"):
+            word = f"{op} dword ptr [rbx+18h],eax"
+            self.assertEqual(verify([current, word], current, None, op == "mov"), (4, 4))
+            with self.assertRaises(SystemExit):
+                verify([current, word.replace("dword", "qword")], current, None, op == "mov")
+        with self.assertRaises(SystemExit):
+            verify(store[:-1], current, equal, True)
 
     def test_linked_calls(self):
         symbols = (b" 0001:00000000  wl_columnar_eval_stack_foo  0000000180001000 f x.obj\n"
@@ -154,10 +192,10 @@ class MsvcC11ToolsetTests(unittest.TestCase):
             redist = str(Path(tmp) / "Active CRT")
             original_path = os.pathsep.join([str(old), redist])
             root_name = "vcToolsInstallDIR" if os.name == "nt" else "VCToolsInstallDir"
-            original = dict(PATH=original_path, CL="/W3", GITHUB_ACTIONS="true",
-                            VSCMD_ARG_HOST_ARCH="x64", VSCMD_ARG_TGT_ARCH="x64",
-                            LIB="active libraries", INCLUDE="active headers",
-                            LIBPATH="active metadata", VCTOOLSREDISTDIR=redist)
+            original = {"PATH": original_path, "CL": "/W3", "GITHUB_ACTIONS": "true",
+                            "VSCMD_ARG_HOST_ARCH": "x64", "VSCMD_ARG_TGT_ARCH": "x64",
+                            "LIB": "active libraries", "INCLUDE": "active headers",
+                            "LIBPATH": "active metadata", "VCTOOLSREDISTDIR": redist}
             original[root_name] = str(root) + os.sep
             with patch.dict(os.environ, original):
                 child = environment()
@@ -187,8 +225,8 @@ class MsvcC11ToolsetTests(unittest.TestCase):
                     (tools / name).touch()
                     (tools / name).chmod(0o755)
             wrong = str(root / "bin" / "Hostx64" / "x64")
-            original = dict(PATH=wrong, VCToolsInstallDir=str(root), LIB="x86 libraries",
-                            VSCMD_ARG_HOST_ARCH="x64", VSCMD_ARG_TGT_ARCH="x86")
+            original = {"PATH": wrong, "VCToolsInstallDir": str(root), "LIB": "x86 libraries",
+                            "VSCMD_ARG_HOST_ARCH": "x64", "VSCMD_ARG_TGT_ARCH": "x86"}
             with patch.dict(os.environ, original, clear=True):
                 child = environment()
                 expected = root / "bin" / "Hostx64" / "x86"
@@ -524,20 +562,24 @@ class CheckExtraLogTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             builddir = self.make_builddir(tmp)
             self.write_log(builddir / "meson-logs" / "testlog.json", K3_TESTS)
-            with patch.dict(os.environ, {}, clear=True):
-                with self.assertRaisesRegex(SystemExit, "missing test log"):
-                    check_k3(builddir, {("linux", "gcc", "thread_posix.c")},
-                             extra_logs=("tsan-exempt",))
+            with (
+                patch.dict(os.environ, {}, clear=True),
+                self.assertRaisesRegex(SystemExit, "missing test log"),
+            ):
+                check_k3(builddir, {("linux", "gcc", "thread_posix.c")},
+                         extra_logs=("tsan-exempt",))
 
     def test_duplicate_test_across_logs_fails_closed(self):
         with tempfile.TemporaryDirectory() as tmp:
             builddir = self.make_builddir(tmp)
             self.write_log(builddir / "meson-logs" / "testlog.json", K3_TESTS)
             self.write_log(builddir / "meson-logs" / "tsan-exempt.json", [K3_TESTS[0]])
-            with patch.dict(os.environ, {}, clear=True):
-                with self.assertRaisesRegex(SystemExit, "duplicate result"):
-                    check_k3(builddir, {("linux", "gcc", "thread_posix.c")},
-                             extra_logs=("tsan-exempt",))
+            with (
+                patch.dict(os.environ, {}, clear=True),
+                self.assertRaisesRegex(SystemExit, "duplicate result"),
+            ):
+                check_k3(builddir, {("linux", "gcc", "thread_posix.c")},
+                         extra_logs=("tsan-exempt",))
 
     def test_duplicate_extra_log_names_fail_closed(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -546,10 +588,12 @@ class CheckExtraLogTests(unittest.TestCase):
             self.write_log(builddir / "meson-logs" / "tsan-exempt.json", [])
             with patch.dict(os.environ, {}, clear=True):
                 for extra in (("testlog",), ("tsan-exempt", "tsan-exempt")):
-                    with self.subTest(extra=extra):
-                        with self.assertRaisesRegex(SystemExit, "duplicate test log"):
-                            check_k3(builddir, {("linux", "gcc", "thread_posix.c")},
-                                     extra_logs=extra)
+                    with (
+                        self.subTest(extra=extra),
+                        self.assertRaisesRegex(SystemExit, "duplicate test log"),
+                    ):
+                        check_k3(builddir, {("linux", "gcc", "thread_posix.c")},
+                                 extra_logs=extra)
 
     def test_invalid_extra_log_paths_fail_closed(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -557,10 +601,12 @@ class CheckExtraLogTests(unittest.TestCase):
             self.write_log(builddir / "meson-logs" / "testlog.json", K3_TESTS)
             with patch.dict(os.environ, {}, clear=True):
                 for bad in ("", "../testlog", "sub/tsan-exempt", "sub\\tsan-exempt", ".."):
-                    with self.subTest(bad=bad):
-                        with self.assertRaisesRegex(SystemExit, "invalid extra log name"):
-                            check_k3(builddir, {("linux", "gcc", "thread_posix.c")},
-                                     extra_logs=(bad,))
+                    with (
+                        self.subTest(bad=bad),
+                        self.assertRaisesRegex(SystemExit, "invalid extra log name"),
+                    ):
+                        check_k3(builddir, {("linux", "gcc", "thread_posix.c")},
+                                 extra_logs=(bad,))
 
     def test_find_mingw_gcc_prefers_path_then_fallbacks_then_none(self):
         with tempfile.TemporaryDirectory() as tmp:
