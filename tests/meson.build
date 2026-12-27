@@ -3792,7 +3792,7 @@ foreach cache_representation : ['scalar', 'inline']
          test_evaluation_join_cache_exe, args: [cache_representation, cache_route, 'empty-cycle'],
          suite: ['unit', 'tsan', 'evaluation_join_hosts', 'tsan-pr-exempt'], timeout: 120)
     foreach cache_fault : ['reuse-cancel', 'reuse-work', 'rebuild-cancel',
-                           'rebuild-work', 'probe-cancel', 'probe-work']
+                           'rebuild-work', 'probe-cancel', 'probe-work', 'leases']
       test('evaluation_join_cache_' + cache_representation + '_' + cache_route + '_' + cache_fault,
            test_evaluation_join_cache_exe,
            args: [cache_representation, cache_route, cache_fault],
