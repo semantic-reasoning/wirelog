@@ -9,6 +9,7 @@
 #include "wirelog/io/io_adapter.h"
 
 #include <stddef.h>
+#include <stdio.h>
 #include <stdlib.h>
 
 static int
@@ -17,6 +18,8 @@ mock_read(wirelog_io_ctx_t *ctx, int64_t **out_data, uint32_t *out_nrows,
 {
     (void)ctx;
     (void)user_data;
+    /* Distinguish a real adapter read from an ignored empty input. */
+    fputs("mock_plugin read\n", stderr);
     *out_data = NULL;
     *out_nrows = 0;
     return 0;

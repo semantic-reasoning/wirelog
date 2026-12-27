@@ -116,8 +116,14 @@ test_utility_api(void)
         fprintf(stderr, "threads config should be enabled in this build\n");
         return 1;
     }
-    (void)wirelog_config_embedded();
-    (void)wirelog_config_ipc();
+    if (wirelog_config_embedded() != WL_TEST_EXPECT_EMBEDDED) {
+        fprintf(stderr, "embedded config disagrees with Meson option\n");
+        return 1;
+    }
+    if (wirelog_config_ipc() != WL_TEST_EXPECT_IPC) {
+        fprintf(stderr, "IPC config disagrees with Meson option\n");
+        return 1;
+    }
     return 0;
 }
 
