@@ -1229,7 +1229,9 @@ jobs:
     needs: [lint, build-scope]
     if: ${{ needs.build-scope.outputs.build-required == 'true' }}
     runs-on: ubuntu-26.04
-    timeout-minutes: 45
+    # Run 51767757774 completed only 2,871 of 5,603 Ninja edges in
+    # 30 minutes. Allow for a slow GCC build plus packaging and upload.
+    timeout-minutes: 90
 
     steps:
       - uses: actions/checkout@v5
@@ -1258,7 +1260,7 @@ jobs:
           CC: gcc
 
       - name: Build with TSan
-        timeout-minutes: 30
+        timeout-minutes: 75
         run: meson compile -C builddir-tsan
 
       # The shards run `meson test --no-rebuild`, so the archive carries the
@@ -1360,7 +1362,7 @@ jobs:
 
       - name: Build with TSan
         if: ${{ steps.tree.outputs.rebuild == 'true' }}
-        timeout-minutes: 30
+        timeout-minutes: 75
         run: meson compile -C builddir-tsan
 
       - name: Plan TSan shard
