@@ -7244,15 +7244,18 @@ test('evaluation_attempt_owner', test_evaluation_attempt_owner_exe)
 
 # Exercise generated INT32 joins with interruption and signed retry. Removing
 # declaration evidence must leave plan, observer and report state untouched.
+# #2544: a peer thread refuses, cancels and resets around real attempts.
 test_evaluation_retry_exe = executable(
   'test_evaluation_retry',
   files('test_evaluation_retry.c'),
+  c_args: ['-DWL_SESSION_TEST_HOOKS=1'],
   include_directories: [wirelog_inc, wirelog_src_inc],
   dependencies: [nanoarrow_dep, threads_dep, xxhash_dep, mbedtls_dep, math_dep],
   link_with: [testlib_prod],
 )
 
-test('evaluation_retry', test_evaluation_retry_exe, timeout: 60)
+test('evaluation_retry', test_evaluation_retry_exe, timeout: 60,
+  suite: ['unit', 'tsan'])
 
 # Raw evaluating/stable snapshots, lower quiescent reclamation and whole
 # controlled snapshot no-side-effect gates. Registrations remain unchanged.
