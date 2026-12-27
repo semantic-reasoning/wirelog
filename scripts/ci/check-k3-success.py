@@ -325,7 +325,7 @@ def instrument(job):
 
 
 def shadow(build, work, archive, jobs):
-    db = json.loads((build / "compile_commands.json").read_text())
+    db = json.loads((build / "compile_commands.json").read_text(encoding="utf-8"))
     selected = []
     for row in db:
         if row["output"].startswith(archive + ".p/") and row["file"].endswith(".c"):
@@ -338,7 +338,9 @@ def shadow(build, work, archive, jobs):
 
 def link(build, work, binary, archive, objects):
     target = "tests/" + binary
-    lines = subprocess.check_output(["ninja", "-t", "commands", target], cwd=build, text=True)
+    lines = subprocess.check_output(
+        ["ninja", "-t", "commands", target], cwd=build, encoding="utf-8"
+    )
     cmd = shlex.split(lines.splitlines()[-1])
     dst = work / (binary + ("-probe" if objects else "-plain"))
     cmd[cmd.index("-o") + 1] = str(dst)
@@ -589,9 +591,9 @@ def run(build, work, jobs):
     env = dict(os.environ, WIRELOG_JOIN_BATCH_BYTES="", WIRELOG_JOIN_BATCH_STRICT="")
     env.pop("WL_K3_FAULT_TRACE", None)
     plain = link(build, work, fixture, prod, [])
-    baseline = subprocess.check_output([plain], env=env, text=True)
+    baseline = subprocess.check_output([plain], env=env, encoding="utf-8")
     traced = link(build, work, fixture, prod, shadow(build, work, prod, jobs))
-    result = subprocess.run([traced], env=env, capture_output=True, text=True, check=True)
+    result = subprocess.run([traced], env=env, capture_output=True, encoding="utf-8", check=True)
     if baseline != result.stdout:
         raise ValueError("instrumentation changed public results")
     unresolved = check_success(baseline, result.stderr)
@@ -646,9 +648,11 @@ def run(build, work, jobs):
     ):
         traced = link(build, work, binary, archive, probes)
         for mode in cases:
-            baseline = subprocess.check_output([build / "tests" / binary, mode], env=env, text=True)
+            baseline = subprocess.check_output(
+                [build / "tests" / binary, mode], env=env, encoding="utf-8"
+            )
             result = subprocess.run(
-                [traced, mode], env=env, capture_output=True, text=True, check=True
+                [traced, mode], env=env, capture_output=True, encoding="utf-8", check=True
             )
             if result.stdout != baseline:
                 raise ValueError(f"{mode} changed output or payments")

@@ -39664,10 +39664,10 @@ wl_columnar_session_financial_dispatch(wl_col_session_t *sess,
     return out;
 }
 
-/* After an evaluating Snapshot the adopted parent can retain a DONE
+/* After an evaluating Snapshot the adopted JOIN parent can retain a DONE
  * transaction. A following unchanged STEP still has to BEGIN and FINISH
- * a new zero-work Original. No producer, rollback or action can run in
- * this state. Keep all ordinary admission, owner, reset and finish gates. */
+ * a new zero-work Original. Sealed and loaded cold bindings still need
+ * the observed transaction's DONE checkpoint on each such STEP. */
 static bool
 wl_columnar_session_join_done(const wl_col_session_t *sess,
     const wl_columnar_controlled_step_t *step)
@@ -39999,9 +39999,15 @@ col_controlled_step_drive(wl_col_session_t *sess,
         step->primary_result = 0;
         step->staging_cancel_protocol_status = 0;
         step->successor_reader_end_status = 0;
-        if (done) wl_evaluation_control_held_progress(control,
-                begin.attempt_id);
-        else wl_session_source_original_entry_observe(&sess->base, step,
+        if (done) {
+            /* Keep the cold DONE action between observations of this
+             * Original. It has no child, producer or work to charge. */
+            if (sess->cold_relation) {
+                wl_evaluation_control_held_progress(control, begin.attempt_id);
+                rc = wl_columnar_session_observed_action(sess, step);
+            }
+            wl_evaluation_control_held_progress(control, begin.attempt_id);
+        } else wl_session_source_original_entry_observe(&sess->base, step,
                 WL_EVALUATION_CONTROL_ORIGINAL_ENTRY_BOOKKEEPING);
 #ifdef WL_SESSION_TEST_HOOKS
         if (sess->controlled_step_reset.phase ==
@@ -40010,7 +40016,7 @@ col_controlled_step_drive(wl_col_session_t *sess,
             wl_columnar_session_test_step_reset_phase(sess,
                 WL_COLUMNAR_SESSION_STEP_RESET_HANDOFF, 0, true);
 #endif
-        if (done) return col_controlled_step_finish_mode(sess, step, 0, true);
+        if (done) return col_controlled_step_finish_mode(sess, step, rc, true);
     } else if (wl_evaluation_control_active_attempt_id(control)
         != step->operation_id) {
         if (wl_columnar_session_k3_capture_ended(sess, step)) {

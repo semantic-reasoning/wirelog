@@ -15,7 +15,7 @@ def require(test, msg):
 
 def load(build):
     dump = runpy.run_path(str(Path(__file__).with_name("check-k3-issuers.py")))["ast"]
-    db = json.loads((build / "compile_commands.json").read_text())
+    db = json.loads((build / "compile_commands.json").read_text(encoding="utf-8"))
     root = Path(__file__).resolve().parents[2] / "wirelog"
     functions = {}
     files = set()
@@ -575,7 +575,7 @@ def negative_fixtures(functions, backend, reference):
 
 if __name__ == "__main__":
     functions, backend = load(Path(sys.argv[1]))
-    reference = Path(__file__).with_name("k3-call-bounds.txt").read_text()
+    reference = Path(__file__).with_name("k3-call-bounds.txt").read_text(encoding="utf-8")
     verify(functions, backend, reference)
     negative_fixtures(functions, backend, reference)
     print(f"{backend} matched {len(ROUTES)} calls, nine compositions and ten negative fixtures")

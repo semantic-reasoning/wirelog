@@ -5541,8 +5541,9 @@ the same program holds at such a stop with every input resident. In a probe for
 this unit the amounts were 10504 bytes over one range of checkpoints and 12719
 bytes over two later ranges, with the cold inputs and with every input resident
 alike. After a SNAPSHOT before any STEP, each later STEP passes one checkpoint
-of the observed transaction and none of a cold scan or a JOIN, as in a resident
-controlled session. With a second rule over a resident input, some governor
+of the observed transaction and none of a cold scan or a JOIN. This includes
+both sealed and loaded inputs. A resident JOIN with no cold bindings can
+skip that DONE checkpoint. With a second rule over a resident input, some governor
 denials leave head rows, as many as a controlled STEP with every input resident
 leaves at the same room.
 

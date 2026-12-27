@@ -255,8 +255,10 @@ return and the FINISH call. There was no other grant, callback, input
 edit or public return in that span. This exceeds 256 on one live
 Original even excluding the unowned ends of the 11,331-unit call.
 
-For the quiet adopted DONE transaction, STEP now retains the ordinary
+For the resident JOIN's quiet adopted DONE transaction, STEP retains the ordinary
 BEGIN, owner binding and FINISH but skips repeat producer dispatch.
+Any cold binding keeps the observed DONE checkpoint on each unchanged
+STEP. The following interval bounds apply only to the resident path.
 Thirteen neutral held observations sample this same Original. They do
 not authorize a charge or change the completed result. All three attempts
 have zero consumption and no delivery. A wrong attempt or an injected
@@ -291,7 +293,7 @@ As in the call ledger, exclude only the opaque system and atomic interiors.
 | Abort intent and completed owner | Drive 117, samples 36 | 153 |
 | Parent binding | Drive 48, parent live 51, samples 36 | 135 |
 | Handoff and old receipt | Drive 61, samples 36 | 97 |
-| Bookkeeping | Drive 28, samples 36 | 64 |
+| Bookkeeping | Drive 28, cold binding test 4, samples 36 | 68 |
 | Finish selection | Drive 9, mode 42, main 19, debt 41, close 17, parent 51, samples 36 | 215 |
 | Error dispatch | Mode 42, dispatch 19, samples 36 | 97 |
 | Inner finish admission | Mode 15, inner 21, debt 41, close 17, samples 36 | 130 |
@@ -314,11 +316,43 @@ counts and does not enforce the expanded worksheet.
 
 The 23,129 STEP span crosses public returns. Within the longest
 Original-only slice the initial evaluation counts 1,283, 10,814 and
-10,409 on turns 2,532 through 2,534. The middle turn includes 1,596
+10,409 on turns 2,551 through 2,553. The middle turn includes 1,596
 in status observation and 1,242 in Original entry checks. The CLOSE tail first
 crosses 256 in `wl_columnar_eval_delta_observer_close_pending` and
 includes teardown after the last active attempt. No whole success
 history is certified by these results.
+
+### Cold JOIN checkpoint after Snapshot
+
+The sealed `third` and loaded `third_self` fixtures take the same held
+Original path. A cold binding selects one additional action between two
+samples. In both unchanged STEPs, the DONE checkpoint sees the new
+attempt after six samples. FINISH reports that ID with zero work after
+fourteen samples. Neither STEP scans a cold input or runs a JOIN or REDUCE.
+
+For this additional interval, the production transaction is committed,
+has no child or selected seed, and is in DONE (17). Neither retirement
+predicate matches. The charge predicate stops at its first disjunction
+because 15 ≤ 17 < 18. The switch returns zero. On both Linux providers
+the two frame progress calls see no retirement and no reduce cleanup.
+Count the actual arms of the short circuits in the action. The test hook
+is absent in production.
+
+| Inside the additional interval | Units |
+| --- | ---: |
+| Dispatch, arguments and result binding | 6 |
+| Action entry, locals and both frame call fronts | 27 |
+| Extrema and seed tests | 52 |
+| Retirement selector and charge guard | 38 |
+| Switch and zero return | 6 |
+| Both frame progress bodies, including returns | 70 |
+| Held sample endpoints and expression overlap | 36 + 11 |
+| Extra scalar result transport allowance | 4 |
+| Total | **250** |
+
+This interval crosses neither the BEGIN publication nor the FINISH
+report. It carries a single integer result. This local calculation
+does not qualify other cold paths or any entire public call.
 
 ### Forced replacement histories
 
@@ -350,7 +384,8 @@ slice. Neither ending resets any other controller's PAYER interval.
 A public retry preserves both the membership and the pending interval.
 The fixture has no overlapping public callers.
 
-The table shows totals, in execution order. A and B evaluate through
+After rebasing onto eee40cc1 the two sessions include 11,207 EAGAIN
+continuations. The table shows totals in execution order. A and B evaluate through
 STEP and Snapshot respectively. The three rounds use the initial input,
 removal and reinsertion. Read denotes the subsequent read-only Snapshot.
 In every row the six columns sum to CALL. Zero in the O column can
@@ -359,33 +394,33 @@ mean that a private controller was already active when Original began.
 | Operation | CALL | None | P | M | O | O + P | O + M |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | A create | 5674 | 5578 | 96 | 0 | 0 | 0 | 0 |
-| A evaluate 1 | 65452525 | 25858 | 650949 | 47520 | 2277574 | 41656665 | 20793959 |
+| A evaluate 1 | 66174572 | 25858 | 650949 | 47520 | 2283198 | 42164066 | 21002981 |
 | A quiet STEP 1 | 7868 | 7868 | 0 | 0 | 0 | 0 | 0 |
 | A read 1 | 13336 | 2924 | 0 | 0 | 8729 | 1683 | 0 |
-| A evaluate 2 | 73733626 | 26267 | 650949 | 47520 | 2716421 | 48783709 | 21508760 |
+| A evaluate 2 | 74455673 | 26267 | 650949 | 47520 | 2722045 | 49291110 | 21717782 |
 | A quiet STEP 2 | 7868 | 7868 | 0 | 0 | 0 | 0 | 0 |
 | A read 2 | 12855 | 2924 | 0 | 0 | 8248 | 1683 | 0 |
-| A evaluate 3 | 83342310 | 26267 | 650949 | 47520 | 2543307 | 56043013 | 24031254 |
+| A evaluate 3 | 84065144 | 26267 | 650949 | 47520 | 2548931 | 56551201 | 24240276 |
 | A quiet STEP 3 | 7868 | 7868 | 0 | 0 | 0 | 0 | 0 |
 | A read 3 | 13336 | 2924 | 0 | 0 | 8729 | 1683 | 0 |
-| A CLOSE | 67894 | 64484 | 3410 | 0 | 0 | 0 | 0 |
+| A CLOSE | 70368 | 66958 | 3410 | 0 | 0 | 0 | 0 |
 | B create | 5674 | 5578 | 96 | 0 | 0 | 0 | 0 |
-| B evaluate 1 | 38896772 | 3102 | 6177 | 1269 | 0 | 12560455 | 26325769 |
-| B quiet STEP 1 | 11276 | 10818 | 0 | 0 | 458 | 0 | 0 |
+| B evaluate 1 | 39449795 | 3102 | 6177 | 1269 | 0 | 12780532 | 26658715 |
+| B quiet STEP 1 | 11279 | 10818 | 0 | 0 | 461 | 0 | 0 |
 | B read 1 | 13262 | 2850 | 0 | 0 | 8729 | 1683 | 0 |
-| B evaluate 2 | 40772575 | 3306 | 4013 | 252 | 0 | 13909471 | 26855533 |
-| B quiet STEP 2 | 11276 | 10818 | 0 | 0 | 458 | 0 | 0 |
+| B evaluate 2 | 41325598 | 3306 | 4013 | 252 | 0 | 14129548 | 27188479 |
+| B quiet STEP 2 | 11279 | 10818 | 0 | 0 | 461 | 0 | 0 |
 | B read 2 | 12781 | 2850 | 0 | 0 | 8248 | 1683 | 0 |
-| B evaluate 3 | 40904621 | 3306 | 4013 | 252 | 0 | 13956284 | 26940766 |
-| B quiet STEP 3 | 11276 | 10818 | 0 | 0 | 458 | 0 | 0 |
+| B evaluate 3 | 41457644 | 3306 | 4013 | 252 | 0 | 14176361 | 27273712 |
+| B quiet STEP 3 | 11279 | 10818 | 0 | 0 | 461 | 0 | 0 |
 | B read 3 | 13262 | 2850 | 0 | 0 | 8729 | 1683 | 0 |
-| B CLOSE | 166436 | 95479 | 51121 | 19836 | 0 | 0 | 0 |
+| B CLOSE | 168910 | 97953 | 51121 | 19836 | 0 | 0 | 0 |
 
-The largest individual slices in column order were 60,823, 2,654,
-268, 22,506, 11,785 and 5,390. The 60,823 is after the last CLOSE
+The largest individual slices in column order were 63,297, 2,654,
+268, 22,506, 11,785 and 5,390. The 63,297 is after the last CLOSE
 settlement. The three 7,868 quiet calls in A have no publication at
 all. In B the corresponding calls have a single zero-work Original,
-458 units while live and a largest slice of 57. The 22,506 in A
+461 units while live and a largest slice of 57. The 22,506 in A
 spans retries. These classifications locate exposure. In particular,
 no active publication does not establish an exemption, and a surviving
 Original does not automatically pay all nested work. The ledger does
