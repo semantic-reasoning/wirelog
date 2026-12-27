@@ -6425,3 +6425,115 @@ cutoff checks. Raw retirement makes no admission request and writes no
 denial metadata. Whole-path Source accounting remains with #2370.
 Registry, other admission paths and integrated reconciliation remain
 with #2303 and its other children.
+
+### E11, E13 and F09 — controlled JOIN reader and index handoff (#2540)
+
+Tested code and test tree `c4fe36b4a5c26375812abd4aef61c5fc2522390f`
+on main `73b7a620f2666fa3791fcd6e10964d84d4d577da`. The PR records the
+commit including this ledger. Scope is the ordinary serial JOIN with a
+public scalar RIGHT input. INLINE describes the left input here.
+
+#### Bounds and owners
+
+The observation quantum is 256 work units. Each precharge below admits
+at most its current action before the next check. Refusal admits zero
+actions at that site. A CAS miss can require further paid rounds. Neither
+the number of retries nor allocator latency has a fixed bound.
+
+* In `relation.c` the scalar source owns distinct descriptor and root
+  reader tokens. BEGIN costs 256. Each gate has a 96-unit entry and
+  144 per round for at most one reader CAS. Descriptor acquisition
+  precedes owner resolution (224), root acquisition and validation (224).
+  Snapshot capture costs 192. With nonzero capacity each additional
+  224-unit check visits at most eight column pointers.
+  Writer and saturation return EBUSY and EOVERFLOW. A retained partial
+  source carries its tokens into END. Independent funding pays 128 per
+  END turn for at most one release CAS or one fixed field group, root
+  before descriptor. The release cursor advances only on completion.
+  `source_access` covers partial acquisition, unwind and release retries.
+* In `session.c` the authorized dynamic binding pays 128 per public EDB
+  comparison and per domain lane. Pinned preflight pays 128 per slot
+  and, on fallback, validates metadata before using a private JOIN.
+  The pin keeps its reader and index. Pending transactions and unpinned
+  deferred invalidation refuse admission. Zero and exhausted generations
+  are invalid. The controlled transaction excludes raw registry mutation
+  through `diff_txn_count` and borrows old indexes in its private image.
+* In `arrangement.c`, `diff_pay` charges 128 and polls again after the
+  hook. Image preparation visits one old slot, duplicate pair, plan op,
+  name byte including NUL, key, zeroed byte or copied entry per payment.
+  For N old slots this includes up to N(N-1)/2 duplicate comparisons.
+  Capacity covers old slots plus plan ops. Metadata reserves all eligible
+  spellings including repeats and trims excess before publication.
+  Governor entry, claim, retry round and publish tariffs are 74, 54, 84
+  and 29 respectively where used. One allocation site follows its own
+  admission. Controlled capacity denial sets session denial and ENOSPC.
+  Allocator NULL gives ENOMEM. The separate raw growth witness checks
+  ENOSPC with pending denial on the working index and clear session denial.
+* Lookup pays per candidate, name byte and key. A hit requires matching
+  identity, view and storage generations, row extents and valid shape.
+  First use checks one key, bucket or descending row link per payment.
+  A miss builds privately, paying per bucket sizing turn, header byte,
+  key and head or link cell. Slot ownership and the generation increment
+  move together. Phases 13 and 14 witness reuse and build. JOIN owns row
+  insertion and probing while its sources are live.
+* CLAIMS prepares one retiring original at a time. Scalar prepare charges
+  one unit per advance. A writer round attempts at most two gates and
+  unwinds a partial pair on refusal. Earlier claims remain reversible.
+  Differential prepare pays 128 per call and rechecks registry identity,
+  count and capacity, then one old generation and flags or one source
+  snapshot and indexed extent per turn. Trim and credit commit are
+  separate steps. A rejected attempt drains private builds and credits.
+* CUTOFF prepays old count + new count + 18, plus zero to two seed units
+  and 128 for a started differential transaction, then polls at zero.
+  The admitted publication includes the old-slot loop and can exceed
+  one quantum. Index publication itself moves at most two reservations
+  and installs the image and its extents. Delivery has already been
+  admitted. Drain owns the old registry and displaced indexes after
+  commit, or the private image and owned slots on abort. Shared indexes
+  survive. A live trim is completed before release. `arrangement_diff_drain`
+  checks 127 refusal and 128 admission on individual maintenance turns.
+  Ledger description and commit have separate charges.
+
+#### Nonempty witnesses
+
+The six `leases` cases run scalar and INLINE across observed STEP, plain
+STEP and SNAPSHOT. Each compares persistent, private and raw histories.
+A test-only decrement of the cached view generation isolates freshness
+with intact row counts. Two real remove/insert cycles change results at
+equal RIGHT cardinality and invalidate the indexed extents. On each cycle
+a reader first observes EBUSY on an earlier claimed head, then holds a
+later head through a writer retry and cancellation. The row stays readable
+and the earlier gate reopens. After release, arrangement phase 15 stops
+after two of three old slots, once by cancellation and once by work limit.
+Both failures preserve public heads, pending inputs, old registry, credit
+and empty delivery. Reset and retry advance each generation once, with
+three builds and one shared hit. Cancellation in session RETIRE leaves
+success and relation-qualified delivery intact. A clean repeat checks
+delivery and the next left append requires four hits and zero builds.
+Signed events are checked on observed STEP. All profiles end at zero
+reserved bytes. Host allowances are empirical.
+
+Run in the repository's Meson environment with GCC for builddir and
+Clang for build-san. The lifetime stress name does not imply a TSan run.
+
+```sh
+CC=gcc meson setup builddir --buildtype=debug -Db_lto=false -Dexamples=false -DmbedTLS=disabled
+CC=clang meson setup build-san --buildtype=debug -Db_lto=false -Dexamples=false -DmbedTLS=disabled -Db_sanitize=address,undefined -Db_lundef=false
+for d in builddir build-san
+do
+  meson test -C "$d" -j 30 --timeout-multiplier 4 --logbase focus2540 --print-errorlogs \
+    'evaluation_join_cache_*_leases' source_access source_access_contract \
+    source_access_contract_selftest arrangement_diff_drain arrangement_source_lifetime_tsan
+  meson test -C "$d" -j 30 --timeout-multiplier 4 --logbase wide2540 --print-errorlogs \
+    'evaluation_join_cache_*' evaluation_work evaluation_snapshot_cutoff \
+    evaluation_physical_retirement controlled_recovery_serial_report eval_cleanup \
+    evaluation_join_host_policies arrangement_cache_reuse arrangement_incr_invalidation \
+    diff_arrangement relation_mutation_set
+  meson test -C "$d" -j 6 --timeout-multiplier 4 --logbase index2540 --print-errorlogs \
+    'evaluation_join_runtime_cache_*' evaluation_attempt_identity
+done
+```
+
+Physical retirement belongs to #2541. Whole-path Source accounting for
+#2300 stays with #2370. #2303 retains sibling integration and broader
+resource qualification under #2293 and #1817.

@@ -77,6 +77,11 @@ typedef struct {
     profile_t profiles[3]; /* default controlled, private controlled, raw */
     bool compound, left[VALUES][VALUES], right[VALUES][VALUES][2];
     unsigned route, stage, stop_site;
+    bool leases, late_cancel;
+    unsigned refusals;
+    const col_rel_t *first_claim, *borrowed;
+    wl_columnar_source_access_reader_t reader;
+    int64_t borrowed_row[2];
     unsigned cap;
     unsigned resource;
     bool allocation_failed;
@@ -331,7 +336,8 @@ static void held(const wl_columnar_relation_scalar_source_t *s) {
         s->owner_reader.owner == &r->storage_owner->source_access);
 }
 static bool rhs_delta(const fixture_t *f) {
-    return !f->profile && !f->compound && !f->route && f->stage == 2;
+    return !f->leases && !f->profile && !f->compound && !f->route &&
+           f->stage == 2;
 }
 static void sources(fixture_t *f, wl_columnar_filter_context_t *ctx) {
     held(&ctx->source);
@@ -397,6 +403,13 @@ static void observed(wl_evaluation_control_t *control, unsigned phase,
     if (control != f->active->control) return;
     if (f->reading_selector)
         return;
+    /* Session RETIRE follows publication and delivery on every route. */
+    if (phase == 15 && f->leases && !f->profile && !f->armed &&
+        (f->stage == 3 || f->stage == 5) && !f->late_cancel) {
+        CHECK(!COL_SESSION(f->active->session)->pending_input_change);
+        f->late_cancel = true;
+        wl_evaluation_control_request_cancel(control);
+    }
     if (phase == 8 && bindings) wl_test_join_cache_bind(f, bindings);
     if (phase == 44)
         f->occurrence = progress;
@@ -844,12 +857,49 @@ wl_test_join_cache_index_allocation(wl_evaluation_control_t *control,
         f->seen.image_cells, f->seen.copied_entries);
     return true;
 }
+extern void (*wl_columnar_session_test_retirement_checkpoint)(
+    wl_evaluation_control_t *, unsigned, unsigned, uint32_t, const col_rel_t *);
+
+static void
+borrow_later_head(wl_evaluation_control_t *control, unsigned role,
+    unsigned action, uint32_t index, const col_rel_t *target)
+{
+    fixture_t *f = active;
+    if (control != f->active->control || role != 3 || action != 8 ||
+        f->stopped) return;
+    wl_col_session_t *s = COL_SESSION(f->active->session);
+    CHECK(index < s->nrels && s->rels[index] == target);
+    if (!f->first_claim) {
+        f->first_claim = target;
+        return;
+    }
+    if (target == f->first_claim) return;
+    if (target == f->borrowed) {
+        /* CLAIMS retries the same busy head. Stop before another try. */
+        wl_evaluation_control_request_cancel(control);
+        f->stopped = true;
+        return;
+    }
+    wl_columnar_source_access_reader_t probe = {0};
+    CHECK(!f->borrowed &&
+        col_rel_source_reader_acquire(f->first_claim, &probe) == EBUSY);
+    CHECK(target->ncols == 2 && target->nrows &&
+        !col_rel_source_reader_acquire(target, &f->reader));
+    f->borrowed = target;
+    col_rel_row_copy_out(target, 0, f->borrowed_row);
+}
 static void arrangement(wl_evaluation_control_t *control, unsigned phase,
     uint64_t progress) {
     (void)progress;
     fixture_t *f = active;
     if (control != f->active->control) return;
     ++f->seen.arrangement_turns;
+    /* Two old entries validated, the third still pending. */
+    if (f->leases && f->armed && !f->borrowed && phase == 15 && progress == 2) {
+        CHECK(f->seen.builds == 3 && f->seen.reuses == 1 &&
+            COL_SESSION(f->active->session)->diff_txn_count == 1);
+        stop_at(f, control, 5);
+    }
     f->allocation_phase = phase; f->allocation_progress = progress;
     if (f->index_allocation) {
         if (phase == 5) ++f->seen.image_cells;
@@ -1358,17 +1408,21 @@ static void script(fixture_t *f) {
         left_insert(f, 4, 4);
         break;
     case 2:
+        if (f->leases) right_change(f, 4, 4, 1, true);
         right_change(f, 4, 2, 1, false);
         break;
     case 3:
         right_change(f, 4, 2, 1, true);
+        if (f->leases) right_change(f, 4, 4, 1, false);
         break;
     case 5:
+        if (f->leases) right_change(f, 4, 4, 1, true);
         left_insert(f, 9, 9);
         right_change(f, 9, 9, 1, false);
         break;
     case 6:
-        right_change(f, 9, 9, 1, true);
+        if (f->leases) left_insert(f, 8, 8);
+        else right_change(f, 9, 9, 1, true);
         break;
     case 7:
         CHECK(f->index_allocation >=
@@ -1435,7 +1489,9 @@ static void check_work(fixture_t *f, const registry_t *before) {
     } else {
         CHECK(f->seen.rejected);
         if (!f->profile) {
-            bool warm = f->stage == 1 || f->stage == 4 || f->stage == 7;
+            bool warm = (!f->leases && f->stage == 1) || f->stage == 4 ||
+                f->stage == 7 ||
+                (f->leases && f->stage == 6);
             CHECK(f->seen.builds == (warm ? 0u : 3u) &&
                 f->seen.reuses == (warm ? 4u : 1u) && f->seen.persistent);
             if (warm) {
@@ -1443,6 +1499,11 @@ static void check_work(fixture_t *f, const registry_t *before) {
                 same_registry(before, &now, false);
             } else
                 CHECK(f->seen.indexed);
+            if (f->leases && !warm && f->stage)
+                for (unsigned k = 0; k < 3; ++k)
+                    CHECK(now.entries[k].generation ==
+                        before->entries[k].generation + 1 &&
+                        now.entries[k].address != before->entries[k].address);
             CHECK(now.count == 3);
             const col_rel_t *r =
                 session_find_rel(COL_SESSION(f->active->session), "right");
@@ -1806,6 +1867,50 @@ failure(fixture_t *f, const registry_t *before, const image_t *old,
         f->stop_site, f->work_stop, f->cap, f->resource, f->route,
         p->session->backend->session_controlled_step_state(p->session));
     CHECK(!wl_evaluation_control_reset(p->control));
+}
+static void
+lease_refusals(fixture_t *f, const registry_t *prior, const registry_t *before,
+    const image_t *old)
+{
+    wl_col_session_t *s = COL_SESSION(f->active->session);
+    const col_rel_t *r = session_find_rel(s, "right");
+    CHECK(prior->count == 3 && before->count == 3);
+    for (unsigned k = 0; k < 3; ++k)
+        CHECK(prior->entries[k].rows == r->nrows &&
+            !before->entries[k].rows &&
+            prior->entries[k].snapshot.view_generation !=
+            wl_columnar_relation_snapshot(r).view_generation);
+
+    uint64_t credit = s->diff_arr_registry_reservation.bytes;
+    CHECK(credit);
+    f->stopped = false;
+    wl_columnar_session_test_retirement_checkpoint = borrow_later_head;
+    failure(f, before, old, WL_EVALUATION_CONTROL_CANCELLED);
+    wl_columnar_session_test_retirement_checkpoint = NULL;
+    CHECK(f->borrowed && f->reader.owner && !s->diff_txn_count &&
+        s->diff_arr_registry_reservation.bytes == credit &&
+        f->seen.builds == 3 && f->seen.reuses == 1);
+    wl_columnar_source_access_reader_t probe = {0};
+    CHECK(!col_rel_source_reader_acquire(f->first_claim, &probe) &&
+        !col_rel_source_reader_release(&probe));
+    int64_t row[2];
+    col_rel_row_copy_out(f->borrowed, 0, row);
+    CHECK(!memcmp(row, f->borrowed_row, sizeof(row)) &&
+        !col_rel_source_reader_release(&f->reader) &&
+        !f->reader.owner && !f->reader.secondary_owner);
+    f->borrowed = NULL;
+    f->first_claim = NULL;
+
+    watch(f, 0, true);
+    f->stopped = false;
+    f->work_stop = f->stage == 5;
+    failure(f, before, old, f->work_stop
+        ? WL_EVALUATION_CONTROL_WORK_LIMIT
+        : WL_EVALUATION_CONTROL_CANCELLED);
+    CHECK(!s->diff_txn_count &&
+        s->diff_arr_registry_reservation.bytes == credit);
+    ++f->refusals;
+    watch(f, 0, true);
 }
 static void
 wl_test_join_cache_cycle_failure(fixture_t *f, const registry_t *before,
@@ -2662,6 +2767,10 @@ int main(int argc, char **argv) {
         wl_session_test_join_parent_observed = parent_observed;
     }
     if (argc == 4) {
+        if (!strcmp(argv[3], "leases")) {
+            f.leases = true;
+            f.stop_site = 5;
+        }
         const char *const modes[] = {"reuse-cancel", "reuse-work",
                                      "rebuild-cancel",
                                      "rebuild-work", "probe-cancel",
@@ -2807,6 +2916,21 @@ int main(int argc, char **argv) {
                 f.unpinned.entries[0].address);
             check_pin(&f);
         }
+        registry_t prior = {0};
+        if (f.leases) {
+            prior = registry(&f.profiles[0]);
+            if (f.stage == 1) {
+                /* Isolate the snapshot guard. Real removals also clear the
+                 * indexed row count, so they cannot test this guard alone. */
+                wl_col_session_t *s = COL_SESSION(f.profiles[0].session);
+                CHECK(prior.count == 3);
+                for (unsigned i = 0; i < 3; ++i) {
+                    col_diff_arrangement_t *a = s->diff_arr_entries[i].diff_arr;
+                    CHECK(a->source_snapshot.view_generation > 1);
+                    --a->source_snapshot.view_generation;
+                }
+            }
+        }
         script(&f);
         image_t now = reference(&f);
         if (!f.stage && f.cap) {
@@ -2873,7 +2997,12 @@ int main(int argc, char **argv) {
                 COL_SESSION(f.profiles[p].session)->join_output_limit = 0;
                 watch(&f, p, p < 2);
             }
-            if (!p && f.stop_site && !f.stopped
+            if (!p && f.leases && (f.stage == 3 || f.stage == 5)) {
+                CHECK(old.rows[0][4][4] != now.rows[0][4][4]);
+                lease_refusals(&f, &prior, &before, &old);
+                f.late_cancel = false;
+            }
+            if (!p && !f.leases && f.stop_site && !f.stopped
                 && f.stage == (f.stop_site == 2 ? 5u : 1u)) {
                 failure(&f, &before, &old, f.work_stop
                     ? WL_EVALUATION_CONTROL_WORK_LIMIT
@@ -2914,6 +3043,13 @@ int main(int argc, char **argv) {
             }
             if (p < 2)
                 check_work(&f, &before);
+            if (!p && f.leases && (f.stage == 3 || f.stage == 5)) {
+                wl_evaluation_control_report_t report;
+                CHECK(f.late_cancel && !wl_evaluation_control_report(
+                        f.active->control, &report) && !report.result &&
+                    !report.cleanup_status && !report.stop_reason);
+                CHECK(!wl_evaluation_control_reset(f.active->control));
+            }
             if (!f.stage && f.cap && p < 2)
                 CHECK(f.seen.output_extent[0] == 5
                     && f.seen.output_extent[1] == 5);
@@ -2939,6 +3075,7 @@ int main(int argc, char **argv) {
         old = now;
     }
     CHECK((!f.stop_site && !f.resource) || f.stopped);
+    CHECK(!f.leases || f.refusals == 2);
     CHECK(!f.pin_mode || f.pin_fallback);
     CHECK(!f.cycle_fault || f.stopped);
     CHECK(!f.index_allocation ||
