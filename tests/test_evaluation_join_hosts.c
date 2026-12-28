@@ -616,6 +616,10 @@ static struct {
     unsigned fault, initial, last, visits, events;
     bool stopped, retired, seen[13][13];
     unsigned pressure, need;
+    uint32_t rows, capacity;
+    uint64_t storage, view;
+    int64_t **columns;
+    col_delta_timestamp_t *timestamps;
     wl_columnar_memory_reservation_t peer;
 } growth;
 
@@ -642,7 +646,13 @@ growth_checkpoint(wl_evaluation_control_t *original, const col_rel_t *output,
     CHECK(output->ncols == 257);
     if (growth.pressure == 1 && growth.retired) return;
     if (!d) {
-        CHECK(!growth.visits);
+        CHECK(!growth.visits && output->nrows);
+        growth.rows = output->nrows;
+        growth.capacity = output->capacity;
+        growth.storage = output->storage_generation;
+        growth.view = output->view_generation;
+        growth.columns = output->columns;
+        growth.timestamps = output->timestamps;
         if (growth.pressure) {
             CHECK(need > output->capacity &&
                 need < (uint64_t)output->capacity * 2);
@@ -664,6 +674,25 @@ growth_checkpoint(wl_evaluation_control_t *original, const col_rel_t *output,
         return;
     }
     CHECK(d->target == output && !growth.events);
+    /* A failed speculative request must not taint the exact retry. The
+     * first retirement turn still owns both images on successful growth. */
+    CHECK(!output->memory_budget_denial_pending);
+    CHECK(output->nrows == growth.rows &&
+        output->view_generation == growth.view);
+    if (!growth.visits && growth.fault) {
+        CHECK(output->columns == growth.columns &&
+            output->timestamps == growth.timestamps &&
+            output->storage_generation == growth.storage &&
+            output->capacity == growth.capacity);
+    } else if (!growth.visits) {
+        CHECK(d->columns == growth.columns &&
+            d->timestamps == growth.timestamps);
+        CHECK(output->storage_generation == growth.storage + 1 &&
+            output->capacity > growth.capacity);
+        for (uint32_t i = 0; i < output->ncols; i++)
+            CHECK(!memcmp(output->columns[i], d->columns[i],
+                growth.rows * sizeof(int64_t)));
+    }
     if (!growth.visits) {
         if (growth.pressure) {
             CHECK(growth.pressure == 1);
@@ -721,6 +750,9 @@ growth_domain(unsigned fault, unsigned pressure)
             WL_EVALUATION_CONTROL_CANCELLED;
         if (rc != expected) fprintf(stderr, "growth rc=%d expected=%d\n", rc,
                 expected);
+        const col_rel_t *published =
+            session_find_rel((wl_col_session_t *)f.session, "output");
+        CHECK(!published || !published->nrows);
         CHECK(rc == expected
             && !growth.events &&
             !wl_columnar_relation_test_growth_fail_allocation);

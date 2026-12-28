@@ -6919,3 +6919,142 @@ session regressions, with no new exact or one-short primitive thresholds.
 
 #2303 retains integration, #2539 covers growth and #2370 owns whole-path
 Source accounting for #2300.
+
+### E11, E13 and F09 — serial allocation preparation and capacity (#2539)
+
+Audited the controlled single-worker routes on
+`fd9b35fc14ea559b3e66c46b06746278bde63f2c`. The bounds below cover engine
+work around the allocator. They do not bound allocator latency. Each debit
+precedes its slice. At the 256-unit quantum the largest in-flight slice is
+one paid chunk. A refused debit admits no bytes or cells of the next chunk.
+An already acquired private prefix can outlive the issuing attempt until
+maintenance releases it. The original attempt keeps its consumed work.
+
+#### Capacity and ownership by route
+
+* In `relation.c`, `wl_columnar_relation_reserve_capacity_retained` checks
+  shape, ownership, aliases and generation headroom. It pays one per existing
+  column, including at exact capacity. For width W and requested rows C the
+  incoming grid costs W pointer slots plus W×C int64 cells and, when present,
+  C timestamps. The live footprint also accounts for scratch, merge and
+  backup grids and backup timestamps. The grid and shape helpers check
+  uint64 products and sums. Lane, pointer-table and timestamp lengths must
+  fit size_t. Ledger deltas are checked before admission. Scratch survives
+  unchanged and is counted once. Peak credit is the original aggregate plus
+  the entire incoming allocation, even if only the table succeeds.
+* The retained path pays 40 before growth admission. The attempt-specific
+  governor in `memory_governor.c` pays 74 for entry, 54 for claim, 84 per
+  admission round and 29 for publication. A round can attempt one strong
+  CAS, including a same-value CAS to confirm overflow. Contention requires
+  another payment. A denied limit and overflow both skip publication.
+  The growth token holds the old ownership and incoming credit separately.
+  One unit buys each table, lane or timestamp allocation. Each copy pays
+  for at most 256 cells, or 51 five-field timestamps (255 units). Timestamp
+  tail zeroing uses the same 51-row limit. Publication costs 4, the commit
+  wrapper 11 and pinned prepare plus finish 228 (184 + 44). The successful
+  cutoff swaps storage once and leaves the view generation unchanged.
+  On error the original grid remains live. The retirement receipt owns
+  exactly the initialized prefix and the refund, or the displaced image and
+  downsize after commit. A different control pays 192 per lane, table,
+  timestamp buffer or credit transition. The 191/192 boundary is exercised
+  by `test_retained_capacity`.
+* In `join_pipeline.c` host and stage zeroing pay per byte up to 256.
+  The GROW phase uses the widened sum and clamped doubling described in
+  the #2303 exact-growth section above. Only a denied larger probe with
+  no retirement target can retry at the smaller required size. A real
+  denial sets the relation bit and returns ENOMEM to the host, which maps
+  it to ENOSPC. The replacement probe restores the prior thread-local bit
+  and clears the speculative private bit. Allocator ENOMEM, overflow,
+  cancellation and debt never enter this fallback. Index admission and
+  private fallback retain the #2540 bounds above, including 128 per
+  arrangement image action and the separate raw pending-denial contract.
+* The operator row writer in `relation.c` rejects a wrapped doubling, full
+  row counter, exhausted generation or mismatched timestamp capacity before
+  staging. It widens per-lane and table sizes, checks products, aggregate
+  sums and size_t limits, and admits the replacement before allocating.
+  ROW allocation costs 32 per buffer. The operator byte copier pays 183
+  per at most eight bytes. Candidate stamping checks capacity times stamp
+  size and spare credit range, then uses the same copier for zero-fill.
+  Attempt constructor byte copies and fills pay 224 per at most 16 bytes.
+  The separate plain controlled constructor pays per byte up to 256.
+  The existing row stop, resource, auxiliary-peer and denial-precedence
+  tests in `evaluation_work` exercise these writer boundaries.
+* Seed restore and append double at most once per phase, rejecting capacity
+  above UINT32_MAX/2 before doubling. The seed reserve and compact machines
+  in `relation.c` pay 256 per step, processing one arithmetic component,
+  table slot, allocation or at most eight copied or cleared bytes. They
+  check the old and incoming grids, timestamps, final scratch and aggregate
+  before handoff. An empty grid can take fresh credit. A live grid holds
+  replacement credit. Mandatory reserve denial returns ENOSPC. Optional
+  compaction can keep the old image on denial, overflow of admission or
+  allocation failure. Cleanup precedes refund and can resume. The compact
+  test compares these decisions with raw compaction, including failed
+  rollback. The physical resource sweep covers restore and append denial.
+* Fixed workspaces have no general growth retry. Managed merge in `merge.c`
+  checks the widened row sum before building the replacement and scratch
+  at that capacity (minimum one). REDUCE in `ops.c` widens the doubled
+  target, charges 128 per checked power-of-two step, checks slot, group
+  and lane products against size_t and pays 192 per scratch dispatch.
+  Cold scan sizes row pairs, indices and predicates with checked products
+  and sums after the #2538 prefix walk. LFTJ in `lftj.c` checks input
+  cells and scratch work and prepays at most 256 units per turn before
+  allocating the row and input arrays. Observer and registry preparation
+  use the #2542 and #2538 transaction boundaries above.
+* A source search under `wirelog/` finds no production caller of
+  `col_join_batch_runner_start`, `wl_columnar_relation_append_all_controlled`
+  or `wl_columnar_relation_append_growth_attempt_begin`. The runner calls
+  the synchronous capacity wrapper. Its inline lane cleanup and the
+  standalone append cleanup do not establish session retirement bounds.
+  The controlled JOIN host passes a retirement receipt on both probes.
+
+#### Independent witnesses
+
+`evaluation_work/test_retained_capacity_slices` grows three columns from
+257 live rows to 360 with timestamps. The exact uncontended debit is
+3 + 40 + 241 + 1 + 3×(1 + 257) + 1 + 5×360 + 4 + 11 + 228 = 3,103.
+One short stops before the indivisible 228-unit payment. The test also
+stops between cell blocks, timestamp blocks and zero-fill blocks, and
+fails allocations three and five. It checks the original pointers and
+contents before retirement, aggregate credit while physical debt exists,
+the full original snapshot after refund and successful exact retry.
+A one-byte budget deficit and a peer pushing the next total one past
+UINT64_MAX distinguish denial from overflow without calling the allocator.
+
+The seven 257-column JOIN histories use a host watchdog, not the primitive
+cost formula. The first retirement checkpoint verifies old storage on
+failure or compares every copied column against the displaced table on
+success. Both paths check the pending bit and view generation. A stopped
+or failed STEP exposes no output rows or callbacks. Retry produces all
+78 distinct relation-qualified positive deltas exactly once. The
+delivery-retry witness covers the committed cutoff and negative events.
+
+Test tree `b1e3029c87f5adcc297b859fa6397ece3ec133f6` uses the GCC debug
+and Clang ASan/UBSan setups in #2542. Reproduce from the repository root
+with Bash. Each configuration runs eight focused cases, sixteen broader
+regressions and seven isolated growth histories.
+
+```bash
+for d in builddir build-san
+do
+  meson test -C "$d" -j16 --timeout-multiplier 8 --logbase focus2539 --print-errorlogs \
+   evaluation_work memory_governor memory_admission_relation memory_admission_join \
+   evaluation_seed_physical_resource evaluation_seed_private_compact \
+   evaluation_seed_hosts_governor-denials evaluation_seed_hosts_compact-recompute
+  meson test -C "$d" -j16 --timeout-multiplier 8 --logbase broad2539 --print-errorlogs \
+   relation_mutation_set memory_admission_delta evaluation_control evaluation_attempt_identity \
+   evaluation_join_policy_precedence evaluation_join_resource_policies \
+   evaluation_join_host_lifecycle_delivery-retry evaluation_lftj_hosts_admission \
+   evaluation_join_probes_allocations{0,1,2} evaluation_cold_schema_registry \
+   evaluation_join_runtime_cache_raw-growth-{denied,heads-nomem,next-nomem} \
+   controlled_recovery_serial_report
+  for t in stop partial precommit table exact exact-oom denied
+  do
+    meson test -C "$d" --timeout-multiplier 8 --logbase "growth2539-$t" \
+      --print-errorlogs "evaluation_join_hosts_growth-$t"
+  done
+done
+```
+
+#2303 retains integrated qualification. #2370 owns whole-path Source
+accounting for #2300. Registry traversal and final destruction are covered
+separately by #2538 and #2541.
