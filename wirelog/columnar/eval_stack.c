@@ -3565,6 +3565,11 @@ wl_columnar_eval_stack_cleanup_free(
             && receipt->state != WL_COLUMNAR_EVAL_CLEANUP_RECEIPT_TRANSFERRED))
             return EINVAL;
     }
+    if (!recursive && receipt &&
+        frame->session->base.source_ordinary_join_candidate)
+        wl_evaluation_control_join_original_progress(
+            frame->session->base.evaluation_control,
+            receipt->key.operation_attempt_id);
     wl_evaluation_control_t *operation =
         recursive ? frame->session->base.evaluation_control : NULL;
     uint64_t id = recursive && receipt ? receipt->key.operation_attempt_id : 0;

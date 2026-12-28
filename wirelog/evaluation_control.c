@@ -238,6 +238,9 @@ wl_receipt_finish(const wl_evaluation_control_t *c)
 #endif
 
 static WL_EVALUATION_CONTROL_SOURCE_THREAD_LOCAL
+const wl_evaluation_control_join_frame_t *wl_evaluation_control_join_frame;
+
+static WL_EVALUATION_CONTROL_SOURCE_THREAD_LOCAL
 const wl_evaluation_control_extrema_grant_t *
     wl_evaluation_control_extrema_recursive_host;
 
@@ -2991,10 +2994,39 @@ wl_evaluation_control_extrema_recursive_host_progress(
     return true;
 }
 
+const wl_evaluation_control_join_frame_t *
+wl_evaluation_control_join_frame_exchange(
+    const wl_evaluation_control_join_frame_t *frame)
+{
+    const wl_evaluation_control_join_frame_t *previous =
+        wl_evaluation_control_join_frame;
+    wl_evaluation_control_join_frame = frame;
+    return previous;
+}
+
+/* Ordinary JOIN reaches the same frame checkpoints without installing
+ * a recursive grant. Sample only a matching, still-published generation. */
+static void
+wl_evaluation_control_join_frame_cut(const wl_evaluation_control_t *control,
+    uint64_t id)
+{
+    const wl_evaluation_control_join_frame_t *frame =
+        wl_evaluation_control_join_frame;
+    /* These are frame observations, separate from the held-grant
+     * protocol (and its exact retry counters). */
+    const wl_evaluation_control_held_t *loan = control == frame->native.grant
+        ? &frame->native : &frame->original;
+    if (!id || control != loan->grant || id != loan->id ||
+        wl_evaluation_control_active_attempt_id(control) != id) return;
+    WL_EVALUATION_CONTROL_NEUTRAL_READ(loan->grant);
+}
+
 bool
 wl_evaluation_control_extrema_recursive_progress(
     const wl_evaluation_control_t *control, uint64_t id)
 {
+    if (wl_evaluation_control_join_frame)
+        wl_evaluation_control_join_frame_cut(control, id);
 #ifndef WL_OBSERVATION_METER
     /* Without the meter only the verdict remains. */
     const wl_evaluation_control_extrema_grant_t *verdict =
@@ -3087,6 +3119,8 @@ bool
 wl_evaluation_control_extrema_grant_cut(wl_evaluation_control_t *control,
     uint64_t id)
 {
+    if (wl_evaluation_control_join_frame)
+        wl_evaluation_control_join_frame_cut(control, id);
     const wl_evaluation_control_extrema_grant_t *g =
         wl_evaluation_control_extrema_grant;
     if (!g || g->grant != control || g->id != id) return false;

@@ -200,6 +200,14 @@ typedef struct {
     wl_evaluation_control_t *grant;
     uint64_t id;
 } wl_evaluation_control_held_t;
+/* Ordinary framed CHILD owns both loans synchronously. These identities
+ * authorize no charges, cleanup rights or recursive-host verdicts. */
+typedef struct {
+    wl_evaluation_control_held_t native, original;
+} wl_evaluation_control_join_frame_t;
+const wl_evaluation_control_join_frame_t *
+wl_evaluation_control_join_frame_exchange(
+    const wl_evaluation_control_join_frame_t *);
 /* The caller keeps the exact generation active through registration.
  * Cancellation remains visible to FINISH even after the point of no return. */
 void wl_evaluation_control_registration_sample(wl_evaluation_control_t *,
