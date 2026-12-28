@@ -655,8 +655,9 @@ endif
 # under instrumentation, and the example suites are already covered by the
 # non-sanitized build legs.
 if examples_option and not mobile_cross
-  # 04, 05 and 06 are golden-diff tests over wirelog_cli rather than their
-  # own executables; they run the committed .dl programs in a temporary tree.
+  # The CLI-driven examples below are golden-diff tests over wirelog_cli;
+  # they run the committed .dl programs in a temporary tree.
+  subdir('examples/01-simple')
   subdir('examples/04-hash-functions')
   subdir('examples/05-crc32-checksum')
   subdir('examples/06-timestamp-lww')

@@ -44,7 +44,7 @@ Running the program computes all transitive ancestor pairs:
 alice,bob         (direct)
 alice,charlie     (alice->bob->charlie)
 alice,diana       (alice->bob->charlie->diana)
-alice,eve         (direct via bob)
+alice,eve         (alice->bob->eve)
 alice,frank       (alice->bob->eve->frank)
 bob,charlie       (direct)
 bob,diana         (bob->charlie->diana)
@@ -59,28 +59,25 @@ eve,frank         (direct)
 From the project root:
 
 ```bash
-cd examples/01-simple
-../../build/wirelog_cli ancestors.dl
-```
-
-Or from project root:
-```bash
 ./build/wirelog_cli examples/01-simple/ancestors.dl
 ```
+
+The file paths in `ancestors.dl` are relative to the project root, so run
+it from there.
 
 The program will:
 1. Parse `ancestors.dl`
 2. Load facts from `ancestors_facts.csv`
 3. Evaluate the Datalog rules
-4. Write output to `ancestors_output.csv`
+4. Write output to `examples/01-simple/ancestors_output.csv`
 
 ## Verification
 
 Compare generated output with expected output:
 
 ```bash
-cd examples/01-simple
-diff ancestors_output.csv ancestors_expected.csv
+diff examples/01-simple/ancestors_output.csv \
+     examples/01-simple/ancestors_expected.csv
 ```
 
 If no differences are printed, the output is correct.
@@ -105,5 +102,5 @@ This pattern is fundamental to Datalog and appears in:
 ## Next Steps
 
 After mastering this example, explore:
-- `02-path-analysis`: Multi-way joins with multiple input files
-- `03-points-to`: More complex rules resembling DOOP analysis
+- `02-graph-reachability`: Recursive reachability over a CSV of flights
+- `03-bitwise-operations`: Permission checks with `band`, `bor` and `bxor`

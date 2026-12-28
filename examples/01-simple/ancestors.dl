@@ -2,10 +2,10 @@
 .decl ancestor(x: symbol, y: symbol)
 
 // Load facts from CSV
-.input parent("ancestors_facts.csv", delimiter=",")
+.input parent("examples/01-simple/ancestors_facts.csv", delimiter=",")
 
 // Output results to CSV
-.output ancestor("ancestors_output.csv")
+.output ancestor("examples/01-simple/ancestors_output.csv")
 
 // Base case: your parent is your ancestor
 ancestor(X, Y) :- parent(X, Y).
