@@ -54,8 +54,8 @@ COLLECT_JOB = "build-linux-clang"
 # not from the split: docs/CI_TELEMETRY.md records both.
 # (shards, per-test multiplier, test step minutes, whole job minutes)
 TSAN_BUDGETS = {
-    "tsan-gcc-shards": (3, 8, 330, 360),
-    "tsan-clang-shards": (3, 8, 300, 330),
+    "tsan-gcc-shards": (3, 8, 330, 600),
+    "tsan-clang-shards": (3, 8, 300, 600),
 }
 # (compile step minutes, shared build job minutes). The workspace fallback
 # uses the same compile step within the existing shard job wall clock.
@@ -90,6 +90,12 @@ TSAN_LANES = (
     ("tsan-clang-build", "tsan-clang-shards", "tsan-clang",
      "TSan / ubuntu-26.04 / clang", "tsan-clang-shard"),
 )
+
+
+def shard_step_timeout(minutes):
+    # GitHub caps each step at 360 minutes, even on self-hosted runners.
+    return ("${{ startsWith(runner.name, 'semantic-reasoning-i401-') && "
+            + str(min(2 * minutes, 360)) + " || " + str(minutes) + " }}")
 
 
 def job_block(text: str, name: str) -> str:
@@ -152,8 +158,8 @@ def validate_linux_clang_shards(text: str) -> None:
     assert re.findall(r"^        run: (.*)$", test, re.MULTILINE) == [
         "meson test -C builddir --print-errorlogs --slice ${{ matrix.shard }}/" + str(n) + " --num-processes 4"], \
         "shard test step must run the whole default suite sliced, nothing else"
-    assert re.findall(r"^        timeout-minutes: (\d+)$", test, re.MULTILINE) \
-        == [str(SHARD_TEST_STEP_TIMEOUT)], "shard test step needs its own shorter budget"
+    assert re.findall(r"^        timeout-minutes: (.+)$", test, re.MULTILINE) \
+        == [shard_step_timeout(SHARD_TEST_STEP_TIMEOUT)], "shard test step needs its own shorter budget"
     assert SHARD_TEST_STEP_TIMEOUT < SHARD_JOB_TIMEOUT
     for flag in ("--suite", "--no-suite", "--exclude", "--timeout-multiplier",
                  "--setup"):
@@ -326,8 +332,8 @@ def validate_tsan_shard_lane(text: str, build_job: str, shards_job: str,
         "--no-rebuild " + TSAN_EXCLUSION + " --slice ${{ matrix.shard }}/" + str(n) +
         " --print-errorlogs --num-processes 4"], \
         "shard test step must run the default suite less the exempt suite, sliced over the shared tree, with the multiplier and process limit"
-    assert re.findall(r"^        timeout-minutes: (\d+)$", test, re.MULTILINE) \
-        == [str(step_minutes)], \
+    assert re.findall(r"^        timeout-minutes: (.+)$", test, re.MULTILINE) \
+        == [shard_step_timeout(step_minutes)], \
         "shard test step needs its own shorter budget"
     assert step_minutes < job_minutes
     assert shards.count(TSAN_EXCLUSION) == 2, \
@@ -632,7 +638,7 @@ def validate_sanitizer_shards(text: str, compiler: str, label: str) -> None:
                    .splitlines(keepends=True) if not line.lstrip().startswith("#"))
     assert test == (
         "      - name: Test with sanitizers\n"
-        "        timeout-minutes: 250\n"
+        f"        timeout-minutes: {shard_step_timeout(250)}\n"
         "        run: meson test -C builddir-san --no-rebuild --exclude sbom_snapshot "
         "--slice ${{ matrix.shard }}/2 --print-errorlogs --num-processes 4 "
         "--timeout-multiplier 2\n"
@@ -640,7 +646,7 @@ def validate_sanitizer_shards(text: str, compiler: str, label: str) -> None:
         "          ASAN_OPTIONS: abort_on_error=1:halt_on_error=1\n"
         "          UBSAN_OPTIONS: abort_on_error=1:halt_on_error=1:print_stacktrace=1\n"
         "\n"), f"{label} sanitizer shards must cover the full test catalog"
-    assert "    timeout-minutes: 350\n" in shards
+    assert "    timeout-minutes: 600\n" in shards
     # The collector trusts needs.<shards>.result, which continue-on-error
     # would turn into success for a failed shard.
     assert "continue-on-error" not in "".join(
@@ -813,7 +819,7 @@ class CiPrBuildTimeoutTests(unittest.TestCase):
             validate_clang_sanitizer_shards(mutated)
 
     def test_sanitizer_shard_test_step_cannot_pass_a_finding(self):
-        step = "        timeout-minutes: 250\n        run: meson test -C builddir-san"
+        step = f"        timeout-minutes: {shard_step_timeout(250)}\n        run: meson test -C builddir-san"
         for job, check in (("sanitizer-gcc-shards", validate_gcc_sanitizer_shards),
                            ("sanitizer-clang-shards", validate_clang_sanitizer_shards)):
             shards = job_block(self.text, job)
@@ -821,10 +827,10 @@ class CiPrBuildTimeoutTests(unittest.TestCase):
                     (step, step.replace("\n", "\n        continue-on-error: true\n", 1)),
                     (step, step.replace("\n", "\n        if: false\n", 1)),
                     (step, step.replace("\n", "\n        shell: 'true {0}'\n", 1)),
-                    ("    timeout-minutes: 350\n",
-                     "    timeout-minutes: 350\n    continue-on-error: true\n"),
-                    ("    timeout-minutes: 350\n",
-                     "    timeout-minutes: 350\n  # note\n    continue-on-error: true\n")):
+                    ("    timeout-minutes: 600\n",
+                     "    timeout-minutes: 600\n    continue-on-error: true\n"),
+                    ("    timeout-minutes: 600\n",
+                     "    timeout-minutes: 600\n  # note\n    continue-on-error: true\n")):
                 with self.subTest(job=job, new=new):
                     self.assertEqual(shards.count(old), 1)
                     mutated = self.text.replace(shards, shards.replace(old, new), 1)
@@ -1012,19 +1018,13 @@ class LinuxClangShardTests(unittest.TestCase):
             "continue-on-error")
 
     def test_shard_budget_is_pinned(self):
-        self.rejects(self.mutate(f"    timeout-minutes: {SHARD_JOB_TIMEOUT}\n"
-                                 "    strategy:\n"
-                                 "      fail-fast: false\n      matrix:\n"
-                                 "        shard:",
-                                 "    timeout-minutes: 60\n    strategy:\n"
-                                 "      fail-fast: false\n      matrix:\n"
-                                 "        shard:"),
-                     f"{SHARD_JOB_TIMEOUT}-minute")
+        block = job_block(self.text, SHARD_JOB)
+        changed = block.replace(f"timeout-minutes: {SHARD_JOB_TIMEOUT}\n",
+                                "timeout-minutes: 60\n")
+        self.rejects(self.text.replace(block, changed), f"{SHARD_JOB_TIMEOUT}-minute")
 
     def test_test_step_budget_is_pinned(self):
-        self.rejects(self.mutate("        timeout-minutes: 40\n",
-                                 "        timeout-minutes: 60\n"),
-                     "shorter budget")
+        self.rejects(self.mutate(shard_step_timeout(40), "60"), "shorter budget")
 
     def test_fail_fast_is_rejected(self):
         block = job_block(self.text, SHARD_JOB)

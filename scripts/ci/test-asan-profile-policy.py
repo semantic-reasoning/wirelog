@@ -11,6 +11,8 @@ import re
 import shlex
 import unittest
 
+SAN_STEP_TIMEOUT = ("        timeout-minutes: ${{ startsWith(runner.name, "
+                    "'semantic-reasoning-i401-') && 360 || 250 }}\n")
 ROOT = Path(__file__).resolve().parents[2]
 BUILDS = {"ci-main.yml": "builddir", "ci-pr.yml": "builddir-san",
           "tier1-sanitizers.yml": "builddir-san"}
@@ -62,7 +64,7 @@ def validate_main_shards(text, compiler, label):
         f"    name: Sanitizers / ubuntu-26.04 / {compiler} / shard "
         "${{ matrix.shard }} of 2\n")
     for line in ("    needs: [mbedtls-enabled]\n", "    runs-on: ubuntu-26.04\n",
-                 "    continue-on-error: true\n", "    timeout-minutes: 350\n",
+                 "    continue-on-error: true\n", "    timeout-minutes: 600\n",
                  "      fail-fast: false\n", "        shard: [1, 2]\n"):
         assert line in shards, f"{label} shards: missing {line.strip()}"
     assert "self-hosted" not in shards, f"{label} shards must stay hosted"
@@ -76,7 +78,7 @@ def validate_main_shards(text, compiler, label):
     # let a finding leave the shard green.
     assert code_lines(step_block(shards, "Test with sanitizers")) == (
         "      - name: Test with sanitizers\n"
-        "        timeout-minutes: 250\n"
+        + SAN_STEP_TIMEOUT +
         "        run: meson test -C builddir --no-rebuild --exclude sbom_snapshot "
         "--slice ${{ matrix.shard }}/2 --print-errorlogs --num-processes 4 "
         "--timeout-multiplier 2\n"
@@ -214,8 +216,8 @@ class AsanProfilePolicyTests(unittest.TestCase):
             ("shards", "    runs-on: ubuntu-26.04\n",
              "    runs-on: [self-hosted, X64, ubuntu-26.04-ci]\n"),
             ("shards", "    continue-on-error: true\n", ""),
-            ("shards", "        timeout-minutes: 250\n", ""),
-            ("shards", "    timeout-minutes: 350\n", "    timeout-minutes: 360\n"),
+            ("shards", SAN_STEP_TIMEOUT, ""),
+            ("shards", "    timeout-minutes: 600\n", "    timeout-minutes: 360\n"),
             ("shards", "        shard: [1, 2]\n", "        shard: [1]\n"),
             ("shards", "run: *configure_asan_ubsan\n", "run: meson setup builddir\n"),
             ("shards", "UBSAN_OPTIONS: abort_on_error=1:halt_on_error=1:print_stacktrace=1",
@@ -236,12 +238,12 @@ class AsanProfilePolicyTests(unittest.TestCase):
              "        if: false\n        env:\n          GH_TOKEN:"),
             ("collector", "        run: cmp ", "        if: false\n        run: cmp "),
             ("collector", "        run: cmp ", "        continue-on-error: true\n        run: cmp "),
-            ("shards", "        timeout-minutes: 250\n",
-             "        timeout-minutes: 250\n        continue-on-error: true\n"),
-            ("shards", "        timeout-minutes: 250\n",
-             "        timeout-minutes: 250\n        if: false\n"),
-            ("shards", "        timeout-minutes: 250\n",
-             "        timeout-minutes: 250\n        shell: 'true {0}'\n"),
+            ("shards", SAN_STEP_TIMEOUT,
+             SAN_STEP_TIMEOUT + "        continue-on-error: true\n"),
+            ("shards", SAN_STEP_TIMEOUT,
+             SAN_STEP_TIMEOUT + "        if: false\n"),
+            ("shards", SAN_STEP_TIMEOUT,
+             SAN_STEP_TIMEOUT + "        shell: 'true {0}'\n"),
         ]
         for compiler, label in MAIN_LANES:
             other = "gcc" if compiler == "clang" else "clang"

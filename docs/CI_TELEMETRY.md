@@ -1671,11 +1671,27 @@ both job budgets.
 [macOS job log](https://github.com/semantic-reasoning/wirelog/actions/runs/48504150383/job/149007329930)
 [MSVC job log](https://github.com/semantic-reasoning/wirelog/actions/runs/48719796622/job/149763671516)
 
+## Linux x64 test deadlines on i401
+
+GitHub assigns the runner after evaluating the job timeout. PR and main
+sanitizer shards share a 600-minute job budget across runners, subject to
+the platform limit. The PR Linux Clang build shards already use 600 minutes.
+Only test steps on `semantic-reasoning-i401-*` get the longer deadlines below.
+The runner image also doubles the Meson test multiplier (default 1 to 2,
+ASan/UBSan 2 to 4, TSan 8 to 16). A step deadline still ends all its tests.
+
+| Test step | Other runners (min) | i401 (min) |
+| --- | ---: | ---: |
+| PR Linux Clang build shard | 40 | 80 |
+| PR and main ASan/UBSan | 250 | 360 |
+| PR TSan GCC / Clang | 330 / 300 | 360 |
+| Main TSan | 240 | 360 |
+
 ## Linux x64 PR sanitizer budget
 
 In run 48553629023, the Linux x64 GCC ASan/UBSan lane reached GitHub's
 six-hour cap before completing its catalog. It now runs two disjoint
-Meson slices, each with a 250-minute test deadline. Each runner builds
+Meson slices, each with a default 250-minute test deadline. Each runner builds
 the same instrumented configuration in its own checkout. The existing
 GCC sanitizer check requires both slices to pass and compares their ordered
 test catalog digests. Each slice omits only
@@ -1692,8 +1708,8 @@ The Linux x64 Clang lane reached GitHub's six-hour cap in runs 50638100642
 and 50758689135.  In job 156725051138 of the second run, the instrumented build
 took 70 minutes, and the tests had reached 2831 of 2887 when the job was
 cancelled after 290 minutes of testing.  The Clang lane now runs the same
-way as GCC: two slices with a 250-minute test deadline in jobs limited to
-350 minutes, and a collector, `Sanitizers / ubuntu-26.04 / clang`, that
+way as GCC: two slices with a default 250-minute test deadline in jobs limited to
+600 minutes, and a collector, `Sanitizers / ubuntu-26.04 / clang`, that
 requires both slices and compares their catalog digests.  Unlike the GCC
 shards, the Clang shards request the hosted `ubuntu-26.04` label.  Each
 pull request now builds the instrumented Clang configuration twice instead
@@ -1703,7 +1719,7 @@ of once.
 the twelve CI Main runs from 50478759462 to 50941875405, each of the two
 legs was cancelled at the six-hour cap three times, both of them in run
 50718188682.  Each now runs the same way as in pull requests: two slices
-with a 250-minute test deadline in jobs limited to 350 minutes, and a
+with a default 250-minute test deadline in jobs limited to 600 minutes, and a
 collector that keeps the old name (`Sanitizers / ubuntu-26.04 / gcc` or
 `Sanitizers / ubuntu-26.04 / clang`) and compares the slices' catalog
 digests.  All of these jobs request the hosted `ubuntu-26.04` label and keep

@@ -1579,8 +1579,8 @@ to eight GCC shards and six Clang shards and aligned with PR's
 
 ### TSan test timeout policy (#1728)
 
-Meson applies the following factors to the declared timeout of each test
-when it runs the suite under POSIX ThreadSanitizer.
+The POSIX ThreadSanitizer workflows pass the following per-test timeout
+multipliers to Meson. The i401 image doubles positive multipliers.
 
 | Workflow and compiler | Meson option |
 | --- | --- |
@@ -1598,10 +1598,14 @@ there, its median elapsed time was 1.76 times the previous value. The
 other GCC shard completed all 1,302 tests and its median ratio across 203
 comparable tests was 1.01. After #2482 exempted the remaining verified
 thread-free evaluation sweeps, GCC was reduced from six shards to three;
-three GCC shards each keep a 330-minute test step and a 360-minute job
-budget. Three Clang shards each have 300 minutes for testing and 330 minutes
-for the job. Each compiler's required check verifies all results from its
-own shards. [Recorded failures and timings](https://github.com/semantic-reasoning/wirelog/actions/runs/47396933919/job/145265528056)
+the default PR test steps allow 330 minutes for GCC and 300 for Clang.
+Main allows 240 minutes for either compiler. Both workflows give the
+TSan shard jobs 600 minutes, subject to the runner platform limit.
+
+On `semantic-reasoning-i401-*`, the PR and main TSan test steps allow
+360 minutes. The i401 runner image doubles Meson's per-test multiplier
+from 8 to 16 independently of this step limit. Each compiler's required
+check verifies all results from its own shards. [Recorded failures and timings](https://github.com/semantic-reasoning/wirelog/actions/runs/47396933919/job/145265528056)
 
 PR run 48504150383 hit nine Clang TSan test watchdogs across two shards.
 Among passing tests that took at least five seconds on the previous PR

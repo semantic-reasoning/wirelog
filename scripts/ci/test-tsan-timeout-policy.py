@@ -260,6 +260,21 @@ class TsanTimeoutPolicyTests(unittest.TestCase):
     def test_actual_workflows(self):
         validate(self.sources, self.doc)
 
+    def test_main_shard_deadlines(self):
+        text = self.sources["ci-main.yml"]
+        for compiler in ("gcc", "clang"):
+            job = re.search(rf"^  tsan-{compiler}-shards:\n(.*?)(?=^  \S|\Z)",
+                            text, re.MULTILINE | re.DOTALL)
+            self.assertIsNotNone(job)
+            self.assertRegex(job[1], r"(?m)^    timeout-minutes: 600$")
+            if compiler == "clang":
+                self.assertIn("    steps: *main-tsan-shards", job[1])
+            else:
+                self.assertIn("    steps: &main-tsan-shards", job[1])
+                self.assertIn("        timeout-minutes: ${{ startsWith(runner.name, "
+                              "'semantic-reasoning-i401-') && 360 || 240 }}\n"
+                              "        run: " + MAIN_COMMAND, job[1])
+
     def test_main_builds_wait_for_advisory_sanitizers(self):
         for compiler in ("gcc", "clang"):
             with self.subTest(compiler=compiler):

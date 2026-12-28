@@ -727,7 +727,7 @@ jobs:
           --run-attempt "${{ github.run_attempt }}" --out shard-evidence
 
       - name: Test (Linux Clang shard)
-        timeout-minutes: 40
+        timeout-minutes: ${{ startsWith(runner.name, 'semantic-reasoning-i401-') && 80 || 40 }}
         # Bound Meson independently of the Ninja cap on shared runners.
         run: meson test -C builddir --print-errorlogs --slice ${{ matrix.shard }}/5 --num-processes 4
 
@@ -977,7 +977,7 @@ jobs:
     # such as requiring approval before outside contributors' workflows run.
     if: ${{ needs.build-scope.outputs.build-required == 'true' && github.event.pull_request.head.repo.full_name == github.repository }}
     runs-on: [self-hosted, X64, ubuntu-26.04-ci]
-    timeout-minutes: 350
+    timeout-minutes: 600
     strategy:
       fail-fast: false
       matrix:
@@ -1017,7 +1017,7 @@ jobs:
 
       - name: Test with sanitizers
         # The pinned SBOM snapshot is already required in build-primary.
-        timeout-minutes: 250
+        timeout-minutes: ${{ startsWith(runner.name, 'semantic-reasoning-i401-') && 360 || 250 }}
         run: meson test -C builddir-san --no-rebuild --exclude sbom_snapshot --slice ${{ matrix.shard }}/2 --print-errorlogs --num-processes 4 --timeout-multiplier 2
         env:
           ASAN_OPTIONS: abort_on_error=1:halt_on_error=1
@@ -1087,7 +1087,7 @@ jobs:
     needs: [tsan-native, build-scope]
     if: ${{ needs.build-scope.outputs.build-required == 'true' }}
     runs-on: ubuntu-26.04
-    timeout-minutes: 350
+    timeout-minutes: 600
     strategy:
       fail-fast: false
       matrix:
@@ -1127,7 +1127,7 @@ jobs:
 
       - name: Test with sanitizers
         # The pinned SBOM snapshot is already required in build-primary.
-        timeout-minutes: 250
+        timeout-minutes: ${{ startsWith(runner.name, 'semantic-reasoning-i401-') && 360 || 250 }}
         run: meson test -C builddir-san --no-rebuild --exclude sbom_snapshot --slice ${{ matrix.shard }}/2 --print-errorlogs --num-processes 4 --timeout-multiplier 2
         env:
           ASAN_OPTIONS: abort_on_error=1:halt_on_error=1
@@ -1294,7 +1294,7 @@ jobs:
     name: TSan / ubuntu-26.04 / gcc / shard ${{ matrix.shard }} of 3
     needs: [tsan-gcc-build]
     runs-on: ubuntu-26.04
-    timeout-minutes: 360
+    timeout-minutes: 600
     strategy:
       fail-fast: false
       matrix:
@@ -1375,7 +1375,7 @@ jobs:
           --out shard-evidence
 
       - name: Test with TSan (shard)
-        timeout-minutes: 330
+        timeout-minutes: ${{ startsWith(runner.name, 'semantic-reasoning-i401-') && 360 || 330 }}
         # The slow GCC runner in #2461 exhausted twelve individual watchdogs
         # and the previous 300-minute step. See docs/THREADING.md.
         # Limit Meson test processes after a shared runner scheduled 44 concurrently.
@@ -1468,7 +1468,7 @@ jobs:
     name: TSan / ubuntu-26.04 / clang / shard ${{ matrix.shard }} of 3
     needs: [tsan-clang-build]
     runs-on: ubuntu-26.04
-    timeout-minutes: 330
+    timeout-minutes: 600
     strategy:
       fail-fast: false
       matrix:
@@ -1547,7 +1547,7 @@ jobs:
           --out shard-evidence
 
       - name: Test with TSan (shard)
-        timeout-minutes: 300
+        timeout-minutes: ${{ startsWith(runner.name, 'semantic-reasoning-i401-') && 360 || 300 }}
         # Two Clang PR shards ran roughly twice as slowly in run 48504150383.
         # Use the same bounded allowance as GCC PR shards.
         # --no-rebuild: the tree is the lane's shared build, shipped without

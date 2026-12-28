@@ -371,7 +371,7 @@ jobs:
     needs: [mbedtls-enabled]
     runs-on: ubuntu-26.04
     continue-on-error: true
-    timeout-minutes: 350
+    timeout-minutes: 600
     strategy:
       fail-fast: false
       matrix:
@@ -411,7 +411,7 @@ jobs:
 
       - name: Test with sanitizers
         # Required SBOM scans belong to PR and release gates.
-        timeout-minutes: 250
+        timeout-minutes: ${{ startsWith(runner.name, 'semantic-reasoning-i401-') && 360 || 250 }}
         run: meson test -C builddir --no-rebuild --exclude sbom_snapshot --slice ${{ matrix.shard }}/2 --print-errorlogs --num-processes 4 --timeout-multiplier 2
         env:
           ASAN_OPTIONS: abort_on_error=1:halt_on_error=1
@@ -510,7 +510,7 @@ jobs:
     needs: [mbedtls-enabled]
     runs-on: ubuntu-26.04
     continue-on-error: true
-    timeout-minutes: 350
+    timeout-minutes: 600
     strategy:
       fail-fast: false
       matrix:
@@ -550,7 +550,7 @@ jobs:
 
       - name: Test with sanitizers
         # Required SBOM scans belong to PR and release gates.
-        timeout-minutes: 250
+        timeout-minutes: ${{ startsWith(runner.name, 'semantic-reasoning-i401-') && 360 || 250 }}
         run: meson test -C builddir --no-rebuild --exclude sbom_snapshot --slice ${{ matrix.shard }}/2 --print-errorlogs --num-processes 4 --timeout-multiplier 2
         env:
           ASAN_OPTIONS: abort_on_error=1:halt_on_error=1
@@ -748,7 +748,7 @@ jobs:
     if: always() && !cancelled()
     runs-on: ubuntu-26.04
     continue-on-error: true
-    timeout-minutes: 300
+    timeout-minutes: 600
     strategy:
       fail-fast: false
       matrix:
@@ -858,7 +858,7 @@ jobs:
 
       - name: Test TSan shard
         id: test
-        timeout-minutes: 240
+        timeout-minutes: ${{ startsWith(runner.name, 'semantic-reasoning-i401-') && 360 || 240 }}
         run: meson test -C builddir-tsan --timeout-multiplier 8 --no-rebuild --slice ${{ matrix.shard }}/${{ env.TSAN_COUNT }} --print-errorlogs --num-processes 4
         env:
           TSAN_OPTIONS: halt_on_error=1:second_deadlock_stack=1
@@ -933,7 +933,7 @@ jobs:
     if: always() && !cancelled()
     runs-on: ubuntu-26.04
     continue-on-error: true
-    timeout-minutes: 300
+    timeout-minutes: 600
     strategy:
       fail-fast: false
       matrix:
