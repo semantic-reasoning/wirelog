@@ -21,7 +21,9 @@ Usage:
   --golden  Output file that must match the committed copy of itself.
   --same    Two files in the produced tree that must match each other; used
             for the `diff unique_records_output.csv expected_deduplicated.csv`
-            check the example's README documents.
+            check the example's README documents.  The first file is removed
+            from the working copy before the run, like a golden, so a stale
+            copy left in the source tree cannot stand in for the output.
 """
 
 import argparse
@@ -80,10 +82,15 @@ def main():
         os.makedirs(os.path.dirname(work_dir), exist_ok=True)
         shutil.copytree(src_dir, work_dir)
 
-        # Remove the goldens from the working copy so a program that writes
-        # nothing fails instead of inheriting the committed answer.
+        # Remove the goldens, and the produced side of each --same pair, from
+        # the working copy so a program that writes nothing fails instead of
+        # inheriting a committed or stale answer.
         for name in args.golden:
             os.remove(os.path.join(work_dir, name))
+        for pair in args.same:
+            produced = os.path.join(work_dir, pair.partition(":")[0])
+            if os.path.isfile(produced):
+                os.remove(produced)
 
         proc = subprocess.run(
             [args.cli, os.path.join(args.dir, args.program)],
