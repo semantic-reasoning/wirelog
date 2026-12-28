@@ -3953,6 +3953,23 @@ wl_evaluation_control_source_context_begin(
     return rc;
 }
 
+/* The admitted borrower owns the link until synchronous settlement.
+ * A sealed resolver can already hold BANK here. Other threads cannot
+ * replace this lane's controller or generation while it is linked. */
+void
+wl_evaluation_control_source_linked_progress(
+    const wl_evaluation_control_source_context_t *context)
+{
+    if (!context || context->identity != context || !context->bank ||
+        context->thread_cookie != &wl_evaluation_control_source_thread_cookie ||
+        (context->lane != WL_EVALUATION_CONTROL_SOURCE_OPERATION &&
+        context->lane != WL_EVALUATION_CONTROL_SOURCE_CLOSE)) return;
+    const wl_evaluation_control_source_lane_state_t *lane =
+        &context->bank->lanes[context->lane];
+    if (lane->context == context && lane->control)
+        wl_evaluation_control_held_progress(lane->control, lane->id);
+}
+
 int
 wl_evaluation_control_source_context_end(
     wl_evaluation_control_source_context_t *context)
@@ -6904,6 +6921,17 @@ wl_evaluation_control_source_metadata_continue_mode(
             lease, lane->control);
     else if (original) wl_evaluation_control_extrema_retirement_progress(
             original, original_id);
+    /* The real first zero covered the BANK. Observe the terminal parent
+     * separately before bootstrap. No group, payment or verdict advances. */
+    if (split_preparation && prepared->terminal_poll) {
+        protocol = wl_evaluation_control_source_metadata_prepare_locked(lane,
+                prepare, recipe,
+                WL_EVALUATION_CONTROL_SOURCE_METADATA_TERMINAL_POLL, prepared);
+        if (protocol) {
+            rc = protocol;
+            goto settle;
+        }
+    }
     prepare_result = split_preparation;
     if (!rc) rc = wl_evaluation_control_source_metadata_charge_locked(lane,
                 policy->bootstrap_work, retained);

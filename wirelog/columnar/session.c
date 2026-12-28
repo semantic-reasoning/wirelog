@@ -29117,6 +29117,8 @@ wl_columnar_session_financier_action_finish(void *payload)
         wl_session_source_k3_progress(f->recipe.session);
     }
     if (rc) return rc;
+    if (j) wl_session_source_terminal_end(f->recipe.session, step,
+            f->allocation_identity, f->id);
 #ifdef WL_SESSION_TEST_HOOKS
     if (paid && wl_columnar_session_test_prepared_init_finish)
         wl_columnar_session_test_prepared_init_finish(f->control, f->id, true);
@@ -30569,6 +30571,7 @@ wl_columnar_session_metadata_tuple_route(
         if (rc) return rc;
         wl_session_source_metadata_terminal_selection_t selection;
         wl_columnar_session_metadata_terminal_select(step, f, &selection);
+        wl_columnar_session_extrema_retirement_cut(step);
         rc = wl_columnar_session_metadata_terminal_validate(sess, step, f,
                 &selection);
         if (rc) return rc;
@@ -35276,6 +35279,25 @@ wl_columnar_session_terminal_finance_continue(wl_col_session_t *sess,
     return EINVAL;
 }
 
+/* The private terminal payer is independent of the Original, READY
+ * observation and mandatory recovery. Resolve the saved values against
+ * the live slot. Never follow a saved pointer after an admission change. */
+static void
+wl_columnar_session_terminal_sample(const wl_session_t *session,
+    uintptr_t root, uint64_t allocation, uint64_t id)
+{
+    const wl_col_session_t *sess = (const wl_col_session_t *)session;
+    const wl_columnar_controlled_step_t *step = sess->controlled_step;
+    if (!step || (uintptr_t)step != root) return;
+    const wl_columnar_session_financier_t *f =
+        &step->observed_origin.terminal_funding;
+    if (f->owner != step || !f->control || f->id != id ||
+        f->allocation_identity != allocation ||
+        f->phase != WL_COLUMNAR_SESSION_FINANCE_CLOSE_FINISH) return;
+    if (wl_evaluation_control_identity(f->control) == allocation)
+        wl_evaluation_control_held_progress(f->control, id);
+}
+
 static int
 wl_columnar_session_terminal_drive_proved(wl_col_session_t *sess,
     wl_columnar_controlled_step_t *step)
@@ -35315,6 +35337,9 @@ wl_columnar_session_terminal_drive_proved(wl_col_session_t *sess,
     o->terminal_protocol = rc;
     if (f->control) (void)wl_evaluation_control_charge_attempt(f->control,
             f->id, 0);
+    if (f->phase == WL_COLUMNAR_SESSION_FINANCE_CLOSE_FINISH && f->control)
+        wl_session_source_terminal_bind(&sess->base, step,
+            f->allocation_identity, f->id, wl_columnar_session_terminal_sample);
     if (!wl_columnar_session_k3_failure_current(sess, step) && f->phase &&
         f->phase != WL_COLUMNAR_SESSION_FINANCE_REBEGIN)
         (void)wl_columnar_session_metadata_defer(sess, step, &f->recipe,
@@ -41753,9 +41778,11 @@ wl_columnar_session_completed_validate(
         || c->phase > WL_COLUMNAR_SESSION_COMPLETED_HANDOFF
         || !c->ticket || !c->operation_id || !c->generation
         || c->operation_identity != step->operation_identity) return EINVAL;
+    wl_session_source_terminal_progress(&sess->base);
     int pinned = wl_session_source_completed_rebegin_pin(&sess->base, step,
             c->ticket, c->operation_identity, c->operation_id);
     if (pinned) return pinned;
+    wl_session_source_terminal_progress(&sess->base);
     if (context) {
         int rc = wl_evaluation_control_source_observation_ready_validation_cut(
             context, WL_EVALUATION_CONTROL_SOURCE_READY_VALIDATION_ENVELOPE);
@@ -44876,6 +44903,7 @@ col_session_controlled_step_observe(const wl_session_t *session,
             step)) abort();
         (void)wl_session_source_ready_after_delivery(session,
             WL_EVALUATION_CONTROL_SOURCE_READY_COMPLETION_VALUE);
+        wl_session_source_terminal_progress(session);
         bool ready = c->phase == WL_COLUMNAR_SESSION_COMPLETED_HANDOFF
             && c->ack_prepared && c->source_ready && c->invocation_accepted;
         *selected_out = (wl_backend_controlled_completion_t){
@@ -44920,6 +44948,7 @@ col_session_controlled_completed_source_end(wl_session_t *session,
     if (!wl_session_source_completed_endpoint_owned(session, receipt, kind,
         result)
         || !wl_columnar_session_completed_valid(sess, step)) abort();
+    wl_session_source_terminal_progress(session);
     wl_columnar_session_completed_owner_t *c = &step->completed_owner;
     if (!receipt->selected ||
         receipt->domain != WL_BACKEND_CONTROLLED_COMPLETION_POST_FINISH_TX
