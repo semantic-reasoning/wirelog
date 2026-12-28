@@ -2388,6 +2388,136 @@ test_retained_capacity(bool fail_commit)
     destroy(r);
 }
 
+/* #2539: use a separate cleanup grant. Neither old nor new physical
+ * storage may lose its credit before the last allocation is retired. */
+static void
+drain_capacity(wl_columnar_relation_capacity_retirement_t *debt,
+    wl_columnar_memory_governor_t *g, uint64_t peak)
+{
+    wl_evaluation_control_t *grant = control(192);
+    for (unsigned turn = 0; debt->target; turn++) {
+        CHECK(turn < 32);
+        if (debt->columns || debt->timestamps)
+            CHECK(wl_columnar_memory_reserved(g) == peak);
+        CHECK(!wl_columnar_relation_capacity_retirement_step(debt, grant,
+            wl_evaluation_control_active_attempt_id(grant)));
+        CHECK(finish(grant, 0) == 192);
+        if (debt->target) retry(grant, 192);
+    }
+    release(grant);
+}
+
+static void
+test_retained_capacity_slices(void)
+{
+    enum { WIDTH = 3, ROWS = 257, CAPACITY = 360 };
+    col_rel_t *r = relation(WIDTH, ROWS, ROWS, true, NULL);
+    growth_snapshot_t old = snapshot(r);
+    wl_columnar_memory_governor_t *g =
+        wl_columnar_memory_governor_ref_get(r->memory_governor);
+    uint64_t budget = atomic_load_explicit(&g->usable_bytes,
+            memory_order_relaxed);
+    const uint64_t incoming = WIDTH * (sizeof(int64_t *) +
+        CAPACITY * sizeof(int64_t)) + CAPACITY * sizeof(*r->timestamps);
+    const uint64_t peak = old.reserved + incoming;
+    /* Retained growth pins the attempt. One uncontended admission round
+     * precedes table, lanes and timestamps. Prepared commit costs 228. */
+    const uint64_t admission = WIDTH + 40 + 74 + 54 + 84;
+    const uint64_t table = admission + 29 + 1;
+    const uint64_t timestamps = table + WIDTH * (1 + ROWS) + 1;
+    const uint64_t tail = timestamps + 5 * ROWS;
+    const uint64_t cost = tail + 5 * (CAPACITY - ROWS) + 4 + 11 + 228;
+    wl_evaluation_control_t *c = control(WIDTH);
+    wl_columnar_relation_capacity_retirement_t debt = {0};
+    bool denied = true;
+    CHECK(!wl_columnar_relation_reserve_capacity_retained(r, ROWS, &denied,
+        c, wl_evaluation_control_active_attempt_id(c), &debt));
+    CHECK(!denied && !debt.target && finish(c, 0) == WIDTH);
+    unchanged(r, old);
+
+    /* Refuse one byte short, then overflow the shared total with a real
+    * peer token. Neither refusal may even try to allocate the table. */
+    uint64_t denials = wl_columnar_memory_denials(g);
+    wl_columnar_relation_test_growth_fail_allocation = 1;
+    atomic_store_explicit(&g->usable_bytes, peak - 1, memory_order_relaxed);
+    retry(c, cost);
+    CHECK(wl_columnar_relation_reserve_capacity_retained(r, CAPACITY, &denied,
+        c, wl_evaluation_control_active_attempt_id(c), &debt) == ENOMEM);
+    CHECK(denied && r->memory_budget_denial_pending && !debt.target);
+    CHECK(finish(c, ENOMEM) == admission);
+    unchanged(r, old);
+    wl_columnar_memory_reservation_t peer;
+    wl_columnar_memory_reservation_init(&peer);
+    atomic_store_explicit(&g->usable_bytes, UINT64_MAX, memory_order_relaxed);
+    CHECK(wl_columnar_memory_reserve(g, UINT64_MAX - peak + 1, &peer));
+    retry(c, cost);
+    CHECK(wl_columnar_relation_reserve_capacity_retained(r, CAPACITY, &denied,
+        c, wl_evaluation_control_active_attempt_id(c), &debt) == EOVERFLOW);
+    CHECK(!denied && !r->memory_budget_denial_pending && !debt.target);
+    CHECK(finish(c, EOVERFLOW) == admission);
+    CHECK(wl_columnar_memory_rollback(&peer));
+    CHECK(wl_columnar_relation_test_growth_fail_allocation == 1);
+    unchanged(r, old);
+
+    atomic_store_explicit(&g->usable_bytes, peak, memory_order_relaxed);
+    const struct {
+        uint64_t limit, consumed;
+        uint32_t fault, lanes;
+        bool has_timestamps;
+    } stops[] = {
+        {cost, table + 1 + ROWS + 1, 3, 1, false},
+        {cost, timestamps, WIDTH + 2, WIDTH, false},
+        {table + 1 + 256, table + 1 + 256, 0, 1, false},
+        {timestamps + 509, timestamps + 255, 0, WIDTH, true},
+        {tail + 509, tail + 255, 0, WIDTH, true},
+        {cost - 1, cost - 228, 0, WIDTH, true},
+    };
+    for (size_t i = 0; i < sizeof(stops) / sizeof(stops[0]); i++) {
+        retry(c, stops[i].limit);
+        wl_columnar_relation_test_growth_fail_allocation = stops[i].fault;
+        int expected =
+            stops[i].fault ? ENOMEM : WL_EVALUATION_CONTROL_WORK_LIMIT;
+        CHECK(wl_columnar_relation_reserve_capacity_retained(r, CAPACITY,
+            &denied, c, wl_evaluation_control_active_attempt_id(c), &debt)
+            == expected);
+        CHECK(finish(c, expected) == stops[i].consumed);
+        CHECK(!denied && !r->memory_budget_denial_pending &&
+            !wl_columnar_relation_test_growth_fail_allocation);
+        CHECK(debt.target == r && debt.refund && debt.columns &&
+            debt.remaining == stops[i].lanes &&
+            (debt.timestamps != NULL) == stops[i].has_timestamps);
+        CHECK(r->columns == old.columns && r->timestamps == old.timestamps &&
+            r->storage_generation == old.storage &&
+            r->retained_reservation.replacement_bytes == incoming);
+        exact_payload(r, ROWS, ROWS);
+        drain_capacity(&debt, g, peak);
+        unchanged(r, old);
+        debt = (wl_columnar_relation_capacity_retirement_t){0};
+    }
+    retry(c, cost);
+    CHECK(!wl_columnar_relation_reserve_capacity_retained(r, CAPACITY,
+        &denied, c, wl_evaluation_control_active_attempt_id(c), &debt));
+    CHECK(finish(c, 0) == cost && !denied && !r->memory_budget_denial_pending);
+    CHECK(debt.target == r && !debt.refund && debt.columns == old.columns &&
+        debt.timestamps == old.timestamps && debt.remaining == WIDTH);
+    CHECK(r->storage_generation == old.storage + 1 &&
+        r->view_generation == old.view);
+    exact_payload(r, ROWS, CAPACITY);
+    drain_capacity(&debt, g, peak);
+    /* The unchanged row scratch belongs to both views of the payload,
+     * but it never participates in the incoming allocation. */
+    uint64_t retained = incoming + (old.scratch ? WIDTH * sizeof(int64_t) : 0);
+    CHECK(r->row_scratch == old.scratch &&
+        r->retained_reserved_bytes == retained);
+    CHECK(wl_columnar_memory_reserved(g) ==
+        old.reserved - old.credit + retained &&
+        r->retained_reservation.bytes == retained &&
+        wl_columnar_memory_denials(g) == denials + 1);
+    atomic_store_explicit(&g->usable_bytes, budget, memory_order_relaxed);
+    release(c);
+    destroy(r);
+}
+
 static void
 test_exact_capacity_success(uint32_t width, uint32_t rows, bool timestamps)
 {
@@ -5801,6 +5931,7 @@ main(void)
     test_capacity_rollover(WL_COLUMNAR_MEMORY_GOVERNOR_GROWTH_READY_CUTOFF);
     test_retained_capacity(false);
     test_retained_capacity(true);
+    test_retained_capacity_slices();
     test_exact_capacity_success(1, 0, true);
     test_exact_capacity_success(1, 300, true);
     test_exact_capacity_success(300, 2, false);
