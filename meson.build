@@ -663,6 +663,7 @@ if examples_option and not mobile_cross
   subdir('examples/04-hash-functions')
   subdir('examples/05-crc32-checksum')
   subdir('examples/06-timestamp-lww')
+  subdir('examples/07-multi-source-analysis')
   subdir('examples/08-delta-queries')
   subdir('examples/09-retraction-basics')
   subdir('examples/10-recursive-under-update')
