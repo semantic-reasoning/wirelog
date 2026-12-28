@@ -16,6 +16,7 @@ typedef struct {
     unsigned long long key, id, serial, last, peak, marks, terminal, payments;
     unsigned long long amount;
     int reconciled;
+    unsigned terminal_reads;
 } wl_k3_attempt_t;
 
 /* The public diagnostic resets its CALL at a terminal return. In fault
@@ -39,7 +40,8 @@ static _Thread_local struct {
     struct {
         wl_k3_units_t closed, empty, stores, paid, reported;
     } receipt[3];
-    wl_k3_attempt_t *access;
+    wl_k3_attempt_t *access, *pending;
+    wl_k3_units_t terminals, samples, longest_terminal;
     wl_k3_units_t next_birth, next_key, next_id;
     wl_k3_units_t from_tick, work[6], high[6], switch_at;
     int fault;
@@ -90,6 +92,24 @@ wl_k3_slice(void)
     trace.work[bucket] += span;
     if (span > trace.high[bucket]) trace.high[bucket] = span;
     trace.from_tick = trace.total;
+}
+
+/* Check the actual registered occurrence even across other controllers'
+ * accesses, reentry and a recycled numeric attempt ID. */
+void
+wl_k3_terminal(const void *control, wl_k3_units_t allocation, wl_k3_units_t id)
+{
+    if (!trace.depth || trace.fault) return;
+    if (trace.pending || control == trace.root) abort();
+    for (unsigned i = 0; i < ledger.active; ++i) {
+        wl_k3_attempt_t *a = &ledger.live[i];
+        if (a->control != control) continue;
+        if (a->key != allocation || a->id != id || a->reconciled) abort();
+        if (!a->terminal_reads) ++trace.terminals;
+        trace.pending = a;
+        return;
+    }
+    abort();
 }
 
 void
@@ -166,6 +186,8 @@ wl_k3_publish(const void *control, wl_k3_units_t key, wl_k3_units_t id,
     const char *issuer)
 {
     if (!trace.depth) return;
+    /* A publication can move or recycle the pending ledger slot. */
+    if (trace.pending) abort();
     for (unsigned i = 0; i < ledger.active; ++i) {
         wl_k3_attempt_t *a = &ledger.live[i];
         if (id && key == a->key) abort();
@@ -184,6 +206,16 @@ wl_k3_publish(const void *control, wl_k3_units_t key, wl_k3_units_t id,
                 a->terminal : ledger.retired[j].tail;
         }
         wl_k3_interval(a);
+        if (a->terminal_reads) {
+            /* Extra reads on a different occurrence cannot replace a
+             * missing one on this deterministic success path. */
+            unsigned expected = !strcmp(trace.api, "wl_session_step") ? 83 :
+                !strcmp(trace.api, "wl_session_try_destroy") ? 39 : 0;
+            if (a->terminal_reads != expected || a->amount != 128 ||
+                a->payments != 1) abort();
+            if (a->peak > trace.longest_terminal)
+                trace.longest_terminal = a->peak;
+        }
         if (control == trace.root) {
             if (!trace.fault && trace.original.id) abort();
             trace.original = *a;
@@ -204,7 +236,7 @@ wl_k3_publish(const void *control, wl_k3_units_t key, wl_k3_units_t id,
     ++trace.issued;
     ledger.live[ledger.active++] = (wl_k3_attempt_t){
         control, issuer, key, id, ++ledger.serial, ledger.clock, 0, 0, 0, 0, 0,
-        0
+        0, 0
     };
 }
 
@@ -296,6 +328,14 @@ wl_k3_boundary(const char *site, unsigned long long identity,
     unsigned long long generation)
 {
     if (!trace.depth) return;
+    if (trace.pending) {
+        if (trace.pending != trace.access || trace.pending->key != identity ||
+            trace.pending->id != generation ||
+            strcmp(site, "wl_evaluation_control_held_progress/atomic")) abort();
+        ++trace.pending->terminal_reads;
+        ++trace.samples;
+        trace.pending = NULL;
+    }
     if (trace.fault && trace.access && trace.access->id == ULLONG_MAX) {
         /* Starting at the actual positive payment (or the last ACK poll
          * before an unpaid close), retain all gaps until retirement. */
@@ -376,11 +416,12 @@ wl_k3_leave(int result)
     if (!trace.fault) {
         if (ledger.active) abort();
         wl_k3_slice();
-        fprintf(stderr, "PAYER %s %u %llu %llu %llu %s %llu\n",
+        fprintf(stderr, "PAYER %s %u %llu %llu %llu %s %llu %llu %llu %llu\n",
             trace.api, trace.issued, trace.original.id, trace.original.marks,
             trace.original.peak,
             trace.longest.issuer ? trace.longest.issuer : "-",
-            trace.longest.peak);
+            trace.longest.peak, trace.terminals, trace.samples,
+            trace.longest_terminal);
         fprintf(stderr, "LIVE %s %llu", trace.api, ledger.serial);
         for (unsigned i = 0; i < 6; ++i)
             fprintf(stderr, " %llu %llu", trace.work[i], trace.high[i]);
