@@ -11,5 +11,5 @@
 // Base case: direct flights are reachable
 reachable(X, Y) :- flight(X, Y).
 
-// Recursive case: if X reaches Y and Y reaches Z, then X reaches Z
+// Recursive case: if X reaches Y and Y has a flight to Z, X reaches Z
 reachable(X, Z) :- reachable(X, Y), flight(Y, Z).
