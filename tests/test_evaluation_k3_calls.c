@@ -3,6 +3,9 @@
 #include "../wirelog/exec_plan_gen.h"
 #include "../wirelog/session.h"
 #include "../wirelog/session_options.h"
+#ifdef WL_SESSION_TEST_HOOKS
+#include "../wirelog/thread.h"
+#endif
 #include "../wirelog/wirelog.h"
 #include <errno.h>
 #include <stdio.h>
@@ -38,6 +41,38 @@ tuple(const char *name, const int64_t *row, uint32_t width, void *data)
     delta(name, row, width, 1, data);
 }
 
+#ifdef WL_SESSION_TEST_HOOKS
+static void *
+foreign_step(void *data)
+{
+    wl_session_t *session = data;
+    for (unsigned i = 0; i < 3; ++i) {
+        uint64_t before = wl_evaluation_control_test_held_samples();
+        CHECK(wl_session_step(session) == EBUSY);
+        CHECK(before == wl_evaluation_control_test_held_samples());
+    }
+    return NULL;
+}
+
+/* The owner is between STEP turns. Reject a different actor without
+ * sampling the live terminal action or consuming the parked reply. */
+static bool
+terminal_retry(wl_session_t *session)
+{
+    uint64_t before[16], after[16];
+    wl_col_session_t *col = (wl_col_session_t *)session;
+    CHECK(!wl_columnar_session_test_terminal_view(col, before));
+    if (!before[6] || before[7] != WL_COLUMNAR_SESSION_FINANCE_CLOSE_FINISH ||
+        !before[8] || !before[11]) return false;
+    wl_thread_t peer;
+    CHECK(!wl_thread_create(&peer, foreign_step, session));
+    CHECK(!wl_thread_join(&peer));
+    CHECK(!wl_columnar_session_test_terminal_view(col, after));
+    CHECK(!memcmp(before, after, sizeof(before)));
+    return true;
+}
+#endif
+
 static void
 evaluate(wl_session_t *session, bool snapshot, unsigned expected)
 {
@@ -47,7 +82,7 @@ evaluate(wl_session_t *session, bool snapshot, unsigned expected)
 #ifdef WL_SESSION_TEST_HOOKS
     uint64_t first = wl_evaluation_control_test_join_original_samples();
     uint64_t retained = 0;
-    bool resumed = false;
+    bool resumed = false, rejected = false;
 #endif
     do {
         CHECK(++turns < 1000000);
@@ -60,6 +95,8 @@ evaluate(wl_session_t *session, bool snapshot, unsigned expected)
         uint64_t id = wl_evaluation_control_active_attempt_id(
             session->evaluation_control);
         uint64_t after = wl_evaluation_control_test_join_original_samples();
+        if (!snapshot && !id && rc == EAGAIN && !rejected)
+            rejected = terminal_retry(session);
         if (!snapshot && id && rc == EAGAIN) {
             if (id == retained && after > before) resumed = true;
             retained = id;
@@ -73,7 +110,7 @@ evaluate(wl_session_t *session, bool snapshot, unsigned expected)
 #ifdef WL_SESSION_TEST_HOOKS
     uint64_t last = wl_evaluation_control_test_join_original_samples();
     if (retained) {
-        CHECK(resumed && last > first);
+        CHECK(resumed && rejected && last > first);
         /* A completed occurrence cannot be sampled on the way out. */
         wl_evaluation_control_join_original_progress(
             session->evaluation_control,

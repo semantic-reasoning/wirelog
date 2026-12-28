@@ -27,6 +27,7 @@ PAYERS = {
 }
 DECLS = b"""
 extern void wl_k3_change(void);
+extern void wl_k3_terminal(const void *, unsigned long long, unsigned long long);
 extern int wl_k3_reporting(const void *);
 extern void wl_k3_report(const void *, unsigned long long, unsigned long long,
     unsigned long long, unsigned long long, unsigned long long, unsigned long long, int);
@@ -145,6 +146,12 @@ def rewrite(source, tree, controller, production):
                 target = args[0]
                 while target.get("kind") in ("ImplicitCastExpr", "ParenExpr"):
                     target = target["inner"][0]
+                if (
+                    name == "wl_columnar_session_terminal_sample"
+                    and target.get("referencedDecl", {}).get("name")
+                    == "wl_evaluation_control_held_progress"
+                ):
+                    wrap(node, "wl_k3_terminal(f->control,allocation,id),")
                 if target.get("referencedDecl", {}).get("name") in SWAPS:
                     action = (
                         "action"
@@ -461,7 +468,7 @@ def check_success(stdout, trace):
             raise ValueError(f"inconsistent trace {line}")
         if int(marks) < 0 or (not int(marks) and (left, right) != ("entry", "return")):
             raise ValueError("invalid endpoints")
-        payer, api, issued, generation, samples, original, issuer, private = parts[
+        payer, api, issued, generation, samples, original, issuer, private, *terminal = parts[
             4 * i + 1
         ].split()
         births, attempt, count, own, other = map(
@@ -507,8 +514,31 @@ def check_success(stdout, trace):
         ):
             raise ValueError(f"invalid activation at {i}")
         receipts(parts[4 * i + 3], name, serial, births, attempt, clean)
-        if after_snapshot and position in (1, 4, 7) and not 0 < peaks[1] <= 256:
-            raise ValueError(f"unobserved Snapshot financier at {i}: {peaks[1]}")
+        evaluating = position in (1, 4, 7)
+        closing = position == 10
+        if (evaluating or closing) and not peaks[1]:
+            raise ValueError(f"missing single private activation at {i}")
+        if (evaluating or (closing and after_snapshot)) and not peaks[2]:
+            raise ValueError(f"missing concurrent private activations at {i}")
+        if max(peaks[1:3]) > 256:
+            raise ValueError(f"unobserved private-only work at {i}: {peaks[1:3]}")
+        # These fixtures retire twenty paid terminal actions in each
+        # evaluating STEP and nineteen in the Snapshot history's CLOSE.
+        # Each peak follows a single publication through active ID clear.
+        expected_terminal = (0, 0)
+        if evaluating and not after_snapshot:
+            expected_terminal = (20, 1660)
+        elif closing and after_snapshot:
+            expected_terminal = (19, 741)
+        bound, reads, span = map(int, terminal)
+        if (
+            (bound, reads) != expected_terminal
+            or reads > int(marks)
+            or not 0 <= span <= min(256, other)
+            or bool(span) != bool(bound)
+            or (closing and other > 256)
+        ):
+            raise ValueError(f"invalid terminal observation at {i}: {terminal}")
         if clean and (
             births != int(after_snapshot)
             or (
@@ -682,6 +712,20 @@ def run(build, work, jobs):
     print(result.stderr, end="", flush=True)
     summary = result.stderr.splitlines()
     gap = summary[6].split()
+    single = summary[6].split()
+    single[6] = "257"
+    concurrent = summary[86].split()
+    concurrent[8] = "257"
+    terminal = summary[5].split()
+    terminal[-1] = "257"
+    short_step = summary[5].split()
+    short_step[-2] = str(int(short_step[-2]) - 1)
+    short_close = summary[85].split()
+    short_close[-2] = str(int(short_close[-2]) - 1)
+    close = summary[85].split()
+    close[7] = "257"
+    missing = summary[85].split()
+    missing[-3:] = ["0", "0", "0"]
     private = summary[50].split()
     private[6] = "257"
     damaged = summary[7].split()
@@ -690,13 +734,20 @@ def run(build, work, jobs):
     gap[10] = "257"
     for invalid in (
         [*summary[:6], " ".join(gap), *summary[7:]],
+        [*summary[:6], " ".join(single), *summary[7:]],
+        [*summary[:86], " ".join(concurrent), *summary[87:]],
+        [*summary[:5], " ".join(terminal), *summary[6:]],
+        [*summary[:5], " ".join(short_step), *summary[6:]],
+        [*summary[:85], " ".join(short_close), *summary[86:]],
+        [*summary[:85], " ".join(missing), *summary[86:]],
+        [*summary[:85], " ".join(close), *summary[86:]],
         [*summary[:50], " ".join(private), *summary[51:]],
         [*summary[:7], " ".join(damaged), *summary[8:]],
         [*summary[:3], summary[7], *summary[4:]],
         summary[:-1],
         summary[::-1],
-        summary[:53] + ["PAYER wl_session_step 1 2 13 257 - 0"] + summary[54:],
-        summary[:53] + ["PAYER wl_session_step 1 1 13 57 - 0"] + summary[54:],
+        summary[:53] + ["PAYER wl_session_step 1 2 13 257 - 0 0 0 0"] + summary[54:],
+        summary[:53] + ["PAYER wl_session_step 1 1 13 57 - 0 0 0 0"] + summary[54:],
         summary[:54] + [summary[54] + " 0 0"] + summary[55:],
         [summary[0], summary[1], summary[2].rsplit(" ", 1)[0] + " 2", *summary[3:]],
         summary + [summary[0]],
