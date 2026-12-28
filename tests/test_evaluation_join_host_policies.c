@@ -186,10 +186,12 @@ run_cap(shape_t shape, unsigned limit, unsigned stop, bool strict)
 enum resource_point {
     LOCAL_OOM, PEER_DENIAL, PEER_DURING_BODY, BEFORE_RESERVE, DENIED, ADMITTED,
     BEFORE_ACK,
-    AFTER_ACK, FRAME_MOVED, FRAME_COMMITTED
+    AFTER_ACK, FRAME_MOVED, FRAME_COMMITTED,
+    BOTH_STOPS, BEFORE_OVERFLOW, OVERFLOW_VERDICT, CAP_THEN_DENIAL,
+    CAP_THEN_OVERFLOW, DENIAL_THEN_OVERFLOW, OVERFLOW_THEN_DENIAL
 };
 static enum resource_point point;
-static bool exhaustion;
+static bool exhaustion, overflow_seen, peer_checked;
 static wl_columnar_memory_governor_t *gov;
 static wl_columnar_memory_reservation_t peer;
 static const uint64_t budget = UINT64_C(512) << 20;
@@ -221,7 +223,8 @@ at_admission(wl_evaluation_control_t *control,
     wl_columnar_memory_reservation_t *token, unsigned phase)
 {
     if (!peer.governor || stopped || token->governor != gov) return;
-    if ((point == DENIED && phase == WL_COLUMNAR_MEMORY_GOVERNOR_VERDICT)
+    if (((point == DENIED || point == OVERFLOW_VERDICT)
+        && phase == WL_COLUMNAR_MEMORY_GOVERNOR_VERDICT)
         || (point == ADMITTED && phase == WL_COLUMNAR_MEMORY_GOVERNOR_ADMITTED))
         stop_original(control);
 }
@@ -236,10 +239,70 @@ deny_peer(void *arg)
 }
 
 static void
+after_total(wl_evaluation_control_t *control,
+    wl_columnar_memory_governor_t *governor, bool admitted, bool overflow)
+{
+    if (!overflow) return;
+    CHECK(control && governor == gov && admitted && !overflow_seen &&
+        (point == OVERFLOW_VERDICT || point == DENIAL_THEN_OVERFLOW) &&
+        !stopped && !acked);
+    CHECK(wl_columnar_memory_reserved(gov) == UINT64_MAX - 2);
+    overflow_seen = true;
+}
+
+static void
+compete_stops(wl_evaluation_control_t *control)
+{
+    uint64_t used, after;
+    CHECK(!stopped && !wl_evaluation_control_test_active_consumed(control,
+        attempt, &used) && used);
+    int expected = exhaustion ? WL_EVALUATION_CONTROL_WORK_LIMIT
+        : WL_EVALUATION_CONTROL_CANCELLED;
+    if (!exhaustion) wl_evaluation_control_request_cancel(control);
+    CHECK(wl_evaluation_control_charge_attempt(control, attempt,
+        UINT64_MAX) == expected);
+    if (exhaustion) wl_evaluation_control_request_cancel(control);
+    CHECK(wl_evaluation_control_charge_attempt(control, attempt,
+        0) == expected &&
+        !wl_evaluation_control_test_active_consumed(control, attempt, &after) &&
+        after == used);
+    stopped = true;
+}
+
+/* A representable total of UINT64_MAX exceeds either configured limit.
+ * Adding UINT64_MAX itself overflows because the session already owns credit. */
+static void
+check_peer(bool arithmetic)
+{
+    uint64_t used = wl_columnar_memory_reserved(gov);
+    wl_columnar_memory_reservation_t refused;
+    wl_columnar_memory_reservation_init(&refused);
+    CHECK(!peer_checked && used && used < budget);
+    CHECK(wl_columnar_memory_reserve_checked(gov,
+        arithmetic ? UINT64_MAX : UINT64_MAX - used, &refused) ==
+        (arithmetic ? WL_COLUMNAR_MEMORY_ADMISSION_OVERFLOW :
+        WL_COLUMNAR_MEMORY_ADMISSION_DENIED));
+    CHECK(wl_columnar_memory_reserved(gov) == used);
+    peer_checked = true;
+}
+
+static void
 at_join(wl_evaluation_control_t *control, unsigned event,
     uint64_t gen, uint32_t extent, uint64_t work)
 {
     checkpoint(control, event, gen, extent, work);
+    if (point == BOTH_STOPS &&
+        event == WL_COLUMNAR_JOIN_PIPELINE_TEST_BEFORE_ACK
+        && acked == 1) compete_stops(control);
+    if ((point == CAP_THEN_DENIAL || point == CAP_THEN_OVERFLOW)
+        && event == WL_COLUMNAR_JOIN_PIPELINE_TEST_AFTER_ACK) {
+        /* The terminal ACK cannot issue another JOIN reservation. */
+        CHECK(acked == 1 && extent == 4);
+        check_peer(point == CAP_THEN_OVERFLOW);
+    }
+    if (event == WL_COLUMNAR_JOIN_PIPELINE_TEST_KEYS &&
+        (point == DENIAL_THEN_OVERFLOW || point == OVERFLOW_THEN_DENIAL))
+        check_peer(point == OVERFLOW_THEN_DENIAL);
     if (event == WL_COLUMNAR_JOIN_PIPELINE_TEST_KEYS
         && point == PEER_DURING_BODY) {
         /* The peer refusal is strictly inside this STEP body. */
@@ -249,14 +312,18 @@ at_join(wl_evaluation_control_t *control, unsigned event,
         wl_columnar_join_test_attempt_fail_allocation = 0;
     }
     if (event == WL_COLUMNAR_JOIN_PIPELINE_TEST_KEYS
-        && point >= BEFORE_RESERVE && point <= ADMITTED) {
+        && ((point >= BEFORE_RESERVE && point <= ADMITTED) ||
+        point == BEFORE_OVERFLOW || point == OVERFLOW_VERDICT ||
+        point == DENIAL_THEN_OVERFLOW || point == OVERFLOW_THEN_DENIAL)) {
         CHECK(!peer.governor);
-        uint64_t available = budget - wl_columnar_memory_reserved(gov);
+        uint64_t available = atomic_load_explicit(&gov->usable_bytes,
+                memory_order_acquire) - wl_columnar_memory_reserved(gov);
         /* Leave room for both key indexes, or force a real refusal. */
         uint64_t room = point == ADMITTED ? 2 * sizeof(uint32_t) : 1;
         CHECK(available > room
             && wl_columnar_memory_reserve(gov, available - room, &peer));
-        if (point == BEFORE_RESERVE) stop_original(control);
+        if (point == BEFORE_RESERVE || point == BEFORE_OVERFLOW)
+            stop_original(control);
     }
     if ((point == BEFORE_ACK &&
         event == WL_COLUMNAR_JOIN_PIPELINE_TEST_BEFORE_ACK)
@@ -270,6 +337,16 @@ run_resource(enum resource_point phase, bool work_limit)
 {
     point = phase;
     exhaustion = work_limit;
+    overflow_seen = peer_checked = false;
+    bool after_cap = point == CAP_THEN_DENIAL || point == CAP_THEN_OVERFLOW;
+    /* Leave one byte for the eight-byte key request. At the upper bound
+     * the aggregate cannot be represented. No large allocation is made. */
+    bool arithmetic = point == OVERFLOW_VERDICT ||
+        point == DENIAL_THEN_OVERFLOW;
+    bool denied = point == DENIED || point == OVERFLOW_THEN_DENIAL;
+    bool mixed = point == DENIAL_THEN_OVERFLOW || point == OVERFLOW_THEN_DENIAL;
+    uint64_t limit = point == BEFORE_OVERFLOW ||
+        arithmetic ? UINT64_MAX - 1 : budget;
     bool oom = point == LOCAL_OOM || point == PEER_DENIAL ||
         point == PEER_DURING_BODY;
     wirelog_error_t error;
@@ -283,7 +360,7 @@ run_resource(enum resource_point phase, bool work_limit)
     wl_session_options_t options;
     wl_session_options_init(&options);
     wl_columnar_memory_resolution_t resolution = {
-        .budget_bytes = budget, .usable_bytes = budget,
+        .budget_bytes = limit, .usable_bytes = limit,
         .mode = WL_COLUMNAR_MEMORY_MODE_ENFORCING
     };
     options.memory_governor =
@@ -296,6 +373,7 @@ run_resource(enum resource_point phase, bool work_limit)
     CHECK(!wl_session_create_with_options(wl_backend_columnar(), plan, 1,
         &options, &session));
     wl_col_session_t *s = (wl_col_session_t *)session;
+    if (point == BOTH_STOPS) s->join_output_limit = 5;
     int64_t input[16];
     for (unsigned i = 0; i < 8; ++i) {
         input[2*i] = 1; input[2*i + 1] = i;
@@ -309,6 +387,8 @@ run_resource(enum resource_point phase, bool work_limit)
     uint64_t baseline = wl_columnar_memory_reserved(gov);
     wl_columnar_join_pipeline_test_numeric_checkpoint = at_join;
     wl_columnar_memory_governor_test_checkpoint = at_admission;
+    if (point == BEFORE_OVERFLOW || arithmetic)
+        wl_columnar_memory_governor_test_after_total_cas = after_total;
     if (point == FRAME_MOVED || point == FRAME_COMMITTED)
         wl_columnar_eval_stack_test_checkpoint = at_frame;
     if (oom && point != PEER_DURING_BODY) {
@@ -320,30 +400,46 @@ run_resource(enum resource_point phase, bool work_limit)
     wl_columnar_join_test_attempt_fail_allocation = -1;
     wl_columnar_join_pipeline_test_numeric_checkpoint = NULL;
     wl_columnar_memory_governor_test_checkpoint = NULL;
+    wl_columnar_memory_governor_test_after_total_cas = NULL;
+    CHECK(overflow_seen == arithmetic && peer_checked == (after_cap || mixed));
     wl_columnar_eval_stack_test_checkpoint = NULL;
     if (peer.governor) CHECK(wl_columnar_memory_rollback(&peer));
     int stop = exhaustion ? WL_EVALUATION_CONTROL_WORK_LIMIT
         : WL_EVALUATION_CONTROL_CANCELLED;
-    int expected = oom ? ENOMEM : point == DENIED ? ENOSPC
-        : point == AFTER_ACK ? EOVERFLOW : stop;
+    int expected = oom ? ENOMEM : denied ? ENOSPC
+        : point == AFTER_ACK || arithmetic || after_cap
+        ? EOVERFLOW : stop;
     if (rc != expected) fprintf(stderr, "point %d got %d expected %d\n", point,
             rc, expected);
-    CHECK(rc == expected && stopped == !oom);
+    bool inject_stop = !oom && !after_cap && !mixed;
+    CHECK(rc == expected && stopped == inject_stop);
     wl_evaluation_control_report_t report;
     CHECK(!wl_evaluation_control_report(options.evaluation_control, &report));
-    CHECK(report.result == expected && report.consumed &&
+    /* Frame setup can fail before the first JOIN checkpoint. */
+    if (attempt ||
+        point >= BOTH_STOPS) CHECK(attempt && report.attempt_id == attempt);
+    CHECK(report.result == expected &&
+        report.consumed &&
         !report.cleanup_status);
     CHECK(report.execution_status == (expected == stop ? 0 : expected));
-    CHECK(report.stop_reason == (oom || (point == AFTER_ACK && !exhaustion)
+    CHECK(report.stop_reason == (!inject_stop ||
+        (point == AFTER_ACK && !exhaustion)
         ? 0 : stop));
     CHECK(wl_columnar_memory_denials(gov) == (point == PEER_DENIAL ||
         point == PEER_DURING_BODY ||
-        point == DENIED));
-    CHECK(wl_session_budget_denied(session) == (point == DENIED));
-    CHECK(s->memory_budget_denied == (point == DENIED));
-    CHECK(acked == (point == AFTER_ACK) && s->join_output_peak == 4 * acked);
+        denied || point == CAP_THEN_DENIAL || point == DENIAL_THEN_OVERFLOW));
+    CHECK(wl_session_budget_denied(session) == denied);
+    CHECK(s->memory_budget_denied == denied);
+    CHECK(acked == (point == AFTER_ACK || after_cap || point == BOTH_STOPS) &&
+        s->join_output_peak == 4 * acked);
     const col_rel_t *out = session_find_rel(s, "output");
-    CHECK(!out || !out->nrows);
+    CHECK(!out || (!out->nrows && !out->memory_budget_denial_pending));
+    const col_rel_t *left = session_find_rel(s, "a");
+    const col_rel_t *right = session_find_rel(s, "b");
+    CHECK(left && left->nrows == 8 && !left->memory_budget_denial_pending);
+    CHECK(right && right->nrows == 8 && !right->memory_budget_denial_pending);
+    CHECK(!s->cleanup_active && !s->cleanup_pending &&
+        !s->cleanup_reserved_bytes);
     CHECK(wl_columnar_memory_reserved(gov) == baseline);
     CHECK(!wl_evaluation_control_reset(options.evaluation_control));
     s->join_output_limit = 65;
@@ -360,10 +456,22 @@ run_resource(enum resource_point phase, bool work_limit)
 int
 main(int argc, char **argv)
 {
-    if (argc == 2 && !strcmp(argv[1], "--resources")) {
+    if (argc == 2 && (!strcmp(argv[1], "--resources") ||
+        !strcmp(argv[1], "--precedence"))) {
         configure("WIRELOG_JOIN_BATCH_BYTES", "64");
         configure("WIRELOG_JOIN_BATCH_STRICT", NULL);
         configure("WIRELOG_JOIN_OUTPUT_LIMIT", "1");
+        if (!strcmp(argv[1], "--precedence")) {
+            for (int i = BOTH_STOPS; i <= OVERFLOW_VERDICT; ++i) {
+                run_resource(i, false);
+                run_resource(i, true);
+            }
+            run_resource(CAP_THEN_DENIAL, false);
+            run_resource(CAP_THEN_OVERFLOW, false);
+            run_resource(DENIAL_THEN_OVERFLOW, false);
+            run_resource(OVERFLOW_THEN_DENIAL, false);
+            return 0;
+        }
         run_resource(LOCAL_OOM, false);
         run_resource(PEER_DENIAL, false);
         run_resource(PEER_DURING_BODY, false);

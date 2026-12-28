@@ -448,8 +448,49 @@ delivery_event(const char *name, const int64_t *row, uint32_t width, int diff,
         wl_evaluation_control_request_cancel(p->fixture->control);
 }
 
+/* One private head is complete. Stop inside the next one before any
+ * notification, including on a retraction with a nonempty baseline. */
+static unsigned
+interrupt_delivery(delivery_pressure_t *p, const state_t *before, bool retract)
+{
+    fixture_t *f = p->fixture;
+    wl_col_session_t *s = COL_SESSION(f->sessions[0]);
+    const col_rel_t *mid = session_find_rel(s, "mid");
+    const col_rel_t *output = session_find_rel(s, "output");
+    work_stop = retract;
+    stop_event = WL_COLUMNAR_JOIN_PIPELINE_TEST_AFTER_ACK;
+    stop_prepared = 2;
+    if (work_stop) CHECK(!wl_evaluation_control_configure(f->control,
+            UINT64_C(1000000000)));
+    trace();
+    int expected = work_stop ? WL_EVALUATION_CONTROL_WORK_LIMIT
+        : WL_EVALUATION_CONTROL_CANCELLED;
+    CHECK(finish(f->sessions[0]) == expected && stopped &&
+        prepared == 2 && acked > 1 && s->pending_input_change);
+    wl_columnar_join_pipeline_test_numeric_checkpoint = NULL;
+    CHECK(!p->events && !p->injected &&
+        !wl_session_budget_denied(f->sessions[0]));
+    expect_events(&f->events[0], before, before);
+    CHECK(session_find_rel(s, "mid") == mid &&
+        session_find_rel(s, "output") == output);
+    if (retract) verify(f->sessions[0], before);
+    else CHECK((!mid || !mid->nrows) && (!output || !output->nrows));
+    wl_evaluation_control_report_t report;
+    CHECK(!wl_evaluation_control_report(f->control, &report) &&
+        report.attempt_id == attempt && report.result == expected &&
+        report.stop_reason == expected && !report.execution_status &&
+        report.consumed && !report.cleanup_status);
+    /* Only work exhaustion retains the first head for this retry. */
+    unsigned retry_heads = work_stop ? 1 : 2;
+    stop_event = stop_prepared = 0;
+    work_stop = false;
+    CHECK(!wl_evaluation_control_reset(f->control));
+    CHECK(!wl_evaluation_control_configure(f->control, 0));
+    return retry_heads;
+}
+
 static void
-delivery_pressure(void)
+delivery_pressure(bool interrupt)
 {
     const uint64_t budget = UINT64_C(512) << 20;
     wl_columnar_memory_resolution_t resolution = {
@@ -479,7 +520,9 @@ delivery_pressure(void)
         p.events = 0;
         wl_columnar_memory_reservation_init(&p.peer);
         uint64_t prior = wl_columnar_memory_denials(p.governor);
-        step_pair(&f, &before, true, 2);
+        unsigned retry_heads = interrupt ? interrupt_delivery(&p, &before,
+                round != 0) : 2;
+        step_pair(&f, &before, true, retry_heads);
         CHECK(p.injected && p.events > 1);
         CHECK(!((wl_col_session_t *)f.sessions[0])->controlled_denial_seen);
         CHECK(wl_columnar_memory_denials(p.governor) == prior + 1);
@@ -487,7 +530,7 @@ delivery_pressure(void)
         wl_evaluation_control_report_t report;
         CHECK(!wl_evaluation_control_report(f.control, &report));
         CHECK(report.consumed && !report.result && !report.execution_status
-            && !report.cleanup_status);
+            && !report.stop_reason && !report.cleanup_status);
         CHECK(wl_columnar_memory_rollback(&p.peer));
         unsigned delivered = p.events;
         CHECK(!wl_evaluation_control_reset(f.control));
@@ -2968,7 +3011,8 @@ main(int argc, char **argv)
     } else if (!strcmp(argv[1], "successors")) {
         successors(false); successors(true);
     } else if (!strcmp(argv[1], "snapshots")) snapshots();
-    else if (!strcmp(argv[1], "delivery-pressure")) delivery_pressure();
+    else if (!strcmp(argv[1], "delivery-pressure")) delivery_pressure(false);
+    else if (!strcmp(argv[1], "delivery-retry")) delivery_pressure(true);
     else if (!strcmp(argv[1], "recovery")) recovery();
     else if (!strcmp(argv[1], "funding")) funding();
     else if (!strcmp(argv[1], "snapshot-recovery")) snapshot_recovery();
