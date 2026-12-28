@@ -1411,6 +1411,8 @@ int wl_columnar_relation_test_commit_replacement_locked(col_rel_t *dst,
 #ifdef WL_SESSION_TEST_HOOKS
 extern void (*wl_columnar_session_test_schema_byte)(wl_evaluation_control_t *,
     size_t, char, char);
+extern void (*wl_columnar_eval_plan_test_cold_byte)(wl_evaluation_control_t *,
+    size_t, char, char);
 extern void (*wl_columnar_session_test_denial_scan)(void);
 extern void (*wl_columnar_session_test_candidate_stamp)(col_rel_t *, bool, int);
 void wl_columnar_relation_test_fail_next_governed_timestamp_alloc(void);
@@ -3731,6 +3733,9 @@ typedef struct wl_col_session_t {
     uint64_t spill_join_index_bytes;
     uint64_t spill_join_selected_count;
     wl_columnar_session_cold_relation_t *cold_relation; /* Owned binding list. */
+    uint32_t cold_loading;
+    int cold_admission;
+    const wl_intern_t *cold_admitted_intern;
     bool cold_seal_closed; /* First evaluation attempt permanently closes seal. */
     /* Issue #1380: memory instrumentation state that is not part of the
      * ledger proper.
@@ -8896,7 +8901,9 @@ typedef struct wl_columnar_cold_scan_attempt {
     const wl_columnar_session_cold_relation_t *cold;
     wl_columnar_eval_plan_cold_projection_t decoded;
     uint32_t width, stage_width, decode_op, next_predicate, type_lane;
-    uint32_t name_byte;
+    size_t name_byte;
+    uint64_t decode_lane;
+    uint32_t trace_op, trace_column;
     uint64_t decode_work, decode_charged; /* Resolution prepayment. */
     const wl_columnar_session_cold_relation_t *resolve_cursor;
     uint64_t scratch_bytes;
@@ -9051,6 +9058,11 @@ typedef struct wl_columnar_eval_plan_numeric_attempt {
     col_rel_t **cold_right_output;
     /* The JOIN the held copy was scanned for; 0 when none is held. */
     uint32_t cold_right_cursor;
+    /* READY resolves one name byte per funded turn (#2538). */
+    const wl_columnar_session_cold_relation_t *cold_binding, *cold_held_binding;
+    size_t cold_byte;
+    uint32_t cold_lookup_op;
+    bool cold_resolved;
     void *join_host;
     uint64_t join_host_initialized_bytes;
     uint32_t join_host_tail_count;

@@ -5425,7 +5425,7 @@ wl_columnar_eval_stack_composed_cold_right_output(
         || owner->cold_right_held || owner->cold.identity
         || owner->source_slot_borrowed || owner->source_initialized
         || owner->source_bare
-        || owner->cursor < wl_columnar_ops_cold_scan_end(owner->plan, 0)
+        || owner->cursor < owner->cold_end
         || owner->cursor >= owner->plan->op_count
         || owner->plan->ops[owner->cursor].op != WL_PLAN_OP_JOIN
         || frame->stack.top != 1
@@ -5436,7 +5436,7 @@ wl_columnar_eval_stack_composed_cold_right_output(
      * it has no column, and the uncontrolled JOIN of a cold right input
      * refuses such a left input at its STEP. So does this one. */
     const col_rel_t *left = frame->stack.items[0].rel;
-    if (owner->cursor > wl_columnar_ops_cold_scan_end(owner->plan, 0)
+    if (owner->cursor > owner->cold_end
         && (!left || !left->ncols))
         return ENOTSUP;
     for (unsigned i = 0; i < 4; ++i) {
@@ -5451,6 +5451,7 @@ wl_columnar_eval_stack_composed_cold_right_output(
     frame->cold_right.owned = true;
     owner->cold_right_output = &frame->cold_right.rel;
     owner->cold_right_cursor = owner->cursor;
+    owner->cold_held_binding = owner->cold_binding;
     owner->cold_right_held = true;
     return 0;
 }
@@ -5470,14 +5471,16 @@ wl_columnar_eval_stack_composed_cold_right(
         || !wl_columnar_eval_plan_numeric_owner_valid(owner, frame))
         return EINVAL;
     const wl_columnar_eval_plan_numeric_attempt_t *n = owner;
-    if (!n->composed_mode || !n->cold_right_held) return 0;
+    if (!n->composed_mode || !n->cold_resolved ||
+        n->cold_lookup_op != n->cursor) return EINVAL;
+    if (!n->cold_binding) return 0;
+    if (!n->cold_right_held || n->cold_binding != n->cold_held_binding)
+        return ENOTSUP;
     if (n->cold.identity || !n->plan
         || n->cursor < n->cold_right_cursor
         || n->cursor >= n->plan->op_count
         || !op->right_relation
         || !n->plan->ops[n->cold_right_cursor].right_relation
-        || strcmp(op->right_relation,
-        n->plan->ops[n->cold_right_cursor].right_relation) != 0
         || op != &n->plan->ops[n->cursor] || op->op != WL_PLAN_OP_JOIN
         || !frame->cold_right.owned || !frame->cold_right.rel)
         return EINVAL;
@@ -5516,6 +5519,7 @@ wl_columnar_eval_stack_composed_cold_right_drop(
     wl_columnar_eval_stack_unary_entry_clear(&frame->cold_right);
     owner->cold_right_output = NULL;
     owner->cold_right_cursor = 0;
+    owner->cold_held_binding = NULL;
     owner->cold_right_held = false;
     return 0;
 }

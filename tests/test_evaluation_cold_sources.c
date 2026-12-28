@@ -202,7 +202,7 @@
  * two-key JOIN over 20 rows consumes the same work on the seal and the loading
  * route, and a limit one unit below it stops the STEP. Within the rows no
  * action evaluates more than 64 cells, and no resolution action charges more
- * than 257 units.
+ * than 256 units.
  *
  * Aggregates also: a SUM that overflows returns ERANGE on both sessions on
  * both routes, publishes nothing and returns the governor to its value before
@@ -621,8 +621,11 @@ typedef struct {
  * MAP[2,0], CONSOLIDATE to VARIABLE, MAP[1,2,0], FILTER, MAP[1,2],
  * CONSOLIDATE. The FILTER's column col2 then names the source's col0. */
 static int plan_edit; /* 1 FILTER after MAP, 2 MAP before REDUCE, 3 MAP
-                      * before JOIN, 4 a STRING key at a later JOIN. */
-static wl_plan_op_t edited_ops[5];
+                       * before JOIN, 4 a STRING key at a later JOIN,
+                       * 5 a wide MAP followed by 256 identity MAPs. */
+static wl_plan_op_t edited_ops[261];
+static uint32_t identity_indices[] = {0, 1, 2};
+static uint32_t wide_permute[1024] = {1, 2, 0};
 static uint32_t edit_permute[3] = {1, 2, 0}, edit_project[2] = {1, 2};
 static uint32_t edit_swap[2] = {1, 0}, edit_group[1] = {1};
 static uint8_t reduce_expr[7]; /* VAR, length 4, "col0". */
@@ -756,15 +759,25 @@ fixture(fixture_t *f, const char *text)
         f->saved_count = rp->op_count;
         edited_ops[0] = rp->ops[0];
         edited_ops[1] = (wl_plan_op_t){.op = WL_PLAN_OP_MAP,
-                                       .project_count = 3,
-                                       .project_indices = edit_permute};
-        edited_ops[2] = rp->ops[1];
-        edited_ops[3] = (wl_plan_op_t){.op = WL_PLAN_OP_MAP,
-                                       .project_count = 2,
-                                       .project_indices = edit_project};
-        edited_ops[4] = rp->ops[3];
+                                       .project_count = plan_edit == 5 ?
+                                           1024 : 3,
+                                       .project_indices = plan_edit == 5 ?
+                                           wide_permute : edit_permute};
+        uint32_t at = 2;
+        if (plan_edit == 5) {
+            for (unsigned i = 0; i < 256; i++)
+                edited_ops[at++] = (wl_plan_op_t){.op = WL_PLAN_OP_MAP,
+                                                  .project_count = 3,
+                                                  .project_indices =
+                                                      identity_indices};
+        }
+        edited_ops[at++] = rp->ops[1];
+        edited_ops[at++] = (wl_plan_op_t){.op = WL_PLAN_OP_MAP,
+                                          .project_count = 2,
+                                          .project_indices = edit_project};
+        edited_ops[at++] = rp->ops[3];
         rp->ops = edited_ops;
-        rp->op_count = 5;
+        rp->op_count = at;
         plan_edit = 0;
     }
     f->s = spill_session(f, f->control);
@@ -930,8 +943,7 @@ static bool resolve_seen;
 static uint64_t decode_work, right_decode_work;
 
 /* Each resolution action, a name byte run, a sizing step or a prepayment,
- * charges at most one quantum plus the sizing step's own unit: consecutive
- * RESOLVE checkpoints differ by no more than 257. */
+ * charges at most one quantum including the sizing step's own unit. */
 static void
 resolve_bound(wl_evaluation_control_t *control,
     const wl_columnar_cold_scan_attempt_t *a)
@@ -943,7 +955,7 @@ resolve_bound(wl_evaluation_control_t *control,
         resolve_seen = false;
         return;
     }
-    if (resolve_seen) CHECK(consumed - resolve_consumed <= 257u);
+    if (resolve_seen) CHECK(consumed - resolve_consumed <= 256u);
     resolve_consumed = consumed;
     resolve_seen = true;
 }
@@ -6840,6 +6852,145 @@ schema_byte(wl_evaluation_control_t *control, size_t offset, char want,
     schema_stop = 0;
 }
 
+static unsigned wide_slices, wide_trace;
+static bool wide_stop;
+
+static void
+wide_checkpoint(wl_evaluation_control_t *control,
+    const wl_columnar_cold_scan_attempt_t *a)
+{
+    resolve_bound(control, a);
+    if (a->phase == WL_COLUMNAR_COLD_SCAN_ATTEMPT_SCRATCH)
+        decode_work = a->decode_work;
+    if (a->phase == WL_COLUMNAR_COLD_SCAN_ATTEMPT_TYPES && a->trace_op)
+        wide_trace++;
+    if (a->phase != WL_COLUMNAR_COLD_SCAN_ATTEMPT_RESOLVE ||
+        !a->decode_lane) return;
+    CHECK(a->decode_lane == 255u * ++wide_slices);
+    if (wide_stop && wide_slices == 2)
+        wl_evaluation_control_request_cancel(control);
+}
+
+static void
+wide_registry(void)
+{
+    where = "wide_registry";
+    const qcase_t *c = find_qcase("filter_after_map");
+    fixture_t f;
+    plan_edit = 5;
+    fixture(&f, c->text);
+    prepare(&f, c, VIA_LOAD);
+    CHECK(!until_done(f.raw) && head_rows(f.raw, "out"));
+    uint64_t held = reserved(&f);
+    wide_stop = true;
+    wl_columnar_ops_test_cold_scan_checkpoint = wide_checkpoint;
+    capture_t got = {0};
+    CHECK(wl_session_snapshot(f.s, capture_tuple, &got) ==
+        WL_EVALUATION_CONTROL_CANCELLED);
+    CHECK(wide_slices == 2 && !got.rows && !head_rows(f.s, "out"));
+    CHECK(held == reserved(&f) && !wl_session_budget_denied(f.s));
+    CHECK(!wl_evaluation_control_reset(f.control));
+    wide_stop = false;
+    wide_slices = 0;
+    resolve_seen = false;
+    CHECK(!wl_session_snapshot(f.s, capture_tuple, &got));
+    CHECK(wide_slices == 4 && wide_trace == 2);
+    CHECK(got.rows == head_rows(f.raw, "out"));
+    CHECK(decode_work == expected_decode_work(&f, c));
+    expect_heads(&f, c);
+    wl_columnar_ops_test_cold_scan_checkpoint = NULL;
+    fixture_destroy(&f);
+}
+
+static void
+cold_pending(void)
+{
+    const qcase_t *c = find_qcase("both_twice");
+    where = "cold_pending";
+    for (unsigned order = 0; order < 2; order++) {
+        fixture_t f;
+        fixture(&f, case_text(c));
+        const char *first = order ? c->right : c->cold;
+        const char *last = order ? c->cold : c->right;
+        CHECK(wl_columnar_session_begin_cold_input(f.s, first) ==
+            WL_COLUMNAR_SPILL_OK);
+        CHECK(wl_columnar_session_begin_cold_input(f.s, last) ==
+            WL_COLUMNAR_SPILL_OK);
+        int64_t row[] = {1, 1};
+        CHECK(wl_columnar_session_append_cold_input(f.s, first, row, 1, 2) ==
+            WL_COLUMNAR_SPILL_OK);
+        CHECK(wl_columnar_session_finish_cold_input(f.s, first) ==
+            WL_COLUMNAR_SPILL_OK);
+        CHECK(wl_columnar_session_finish_cold_input(f.s, first) ==
+            WL_COLUMNAR_SPILL_INVALID);
+        capture_t got = {0};
+        uint64_t held = reserved(&f);
+        CHECK(wl_session_step(f.s) == EBUSY);
+        CHECK(wl_session_snapshot(f.s, capture_tuple, &got) == EBUSY);
+        CHECK(!got.rows && held == reserved(&f));
+        CHECK(wl_columnar_session_append_cold_input(f.s, last, row, 1, 2) ==
+            WL_COLUMNAR_SPILL_OK);
+        CHECK(wl_columnar_session_finish_cold_input(f.s, last) ==
+            WL_COLUMNAR_SPILL_OK);
+        capture_t expected = {0};
+        capture_tuple("out", row, 2, &expected);
+        CHECK(!wl_session_snapshot(f.s, capture_tuple, &got));
+        CHECK(got.rows == 1 && got.hash == expected.hash);
+        fixture_destroy(&f);
+    }
+}
+
+static void
+cold_registry(void)
+{
+    enum { N = 8 };
+    char names[N][82], text[4096];
+    size_t used = 0;
+    where = "cold_registry";
+    for (unsigned i = 0; i < N; i++) {
+        memset(names[i], 'a', 80);
+        names[i][80] = (char)('a' + i);
+        names[i][81] = 0;
+        used += snprintf(text + used, sizeof(text) - used,
+                ".decl %s(x:int64,y:int64)\n.decl h%u(y:int64,x:int64)\n"
+                "h%u(y,x) :- %s(x,y).\n", names[i], i, i, names[i]);
+        CHECK(used < sizeof(text));
+    }
+    for (unsigned order = 0; order < 2; order++) {
+        fixture_t f;
+        fixture(&f, text);
+        for (unsigned i = 0; i < N; i++)
+            cold_input(&f, names[order ? N - 1 - i : i], 2, i + 1, 0,
+                false, VIA_LOAD);
+        capture_t expected = {0}, got = {0};
+        CHECK(!wl_session_snapshot(f.raw, capture_tuple, &expected));
+        CHECK(expected.rows == N * (N + 1) / 2);
+        wl_columnar_memory_governor_t *g =
+            wl_columnar_memory_governor_ref_get(f.governor);
+        uint64_t before = wl_columnar_memory_reserved(g);
+        schema_stop = order + 1;
+        wl_columnar_eval_plan_test_cold_byte = schema_byte;
+        int rc = order ? wl_session_snapshot(f.s, capture_tuple, &got) :
+            until_done(f.s);
+        CHECK(!schema_stop && rc == (order ?
+            WL_EVALUATION_CONTROL_WORK_LIMIT :
+            WL_EVALUATION_CONTROL_CANCELLED));
+        CHECK(!got.rows && !wl_session_budget_denied(f.s));
+        CHECK(wl_columnar_memory_reserved(g) == before);
+        CHECK(!head_rows(f.s, "h0") && !head_rows(f.s, "h7"));
+        CHECK(!wl_evaluation_control_reset(f.control));
+        schema_bytes = schema_matches = schema_misses = 0;
+        if (!order) CHECK(!until_done(f.s));
+        CHECK(schema_matches == (order ? 0 : N));
+        CHECK(!wl_session_snapshot(f.s, capture_tuple, &got));
+        CHECK(got.rows == expected.rows && got.hash == expected.hash);
+        CHECK(schema_matches == N && schema_misses == N * (N - 1) / 2);
+        CHECK(schema_bytes == 82 * N + 81 * schema_misses);
+        wl_columnar_eval_plan_test_cold_byte = NULL;
+        fixture_destroy(&f);
+    }
+}
+
 static void
 schema_registry(void)
 {
@@ -6893,6 +7044,17 @@ main(int argc, char **argv)
 {
     if (argc == 2 && !strcmp(argv[1], "schema_registry")) {
         schema_registry();
+        cold_registry();
+        cold_pending();
+        wide_registry();
+        wl_columnar_ops_test_cold_scan_checkpoint = cold_checkpoint;
+        wl_columnar_join_test_attempt_checkpoint = join_checkpoint;
+        for (unsigned i = 0; i < 2; i++) {
+            via_t via = i ? VIA_LOAD : VIA_SEAL;
+            twice_third_case(via, false);
+            twice_absent_case(via, "right_twice", 0);
+            twice_absent_case(via, "right_twice_between", ENOTSUP);
+        }
         return 0;
     }
     wl_columnar_ops_test_cold_scan_checkpoint = cold_checkpoint;

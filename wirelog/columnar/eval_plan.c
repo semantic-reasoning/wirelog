@@ -2592,6 +2592,11 @@ wl_columnar_eval_plan_numeric_composed_attempt_begin_internal(
     record->source_selected = NULL; record->source_output = NULL;
     record->cold_right_held = false; record->cold_right_output = NULL;
     record->cold_right_cursor = 0;
+    record->cold_end = 1;
+    record->cold_binding = record->cold_held_binding = NULL;
+    record->cold_lookup_op = UINT32_MAX;
+    record->cold_resolved = false;
+    record->cold_byte = 0;
     if (session->base.source_reduce_candidate)
         wl_session_source_reduce_frame_progress(&session->base);
     record->composed_mode = true;
@@ -3475,19 +3480,58 @@ wl_columnar_eval_plan_composed_unary_advance(
     return 0;
 }
 
-/* A JOIN at the cursor whose right input is a cold binding needs its copy
- * scanned: none is held, or the held copy is of another cold input (#2301). */
+/* READY stays at this operator until its lookup is complete. A miss is
+ * final too, so a host decline or a return from the scan cannot restart it. */
+static bool
+wl_columnar_eval_plan_cold_pending(
+    const wl_columnar_eval_plan_numeric_attempt_t *r)
+{
+    const wl_plan_op_t *op = &r->plan->ops[r->cursor];
+    return r->session && r->session->cold_relation &&
+           (op->op == WL_PLAN_OP_JOIN || op->op == WL_PLAN_OP_VARIABLE) &&
+           (r->cold_lookup_op != r->cursor || !r->cold_resolved);
+}
+
+#ifdef WL_SESSION_TEST_HOOKS
+void (*wl_columnar_eval_plan_test_cold_byte)(wl_evaluation_control_t *,
+    size_t, char, char);
+#endif
+
+static void
+wl_columnar_eval_plan_cold_byte(wl_columnar_eval_plan_numeric_attempt_t *r)
+{
+    const wl_plan_op_t *op = &r->plan->ops[r->cursor];
+    const char *name = op->op == WL_PLAN_OP_JOIN ?
+        op->right_relation : op->relation_name;
+    if (r->cold_lookup_op != r->cursor) {
+        r->cold_lookup_op = r->cursor;
+        r->cold_byte = 0;
+        r->cold_binding = name ? r->session->cold_relation : NULL;
+        r->cold_resolved = !r->cold_binding;
+        return;
+    }
+    char want = name[r->cold_byte];
+    char have = r->cold_binding->name[r->cold_byte];
+#ifdef WL_SESSION_TEST_HOOKS
+    if (wl_columnar_eval_plan_test_cold_byte)
+        wl_columnar_eval_plan_test_cold_byte(
+            r->session->base.evaluation_control,
+            r->cold_byte, want, have);
+#endif
+    if (want != have) {
+        r->cold_byte = 0;
+        r->cold_binding = r->cold_binding->next;
+        r->cold_resolved = !r->cold_binding;
+    } else if (!want) r->cold_resolved = true;
+    else r->cold_byte++;
+}
+
 static bool
 wl_columnar_eval_plan_cold_right_needed(
     const wl_columnar_eval_plan_numeric_attempt_t *r)
 {
-    const wl_plan_op_t *op = &r->plan->ops[r->cursor];
-    if (op->op != WL_PLAN_OP_JOIN || !r->session || !r->session->cold_relation
-        || !wl_columnar_session_cold_find(r->session, op->right_relation))
-        return false;
-    return !r->cold_right_held
-           || strcmp(r->plan->ops[r->cold_right_cursor].right_relation,
-               op->right_relation) != 0;
+    return r->plan->ops[r->cursor].op == WL_PLAN_OP_JOIN &&
+           r->cold_binding && r->cold_binding != r->cold_held_binding;
 }
 
 /* The sole caller has completed the full composed attempt proof and set
@@ -3596,6 +3640,10 @@ wl_columnar_eval_plan_numeric_composed_attempt_step_validated_body(
         rc = wl_columnar_eval_plan_numeric_forward(record);
         if (!rc) {
             wl_plan_op_type_t kind = record->plan->ops[record->cursor].op;
+            /* Fold the MAP/FILTER prefix into the funded operator walk. */
+            if (record->cursor == record->cold_end &&
+                (kind == WL_PLAN_OP_MAP || kind == WL_PLAN_OP_FILTER))
+                record->cold_end++;
             if (record->controlled_materialized_batch_fallback
                 && (kind == WL_PLAN_OP_VARIABLE || kind == WL_PLAN_OP_JOIN)
                 && !wl_columnar_eval_plan_scalar_selector_supported(
@@ -3688,6 +3736,10 @@ wl_columnar_eval_plan_numeric_composed_attempt_step_validated_body(
         }
         wl_evaluation_control_extrema_recursive_progress(record->control,
             record->attempt_id);
+        if (wl_columnar_eval_plan_cold_pending(record)) {
+            wl_columnar_eval_plan_cold_byte(record);
+            return 0;
+        }
         if (record->plan->ops[record->cursor].op == WL_PLAN_OP_VARIABLE) {
             record->source_begin = record->cursor;
             record->source_slot = 0; record->source_byte = 0;
@@ -3699,11 +3751,7 @@ wl_columnar_eval_plan_numeric_composed_attempt_step_validated_body(
             record->source_installed = false;
             /* A cold binding has no registry slot; only the controlled
              * cold scan reads it, from the start of its rule (#2301). */
-            if (record->session->cold_relation
-                && wl_columnar_session_cold_find(record->session,
-                record->plan->ops[record->cursor].relation_name)) {
-                record->cold_end = wl_columnar_ops_cold_scan_end(
-                    record->plan, record->cursor);
+            if (record->cold_binding) {
                 if (record->cursor || record->begin
                     || record->cold_end >= record->end) {
                     record->semantic_result = ENOTSUP;
@@ -3789,8 +3837,7 @@ wl_columnar_eval_plan_numeric_composed_attempt_step_validated_body(
         wl_evaluation_control_extrema_recursive_progress(record->control,
             record->attempt_id);
         if (wl_columnar_eval_plan_cold_right_needed(record)) {
-            if (record->cursor < wl_columnar_ops_cold_scan_end(record->plan,
-                0) || record->begin
+            if (record->cursor < record->cold_end || record->begin
                 || record->cursor + 1 >= record->end) {
                 record->semantic_result = ENOTSUP;
                 record->phase = WL_COLUMNAR_EVAL_PLAN_NUMERIC_COMPOSE_RELEASE;
@@ -4384,6 +4431,7 @@ wl_columnar_eval_plan_composed_ack_clear(
     record->join_host_busy = false;
     record->private_bindings = NULL;
     record->cold_right_output = NULL; record->cold_right_cursor = 0;
+    record->cold_binding = record->cold_held_binding = NULL;
     record->lftj_metadata_dispatch = false;
     record->abort_supported = false; record->abort_requested = false;
     record->composed_busy = record->lftj_cleanup_authorized = false;
@@ -5139,7 +5187,8 @@ wl_columnar_eval_plan_numeric_composed_attempt_step(
         || record->join_host_declined)));
     /* A cold right input is scanned into its slot at READY first. */
     wl_evaluation_control_extrema_recursive_progress(funding, funding_id);
-    if (setup && wl_columnar_eval_plan_cold_right_needed(record))
+    if (setup && (wl_columnar_eval_plan_cold_pending(record) ||
+        wl_columnar_eval_plan_cold_right_needed(record)))
         setup = false;
     wl_evaluation_control_extrema_recursive_progress(funding, funding_id);
     if (setup) {
