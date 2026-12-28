@@ -658,6 +658,7 @@ if examples_option and not mobile_cross
   # The CLI-driven examples below are golden-diff tests over wirelog_cli;
   # they run the committed .dl programs in a temporary tree.
   subdir('examples/01-simple')
+  subdir('examples/02-graph-reachability')
   subdir('examples/03-bitwise-operations')
   subdir('examples/04-hash-functions')
   subdir('examples/05-crc32-checksum')

@@ -12,18 +12,18 @@ This example demonstrates **graph reachability analysis** - finding all pairs of
 
 ## Files
 
-- **flights.csv**: Direct flight routes reference (not used by default)
+- **flights.csv**: Direct flight routes, the program's input
   - Format: `from_city,to_city`
   - Example: `Seoul,Busan` means there's a direct flight from Seoul to Busan
 
 - **graph_reachability.dl**: Datalog query
-  - Defines flight routes as inline facts (symbol type)
+  - Loads the flight routes from `flights.csv` (symbol type)
   - Computes all reachable city pairs via transitive closure
   - Outputs results to CSV via `.output` directive
 
 - **reachable_routes.csv**: Generated output
   - All pairs of cities connected by any path
-  - Example: `Seoul,Daegu` (Seoul → Daejeon → Daegu)
+  - Example: `Seoul,Daegu` (Seoul → Busan → Daegu)
   - 15 reachable pairs from 6 direct flights
 
 ## How It Works
@@ -36,9 +36,10 @@ The input is a **directed graph** where:
 Example network:
 ```
 Seoul ──→ Busan
-  │       └──→ Daegu
-  ↓           ↑
-Daejeon ──────┘
+  │         ↓
+  │       Daegu
+  ↓         │
+Daejeon ←───┘
   ↓
 Gwangju ──→ Incheon
 ```
@@ -61,30 +62,36 @@ The Datalog evaluator iterates this rule until no new facts are derived (converg
 
 ### Expected Output
 
-Given the flights.csv data, the reachable routes should include:
+Given the flights.csv data, `reachable_routes.csv` holds these 15 pairs:
 ```
 Seoul,Busan
 Seoul,Daejeon
-Seoul,Daegu        (Seoul → Daejeon → Daegu)
+Seoul,Daegu        (Seoul → Busan → Daegu)
 Seoul,Gwangju      (Seoul → Daejeon → Gwangju)
 Seoul,Incheon      (Seoul → Daejeon → Gwangju → Incheon)
+Busan,Daejeon      (Busan → Daegu → Daejeon)
 Busan,Daegu
+Busan,Gwangju      (Busan → Daegu → Daejeon → Gwangju)
+Busan,Incheon      (Busan → Daegu → Daejeon → Gwangju → Incheon)
 Daejeon,Gwangju
 Daejeon,Incheon    (Daejeon → Gwangju → Incheon)
 Daegu,Daejeon
 Daegu,Gwangju      (Daegu → Daejeon → Gwangju)
 Daegu,Incheon      (Daegu → Daejeon → Gwangju → Incheon)
 Gwangju,Incheon
-... and more
 ```
 
 ## Running the Example
 
+From the project root:
+
 ```bash
-cd examples/02-graph-reachability
-wirelog-cli graph_reachability.dl
-# Output written to reachable_routes.csv
+./build/wirelog_cli examples/02-graph-reachability/graph_reachability.dl
+# Output written to examples/02-graph-reachability/reachable_routes.csv
 ```
+
+The file paths in `graph_reachability.dl` are relative to the project root,
+so run it from there.
 
 ## Learning Points
 
