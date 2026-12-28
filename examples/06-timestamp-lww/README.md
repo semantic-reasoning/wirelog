@@ -115,12 +115,6 @@ From the project root:
 ./build/wirelog_cli examples/06-timestamp-lww/lww_resolution.dl
 ```
 
-Or from the example directory:
-
-```bash
-../../build/wirelog_cli lww_resolution.dl
-```
-
 Outputs are written to:
 - `examples/06-timestamp-lww/latest_ts_out.csv`
 - `examples/06-timestamp-lww/latest_out.csv`
