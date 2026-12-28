@@ -2729,6 +2729,10 @@ wl_columnar_eval_delta_observer_prepare_advance_action(wl_col_session_t *sess,
             || (p->phase == WL_COLUMNAR_DELTA_PREPARE_CAPTURE
             && p->row == p->observer->entries[p->entry].current_nrows);
     }
+    /* The reader validates its descriptor before its first payment.
+     * Keep the observer's own generation visible through that handoff. */
+    if (reader_action && sess->base.source_ordinary_join_candidate)
+        wl_evaluation_control_held_progress(control, id);
     int rc = reader_action ? 0 : wl_evaluation_control_charge_attempt(control,
             id,
             1);

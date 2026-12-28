@@ -15425,11 +15425,21 @@ col_controlled_step_host_action_financed_body(wl_col_session_t *sess,
     /* A refusal before the facade resets the reply cannot inherit an ACK. */
     request.reply->automatic_consumed = false;
     request.reply->automatic_refused = false;
+    /* The Native grant survives this call even when a CHILD parks its
+     * reply. The lexical Source can finish inside, so never cache it. */
+    const wl_evaluation_control_join_frame_t frame_observer = {
+        {grant, grant_id}, {sess->base.evaluation_control, step->operation_id}
+    };
+    const wl_evaluation_control_join_frame_t *previous_observer =
+        wl_evaluation_control_join_frame_exchange(
+        !lent && sess->base.source_ordinary_join_candidate ?
+        &frame_observer : NULL);
     int protocol = source
         ? wl_columnar_eval_serial_framed_relation_source(relation, sess, false,
             &request, source)
         : wl_columnar_eval_serial_framed_relation(relation, sess, false,
             &request);
+    (void)wl_evaluation_control_join_frame_exchange(previous_observer);
     bool released = consume && request.reply->automatic_consumed;
     bool refused = consume && request.reply->automatic_refused;
     if (released) wl_columnar_eval_serial_consumed_sample(grant, grant_id, 6);
@@ -28401,7 +28411,12 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
                 step->operation_id,
                 0);
         if (rc) return rc;
+        /* Cutoff was accepted. Observe the same Original through the
+         * irreversible moves without reopening its stop decision. */
         for (uint32_t i = 0; i < tx->old_count; ++i) {
+            if (sess->base.source_ordinary_join_candidate)
+                wl_evaluation_control_join_original_progress(control,
+                    step->operation_id);
             wl_columnar_session_observed_original_t *original =
                 &tx->originals[i];
             if (original->retire) {
@@ -28411,6 +28426,9 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
                 if (rc) abort();     /* READY claims were verified before cutoff. */
             }
         }
+        if (sess->base.source_ordinary_join_candidate)
+            wl_evaluation_control_join_original_progress(control,
+                step->operation_id);
         tx->old_hash_head = sess->rel_hash_head;
         tx->old_hash_next = sess->rel_hash_next;
         wl_columnar_memory_reservation_init(&tx->old_registry_credit);
@@ -28429,15 +28447,27 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
                 tx->old_hash_held = true;
             }
         }
+        if (sess->base.source_ordinary_join_candidate)
+            wl_evaluation_control_join_original_progress(control,
+                step->operation_id);
         sess->rel_hash_head = sess->rel_hash_next = NULL;
         sess->rel_hash_nbuckets = sess->rel_hash_chain_cap = 0;
         if (sess->memory_governor && !wl_columnar_memory_reservation_move(
                 &sess->rels_reservation, &tx->image_credit)) abort();
+        if (sess->base.source_ordinary_join_candidate)
+            wl_evaluation_control_join_original_progress(control,
+                step->operation_id);
         wl_columnar_arrangement_diff_attempt_commit(&tx->differential,
             sess);
+        if (sess->base.source_ordinary_join_candidate)
+            wl_evaluation_control_join_original_progress(control,
+                step->operation_id);
         sess->rels = tx->image; tx->image = NULL;
         sess->nrels = tx->image_count; sess->rel_cap = tx->image_cap;
         for (uint32_t i = 0; i < tx->count; ++i) {
+            if (sess->base.source_ordinary_join_candidate)
+                wl_evaluation_control_join_original_progress(control,
+                    step->operation_id);
             col_rel_t *published = sess->rels[i];
             /* The empty entry of a cold binding (#2301). */
             if (published) published->base_nrows = published->nrows;
@@ -28467,6 +28497,9 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
             WL_SESSION_SEED_OBSERVATION_COMMITTED ? tx : NULL;
         /* Both batches were fully admitted before the single cutoff. Late
          * cancellation can affect the next attempt, never this delivery. */
+        if (sess->base.source_ordinary_join_candidate)
+            wl_evaluation_control_join_original_progress(control,
+                step->operation_id);
         if (tx->observer_started) wl_columnar_eval_delta_observer_publish(
                 sess);
         if (step->snapshot) wl_columnar_session_snapshot_deliver(
@@ -36814,6 +36847,9 @@ wl_columnar_session_observed_drive(wl_col_session_t *sess,
             return col_controlled_step_finish(sess, step, tx->rollback_result);
         }
         if (!rc) rc = wl_columnar_session_observed_action(sess, step);
+        if (sess->base.source_ordinary_join_candidate)
+            wl_evaluation_control_join_original_progress(
+                sess->base.evaluation_control, step->operation_id);
         wl_columnar_session_extrema_retirement_admitted(step);
 #ifdef WL_SESSION_TEST_HOOKS
         if (!rc && tx->phase == WL_SESSION_OBSERVED_COUNT
@@ -39722,6 +39758,9 @@ wl_columnar_session_financial_dispatch(wl_col_session_t *sess,
                 out.protocol = WL_EVALUATION_CONTROL_WORK_LIMIT;
             return out;
         }
+        if (sess->base.source_ordinary_join_candidate)
+            wl_evaluation_control_join_original_progress(
+                sess->base.evaluation_control, step->operation_id);
         out.protocol = wl_columnar_session_terminal_finance_continue(sess,
                 step);
         if (out.protocol == EAGAIN
@@ -40031,8 +40070,13 @@ col_controlled_step_drive(wl_col_session_t *sess,
         }
         if (done) wl_evaluation_control_held_progress(control,
                 begin.attempt_id);
-        else wl_session_source_original_entry_observe(&sess->base, step,
+        else {
+            wl_session_source_original_entry_observe(&sess->base, step,
                 WL_EVALUATION_CONTROL_ORIGINAL_ENTRY_PARENT);
+            if (sess->base.source_ordinary_join_candidate)
+                wl_evaluation_control_join_original_progress(control,
+                    begin.attempt_id);
+        }
         if (restartable) {
             step->observed = sess->delta_cb != NULL;
             wl_columnar_session_step_reset_restart_started(sess, step,
@@ -44472,6 +44516,8 @@ static bool
 wl_columnar_session_snapshot_financier_tick(wl_col_session_t *sess,
     wl_columnar_controlled_step_t *step, wl_session_source_finance_t *source)
 {
+    if (sess->base.source_ordinary_join_candidate)
+        wl_session_source_late_sample(source);
     wl_columnar_session_extrema_retirement_admitted(step);
     wl_columnar_session_native_error_dispatch_result_t financial =
         wl_columnar_session_snapshot_financier_continue(sess, step, source);

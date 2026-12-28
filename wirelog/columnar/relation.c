@@ -5306,6 +5306,7 @@ wl_columnar_relation_scalar_retirement_prepare(
         wl_evaluation_control_extrema_grant_cut(control, id);
         s->storage.governor = r->memory_governor
             ? wl_columnar_memory_governor_ref_get(r->memory_governor) : NULL;
+        wl_evaluation_control_held_progress(control, id);
         for (size_t i = 0; i < 4; ++i) {
             wl_evaluation_control_extrema_grant_cut(control, id);
             uint64_t *bytes;
@@ -12557,9 +12558,10 @@ wl_columnar_relation_append_batch_set_controlled(
     return 0;
 }
 
-int
-wl_columnar_relation_append_batch_end_controlled(
-    wl_columnar_relation_append_batch_t *batch, int result)
+static int
+wl_columnar_relation_append_batch_end_observed(
+    wl_columnar_relation_append_batch_t *batch, int result,
+    wl_evaluation_control_t *control, uint64_t id)
 {
     if (!batch || batch->identity != batch)
         return EINVAL;
@@ -12578,7 +12580,8 @@ wl_columnar_relation_append_batch_end_controlled(
         return batch->saved_result;
     }
     /* Validate complete remaining original/thread authority BEFORE recording
-     * any state. This is mandatory drain, with no forward charge or poll. */
+     * any state. Mandatory drain never charges or changes the outcome
+     * in response to the copy caller's neutral cancellation read. */
     if ((batch->phase != WL_COLUMNAR_RELATION_BATCH_HELD
         && batch->phase != WL_COLUMNAR_RELATION_BATCH_DRAINING)
         || wl_columnar_relation_single_cleanup_validate(&batch->raw.single))
@@ -12587,6 +12590,7 @@ wl_columnar_relation_append_batch_end_controlled(
         batch->saved_result = result;
         batch->result_saved = true;
     }
+    if (control) wl_evaluation_control_held_progress(control, id);
     batch->phase = WL_COLUMNAR_RELATION_BATCH_DRAINING;
     int rc = wl_columnar_relation_mutation_single_finish_controlled(
         &batch->raw.single, 0, batch->control);
@@ -12595,6 +12599,14 @@ wl_columnar_relation_append_batch_end_controlled(
     batch->raw.active = false;
     batch->phase = WL_COLUMNAR_RELATION_BATCH_ENDED;
     return batch->saved_result;
+}
+
+int
+wl_columnar_relation_append_batch_end_controlled(
+    wl_columnar_relation_append_batch_t *batch, int result)
+{
+    return wl_columnar_relation_append_batch_end_observed(batch, result, NULL,
+               0);
 }
 
 /* Allocation ordinals cover cache, types, root format, child table and each
@@ -17924,6 +17936,7 @@ wl_columnar_relation_constructor_attempt_build(const char *name,
         || (ctx.admitted[2] && !wl_columnar_memory_reservation_move(
             &r->retained_reservation, &ctx.tokens[2])))
         abort();
+    wl_evaluation_control_held_progress(control, attempt_id);
     r->name = ctx.name; r->ncols = ncols; r->capacity = initial_capacity;
     r->columns = ctx.columns; r->row_scratch = ctx.scratch;
     r->col_names = ctx.names; r->timestamps = ctx.timestamps;
@@ -24345,13 +24358,15 @@ typedef struct {
 
 static int
 wl_columnar_relation_copy_rows_drain(
-    wl_columnar_relation_copy_rows_context_t *ctx, int result)
+    wl_columnar_relation_copy_rows_context_t *ctx, int result,
+    wl_evaluation_control_t *control, uint64_t id)
 {
     if (ctx->batch_initialized && ctx->batch.identity) {
         if (ctx->batch.identity != &ctx->batch)
             abort();
-        result = wl_columnar_relation_append_batch_end_controlled(&ctx->batch,
-                result);
+        result = wl_columnar_relation_append_batch_end_observed(&ctx->batch,
+                result, control, id);
+        wl_evaluation_control_held_progress(control, id);
         /* A negative initiating result can accompany a successful drain.
          * Remaining authority, rather than the sign, decides safe retirement. */
         if (ctx->batch.phase != WL_COLUMNAR_RELATION_BATCH_ENDED
@@ -24664,7 +24679,7 @@ wl_columnar_relation_copy_rows_controlled(const char *name,
             goto done;
     }
 done:
-    rc = wl_columnar_relation_copy_rows_drain(&ctx, rc);
+    rc = wl_columnar_relation_copy_rows_drain(&ctx, rc, control, attempt_id);
     if (!rc)
         rc = wl_columnar_relation_constructor_attempt_charge(control,
                 attempt_id, WL_COLUMNAR_RELATION_COPY_ROWS_EXTERNAL_WORK);
