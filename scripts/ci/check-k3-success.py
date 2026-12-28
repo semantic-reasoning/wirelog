@@ -26,6 +26,12 @@ PAYERS = {
     )
 }
 DECLS = b"""
+extern void wl_k3_ack_open(const void *, const void *, const void *, unsigned long long);
+extern void wl_k3_host(const void *, const void *, int);
+extern void wl_k3_launch(const void *, const void *, const void *, unsigned long long,
+                         const void *, unsigned long long);
+extern void wl_k3_unary(unsigned, const void *, const void *, const void *,
+                       unsigned long long, const void *, int, int);
 extern void wl_k3_change(void);
 extern void wl_k3_terminal(const void *, unsigned long long, unsigned long long);
 extern int wl_k3_reporting(const void *);
@@ -140,12 +146,105 @@ def rewrite(source, tree, controller, production):
             add(start(body) + 1, "wl_k3_count(1,__func__);")  # only the call itself
         for node in walk(body):
             kind, args = node.get("kind"), node.get("inner", [])
+            if (
+                production
+                and name == "wl_columnar_eval_stack_auto_select"
+                and (node.get("opcode") == "=" and args[0].get("name") == "launch_protocol")
+            ):
+                add(
+                    start(node),
+                    "if(batch) wl_k3_unary(2,&a->receipt,n->join_host,"
+                    "funding,id,0,0,registered && !rc);",
+                )
+            if (
+                production
+                and name == "wl_columnar_eval_stack_prepared_batch_delta"
+                and (kind == "IfStmt" and spelling(args[0]) == "seal")
+            ):
+                add(
+                    start(node),
+                    "wl_k3_unary(seal ? 4 : 3,p,p->batch_host,p->control,"
+                    "p->attempt_id,p->frame->unary_output.rel,delta,"
+                    "!p->committed && !p->commit_prepaid && (!seal || "
+                    "(delta == p->publication_is_delta && "
+                    "p->frame->unary_output.rel == p->work.output.rel)));",
+                )
+            if (
+                production
+                and name == "wl_columnar_eval_stack_unary_commit_prepared_nofail"
+                and node is body
+            ):
+                add(
+                    start(body) + 1,
+                    "if(p->batch_host) wl_k3_unary(5,p,p->batch_host,"
+                    "p->control,p->attempt_id,p->frame->unary_output.rel,p->publication_is_delta,"
+                    "p->phase == WL_COLUMNAR_EVAL_STACK_PREPARED_SEALED && "
+                    "p->commit_prepaid && !p->committed && p->frame->prepared_unary == p);",
+                )
+                add(
+                    body["range"]["end"]["offset"],
+                    "if(p->batch_host) wl_k3_unary(6,p,p->batch_host,p->control,p->attempt_id,"
+                    "entry->rel,entry->is_delta,p->committed && !p->commit_prepaid && "
+                    "f->unary_committed);",
+                )
+            if (
+                production
+                and name == "wl_columnar_join_pipeline_commit_prepared_nofail"
+                and node is body
+            ):
+                add(
+                    body["range"]["end"]["offset"],
+                    "wl_k3_host(receipt,h,receipt->committed && !receipt->commit_prepaid && "
+                    "h->committed && !h->output && !h->output_slot && "
+                    "h->phase == WL_COLUMNAR_JOIN_HOST_RETIRE);",
+                )
+            if production and name == "wl_columnar_eval_stack_unary_prepared_ack" and node is body:
+                add(start(body) + 1, "int wl_k3_batch_ack = 0;")
+            if (
+                production
+                and name == "wl_columnar_eval_stack_unary_prepared_ack"
+                and (
+                    kind == "ReturnStmt"
+                    and spelling(args[0]) == "rc"
+                    and start(node) == start(body["inner"][-1])
+                )
+            ):
+                add(
+                    start(node),
+                    "if(wl_k3_batch_ack && !rc) wl_k3_unary(7,p,p->batch_host,"
+                    "funding,id,0,0,!p->busy && !p->control && !p->frame && "
+                    "p->phase == WL_COLUMNAR_EVAL_STACK_PREPARED_ACKED);",
+                )
             if kind == "ReturnStmt" and name in PUBLIC:
                 wrap(args[0], "wl_k3_leave")
             if kind == "CallExpr":
                 target = args[0]
                 while target.get("kind") in ("ImplicitCastExpr", "ParenExpr"):
                     target = target["inner"][0]
+                if (
+                    production
+                    and name == "wl_columnar_eval_stack_unary_prepared_ack"
+                    and target.get("referencedDecl", {}).get("name")
+                    == "wl_evaluation_control_charge_attempt"
+                ):
+                    wrap(
+                        node,
+                        "(wl_k3_batch_ack = p->batch_host != 0) ? "
+                        "wl_k3_ack_open(p,p->batch_host,funding,id) : (void)0,",
+                    )
+                if (
+                    production
+                    and name == "wl_columnar_eval_stack_auto_select"
+                    and (
+                        target.get("referencedDecl", {}).get("name")
+                        == "wl_columnar_eval_stack_unary_prepared_begin"
+                    )
+                ):
+                    wrap(
+                        node,
+                        "wl_k3_launch(&a->receipt,n->join_host,n->control,"
+                        "n->attempt_id,funding,id),",
+                    )
                 if (
                     name == "wl_columnar_session_terminal_sample"
                     and target.get("referencedDecl", {}).get("name")
@@ -384,9 +483,7 @@ def link(build, work, binary, archive, objects):
     )
     cmd[idx] = archive
     if objects:
-        cmd[idx:idx] = [str(obj) for obj in objects] + [
-            str(ROOT / "tests/k3_call_trace.c")
-        ]
+        cmd[idx:idx] = [str(obj) for obj in objects] + [str(ROOT / "tests/k3_call_trace.c")]
     subprocess.run(cmd, cwd=build, check=True)
     return dst
 
@@ -416,7 +513,108 @@ def receipts(line, name, serial, births, original, clean):
         raise ValueError(f"unretired generation at {serial}")
 
 
-def check_success(stdout, trace):
+def split_records(trace):
+    parts = trace.splitlines()
+    if len(parts) != 22 * 7:
+        raise ValueError("missing whole-call or mixed records")
+    calls, details = [], []
+    for i in range(0, len(parts), 7):
+        call, payer, live, bound, single, multiple, book = parts[i : i + 7]
+        calls.extend((call, payer, live, book))
+        details.append((bound, single, multiple))
+    return calls, details
+
+
+def check_bound(line, call, batch):
+    """Disprove the proposed upper on a mandatory prefix or leave it open.
+
+    Include the final return, even on a call without a single sample.
+    No positive conclusion follows from an optimistic gap <= 256.
+    """
+    _, name, _, _, marks, total, prefix, peak, *_ = call.split()
+    tag, api, count, work, excess, before, after, site, phase, delta = line.split()
+    gaps, size, over, left, right = map(int, (count, work, excess, before, after))
+    if (
+        (tag, api) != ("BOUND", name)
+        or gaps != int(marks) + 1
+        or size != int(total)
+        or not 0 <= over <= gaps
+        or over * 257 > size
+        or bool(over) != (int(peak) > 256)
+        or (int(phase), int(delta)) != (7 if batch else 0, 0)
+    ):
+        raise ValueError(f"invalid whole-call or unary evidence: {line}")
+    if int(prefix) > 256:
+        if not (0 <= left <= 256 < right <= int(prefix) and site != "-" and over):
+            raise ValueError(f"missing entry counterexample: {line}")
+    elif (left, right, site) != (0, 0, "-"):
+        raise ValueError(f"spurious entry counterexample: {line}")
+    return over
+
+
+def mixed(lines, name, serial, work, book):
+    """Separate interval endpoints from actual debit stores and FINISH."""
+    remaining = list(map(int, book.split()[3:]))
+    result = []
+    for k, line in enumerate(lines):
+        tag, api, ordinal, group, carry, *data = line.split()
+        if (tag, api, int(ordinal), int(group)) != ("MIX", name, serial, k):
+            raise ValueError(f"wrong mixed occurrence: {line}")
+        values = list(map(int, data))
+        if (
+            len(values) != 9
+            or min(int(carry), *values) < 0
+            or int(carry) + sum(values[::3]) != work[k]
+            or (work[k] and (not remaining[0] or remaining[5] + remaining[10] < k + 1))
+        ):
+            raise ValueError(f"missing or duplicated mixed cost: {line}")
+        for role in range(3):
+            endpoint, stores, paid = values[3 * role : 3 * role + 3]
+            j = 5 * role
+            if endpoint and not remaining[j]:
+                raise ValueError(f"mixed endpoint without a live role: {line}")
+            remaining[j + 2] -= stores
+            remaining[j + 3] -= paid
+            if (
+                stores > paid
+                or bool(stores) != bool(paid)
+                or (stores and not work[k])
+                or not 0 <= remaining[j + 2] <= remaining[j + 3]
+                or bool(remaining[j + 2]) != bool(remaining[j + 3])
+            ):
+                raise ValueError(f"wrong mixed debits: {line}")
+        result.append(values[1::3] + values[2::3])
+    return result
+
+
+def check_batch(stdout, trace):
+    # Same signed changes and clean successors as the two-JOIN fixture.
+    calls, details = split_records(trace)
+    expected = public_results(stdout)
+    serial = 0
+    for i, (bound, single, multiple) in enumerate(details):
+        call, payer, live, book = calls[4 * i : 4 * i + 4]
+        tag, name, rc, turns, _, total, *_ = call.split()
+        kind, api, issued, generation, *_ = payer.split()
+        births = int(issued)
+        serial += births
+        label, target, ordinal, *data = live.split()
+        amounts = list(map(int, data[::2]))
+        if (
+            (tag, rc) != ("CALL", "0")
+            or (name, int(turns)) != expected[i]
+            or (kind, api) != ("PAYER", name)
+            or (label, target, int(ordinal)) != ("LIVE", name, serial)
+            or len(data) != 12
+            or sum(amounts) != int(total)
+        ):
+            raise ValueError(f"wrong batch history at {i}")
+        check_bound(bound, call, i % 11 in (1, 4, 7))
+        receipts(book, name, serial, births, int(generation), i % 11 in (2, 5, 8))
+        mixed((single, multiple), name, serial, amounts[4:], book)
+
+
+def public_results(stdout):
     expected = []
     lines = iter(stdout.splitlines())
     for snapshot in (False, True):
@@ -434,9 +632,16 @@ def check_success(stdout, trace):
         expected.append(("wl_session_try_destroy", 1))
     if next(lines, None) is not None:
         raise ValueError("extra public result")
+    return expected
+
+
+def check_success(stdout, parts, details):
+    expected = public_results(stdout)
     calls = []
     unresolved = 0
-    parts = trace.splitlines()
+    payments = [Counter(), Counter()]
+    if len(details) != len(expected):
+        raise ValueError("missing mixed history")
     if len(parts) != 4 * len(expected):
         raise ValueError("missing lifetime or public result")
     serial = 0
@@ -468,9 +673,17 @@ def check_success(stdout, trace):
             raise ValueError(f"inconsistent trace {line}")
         if int(marks) < 0 or (not int(marks) and (left, right) != ("entry", "return")):
             raise ValueError("invalid endpoints")
-        payer, api, issued, generation, samples, original, issuer, private, *terminal = parts[
-            4 * i + 1
-        ].split()
+        (
+            payer,
+            api,
+            issued,
+            generation,
+            samples,
+            original,
+            issuer,
+            private,
+            *terminal,
+        ) = parts[4 * i + 1].split()
         births, attempt, count, own, other = map(
             int, (issued, generation, samples, original, private)
         )
@@ -515,6 +728,13 @@ def check_success(stdout, trace):
             raise ValueError(f"invalid activation at {i}")
         receipts(parts[4 * i + 3], name, serial, births, attempt, clean)
         evaluating = position in (1, 4, 7)
+        bound, single, multiple = details[i]
+        check_bound(bound, line, False)
+        partition = mixed((single, multiple), name, serial, totals[4:], parts[4 * i + 3])
+        for k, values in enumerate(partition):
+            payments[k].update(dict(enumerate(values)))
+        if max(peaks[4:]) > 256 or (evaluating and not min(peaks[4:])):
+            raise ValueError(f"unobserved or missing mixed interval at {i}")
         closing = position == 10
         if (evaluating or closing) and not peaks[1]:
             raise ValueError(f"missing single private activation at {i}")
@@ -541,10 +761,7 @@ def check_success(stdout, trace):
             raise ValueError(f"invalid terminal observation at {i}: {terminal}")
         if clean and (
             births != int(after_snapshot)
-            or (
-                after_snapshot
-                and (count != 13 or int(marks) != count or not 0 < own <= 256)
-            )
+            or (after_snapshot and (count != 13 or int(marks) != count or not 0 < own <= 256))
         ):
             raise ValueError(f"unexpected clean STEP at {i}")
         # A sole Original cannot borrow a payment from another controller.
@@ -557,6 +774,13 @@ def check_success(stdout, trace):
         raise ValueError("missing resumed operation")
     if calls != expected:
         raise ValueError("missing, reordered or truncated public call")
+    # Fixture receipts, not a tariff. Reject lost or reassigned payments
+    # even when each individual role still fits its total report.
+    if [[p[j] for j in range(6)] for p in payments] != [
+        [11710, 4020, 38407, 943268, 36855, 6197851],
+        [22515, 57746, 214482, 3662992, 6917523, 30034405],
+    ]:
+        raise ValueError("mixed receipt partition changed")
     return unresolved
 
 
@@ -691,26 +915,44 @@ def reject_corrupt_rotations(mode, lines):
         raise ValueError("accepted damaged exchange order")
 
 
-def run(build, work, jobs):
-    prod = "libwirelog.a"
-    hooks = "tests/libtestlib_prod.a"
-    memory = "tests/libtestlib_prod_memory_hooks.a"
-    fixture = "test_evaluation_k3_calls"
-    selectors = "test_evaluation_materialized_selectors"
-    prepared = "test_evaluation_join_prepared_auto"
-    env = dict(os.environ, WIRELOG_JOIN_BATCH_BYTES="", WIRELOG_JOIN_BATCH_STRICT="")
-    env.pop("WL_K3_FAULT_TRACE", None)
-    plain = link(build, work, fixture, prod, [])
-    baseline = subprocess.check_output([plain], env=env, encoding="utf-8")
-    traced = link(build, work, fixture, prod, shadow(build, work, prod, jobs))
-    result = subprocess.run(
-        [traced], env=env, capture_output=True, encoding="utf-8", check=True
-    )
-    if baseline != result.stdout:
-        raise ValueError("instrumentation changed public results")
-    unresolved = check_success(baseline, result.stderr)
-    print(result.stderr, end="", flush=True)
-    summary = result.stderr.splitlines()
+def reject_corrupt_histories(baseline, summary, details):
+    # The first read-only Snapshot has no BANK. Preserve its entire
+    # LIVE sum and every payment while moving one endpoint to BANK.
+    changed = list(details[3])
+    single = changed[1].split()
+    if int(single[8]) or not int(single[11]):
+        raise ValueError("missing private-only endpoint witness")
+    single[8], single[11] = single[11], single[8]
+    changed[1] = " ".join(single)
+    try:
+        check_success(baseline, summary, [*details[:3], changed, *details[4:]])
+    except ValueError:
+        pass
+    else:
+        raise ValueError("accepted an endpoint on an absent BANK")
+    for row, field, value in (
+        (0, 2, "1"),
+        (0, 3, "0"),
+        (0, 4, "0"),
+        (0, 6, "256"),
+        (1, 2, "1"),
+        (1, 4, "0"),
+        (1, 6, "3496"),
+        (2, 3, "0"),
+    ):
+        changed = list(details[1])
+        record = changed[row].split()
+        record[field] = value
+        changed[row] = " ".join(record)
+        try:
+            check_success(baseline, summary, [details[0], changed, *details[2:]])
+        except ValueError:
+            continue
+        raise ValueError("accepted corrupt interval or mixed cost")
+    one = summary[6].split()
+    one[12] = "257"
+    many = summary[6].split()
+    many[14] = "257"
     gap = summary[6].split()
     single = summary[6].split()
     single[6] = "257"
@@ -733,6 +975,8 @@ def run(build, work, jobs):
     # Inject a missed sample without touching the sums or the payer peak.
     gap[10] = "257"
     for invalid in (
+        [*summary[:6], " ".join(one), *summary[7:]],
+        [*summary[:6], " ".join(many), *summary[7:]],
         [*summary[:6], " ".join(gap), *summary[7:]],
         [*summary[:6], " ".join(single), *summary[7:]],
         [*summary[:86], " ".join(concurrent), *summary[87:]],
@@ -754,10 +998,56 @@ def run(build, work, jobs):
         [summary[0], summary[1].replace(" 0 ", " 1 ", 1), *summary[2:]],
     ):
         try:
-            check_success(baseline, "\n".join(invalid))
+            check_success(baseline, invalid, details)
         except ValueError:
             continue
         raise ValueError("accepted damaged public trace")
+
+
+def run(build, work, jobs):
+    prod = "libwirelog.a"
+    hooks = "tests/libtestlib_prod.a"
+    memory = "tests/libtestlib_prod_memory_hooks.a"
+    fixture = "test_evaluation_k3_calls"
+    selectors = "test_evaluation_materialized_selectors"
+    prepared = "test_evaluation_join_prepared_auto"
+    env = dict(os.environ, WIRELOG_JOIN_BATCH_BYTES="", WIRELOG_JOIN_BATCH_STRICT="")
+    env.pop("WL_K3_FAULT_TRACE", None)
+    plain = link(build, work, fixture, prod, [])
+    baseline = subprocess.check_output([plain], env=env, encoding="utf-8")
+    traced = link(build, work, fixture, prod, shadow(build, work, prod, jobs))
+    result = subprocess.run([traced], env=env, capture_output=True, encoding="utf-8", check=True)
+    if baseline != result.stdout:
+        raise ValueError("instrumentation changed public results")
+    summary, details = split_records(result.stderr)
+    unresolved = check_success(baseline, summary, details)
+    print(result.stderr, end="", flush=True)
+    entries = sum(bound.split()[7] != "-" for bound, _, _ in details)
+    over_limit = sum(int(bound.split()[4]) for bound, _, _ in details)
+    print(f"BOUND {entries}/22 entry prefixes refute 256, {over_limit} overlong intervals")
+    reject_corrupt_histories(baseline, summary, details)
+    batch_env = dict(env, WIRELOG_JOIN_BATCH_BYTES="64")
+    control = subprocess.check_output([plain, "--batch"], env=batch_env, encoding="utf-8")
+    batch = subprocess.run(
+        [traced, "--batch"],
+        env=batch_env,
+        capture_output=True,
+        encoding="utf-8",
+        check=True,
+    )
+    if batch.stdout != control:
+        raise ValueError("instrumentation changed batch results")
+    check_batch(control, batch.stderr)
+    for damaged in (" 0 0", " 7 1"):
+        try:
+            check_batch(control, batch.stderr.replace(" 7 0\nMIX", damaged + "\nMIX", 1))
+        except ValueError:
+            continue
+        raise ValueError("accepted missing ACK or wrong stack delta")
+    print("UNARY six production BEGIN to ACK paths with sealed host publication")
+    for line in batch.stderr.splitlines():
+        if line.startswith(("BOUND ", "LIVE ")):
+            print("BATCH", line)
     objects = shadow(build, work, hooks, jobs)
     overrides = shadow(build, work, memory, jobs)
     common = [
@@ -796,7 +1086,11 @@ def run(build, work, jobs):
                 [build / "tests" / binary, mode], env=env, encoding="utf-8"
             )
             result = subprocess.run(
-                [traced, mode], env=env, capture_output=True, encoding="utf-8", check=True
+                [traced, mode],
+                env=env,
+                capture_output=True,
+                encoding="utf-8",
+                check=True,
             )
             if result.stdout != baseline:
                 raise ValueError(f"{mode} changed output or payments")
@@ -843,6 +1137,9 @@ def run(build, work, jobs):
         f"{sum(coverage.values())} intervals across 17 rotations at five sites, {over} above 256 in fault builds"
     )
     print(f"{unresolved} complete production histories have unresolved intervals above 256")
+    # Even a future zero lower-bound excess cannot certify the upper.
+    if not unresolved:
+        raise ValueError("no counterexample remains, expanded upper proof required")
     return unresolved + over
 
 

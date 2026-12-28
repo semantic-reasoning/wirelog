@@ -7574,6 +7574,11 @@ test('evaluation_k3_calls', test_evaluation_k3_calls_exe,
      env: ['WIRELOG_JOIN_BATCH_BYTES=', 'WIRELOG_JOIN_BATCH_STRICT='],
      suite: ['unit', 'tsan'], timeout: 120)
 
+test('evaluation_k3_batch', test_evaluation_k3_calls_exe,
+     args: ['--batch'],
+     env: ['WIRELOG_JOIN_BATCH_BYTES=64', 'WIRELOG_JOIN_BATCH_STRICT='],
+     suite: ['unit', 'tsan'], timeout: 120)
+
 # Keep the ordinary fixture linkable against a hook-free production archive.
 # The second build checks exact Original observations across public retries.
 test_evaluation_k3_original_exe = executable(

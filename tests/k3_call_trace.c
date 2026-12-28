@@ -14,7 +14,12 @@ typedef struct {
     const void *control;
     const char *issuer;
     unsigned long long key, id, serial, last, peak, marks, terminal, payments;
-    unsigned long long amount;
+    unsigned long long amount, last_debit;
+    /* O + one private, O + multiple private. Never move the amounts
+     * across a new publication, even if key and generation repeat. */
+    struct {
+        unsigned long long observed, stores, paid;
+    } mixed[2];
     int reconciled;
     unsigned terminal_reads;
 } wl_k3_attempt_t;
@@ -44,6 +49,14 @@ static _Thread_local struct {
     wl_k3_units_t terminals, samples, longest_terminal;
     wl_k3_units_t next_birth, next_key, next_id;
     wl_k3_units_t from_tick, work[6], high[6], switch_at;
+    wl_k3_units_t carry[2], observed[2][3], stores[2][3], paid[2][3];
+    wl_k3_units_t excess, intervals, covered, entry_before, entry_after;
+    const char *entry_site;
+    struct {
+        const void *receipt, *host, *output;
+        wl_k3_units_t original, launch, before_seal, ack, before_ack;
+        unsigned phase, delta, retired;
+    } batch;
     int fault;
     const char *api, *previous, *from, *to;
     unsigned long long total, gap, peak, prefix, marks, turns;
@@ -81,7 +94,7 @@ wl_k3_interval(wl_k3_attempt_t *a)
 /* A change of membership ends a disjoint slice. It never ends a
  * surviving attempt's independent observation interval. */
 static void
-wl_k3_slice(void)
+wl_k3_slice(wl_k3_attempt_t *endpoint)
 {
     unsigned root = 0;
     for (unsigned i = 0; i < ledger.active; ++i)
@@ -89,6 +102,12 @@ wl_k3_slice(void)
     unsigned other = ledger.active - root;
     unsigned bucket = 3 * root + (other > 2 ? 2 : other);
     wl_k3_units_t span = trace.total - trace.from_tick;
+    if (!trace.fault && bucket >= 4) {
+        /* An observation names its own occurrence. A membership edge
+         * alone cannot assign the preceding work to a payer. */
+        if (endpoint) endpoint->mixed[bucket - 4].observed += span;
+        else trace.carry[bucket - 4] += span;
+    }
     trace.work[bucket] += span;
     if (span > trace.high[bucket]) trace.high[bucket] = span;
     trace.from_tick = trace.total;
@@ -119,7 +138,7 @@ wl_k3_access(const void *control)
     for (unsigned i = 0; i < ledger.active; ++i) {
         wl_k3_attempt_t *a = &ledger.live[i];
         if (a->control != control) continue;
-        wl_k3_slice();
+        wl_k3_slice(a);
         wl_k3_interval(a);
         trace.access = a;
         ++a->marks;
@@ -149,6 +168,16 @@ wl_k3_payment(const void *control, wl_k3_units_t key, wl_k3_units_t id,
         if (a->control != control) continue;
         if (a->key != key || a->id != id || a->amount != before ||
             a->reconciled || amount > ULLONG_MAX - before) abort();
+        if (ledger.active >= 2) {
+            for (unsigned j = 0; j < ledger.active; ++j)
+                if (ledger.live[j].control == trace.root) {
+                    unsigned k = ledger.active > 2;
+                    ++a->mixed[k].stores;
+                    a->mixed[k].paid += amount;
+                    break;
+                }
+        }
+        a->last_debit = amount;
         a->amount += amount;
         ++a->payments;
         return;
@@ -170,6 +199,11 @@ wl_k3_report(const void *control, wl_k3_units_t key, wl_k3_units_t id,
         unsigned role = control == trace.root ? 0 : bank ? 1 : 2;
         if (reported > ULLONG_MAX - trace.receipt[role].reported ||
             a->payments > ULLONG_MAX - trace.receipt[role].stores) abort();
+        for (unsigned k = 0; k < 2; ++k) {
+            trace.observed[k][role] += a->mixed[k].observed;
+            trace.stores[k][role] += a->mixed[k].stores;
+            trace.paid[k][role] += a->mixed[k].paid;
+        }
         ++trace.receipt[role].closed;
         if (!reported) ++trace.receipt[role].empty;
         trace.receipt[role].stores += a->payments;
@@ -193,7 +227,7 @@ wl_k3_publish(const void *control, wl_k3_units_t key, wl_k3_units_t id,
         if (id && key == a->key) abort();
         if (a->control != control) continue;
         if (id || (!trace.fault && !a->reconciled)) abort();
-        wl_k3_slice();
+        wl_k3_slice(NULL);
         if (trace.fault && a->id >= ULLONG_MAX - 6) {
             unsigned j = ledger.cursor++ % 32;
             ledger.retired[j].key = a->key;
@@ -226,7 +260,7 @@ wl_k3_publish(const void *control, wl_k3_units_t key, wl_k3_units_t id,
     if (!id) return; /* Inactive initialization. */
     if (!key ||
         ledger.active >= sizeof(ledger.live) / sizeof(*ledger.live)) abort();
-    wl_k3_slice();
+    wl_k3_slice(NULL);
     if ((trace.rotation && trace.after) || trace.recovery_pending) {
         if (trace.next_key) abort();
         trace.next_birth = ledger.clock;
@@ -235,9 +269,91 @@ wl_k3_publish(const void *control, wl_k3_units_t key, wl_k3_units_t id,
     }
     ++trace.issued;
     ledger.live[ledger.active++] = (wl_k3_attempt_t){
-        control, issuer, key, id, ++ledger.serial, ledger.clock, 0, 0, 0, 0, 0,
-        0, 0
+        .control = control, .issuer = issuer, .key = key, .id = id,
+        .serial = ++ledger.serial, .last = ledger.clock
     };
+}
+
+/* These events come from the production caller and the actual receipt
+* and host writes. Keep the same Original across every parked turn. */
+static wl_k3_attempt_t *
+wl_k3_live(const void *control, wl_k3_units_t id)
+{
+    for (unsigned i = 0; i < ledger.active; ++i)
+        if (ledger.live[i].control == control && ledger.live[i].id == id)
+            return &ledger.live[i];
+    abort();
+}
+
+void
+wl_k3_launch(const void *receipt, const void *host, const void *owner,
+    wl_k3_units_t generation, const void *funding, wl_k3_units_t id)
+{
+    if (!trace.depth || trace.fault) return;
+    wl_k3_attempt_t *launch = wl_k3_live(funding, id);
+    if (trace.batch.phase || owner != trace.root || owner == funding ||
+        !receipt || !host || !launch->amount) abort();
+    trace.batch.receipt = receipt;
+    trace.batch.host = host;
+    trace.batch.original = wl_k3_live(owner, generation)->serial;
+    trace.batch.launch = launch->serial;
+    trace.batch.phase = 1;
+}
+
+void
+wl_k3_host(const void *receipt, const void *host, int valid)
+{
+    if (!trace.depth || trace.fault) return;
+    if (!valid || trace.batch.phase != 5 || receipt != trace.batch.receipt ||
+        host != trace.batch.host || trace.batch.retired++) abort();
+}
+
+/* Snapshot the ACK payer before the actual charge. A previous debit
+ * of the same size must not discharge this receipt. */
+void
+wl_k3_ack_open(const void *receipt, const void *host, const void *control,
+    wl_k3_units_t id)
+{
+    if (!trace.depth || trace.fault) return;
+    if (trace.batch.phase != 6 || receipt != trace.batch.receipt ||
+        host != trace.batch.host || control == trace.root) abort();
+    wl_k3_attempt_t *payer = wl_k3_live(control, id);
+    trace.batch.ack = payer->serial;
+    trace.batch.before_ack = payer->amount;
+}
+
+/* 1 launch, 2 register, 3 HEAD, 4 SEAL, 5 precommit, 6 published, 7 ACK. */
+void
+wl_k3_unary(unsigned phase, const void *receipt, const void *host,
+    const void *control, wl_k3_units_t id, const void *output, int delta,
+    int valid)
+{
+    if (!trace.depth || trace.fault) return;
+    if (!valid || phase != trace.batch.phase + 1 ||
+        trace.batch.receipt != receipt) abort();
+    wl_k3_attempt_t *a = wl_k3_live(control, id);
+    if (phase == 6 && trace.batch.retired != 1) abort();
+    if (phase == 7) {
+        if (a->serial != trace.batch.ack || a->last_debit != 192 ||
+            a->amount != trace.batch.before_ack + 192 || host) abort();
+    } else {
+        if (host != trace.batch.host) abort();
+        if (phase == 2) {
+            if (a->serial != trace.batch.launch) abort();
+        } else {
+            if (a->serial != trace.batch.original || !output) abort();
+            if (phase == 3) {
+                trace.batch.delta = delta;
+                trace.batch.output = output;
+            } else if (output != trace.batch.output ||
+                (unsigned)delta != trace.batch.delta) abort();
+            if (phase == 4) trace.batch.before_seal = a->amount;
+            if (phase == 5 &&
+                (a->last_debit != 128 ||
+                a->amount != trace.batch.before_seal + 128)) abort();
+        }
+    }
+    trace.batch.phase = phase;
 }
 
 void
@@ -246,6 +362,11 @@ wl_k3_count(unsigned amount, const char *name)
     if (!trace.depth) return;
     if (trace.gap <= 256 && trace.gap + amount > 256) {
         trace.crossing = name;
+        if (!trace.marks) {
+            trace.entry_site = name;
+            trace.entry_before = trace.gap;
+            trace.entry_after = trace.gap + amount;
+        }
     }
     ledger.clock += amount;
     trace.total += amount;
@@ -386,6 +507,9 @@ wl_k3_boundary(const char *site, unsigned long long identity,
     }
     trace.access = NULL;
     if (!trace.marks++) trace.prefix = trace.gap;
+    trace.covered += trace.gap;
+    ++trace.intervals;
+    if (trace.gap > 256) ++trace.excess;
     if (trace.gap >= trace.peak) {
         trace.peak = trace.gap;
         trace.peak_crossing = trace.crossing;
@@ -415,7 +539,7 @@ wl_k3_leave(int result)
         trace.peak_crossing ? trace.peak_crossing : "-");
     if (!trace.fault) {
         if (ledger.active) abort();
-        wl_k3_slice();
+        wl_k3_slice(NULL);
         fprintf(stderr, "PAYER %s %u %llu %llu %llu %s %llu %llu %llu %llu\n",
             trace.api, trace.issued, trace.original.id, trace.original.marks,
             trace.original.peak,
@@ -426,6 +550,20 @@ wl_k3_leave(int result)
         for (unsigned i = 0; i < 6; ++i)
             fprintf(stderr, " %llu %llu", trace.work[i], trace.high[i]);
         fputc('\n', stderr);
+        if (trace.batch.phase && trace.batch.phase != 7) abort();
+        fprintf(stderr, "BOUND %s %llu %llu %llu %llu %llu %s %u %u\n",
+            trace.api, trace.intervals, trace.covered, trace.excess,
+            trace.entry_before, trace.entry_after,
+            trace.entry_site ? trace.entry_site : "-",
+            trace.batch.phase, trace.batch.delta);
+        for (unsigned k = 0; k < 2; ++k) {
+            fprintf(stderr, "MIX %s %llu %u %llu", trace.api,
+                ledger.serial, k, trace.carry[k]);
+            for (unsigned j = 0; j < 3; ++j)
+                fprintf(stderr, " %llu %llu %llu", trace.observed[k][j],
+                    trace.stores[k][j], trace.paid[k][j]);
+            fputc('\n', stderr);
+        }
         fprintf(stderr, "BOOK %s %llu", trace.api, ledger.serial);
         for (unsigned i = 0; i < 3; ++i)
             fprintf(stderr, " %llu %llu %llu %llu %llu",
