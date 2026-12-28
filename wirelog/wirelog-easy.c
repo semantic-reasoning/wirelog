@@ -48,10 +48,9 @@ struct wirelog_easy_session {
     wirelog_program_t *prog; /* owns */
     wl_plan_t *plan;         /* owns, lazy-built */
     wl_session_t *session;   /* owns, lazy-built */
-    /* Non-owning alias of prog's intern table.  See delta_demo.c:93-97
-     * for the rationale: wirelog_program_get_intern() returns const, but
-     * wl_intern_put() needs a mutable pointer; the program owns the
-     * intern's lifetime so the cast is safe. */
+    /* Non-owning alias of prog's intern table: wirelog_program_get_intern()
+     * returns const, but wl_intern_put() needs a mutable pointer; the program
+     * owns the intern's lifetime so the cast is safe. */
     wl_intern_t *intern_mut;
     uint32_t num_workers;
     bool plan_built; /* true once first wirelog_easy_step-class call ran */
