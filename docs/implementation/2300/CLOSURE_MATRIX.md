@@ -244,8 +244,9 @@ The #2367 prepared-initializer bundle (Refs #2367 only) delivers:
   a peer thread whose step, cancellation and ACK are refused with EBUSY before
   every action;
 - the session parent's initializer on four routes,
-  `evaluation_join_prepared_init_{default,recursive,observed,snapshot}`, each
-  asserted by the branch the step takes at every action. A healthy run takes
+  `evaluation_join_prepared_init_{default,observed,snapshot}` and the
+  `evaluation_join_prepared_init_recursive_*` groups. Each asserts the
+  branch the step takes at every action. A healthy run takes
   STEPS+6 actions per construction. MAIN is born once: before the Original BEGIN
   on the default and recursive routes, after it on the observed and snapshot
   routes. Checked destruction is refused while an initializer is pending between
@@ -254,8 +255,16 @@ The #2367 prepared-initializer bundle (Refs #2367 only) delivers:
   consumption unchanged, and an Original cancellation takes the derived
   cancellation count plus the launch-consume action, publishes nothing and,
   after a control reset, completes with the reference result;
-- all five registrations in the K3 provider list, so the Windows MSVC legs
-  (native and C11 threads) and the MinGW leg run them.
+- all four routes in the K3 provider list, including Windows MSVC
+  (native and C11 threads) and MinGW. The recursive route runs in four
+  processes. Each uses its own healthy reference. The `paths` group keeps
+  all 33 payment windows together, including the 25-turn retry. The
+  `payments` group owns CLAIM, ACK and PAID. The `stages` group visits
+  every action of the first and last construction. The `refusals` group
+  covers both MAIN modes and failed births. The verifier requires all
+  four groups and checks their combined records in that order. Running
+  `test_evaluation_join_prepared_auto --prepared-init-recursive` still
+  exercises the whole route in one process.
 
 It did not close #2367. It left two items, both now tracked in #2370:
 

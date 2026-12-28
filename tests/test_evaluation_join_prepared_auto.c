@@ -1592,6 +1592,278 @@ retry_finished(const wl_col_session_t *session,
     wl_columnar_eval_serial_test_pending_sample = NULL;
 }
 
+static void
+init_paths(const init_program_t *program, bool snapshot, bool observed,
+    const init_outcome_t *healthy)
+{
+    init_outcome_t o;
+    /* Exhaust before dispatch, during LATE, after LATE, or leave exactly
+     * enough generations. Only the first case may repeat the gateway request. */
+    for (unsigned trial = 1; trial <= 5; ++trial) {
+        /* In the fifth history the old emergency owner pays 224 and 157.
+         * Its successor must pay 80, 72 and 176 without another gateway. */
+        exhaust_reserve = trial == 5;
+        generations_left = exhaust_reserve ? 2 : trial;
+        static const unsigned counts[] = {0, 1, 5, 3, 0};
+        static const char *const names[] = {NULL, "max1", "max2", "max3",
+                                            "max4"};
+        trace_begin(exhaust_reserve ? "reserve" : names[generations_left]);
+        disposal_start(0, false);
+        wl_session_test_late_progress = NULL;
+        wl_session_test_k3_return_receipt = rotation_receipt;
+        wl_session_test_exhausted_return = rotation_closed;
+        wl_columnar_session_test_ordinary_finance_entry =
+            seed_ordinary_rotation;
+        init_session_case(program, snapshot, observed,
+            &(init_plan_t){.construction = 1u, .successors = true}, &o);
+        trace_end(generations_left == 1 ? 2 : 1);
+        CHECK(!wl_columnar_session_test_ordinary_finance_entry &&
+            !o.result && o.consumed == healthy->consumed &&
+            o.constructions == healthy->constructions &&
+            o.calls == healthy->calls &&
+            disposal.receipts == counts[generations_left] &&
+            disposal.paid == 896 && disposal.terminal);
+        if (generations_left < 4) {
+            wl_evaluation_control_report_t report;
+            CHECK(disposal.private_control &&
+                !wl_evaluation_control_active_attempt_id(
+                    disposal.private_control) &&
+                !wl_evaluation_control_report(disposal.private_control,
+                &report) &&
+                report.attempt_id == UINT64_MAX && !report.result &&
+                !report.stop_reason &&
+                report.consumed == disposal.private_paid);
+            wl_evaluation_control_release(disposal.private_control);
+            disposal.private_control = NULL;
+        }
+        wl_session_test_exhausted_return = NULL;
+        wl_session_test_k3_return_receipt = NULL;
+        disposal_end();
+    }
+    memset(&auto_cuts, 0, sizeof(auto_cuts));
+    wl_columnar_eval_stack_test_auto_cut = auto_cut;
+    wl_columnar_session_test_framed_grant_finished = auto_cut_finished;
+    init_session_case(program, snapshot, observed,
+        &(init_plan_t){.construction = 1u, .successors = true}, &o);
+    wl_columnar_eval_stack_test_auto_cut = NULL;
+    wl_columnar_session_test_framed_grant_finished = NULL;
+    CHECK(!o.result && o.consumed == healthy->consumed &&
+        o.constructions == healthy->constructions &&
+        o.calls == healthy->calls &&
+        !auto_cuts.grant && auto_cuts.stops[0] == 6 &&
+        auto_cuts.stops[1] == 13 && auto_cuts.stops[2] == 13);
+    memset(&auto_cuts, 0, sizeof(auto_cuts));
+    disposal_start(0, false);
+    trace_begin("retry");
+    pending_refs = payers = retries = 0;
+    /* 33 held reads plus both sides of capture and one parent check.
+     * Observed STEP reaches four more binding and key checks. */
+    retry_samples = observed ? 40 : 36;
+    wl_columnar_session_test_framed_grant_limit = retry_limit;
+    wl_columnar_session_test_framed_grant_finished = retry_finished;
+    init_session_case(program, snapshot, observed,
+        &(init_plan_t){.construction = 1u, .successors = true}, &o);
+    wl_columnar_session_test_framed_grant_limit = NULL;
+    disposal_end();
+    trace_end(25);
+    CHECK(!auto_cuts.grant && retries == 12 && payers == 13 &&
+        !o.result && o.consumed == healthy->consumed &&
+        o.constructions == healthy->constructions && o.calls == healthy->calls);
+    const struct {
+        unsigned stop, denial;
+        bool finish;
+    } cases[] = {
+        {1, 0, false}, {11, 0, true}, {8, 0, false},
+        {17, 0, false}, {18, 0, false}, {9, 0, false},
+        {19, 0, false}, {20, 0, false}, {10, 0, false},
+        {0, 1, false}, {0, 2, false}, {8, 1, false}, {8, 2, false},
+        {9, 1, false}, {10, 2, false}, {11, 1, true}, {11, 2, true},
+        {21, 0, false}, {21, 1, false}, {21, 2, true}
+    };
+    for (unsigned lane = 0; lane < sizeof(cases) / sizeof(cases[0]); ++lane) {
+        disposal_start(cases[lane].stop, cases[lane].finish);
+        disposal.denial = cases[lane].denial;
+        bool trace_denial = disposal.denial && !disposal.stop;
+        if (trace_denial) trace_begin(disposal.denial == 1 ? "short" : "late");
+        if (disposal.denial) wl_session_test_k3_return_receipt =
+                disposal_receipt;
+        init_session_case(program, snapshot, observed,
+            &(init_plan_t){.construction = 1u, .successors = true}, &o);
+        disposal_end();
+        wl_session_test_k3_return_receipt = NULL;
+        if (trace_denial) trace_end(1);
+        CHECK(disposal.late == 4);
+        CHECK(!o.result && o.consumed == healthy->consumed &&
+            o.constructions == healthy->constructions &&
+            o.calls == healthy->calls);
+    }
+}
+
+static void
+init_payments(const init_program_t *program, bool snapshot, bool observed,
+    const init_outcome_t *healthy, init_route_row_t row, unsigned steps)
+{
+    init_outcome_t o;
+    /* Six lost claims require two further paid turns per construction.
+     * Each turn must survive one denied support and two denied ACKs.
+     * The Original pays ADMIT exactly once. */
+    init_ack_route = init_route_names[row];
+    init_plan_t claims = {
+        .construction = 1u, .claim_turns = 2u, .refusals = 1u,
+        .successors = true, .stop_before_finish = true
+    };
+    init_session_case(program, snapshot, observed, &claims, &o);
+    CHECK(!o.result && o.consumed == healthy->consumed
+        && o.constructions == healthy->constructions
+        && o.ledger.admit == healthy->constructions
+        && o.ledger.lost_claims == 6u * healthy->constructions
+        && o.ledger.settled == healthy->calls + 2u * healthy->constructions
+        && o.ledger.cancelled_reports == o.ledger.settled
+        && o.ledger.debit == UINT64_C(256) * o.ledger.settled
+        && o.refused == o.ledger.settled);
+    CHECK(init_finish_losses == 2 && init_finish_wins == o.constructions);
+    printf("CLAIM %s launch %u finish %u completed %u lost %u settled %u"
+        " debit %" PRIu64 " retained %u deferred %u\n",
+        init_route_names[row], init_launch_losses, init_finish_losses,
+        init_finish_wins, o.ledger.lost_claims, o.ledger.settled,
+        o.ledger.debit, o.ledger.retained, o.ledger.deferred);
+    /* Stop while parked without the reference. No target to clear. */
+    claims.mode = INIT_INJECT_CANCEL;
+    claims.stage = 2u;
+    for (unsigned close = 0; close < 2; ++close) {
+        claims.close = close != 0;
+        init_session_case(program, snapshot, observed, &claims, &o);
+        CHECK(o.result == WL_EVALUATION_CONTROL_CANCELLED
+            && o.ledger.admit == 1 && o.ledger.lost_claims == 3
+            && !o.ledger.clear && o.ledger.cancel == 1
+            && o.ledger.launch == 1 && o.ledger.settled == 4);
+    }
+    /* A stop between action and FINISH belongs to that paid MAIN.
+     * A stop after publication cannot rewrite its report or affect reuse. */
+    for (unsigned after = 0; after < 2; ++after) {
+        init_plan_t late = {
+            .construction = 1u, .successors = true,
+            .stop_before_finish = !after, .stop_after_finish = after != 0
+        };
+        init_session_case(program, snapshot, observed, &late, &o);
+        CHECK(!o.result && o.calls == healthy->calls && !o.refused
+            && o.consumed == healthy->consumed
+            && o.ledger.debit == healthy->ledger.debit);
+        late.mode = INIT_INJECT_CANCEL;
+        late.stage = 1u + steps;
+        init_session_case(program, snapshot, observed, &late, &o);
+        CHECK(o.result == WL_EVALUATION_CONTROL_CANCELLED && !o.refused
+            && o.ledger.cancel == steps && o.ledger.launch == 1
+            && o.calls == 2u * steps + 2u);
+    }
+    /* Five common observations, an extra before final cancellation
+     * release, and three claim attempts on ADMIT. Nine is a sentinel.
+     * A short offer before each paid action must not enter the body. */
+    for (unsigned cut = 1; cut <= 9; ++cut) {
+        init_plan_t paid = {
+            .construction = 1u, .successors = true,
+            .paid_cut = cut, .refusals = 1u
+        };
+        init_session_case(program, snapshot, observed, &paid, &o);
+        CHECK(!o.result && o.calls == 2u * healthy->calls
+            && o.refused == healthy->calls && o.consumed == healthy->consumed
+            && o.ledger.debit == healthy->ledger.debit);
+        init_emit_paid(row, cut, false, &o);
+        paid.mode = INIT_INJECT_CANCEL;
+        paid.stage = 1u + steps;
+        init_session_case(program, snapshot, observed, &paid, &o);
+        CHECK(o.result == WL_EVALUATION_CONTROL_CANCELLED
+            && o.refused == 2u * steps + 2u && o.calls == 2u * o.refused
+            && o.ledger.cancel == steps && o.ledger.launch == 1);
+        init_emit_paid(row, cut, true, &o);
+    }
+}
+
+static void
+init_stages(const init_program_t *program, bool snapshot, bool observed,
+    const init_outcome_t *healthy, unsigned steps)
+{
+    init_outcome_t o;
+    const unsigned construct = 6u + steps;
+    const unsigned targets[] = {1u, healthy->constructions};
+    for (unsigned t = 0; t < 2; ++t) {
+        const unsigned earlier = (targets[t] - 1u) * construct;
+        for (unsigned stage = 0; stage < construct; ++stage) {
+            init_plan_t plan = {
+                .mode = INIT_INJECT_SHORT, .construction = targets[t],
+                .stage = stage,
+                .successors = stage == 1u || stage == 2u + steps + 2u
+            };
+            init_session_case(program, snapshot, observed, &plan, &o);
+            CHECK(!o.result && o.refused == 1u
+                && o.calls == healthy->calls + 1u
+                && o.constructions == healthy->constructions
+                && o.consumed == healthy->consumed && !o.route_mixed);
+            plan.mode = INIT_INJECT_CANCEL;
+            const unsigned cancel = stage <= 1u ? 1u : steps;
+            for (unsigned close = 0; close <= plan.successors; ++close) {
+                plan.close = close;
+                init_session_case(program, snapshot, observed, &plan, &o);
+                CHECK(o.result == WL_EVALUATION_CONTROL_CANCELLED
+                    && o.constructions == targets[t]
+                    && o.target_calls == stage + cancel + 1u
+                    && o.calls == earlier + o.target_calls
+                    && !o.refused && !o.route_mixed);
+            }
+        }
+        for (unsigned close = 0; close < 2; ++close) {
+            init_session_case(program, snapshot, observed, &(init_plan_t){
+                .mode = INIT_INJECT_REFERENCE, .construction = targets[t],
+                .stage = 1u, .close = close, .successors = true
+            }, &o);
+            CHECK(o.result == EOVERFLOW && o.constructions == targets[t]
+                && o.target_calls == 4u && o.calls == earlier + 4u
+                && !o.refused && !o.route_mixed);
+        }
+    }
+}
+
+static void
+init_refusals(const init_program_t *program, bool snapshot, bool observed,
+    const init_outcome_t *healthy, init_route_row_t row, unsigned steps)
+{
+    init_outcome_t o;
+    const unsigned refusals = 3u;
+    /* Repeat every support refusal both at the positive debit and at
+     * MAIN publication, including the consuming turn after cancellation. */
+    for (unsigned stop_open = 0; stop_open <= 1; ++stop_open) {
+        init_session_case(program, snapshot, observed, &(init_plan_t){
+            .construction = 1u, .refusals = refusals,
+            .stop_open = stop_open != 0, .successors = true
+        }, &o);
+        CHECK(!o.result && o.constructions == healthy->constructions
+            && o.refused == refusals * healthy->calls
+            && o.calls == healthy->calls + o.refused
+            && o.consumed == healthy->consumed && !o.route_mixed);
+        init_emit(row, stop_open != 0, false, &o);
+        const unsigned last_clear = 2u + steps - 1u;
+        init_session_case(program, snapshot, observed, &(init_plan_t){
+            .mode = INIT_INJECT_CANCEL, .construction = 1u,
+            .stage = last_clear, .refusals = refusals,
+            .stop_open = stop_open != 0, .successors = true
+        }, &o);
+        CHECK(o.result == WL_EVALUATION_CONTROL_CANCELLED
+            && o.constructions == 1u &&
+            o.target_calls == last_clear + steps + 1u
+            && o.refused == refusals * o.target_calls
+            && o.calls == o.target_calls + o.refused && !o.route_mixed);
+        init_emit(row, stop_open != 0, true, &o);
+    }
+    for (unsigned mutex = 0; mutex < 2; ++mutex)
+        for (unsigned close = 0; close < 2; ++close) {
+            init_session_case(program, snapshot, observed, &(init_plan_t){
+                .construction = 1u, .birth_faults = 2u,
+                .birth_mutex = mutex, .close = close, .successors = true
+            }, &o);
+            CHECK(o.result == ENOMEM && !o.births && !o.calls);
+        }
+}
+
 /* The session parent's initializer on one route, defined by the branch the
  * step takes and asserted at every action:
  *
@@ -1625,20 +1897,19 @@ retry_finished(const wl_col_session_t *session,
  * those two actions, the refused references and the failed births are each
  * also followed by an immediate destruction. */
 static void
-test_prepared_init_session(init_route_row_t row)
+test_prepared_init_session(init_route_row_t row, const char *group)
 {
     const unsigned chunk = WL_COLUMNAR_EVAL_STACK_PREPARED_CLEAR_CHUNK;
     const unsigned steps = (unsigned)
         ((sizeof(wl_columnar_eval_stack_unary_prepared_t) + chunk - 1u)
         / chunk);
     const unsigned construct = 6u + steps;
-    const unsigned refusals = 3u;
     const init_program_t *program = row == INIT_ROUTE_RECURSIVE
         ? &init_recursive_program : &init_join_program;
     const bool snapshot = row == INIT_ROUTE_SNAPSHOT;
     const bool observed = row == INIT_ROUTE_OBSERVED;
     const bool general = observed || snapshot;
-    init_outcome_t healthy, o;
+    init_outcome_t healthy;
     init_session_case(program, snapshot, observed,
         &(init_plan_t){.construction = 1u, .successors = true}, &healthy);
     CHECK(!healthy.result && healthy.constructions
@@ -1651,247 +1922,16 @@ test_prepared_init_session(init_route_row_t row)
     CHECK(healthy.births == 1u && healthy.births_active == general);
     CHECK(healthy.busy_refused == !snapshot);
     CHECK(healthy.constructions > 1u);
-    /* Exhaust before dispatch, during LATE, after LATE, or leave exactly
-     * enough generations. Only the first case may repeat the gateway request. */
-    for (unsigned trial = 1; trial <= 5; ++trial) {
-        /* In the fifth history the old emergency owner pays 224 and 157.
-         * Its successor must pay 80, 72 and 176 without another gateway. */
-        exhaust_reserve = trial == 5;
-        generations_left = exhaust_reserve ? 2 : trial;
-        static const unsigned counts[] = {0, 1, 5, 3, 0};
-        static const char *const names[] = {NULL, "max1", "max2", "max3",
-                                            "max4"};
-        trace_begin(exhaust_reserve ? "reserve" : names[generations_left]);
-        disposal_start(0, false);
-        wl_session_test_late_progress = NULL;
-        wl_session_test_k3_return_receipt = rotation_receipt;
-        wl_session_test_exhausted_return = rotation_closed;
-        wl_columnar_session_test_ordinary_finance_entry =
-            seed_ordinary_rotation;
-        init_session_case(program, snapshot, observed,
-            &(init_plan_t){.construction = 1u, .successors = true}, &o);
-        trace_end(generations_left == 1 ? 2 : 1);
-        CHECK(!wl_columnar_session_test_ordinary_finance_entry &&
-            !o.result && o.consumed == healthy.consumed &&
-            o.constructions == healthy.constructions &&
-            o.calls == healthy.calls &&
-            disposal.receipts == counts[generations_left] &&
-            disposal.paid == 896 && disposal.terminal);
-        if (generations_left < 4) {
-            wl_evaluation_control_report_t report;
-            CHECK(disposal.private_control &&
-                !wl_evaluation_control_active_attempt_id(
-                    disposal.private_control) &&
-                !wl_evaluation_control_report(disposal.private_control,
-                &report) &&
-                report.attempt_id == UINT64_MAX && !report.result &&
-                !report.stop_reason &&
-                report.consumed == disposal.private_paid);
-            wl_evaluation_control_release(disposal.private_control);
-            disposal.private_control = NULL;
-        }
-        wl_session_test_exhausted_return = NULL;
-        wl_session_test_k3_return_receipt = NULL;
-        disposal_end();
-    }
-    memset(&auto_cuts, 0, sizeof(auto_cuts));
-    wl_columnar_eval_stack_test_auto_cut = auto_cut;
-    wl_columnar_session_test_framed_grant_finished = auto_cut_finished;
-    init_session_case(program, snapshot, observed,
-        &(init_plan_t){.construction = 1u, .successors = true}, &o);
-    wl_columnar_eval_stack_test_auto_cut = NULL;
-    wl_columnar_session_test_framed_grant_finished = NULL;
-    CHECK(!o.result && o.consumed == healthy.consumed &&
-        o.constructions == healthy.constructions && o.calls == healthy.calls &&
-        !auto_cuts.grant && auto_cuts.stops[0] == 6 &&
-        auto_cuts.stops[1] == 13 && auto_cuts.stops[2] == 13);
-    memset(&auto_cuts, 0, sizeof(auto_cuts));
-    disposal_start(0, false);
-    trace_begin("retry");
-    pending_refs = payers = retries = 0;
-    /* 33 held reads plus both sides of capture and one parent check.
-     * Observed STEP reaches four more binding and key checks. */
-    retry_samples = observed ? 40 : 36;
-    wl_columnar_session_test_framed_grant_limit = retry_limit;
-    wl_columnar_session_test_framed_grant_finished = retry_finished;
-    init_session_case(program, snapshot, observed,
-        &(init_plan_t){.construction = 1u, .successors = true}, &o);
-    wl_columnar_session_test_framed_grant_limit = NULL;
-    disposal_end();
-    trace_end(25);
-    CHECK(!auto_cuts.grant && retries == 12 && payers == 13 &&
-        !o.result && o.consumed == healthy.consumed &&
-        o.constructions == healthy.constructions && o.calls == healthy.calls);
-    const struct {
-        unsigned stop, denial;
-        bool finish;
-    } cases[] = {
-        {1, 0, false}, {11, 0, true}, {8, 0, false},
-        {17, 0, false}, {18, 0, false}, {9, 0, false},
-        {19, 0, false}, {20, 0, false}, {10, 0, false},
-        {0, 1, false}, {0, 2, false}, {8, 1, false}, {8, 2, false},
-        {9, 1, false}, {10, 2, false}, {11, 1, true}, {11, 2, true},
-        {21, 0, false}, {21, 1, false}, {21, 2, true}
-    };
-    for (unsigned lane = 0; lane < sizeof(cases) / sizeof(cases[0]); ++lane) {
-        disposal_start(cases[lane].stop, cases[lane].finish);
-        disposal.denial = cases[lane].denial;
-        bool trace_denial = disposal.denial && !disposal.stop;
-        if (trace_denial) trace_begin(disposal.denial == 1 ? "short" : "late");
-        if (disposal.denial) wl_session_test_k3_return_receipt =
-                disposal_receipt;
-        init_session_case(program, snapshot, observed,
-            &(init_plan_t){.construction = 1u, .successors = true}, &o);
-        disposal_end();
-        wl_session_test_k3_return_receipt = NULL;
-        if (trace_denial) trace_end(1);
-        CHECK(disposal.late == 4);
-        CHECK(!o.result && o.consumed == healthy.consumed &&
-            o.constructions == healthy.constructions &&
-            o.calls == healthy.calls);
-    }
-    /* Six lost claims require two further paid turns per construction.
-     * Each turn must survive one denied support and two denied ACKs.
-     * The Original pays ADMIT exactly once. */
-    init_ack_route = init_route_names[row];
-    init_plan_t claims = {
-        .construction = 1u, .claim_turns = 2u, .refusals = 1u,
-        .successors = true, .stop_before_finish = true
-    };
-    init_session_case(program, snapshot, observed, &claims, &o);
-    CHECK(!o.result && o.consumed == healthy.consumed
-        && o.constructions == healthy.constructions
-        && o.ledger.admit == healthy.constructions
-        && o.ledger.lost_claims == 6u * healthy.constructions
-        && o.ledger.settled == healthy.calls + 2u * healthy.constructions
-        && o.ledger.cancelled_reports == o.ledger.settled
-        && o.ledger.debit == UINT64_C(256) * o.ledger.settled
-        && o.refused == o.ledger.settled);
-    CHECK(init_finish_losses == 2 && init_finish_wins == o.constructions);
-    printf("CLAIM %s launch %u finish %u completed %u lost %u settled %u"
-        " debit %" PRIu64 " retained %u deferred %u\n",
-        init_route_names[row], init_launch_losses, init_finish_losses,
-        init_finish_wins, o.ledger.lost_claims, o.ledger.settled,
-        o.ledger.debit, o.ledger.retained, o.ledger.deferred);
-    /* Stop while parked without the reference. No target to clear. */
-    claims.mode = INIT_INJECT_CANCEL;
-    claims.stage = 2u;
-    for (unsigned close = 0; close < 2; ++close) {
-        claims.close = close != 0;
-        init_session_case(program, snapshot, observed, &claims, &o);
-        CHECK(o.result == WL_EVALUATION_CONTROL_CANCELLED
-            && o.ledger.admit == 1 && o.ledger.lost_claims == 3
-            && !o.ledger.clear && o.ledger.cancel == 1
-            && o.ledger.launch == 1 && o.ledger.settled == 4);
-    }
-    /* A stop between action and FINISH belongs to that paid MAIN.
-     * A stop after publication cannot rewrite its report or affect reuse. */
-    for (unsigned after = 0; after < 2; ++after) {
-        init_plan_t late = {
-            .construction = 1u, .successors = true,
-            .stop_before_finish = !after, .stop_after_finish = after != 0
-        };
-        init_session_case(program, snapshot, observed, &late, &o);
-        CHECK(!o.result && o.calls == healthy.calls && !o.refused
-            && o.consumed == healthy.consumed
-            && o.ledger.debit == healthy.ledger.debit);
-        late.mode = INIT_INJECT_CANCEL;
-        late.stage = 1u + steps;
-        init_session_case(program, snapshot, observed, &late, &o);
-        CHECK(o.result == WL_EVALUATION_CONTROL_CANCELLED && !o.refused
-            && o.ledger.cancel == steps && o.ledger.launch == 1
-            && o.calls == 2u * steps + 2u);
-    }
-    /* Five common observations, an extra before final cancellation
-     * release, and three claim attempts on ADMIT. Nine is a sentinel.
-     * A short offer before each paid action must not enter the body. */
-    for (unsigned cut = 1; cut <= 9; ++cut) {
-        init_plan_t paid = {
-            .construction = 1u, .successors = true,
-            .paid_cut = cut, .refusals = 1u
-        };
-        init_session_case(program, snapshot, observed, &paid, &o);
-        CHECK(!o.result && o.calls == 2u * healthy.calls
-            && o.refused == healthy.calls && o.consumed == healthy.consumed
-            && o.ledger.debit == healthy.ledger.debit);
-        init_emit_paid(row, cut, false, &o);
-        paid.mode = INIT_INJECT_CANCEL;
-        paid.stage = 1u + steps;
-        init_session_case(program, snapshot, observed, &paid, &o);
-        CHECK(o.result == WL_EVALUATION_CONTROL_CANCELLED
-            && o.refused == 2u * steps + 2u && o.calls == 2u * o.refused
-            && o.ledger.cancel == steps && o.ledger.launch == 1);
-        init_emit_paid(row, cut, true, &o);
-    }
-    const unsigned targets[] = {1u, healthy.constructions};
-    for (unsigned t = 0; t < 2; ++t) {
-        const unsigned earlier = (targets[t] - 1u) * construct;
-        for (unsigned stage = 0; stage < construct; ++stage) {
-            init_plan_t plan = {
-                .mode = INIT_INJECT_SHORT, .construction = targets[t],
-                .stage = stage,
-                .successors = stage == 1u || stage == 2u + steps + 2u
-            };
-            init_session_case(program, snapshot, observed, &plan, &o);
-            CHECK(!o.result && o.refused == 1u
-                && o.calls == healthy.calls + 1u
-                && o.constructions == healthy.constructions
-                && o.consumed == healthy.consumed && !o.route_mixed);
-            plan.mode = INIT_INJECT_CANCEL;
-            const unsigned cancel = stage <= 1u ? 1u : steps;
-            for (unsigned close = 0; close <= plan.successors; ++close) {
-                plan.close = close;
-                init_session_case(program, snapshot, observed, &plan, &o);
-                CHECK(o.result == WL_EVALUATION_CONTROL_CANCELLED
-                    && o.constructions == targets[t]
-                    && o.target_calls == stage + cancel + 1u
-                    && o.calls == earlier + o.target_calls
-                    && !o.refused && !o.route_mixed);
-            }
-        }
-        for (unsigned close = 0; close < 2; ++close) {
-            init_session_case(program, snapshot, observed, &(init_plan_t){
-                .mode = INIT_INJECT_REFERENCE, .construction = targets[t],
-                .stage = 1u, .close = close, .successors = true
-            }, &o);
-            CHECK(o.result == EOVERFLOW && o.constructions == targets[t]
-                && o.target_calls == 4u && o.calls == earlier + 4u
-                && !o.refused && !o.route_mixed);
-        }
-    }
-    /* Repeat every support refusal both at the positive debit and at
-     * MAIN publication, including the consuming turn after cancellation. */
-    for (unsigned stop_open = 0; stop_open <= 1; ++stop_open) {
-        init_session_case(program, snapshot, observed, &(init_plan_t){
-            .construction = 1u, .refusals = refusals,
-            .stop_open = stop_open != 0, .successors = true
-        }, &o);
-        CHECK(!o.result && o.constructions == healthy.constructions
-            && o.refused == refusals * healthy.calls
-            && o.calls == healthy.calls + o.refused
-            && o.consumed == healthy.consumed && !o.route_mixed);
-        init_emit(row, stop_open != 0, false, &o);
-        const unsigned last_clear = 2u + steps - 1u;
-        init_session_case(program, snapshot, observed, &(init_plan_t){
-            .mode = INIT_INJECT_CANCEL, .construction = 1u,
-            .stage = last_clear, .refusals = refusals,
-            .stop_open = stop_open != 0, .successors = true
-        }, &o);
-        CHECK(o.result == WL_EVALUATION_CONTROL_CANCELLED
-            && o.constructions == 1u &&
-            o.target_calls == last_clear + steps + 1u
-            && o.refused == refusals * o.target_calls
-            && o.calls == o.target_calls + o.refused && !o.route_mixed);
-        init_emit(row, stop_open != 0, true, &o);
-    }
-    for (unsigned mutex = 0; mutex < 2; ++mutex)
-        for (unsigned close = 0; close < 2; ++close) {
-            init_session_case(program, snapshot, observed, &(init_plan_t){
-                .construction = 1u, .birth_faults = 2u,
-                .birth_mutex = mutex, .close = close, .successors = true
-            }, &o);
-            CHECK(o.result == ENOMEM && !o.births && !o.calls);
-        }
+    /* Compare every group with its own real reference. Never split a
+     * retained grant, refusal sequence or cancellation from its retry. */
+    if (!group || !strcmp(group, "paths"))
+        init_paths(program, snapshot, observed, &healthy);
+    if (!group || !strcmp(group, "payments"))
+        init_payments(program, snapshot, observed, &healthy, row, steps);
+    if (!group || !strcmp(group, "stages"))
+        init_stages(program, snapshot, observed, &healthy, steps);
+    if (!group || !strcmp(group, "refusals"))
+        init_refusals(program, snapshot, observed, &healthy, row, steps);
 }
 
 /* A PARKED parent adopted by a promoted STEP. With a delta callback, the rule
@@ -3682,8 +3722,8 @@ static const struct {
 
 /* No argument runs every test; --domains runs the existing domains, each
  * --prepared-init-ROUTE runs one session initializer row and
- * --prepared-parent-parked the adopted PARKED parent, so the registrations
- * together run each test once. */
+ * --prepared-parent-parked the adopted PARKED parent, with the recursive row
+ * registered by independent groups sharing only the reference case. */
 int
 main(int argc, char **argv)
 {
@@ -3691,7 +3731,7 @@ main(int argc, char **argv)
     if (argc == 1) {
         domains_tests();
         for (unsigned i = 0; i < rows; ++i)
-            test_prepared_init_session(init_rows[i].row);
+            test_prepared_init_session(init_rows[i].row, NULL);
         test_prepared_parent_parked();
         return 0;
     }
@@ -3703,12 +3743,20 @@ main(int argc, char **argv)
         domains_tests();
         return 0;
     }
+    if (argc == 3 && !strcmp(argv[1], "--prepared-init-recursive") &&
+        (!strcmp(argv[2], "paths") || !strcmp(argv[2], "payments") ||
+        !strcmp(argv[2], "stages") || !strcmp(argv[2], "refusals"))) {
+        test_prepared_init_session(INIT_ROUTE_RECURSIVE, argv[2]);
+        printf("GROUP recursive %s\n", argv[2]);
+        return 0;
+    }
     for (unsigned i = 0; argc == 2 && i < rows; ++i)
         if (!strcmp(argv[1], init_rows[i].arg)) {
-            test_prepared_init_session(init_rows[i].row);
+            test_prepared_init_session(init_rows[i].row, NULL);
             return 0;
         }
     fprintf(stderr, "usage: %s [--domains | --prepared-init-ROUTE"
+        " | --prepared-init-recursive {paths|payments|stages|refusals}"
         " | --prepared-parent-parked]\n", argv[0]);
     return 2;
 }

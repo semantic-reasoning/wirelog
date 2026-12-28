@@ -404,7 +404,11 @@ only registry credit retained. `test_source_governor_output_precedence` and
 `test_governed_join_consumers_release_exactly_once` support effective governor choice and
 single release. `test_map_admission` is explicitly a shared MAP adapter's
 pre-callback output admission/retry, linked to natural post-JOIN MAP consumption
-by `evaluation_join_scalar_recovery`, not a fabricated JOIN-local MAP producer.
+by `evaluation_join_scalar_recovery_birth`. This group checks both native
+cleanup and receipt ACK before the other scalar cases can contribute.
+The `fresh`, `unary` and `preframe` groups retain their stop and successor
+checks. Running `test_evaluation_join_scalar_recovery` with no arguments
+exercises all four groups.
 Materialized/projected and parallel tests in that executable remain regressions
 for their own routes, not ordinary completion evidence.
 
