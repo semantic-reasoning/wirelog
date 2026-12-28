@@ -653,6 +653,8 @@ typedef struct {
     int preparation_protocol;
     unsigned groups_completed;
     bool result_published;
+    /* Only a split issuer can request this neutral parent observation. */
+    bool terminal_poll;
     wl_evaluation_control_source_metadata_entry_t entry;
 } wl_evaluation_control_source_metadata_preparation_t;
 typedef int (*wl_evaluation_control_source_metadata_prepare_fn)(
@@ -671,7 +673,8 @@ enum {
     WL_EVALUATION_CONTROL_SOURCE_METADATA_CLAIM_ACTOR_PACKET,
     WL_EVALUATION_CONTROL_SOURCE_METADATA_CLAIM_OFFER_CHECK_PACKET,
     WL_EVALUATION_CONTROL_SOURCE_METADATA_CLAIM_OFFER_PACKET,
-    WL_EVALUATION_CONTROL_SOURCE_METADATA_RESULT_READY_PACKET
+    WL_EVALUATION_CONTROL_SOURCE_METADATA_RESULT_READY_PACKET,
+    WL_EVALUATION_CONTROL_SOURCE_METADATA_TERMINAL_POLL
 };
 /* A successful RESULT_READY packet staged the typed READY presentation. */
 enum { WL_EVALUATION_CONTROL_SOURCE_METADATA_PRESENTED_READY = 1 };
@@ -756,6 +759,10 @@ int wl_evaluation_control_source_rearm_join_parent(
     uint64_t);
 
 void wl_evaluation_control_source_classifier_drop(const void *observer);
+/* Borrow only the current thread's linked, active context. This never
+ * locks BANK, processes a stop or advances the observation protocol. */
+void wl_evaluation_control_source_linked_progress(
+    const wl_evaluation_control_source_context_t *);
 int wl_evaluation_control_source_observation_tick(
     wl_evaluation_control_source_context_t *);
 int wl_evaluation_control_source_observation_poll(

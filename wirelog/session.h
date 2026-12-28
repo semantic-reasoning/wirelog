@@ -401,6 +401,15 @@ int wl_session_source_original_entry(wl_session_t *, const void *root,
 wl_evaluation_control_attempt_begin_result_t
 wl_session_source_original_entry_begin(wl_session_t *, const void *root,
     wl_evaluation_control_t *, const void *owner, bool *selected);
+/* The callback looks up the current terminal slot on the admitted backend.
+ * Core retains only identity values. It never borrows the Native control. */
+typedef void (*wl_session_source_terminal_sample_fn)(const wl_session_t *,
+    uintptr_t root, uint64_t allocation, uint64_t id);
+void wl_session_source_terminal_bind(const wl_session_t *, const void *,
+    uint64_t, uint64_t, wl_session_source_terminal_sample_fn);
+void wl_session_source_terminal_end(const wl_session_t *, const void *,
+    uint64_t, uint64_t);
+void wl_session_source_terminal_progress(const wl_session_t *);
 void wl_session_source_join_original_bind(const wl_session_t *, const void *,
     uint64_t);
 void wl_session_source_join_original_progress(const void *);
