@@ -6686,3 +6686,143 @@ done
 Physical retirement belongs to #2541. Whole-path Source accounting for
 #2300 stays with #2370. #2303 retains sibling integration and broader
 resource qualification under #2293 and #1817.
+
+### E11, E13 and F09 — serial policy precedence (#2542)
+
+Tested source and test tree `2d8bc4245ccb0aaf0692adf43465851e998ae246`
+on main `d989291a59d80c941f27e09e74e3bfa9c09a3a13`. The PR identifies the
+commit including this ledger. Scope is a single-worker controlled STEP,
+its numeric batch JOIN, and observed publication. The matrix combines
+`evaluation_join_policy_precedence` with the existing resource and output
+policy fixtures. Each order describes the first decision that can affect
+this attempt. A competing reservation is a separate call on the same
+governor. It cannot set the JOIN's own denial flag.
+
+* C and W mean CANCELLED and WORK_LIMIT. When either wins, result and
+  stop_reason match, with zero execution_status. A request becomes C
+  only when sampled. In `evaluation_control.c`, charge_locked checks a
+  sticky outcome, cancellation, finite work limit and finally unlimited
+  counter overflow, in that order. A refused debit consumes zero.
+* O is unrepresentable reservation arithmetic. L is a reached JOIN output
+  limit. Both return EOVERFLOW with that execution_status. M is enforcing
+  memory denial at key reservation, returning ENOSPC with that execution_status.
+  Only an engine M here sets both session denial indicators. No key request
+  creates relation-level pending denial. All rows have zero cleanup_status
+  and zero stop_reason unless a stop is specified. FINISH prioritizes
+  execution error, then cleanup error, then the latched stop.
+
+| Pair | First then second | Second then first |
+| --- | --- | --- |
+| C, W | Request C before the oversized debit. C wins even on that debit. | W latches first. Request C and poll again. W persists. |
+| C, O | C before key reserve prevents the overflow CAS. | O at VERDICT wins with C recorded by the tail. |
+| W, O | W before reserve prevents the overflow CAS. | O at VERDICT wins with W recorded. |
+| C, L | C before ACK prevents extent publication. | L before AFTER_ACK wins. Late C remains unsampled. |
+| W, L | W before ACK prevents extent publication. | L wins with W recorded by the explicit late debit. |
+| C, M | C before reserve prevents denial. | M at VERDICT wins with C recorded. |
+| W, M | W before reserve prevents denial. | M at VERDICT wins with W recorded. |
+| O, L | Key O ends the JOIN before any ACK under limit 1. | L at extent 4 survives an independent O in AFTER_ACK. |
+| M, L | Key M ends the JOIN before any ACK under limit 1. | L survives an independent denial in AFTER_ACK. Only the governor count increases. |
+| O, M | An independent O leaves the total unchanged. The real key request then returns M. | An independent denial increments the count once. The key request returns O with both session denial indicators clear. |
+
+#### Decision sites and bounds
+
+In `join_pipeline.c`, KEYS_ALLOC and ACK each charge one unit to the
+original attempt before dispatch. The host records its first error while
+that attempt still owns the producer. KEYS_ALLOC checks the product before reservation
+and allocates only on admission. The test leaves one byte for two
+uint32_t indexes. With 512 MiB the sum is representable and refused.
+With a synthetic enforcing limit of UINT64_MAX minus one, a real peer
+reservation brings the total to UINT64_MAX minus two. The checked sum
+overflows without allocating that footprint. The successful unchanged-total
+CAS is observed before VERDICT. A single admission cannot yield both O and
+M. In `memory_governor.c`, admit checks the limit only for a representable
+sum. Either error ends this request. The same host cannot issue a second
+forward reservation after terminal L. The independent calls above exercise
+both orders without inventing a second engine error.
+
+At the 256-unit observation quantum, reserve_checked_controlled charges
+3 for entry, 1 per token claim (at most two), 5 for the snapshot, 4 for
+preparation, 1 per admission round and 1 for successful publication.
+Each round attempts at most one strong total CAS. A retry pays again.
+A stop after provisional credit but before publication restores the old
+token and refunds credit. A typed refusal survives a negative tail stop.
+The slack is the current admitted action, with no next round on refusal.
+External allocator latency and total contention retries have no fixed bound.
+
+GROW checks the widened base plus source row count before capacity
+admission, then clamps speculative doubling. A row sum beyond UINT32_MAX
+cannot reach that batch's ACK or memory request. A previously terminal
+cap or failed growth cannot reach a later row sum. The session O witness
+uses the aggregate boundary above, without manufacturing billions of rows.
+The earlier exact-growth section covers the optional retry. An exact
+allocation failure after a recovered denial gives ENOMEM with clear
+session denial. A failed exact capacity request retains its own denial.
+The raw index growth witness separately checks pending denial on its
+working index. A local allocator NULL also remains ENOMEM across a peer
+denial. The allocator cannot fail before its own required admission.
+
+The ACK funding calculation adds proof 242, precommit 227 and commit 115
+to the phase cost. These are separate charges in `join_pipeline.c` and
+`join_batch.c`. Commit advances one validated generation and extent.
+The host updates the peak and checks extent >= limit before AFTER_ACK.
+One whole admitted batch may cross the threshold. Here four pairs reach
+a limit of one. With limit five, the two-stop cases retain a peak of four
+after the first private ACK and stop before the second. They check the
+unchanged debit, empty public output, returned credit and all 64 pairs
+on reset and retry. There is no worker queue submission on this route.
+
+#### Partial progress and committed delivery
+
+`evaluation_join_host_lifecycle_delivery-retry` stops after the first
+ACK of the second head. Cancellation on insertion restarts both heads.
+Work exhaustion on retraction retains the first private head and retries
+only the second. Both preserve the public head pointers and original
+notification baseline. No callback runs on either failure. Retry checks
+both relations and every signed event against a raw session. As in
+`delivery-pressure`, the first positive callback forces a one-byte refusal
+then requests cancellation. The first negative callback reverses those
+operations. Delivery completes once, with a successful report, clear
+session denial and no replay after reset. Destruction returns all credit.
+
+The CUTOFF prepayment and publication bounds are recorded under #2540.
+No original work debit occurs inside the prepaid callback loop. A fresh W
+there would require an artificial charge from a callback, outside the host
+serialization contract in `evaluation_control.h`. Late cancellation remains
+legal. The leases cases cover cancellation during RETIRE. Observer cleanup
+uses independent funding. Parallel partial submissions stay with #1822.
+
+#### Reproduction
+
+The host work allowances are empirical. `evaluation_work` separately checks
+exact capacity costs and one-short region boundaries. Run with the Meson
+environment active. Each build runs five focused and 27 regression cases,
+including seven isolated growth processes. These native and ASan/UBSan
+builds omit TSan.
+
+```sh
+CC=gcc meson setup builddir --buildtype=debug -Db_lto=false -Dexamples=false -DmbedTLS=disabled
+CC=clang meson setup build-san --buildtype=debug -Db_lto=false -Dexamples=false -DmbedTLS=disabled -Db_sanitize=address,undefined -Db_lundef=false
+for d in builddir build-san
+do
+  meson test -C "$d" -j 8 --timeout-multiplier 4 --logbase policy2542 --print-errorlogs \
+    evaluation_join_policy_precedence evaluation_join_host_lifecycle_delivery-retry \
+    evaluation_join_host_lifecycle_delivery-pressure evaluation_join_resource_policies \
+    evaluation_join_host_policies
+  meson test -C "$d" -j 18 --timeout-multiplier 4 --logbase routes2542 --print-errorlogs \
+    evaluation_control evaluation_work evaluation_attempt_identity \
+    evaluation_observer_error_metadata evaluation_observer_prepare_discard_work \
+    controlled_recovery_serial_report \
+    evaluation_join_host_lifecycle_recovery evaluation_join_host_lifecycle_private-cap \
+    evaluation_join_host_lifecycle_snapshot-retained-overflow 'evaluation_join_cache_*_leases' \
+    'evaluation_join_cache_scalar_observed_cap*' evaluation_join_runtime_cache_raw-growth-denied \
+    evaluation_join_cache_scalar_observed_index-key1-denied
+  for test in stop partial precommit table exact exact-oom denied
+  do
+    meson test -C "$d" --timeout-multiplier 4 --logbase "growth2542-$test" \
+      --print-errorlogs "evaluation_join_hosts_growth-$test"
+  done
+done
+```
+
+#2303 retains integrated resource qualification, including the remaining
+#2538 and #2539 work. #2370 owns whole-path Source accounting for #2300.
