@@ -1,0 +1,13 @@
+Example 08: Delta Queries with Callback API
+============================================
+
+Inserting access control facts...
+
+Delta output from wirelog_easy_step():
++ granted("alice", "read")
++ granted("alice", "write")
++ granted("bob", "read")
++ granted("bob", "admin")
++ granted("carol", "read")
+
+Done.

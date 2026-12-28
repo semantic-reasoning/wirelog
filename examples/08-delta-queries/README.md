@@ -23,6 +23,7 @@ diff marker.
 - **access_control.dl**: Datalog program for the access control example (reference)
 - **delta_demo.c**: C program demonstrating `wirelog_easy_set_delta_cb()`
 - **example.csv**: Sample access control facts used as input
+- **expected.txt**: Output of `delta_demo`, checked by the `examples` test suite
 - **meson.build**: Build configuration for `delta_demo`
 
 ## How to Run
