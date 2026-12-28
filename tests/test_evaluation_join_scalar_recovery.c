@@ -984,13 +984,40 @@ static void witness_scalar_cleanup(const wl_session_source_finance_t *source,
         WL_COLUMNAR_EVAL_SERIAL_FRAMED_NATIVE_CLEANUP) ++scalar_cleanups;
     else ++scalar_acks;
 }
-int main(void){
+static void birth_and_cleanup(void){
+    classifier_oracles(); mid_work(); boundaries(); birth_refusals();
+    /* Only these cases drive both native cleanup and receipt ACK.
+     * Require the witnesses here, before any other family can contribute. */
+    CHECK(scalar_cleanups && scalar_acks);
+}
+
+static void unary_observations(void){
+    unary_stage_observation(); unary_prefix_observation();
+}
+
+static void preframe_and_cache(void){
+    preframe_observation(); cache_provenance();
+}
+
+int main(int argc, char **argv){
+    static const struct {
+        const char *name;
+        void (*run)(void);
+    } groups[] = {
+        {"birth", birth_and_cleanup}, {"fresh", fresh_observation},
+        {"unary", unary_observations}, {"preframe", preframe_and_cache}
+    };
     wl_columnar_session_test_ordinary_finance_entry = classify_scalar_cleanup;
     wl_columnar_session_test_request_cut = witness_scalar_cleanup;
-    classifier_oracles(); mid_work(); boundaries(); birth_refusals();
-    fresh_observation(); unary_stage_observation();
-    unary_prefix_observation(); preframe_observation(); cache_provenance();
-    CHECK(scalar_cleanups && scalar_acks);
+    for (size_t i = 0; i < sizeof(groups)/sizeof(groups[0]); ++i) {
+        if (argc == 1) groups[i].run();
+        else if (argc == 2 && !strcmp(argv[1], groups[i].name)) {
+            groups[i].run();
+            printf("GROUP scalar %s\n", groups[i].name);
+            return 0;
+        }
+    }
+    if (argc != 1) return 2;
     puts("JOIN scalar native birth: all checks passed");
     return 0;
 }

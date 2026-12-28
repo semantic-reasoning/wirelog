@@ -52,6 +52,22 @@ SELECTORS = [
     for route in ("step", "snapshot")
     for action in ("advance", "status", "ack")
 ]
+# Keep the recursive payment windows in their original order, independent
+# of parallel test completion and of which Meson log holds each group.
+RECURSIVE = "evaluation_join_prepared_init_recursive"
+SCALAR = "evaluation_join_scalar_recovery"
+RECURSIVE_GROUPS = {
+    "paths": {"K3PATH"},
+    "payments": {"ACK", "CLAIM", "PAID"},
+    "stages": set(),
+    "refusals": {"MAIN"},
+}
+SCALAR_GROUPS = ("birth", "fresh", "unary", "preframe")
+GROUPS = {
+    **{f"{RECURSIVE}_{part}": ("recursive", part) for part in RECURSIVE_GROUPS},
+    **{f"{SCALAR}_{part}": ("scalar", part) for part in SCALAR_GROUPS},
+}
+
 TESTS = [f"evaluation_materialized_selectors_{mode}" for mode in SELECTORS] + [
     "evaluation_source_bank", "evaluation_source_finance", "session_source_unstarted",
     "recursive_extrema_types", "recursive_extrema_types_float",
@@ -77,7 +93,6 @@ TESTS = [f"evaluation_materialized_selectors_{mode}" for mode in SELECTORS] + [
     "evaluation_source_fresh_birth_exhaustion",
     "evaluation_prepared_lifecycle",
     "evaluation_join_prepared_init_default",
-    "evaluation_join_prepared_init_recursive",
     "evaluation_join_prepared_init_observed",
     "evaluation_join_prepared_init_snapshot",
     "evaluation_join_prepared_parent_parked",
@@ -141,7 +156,7 @@ TESTS = [f"evaluation_materialized_selectors_{mode}" for mode in SELECTORS] + [
     "evaluation_materialized_body_configured_source_cancel",
     "evaluation_materialized_body_configured_source_work",
     "evaluation_materialized_body_inline_middle_plain_strict",
-    "evaluation_join_scalar_recovery",
+    *GROUPS,
     "evaluation_recursive_scalar_named_fusion",
 ]
 
@@ -355,6 +370,18 @@ def session_profile(route, steps, stdout):
             f" (issued/bank/empty/paid {ok[1:]}/{abort[1:]})")
 
 
+def grouped_history(name, stdout):
+    """Bind even a group with no receipt rows to its actual CLI selection."""
+    family, part = GROUPS[name]
+    lines = stdout.splitlines()
+    if not lines or lines[-1] != f"GROUP {family} {part}":
+        raise SystemExit(f"{name}: missing or incorrect group marker")
+    expected = RECURSIVE_GROUPS[part] if family == "recursive" else set()
+    if {line.partition(" ")[0] for line in lines[:-1]} != expected:
+        raise SystemExit(f"{name}: unexpected evidence in group")
+    return "\n".join(lines[:-1])
+
+
 def check(builddir, expected, extra_logs=(), msvc_env=None):
     actual = provider(builddir)
     if actual not in expected:
@@ -392,11 +419,14 @@ def check(builddir, expected, extra_logs=(), msvc_env=None):
                         lifecycle = result.get("stdout") or ""
                     elif name.startswith("evaluation_join_inline_prepared_"):
                         batches.append(batch_history(name, result.get("stdout") or ""))
+                    elif name in GROUPS and result["result"] == "OK":
+                        sessions[name] = grouped_history(name, result.get("stdout") or "")
                     elif name.startswith("evaluation_join_prepared_init_"):
                         sessions[name] = result.get("stdout") or ""
     failures = {name: results.get(name, "MISSING") for name in TESTS if results.get(name) != "OK"}
     if failures:
         raise SystemExit(f"{builddir}: {failures}")
+    sessions[RECURSIVE] = "\n".join(sessions[f"{RECURSIVE}_{part}"] for part in RECURSIVE_GROUPS)
     message = f"JOIN {actual}: {len(results)} tests passed ({os.getenv('GITHUB_SHA', 'local')})"
     message += f" - {prepared_profile(actual, lifecycle, sessions)}"
     message += " - " + ", ".join(sorted(batches))

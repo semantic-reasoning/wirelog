@@ -505,7 +505,15 @@ class CheckExtraLogTests(unittest.TestCase):
                     route, kind = name.split("_")[-2:]
                     counts = "44 paid 40 commit 38" if kind == "kind1" else "35 paid 31 commit 29"
                     stdout = f"AUTO {route} {kind} begin {counts} denied 2"
-                if name.startswith("evaluation_join_prepared_init_"):
+                if name in k3["GROUPS"]:
+                    family, part = k3["GROUPS"][name]
+                    tags = {"paths": ("K3PATH",), "payments": ("CLAIM", "ACK", "PAID"),
+                            "refusals": ("MAIN",)}.get(part, ())
+                    rows = self.histories("recursive") + self.payment_windows("recursive")
+                    stdout = "".join(line + "\n" for line in rows.splitlines()
+                                     if line.partition(" ")[0] in tags)
+                    stdout += f"GROUP {family} {part}\n"
+                elif name.startswith("evaluation_join_prepared_init_"):
                     route = name.rsplit("_", 1)[-1]
                     stdout = self.histories(route) + self.payment_windows(route)
                 print(json.dumps({"name": f"wirelog:{name}", "result": "OK", "stdout": stdout}), file=log)
@@ -557,6 +565,29 @@ class CheckExtraLogTests(unittest.TestCase):
                 actual = check_k3(builddir, {("linux", "gcc", "thread_posix.c")},
                                   extra_logs=("tsan-exempt",))
             self.assertEqual(actual, ("linux", "gcc", "thread_posix.c"))
+
+    def test_join_groups_are_required(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            builddir = self.make_builddir(tmp)
+            path = builddir / "meson-logs" / "testlog.json"
+            self.write_log(path, reversed(K3_TESTS))
+            rows = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+            expected = ("linux", "gcc", "thread_posix.c")
+            with patch.dict(os.environ, {}, clear=True):
+                self.assertEqual(check_k3(builddir, {expected}), expected)
+            for name in k3["GROUPS"]:
+                row = next(r for r in rows if r["name"] == f"wirelog:{name}")
+                rest = [r for r in rows if r is not row]
+                for mode, damaged in (
+                    ("missing", []), ("duplicate", [row, row]),
+                    ("failed", [dict(row, result="TIMEOUT")]),
+                    ("wrong group", [dict(row, stdout="GROUP scalar wrong")]),
+                    ("wrong evidence", [dict(row, stdout="BAD row\n" + row["stdout"])]),
+                ):
+                    with self.subTest(name=name, mode=mode), self.assertRaisesRegex(SystemExit, name):
+                        path.write_text("".join(json.dumps(r) + "\n" for r in rest + damaged),
+                                        encoding="utf-8")
+                        check_k3(builddir, {expected})
 
     def test_missing_extra_log_fails_closed(self):
         with tempfile.TemporaryDirectory() as tmp:

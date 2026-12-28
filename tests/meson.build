@@ -7622,8 +7622,16 @@ test('evaluation_join_prepared_auto_domains', test_evaluation_join_prepared_auto
      args: ['--domains'],
      env: ['WIRELOG_JOIN_BATCH_BYTES=', 'WIRELOG_JOIN_BATCH_STRICT='],
      suite: ['unit', 'tsan'], timeout: 120)
-# The session parent's prepared initializer, one registration per route.
-foreach route : ['default', 'recursive', 'observed', 'snapshot']
+# The recursive route exceeds the TSan and Windows process watchdogs
+# when all independent failure and retry histories run in one process.
+foreach group : ['paths', 'payments', 'stages', 'refusals']
+  test('evaluation_join_prepared_init_recursive_' + group,
+       test_evaluation_join_prepared_auto_exe,
+       args: ['--prepared-init-recursive', group],
+       env: ['WIRELOG_JOIN_BATCH_BYTES=', 'WIRELOG_JOIN_BATCH_STRICT='],
+       suite: ['unit', 'tsan'], timeout: 120)
+endforeach
+foreach route : ['default', 'observed', 'snapshot']
   test('evaluation_join_prepared_init_' + route,
        test_evaluation_join_prepared_auto_exe,
        args: ['--prepared-init-' + route],
@@ -8767,8 +8775,11 @@ test_evaluation_join_scalar_recovery_exe = executable(
   dependencies: [nanoarrow_dep, threads_dep, xxhash_dep, mbedtls_dep, math_dep],
   link_with: [testlib_prod],
 )
-test('evaluation_join_scalar_recovery', test_evaluation_join_scalar_recovery_exe,
-     suite: ['unit', 'tsan'], timeout: 120)
+foreach group : ['birth', 'fresh', 'unary', 'preframe']
+  test('evaluation_join_scalar_recovery_' + group,
+       test_evaluation_join_scalar_recovery_exe, args: [group],
+       suite: ['unit', 'tsan'], timeout: 120)
+endforeach
 
 # #2299 narrow one-column FILTER uses the qualified general recovery route.
 observed_filter_recovery_exe = executable('test_evaluation_observed_filter_recovery',
