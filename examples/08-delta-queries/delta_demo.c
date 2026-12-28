@@ -64,7 +64,7 @@ main(void)
     wirelog_easy_insert(s, "can", r4, 2);
     wirelog_easy_insert(s, "can", r5, 2);
 
-    printf("Delta output from wl_session_step():\n");
+    printf("Delta output from wirelog_easy_step():\n");
     if (wirelog_easy_step(s) != WIRELOG_OK) {
         fprintf(stderr, "wirelog_easy_step failed\n");
         wirelog_easy_close(s);
