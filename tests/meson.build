@@ -1,10 +1,11 @@
 # tests/meson.build
 # Test configuration for wirelog
 
-linux_x64_asan_ubsan = (
+linux_asan_ubsan = (
   _b_sanitize.contains('address') and _b_sanitize.contains('undefined') and
-  host_machine.system() == 'linux' and host_machine.cpu_family() == 'x86_64'
+  host_machine.system() == 'linux'
 )
+linux_x64_asan_ubsan = linux_asan_ubsan and host_machine.cpu_family() == 'x86_64'
 
 # ============================================================================
 # Parser source files (compiled directly into test executables)
@@ -8004,6 +8005,11 @@ test_evaluation_join_hosts_exe = executable(
 split_recovery_histories = (
   _b_sanitize.contains('thread') or linux_x64_asan_ubsan
 )
+# On Linux ARM64 ASan/UBSan the two JOIN sweeps together exceeded 60 s.
+# Keep the iteration-cap calibration on its existing schedule.
+split_join_recovery = split_recovery_histories or (
+  linux_asan_ubsan and host_machine.cpu_family() == 'aarch64'
+)
 # Each complete wide session history owns its existing watchdog. Keep every
 # domain tuple, including raw/repeat/cleanup, without a redundant aggregate.
 foreach join_host_case : [
@@ -8042,7 +8048,7 @@ foreach join_host_case : [
     join_host_timeout = 180
   endif
   join_host_arg = join_host_case
-  if join_host_case == 'recovery' and split_recovery_histories
+  if join_host_case == 'recovery' and split_join_recovery
     # Each stop reason covers every checkpoint and its own mixed-ACK retry.
     join_host_arg = 'recovery-cancel'
     test('evaluation_join_hosts_recovery_work', test_evaluation_join_hosts_exe,

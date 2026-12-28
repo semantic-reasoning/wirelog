@@ -78,7 +78,7 @@ route. It observes an empty filtered batch followed by a nonempty one, cancels
 after an ACK or exhausts work at producer completion, checks the unpublished
 head and retries with the peer reservation still held. The retry acknowledges
 64 input batches and publishes the 28 qualifying pairs. With ThreadSanitizer
-or Linux x86-64 ASan/UBSan, `evaluation_join_hosts_recovery` runs all
+or Linux ASan/UBSan on x86-64 or ARM64, `evaluation_join_hosts_recovery` runs all
 cancellation histories and `evaluation_join_hosts_recovery_work` runs the
 work-limit histories. The executable's `recovery` argument exercises both in
 order. These checks cover the reached pipeline boundaries. Signed frontier
