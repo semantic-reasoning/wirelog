@@ -6530,9 +6530,7 @@ wl_columnar_join_op_attempt_start_owned_initialize(const wl_plan_op_t *op,
     /* A cold right input is the composed owner's scanned copy (#2301), one
      * for every JOIN of the rule that reads it; it has no registry slot and
      * no delta. */
-    bool cold_right = session->cold_relation
-        && wl_columnar_session_cold_find(session, op->right_relation);
-    if (cold_right) {
+    if (session->cold_relation) {
         rc = wl_columnar_join_attempt_charge(control, id,
                 WL_COLUMNAR_JOIN_ATTEMPT_WORK);
         if (rc) goto done;
@@ -6540,10 +6538,8 @@ wl_columnar_join_op_attempt_start_owned_initialize(const wl_plan_op_t *op,
                 &right);
         rc = wl_columnar_join_attempt_return(control, id, rc);
         if (rc) goto done;
-        if (!right) {
-            rc = ENOTSUP; goto done;
-        }
     }
+    bool cold_right = right != NULL;
     rc = wl_columnar_join_attempt_charge(control, id,
             WL_COLUMNAR_JOIN_ATTEMPT_WORK);
     if (rc) goto done;

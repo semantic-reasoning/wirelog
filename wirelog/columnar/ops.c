@@ -657,11 +657,11 @@ wl_columnar_ops_cold_scan_attempt_begin(wl_columnar_cold_scan_attempt_t *a,
     return 0;
 }
 
-/* Resolution: one charged byte at a time for the binding names, then a
- * sizing pass, one prefix op per action charged by its lanes, and prepayment
- * of the summed decode cost in quantum-sized actions before the one decode.
- * A MAP lane traces back through every earlier MAP and checks its expression
- * bytes; a FILTER traces its column. */
+/* The quiescent audit validates the immutable scan prefix. Resolution
+ * charges each binding byte, then sizes at most 255 lanes per action.
+ * The lane cursor resumes within a wide MAP or REDUCE. The accumulated
+ * decode allowance is prepaid in quantum-sized actions before scratch
+ * allocation and incremental column tracing. */
 static int
 wl_columnar_cold_scan_resolve_name(wl_columnar_cold_scan_attempt_t *a,
     const char *name)
@@ -704,9 +704,9 @@ wl_columnar_cold_scan_resolve(wl_columnar_cold_scan_attempt_t *a)
         : a->plan->ops[0].relation_name;
     if (!name) return wl_columnar_cold_scan_fail(a, ENOENT);
     if (!a->cold) return wl_columnar_cold_scan_resolve_name(a, name);
-    /* Before a REDUCE the decode runs the prefix twice, once for the scan
-     * and once for the aggregate, and traces each group key and the
-     * operand back through the prefix; the sizing pass counts all three. */
+    /* The final quiescent audit validated this immutable prefix. Collect
+     * the projection and filter count while sizing the original decode
+     * allowance, including the second prefix pass for REDUCE. */
     bool reduce_end = a->plan->ops[a->end].op == WL_PLAN_OP_REDUCE;
     uint32_t prefix_end = wl_columnar_cold_scan_prefix_end(a);
     uint32_t sized = prefix_end + (reduce_end ? 1u : 0u);
@@ -715,14 +715,16 @@ wl_columnar_cold_scan_resolve(wl_columnar_cold_scan_attempt_t *a)
         bool reduce = op->op == WL_PLAN_OP_REDUCE;
         uint64_t lanes = op->op == WL_PLAN_OP_MAP ? op->project_count
             : reduce ? (uint64_t)op->group_by_count + 1u : 1u;
-        int rc = wl_columnar_cold_scan_charge(a, 1u + (lanes <
-                WL_EVALUATION_CONTROL_QUANTUM ? lanes :
-                WL_EVALUATION_CONTROL_QUANTUM));
+        uint64_t count = lanes - a->decode_lane;
+        if (count >= WL_EVALUATION_CONTROL_QUANTUM)
+            count = WL_EVALUATION_CONTROL_QUANTUM - 1u;
+        int rc = wl_columnar_cold_scan_charge(a, 1u + count);
         if (rc) return wl_columnar_cold_scan_fail(a, rc);
-        /* Larger lane counts are charged through the prepayment below. */
-        uint64_t cost = 1u + prefix_end, lane_cost = 1u + prefix_end;
-        for (uint64_t i = 0; (op->op == WL_PLAN_OP_MAP || reduce) &&
-            i < lanes; i++) {
+        uint64_t lane_cost = 1u + prefix_end;
+        uint64_t cost = a->decode_lane ? 0 : lane_cost;
+        uint64_t end = a->decode_lane + count;
+        for (uint64_t i = a->decode_lane;
+            (op->op == WL_PLAN_OP_MAP || reduce) && i < end; i++) {
             uint64_t bytes = reduce ? (i ? 0u : op->agg_expr.size)
                 : op->map_expr_count && i < op->map_expr_count
                 ? op->map_exprs[i].size : 0u;
@@ -730,15 +732,19 @@ wl_columnar_cold_scan_resolve(wl_columnar_cold_scan_attempt_t *a)
                 !wl_columnar_memory_size_add(cost, bytes, &cost))
                 return wl_columnar_cold_scan_fail(a, EOVERFLOW);
         }
-        if (lanes > WL_EVALUATION_CONTROL_QUANTUM &&
-            !wl_columnar_memory_size_add(cost, lanes, &cost))
-            return wl_columnar_cold_scan_fail(a, EOVERFLOW);
         if (reduce_end && !reduce &&
             !wl_columnar_memory_size_add(cost, cost, &cost))
             return wl_columnar_cold_scan_fail(a, EOVERFLOW);
         if (!wl_columnar_memory_size_add(a->decode_work, cost,
             &a->decode_work))
             return wl_columnar_cold_scan_fail(a, EOVERFLOW);
+        if (end < lanes) {
+            a->decode_lane = end;
+            return 0;
+        }
+        a->decode_lane = 0;
+        if (op->op == WL_PLAN_OP_MAP) a->decoded.map = op;
+        if (op->op == WL_PLAN_OP_FILTER) a->decoded.filter_count++;
         ++a->decode_op;
         return 0;
     }
@@ -753,13 +759,8 @@ wl_columnar_cold_scan_resolve(wl_columnar_cold_scan_attempt_t *a)
     }
     a->decode_op = 0;
     bool join_end = a->plan->ops[a->end].op == WL_PLAN_OP_JOIN;
-    /* A right input is read whole: no MAP, no FILTER, the source's columns
-     * in their order, which the TYPES lanes over its own prefix keep. */
-    if (a->right) memset(&a->decoded, 0, sizeof(a->decoded));
-    if (a->cold->state == WL_COLUMNAR_COLD_LOADING || (!a->right &&
-        !wl_columnar_eval_plan_cold_scan_decode(a->plan, a->cold->name,
-        a->cold->ncols, wl_columnar_session_cold_types(a->cold), a->end,
-        &a->decoded)) || (!a->decoded.map && !reduce_end && !join_end))
+    if (a->cold->state == WL_COLUMNAR_COLD_LOADING ||
+        (!a->decoded.map && !reduce_end && !join_end))
         return wl_columnar_cold_scan_fail(a, ENOTSUP);
     /* Without a MAP, which only a REDUCE or a JOIN admits, the output holds
      * the source's columns: for an INLINE compound source, its physical
@@ -831,7 +832,35 @@ wl_columnar_cold_scan_alloc(wl_columnar_cold_scan_attempt_t *a)
     return 0;
 }
 
-/* One prefix op per action, traced back through every earlier MAP. */
+/* Follow a column through the immutable prefix in reverse. Each paid
+ * turn covers the dispatch and at most 255 earlier operators. */
+static int
+wl_columnar_cold_scan_trace(wl_columnar_cold_scan_attempt_t *a, uint32_t end,
+    uint32_t column, uint32_t *source)
+{
+    if (!a->trace_op) {
+        a->trace_op = end;
+        a->trace_column = column;
+    }
+    uint32_t count = a->trace_op;
+    if (count >= WL_EVALUATION_CONTROL_QUANTUM)
+        count = WL_EVALUATION_CONTROL_QUANTUM - 1u;
+    int rc = wl_columnar_cold_scan_charge(a, 1u + count);
+    if (rc) return rc;
+    while (count--) {
+        const wl_plan_op_t *op = &a->plan->ops[--a->trace_op];
+        if (op->op != WL_PLAN_OP_MAP) continue;
+        if (!op->project_indices || a->trace_column >= op->project_count)
+            return ENOTSUP;
+        a->trace_column = op->project_indices[a->trace_column];
+    }
+    if (a->trace_op) return 0;
+    if (a->trace_column >= a->cold->ncols)
+        return ENOTSUP;
+    *source = a->trace_column;
+    return 0;
+}
+
 static int
 wl_columnar_cold_scan_decode_op(wl_columnar_cold_scan_attempt_t *a)
 {
@@ -842,20 +871,31 @@ wl_columnar_cold_scan_decode_op(wl_columnar_cold_scan_attempt_t *a)
         a->phase = WL_COLUMNAR_COLD_SCAN_ATTEMPT_TYPES;
         return 0;
     }
-    int rc = wl_columnar_cold_scan_charge(a, 1u + prefix_end);
-    if (rc) return wl_columnar_cold_scan_fail(a, rc);
     const wl_plan_op_t *op = &a->plan->ops[a->decode_op];
+    if (!a->trace_op) {
+        int rc = wl_columnar_cold_scan_charge(a, 1);
+        if (rc) return wl_columnar_cold_scan_fail(a, rc);
+    }
     if (op->op == WL_PLAN_OP_MAP) {
         a->stage_width = op->project_count;
     } else {
         if (a->next_predicate >= a->decoded.filter_count)
             return wl_columnar_cold_scan_fail(a, ENOTSUP);
         wl_columnar_eval_plan_cold_predicate_t *p =
-            &a->predicates[a->next_predicate++];
-        if (!wl_columnar_eval_plan_cold_predicate_decode(op, a->stage_width,
-            NULL, p) || !wl_columnar_eval_plan_cold_column(a->plan,
-            a->decode_op, p->column, a->cold->ncols, &p->column))
-            return wl_columnar_cold_scan_fail(a, ENOTSUP);
+            &a->predicates[a->next_predicate];
+        if (!a->trace_op) {
+            if (!wl_columnar_eval_plan_cold_predicate_decode(op,
+                a->stage_width, NULL, p))
+                return wl_columnar_cold_scan_fail(a, ENOTSUP);
+            a->trace_op = a->decode_op;
+            a->trace_column = p->column;
+            return 0;
+        }
+        int rc = wl_columnar_cold_scan_trace(a, a->decode_op, p->column,
+                &p->column);
+        if (rc) return wl_columnar_cold_scan_fail(a, rc);
+        if (a->trace_op) return 0;
+        a->next_predicate++;
     }
     ++a->decode_op;
     return 0;
@@ -869,12 +909,11 @@ wl_columnar_cold_scan_types(wl_columnar_cold_scan_attempt_t *a)
         return 0;
     }
     uint32_t prefix_end = wl_columnar_cold_scan_prefix_end(a);
-    int rc = wl_columnar_cold_scan_charge(a, 1u + prefix_end);
-    if (rc) return wl_columnar_cold_scan_fail(a, rc);
     uint32_t lane = a->type_lane;
-    if (!wl_columnar_eval_plan_cold_column(a->plan, prefix_end, lane,
-        a->cold->ncols, &a->indices[lane]))
-        return wl_columnar_cold_scan_fail(a, ENOTSUP);
+    int rc = wl_columnar_cold_scan_trace(a, prefix_end, lane,
+            &a->indices[lane]);
+    if (rc) return wl_columnar_cold_scan_fail(a, rc);
+    if (a->trace_op) return 0;
     a->type_codes[lane] =
         (int64_t)wl_columnar_session_cold_types(a->cold)[a->indices[lane]];
     ++a->type_lane;

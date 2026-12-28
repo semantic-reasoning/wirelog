@@ -6824,5 +6824,98 @@ do
 done
 ```
 
-#2303 retains integrated resource qualification, including the remaining
-#2538 and #2539 work. #2370 owns whole-path Source accounting for #2300.
+#2303 retains integrated resource qualification, including the separate
+#2539 work. #2370 owns whole-path Source accounting for #2300.
+
+### E11, E13 and F09 — cold execution admission and registry traversal (#2538)
+
+The controlled STEP and evaluating SNAPSHOT entries check the count of open
+loaders before closing sealing. Each successful begin increments once, each
+successful finish decrements once, and failed transitions leave it alone.
+There is at most one loader per removed resident slot (uint32_t). Even on
+EAGAIN reentry, admission uses a fixed set of mode flags, an intern pointer
+comparison and one stored verdict. There is no binding or plan walk before
+the attempt. Pending loads still return EBUSY and incompatible modes or a
+failed final audit return ENOTSUP before any delivery.
+
+The expensive validation belongs to quiescent loading. The plan is immutable,
+input_sealed excludes resident mutations and a loading trace cannot execute.
+Seal and the last finish refresh the final verdict over the resulting list.
+The loading check remains separate so a caller may supply another input
+after sealing the right side first. Only the final check requires every
+intervening right schema for an empty left with a repeated cold JOIN.
+For B bindings, it checks B source declarations and their physical lanes,
+and revisits the plan per binding, including the nested rule, key, layout
+and schema searches. A cold lookup compares at most B names and a declaration
+or resident search at most its table size. Each string comparison ends on
+the first mismatch or NUL. This work can grow superlinearly during loading.
+Raw sessions retain their live audit.
+
+The following bounds apply to the controlled registry path, with a 256-unit
+quantum. Charges precede the indicated work.
+
+- Observed COUNT advances a stratum, relation or operator cursor. ALLOCATE
+  and ZERO charge 64 per action. ZERO clears at most 64 bytes in one of six
+  arrays and only exposes initialized metadata after the last array. PLAN
+  charges 256 for one EDB name reference or plan action. NAMES and LOOKUP
+  charge one per cursor action, comparing at most one byte pair, including
+  generated prefixes. For T entries, NAMES has T(T+1)/2 candidate pairs.
+  Each old slot tries at most five sets of T names, with at most five
+  generated prefix bytes per candidate. The delta marker check reads at
+  most three bytes. A hole advances one slot. LEASES advances one original
+  or drives its controlled reader. REGISTRY handles one image slot at a time.
+- SCHEMA retains the #2519 cursor. Each 256-unit action checks one resident
+  column or one byte pair of a missing slot against the cold list. For a
+  name of length L, at most B(L+1) comparisons include all mismatches and
+  terminators. Exhaustion refuses the missing input. A mismatch advances
+  the node in that action. No further byte is compared on the same payment.
+- Numeric PREFLIGHT folds the leading MAP/FILTER range into its existing
+  operator walk. READY pays 128 for initialization and 128 per byte pair
+  with the same B(L+1) bound per VARIABLE or JOIN, including a complete
+  miss. Pending lookup excludes JOIN setup. Hits and misses survive a return
+  at that operator. The held right copy uses immutable binding identity,
+  so setup and stack checks take constant work even on repeated JOINs.
+  The scan's own RESOLVE charges one per pair, at most 256 per turn.
+- The final loading audit also validates the left scan prefix. RESOLVE
+  collects its last MAP and FILTER count without a second synchronous
+  decode. It prepays one dispatch plus up to 255 MAP or REDUCE lanes,
+  retaining a 64-bit lane cursor for the aggregate operand plus group keys.
+  Each operator contributes its base cost once. The original checked
+  decode allowance is paid in at most 256-unit chunks. DECODE and TYPES
+  trace a column backwards through at most 255 earlier operators after
+  paying one plus that count. Remaining operators require another turn.
+  These bounds exclude downstream expression evaluation, row production
+  and allocation growth.
+
+Code and test tree `5d22591630ec91d4c187936ce991229310fbf6ef` on
+`da604e123f2a379c77c413fccc80247a0217a6d7` uses the two #2542 build
+configurations above. Run in each build directory from the repository root.
+
+```sh
+for d in builddir build-san
+do
+  meson test -C "$d" -j 18 --timeout-multiplier 8 --print-errorlogs \
+    evaluation_cold_schema_registry evaluation_cold_snapshot_sources \
+    session_cold_relation evaluation_join_policy_precedence \
+    evaluation_join_host_lifecycle_delivery-retry controlled_recovery_serial_report
+done
+```
+
+All six passed in each configuration. The extended schema test interrupts
+STEP on a mismatch and evaluating SNAPSHOT on the matching terminator,
+then resets and retries. Eight names share 80 bytes. Both orders yield
+8 matches, 28 mismatches and 2,924 READY comparisons (8×82 + 28×81).
+It checks precommit silence, unchanged credits, no spurious budget denial
+and the raw session's relation-qualified hash of 36 delivered rows.
+An edited prefix widens a MAP to 1,024 lanes and adds 256 identity MAPs.
+It cancels after 510 lanes, retries through four partial slices and checks
+the exact decode allowance, two resumed type traces and output parity.
+Two simultaneous loaders exercise duplicate finish and EBUSY through the
+penultimate finish. The same test covers repeated JOIN results, empty-left
+schema parity and missing intervening inputs via seal and load. The serial
+report and #2542 regressions check denial attribution and committed delivery
+including signed events. Cold mode excludes delta callbacks. These are
+session regressions, with no new exact or one-short primitive thresholds.
+
+#2303 retains integration, #2539 covers growth and #2370 owns whole-path
+Source accounting for #2300.

@@ -3237,10 +3237,7 @@ wl_columnar_session_cold_declared_types(const wl_col_session_t *s,
 static bool
 wl_columnar_session_cold_pending(const wl_col_session_t *s)
 {
-    for (const wl_columnar_session_cold_relation_t *c = s->cold_relation; c;
-        c = c->next)
-        if (c->state == WL_COLUMNAR_COLD_LOADING) return true;
-    return false;
+    return s->cold_loading != 0;
 }
 
 /* Read-only declaration/source audit shared by seal preflight and consumers.
@@ -3540,7 +3537,7 @@ wl_columnar_session_cold_resident(const wl_col_session_t *sess,
  * the copy it holds, if any, and scans that input into the slot. */
 static bool
 wl_columnar_session_cold_right_rule(const wl_col_session_t *sess,
-    const wl_plan_relation_t *rp, const char *name, uint32_t at)
+    const wl_plan_relation_t *rp, const char *name, uint32_t at, bool closing)
 {
     uint32_t first_join = wl_columnar_ops_cold_scan_end(rp, 0);
     if (rp->op_count < 3 || at >= rp->op_count || at < first_join ||
@@ -3571,9 +3568,9 @@ wl_columnar_session_cold_right_rule(const wl_col_session_t *sess,
                 &width) ||
                 !width) return false;
             /* Sealing the other input first must leave the caller free
-             * to load the left as well. STEP and SNAPSHOT close admission
-             * and recheck all bindings before consuming any source. */
-            if (sess->cold_seal_closed) {
+             * to load the left as well. Compute the final verdict
+             * separately after every successful binding change. */
+            if (closing) {
                 for (uint32_t i = first_join; i < rp->op_count; i++) {
                     const wl_plan_op_t *op = &rp->ops[i];
                     if (op->op != WL_PLAN_OP_JOIN) continue;
@@ -3689,7 +3686,7 @@ wl_columnar_session_cold_self_rule(const wl_col_session_t *sess,
  * inputs follows. */
 static bool
 wl_columnar_session_cold_controlled_plan(const wl_col_session_t *sess,
-    const char *name)
+    const char *name, bool closing)
 {
     const wl_plan_t *plan = sess->plan;
     if (!sess->base.evaluation_control) return true;
@@ -3726,7 +3723,8 @@ wl_columnar_session_cold_controlled_plan(const wl_col_session_t *sess,
                     rp->ops[0].relation_name) ?
                     !wl_columnar_session_cold_pair_rule(sess, rp,
                     rp->ops[0].relation_name, name) :
-                    !wl_columnar_session_cold_right_rule(sess, rp, name, at))
+                    !wl_columnar_session_cold_right_rule(sess, rp, name, at,
+                    closing))
                     return false;
                 continue;
             }
@@ -3758,11 +3756,12 @@ wl_columnar_session_cold_controlled_plan(const wl_col_session_t *sess,
  * immutable plan may access them through bounded JOIN/projection readers. */
 static bool
 wl_columnar_session_cold_plan(const wl_col_session_t *sess, const char *name,
-    uint32_t ncols, const wirelog_column_type_t *types)
+    uint32_t ncols, const wirelog_column_type_t *types, bool closing)
 {
     const wl_plan_t *plan = sess->plan;
     if (!plan || !name || !ncols || !plan->strata) return false;
-    if (!wl_columnar_session_cold_controlled_plan(sess, name)) return false;
+    if (!wl_columnar_session_cold_controlled_plan(sess, name, closing))
+        return false;
     bool references = false;
     for (uint32_t i = 0; types && i < ncols; i++)
         references |= types[i] == WIRELOG_TYPE_STRING;
@@ -3812,7 +3811,12 @@ wl_columnar_session_cold_plan(const wl_col_session_t *sess, const char *name,
                 !strcmp(rp->ops[0].relation_name, name) &&
                 (wl_columnar_join_cold_prefix(sess,
                 rp) || scan_join || join_aggregate);
-            if (selected_projection || selected_join) consumer = true;
+            if (selected_projection || selected_join) {
+                if (closing && sess->base.evaluation_control &&
+                    !wl_columnar_eval_plan_cold_scan_decode(rp, name, ncols,
+                    types, scan_end, NULL)) return false;
+                consumer = true;
+            }
             for (uint32_t oi = 0; oi < rp->op_count; oi++) {
                 const wl_plan_op_t *op = &rp->ops[oi];
                 /* Reject all opaque rewrites, even if top-level names hide
@@ -3873,11 +3877,9 @@ wl_columnar_session_cold_mode(const wl_col_session_t *s)
            !s->delta_publish_active;
 }
 
-int
-wl_columnar_session_cold_execution_check(const wl_col_session_t *s)
+static int
+wl_columnar_session_cold_audit(const wl_col_session_t *s, bool closing)
 {
-    if (!s->cold_relation) return 0;
-    if (!wl_columnar_session_cold_mode(s)) return ENOTSUP;
     for (const wl_columnar_session_cold_relation_t *c = s->cold_relation; c;
         c = c->next) {
         const wirelog_column_type_t *types = wl_columnar_session_cold_types(c);
@@ -3889,9 +3891,32 @@ wl_columnar_session_cold_execution_check(const wl_col_session_t *s)
                 !wl_columnar_session_cold_uses_intern(c,
                 s->intern)) return ENOTSUP;
         if (!wl_columnar_session_cold_plan(s, c->name, c->ncols,
-            types)) return ENOTSUP;
+            types, closing)) return ENOTSUP;
     }
     return 0;
+}
+
+/* The plan is immutable and input_sealed excludes resident mutations.
+ * Only successful seal/begin/finish can change the binding set or schema.
+ * A pending loader excludes evaluation, even with several loaders open.
+ * Keep the stricter empty-left verdict separate from load eligibility. */
+static void
+wl_columnar_session_cold_refresh(wl_col_session_t *s)
+{
+    if (!s->base.evaluation_control || s->cold_loading) return;
+    s->cold_admission = wl_columnar_session_cold_audit(s, true);
+    s->cold_admitted_intern = s->intern;
+}
+
+int
+wl_columnar_session_cold_execution_check(const wl_col_session_t *s)
+{
+    if (!s->cold_relation) return 0;
+    if (!wl_columnar_session_cold_mode(s)) return ENOTSUP;
+    if (s->base.evaluation_control && s->cold_seal_closed)
+        return s->cold_admitted_intern == s->intern ?
+               s->cold_admission : ENOTSUP;
+    return wl_columnar_session_cold_audit(s, s->cold_seal_closed);
 }
 
 static void
@@ -3961,7 +3986,7 @@ wl_columnar_session_seal_join_input(wl_session_t *session, const char *name,
     if (r->memory_governor != s->memory_governor ||
         !wl_columnar_batch_payload_can_take(r) || r->timestamps ||
         !wl_columnar_session_cold_plan(s, name, r->ncols,
-        r->column_types))
+        r->column_types, false))
         return WL_COLUMNAR_SPILL_UNSUPPORTED;
     if (r->storage_generation >= WL_COLUMNAR_REL_GENERATION_INVALID - 1u)
         return WL_COLUMNAR_SPILL_OVERFLOW;
@@ -4060,6 +4085,7 @@ wl_columnar_session_seal_join_input(wl_session_t *session, const char *name,
     c->next = s->cold_relation;
     s->cold_relation = c;
     s->base.input_sealed = true;
+    wl_columnar_session_cold_refresh(s);
     return WL_COLUMNAR_SPILL_OK;
 }
 
@@ -4095,7 +4121,7 @@ wl_columnar_session_begin_cold_input(wl_session_t *session, const char *name)
         !wl_columnar_batch_payload_can_take(r) ||
         !wl_columnar_session_cold_source_schema(s, name, r, NULL, &schema) ||
         !wl_columnar_session_cold_plan(s, name, width,
-        types))
+        types, false))
         return WL_COLUMNAR_SPILL_UNSUPPORTED;
     bool references = schema != NULL;
     for (uint32_t i = 0; i < width; i++) {
@@ -4175,6 +4201,7 @@ wl_columnar_session_begin_cold_input(wl_session_t *session, const char *name)
     c->next = s->cold_relation;
     s->cold_relation = c;
     s->base.input_sealed = true;
+    s->cold_loading++;
     return WL_COLUMNAR_SPILL_OK;
 }
 
@@ -4191,7 +4218,7 @@ wl_columnar_session_cold_loader(wl_session_t *session, const char *name)
         !wl_columnar_session_cold_mode(s) ||
         wl_columnar_session_cold_execution_check(s) ||
         !wl_columnar_session_cold_plan(s, name, c->ncols,
-        c->trace_types)) return NULL;
+        c->trace_types, false)) return NULL;
     return c;
 }
 
@@ -4288,6 +4315,9 @@ wl_columnar_session_finish_cold_input(wl_session_t *session, const char *name)
     c->state = WL_COLUMNAR_COLD_FINISHED;
     wl_columnar_trace_store_retire(c->loading_trace);
     c->loading_trace = NULL;
+    wl_col_session_t *s = COL_SESSION(session);
+    s->cold_loading--;
+    wl_columnar_session_cold_refresh(s);
     return WL_COLUMNAR_SPILL_OK;
 }
 
