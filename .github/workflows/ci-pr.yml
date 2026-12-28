@@ -349,11 +349,20 @@ jobs:
       # Issue #744: SBOM snapshot CI gate
       # =======================================================================
       - name: Install syft
+        shell: bash
         run: |
           SYFT_VERSION="1.58.0"
+          # A persistent runner may already have a system-owned syft.
+          syft_bin=$(mktemp -d "$RUNNER_TEMP/syft.XXXXXX")
           curl -sSfL \
             "https://github.com/anchore/syft/releases/download/v${SYFT_VERSION}/syft_${SYFT_VERSION}_linux_amd64.tar.gz" \
-            | tar -xz -C /usr/local/bin syft
+            | tar -xz -C "$syft_bin" syft
+          version=$("$syft_bin/syft" --version)
+          if [[ "$version" != "syft $SYFT_VERSION" ]]; then
+            echo "::error::Expected syft $SYFT_VERSION, got $version"
+            exit 1
+          fi
+          echo "$syft_bin" >> "$GITHUB_PATH"
 
       # WIRELOG_SBOM_REQUIRED=1: syft is installed by the step above. The only
       # other place it is installed is release-tag.yml's Tag / SBOM job, which

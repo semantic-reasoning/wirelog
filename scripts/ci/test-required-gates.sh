@@ -361,6 +361,21 @@ syft_pins_agree() {
 }
 assert 'ci-pr.yml and release-tag.yml pin the same syft version' syft_pins_agree
 
+# A persistent runner can already have a read-only system syft. The next
+# step must find the pinned copy without writing to the shared directory.
+syft_install_is_job_local() {
+    awk '
+        /^      - name: Install syft$/ { inside = 1; next }
+        /^      - / { inside = 0 }
+        inside && /\/usr\/local\/bin/ { shared = 1 }
+        inside && /mktemp -d "\$RUNNER_TEMP\// { temp = 1 }
+        inside && /tar -xz -C "\$syft_bin" syft/ { extract = temp }
+        inside && /echo "\$syft_bin" >> "\$GITHUB_PATH"/ { publish = extract }
+        END { exit !(publish && !shared) }
+    ' "$root/.github/workflows/ci-pr.yml"
+}
+assert 'PR syft installation is job-local' syft_install_is_job_local
+
 if ((failures)); then
     printf 'test-required-gates: %d case(s) failed\n' "$failures" >&2
     exit 1
