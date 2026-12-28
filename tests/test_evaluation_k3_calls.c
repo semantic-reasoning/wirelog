@@ -125,9 +125,14 @@ evaluate(wl_session_t *session, bool snapshot, unsigned expected)
 }
 
 static void
-history(bool snapshot)
+history(bool snapshot, bool batch)
 {
-    const char *text = ".decl a(k:int64,x:int64)\n"
+    const char *text = batch ?
+        ".decl a(p:pair/2 inline,k:int64,x:int64)\n"
+        ".decl c(k:int64,y:int64,z:int64)\n"
+        ".decl output(x:int64,y:int64,z:int64)\n"
+        "output(x,y,z) :- a(pair(v,w),k,x), c(k,y,z), x<y.\n" :
+        ".decl a(k:int64,x:int64)\n"
         ".decl b(k:int64,t:int64,y:int64)\n"
         ".decl c(t:int64,z:int64)\n"
         ".decl output(x:int64,y:int64,z:int64)\n"
@@ -150,12 +155,19 @@ history(bool snapshot)
     const int64_t a[] = {1, 10, 2, 20};
     const int64_t b[] = {1, 7, 100, 2, 8, 200};
     const int64_t c[] = {7, 1000, 8, 2000};
-    CHECK(!wl_session_insert(session, "a", a, 2, 2));
-    CHECK(!wl_session_insert(session, "b", b, 2, 3));
-    CHECK(!wl_session_insert(session, "c", c, 2, 2));
+    const int64_t left[] = {100, 200, 1, 10, 100, 200, 2, 20};
+    const int64_t right[] = {1, 100, 1000, 2, 200, 2000};
+    const int64_t *rows = batch ? right : c;
+    uint32_t width = batch ? 3 : 2;
+    if (batch) CHECK(!wl_session_insert(session, "a", left, 2, 4));
+    else {
+        CHECK(!wl_session_insert(session, "a", a, 2, 2));
+        CHECK(!wl_session_insert(session, "b", b, 2, 3));
+    }
+    CHECK(!wl_session_insert(session, "c", rows, 2, width));
     for (unsigned pass = 0; pass < 3; ++pass) {
-        if (pass == 1) CHECK(!wl_session_remove(session, "c", c, 1, 2));
-        if (pass == 2) CHECK(!wl_session_insert(session, "c", c, 1, 2));
+        if (pass == 1) CHECK(!wl_session_remove(session, "c", rows, 1, width));
+        if (pass == 2) CHECK(!wl_session_insert(session, "c", rows, 1, width));
         events = (output_t){0, pass == 1 ? -1 : 1};
         unsigned expected = pass == 1 ? 2u : 3u;
 #ifdef WL_SESSION_TEST_HOOKS
@@ -189,9 +201,11 @@ history(bool snapshot)
 }
 
 int
-main(void)
+main(int argc, char **argv)
 {
-    history(false);
-    history(true);
+    bool batch = argc == 2 && !strcmp(argv[1], "--batch");
+    CHECK(batch || argc == 1);
+    history(false, batch);
+    history(true, batch);
     return 0;
 }

@@ -417,30 +417,30 @@ mean that a private controller was already active when Original began.
 | Operation | CALL | None | P | M | O | O + P | O + M |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | A create | 5674 | 5578 | 96 | 0 | 0 | 0 | 0 |
-| A evaluate 1 | 86393895 | 36131 | 1174338 | 110140 | 3452196 | 57866206 | 23754884 |
+| A evaluate 1 | 88047365 | 36131 | 1174338 | 110140 | 3452691 | 58641310 | 24632755 |
 | A quiet STEP 1 | 11720 | 11720 | 0 | 0 | 0 | 0 | 0 |
-| A read 1 | 13582 | 3170 | 0 | 0 | 8729 | 1683 | 0 |
-| A evaluate 2 | 99062309 | 36899 | 1174338 | 110140 | 4126457 | 68835730 | 24778745 |
+| A read 1 | 13726 | 3170 | 0 | 0 | 8849 | 1707 | 0 |
+| A evaluate 2 | 100727857 | 36899 | 1174338 | 110140 | 4127114 | 69611818 | 25667548 |
 | A quiet STEP 2 | 11720 | 11720 | 0 | 0 | 0 | 0 | 0 |
-| A read 2 | 13101 | 3170 | 0 | 0 | 8248 | 1683 | 0 |
-| A evaluate 3 | 111135092 | 36899 | 1174338 | 110140 | 3814328 | 78592983 | 27406404 |
+| A read 2 | 13237 | 3170 | 0 | 0 | 8360 | 1707 | 0 |
+| A evaluate 3 | 113105983 | 36899 | 1174338 | 110140 | 3814895 | 79559560 | 28410151 |
 | A quiet STEP 3 | 11720 | 11720 | 0 | 0 | 0 | 0 | 0 |
-| A read 3 | 13582 | 3170 | 0 | 0 | 8729 | 1683 | 0 |
+| A read 3 | 13726 | 3170 | 0 | 0 | 8849 | 1707 | 0 |
 | A CLOSE | 70559 | 67149 | 3410 | 0 | 0 | 0 | 0 |
 | B create | 5674 | 5578 | 96 | 0 | 0 | 0 | 0 |
-| B evaluate 1 | 48450544 | 3337 | 11887 | 1269 | 0 | 18049817 | 30384234 |
+| B evaluate 1 | 50145338 | 3337 | 11906 | 1269 | 0 | 18142373 | 31986453 |
 | B quiet STEP 1 | 15175 | 14672 | 0 | 0 | 503 | 0 | 0 |
-| B read 1 | 13495 | 3083 | 0 | 0 | 8729 | 1683 | 0 |
-| B evaluate 2 | 51585064 | 3544 | 7172 | 252 | 0 | 20299426 | 31274670 |
+| B read 1 | 13639 | 3083 | 0 | 0 | 8849 | 1707 | 0 |
+| B evaluate 2 | 53293478 | 3544 | 7191 | 252 | 0 | 20402927 | 32879564 |
 | B quiet STEP 2 | 15175 | 14672 | 0 | 0 | 503 | 0 | 0 |
-| B read 2 | 13014 | 3083 | 0 | 0 | 8248 | 1683 | 0 |
-| B evaluate 3 | 51741718 | 3544 | 7172 | 252 | 0 | 20364471 | 31366279 |
+| B read 2 | 13150 | 3083 | 0 | 0 | 8360 | 1707 | 0 |
+| B evaluate 3 | 53457776 | 3544 | 7191 | 252 | 0 | 20468312 | 32978477 |
 | B quiet STEP 3 | 15175 | 14672 | 0 | 0 | 503 | 0 | 0 |
-| B read 3 | 13495 | 3083 | 0 | 0 | 8729 | 1683 | 0 |
+| B read 3 | 13639 | 3083 | 0 | 0 | 8849 | 1707 | 0 |
 | B CLOSE | 262528 | 117389 | 94998 | 50141 | 0 | 0 | 0 |
 
 The largest individual slices in column order were 63,297, 197,
-176, 206, 1,264 and 1,264. The 63,297 is after the last CLOSE
+176, 206, 251 and 251. The 63,297 is after the last CLOSE
 settlement. The three 11,720 quiet calls in A have no publication.
 In B the corresponding calls have a single zero-work Original,
 503 units while live and a largest slice of 69. The largest CALL
@@ -464,7 +464,7 @@ now requires a positive P peak of at most 256 for all three evaluating
 Snapshots. The observed peak is 197 in each. This check covers neither
 the mixed intervals nor STEP's separate private reentry.
 
-Each BOOK follows LIVE, naming the public operation and last issuance
+Each BOOK follows the two MIX rows, naming the public operation and last issuance
 ordinal. In order, the three groups below give counts of cleared IDs,
 empty reports, positive stores, summed debits and reported consumption.
 The probe matches each positive store to a live allocation and attempt
@@ -485,8 +485,122 @@ These sums check storage and settlement. They are not a shared tariff.
 In particular a non-BANK private controller may serve different roles.
 There is no deduction for unused capacity, zero, FINISH or reentry.
 The trace does not assign disjoint work floors or authorize inheritance
-beyond the correlated windows above. The CLOSE tail and mixed
-1,264 slices remain open.
+beyond the correlated windows above. The CLOSE tail and independent carry remain open.
+
+### Checking the 256 limit across a complete operation
+
+On 3a2573d0 the two Linux providers produced the same 22 histories.
+BOUND independently sums the gaps at each candidate, including the entry
+prefix and final return. Each public EAGAIN retains the open gap. The
+checker requires the sum to equal CALL, and the number of gaps to be one
+more than the number of candidates. A call with no candidates has one gap.
+
+There are 8,067,081 such gaps and 15,611 exceed 256 even under the
+optimistic scalar count. **All 22 entry prefixes alone refute an
+unconditional upper of 256.** For each one BOUND records the counts
+immediately before and after the first crossing and its function.
+No decision depends on rounding, a machine instruction estimate or
+a payment by some other controller. A raw crossing requires a repair or
+an independently justified external or prepaid boundary. These counts
+cannot classify every crossing as a violation by a specific owner.
+A lower count at or below 256 cannot establish a passing upper either.
+The command deliberately exits nonzero.
+
+| Operation | Entry | Peak | Return | Gaps over 256 | First crossing in function (wl_ omitted) |
+| --- | ---: | ---: | ---: | ---: | --- |
+| A create | 5674 | 5674 | 5674 | 1 | `evaluation_control_source_bank_create_parked` |
+| A evaluate 1 | 9575 | 15560 | 129 | 2495 | `session_source_scope_initialize` |
+| A quiet STEP 1 | 11720 | 11720 | 11720 | 1 | `session_source_scope_initialize` |
+| A read 1 | 2282 | 2282 | 1139 | 2 | `session_source_step_observe_entry` |
+| A evaluate 2 | 10343 | 15560 | 129 | 2511 | `session_source_scope_initialize` |
+| A quiet STEP 2 | 11720 | 11720 | 11720 | 1 | `session_source_scope_initialize` |
+| A read 2 | 2282 | 2282 | 1134 | 2 | `session_source_step_observe_entry` |
+| A evaluate 3 | 10343 | 15560 | 129 | 2967 | `session_source_scope_initialize` |
+| A quiet STEP 3 | 11720 | 11720 | 11720 | 1 | `session_source_scope_initialize` |
+| A read 3 | 2282 | 2282 | 1139 | 2 | `session_source_step_observe_entry` |
+| A CLOSE | 1777 | 63336 | 63336 | 11 | `session_source_join_original_progress` |
+| B create | 5674 | 5674 | 5674 | 1 | `evaluation_control_source_bank_create_parked` |
+| B evaluate 1 | 2204 | 2204 | 1014 | 2496 | `session_source_k3_progress` |
+| B quiet STEP 1 | 12687 | 12687 | 2073 | 2 | `session_source_scope_initialize` |
+| B read 1 | 2216 | 2216 | 1118 | 2 | `session_source_step_observe_entry` |
+| B evaluate 2 | 2411 | 2411 | 1014 | 2524 | `session_source_step_observe_entry` |
+| B quiet STEP 2 | 12687 | 12687 | 2073 | 2 | `session_source_scope_initialize` |
+| B read 2 | 2216 | 2216 | 1113 | 2 | `session_source_step_observe_entry` |
+| B evaluate 3 | 2411 | 2411 | 1014 | 2532 | `session_source_step_observe_entry` |
+| B quiet STEP 3 | 12687 | 12687 | 2073 | 2 | `session_source_scope_initialize` |
+| B read 3 | 2216 | 2216 | 1118 | 2 | `session_source_step_observe_entry` |
+| B CLOSE | 3443 | 63336 | 63336 | 52 | `session_source_join_original_progress` |
+
+The last CLOSE candidate precedes 63,336 units of work. The last
+39 units before the private ID clears and the following 63,297 units
+without a live controller belong to different LIVE slices.
+
+### Mixed observations and debits
+
+At e26616d9 the two mixed columns contained 18,673 slices above 256.
+The largest reached 1,264 in each column. During a synchronous framed
+CHILD, ordinary JOIN now binds the Native loan and Original to their
+specific pointers and generations. Frame checkpoints read cancellation
+only on the matching live generation. The binding restores the previous
+frame before FINISH and never retains a lexical Source. A neutral read
+cannot decide a stop or change the held-grant retry count. Additional
+reads cover reader validation, publication after cutoff, retirement,
+constructor installation, drain and Snapshot dispatch. The checker
+rejects a 257-unit mixed slice in either column and requires both
+classes on each evaluating operation.
+
+MIX groups 0 and 1 correspond to O + P and O + M. A slice ending at an
+access follows the observed occurrence to settlement. The first table
+attributes counted work by this endpoint. Carry ends at a membership
+change without an access. No other controller inherits this work.
+The four columns are disjoint and sum to the corresponding LIVE total.
+
+| Live set | Original endpoint | BANK endpoint | Other private endpoint | Carry | Total |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| O + P | 182,409,292 | 40,012,195 | 38,988,870 | 5,426,185 | 266,836,542 |
+| O + M | 63,226,416 | 15,264,708 | 88,582,109 | 9,481,715 | 176,554,948 |
+
+The second table assigns actual positive stores to their controller
+at debit time. The role comes from that same occurrence at settlement.
+MIX records the serial watermark and class, carry and then three triples
+of endpoint work, store count and debit amount. The checker subtracts
+both payment partitions from BOOK by role and checks the remaining
+balances. Neither the last publication nor an access alone identifies
+a payer. A read on a different controller leaves the independent
+interval intact. The largest independent intervals reached 2,461 on
+Original and 15,313,618 on a private attempt. A long-lived parked
+attempt can overlap another payer's work.
+
+| Live set | Original stores / debits | BANK stores / debits | Other private stores / debits |
+| --- | ---: | ---: | ---: |
+| O + P | 11,710 / 943,268 | 4,020 / 36,855 | 38,407 / 6,197,851 |
+| O + M | 22,515 / 3,662,992 | 57,746 / 6,917,523 | 214,482 / 30,034,405 |
+
+### Production unary path
+
+The original two-JOIN histories never enter the batch unary BEGIN.
+Run `meson test -C BUILD evaluation_k3_batch` for a separate INLINE
+pair JOIN with a streamed filter and a 64-byte batch budget. The Clang
+probe additionally runs this fixture twice against the production
+archive, once with private instrumentation. Both runs must match
+on all public results, signed changes, continuations and successors.
+
+Each of three STEP and three Snapshot evaluations passes through
+`wl_columnar_eval_stack_auto_select` and the actual unary BEGIN.
+The probe checks registration against a paid private launch, the
+same Original occurrence at HEAD and SEAL, a positive 128-unit debit,
+the prepaid latch before COMMIT, the transferred relation and flag,
+a single host transition to RETIRE with both output pointers cleared,
+and a fresh 192-unit ACK debit on the grant clearing the receipt. Only these six calls may
+reach phase 7. An unfinished receipt at return fails the run.
+The streamed tail suppresses the internal delta flag. The public STEP
+callback still reports positive, negative and positive changes.
+The [prepared lifecycle cases](CLOSURE_MATRIX.md#batch-publication-through-the-unary-receipt-2370)
+cover the alternative flag, denial and cancellation.
+
+The batch run is separate from the 22 rows above. Its mixed peaks
+reach 4,068 and 4,075. Reaching COMMIT and ACK validates the execution
+path while its whole cost and inherited carry remain open.
 
 ### Terminal funding after Original retirement
 
@@ -538,7 +652,7 @@ interval, and separate 257-unit P and M slices. Both CLOSE calls also
 require the independent maximum over **all** private attempts to fit
 256. The first CLOSE reaches 106 and the second 226. These are partial
 counts on successful histories. The extra observations have a cost.
-The first evaluating STEP now counts 86,393,895 units against
+The first evaluating STEP now counts 88,047,365 units against
 78,355,564 on d989291a. No debit, receipt or retry was removed.
 Mixed work, the unowned ends and whole-call carry still need proof.
 
@@ -570,9 +684,9 @@ outer ends. The columns overlap and must not be added together.
 | root ACK, settlement 1 | 224 | 324 → 55 | 55 | 96 | new ACK 1, 23 → 23 | 248 |
 | root ACK, unpaid close | 0 | 1384 → 55 | 53 | 111 | none | 183 |
 | status STEP, proof 8 | 224 | 34 → 34 | 45 | 196 | none | 84 |
-| status STEP, metadata 4, first | 224 | 140 → 55 | 72 | 117 | recovery 1, 472 → 48 | 84 |
-| status STEP, metadata 4, second | 224 | 140 → 55 | 72 | 117 | recovery 5, 472 → 48 | 84 |
-| status STEP, metadata 4, third | 224 | 140 → 55 | 72 | 117 | recovery 9, 472 → 48 | 58 |
+| status STEP, metadata 4, first | 224 | 140 → 55 | 72 | 117 | recovery 1, 472 → 50 | 84 |
+| status STEP, metadata 4, second | 224 | 140 → 55 | 72 | 117 | recovery 5, 472 → 50 | 84 |
+| status STEP, metadata 4, third | 224 | 140 → 55 | 72 | 117 | recovery 9, 472 → 50 | 58 |
 
 In `root-ack-stop-max` the first payment leaves Original active. The
 second close has no surviving grant. On that close at 7c2d29f6, between
