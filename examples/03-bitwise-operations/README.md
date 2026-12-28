@@ -90,18 +90,18 @@ exclusive_perm_bits(A, B, bxor(BitsA, BitsB)) :-
 `expected_access.csv` (same as `access_output.csv` after running):
 
 ```
-1,admin
-1,execute
 1,read
+1,execute
+1,admin
 2,read
 2,write
-3,execute
 3,read
 3,write
-4,admin
-4,execute
+3,execute
 4,read
 4,write
+4,execute
+4,admin
 5,admin
 ```
 
