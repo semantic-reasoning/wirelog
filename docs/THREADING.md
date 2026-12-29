@@ -1657,11 +1657,12 @@ Raising one test's budget only moves the failure to the next test: a
 per-test bump for `session` landed immediately before this policy and the
 next run still timed out at the new 180 s ceiling.
 
-The two `evaluation_join_hosts_domains-wide-*` cases previously exhausted
-a 240-second GCC TSan watchdog. Their complete 257-column histories now
-have a declared 210-second TSan timeout. The declared budget for
-`evaluation_join_host_lifecycle_strict` is 120 seconds following measured
-GCC runs of 224–227 seconds under instrumentation.
+The two `evaluation_join_hosts_domains-wide-*` cases previously exhausted a
+240-second GCC TSan watchdog. Their complete 257-column histories now have a
+declared 210-second TSan timeout. The declared budget for
+`evaluation_join_host_lifecycle_strict` became 120 seconds after measured GCC
+runs of 224–227 seconds under instrumentation, and 240 seconds after it took
+884.5 of 960 seconds on the CI Main gcc TSan leg (#2566).
 
 **Basis for the default factor of 4.** The dominant factor is run-to-run variance on identical hardware
 and compiler, not compiler choice. `cspa_correctness` took 111.83 s and
