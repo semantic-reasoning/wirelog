@@ -1983,11 +1983,13 @@ endif
 # deletion; run scripts/release/generate-sbom.sh to seed.  Fails when dependencies
 # change without a baseline update (enforces explicit review of dependency drift).
 if sh.found()
+  # Allow 360 s for Syft on busy self-hosted runners under the 50%
+  # shell gate walltime budget. The scan took 117.77 s in run 52471267657.
   test('sbom_snapshot', sh,
        args: [meson.project_source_root() / 'scripts/ci/check-sbom-snapshot.sh',
               meson.project_build_root()],
        suite: 'sbom',
-       timeout: 120)
+       timeout: 720)
 endif
 
 # Issue #1339: the snapshot records which nanoarrow commit it described, and
