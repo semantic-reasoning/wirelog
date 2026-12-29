@@ -795,13 +795,13 @@ def check_success(stdout, parts, details, *, batch=False):
             raise ValueError(f"unobserved evaluating Snapshot at {i}")
         if position in (3, 6, 9) and (name != "wl_session_snapshot" or maximum > 256):
             raise ValueError(f"unobserved read-only Snapshot at {i}")
-        # Bound both ends on every C1 STEP and every interior after
-        # first evaluation. The initial metadata bind still has gaps.
+        # Check both endpoints and every interior including the first
+        # metadata bind and its transferable role standbys.
         # These are lower-bound regressions, not an upper certificate.
         if batch and name == "wl_session_step" and (
-            not 0 < first <= 256 or not 0 < last <= 256 or (i != 1 and maximum > 256)
+            not 0 < first <= 256 or not 0 < last <= 256 or maximum > 256
         ):
-            raise ValueError(f"unobserved batch STEP boundary or successor at {i}")
+            raise ValueError(f"unobserved batch STEP interval at {i}")
         if clean and batch:
             # A C1 STEP has its own BANK even without a new Original.
             if (births, count) != ((7, 28) if after_snapshot else (1, 0)):
@@ -1148,7 +1148,7 @@ def run(build, work, jobs):
             raise ValueError(f"accepted duplicate completed guard at {index}")
     # Change a middle gap without disturbing either endpoint, live peaks,
     # the vacant total or any financial receipt.
-    for index in (2, 4, 5, 7, 8, 13, 16, 19):
+    for index in (1, 2, 4, 5, 7, 8, 13, 16, 19):
         records = batch.stderr.splitlines()
         call = records[7 * index].split()
         bound = records[7 * index + 3].split()
@@ -1163,19 +1163,6 @@ def run(build, work, jobs):
                 raise
         else:
             raise ValueError(f"accepted overlong batch STEP at {index}")
-    # Only the first STEP still has an overlong interior. Preserve its
-    # maximum while independently corrupting the final handoff.
-    records = batch.stderr.splitlines()
-    call = records[7].split()
-    call[8] = "257"
-    records[7] = " ".join(call)
-    try:
-        check_batch(control, "\n".join(records))
-    except ValueError as exc:
-        if "unobserved batch STEP" not in str(exc):
-            raise
-    else:
-        raise ValueError("accepted overlong first STEP return")
     records = batch.stderr.splitlines()
     live = records[9].split()
     live[3] = str(int(live[3]) + int(live[9]))
@@ -1205,7 +1192,7 @@ def run(build, work, jobs):
         (3, 8, 257),
         (3, 8, 0),
         (3, 9, 0),
-        (3, 10, 0),
+        (3, 10, 1),
         (4, 7, 1),
     ):
         records = batch.stderr.splitlines()

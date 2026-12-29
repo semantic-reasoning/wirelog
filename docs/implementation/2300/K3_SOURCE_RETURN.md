@@ -327,10 +327,26 @@ competing channel, a complete financial head and successful settlement.
 The next actor still passes the admission, busy and actor checks. A
 binder or result descriptor goes through ordinary selection.
 
-The lower-bound regression covers both ends of all C1 STEP calls and
-the interior of both successors. First evaluation still has six gaps
-across metadata setup and bind. The existing independent receipt and
-terminal-read checks apply throughout.
+## C1 JOIN initial bind
+
+Before Original activation, deferred C1 binding can use the existing
+bounded role protocol. Keep the admission observation live until the
+first pending bind is published. Only reuse a complete head after
+excluding competing owners and a failed final observation. Check busy
+again under the next admission. The four role publications use a BANK
+cookie for the exact parked context, so a different thread may claim the
+next role. The last standby becomes the regular paid C1 observation
+instead of an unpaid ordinary entry. A bind with a live Original stays
+on its existing path.
+
+The fixture cancels the first standby, drains the stopped attempt with
+no payment, retries on another thread and takes back its live standby.
+The cursor advances from one to two to three before publishing an operation ID.
+The connected lower-bound regression checks both ends and the interior
+of all nine C1 STEP calls. A synthetic 257 in each interior fails even
+when both endpoints and every receipt are intact. The successful bind
+adds no payment or generation relative to the previous C1 binder. These
+checks do not establish independent upper bounds.
 
 ## Whole success histories and replacement neighborhoods
 

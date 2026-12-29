@@ -39587,8 +39587,14 @@ wl_columnar_session_metadata_bind_start(wl_col_session_t *sess,
     bool defer = !snapshot
         && wl_session_source_step_metadata_can_defer(&sess->base);
     step->metadata_offer.ordinary_bind_busy = &step->metadata_bind_busy;
+    /* With no live Original the C1 binder can use transferable BANK
+     * standbys between roles. A later bind with an active Original
+     * retains its existing observation and settlement path. */
     step->metadata_offer.ordinary_bind_root =
-        defer && !sess->base.source_c1_admission ? step : NULL;
+        defer && (!sess->base.source_c1_admission
+        || (sess->base.source_ordinary_join_candidate &&
+        !wl_evaluation_control_active_attempt_id(
+            sess->base.evaluation_control))) ? step : NULL;
     step->metadata_presentation_mask = WL_COLUMNAR_SESSION_PRESENTATION_BIND;
     wl_columnar_session_presentation_publish(sess, step);
     if (defer) return EAGAIN;

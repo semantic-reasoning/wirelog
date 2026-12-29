@@ -45,6 +45,7 @@ tuple(const char *name, const int64_t *row, uint32_t width, void *data)
 #ifdef WL_SESSION_TEST_HOOKS
 static unsigned refused_snapshots;
 static unsigned guard_phase;
+static unsigned bind_retries;
 static uint64_t guard_ticket;
 static wl_evaluation_control_report_t guard_original;
 static wl_session_t *nested;
@@ -113,6 +114,18 @@ reject_snapshot(wl_session_test_completed_event_t event,
     ++refused_snapshots;
 }
 
+/* BIND standbys belong to BANK until attached. Unlike the completed
+ * actor receipt below, the next role may be claimed on another thread. */
+static void *
+next_bind(void *data)
+{
+    wl_session_t *session = data;
+    CHECK(wl_session_step(session) == EAGAIN);
+    CHECK(!wl_evaluation_control_active_attempt_id(
+            session->evaluation_control));
+    return NULL;
+}
+
 static void *
 foreign_step(void *data)
 {
@@ -156,7 +169,7 @@ evaluate(wl_session_t *session, bool snapshot, unsigned expected)
     uint64_t first = wl_evaluation_control_test_join_original_samples();
     uint64_t retained = 0;
     bool resumed = false, rejected = false;
-    bool parked = false;
+    bool parked = false, bind_stopped = false;
     if (!snapshot && session->source_c1_admission) {
         guard_ticket = 0;
         guard_phase = 1;
@@ -166,7 +179,8 @@ evaluate(wl_session_t *session, bool snapshot, unsigned expected)
     do {
         CHECK(++turns < 1000000);
 #ifdef WL_SESSION_TEST_HOOKS
-        bool arm = !snapshot && !parked && session->source_c1_admission;
+        bool arm = !snapshot && !parked && session->source_c1_admission
+            && (!bind_stopped || retained);
         if (arm)
             wl_evaluation_control_test_source_observation_cancel_at =
                 WL_EVALUATION_CONTROL_TEST_SOURCE_READY_PARKED_RELEASE;
@@ -181,6 +195,37 @@ evaluate(wl_session_t *session, bool snapshot, unsigned expected)
         if (arm && !wl_evaluation_control_test_source_observation_cancel_at) {
             wl_session_test_completed_pin_t pin;
             wl_evaluation_control_report_t original, bank;
+            if (!retained && !bind_stopped) {
+                CHECK(!id && rc == EAGAIN &&
+                    !wl_session_test_completed_pin_view(session, &pin) &&
+                    !pin.selected && !pin.active_operations &&
+                    !wl_session_test_source_ready_context_rejections(session,
+                    true));
+                CHECK(wl_session_step(session) == EAGAIN &&
+                    !wl_session_test_source_pending_reset_cancel(session, &bank)
+                    && !bank.consumed &&
+                    bank.result == WL_EVALUATION_CONTROL_CANCELLED);
+                uint64_t prior[10], next[10];
+                const wl_col_session_t *col = (const wl_col_session_t *)session;
+                CHECK(!wl_columnar_session_test_metadata_bind_view(col, prior)
+                    && prior[1] == 1 && !prior[3] && !prior[4]);
+                wl_thread_t peer;
+                CHECK(!wl_thread_create(&peer, next_bind, session));
+                CHECK(!wl_thread_join(&peer));
+                CHECK(!wl_session_test_source_ready_context_rejections(session,
+                    true));
+                CHECK(!wl_columnar_session_test_metadata_bind_view(col, next)
+                    && next[1] == 2 && next[4] == prior[4] && !next[3]);
+                /* The owner now consumes the peer's live standby. */
+                CHECK(wl_session_step(session) == EAGAIN &&
+                    !wl_columnar_session_test_metadata_bind_view(col, next)
+                    && next[1] == 3 && next[4] == prior[4] && !next[3]);
+                /* Drain, peer retry and owner resumption. */
+                turns += 3;
+                ++bind_retries;
+                bind_stopped = true;
+                continue;
+            }
             CHECK(!id && rc == EAGAIN &&
                 !wl_session_test_completed_pin_view(session, &pin) &&
                 pin.selected && !pin.active_operations &&
@@ -458,7 +503,7 @@ history(bool snapshot, bool batch)
     }
 #ifdef WL_SESSION_TEST_HOOKS
     if (inner) {
-        CHECK(nested_ran && inner_events.seen == 3 &&
+        CHECK(bind_retries == 1 && nested_ran && inner_events.seen == 3 &&
             !wl_session_try_destroy(&nested) && !nested);
         wl_evaluation_control_release(inner);
     }

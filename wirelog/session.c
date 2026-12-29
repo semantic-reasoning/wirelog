@@ -104,8 +104,8 @@ struct wl_session_admission {
     /* A successful ordinary STEP can supply COMPLETE to the very next
      * Snapshot. The sole active operation or the admission mutex owns it. */
     bool snapshot_complete;
-    /* Pending C1 post-FINISH owner, with all other channels idle. */
-    bool completed_reentry;
+    /* Pending C1 bind or post-FINISH pin, with other channels idle. */
+    bool financial_reentry;
     bool closing;
     /* A source visit is running host callbacks (Issue #2487). */
     bool source_visit_active;
@@ -314,9 +314,9 @@ wl_session_snapshot_entry_end(const wl_session_t *session)
 }
 
 static WL_SESSION_THREAD_LOCAL const wl_session_t *wl_session_completed_postcall;
-/* Only the synchronous, non-HANDOFF completion endpoint can link this
- * guard. The prior STEP observation has ended and its result is owned
- * by the endpoint. Admission remains exclusive until the pending pin. */
+/* Only the synchronous completion endpoint can link this guard.
+* The prior STEP verdict is immutable. Admission remains exclusive
+* until pending pin publication or committed HANDOFF release. */
 static WL_SESSION_THREAD_LOCAL wl_evaluation_control_source_context_t *
     wl_session_completed_guard;
 
@@ -6784,14 +6784,20 @@ wl_session_operation_begin_step(wl_session_t *session,
     if (admission->snapshot_complete) admission->snapshot_complete = false;
     const wl_backend_financial_offer_t *offer;
     bool retained_role, retained_bind, published;
-    /* Only a pending post-FINISH pin with a complete descriptive head
-     * can get here. No Original, retirement or parked role remains.
-     * Consult the current head under admission, retaining the normal
-     * busy/actor gates, and fall through for bind or ready receipts. */
-    if (admission->completed_reentry) {
-        admission->completed_reentry = false;
+    /* A pending post-FINISH pin or the first pre-Original C1 bind
+     * published a complete descriptive head. No active Original,
+     * retirement or parked role remains. Recheck the current head
+     * under admission and retain the normal busy and actor gates. */
+    wl_backend_pending_bind_t pending;
+    if (admission->financial_reentry) {
+        admission->financial_reentry = false;
         offer = session->source_financial_head;
         if (!offer) goto observe_c1;
+        if (offer->ordinary_bind_root && !*offer->ordinary_bind_busy) {
+            pending.root = offer->ordinary_bind_root;
+            retained_bind = false;
+            goto begin_bind;
+        }
         if (offer->recipe && !offer->result_recipe &&
             !offer->ordinary_bind_root &&
             offer->identity == offer && offer->session == session) {
@@ -6884,7 +6890,7 @@ wl_session_operation_begin_step(wl_session_t *session,
             wl_session_checked_unlock(admission); return result;
         }
     }
-    wl_backend_pending_bind_t pending;
+
     offer = session->source_financial_head;
     /* Publication and removal of the real offer are serialized by the
      * admitted operation. Its identity and owning session are fixed while
@@ -7190,6 +7196,14 @@ attach_parked: {
         if (attached) {
             wl_session_checked_unlock(admission);
             return EAGAIN;
+        }
+        /* The last transferable bind standby becomes the usual paid
+         * C1 observation. Only ordinary STEP uses unpaid entry. */
+        if (parked_kind == WL_SESSION_SOURCE_PARKED_ORIGINAL_ENTRY
+            && session->source_c1_admission) {
+            if (admission->source_ticket.kind) wl_session_gate_fatal();
+            observation_recipe = NULL;
+            goto adopt_take;
         }
         if (parked_kind == WL_SESSION_SOURCE_PARKED_ORIGINAL_ENTRY
             || parked_kind == WL_SESSION_SOURCE_PARKED_MAIN_REBEGIN
@@ -7637,7 +7651,7 @@ wl_session_completed_owner_pending_end(wl_session_t *session,
         int stop = wl_evaluation_control_source_observation_continue(guard,
                 true, NULL);
         if (guard->identity) wl_session_gate_fatal();
-        admission->completed_reentry = eligible && !stop;
+        admission->financial_reentry = eligible && !stop;
     }
     admission->active_operations = 0;
     if (admission->closing && wl_cond_signal(&admission->idle))
@@ -7739,6 +7753,35 @@ wl_session_operation_end_step(wl_session_t *session,
             }
         }
         wl_session_source_retirement_lease_cut(lease);
+        /* Keep the original admission observation through the handoff
+         * to the first bind. Only bypass the empty ACK tail after all
+         * competing owners and the active Original have been excluded. */
+        if (session->source_c1_admission && continuation_pending &&
+            session->source_financial_head &&
+            session->source_financial_head->ordinary_bind_root &&
+            body_scope->observation_open && !admission->source_ticket.kind &&
+            !admission->completed_owner.selected &&
+            !admission->parked_subject &&
+            !admission->body_ack.id && !admission->body_ack.stopped &&
+            !admission->body_context.identity &&
+            !admission->source_status_attempt &&
+            !admission->join_original_id && !admission->join_c1_id &&
+            !admission->extrema_retirement_id &&
+            !admission->extrema_retirement_owners &&
+            !admission->terminal_sample && !admission->closing &&
+            !wl_evaluation_control_active_attempt_id(
+                session->evaluation_control) &&
+            session->backend->session_controlled_financial_head_complete){
+            wl_evaluation_control_source_linked_progress(
+                &body_scope->bank_context);
+            admission->body_ack_parked = false;
+            admission->financial_reentry =
+                !wl_session_source_observation_end(body_scope);
+            if (body_scope->observation_open) wl_session_gate_fatal();
+            wl_session_source_scope = body_scope->previous;
+            wl_session_checked_unlock(admission);
+            return;
+        }
         (void)wl_session_source_observation_end(body_scope);
         if (body_scope->observation_open) wl_session_gate_fatal();
         wl_session_source_scope = body_scope->previous;
@@ -9756,6 +9799,12 @@ wl_session_step_run(wl_session_t *session, wl_session_source_scope_t *scope,
             && state == WL_CONTROLLED_STEP_PENDING);
         if (capture_scoped) {
             (void)wl_session_source_step_checkpoint(session);
+            if (!body_capture && pending && session->source_c1_admission
+                && session->source_ordinary_join_candidate
+                && session->source_financial_head
+                && session->source_financial_head->ordinary_bind_root
+                && scope->observation_open)
+                body_capture = true;
             if (!body_capture) {
                 (void)wl_session_source_observation_end(scope);
                 if (scope->observation_open) wl_session_gate_fatal();
