@@ -54,6 +54,7 @@ static _Thread_local struct {
     /* Never cut a connected span on an overlapping BEGIN or FINISH.
      * Keep work without a published controller in the whole-call clock. */
     wl_k3_units_t connected, live_peak, vacant, vacant_gap, exposed;
+    wl_k3_units_t joined, joined_peak, overlaps;
     const char *entry_site;
     struct {
         const void *receipt, *host, *output;
@@ -105,6 +106,20 @@ wl_k3_slice(wl_k3_attempt_t *endpoint)
     unsigned other = ledger.active - root;
     unsigned bucket = 3 * root + (other > 2 ? 2 : other);
     wl_k3_units_t span = trace.total - trace.from_tick;
+    /* Independently sum the disjoint slices up to each access. A
+     * membership change can join two nonempty slices even if a longer
+     * single slice elsewhere dominates the final maximum. */
+    if (!trace.fault) {
+        if (bucket) {
+            if (span && trace.joined) ++trace.overlaps;
+            trace.joined += span;
+            if (trace.joined > trace.joined_peak)
+                trace.joined_peak = trace.joined;
+        } else if (span) trace.joined = 0;
+        if (trace.joined != trace.connected ||
+            trace.joined_peak != trace.live_peak) abort();
+        if (endpoint) trace.joined = 0;
+    }
     if (!trace.fault && bucket >= 4) {
         /* An observation names its own occurrence. A membership edge
          * alone cannot assign the preceding work to a payer. */
@@ -141,8 +156,8 @@ wl_k3_access(const void *control)
     for (unsigned i = 0; i < ledger.active; ++i) {
         wl_k3_attempt_t *a = &ledger.live[i];
         if (a->control != control) continue;
-        trace.connected = 0;
         wl_k3_slice(a);
+        trace.connected = 0;
         wl_k3_interval(a);
         trace.access = a;
         ++a->marks;
@@ -580,12 +595,13 @@ wl_k3_leave(int result)
         fputc('\n', stderr);
         if (trace.batch.phase && trace.batch.phase != 7) abort();
         fprintf(stderr,
-            "BOUND %s %llu %llu %llu %llu %llu %s %llu %llu %llu %u %u\n",
+            "BOUND %s %llu %llu %llu %llu %llu %s %llu %llu %llu %llu %llu %u %u\n",
             trace.api, trace.intervals, trace.covered, trace.excess,
             trace.entry_before, trace.entry_after,
             trace.entry_site ? trace.entry_site : "-",
             trace.live_peak, trace.vacant, trace.exposed,
-            trace.batch.phase, trace.batch.delta);
+            trace.joined_peak, trace.overlaps, trace.batch.phase,
+            trace.batch.delta);
         for (unsigned k = 0; k < 2; ++k) {
             fprintf(stderr, "MIX %s %llu %u %llu", trace.api,
                 ledger.serial, k, trace.carry[k]);

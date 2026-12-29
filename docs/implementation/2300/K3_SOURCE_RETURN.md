@@ -123,6 +123,34 @@ bound, and excludes first admission, other issuers, larger test prices,
 the callback and its CLOSE payment. It cannot establish the whole
 caller or Windows bound.
 
+### Unhosted lexical BEGIN
+
+For a lexical action and a constructor with neither a loan nor a parent,
+Core checks for a recursive host, outer Native issuer and bridge. With
+all three absent it can perform the sealed rearm and publication under
+the same control lock in `source_metadata_start`. BANK stays locked
+through context installation. The previous report, quiescence, private
+class, attachment, reference pair, inactive publication and fixed limit
+are checked before resetting the private counter. The NULL entry selects
+the same neutral cancellation read as generic BEGIN. BOOT still decides
+whether work can proceed. The lexical and constructor FINISH paths are
+unchanged. Hosted calls retain their progress and publication callbacks.
+
+The rejection fixture presents both issuers with extra references,
+a transferred owner, an active attempt, an unverified report, foreign
+controls at exhaustion and during a live successor, and a changed limit.
+All must refuse before dispatch and preserve the previous accounting.
+
+A shorter rearm can leave the largest connected interval equal to the
+largest single membership slice. To catch resets at an overlapping BEGIN
+or FINISH, the probe independently adds the disjoint LIVE slices and
+compares the running sum and peak with the direct counter at every
+membership edge and access. A nonempty vacant slice clears both sums.
+BOUND includes the reconstructed peak and count of nonempty joins before
+the unary phase and delta fields. Every evaluating batch call must
+exercise a join. Both methods retain all vacant work in the whole-call
+count and give no payment credit for these diagnostic boundaries.
+
 ### Rotation of a settled pair
 
 Admission exclusion and the

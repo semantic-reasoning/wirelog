@@ -455,9 +455,9 @@ issued_count_prepare(const void *recipe, unsigned group,
 static void
 sealed_metadata_start_rejections(void)
 {
-    for (unsigned variant = 0; variant < 28; ++variant) {
+    for (unsigned variant = 0; variant < 42; ++variant) {
         unsigned fault = variant % 7 + 1;
-        bool warm = variant >= 21;
+        bool warm = variant >= 35;
         unsigned issued = warm ? 1 : variant / 7;
         wl_evaluation_control_source_bank_t *bank = NULL;
         CHECK(!wl_evaluation_control_source_bank_create(&bank));

@@ -4137,6 +4137,18 @@ wl_evaluation_control_source_bank_run(
     return result;
 }
 
+static int wl_evaluation_control_source_metadata_start(
+    wl_evaluation_control_source_bank_t *bank, unsigned index,
+    wl_evaluation_control_source_metadata_entry_t *entry, bool observe_only);
+
+static bool
+wl_evaluation_control_source_bank_unhosted(void)
+{
+    return !wl_evaluation_control_extrema_recursive_host
+           && !wl_evaluation_control_extrema_outer_native
+           && !wl_evaluation_control_extrema_bridge;
+}
+
 /* Synchronous SOURCE constructor activation. The canonical context never
  * leaves this stack; its lane association is cleared under the same mutex
  * after real phase settlement, including failed admissions/actions. */
@@ -4189,9 +4201,16 @@ wl_evaluation_control_source_bank_run_lexical(
         .identity = &context, .bank = bank, .lane = (unsigned)index,
         .thread_cookie = &wl_evaluation_control_source_thread_cookie
     };
-    lane->context = &context;
-    rc = wl_evaluation_control_source_bank_rearm_phase(bank, (unsigned)index);
-    if (!rc) rc = wl_evaluation_control_begin(lane->control, lane);
+    if (wl_evaluation_control_source_bank_unhosted()) {
+        rc = wl_evaluation_control_source_metadata_start(bank,
+                (unsigned)index, NULL, false);
+        if (!rc) lane->context = &context;
+    } else {
+        lane->context = &context;
+        rc = wl_evaluation_control_source_bank_rearm_phase(bank,
+                (unsigned)index);
+        if (!rc) rc = wl_evaluation_control_begin(lane->control, lane);
+    }
     if (rc) {
         lane->context = NULL;
         wl_evaluation_control_source_bank_unlock(bank);
@@ -4435,6 +4454,14 @@ wl_evaluation_control_source_metadata_start(
     (void)atomic_exchange_explicit(&control->active_attempt_id,
         control->attempt_id, memory_order_release);
     lane->id = control->attempt_id; lane->running = true;
+    /* A lexical BEGIN needs the same neutral read as begin_record.
+     * BOOT still decides cancellation before dispatch. No metadata
+     * checkpoint or early settlement belongs to this caller. */
+    if (!entry) {
+        WL_EVALUATION_CONTROL_NEUTRAL_READ(control);
+        if (wl_mutex_unlock(&control->mutex)) abort();
+        return 0;
+    }
     entry->begun = true;
 #ifdef WL_SESSION_TEST_HOOKS
     wl_evaluation_control_source_metadata_test_cancel(lane, 1);
@@ -5981,6 +6008,13 @@ wl_evaluation_control_source_operation_observe_owned(
 }
 
 #ifdef WL_SESSION_TEST_HOOKS
+static int
+wl_evaluation_control_source_unreachable_action(void *payload)
+{
+    (void)payload;
+    abort();
+}
+
 static void
 wl_evaluation_control_source_metadata_probe_state(
     wl_evaluation_control_source_lane_state_t *lane,
@@ -6007,7 +6041,7 @@ wl_evaluation_control_test_source_metadata_start_rejection(
 {
     if (!bank || bank->identity != bank || !out || fault < 1 || fault > 6
         || (unsigned)index >= WL_EVALUATION_CONTROL_SOURCE_LANES
-        || (fault == 5 && !foreign) || issuer > 2) return EINVAL;
+        || (fault == 5 && !foreign) || issuer > 4) return EINVAL;
     int rc = wl_evaluation_control_source_bank_lock(bank);
     if (rc) return rc;
     wl_evaluation_control_source_lane_state_t *lane = &bank->lanes[index];
@@ -6043,7 +6077,19 @@ wl_evaluation_control_test_source_metadata_start_rejection(
         if (index != WL_EVALUATION_CONTROL_SOURCE_OPERATION) abort();
         wl_evaluation_control_source_bank_unlock(bank);
         wl_evaluation_control_source_context_t context = {0};
-        if (issuer == 1)
+        if (issuer == 3 || issuer == 4) {
+            const wl_evaluation_control_source_phase_policy_t policy = {1, 1,
+                                                                        1};
+            wl_evaluation_control_source_phase_result_t result = issuer == 3 ?
+                wl_evaluation_control_source_bank_run_lexical(bank, index,
+                    &policy, wl_evaluation_control_source_unreachable_action,
+                    NULL) :
+                wl_evaluation_control_source_bank_run_lexical_constructor(
+                bank, index, &policy,
+                wl_evaluation_control_source_unreachable_action, NULL);
+            if (result.action_called) abort();
+            rc = -result.financial_result;
+        } else if (issuer == 1)
             rc = wl_evaluation_control_source_metadata_enter_issued(bank,
                     &context);
         else {
@@ -7812,19 +7858,25 @@ wl_evaluation_control_source_bank_run_lexical_constructor_loan(
         .identity = &context, .bank = bank, .lane = (unsigned)index,
         .thread_cookie = &wl_evaluation_control_source_thread_cookie
     };
-    lane->context = &context;
-    wl_evaluation_control_source_status_attempt_t status;
-    if (loan) {
-        status = (wl_evaluation_control_source_status_attempt_t){
-            loan->grant, loan->grant->owner, loan->id
-        };
+    if (!loan && !parent && wl_evaluation_control_source_bank_unhosted()) {
+        rc = wl_evaluation_control_source_metadata_start(bank,
+                (unsigned)index, NULL, false);
+        if (!rc) lane->context = &context;
+    } else {
+        lane->context = &context;
+        wl_evaluation_control_source_status_attempt_t status;
+        if (loan) {
+            status = (wl_evaluation_control_source_status_attempt_t){
+                loan->grant, loan->grant->owner, loan->id
+            };
+        }
+        wl_evaluation_control_constructor_progress(loan, parent);
+        rc = wl_evaluation_control_source_bank_rearm_phase_status(bank,
+                (unsigned)index,
+                loan ? &status : NULL);
+        wl_evaluation_control_constructor_progress(loan, parent);
+        if (!rc) rc = wl_evaluation_control_begin(lane->control, lane);
     }
-    wl_evaluation_control_constructor_progress(loan, parent);
-    rc = wl_evaluation_control_source_bank_rearm_phase_status(bank,
-            (unsigned)index,
-            loan ? &status : NULL);
-    wl_evaluation_control_constructor_progress(loan, parent);
-    if (!rc) rc = wl_evaluation_control_begin(lane->control, lane);
     if (rc) {
         lane->context = NULL;
         wl_evaluation_control_source_bank_unlock(bank);

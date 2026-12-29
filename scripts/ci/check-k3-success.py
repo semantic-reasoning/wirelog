@@ -532,15 +532,32 @@ def check_bound(line, call, batch, totals, peaks):
     No positive conclusion follows from an optimistic gap <= 256.
     """
     _, name, _, _, marks, total, prefix, peak, *_ = call.split()
-    tag, api, count, work, excess, before, after, site, high, vacant, exposed, phase, delta = (
-        line.split()
-    )
+    (
+        tag,
+        api,
+        count,
+        work,
+        excess,
+        before,
+        after,
+        site,
+        high,
+        vacant,
+        exposed,
+        joined,
+        overlaps,
+        phase,
+        delta,
+    ) = line.split()
     # A membership change cannot cover an overlapping controller's work.
     # Still count all entry, return and intermediate work in BOUND, even
     # when there is no live controller. This does not excuse that work.
     live = sum(totals[1:])
     if (
         int(vacant) != totals[0]
+        or int(joined) != int(high)
+        or not 0 <= int(overlaps) <= live
+        or (batch and not int(overlaps))
         or not max(peaks[1:]) <= int(high) <= min(256, live)
         or bool(live) != bool(int(high))
         or not 0 <= int(exposed) <= int(vacant)
@@ -723,10 +740,6 @@ def check_success(stdout, parts, details, *, batch=False):
         evaluating = position in (1, 4, 7)
         bound, single, multiple = details[i]
         check_bound(bound, line, batch and evaluating, totals, peaks)
-        # The first evaluating batch Snapshot crosses an actual
-        # membership change. Resetting on every BEGIN loses this peak.
-        if batch and i == 12 and int(bound.split()[8]) <= max(peaks[1:]):
-            raise ValueError("missing overlapping batch interval")
         partition = mixed((single, multiple), name, serial, totals[4:], book)
         for k, values in enumerate(partition):
             payments[k].update(dict(enumerate(values)))
@@ -1116,17 +1129,22 @@ def run(build, work, jobs):
     records = batch.stderr.splitlines()
     start = 12 * 7
     bound = records[start + 3].split()
-    bound[8] = str(max(map(int, records[start + 2].split()[6::2])))
-    records[start + 3] = " ".join(bound)
-    try:
-        check_batch(control, "\n".join(records))
-    except ValueError:
-        pass
-    else:
-        raise ValueError("accepted reset at every membership change")
+    # A longer single slice can hide a missed join in the global
+    # maximum. Require both the slice sum and the actual overlap witness.
+    for field, value in ((11, int(bound[8]) - 1), (12, 0)):
+        damaged_bound = bound.copy()
+        damaged_bound[field] = str(value)
+        records[start + 3] = " ".join(damaged_bound)
+        try:
+            check_batch(control, "\n".join(records))
+        except ValueError:
+            continue
+        raise ValueError("accepted a missing or inconsistent overlap witness")
     for damaged in (" 0 0", " 7 1"):
         try:
-            check_batch(control, batch.stderr.replace(" 7 0\nMIX", damaged + "\nMIX", 1))
+            check_batch(
+                control, batch.stderr.replace(" 7 0\nMIX", damaged + "\nMIX", 1)
+            )
         except ValueError:
             continue
         raise ValueError("accepted missing ACK or wrong stack delta")
