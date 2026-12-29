@@ -3098,6 +3098,9 @@ wl_columnar_join_host_cleanup(wl_columnar_join_host_t *h,
         bool done = false;
         return wl_columnar_join_host_shape_retire(h, funding, id, &done);
     }
+    /* The schema and exchange guards can precede a complete drain
+     * turn. Observe the frame before selecting the next cleanup owner. */
+    wl_evaluation_control_join_frame_cut(funding, id);
     if (h->writer_initialized) {
         rc = wl_columnar_join_host_writer_end(h, funding, id);
         return rc ? rc : h->writer_drain.release_error;

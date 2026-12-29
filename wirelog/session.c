@@ -3964,8 +3964,10 @@ int
 wl_session_source_snapshot_body_progress(const wl_session_t *session)
 {
     wl_session_source_scope_t *scope = wl_session_source_scope;
-    if (scope && scope->session == session && scope->snapshot_observation)
+    if (scope && scope->session == session && scope->snapshot_observation) {
         wl_session_source_join_snapshot_entry(scope->session);
+        wl_session_source_join_original_cut(session, scope->admission);
+    }
     if (scope && scope->session == session && scope->metadata_step &&
         scope->retirement_lease &&
         scope->retirement_lease->retirement) {
@@ -5001,6 +5003,10 @@ wl_session_source_finance_finish(wl_session_source_finance_t *record)
             WL_EVALUATION_CONTROL_CANCELLED
             || finished.result == WL_EVALUATION_CONTROL_WORK_LIMIT;
     if (observed) wl_evaluation_control_extrema_parent_cut(&parent);
+    /* The child has no live attempt after FINISH. Only the owning
+     * actor can still sample the caller through report and disposal. */
+    if (scope && scope->lane == WL_EVALUATION_CONTROL_SOURCE_OPERATION)
+        wl_session_source_join_original_cut(scope->session, scope->admission);
     return finished.result;
 }
 
@@ -6867,6 +6873,7 @@ wl_session_source_scope_initialize_step(wl_session_source_scope_t *scope,
     wl_session_source_scope_initialize(scope, session, admission,
         WL_EVALUATION_CONTROL_SOURCE_OPERATION, true, lease);
     wl_session_source_retirement_lease_cut(lease);
+    wl_session_source_join_original_cut(session, admission);
     if (admission && lease && lease->bank &&
         (admission->extrema_retirement_owners &
         (WL_SESSION_EXTREMA_ENTRY | WL_SESSION_EXTREMA_CONSTRUCTOR)) &&
@@ -7202,6 +7209,8 @@ initialize_offer:;
          * of the scope between observations and publish it only on success. */
         wl_session_source_scope_initialize_step(scope, session, admission,
             lease);
+        if (canonical)
+            wl_evaluation_control_source_linked_progress(&scope->bank_context);
         scope->metadata_mode = retained_role ?
             WL_SESSION_SOURCE_METADATA_RETAINED_ISSUED :
             WL_SESSION_SOURCE_METADATA_ISSUED;

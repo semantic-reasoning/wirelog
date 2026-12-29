@@ -52,6 +52,7 @@ static _Thread_local struct {
     wl_k3_units_t from_tick, work[6], high[6], switch_at;
     wl_k3_units_t carry[2], observed[2][3], stores[2][3], paid[2][3];
     wl_k3_units_t excess, intervals, covered, entry_before, entry_after;
+    wl_k3_units_t extra, expanded_work, expanded_peak, expanded_excess;
     /* Never cut a connected span on an overlapping BEGIN or FINISH.
      * Keep work without a published controller in the whole-call clock. */
     wl_k3_units_t connected, live_peak, vacant, vacant_gap, exposed;
@@ -393,6 +394,17 @@ wl_k3_unary(unsigned phase, const void *receipt, const void *host,
     trace.batch.phase = phase;
 }
 
+/* Additional mandatory work shares all boundaries with the historical
+ * probe. Neither clock supplies credit against an owner's obligation. */
+void
+wl_k3_extra(unsigned amount)
+{
+    if (trace.depth && !trace.fault) {
+        if (amount > ULLONG_MAX - trace.extra) abort();
+        trace.extra += amount;
+    }
+}
+
 void
 wl_k3_count(unsigned amount, const char *name)
 {
@@ -565,6 +577,15 @@ wl_k3_boundary(const char *site, unsigned long long identity,
     if (!trace.marks++) trace.prefix = trace.gap;
     trace.covered += trace.gap;
     ++trace.intervals;
+    if (!trace.fault) {
+        if (trace.extra > ULLONG_MAX - trace.gap) abort();
+        wl_k3_units_t expanded = trace.gap + trace.extra;
+        if (expanded > ULLONG_MAX - trace.expanded_work) abort();
+        trace.expanded_work += expanded;
+        if (expanded > trace.expanded_peak) trace.expanded_peak = expanded;
+        if (expanded > 256) ++trace.expanded_excess;
+        trace.extra = 0;
+    }
     if (trace.gap > 256) {
         ++trace.excess;
         if (trace.vacant_gap) ++trace.exposed;
@@ -635,6 +656,9 @@ wl_k3_leave(int result)
                 trace.receipt[i].stores, trace.receipt[i].paid,
                 trace.receipt[i].reported);
         fputc('\n', stderr);
+        fprintf(stderr, "EXPANDED %s %llu %llu %llu %llu\n",
+            trace.api, trace.intervals, trace.expanded_work,
+            trace.expanded_peak, trace.expanded_excess);
     }
     if (trace.recovery_pending) abort();
     memset(&trace, 0, sizeof(trace));

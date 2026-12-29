@@ -456,6 +456,42 @@ maxima are 255 and 256. These scalar lower bounds do not establish
 upper bounds, including contention on the identity counter, deeper cgroup
 trees, larger plans, overlapping owners or correlated carry.
 
+## Expanded scalar counterexamples
+
+The preceding lower counts are from the historical probe. The same
+production fixture now maintains a second clock. Every candidate boundary
+closes both intervals together, including on the last return. A retry
+closes neither. EXPANDED gives the operation, interval count, work, peak
+and number above 256. It retains the original scalar count and adds one
+for each internal call target, evaluated explicit cast and directly loaded
+member, the evaluated member address on assignment, and simple internal
+returns including their operand. The independent assignment fixture
+counts two for the destination member, three for the loaded source, one
+for a cast and one store. A skipped right operand contributes nothing.
+Arguments, complex call expressions, aggregate widths and unexecuted
+branches remain incomplete. This is still a lower count.
+
+The additional count exposes excess work between lexical child FINISH,
+report validation, disposal and the next caller observation. Observe
+the caller only through the live actor binding, including at STEP scope
+initialization and Snapshot progress. The three clean batch STEPs after
+Snapshot now have 28 explicit Original progress samples and 29 accesses
+including the existing controller access. Removing just the observation
+after child FINISH restores the earlier counts. No additional payment or
+permission results. The linked issued context and the active JOIN frame
+supply separate observations during setup, cleanup selection and filter
+batch drain.
+
+| Expanded lower | Before, excess intervals | After, excess intervals | Affected calls | Peak |
+| --- | ---: | ---: | ---: | ---: |
+| Ordinary | 3,496 | 1,304 | 19/22 | 487 |
+| Batch | 123,282 | 1,651 | 22/22 | 446 |
+
+The larger count refutes the complete bound on these histories even
+where the historical count alone no longer does. The gate rejects either
+kind of excess and still requires a separate upper proof after both
+reach zero.
+
 ## Whole success histories and replacement neighborhoods
 
 The earlier local 254 recovery expression was **insufficient** for the interval.

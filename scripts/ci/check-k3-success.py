@@ -46,6 +46,7 @@ extern void wl_k3_exchange(unsigned long long, unsigned long long, unsigned long
 extern void wl_k3_access(const void *);
 extern int wl_k3_leave(int);
 extern void wl_k3_count(unsigned, const char *);
+extern void wl_k3_extra(unsigned);
 extern void wl_k3_swapped(int *);
 extern void wl_k3_boundary(const char *, unsigned long long, unsigned long long);
 extern void wl_k3_switch(const char *,unsigned);
@@ -58,28 +59,39 @@ def walk(node):
         yield from walk(child)
 
 
-def floor(node):
+def floor(node, expanded=False):
     """Mandatory scalar work. Omit ambiguous operands and aggregate widths."""
+
+    def cost(arg):
+        return floor(arg, expanded)
+
     kind = node.get("kind")
     args = node.get("inner", [])
     if kind in ("ImplicitCastExpr", "ParenExpr", "CStyleCastExpr"):
-        return floor(args[0])
+        load = (
+            node.get("castKind") == "LValueToRValue"
+            and args[0].get("kind") == "MemberExpr"
+        )
+        return cost(args[0]) + int(expanded and (load or kind == "CStyleCastExpr"))
     if kind in ("IntegerLiteral", "DeclRefExpr", "FloatingLiteral"):
         return 1
     if kind == "MemberExpr":
-        return 1 + floor(args[0])  # omit the possible load
+        return 1 + cost(args[0])
     if kind == "UnaryOperator":
-        return 1 + floor(args[0])
+        return 1 + cost(args[0])
     if kind in ("BinaryOperator", "CompoundAssignOperator"):
         if node["opcode"] == "=":
-            return 1 + floor(args[1])
+            address = (
+                cost(args[0]) if expanded and args[0]["kind"] == "MemberExpr" else 0
+            )
+            return 1 + cost(args[1]) + address
         if node["opcode"] in ("&&", "||"):
-            return 1 + floor(args[0])
+            return 1 + cost(args[0])
         if node["opcode"] == ",":
-            return sum(map(floor, args))
-        return 1 + sum(map(floor, args))
+            return sum(map(cost, args))
+        return 1 + sum(map(cost, args))
     if kind == "ConditionalOperator":
-        return 1 + floor(args[0])
+        return 1 + cost(args[0])
     return 0
 
 
@@ -87,6 +99,12 @@ def rewrite(source, tree, controller, production):
     edits = {}
     stores = Counter()
     exchanges = 0
+
+    def debit(node, overhead=0):
+        base = floor(node)
+        extra = floor(node, True) - base
+        code = f"wl_k3_count({overhead + base},__func__)"
+        return code + (f",wl_k3_extra({extra})" if extra else "")
 
     def add(at, code):
         edits.setdefault(at, []).append(code.encode())
@@ -143,7 +161,8 @@ def rewrite(source, tree, controller, production):
                     start(body) + 1,
                     "int wl_k3_token __attribute__((cleanup(wl_k3_swapped))) = 0;",
                 )
-            add(start(body) + 1, "wl_k3_count(1,__func__);")  # only the call itself
+            # The callee entry proves the call and one target evaluation.
+            add(start(body) + 1, "wl_k3_count(1,__func__);wl_k3_extra(1);")
         for node in walk(body):
             kind, args = node.get("kind"), node.get("inner", [])
             if (
@@ -384,11 +403,20 @@ def rewrite(source, tree, controller, production):
                         + identity
                         + "),",
                     )
+            # A comma expression would lose the null pointer constant.
+            if (
+                kind == "ReturnStmt"
+                and args
+                and name not in PUBLIC
+                and args[0].get("castKind") != "NullToPointer"
+                and plain(args[0])
+            ):
+                wrap(args[0], f"wl_k3_extra({1 + floor(args[0], True)}),")
             # Never move a debit through a possible observation or call.
             if kind in ("IfStmt", "WhileStmt", "DoStmt", "SwitchStmt", "ForStmt"):
                 cond = args[-1 if kind == "DoStmt" else 2 if kind == "ForStmt" else 0]
                 if cond and plain(cond):
-                    wrap(cond, f"wl_k3_count({1 + floor(cond)},__func__),")
+                    wrap(cond, debit(cond, 1) + ",")
             if kind == "CompoundStmt":
                 for stmt in args:
                     if stmt["kind"] in (
@@ -396,13 +424,13 @@ def rewrite(source, tree, controller, production):
                         "BinaryOperator",
                         "CompoundAssignOperator",
                     ) and plain(stmt):
-                        add(start(stmt), f"wl_k3_count({floor(stmt)},__func__);")
+                        add(start(stmt), debit(stmt) + ";")
                     if stmt["kind"] == "DeclStmt" and plain(stmt):
                         for var in stmt["inner"]:
                             if var.get("init") and not var.get("storageClass"):
                                 add(
                                     start(stmt),
-                                    f"wl_k3_count({1 + floor(var['inner'][0])},__func__);",
+                                    debit(var["inner"][0], 1) + ";",
                                 )
     if controller and exchanges != 1:
         raise ValueError("missing sealed pair exchange")
@@ -511,6 +539,82 @@ def receipts(line, name, serial, births, original, clean):
         closed += count
     if closed != births:
         raise ValueError(f"unretired generation at {serial}")
+
+
+def check_extra_costs():
+    # x->a = (int)y->b costs two for the destination, three for
+    # the loaded member, one explicit cast and one store. The shorter
+    # historical count excludes the address, load and cast.
+    member = {"kind": "MemberExpr", "inner": [{"kind": "DeclRefExpr"}]}
+    load = {"kind": "ImplicitCastExpr", "castKind": "LValueToRValue", "inner": [member]}
+    cast = {"kind": "CStyleCastExpr", "inner": [load]}
+    store = {"kind": "BinaryOperator", "opcode": "=", "inner": [member, cast]}
+    guard = {"kind": "BinaryOperator", "opcode": "&&", "inner": [load, store]}
+    for node, old, expanded in (
+        (member, 2, 2),
+        (load, 2, 3),
+        (cast, 2, 4),
+        (store, 3, 7),
+        (guard, 3, 4),
+    ):
+        if floor(node) != old or floor(node, True) != expanded:
+            raise ValueError("changed mandatory scalar costs")
+
+
+def expanded_records(trace, label):
+    """Check the second clock on precisely the same intervals as the first."""
+    parts = trace.splitlines()
+    if len(parts) != 22 * 8:
+        raise ValueError("incomplete expanded history")
+    clean = []
+    unresolved = total = peak = 0
+    for i in range(0, len(parts), 8):
+        *base, extra = parts[i : i + 8]
+        clean.extend(base)
+        call, bound = base[0].split(), base[3].split()
+        kind, name, count, work, maximum, excess = extra.split()
+        count, work, maximum, excess = map(int, (count, work, maximum, excess))
+        if (
+            kind != "EXPANDED"
+            or name != call[1]
+            or count != int(bound[2])
+            or not int(call[5]) < work <= maximum * count
+            or not int(call[7]) <= maximum <= work
+            or not int(bound[4]) <= excess <= count
+            or (maximum > 256) != bool(excess)
+            or (excess and work < maximum + (excess - 1) * 257)
+            or work > maximum * excess + 256 * (count - excess)
+        ):
+            raise ValueError(f"invalid expanded interval at {i // 8}")
+        unresolved += bool(excess)
+        total += excess
+        peak = max(peak, maximum)
+    print(
+        f"{label} expanded lower: {unresolved}/22 affected, {total} over 256, peak {peak}"
+    )
+    return "\n".join(clean) + "\n", unresolved
+
+
+def reject_corrupt_expanded(trace):
+    parts = trace.splitlines()
+    call = parts[7].split()
+    # All intervals cannot equal a peak above 256 if only one
+    # exceeds it. Two excesses require the peak plus at least 257.
+    count = int(call[2])
+    if count < 2:
+        raise ValueError("missing constructor observations")
+    for bad in (
+        (76, 29032, 382, 9),
+        (76, 9592, 382, 37),
+        (count, count * 512, 512, 1),
+        (count, 10000, 9900, 2),
+    ):
+        parts[7] = " ".join([*call[:2], *map(str, bad)])
+        try:
+            expanded_records("\n".join(parts), "damaged")
+        except ValueError:
+            continue
+        raise ValueError("accepted impossible expanded totals")
 
 
 def split_records(trace):
@@ -852,7 +956,9 @@ def check_success(stdout, parts, details, *, batch=False):
                 raise ValueError(f"unexpected ordinary STEP settlement at {i}")
         if clean and batch:
             # A C1 STEP has its own BANK even without a new Original.
-            if (births, count) != ((7, 28) if after_snapshot else (1, 0)):
+            # The STEP scope now samples the retained Original once more
+            # after child FINISH. This is a read, never a new debit.
+            if (births, count) != ((7, 29) if after_snapshot else (1, 0)):
                 raise ValueError(f"unexpected clean batch STEP at {i}")
         elif clean and (
             births != 2 * int(after_snapshot)
@@ -1121,6 +1227,7 @@ def reject_corrupt_histories(baseline, summary, details):
 
 
 def run(build, work, jobs):
+    check_extra_costs()
     prod = "libwirelog.a"
     hooks = "tests/libtestlib_prod.a"
     memory = "tests/libtestlib_prod_memory_hooks.a"
@@ -1135,9 +1242,11 @@ def run(build, work, jobs):
     result = subprocess.run([traced], env=env, capture_output=True, encoding="utf-8", check=True)
     if baseline != result.stdout:
         raise ValueError("instrumentation changed public results")
+    print(result.stderr, end="", flush=True)
+    reject_corrupt_expanded(result.stderr)
+    result.stderr, ordinary_extra = expanded_records(result.stderr, "ordinary")
     summary, details = split_records(result.stderr)
     unresolved = check_success(baseline, summary, details)
-    print(result.stderr, end="", flush=True)
     entries = sum(bound.split()[7] != "-" for bound, _, _ in details)
     over_limit = sum(int(bound.split()[4]) for bound, _, _ in details)
     print(f"BOUND {entries}/22 entry prefixes refute 256, {over_limit} overlong intervals")
@@ -1153,6 +1262,11 @@ def run(build, work, jobs):
     )
     if batch.stdout != control:
         raise ValueError("instrumentation changed batch results")
+    for line in batch.stderr.splitlines():
+        if line.startswith("EXPANDED "):
+            print("BATCH", line)
+    reject_corrupt_expanded(batch.stderr)
+    batch.stderr, batch_extra = expanded_records(batch.stderr, "batch")
     batch_unresolved = check_batch(control, batch.stderr)
     for expected, trace, is_batch in (
         (baseline, result.stderr, False),
@@ -1449,7 +1563,9 @@ def run(build, work, jobs):
     print(
         f"{sum(coverage.values())} intervals across 17 rotations at five sites, {over} above 256 in fault builds"
     )
-    print(f"Unresolved histories above 256: ordinary {unresolved}/22, batch {batch_unresolved}/22")
+    print(f"Historical lower above 256: ordinary {unresolved}/22, batch {batch_unresolved}/22")
+    if ordinary_extra or batch_extra:
+        return ordinary_extra + batch_extra + over
     # Even a future zero lower-bound excess cannot certify the upper.
     if not (unresolved or batch_unresolved):
         raise ValueError("no counterexample remains, expanded upper proof required")

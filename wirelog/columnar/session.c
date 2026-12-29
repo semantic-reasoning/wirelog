@@ -38149,6 +38149,9 @@ wl_columnar_session_join_source_close(wl_col_session_t *sess,
         || report.attempt_id != id || report.limit != limit
         || report.consumed != charged || report.result != financial
         || report.execution_status || report.cleanup_status) abort();
+    /* The child is closed. Keep the active JOIN caller observable
+     * between report validation and detaching the child. */
+    wl_session_source_reduce_frame_progress(&sess->base);
 #ifdef WL_SESSION_TEST_HOOKS
     if (wl_columnar_session_test_metadata_finished)
         wl_columnar_session_test_metadata_finished(sess,

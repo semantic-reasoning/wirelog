@@ -4866,6 +4866,7 @@ wl_columnar_filter_cleanup_batch_step(wl_columnar_filter_context_t *ctx,
     }
     int rc = wl_columnar_relation_private_batch_drain_step(
         &ctx->batch_drain, &ctx->batch, ctx->execution_result, done);
+    wl_evaluation_control_join_frame_cut(ctx->control, ctx->attempt_id);
     if (rc && rc == ctx->batch_drain.release_error) {
         *release_error = rc;
         return 0;

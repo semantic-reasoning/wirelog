@@ -626,9 +626,9 @@ history(bool snapshot, bool batch)
         evaluate(session, false, expected);
 #ifdef WL_SESSION_TEST_HOOKS
         /* Only the batch Snapshot successor binds its zero-work Original.
-         * No samples from a preceding occurrence can satisfy this check. */
+         * Count the extra read after child FINISH on that same occurrence. */
         CHECK(wl_evaluation_control_test_join_original_samples() - cuts ==
-            (batch && snapshot ? 27u : 0u));
+            (batch && snapshot ? 28u : 0u));
         if (!batch && !snapshot) {
             CHECK(wl_session_test_completed_repeat_count() == repeats + 1);
             CHECK(!wl_session_step(session) &&
