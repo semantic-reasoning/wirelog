@@ -1244,6 +1244,7 @@ wl_evaluation_control_completion_generation_observe(
 #ifdef WL_SESSION_TEST_HOOKS
 void (*wl_evaluation_control_test_finance_birth_claim)(void);
 unsigned wl_evaluation_control_test_finance_birth_fail;
+wl_evaluation_control_t *wl_evaluation_control_test_last_rebegin;
 uint64_t wl_evaluation_control_test_finance_birth_attempt_id;
 #endif
 
@@ -9858,6 +9859,12 @@ wl_evaluation_control_private_financier_rebegin_mode(
         memory_order_relaxed);
 #endif
     control->attempt_id = completed_id + 1;
+#ifdef WL_SESSION_TEST_HOOKS
+    if (control == wl_evaluation_control_test_last_rebegin) {
+        wl_evaluation_control_test_last_rebegin = NULL;
+        control->attempt_id = UINT64_MAX;
+    }
+#endif
     control->active = true;
     WL_RECEIPT_ISSUE(control);
     WL_EVALUATION_CONTROL_PUBLISH_ACTIVE(control);

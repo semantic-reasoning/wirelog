@@ -6301,8 +6301,8 @@ wl_session_admission_create(void)
 
 /* The permanent admission slot is the owner of both lifecycle
  * generations. Neither the backend nor Original grants permission.
- * Only the constructor allocates. A parked CLOSE may already have
- * retired its BANK and must reuse this independent attachment. */
+ * A parked CLOSE may already have retired its BANK. Reuse the
+ * independent attachment until its last generation has settled. */
 static void
 wl_session_lifecycle_finish(wl_session_lifecycle_t *owner, bool paid)
 {
@@ -6329,8 +6329,22 @@ wl_session_lifecycle_arm(wl_session_lifecycle_t *owner)
             wl_evaluation_control_private_financier_rebegin(owner->control,
                 owner, owner->identity, owner->id,
                 WL_EVALUATION_CONTROL_SOURCE_OBSERVATION_WORK);
-        if (next.protocol) return next.protocol;
-        owner->id = next.attempt_id;
+        if (next.protocol) {
+            /* Only exact, inactive, exclusively held exhaustion admits a
+             * successor. Keep the settled attachment on any failed claim. */
+            if (next.protocol != EOVERFLOW || owner->id != UINT64_MAX)
+                return next.protocol;
+            wl_session_lifecycle_t replacement =
+                wl_evaluation_control_lexical_finance_fresh_birth_try(
+                WL_EVALUATION_CONTROL_SOURCE_OBSERVATION_WORK, owner);
+            if (replacement.protocol) return replacement.protocol;
+            wl_evaluation_control_t *old = owner->control;
+            *owner = replacement;
+            wl_evaluation_control_held_progress(owner->control, owner->id);
+            if (wl_evaluation_control_detach(old,
+                owner)) wl_session_gate_fatal();
+            wl_evaluation_control_release(old);
+        } else owner->id = next.attempt_id;
     } else {
         /* As with Snapshot funding, a lost identity claim has no
         * generation and cannot pay for any part of this call. */

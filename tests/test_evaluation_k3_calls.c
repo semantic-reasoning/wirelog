@@ -6,6 +6,7 @@
 #ifdef WL_SESSION_TEST_HOOKS
 #include "../wirelog/thread.h"
 extern int wl_columnar_session_test_snapshot_allocation;
+extern wl_evaluation_control_t *wl_evaluation_control_test_last_rebegin;
 #endif
 #include "../wirelog/wirelog.h"
 #include <errno.h>
@@ -71,6 +72,43 @@ lifecycle_event(unsigned phase, wl_evaluation_control_t *control,
     lifecycle_allocation = allocation;
     lifecycle_last = *report;
     ++lifecycle_reports;
+}
+
+/* A1, Amax, B1, Bmax, C1. Cancel the three interior attempts after
+ * payment. No failed replacement may finish a generation or consume A
+ * or B a second time. */
+static void
+exhaust_lifecycle(unsigned phase, wl_evaluation_control_t *control,
+    const wl_evaluation_control_report_t *report)
+{
+    bool stop = lifecycle_reports > 0 && lifecycle_reports < 4;
+    if (phase == 2 && stop) wl_evaluation_control_request_cancel(control);
+    if (phase != 4) return;
+    uint64_t identity = wl_evaluation_control_identity(control);
+    bool last = lifecycle_reports % 2 != 0;
+    CHECK(lifecycle_reports < 5 && report && identity &&
+        (last ? identity == lifecycle_allocation : identity >
+        lifecycle_allocation) &&
+        !wl_evaluation_control_active_attempt_id(control) &&
+        !wl_evaluation_control_test_last_rebegin &&
+        report->attempt_id == (last ? UINT64_MAX : 1) &&
+        report->limit == 10 && report->consumed == 10 &&
+        !report->execution_status && !report->cleanup_status &&
+        report->result == (stop ? WL_EVALUATION_CONTROL_CANCELLED : 0) &&
+        (int)report->stop_reason == report->result);
+    if (!last && lifecycle_reports < 4)
+        wl_evaluation_control_test_last_rebegin = control;
+    lifecycle_allocation = identity;
+    ++lifecycle_reports;
+}
+
+static void
+claim_lifecycle_identity(void)
+{
+    wl_evaluation_control_test_finance_birth_claim = NULL;
+    wl_evaluation_control_t *other = NULL;
+    CHECK(!wl_evaluation_control_create(1, &other));
+    wl_evaluation_control_release(other);
 }
 
 static uint64_t rollback_identity;
@@ -736,6 +774,34 @@ history(bool snapshot, bool batch)
 #ifdef WL_SESSION_TEST_HOOKS
     CHECK(lifecycle_reports == 6 &&
         lifecycle_last.result == WL_EVALUATION_CONTROL_CANCELLED);
+    lifecycle_reports = lifecycle_allocation = 0;
+    wl_session_test_lifecycle_event = exhaust_lifecycle;
+    options.evaluation_control = control;
+    CHECK(!wl_session_create_with_options(wl_backend_columnar(), plan, 1,
+        &options, &session) && session && lifecycle_reports == 1);
+    saved = session;
+    for (unsigned cycle = 0; cycle < 2; ++cycle) {
+        if (cycle) CHECK(wl_session_try_destroy(&session) == EAGAIN &&
+                session == saved && lifecycle_reports == 3);
+        CHECK(wl_session_try_destroy(&session) == EAGAIN && session == saved &&
+            lifecycle_reports == 2 + 2 * cycle);
+        wl_evaluation_control_test_finance_birth_claim =
+            claim_lifecycle_identity;
+        CHECK(wl_session_try_destroy(&session) == EAGAIN && session == saved &&
+            !wl_evaluation_control_test_finance_birth_claim &&
+            lifecycle_reports == 2 + 2 * cycle);
+        for (unsigned fail = 1; fail <= 2; ++fail) {
+            wl_evaluation_control_test_finance_birth_fail = fail;
+            CHECK(wl_session_try_destroy(&session) == ENOMEM &&
+                session == saved &&
+                !wl_evaluation_control_test_finance_birth_fail &&
+                !wl_evaluation_control_active_attempt_id(control) &&
+                lifecycle_reports == 2 + 2 * cycle &&
+                wl_session_step(session) == EBUSY);
+        }
+    }
+    CHECK(!wl_session_try_destroy(&session) && !session &&
+        lifecycle_reports == 5);
     wl_session_test_lifecycle_event = NULL;
 #endif
     wl_evaluation_control_release(control);

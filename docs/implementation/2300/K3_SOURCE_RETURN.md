@@ -436,6 +436,14 @@ reported during mandatory FINISH without retrying freed storage. Detach
 the private owner before freeing admission. Original retains its own
 attachment until backend storage has been released.
 
+After the last generation settles, the same exclusive owner can replace
+the exhausted allocation before transfer. A lost identity claim, failed
+allocation or failed mutex initialization leaves the old report attached
+and CLOSE parked. A successful birth starts at one on a fresh identity.
+It owes its own payment and report even if the transfer later fails.
+Both JOIN fixtures force two successive exhaustions, all three birth
+failures at each boundary, and a final successful release.
+
 The synchronous backend borrow is thread-local. Dispatch replaces it
 even for an uncontrolled nested session and restores the previous owner
 before FINISH. The progress checks only read cancellation. They neither
