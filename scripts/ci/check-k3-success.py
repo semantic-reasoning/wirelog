@@ -588,30 +588,7 @@ def mixed(lines, name, serial, work, book):
 
 
 def check_batch(stdout, trace):
-    # Same signed changes and clean successors as the two-JOIN fixture.
-    calls, details = split_records(trace)
-    expected = public_results(stdout)
-    serial = 0
-    for i, (bound, single, multiple) in enumerate(details):
-        call, payer, live, book = calls[4 * i : 4 * i + 4]
-        tag, name, rc, turns, _, total, *_ = call.split()
-        kind, api, issued, generation, *_ = payer.split()
-        births = int(issued)
-        serial += births
-        label, target, ordinal, *data = live.split()
-        amounts = list(map(int, data[::2]))
-        if (
-            (tag, rc) != ("CALL", "0")
-            or (name, int(turns)) != expected[i]
-            or (kind, api) != ("PAYER", name)
-            or (label, target, int(ordinal)) != ("LIVE", name, serial)
-            or len(data) != 12
-            or sum(amounts) != int(total)
-        ):
-            raise ValueError(f"wrong batch history at {i}")
-        check_bound(bound, call, i % 11 in (1, 4, 7))
-        receipts(book, name, serial, births, int(generation), i % 11 in (2, 5, 8))
-        mixed((single, multiple), name, serial, amounts[4:], book)
+    return check_success(stdout, *split_records(trace), batch=True)
 
 
 def public_results(stdout):
@@ -635,7 +612,7 @@ def public_results(stdout):
     return expected
 
 
-def check_success(stdout, parts, details):
+def check_success(stdout, parts, details, *, batch=False):
     expected = public_results(stdout)
     calls = []
     unresolved = 0
@@ -726,13 +703,17 @@ def check_success(stdout, parts, details):
             or (issuer == "-") != (other == 0)
         ):
             raise ValueError(f"invalid activation at {i}")
-        receipts(parts[4 * i + 3], name, serial, births, attempt, clean)
+        book = parts[4 * i + 3]
+        receipts(book, name, serial, births, attempt, clean)
+        original_stores = int(book.split()[5])
         evaluating = position in (1, 4, 7)
         bound, single, multiple = details[i]
-        check_bound(bound, line, False)
-        partition = mixed((single, multiple), name, serial, totals[4:], parts[4 * i + 3])
+        check_bound(bound, line, batch and evaluating)
+        partition = mixed((single, multiple), name, serial, totals[4:], book)
         for k, values in enumerate(partition):
             payments[k].update(dict(enumerate(values)))
+        if batch and evaluating and not after_snapshot and not peaks[3]:
+            raise ValueError(f"missing batch STEP Original-only work at {i}")
         if max(peaks[4:]) > 256 or (evaluating and not min(peaks[4:])):
             raise ValueError(f"unobserved or missing mixed interval at {i}")
         closing = position == 10
@@ -747,19 +728,23 @@ def check_success(stdout, parts, details):
         # Each peak follows a single publication through active ID clear.
         expected_terminal = (0, 0)
         if evaluating and not after_snapshot:
-            expected_terminal = (20, 1660)
+            expected_terminal = (20, 1860 if batch else 1660)
         elif closing and after_snapshot:
             expected_terminal = (19, 741)
         bound, reads, span = map(int, terminal)
         if (
             (bound, reads) != expected_terminal
-            or reads > int(marks)
+            or not original_stores <= count <= int(marks) - reads
             or not 0 <= span <= min(256, other)
             or bool(span) != bool(bound)
             or (closing and other > 256)
         ):
             raise ValueError(f"invalid terminal observation at {i}: {terminal}")
-        if clean and (
+        if clean and batch:
+            # A C1 STEP has its own BANK even without a new Original.
+            if (births, count) != ((7, 27) if after_snapshot else (1, 0)):
+                raise ValueError(f"unexpected clean batch STEP at {i}")
+        elif clean and (
             births != int(after_snapshot)
             or (after_snapshot and (count != 13 or int(marks) != count or not 0 < own <= 256))
         ):
@@ -776,10 +761,17 @@ def check_success(stdout, parts, details):
         raise ValueError("missing, reordered or truncated public call")
     # Fixture receipts, not a tariff. Reject lost or reassigned payments
     # even when each individual role still fits its total report.
-    if [[p[j] for j in range(6)] for p in payments] != [
+    # #2538 enlarged the Linux cleanup allocation from 14168 to 14224
+    # bytes. Six frames now pay three additional 16-byte ZERO chunks each.
+    ordinary = [
         [11710, 4020, 38407, 943268, 36855, 6197851],
-        [22515, 57746, 214482, 3662992, 6917523, 30034405],
-    ]:
+        [22533, 57746, 214482, 3667024, 6917523, 30034405],
+    ]
+    unary = [
+        [7825, 33803, 28899, 447407, 2973494, 4648278],
+        [31284, 341062, 746214, 4932969, 38129974, 108352111],
+    ]
+    if [[p[j] for j in range(6)] for p in payments] != (unary if batch else ordinary):
         raise ValueError("mixed receipt partition changed")
     return unresolved
 
@@ -1037,7 +1029,44 @@ def run(build, work, jobs):
     )
     if batch.stdout != control:
         raise ValueError("instrumentation changed batch results")
-    check_batch(control, batch.stderr)
+    batch_unresolved = check_batch(control, batch.stderr)
+    records = batch.stderr.splitlines()
+    live = records[9].split()
+    live[3] = str(int(live[3]) + int(live[9]))
+    live[9:11] = ["0", "0"]
+    records[9] = " ".join(live)
+    try:
+        check_batch(control, "\n".join(records))
+    except ValueError:
+        pass
+    else:
+        raise ValueError("accepted missing batch STEP Original-only work")
+    # Preserve all payments and totals while corrupting the first batch
+    # evaluation. Include impossible, absent and overlong live peaks.
+    for row, field, value in (
+        (1, 4, 0),
+        (1, 4, int(records[7].split()[4]) + 1),
+        (1, -1, 257),
+        (1, -2, 1859),
+        (1, -3, 19),
+        (2, 4, -1),
+        (2, 6, 257),
+        (2, 8, 0),
+        (2, 10, 257),
+        (2, 12, 257),
+        (2, 14, 257),
+        (2, 14, 0),
+        (4, 7, 1),
+    ):
+        records = batch.stderr.splitlines()
+        record = records[7 + row].split()
+        record[field] = str(value)
+        records[7 + row] = " ".join(record)
+        try:
+            check_batch(control, "\n".join(records))
+        except ValueError:
+            continue
+        raise ValueError(f"accepted corrupt batch history at {row}/{field}")
     for damaged in (" 0 0", " 7 1"):
         try:
             check_batch(control, batch.stderr.replace(" 7 0\nMIX", damaged + "\nMIX", 1))
@@ -1136,11 +1165,11 @@ def run(build, work, jobs):
     print(
         f"{sum(coverage.values())} intervals across 17 rotations at five sites, {over} above 256 in fault builds"
     )
-    print(f"{unresolved} complete production histories have unresolved intervals above 256")
+    print(f"Unresolved histories above 256: ordinary {unresolved}/22, batch {batch_unresolved}/22")
     # Even a future zero lower-bound excess cannot certify the upper.
-    if not unresolved:
+    if not (unresolved or batch_unresolved):
         raise ValueError("no counterexample remains, expanded upper proof required")
-    return unresolved + over
+    return unresolved + batch_unresolved + over
 
 
 if __name__ == "__main__":

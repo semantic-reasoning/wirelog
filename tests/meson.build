@@ -7595,6 +7595,11 @@ test('evaluation_k3_original', test_evaluation_k3_original_exe,
      env: ['WIRELOG_JOIN_BATCH_BYTES=', 'WIRELOG_JOIN_BATCH_STRICT='],
      suite: ['unit', 'tsan'], timeout: 120)
 
+test('evaluation_k3_batch_original', test_evaluation_k3_original_exe,
+     args: ['--batch'],
+     env: ['WIRELOG_JOIN_BATCH_BYTES=64', 'WIRELOG_JOIN_BATCH_STRICT='],
+     suite: ['unit', 'tsan'], timeout: 120)
+
 test_evaluation_join_prepared_auto_exe = executable(
   'test_evaluation_join_prepared_auto', files('test_evaluation_join_prepared_auto.c'),
   include_directories: [wirelog_inc, wirelog_src_inc],

@@ -15439,6 +15439,10 @@ col_controlled_step_host_action_financed_body(wl_col_session_t *sess,
             &request, source)
         : wl_columnar_eval_serial_framed_relation(relation, sess, false,
             &request);
+    if (!lent && sess->base.source_c1_admission &&
+        sess->base.source_ordinary_join_candidate)
+        wl_evaluation_control_join_frame_cut(frame_observer.original.grant,
+            frame_observer.original.id);
     (void)wl_evaluation_control_join_frame_exchange(previous_observer);
     bool released = consume && request.reply->automatic_consumed;
     bool refused = consume && request.reply->automatic_refused;
@@ -17791,7 +17795,7 @@ static void
 wl_columnar_session_completed_capture(wl_col_session_t *sess,
     wl_columnar_controlled_step_t *step,
     const wl_evaluation_control_attempt_finish_result_t *finish,
-    uint64_t id, int result)
+    uint64_t id, int result, const wl_session_source_finance_t *source)
 {
     wl_columnar_session_completed_owner_t *c = &step->completed_owner;
     wl_columnar_session_observed_transaction_t *tx = step->transaction;
@@ -17808,9 +17812,15 @@ wl_columnar_session_completed_capture(wl_col_session_t *sess,
         || !tx->committed || !step->published ||
         tx->phase != WL_SESSION_OBSERVED_DONE
         || tx->child_active || tx->receipt_pending || tx->receipt_ack
-        || tx->observer_started || step->observer_cleanup_pending
-        || !wl_columnar_session_observed_origin_current(sess, step)
-        || wl_columnar_session_observer_main_debt(step)
+        || tx->observer_started || step->observer_cleanup_pending) return;
+    if (source && sess->base.source_c1_admission &&
+        sess->base.source_ordinary_join_candidate && source->active)
+        wl_evaluation_control_held_progress(source->control, source->id);
+    if (!wl_columnar_session_observed_origin_current(sess, step)) return;
+    if (source && sess->base.source_c1_admission &&
+        sess->base.source_ordinary_join_candidate && source->active)
+        wl_evaluation_control_held_progress(source->control, source->id);
+    if (wl_columnar_session_observer_main_debt(step)
         || j->main_owned || j->resource.identity || j->resource.session
         || j->resource.busy || sess->delta_observer ||
         sess->delta_observer_build
@@ -17944,7 +17954,7 @@ col_controlled_step_finish_inner(wl_col_session_t *sess,
             if (!finish_protocol) {
                 rc = wl_columnar_session_ended_result(&finish, result, 0);
                 wl_columnar_session_completed_capture(sess, step, &finish,
-                    finished_id, rc);
+                    finished_id, rc, source);
             }
             if (!finish_protocol && retaining && finish.report_valid &&
                 finished_id

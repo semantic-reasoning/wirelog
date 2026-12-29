@@ -797,6 +797,8 @@ controlled_step(col_join_batch_producer_t *p, uint64_t max_work)
         case COL_JOIN_BATCH_HASH:
             p->controlled_chain_row = col_arrangement_bucket_head_typed(
                 p->arr, p->right, p->key_row_storage.key_row);
+            wl_evaluation_control_join_original_progress(p->controlled_control,
+                p->controlled_attempt_id);
             p->controlled_right_row = p->controlled_chain_row;
             p->controlled_phase = p->controlled_right_row == UINT32_MAX
                 ? COL_JOIN_BATCH_ADVANCE : COL_JOIN_BATCH_MATCH;
@@ -819,6 +821,8 @@ controlled_step(col_join_batch_producer_t *p, uint64_t max_work)
                 p->op->project_count) != 0)
                 return controlled_stop(p,
                            COL_JOIN_BATCH_CONTROL_EXECUTION_ERROR, EINVAL);
+            wl_evaluation_control_join_original_progress(p->controlled_control,
+                p->controlled_attempt_id);
             if (p->batch->timestamps)
                 memset(&p->batch->timestamps[p->controlled_batch_rows], 0,
                     sizeof(col_delta_timestamp_t));

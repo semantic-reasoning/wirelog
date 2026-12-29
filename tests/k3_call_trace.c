@@ -243,7 +243,8 @@ wl_k3_publish(const void *control, wl_k3_units_t key, wl_k3_units_t id,
         if (a->terminal_reads) {
             /* Extra reads on a different occurrence cannot replace a
              * missing one on this deterministic success path. */
-            unsigned expected = !strcmp(trace.api, "wl_session_step") ? 83 :
+            unsigned expected = !strcmp(trace.api, "wl_session_step") ?
+                (trace.batch.phase == 7 ? 93 : 83) :
                 !strcmp(trace.api, "wl_session_try_destroy") ? 39 : 0;
             if (a->terminal_reads != expected || a->amount != 128 ||
                 a->payments != 1) abort();

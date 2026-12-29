@@ -1951,6 +1951,11 @@ enum { WL_EVALUATION_CONTROL_SOURCE_LANES = 2 };
 #define WL_EVALUATION_CONTROL_SOURCE_PHASE_CAPACITY \
         (UINT64_C(3) * WL_EVALUATION_CONTROL_QUANTUM)
 
+/* The Snapshot admission gate invokes the backend before its session scope
+ * exists. Only the current lexical action can borrow this OPERATION lane. */
+static WL_EVALUATION_CONTROL_SOURCE_THREAD_LOCAL const
+wl_evaluation_control_source_context_t *wl_evaluation_control_lexical_action;
+
 /* Identity cookie only, never a TLS BANK/context/control issuer. */
 static WL_EVALUATION_CONTROL_SOURCE_THREAD_LOCAL unsigned char
     wl_evaluation_control_source_thread_cookie;
@@ -3006,12 +3011,13 @@ wl_evaluation_control_join_frame_exchange(
 
 /* Ordinary JOIN reaches the same frame checkpoints without installing
  * a recursive grant. Sample only a matching, still-published generation. */
-static void
+void
 wl_evaluation_control_join_frame_cut(const wl_evaluation_control_t *control,
     uint64_t id)
 {
     const wl_evaluation_control_join_frame_t *frame =
         wl_evaluation_control_join_frame;
+    if (!frame) return;
     /* These are frame observations, separate from the held-grant
      * protocol (and its exact retry counters). */
     const wl_evaluation_control_held_t *loan = control == frame->native.grant
@@ -4104,6 +4110,17 @@ bool wl_evaluation_control_test_source_lexical_cancel_after_action;
 bool wl_evaluation_control_test_source_lexical_cancel_before_action;
 #endif
 
+void
+wl_evaluation_control_source_lexical_progress(
+    const wl_evaluation_control_source_bank_t *bank)
+{
+    const wl_evaluation_control_source_context_t *context =
+        wl_evaluation_control_lexical_action;
+    if (context && context->bank == bank &&
+        context->lane == WL_EVALUATION_CONTROL_SOURCE_OPERATION)
+        wl_evaluation_control_source_linked_progress(context);
+}
+
 wl_evaluation_control_source_phase_result_t
 wl_evaluation_control_source_bank_run_lexical(
     wl_evaluation_control_source_bank_t *bank,
@@ -4161,7 +4178,11 @@ wl_evaluation_control_source_bank_run_lexical(
     if (!rc) {
         lane->callback_active = true;
         wl_evaluation_control_source_bank_unlock(bank);
+        const wl_evaluation_control_source_context_t *previous =
+            wl_evaluation_control_lexical_action;
+        wl_evaluation_control_lexical_action = &context;
         result.action_result = action(payload);
+        wl_evaluation_control_lexical_action = previous;
         result.action_called = true;
 #ifdef WL_SESSION_TEST_HOOKS
         if (wl_evaluation_control_test_source_lexical_cancel_after_action) {

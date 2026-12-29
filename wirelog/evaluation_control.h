@@ -208,6 +208,8 @@ typedef struct {
 const wl_evaluation_control_join_frame_t *
 wl_evaluation_control_join_frame_exchange(
     const wl_evaluation_control_join_frame_t *);
+void wl_evaluation_control_join_frame_cut(const wl_evaluation_control_t *,
+    uint64_t);
 /* The caller keeps the exact generation active through registration.
  * Cancellation remains visible to FINISH even after the point of no return. */
 void wl_evaluation_control_registration_sample(wl_evaluation_control_t *,
@@ -769,6 +771,8 @@ int wl_evaluation_control_source_rearm_join_parent(
 void wl_evaluation_control_source_classifier_drop(const void *observer);
 /* Borrow only the current thread's linked, active context. This never
  * locks BANK, processes a stop or advances the observation protocol. */
+void wl_evaluation_control_source_lexical_progress(
+    const wl_evaluation_control_source_bank_t *);
 void wl_evaluation_control_source_linked_progress(
     const wl_evaluation_control_source_context_t *);
 int wl_evaluation_control_source_observation_tick(

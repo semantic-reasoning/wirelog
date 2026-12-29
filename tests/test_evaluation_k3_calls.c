@@ -48,8 +48,10 @@ foreign_step(void *data)
     wl_session_t *session = data;
     for (unsigned i = 0; i < 3; ++i) {
         uint64_t before = wl_evaluation_control_test_held_samples();
+        uint64_t original = wl_evaluation_control_test_join_original_samples();
         CHECK(wl_session_step(session) == EBUSY);
         CHECK(before == wl_evaluation_control_test_held_samples());
+        CHECK(original == wl_evaluation_control_test_join_original_samples());
     }
     return NULL;
 }
@@ -116,8 +118,6 @@ evaluate(wl_session_t *session, bool snapshot, unsigned expected)
             session->evaluation_control,
             retained);
         CHECK(wl_evaluation_control_test_join_original_samples() == last);
-    } else if (!snapshot) {
-        CHECK(last == first);
     }
 #endif
     CHECK(!rc && out.seen == (snapshot ? expected : 0));
@@ -183,7 +183,16 @@ history(bool snapshot, bool batch)
             report.attempt_id && !report.result && report.consumed &&
             !wl_evaluation_control_active_attempt_id(control));
         events.seen = 0;
+#ifdef WL_SESSION_TEST_HOOKS
+        cuts = wl_evaluation_control_test_join_original_samples();
+#endif
         evaluate(session, false, expected);
+#ifdef WL_SESSION_TEST_HOOKS
+        /* Only the batch Snapshot successor binds its zero-work Original.
+         * No samples from a preceding occurrence can satisfy this check. */
+        CHECK(wl_evaluation_control_test_join_original_samples() - cuts ==
+            (batch && snapshot ? 27u : 0u));
+#endif
         wl_evaluation_control_report_t clean;
         CHECK(!wl_evaluation_control_report(control, &clean) &&
             !wl_evaluation_control_active_attempt_id(control) &&

@@ -4910,6 +4910,8 @@ wl_columnar_filter_op_attempt_step_funded(
         wl_columnar_filter_attempt_status_init(status);
         return rc;
     }
+    wl_evaluation_control_join_frame_cut(ctx->control,
+        ctx->attempt_id);
     if (wl_columnar_eval_stack_join_row_pending(frame)) return EBUSY;
     if (ctx->stage == WL_COLUMNAR_FILTER_STAGE_RUNNING) {
         wl_columnar_filter_attempt_status_init(status);
@@ -4940,6 +4942,8 @@ wl_columnar_filter_op_attempt_step_funded(
             }
             wl_columnar_expr_attempt_numeric_free_observed(program, funding,
                 id);
+            wl_evaluation_control_join_frame_cut(ctx->control,
+                ctx->attempt_id);
             break;
         }
         ctx->stage = ctx->table.scalar_allocated || ctx->table.scalar_admitted
@@ -5167,7 +5171,11 @@ wl_columnar_filter_op_attempt_step_funded(
         wl_columnar_expr_attempt_scalar_t *scalar = ctx->scalar_program;
         ctx->scalar_program = NULL;
         wl_columnar_expr_attempt_scalar_free_observed(scalar, funding, id);
+        wl_evaluation_control_join_frame_cut(ctx->control,
+            ctx->attempt_id);
         wl_columnar_expr_attempt_numeric_free_observed(program, funding, id);
+        wl_evaluation_control_join_frame_cut(ctx->control,
+            ctx->attempt_id);
         ctx->stage = WL_COLUMNAR_FILTER_STAGE_PHYSICAL;
         break;
     }

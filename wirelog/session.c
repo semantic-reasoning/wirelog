@@ -124,7 +124,9 @@ struct wl_session_admission {
      * Only the admitted backend publishes this binding. It confers neither
      * Native cleanup authority nor a Source receipt. */
     uintptr_t join_original_root;
-    uint64_t join_original_id;
+    /* A C1 JOIN has its own BANK protocol. Its observer cannot select
+    * Original reserve rotation or lend the Original to completion. */
+    uint64_t join_original_id, join_c1_id;
     const void *join_original_actor;
     uint64_t source_status_attempt, extrema_retirement_id;
     wl_evaluation_control_t *extrema_retirement_native;
@@ -595,7 +597,6 @@ wl_session_source_terminal_bind(const wl_session_t *session,
     wl_session_source_scope_t *scope = wl_session_source_scope;
     if (!session || !scope || scope->session != session || !scope->admission ||
         !session->source_ordinary_join_candidate ||
-        session->source_c1_admission ||
         scope->admission != session->operation_admission ||
         (!scope->metadata_step &&
         scope->lane != WL_EVALUATION_CONTROL_SOURCE_CLOSE) ||
@@ -631,12 +632,13 @@ wl_session_source_join_snapshot_entry(const wl_session_t *session)
 {
     const wl_session_source_scope_t *scope = wl_session_source_scope;
     if (!scope || !session || scope->session != session ||
-        !scope->admission || scope->admission->join_original_id) return;
+        !scope->admission || scope->admission->join_original_id ||
+        scope->admission->join_c1_id) return;
     const wl_session_source_snapshot_observation_t *b =
         scope->snapshot_observation;
     if (!b || !session->source_ordinary_join_candidate ||
         b->session != session ||
-        scope->metadata_step || scope->session->source_c1_admission ||
+        scope->metadata_step ||
         b->scope != scope || b->identity != b ||
         b->thread_cookie != &wl_session_thread_cookie ||
         !b->control || !b->record || !b->record->active ||
@@ -652,11 +654,12 @@ static void
 wl_session_source_join_original_cut(const wl_session_t *session,
     const wl_session_admission_t *admission)
 {
-    if (admission && admission->join_original_id &&
+    if (admission &&
         admission->join_original_actor == &wl_session_thread_cookie)
         wl_evaluation_control_join_original_progress(
             session->evaluation_control,
-            admission->join_original_id);
+            admission->join_original_id ? admission->join_original_id :
+            admission->join_c1_id);
 }
 
 void
@@ -685,13 +688,13 @@ wl_session_source_join_original_bind(const wl_session_t *session,
         !session->owns_evaluation_control ||
         !session->owns_operation_admission ||
         !session->source_ordinary_join_candidate ||
-        session->source_c1_admission ||
         scope->lane != WL_EVALUATION_CONTROL_SOURCE_OPERATION ||
         !id || id != wl_evaluation_control_active_attempt_id(
             session->evaluation_control)) return;
     scope->admission->join_original_actor = &wl_session_thread_cookie;
     scope->admission->join_original_root = (uintptr_t)root;
-    scope->admission->join_original_id = id;
+    if (session->source_c1_admission) scope->admission->join_c1_id = id;
+    else scope->admission->join_original_id = id;
     wl_evaluation_control_join_original_progress(session->evaluation_control,
         id);
 }
@@ -1518,7 +1521,9 @@ wl_session_source_retirement_step_cut(const wl_session_source_scope_t *scope)
     if (scope->snapshot_observation)
         wl_session_source_join_snapshot_entry(scope->session);
     wl_session_source_join_original_cut(scope->session, scope->admission);
-    if (scope->private_step && scope->observation_open)
+    if (scope->observation_open && (scope->private_step ||
+        (scope->metadata_step && scope->session->source_c1_admission &&
+        scope->session->source_ordinary_join_candidate)))
         wl_evaluation_control_source_linked_progress(&scope->bank_context);
     if (scope->admission && scope->admission->terminal_sample)
         wl_session_source_terminal_cut(scope->session, scope->admission);
@@ -1993,6 +1998,10 @@ void
 wl_session_source_step_observe_entry(const wl_session_t *session)
 {
     wl_session_source_k3_progress(session);
+    if (session && session->source_c1_admission &&
+        session->source_ordinary_join_candidate && session->operation_admission)
+        wl_evaluation_control_source_lexical_progress(
+            session->operation_admission->source_bank);
     wl_session_source_scope_t *scope = wl_session_source_scope;
     if (!scope || scope->session != session || !scope->observation_open) {
         wl_session_admission_t *admission =
@@ -2899,6 +2908,8 @@ wl_session_source_run(wl_session_t *session,
                                                                      financial_result
                                                                          =
                                                                          ending};
+    if (scope->admission->join_c1_id)
+        wl_session_source_join_original_cut(session, scope->admission);
     return wl_evaluation_control_source_bank_run_lexical(
         scope->admission->source_bank,
         scope->lane, policy, action, payload);
@@ -2936,6 +2947,8 @@ wl_session_source_run_birth(wl_session_t *session,
     wl_evaluation_control_extrema_parent_t parent;
     bool public_step = scope->metadata_step &&
         wl_session_source_reduce_parent(scope, &parent);
+    if (scope->admission->join_c1_id)
+        wl_session_source_join_original_cut(session, scope->admission);
     wl_evaluation_control_source_phase_result_t result =
         wl_evaluation_control_source_bank_run_lexical_constructor_loan(
         scope->admission->source_bank, scope->lane, policy, action, payload,
@@ -6924,6 +6937,9 @@ initialize_bind:;
         scope->issued_pending_result = EAGAIN;
         scope->metadata_bind_root = pending.root;
         scope->issued_bound = bounded_bind;
+        if (!bounded_bind && session->source_c1_admission &&
+            session->source_ordinary_join_candidate)
+            wl_evaluation_control_source_linked_progress(&scope->bank_context);
         wl_session_source_retirement_lease_cut(lease);
         if (bounded_bind
             && wl_evaluation_control_source_metadata_observe_issued(
@@ -7442,11 +7458,14 @@ wl_session_operation_end_step(wl_session_t *session,
      * were a continuation created by this STEP call. */
     admission->controlled_step_pending = continuation_pending;
     wl_session_source_join_original_cut(session, admission);
-    if (!continuation_pending || (admission->join_original_id &&
-        admission->join_original_id != wl_evaluation_control_active_attempt_id(
+    uint64_t generation = admission->join_original_id ?
+        admission->join_original_id : admission->join_c1_id;
+    if (!continuation_pending || (generation &&
+        generation != wl_evaluation_control_active_attempt_id(
             session->evaluation_control))) {
         admission->join_original_root = 0;
         admission->join_original_id = 0;
+        admission->join_c1_id = 0;
         admission->join_original_actor = NULL;
     }
     if (!continuation_pending) {
@@ -8289,6 +8308,8 @@ wl_session_completed_owner_source_return(wl_session_t *session,
         wl_session_source_step_checkpoint_result_t source =
             wl_session_source_step_checkpoint(session);
         if (!source.selected) wl_session_gate_fatal();
+        if (session->source_c1_admission)
+            wl_session_source_terminal_cut(session, scope->admission);
         int ended = wl_session_source_observation_end(scope);
         if (scope->observation_open || scope->bank_context.identity)
             wl_session_gate_fatal();
