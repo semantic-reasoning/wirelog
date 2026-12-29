@@ -76,7 +76,8 @@ output_prefix="$out_dir/wirelog-${version}"
 # The repository-root uv environment that AGENTS.md has contributors create is
 # not a wirelog dependency either; exclude that one directory, `./`-relative
 # like the build root below (#1919).
-syft_exclude_args=(--exclude '**/workflow-tools/**' --exclude './.venv/**')
+# Skip Git object stores in the main checkout and nested subprojects.
+syft_exclude_args=(--exclude '**/workflow-tools/**' --exclude './.venv/**' --exclude '**/.git/**')
 if [ -d "$build_root" ]; then
     build_abs="$(cd "$build_root" && pwd)"
     case "$build_abs" in

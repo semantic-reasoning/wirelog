@@ -69,8 +69,9 @@ baseline="$repo_root/sbom/snapshot.txt"
 # repository root, and syft catalogs the packages installed there (meson,
 # ninja) as wirelog dependencies, so an ordinary local setup failed this gate.
 # Only the root .venv is excluded, `./`-relative for the reason given below; a
-# .venv anywhere else is still scanned. generate-sbom.sh uses the same pair.
-syft_exclude_args=(--exclude '**/workflow-tools/**' --exclude './.venv/**')
+# .venv anywhere else is still scanned. generate-sbom.sh uses the same exclusions.
+# Skip Git object stores in the main checkout and nested subprojects.
+syft_exclude_args=(--exclude '**/workflow-tools/**' --exclude './.venv/**' --exclude '**/.git/**')
 sbom_build_root="${1:-}"
 if [ -n "$sbom_build_root" ] && [ -d "$sbom_build_root" ]; then
     sbom_build_abs="$(cd "$sbom_build_root" && pwd)"

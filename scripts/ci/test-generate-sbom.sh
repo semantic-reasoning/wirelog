@@ -163,16 +163,16 @@ assert 'the SPDX document lands there too' test -f "$out/wirelog-9.9.9.spdx.json
 assert 'the CycloneDX document lands there too' test -f "$out/wirelog-9.9.9.cdx.json"
 refute 'the default directory is not touched when one is given' test -e "$repo/sbom"
 
-# Each of the three scans passes exactly the two fixed exclusions: nested
-# workflow-tools checkouts, and the repository-root uv environment (#1919).
-all_scans_exclude_workflow_tools() {
-    [[ $(wc -l < "$scanned") -eq 3 && $(wc -l < "$excludes") -eq 6 ]] || return 1
-    [[ $(grep -cxF '**/workflow-tools/**' "$excludes") -eq 3 ]] || return 1
-    [[ $(grep -cxF './.venv/**' "$excludes") -eq 3 ]] || return 1
-    ! grep -qvxF -e '**/workflow-tools/**' -e './.venv/**' "$excludes"
+# Each output uses the same fixed exclusions when the build is external.
+all_scans_exclude_metadata() {
+    [[ $(wc -l < "$scanned") -eq 3 && $(wc -l < "$excludes") -eq 9 ]] || return 1
+    local pattern
+    for pattern in '**/workflow-tools/**' './.venv/**' '**/.git/**'; do
+        [[ $(grep -cxF "$pattern" "$excludes") -eq 3 ]] || return 1
+    done
 }
-assert 'every generated SBOM excludes workflow-tools checkouts and the root .venv' \
-    all_scans_exclude_workflow_tools
+assert 'every generated SBOM excludes workflow-tools, the root .venv and Git metadata' \
+    all_scans_exclude_metadata
 assert 'the generated baseline retains the declared workflow-tools action reference once' \
     test "$(grep -Fxc './workflow-tools/.github/actions/setup-meson@UNKNOWN:NOASSERTION' "$out/snapshot.txt")" -eq 1
 refute 'the generated baseline excludes nested workflow-tools workflow files' \
@@ -201,12 +201,14 @@ check_snapshot() {
         "$repo/scripts/ci/check-sbom-snapshot.sh" "$@"
 }
 expect_status 'the snapshot gate accepts its generated baseline' 0 check_snapshot
-assert 'the snapshot gate passes exactly the two fixed exclusions' \
-    test "$(wc -l < "$check_excludes")" -eq 2
+assert 'the snapshot gate passes exactly the three fixed exclusions' \
+    test "$(wc -l < "$check_excludes")" -eq 3
 assert 'the snapshot gate passes the exact workflow-tools exclusion' \
     grep -Fxq '**/workflow-tools/**' "$check_excludes"
 assert 'the snapshot gate passes the exact root .venv exclusion' \
     grep -Fxq './.venv/**' "$check_excludes"
+assert 'the snapshot gate excludes root and nested Git metadata' \
+    grep -Fxq '**/.git/**' "$check_excludes"
 
 # --- the build tree the gate must not read (#1917) -------------------------
 # A configured meson build dir sits inside repo_root in CI, and syft reads
@@ -224,14 +226,14 @@ assert 'the gate excludes a build root inside the repo' \
     grep -Fxq './builddir-san/**' "$check_excludes"
 assert 'the gate still excludes the helper checkout alongside it' \
     grep -Fxq '**/workflow-tools/**' "$check_excludes"
-assert 'the gate passes exactly those three exclusions' \
-    test "$(wc -l < "$check_excludes")" -eq 3
+assert 'the gate passes exactly those four exclusions' \
+    test "$(wc -l < "$check_excludes")" -eq 4
 
 # Outside repo_root there is nothing to exclude: syft never walks it, and a
 # `./`-relative pattern could not name it anyway.
 check_snapshot "$tmp/fake-build"
 assert 'a build root outside the repo adds no exclusion' \
-    test "$(wc -l < "$check_excludes")" -eq 2
+    test "$(wc -l < "$check_excludes")" -eq 3
 check_snapshot_with_unexcluded_checkout() {
     SYFT_IGNORE_EXCLUDE=1 SYFT_EXCLUDES="$tmp/ignored-excludes.txt" \
         PATH="$repo/bin:$PATH" "$repo/scripts/ci/check-sbom-snapshot.sh"
@@ -275,12 +277,12 @@ SYFT_SCANNED="$scanned" SYFT_EXCLUDES="$gen_excludes" PATH="$repo/bin:$PATH" \
     "$repo/scripts/release/generate-sbom.sh" "$inside_build" "$out" >/dev/null
 assert 'the generator excludes a build root inside the repo' \
     grep -Fxq './builddir-gen/**' "$gen_excludes"
-# Three scans, three exclusions each (workflow-tools, the root .venv and the
+# Three scans, four exclusions each (Git, workflow-tools, root .venv and the
 # build root): every exclusion must reach every document, not just the
 # snapshot. A generator that excluded one from one output and not the others
 # would ship an SPDX file describing a different tree.
-assert 'every generator scan carries all three exclusions' \
-    test "$(wc -l < "$gen_excludes")" -eq 9
+assert 'every generator scan carries all four exclusions' \
+    test "$(wc -l < "$gen_excludes")" -eq 12
 assert 'every generator scan excludes the build root' \
     test "$(grep -cxF './builddir-gen/**' "$gen_excludes")" -eq 3
 
