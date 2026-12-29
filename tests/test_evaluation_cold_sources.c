@@ -5237,6 +5237,79 @@ prog_quiet_join(fixture_t *f)
         !report.consumed);
 }
 
+/* Two failed evaluating snapshots share one session. Full pressure targets
+ * admission, while the other attempt must reach JOIN after a cold scan. */
+static void
+prog_snapshot_recovery(via_t via, int mode, bool deny_first)
+{
+    const prog_t *p = find_prog("registry_join");
+    prog_where(p, via, false, deny_first ? "deny_first" : "stop_first");
+    fixture_t f;
+    fixture(&f, p->text);
+    prog_prepare(&f, p, via, false, false);
+    wl_col_session_t *col = (wl_col_session_t *)f.s;
+    col_rel_t **registry = col->rels;
+    uint32_t count = col->nrels;
+    uint64_t before = reserved(&f);
+    wl_columnar_memory_governor_t *g =
+        wl_columnar_memory_governor_ref_get(f.governor);
+    for (unsigned i = 0; i < 2; i++) {
+        bool deny = (i == 0) == deny_first;
+        hooks_clear();
+        tx_checkpoints = 0;
+        wl_columnar_memory_reservation_t pressure;
+        if (deny) {
+            wl_columnar_memory_reservation_init(&pressure);
+            CHECK(wl_columnar_memory_reserve_checked(g,
+                g->budget_bytes - before, &pressure) ==
+                WL_COLUMNAR_MEMORY_ADMISSION_OK);
+        } else {
+            stop_at = 1;
+            stop_child = EV_JOIN;
+            stop_mode = mode;
+        }
+        capture_t failed = {0, 0};
+        int rc = wl_session_snapshot(f.s, capture_tuple, &failed);
+        stop_child = 0;
+        if (deny) {
+            CHECK(wl_columnar_memory_rollback(&pressure));
+            CHECK(rc == ENOSPC && !join_checkpoints);
+        } else {
+            CHECK(checkpoints && stop_hit);
+            CHECK(rc == (mode == 1 ? WL_EVALUATION_CONTROL_CANCELLED
+                    : WL_EVALUATION_CONTROL_WORK_LIMIT));
+        }
+        CHECK(wl_session_budget_denied(f.s) == deny);
+        CHECK(!failed.rows && col->rels == registry && col->nrels == count);
+        for (unsigned j = 0; j < WL_COLUMNAR_EVAL_STACK_CLEANUP_MAX_FRAMES; j++)
+            CHECK(col->cleanup_receipts[j].state ==
+                WL_COLUMNAR_EVAL_CLEANUP_RECEIPT_FREE);
+        CHECK(!col->cleanup_pending &&
+            !wl_evaluation_control_active_attempt_id(f.control));
+        CHECK(!head_rows(f.s, "out") && !head_rows(f.s, "out2"));
+        CHECK(reserved(&f) == before);
+        CHECK(wl_session_step(f.s) == EBUSY);
+        CHECK(!wl_evaluation_control_reset(f.control));
+    }
+    hooks_clear();
+    tx_checkpoints = 0;
+    capture_t got = {0, 0}, want = {0, 0};
+    CHECK(!wl_session_snapshot(f.s, capture_tuple, &got));
+    CHECK(checkpoints && join_checkpoints && tx_checkpoints);
+    CHECK(!wl_session_budget_denied(f.s));
+    CHECK(!wl_session_snapshot(f.raw, capture_tuple, &want));
+    CHECK(got.rows && got.rows == want.rows && got.hash == want.hash);
+    CHECK(head_rows(f.s, "out") && head_rows(f.s, "out2"));
+    const qcase_t heads = {.head = "out", .head2 = "out2"};
+    expect_heads(&f, &heads);
+    hooks_clear();
+    tx_checkpoints = 0;
+    prog_quiet_join(&f);
+    CHECK(!checkpoints && !join_checkpoints && tx_checkpoints == 1);
+    expect_heads(&f, &heads);
+    fixture_destroy(&f);
+}
+
 /* A STEP, or a SNAPSHOT before it, equals the uncontrolled one. The first
  * STEP takes the route the program names and the SNAPSHOT reads the heads. After
  * a SNAPSHOT before any STEP, each later STEP passes one checkpoint of the
@@ -7060,6 +7133,16 @@ main(int argc, char **argv)
     wl_columnar_ops_test_cold_scan_checkpoint = cold_checkpoint;
     wl_columnar_ops_test_reduce_attempt_checkpoint = reduce_checkpoint;
     wl_columnar_join_test_attempt_checkpoint = join_checkpoint;
+    if (argc == 2 && !strcmp(argv[1], "snapshot_recovery")) {
+        wl_columnar_session_test_observed_transaction_checkpoint =
+            tx_checkpoint;
+        for (int mode = 1; mode <= 2; mode++)
+            for (unsigned first = 0; first < 2; first++) {
+                prog_snapshot_recovery(VIA_LOAD, mode, first != 0);
+                prog_snapshot_recovery(VIA_SEAL, mode, first != 0);
+            }
+        return 0;
+    }
     static const struct {
         const char *name;
         void (*run)(void);

@@ -7058,3 +7058,58 @@ done
 #2303 retains integrated qualification. #2370 owns whole-path Source
 accounting for #2300. Registry traversal and final destruction are covered
 separately by #2538 and #2541.
+
+### E11, E13 and F09 — successive evaluating SNAPSHOT failures (#2303)
+
+`evaluation_cold_snapshot_recovery` exercises the A2 → D3 → D2 path in
+one W=1 session per history. The program joins cold c with resident r
+and projects q into an independent second head. Both heads start empty.
+For each of SEAL and LOAD, cross cancellation and work exhaustion at
+the first JOIN checkpoint with full governor pressure on a **separate**
+attempt, in both orders. The pressure attempt must return ENOSPC before
+JOIN. Only that attempt may report a budget denial. The JOIN stop must
+reach both the scan and the requested hook. This tests isolation across
+resets. The ten within-attempt policy pairs remain with #2542.
+
+Each failure delivers nothing, leaves both heads empty, retains the registry
+base and count, clears the active attempt and all cleanup receipt slots,
+and restores the measured reservation after pressure removal. STEP must
+return EBUSY before reset. The third SNAPSHOT compares a name, width and
+tuple digest plus delivery count with the uncontrolled session. Both
+nonempty head images (types and sorted tuples) must match individually,
+including after a quiet STEP. Checked destruction and teardown return the
+governor to zero. This is a host regression, with no inferred exact work
+threshold or claim about replacing an existing nonempty image.
+
+In `wirelog/columnar/session.c`, `col_session_snapshot_controlled` clears
+the evaluating denial report on entry and retains retry state on failure.
+The private evaluation uses the #2538 scan and #2540 JOIN bounds above.
+In `wl_session_snapshot_prepare`, the initial charge is 256. Counting
+charges one per stratum and relation. Metadata initialization prepays at
+most 128 bytes per chunk. Lookup charges 32 per entry, one per registry
+slot and one per compared byte pair. A stop can leave the current paid
+chunk unfinished. The initialized prefix bounds mandatory source cleanup
+to at most one check per entered entry, with release only for live sources.
+Checked cell accumulation and byte sizing precede value allocation.
+Each row prepays eight units for dispatch before controlled scalar gather.
+After cutoff the callback batch is finite by entry and row counts.
+Callback duration and individual allocator calls are external boundaries.
+`wl_session_snapshot_free` frees storage before rolling back its credit.
+
+Representative companion checks on the same code tree:
+
+| Routes in #2293 | Checks |
+| --- | --- |
+| A1/A2 | `controlled_recovery_serial_report`, `evaluation_snapshot_cutoff` |
+| B1/B2 | `evaluation_recursive_nonlinear_recovery`, `evaluation_differential_generated-mutations` |
+| C1/C2 | `evaluation_join_host_lifecycle_delivery-retry` (signed delivery), `evaluation_lftj_hosts_admission` |
+| D1/D2/D3 | `evaluation_expression_bytes`, `evaluation_join_policy_precedence`, `evaluation_cold_schema_registry` |
+| Shared ownership | `evaluation_source_bank`, `evaluation_physical_retirement`, `evaluation_join_resource_policies` |
+
+On base `09e26099fdd5d88904af15cd204e63478b177938`, test tree
+`4b641c0562f0aabdf192e70c3d1a6436bec23786` before this ledger update,
+33 checks passed in each Linux debug build (GCC and Clang ASan/UBSan).
+Replay the new history with
+`meson test -C builddir evaluation_cold_snapshot_recovery --print-errorlogs`.
+Final #2303 acceptance still needs #2539 growth on the integrated tree
+and #2300 whole-path Source evidence from #2370.
