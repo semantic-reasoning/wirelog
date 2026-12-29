@@ -22,7 +22,7 @@ diff marker.
 
 - **access_control.dl**: Datalog program for the access control example (reference)
 - **delta_demo.c**: C program demonstrating `wirelog_easy_set_delta_cb()`
-- **example.csv**: Sample access control facts used as input
+- **example.csv**: Reference copy of the five facts inserted directly by `delta_demo.c`
 - **expected.txt**: Output of `delta_demo`, checked by the `examples` test suite
 - **meson.build**: Build configuration for `delta_demo`
 
@@ -58,7 +58,7 @@ Done.
 ### 1. Register the Callback
 
 ```c
-wirelog_easy_set_delta_cb(session, on_delta, user_data);
+wirelog_easy_set_delta_cb(s, wirelog_easy_print_delta, s);
 ```
 
 The callback fires for every output tuple that is newly derived (diff = +1)
@@ -78,21 +78,9 @@ typedef void (*wirelog_on_delta_fn)(
 
 ### 3. Symbol Interning
 
-Wirelog stores `symbol` column values as integer IDs. To produce
-human-readable output in the callback, use `wl_intern_reverse()`:
-
-```c
-static void
-on_delta(const char *relation, const int64_t *row, uint32_t ncols,
-         int32_t diff, void *user_data)
-{
-    const wl_intern_t *intern = (const wl_intern_t *)user_data;
-    const char *user = wl_intern_reverse(intern, row[0]);
-    const char *perm = wl_intern_reverse(intern, row[1]);
-    printf("%c %s(\"%s\", \"%s\")\n",
-           diff > 0 ? '+' : '-', relation, user, perm);
-}
-```
+Wirelog stores `symbol` values as integer IDs. The demo passes the open
+session `s` as the callback's user data so `wirelog_easy_print_delta()`
+can look up the column types and print each symbol as a quoted string.
 
 To insert facts with symbol columns from C code, intern your strings
 with `wirelog_easy_intern()` first:
