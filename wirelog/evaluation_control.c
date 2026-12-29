@@ -9346,9 +9346,16 @@ wl_evaluation_control_source_bank_destroy(
     final_context.bank = bank;
     final_context.lane = index;
     final_context.thread_cookie = &wl_evaluation_control_source_thread_cookie;
-    lane->context = &final_context;
-    rc = wl_evaluation_control_source_bank_rearm_phase(bank, index);
-    if (!rc) rc = wl_evaluation_control_begin(lane->control, lane);
+    bool direct = wl_evaluation_control_source_bank_unhosted();
+    if (direct) {
+        rc = wl_evaluation_control_source_metadata_start(bank, index, NULL,
+                false);
+        if (!rc) lane->context = &final_context;
+    } else {
+        lane->context = &final_context;
+        rc = wl_evaluation_control_source_bank_rearm_phase(bank, index);
+        if (!rc) rc = wl_evaluation_control_begin(lane->control, lane);
+    }
     if (rc) {
         lane->context = NULL;
         wl_evaluation_control_source_bank_unlock(bank);
@@ -9369,7 +9376,10 @@ wl_evaluation_control_source_bank_destroy(
                 UINT64_C(24));
     if (!rc) rc = wl_evaluation_control_source_bank_charge(lane,
                 UINT64_C(160));
-    int finished = wl_evaluation_control_source_bank_finish_phase(lane);
+    int finished = direct ?
+        wl_evaluation_control_source_bank_finish_observed_constructor_phase(
+        bank, index, &final_context, NULL, NULL) :
+        wl_evaluation_control_source_bank_finish_phase(lane);
     lane->context = NULL;
     if (rc || finished) {
         wl_evaluation_control_source_bank_unlock(bank);
@@ -9379,8 +9389,15 @@ wl_evaluation_control_source_bank_destroy(
     wl_evaluation_control_source_bank_unlock(bank);
     for (unsigned i = 0; i < WL_EVALUATION_CONTROL_SOURCE_LANES; ++i) {
         lane = &bank->lanes[i];
-        if (wl_evaluation_control_detach(lane->control, lane)) abort();
-        wl_evaluation_control_release(lane->control);
+        wl_evaluation_control_t *control = lane->control;
+        /* BANK quiescence, checked under exclusion before closing,
+         * precludes new borrowers. No callable control escapes this
+         * class. Drop the allocation reference, then the attachment. */
+        if (control->source_bank_class != bank || control->owner != lane
+            || control->active) abort();
+        wl_evaluation_control_release_nonfinal(control);
+        control->owner = NULL;
+        wl_evaluation_control_release(control);
     }
     bank->identity = NULL;
     wl_mutex_destroy(&bank->mutex);

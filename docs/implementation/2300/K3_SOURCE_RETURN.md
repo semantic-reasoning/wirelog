@@ -1392,3 +1392,26 @@ observer, the resumed observer, and the resumed observer after Original
 turnover. Each checks that every observed reserve generation either paid
 224 once or closed once at zero, along with rows, callback history, pending
 input, successor balance and retry.
+
+### Expanded lifecycle checks
+
+For each ordinary and batch fixture the expanded counter checks both
+CREATE calls and both checked CLOSE calls. A 257-unit mutation at any
+one of the eight records must fail. These are lower-bound screens.
+They leave the separate upper-bound and correlated carry proofs open.
+
+On checked JOIN destruction, the preparation guard opens before scope
+setup. After the emergency grants settle, a remaining Snapshot funding
+attachment uses its own CLOSE metadata action. BOOT pays 208, CURRENT
+pays 224 and CLOSE pays 80. A refusal before the action preserves the
+slot. A refusal after detach preserves the cleared slot. Neither failure
+commits destruction. The successor proceeds from the retained state.
+For each successful fixture this adds one BANK issue, three stores and
+512 settled BANK units. The Original and private totals are unchanged.
+
+The last unhosted BANK call uses the same sealed rearm and verified
+settlement as the lexical constructor. Under BANK exclusion it proves
+every lane is quiescent and verifies the final CLOSE report before
+marking the bank closed. No new borrowers are admitted. Each private
+controller then drops the allocation reference while its attachment
+still pins it, clears its owner and releases the attachment.

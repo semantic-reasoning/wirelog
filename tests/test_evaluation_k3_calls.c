@@ -6,6 +6,7 @@
 #ifdef WL_SESSION_TEST_HOOKS
 #include "../wirelog/thread.h"
 extern int wl_columnar_session_test_snapshot_allocation;
+extern unsigned wl_columnar_session_test_funding_stop;
 extern wl_evaluation_control_t *wl_evaluation_control_test_last_rebegin;
 #endif
 #include "../wirelog/wirelog.h"
@@ -755,6 +756,22 @@ history(bool snapshot, bool batch)
             && bank.result == WL_EVALUATION_CONTROL_CANCELLED
             && bank.stop_reason == WL_EVALUATION_CONTROL_CANCELLED
             && !bank.execution_status && !bank.cleanup_status);
+    }
+    /* A denied CURRENT retains the Snapshot attachment. A denied
+     * CLOSE follows its release. Both keep the caller's session slot. */
+    for (unsigned phase = 1; phase <= 2; ++phase) {
+        wl_evaluation_control_report_t bank;
+        wl_columnar_session_test_funding_stop = phase;
+        CHECK(wl_session_try_destroy(&session) == EAGAIN && session == saved &&
+            !wl_columnar_session_test_funding_stop &&
+            (!!((const wl_col_session_t *)session)->snapshot_source_funding ==
+            (phase == 1)) &&
+            wl_session_step(session) == EBUSY &&
+            !wl_session_test_source_parked_close_reset_cancel(session, &bank) &&
+            bank.consumed == (phase == 1 ? 208u : 432u) &&
+            bank.stop_reason == WL_EVALUATION_CONTROL_CANCELLED &&
+            bank.result == WL_EVALUATION_CONTROL_CANCELLED &&
+            !bank.execution_status && !bank.cleanup_status);
     }
     /* All retries below occur after BANK retirement. The same private
      * slot survives both payment refusals and two failed owner transfers. */

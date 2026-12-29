@@ -595,29 +595,30 @@ def expanded_records(trace, label):
     return "\n".join(clean) + "\n", unresolved
 
 
-def check_creation_intervals(trace):
-    """Both constructor histories must pass the expanded lower-bound screen."""
+def check_lifecycle_intervals(trace, operation):
+    """Both lifecycle histories must pass the expanded lower-bound screen."""
     rows = [
         line.split() for line in trace.splitlines()
-        if line.startswith("EXPANDED wl_session_create_with_options ")
+        if line.startswith(f"EXPANDED wl_session_{operation} ")
     ]
     if len(rows) != 2 or any(int(row[4]) > 256 or int(row[5]) for row in rows):
-        raise ValueError("missing or overlong constructor interval")
+        raise ValueError(f"missing or overlong {operation} interval")
 
 
-def reject_overlong_creation(trace):
-    check_creation_intervals(trace)
+def reject_overlong_lifecycle(trace):
     parts = trace.splitlines()
-    for index, line in enumerate(parts):
-        if not line.startswith("EXPANDED wl_session_create_with_options "):
-            continue
-        parts[index] = " ".join([*line.split()[:4], "257", "1"])
-        try:
-            check_creation_intervals("\n".join(parts))
-        except ValueError:
-            parts[index] = line
-            continue
-        raise ValueError("accepted a 257-unit constructor interval")
+    for operation in ("create_with_options", "try_destroy"):
+        check_lifecycle_intervals(trace, operation)
+        for index, line in enumerate(parts):
+            if not line.startswith(f"EXPANDED wl_session_{operation} "):
+                continue
+            parts[index] = " ".join([*line.split()[:4], "257", "1"])
+            try:
+                check_lifecycle_intervals("\n".join(parts), operation)
+            except ValueError:
+                parts[index] = line
+                continue
+            raise ValueError(f"accepted a 257-unit {operation} interval")
 
 
 def reject_corrupt_expanded(trace):
@@ -910,15 +911,16 @@ def check_success(stdout, parts, details, *, batch=False):
             if not closing and (births != 2 or not peaks[2]):
                 raise ValueError(f"missing independent constructor overlap at {i}")
         if closing:
-            # Preparation uses BANK. It cannot fund the committed release.
+            # The preparation guard pays ten. A separate CLOSE action
+            # releases the Snapshot funding slot. Neither funds commit.
             prior = (51, 153, 6637) if after_snapshot else (10, 30, 5448)
             issues, stores, amount = prior
             if tuple(map(int, book.split()[8:13])) != (
-                issues + 1,
+                issues + 2,
                 0,
-                stores + 1,
-                amount + 10,
-                amount + 10,
+                stores + 1 + 3,
+                amount + 10 + 208 + 224 + 80,
+                amount + 10 + 208 + 224 + 80,
             ):
                 raise ValueError(f"unexpected CLOSE preparation settlement at {i}")
         if (evaluating or closing) and not peaks[1]:
@@ -1268,7 +1270,7 @@ def run(build, work, jobs):
     if baseline != result.stdout:
         raise ValueError("instrumentation changed public results")
     print(result.stderr, end="", flush=True)
-    reject_overlong_creation(result.stderr)
+    reject_overlong_lifecycle(result.stderr)
     reject_corrupt_expanded(result.stderr)
     result.stderr, ordinary_extra = expanded_records(result.stderr, "ordinary")
     summary, details = split_records(result.stderr)
@@ -1291,7 +1293,7 @@ def run(build, work, jobs):
     for line in batch.stderr.splitlines():
         if line.startswith("EXPANDED "):
             print("BATCH", line)
-    reject_overlong_creation(batch.stderr)
+    reject_overlong_lifecycle(batch.stderr)
     reject_corrupt_expanded(batch.stderr)
     batch.stderr, batch_extra = expanded_records(batch.stderr, "batch")
     batch_unresolved = check_batch(control, batch.stderr)

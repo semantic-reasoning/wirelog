@@ -7927,6 +7927,16 @@ wl_session_snapshot_source_funding_close(wl_col_session_t *sess)
     return 0;
 }
 
+#ifdef WL_SESSION_TEST_HOOKS
+unsigned wl_columnar_session_test_funding_stop;
+#endif
+
+static int
+wl_columnar_session_release_snapshot_funding(void *payload)
+{
+    return wl_session_snapshot_source_funding_close(payload);
+}
+
 static int
 wl_columnar_session_k3_grant_release(void *payload)
 {
@@ -8743,7 +8753,28 @@ col_session_destroy_prepare(wl_session_t *session)
     if (rc) return rc;
     int grants = wl_columnar_session_k3_grants_close(sess);
     if (grants) return grants;
-    grants = wl_session_snapshot_source_funding_close(sess);
+    /* The last emergency grant has settled. Fund the independent
+     * Snapshot attachment before retiring admission reserves. A late
+     * stop leaves a cleared slot and the retry cannot release it twice. */
+    if (sess->snapshot_source_funding && session->evaluation_control &&
+        session->source_ordinary_join_candidate) {
+        if (!wl_session_source_close_scope_owned(session)) return EBUSY;
+#ifdef WL_SESSION_TEST_HOOKS
+        if (wl_columnar_session_test_funding_stop == 1)
+            wl_evaluation_control_test_source_lexical_cancel_before_action =
+                true;
+        if (wl_columnar_session_test_funding_stop == 2)
+            wl_evaluation_control_test_source_lexical_cancel_after_action =
+                true;
+        wl_columnar_session_test_funding_stop = 0;
+#endif
+        wl_evaluation_control_source_phase_result_t result =
+            wl_session_source_operator_close_metadata(session,
+                wl_columnar_session_release_snapshot_funding, sess);
+        if (result.financial_result) return result.financial_result;
+        if (!result.action_called) return EINVAL;
+        grants = result.action_result;
+    } else grants = wl_session_snapshot_source_funding_close(sess);
     if (grants) return grants;
     sess->destroy_prepared = true;
     return 0;
@@ -9049,7 +9080,9 @@ col_session_destroy(wl_session_t *session)
         sess->compound_arena
             ? (unsigned long long)sess->compound_arena->live_handles
             : 0ULL);
+    wl_evaluation_control_lifecycle_progress();
     wl_arena_compound_arena_retire(sess->compound_arena);
+    wl_evaluation_control_lifecycle_progress();
     sess->compound_arena = NULL;
     while (sess->cold_relation) {
         wl_columnar_session_cold_relation_t *c = sess->cold_relation;
@@ -41746,6 +41779,7 @@ wl_columnar_session_controlled_step_drain_for_destroy(wl_col_session_t *sess)
     }
     wl_columnar_session_native_error_dispatch_result_t cleanup =
         wl_columnar_session_join_cleanup_dispatch(sess, step);
+    wl_session_source_close_progress(&sess->base);
     if (!cleanup.selected) cleanup =
             wl_columnar_session_unary_cleanup_dispatch(sess,
                 sess->controlled_step);

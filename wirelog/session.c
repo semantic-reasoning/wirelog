@@ -9598,20 +9598,25 @@ wl_session_destroy_claimed(wl_session_t *session,
     bool prepared = backend && backend->session_destroy_prepare;
     wl_session_source_scope_t scope;
     bool scoped = control && admission->source_bank;
-    if (scoped) {
-        wl_session_source_scope_initialize(&scope, session, admission,
-            WL_EVALUATION_CONTROL_SOURCE_CLOSE, false, NULL);
-        wl_session_source_scope = &scope;
-    }
     int rc = 0;
+    bool guarded = false;
     wl_evaluation_control_source_context_t guard;
     if (scoped && prepared && session_slot &&
         session->source_ordinary_join_candidate) {
         int entered = wl_evaluation_control_source_observation_open(
             admission->source_bank, &guard);
         if (!entered)
-            scope.close_observation = &guard;
+            guarded = true;
         else rc = entered < 0 ? -entered : WL_EVALUATION_CONTROL_CANCELLED;
+    }
+    if (scoped) {
+        wl_session_source_scope_initialize(&scope, session, admission,
+            WL_EVALUATION_CONTROL_SOURCE_CLOSE, false, NULL);
+        if (guarded) {
+            scope.close_observation = &guard;
+            wl_evaluation_control_source_linked_progress(&guard);
+        }
+        wl_session_source_scope = &scope;
     }
     const bool claimed = prepared && scoped;
     wl_session_checked_close_scope_t checked_scope;
