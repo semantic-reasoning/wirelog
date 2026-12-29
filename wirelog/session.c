@@ -7918,6 +7918,24 @@ wl_session_completed_owner_pending_end(wl_session_t *session,
 }
 
 static void
+wl_session_retirement_binding_clear(wl_session_admission_t *admission)
+{
+    admission->extrema_retirement_id = 0;
+    admission->extrema_retirement_owners = 0;
+    admission->extrema_retirement_native = NULL;
+    admission->extrema_retirement_native_id = 0;
+}
+
+static void
+wl_session_join_binding_clear(wl_session_admission_t *admission)
+{
+    admission->join_original_root = 0;
+    admission->join_original_id = 0;
+    admission->join_c1_id = 0;
+    admission->join_original_actor = NULL;
+}
+
+static void
 wl_session_operation_end_step(wl_session_t *session,
     wl_controlled_step_state_t state, bool continuation_pending,
     wl_session_source_scope_t *body_scope,
@@ -7929,6 +7947,27 @@ wl_session_operation_end_step(wl_session_t *session,
 
     if (wl_session_admission_lock(admission) != 0)
         wl_session_gate_fatal();
+    /* A completed operation with no live loan, ACK or Original can
+     * retire its bindings without revisiting inactive generations. */
+    if (!body_scope && !continuation_pending &&
+        state == WL_CONTROLLED_STEP_COMPLETE && (!lease || !lease->bank) &&
+        !admission->completed_owner.selected && !admission->body_ack.id &&
+        !admission->body_ack.stopped && !admission->body_context.identity &&
+        !admission->source_status_attempt &&
+        !wl_evaluation_control_active_attempt_id(session->evaluation_control) &&
+        !admission->ordinary_parent_rearm &&
+        !admission->closing && admission->active_operations == 1) {
+        admission->active_operations = 0;
+        admission->controlled_step_pending = false;
+        admission->controlled_step_complete = true;
+        wl_session_join_binding_clear(admission);
+        wl_session_retirement_binding_clear(admission);
+        admission->body_ack_parked = false;
+        wl_session_checked_unlock(admission);
+        return;
+    }
+    if (body_scope && body_scope->observation_open)
+        wl_evaluation_control_source_linked_progress(&body_scope->bank_context);
     wl_session_source_retirement_lease_cut(lease);
     if (admission->completed_owner.selected) {
         if (state != WL_CONTROLLED_STEP_PENDING) wl_session_gate_fatal();
@@ -7947,16 +7986,10 @@ wl_session_operation_end_step(wl_session_t *session,
     if (!continuation_pending || (generation &&
         generation != wl_evaluation_control_active_attempt_id(
             session->evaluation_control))) {
-        admission->join_original_root = 0;
-        admission->join_original_id = 0;
-        admission->join_c1_id = 0;
-        admission->join_original_actor = NULL;
+        wl_session_join_binding_clear(admission);
     }
     if (!continuation_pending) {
-        admission->extrema_retirement_id = 0;
-        admission->extrema_retirement_owners = 0;
-        admission->extrema_retirement_native = NULL;
-        admission->extrema_retirement_native_id = 0;
+        wl_session_retirement_binding_clear(admission);
     }
     if (!continuation_pending && admission->source_status_attempt
         && wl_session_source_actor_current_equal(
@@ -10348,12 +10381,12 @@ wl_session_snapshot_run(wl_session_t *session, wirelog_on_tuple_fn callback,
             if (wl_session_test_before_source_observation)
                 wl_session_test_before_source_observation(session, true);
 #endif
-            /* The columnar preflight returns this loan at its first
-             * BANK action. Nested and foreign backends settle here. */
+            /* The opted-in preflight returns this loan at its first
+             * BANK action. Nested calls and other backends settle here. */
             if (callback && !scope->previous && !wl_session_snapshot_entry &&
                 session->owns_operation_admission &&
                 scope->admission->source_bank &&
-                session->backend == wl_backend_columnar() &&
+                session->backend->session_snapshot_repeat &&
                 !session->input_load_failed) {
                 rc = wl_evaluation_control_source_operation_open_owned(
                     scope->admission->source_bank, &entry.context);

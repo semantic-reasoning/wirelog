@@ -326,7 +326,9 @@ typedef struct {
     bool session_controlled_financial_head_complete;
     /* Optional ordinary snapshot immediately following a successful
      * complete STEP. A miss leaves the session and output untouched.
-     * On acceptance the backend owns the full Original and payload. */
+     * On acceptance the backend owns the full Original and payload.
+     * Opt-in also requires ending any linked Snapshot entry before
+     * starting a BANK action or delivering a callback in session_snapshot. */
     bool (*session_snapshot_repeat)(wl_session_t *, wirelog_on_tuple_fn,
         void *, int *);
 } wl_compute_backend_t;
