@@ -182,7 +182,7 @@ typedef struct wl_session_source_scope {
     wl_evaluation_control_source_lane_t lane;
     struct wl_session_source_scope *previous;
     bool metadata_step, body_return, body_ack, ordinary_return;
-    bool snapshot_read_only;
+    bool snapshot_classified_complete;
     uint64_t ordinary_snapshot_id;
     int ordinary_snapshot_stop;
     enum {
@@ -9709,11 +9709,11 @@ wl_session_snapshot_repeat_take(const wl_session_t *session)
 }
 
 void
-wl_session_source_snapshot_read_only(wl_session_t *session)
+wl_session_source_snapshot_classified_complete(wl_session_t *session)
 {
     wl_session_source_scope_t *scope = wl_session_source_scope;
     if (wl_session_source_snapshot_observation_scope(session, scope))
-        scope->snapshot_read_only = true;
+        scope->snapshot_classified_complete = true;
 }
 
 static int
@@ -9750,7 +9750,7 @@ wl_session_snapshot_run(wl_session_t *session, wirelog_on_tuple_fn callback,
         WL_EVALUATION_CONTROL_SOURCE_OPERATION, false,
         controlled ? lease : NULL);
     if (controlled) {
-        scope->snapshot_read_only = false;
+        scope->snapshot_classified_complete = false;
         wl_session_source_scope = scope;
         if (session->source_c1_admission) {
 #ifdef WL_SESSION_TEST_HOOKS
@@ -9771,7 +9771,8 @@ wl_session_snapshot_run(wl_session_t *session, wirelog_on_tuple_fn callback,
     if (controlled) wl_session_source_scope = scope->previous;
     if (controlled)
         wl_session_operation_end_step(session,
-            !rc && scope->snapshot_read_only ? WL_CONTROLLED_STEP_COMPLETE :
+            !rc &&
+            scope->snapshot_classified_complete ? WL_CONTROLLED_STEP_COMPLETE :
             session->backend && session->backend->session_controlled_step_state
                 ? session->backend->session_controlled_step_state(session)
                 : WL_CONTROLLED_STEP_IDLE, false, NULL,

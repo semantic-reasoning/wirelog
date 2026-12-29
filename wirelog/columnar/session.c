@@ -44859,6 +44859,26 @@ footer:
             snapshot_owner->operation_id = 0;
         }
     }
+    /* Original has ended. Classify under the still-live lexical
+     * Snapshot generation. A pending terminal ACK can change the
+     * answer, so leave that case to the public return. No state or
+     * credit is borrowed across unbind, FINISH or a failed result. */
+    if (!rc && evaluating && source_enabled &&
+        session->source_ordinary_join_candidate && snapshot_owner &&
+        snapshot_owner == sess->controlled_step &&
+        !snapshot_owner->recursive_route &&
+        !snapshot_owner->observed_origin.terminal_phase) {
+        const wl_session_source_k3_borrow_t borrow = {
+            session, source.control, source.id
+        };
+        const wl_session_source_k3_borrow_t *previous =
+            wl_session_source_k3_exchange(&borrow);
+        wl_controlled_step_state_t verdict =
+            col_session_controlled_step_state(session);
+        wl_session_source_k3_exchange(previous);
+        if (verdict == WL_CONTROLLED_STEP_COMPLETE)
+            wl_session_source_snapshot_classified_complete(session);
+    }
     if (source_enabled) {
         if (wl_session_source_snapshot_observation_unbind(session,
             &observation))
@@ -44885,7 +44905,7 @@ footer:
         !prior->successor_mutation_seen && !sess->pending_input_change &&
         !sess->pending_full_input_eval &&
         !prior->observed_origin.terminal_phase) {
-        wl_session_source_snapshot_read_only(session);
+        wl_session_source_snapshot_classified_complete(session);
     }
     return rc;
 }
