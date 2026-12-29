@@ -4353,6 +4353,7 @@ wl_columnar_relation_managed_retirement_detach(
         return 0;
     }
     (void)wl_evaluation_control_extrema_grant_cut(control, id);
+    wl_evaluation_control_held_progress(control, id);
     if (!wl_columnar_memory_reservation_move_retirement(
             &retirement->tokens[index],
             source, control, id))
@@ -5248,6 +5249,7 @@ wl_columnar_relation_scalar_retirement_prepare(
     (void)wl_evaluation_control_extrema_grant_cut(control, id);
     ArrowSchemaInit(&expected_schema);
     (void)wl_evaluation_control_extrema_grant_cut(control, id);
+    wl_evaluation_control_held_progress(control, id);
     if (s->phase == WL_COLUMNAR_RELATION_SCALAR_INLINE_HEADER
         || s->phase == WL_COLUMNAR_RELATION_SCALAR_INLINE_ARITIES) {
         rc = wl_columnar_relation_scalar_retirement_inline_advance(s);
@@ -7038,6 +7040,7 @@ wl_columnar_relation_alloc_governed(col_rel_t **out, const char *name,
         rc = ENOMEM;
         goto fail;
     }
+    wl_evaluation_control_lifecycle_progress();
     rc = col_rel_new_identity(&r->relation_identity);
     if (rc != 0) {
         rc = EOVERFLOW;
@@ -21006,6 +21009,7 @@ wl_columnar_relation_scalar_source_init_attempt_controlled(
     wl_columnar_relation_constructor_attempt_reader_inert(
         &source->owner_reader);
     (void)wl_evaluation_control_extrema_recursive_progress(control, attempt_id);
+    wl_evaluation_control_held_progress(control, attempt_id);
     source->descriptor = NULL; source->owner = NULL;
     source->columns = NULL; source->timestamps = NULL;
     source->names = NULL; source->types = NULL;

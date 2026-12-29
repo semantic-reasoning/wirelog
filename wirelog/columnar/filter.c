@@ -4942,6 +4942,7 @@ wl_columnar_filter_op_attempt_step_funded(
                 wl_columnar_expr_attempt_scalar_free_observed(scalar, funding,
                     id);
             }
+            wl_evaluation_control_join_frame_cut(ctx->control, ctx->attempt_id);
             wl_columnar_expr_attempt_numeric_free_observed(program, funding,
                 id);
             wl_evaluation_control_join_frame_cut(ctx->control,
@@ -5318,6 +5319,7 @@ wl_columnar_filter_op_attempt_step_funded(
         goto protocol_error;
     }
 yield:
+    wl_evaluation_control_join_frame_cut(ctx->control, ctx->attempt_id);
     ctx->busy = false;
     wl_columnar_filter_attempt_status(ctx, status,
         ctx->stage == WL_COLUMNAR_FILTER_STAGE_DONE

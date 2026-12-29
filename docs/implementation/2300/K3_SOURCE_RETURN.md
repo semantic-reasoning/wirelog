@@ -547,6 +547,17 @@ the lexical changes there are 316 ordinary and 474 batch excess intervals
 (peaks 382 and 405). Of the 790 remaining intervals, 136 contain work
 without an active generation.
 
+The prepared parent now checks the bound caller on both sides of its
+ACK. A filter checks the current JOIN frame before program retirement
+and before returning its progress status. Reader initialization, observer
+build and credit, writer retirement and token movement sample the actual
+held generation. During relation construction the lifecycle borrower
+covers the transition from allocation to identity and reservation setup.
+These neutral reads do not establish new payment or publication authority.
+All 44 ledgers agree with the preceding revision. The remaining expanded
+excesses are 220 ordinary (peak 379) and 282 batch (peak 405), including
+136 intervals with work outside an active generation.
+
 The larger count refutes the complete bound on these histories even
 where the historical count alone no longer does. The gate rejects either
 kind of excess and still requires a separate upper proof after both

@@ -33971,6 +33971,7 @@ wl_columnar_session_prepared_parent_settle(wl_col_session_t *sess,
     o->terminal_busy = true;
     int rc = 0;
     if (p->action_settled) {
+        wl_session_source_join_original_progress(step);
         if (!p->action_pending || !p->action_outcome.needs_ack
             || !p->action_frame || !f->control || !f->retained
             || f->owner != step || !f->report_valid
@@ -34027,6 +34028,7 @@ wl_columnar_session_prepared_parent_settle(wl_col_session_t *sess,
             if (rc) {
                 o->terminal_busy = false; return rc;
             }
+            wl_session_source_join_original_progress(step);
             p->action_settled = false;
             if (p->action_outcome.launch_consumed) {
                 col_controlled_step_grant_release(step,

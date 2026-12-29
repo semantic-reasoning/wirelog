@@ -1966,6 +1966,7 @@ wl_columnar_eval_delta_observer_build_advance(wl_col_session_t *sess,
     if (!sess || !control || !ready || !id
         || wl_evaluation_control_active_attempt_id(control) != id)
         return EINVAL;
+    wl_evaluation_control_held_progress(control, id);
     *ready = false;
     wl_columnar_eval_delta_observer_build_t *b = sess->delta_observer_build;
     if (!b || b->identity != (uintptr_t)b || b->session != sess
@@ -4395,10 +4396,12 @@ wl_columnar_eval_delta_resource_credit(
         r->rollback = state == WL_COLUMNAR_MEMORY_RESERVATION_RESERVED;
         r->token_mode_set = true;
     }
+    wl_evaluation_control_held_progress(funding, id);
     bool credited = false;
     int rc = wl_columnar_memory_reservation_finish_step_funded(token,
             r->rollback,
             &credited, funding, id);
+    wl_evaluation_control_held_progress(funding, id);
     /* RELEASED is acknowledged/reset by a separate admitted action before
      * governor release or another token can reuse this continuation. */
     return rc;
