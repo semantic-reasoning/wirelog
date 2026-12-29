@@ -766,6 +766,25 @@ def check_success(stdout, parts, details, *, batch=False):
         if max(peaks[4:]) > 256 or (evaluating and not min(peaks[4:])):
             raise ValueError(f"unobserved or missing mixed interval at {i}")
         closing = position == 10
+        if closing:
+            # Exactly one new preparation guard. Do not credit a later
+            # teardown or hide a second gap behind a longer return.
+            prior = (51, 153, 6637) if after_snapshot else (10, 30, 5448)
+            issues, stores, amount = prior
+            if tuple(map(int, book.split()[8:13])) != (
+                issues + 1,
+                0,
+                stores + 1,
+                amount + 10,
+                amount + 10,
+            ):
+                raise ValueError(f"unexpected CLOSE preparation settlement at {i}")
+            if (
+                not 0 < first <= 256
+                or int(bound.split()[4]) != int(last > 256)
+                or (last > 256 and (last != maximum or right != "return"))
+            ):
+                raise ValueError(f"unobserved CLOSE preparation at {i}")
         if (evaluating or closing) and not peaks[1]:
             raise ValueError(f"missing single private activation at {i}")
         if (evaluating or (closing and after_snapshot)) and not peaks[2]:
@@ -1133,6 +1152,33 @@ def run(build, work, jobs):
                     raise
             else:
                 raise ValueError(f"accepted overlong read-only Snapshot at {index}")
+        for index in (10, 21):
+            for fault in ("debit", "extra", "suffix", "endpoint"):
+                records = trace.splitlines()
+                reason = "unobserved CLOSE preparation"
+                if fault == "debit":
+                    book = records[7 * index + 6].split()
+                    book[11] = book[12] = str(int(book[11]) - 10)
+                    records[7 * index + 6] = " ".join(book)
+                    reason = "unexpected CLOSE preparation settlement"
+                elif fault == "extra":
+                    bound = records[7 * index + 3].split()
+                    bound[4] = bound[10] = str(int(bound[4]) + 1)
+                    records[7 * index + 3] = " ".join(bound)
+                else:
+                    call = records[7 * index].split()
+                    if fault == "suffix":
+                        call[8] = "257"
+                    else:
+                        call[10] = "wl_evaluation_control_finish/atomic"
+                    records[7 * index] = " ".join(call)
+                try:
+                    check_success(expected, *split_records("\n".join(records)), batch=is_batch)
+                except ValueError as exc:
+                    if reason not in str(exc):
+                        raise
+                else:
+                    raise ValueError(f"accepted corrupt CLOSE preparation at {index}")
     # A matching report cannot authorize an extra guard charge.
     for index in (1, 4, 7):
         records = batch.stderr.splitlines()

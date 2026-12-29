@@ -10,6 +10,7 @@
  */
 
 #include "columnar/internal.h"
+#include "../session.h"
 
 #include "../wirelog-internal.h"
 
@@ -3377,10 +3378,12 @@ col_session_free_diff_arrangements(wl_col_session_t *cs)
     if (diff_registry_has_pins(cs) || cs->diff_txn_count > 0)
         return EBUSY;
     for (uint32_t i = 0; i < cs->diff_arr_count; i++) {
+        wl_session_source_close_progress(&cs->base);
         free(cs->diff_arr_entries[i].rel_name);
         free(cs->diff_arr_entries[i].key_cols);
         col_diff_arrangement_destroy(cs->diff_arr_entries[i].diff_arr);
     }
+    wl_session_source_close_progress(&cs->base);
     free(cs->diff_arr_entries);
     uint64_t metadata_and_array_bytes;
     if (!wl_columnar_memory_size_add(

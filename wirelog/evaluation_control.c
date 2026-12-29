@@ -7506,9 +7506,20 @@ wl_evaluation_control_source_metadata_continue_close_owned(
         wl_evaluation_control_request_cancel(lane->control);
     }
 #endif
+    /* A checked preparation can enclose this lexical action. BANK
+     * remains locked across both samples. A foreign or detached lane
+     * is never a substitute for the owning thread's live context. */
+    wl_evaluation_control_source_lane_state_t *parent =
+        &bank->lanes[WL_EVALUATION_CONTROL_SOURCE_OPERATION];
+    if (!parent->context || parent->context->thread_cookie !=
+        &wl_evaluation_control_source_thread_cookie ||
+        parent->observation != WL_EVALUATION_CONTROL_SOURCE_OBSERVATION_GENERIC)
+        parent = NULL;
     if (!rc && (!prepared->action || !prepared->result_published)) rc = EINVAL;
     if (!rc) rc = wl_evaluation_control_source_bank_charge(lane,
                 policy->current_work);
+    if (parent) wl_evaluation_control_held_progress(parent->control,
+            parent->id);
     if (!rc) {
         lane->callback_active = true;
         wl_evaluation_control_locked_metadata_action = true;
@@ -7522,6 +7533,8 @@ wl_evaluation_control_source_metadata_continue_close_owned(
             wl_evaluation_control_request_cancel(lane->control);
         }
 #endif
+        if (parent) wl_evaluation_control_held_progress(parent->control,
+                parent->id);
         lane->callback_active = false;
         rc = wl_evaluation_control_source_bank_charge(lane, policy->close_work);
     }

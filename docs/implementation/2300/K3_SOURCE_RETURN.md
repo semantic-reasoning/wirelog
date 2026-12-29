@@ -348,6 +348,30 @@ when both endpoints and every receipt are intact. The successful bind
 adds no payment or generation relative to the previous C1 binder. These
 checks do not establish independent upper bounds.
 
+## Checked JOIN CLOSE preparation
+
+An admitted checked CLOSE with a BANK and a prepared backend opens one
+lexical OPERATION before invoking the backend. Its own ten-unit debit
+covers the guard. It cannot pay a child action. The outer link remains
+live through the controlled drain and arrangement teardown. The current
+CLOSE metadata link and its enclosing guard are sampled independently.
+Under the BANK lock only the current thread's generic OPERATION receives
+the two extra held reads around the action. No cancellation sample
+changes the child's verdict or replays a paid terminal action.
+
+Settle the guard before the emergency grants are released. Earlier
+refusals settle it on return from preparation. Cancellation leaves the
+same slot parked. The hooked cases stop on both sides of the payment
+and on final settlement, then retry to a single successful destruction.
+The four success histories each add one BANK generation, one debit and
+ten reported units. The independent private maximum remains at most
+256, including the 19 terminal actions after Snapshot. A second gap
+and a matching debit/report shortfall are rejected in every history.
+
+The final BANK release through the public return still exceeds 256.
+Committed backend destruction is included in the diagnostic. No claim
+is made that the preparation guard or the last FINISH covers it.
+
 ## Whole success histories and replacement neighborhoods
 
 The earlier local 254 recovery expression was **insufficient** for the interval.

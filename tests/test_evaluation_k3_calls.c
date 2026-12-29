@@ -509,6 +509,25 @@ history(bool snapshot, bool batch)
     }
     if (!batch && !snapshot) CHECK(refused_snapshots == 3);
     wl_session_test_completed_event = NULL;
+    /* Refuse both sides of the guard debit and its final settlement.
+     * The last case has already drained the backend. Repeated CLOSE
+     * must retire it once, retaining the caller's slot until commit. */
+    const unsigned stops[] = {1, 2, 3, 5};
+    wl_session_t *saved = session;
+    for (unsigned i = 0; i < sizeof(stops) / sizeof(stops[0]); ++i) {
+        wl_evaluation_control_report_t bank;
+        wl_evaluation_control_test_source_observation_cancel_at = stops[i];
+        CHECK(wl_session_try_destroy(&session) == EAGAIN && session == saved
+            && !wl_evaluation_control_test_source_observation_cancel_at
+            && wl_session_step(session) == EBUSY
+            && !wl_evaluation_control_active_attempt_id(control)
+            && !wl_session_test_source_close_guard_reset(session, &bank)
+            && bank.attempt_id && bank.limit == 768
+            && bank.consumed == (stops[i] < 3 ? 0u : 10u)
+            && bank.result == WL_EVALUATION_CONTROL_CANCELLED
+            && bank.stop_reason == WL_EVALUATION_CONTROL_CANCELLED
+            && !bank.execution_status && !bank.cleanup_status);
+    }
 #endif
     CHECK(!wl_session_try_destroy(&session) && !session);
     wl_evaluation_control_release(control);

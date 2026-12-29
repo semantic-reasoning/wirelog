@@ -8676,6 +8676,7 @@ col_session_destroy_prepare(wl_session_t *session)
     int rc = sess->controlled_step
         ? wl_columnar_session_controlled_step_drain_for_destroy(sess) : 0;
     if (rc) return rc;
+    wl_session_source_close_progress(session);
     if (sess->kfusion_pending_cohort) {
         rc = wl_columnar_kfusion_retry_pending(sess);
         if (rc) return rc;
@@ -8691,8 +8692,10 @@ col_session_destroy_prepare(wl_session_t *session)
         rc = wl_columnar_eval_delta_observer_close(sess);
         if (rc) return rc;
         if (sess->diff_txn_count) return EBUSY;
+        wl_session_source_close_progress(session);
         rc = col_session_free_diff_arrangements(sess);
         if (rc) return rc;
+        wl_session_source_close_progress(session);
         rc = wl_columnar_session_source_leases_release_all(sess);
         if (rc) return rc;
         rc = wl_columnar_session_retry_deferred(sess);
@@ -8703,6 +8706,11 @@ col_session_destroy_prepare(wl_session_t *session)
          * no Source issuer or Original consumer remains after the seal. */
         sess->destroy_controlled_prepared = true;
     }
+    wl_session_source_close_progress(session);
+    /* Settle the preparation guard before any emergency grant or
+     * admission reserve is retired. Refusal keeps the session parked. */
+    rc = wl_session_source_close_guard_end(session);
+    if (rc) return rc;
     int grants = wl_columnar_session_k3_grants_close(sess);
     if (grants) return grants;
     grants = wl_session_snapshot_source_funding_close(sess);
@@ -29683,6 +29691,7 @@ wl_columnar_session_terminal_prove_context(wl_col_session_t *sess,
         int rc = wl_evaluation_control_charge_attempt(funding, id, 0);
         if (rc) return rc;
     }
+    wl_session_source_close_progress(&sess->base);
     if (o->terminal_phase <= WL_COLUMNAR_SESSION_TERMINAL_TX_FREE) {
         if (!step->transaction || step->transaction != o->transaction
             || step->transaction_initialized != o->terminal_full_header
@@ -34025,6 +34034,7 @@ wl_columnar_session_prepared_parent_drive(wl_col_session_t *sess,
     wl_columnar_session_financier_t *f = &o->terminal_funding;
     wl_session_source_k3_progress(&sess->base);
     int entry = wl_session_source_original_entry(&sess->base, step, false);
+    if (close) wl_session_source_close_progress(&sess->base);
     if (entry) {
         *selected = true;
         return entry;
@@ -34597,6 +34607,7 @@ wl_columnar_session_terminal_finance_begin(wl_col_session_t *sess,
     if (f->owner != step || !f->allocation_identity
         || f->report_valid || !f->retained) return EINVAL;
     if (f->outer_source.ready || f->snapshot_financial_stop) return EBUSY;
+    wl_session_source_close_progress(&sess->base);
     uint64_t limit = 256;
 #ifdef WL_SESSION_TEST_HOOKS
     if (wl_columnar_session_test_terminal_limit)
@@ -34618,6 +34629,7 @@ wl_columnar_session_terminal_finance_begin(wl_col_session_t *sess,
         wl_evaluation_control_private_financier_rebegin(f->control, step,
             f->allocation_identity, f->id, limit);
     if (next.protocol) return next.protocol;
+    wl_session_source_close_progress(&sess->base);
     f->id = next.attempt_id;
     wl_columnar_session_financier_outer_start(f);
     f->phase = WL_COLUMNAR_SESSION_FINANCE_CLOSE_FINISH;
@@ -35369,8 +35381,10 @@ wl_columnar_session_terminal_drive_proved(wl_col_session_t *sess,
 #endif
     if (!rc) rc = wl_columnar_session_terminal_prove(sess, step, f->control,
                 f->id);
+    wl_session_source_close_progress(&sess->base);
     unsigned before = o->terminal_phase;
     if (!rc) rc = wl_columnar_session_terminal_action(sess, step);
+    wl_session_source_close_progress(&sess->base);
 #ifdef WL_SESSION_TEST_HOOKS
     if (f->control && wl_columnar_session_test_terminal_advanced)
         wl_columnar_session_test_terminal_advanced(sess, f->control, f->id,
@@ -41601,6 +41615,7 @@ wl_columnar_session_controlled_step_drain_for_destroy(wl_col_session_t *sess)
         || sess->controlled_step->retirement_busy)) return EBUSY;
     wl_columnar_controlled_step_t *step = sess->controlled_step;
     if (!step) return 0;
+    wl_session_source_join_original_progress(step);
     if (wl_columnar_session_metadata_bind_pending(step)) {
         int bind;
         unsigned remaining = 5; /* Four real slots plus cursor4 observation. */
@@ -41639,6 +41654,7 @@ wl_columnar_session_controlled_step_drain_for_destroy(wl_col_session_t *sess)
         if (error_drain.selected) return error_drain.protocol ?
                    error_drain.protocol : EBUSY;
     }
+    wl_session_source_join_original_progress(step);
     bool prepared_selected;
     int prepared = wl_columnar_session_prepared_parent_drive(sess, step,
             false, true, &prepared_selected);
@@ -41655,6 +41671,7 @@ wl_columnar_session_controlled_step_drain_for_destroy(wl_col_session_t *sess)
     int seed_result = wl_columnar_session_seed_outer_drain(sess, step, true,
             &seed_selected);
     if (seed_selected) return seed_result ? seed_result : EBUSY;
+    wl_session_source_join_original_progress(step);
     int rc = 0;
     wl_columnar_session_native_error_dispatch_result_t terminal =
         wl_columnar_session_terminal_dispatch(sess, step);
@@ -41670,6 +41687,7 @@ wl_columnar_session_controlled_step_drain_for_destroy(wl_col_session_t *sess)
                 sess->controlled_step);
     if (!cleanup.selected) cleanup =
             wl_columnar_session_native_error_dispatch(sess, step);
+    wl_session_source_join_original_progress(step);
     if (cleanup.selected) rc = cleanup.protocol;
     else if (step->operation_active)
         rc = col_controlled_step_drive(sess, step, true);
@@ -41739,6 +41757,7 @@ wl_columnar_session_controlled_step_drain_for_destroy(wl_col_session_t *sess)
         wl_columnar_eval_delta_observer_set_active(sess, false);
     col_controlled_step_grant_release(step, &step->previous_funding);
     bool parent_selected;
+    wl_session_source_join_original_progress(step);
     int parent_close = wl_columnar_session_prepared_parent_drive(sess, step,
             false, true, &parent_selected);
     if (parent_selected) return parent_close;
