@@ -85,10 +85,15 @@ evaluate(wl_session_t *session, bool snapshot, unsigned expected)
     uint64_t first = wl_evaluation_control_test_join_original_samples();
     uint64_t retained = 0;
     bool resumed = false, rejected = false;
+    bool parked = false;
 #endif
     do {
         CHECK(++turns < 1000000);
 #ifdef WL_SESSION_TEST_HOOKS
+        bool arm = !snapshot && !parked && session->source_c1_admission;
+        if (arm)
+            wl_evaluation_control_test_source_observation_cancel_at =
+                WL_EVALUATION_CONTROL_TEST_SOURCE_READY_PARKED_RELEASE;
         uint64_t before = wl_evaluation_control_test_join_original_samples();
 #endif
         rc = snapshot ? wl_session_snapshot(session, tuple, &out)
@@ -97,6 +102,50 @@ evaluate(wl_session_t *session, bool snapshot, unsigned expected)
         uint64_t id = wl_evaluation_control_active_attempt_id(
             session->evaluation_control);
         uint64_t after = wl_evaluation_control_test_join_original_samples();
+        if (arm && !wl_evaluation_control_test_source_observation_cancel_at) {
+            wl_session_test_completed_pin_t pin;
+            wl_evaluation_control_report_t original, bank;
+            CHECK(!id && rc == EAGAIN &&
+                !wl_session_test_completed_pin_view(session, &pin) &&
+                pin.selected && !pin.active_operations &&
+                !wl_evaluation_control_report(session->evaluation_control,
+                &original) &&
+                original.attempt_id == pin.completed_attempt_id &&
+                !wl_session_test_source_ready_context_rejections(session,
+                true) &&
+                wl_session_test_source_pending_reset_cancel(session,
+                &bank) == EBUSY);
+            wl_thread_t peer;
+            CHECK(!wl_thread_create(&peer, foreign_step, session));
+            CHECK(!wl_thread_join(&peer));
+            CHECK(++turns < 1000000);
+            CHECK(wl_session_step(session) == EAGAIN &&
+                !wl_session_test_source_ready_context_rejections(session,
+                false) &&
+                !wl_session_test_source_pending_report(session, &bank) &&
+                !bank.consumed &&
+                bank.stop_reason == WL_EVALUATION_CONTROL_CANCELLED &&
+                bank.result == WL_EVALUATION_CONTROL_CANCELLED);
+            wl_evaluation_control_report_t after_stop;
+            wl_session_test_completed_pin_t still;
+            CHECK(!wl_session_test_completed_pin_view(session, &still) &&
+                still.selected && !still.active_operations &&
+                still.ticket == pin.ticket &&
+                still.operation_identity == pin.operation_identity &&
+                still.completed_attempt_id == pin.completed_attempt_id &&
+                !wl_evaluation_control_report(session->evaluation_control,
+                &after_stop) &&
+                original.attempt_id == after_stop.attempt_id &&
+                original.limit == after_stop.limit &&
+                original.consumed == after_stop.consumed &&
+                original.stop_reason == after_stop.stop_reason &&
+                original.execution_status == after_stop.execution_status &&
+                original.cleanup_status == after_stop.cleanup_status &&
+                original.result == after_stop.result);
+            CHECK(!wl_session_test_source_pending_reset_cancel(session, &bank));
+            parked = true;
+        }
+        if (arm) wl_evaluation_control_test_source_observation_cancel_at = 0;
         if (!snapshot && !id && rc == EAGAIN && !rejected)
             rejected = terminal_retry(session);
         if (!snapshot && id && rc == EAGAIN) {
@@ -113,6 +162,7 @@ evaluate(wl_session_t *session, bool snapshot, unsigned expected)
     uint64_t last = wl_evaluation_control_test_join_original_samples();
     if (retained) {
         CHECK(resumed && rejected && last > first);
+        CHECK(parked == session->source_c1_admission);
         /* A completed occurrence cannot be sampled on the way out. */
         wl_evaluation_control_join_original_progress(
             session->evaluation_control,

@@ -7749,11 +7749,20 @@ wl_session_source_metadata_prepare_bound(const void *opaque, unsigned group,
     case WL_EVALUATION_CONTROL_SOURCE_METADATA_RESULT_READY_PACKET: {
         wl_session_source_metadata_preparation_t *take = (void *)prepared;
         if (!take->publish_presentation) return ENOENT;
-        bool ready =
-            recipe->role == WL_SESSION_SOURCE_METADATA_MAIN
-            && !recipe->session->source_c1_admission
-            && prepared->result_published && prepared->outcome.action_called
-            && !prepared->outcome.action_result;
+        /* A completed C1 JOIN consumes the MAIN receipt on the next
+         * public turn. Park only after Original retirement. A live
+         * Original or its successor keeps the normal C1 OPEN path. */
+        const wl_session_t *session = recipe->session;
+        bool ready = recipe->role == WL_SESSION_SOURCE_METADATA_MAIN &&
+            prepared->result_published && prepared->outcome.action_called &&
+            !prepared->outcome.action_result &&
+            (!session->source_c1_admission ||
+            (session->source_ordinary_join_candidate &&
+            session->owns_operation_admission && session->operation_admission &&
+            session->owns_evaluation_control && session->evaluation_control &&
+            session->operation_admission->completed_owner.selected &&
+            !wl_evaluation_control_active_attempt_id(
+                session->evaluation_control)));
         /* The active Session reservation and busy slot still exclude a
          * receiver. The actual result becomes ready after BANK settlement. */
         take->publish_presentation(recipe, take->presentation_mask, ready);
