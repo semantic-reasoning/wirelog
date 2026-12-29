@@ -66,8 +66,8 @@ The file paths in `ancestors.dl` are relative to the project root, so run
 it from there.
 
 The program will:
-1. Parse `ancestors.dl`
-2. Load facts from `ancestors_facts.csv`
+1. Parse `examples/01-simple/ancestors.dl`
+2. Load facts from `examples/01-simple/ancestors_facts.csv`
 3. Evaluate the Datalog rules
 4. Write output to `examples/01-simple/ancestors_output.csv`
 
