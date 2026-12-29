@@ -305,6 +305,33 @@ Separate mutations exercise the interior and return of each evaluating
 history. These are checks of the instrumented lower bounds. The
 successful traces alone cannot bound the upper or certify all carry.
 
+## C1 JOIN post-FINISH return
+
+The columnar endpoint authenticates the exact current receipt before
+opening a separate lexical OPERATION for the subsequent return. The
+earlier observation has been settled. Its verdict is immutable. The
+return guard cannot reopen Original or fund a terminal action. Each
+of the three successful evaluating STEP traces has 48 such guards.
+Each guard pays the existing fixed ten once, adding 480 to the BANK
+stores and reports for that call. Non-BANK receipts are unchanged.
+
+The current thread owns the linked context until pending pin publication
+or committed ACK. At HANDOFF an unsuccessful OPEN or a failed final
+precommit sample leaves the same ticket pending. After successful
+precommit observation the mandatory commit and release run to completion.
+Even a late stop remains visible in the guard report. The five injections
+exercise zero or ten paid units, preserved Original, retry on the same
+ticket and a stop during irrevocable release. Every guard retires before
+admission is released. The reentry hint requires a pending owner, no
+competing channel, a complete financial head and successful settlement.
+The next actor still passes the admission, busy and actor checks. A
+binder or result descriptor goes through ordinary selection.
+
+The lower-bound regression covers both ends of all C1 STEP calls and
+the interior of both successors. First evaluation still has six gaps
+across metadata setup and bind. The existing independent receipt and
+terminal-read checks apply throughout.
+
 ## Whole success histories and replacement neighborhoods
 
 The earlier local 254 recovery expression was **insufficient** for the interval.

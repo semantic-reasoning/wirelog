@@ -44,6 +44,51 @@ tuple(const char *name, const int64_t *row, uint32_t width, void *data)
 
 #ifdef WL_SESSION_TEST_HOOKS
 static unsigned refused_snapshots;
+static unsigned guard_phase;
+static uint64_t guard_ticket;
+static wl_evaluation_control_report_t guard_original;
+static wl_session_t *nested;
+static bool nested_ran;
+
+static void
+stop_guard(wl_session_test_completed_event_t event, const wl_session_t *session,
+    const wl_backend_controlled_completion_t *receipt,
+    wl_backend_completed_source_kind_t kind, int result)
+{
+    /* A nested completion must not tick or settle the outer guard.
+     * Only arm its precommit cancellation after the inner return. */
+    if (event == WL_SESSION_TEST_COMPLETED_ENDPOINT_REVOKED &&
+        guard_phase == 4 && nested && !nested_ran && guard_ticket) {
+        wl_session_test_completed_event = NULL;
+        int status;
+        unsigned turns = 0;
+        do {
+            CHECK(++turns < 1000000);
+            status = wl_session_step(nested);
+        } while (status == EAGAIN);
+        CHECK(!status && turns > 1);
+        nested_ran = true;
+        wl_session_test_completed_event = stop_guard;
+        wl_evaluation_control_test_source_observation_cancel_at = guard_phase;
+        return;
+    }
+    if (event != WL_SESSION_TEST_COMPLETED_ENDPOINT_ACTIVE || result ||
+        kind != WL_BACKEND_COMPLETED_SOURCE_OBSERVATION) return;
+    wl_columnar_session_test_completed_view_t view;
+    CHECK(!wl_columnar_session_test_completed_view(
+            (const wl_col_session_t *)session, &view));
+    if (!view.ack_prepared || !view.invocation_accepted) return;
+    CHECK(guard_phase >= 1 && guard_phase <= 5 &&
+        !wl_evaluation_control_test_source_observation_cancel_at);
+    if (!guard_ticket) {
+        guard_ticket = receipt->ticket;
+        CHECK(!wl_evaluation_control_report(session->evaluation_control,
+            &guard_original));
+    }
+    CHECK(guard_ticket == receipt->ticket);
+    if (guard_phase != 4 || !nested || nested_ran)
+        wl_evaluation_control_test_source_observation_cancel_at = guard_phase;
+}
 
 static void
 reject_snapshot(wl_session_test_completed_event_t event,
@@ -112,6 +157,11 @@ evaluate(wl_session_t *session, bool snapshot, unsigned expected)
     uint64_t retained = 0;
     bool resumed = false, rejected = false;
     bool parked = false;
+    if (!snapshot && session->source_c1_admission) {
+        guard_ticket = 0;
+        guard_phase = 1;
+        wl_session_test_completed_event = stop_guard;
+    }
 #endif
     do {
         CHECK(++turns < 1000000);
@@ -172,6 +222,41 @@ evaluate(wl_session_t *session, bool snapshot, unsigned expected)
             parked = true;
         }
         if (arm) wl_evaluation_control_test_source_observation_cancel_at = 0;
+        if (!snapshot && session->source_c1_admission && guard_ticket) {
+            wl_evaluation_control_report_t bank, original;
+            CHECK(!id &&
+                !wl_evaluation_control_test_source_observation_cancel_at &&
+                !wl_evaluation_control_report(session->evaluation_control,
+                &original));
+            CHECK(original.attempt_id == guard_original.attempt_id &&
+                original.limit == guard_original.limit &&
+                original.consumed == guard_original.consumed &&
+                original.stop_reason == guard_original.stop_reason &&
+                original.execution_status == guard_original.execution_status &&
+                original.cleanup_status == guard_original.cleanup_status &&
+                original.result == guard_original.result);
+            if (guard_phase < 5) {
+                wl_session_test_completed_pin_t pin;
+                CHECK(rc == EAGAIN &&
+                    !wl_session_test_completed_pin_view(session, &pin) &&
+                    pin.selected && pin.ticket == guard_ticket &&
+                    !pin.active_operations &&
+                    pin.completed_attempt_id == original.attempt_id &&
+                    !wl_session_test_source_pending_reset_cancel(session,
+                    &bank));
+            } else {
+                CHECK(!rc &&
+                    !wl_session_test_source_unstarted_reset_cancel(session,
+                    &bank));
+                wl_session_test_completed_event = NULL;
+            }
+            CHECK(bank.attempt_id && bank.limit == 768 &&
+                bank.consumed == (guard_phase < 3 ? 0u : 10u) &&
+                bank.result == WL_EVALUATION_CONTROL_CANCELLED &&
+                bank.stop_reason == WL_EVALUATION_CONTROL_CANCELLED &&
+                !bank.execution_status && !bank.cleanup_status);
+            ++guard_phase;
+        }
         if (!snapshot && !id && rc == EAGAIN && !rejected)
             rejected = terminal_retry(session);
         if (!snapshot && id && rc == EAGAIN) {
@@ -189,6 +274,7 @@ evaluate(wl_session_t *session, bool snapshot, unsigned expected)
     if (retained) {
         CHECK(resumed && rejected && last > first);
         CHECK(parked == session->source_c1_admission);
+        if (parked) CHECK(guard_phase == 6 && guard_ticket);
         /* A completed occurrence cannot be sampled on the way out. */
         wl_evaluation_control_join_original_progress(
             session->evaluation_control,
@@ -242,6 +328,17 @@ history(bool snapshot, bool batch)
     }
     CHECK(!wl_session_insert(session, "c", rows, 2, width));
 #ifdef WL_SESSION_TEST_HOOKS
+    wl_evaluation_control_t *inner = NULL;
+    output_t inner_events = {0, 1};
+    if (batch && !snapshot) {
+        CHECK(!wl_evaluation_control_create(0, &inner));
+        options.evaluation_control = inner;
+        CHECK(!wl_session_create_with_options(wl_backend_columnar(), plan, 1,
+            &options, &nested));
+        CHECK(!wl_session_set_delta_cb(nested, delta, &inner_events));
+        CHECK(!wl_session_insert(nested, "a", left, 2, 4));
+        CHECK(!wl_session_insert(nested, "c", right, 2, 3));
+    }
     refused_snapshots = 0;
     if (!batch && !snapshot) wl_session_test_completed_event = reject_snapshot;
 #endif
@@ -360,6 +457,11 @@ history(bool snapshot, bool batch)
         CHECK(!events.seen);
     }
 #ifdef WL_SESSION_TEST_HOOKS
+    if (inner) {
+        CHECK(nested_ran && inner_events.seen == 3 &&
+            !wl_session_try_destroy(&nested) && !nested);
+        wl_evaluation_control_release(inner);
+    }
     if (!batch && !snapshot) CHECK(refused_snapshots == 3);
     wl_session_test_completed_event = NULL;
 #endif

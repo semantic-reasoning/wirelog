@@ -834,6 +834,9 @@ wl_session_completed_owner_ticket_reserve(wl_session_t *,
 bool wl_session_source_completed_endpoint_owned(const wl_session_t *,
     const wl_backend_controlled_completion_t *,
     wl_backend_completed_source_kind_t, int source_result);
+/* Begin a distinct return observation after consuming the exact event. */
+void wl_session_completed_guard_begin(wl_session_t *,
+    const wl_backend_controlled_completion_t *);
 /* Refusal-only guard for raw backend reentry during Core Source return. */
 bool wl_session_completed_postcall_pending(const wl_session_t *);
 /* Only under the admission lock during a successful inert STEP commit. */

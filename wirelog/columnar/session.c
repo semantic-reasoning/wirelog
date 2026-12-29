@@ -45105,8 +45105,9 @@ col_session_controlled_completed_source_end(wl_session_t *session,
     wl_col_session_t *sess = COL_SESSION(session);
     wl_columnar_controlled_step_t *step = sess->controlled_step;
     if (!wl_session_source_completed_endpoint_owned(session, receipt, kind,
-        result)
-        || !wl_columnar_session_completed_valid(sess, step)) abort();
+        result)) abort();
+    wl_session_completed_guard_begin(session, receipt);
+    if (!wl_columnar_session_completed_valid(sess, step)) abort();
     wl_session_source_terminal_progress(session);
     wl_columnar_session_completed_owner_t *c = &step->completed_owner;
     if (!receipt->selected ||
