@@ -15,20 +15,19 @@ the committed files.  The source tree is only ever read.
 
 Usage:
   golden_example_diff.py --cli PATH --root PATH --dir examples/NN-name
-                         --program NAME.dl --golden OUT.csv [--golden ...]
+                         --program NAME.dl [--golden OUT.csv ...]
                          [--same A.csv:B.csv]
 
   --golden  Output file that must match the committed copy of itself.
-  --same    Two files in the produced tree that must match each other; used
-            for the `diff unique_records_output.csv expected_deduplicated.csv`
-            check the example's README documents.  The first file is removed
-            from the working copy before the run, like a golden, so a stale
-            copy left in the source tree cannot stand in for the output.
+  --same    Compare generated A against committed B, as in
+            --same ancestors_output.csv:ancestors_expected.csv.
+            The example cannot rewrite the reference during the run.
 """
 
 import argparse
 import filecmp
 import os
+from pathlib import Path
 import shutil
 import subprocess
 import sys
@@ -67,28 +66,42 @@ def main():
     ap.add_argument("--golden", action="append", default=[],
                     help="output file, relative to --dir")
     ap.add_argument("--same", action="append", default=[],
-                    help="A:B, both relative to --dir")
+                    help="output:committed-reference, both relative to --dir")
     args = ap.parse_args()
 
+    def check_relative(name):
+        path = Path(name)
+        if path.anchor or ".." in path.parts:
+            ap.error("expected a relative path: %s" % name)
+
+    check_relative(args.dir)
+    check_relative(args.program)
     src_dir = os.path.join(args.root, args.dir)
     if not os.path.isdir(src_dir):
         return fail("no such example directory: %s" % src_dir)
-    for name in args.golden:
-        if not os.path.isfile(os.path.join(src_dir, name)):
-            return fail("golden %s is missing from %s" % (name, args.dir))
+    checks = [(name, name) for name in args.golden]
+    for pair in args.same:
+        output, _, reference = pair.partition(":")
+        if not output or not reference or ":" in reference:
+            ap.error("--same requires output:committed-reference")
+        checks.append((output, reference))
+    if not checks:
+        ap.error("provide at least one --golden or --same comparison")
+    for output, reference in checks:
+        check_relative(output)
+        check_relative(reference)
+        if not os.path.isfile(os.path.join(src_dir, reference)):
+            return fail("golden %s is missing from %s" % (reference, args.dir))
 
     with tempfile.TemporaryDirectory(prefix="wl-example-") as tmp:
         work_dir = os.path.join(tmp, args.dir)
         os.makedirs(os.path.dirname(work_dir), exist_ok=True)
         shutil.copytree(src_dir, work_dir)
 
-        # Remove the goldens, and the produced side of each --same pair, from
-        # the working copy so a program that writes nothing fails instead of
-        # inheriting a committed or stale answer.
-        for name in args.golden:
-            os.remove(os.path.join(work_dir, name))
-        for pair in args.same:
-            produced = os.path.join(work_dir, pair.partition(":")[0])
+        # A stale file in the source tree must never count as fresh output.
+        # Several examples check one output against two committed references.
+        for name in sorted({output for output, _ in checks}):
+            produced = os.path.join(work_dir, name)
             if os.path.isfile(produced):
                 os.remove(produced)
 
@@ -101,33 +114,21 @@ def main():
             return fail("%s exited %d" % (args.program, proc.returncode))
 
         failures = 0
-        for name in args.golden:
+        for name, reference in checks:
             produced = os.path.join(work_dir, name)
-            expected = os.path.join(src_dir, name)
+            expected = os.path.join(src_dir, reference)
             if not os.path.isfile(produced):
                 failures += fail("%s was not written" % name)
-                continue
-            if not filecmp.cmp(expected, produced, shallow=False):
-                failures += fail("%s does not match the committed golden"
-                                 % name)
+            elif not filecmp.cmp(expected, produced, shallow=False):
+                failures += fail("%s does not match committed %s"
+                                 % (name, reference))
                 diff(expected, produced)
-
-        for pair in args.same:
-            a_name, _, b_name = pair.partition(":")
-            a = os.path.join(work_dir, a_name)
-            b = os.path.join(work_dir, b_name)
-            if not (os.path.isfile(a) and os.path.isfile(b)):
-                failures += fail("%s: one side is missing" % pair)
-                continue
-            if not filecmp.cmp(a, b, shallow=False):
-                failures += fail("%s and %s differ" % (a_name, b_name))
-                diff(b, a)
 
         if failures:
             return 1
 
     print("OK: %s reproduced %d golden file(s)"
-          % (args.dir, len(args.golden)))
+          % (args.dir, len(checks)))
     return 0
 
 
