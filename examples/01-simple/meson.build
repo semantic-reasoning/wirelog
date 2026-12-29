@@ -23,3 +23,12 @@ test(
   suite: 'examples',
   timeout: 120,
 )
+
+test(
+  'example_golden_reference',
+  py3,
+  args: [files('test_golden_reference.py')[0], wirelog_cli.full_path()],
+  depends: wirelog_cli,
+  suite: 'examples',
+  timeout: 120,
+)
