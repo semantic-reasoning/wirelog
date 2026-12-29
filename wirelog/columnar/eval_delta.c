@@ -2774,6 +2774,7 @@ wl_columnar_eval_delta_observer_prepare_advance_action(wl_col_session_t *sess,
                 &bytes) || bytes > SIZE_MAX
                 || bytes > UINT64_MAX - o->metadata_bytes - o->payload_bytes)
                 return EOVERFLOW;
+            wl_evaluation_control_held_progress(control, id);
             rc = wl_columnar_eval_delta_reserve(sess, bytes, &o->staging);
             if (rc) return rc;
             o->staging_bytes = bytes;
@@ -5007,6 +5008,7 @@ wl_columnar_eval_delta_observer_resource_step_main_owned(wl_col_session_t *s,
         return (wl_columnar_eval_delta_observer_resource_reply_t){
                    .protocol = permit.protocol
         };
+    wl_evaluation_control_held_progress(funding, id);
     r->busy = true;
     wl_columnar_eval_delta_observer_resource_reply_t out =
         wl_columnar_eval_delta_resource_step(s, r, funding, id);

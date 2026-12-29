@@ -3913,6 +3913,7 @@ wl_columnar_arrangement_diff_build(
     rc = wl_columnar_arrangement_diff_pay(control, id, 10, slot);
     if (rc) return rc;
     col_diff_arrangement_attach_ledger(arr, &sess->mem_ledger);
+    wl_evaluation_control_held_progress(control, id);
     tx->image[slot].diff_arr = arr; tx->slots[slot].owned = true;
     tx->image[slot].generation = tx->slots[slot].generation + 1;
     tx->building = NULL; tx->building_initialized = false;

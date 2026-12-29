@@ -598,6 +598,7 @@ wl_columnar_memory_reservation_move_mode(
             control, id);
     else if (control) wl_evaluation_control_extrema_install_progress(control,
             id);
+    if (retirement) wl_evaluation_control_held_progress(control, id);
     destination->governor = source->governor;
     destination->bytes = source->bytes;
     destination->transition_kind = source->transition_kind;

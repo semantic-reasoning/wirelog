@@ -1403,6 +1403,15 @@ requires each series in order and rejects an injected 257 at each of its
 22 positions. EAGAIN keeps the same unfinished interval. No work is
 deducted when a controller finishes or a private loan changes hands.
 
+The following baseline was measured at `6c101707`. Its expanded count
+omits actual arguments. Counting even one unit for each named parameter
+at traced internal entries exposes 94,246 additional overlong intervals
+on those same histories. Of these, 91,116 end at the constructor callback's
+first BEGIN observation. The paid CURRENT now observes the linked lane
+before invoking the action. A parked READY observes its linked generation
+under BANK. A private STEP checks its own OPERATION during terminal
+validation without borrowing the checked CLOSE owner.
+
 | Linux fixture | Intervals | CREATE peak | STEP peak | Snapshot peak | CLOSE peak |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | Ordinary | 8,546,337 | 253 | 256 | 255 | 246 |

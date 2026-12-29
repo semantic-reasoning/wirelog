@@ -414,6 +414,7 @@ void wl_session_source_join_original_bind(const wl_session_t *, const void *,
     uint64_t);
 void wl_session_source_close_progress(const wl_session_t *);
 int wl_session_source_close_guard_end(const wl_session_t *);
+void wl_session_source_private_step_progress(const wl_session_t *);
 void wl_session_source_join_original_progress(const void *);
 void wl_session_source_original_entry_observe(const wl_session_t *,
     const void *root, wl_evaluation_control_original_entry_cut_t);

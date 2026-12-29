@@ -29703,6 +29703,7 @@ wl_columnar_session_terminal_birth_guard_context(wl_col_session_t *sess,
             WL_EVALUATION_CONTROL_SOURCE_READY_VALIDATION_TERMINAL_OWNER);
         if (rc) return rc;
     }
+    wl_session_source_private_step_progress(&sess->base);
     if (!wl_columnar_session_terminal_ended_tuple(o)) return EINVAL;
     if (o->terminal_busy || !wl_columnar_session_terminal_thread(o))
         return EBUSY;
@@ -42158,6 +42159,7 @@ wl_columnar_session_completed_drive(wl_col_session_t *sess,
     int valid = wl_session_source_ready_validate(&sess->base,
             wl_columnar_session_completed_validate, &validation);
     if (valid) return wl_session_source_ready_unstarted(&sess->base, valid);
+    wl_session_source_private_step_progress(&sess->base);
     wl_columnar_session_completed_owner_t *c = &step->completed_owner;
     if (!wl_columnar_session_actor_current(c->actor)) return EBUSY;
     c->invocation_accepted = true;
@@ -44921,6 +44923,8 @@ col_session_snapshot_controlled(wl_session_t *session,
         if (!rc) wl_columnar_session_snapshot_deliver(&payload);
     }
     wl_session_snapshot_free(payload.values, &payload.values_credit);
+    if (source_enabled) wl_evaluation_control_held_progress(source.control,
+            source.id);
     wl_session_snapshot_free(payload.entries, &payload.metadata_credit);
     wl_columnar_controlled_step_t *step = sess->controlled_step;
     if (evaluating && step) {

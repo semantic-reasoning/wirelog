@@ -768,6 +768,17 @@ wl_session_source_close_guard_end(const wl_session_t *session)
     return rc;
 }
 
+/* An admitted private STEP can retain its own linked OPERATION while
+ * checking the terminal tuple. A checked CLOSE has a separate owner. */
+void
+wl_session_source_private_step_progress(const wl_session_t *session)
+{
+    const wl_session_source_scope_t *scope = wl_session_source_scope;
+    if (scope && scope->session == session && scope->private_step &&
+        scope->observation_open)
+        wl_evaluation_control_source_linked_progress(&scope->bank_context);
+}
+
 void
 wl_session_source_join_original_progress(const void *root)
 {
@@ -2538,6 +2549,7 @@ wl_session_source_step_metadata_take_recipe(wl_session_t *session,
             WL_SESSION_SOURCE_METADATA_TAKE :
             WL_SESSION_SOURCE_METADATA_SELECT, NULL);
     if (rc) return -rc;
+    wl_session_source_private_step_progress(session);
     if (!result->semantic_valid && (!recipe->phase
         || *recipe->phase != result->before_phase
         || result->outcome.action_called || !result->financial_result))
@@ -7484,6 +7496,7 @@ attach_parked: {
             scope->metadata_bind_root = parked_subject;
             scope->observation_recipe = NULL;
             scope->observation_open = true;
+            wl_evaluation_control_source_linked_progress(&scope->bank_context);
             scope->observation_state = parked_kind ==
                 WL_SESSION_SOURCE_PARKED_COMPLETED_ACK ?
                 WL_SESSION_READY_COMPLETED_ACK : parked_kind ==
@@ -8433,6 +8446,7 @@ wl_session_source_step_metadata_execute_issued_body(
     int financial;
     wl_session_source_retirement_step_cut(scope);
     if (canonical) {
+        wl_evaluation_control_source_linked_progress(&scope->bank_context);
         prepared.source.terminal_poll = scope->admission->terminal_sample !=
             NULL;
         financial = wl_evaluation_control_source_metadata_continue_issued_bound(
@@ -8479,6 +8493,9 @@ wl_session_source_step_metadata_execute_issued_body(
         if (r->resolve(r, WL_SESSION_SOURCE_METADATA_RESULT_STORED, NULL))
             wl_session_gate_fatal();
     }
+    if (ending_admission && ending_admission->parked_subject)
+        wl_evaluation_control_source_linked_progress(
+            &ending_admission->parked_ready);
     result->ready = true;
 #ifdef WL_SESSION_TEST_HOOKS
     /* Only the test diagnostic can separate this observation from the
@@ -8542,6 +8559,8 @@ wl_session_source_step_metadata_execute_issued(wl_session_source_scope_t *scope)
         recipe->session == scope->session &&
         recipe->role == WL_SESSION_SOURCE_METADATA_MAIN ? recipe : NULL;
     wl_session_source_retirement_step_cut(scope);
+    if (scope->issued_bound) wl_evaluation_control_source_linked_progress(
+            &scope->bank_context);
     int rc = wl_session_source_step_metadata_execute_issued_body(scope);
     /* The issued operation may have released admission. Only restore TLS. */
     wl_session_extrema_issued_recipe = saved;
@@ -8892,6 +8911,8 @@ wl_session_completed_owner_source_return(wl_session_t *session,
     } else if (delivered)
         (void)wl_session_source_ready_after_delivery(session,
             WL_EVALUATION_CONTROL_SOURCE_READY_COMPLETION_BACKEND_PROOF);
+    if (scope->observation_open) wl_evaluation_control_source_linked_progress(
+            &scope->bank_context);
     if (scope->session != session
         || scope->admission != session->operation_admission
         || scope->lane != WL_EVALUATION_CONTROL_SOURCE_OPERATION

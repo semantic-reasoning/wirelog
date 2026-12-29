@@ -6303,7 +6303,8 @@ wl_columnar_eval_stack_framed_key_matches(
         && key->receipt_id == frame->cleanup_receipt_id
         && key->plan_epoch == frame->cleanup_receipt_plan_epoch;
     if (!fields) return false;
-    if (session->base.source_reduce_candidate)
+    if (session->base.source_reduce_candidate ||
+        session->base.source_ordinary_join_candidate)
         wl_session_source_reduce_frame_progress(&session->base);
     fields = key->operation_attempt_id == ctx->attempt_id
         && key->operation_id == ctx->operation_identity;

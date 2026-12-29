@@ -456,6 +456,8 @@ controlled_poll(col_join_batch_producer_t *p)
     cursor.position = pos_pack(p->controlled_left_row,
             p->controlled_right_row);
     cursor.sequence = p->cursor.sequence;
+    wl_evaluation_control_join_frame_cut(p->controlled_control,
+        p->controlled_attempt_id);
     if (!producer_validate(p, &cursor))
         return controlled_stop(p, COL_JOIN_BATCH_CONTROL_STALE_INPUT, EAGAIN);
     return COL_JOIN_BATCH_CONTROL_PROGRESS;
@@ -804,6 +806,8 @@ controlled_step(col_join_batch_producer_t *p, uint64_t max_work)
                 p->controlled_phase = COL_JOIN_BATCH_HASH;
             break;
         case COL_JOIN_BATCH_HASH:
+            wl_evaluation_control_join_frame_cut(p->controlled_control,
+                p->controlled_attempt_id);
             p->controlled_chain_row = col_arrangement_bucket_head_typed(
                 p->arr, p->right, p->key_row_storage.key_row);
             wl_evaluation_control_join_original_progress(p->controlled_control,

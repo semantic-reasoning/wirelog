@@ -1824,6 +1824,7 @@ wl_columnar_relation_reader_step(const col_rel_t *rel,
 {
     if (!rel || !record || (!control && !release))
         return EINVAL;
+    wl_evaluation_control_held_progress(control, attempt_id);
     int proof = wl_columnar_relation_reader_step_validate_funded(rel, record,
             release, control, attempt_id);
     if (proof) return proof;
@@ -4410,6 +4411,7 @@ wl_columnar_relation_managed_retirement_credit(
     int terminal_status, rc;
 
     wl_evaluation_control_extrema_grant_cut(control, expected_attempt_id);
+    wl_evaluation_control_held_progress(control, expected_attempt_id);
     if (retirement->token_empty[index]) {
         rc = wl_columnar_relation_managed_retirement_charge(retirement,
                 control, expected_attempt_id);
@@ -4441,6 +4443,7 @@ wl_columnar_relation_managed_retirement_credit(
             retirement->governor, expected_owner, operation, receipt,
             control, expected_attempt_id);
         wl_evaluation_control_extrema_grant_cut(control, expected_attempt_id);
+        wl_evaluation_control_held_progress(control, expected_attempt_id);
         if (rc == 0)
             retirement->receipt_started[index] = true;
         return rc;
@@ -4450,6 +4453,7 @@ wl_columnar_relation_managed_retirement_credit(
     if (rc != 0)
         return rc;
     wl_evaluation_control_extrema_grant_cut(control, expected_attempt_id);
+    wl_evaluation_control_held_progress(control, expected_attempt_id);
     rc = wl_columnar_memory_retirement_status(receipt, &phase, &owns_claim,
             &terminal_status);
     if (rc != 0)
@@ -4863,6 +4867,7 @@ wl_columnar_relation_scalar_retirement_init_begin(
         || wl_columnar_relation_scalar_init_overlap(i, sizeof(*i), s,
         sizeof(*s))) return EINVAL;
     wl_evaluation_control_extrema_grant_cut(control, id);
+    wl_evaluation_control_held_progress(control, id);
     if (wl_columnar_relation_scalar_init_overlap(i, sizeof(*i), relation,
         sizeof(*relation))) return EINVAL;
     wl_evaluation_control_extrema_grant_cut(control, id);
@@ -5265,6 +5270,7 @@ wl_columnar_relation_scalar_retirement_prepare(
         rc = wl_columnar_relation_scalar_retirement_writers(
             &s->storage.gate_round, r, control, id);
         if (rc) return rc;
+        wl_evaluation_control_held_progress(control, id);
         s->phase = 1;
     } else if (s->phase == 1) {
         if (r->pool_owned || r->arena_owned || r->retract_backup_columns
@@ -7058,6 +7064,7 @@ wl_columnar_relation_alloc_governed(col_rel_t **out, const char *name,
         rc = EINVAL;
         goto fail;
     }
+    wl_evaluation_control_lifecycle_progress();
     r->descriptor_reserved_bytes = bytes;
     r->memory_governor = governor;
     wl_columnar_memory_governor_ref_retain(governor);

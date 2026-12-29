@@ -7449,6 +7449,8 @@ wl_evaluation_control_source_metadata_lock_parked_ready(
         wl_evaluation_control_source_bank_unlock(bank);
         return EINVAL;
     }
+    /* Both links still designate the parked generation under BANK. */
+    WL_EVALUATION_CONTROL_NEUTRAL_READ(lane->control);
     *out = lane;
     return 0;
 }
@@ -8005,6 +8007,9 @@ wl_evaluation_control_source_bank_run_lexical_constructor_loan(
         lane->callback_active = true;
         wl_evaluation_control_source_bank_unlock(bank);
         wl_evaluation_control_constructor_progress(loan, parent);
+        /* Callback ownership excludes rearm through this synchronous
+         * handoff. CURRENT was paid before releasing BANK. */
+        if (!loan && !parent) WL_EVALUATION_CONTROL_NEUTRAL_READ(lane->control);
         result.action_result = action(payload);
         wl_evaluation_control_constructor_progress(loan, parent);
         result.action_called = true;
@@ -10146,6 +10151,7 @@ wl_evaluation_control_financier_finish_report_mode(
         if (lease) {
             wl_evaluation_control_extrema_retirement_sample(lease, NULL);
         }
+        if (!observed) WL_EVALUATION_CONTROL_NEUTRAL_READ(control);
         wl_evaluation_control_financier_publish_inactive(control);
     }
     if (lease) {
