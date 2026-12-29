@@ -816,6 +816,15 @@ The probe checks the three allocation and generation pairs and invalidates
 its match across any intervening controller activation or settlement.
 The production bounds above rely on the checked scalar ledger.
 
+At `21519a30` the two root ACK switches have a new last cancellation
+read inside `wl_evaluation_control_financier_finish_report_mode`, while
+the generation is still active. The next locked charge and public return
+remain the respective right endpoints. On both Linux providers, the
+failure payment changes from 110 + 44 + 97 to 63 + 44 + 97 and ACK
+completion changes from 108 + 44 + 31 to 61 + 44 + 31. The trace must
+identify this read on both paths. Neither publication of inactivity nor
+the FINISH report supplies an observation. These are fault-build counts.
+
 ### Live controllers in the 22 completed operations
 
 Each LIVE row names the API and the cumulative activation ordinal on

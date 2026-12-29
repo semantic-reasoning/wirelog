@@ -1570,6 +1570,8 @@ def run(build, work, jobs):
                 over += int(before) + int(body) + int(after) > 256
     e = "wl_evaluation_control_"
     observed = e + "charge_locked/atomic"
+    # The last real read is inside FINISH, before it publishes inactivity.
+    finish_read = e + "financier_finish_report_mode/atomic"
     body_sample, held = e + "owned_proof_sample/atomic", e + "held_progress/atomic"
     expected = Counter(
         {
@@ -1577,14 +1579,14 @@ def run(build, work, jobs):
             ("wl_session_source_failure_paid", held, held): 8,
             ("wl_session_source_join_original_rotate_head", held, held): 4,
             ("wl_session_source_join_original_rotate", held, held): 4,
-            ("wl_session_source_failure_paid", held, observed): 1,
+            ("wl_session_source_failure_paid", finish_read, observed): 1,
             ("wl_session_source_join_failure_proof_head", body_sample, held): 1,
             ("wl_session_source_join_failure_proof", held, body_sample): 1,
             ("wl_session_source_join_return_paid_head", held, held): 2,
             ("wl_session_source_join_return_paid", held, held): 2,
             (
                 "wl_session_source_ack_complete",
-                held,
+                finish_read,
                 "return",
             ): 1,
         }
