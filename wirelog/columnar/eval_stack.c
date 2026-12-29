@@ -10326,6 +10326,7 @@ wl_columnar_eval_stack_framed_dispose_slot(
         if (rc) return rc;
         entry->owned = false;
     }
+    wl_evaluation_control_join_frame_cut(funding, id);
     rc = eval_entry_dispose(entry);
     if (rc) return rc;
     *entry = (eval_entry_t){0};

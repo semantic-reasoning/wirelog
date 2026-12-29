@@ -4983,6 +4983,7 @@ wl_columnar_eval_delta_observer_resource_observe_main_owned(wl_col_session_t *s,
         out.done = out.readers_done = true;
     } else {
         out = wl_columnar_eval_delta_resource_observe(s, r);
+        wl_evaluation_control_held_progress(funding, id);
         if (!out.protocol && out.readers_done
             && r->phase == WL_COLUMNAR_EVAL_DELTA_RESOURCE_READERS_DONE)
             out.protocol = wl_columnar_eval_delta_resource_barrier(s, r);

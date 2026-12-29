@@ -4135,7 +4135,8 @@ enum {
 };
 
 static int
-wl_columnar_arrangement_diff_retire(wl_columnar_arrangement_diff_attempt_t *tx)
+wl_columnar_arrangement_diff_retire(wl_columnar_arrangement_diff_attempt_t *tx,
+    wl_evaluation_control_t *control, uint64_t id)
 {
     col_diff_arrangement_t *arr = tx->retiring;
     if (tx->retire_phase <= WL_COLUMNAR_ARRANGEMENT_DIFF_RETIRE_HEADER_FREE &&
@@ -4145,6 +4146,7 @@ wl_columnar_arrangement_diff_retire(wl_columnar_arrangement_diff_attempt_t *tx)
         tx->retire_governor = arr->memory_governor;
         tx->retire_ledger = arr->ledger;
         tx->retire_bytes = col_diff_arrangement_bytes(arr);
+        wl_evaluation_control_held_progress(control, id);
         if (arr->reservation.identity && arr->reservation.bytes
             && !wl_columnar_memory_reservation_move(&tx->retire_credit,
             &arr->reservation)) return EBUSY;
@@ -4346,13 +4348,14 @@ wl_columnar_arrangement_diff_attempt_drain_internal(
             free(tx->building); tx->building = NULL; return EAGAIN;
         }
         if (!tx->retiring && !tx->retire_phase) tx->retiring = tx->building;
-        rc = wl_columnar_arrangement_diff_retire(tx);
+        rc = wl_columnar_arrangement_diff_retire(tx, control, id);
         if (rc) return rc;
         tx->building = NULL; tx->building_initialized = false;
         return EAGAIN;
     }
     rc = wl_columnar_arrangement_diff_finish_credit(&tx->build_credit);
     if (rc) return rc;
+    wl_evaluation_control_held_progress(control, id);
     uint32_t count = tx->committed ? tx->old_count : tx->count;
     col_diff_arr_entry_t *entries = tx->committed ? tx->original : tx->image;
     if (tx->cleanup_index < count) {
@@ -4367,7 +4370,7 @@ wl_columnar_arrangement_diff_attempt_drain_internal(
             return EAGAIN;
         }
         if (tx->cleanup_phase == 1) {
-            rc = wl_columnar_arrangement_diff_retire(tx);
+            rc = wl_columnar_arrangement_diff_retire(tx, control, id);
             if (rc) return rc;
             entry->diff_arr = NULL; tx->cleanup_phase = 2;
             return EAGAIN;

@@ -4494,6 +4494,7 @@ wl_columnar_relation_retirement_terminal_gate(
         return
             wl_columnar_source_access_gate_round_arm_terminal_consume_observed(
             round, progress, &funding);
+    wl_evaluation_control_held_progress(control, id);
     return wl_columnar_source_access_gate_round_consume_terminal_observed(
         round, progress, &funding);
 }
@@ -9420,12 +9421,11 @@ wl_columnar_relation_single_release(
                NULL, 0);
 }
 
-int
-wl_columnar_relation_mutation_single_finish_controlled(
+static int
+wl_columnar_relation_single_finish_observed(
     wl_columnar_relation_mutation_single_t *single, int result,
-    wl_evaluation_control_t *control)
+    wl_evaluation_control_t *control, uint64_t id)
 {
-    (void)control; /* Authority retirement cannot be cancelled. */
     if (!single)
         return wl_columnar_relation_cleanup_result(result, EINVAL);
     int rc = wl_columnar_relation_single_cleanup_validate(single);
@@ -9436,6 +9436,7 @@ wl_columnar_relation_mutation_single_finish_controlled(
         result = 0;
     if (!result)
         set->published = true;
+    if (control) wl_evaluation_control_held_progress(control, id);
     while (set->owners_acquired) {
         size_t index = set->owners_acquired - 1;
         rc = wl_columnar_relation_single_release(single, (unsigned)index + 1,
@@ -9465,6 +9466,15 @@ wl_columnar_relation_mutation_single_finish_controlled(
     }
     *single = (wl_columnar_relation_mutation_single_t){0};
     return result;
+}
+
+int
+wl_columnar_relation_mutation_single_finish_controlled(
+    wl_columnar_relation_mutation_single_t *single, int result,
+    wl_evaluation_control_t *control)
+{
+    (void)control;
+    return wl_columnar_relation_single_finish_observed(single, result, NULL, 0);
 }
 
 int
@@ -10261,6 +10271,7 @@ wl_columnar_relation_row_body(col_rel_t *r, const int64_t *input,
     if (rc)
         return rc;
     wl_columnar_relation_row_records_init(&row, NULL, 0);
+    wl_evaluation_control_held_progress(control, attempt_id);
     row.scratch_owned = !borrowed;
     rc = wl_columnar_relation_attempt_tail(control, attempt_id,
             WL_COLUMNAR_RELATION_ROW_RECORD_WORK);
@@ -10913,6 +10924,7 @@ wl_columnar_relation_batch_validate(wl_columnar_relation_append_batch_t *batch)
         return EINVAL;
     (void)wl_evaluation_control_extrema_recursive_progress(batch->control,
         batch->attempt_id);
+    wl_evaluation_control_held_progress(batch->control, batch->attempt_id);
     const wl_columnar_relation_mutation_lease_t *lease = &s->lease;
     const wl_columnar_relation_mutation_set_t *set = &s->set;
 #ifdef WL_TEST_MUTATION_SET_HOOK
@@ -12640,8 +12652,8 @@ wl_columnar_relation_append_batch_end_observed(
     }
     if (control) wl_evaluation_control_held_progress(control, id);
     batch->phase = WL_COLUMNAR_RELATION_BATCH_DRAINING;
-    int rc = wl_columnar_relation_mutation_single_finish_controlled(
-        &batch->raw.single, 0, batch->control);
+    int rc = wl_columnar_relation_single_finish_observed(
+        &batch->raw.single, 0, control, id);
     if (rc)
         return batch->saved_result > 0 ? batch->saved_result : rc;
     batch->raw.active = false;
@@ -17103,8 +17115,9 @@ wl_columnar_relation_reader_acquire_attempt_controlled(
 }
 
 static void
-wl_columnar_relation_constructor_attempt_source_drain(
-    wl_columnar_relation_constructor_attempt_source_t *source)
+wl_columnar_relation_constructor_attempt_source_drain_observed(
+    wl_columnar_relation_constructor_attempt_source_t *source,
+    wl_evaluation_control_t *control, uint64_t id)
 {
 #ifdef WL_SESSION_TEST_HOOKS
     if (source->owner_reader.owner
@@ -17112,8 +17125,17 @@ wl_columnar_relation_constructor_attempt_source_drain(
         wl_columnar_relation_test_new_like_before_release(source->descriptor);
 #endif
     wl_columnar_relation_new_like_reader_drain(&source->owner_reader);
+    if (control) wl_evaluation_control_held_progress(control, id);
     wl_columnar_relation_new_like_reader_drain(&source->descriptor_reader);
     source->phase = WL_COLUMNAR_RELATION_CONSTRUCTOR_SOURCE_DRAINED;
+}
+
+static void
+wl_columnar_relation_constructor_attempt_source_drain(
+    wl_columnar_relation_constructor_attempt_source_t *source)
+{
+    wl_columnar_relation_constructor_attempt_source_drain_observed(source, NULL,
+        0);
 }
 
 /* Failure drains its own initialized record. A rejected initial charge has
@@ -17970,16 +17992,17 @@ wl_columnar_relation_constructor_attempt_build(const char *name,
             goto done;
     }
     /* Fund the complete irreversible move/install and ordinary caller edge;
-     * no callback or poll can split the three original authority moves. */
+     * a neutral read cannot interrupt the three authority moves. */
     rc = wl_columnar_relation_constructor_attempt_charge(control, attempt_id,
             WL_COLUMNAR_RELATION_CONSTRUCTOR_ATTEMPT_INSTALL_WORK);
     if (rc) goto done;
     rc = wl_columnar_relation_constructor_attempt_tail(control, attempt_id,
             WL_COLUMNAR_RELATION_CONSTRUCTOR_ATTEMPT_INSTALL_WORK);
     if (rc) goto done;
-    if ((ctx.admitted[0] && !wl_columnar_memory_reservation_move(
-            &r->descriptor_reservation, &ctx.tokens[0]))
-        || (ctx.admitted[1] && !wl_columnar_memory_reservation_move(
+    if (ctx.admitted[0] && !wl_columnar_memory_reservation_move(
+            &r->descriptor_reservation, &ctx.tokens[0])) abort();
+    wl_evaluation_control_held_progress(control, attempt_id);
+    if ((ctx.admitted[1] && !wl_columnar_memory_reservation_move(
             &r->metadata_reservation, &ctx.tokens[1]))
         || (ctx.admitted[2] && !wl_columnar_memory_reservation_move(
             &r->retained_reservation, &ctx.tokens[2])))
@@ -24441,7 +24464,8 @@ wl_columnar_relation_copy_rows_drain(
         ctx->ref_held = false;
     }
     if (ctx->source_held) {
-        wl_columnar_relation_constructor_attempt_source_drain(&ctx->source);
+        wl_columnar_relation_constructor_attempt_source_drain_observed(
+            &ctx->source, control, id);
         ctx->source_held = false;
     }
     return result;
