@@ -29145,6 +29145,7 @@ wl_columnar_session_extrema_main_recipient(
     if (j->identity != j || j->step != step || j->action != 1 ||
         j->slot || !step->transaction_initialized) return false;
     const wl_columnar_session_observed_transaction_t *tx = step->transaction;
+    wl_session_source_join_original_progress(step);
     wl_columnar_session_extrema_retirement_admitted(step);
     if (!tx || j->transaction != tx || j->resource_parent != tx ||
         j->target != &tx->round_progress) return false;
@@ -35270,6 +35271,7 @@ wl_columnar_session_terminal_finance_continue(wl_col_session_t *sess,
     bool mandatory = wl_columnar_session_k3_failure_current(sess, step) ||
         (step->k3_ended_native && wl_columnar_session_k3_live_failure(sess,
         step));
+    wl_session_source_close_progress(&sess->base);
     int observed =
         mandatory ? 0 : wl_session_source_ready_progress(&sess->base);
     if (observed) return observed;
@@ -35292,6 +35294,7 @@ wl_columnar_session_terminal_finance_continue(wl_col_session_t *sess,
                 wl_columnar_session_test_terminal_finished(sess,
                     o->terminal_action, false, f->report);
 #endif
+            wl_session_source_join_original_progress(step);
             wl_columnar_session_financier_outer_ack(f);
             f->phase = f->retained ? WL_COLUMNAR_SESSION_FINANCE_REBEGIN : 0;
             f->report_valid = false;
@@ -35341,6 +35344,7 @@ wl_columnar_session_terminal_finance_continue(wl_col_session_t *sess,
                 o->terminal_route ==
                 WL_COLUMNAR_SESSION_TERMINAL_BEGIN_FAILURE ?
                 WL_EVALUATION_CONTROL_WORK_LIMIT : EBUSY);
+        wl_session_source_join_original_progress(step);
         o->terminal_busy = false;
         wl_session_source_ready_after_delivery(&sess->base,
             WL_EVALUATION_CONTROL_SOURCE_READY_TERMINAL_RETURN);
@@ -35412,6 +35416,7 @@ wl_columnar_session_terminal_drive_proved(wl_col_session_t *sess,
         o->terminal_busy = false;
         return 0;
     }
+    wl_session_source_join_original_progress(step);
     bool observed;
     /* Do not carry a generic observation through a paid terminal action.
      * A refusal leaves the pending owner before the Native REBEGIN. */

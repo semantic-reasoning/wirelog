@@ -511,6 +511,29 @@ Production keeps the one before release. The same two histories now
 contain 808 and 1,132 expanded excess intervals respectively. The peaks
 remain 387 and 412.
 
+The OPERATION now spans its own context retirement. Under BANK exclusion
+the issuer samples the published generation, links the paid context and
+samples again. On return it keeps the generation active through report
+construction and unlink, then takes a neutral read before publishing
+inactivity. No reader can start a successor before BANK unlock. A late
+request cannot change the fixed report. Bind and STEP setup use the linked
+context, including before the final status check. Bootstrap under CLOSE
+uses the separate CLOSE guard. Scalar recipient checks and terminal
+transitions sample the existing actor binding without consuming a new
+permit. The 44 ledgers and all per-occurrence terminal read counts agree
+with the preceding revision.
+
+A nonrecursive framed JOIN previously dropped its observer during private
+batch drain. Pass the caller's live pair into writer validation, release
+and final clear for serial evaluation, filter and merge. No observer is
+saved across calls. The separate recursive funding path still enforces
+its charges and the original unobserved entry still passes a null pair.
+
+This leaves 324 ordinary and 572 batch intervals above 256. The peaks
+remain 387 and 412. Of these intervals, 236 include work with no active
+generation. An overlapping attempt does not establish ownership of the
+remaining work.
+
 The larger count refutes the complete bound on these histories even
 where the historical count alone no longer does. The gate rejects either
 kind of excess and still requires a separate upper proof after both

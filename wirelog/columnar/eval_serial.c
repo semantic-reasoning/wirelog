@@ -688,8 +688,10 @@ wl_columnar_eval_serial_framed_attempt_step(
                 funding_id);
             return rc ? rc : ctx->drain.release_error;
         }
-        return wl_columnar_relation_private_batch_drain_step(&ctx->drain,
-                   &ctx->batch, ctx->primary_result, &ctx->batch_done);
+        return wl_columnar_relation_private_batch_drain_step_observed(
+            &ctx->drain,
+            &ctx->batch, ctx->primary_result, &ctx->batch_done, funding,
+            funding_id);
     case WL_COLUMNAR_EVAL_SERIAL_FRAMED_SOURCE_END: {
         if (!ctx->source_initialized) {
             ctx->phase = WL_COLUMNAR_EVAL_SERIAL_FRAMED_ENTRY_DRAIN;

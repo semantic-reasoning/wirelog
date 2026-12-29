@@ -4751,7 +4751,6 @@ wl_evaluation_control_source_observation_settle_locked(
         .consumed = lane->charged_total, .stop_reason = control->stop,
         .execution_status = 0, .cleanup_status = 0, .result = (int)control->stop
     };
-    wl_evaluation_control_financier_publish_inactive(control);
     lane->report_status = WL_EVALUATION_CONTROL_SOURCE_REPORT_FIXED_REARM;
     lane->running = false;
     lane->observation = WL_EVALUATION_CONTROL_SOURCE_OBSERVATION_NONE;
@@ -4761,6 +4760,10 @@ wl_evaluation_control_source_observation_settle_locked(
         wl_evaluation_control_extrema_retirement_bank_cut(context->bank);
         context->identity = NULL;
     }
+    /* Hold the real OPERATION until both the fixed report and the
+     * context retirement are complete under BANK exclusion. */
+    WL_EVALUATION_CONTROL_NEUTRAL_READ(control);
+    wl_evaluation_control_financier_publish_inactive(control);
     if (opened) (void)wl_evaluation_control_private_source_sample(ack->owner,
             ack->id);
 }
@@ -5535,6 +5538,7 @@ wl_evaluation_control_source_observation_open_from(
     atomic_store_explicit(&control->active_attempt_id, 1, memory_order_release);
 #endif
     if (parent) wl_evaluation_control_extrema_parent_cut(parent);
+    WL_EVALUATION_CONTROL_NEUTRAL_READ(control);
     lane->running = true;
 #ifdef WL_SESSION_TEST_HOOKS
     wl_evaluation_control_source_observation_test_cancel(lane, 1);
@@ -5572,6 +5576,7 @@ wl_evaluation_control_source_observation_open_from(
     context->identity = context;
     lane->context = context;
     lane->observation = WL_EVALUATION_CONTROL_SOURCE_OBSERVATION_GENERIC;
+    WL_EVALUATION_CONTROL_NEUTRAL_READ(control);
     wl_evaluation_control_source_bank_unlock(bank);
     return WL_EVALUATION_CONTROL_SOURCE_METADATA_OPEN;
 }

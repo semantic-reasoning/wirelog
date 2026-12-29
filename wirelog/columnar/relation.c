@@ -11877,13 +11877,6 @@ wl_columnar_relation_private_batch_authority_funded(
     return 0;
 }
 
-static int
-wl_columnar_relation_private_batch_authority(
-    const wl_columnar_relation_append_batch_t *batch)
-{
-    return wl_columnar_relation_private_batch_authority_funded(batch, NULL, 0);
-}
-
 static bool
 wl_columnar_relation_private_batch_writers_inert(
     const wl_columnar_relation_mutation_single_t *single,
@@ -12010,6 +12003,16 @@ wl_columnar_relation_private_batch_drain_step(
     wl_columnar_relation_append_batch_t *batch, int initiating_result,
     bool *done)
 {
+    return wl_columnar_relation_private_batch_drain_step_observed(drain,
+               batch, initiating_result, done, NULL, 0);
+}
+
+int
+wl_columnar_relation_private_batch_drain_step_observed(
+    wl_columnar_relation_private_batch_drain_t *drain,
+    wl_columnar_relation_append_batch_t *batch, int initiating_result,
+    bool *done, wl_evaluation_control_t *observer, uint64_t id)
+{
     if (!done)
         return EINVAL;
     *done = false;
@@ -12027,14 +12030,17 @@ wl_columnar_relation_private_batch_drain_step(
             inert = !batch->identity && !batch->raw_mode
                 && !batch->raw.active && !batch->raw.relation
                 && !batch->result_saved && !batch->saved_result
-                && wl_columnar_relation_single_inert(&batch->raw.single);
+                && wl_columnar_relation_single_inert_observed(
+                &batch->raw.single, observer, id);
         } else if (batch->phase == WL_COLUMNAR_RELATION_BATCH_ENDED) {
             inert = batch->identity == batch && !batch->raw_mode
                 && !batch->raw.active
-                && wl_columnar_relation_single_inert(&batch->raw.single);
+                && wl_columnar_relation_single_inert_observed(
+                &batch->raw.single, observer, id);
         }
         if (!inert) {
-            int rc = wl_columnar_relation_private_batch_authority(batch);
+            int rc = wl_columnar_relation_private_batch_authority_funded(batch,
+                    observer, id);
             if (rc)
                 return rc;
         }
@@ -12060,15 +12066,16 @@ wl_columnar_relation_private_batch_drain_step(
     wl_columnar_relation_mutation_single_t *single = &batch->raw.single;
     if (drain->phase == WL_COLUMNAR_RELATION_PRIVATE_BATCH_OWNER
         || drain->phase == WL_COLUMNAR_RELATION_PRIVATE_BATCH_DESCRIPTOR) {
-        int rc = wl_columnar_relation_private_batch_authority(batch);
+        int rc = wl_columnar_relation_private_batch_authority_funded(batch,
+                observer, id);
         if (rc || single->set.acquisition_nonce != drain->bound_nonce
             || batch->raw.relation != drain->bound_relation)
             return rc ? rc : EINVAL;
         drain->release_error = 0;
         if (drain->phase == WL_COLUMNAR_RELATION_PRIVATE_BATCH_OWNER) {
             if (single->set.owners_acquired) {
-                rc = wl_columnar_relation_single_release(single, 1,
-                        &single->owners[0].writer);
+                rc = wl_columnar_relation_single_release_observed(single, 1,
+                        &single->owners[0].writer, observer, id);
                 if (rc) {
                     drain->release_error = rc;
                     return rc;
@@ -12080,8 +12087,8 @@ wl_columnar_relation_private_batch_drain_step(
             if (single->set.owners_acquired)
                 return EINVAL;
             if (single->set.descriptors_acquired) {
-                rc = wl_columnar_relation_single_release(single, 0,
-                        &single->descriptor.writer);
+                rc = wl_columnar_relation_single_release_observed(single, 0,
+                        &single->descriptor.writer, observer, id);
                 if (rc) {
                     drain->release_error = rc;
                     return rc;
@@ -12093,7 +12100,7 @@ wl_columnar_relation_private_batch_drain_step(
         return 0;
     }
     return wl_columnar_relation_private_batch_drain_clear(drain, batch, done,
-               NULL, 0);
+               observer, id);
 }
 
 int

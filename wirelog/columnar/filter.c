@@ -4864,8 +4864,9 @@ wl_columnar_filter_cleanup_batch_step(wl_columnar_filter_context_t *ctx,
         if (!rc) *release_error = ctx->batch_drain.release_error;
         return rc;
     }
-    int rc = wl_columnar_relation_private_batch_drain_step(
-        &ctx->batch_drain, &ctx->batch, ctx->execution_result, done);
+    int rc = wl_columnar_relation_private_batch_drain_step_observed(
+        &ctx->batch_drain, &ctx->batch, ctx->execution_result, done, funding,
+        id);
     wl_evaluation_control_join_frame_cut(ctx->control, ctx->attempt_id);
     if (rc && rc == ctx->batch_drain.release_error) {
         *release_error = rc;

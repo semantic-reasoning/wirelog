@@ -406,14 +406,16 @@ static int
 wl_session_source_observation_end(wl_session_source_scope_t *scope)
 {
     if (!scope->observation_open) return scope->observation_stop;
+    wl_evaluation_control_source_linked_progress(&scope->bank_context);
     wl_evaluation_control_extrema_parent_t parent;
     bool observed = scope->metadata_step &&
         wl_session_source_reduce_parent(scope, &parent);
     if (observed) wl_evaluation_control_extrema_parent_cut(&parent);
-    int result = (scope->observation_state == WL_SESSION_READY_ORIGINAL_ENTRY
+    bool unpaid = (scope->observation_state == WL_SESSION_READY_ORIGINAL_ENTRY
         || scope->observation_state == WL_SESSION_READY_MAIN_REBEGIN
         || scope->observation_state == WL_SESSION_READY_COMPLETED_REBEGIN
-        || scope->observation_state == WL_SESSION_READY_COMPLETED_ACK) ?
+        || scope->observation_state == WL_SESSION_READY_COMPLETED_ACK);
+    int result = unpaid ?
         wl_evaluation_control_source_observation_unpaid(
         &scope->bank_context, true,
         WL_EVALUATION_CONTROL_SOURCE_UNPAID_PROGRESS) :
@@ -424,10 +426,7 @@ wl_session_source_observation_end(wl_session_source_scope_t *scope)
     if (!scope->bank_context.identity) {
         scope->observation_open = false;
         if (result) scope->observation_stop = result;
-        if (scope->observation_state == WL_SESSION_READY_ORIGINAL_ENTRY
-            || scope->observation_state == WL_SESSION_READY_MAIN_REBEGIN
-            || scope->observation_state == WL_SESSION_READY_COMPLETED_REBEGIN
-            || scope->observation_state == WL_SESSION_READY_COMPLETED_ACK)
+        if (unpaid)
             scope->observation_state = WL_SESSION_READY_REFUSAL_NONE;
     }
     return result;
@@ -1422,9 +1421,10 @@ wl_session_source_reduce_frame_progress(const wl_session_t *session)
 {
     wl_session_source_scope_t *scope = wl_session_source_scope;
     if (!scope || scope->session != session) return;
-    /* Only a private STEP reentry or the lexical Snapshot before BEGIN
-     * needs these extra observations during bootstrap. */
-    if (scope->private_step) {
+    /* Cleanup can revisit bootstrap under a checked CLOSE. */
+    if (scope->close_observation)
+        wl_evaluation_control_source_linked_progress(scope->close_observation);
+    else if (scope->private_step) {
         if (scope->observation_open)
             wl_evaluation_control_source_linked_progress(&scope->bank_context);
         if (scope->admission->terminal_sample)
@@ -7318,8 +7318,8 @@ initialize_bind:;
         scope->issued_pending_result = EAGAIN;
         scope->metadata_bind_root = pending.root;
         scope->issued_bound = bounded_bind;
-        if (!bounded_bind && session->source_c1_admission &&
-            session->source_ordinary_join_candidate)
+        if (bounded_bind || (session->source_c1_admission &&
+            session->source_ordinary_join_candidate))
             wl_evaluation_control_source_linked_progress(&scope->bank_context);
         wl_session_source_retirement_lease_cut(lease);
         if (bounded_bind
@@ -7531,6 +7531,8 @@ initialize_step:
     wl_session_source_scope_initialize_step(scope, session, admission, lease);
     scope->observation_recipe = observation_recipe;
     scope->observation_open = generic_open;
+    if (generic_open)
+        wl_evaluation_control_source_linked_progress(&scope->bank_context);
     if (observation_recipe && wl_session_source_ready_cut(scope,
         WL_EVALUATION_CONTROL_SOURCE_READY_SETUP)) {
         admission->active_operations--;

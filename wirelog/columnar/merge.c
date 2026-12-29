@@ -5599,8 +5599,11 @@ wl_columnar_merge_concat_attempt_step_owned(
                 }
                 rc = ctx->drain.release_error;
             } else {
-                rc = wl_columnar_relation_private_batch_drain_step(&ctx->drain,
-                        &ctx->batch, ctx->execution_result, &done);
+                rc =
+                    wl_columnar_relation_private_batch_drain_step_observed(
+                    &ctx->drain,
+                    &ctx->batch, ctx->execution_result, &done, funding,
+                    funding_id);
             }
             if (rc) {
                 ctx->cleanup_result = rc; break;
