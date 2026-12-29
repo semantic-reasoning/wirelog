@@ -35500,6 +35500,8 @@ wl_columnar_session_terminal_drive_proved(wl_col_session_t *sess,
     if (!rc) rc = wl_columnar_session_terminal_prove(sess, step, f->control,
                 f->id);
     wl_session_source_close_progress(&sess->base);
+    /* Keep the paid terminal generation visible through the action. */
+    if (!rc) wl_evaluation_control_held_progress(f->control, f->id);
     unsigned before = o->terminal_phase;
     if (!rc) rc = wl_columnar_session_terminal_action(sess, step);
     wl_session_source_close_progress(&sess->base);

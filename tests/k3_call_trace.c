@@ -53,6 +53,7 @@ static _Thread_local struct {
     wl_k3_units_t carry[2], observed[2][3], stores[2][3], paid[2][3];
     wl_k3_units_t excess, intervals, covered, entry_before, entry_after;
     wl_k3_units_t extra, expanded_work, expanded_peak, expanded_excess;
+    wl_k3_units_t linked_gap, linked_peak, linked_intervals, retired_marks;
     /* Never cut a connected span on an overlapping BEGIN or FINISH.
      * Keep work without a published controller in the whole-call clock. */
     wl_k3_units_t connected, live_peak, vacant, vacant_gap, exposed;
@@ -248,6 +249,7 @@ wl_k3_publish(const void *control, wl_k3_units_t key, wl_k3_units_t id,
         if (id && key == a->key) abort();
         if (a->control != control) continue;
         if (id || (!trace.fault && !a->reconciled)) abort();
+        trace.retired_marks += a->marks;
         wl_k3_slice(NULL);
         if (trace.fault && a->id >= ULLONG_MAX - 6) {
             unsigned j = ledger.cursor++ % 32;
@@ -573,6 +575,7 @@ wl_k3_boundary(const char *site, unsigned long long identity,
         trace.after = 0;
         trace.split = 0;
     }
+    int linked = trace.access != NULL;
     trace.access = NULL;
     if (!trace.marks++) trace.prefix = trace.gap;
     trace.covered += trace.gap;
@@ -582,6 +585,17 @@ wl_k3_boundary(const char *site, unsigned long long identity,
         wl_k3_units_t expanded = trace.gap + trace.extra;
         if (expanded > ULLONG_MAX - trace.expanded_work) abort();
         trace.expanded_work += expanded;
+        /* Only an access matched to a live occurrence can split this
+         * second history. Keep zero-work stores, unmatched candidates
+         * and all intervening vacant work until that access or return.
+         * The gap is a suffix of the overflow-checked expanded total. */
+        trace.linked_gap += expanded;
+        if (linked || !strcmp(site, "return")) {
+            if (trace.linked_gap > trace.linked_peak)
+                trace.linked_peak = trace.linked_gap;
+            trace.linked_gap = 0;
+            ++trace.linked_intervals;
+        }
         if (expanded > trace.expanded_peak) trace.expanded_peak = expanded;
         if (expanded > 256) ++trace.expanded_excess;
         trace.extra = 0;
@@ -656,9 +670,14 @@ wl_k3_leave(int result)
                 trace.receipt[i].stores, trace.receipt[i].paid,
                 trace.receipt[i].reported);
         fputc('\n', stderr);
-        fprintf(stderr, "EXPANDED %s %llu %llu %llu %llu\n",
+        /* Reconcile the return and each matched access independently
+         * of where the expanded interval accumulator was reset. */
+        if (trace.linked_gap ||
+            trace.linked_intervals != trace.retired_marks + 1) abort();
+        fprintf(stderr, "EXPANDED %s %llu %llu %llu %llu %llu %llu\n",
             trace.api, trace.intervals, trace.expanded_work,
-            trace.expanded_peak, trace.expanded_excess);
+            trace.expanded_peak, trace.expanded_excess,
+            trace.linked_intervals, trace.linked_peak);
     }
     if (trace.recovery_pending) abort();
     memset(&trace, 0, sizeof(trace));

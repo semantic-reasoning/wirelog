@@ -588,12 +588,17 @@ def expanded_records(trace, label):
         *base, extra = parts[i : i + 8]
         clean.extend(base)
         call, bound = base[0].split(), base[3].split()
-        kind, name, count, work, maximum, excess = extra.split()
+        kind, name, count, work, maximum, excess, spans, linked = extra.split()
+        spans, linked = int(spans), int(linked)
         count, work, maximum, excess = map(int, (count, work, maximum, excess))
         if (
             kind != "EXPANDED"
             or name != call[1]
             or count != int(bound[2])
+            or not 1 <= spans <= count
+            or not maximum <= linked <= work
+            or work > linked * spans
+            or (count == spans and maximum != linked)
             or not int(call[5]) < work <= maximum * count
             or not int(call[7]) <= maximum <= work
             or not int(bound[4]) <= excess <= count
@@ -620,7 +625,7 @@ def check_complete_intervals(trace):
     if [row[1] for row in rows] != [f"wl_session_{op}" for op in expected]:
         raise ValueError("missing or reordered whole-call intervals")
     for index, row in enumerate(rows):
-        if int(row[4]) > 256 or int(row[5]):
+        if len(row) != 8 or int(row[4]) > 256 or int(row[5]) or int(row[7]) > 256:
             raise ValueError(f"overlong {row[1]} interval at {index}")
 
 
@@ -630,13 +635,16 @@ def reject_overlong_calls(trace):
     for index, line in enumerate(parts):
         if not line.startswith("EXPANDED "):
             continue
-        parts[index] = " ".join([*line.split()[:4], "257", "1"])
-        try:
-            check_complete_intervals("\n".join(parts))
-        except ValueError:
-            parts[index] = line
-            continue
-        raise ValueError(f"accepted a 257-unit {line.split()[1]} interval")
+        for position in (4, 7):
+            fields = line.split()
+            fields[position] = "257"
+            parts[index] = " ".join(fields)
+            try:
+                check_complete_intervals("\n".join(parts))
+            except ValueError:
+                parts[index] = line
+                continue
+            raise ValueError(f"accepted a 257-unit {fields[1]} interval")
 
 
 def reject_corrupt_expanded(trace):
@@ -653,7 +661,7 @@ def reject_corrupt_expanded(trace):
         (count, count * 512, 512, 1),
         (count, 10000, 9900, 2),
     ):
-        parts[7] = " ".join([*call[:2], *map(str, bad)])
+        parts[7] = " ".join([*call[:2], *map(str, bad), str(bad[0]), str(bad[2])])
         try:
             expanded_records("\n".join(parts), "damaged")
         except ValueError:

@@ -24703,6 +24703,7 @@ wl_columnar_relation_copy_rows_controlled(const char *name,
     rc = wl_columnar_relation_attempt_guard(control, attempt_id);
     if (rc)
         goto done;
+    wl_evaluation_control_held_progress(control, attempt_id);
     rc = wl_columnar_relation_append_batch_begin_attempt_controlled(&ctx.batch,
             ctx.local, control, attempt_id);
     if (rc)

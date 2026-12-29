@@ -1452,8 +1452,29 @@ comes from a FINISH, an EAGAIN or the caller changing controllers.
 
 | Linux fixture | Intervals | CREATE peak | STEP peak | Snapshot peak | CLOSE peak |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Ordinary | 8,661,135 | 254 | 256 | 256 | 256 |
-| Batch | 22,824,131 | 244 | 254 | 256 | 256 |
+| Ordinary | 8,661,295 | 254 | 256 | 256 | 256 |
+| Batch | 22,824,282 | 244 | 254 | 256 | 256 |
+
+The last two fields of each EXPANDED row also join the same work
+across every unmatched candidate, including a zero-work store. Only
+an access registered to a live occurrence or the final return ends
+this interval. A cancellation read and a positive debit both count
+as accesses here. Neither proves that its controller pays every
+intervening cost. The number of intervals must equal one plus the sum
+of all retired occurrences' access counts. Keep work without any
+live controller and carry across EAGAIN. Inject 257 independently
+into both peaks at every call position.
+
+At `d4d694d6` the first clock missed nine ordinary and seven batch
+overages. The longest joined interval was 266. Observe the paid
+terminal grant before its action, the authenticated lane before bind
+preparation and the saved copy attempt before writer admission.
+The 44 receipt records match the previous revision.
+
+| Linux fixture | Joined intervals | CREATE peak | STEP peak | Snapshot peak | CLOSE peak |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Ordinary | 8,420,466 | 254 | 256 | 256 | 256 |
+| Batch | 22,275,914 | 244 | 255 | 256 | 256 |
 
 At `d64a1a0b` the same argument count still had 31 ordinary and 36
 batch excesses. The integrated paths retain the paid C1 read even when

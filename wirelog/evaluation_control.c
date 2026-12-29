@@ -7685,6 +7685,8 @@ wl_evaluation_control_source_metadata_bind_continue_mode(
     for (unsigned group = 0; !rc && group <= last_group; ++group) {
         lane->callback_active = true;
         wl_evaluation_control_locked_metadata_action = true;
+        /* The BANK still excludes replacement of this OPERATION. */
+        WL_EVALUATION_CONTROL_NEUTRAL_READ(lane->control);
         out->preparation_protocol = prepare(root, group, out);
         wl_evaluation_control_locked_metadata_action = false;
         lane->callback_active = false;
