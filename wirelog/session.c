@@ -2792,6 +2792,8 @@ wl_session_source_metadata_bind_issued(wl_session_t *session, void *root,
         && scope->metadata_mode !=
         WL_SESSION_SOURCE_METADATA_RETAINED_ISSUED_BIND)
         || scope->metadata_bind_root != root) return EINVAL;
+    if (!scope->issued_bound)
+        wl_session_source_join_original_cut(session, scope->admission);
     if (!out) wl_session_gate_fatal();
     out->settled = false;
     int rc;
@@ -8484,8 +8486,14 @@ wl_session_source_step_metadata_execute_bind(wl_session_source_scope_t *scope)
     if (scope->issued_bound
         && wl_evaluation_control_source_metadata_observe_issued(
             &scope->bank_context)) wl_session_gate_fatal();
+    /* On reentry the issuing lane can settle inside the backend.
+     * Only the same actor's still-active JOIN spans its return. */
+    if (!scope->issued_bound)
+        wl_session_source_join_original_cut(scope->session, scope->admission);
     int rc = scope->session->backend->session_controlled_metadata_bind_continue(
         scope->session, scope->metadata_bind_root);
+    if (!scope->issued_bound)
+        wl_session_source_join_original_cut(scope->session, scope->admission);
     if (scope->bank_context.identity) {
         scope->retained_protocol_only = true;
         wl_evaluation_control_source_metadata_preparation_t rejected;

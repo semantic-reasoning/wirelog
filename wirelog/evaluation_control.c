@@ -7653,6 +7653,9 @@ wl_evaluation_control_source_metadata_bind_continue_mode(
         !wl_evaluation_control_source_retained_metadata_valid(bank, lane))) {
         wl_evaluation_control_source_bank_unlock(bank); return EBUSY;
     }
+    /* Sample the authenticated lane without moving the cancellation
+     * decision ahead of preparation or changing protocol precedence. */
+    if (!bounded) WL_EVALUATION_CONTROL_NEUTRAL_READ(lane->control);
     if (bounded) (void)wl_evaluation_control_source_observation_zero_locked(
             lane);
     int protocol = 0;
@@ -7735,6 +7738,7 @@ wl_evaluation_control_source_metadata_bind_continue_mode(
             else out->preparation_protocol = bind(root, out->before_cursor);
             wl_evaluation_control_locked_metadata_action = false;
             lane->callback_active = false;
+            if (!bounded) WL_EVALUATION_CONTROL_NEUTRAL_READ(lane->control);
             out->role_called = true;
             out->after_cursor = *out->cursor;
             if (out->preparation_protocol) {
