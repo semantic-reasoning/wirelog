@@ -4110,6 +4110,31 @@ wl_session_source_step_checkpoint(wl_session_t *session)
                                                             (scope)};
 }
 
+/* The serial driver has returned from the body. When the child has
+ * already settled and no other observation is selected, open the actual
+ * OPERATION lane directly. Its caller ignores the checkpoint result, but
+ * the same sticky refusal must still reach the containing STEP. */
+bool
+wl_session_source_return_checkpoint(wl_session_t *session)
+{
+    wl_session_source_scope_t *scope = wl_session_source_scope;
+    if (!scope || scope->session != session || !scope->metadata_step ||
+        scope->observation_open || scope->observation_stop ||
+        scope->metadata_mode != WL_SESSION_SOURCE_METADATA_NONE ||
+        scope->lane != WL_EVALUATION_CONTROL_SOURCE_OPERATION ||
+        !scope->admission || scope->admission != session->operation_admission ||
+        !session->owns_operation_admission ||
+        !session->owns_evaluation_control ||
+        !session->evaluation_control || scope->snapshot_observation ||
+        scope->extrema_snapshot_writer || scope->reduce_host ||
+        scope->reduce_cleanup_id || scope->admission->terminal_sample ||
+        wl_evaluation_control_active_attempt_id(session->evaluation_control) ||
+        (scope->retirement_lease && scope->retirement_lease->retirement))
+        return false;
+    (void)wl_session_source_observation_poll(scope);
+    return true;
+}
+
 static int
 wl_session_source_footer_noop(void *payload)
 {

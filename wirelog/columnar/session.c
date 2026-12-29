@@ -42395,7 +42395,10 @@ col_session_step_invocation(wl_session_t *session)
     wl_columnar_memory_governor_exchange_denial_scope(previous);
     if (serial ? scope.denied : col_session_governor_denials(sess) != denials)
         sess->controlled_denial_seen = true;
-    (void)wl_columnar_session_step_source_checkpoint(sess);
+    if (!session->source_c1_admission ||
+        !session->source_ordinary_join_candidate ||
+        !wl_session_source_return_checkpoint(session))
+        (void)wl_columnar_session_step_source_checkpoint(sess);
     (void)wl_session_source_ready_after_delivery(session,
         WL_EVALUATION_CONTROL_SOURCE_READY_SETUP);
     wl_session_source_ack_progress(session);

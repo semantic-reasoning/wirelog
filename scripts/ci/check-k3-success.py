@@ -759,10 +759,10 @@ def check_success(stdout, parts, details, *, batch=False):
         ):
             raise ValueError(f"invalid terminal observation at {i}: {terminal}")
         # Bound the first candidate interval on every C1 STEP and
-        # the entire quiet STEP following a STEP-driven evaluation.
+        # the entire quiet STEP after both kinds of evaluation.
         # These are lower-bound regressions, not an upper certificate.
         if batch and name == "wl_session_step" and (
-            not 0 < first <= 256 or (clean and not after_snapshot and maximum > 256)
+            not 0 < first <= 256 or (clean and maximum > 256)
         ):
             raise ValueError(f"unobserved batch STEP entry or quiet call at {i}")
         if clean and batch:
@@ -1055,6 +1055,23 @@ def run(build, work, jobs):
     if batch.stdout != control:
         raise ValueError("instrumentation changed batch results")
     batch_unresolved = check_batch(control, batch.stderr)
+    # Change a middle gap without disturbing either endpoint, live peaks,
+    # the vacant total or any financial receipt.
+    for quiet in (2, 5, 8, 13, 16, 19):
+        records = batch.stderr.splitlines()
+        call = records[7 * quiet].split()
+        bound = records[7 * quiet + 3].split()
+        call[7], call[-1] = "257", "wl_session_step"
+        bound[4] = bound[10] = "1"
+        records[7 * quiet] = " ".join(call)
+        records[7 * quiet + 3] = " ".join(bound)
+        try:
+            check_batch(control, "\n".join(records))
+        except ValueError as exc:
+            if "unobserved batch STEP" not in str(exc):
+                raise
+        else:
+            raise ValueError(f"accepted overlong quiet STEP at {quiet}")
     records = batch.stderr.splitlines()
     live = records[9].split()
     live[3] = str(int(live[3]) + int(live[9]))

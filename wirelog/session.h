@@ -868,6 +868,8 @@ const wl_session_source_k3_borrow_t *wl_session_source_k3_exchange(
     const wl_session_source_k3_borrow_t *);
 void wl_session_source_k3_progress(const wl_session_t *);
 void wl_session_source_ack_progress(const wl_session_t *);
+/* True selects the final body checkpoint, including a refused OPEN. */
+bool wl_session_source_return_checkpoint(wl_session_t *);
 int wl_session_source_footer(wl_session_t *);
 /* Actual admitted SOURCE scope only. Read callbacks do at most 40 scalar
  * actions and never perform Native work; errors have no direct-read fallback. */
