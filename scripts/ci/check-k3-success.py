@@ -772,7 +772,7 @@ def check_success(stdout, parts, details, *, batch=False):
         ):
             raise ValueError(f"invalid terminal observation at {i}: {terminal}")
         if after_snapshot and evaluating and (
-            name != "wl_session_snapshot" or last > 256 or (batch and maximum > 256)
+            name != "wl_session_snapshot" or maximum > 256
         ):
             raise ValueError(f"unobserved evaluating Snapshot at {i}")
         if position in (3, 6, 9) and (name != "wl_session_snapshot" or maximum > 256):
@@ -1080,17 +1080,16 @@ def run(build, work, jobs):
         (control, batch.stderr, True),
     ):
         for index in (12, 15, 18):
-            # A damaged batch interior must fail even with both ends intact.
-            for damage_return in ((True, False) if is_batch else (True,)):
+            # A damaged interior must fail even with both ends intact.
+            for damage_return in (True, False):
                 records = trace.splitlines()
                 call = records[7 * index].split()
                 if damage_return:
                     call[8] = "257"
-                if is_batch:
-                    call[7], call[-1] = "257", "wl_session_snapshot"
-                    bound = records[7 * index + 3].split()
-                    bound[4] = bound[10] = "1"
-                    records[7 * index + 3] = " ".join(bound)
+                call[7], call[-1] = "257", "wl_session_snapshot"
+                bound = records[7 * index + 3].split()
+                bound[4] = bound[10] = "1"
+                records[7 * index + 3] = " ".join(bound)
                 records[7 * index] = " ".join(call)
                 try:
                     check_success(expected, *split_records("\n".join(records)), batch=is_batch)

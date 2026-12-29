@@ -98,7 +98,7 @@ COMMON = {
     E + "active_attempt_id": "0",
 }
 REFUSE = {S + "step_scoped": "0101"}
-SNAP = {S + "snapshot": "00", S + "snapshot_run": "11"}
+SNAP = {S + "snapshot": "00", S + "snapshot_run": "1101"}
 DESTROY = S + "try_destroy"
 ROUTES = {
     "foreign-parked": (STEP, {**REFUSE, BEGIN: "0011"}),
@@ -106,7 +106,7 @@ ROUTES = {
     "foreign-held": (STEP, {**REFUSE, BEGIN: "000111", POLL: "01"}),
     "repeat-step": (STEP, {S + "step_scoped": "01001", BEGIN: "0000011"}),
     "busy-step": (STEP, {**REFUSE, BEGIN: "00001"}),
-    "pending-snapshot": (S + "snapshot", {**SNAP, S + "operation_begin_controlled_snapshot": "000"}),
+    "pending-snapshot": (S + "snapshot", {**SNAP, S + "operation_begin_controlled_snapshot": "0000"}),
     "pending-close": (DESTROY, {DESTROY: "0000001"}),
     "step-lock-error": (STEP, {**REFUSE, BEGIN: "01", LOCK: "00"}),
     "snapshot-lock-error": (
@@ -121,6 +121,11 @@ ROUTES = {
     "empty-close": (DESTROY, {DESTROY: "01"}),
     "poll-success": (POLL, {POLL: "001", E + "private_source_sample": "001"}),
 }
+# The entry slot is supplied only when Snapshot has a callback.
+# Exercise both caller branches even if their current costs are equal.
+for refusal in ("pending-snapshot", "snapshot-lock-error", "unsupported-snapshot"):
+    target, branch = ROUTES[refusal]
+    ROUTES[refusal + "-null-callback"] = (target, {**branch, S + "snapshot_run": "1001"})
 HELD = E + "held_progress"
 RECOVERY = S + "source_k3_recovery_replace"
 PAID = S + "source_failure_paid"

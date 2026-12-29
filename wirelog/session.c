@@ -279,6 +279,36 @@ typedef struct wl_session_completed_source_event {
 } wl_session_completed_source_event_t;
 static WL_SESSION_THREAD_LOCAL const wl_session_completed_source_event_t *
     wl_session_completed_source_event;
+/* Admission guards and static preflight precede the Snapshot financier.
+ * A lexical OPERATION observation pays its own fixed ten once. Neither
+ * its context nor a view of the BANK can escape to a callback. */
+typedef struct {
+    const wl_session_t *session;
+    wl_evaluation_control_source_context_t context;
+} wl_session_snapshot_entry_t;
+static WL_SESSION_THREAD_LOCAL wl_session_snapshot_entry_t *
+    wl_session_snapshot_entry;
+
+void
+wl_session_snapshot_entry_tick(const wl_session_t *session)
+{
+    wl_session_snapshot_entry_t *entry = wl_session_snapshot_entry;
+    if (entry && entry->session == session)
+        wl_evaluation_control_source_linked_progress(&entry->context);
+}
+
+int
+wl_session_snapshot_entry_end(const wl_session_t *session)
+{
+    wl_session_snapshot_entry_t *entry = wl_session_snapshot_entry;
+    if (!entry || entry->session != session) return 0;
+    wl_session_snapshot_entry = NULL;
+    int rc = wl_evaluation_control_source_observation_continue(
+        &entry->context, true, NULL);
+    if (entry->context.identity) wl_session_gate_fatal();
+    return rc;
+}
+
 static WL_SESSION_THREAD_LOCAL const wl_session_t *wl_session_completed_postcall;
 static WL_SESSION_THREAD_LOCAL const wl_session_t *
     wl_session_snapshot_repeat_owner;
@@ -2008,6 +2038,7 @@ wl_session_source_completed_entry(wl_session_t *session, const void *root)
 void
 wl_session_source_step_observe_entry(const wl_session_t *session)
 {
+    if (wl_session_snapshot_entry) wl_session_snapshot_entry_tick(session);
     wl_session_source_k3_progress(session);
     if (session && session->source_c1_admission &&
         session->source_ordinary_join_candidate && session->operation_admission)
@@ -7224,7 +7255,8 @@ initialize_step:
  * the complete callback batch. Only its own stopped attempt can be retried;
  * a retained STEP continuation remains protected. */
 static int
-wl_session_operation_begin_controlled_snapshot(wl_session_t *session)
+wl_session_operation_begin_controlled_snapshot(wl_session_t *session,
+    wl_session_snapshot_entry_t *entry)
 {
     wl_session_admission_t *admission = session->operation_admission;
     if (!admission || !session->backend
@@ -7251,7 +7283,24 @@ wl_session_operation_begin_controlled_snapshot(wl_session_t *session)
             state = read.state;
         } else if (admission->snapshot_complete) state =
                 WL_CONTROLLED_STEP_COMPLETE;
-        else state = session->backend->session_controlled_step_state(session);
+        else {
+            if (entry && session->source_ordinary_join_candidate &&
+                session->owns_operation_admission && admission->source_bank &&
+                !session->input_load_failed && !wl_session_source_scope &&
+                !wl_session_snapshot_entry &&
+                session->backend->session_snapshot_repeat &&
+                !session->source_financial_head && !admission->parked_subject) {
+                int open = wl_evaluation_control_source_observation_open(
+                    admission->source_bank, &entry->context);
+                if (open) {
+                    wl_session_checked_unlock(admission);
+                    return open < 0 ? -open : WL_EVALUATION_CONTROL_CANCELLED;
+                }
+                entry->session = session;
+                wl_session_snapshot_entry = entry;
+            }
+            state = session->backend->session_controlled_step_state(session);
+        }
         if (state == WL_CONTROLLED_STEP_COMPLETE
             || (session->backend->session_controlled_snapshot_evaluates
             && (state == WL_CONTROLLED_STEP_IDLE
@@ -7262,6 +7311,8 @@ wl_session_operation_begin_controlled_snapshot(wl_session_t *session)
             rc = 0;
         } else if (state == WL_CONTROLLED_STEP_IDLE) rc = ENOTSUP;
     }
+    if (rc && entry && wl_session_snapshot_entry == entry)
+        (void)wl_session_snapshot_entry_end(session);
     wl_session_checked_unlock(admission);
     return rc;
 }
@@ -9723,8 +9774,13 @@ wl_session_snapshot_run(wl_session_t *session, wirelog_on_tuple_fn callback,
 {
     int rc;
     bool controlled = session->evaluation_control != NULL;
-    rc = controlled ? wl_session_operation_begin_controlled_snapshot(session)
+    wl_session_snapshot_entry_t entry;
+    rc = controlled ? wl_session_operation_begin_controlled_snapshot(session,
+            callback ? &entry : NULL)
         : wl_session_operation_begin(session);
+    if (!rc &&
+        wl_session_snapshot_entry ==
+        &entry) wl_session_snapshot_entry_tick(session);
     if (rc != 0)
         return rc;
     bool repeat = controlled && session->operation_admission->snapshot_complete;
@@ -9768,6 +9824,10 @@ wl_session_snapshot_run(wl_session_t *session, wirelog_on_tuple_fn callback,
         rc = EINVAL;
     else
         rc = session->backend->session_snapshot(session, callback, user_data);
+    if (wl_session_snapshot_entry == &entry) {
+        int stop = wl_session_snapshot_entry_end(session);
+        if (!rc) rc = stop;
+    }
     if (controlled) wl_session_source_scope = scope->previous;
     if (controlled)
         wl_session_operation_end_step(session,

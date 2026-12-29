@@ -252,6 +252,36 @@ history(bool snapshot, bool batch)
         unsigned expected = pass == 1 ? 2u : 3u;
 #ifdef WL_SESSION_TEST_HOOKS
         uint64_t cuts = wl_evaluation_control_test_join_original_samples();
+        if (!batch && snapshot) {
+            /* Fresh, removed and restored inputs. Refuse both sides of
+             * the fixed debit and the last preflight observation. */
+            const unsigned phases[] = {1, 2, 3, 5};
+            for (unsigned i = 0; i < sizeof(phases) / sizeof(phases[0]); ++i) {
+                output_t denied = {0, 1};
+                wl_evaluation_control_report_t bank, before = {0}, after = {0};
+                int prior = pass ? 0 : ENOENT;
+                CHECK(wl_evaluation_control_report(control, &before) == prior);
+                wl_evaluation_control_test_source_observation_cancel_at =
+                    phases[i];
+                CHECK(wl_session_snapshot(session, tuple, &denied) ==
+                    WL_EVALUATION_CONTROL_CANCELLED);
+                CHECK(
+                    !wl_evaluation_control_test_source_observation_cancel_at &&
+                    !denied.seen && !events.seen &&
+                    !wl_evaluation_control_active_attempt_id(control) &&
+                    wl_evaluation_control_report(control, &after) == prior &&
+                    before.attempt_id == after.attempt_id &&
+                    before.result == after.result &&
+                    before.consumed == after.consumed &&
+                    !wl_session_test_source_unstarted_reset_cancel(session,
+                    &bank) &&
+                    bank.attempt_id && bank.limit == 768 &&
+                    bank.consumed == (phases[i] < 3 ? 0u : 10u) &&
+                    bank.stop_reason == WL_EVALUATION_CONTROL_CANCELLED &&
+                    bank.result == WL_EVALUATION_CONTROL_CANCELLED &&
+                    !bank.execution_status && !bank.cleanup_status);
+            }
+        }
 #endif
         evaluate(session, snapshot, expected);
 #ifdef WL_SESSION_TEST_HOOKS

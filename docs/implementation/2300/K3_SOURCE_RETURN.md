@@ -47,9 +47,9 @@ no credit for optimizer elimination or elapsed time.
 | STEP, foreign actor with a live ACK | 193 |
 | STEP, busy admission without a stopped ACK | 177 |
 | STEP, immediate repeat of a committed ordinary JOIN | 252 |
-| Snapshot and try_destroy during pending STEP, no source ticket | 185 and 142 |
-| STEP, Snapshot and try_destroy on admission lock failure | 117, 129 and 50 |
-| Unsupported controlled STEP and Snapshot | 73 and 101 |
+| Snapshot and try_destroy during pending STEP, no source ticket | 208 and 142 |
+| STEP, Snapshot and try_destroy on admission lock failure | 117, 142 and 50 |
+| Unsupported controlled STEP and Snapshot | 73 and 114 |
 | Null STEP, null Snapshot and try_destroy with an empty slot | 52, 6 and 12 |
 
 For an ordinary JOIN the no-fail STEP commit can record an inert,
@@ -70,6 +70,12 @@ is 252 from entry through return, with a five-unit overflow fixture.
 The preceding commit and the first STEP after invalidation are outside
 this bound. The hooked history checks two consecutive hits, then input
 removal, Snapshot and callback replacement on successive passes.
+
+The Snapshot refusal ledger expands both callback choices separately.
+For each choice the caller accounts for selection of the local entry
+slot and the return guard. The pending path also checks whether this
+call owns a guard to finish. The pending, lock-error and unsupported
+paths all refuse before issuing a guard or changing the active set.
 
 For the pending cases the caller holds a valid controlled session.
 No retirement lease has been installed on this invocation. A pending
@@ -263,6 +269,41 @@ successful STEP or Snapshot, or the Windows profiles. In particular,
 the earlier successful reentry worksheet below predates the current
 admission guards. Its central row requires re-expansion before use on
 this implementation.
+
+## Snapshot admission and classification
+
+For an ordinary controlled JOIN with a callback, an idle admission
+without a retained ticket, parked subject, financial head, outer scope
+or saved COMPLETE result may need a state scan and static preflight.
+A single OPERATION observation owns these reads. The admission mutex
+protects the first scan, then the active operation protects dispatch.
+The lexical slot belongs to the invoking thread and session. It is
+unlinked before settlement. Rejection settles under admission or
+before public release. A pending metadata bind or observer error
+settles before its own issuer runs. Successful preflight settles
+before creating the Snapshot financier and before Original BEGIN.
+
+The generic OPEN charges its established ten once. The pre-debit and
+post-debit cancellation fixtures expect respectively zero and ten,
+including the final preflight stop. All twelve denials preserve the
+previous Original report or its absence. Each of the three evaluating
+ordinary histories adds exactly one BANK generation with one store
+and one matching FINISH of ten. Original totals, other private totals,
+callback payloads and public return counts are unchanged. No unused
+capacity or failed observation offsets the debit.
+
+An immediately preceding completed STEP can instead provide the
+ordinary read-only classification. This dispatch consumes a single-use
+permission before the backend can start Original or deliver a tuple.
+The raw backend cannot acquire it during completion. For an evaluated
+JOIN the return classifier can borrow the still-active Snapshot payer
+after Original FINISH. It restores the incoming observer before unbind.
+A pending terminal phase or failed settlement retains the public scan.
+
+The 18 Snapshot histories now reject any whole-call gap above 256.
+Separate mutations exercise the interior and return of each evaluating
+history. These are checks of the instrumented lower bounds. The
+successful traces alone cannot bound the upper or certify all carry.
 
 ## Whole success histories and replacement neighborhoods
 

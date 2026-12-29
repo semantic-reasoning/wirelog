@@ -809,6 +809,9 @@ wl_evaluation_control_source_final_result_t
 /* Locked Source lifetime pin inspection before any backend state reader. */
 bool wl_session_source_retained_pending(const wl_session_t *);
 bool wl_session_source_operation_scope_owned(const wl_session_t *session);
+/* Admission and static Snapshot preflight share one OPERATION. */
+void wl_session_snapshot_entry_tick(const wl_session_t *);
+int wl_session_snapshot_entry_end(const wl_session_t *);
 /* Single-use dispatch permission, consumed before any backend callback. */
 bool wl_session_snapshot_repeat_take(const wl_session_t *session);
 /* Sole synchronous Snapshot verified COMPLETE before releasing admission. */

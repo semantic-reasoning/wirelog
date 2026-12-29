@@ -11529,6 +11529,7 @@ wl_columnar_session_preflight_read(wl_columnar_session_preflight_mode_t mode,
     wl_col_session_t *sess, wl_evaluation_control_source_action_fn action,
     void *payload)
 {
+    wl_session_snapshot_entry_tick(&sess->base);
     return mode == WL_COLUMNAR_SESSION_PREFLIGHT_SOURCE
         ? wl_session_source_admission_read(&sess->base, action, payload)
         : action(payload);
@@ -44556,6 +44557,7 @@ static int
 col_session_snapshot_controlled(wl_session_t *session,
     wirelog_on_tuple_fn callback, void *user_data)
 {
+    wl_session_snapshot_entry_tick(session);
     if (wl_columnar_session_step_reset_pending(COL_SESSION(
             session))) return EBUSY;
 
@@ -44564,6 +44566,8 @@ col_session_snapshot_controlled(wl_session_t *session,
     const void *owner = session->operation_admission;
     if (!control || !owner) return EINVAL;
     if (wl_columnar_session_metadata_bind_pending(sess->controlled_step)) {
+        int cut = wl_session_snapshot_entry_end(session);
+        if (cut) return cut;
         wl_columnar_controlled_step_t *pending = sess->controlled_step;
         if (!pending->metadata_bind_snapshot || !pending->snapshot_retry
             || pending->operation_active || pending->operation_id
@@ -44588,6 +44592,7 @@ col_session_snapshot_controlled(wl_session_t *session,
     if (state == WL_CONTROLLED_STEP_IDLE && sess->controlled_step)
         return ENOTSUP; /* An unrelated refused/stopped STEP owns its route. */
     bool evaluating = state != WL_CONTROLLED_STEP_COMPLETE;
+    wl_session_snapshot_entry_tick(session);
     if (evaluating) {
         int admission = col_controlled_step_static_preflight_c1(sess,
                 state == WL_CONTROLLED_STEP_DIRTY);
@@ -44595,6 +44600,11 @@ col_session_snapshot_controlled(wl_session_t *session,
     }
     /* Never reinterpret another owner's already active attempt. */
     if (wl_evaluation_control_active_attempt_id(control)) return EBUSY;
+    if (sess->controlled_step && sess->controlled_step->observer_error.phase !=
+        WL_COLUMNAR_SESSION_OBSERVER_ERROR_INERT) {
+        int cut = wl_session_snapshot_entry_end(session);
+        if (cut) return cut;
+    }
     int error_tail = wl_columnar_session_observer_error_snapshot_boundary(sess,
             sess->controlled_step);
     if (error_tail) return error_tail;
@@ -44609,6 +44619,8 @@ col_session_snapshot_controlled(wl_session_t *session,
         248, 88, 104
     };
     wl_session_source_finance_t source = {0};
+    int stopped = wl_session_snapshot_entry_end(session);
+    if (stopped) return stopped;
     if (source_enabled) {
         int born = wl_session_source_finance_start(session, &source, &policy,
                 240);

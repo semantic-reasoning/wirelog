@@ -3,17 +3,20 @@ foreign-refused 189
 foreign-held 193
 repeat-step 252
 busy-step 177
-pending-snapshot 185
+pending-snapshot 208
 pending-close 142
 step-lock-error 117
-snapshot-lock-error 129
+snapshot-lock-error 142
 close-lock-error 50
 unsupported-step 73
-unsupported-snapshot 101
+unsupported-snapshot 114
 null-step 52
 null-snapshot 6
 empty-close 12
 poll-success 87
+pending-snapshot-null-callback 208
+snapshot-lock-error-null-callback 142
+unsupported-snapshot-null-callback 114
 emergency 193
 emergency-wrapper 223
 owner-through-poll 239
@@ -242,7 +245,7 @@ wl_evaluation_control_active_attempt_id repeat-step pending-close poll-success
   3 if !control = 0
   6 return __c11_atomic_load(&control->active_attempt_id, memory_order_acquire)
 
-wl_evaluation_control_extrema_bank_end foreign-parked foreign-refused foreign-held repeat-step busy-step pending-snapshot step-lock-error snapshot-lock-error unsupported-step unsupported-snapshot null-step
+wl_evaluation_control_extrema_bank_end foreign-parked foreign-refused foreign-held repeat-step busy-step pending-snapshot step-lock-error snapshot-lock-error unsupported-step unsupported-snapshot null-step pending-snapshot-null-callback snapshot-lock-error-null-callback unsupported-snapshot-null-callback
   8 if (!lease || (lease != wl_evaluation_control_extrema_bank)) = 1
   1 return
 
@@ -276,44 +279,45 @@ wl_evaluation_control_private_source_sample poll-success
 wl_evaluation_control_source_parked_foreign foreign-parked
   7 return (slot->thread_cookie != &wl_evaluation_control_source_thread_cookie)
 
-wl_mutex_lock foreign-parked foreign-refused foreign-held repeat-step busy-step pending-snapshot pending-close
+wl_mutex_lock foreign-parked foreign-refused foreign-held repeat-step busy-step pending-snapshot pending-close pending-snapshot-null-callback
   3 if !m = 0
   6 result = mtx_lock(&m->m)
   6 return ((result == thrd_success) ? 1 0)
 
-wl_mutex_lock step-lock-error snapshot-lock-error close-lock-error
+wl_mutex_lock step-lock-error snapshot-lock-error close-lock-error snapshot-lock-error-null-callback
   3 if !m = 0
   6 result = mtx_lock(&m->m)
   7 return ((result == thrd_success) ? 0 -1)
 
-wl_mutex_unlock foreign-parked foreign-refused foreign-held repeat-step busy-step pending-snapshot pending-close
+wl_mutex_unlock foreign-parked foreign-refused foreign-held repeat-step busy-step pending-snapshot pending-close pending-snapshot-null-callback
   3 if !m = 0
   6 result = mtx_unlock(&m->m)
   6 return ((result == thrd_success) ? 1 0)
 
-wl_session_admission_lock foreign-parked foreign-refused foreign-held repeat-step busy-step pending-snapshot pending-close step-lock-error snapshot-lock-error close-lock-error
+wl_session_admission_lock foreign-parked foreign-refused foreign-held repeat-step busy-step pending-snapshot pending-close step-lock-error snapshot-lock-error close-lock-error pending-snapshot-null-callback snapshot-lock-error-null-callback
   6 return wl_mutex_lock(&admission->mutex)
 
-wl_session_checked_unlock foreign-parked foreign-refused foreign-held repeat-step busy-step pending-snapshot pending-close
+wl_session_checked_unlock foreign-parked foreign-refused foreign-held repeat-step busy-step pending-snapshot pending-close pending-snapshot-null-callback
   6 if wl_mutex_unlock(&admission->mutex) = 0
   1 fallthrough
 
-wl_session_operation_begin_controlled_snapshot pending-snapshot
+wl_session_operation_begin_controlled_snapshot pending-snapshot pending-snapshot-null-callback
   4 admission = session->operation_admission
   17 if ((!admission || !session->backend) || !session->backend->session_controlled_step_state) = 0
   6 if (wl_session_admission_lock(admission) != 0) = 0
   2 rc = 16
   30 if ((((!admission->source_ticket.kind && !admission->closing) && !admission->active_operations) && !admission->controlled_step_pending) && !admission->exclusive_attempt) = 0
+  10 if ((rc && entry) && (wl_session_snapshot_entry == entry)) = 0
   3 wl_session_checked_unlock(admission)
   2 return rc
 
-wl_session_operation_begin_controlled_snapshot snapshot-lock-error
+wl_session_operation_begin_controlled_snapshot snapshot-lock-error snapshot-lock-error-null-callback
   4 admission = session->operation_admission
   17 if ((!admission || !session->backend) || !session->backend->session_controlled_step_state) = 0
   6 if (wl_session_admission_lock(admission) != 0) = 1
   2 return 5
 
-wl_session_operation_begin_controlled_snapshot unsupported-snapshot
+wl_session_operation_begin_controlled_snapshot unsupported-snapshot unsupported-snapshot-null-callback
   4 admission = session->operation_admission
   17 if ((!admission || !session->backend) || !session->backend->session_controlled_step_state) = 1
   2 return 95
@@ -381,7 +385,7 @@ wl_session_operation_begin_step step-lock-error
   4 if wl_session_admission_lock(admission) = 1
   2 return 5
 
-wl_session_snapshot pending-snapshot snapshot-lock-error unsupported-snapshot
+wl_session_snapshot pending-snapshot snapshot-lock-error unsupported-snapshot pending-snapshot-null-callback snapshot-lock-error-null-callback unsupported-snapshot-null-callback
   3 if !session = 0
   2 previous = wl_session_source_scope
   25 lease .bank = 0
@@ -394,9 +398,17 @@ wl_session_snapshot null-snapshot
   3 if !session = 1
   3 return -1
 
+wl_session_snapshot_run pending-snapshot-null-callback snapshot-lock-error-null-callback unsupported-snapshot-null-callback
+  7 controlled = (session->evaluation_control != 0)
+  10 (rc = (controlled ? 1 wl_session_operation_begin_controlled_snapshot(session, (callback ? 0 0))))
+  9 if (!rc && (wl_session_snapshot_entry == &entry)) = 0
+  4 if (rc != 0) = 1
+  2 return rc
+
 wl_session_snapshot_run pending-snapshot snapshot-lock-error unsupported-snapshot
   7 controlled = (session->evaluation_control != 0)
-  6 (rc = (controlled ? 1 wl_session_operation_begin_controlled_snapshot(session)))
+  10 (rc = (controlled ? 1 wl_session_operation_begin_controlled_snapshot(session, (callback ? 1 &entry))))
+  9 if (!rc && (wl_session_snapshot_entry == &entry)) = 0
   4 if (rc != 0) = 1
   2 return rc
 
