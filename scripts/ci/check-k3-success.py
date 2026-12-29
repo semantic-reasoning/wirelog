@@ -814,6 +814,8 @@ def check_success(stdout, parts, details, *, batch=False):
             raise ValueError(f"unobserved evaluating Snapshot at {i}")
         if position in (3, 6, 9) and (name != "wl_session_snapshot" or maximum > 256):
             raise ValueError(f"unobserved read-only Snapshot at {i}")
+        if not batch and position in (3, 6, 9) and int(book.split()[8]):
+            raise ValueError(f"read-only Snapshot reissued ordinary admission at {i}")
         # Check both endpoints and every interior including the first
         # metadata bind and its transferable role standbys.
         # These are lower-bound regressions, not an upper certificate.
@@ -821,14 +823,43 @@ def check_success(stdout, parts, details, *, batch=False):
             not 0 < first <= 256 or not 0 < last <= 256 or maximum > 256
         ):
             raise ValueError(f"unobserved batch STEP interval at {i}")
+        if not batch and name == "wl_session_step" and not 0 < first <= 256:
+            raise ValueError(f"unobserved ordinary STEP admission at {i}")
+        if not batch and evaluating and not after_snapshot:
+            # Only one fresh OPERATION is added to the fixed BANK
+            # receipts. The subsequent resumed turns cannot issue it again.
+            issues, empty, stores, amount = {
+                1: (5632, 21, 11215, 1133149),
+                4: (6264, 125, 12271, 1150021),
+                7: (7283, 156, 14247, 1356703),
+            }[i]
+            if tuple(map(int, book.split()[8:13])) != (
+                issues + 1,
+                empty,
+                stores + 1,
+                amount + 10,
+                amount + 10,
+            ):
+                raise ValueError(f"unexpected ordinary STEP settlement at {i}")
         if clean and batch:
             # A C1 STEP has its own BANK even without a new Original.
             if (births, count) != ((7, 28) if after_snapshot else (1, 0)):
                 raise ValueError(f"unexpected clean batch STEP at {i}")
         elif clean and (
-            births != int(after_snapshot)
-            or (not after_snapshot and (int(marks) or maximum > 256))
-            or (after_snapshot and (count != 14 or int(marks) != count or not 0 < own <= 256))
+            births != 2 * int(after_snapshot)
+            or maximum > 256
+            or (not after_snapshot and int(marks))
+            or (
+                after_snapshot
+                and (
+                    count != 14
+                    or int(marks) <= count
+                    or not 0 < own <= 256
+                    or not 0 < other <= 256
+                    or not peaks[4]
+                    or tuple(map(int, book.split()[8:13])) != (1, 0, 1, 10, 10)
+                )
+            )
         ):
             raise ValueError(f"unexpected clean STEP at {i}")
         # A sole Original cannot borrow a payment from another controller.
@@ -1179,6 +1210,19 @@ def run(build, work, jobs):
                         raise
                 else:
                     raise ValueError(f"accepted corrupt CLOSE preparation at {index}")
+    for index in (1, 4, 7, 13, 16, 19):
+        records = result.stderr.splitlines()
+        book = records[7 * index + 6].split()
+        book[11] = book[12] = str(int(book[11]) + 10)
+        records[7 * index + 6] = " ".join(book)
+        try:
+            check_success(baseline, *split_records("\n".join(records)))
+        except ValueError as exc:
+            reason = "unexpected ordinary STEP" if index < 11 else "unexpected clean STEP"
+            if reason not in str(exc):
+                raise
+        else:
+            raise ValueError(f"accepted duplicate ordinary STEP guard at {index}")
     # A matching report cannot authorize an extra guard charge.
     for index in (1, 4, 7):
         records = batch.stderr.splitlines()

@@ -372,6 +372,30 @@ The final BANK release through the public return still exceeds 256.
 Committed backend destruction is included in the diagnostic. No claim
 is made that the preparation guard or the last FINISH covers it.
 
+## Fresh ordinary STEP
+
+A fresh ordinary JOIN with no pending turn or active Original opens
+a separate OPERATION under admission. It reaches the shared static
+preflight and stays linked through the pending first bind or the
+classification of a quiet successor. The immediate repeat of the
+inert committed STEP still exits before OPEN. The pending bind takes
+the same verified reentry path as the initial C1 bind. A completed
+owner handoff first releases the ordinary admission observation.
+
+Three evaluating calls and three quiet successors of Snapshot each
+add a single ten-unit BANK debit and matching report. The latter
+retain their zero-work Original and all 14 Original observations.
+The guard has its own samples at binding and after Original FINISH.
+No later read-only Snapshot reissues the admission. The fixture
+refuses initial admission on either side of the debit before retry.
+Neither cancellation nor an extra balanced debit can stand in for
+successful entry.
+
+All six quiet ordinary STEPs have a connected lower bound at most
+256. The three evaluating calls still contain two post-evaluation
+gaps each. The preflight and return checks do not certify those
+intervals or provide a whole-path upper.
+
 ## Whole success histories and replacement neighborhoods
 
 The earlier local 254 recovery expression was **insufficient** for the interval.
@@ -464,7 +488,15 @@ establish ownership of all intervening work. Another controller can
 finance a nested operation while the Original is live.
 
 An unchanged STEP after an evaluating STEP has no activation. After
-evaluating Snapshot it has exactly one. Before the fix, attempts 2, 5
+evaluating Snapshot it now has two activations, a paid admission guard
+and a zero-work Original. The Linux probe counts 243 before the first
+cut and 145 after the last. The largest partial slice is 251 for the
+guard and 90 for the Original. Fourteen held reads cover the Original.
+These are diagnostic counts. The additional BANK samples at binding,
+bootstrap, frontier and cold DONE change the expanded costs. Neither
+of the two historical worksheets below establishes a current upper.
+
+Before the admission guard, this successor had one activation. Before the fix, attempts 2, 5
 and 8 each ran **1,174** counted units from publication to retirement
 without a payment or observation. The dispatch through the committed
 transaction and FINISH alone accounted for 1,104 between the BEGIN
@@ -475,14 +507,14 @@ Original even excluding the unowned ends of the 11,331-unit call.
 For the resident JOIN's quiet adopted DONE transaction, STEP retains the ordinary
 BEGIN, owner binding and FINISH but skips repeat producer dispatch.
 Any cold binding keeps the observed DONE checkpoint on each unchanged
-STEP. The following interval bounds apply only to the resident path.
+STEP. The following historical measurements cover only the earlier resident path.
 Thirteen neutral held observations sample this same Original. They do
 not authorize a charge or change the completed result. All three attempts
 have zero consumption and no delivery. A wrong attempt or an injected
-257-unit gap fails the diagnostic. The current entry prefix is 12,687 and the
-suffix is 2,073. The largest live partial count is **69**.
+257-unit gap fails the diagnostic. The earlier entry prefix was 12,687 and the
+suffix was 2,073. The largest live partial count was **69**.
 
-### Separate expansion for the quiet STEP witness
+### Historical quiet STEP expansion before the admission guard
 
 The following worksheet applies only to attempts 2, 5 and 8 on the two
 Linux providers. The committed transaction is already adopted, there is
@@ -556,7 +588,7 @@ No payment, ACK or stop verdict is inferred from these neutral reads.
 The largest Original-only slice in the two histories is now 206.
 This partial count is not a whole-call upper.
 
-### Cold JOIN checkpoint after Snapshot
+### Historical cold JOIN checkpoint before the admission guard
 
 The sealed `third` and loaded `third_self` fixtures take the same held
 Original path. A cold binding selects one additional action between two

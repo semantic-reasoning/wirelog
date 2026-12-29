@@ -17954,6 +17954,7 @@ col_controlled_step_finish_inner(wl_col_session_t *sess,
                 wl_evaluation_control_finish_attempt(
                 sess->base.evaluation_control,
                 sess->base.operation_admission, finished_id, result, 0);
+            if (done) wl_session_source_join_original_progress(step);
             if (finish.protocol || finish.kind ==
                 WL_EVALUATION_CONTROL_ATTEMPT_FINISH_REJECTED)
                 finish_protocol = finish.protocol ? finish.protocol : EINVAL;
@@ -40028,8 +40029,8 @@ col_controlled_step_drive(wl_col_session_t *sess,
             }
             return rc;
         }
-        /* A fresh zero-work attempt on the already committed image has
-         * no unpaid entry. Observe only that Original until FINISH. */
+        /* The fresh zero-work Original and the admission guard each
+         * require observations through their own FINISH. */
         done = done && !original_observed;
         if (done) wl_evaluation_control_held_progress(control,
                 begin.attempt_id);
@@ -40088,6 +40089,7 @@ col_controlled_step_drive(wl_col_session_t *sess,
                 begin.attempt_id);
         else wl_session_source_original_entry_observe(&sess->base, step,
                 WL_EVALUATION_CONTROL_ORIGINAL_ENTRY_BINDING);
+        if (done) wl_session_source_join_original_progress(step);
         /* Save the actual successful BEGIN before any hook, footer or frame. */
         if (wl_columnar_session_prepared_parent_live(step) || adopted) {
             parent->operation_id = begin.attempt_id;

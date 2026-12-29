@@ -394,6 +394,35 @@ history(bool snapshot, bool batch)
         unsigned expected = pass == 1 ? 2u : 3u;
 #ifdef WL_SESSION_TEST_HOOKS
         uint64_t cuts = wl_evaluation_control_test_join_original_samples();
+        if (!batch && !snapshot) {
+            /* Refuse fresh STEP admission before and after the guard
+             * debit. Neither a new Original nor a callback is permitted. */
+            for (unsigned phase = 1; phase <= 3; ++phase) {
+                wl_evaluation_control_report_t bank, before, after;
+                int prior = pass ? 0 : ENOENT;
+                CHECK(wl_evaluation_control_report(control, &before) == prior);
+                wl_evaluation_control_test_source_observation_cancel_at = phase;
+                CHECK(wl_session_step(session) ==
+                    WL_EVALUATION_CONTROL_CANCELLED);
+                CHECK(!wl_evaluation_control_test_source_observation_cancel_at
+                    && !events.seen &&
+                    !wl_evaluation_control_active_attempt_id(control) &&
+                    wl_evaluation_control_report(control, &after) == prior &&
+                    (!pass || (before.attempt_id == after.attempt_id &&
+                    before.limit == after.limit &&
+                    before.consumed == after.consumed &&
+                    before.stop_reason == after.stop_reason &&
+                    before.execution_status == after.execution_status &&
+                    before.cleanup_status == after.cleanup_status &&
+                    before.result == after.result)));
+                CHECK(!wl_session_test_source_unstarted_reset_cancel(session,
+                    &bank) && bank.attempt_id && bank.limit == 768
+                    && bank.consumed == (phase < 3 ? 0u : 10u)
+                    && bank.stop_reason == WL_EVALUATION_CONTROL_CANCELLED
+                    && bank.result == WL_EVALUATION_CONTROL_CANCELLED
+                    && !bank.execution_status && !bank.cleanup_status);
+            }
+        }
         if (!batch && snapshot) {
             /* Fresh, removed and restored inputs. Refuse both sides of
              * the fixed debit and the last preflight observation. */
