@@ -6985,6 +6985,10 @@ wl_session_operation_begin_step(wl_session_t *session,
     * retirement or parked role remains. Recheck the current head
     * under admission and retain the normal busy and actor gates. */
     wl_backend_pending_bind_t pending;
+    /* All three publishers exclude a live Original and terminal loan
+     * under admission. Only the exact published role may omit those
+     * retired observations. Keep the busy and actor checks below. */
+    bool settled = false;
     if (admission->financial_reentry) {
         admission->financial_reentry = false;
         offer = session->source_financial_head;
@@ -7005,6 +7009,7 @@ wl_session_operation_begin_step(wl_session_t *session,
 #ifdef WL_SESSION_TEST_HOOKS
             published = true;
 #endif
+            settled = true;
             goto check_actor;
         }
     }
@@ -7165,7 +7170,7 @@ check_actor:
                 ? WL_EVALUATION_CONTROL_WORK_LIMIT : EBUSY;
             wl_session_checked_unlock(admission); return result;
         }
-        wl_session_source_terminal_cut(session, admission);
+        if (!settled) wl_session_source_terminal_cut(session, admission);
         admission->controlled_step_pending = true;
         admission->active_operations = 1;
         int rc;
@@ -7175,7 +7180,10 @@ check_actor:
             wl_session_test_before_issued_open(session, offer->recipe->role,
                 *offer->recipe->phase, published);
 #endif
-        if (retained_role) {
+        if (settled) {
+            rc = wl_evaluation_control_source_metadata_enter_issued(
+                admission->source_bank, &scope->bank_context);
+        } else if (retained_role) {
             scope->bank_context = (wl_evaluation_control_source_context_t){0};
             rc = wl_evaluation_control_source_metadata_attach_retained_owned(
                 &admission->source_bank, &scope->bank_context,

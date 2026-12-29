@@ -159,8 +159,12 @@ through context installation. The previous report, quiescence, private
 class, attachment, reference pair, inactive publication and fixed limit
 are checked before resetting the private counter. The NULL entry selects
 the same neutral cancellation read as generic BEGIN. BOOT still decides
-whether work can proceed. The lexical and constructor FINISH paths are
-unchanged. Hosted calls retain their progress and publication callbacks.
+whether work can proceed. Both issuers publish private generation one
+directly. An unhosted lexical action rechecks the host after dispatch and
+uses the locked constructor settlement only if still unhosted. It verifies
+the saved generation, actual debit and report, samples before retirement
+and verifies the previous active ID returned by the exchange. Hosted calls
+retain their outer progress and publication callbacks.
 
 The rejection fixture presents both issuers with extra references,
 a transferred owner, an active attempt, an unverified report, foreign
@@ -533,6 +537,15 @@ This leaves 324 ordinary and 572 batch intervals above 256. The peaks
 remain 387 and 412. Of these intervals, 236 include work with no active
 generation. An overlapping attempt does not establish ownership of the
 remaining work.
+
+On a settled STEP reentry the publisher has already excluded a live
+Original, terminal sample, retained subject and retirement lease. A
+matching published role still checks identity, session, busy state and
+actor before opening its own OPERATION. No previous payment is reused.
+This removes 69 batch gaps between settlement and reentry. Together with
+the lexical changes there are 316 ordinary and 474 batch excess intervals
+(peaks 382 and 405). Of the 790 remaining intervals, 136 contain work
+without an active generation.
 
 The larger count refutes the complete bound on these histories even
 where the historical count alone no longer does. The gate rejects either

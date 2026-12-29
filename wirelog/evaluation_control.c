@@ -3874,7 +3874,8 @@ wl_evaluation_control_constructor_progress(
     else if (parent) wl_evaluation_control_extrema_parent_cut(parent);
 }
 
-/* Constructor-only financial commit. The canonical BANK mutex is held;
+/* Financial commit for constructors and unhosted lexical calls.
+ * The canonical BANK mutex is held throughout this operation and
  * neither this lane nor its control is a Native loan. Keep its actual
  * checkpoint, publication and report readback under one control lock. */
 static int
@@ -3929,12 +3930,7 @@ wl_evaluation_control_source_bank_finish_observed_constructor_phase(
         .result = finished,
     };
     wl_evaluation_control_constructor_progress(loan, parent);
-    WL_RECEIPT_FINISH(control);
-    control->active = false;
-    uint64_t previous = (uint64_t)atomic_exchange_explicit(
-        &control->active_attempt_id, 0, memory_order_release);
-    if (previous != lane->id
-        || control->completed.attempt_id != lane->id
+    if (control->completed.attempt_id != lane->id
         || control->completed.limit !=
         WL_EVALUATION_CONTROL_SOURCE_PHASE_CAPACITY
         || control->completed.consumed != lane->charged_total
@@ -3942,9 +3938,15 @@ wl_evaluation_control_source_bank_finish_observed_constructor_phase(
         control->completed.cleanup_status
         || control->completed.stop_reason != finished
         || control->completed.result != finished) abort();
-    /* All constructor issuers rearm the sealed counter to zero before
-     * their actual BEGIN. This report confirms that generation's fixed
-     * capacity and inactivity while BANK still owns the ref pair. */
+    if (!loan && !parent) WL_EVALUATION_CONTROL_NEUTRAL_READ(control);
+    WL_RECEIPT_FINISH(control);
+    control->active = false;
+    uint64_t previous = (uint64_t)atomic_exchange_explicit(
+        &control->active_attempt_id, 0, memory_order_release);
+    if (previous != lane->id) abort();
+    /* Both issuers start at one on the sealed lane. This report and
+     * exchange confirm its fixed capacity and inactivity while BANK
+     * still owns the reference pair. */
     lane->report_status = WL_EVALUATION_CONTROL_SOURCE_REPORT_FIXED_REARM;
     lane->running = false;
     if (wl_mutex_unlock(&control->mutex)) abort();
@@ -4226,7 +4228,8 @@ wl_evaluation_control_source_bank_run_lexical(
         .identity = &context, .bank = bank, .lane = (unsigned)index,
         .thread_cookie = &wl_evaluation_control_source_thread_cookie
     };
-    if (wl_evaluation_control_source_bank_unhosted()) {
+    bool direct = wl_evaluation_control_source_bank_unhosted();
+    if (direct) {
         rc = wl_evaluation_control_source_metadata_start(bank,
                 (unsigned)index, NULL, false);
         if (!rc) lane->context = &context;
@@ -4274,7 +4277,12 @@ wl_evaluation_control_source_bank_run_lexical(
         lane->callback_active = false;
         rc = wl_evaluation_control_source_bank_charge(lane, policy->close_work);
     }
-    int finished = wl_evaluation_control_source_bank_finish_phase(lane);
+    /* Recheck after the callback. Hosted settlement must still use
+     * the full FINISH path with its outer progress callbacks. */
+    int finished = direct && wl_evaluation_control_source_bank_unhosted() ?
+        wl_evaluation_control_source_bank_finish_observed_constructor_phase(
+        bank, (unsigned)index, &context, NULL, NULL) :
+        wl_evaluation_control_source_bank_finish_phase(lane);
     result.financial_result = rc ? rc : finished;
     lane->context = NULL;
     wl_evaluation_control_source_bank_unlock(bank);
@@ -4467,18 +4475,17 @@ wl_evaluation_control_source_metadata_start(
     }
     /* This exact Source class alone may reuse its private id space, after
      * the prior actual report and ref2/quiescence proof. No Original reset. */
-    control->attempt_id = 0;
-    lane->id = 0; lane->charged_total = 0;
+    control->attempt_id = 1;
+    lane->charged_total = 0;
     lane->report_status = WL_EVALUATION_CONTROL_SOURCE_REPORT_UNVERIFIED;
     control->active = true;
-    ++control->attempt_id;
     control->attempt_limit = control->configured_limit;
     control->consumed = 0; control->stop = WL_EVALUATION_CONTROL_NONE;
     WL_RECEIPT_ISSUE(control);
     control->accounting_error = 0;
     (void)atomic_exchange_explicit(&control->active_attempt_id,
         control->attempt_id, memory_order_release);
-    lane->id = control->attempt_id; lane->running = true;
+    lane->id = 1; lane->running = true;
     /* A lexical BEGIN needs the same neutral read as begin_record.
      * BOOT still decides cancellation before dispatch. No metadata
      * checkpoint or early settlement belongs to this caller. */
