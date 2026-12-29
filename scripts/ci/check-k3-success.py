@@ -595,30 +595,32 @@ def expanded_records(trace, label):
     return "\n".join(clean) + "\n", unresolved
 
 
-def check_lifecycle_intervals(trace, operation):
-    """Both lifecycle histories must pass the expanded lower-bound screen."""
-    rows = [
-        line.split() for line in trace.splitlines()
-        if line.startswith(f"EXPANDED wl_session_{operation} ")
-    ]
-    if len(rows) != 2 or any(int(row[4]) > 256 or int(row[5]) for row in rows):
-        raise ValueError(f"missing or overlong {operation} interval")
+def check_complete_intervals(trace):
+    """Check both eleven-call histories before any per-payer reductions."""
+    expected = []
+    for first in ("step", "snapshot"):
+        expected.extend(["create_with_options", *([first, "step", "snapshot"] * 3), "try_destroy"])
+    rows = [line.split() for line in trace.splitlines() if line.startswith("EXPANDED ")]
+    if [row[1] for row in rows] != [f"wl_session_{op}" for op in expected]:
+        raise ValueError("missing or reordered whole-call intervals")
+    for index, row in enumerate(rows):
+        if int(row[4]) > 256 or int(row[5]):
+            raise ValueError(f"overlong {row[1]} interval at {index}")
 
 
-def reject_overlong_lifecycle(trace):
+def reject_overlong_calls(trace):
+    check_complete_intervals(trace)
     parts = trace.splitlines()
-    for operation in ("create_with_options", "try_destroy"):
-        check_lifecycle_intervals(trace, operation)
-        for index, line in enumerate(parts):
-            if not line.startswith(f"EXPANDED wl_session_{operation} "):
-                continue
-            parts[index] = " ".join([*line.split()[:4], "257", "1"])
-            try:
-                check_lifecycle_intervals("\n".join(parts), operation)
-            except ValueError:
-                parts[index] = line
-                continue
-            raise ValueError(f"accepted a 257-unit {operation} interval")
+    for index, line in enumerate(parts):
+        if not line.startswith("EXPANDED "):
+            continue
+        parts[index] = " ".join([*line.split()[:4], "257", "1"])
+        try:
+            check_complete_intervals("\n".join(parts))
+        except ValueError:
+            parts[index] = line
+            continue
+        raise ValueError(f"accepted a 257-unit {line.split()[1]} interval")
 
 
 def reject_corrupt_expanded(trace):
@@ -983,9 +985,9 @@ def check_success(stdout, parts, details, *, batch=False):
                 raise ValueError(f"unexpected ordinary STEP settlement at {i}")
         if clean and batch:
             # A C1 STEP has its own BANK even without a new Original.
-            # The STEP scope now samples the retained Original once more
-            # after child FINISH. This is a read, never a new debit.
-            if (births, count) != ((7, 29) if after_snapshot else (1, 0)):
+            # Both histories add one neutral read at plain BEGIN to the
+            # previous 29 (batch) and 14 (ordinary) Original accesses.
+            if (births, count) != ((7, 30) if after_snapshot else (1, 0)):
                 raise ValueError(f"unexpected clean batch STEP at {i}")
         elif clean and (
             births != 2 * int(after_snapshot)
@@ -994,7 +996,7 @@ def check_success(stdout, parts, details, *, batch=False):
             or (
                 after_snapshot
                 and (
-                    count != 14
+                    count != 15
                     or int(marks) <= count
                     or not 0 < own <= 256
                     or not 0 < other <= 256
@@ -1270,7 +1272,7 @@ def run(build, work, jobs):
     if baseline != result.stdout:
         raise ValueError("instrumentation changed public results")
     print(result.stderr, end="", flush=True)
-    reject_overlong_lifecycle(result.stderr)
+    reject_overlong_calls(result.stderr)
     reject_corrupt_expanded(result.stderr)
     result.stderr, ordinary_extra = expanded_records(result.stderr, "ordinary")
     summary, details = split_records(result.stderr)
@@ -1293,7 +1295,7 @@ def run(build, work, jobs):
     for line in batch.stderr.splitlines():
         if line.startswith("EXPANDED "):
             print("BATCH", line)
-    reject_overlong_lifecycle(batch.stderr)
+    reject_overlong_calls(batch.stderr)
     reject_corrupt_expanded(batch.stderr)
     batch.stderr, batch_extra = expanded_records(batch.stderr, "batch")
     batch_unresolved = check_batch(control, batch.stderr)

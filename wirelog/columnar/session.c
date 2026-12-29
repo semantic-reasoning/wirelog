@@ -18026,6 +18026,7 @@ col_controlled_step_finish_inner(wl_col_session_t *sess,
                 wl_evaluation_control_finish_attempt(
                 sess->base.evaluation_control,
                 sess->base.operation_admission, finished_id, result, 0);
+            if (source) wl_session_source_late_sample(source);
             if (done) wl_session_source_join_original_progress(step);
             if (!source && !done && !result && !finish.protocol &&
                 step->completed_owner.phase ==
@@ -18086,6 +18087,8 @@ col_controlled_step_finish_inner(wl_col_session_t *sess,
             step->retirement_work_valid = true;
         }
     }
+    wl_session_source_join_original_progress(step);
+    if (source) wl_session_source_late_sample(source);
     wl_columnar_session_step_reset_metadata(step);
     if (!step->snapshot_owned) {
         step->operation_active = false;
@@ -18397,6 +18400,7 @@ col_controlled_step_finish_mode(wl_col_session_t *sess,
         return rc;
     }
     if (step->snapshot_owned) {
+        wl_session_source_join_original_progress(step);
         wl_columnar_session_snapshot_finish_t *f = &step->snapshot_finish;
         if (f->busy) return EBUSY;
         if (!f->phase) {
@@ -18496,6 +18500,9 @@ col_controlled_step_finish_mode(wl_col_session_t *sess,
         step->completed_owner.finance_report = source_finished.report;
         step->completed_owner.finance_result = financial;
     }
+    if (sess->base.source_c1_admission &&
+        sess->base.source_ordinary_join_candidate)
+        (void)wl_session_source_return_checkpoint(&sess->base);
     if (wl_evaluation_control_detach(source.control, &source)) abort();
     wl_evaluation_control_release(source.control);
     if (completed) {
@@ -19220,6 +19227,7 @@ wl_columnar_session_retirement_entry_guard(wl_col_session_t *sess,
     if (sess->base.source_reduce_candidate)
         wl_session_source_reduce_parent_progress(&sess->base);
     wl_columnar_session_extrema_retirement_admitted(step);
+    wl_session_source_reduce_frame_progress(&sess->base);
     if (wl_columnar_session_retirement_native_equal(step)
         && !wl_columnar_session_staging_foreign(step)) {
         wl_columnar_session_extrema_retirement_admitted(step);
@@ -29772,6 +29780,7 @@ wl_columnar_session_terminal_prove_context(wl_col_session_t *sess,
         int rc = wl_evaluation_control_charge_attempt(funding, id, 0);
         if (rc) return rc;
     }
+    wl_session_source_reduce_frame_progress(&sess->base);
     wl_session_source_close_progress(&sess->base);
     if (o->terminal_phase <= WL_COLUMNAR_SESSION_TERMINAL_TX_FREE) {
         if (!step->transaction || step->transaction != o->transaction
@@ -35627,6 +35636,7 @@ wl_columnar_session_terminal_begin(wl_col_session_t *sess,
     if (route != WL_COLUMNAR_SESSION_TERMINAL_COMPLETED
         && !wl_columnar_session_observed_origin_current(sess,
         step)) return EBUSY;
+    wl_session_source_reduce_frame_progress(&sess->base);
     o->terminal_session = sess; o->terminal_route = route;
     o->terminal_operation_id = step->operation_id;
     o->terminal_operation_identity = step->operation_identity;
@@ -39524,6 +39534,7 @@ wl_columnar_session_metadata_bind_drive(wl_col_session_t *sess,
         wl_session_source_metadata_bind_roles(&sess->base, step,
             &step->metadata_bind_cursor,
             wl_columnar_session_metadata_bind_role);
+    wl_session_source_reduce_frame_progress(&sess->base);
     step->metadata_bind_result = rc;
 #ifdef WL_SESSION_TEST_HOOKS
     if (wl_columnar_session_test_metadata_bind_phase)
@@ -39695,6 +39706,7 @@ wl_columnar_session_metadata_bind_start(wl_col_session_t *sess,
     step->metadata_bind_snapshot = snapshot;
     step->metadata_bind_cursor = 0;
     step->metadata_bind_phase = WL_COLUMNAR_SESSION_METADATA_PENDING;
+    wl_session_source_reduce_frame_progress(&sess->base);
     bool defer = !snapshot
         && wl_session_source_step_metadata_can_defer(&sess->base);
     step->metadata_offer.ordinary_bind_busy = &step->metadata_bind_busy;
@@ -44659,6 +44671,8 @@ wl_columnar_session_snapshot_financier_tick(wl_col_session_t *sess,
     wl_columnar_session_extrema_retirement_admitted(step);
     wl_columnar_session_native_error_dispatch_result_t financial =
         wl_columnar_session_snapshot_financier_continue(sess, step, source);
+    if (sess->base.source_ordinary_join_candidate) wl_session_source_late_sample
+            (source);
     if (financial.selected && financial.protocol != EAGAIN)
         abort(); /* No selected financial debt may escape its live owner. */
     wl_columnar_session_extrema_retirement_admitted(step);
@@ -44963,6 +44977,7 @@ footer:
             wl_evaluation_control_finish_attempt(control, owner,
                 payload.attempt_id, rc, cleanup_status);
         rc = wl_columnar_session_ended_result(&finish, rc, cleanup_status);
+        if (source_enabled) wl_session_source_late_sample(&source);
         if (terminal_handoff && !finish.protocol && finish.kind !=
             WL_EVALUATION_CONTROL_ATTEMPT_FINISH_REJECTED) {
             snapshot_owner->observed_origin.terminal_semantic_done = true;
@@ -45096,6 +45111,7 @@ wl_columnar_session_snapshot_repeat(wl_session_t *session,
             sess->nrels);
     if (!rc) wl_columnar_session_snapshot_deliver(&payload);
     wl_session_snapshot_free(payload.values, &payload.values_credit);
+    wl_evaluation_control_held_progress(control, begin.attempt_id);
     wl_session_snapshot_free(payload.entries, &payload.metadata_credit);
     wl_evaluation_control_attempt_finish_result_t finish =
         wl_evaluation_control_finish_attempt(control, owner, begin.attempt_id,

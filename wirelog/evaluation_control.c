@@ -4458,15 +4458,16 @@ wl_evaluation_control_source_metadata_start(
 {
     wl_evaluation_control_source_lane_state_t *lane = &bank->lanes[index];
     wl_evaluation_control_t *control = lane->control;
-    if (lane->retained_state != WL_EVALUATION_CONTROL_SOURCE_QUIESCENT
-        || !control || lane->context || lane->running || lane->callback_active
-        || (lane->id && !lane->report_status)) return EBUSY;
-    /* Unhosted lexical reentry holds BANK. A fixed report proves
-     * the sealed owner, ref pair, inactive id1 and unchanged capacity.
-     * Other reports and every metadata request use the full proof. */
+    /* Lexical and destroy callers have already checked quiescence
+     * under this BANK lock. Only a sealed, settled report retains
+     * the fixed id, owner pair and capacity across this handoff. */
     bool fixed = !entry && lane->report_status ==
         WL_EVALUATION_CONTROL_SOURCE_REPORT_FIXED_REARM;
     if (!fixed) {
+        if (lane->retained_state != WL_EVALUATION_CONTROL_SOURCE_QUIESCENT
+            || !control || lane->context || lane->running ||
+            lane->callback_active
+            || (lane->id && !lane->report_status)) return EBUSY;
         if (wl_mutex_lock(&control->mutex)) return EIO;
 #ifdef _MSC_VER
         uint64_t references = (uint64_t)atomic_fetch_add_explicit(
@@ -4490,19 +4491,19 @@ wl_evaluation_control_source_metadata_start(
         control->accounting_error = 0;
         lane->id = 1;
     }
-    lane->charged_total = 0;
-    lane->report_status = WL_EVALUATION_CONTROL_SOURCE_REPORT_UNVERIFIED;
     control->active = true;
-    control->consumed = 0;
     control->stop = WL_EVALUATION_CONTROL_NONE;
+    control->consumed = 0;
     WL_RECEIPT_ISSUE(control);
     (void)atomic_exchange_explicit(&control->active_attempt_id,
         control->attempt_id, memory_order_release);
+    /* Only cancellation can race the active publication. BOOT owns
+     * the disposition. The BANK lock excludes accounting readers. */
+    if (!entry) WL_EVALUATION_CONTROL_NEUTRAL_READ(control);
+    lane->charged_total = 0;
+    lane->report_status = WL_EVALUATION_CONTROL_SOURCE_REPORT_UNVERIFIED;
     lane->running = true;
-    /* BOOT decides cancellation. The lexical caller only needs a
-     * neutral read of the published generation here. */
     if (!entry) {
-        WL_EVALUATION_CONTROL_NEUTRAL_READ(control);
         if (!fixed && wl_mutex_unlock(&control->mutex)) abort();
         return 0;
     }
@@ -5542,9 +5543,7 @@ wl_evaluation_control_source_observation_open_from(
         wl_evaluation_control_source_bank_unlock(bank); return -EBUSY;
     }
     /* Actual proved Source-only private rearm/BEGIN, not an Original reset. */
-    control->attempt_id = 1; lane->id = 1;
-    lane->charged_total = 0;
-    lane->report_status = WL_EVALUATION_CONTROL_SOURCE_REPORT_UNVERIFIED;
+    control->attempt_id = 1;
     control->active = true; control->attempt_limit =
         WL_EVALUATION_CONTROL_SOURCE_PHASE_CAPACITY;
     control->consumed = 0; control->stop = WL_EVALUATION_CONTROL_NONE;
@@ -5558,6 +5557,10 @@ wl_evaluation_control_source_observation_open_from(
 #endif
     if (parent) wl_evaluation_control_extrema_parent_cut(parent);
     WL_EVALUATION_CONTROL_NEUTRAL_READ(control);
+    /* BANK still excludes all lane readers across publication. */
+    lane->id = 1;
+    lane->charged_total = 0;
+    lane->report_status = WL_EVALUATION_CONTROL_SOURCE_REPORT_UNVERIFIED;
     lane->running = true;
 #ifdef WL_SESSION_TEST_HOOKS
     wl_evaluation_control_source_observation_test_cancel(lane, 1);
@@ -7879,6 +7882,7 @@ wl_evaluation_control_source_bank_bind_metadata_roles(
         if (rc || packet != *cursor) continue;
         lane->callback_active = true;
         wl_evaluation_control_locked_metadata_action = true;
+        WL_EVALUATION_CONTROL_NEUTRAL_READ(lane->control);
         rc = bind(root, packet);
         wl_evaluation_control_locked_metadata_action = false;
         lane->callback_active = false;
@@ -9539,6 +9543,9 @@ wl_evaluation_control_begin_attempt_mode(wl_evaluation_control_t *control,
         control->stop = WL_EVALUATION_CONTROL_NONE;
         control->accounting_error = 0;
         WL_EVALUATION_CONTROL_PUBLISH_ACTIVE(control);
+        /* Plain BEGIN publishes an id without latching a stop. Leave
+        * that decision with its original first charged operation. */
+        if (!observe) WL_EVALUATION_CONTROL_NEUTRAL_READ(control);
         if (wl_evaluation_control_extrema_outer_native)
             wl_evaluation_control_extrema_outer_native_published(control,
                 owner);

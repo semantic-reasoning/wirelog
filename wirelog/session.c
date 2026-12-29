@@ -318,6 +318,8 @@ wl_session_snapshot_entry_tick(const wl_session_t *session)
         if (scope && scope->session == session && scope->private_step
             && scope->observation_open)
             wl_evaluation_control_source_linked_progress(&scope->bank_context);
+        else if (scope && scope->session == session)
+            wl_session_source_reduce_frame_progress(session);
     }
 }
 
@@ -3068,7 +3070,9 @@ wl_session_source_run(wl_session_t *session,
         || (scope->lane != WL_EVALUATION_CONTROL_SOURCE_OPERATION
         && scope->lane != WL_EVALUATION_CONTROL_SOURCE_CLOSE))
         return (wl_evaluation_control_source_phase_result_t){EINVAL, 0, false};
-    int ending = wl_session_source_observation_end(scope);
+    int ending =
+        scope->observation_open ? wl_session_source_observation_end(scope)
+        : scope->observation_stop;
     if (ending) return (wl_evaluation_control_source_phase_result_t){.
                                                                      financial_result
                                                                          =
@@ -3088,7 +3092,9 @@ wl_session_source_run_birth(wl_session_t *session,
     wl_session_source_scope_t *scope = wl_session_source_scope;
     if (scope &&
         scope->session ==
-        session) wl_session_source_reduce_cleanup_original(scope);
+        session &&
+        scope->reduce_cleanup_id) wl_session_source_reduce_cleanup_original(
+            scope);
     if (!scope || scope->session != session || !session
         || !session->owns_operation_admission || !session->evaluation_control
         || scope->admission != session->operation_admission
@@ -3096,8 +3102,12 @@ wl_session_source_run_birth(wl_session_t *session,
         || (scope->lane != WL_EVALUATION_CONTROL_SOURCE_OPERATION
         && scope->lane != WL_EVALUATION_CONTROL_SOURCE_CLOSE))
         return (wl_evaluation_control_source_phase_result_t){EINVAL, 0, false};
-    wl_session_source_reduce_cleanup_original(scope);
-    int ending = wl_session_source_observation_end(scope);
+    if (scope &&
+        scope->reduce_cleanup_id) wl_session_source_reduce_cleanup_original(
+            scope);
+    int ending =
+        scope->observation_open ? wl_session_source_observation_end(scope)
+        : scope->observation_stop;
     if (ending) return (wl_evaluation_control_source_phase_result_t){.
                                                                      financial_result
                                                                          =
@@ -3638,6 +3648,8 @@ wl_session_source_classifier_begin_mode(wl_session_t *session, uint64_t id,
     if (!ordinary &&
         wl_evaluation_control_active_attempt_id(session->evaluation_control) !=
         id) return EINVAL;
+    if (ordinary) wl_session_source_join_original_cut(session,
+            scope->admission);
     owner->scope = scope;
     owner->session = session;
     owner->original = session->evaluation_control;
@@ -4814,12 +4826,16 @@ wl_session_source_finance_start_observed(wl_session_t *session,
 {
     wl_session_source_scope_t *scope = wl_session_source_scope;
     if (scope && scope->session != session) scope = NULL;
-    wl_session_source_reduce_cleanup_original(scope);
+    if (scope &&
+        scope->reduce_cleanup_id) wl_session_source_reduce_cleanup_original(
+            scope);
 
     if (parent_refusal) *parent_refusal = 0;
     if (!record || record->control || record->id || record->active
         || record->attached || !limit) return EINVAL;
-    wl_session_source_reduce_cleanup_original(scope);
+    if (scope &&
+        scope->reduce_cleanup_id) wl_session_source_reduce_cleanup_original(
+            scope);
     record->limit = limit;
     int rc;
     if (parent_refusal) {
@@ -4836,7 +4852,9 @@ wl_session_source_finance_start_observed(wl_session_t *session,
         rc = result.financial_result ? result.financial_result
             : !result.action_called ? EINVAL : result.action_result;
     }
-    wl_session_source_reduce_cleanup_original(scope);
+    if (scope &&
+        scope->reduce_cleanup_id) wl_session_source_reduce_cleanup_original(
+            scope);
     if (rc) {
         (void)wl_session_source_finance_dispose(record);
         return rc;
@@ -7015,6 +7033,24 @@ wl_session_operation_begin_step(wl_session_t *session,
             goto check_actor;
         }
     }
+    /* For a quiet JOIN the published head is authoritative. No
+     * retained read or Original owner can precede the generic guard. */
+    if (session->source_ordinary_join_candidate &&
+        !session->source_financial_head &&
+        !admission->controlled_step_pending && !admission->source_ticket.kind &&
+        !admission->parked_subject && !admission->body_context.identity &&
+        !admission->body_ack.id && !admission->source_status_attempt &&
+        !admission->extrema_retirement_id && !admission->terminal_sample &&
+        !admission->join_original_id &&
+        !wl_evaluation_control_active_attempt_id(session->evaluation_control)) {
+        if (session->backend->session_controlled_financial_offer &&
+            (session->backend->session_controlled_financial_offer(session,
+            &pending) || pending.root || pending.refusal)) goto select_offer;
+        generic_open = true;
+        observation_recipe = NULL;
+        goto observation_open;
+    }
+select_offer:
     wl_session_source_retirement_bank(session, admission, lease, NULL);
     if (admission->body_context.identity || admission->body_ack.id) {
         if (!admission->controlled_step_pending || admission->parked_subject ||
@@ -10382,6 +10418,34 @@ wl_session_snapshot_run(wl_session_t *session, wirelog_on_tuple_fn callback,
             return rc;
         }
     }
+    /* Open the C1 preflight loan before building the scope body.
+     * A fault callback still receives the complete scope before BEGIN. */
+    bool c1 = controlled && session->source_c1_admission;
+#ifdef WL_SESSION_TEST_HOOKS
+    if (c1 && wl_session_test_before_source_observation) {
+        wl_session_source_scope_initialize(scope, session,
+            session->operation_admission,
+            WL_EVALUATION_CONTROL_SOURCE_OPERATION, false, lease);
+        scope->snapshot_classified_complete = false;
+        wl_session_source_scope = scope;
+        wl_session_test_before_source_observation(session, true);
+        wl_session_source_scope = scope->previous;
+    }
+#endif
+    bool early = c1 && callback && !wl_session_source_scope &&
+        !wl_session_snapshot_entry && session->owns_operation_admission &&
+        session->operation_admission->source_bank &&
+        session->backend->session_snapshot_repeat &&
+        !session->input_load_failed;
+    if (early) {
+        rc = wl_evaluation_control_source_operation_open_owned(
+            session->operation_admission->source_bank, &entry.context);
+        if (!rc) {
+            entry.session = session;
+            wl_session_snapshot_entry = &entry;
+            wl_session_snapshot_entry_tick(session);
+        }
+    }
     wl_session_source_scope_initialize(scope, session,
         session->operation_admission,
         WL_EVALUATION_CONTROL_SOURCE_OPERATION, false,
@@ -10389,28 +10453,10 @@ wl_session_snapshot_run(wl_session_t *session, wirelog_on_tuple_fn callback,
     if (controlled) {
         scope->snapshot_classified_complete = false;
         wl_session_source_scope = scope;
-        if (session->source_c1_admission) {
-#ifdef WL_SESSION_TEST_HOOKS
-            if (wl_session_test_before_source_observation)
-                wl_session_test_before_source_observation(session, true);
-#endif
-            /* The opted-in preflight returns this loan at its first
-             * BANK action. Nested calls and other backends settle here. */
-            if (callback && !scope->previous && !wl_session_snapshot_entry &&
-                session->owns_operation_admission &&
-                scope->admission->source_bank &&
-                session->backend->session_snapshot_repeat &&
-                !session->input_load_failed) {
-                rc = wl_evaluation_control_source_operation_open_owned(
-                    scope->admission->source_bank, &entry.context);
-                if (!rc) {
-                    entry.session = session;
-                    wl_session_snapshot_entry = &entry;
-                    wl_session_snapshot_entry_tick(session);
-                }
-            } else rc = wl_session_source_footer(session);
-            if (rc) return wl_session_source_unstarted_end(scope, rc);
-        }
+        if (wl_session_snapshot_entry == &entry)
+            wl_session_snapshot_entry_tick(session);
+        if (c1 && !early) rc = wl_session_source_footer(session);
+        if (rc) return wl_session_source_unstarted_end(scope, rc);
     }
     if (!session->backend || !session->backend->session_snapshot
         || session->input_load_failed)

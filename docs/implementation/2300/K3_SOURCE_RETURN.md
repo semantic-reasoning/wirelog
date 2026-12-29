@@ -398,7 +398,8 @@ owner consumes the actual Source verdict before publishing its pin.
 
 Three evaluating calls and three quiet successors of Snapshot each
 add a single ten-unit BANK debit and matching report. The latter
-retain their zero-work Original and all 14 Original observations.
+retain their zero-work Original. The 14 Original accesses at this stage
+became 15 with the plain BEGIN observation described below.
 The guard has its own samples at binding and after Original FINISH.
 No later read-only Snapshot reissues the admission. The fixture
 refuses initial admission on either side of the debit before retry.
@@ -497,9 +498,10 @@ The additional count exposes excess work between lexical child FINISH,
 report validation, disposal and the next caller observation. Observe
 the caller only through the live actor binding, including at STEP scope
 initialization and Snapshot progress. The three clean batch STEPs after
-Snapshot now have 28 explicit Original progress samples and 29 accesses
-including the existing controller access. Removing just the observation
-after child FINISH restores the earlier counts. No additional payment or
+Snapshot had 28 explicit Original progress samples and 29 accesses
+including the existing controller access before the plain BEGIN change.
+They now have 30 accesses. At the earlier revision, removing just the
+observation after child FINISH restored the previous counts. No additional payment or
 permission results. The linked issued context and the active JOIN frame
 supply separate observations during setup, cleanup selection and filter
 batch drain.
@@ -1393,12 +1395,38 @@ turnover. Each checks that every observed reserve generation either paid
 224 once or closed once at zero, along with rows, callback history, pending
 input, successor balance and retry.
 
-### Expanded lifecycle checks
+### Expanded whole-call regression checks
 
-For each ordinary and batch fixture the expanded counter checks both
-CREATE calls and both checked CLOSE calls. A 257-unit mutation at any
-one of the eight records must fail. These are lower-bound screens.
-They leave the separate upper-bound and correlated carry proofs open.
+The production histories include two creations, nine STEP calls, nine
+Snapshots and two checked destructions per configuration. The checker
+requires each series in order and rejects an injected 257 at each of its
+22 positions. EAGAIN keeps the same unfinished interval. No work is
+deducted when a controller finishes or a private loan changes hands.
+
+| Linux fixture | Intervals | CREATE peak | STEP peak | Snapshot peak | CLOSE peak |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Ordinary | 8,546,337 | 253 | 256 | 255 | 246 |
+| Batch | 22,504,803 | 253 | 256 | 255 | 246 |
+
+A plain BEGIN reads cancellation after publishing the generation and
+leaves the disposition to the existing charge. For the clean STEP after
+Snapshot this adds exactly one Original access to the previous 14 or 29.
+Removing only that read restores both counts and reintroduces six
+ordinary and three batch excesses. The 44 BOOK records stay unchanged.
+
+On quiet admission the current backend must still report no offer,
+pending bind or refusal. A preflight loan covers C1 Snapshot scope
+initialization. BANK excludes lane readers while the active id is
+published and observed, before installing the new lane totals.
+A private JOIN batch row retains its single Original debit through
+the entire copy. Only completed rows become visible. On return, a
+surviving financier spans metadata reset and Snapshot payload release.
+C1 can open its return observation before detaching a settled financier.
+
+These measurements still omit operations listed under expanded scalar
+counterexamples. Passing the regression checks leaves the independent
+whole-call upper, correlated carry and platform qualifications open.
+The diagnostic continues to fail closed without that proof.
 
 On checked JOIN destruction, the preparation guard opens before scope
 setup. After the emergency grants settle, a remaining Snapshot funding
