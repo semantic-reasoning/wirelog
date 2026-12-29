@@ -668,9 +668,10 @@ wl_evaluation_control_begin_record(wl_evaluation_control_t *control,
         if (wl_evaluation_control_extrema_outer_native)
             wl_evaluation_control_extrema_outer_native_published(control,
                 owner);
-        /* The successful locked publication starts this Source interval. */
-        if (lexical ||
-            source_birth) WL_EVALUATION_CONTROL_NEUTRAL_READ(control);
+        /* Observe every successful publication while the owner and ID
+         * are locked, including a reused private slot without a parent.
+         * The first payment still decides stop and work independently. */
+        WL_EVALUATION_CONTROL_NEUTRAL_READ(control);
     }
     if (scoped) wl_evaluation_control_extrema_bridge_cut(issuer->original,
             issuer->original_id);
@@ -1123,6 +1124,9 @@ wl_evaluation_control_finish(wl_evaluation_control_t *control,
     };
     wl_evaluation_control_extrema_outer_native_finish(control,
         control->attempt_id);
+    /* The report is fixed. Sample the retiring generation before its
+     * active ID disappears, without changing that report or its debit. */
+    WL_EVALUATION_CONTROL_NEUTRAL_READ(control);
     WL_RECEIPT_FINISH(control);
     control->active = false;
     (void)atomic_exchange_explicit(&control->active_attempt_id, 0,
@@ -1534,7 +1538,7 @@ wl_evaluation_control_lexical_finance_finish_parent(
         .execution_status = 0, .cleanup_status = 0, .result = out.result,
     };
     if (parent) wl_evaluation_control_extrema_parent_cut(parent);
-    if (live) WL_EVALUATION_CONTROL_NEUTRAL_READ(control);
+    WL_EVALUATION_CONTROL_NEUTRAL_READ(control);
     WL_RECEIPT_FINISH(control);
     control->active = false;
     uint64_t previous = (uint64_t)atomic_exchange_explicit(
@@ -9275,6 +9279,7 @@ wl_evaluation_control_finish_attempt(wl_evaluation_control_t *control,
         .cleanup_status = cleanup_status,
         .result = result,
     };
+    WL_EVALUATION_CONTROL_NEUTRAL_READ(control);
     WL_RECEIPT_FINISH(control);
     control->active = false;
     (void)atomic_exchange_explicit(&control->active_attempt_id, 0,
@@ -9736,6 +9741,7 @@ wl_evaluation_control_private_financier_rebegin_mode(
     control->active = true;
     WL_RECEIPT_ISSUE(control);
     WL_EVALUATION_CONTROL_PUBLISH_ACTIVE(control);
+    WL_EVALUATION_CONTROL_NEUTRAL_READ(control);
     if (wl_evaluation_control_extrema_outer_native)
         wl_evaluation_control_extrema_outer_native_published(control, owner);
     if (lease) {

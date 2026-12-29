@@ -525,14 +525,28 @@ def split_records(trace):
     return calls, details
 
 
-def check_bound(line, call, batch):
+def check_bound(line, call, batch, totals, peaks):
     """Disprove the proposed upper on a mandatory prefix or leave it open.
 
     Include the final return, even on a call without a single sample.
     No positive conclusion follows from an optimistic gap <= 256.
     """
     _, name, _, _, marks, total, prefix, peak, *_ = call.split()
-    tag, api, count, work, excess, before, after, site, phase, delta = line.split()
+    tag, api, count, work, excess, before, after, site, high, vacant, exposed, phase, delta = (
+        line.split()
+    )
+    # A membership change cannot cover an overlapping controller's work.
+    # Still count all entry, return and intermediate work in BOUND, even
+    # when there is no live controller. This does not excuse that work.
+    live = sum(totals[1:])
+    if (
+        int(vacant) != totals[0]
+        or not max(peaks[1:]) <= int(high) <= min(256, live)
+        or bool(live) != bool(int(high))
+        or not 0 <= int(exposed) <= int(vacant)
+        or int(exposed) != int(excess)
+    ):
+        raise ValueError(f"invalid connected interval: {line}")
     gaps, size, over, left, right = map(int, (count, work, excess, before, after))
     if (
         (tag, api) != ("BOUND", name)
@@ -708,7 +722,7 @@ def check_success(stdout, parts, details, *, batch=False):
         original_stores = int(book.split()[5])
         evaluating = position in (1, 4, 7)
         bound, single, multiple = details[i]
-        check_bound(bound, line, batch and evaluating)
+        check_bound(bound, line, batch and evaluating, totals, peaks)
         partition = mixed((single, multiple), name, serial, totals[4:], book)
         for k, values in enumerate(partition):
             payments[k].update(dict(enumerate(values)))
@@ -742,11 +756,11 @@ def check_success(stdout, parts, details, *, batch=False):
             raise ValueError(f"invalid terminal observation at {i}: {terminal}")
         if clean and batch:
             # A C1 STEP has its own BANK even without a new Original.
-            if (births, count) != ((7, 27) if after_snapshot else (1, 0)):
+            if (births, count) != ((7, 28) if after_snapshot else (1, 0)):
                 raise ValueError(f"unexpected clean batch STEP at {i}")
         elif clean and (
             births != int(after_snapshot)
-            or (after_snapshot and (count != 13 or int(marks) != count or not 0 < own <= 256))
+            or (after_snapshot and (count != 14 or int(marks) != count or not 0 < own <= 256))
         ):
             raise ValueError(f"unexpected clean STEP at {i}")
         # A sole Original cannot borrow a payment from another controller.
@@ -1056,6 +1070,10 @@ def run(build, work, jobs):
         (2, 12, 257),
         (2, 14, 257),
         (2, 14, 0),
+        (3, 8, 257),
+        (3, 8, 0),
+        (3, 9, 0),
+        (3, 10, 0),
         (4, 7, 1),
     ):
         records = batch.stderr.splitlines()

@@ -51,6 +51,9 @@ static _Thread_local struct {
     wl_k3_units_t from_tick, work[6], high[6], switch_at;
     wl_k3_units_t carry[2], observed[2][3], stores[2][3], paid[2][3];
     wl_k3_units_t excess, intervals, covered, entry_before, entry_after;
+    /* Never cut a connected span on an overlapping BEGIN or FINISH.
+     * Keep work without a published controller in the whole-call clock. */
+    wl_k3_units_t connected, live_peak, vacant, vacant_gap, exposed;
     const char *entry_site;
     struct {
         const void *receipt, *host, *output;
@@ -138,6 +141,7 @@ wl_k3_access(const void *control)
     for (unsigned i = 0; i < ledger.active; ++i) {
         wl_k3_attempt_t *a = &ledger.live[i];
         if (a->control != control) continue;
+        trace.connected = 0;
         wl_k3_slice(a);
         wl_k3_interval(a);
         trace.access = a;
@@ -369,6 +373,17 @@ wl_k3_count(unsigned amount, const char *name)
             trace.entry_after = trace.gap + amount;
         }
     }
+    if (!trace.fault && amount) {
+        if (ledger.active) {
+            trace.connected += amount;
+            if (trace.connected > trace.live_peak)
+                trace.live_peak = trace.connected;
+        } else {
+            trace.connected = 0;
+            trace.vacant += amount;
+            trace.vacant_gap += amount;
+        }
+    }
     ledger.clock += amount;
     trace.total += amount;
     trace.gap += amount;
@@ -470,12 +485,20 @@ wl_k3_boundary(const char *site, unsigned long long identity,
     }
     if (trace.recovery_pending && trace.next_key) {
         if (!trace.access || trace.access->key != trace.next_key ||
-            trace.access->id != trace.next_id ||
-            strcmp(site, "wl_evaluation_control_held_progress/atomic"))
-            abort();
-        fprintf(stderr, "RECOVERY %llu %llu %llu\n", trace.next_key,
-            trace.next_id, ledger.clock - trace.next_birth);
-        trace.recovery_pending = 0;
+            trace.access->id != trace.next_id) abort();
+        /* Require both the publication read and the original held read
+         * on this occurrence, retaining the full birth-to-held prefix. */
+        if (trace.recovery_pending == 1) {
+            if (strcmp(site, "wl_evaluation_control_begin_record/atomic"))
+                abort();
+            trace.recovery_pending = 2;
+        } else {
+            if (strcmp(site, "wl_evaluation_control_held_progress/atomic"))
+                abort();
+            fprintf(stderr, "RECOVERY %llu %llu %llu\n", trace.next_key,
+                trace.next_id, ledger.clock - trace.next_birth);
+            trace.recovery_pending = 0;
+        }
     }
     if (trace.rotation && (!trace.after || trace.split) &&
         (!identity || !generation || trace.identity != identity ||
@@ -510,7 +533,11 @@ wl_k3_boundary(const char *site, unsigned long long identity,
     if (!trace.marks++) trace.prefix = trace.gap;
     trace.covered += trace.gap;
     ++trace.intervals;
-    if (trace.gap > 256) ++trace.excess;
+    if (trace.gap > 256) {
+        ++trace.excess;
+        if (trace.vacant_gap) ++trace.exposed;
+    }
+    trace.vacant_gap = 0;
     if (trace.gap >= trace.peak) {
         trace.peak = trace.gap;
         trace.peak_crossing = trace.crossing;
@@ -552,10 +579,12 @@ wl_k3_leave(int result)
             fprintf(stderr, " %llu %llu", trace.work[i], trace.high[i]);
         fputc('\n', stderr);
         if (trace.batch.phase && trace.batch.phase != 7) abort();
-        fprintf(stderr, "BOUND %s %llu %llu %llu %llu %llu %s %u %u\n",
+        fprintf(stderr,
+            "BOUND %s %llu %llu %llu %llu %llu %s %llu %llu %llu %u %u\n",
             trace.api, trace.intervals, trace.covered, trace.excess,
             trace.entry_before, trace.entry_after,
             trace.entry_site ? trace.entry_site : "-",
+            trace.live_peak, trace.vacant, trace.exposed,
             trace.batch.phase, trace.batch.delta);
         for (unsigned k = 0; k < 2; ++k) {
             fprintf(stderr, "MIX %s %llu %u %llu", trace.api,
