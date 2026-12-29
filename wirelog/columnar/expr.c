@@ -2392,7 +2392,8 @@ wl_columnar_expr_program_refund(wl_columnar_memory_reservation_t *reservation,
 void
 wl_columnar_expr_attempt_numeric_free_observed(
     wl_columnar_expr_attempt_numeric_t *owner,
-    wl_evaluation_control_t *control, uint64_t id)
+    wl_evaluation_control_t *control, uint64_t id,
+    const wl_evaluation_control_t *frame, uint64_t frame_id)
 {
     if (!owner)
         return;
@@ -2413,6 +2414,9 @@ wl_columnar_expr_attempt_numeric_free_observed(
             &owner->token, control, id))
             abort();
     }
+    /* The JOIN frame remains borrowed across the credit move. Its
+     * observer cannot select the recursive refund protocol. */
+    if (frame) wl_evaluation_control_join_frame_cut(frame, frame_id);
     free(instructions);
     if (recursive) wl_evaluation_control_extrema_recursive_progress(control,
             id);
@@ -2434,7 +2438,7 @@ wl_columnar_expr_attempt_numeric_free_observed(
 void
 wl_columnar_expr_attempt_numeric_free(wl_columnar_expr_attempt_numeric_t *owner)
 {
-    wl_columnar_expr_attempt_numeric_free_observed(owner, NULL, 0);
+    wl_columnar_expr_attempt_numeric_free_observed(owner, NULL, 0, NULL, 0);
 }
 
 static int

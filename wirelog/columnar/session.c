@@ -28547,6 +28547,9 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
                         &sess->rels_reservation)) abort();
                 tx->old_registry_held = true;
             }
+            if (sess->base.source_ordinary_join_candidate)
+                wl_evaluation_control_join_original_progress(control,
+                    step->operation_id);
             if (sess->rel_hash_head || sess->rel_hash_next) {
                 if (!wl_columnar_memory_reservation_move(
                         &tx->old_hash_credit,
@@ -32487,6 +32490,8 @@ static int
 wl_columnar_session_main_dispatch(wl_col_session_t *sess,
     wl_columnar_controlled_step_t *step, bool *selected)
 {
+    if (sess->base.source_ordinary_join_candidate)
+        wl_session_source_join_snapshot_entry(&sess->base);
     if (!step || !step->operation_active ||
         wl_columnar_session_extrema_retirement == step)
         return wl_columnar_session_main_dispatch_body(sess, step, selected);
@@ -35542,6 +35547,7 @@ static int
 wl_columnar_session_terminal_begin(wl_col_session_t *sess,
     wl_columnar_controlled_step_t *step, bool native)
 {
+    wl_session_source_private_step_progress(&sess->base);
     if (!wl_columnar_session_seed_resources_quiet(step)
         || (step->seed_pending_owner &&
         step->seed_pending_owner != step->transaction)) return EBUSY;
@@ -35693,6 +35699,7 @@ wl_columnar_session_terminal_dispatch(wl_col_session_t *sess,
             out.protocol = WL_EVALUATION_CONTROL_WORK_LIMIT;
         return out;
     }
+    wl_session_source_join_original_progress(step);
     if (wl_columnar_session_terminal_physical_pending(step)) {
         out.protocol = wl_columnar_session_terminal_financial_pending(step) ?
             wl_columnar_session_terminal_finance_continue(sess, step) :
@@ -41907,6 +41914,7 @@ wl_columnar_session_completed_inert_prove(const wl_col_session_t *sess,
         && !o->terminal_funding.outer_source.ready
         && !o->terminal_maintenance.control && !o->terminal_maintenance.phase
         && !o->terminal_busy && !o->terminal_credit_moved)) return EINVAL;
+    wl_session_source_private_step_progress(&sess->base);
     if (context) {
         int rc = wl_evaluation_control_source_observation_ready_validation_cut(
             context, WL_EVALUATION_CONTROL_SOURCE_READY_VALIDATION_ACK_INERT);
@@ -42192,6 +42200,7 @@ wl_columnar_session_completed_drive(wl_col_session_t *sess,
                 step)) return EBUSY;
         wl_columnar_session_terminal_ack(step);
     }
+    wl_session_source_private_step_progress(&sess->base);
     step->transaction_initialized = false;
     step->transaction_initialized_bytes = 0;
     c->ack_prepared = true; c->phase = WL_COLUMNAR_SESSION_COMPLETED_HANDOFF;

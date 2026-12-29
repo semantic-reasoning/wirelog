@@ -6994,7 +6994,8 @@ int wl_columnar_expr_simple_filter_attempt_controlled(const uint8_t *,
     uint32_t, bool *, wl_evaluation_control_t *, uint64_t);
 void wl_columnar_expr_attempt_numeric_free_observed(
     wl_columnar_expr_attempt_numeric_t *,
-    wl_evaluation_control_t *, uint64_t);
+    wl_evaluation_control_t *, uint64_t,
+    const wl_evaluation_control_t *, uint64_t);
 void wl_columnar_expr_attempt_numeric_free(
     wl_columnar_expr_attempt_numeric_t *);
 

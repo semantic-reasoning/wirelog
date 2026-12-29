@@ -3240,6 +3240,11 @@ wl_session_source_snapshot_observation_unbind(wl_session_t *session,
         || binding->identity != binding || binding->session != session
         || binding->scope != scope
         || binding->thread_cookie != &wl_session_thread_cookie) return EINVAL;
+    if (binding->record && binding->record->active == binding->record &&
+        binding->record->attached &&
+        binding->record->control ==
+        binding->control) wl_evaluation_control_held_progress(binding->control,
+            binding->record->id);
     /* The backend owns this automatic binding. The public admission lease
      * can remain active through the subsequent classification and release. */
     if (scope->retirement_lease && scope->retirement_lease->bank &&
@@ -6957,6 +6962,17 @@ wl_session_operation_begin_step(wl_session_t *session,
         return 0;
     }
     if (wl_session_admission_lock(admission)) return EIO;
+    /* All reentry publishers exclude a parked BODY, its stopped ACK
+     * and a completed repeat. Preserve admission exclusion and verify
+     * the live offer below. */
+    bool settled = false;
+    if (admission->financial_reentry) {
+        if (!admission->active_operations && !admission->closing &&
+            !admission->exclusive_attempt &&
+            !admission->body_context.identity &&
+            !admission->body_ack.stopped && !admission->repeat_completed_step &&
+            !admission->snapshot_complete) goto select_reentry;
+    }
     /* Only inspect the parked slot under idle admission. Reject a
      * foreign caller before preparing a retirement lease. The actual
      * owner still needs the authenticated parked tick below. */
@@ -7020,8 +7036,8 @@ wl_session_operation_begin_step(wl_session_t *session,
     /* All three publishers exclude a live Original and terminal loan
      * under admission. Only the exact published role may omit those
      * retired observations. Keep the busy and actor checks below. */
-    bool settled = false;
     if (admission->financial_reentry) {
+select_reentry:
         admission->financial_reentry = false;
         offer = session->source_financial_head;
         if (!offer) {
@@ -7231,8 +7247,8 @@ check_actor:
                 *offer->recipe->phase, published);
 #endif
         if (settled) {
-            rc = wl_evaluation_control_source_metadata_enter_issued(
-                admission->source_bank, &scope->bank_context);
+            rc = wl_evaluation_control_source_metadata_enter_observed(
+                admission->source_bank, &scope->bank_context, NULL, 0);
         } else if (retained_role) {
             scope->bank_context = (wl_evaluation_control_source_context_t){0};
             rc = wl_evaluation_control_source_metadata_attach_retained_owned(
@@ -7403,8 +7419,8 @@ initialize_bind:;
         !wl_evaluation_control_active_attempt_id(session->evaluation_control));
 observation_open:
     if (generic_open) {
-        int entered = wl_evaluation_control_source_observation_open(
-            admission->source_bank, &scope->bank_context);
+        int entered = wl_evaluation_control_source_observation_open_from(
+            admission->source_bank, &scope->bank_context, NULL, 0, NULL);
         if (entered) {
             int result = entered <
                 0 ? -entered : WL_EVALUATION_CONTROL_CANCELLED;
@@ -10030,6 +10046,8 @@ wl_session_step_run(wl_session_t *session, wl_session_source_scope_t *scope,
             wl_session_gate_fatal();
 #endif
         rc = step(session);
+        if (controlled && scope->private_step && scope->observation_open)
+            wl_evaluation_control_source_linked_progress(&scope->bank_context);
         if (controlled) wl_session_source_ack_held(scope->admission);
         if (controlled && scope->admission)
             wl_session_source_status_observe(session, scope->admission);

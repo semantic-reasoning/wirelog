@@ -1152,6 +1152,7 @@ wl_columnar_eval_stack_numeric_writable(
     if (!wl_columnar_eval_stack_unary_frame_valid(frame)) return EINVAL;
     if (frame->session->base.source_reduce_candidate)
         wl_session_source_reduce_frame_progress(&frame->session->base);
+    wl_columnar_eval_stack_recursive_progress(frame);
     if (wl_columnar_eval_stack_prepared_pending(frame)) return EBUSY;
     if (frame->numeric_plan_owner != owner) return EBUSY;
     if (frame->session->base.source_reduce_candidate)
@@ -2329,6 +2330,7 @@ wl_columnar_eval_stack_unary_reset_owned(
 {
     if (!wl_columnar_eval_stack_unary_frame_valid(frame))
         return EINVAL;
+    wl_columnar_eval_stack_recursive_progress(frame);
     if (wl_columnar_eval_stack_prepared_pending(frame) ||
         frame->filter.join_metadata_busy ||
         frame->unary_scalar_busy) return EBUSY;
@@ -10323,6 +10325,7 @@ wl_columnar_eval_stack_framed_dispose_slot(
     wl_evaluation_control_extrema_recursive_progress(funding, id);
     if (entry->owned || ctx->raw_retirement.identity) {
         rc = wl_columnar_relation_raw_step(&ctx->raw_retirement, &entry->rel);
+        wl_evaluation_control_join_frame_cut(funding, id);
         if (input && !entry->rel) ctx->input = (eval_entry_t){0};
         if (rc) return rc;
         entry->owned = false;

@@ -232,6 +232,7 @@ probe_cgroup_tree(const char *mount_root, const char *path,
         uint64_t value;
         int written;
 
+        wl_evaluation_control_lifecycle_progress();
         written = snprintf(max_path, sizeof(max_path), "%s%s/%s",
                 mount_root, current, max_name);
         if (written > 0 && (size_t)written < sizeof(max_path)

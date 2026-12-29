@@ -1347,6 +1347,8 @@ wl_columnar_eval_delta_observer_build_start_internal(wl_col_session_t *sess,
         || sess->delta_observer_retirement
         != WL_COLUMNAR_EVAL_DELTA_OBSERVER_RETIRE_NONE)
         return EBUSY;
+    if (sess->base.source_ordinary_join_candidate)
+        wl_session_source_reduce_frame_progress(&sess->base);
     wl_columnar_eval_delta_observer_build_t *b = calloc(1, sizeof(*b));
     if (!b)
         return ENOMEM;
@@ -1726,6 +1728,8 @@ wl_columnar_eval_delta_build_action(wl_col_session_t *sess,
                 if (!wl_columnar_memory_reservation_move(&o->metadata,
                     &b->metadata))
                     return EINVAL;
+                if (sess->base.source_ordinary_join_candidate)
+                    wl_session_source_reduce_frame_progress(&sess->base);
                 b->metadata_held = false;
                 o->governor = sess->memory_governor;
                 wl_columnar_memory_governor_ref_retain(o->governor);
@@ -2614,6 +2618,8 @@ wl_columnar_eval_delta_observer_prepare_start_with_override(
     wl_columnar_eval_delta_observer_t *o = sess->delta_observer;
     if (o->cancelled || o->delivered)
         return EINVAL;
+    if (sess->base.source_ordinary_join_candidate)
+        wl_session_source_reduce_frame_progress(&sess->base);
     wl_columnar_eval_delta_observer_prepare_t *p = calloc(1, sizeof(*p));
     if (!p) return ENOMEM;
     p->identity = (uintptr_t)p;

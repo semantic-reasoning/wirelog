@@ -4326,6 +4326,7 @@ wl_columnar_arrangement_diff_attempt_drain_internal(
     if (finite) {
         wl_columnar_arrangement_diff_ledger_target_t target =
             wl_columnar_arrangement_diff_ledger_target(tx);
+        wl_evaluation_control_held_progress(control, id);
         if (target != WL_COLUMNAR_ARRANGEMENT_DIFF_LEDGER_NONE)
             return wl_columnar_arrangement_diff_ledger_finite(tx, sess,
                        target, control, id);
