@@ -1248,8 +1248,8 @@ wl_evaluation_control_t *wl_evaluation_control_test_last_rebegin;
 uint64_t wl_evaluation_control_test_finance_birth_attempt_id;
 #endif
 
-static void *
-wl_evaluation_control_lexical_finance_allocate(size_t bytes)
+static wl_evaluation_control_t *
+wl_evaluation_control_lexical_finance_allocate(void)
 {
 #ifdef WL_SESSION_TEST_HOOKS
     if (wl_evaluation_control_test_finance_birth_fail == 1) {
@@ -1257,19 +1257,20 @@ wl_evaluation_control_lexical_finance_allocate(size_t bytes)
         return NULL;
     }
 #endif
-    return calloc(1, bytes);
-}
-
-static int
-wl_evaluation_control_lexical_finance_mutex_init(wl_mutex_t *mutex)
-{
+    wl_evaluation_control_t *control = calloc(1, sizeof(*control));
+    if (!control) return NULL;
 #ifdef WL_SESSION_TEST_HOOKS
     if (wl_evaluation_control_test_finance_birth_fail == 2) {
         wl_evaluation_control_test_finance_birth_fail = 0;
-        return ENOMEM;
+        free(control);
+        return NULL;
     }
 #endif
-    return wl_mutex_init(mutex);
+    if (wl_mutex_init(&control->mutex)) {
+        free(control);
+        return NULL;
+    }
+    return control;
 }
 
 static wl_evaluation_control_lexical_finance_birth_result_t
@@ -1317,12 +1318,9 @@ wl_evaluation_control_attached_birth_try(uint64_t limit,
     }
     if (parent) wl_evaluation_control_extrema_parent_cut(parent);
     wl_evaluation_control_t *control =
-        wl_evaluation_control_lexical_finance_allocate(sizeof(*control));
+        wl_evaluation_control_lexical_finance_allocate();
     if (!control) {
         out.protocol = ENOMEM; return out;
-    }
-    if (wl_evaluation_control_lexical_finance_mutex_init(&control->mutex)) {
-        free(control); out.protocol = ENOMEM; return out;
     }
     if (framed) wl_evaluation_control_extrema_bridge_cut(outer->original,
             outer->original_id);
@@ -1446,30 +1444,26 @@ wl_evaluation_control_lexical_finance_fresh_birth_try(uint64_t limit,
         out.protocol = EAGAIN; return out;
     }
     wl_evaluation_control_t *control =
-        wl_evaluation_control_lexical_finance_allocate(sizeof(*control));
+        wl_evaluation_control_lexical_finance_allocate();
     if (!control) {
         out.protocol = ENOMEM; return out;
-    }
-    if (wl_evaluation_control_lexical_finance_mutex_init(&control->mutex)) {
-        free(control); out.protocol = ENOMEM; return out;
     }
     atomic_init(&control->references, 2);
     atomic_init(&control->cancelled, 0);
     control->owner = owner;
     control->identity = identity;
-    control->configured_limit = limit;
+    control->source_bank_class = NULL;
     control->attempt_id = 1;
     control->attempt_limit = limit;
+    /* The fresh calloc has no stop and no error. */
     control->consumed = 0;
-    control->stop = WL_EVALUATION_CONTROL_NONE;
-    control->accounting_error = 0;
     control->active = true;
-    control->source_bank_class = NULL;
     WL_RECEIPT_ISSUE(control);
     /* The fresh attempt is live, still private, and has no previous
      * report. Observe it before initializing the empty report slot. */
     atomic_init(&control->active_attempt_id, 1);
     WL_EVALUATION_CONTROL_NEUTRAL_READ(control);
+    control->configured_limit = limit;
     control->completed = (wl_evaluation_control_report_t){
         .attempt_id = 0, .limit = 0, .consumed = 0,
         .stop_reason = WL_EVALUATION_CONTROL_NONE,
@@ -9348,6 +9342,8 @@ wl_evaluation_control_source_bank_destroy(
             wl_evaluation_control_source_bank_unlock(bank);
             return EBUSY;
         }
+        if (lane->control->source_bank_class != bank ||
+            lane->control->owner != lane) abort();
     }
     /* Candidate source ownership: BOOT256 covers actual incoming/rearm;
      * CURRENT24 covers its separate monetary transition; CLOSE160 covers
@@ -9406,13 +9402,20 @@ wl_evaluation_control_source_bank_destroy(
         lane = &bank->lanes[i];
         wl_evaluation_control_t *control = lane->control;
         /* BANK quiescence, checked under exclusion before closing,
-         * precludes new borrowers. No callable control escapes this
-         * class. Drop the allocation reference, then the attachment. */
-        if (control->source_bank_class != bank || control->owner != lane
-            || control->active) abort();
-        wl_evaluation_control_release_nonfinal(control);
+         * precludes new borrowers. Only the final action ran since
+         * checking ownership. Release the allocation and attachment
+         * together. An independent holder still owns its reference. */
+        if (control->active) abort();
         control->owner = NULL;
-        wl_evaluation_control_release(control);
+        uint64_t prior = atomic_fetch_sub_explicit(&control->references, 2,
+                memory_order_release);
+        if (prior < 2) abort();
+        if (prior == 2) {
+            (void)atomic_fetch_add_explicit(&control->references, 0,
+                memory_order_acquire);
+            wl_mutex_destroy(&control->mutex);
+            free(control);
+        }
     }
     bank->identity = NULL;
     wl_mutex_destroy(&bank->mutex);

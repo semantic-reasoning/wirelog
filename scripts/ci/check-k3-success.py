@@ -95,6 +95,13 @@ def floor(node, expanded=False):
     return 0
 
 
+def entry_extra(fn):
+    # A reached internal callee proves a target and at least one unit
+    # per fixed argument. Call expressions contribute zero to floor().
+    # Do not count unproven variadic operands or evaluate arguments twice.
+    return 1 + sum(child["kind"] == "ParmVarDecl" for child in fn.get("inner", []))
+
+
 def rewrite(source, tree, controller, production):
     edits = {}
     stores = Counter()
@@ -161,8 +168,7 @@ def rewrite(source, tree, controller, production):
                     start(body) + 1,
                     "int wl_k3_token __attribute__((cleanup(wl_k3_swapped))) = 0;",
                 )
-            # The callee entry proves the call and one target evaluation.
-            add(start(body) + 1, "wl_k3_count(1,__func__);wl_k3_extra(1);")
+            add(start(body) + 1, f"wl_k3_count(1,__func__);wl_k3_extra({entry_extra(fn)});")
         for node in walk(body):
             kind, args = node.get("kind"), node.get("inner", [])
             if (
@@ -542,6 +548,16 @@ def receipts(line, name, serial, births, original, clean):
 
 
 def check_extra_costs():
+    parameter = {"kind": "ParmVarDecl"}
+    body = {"kind": "CompoundStmt", "inner": [parameter]}
+    # Only direct parameters count. A call skipped by short circuit has
+    # no callee entry and a nested declaration adds no argument.
+    fixture = {"inner": [parameter, parameter, body], "variadic": True}
+    if entry_extra(fixture) != 3 or entry_extra({"inner": [body]}) != 1:
+        raise ValueError("changed fixed argument costs")
+    call = {"kind": "CallExpr", "inner": [{"kind": "IntegerLiteral"}]}
+    if floor(call) or floor(call, True):
+        raise ValueError("double counted callee arguments")
     # x->a = (int)y->b costs two for the destination, three for
     # the loaded member, one explicit cast and one store. The shorter
     # historical count excludes the address, load and cast.

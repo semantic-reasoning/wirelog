@@ -1979,6 +1979,8 @@ isolated test process.
 | `evaluation_control.c:wl_evaluation_control_release` | references | `atomic_fetch_sub_explicit` | release | Publish prior accesses before releasing the reference |
 | `evaluation_control.c:wl_evaluation_control_release_nonfinal` | references | `atomic_fetch_sub_explicit` | release | Drop one owned ref while an independent live attachment/reference pins allocation; MSVC uses the exact aligned64 Interlocked decrement with stronger full ordering |
 | `evaluation_control.c:wl_evaluation_control_release#2` | references | `atomic_fetch_add_explicit` | acquire | Last release acquires preceding release sequence before destruction |
+| `evaluation_control.c:wl_evaluation_control_source_bank_destroy` | references | `atomic_fetch_sub_explicit` | release | After BANK quiescence and closing, drop the lane attachment and allocation references together |
+| `evaluation_control.c:wl_evaluation_control_source_bank_destroy#2` | references | `atomic_fetch_add_explicit` | acquire | Only the last pair acquires the release sequence before destroying the private controller |
 | `evaluation_control.c:wl_evaluation_control_reset` | cancelled | `atomic_exchange_explicit` | relaxed | Quiescent reset serialized with requests by atomic modification order |
 | `evaluation_control.c:wl_evaluation_control_request_cancel` | cancelled | `atomic_exchange_explicit` | relaxed | Sticky request, no payload or session lock dependency |
 | `evaluation_control.c:WL_EVALUATION_CONTROL_SAMPLE_CANCEL` | `control->cancelled` | `atomic_fetch_add_explicit` | relaxed | Observe sticky cancellation in the locked charge, exact Original zero and fixed BANK observation paths |

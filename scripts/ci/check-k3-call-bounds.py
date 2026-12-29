@@ -101,11 +101,12 @@ REFUSE = {S + "step_scoped": "0101"}
 SNAP = {S + "snapshot": "00", S + "snapshot_run": "1101"}
 DESTROY = S + "try_destroy"
 ROUTES = {
-    "foreign-parked": (STEP, {**REFUSE, BEGIN: "0011"}),
-    "foreign-refused": (STEP, {**REFUSE, BEGIN: "0001011"}),
-    "foreign-held": (STEP, {**REFUSE, BEGIN: "000111", POLL: "01"}),
-    "repeat-step": (STEP, {S + "step_scoped": "01001", BEGIN: "0000011"}),
-    "busy-step": (STEP, {**REFUSE, BEGIN: "00001"}),
+    "foreign-parked": (STEP, {**REFUSE, BEGIN: "00011"}),
+    "foreign-refused": (STEP, {**REFUSE, BEGIN: "00001011"}),
+    "foreign-held": (STEP, {**REFUSE, BEGIN: "0000111", POLL: "01"}),
+    "repeat-step": (STEP, {S + "step_scoped": "01001", BEGIN: "00000011"}),
+    "busy-step": (STEP, {**REFUSE, BEGIN: "000001"}),
+    "busy-reentry": (STEP, {**REFUSE, BEGIN: "0010001"}),
     "pending-snapshot": (S + "snapshot", {**SNAP, S + "operation_begin_controlled_snapshot": "0000"}),
     "pending-close": (DESTROY, {DESTROY: "0000001"}),
     "step-lock-error": (STEP, {**REFUSE, BEGIN: "01", LOCK: "00"}),
@@ -621,9 +622,9 @@ def negative_fixtures(functions, backend, reference):
             return
         raise ValueError(f"accepted invalid fixture {message}")
 
-    # Five extra units take the complete 252-unit repeat through 257.
+    # One extra unit takes the complete 256-unit repeat through 257.
     reject(
-        [{"kind": "IntegerLiteral", "value": "0"}] * 5 + original,
+        [{"kind": "IntegerLiteral", "value": "0"}] + original,
         "repeat-step exceeded quantum at 257",
     )
     current = E + "source_bank_current"

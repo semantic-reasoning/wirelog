@@ -2862,6 +2862,7 @@ wl_session_source_metadata_bind_roles(wl_session_t *session, void *root,
     static const wl_evaluation_control_source_phase_policy_t policy = {
         208, 224, 80
     };
+    wl_session_source_reduce_frame_progress(session);
     int ending = wl_session_source_observation_end(scope);
     if (ending) return ending;
     return wl_evaluation_control_source_bank_bind_metadata_roles(
@@ -4005,6 +4006,8 @@ wl_session_source_snapshot_body_progress(const wl_session_t *session)
     wl_session_source_scope_t *scope = wl_session_source_scope;
     if (scope && scope->session == session && scope->snapshot_observation) {
         wl_session_source_join_snapshot_entry(scope->session);
+        if (session->source_ordinary_join_candidate)
+            wl_session_source_late_sample(scope->snapshot_observation->record);
         wl_session_source_join_original_cut(session, scope->admission);
     }
     if (scope && scope->session == session && scope->metadata_step &&
@@ -4621,14 +4624,26 @@ wl_session_source_admission_read(wl_session_t *session,
     if (wl_session_refuse_source_read_after
         && !--wl_session_refuse_source_read_after) action = NULL;
 #endif
-    wl_evaluation_control_source_phase_result_t phase =
-        wl_session_source_run(session, &policy, action, payload);
+    wl_session_source_scope_t *scope = wl_session_source_scope;
+    /* The idle OPERATION has no observation to end and no C1
+     * binding to sample. The same lexical BANK still pays every read.
+     * Leave every other scope and stop to the full dispatcher. */
+    wl_evaluation_control_source_phase_result_t phase;
+    if (scope && session && scope->session == session &&
+        scope->lane == WL_EVALUATION_CONTROL_SOURCE_OPERATION &&
+        scope->admission && scope->admission == session->operation_admission &&
+        session->owns_operation_admission && session->evaluation_control &&
+        !scope->observation_open && !scope->observation_stop &&
+        !scope->admission->join_c1_id)
+        phase = wl_evaluation_control_source_bank_run_lexical(
+            scope->admission->source_bank,
+            WL_EVALUATION_CONTROL_SOURCE_OPERATION, &policy, action, payload);
+    else phase = wl_session_source_run(session, &policy, action, payload);
     int rc = phase.financial_result ? phase.financial_result
         : phase.action_called ? phase.action_result : EINVAL;
     /* Admitted read rejection still owns the public return path. A real
      * scope error remains a scope error; it never falls back to direct reads. */
-    wl_session_source_scope_t *scope = wl_session_source_scope;
-    if (rc && scope && scope->session == session
+    if (rc && session && scope && scope->session == session
         && scope->admission == session->operation_admission
         && session->owns_operation_admission)
         (void)wl_session_source_footer(session);
@@ -6965,7 +6980,7 @@ wl_session_operation_begin_step(wl_session_t *session,
     /* All reentry publishers exclude a parked BODY, its stopped ACK
      * and a completed repeat. Preserve admission exclusion and verify
      * the live offer below. */
-    bool settled = false;
+    bool settled;
     if (admission->financial_reentry) {
         if (!admission->active_operations && !admission->closing &&
             !admission->exclusive_attempt &&
@@ -7218,6 +7233,7 @@ select_offer:
                 wl_session_checked_unlock(admission); return EINVAL;
             }
         }
+        settled = false;
 check_actor:
         if (*offer->busy) {
             wl_session_checked_unlock(admission); return EBUSY;
@@ -7652,9 +7668,12 @@ wl_session_operation_begin_controlled_snapshot(wl_session_t *session,
                 return read_rc;
             }
             state = read.state;
-        } else if (admission->snapshot_complete) state =
-                WL_CONTROLLED_STEP_COMPLETE;
-        else {
+        } else if (admission->snapshot_complete) {
+            admission->repeat_completed_step = false;
+            admission->active_operations = 1;
+            wl_session_checked_unlock(admission);
+            return 0;
+        } else {
             if (entry && session->source_ordinary_join_candidate &&
                 session->owns_operation_admission && admission->source_bank &&
                 !session->input_load_failed && !wl_session_source_scope &&
@@ -8026,7 +8045,11 @@ wl_session_operation_end_step(wl_session_t *session,
         admission->controlled_step_pending = false;
         admission->controlled_step_complete = true;
         wl_session_join_binding_clear(admission);
-        wl_session_retirement_binding_clear(admission);
+        if (admission->extrema_retirement_id ||
+            admission->extrema_retirement_owners ||
+            admission->extrema_retirement_native ||
+            admission->extrema_retirement_native_id)
+            wl_session_retirement_binding_clear(admission);
         admission->body_ack_parked = false;
         wl_session_checked_unlock(admission);
         return;
@@ -9473,22 +9496,19 @@ wl_session_create_with_snapshot_options(const wl_compute_backend_t *backend,
     if (!backend || !backend->session_create
         || !wl_session_options_normalize(options, &normalized))
         return -1;
+    /* Spill JOIN caps are a pair and require a directory. Controlled
+     * cold reads still use only the metered cold scan (#2301). */
     if (normalized.spill_directory) {
         if (!normalized.spill_directory[0] || !normalized.spill_quota_bytes
-            || normalized.spill_max_row_bytes < 32)
+            || normalized.spill_max_row_bytes < 32
+            || ((normalized.spill_join_batch_bytes != 0)
+            != (normalized.spill_join_index_bytes != 0)))
             return EINVAL;
-    } else if (normalized.spill_quota_bytes || normalized.spill_max_row_bytes) {
+    } else if (normalized.spill_quota_bytes || normalized.spill_max_row_bytes
+        || normalized.spill_join_batch_bytes ||
+        normalized.spill_join_index_bytes)
         return EINVAL;
-    }
     control = normalized.evaluation_control;
-    if ((normalized.spill_join_batch_bytes != 0)
-        != (normalized.spill_join_index_bytes != 0))
-        return EINVAL;
-    /* An evaluation control may hold spill JOIN caps: such a session reads
-     * a cold source only through the controlled cold scan (#2301), and its
-     * JOINs never take the unmetered spill route. */
-    if (normalized.spill_join_batch_bytes && !normalized.spill_directory)
-        return EINVAL;
     if ((control || normalized.spill_directory)
         && !backend->session_create_with_options)
         return ENOTSUP;
@@ -9498,12 +9518,9 @@ wl_session_create_with_snapshot_options(const wl_compute_backend_t *backend,
     if ((backend->session_controlled_step_observe != NULL)
         != (backend->session_controlled_completion_commit != NULL))
         return EINVAL;
-    if (backend->session_controlled_metadata_bind_continue
-        && !backend->session_controlled_financial_offer)
-        return EINVAL;
-    if (backend->session_controlled_financial_head_complete
-        && (!backend->session_controlled_financial_offer
-        || !backend->session_controlled_metadata_bind_continue))
+    if (backend->session_controlled_metadata_bind_continue) {
+        if (!backend->session_controlled_financial_offer) return EINVAL;
+    } else if (backend->session_controlled_financial_head_complete)
         return EINVAL;
 
     admission = wl_session_admission_create();

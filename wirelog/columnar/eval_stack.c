@@ -123,6 +123,7 @@ wl_columnar_eval_stack_dispose_observed(eval_entry_t *entry,
         entry->continuation = NULL;
     } else if (entry->owned) {
         rc = wl_columnar_relation_raw_drain(entry->rel, op, id);
+        wl_evaluation_control_join_frame_cut(op, id);
         if (rc != 0)
             return rc;
         entry->rel = NULL;

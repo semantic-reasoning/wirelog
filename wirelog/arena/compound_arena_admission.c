@@ -3,6 +3,7 @@
 #include "compound_arena.h"
 
 #include "columnar/memory_governor.h"
+#include "evaluation_control.h"
 
 #include <stdlib.h>
 
@@ -24,6 +25,7 @@ release_compound_arena_admission(void *context)
     wl_columnar_memory_reservation_init(&reservation);
     (void)wl_columnar_memory_reservation_move(&reservation,
         &admission->reservation);
+    wl_evaluation_control_lifecycle_progress();
     free(admission);
     (void)wl_columnar_memory_release(&reservation);
     wl_columnar_memory_governor_ref_release(owner);

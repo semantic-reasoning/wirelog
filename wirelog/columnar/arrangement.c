@@ -3381,7 +3381,14 @@ col_session_free_diff_arrangements(wl_col_session_t *cs)
         wl_session_source_close_progress(&cs->base);
         free(cs->diff_arr_entries[i].rel_name);
         free(cs->diff_arr_entries[i].key_cols);
-        col_diff_arrangement_destroy(cs->diff_arr_entries[i].diff_arr);
+        col_diff_arrangement_t *arr = cs->diff_arr_entries[i].diff_arr;
+        if (arr && arr->ledger) {
+            wl_mem_ledger_free(arr->ledger, WL_MEM_SUBSYS_ARRANGEMENT,
+                col_diff_arrangement_bytes(arr));
+            arr->ledger = NULL;
+            wl_session_source_close_progress(&cs->base);
+        }
+        col_diff_arrangement_destroy(arr);
     }
     wl_session_source_close_progress(&cs->base);
     free(cs->diff_arr_entries);

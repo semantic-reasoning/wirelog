@@ -11609,10 +11609,11 @@ wl_columnar_session_preflight_read(wl_columnar_session_preflight_mode_t mode,
     wl_col_session_t *sess, wl_evaluation_control_source_action_fn action,
     void *payload)
 {
+    /* C1 settled the entry loan before its first state read. */
+    if (mode == WL_COLUMNAR_SESSION_PREFLIGHT_SOURCE)
+        return wl_session_source_admission_read(&sess->base, action, payload);
     wl_session_snapshot_entry_tick(&sess->base);
-    return mode == WL_COLUMNAR_SESSION_PREFLIGHT_SOURCE
-        ? wl_session_source_admission_read(&sess->base, action, payload)
-        : action(payload);
+    return action(payload);
 }
 
 static wl_columnar_session_preflight_mode_t
@@ -11844,7 +11845,10 @@ wl_columnar_session_recursive_shape_read(wl_col_session_t *sess,
     *shape = false;
     wl_columnar_session_preflight_read_t p = {0};
     p.session = sess; p.plan = sess->plan;
-    int rc = wl_columnar_session_preflight_read(mode, sess,
+    int rc = mode == WL_COLUMNAR_SESSION_PREFLIGHT_SOURCE ?
+        wl_session_source_admission_read(&sess->base,
+            wl_columnar_session_preflight_recursive_initial, &p) :
+        wl_columnar_session_preflight_read(mode, sess,
             wl_columnar_session_preflight_recursive_initial, &p);
     if (rc || p.done) return rc;
     rc = wl_columnar_session_preflight_read(mode, sess,
@@ -12266,7 +12270,10 @@ col_controlled_step_static_preflight_mode(wl_col_session_t *sess,
     const wl_columnar_controlled_step_t *step = sess->controlled_step;
     wl_columnar_session_preflight_read_t p = {0};
     p.session = sess; p.plan = plan; p.step = step; p.successor = successor;
-    int rc = wl_columnar_session_preflight_read(mode, sess,
+    int rc = mode == WL_COLUMNAR_SESSION_PREFLIGHT_SOURCE ?
+        wl_session_source_admission_read(&sess->base,
+            wl_columnar_session_preflight_initial, &p) :
+        wl_columnar_session_preflight_read(mode, sess,
             wl_columnar_session_preflight_initial, &p);
     if (rc || p.done) return rc;
     rc = wl_columnar_session_preflight_read(mode, sess,
@@ -18090,6 +18097,7 @@ col_controlled_step_finish_inner(wl_col_session_t *sess,
     wl_session_source_join_original_progress(step);
     if (source) wl_session_source_late_sample(source);
     wl_columnar_session_step_reset_metadata(step);
+    wl_session_source_private_step_progress(&sess->base);
     if (!step->snapshot_owned) {
         step->operation_active = false;
         step->operation_id = 0;
@@ -34771,6 +34779,7 @@ wl_columnar_session_terminal_ack(wl_columnar_controlled_step_t *step)
 {
     assert(wl_columnar_session_terminal_ack_envelope(step));
     assert(wl_columnar_session_observed_origin_forget_ready(step));
+    wl_session_source_join_original_progress(step);
     wl_columnar_session_terminal_ack_fields(step);
 }
 
@@ -35547,7 +35556,7 @@ static int
 wl_columnar_session_terminal_begin(wl_col_session_t *sess,
     wl_columnar_controlled_step_t *step, bool native)
 {
-    wl_session_source_private_step_progress(&sess->base);
+    wl_session_source_join_original_progress(step);
     if (!wl_columnar_session_seed_resources_quiet(step)
         || (step->seed_pending_owner &&
         step->seed_pending_owner != step->transaction)) return EBUSY;
@@ -39704,6 +39713,7 @@ static int
 wl_columnar_session_metadata_bind_start(wl_col_session_t *sess,
     wl_columnar_controlled_step_t *step, bool snapshot)
 {
+    wl_session_source_private_step_progress(&sess->base);
     if (step->metadata_presentation_mask || sess->base.source_financial_head)
         return EBUSY;
     step->metadata_offer.recipe = NULL;
@@ -40181,6 +40191,8 @@ col_controlled_step_drive(wl_col_session_t *sess,
             && !parent->action_pending;
         if (!done) wl_session_source_original_entry_observe(&sess->base, step,
                 WL_EVALUATION_CONTROL_ORIGINAL_ENTRY_ABORT_MIDDLE);
+        if (step->snapshot && sess->base.source_ordinary_join_candidate)
+            wl_session_source_join_original_progress(step);
         if (unbound_parent && !parent->action_outcome.needs_ack
             && !parent->finish_pending && !step->main_action.identity
             && !main->metadata.ready && !main->metadata.scheduled
@@ -44743,7 +44755,8 @@ col_session_snapshot_controlled(wl_session_t *session,
     if (state == WL_CONTROLLED_STEP_IDLE && sess->controlled_step)
         return ENOTSUP; /* An unrelated refused/stopped STEP owns its route. */
     bool evaluating = state != WL_CONTROLLED_STEP_COMPLETE;
-    wl_session_snapshot_entry_tick(session);
+    /* C1 already ended entry before the mandatory paid state read. */
+    if (!session->source_c1_admission) wl_session_snapshot_entry_tick(session);
     if (evaluating) {
         int admission = col_controlled_step_static_preflight_c1(sess,
                 state == WL_CONTROLLED_STEP_DIRTY);
@@ -44770,8 +44783,10 @@ col_session_snapshot_controlled(wl_session_t *session,
         248, 88, 104
     };
     wl_session_source_finance_t source = {0};
-    int stopped = wl_session_snapshot_entry_end(session);
-    if (stopped) return stopped;
+    if (!session->source_c1_admission) {
+        int stopped = wl_session_snapshot_entry_end(session);
+        if (stopped) return stopped;
+    }
     if (source_enabled) {
         int born = wl_session_source_finance_start(session, &source, &policy,
                 240);

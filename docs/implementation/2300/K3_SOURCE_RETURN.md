@@ -42,11 +42,12 @@ no credit for optimizer elimination or elapsed time.
 
 | Complete public call, from function entry through return | Upper |
 | --- | ---: |
-| STEP, foreign actor with a parked context | 165 |
-| STEP, foreign actor after ACK birth refusal | 189 |
-| STEP, foreign actor with a live ACK | 193 |
-| STEP, busy admission without a stopped ACK | 177 |
-| STEP, immediate repeat of a committed ordinary JOIN | 252 |
+| STEP, foreign actor with a parked context | 169 |
+| STEP, foreign actor after ACK birth refusal | 193 |
+| STEP, foreign actor with a live ACK | 197 |
+| STEP, busy admission without a stopped ACK | 181 |
+| STEP, busy admission rejecting financial reentry | 224 |
+| STEP, immediate repeat of a committed ordinary JOIN | 256 |
 | Snapshot and try_destroy during pending STEP, no source ticket | 208 and 142 |
 | STEP, Snapshot and try_destroy on admission lock failure | 117, 142 and 50 |
 | Unsupported controlled STEP and Snapshot | 73 and 114 |
@@ -65,8 +66,8 @@ ACK, the financial head, input status and the real active Original ID.
 It releases admission after writing only the local disposition. No
 attempt is issued, no callback runs and no work is refunded. On Linux
 C11 and POSIX the wrapper costs 37, scoped caller 42 and local admission
-112. The lock, unlock, active ID and lease-end bodies add 61. The sum
-is 252 from entry through return, with a five-unit overflow fixture.
+116. The lock, unlock, active ID and lease-end bodies add 61. The sum
+is 256 from entry through return, with a one-unit overflow fixture.
 The preceding commit and the first STEP after invalidation are outside
 this bound. The hooked history checks two consecutive hits, then input
 removal, Snapshot and callback replacement on successive passes.
@@ -90,9 +91,9 @@ new ACK sample or ID change before resuming.
 
 On owner reentry with a live ACK the complete successful poll costs 87.
 The foreign and owner paths share the prefix through the call front.
-From 193 remove the foreign poll body (19), checked unlock body (7)
+From 197 remove the foreign poll body (19), checked unlock body (7)
 and mutex unlock body (15). Keep all remaining post-call costs as
-slack. Adding 87 gives **239** through the return of the successful
+slack. Adding 87 gives **243** through the return of the successful
 owner poll. Only the real cancellation sample is an observation.
 This bound ends before dispatch.
 
@@ -491,8 +492,8 @@ member, the evaluated member address on assignment, and simple internal
 returns including their operand. The independent assignment fixture
 counts two for the destination member, three for the loaded source, one
 for a cast and one store. A skipped right operand contributes nothing.
-Arguments, complex call expressions, aggregate widths and unexecuted
-branches remain incomplete. This is still a lower count.
+This baseline omitted fixed arguments. Complex argument expressions,
+aggregate widths and unexecuted branches remain incomplete. This is still a lower count.
 
 The additional count exposes excess work between lexical child FINISH,
 report validation, disposal and the next caller observation. Observe
@@ -500,7 +501,7 @@ the caller only through the live actor binding, including at STEP scope
 initialization and Snapshot progress. The three clean batch STEPs after
 Snapshot had 28 explicit Original progress samples and 29 accesses
 including the existing controller access before the plain BEGIN change.
-They now have 30 accesses. At the earlier revision, removing just the
+At `6c101707` they have 30 accesses. At the earlier revision, removing just the
 observation after child FINISH restored the previous counts. No additional payment or
 permission results. The linked issued context and the active JOIN frame
 supply separate observations during setup, cleanup selection and filter
@@ -1441,6 +1442,34 @@ the entire copy. Only completed rows become visible. On return, a
 surviving financier spans metadata reset and Snapshot payload release.
 C1 can open its return observation before detaching a settled financier.
 
+### Fixed arguments on actual internal calls
+
+Each instrumented internal entry adds one target evaluation and one unit
+per fixed argument to the historical call unit. The declaration supplies
+the arity even for indirect calls. A call expression contributes nothing
+to the expression floor. A skipped call has no entry. No extra allowance
+comes from a FINISH, an EAGAIN or the caller changing controllers.
+
+| Linux fixture | Intervals | CREATE peak | STEP peak | Snapshot peak | CLOSE peak |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Ordinary | 8,661,135 | 254 | 256 | 256 | 256 |
+| Batch | 22,824,131 | 244 | 254 | 256 | 256 |
+
+At `d64a1a0b` the same argument count still had 31 ordinary and 36
+batch excesses. The integrated paths retain the paid C1 read even when
+an idle OPERATION can dispatch straight to BANK. The checked Snapshot
+repeat consumes the same one-use authorization. The Original check
+between the abort fields belongs to Snapshot. Adding it to the successor
+STEP as well raised the three clean batch successors from 28 explicit
+samples to 29. They remain at 28, with 30 total Original accesses.
+
+Fresh private storage starts zeroed. The attempt limit is live before
+the first observation and the configured limit is installed before
+escape. Destruction verifies lane ownership under BANK and drops the
+private allocation and attachment together only after closing. Extra
+references survive. Differential retirement accounts the recorded bytes
+before freeing storage and clears the ledger link to avoid a second debit.
+
 These measurements still omit operations listed under expanded scalar
 counterexamples. Passing the regression checks leaves the independent
 whole-call upper, correlated carry and platform qualifications open.
@@ -1459,5 +1488,5 @@ The last unhosted BANK call uses the same sealed rearm and verified
 settlement as the lexical constructor. Under BANK exclusion it proves
 every lane is quiescent and verifies the final CLOSE report before
 marking the bank closed. No new borrowers are admitted. Each private
-controller then drops the allocation reference while its attachment
-still pins it, clears its owner and releases the attachment.
+controller then releases its allocation and attachment references
+together after clearing its owner.

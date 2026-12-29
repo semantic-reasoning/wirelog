@@ -6794,6 +6794,7 @@ col_rel_set_schema_impl_capacity(col_rel_t *r, uint32_t ncols,
         && col_rel_publish_payload_txn(r, &pending,
         retained_bytes, NULL) != 0)
         goto fail;
+    wl_evaluation_control_lifecycle_progress();
     old_schema = r->schema;
     old_schema_ok = r->schema_ok;
     r->ncols = ncols;
@@ -17586,6 +17587,7 @@ wl_columnar_relation_constructor_attempt_build(const char *name,
     ctx.timestamps = NULL; ctx.columns_owned = 0; ctx.names_owned = 0;
     ctx.schema_initialized = false; ctx.saved_ref = governor;
     ctx.ref_held = false;
+    wl_evaluation_control_held_progress(control, attempt_id);
     for (unsigned i = 0; i < 3; i++) {
         ctx.admitted[i] = false; ctx.committed[i] = false;
         wl_columnar_relation_row_scratch_init(&ctx.tokens[i]);
