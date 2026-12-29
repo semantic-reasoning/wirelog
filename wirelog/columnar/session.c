@@ -8295,6 +8295,7 @@ col_session_create_internal(const wl_plan_t *plan, uint32_t num_workers,
 
     /* The ledger remains attribution-only. The shared governor owns admission
      * policy; workers must not receive divided ledger budgets. */
+    wl_evaluation_control_lifecycle_progress();
     wl_mem_ledger_init(&sess->mem_ledger,
         governor->mode == WL_COLUMNAR_MEMORY_MODE_ENFORCING
             ? governor->budget_bytes : 0);

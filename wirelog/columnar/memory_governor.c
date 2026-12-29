@@ -2080,6 +2080,7 @@ reserve_internal(wl_columnar_memory_governor_t *governor,
     atomic_store_explicit(&reservation->owner_bits, 0, memory_order_relaxed);
     old = atomic_load_explicit(&governor->reserved_bytes, memory_order_relaxed);
     for (;;) {
+        wl_evaluation_control_lifecycle_progress();
         uint64_t limit = atomic_load_explicit(&governor->usable_bytes,
                 memory_order_relaxed);
         uint64_t next;

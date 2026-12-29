@@ -595,6 +595,31 @@ def expanded_records(trace, label):
     return "\n".join(clean) + "\n", unresolved
 
 
+def check_creation_intervals(trace):
+    """Both constructor histories must pass the expanded lower-bound screen."""
+    rows = [
+        line.split() for line in trace.splitlines()
+        if line.startswith("EXPANDED wl_session_create_with_options ")
+    ]
+    if len(rows) != 2 or any(int(row[4]) > 256 or int(row[5]) for row in rows):
+        raise ValueError("missing or overlong constructor interval")
+
+
+def reject_overlong_creation(trace):
+    check_creation_intervals(trace)
+    parts = trace.splitlines()
+    for index, line in enumerate(parts):
+        if not line.startswith("EXPANDED wl_session_create_with_options "):
+            continue
+        parts[index] = " ".join([*line.split()[:4], "257", "1"])
+        try:
+            check_creation_intervals("\n".join(parts))
+        except ValueError:
+            parts[index] = line
+            continue
+        raise ValueError("accepted a 257-unit constructor interval")
+
+
 def reject_corrupt_expanded(trace):
     parts = trace.splitlines()
     call = parts[7].split()
@@ -1243,6 +1268,7 @@ def run(build, work, jobs):
     if baseline != result.stdout:
         raise ValueError("instrumentation changed public results")
     print(result.stderr, end="", flush=True)
+    reject_overlong_creation(result.stderr)
     reject_corrupt_expanded(result.stderr)
     result.stderr, ordinary_extra = expanded_records(result.stderr, "ordinary")
     summary, details = split_records(result.stderr)
@@ -1265,6 +1291,7 @@ def run(build, work, jobs):
     for line in batch.stderr.splitlines():
         if line.startswith("EXPANDED "):
             print("BATCH", line)
+    reject_overlong_creation(batch.stderr)
     reject_corrupt_expanded(batch.stderr)
     batch.stderr, batch_extra = expanded_records(batch.stderr, "batch")
     batch_unresolved = check_batch(control, batch.stderr)

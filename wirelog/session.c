@@ -9309,13 +9309,22 @@ wl_session_options_normalize(const wl_session_options_t *options,
     } wl_session_options_v4_t;
     uint32_t size;
     uint32_t version;
-    wl_session_options_init(normalized);
-    if (!options)
+    if (!options) {
+        wl_session_options_init(normalized);
         return 1;
+    }
     memcpy(&size, options, sizeof(size));
     if (size < sizeof(size) + sizeof(version))
         return 0;
     memcpy(&version, (const char *)options + sizeof(size), sizeof(version));
+    /* The complete current layout overwrites every default. Only
+     * legacy prefixes need a default suffix before their fields land. */
+    if (version == WL_SESSION_OPTIONS_VERSION && size >= sizeof(*normalized)) {
+        memcpy(normalized, options, sizeof(*normalized));
+        normalized->size = (uint32_t)sizeof(*normalized);
+        return 1;
+    }
+    wl_session_options_init(normalized);
     if (version == 2 && size >= sizeof(wl_session_options_v2_t)) {
         wl_session_options_v2_t legacy;
         memcpy(&legacy, options, sizeof(legacy));
@@ -9342,11 +9351,7 @@ wl_session_options_normalize(const wl_session_options_t *options,
         normalized->spill_max_row_bytes = legacy.spill_max_row_bytes;
         return 1;
     }
-    if (version != WL_SESSION_OPTIONS_VERSION || size < sizeof(*normalized))
-        return 0;
-    memcpy(normalized, options, sizeof(*normalized));
-    normalized->size = (uint32_t)sizeof(*normalized);
-    return 1;
+    return 0;
 }
 
 int
@@ -9447,6 +9452,11 @@ wl_session_create_with_snapshot_options(const wl_compute_backend_t *backend,
                 return rc;
             }
         }
+    }
+    const wl_session_lifecycle_t *prior =
+        wl_evaluation_control_lifecycle_exchange(admission->lifecycle.control ?
+            &admission->lifecycle : NULL);
+    if (control) {
         /* Financial BANK birth precedes backend construction, publication
         * and the first evaluation BEGIN. No engine/native debt exists. */
         admission->body_ack.owner = &admission->k3_failure_source;
@@ -9454,6 +9464,7 @@ wl_session_create_with_snapshot_options(const wl_compute_backend_t *backend,
             &admission->source_bank, &admission->body_context,
             &admission->body_ack);
         if (rc) {
+            (void)wl_evaluation_control_lifecycle_exchange(prior);
             if (wl_evaluation_control_detach(control, admission))
                 wl_session_gate_fatal();
             wl_session_admission_destroy(admission);
@@ -9461,9 +9472,6 @@ wl_session_create_with_snapshot_options(const wl_compute_backend_t *backend,
         }
     }
 
-    const wl_session_lifecycle_t *prior =
-        wl_evaluation_control_lifecycle_exchange(admission->lifecycle.control ?
-            &admission->lifecycle : NULL);
     wl_evaluation_control_lifecycle_progress();
     if (options && backend->session_create_with_options)
         rc = backend->session_create_with_options(plan, num_workers,

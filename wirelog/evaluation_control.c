@@ -1466,12 +1466,15 @@ wl_evaluation_control_lexical_finance_fresh_birth_try(uint64_t limit,
     control->active = true;
     control->source_bank_class = NULL;
     WL_RECEIPT_ISSUE(control);
+    /* The fresh attempt is live, still private, and has no previous
+     * report. Observe it before initializing the empty report slot. */
+    atomic_init(&control->active_attempt_id, 1);
+    WL_EVALUATION_CONTROL_NEUTRAL_READ(control);
     control->completed = (wl_evaluation_control_report_t){
         .attempt_id = 0, .limit = 0, .consumed = 0,
         .stop_reason = WL_EVALUATION_CONTROL_NONE,
         .execution_status = 0, .cleanup_status = 0, .result = 0
     };
-    atomic_init(&control->active_attempt_id, 1);
     out.control = control; out.identity = identity; out.id = 1;
     return out;
 }
@@ -4015,6 +4018,7 @@ wl_evaluation_control_source_bank_create_parked(
         lane->control->attempt_limit =
             WL_EVALUATION_CONTROL_SOURCE_PHASE_CAPACITY;
         lane->report_status = WL_EVALUATION_CONTROL_SOURCE_REPORT_FACTORY;
+        wl_evaluation_control_lifecycle_progress();
     }
     *out = bank;
     return 0;

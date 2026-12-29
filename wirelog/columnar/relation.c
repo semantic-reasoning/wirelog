@@ -2201,8 +2201,10 @@ col_rel_payload_shape_bytes(const col_rel_payload_shape_t *shape,
         shape->active_table, &active)
         || !wl_columnar_relation_payload_grid_bytes(shape->ncols,
         shape->merge_table ? shape->ncols : 0,
-        shape->merge_capacity, shape->merge_table, &merge)
-        || !wl_columnar_relation_payload_grid_bytes(shape->ncols,
+        shape->merge_capacity, shape->merge_table, &merge))
+        return false;
+    wl_evaluation_control_lifecycle_progress();
+    if (!wl_columnar_relation_payload_grid_bytes(shape->ncols,
         shape->backup_table ? shape->ncols : 0,
         shape->backup_capacity, shape->backup_table, &backup)
         || !wl_columnar_memory_size_mul(shape->timestamp_capacity,
@@ -2615,6 +2617,7 @@ col_rel_publish_metadata(col_rel_t *r,
         && !wl_columnar_memory_reservation_move(old,
         &r->metadata_reservation))
         abort();
+    wl_evaluation_control_lifecycle_progress();
     if (bytes && (!wl_columnar_memory_reservation_move(
             &r->metadata_reservation, pending)
         || !wl_columnar_memory_commit(&r->metadata_reservation, r)))
@@ -7235,6 +7238,7 @@ col_rel_apply_compound_schema_impl(col_rel_t *r,
             &physical_ncols, NULL, &inline_offset, &compound_count);
     if (rc != 0)
         return rc;
+    wl_evaluation_control_lifecycle_progress();
     if (r->ncols != 0 && physical_ncols != r->ncols)
         return EINVAL;
     if (r->ncols != 0 && !wl_columnar_relation_compound_map_valid(r))
