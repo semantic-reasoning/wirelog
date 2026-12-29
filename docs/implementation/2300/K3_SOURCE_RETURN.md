@@ -487,6 +487,15 @@ batch drain.
 | Ordinary | 3,496 | 1,304 | 19/22 | 487 |
 | Batch | 123,282 | 1,651 | 22/22 | 446 |
 
+The writer and row-copy paths had passed a null observer while preparing
+the mutation set, including a peak of 487 from the accepted copy charge
+through initialization to the next charge. The controlled path now passes
+the actual control and generation. Observe the held attempt during
+initialization and scalar retirement validation. Recursive grants retain
+their existing path. A framed JOIN also observes the active caller before
+checking the three unary entries. The expanded counts then fall to 937
+ordinary intervals (peak 387) and 1,462 batch intervals (peak 412).
+
 The larger count refutes the complete bound on these histories even
 where the historical count alone no longer does. The gate rejects either
 kind of excess and still requires a separate upper proof after both

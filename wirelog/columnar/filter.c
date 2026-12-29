@@ -1848,8 +1848,8 @@ wl_columnar_filter_attempt_batch_init_observed(
     batch->saved_result = 0;
     batch->raw.relation = NULL; batch->raw.active = false;
     batch->raw.verified_generation = 0;
-    wl_columnar_relation_row_single_init_observed(&batch->raw.single,
-        recursive ? control : NULL, id);
+    wl_columnar_relation_row_single_init_observed(&batch->raw.single, control,
+        id);
     if (recursive) (void)wl_evaluation_control_extrema_recursive_progress(
             control, id);
 }

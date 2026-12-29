@@ -10234,7 +10234,8 @@ wl_columnar_eval_stack_framed_workspace(
         || frame->unary_result_saved || frame->unary_first_result
         || frame->unary_cleanup_result ||
         frame->unary_alias_rejected) return EBUSY;
-    if (frame->session->base.source_reduce_candidate)
+    if (frame->session->base.source_reduce_candidate ||
+        frame->session->base.source_ordinary_join_candidate)
         wl_session_source_reduce_frame_progress(&frame->session->base);
     if (!wl_columnar_eval_stack_unary_entry_inert(
             &frame->unary_output)) return EBUSY;

@@ -2801,7 +2801,8 @@ wl_columnar_join_host_forward(wl_columnar_join_host_t *h,
     case WL_COLUMNAR_JOIN_HOST_WRITER:
         rc = wl_columnar_join_host_original(h, 192);
         if (rc) return rc;
-        wl_columnar_filter_attempt_batch_init(&h->writer);
+        wl_columnar_filter_attempt_batch_init_observed(&h->writer,
+            r->control, r->attempt_id);
         wl_columnar_relation_private_batch_drain_init(&h->writer_drain);
         h->writer_initialized = true;
         rc =

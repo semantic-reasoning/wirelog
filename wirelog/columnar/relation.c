@@ -4902,7 +4902,8 @@ wl_columnar_relation_scalar_retirement_init_step_mode(
         sizeof(*done)))
         return wl_columnar_relation_scalar_init_leave(i, EINVAL);
     if (observed) (void)wl_evaluation_control_extrema_grant_cut(control, id);
-    else (void)wl_evaluation_control_extrema_recursive_progress(control, id);
+    else if (!wl_evaluation_control_extrema_recursive_progress(control, id))
+        wl_evaluation_control_held_progress(control, id);
     if (wl_columnar_relation_scalar_init_overlap(s, sizeof(*s), done,
         sizeof(*done)))
         return wl_columnar_relation_scalar_init_leave(i, EINVAL);
@@ -10012,6 +10013,10 @@ wl_columnar_relation_row_single_init_observed(
     wl_columnar_relation_mutation_single_t *single,
     wl_evaluation_control_t *control, uint64_t id)
 {
+    /* Recursive grants retain their existing observations. For a
+     * controlled writer without such a grant, observe the supplied
+     * active occurrence between groups of stores. Its caller still
+     * owns the stop decision before any publication. */
     single->set.identity = 0;
     single->set.acquisition_nonce = 0;
     single->set.roles = 0;
@@ -10019,8 +10024,8 @@ wl_columnar_relation_row_single_init_observed(
     single->set.owners = 0;
     single->set.leases = 0;
     single->set.initializations = 0;
-    if (control) (void)wl_evaluation_control_extrema_recursive_progress(control,
-            id);
+    if (control && !wl_evaluation_control_extrema_recursive_progress(control,
+        id)) wl_evaluation_control_held_progress(control, id);
     single->set.descriptor_count = 0;
     single->set.owner_count = 0;
     single->set.lease_count = 0;
@@ -10051,8 +10056,8 @@ wl_columnar_relation_row_single_init_observed(
     single->lease.self_owner_slot = 0;
     single->lease.relation_identity = 0;
     single->lease.relation_generation = 0;
-    if (control) (void)wl_evaluation_control_extrema_recursive_progress(control,
-            id);
+    if (control && !wl_evaluation_control_extrema_recursive_progress(control,
+        id)) wl_evaluation_control_held_progress(control, id);
     single->lease.owner_identity = 0;
     single->lease.owner_generation = 0;
     single->lease.role_flags = 0;
@@ -10072,8 +10077,8 @@ wl_columnar_relation_row_single_init_observed(
     single->owners[0].writer.secondary_owner = 0;
     single->owners[0].writer.identity = 0;
     single->owners[0].writer.thread_valid = 0;
-    if (control) (void)wl_evaluation_control_extrema_recursive_progress(control,
-            id);
+    if (control && !wl_evaluation_control_extrema_recursive_progress(control,
+        id)) wl_evaluation_control_held_progress(control, id);
     single->owners[1].writer.owner = 0;
     single->owners[1].writer.secondary_owner = 0;
     single->owners[1].writer.identity = 0;
@@ -11702,7 +11707,7 @@ wl_columnar_relation_append_batch_begin_mode(
     batch->raw.relation = r;
     batch->phase = WL_COLUMNAR_RELATION_BATCH_ENDED;
     wl_columnar_relation_row_single_init_observed(&batch->raw.single,
-        recursive ? control : NULL, attempt_id);
+        control, attempt_id);
     rc = wl_columnar_relation_attempt_tail(control, attempt_id,
             WL_COLUMNAR_RELATION_BATCH_BEGIN_WORK);
     if (rc)
@@ -24476,8 +24481,9 @@ wl_columnar_relation_copy_rows_controlled(const char *name,
     ctx.batch.raw.relation = NULL;
     ctx.batch.raw.active = false;
     ctx.batch.raw.verified_generation = 0;
-    wl_columnar_relation_row_single_init_observed(&ctx.batch.raw.single, NULL,
-        0);
+    wl_columnar_relation_row_single_init_observed(&ctx.batch.raw.single,
+        control,
+        attempt_id);
     ctx.batch_initialized = true;
     rc = wl_columnar_relation_constructor_attempt_tail(control, attempt_id,
             WL_COLUMNAR_RELATION_COPY_ROWS_INIT_WORK);
