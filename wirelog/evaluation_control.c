@@ -3785,6 +3785,37 @@ wl_evaluation_control_source_bank_charge_loan(
     return rc;
 }
 
+#ifdef WL_SESSION_TEST_HOOKS
+bool wl_evaluation_control_test_source_wrong_bootstrap;
+#endif
+
+/* BANK is locked. Authorize the action against this invocation's actual
+ * bootstrap receipt before committing CURRENT. An old verified report or
+ * spare capacity cannot authorize a callback on a recycled lane. */
+static int
+wl_evaluation_control_source_bank_current(
+    const wl_evaluation_control_source_bank_t *bank,
+    wl_evaluation_control_source_lane_state_t *lane,
+    const wl_evaluation_control_source_context_t *context,
+    const wl_evaluation_control_source_phase_policy_t *policy)
+{
+    uint64_t expected = policy->bootstrap_work;
+#ifdef WL_SESSION_TEST_HOOKS
+    if (wl_evaluation_control_test_source_wrong_bootstrap) {
+        wl_evaluation_control_test_source_wrong_bootstrap = false;
+        --expected;
+    }
+#endif
+    if (lane->context != context || context->identity != context ||
+        context->bank != bank ||
+        context->thread_cookie != &wl_evaluation_control_source_thread_cookie ||
+        lane->report_status != WL_EVALUATION_CONTROL_SOURCE_REPORT_UNVERIFIED ||
+        lane->charged_total != expected || !lane->id ||
+        wl_evaluation_control_active_attempt_id(lane->control) != lane->id)
+        return EINVAL;
+    return wl_evaluation_control_source_bank_charge(lane, policy->current_work);
+}
+
 static int
 wl_evaluation_control_source_bank_finish_phase(
     wl_evaluation_control_source_lane_state_t *lane)
@@ -4086,8 +4117,8 @@ wl_evaluation_control_source_bank_run(
     if (!lane->id) abort();
     lane->running = true;
     rc = wl_evaluation_control_source_bank_charge(lane, policy->bootstrap_work);
-    if (!rc) rc = wl_evaluation_control_source_bank_charge(lane,
-                policy->current_work);
+    if (!rc) rc = wl_evaluation_control_source_bank_current(bank, lane,
+                context, policy);
     if (!rc) {
         lane->callback_active = true;
         wl_evaluation_control_source_bank_unlock(bank);
@@ -4177,8 +4208,8 @@ wl_evaluation_control_source_bank_run_lexical(
         wl_evaluation_control_request_cancel(lane->control);
     }
 #endif
-    if (!rc) rc = wl_evaluation_control_source_bank_charge(lane,
-                policy->current_work);
+    if (!rc) rc = wl_evaluation_control_source_bank_current(bank, lane,
+                &context, policy);
     if (!rc) {
         lane->callback_active = true;
         wl_evaluation_control_source_bank_unlock(bank);
@@ -4258,8 +4289,8 @@ wl_evaluation_control_source_bank_run_metadata(
         wl_evaluation_control_request_cancel(lane->control);
     }
 #endif
-    if (!rc) rc = wl_evaluation_control_source_bank_charge(lane,
-                policy->current_work);
+    if (!rc) rc = wl_evaluation_control_source_bank_current(bank, lane,
+                &context, policy);
     if (!rc) {
         lane->callback_active = true;
         wl_evaluation_control_locked_metadata_action = true;

@@ -179,6 +179,63 @@ wl_session_source_k3_recovery_replace
   3 if !rc = 1
   7 (body->identity = (body->id = 0))
   2 return rc
+wl_evaluation_control_source_bank_run BOOT to CURRENT 246 lower 224
+wl_evaluation_control_active_attempt_id
+  3 if !control = 0
+  6 return __c11_atomic_load(&control->active_attempt_id, memory_order_acquire)
+wl_evaluation_control_charge_attempt
+  2 0
+  7 if (!control || !expected_attempt_id) = 0
+  5 if (wl_evaluation_control_extrema_recursive_host || wl_evaluation_control_extrema_outer_native) = 0
+  5 wl_mutex_lock(&control->mutex)
+  16 rc = ((control->active && (control->attempt_id == expected_attempt_id)) ? 1 wl_evaluation_control_charge_locked(control, work))
+  5 wl_mutex_unlock(&control->mutex)
+  2 return rc
+wl_evaluation_control_charge_locked
+  2 rc = 0
+  5 if !control->active = 0
+  4 if control->accounting_error = 0
+  6 if (control->stop != WL_EVALUATION_CONTROL_NONE) = 0
+  12 if ((0 , __c11_atomic_fetch_add(&control->cancelled, memory_order_relaxed, 0)) != 0) = 0
+  17 if ((control->attempt_limit != 0) && (work > (control->attempt_limit - control->consumed))) = 0
+  8 if (work > (18446744073709551615 - control->consumed)) = 0
+  6 (control->consumed += work)
+  2 0
+  2 return rc
+wl_evaluation_control_source_bank_charge
+  10 rc = wl_evaluation_control_charge_attempt(lane->control, lane->id, work)
+  3 if !rc = 1
+  6 (lane->charged_total += work)
+  2 return rc
+wl_evaluation_control_source_bank_current
+  4 expected = policy->bootstrap_work
+  59 if ((((((((lane->context != context) || (context->identity != context)) || (context->bank != bank)) || (context->thread_cookie != &wl_evaluation_control_source_thread_cookie)) || (lane->report_status != WL_EVALUATION_CONTROL_SOURCE_REPORT_UNVERIFIED)) || (lane->charged_total != expected)) || !lane->id) || (wl_evaluation_control_active_attempt_id(lane->control) != lane->id)) = 0
+  7 return wl_evaluation_control_source_bank_charge(lane, policy->current_work)
+wl_evaluation_control_source_bank_run
+  7 (rc = wl_evaluation_control_source_bank_charge(lane, policy->bootstrap_work))
+  3 if !rc = 1
+  7 (rc = wl_evaluation_control_source_bank_current(bank, lane, context, policy))
+  1 fallthrough
+wl_mutex_lock
+  3 if !m = 0
+  6 result = mtx_lock(&m->m)
+  6 return ((result == thrd_success) ? 1 0)
+wl_mutex_unlock
+  3 if !m = 0
+  6 result = mtx_unlock(&m->m)
+  6 return ((result == thrd_success) ? 1 0)
+wl_evaluation_control_source_bank_run_lexical BOOT to CURRENT 247 lower 225
+wl_evaluation_control_source_bank_run_lexical
+  7 (rc = wl_evaluation_control_source_bank_charge(lane, policy->bootstrap_work))
+  3 if !rc = 1
+  8 (rc = wl_evaluation_control_source_bank_current(bank, lane, &context, policy))
+  1 fallthrough
+wl_evaluation_control_source_bank_run_metadata BOOT to CURRENT 247 lower 225
+wl_evaluation_control_source_bank_run_metadata
+  7 (rc = wl_evaluation_control_source_bank_charge(lane, policy->bootstrap_work))
+  3 if !rc = 1
+  8 (rc = wl_evaluation_control_source_bank_current(bank, lane, &context, policy))
+  1 fallthrough
 
 wl_evaluation_control_active_attempt_id pending-close poll-success
   3 if !control = 0

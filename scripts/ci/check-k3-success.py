@@ -723,6 +723,10 @@ def check_success(stdout, parts, details, *, batch=False):
         evaluating = position in (1, 4, 7)
         bound, single, multiple = details[i]
         check_bound(bound, line, batch and evaluating, totals, peaks)
+        # The first evaluating batch Snapshot crosses an actual
+        # membership change. Resetting on every BEGIN loses this peak.
+        if batch and i == 12 and int(bound.split()[8]) <= max(peaks[1:]):
+            raise ValueError("missing overlapping batch interval")
         partition = mixed((single, multiple), name, serial, totals[4:], book)
         for k, values in enumerate(partition):
             payments[k].update(dict(enumerate(values)))
@@ -1085,6 +1089,17 @@ def run(build, work, jobs):
         except ValueError:
             continue
         raise ValueError(f"accepted corrupt batch history at {row}/{field}")
+    records = batch.stderr.splitlines()
+    start = 12 * 7
+    bound = records[start + 3].split()
+    bound[8] = str(max(map(int, records[start + 2].split()[6::2])))
+    records[start + 3] = " ".join(bound)
+    try:
+        check_batch(control, "\n".join(records))
+    except ValueError:
+        pass
+    else:
+        raise ValueError("accepted reset at every membership change")
     for damaged in (" 0 0", " 7 1"):
         try:
             check_batch(control, batch.stderr.replace(" 7 0\nMIX", damaged + "\nMIX", 1))

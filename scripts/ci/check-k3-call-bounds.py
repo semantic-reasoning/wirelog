@@ -177,11 +177,18 @@ class PathCost:
                 require(op in ("!", "-", "&", "*"), f"unsupported unary {op}")
                 cost, operand = expr(args[0], op == "&")
                 return cost + 1 + (op == "*" and not address), op + operand
-            if kind == "BinaryOperator":
+            if kind in ("BinaryOperator", "CompoundAssignOperator"):
                 op = node["opcode"]
-                require(op in ("=", ",", "-", "==", "!=", "<=", "&&", "||"), f"unsupported binary {op}")
+                require(
+                    op in ("+=", ">", "=", ",", "-", "==", "!=", "<=", "&&", "||"),
+                    f"unsupported binary {op}",
+                )
                 left, lhs = expr(args[0], op == "=")
                 right, rhs = expr(args[1])
+                if kind == "CompoundAssignOperator":
+                    require(op == "+=", "unexpected compound operation")
+                    # The read of the old value is included by expr(lhs).
+                    return left + right + 2, f"({lhs} {op} {rhs})"
                 if op == "=" and args[0]["kind"] == "DeclRefExpr":
                     left = 0
                 # Both sides even for && and ||. No observation credit.
@@ -490,6 +497,57 @@ def emergency_intervals(functions, backend, rows):
         rows.extend(f"  {cost} {label}" for cost, label in entries)
 
 
+def bank_interval(functions, backend, rows):
+    """Enclose the two consecutive saved-ID charges on a fresh BANK lane."""
+    charge = E + "source_bank_charge"
+    current = E + "source_bank_current"
+    run = E + "source_bank_run"
+    choices = {
+        charge: "1",
+        current: "0",
+        E + "charge_attempt": "001",
+        E + "charge_locked": "000000",
+    }
+    callers = {name for name, body in functions.items() if any(direct_calls(body, current))}
+    require(callers == {run, run + "_lexical", run + "_metadata"}, "unexpected BANK callers")
+    for caller in sorted(callers):
+        stmts = functions[caller]["inner"]
+        (i,) = (i for i, stmt in enumerate(stmts) if any(direct_calls(stmt, current)))
+        require(i > 0 and any(direct_calls(stmts[i - 1], charge)), "missing BOOT")
+        # Success on both non-loaned payments takes the same complete
+        # charge path. Its suffix and prefix form exactly one such path
+        # between corresponding stores (or cancellation checks).
+        pair = {"kind": "CompoundStmt", "inner": stmts[i - 1 : i + 1]}
+        path = PathCost({**functions, caller: pair}, backend, {**choices, caller: "1"})
+        both = path.call(caller)
+        simple = PathCost(functions, backend, choices).call(charge)
+        front = path.trace[caller]
+        require(
+            front[0][1] == f"(rc = {charge}(lane, policy->bootstrap_work))"
+            and front[1][1] == "if !rc = 1"
+            and front[-1] == (1, "fallthrough"),
+            "wrong BOOT assignment",
+        )
+        span = both - simple - front[0][0] - 1
+        require(0 < span <= 256, f"BANK interval exceeded quantum at {span}")
+        # Successful checks evaluate every operand (positive lane limit).
+        # Exclude disabled instrumentation, the caller return and extra
+        # logical-operator prices, as itemized in K3_SOURCE_RETURN.md.
+        lower = span - 22
+        require(max(0, 256 - lower) + 224 <= 256, "BANK carry exceeded quantum")
+        rows.append(f"{caller} BOOT to CURRENT {span} lower {lower}")
+        for name, entries in sorted(path.trace.items()):
+            if caller != run and name != caller:
+                continue
+            rows.append(name)
+            for cost, label in entries:
+                if backend == "thread_posix.c" and name in (LOCK, UNLOCK):
+                    label = label.replace("pthread_mutex_", "mtx_").replace(
+                        "result == 0", "result == thrd_success"
+                    )
+                rows.append(f"  {cost} {label}")
+
+
 def certificate(functions, backend):
     rows = []
     visited = {}
@@ -522,6 +580,7 @@ def certificate(functions, backend):
     rows.append(f"owner-through-poll {upper}")
     emergency_intervals(functions, backend, rows)
     recovery_interval(functions, backend, rows)
+    bank_interval(functions, backend, rows)
     for (function, body), routes in sorted(visited.items()):
         rows.append(f"\n{function} {' '.join(routes)}\n{body}")
     return "\n".join(rows) + "\n"
@@ -556,6 +615,17 @@ def negative_fixtures(functions, backend, reference):
             return
         raise ValueError(f"accepted invalid fixture {message}")
 
+    current = E + "source_bank_current"
+    body = functions[current]["inner"]
+    reject(body[-1:], "unused decision", current)
+    # A shorter interval can leave more outstanding work. Drop the
+    # bootstrap claim assignment but retain the original success branch.
+    reject(body[1:], "BANK carry exceeded quantum", current)
+    reject(
+        [{"kind": "IntegerLiteral", "value": "0"}] * 11 + body,
+        "BANK interval exceeded quantum at 257",
+        current,
+    )
     rotate = functions[ROTATE]["inner"]
     # The proof suffix costs 249. Add eight statement units after
     # the middle observation. The emergency path is still below 256.
@@ -616,4 +686,4 @@ if __name__ == "__main__":
     reference = Path(__file__).with_name("k3-call-bounds.txt").read_text(encoding="utf-8")
     verify(functions, backend, reference)
     negative_fixtures(functions, backend, reference)
-    print(f"{backend} matched {len(ROUTES)} calls, eleven compositions and eleven negative fixtures")
+    print(f"{backend} matched {len(ROUTES)} calls, fourteen compositions and fourteen negative fixtures")

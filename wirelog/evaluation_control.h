@@ -1403,6 +1403,8 @@ extern unsigned wl_evaluation_control_test_source_final_cancel_at;
 extern unsigned wl_evaluation_control_test_source_final_geometry_fault;
 /* Cancel the actual generic lexical BANK after its next called action. */
 extern bool wl_evaluation_control_test_source_lexical_cancel_after_action;
+/* Understate the caller's BOOT claim without altering the real BANK. */
+extern bool wl_evaluation_control_test_source_wrong_bootstrap;
 /* Cancel after actual bootstrap admission, before CURRENT observes its stop. */
 extern bool wl_evaluation_control_test_source_lexical_cancel_before_action;
 /* Cancel issued metadata after the actual CLOSE payment, before final zero. */

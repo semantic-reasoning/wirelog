@@ -70,6 +70,59 @@ slack. Adding 87 gives **239** through the return of the successful
 owner poll. Only the real cancellation sample is an observation.
 This bound ends before dispatch.
 
+### Consecutive BANK payments on a fresh lane
+
+For the generic, lexical and locked metadata runners,
+`ci_k3_call_bounds` expands the successful BOOT and CURRENT debit
+expressions with the production Linux C11 and POSIX mutex wrappers.
+The same lane owns both stores. Its capacity is positive, its saved ID
+matches, no host or outer Native loan is installed, cancellation is
+clear, and neither charge fails. The success path traverses every
+operand of the guards. The scalar convention counts source operations
+even if an optimizer removes them. System mutex and atomic interiors
+supply no work.
+
+The previous direct pair cost at most 167 from one consumed store to
+the next. The complete successful BANK charge costs 157, including
+both wrappers, and the next decision and call cost 10. The two
+identical charges contribute one suffix and one prefix, hence one
+complete body. Even with no incoming carry, the CLOSE reserve-release
+policy's 208 followed by 224 needs at least 176 between stores.
+The old pair left at least 265 outstanding.
+
+Before authorizing CURRENT, BANK now checks the invocation's context,
+actor, report state, actual BOOT receipt and published generation. A
+stale claim refuses the action. The existing FINISH checks the real
+report, and the next invocation must acquire its own lane. The test
+understates the claim on three consecutive CLOSE invocations, checks
+zero callback deliveries, then checks one successful successor.
+
+| Success path | Between corresponding cancellation checks, upper | Between corresponding positive stores, lower |
+| --- | ---: | ---: |
+| Generic | 246 | 224 |
+| Lexical and locked metadata | 247 | 225 |
+
+The [checked ledger](../../../scripts/ci/k3-call-bounds.txt) records
+the two statements, their branch choices and the expanded callees.
+Remove the first call front and the synthetic fallthrough. Subtract
+one complete charge for the repeated parts before and after the two
+corresponding events. This includes the CURRENT wrapper's return in
+the upper, although the return occurs after the second event.
+For the lower discard 22 units from that sum. Discard seven for the
+disabled meter and receipt expressions including the comma, eleven
+for extra logical-operator decision costs, one for the wrapper return
+and three more for slack. All other operands execute on these named
+successes, including both sides of the positive-limit test. The two
+compound assignments count a destination, old value, right operand,
+addition and store. No matching operation is counted twice.
+
+For any combined incoming carry x up to 256 just after BOOT, a CURRENT
+price W up to 224 leaves at most max(0, x − 224) + W, at most 256.
+This local proof gives no credit on refusal. It assumes the incoming
+bound, and excludes first admission, other issuers, larger test prices,
+the callback and its CLOSE payment. It cannot establish the whole
+caller or Windows bound.
+
 ### Rotation of a settled pair
 
 Admission exclusion and the
