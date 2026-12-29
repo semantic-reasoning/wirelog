@@ -709,9 +709,11 @@ wl_session_source_status_observe(const wl_session_t *session,
         scope->reduce_host->recursive)
         wl_evaluation_control_extrema_bridge_cut(session->evaluation_control,
             scope->reduce_cleanup_id);
-    if (!scope && admission->source_status_attempt &&
+    /* Before opening a STEP scope the Original cut above is the only
+     * possible observer when no status attempt was published. */
+    if (!scope && (!admission->source_status_attempt ||
         wl_evaluation_control_extrema_retirement_status(admission,
-        admission->source_status_attempt))
+        admission->source_status_attempt)))
         return;
     if (scope && scope->session == session && scope->retirement_lease &&
         scope->retirement_lease->retirement)

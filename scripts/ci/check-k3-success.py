@@ -758,6 +758,13 @@ def check_success(stdout, parts, details, *, batch=False):
             or (closing and other > 256)
         ):
             raise ValueError(f"invalid terminal observation at {i}: {terminal}")
+        # Bound the first candidate interval on every C1 STEP and
+        # the entire quiet STEP following a STEP-driven evaluation.
+        # These are lower-bound regressions, not an upper certificate.
+        if batch and name == "wl_session_step" and (
+            not 0 < first <= 256 or (clean and not after_snapshot and maximum > 256)
+        ):
+            raise ValueError(f"unobserved batch STEP entry or quiet call at {i}")
         if clean and batch:
             # A C1 STEP has its own BANK even without a new Original.
             if (births, count) != ((7, 28) if after_snapshot else (1, 0)):
