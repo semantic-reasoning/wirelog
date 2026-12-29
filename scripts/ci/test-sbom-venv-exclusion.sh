@@ -88,6 +88,13 @@ dist_info "$repo/.venv" meson 1.12.0
 dist_info "$repo/.venv" ninja 1.13.2
 expect 'a populated root .venv does not change the snapshot' 0
 
+# Git object stores may occur at the repository root and in Meson wraps.
+# The baseline still requires the workflow under .github.
+mkdir -p "$repo/.git/objects" "$repo/subprojects/lib/.git/objects"
+printf 'rootgit==1.0\n' > "$repo/.git/objects/requirements.txt"
+printf 'nestedgit==2.0\n' > "$repo/subprojects/lib/.git/objects/requirements.txt"
+expect 'root and nested Git metadata do not change the snapshot' 0
+
 printf 'urllib3==2.0.7\n' >> "$repo/requirements.txt"
 expect 'a tracked manifest change still fails the gate with .venv present' 1 \
     '+urllib3@2.0.7'
