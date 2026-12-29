@@ -7967,8 +7967,10 @@ test_session_snapshot_frontier_exe = executable(
   c_args: ['-DWL_SESSION_TEST_HOOKS=1'],
   link_with: [testlib_prod],
 )
+# At 60 s it took 105.2 s of 120 s on the gcc ASan leg (x2) of CI Main run
+# 52224494862 (#2566).
 test('session_snapshot_frontier', test_session_snapshot_frontier_exe,
-     suite: ['unit', 'tsan', 'tsan-pr-exempt'], timeout: 60)
+     suite: ['unit', 'tsan', 'tsan-pr-exempt'], timeout: 120)
 
 # #2296: scalar source selectors and legal differential/removal routes.
 test_evaluation_differential_exe = executable(
@@ -8033,6 +8035,13 @@ foreach join_host_case : [
   wide_join_host = join_host_case in ['domains-wide-plain', 'domains-wide-timestamped']
   join_host_parallel = true
   join_host_timeout = 60
+  # At 60 s, in CI Main run 52115887126, recovery took 49.4 s of 60 s on the
+  # macOS clang ASan leg (no multiplier) and 388.3 s of 480 s on the gcc TSan
+  # leg (x8) (#2566). Where the histories are split, recovery_work shares
+  # this budget.
+  if join_host_case == 'recovery'
+    join_host_timeout = 120
+  endif
   if join_host_case.startswith('growth-') or wide_join_host
     join_host_parallel = false
     join_host_timeout = 120
@@ -8157,9 +8166,11 @@ test('controlled_recovery_serial_report', test_controlled_recovery_exe,
      args: ['serial-report'], suite: ['unit', 'tsan'], timeout: 120)
 test('controlled_recovery', test_controlled_recovery_exe,
      args: ['recovery'], suite: ['unit', 'tsan'], timeout: 120)
+# At 120 s, on the gcc ASan leg (x2), shape timed out at 240 s in CI Main run
+# 52275912626 and retained took 236.8 s in run 52224494862 (#2566).
 foreach phase : ['shape', 'retained']
   test('controlled_recovery_builder_' + phase, test_controlled_recovery_exe,
-       args: ['builder-' + phase], suite: ['unit', 'tsan'], timeout: 120)
+       args: ['builder-' + phase], suite: ['unit', 'tsan'], timeout: 240)
 endforeach
 
 test_session_budget_refusal_exe = executable(
@@ -8260,8 +8271,10 @@ test('evaluation_cold_right_sources', test_evaluation_cold_sources_exe,
 test('evaluation_cold_right_after_filter_sources',
      test_evaluation_cold_sources_exe, args: ['right_after_filter'],
      suite: cold_sources_suite, timeout: 300)
+# At 300 s it took 2066.2 s of 2400 s on the gcc TSan leg (x8) of CI Main run
+# 52275912626 (#2566).
 test('evaluation_cold_right_second_sources', test_evaluation_cold_sources_exe,
-     args: ['right_second'], suite: cold_sources_suite, timeout: 300)
+     args: ['right_second'], suite: cold_sources_suite, timeout: 600)
 test('evaluation_cold_right_second_filter_sources',
      test_evaluation_cold_sources_exe, args: ['right_second_filter'],
      suite: cold_sources_suite, timeout: 300)
@@ -8328,9 +8341,13 @@ foreach inline_part : ['inline', 'inline_tail', 'inline_both',
            suite: cold_sources_suite, timeout: 600)
     endforeach
   endif
+  # At 600 s, on the gcc TSan leg (x8), inline took 4202.4 s of 4800 s in
+  # CI Main run 52224494862, and inline_tail timed out at 4800 s in runs
+  # 52115887126 and 52275912626 (#2566).
   test('evaluation_cold_' + inline_part + '_sources',
        test_evaluation_cold_sources_exe, args: inline_args,
-       suite: cold_sources_suite, timeout: 600)
+       suite: cold_sources_suite,
+       timeout: inline_part in ['inline', 'inline_tail'] ? 1200 : 600)
 endforeach
 # A head that is also an EDB, admitted where the seed route takes the program
 # (#2301): the parity, lifecycle and refusal run, and one run of stops,
@@ -8356,28 +8373,38 @@ endforeach
 test('evaluation_cold_evaluating_sources', test_evaluation_cold_sources_exe,
      args: ['evaluating'], suite: cold_sources_suite, timeout: 600)
 
+# Each sweep below whose comment begins "At N s" had its budget raised for
+# #2566: in CI Main runs 52058949470, 52115887126, 52224494862 or 52275912626
+# it timed out or used 80% or more of its budget on a GitHub-hosted runner.
+# The comment gives the worst case at the former budget N; CI Main's TSan
+# legs run at x8 and its Linux ASan legs at x2.
+# At 300 s: timed out at 2400 s on gcc TSan in run 52275912626.
 test('evaluation_cold_evaluating_join_sources',
      test_evaluation_cold_sources_exe, args: ['evaluating_join'],
-     suite: cold_sources_suite, timeout: 300)
+     suite: cold_sources_suite, timeout: 600)
 
 # PR #2477 took this sweep to 156 s on the arm ASan leg.
 test('evaluation_cold_evaluating_count_session_sources', test_evaluation_cold_sources_exe,
      args: ['evaluating_count', 'session'], suite: cold_sources_suite, timeout: 600)
+# At 300 s: timed out at 2400 s on gcc TSan in run 52115887126.
 test('evaluation_cold_evaluating_count_sources',
      test_evaluation_cold_sources_exe, args: ['evaluating_count', 'children'],
-     suite: cold_sources_suite, timeout: 300)
+     suite: cold_sources_suite, timeout: 600)
 
+# At 300 s: 2375.2 s of 2400 s on gcc TSan in run 52224494862.
 test('evaluation_cold_evaluating_right_sources',
      test_evaluation_cold_sources_exe, args: ['evaluating_right'],
-     suite: cold_sources_suite, timeout: 300)
+     suite: cold_sources_suite, timeout: 600)
 
 # Run each complete publication sweep in one process to check stop ordering.
+# At 300 s: session timed out at 2400 s on gcc TSan in run 52115887126, and
+# children took 492.1 s of 600 s on gcc ASan in run 52275912626.
 test('evaluation_cold_evaluating_twice_session_sources',
      test_evaluation_cold_sources_exe, args: ['evaluating_twice_session'],
-     suite: cold_sources_suite, timeout: 300)
+     suite: cold_sources_suite, timeout: 600)
 test('evaluation_cold_evaluating_twice_sources',
      test_evaluation_cold_sources_exe, args: ['evaluating_twice_children'],
-     suite: cold_sources_suite, timeout: 300)
+     suite: cold_sources_suite, timeout: 600)
 
 test('evaluation_cold_evaluating_self_session_sources', test_evaluation_cold_sources_exe,
      args: ['evaluating_self', 'session'], suite: cold_sources_suite, timeout: 300)
@@ -8385,27 +8412,33 @@ test('evaluation_cold_evaluating_self_sources',
      test_evaluation_cold_sources_exe, args: ['evaluating_self', 'children'],
      suite: cold_sources_suite, timeout: 300)
 
+# At 300 s: timed out at 600 s on gcc ASan in runs 52224494862 and
+# 52275912626, and at 2400 s on gcc and clang TSan.
 test('evaluation_cold_evaluating_both_sources',
      test_evaluation_cold_sources_exe, args: ['evaluating_both'],
-     suite: cold_sources_suite, timeout: 300)
+     suite: cold_sources_suite, timeout: 600)
 
+# At 300 s: 2151.7 s of 2400 s on gcc TSan in run 52224494862.
 test('evaluation_cold_evaluating_both_last_session_sources', test_evaluation_cold_sources_exe,
-     args: ['evaluating_both_last', 'session'], suite: cold_sources_suite, timeout: 300)
+     args: ['evaluating_both_last', 'session'], suite: cold_sources_suite, timeout: 600)
 test('evaluation_cold_evaluating_both_last_sources',
      test_evaluation_cold_sources_exe, args: ['evaluating_both_last', 'children'],
      suite: cold_sources_suite, timeout: 300)
 
+# At 600 s: 4196.1 s of 4800 s on gcc TSan in run 52224494862.
 test('evaluation_cold_evaluating_other_self_sources',
      test_evaluation_cold_sources_exe, args: ['evaluating_other_self'],
-     suite: cold_sources_suite, timeout: 600)
+     suite: cold_sources_suite, timeout: 1200)
 
+# At 600 s: 4627.3 s of 4800 s on gcc TSan in run 52115887126.
 test('evaluation_cold_evaluating_other_self_last_sources',
      test_evaluation_cold_sources_exe, args: ['evaluating_other_self_last'],
-     suite: cold_sources_suite, timeout: 600)
+     suite: cold_sources_suite, timeout: 1200)
 
+# At 600 s: 995.3 s of 1200 s on gcc ASan in run 52275912626.
 test('evaluation_cold_evaluating_alternate_session_sources',
      test_evaluation_cold_sources_exe, args: ['evaluating_alternate_session'],
-     suite: cold_sources_suite, timeout: 600)
+     suite: cold_sources_suite, timeout: 1200)
 test('evaluation_cold_evaluating_alternate_sources',
      test_evaluation_cold_sources_exe, args: ['evaluating_alternate_children'],
      suite: cold_sources_suite, timeout: 600)
@@ -8648,10 +8681,15 @@ foreach join_lifecycle_case : ['successors', 'delivery-pressure', 'delivery-retr
   # TSan and used 57 s of 60 s under ASan clang, and bootstrap-end and
   # snapshot-finish-refusal used 191 s and 182 s of 240 s on clang TSan.
   # recovery used 194 s of 240 s on gcc TSan in run 43565866587.
+  # At 120 s, on the gcc TSan leg (x8) of CI Main, strict took 884.5 s of
+  # 960 s in run 52275912626, and bootstrap-end and snapshot-finish-refusal
+  # took 807.0 s and 768.8 s in run 52115887126 (#2566).
   join_lifecycle_timeout = 60
-  if join_lifecycle_case in ['constructor-faults', 'metadata-binding']
+  if join_lifecycle_case in ['constructor-faults', 'metadata-binding',
+                             'strict', 'bootstrap-end',
+                             'snapshot-finish-refusal']
     join_lifecycle_timeout = 240
-  elif join_lifecycle_case in ['strict', 'recovery', 'bootstrap-end', 'snapshot-finish-refusal']
+  elif join_lifecycle_case == 'recovery'
     join_lifecycle_timeout = 120
   endif
   join_lifecycle_arg = join_lifecycle_case
@@ -8819,8 +8857,10 @@ expression_hosts_exe = executable('test_evaluation_expression_hosts',
   dependencies: [nanoarrow_dep, threads_dep, xxhash_dep, mbedtls_dep, math_dep],
   link_with: [testlib_prod],
 )
+# At 120 s it took 108.1 s of 120 s on the clang Build leg (no multiplier) of
+# CI Main run 52224494862 (#2566).
 test('evaluation_expression_hosts', expression_hosts_exe,
-  suite: ['unit', 'tsan', 'tsan-pr-exempt'], timeout: 120)
+  suite: ['unit', 'tsan', 'tsan-pr-exempt'], timeout: 240)
 
 expression_reduce_exe = executable('test_evaluation_expression_reduce',
   files('test_evaluation_expression_reduce.c'),
@@ -9002,8 +9042,10 @@ test('evaluation_recursive_scalar_named_fusion', recursive_scalar_carriers_exe,
   args: ['named-fusion'], suite: ['unit', 'tsan', 'tsan-pr-exempt'], timeout: 120)
 test('evaluation_recursive_scalar_named_heads', recursive_scalar_carriers_exe,
   args: ['named-heads'], suite: ['unit', 'tsan', 'tsan-pr-exempt'], timeout: 120)
+# At 120 s it took 812.9 s of 960 s on the gcc TSan leg (x8) of CI Main run
+# 52115887126 (#2566).
 test('evaluation_recursive_scalar_joined_arms', recursive_scalar_carriers_exe,
-  args: ['joined-arms'], suite: ['unit', 'tsan', 'tsan-pr-exempt'], timeout: 120)
+  args: ['joined-arms'], suite: ['unit', 'tsan', 'tsan-pr-exempt'], timeout: 240)
 test('evaluation_recursive_scalar_carriers', recursive_scalar_carriers_exe, suite: ['unit', 'tsan'], timeout: 120)
 test('evaluation_recursive_filtered_scalar_carriers', recursive_scalar_carriers_exe,
   args: ['filters'], suite: ['unit', 'tsan', 'tsan-pr-exempt'], timeout: 120)
@@ -9021,8 +9063,10 @@ foreach suffix, group_args : fusion_group_parts
   test('evaluation_recursive_scalar_fusion_group' + suffix, recursive_scalar_carriers_exe,
     args: group_args, suite: ['unit', 'tsan', 'tsan-pr-exempt'], timeout: 120)
 endforeach
+# At 120 s it took 808.0 s of 960 s on the gcc TSan leg (x8) of CI Main run
+# 52224494862 (#2566).
 test('evaluation_recursive_scalar_flat_mixed', recursive_scalar_flat_exe,
-  args: ['fusion_mixed'], suite: ['unit', 'tsan', 'tsan-pr-exempt'], timeout: 120)
+  args: ['fusion_mixed'], suite: ['unit', 'tsan', 'tsan-pr-exempt'], timeout: 240)
 test('evaluation_nonrecursive_insert_slices', recursive_scalar_carriers_exe,
   args: ['nonrecursive-slices'], suite: ['unit', 'tsan', 'tsan-pr-exempt'], timeout: 120)
 test('evaluation_nonrecursive_insert_slices_batch', recursive_scalar_carriers_exe,
@@ -9043,8 +9087,10 @@ foreach suffix, group_args : fusion_group_parts
   test('evaluation_recursive_scalar_fusion_group_batch' + suffix, recursive_scalar_carriers_exe,
     args: group_args, env: ['WIRELOG_JOIN_BATCH_BYTES=128'], suite: ['unit', 'tsan', 'tsan-pr-exempt'], timeout: 120)
 endforeach
+# At 120 s it timed out at 960 s on the gcc TSan leg (x8) of CI Main run
+# 52275912626 (#2566).
 test('evaluation_recursive_scalar_fusion_batch', recursive_scalar_carriers_exe,
-  args: ['nonlinear'], env: ['WIRELOG_JOIN_BATCH_BYTES=128'], suite: ['unit', 'tsan', 'tsan-pr-exempt'], timeout: 120)
+  args: ['nonlinear'], env: ['WIRELOG_JOIN_BATCH_BYTES=128'], suite: ['unit', 'tsan', 'tsan-pr-exempt'], timeout: 240)
 test('evaluation_recursive_scalar_carriers_snapshot', recursive_scalar_carriers_exe,
   args: ['snapshot'], suite: ['unit', 'tsan', 'tsan-pr-exempt'], timeout: 120)
 test('evaluation_recursive_int64_map', recursive_filter_seed_exe,
@@ -9560,13 +9606,17 @@ endforeach
 
 # Full selected-MAIN class endpoints: ASan full cell exceeds120s, so all cuts
 # are assigned exactly once to eight modulo shards; both END outcomes remain.
+# At 120 s every two-head shard used 80% or more of its budget in CI Main:
+# up to 940.3 s of 960 s on the gcc TSan leg (x8, run 52115887126) and
+# 215.0 s of 240 s on the gcc ASan leg (x2, run 52275912626) (#2566).
 foreach heads : [1, 2]
   foreach observed : [0, 1]
     foreach shard : range(8)
       test('evaluation_recursive_string_mainowner_@0@_@1@_@2@'.format(heads, observed, shard),
         evaluation_recursive_string_exe,
         args: ['mainowner', heads.to_string(), observed.to_string(), shard.to_string(), '8'],
-        suite: ['unit', 'tsan', 'evaluation_recursive_string_mainowner', 'tsan-pr-exempt'], timeout: 120)
+        suite: ['unit', 'tsan', 'evaluation_recursive_string_mainowner', 'tsan-pr-exempt'],
+        timeout: heads == 2 ? 240 : 120)
     endforeach
   endforeach
 endforeach
