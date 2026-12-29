@@ -7499,6 +7499,12 @@ wl_evaluation_control_source_metadata_attach_issued_ready(
             parked,
             &lane);
     if (rc) return rc;
+#ifdef WL_SESSION_TEST_HOOKS
+    /* A transferred bind has already begun its standby. Target its
+     * actual entry observation before attaching the receiving actor. */
+    if (parked->thread_cookie == bank)
+        wl_evaluation_control_source_metadata_test_cancel(lane, 1);
+#endif
     rc = wl_evaluation_control_source_observation_zero_locked(lane);
     lane->parked_ready = NULL;
     if (rc) wl_evaluation_control_source_observation_settle_locked(lane,
