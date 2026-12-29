@@ -8246,6 +8246,8 @@ test_evaluation_cold_sources_exe = executable(
   link_with: [testlib_prod],
   override_options: ['b_lto=false'],
 )
+test('evaluation_cold_snapshot_recovery', test_evaluation_cold_sources_exe,
+     args: ['snapshot_recovery'], suite: ['unit', 'tsan'], timeout: 120)
 test('evaluation_cold_schema_registry', test_evaluation_cold_sources_exe,
      args: ['schema_registry'], suite: ['unit', 'tsan'], timeout: 120)
 # None of these sweeps creates a thread, so the PR TSan lanes skip them
