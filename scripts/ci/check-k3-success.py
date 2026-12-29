@@ -823,22 +823,24 @@ def check_success(stdout, parts, details, *, batch=False):
             not 0 < first <= 256 or not 0 < last <= 256 or maximum > 256
         ):
             raise ValueError(f"unobserved batch STEP interval at {i}")
-        if not batch and name == "wl_session_step" and not 0 < first <= 256:
-            raise ValueError(f"unobserved ordinary STEP admission at {i}")
+        if not batch and name == "wl_session_step" and (
+            not 0 < first <= 256 or not 0 < last <= 256 or maximum > 256
+        ):
+            raise ValueError(f"unobserved ordinary STEP at {i}")
         if not batch and evaluating and not after_snapshot:
-            # Only one fresh OPERATION is added to the fixed BANK
-            # receipts. The subsequent resumed turns cannot issue it again.
+            # One initial admission and ten post-FINISH guards. Budget
+            # each separately from the twenty terminal actions.
             issues, empty, stores, amount = {
                 1: (5632, 21, 11215, 1133149),
                 4: (6264, 125, 12271, 1150021),
                 7: (7283, 156, 14247, 1356703),
             }[i]
             if tuple(map(int, book.split()[8:13])) != (
-                issues + 1,
+                issues + 11,
                 empty,
-                stores + 1,
-                amount + 10,
-                amount + 10,
+                stores + 11,
+                amount + 110,
+                amount + 110,
             ):
                 raise ValueError(f"unexpected ordinary STEP settlement at {i}")
         if clean and batch:
@@ -1038,7 +1040,7 @@ def reject_corrupt_histories(baseline, summary, details):
     for row, field, value in (
         (0, 2, "1"),
         (0, 3, "0"),
-        (0, 4, "0"),
+        (0, 4, "1"),
         (0, 6, "256"),
         (1, 2, "1"),
         (1, 4, "0"),
@@ -1047,6 +1049,8 @@ def reject_corrupt_histories(baseline, summary, details):
     ):
         changed = list(details[1])
         record = changed[row].split()
+        if record[field] == value:
+            raise ValueError(f"ineffective mutation at {row}/{field}")
         record[field] = value
         changed[row] = " ".join(record)
         try:
@@ -1223,6 +1227,24 @@ def run(build, work, jobs):
                 raise
         else:
             raise ValueError(f"accepted duplicate ordinary STEP guard at {index}")
+    for index in (1, 4, 7):
+        for fault in ("middle", "suffix"):
+            records = result.stderr.splitlines()
+            call = records[7 * index].split()
+            bound = records[7 * index + 3].split()
+            call[7], call[-1] = "257", "wl_session_step"
+            if fault == "suffix":
+                call[8], call[10] = "257", "return"
+            bound[4] = bound[10] = "1"
+            records[7 * index] = " ".join(call)
+            records[7 * index + 3] = " ".join(bound)
+            try:
+                check_success(baseline, *split_records("\n".join(records)))
+            except ValueError as exc:
+                if "unobserved ordinary STEP" not in str(exc):
+                    raise
+            else:
+                raise ValueError(f"accepted overlong ordinary STEP {fault} at {index}")
     # A matching report cannot authorize an extra guard charge.
     for index in (1, 4, 7):
         records = batch.stderr.splitlines()

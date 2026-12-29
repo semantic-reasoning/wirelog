@@ -17955,6 +17955,12 @@ col_controlled_step_finish_inner(wl_col_session_t *sess,
                 sess->base.evaluation_control,
                 sess->base.operation_admission, finished_id, result, 0);
             if (done) wl_session_source_join_original_progress(step);
+            if (!source && !done && !result && !finish.protocol &&
+                step->completed_owner.phase ==
+                WL_COLUMNAR_SESSION_COMPLETED_RESERVED &&
+                sess->base.source_ordinary_join_candidate &&
+                !sess->base.source_c1_admission)
+                (void)wl_session_source_return_checkpoint(&sess->base);
             if (finish.protocol || finish.kind ==
                 WL_EVALUATION_CONTROL_ATTEMPT_FINISH_REJECTED)
                 finish_protocol = finish.protocol ? finish.protocol : EINVAL;
@@ -35369,6 +35375,13 @@ wl_columnar_session_terminal_drive_proved(wl_col_session_t *sess,
         return 0;
     }
     bool observed;
+    /* Do not carry a generic observation through a paid terminal action.
+     * A refusal leaves the pending owner before the Native REBEGIN. */
+    if (!sess->base.source_c1_admission &&
+        wl_session_source_terminal_handoff(&sess->base)) {
+        o->terminal_busy = false;
+        return EAGAIN;
+    }
     rc = wl_columnar_session_terminal_finance_begin(sess, step, &observed);
     if (rc == ECANCELED && observed) {
         o->terminal_busy = false;

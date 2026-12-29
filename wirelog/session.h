@@ -749,6 +749,8 @@ typedef enum {
     WL_SESSION_TEST_COMPLETED_ENDPOINT_REVOKED,
     WL_SESSION_TEST_COMPLETED_BEFORE_COMMIT
 } wl_session_test_completed_event_t;
+extern unsigned wl_session_test_capture_cancel_at;
+extern bool wl_session_test_cancel_delivery;
 /* Receipt is borrowed only for the synchronous callback. No admission or
  * BANK lock is held, and the event supplies no Native or Source permit. */
 extern void (*wl_session_test_completed_event)(
@@ -757,6 +759,7 @@ extern void (*wl_session_test_completed_event)(
     wl_backend_completed_source_kind_t, int);
 typedef struct {
     bool selected;
+    bool financial_reentry;
     unsigned active_operations;
     uint64_t ticket, operation_identity, completed_attempt_id;
     int result;
@@ -887,6 +890,8 @@ void wl_session_source_k3_progress(const wl_session_t *);
 void wl_session_source_ack_progress(const wl_session_t *);
 /* True selects the final body checkpoint, including a refused OPEN. */
 bool wl_session_source_return_checkpoint(wl_session_t *);
+/* Settle ordinary admission before the independent terminal REBEGIN. */
+int wl_session_source_terminal_handoff(wl_session_t *);
 int wl_session_source_footer(wl_session_t *);
 /* Actual admitted SOURCE scope only. Read callbacks do at most 40 scalar
  * actions and never perform Native work; errors have no direct-read fallback. */

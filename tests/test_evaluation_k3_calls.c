@@ -50,6 +50,8 @@ static uint64_t guard_ticket;
 static wl_evaluation_control_report_t guard_original;
 static wl_session_t *nested;
 static bool nested_ran;
+static unsigned ordinary_stop;
+static unsigned ordinary_stopped;
 
 static void
 stop_guard(wl_session_test_completed_event_t event, const wl_session_t *session,
@@ -97,9 +99,26 @@ reject_snapshot(wl_session_test_completed_event_t event,
     const wl_backend_controlled_completion_t *receipt,
     wl_backend_completed_source_kind_t kind, int result)
 {
-    (void)kind;
-    (void)result;
+    if (event == WL_SESSION_TEST_COMPLETED_ENDPOINT_ACTIVE &&
+        kind == WL_BACKEND_COMPLETED_SOURCE_OBSERVATION &&
+        ordinary_stop && ordinary_stopped < 2) {
+        CHECK(!wl_evaluation_control_test_source_observation_cancel_at);
+        if (!ordinary_stopped) {
+            CHECK(result == WL_EVALUATION_CONTROL_CANCELLED && !guard_ticket &&
+                !wl_session_test_capture_cancel_at &&
+                !wl_evaluation_control_report(session->evaluation_control,
+                &guard_original));
+            guard_ticket = receipt->ticket;
+        } else {
+            CHECK(!result && guard_ticket == receipt->ticket);
+            wl_evaluation_control_test_source_observation_cancel_at =
+                ordinary_stop;
+        }
+        return;
+    }
     if (event != WL_SESSION_TEST_COMPLETED_BEFORE_COMMIT) return;
+    if (ordinary_stop) CHECK(ordinary_stopped &&
+            receipt->ticket == guard_ticket);
     output_t denied = {0, 1};
     int sentinel = -1;
     wl_evaluation_control_report_t before, after;
@@ -267,6 +286,47 @@ evaluate(wl_session_t *session, bool snapshot, unsigned expected)
             parked = true;
         }
         if (arm) wl_evaluation_control_test_source_observation_cancel_at = 0;
+        if (!snapshot && !session->source_c1_admission &&
+            ordinary_stop && ordinary_stopped < 2 && guard_ticket) {
+            wl_session_test_completed_pin_t pin;
+            wl_evaluation_control_report_t bank, original;
+            CHECK(!id && rc == EAGAIN &&
+                !wl_evaluation_control_test_source_observation_cancel_at &&
+                !wl_session_test_completed_pin_view(session, &pin) &&
+                pin.selected && pin.ticket == guard_ticket &&
+                !pin.active_operations &&
+                pin.completed_attempt_id == guard_original.attempt_id &&
+                !wl_session_test_source_pending_reset_cancel(session, &bank));
+            CHECK(bank.attempt_id && bank.limit == 768 &&
+                bank.consumed == (ordinary_stop < 3 ? 0u : 10u) &&
+                bank.stop_reason == WL_EVALUATION_CONTROL_CANCELLED &&
+                bank.result == WL_EVALUATION_CONTROL_CANCELLED &&
+                !bank.execution_status && !bank.cleanup_status);
+            CHECK(!wl_evaluation_control_report(session->evaluation_control,
+                &original) &&
+                original.attempt_id == guard_original.attempt_id &&
+                original.limit == guard_original.limit &&
+                original.consumed == guard_original.consumed &&
+                original.stop_reason == guard_original.stop_reason &&
+                original.execution_status == guard_original.execution_status &&
+                original.cleanup_status == guard_original.cleanup_status &&
+                original.result == guard_original.result);
+            if (++ordinary_stopped == 2) wl_session_test_cancel_delivery = true;
+        }
+        if (!snapshot && !session->source_c1_admission && ordinary_stop &&
+            ordinary_stopped == 2 && !wl_session_test_cancel_delivery) {
+            wl_session_test_completed_pin_t pin;
+            wl_evaluation_control_report_t bank;
+            CHECK(!id && rc == EAGAIN &&
+                !wl_evaluation_control_test_source_observation_cancel_at &&
+                !wl_session_test_completed_pin_view(session, &pin) &&
+                pin.selected && pin.ticket == guard_ticket &&
+                !pin.active_operations && !pin.financial_reentry &&
+                !wl_session_test_source_pending_reset_cancel(session, &bank) &&
+                bank.stop_reason == WL_EVALUATION_CONTROL_CANCELLED &&
+                bank.result == WL_EVALUATION_CONTROL_CANCELLED);
+            ++ordinary_stopped;
+        }
         if (!snapshot && session->source_c1_admission && guard_ticket) {
             wl_evaluation_control_report_t bank, original;
             CHECK(!id &&
@@ -395,6 +455,10 @@ history(bool snapshot, bool batch)
 #ifdef WL_SESSION_TEST_HOOKS
         uint64_t cuts = wl_evaluation_control_test_join_original_samples();
         if (!batch && !snapshot) {
+            ordinary_stop = pass + 1;
+            ordinary_stopped = 0;
+            wl_session_test_capture_cancel_at = ordinary_stop;
+            guard_ticket = 0;
             /* Refuse fresh STEP admission before and after the guard
              * debit. Neither a new Original nor a callback is permitted. */
             for (unsigned phase = 1; phase <= 3; ++phase) {
@@ -457,6 +521,10 @@ history(bool snapshot, bool batch)
         evaluate(session, snapshot, expected);
 #ifdef WL_SESSION_TEST_HOOKS
         CHECK(wl_evaluation_control_test_join_original_samples() > cuts);
+        if (!batch && !snapshot) {
+            CHECK(ordinary_stopped == 3 && guard_ticket);
+            ordinary_stop = 0;
+        }
 #endif
         if (!snapshot) CHECK(events.seen == (pass ? 1u : 3u));
         wl_evaluation_control_report_t report;

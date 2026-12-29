@@ -379,8 +379,8 @@ a separate OPERATION under admission. It reaches the shared static
 preflight and stays linked through the pending first bind or the
 classification of a quiet successor. The immediate repeat of the
 inert committed STEP still exits before OPEN. The pending bind takes
-the same verified reentry path as the initial C1 bind. A completed
-owner handoff first releases the ordinary admission observation.
+the same verified reentry path as the initial C1 bind. The completed
+owner consumes the actual Source verdict before publishing its pin.
 
 Three evaluating calls and three quiet successors of Snapshot each
 add a single ten-unit BANK debit and matching report. The latter
@@ -391,10 +391,31 @@ refuses initial admission on either side of the debit before retry.
 Neither cancellation nor an extra balanced debit can stand in for
 successful entry.
 
-All six quiet ordinary STEPs have a connected lower bound at most
-256. The three evaluating calls still contain two post-evaluation
-gaps each. The preflight and return checks do not certify those
-intervals or provide a whole-path upper.
+## Ordinary STEP after FINISH
+
+An evaluating STEP can return repeatedly after Original FINISH. In the
+three ordinary histories the old gaps counted 15,486 and 6,655 apiece.
+The first starts at the Original clear. The second starts at settlement
+of a delivered role. Both include public reentry and end at Native rearm.
+
+After the successful Original retirement, a reserved completion selects
+a distinct OPERATION for capture. A refused OPEN retains the verdict.
+The endpoint consumes it before a separate guard can cover the pending
+pin. With no live Original, retirement or parked role, admission may
+use the complete financial head on the next turn. A delivered turn
+rechecks the parked slot after settlement. Before terminal REBEGIN,
+settle the generic observation. A stop returns to the same pending
+owner without starting terminal work.
+
+Each evaluating STEP adds ten post-FINISH generations in the ordinary
+fixture, in addition to its initial admission. Each pays and reports ten.
+The twenty terminal actions retain 83 samples each and a peak of 218.
+The observed whole-history maximum is 255 across all nine ordinary
+STEP calls. The checker rejects a 257-unit interior or return gap in
+each evaluating STEP and a duplicate debit even with a matching report.
+Cancellation at capture and endpoint OPEN checks the same pin and
+seven Original fields before retry. Cancellation at delivered release
+retains the pin but disables direct financial reentry. None of these lower bounds establishes a whole-path upper.
 
 ## Whole success histories and replacement neighborhoods
 
@@ -489,7 +510,7 @@ finance a nested operation while the Original is live.
 
 An unchanged STEP after an evaluating STEP has no activation. After
 evaluating Snapshot it now has two activations, a paid admission guard
-and a zero-work Original. The Linux probe counts 243 before the first
+and a zero-work Original. The Linux probe counts 245 before the first
 cut and 145 after the last. The largest partial slice is 251 for the
 guard and 90 for the Original. Fourteen held reads cover the Original.
 These are diagnostic counts. The additional BANK samples at binding,
