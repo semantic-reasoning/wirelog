@@ -44875,7 +44875,75 @@ footer:
         WL_COLUMNAR_SESSION_TERMINAL_SNAPSHOT
         && !wl_columnar_session_terminal_physical_pending(terminal_step))
         wl_columnar_session_terminal_ack(terminal_step);
+    if (!rc && !evaluating && !prior_cleanup && prior &&
+        prior == terminal_step &&
+        session->source_ordinary_join_candidate && prior->complete &&
+        prior->published && prior->general_observed &&
+        !prior->recursive_route &&
+        !prior->operation_active && !prior->snapshot &&
+        !prior->snapshot_retry &&
+        !prior->successor_mutation_seen && !sess->pending_input_change &&
+        !sess->pending_full_input_eval &&
+        !prior->observed_origin.terminal_phase) {
+        wl_session_source_snapshot_read_only(session);
+    }
     return rc;
+}
+
+/* Consume only the caller's fresh COMPLETE classification. Keep the
+ * same Original BEGIN, 256 entry charge, delivery cutoff and FINISH as
+ * the ordinary no-financier branch. This path never drives cleanup. */
+static bool
+wl_columnar_session_snapshot_repeat(wl_session_t *session,
+    wirelog_on_tuple_fn callback,
+    void *user_data, int *result)
+{
+    if (!wl_session_snapshot_repeat_take(session)) return false;
+    wl_col_session_t *sess = COL_SESSION(session);
+    const wl_columnar_controlled_step_t *prior = sess->controlled_step;
+    if (session->source_c1_admission ||
+        wl_columnar_session_completed_live(prior) ||
+        !session->source_ordinary_join_candidate ||
+        !prior || !prior->complete || !prior->published ||
+        !prior->general_observed ||
+        prior->recursive_route || prior->operation_active || prior->snapshot ||
+        prior->snapshot_retry || prior->successor_mutation_seen ||
+        sess->pending_input_change || sess->pending_full_input_eval ||
+        prior->observed_origin.terminal_phase || sess->cold_relation ||
+        sess->join_batch_bytes ||
+        sess->edb_head_unrouted || !sess->cold_seal_closed ||
+        wl_columnar_session_cold_pending(sess) ||
+        wl_columnar_session_step_reset_pending(sess) ||
+        wl_columnar_session_metadata_bind_pending(prior) ||
+        prior->observer_error.phase !=
+        WL_COLUMNAR_SESSION_OBSERVER_ERROR_INERT ||
+        wl_evaluation_control_active_attempt_id(
+            session->evaluation_control)) return false;
+    sess->memory_budget_denied = false;
+    wl_evaluation_control_t *control = session->evaluation_control;
+    const void *owner = session->operation_admission;
+    wl_evaluation_control_attempt_begin_result_t begin =
+        wl_evaluation_control_begin_attempt(control, owner);
+    if (begin.protocol) {
+        *result = begin.protocol;
+        return true;
+    }
+    wl_columnar_session_snapshot_payload_t payload = {.callback = callback,
+                                                      .user_data = user_data,
+                                                      .attempt_id =
+                                                          begin.attempt_id};
+    wl_columnar_memory_reservation_init(&payload.metadata_credit);
+    wl_columnar_memory_reservation_init(&payload.values_credit);
+    int rc = wl_session_snapshot_prepare(sess, &payload, sess->rels,
+            sess->nrels);
+    if (!rc) wl_columnar_session_snapshot_deliver(&payload);
+    wl_session_snapshot_free(payload.values, &payload.values_credit);
+    wl_session_snapshot_free(payload.entries, &payload.metadata_credit);
+    wl_evaluation_control_attempt_finish_result_t finish =
+        wl_evaluation_control_finish_attempt(control, owner, begin.attempt_id,
+            rc, 0);
+    *result = wl_columnar_session_ended_result(&finish, rc, 0);
+    return true;
 }
 
 static int
@@ -45127,6 +45195,7 @@ static const wl_compute_backend_t col_backend = {
     .session_budget_denied = wl_columnar_session_budget_denied,
     .session_budget_denial_clear = col_session_budget_denial_clear,
     .session_controlled_step_state = col_session_controlled_step_state,
+    .session_snapshot_repeat = wl_columnar_session_snapshot_repeat,
     .session_controlled_step_observe = col_session_controlled_step_observe,
     .session_controlled_completion_commit =
         col_session_controlled_completion_commit,

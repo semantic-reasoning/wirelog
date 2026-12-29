@@ -101,6 +101,9 @@ struct wl_session_admission {
     bool controlled_step_pending;
     bool controlled_step_complete;
     bool repeat_completed_step;
+    /* A successful ordinary STEP can supply COMPLETE to the very next
+     * Snapshot. The sole active operation or the admission mutex owns it. */
+    bool snapshot_complete;
     bool closing;
     /* A source visit is running host callbacks (Issue #2487). */
     bool source_visit_active;
@@ -179,6 +182,7 @@ typedef struct wl_session_source_scope {
     wl_evaluation_control_source_lane_t lane;
     struct wl_session_source_scope *previous;
     bool metadata_step, body_return, body_ack, ordinary_return;
+    bool snapshot_read_only;
     uint64_t ordinary_snapshot_id;
     int ordinary_snapshot_stop;
     enum {
@@ -276,6 +280,8 @@ typedef struct wl_session_completed_source_event {
 static WL_SESSION_THREAD_LOCAL const wl_session_completed_source_event_t *
     wl_session_completed_source_event;
 static WL_SESSION_THREAD_LOCAL const wl_session_t *wl_session_completed_postcall;
+static WL_SESSION_THREAD_LOCAL const wl_session_t *
+    wl_session_snapshot_repeat_owner;
 
 /* Initialize only live scope fields. Readers must test metadata_mode before
  * following compatibility request storage, which has no value in NONE mode. */
@@ -6367,6 +6373,14 @@ wl_session_source_retained_pending(const wl_session_t *session)
     if (!session || !session->operation_admission) return false;
     wl_session_admission_t *admission = session->operation_admission;
     const wl_session_source_scope_t *scope = wl_session_source_scope;
+    /* A controlled Snapshot is exclusive until its public return.
+     * Admission already rejected a retained ticket. Only a STEP can
+     * install one, and the owning scope has not admitted a STEP. */
+    if (scope && !scope->metadata_step && scope->session == session &&
+        !scope->snapshot_observation && scope->admission == admission &&
+        scope->lane == WL_EVALUATION_CONTROL_SOURCE_OPERATION &&
+        session->source_ordinary_join_candidate)
+        return false;
     if (scope &&
         scope->session == session) wl_session_source_retirement_step_cut(scope);
     /* Attachment checked the empty ticket under this admission. Its sole
@@ -6687,6 +6701,7 @@ wl_session_operation_begin_step(wl_session_t *session,
         }
         admission->repeat_completed_step = false;
     }
+    if (admission->snapshot_complete) admission->snapshot_complete = false;
     wl_session_source_retirement_bank(session, admission, lease, NULL);
     if (admission->body_context.identity || admission->body_ack.id) {
         if (!admission->controlled_step_pending || admission->parked_subject ||
@@ -7234,7 +7249,9 @@ wl_session_operation_begin_controlled_snapshot(wl_session_t *session)
                 return read_rc;
             }
             state = read.state;
-        } else state = session->backend->session_controlled_step_state(session);
+        } else if (admission->snapshot_complete) state =
+                WL_CONTROLLED_STEP_COMPLETE;
+        else state = session->backend->session_controlled_step_state(session);
         if (state == WL_CONTROLLED_STEP_COMPLETE
             || (session->backend->session_controlled_snapshot_evaluates
             && (state == WL_CONTROLLED_STEP_IDLE
@@ -8244,6 +8261,7 @@ wl_session_completed_allow_repeat(wl_session_t *session)
         !wl_session_completed_postcall_pending(session))
         wl_session_gate_fatal();
     a->repeat_completed_step = true;
+    a->snapshot_complete = session->backend->session_snapshot_repeat != NULL;
 }
 
 static void
@@ -8508,6 +8526,7 @@ wl_session_operation_end(wl_session_t *session)
     if (wl_session_admission_lock(admission) != 0)
         wl_session_gate_fatal();
     admission->repeat_completed_step = false;
+    admission->snapshot_complete = false;
     admission->active_operations--;
     if (admission->closing && admission->active_operations == 0)
         if (wl_cond_signal(&admission->idle) != 0)
@@ -9566,7 +9585,11 @@ wl_session_step_run(wl_session_t *session, wl_session_source_scope_t *scope,
                 if (scope->observation_open) wl_session_gate_fatal();
                 wl_session_source_scope = scope->previous;
             }
-        }
+        } else if (!rc && !pending && state == WL_CONTROLLED_STEP_COMPLETE &&
+            session->source_ordinary_join_candidate &&
+            !session->source_c1_admission &&
+            scope->admission && session->backend->session_snapshot_repeat)
+            scope->admission->snapshot_complete = true;
         if (rc == EAGAIN && !pending)
             rc = EIO;
         if (status_capture)
@@ -9677,6 +9700,22 @@ wl_session_set_delta_cb(wl_session_t *session, wirelog_on_delta_fn callback,
     return 0;
 }
 
+bool
+wl_session_snapshot_repeat_take(const wl_session_t *session)
+{
+    if (!session || wl_session_snapshot_repeat_owner != session) return false;
+    wl_session_snapshot_repeat_owner = NULL;
+    return true;
+}
+
+void
+wl_session_source_snapshot_read_only(wl_session_t *session)
+{
+    wl_session_source_scope_t *scope = wl_session_source_scope;
+    if (wl_session_source_snapshot_observation_scope(session, scope))
+        scope->snapshot_read_only = true;
+}
+
 static int
 wl_session_snapshot_run(wl_session_t *session, wirelog_on_tuple_fn callback,
     void *user_data, wl_session_source_scope_t *scope,
@@ -9688,11 +9727,30 @@ wl_session_snapshot_run(wl_session_t *session, wirelog_on_tuple_fn callback,
         : wl_session_operation_begin(session);
     if (rc != 0)
         return rc;
+    bool repeat = controlled && session->operation_admission->snapshot_complete;
+    if (repeat) session->operation_admission->snapshot_complete = false;
+    /* No Source loan exists on the ordinary read-only path. Nested
+     * invocations retain the full scope save and restore protocol. */
+    if (repeat && callback && !session->input_load_failed &&
+        !wl_session_source_scope && session->backend->session_snapshot &&
+        session->backend->session_snapshot_repeat &&
+        !wl_session_snapshot_repeat_owner) {
+        wl_session_snapshot_repeat_owner = session;
+        bool taken = session->backend->session_snapshot_repeat(session,
+                callback, user_data, &rc);
+        wl_session_snapshot_repeat_owner = NULL;
+        if (taken) {
+            wl_session_operation_end_step(session, WL_CONTROLLED_STEP_COMPLETE,
+                false, NULL, lease);
+            return rc;
+        }
+    }
     wl_session_source_scope_initialize(scope, session,
         session->operation_admission,
         WL_EVALUATION_CONTROL_SOURCE_OPERATION, false,
         controlled ? lease : NULL);
     if (controlled) {
+        scope->snapshot_read_only = false;
         wl_session_source_scope = scope;
         if (session->source_c1_admission) {
 #ifdef WL_SESSION_TEST_HOOKS
@@ -9713,6 +9771,7 @@ wl_session_snapshot_run(wl_session_t *session, wirelog_on_tuple_fn callback,
     if (controlled) wl_session_source_scope = scope->previous;
     if (controlled)
         wl_session_operation_end_step(session,
+            !rc && scope->snapshot_read_only ? WL_CONTROLLED_STEP_COMPLETE :
             session->backend && session->backend->session_controlled_step_state
                 ? session->backend->session_controlled_step_state(session)
                 : WL_CONTROLLED_STEP_IDLE, false, NULL,

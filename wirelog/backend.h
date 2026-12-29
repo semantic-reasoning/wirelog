@@ -324,6 +324,11 @@ typedef struct {
     /* Immutable opt-in: Session's descriptive financial head accounts for
     * every offered recipe, pending binder and canonical ready receipt. */
     bool session_controlled_financial_head_complete;
+    /* Optional ordinary snapshot immediately following a successful
+     * complete STEP. A miss leaves the session and output untouched.
+     * On acceptance the backend owns the full Original and payload. */
+    bool (*session_snapshot_repeat)(wl_session_t *, wirelog_on_tuple_fn,
+        void *, int *);
 } wl_compute_backend_t;
 
 /**

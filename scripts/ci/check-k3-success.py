@@ -771,6 +771,8 @@ def check_success(stdout, parts, details, *, batch=False):
             or (closing and other > 256)
         ):
             raise ValueError(f"invalid terminal observation at {i}: {terminal}")
+        if position in (3, 6, 9) and (name != "wl_session_snapshot" or maximum > 256):
+            raise ValueError(f"unobserved read-only Snapshot at {i}")
         # Bound the first candidate interval on every C1 STEP and
         # the entire quiet STEP after both kinds of evaluation.
         # These are lower-bound regressions, not an upper certificate.
@@ -1069,6 +1071,27 @@ def run(build, work, jobs):
     if batch.stdout != control:
         raise ValueError("instrumentation changed batch results")
     batch_unresolved = check_batch(control, batch.stderr)
+    for expected, trace, is_batch in (
+        (baseline, result.stderr, False),
+        (control, batch.stderr, True),
+    ):
+        for index in (3, 6, 9, 14, 17, 20):
+            records = trace.splitlines()
+            call = records[7 * index].split()
+            bound = records[7 * index + 3].split()
+            call[7], call[-1] = "257", "wl_session_snapshot"
+            bound[4] = bound[10] = "1"
+            records[7 * index] = " ".join(call)
+            records[7 * index + 3] = " ".join(bound)
+            try:
+                check_success(
+                    expected, *split_records("\n".join(records)), batch=is_batch
+                )
+            except ValueError as exc:
+                if "unobserved read-only Snapshot" not in str(exc):
+                    raise
+            else:
+                raise ValueError(f"accepted overlong read-only Snapshot at {index}")
     # Change a middle gap without disturbing either endpoint, live peaks,
     # the vacant total or any financial receipt.
     for quiet in (2, 5, 8, 13, 16, 19):

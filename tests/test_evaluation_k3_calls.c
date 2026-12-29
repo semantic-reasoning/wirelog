@@ -5,6 +5,7 @@
 #include "../wirelog/session_options.h"
 #ifdef WL_SESSION_TEST_HOOKS
 #include "../wirelog/thread.h"
+extern int wl_columnar_session_test_snapshot_allocation;
 #endif
 #include "../wirelog/wirelog.h"
 #include <errno.h>
@@ -42,6 +43,31 @@ tuple(const char *name, const int64_t *row, uint32_t width, void *data)
 }
 
 #ifdef WL_SESSION_TEST_HOOKS
+static unsigned refused_snapshots;
+
+static void
+reject_snapshot(wl_session_test_completed_event_t event,
+    const wl_session_t *session,
+    const wl_backend_controlled_completion_t *receipt,
+    wl_backend_completed_source_kind_t kind, int result)
+{
+    (void)kind;
+    (void)result;
+    if (event != WL_SESSION_TEST_COMPLETED_BEFORE_COMMIT) return;
+    output_t denied = {0, 1};
+    int sentinel = -1;
+    wl_evaluation_control_report_t before, after;
+    CHECK(!wl_evaluation_control_report(session->evaluation_control, &before) &&
+        before.attempt_id == receipt->completed_attempt_id &&
+        session->backend->session_snapshot_repeat &&
+        !session->backend->session_snapshot_repeat((wl_session_t *)session,
+        tuple, &denied, &sentinel) && sentinel == -1 && !denied.seen &&
+        !wl_evaluation_control_report(session->evaluation_control, &after) &&
+        after.attempt_id == before.attempt_id &&
+        after.consumed == before.consumed && after.result == before.result);
+    ++refused_snapshots;
+}
+
 static void *
 foreign_step(void *data)
 {
@@ -215,6 +241,10 @@ history(bool snapshot, bool batch)
         CHECK(!wl_session_insert(session, "b", b, 2, 3));
     }
     CHECK(!wl_session_insert(session, "c", rows, 2, width));
+#ifdef WL_SESSION_TEST_HOOKS
+    refused_snapshots = 0;
+    if (!batch && !snapshot) wl_session_test_completed_event = reject_snapshot;
+#endif
     for (unsigned pass = 0; pass < 3; ++pass) {
         if (pass == 1) CHECK(!wl_session_remove(session, "c", rows, 1, width));
         if (pass == 2) CHECK(!wl_session_insert(session, "c", rows, 1, width));
@@ -270,6 +300,26 @@ history(bool snapshot, bool batch)
             continue;
         }
 #endif
+#ifdef WL_SESSION_TEST_HOOKS
+        if (!batch && !snapshot && pass == 2) {
+            for (int fault = 0; fault < 3; ++fault) {
+                output_t denied = {0, 1};
+                if (fault < 2)
+                    wl_columnar_session_test_snapshot_allocation = fault;
+                else wl_evaluation_control_request_cancel(control);
+                int status = fault < 2 ? ENOMEM :
+                    WL_EVALUATION_CONTROL_CANCELLED;
+                CHECK(wl_session_snapshot(session, tuple, &denied) == status);
+                wl_columnar_session_test_snapshot_allocation = -1;
+                CHECK(!denied.seen && !events.seen &&
+                    !wl_evaluation_control_active_attempt_id(control) &&
+                    !wl_evaluation_control_report(control, &clean) &&
+                    clean.result == status && !clean.cleanup_status);
+                CHECK(!wl_evaluation_control_reset(control));
+                CHECK(!wl_session_step(session));
+            }
+        }
+#endif
         evaluate(session, true, expected);
 #ifdef WL_SESSION_TEST_HOOKS
         if (!batch && !snapshot && pass == 1) {
@@ -279,6 +329,10 @@ history(bool snapshot, bool batch)
 #endif
         CHECK(!events.seen);
     }
+#ifdef WL_SESSION_TEST_HOOKS
+    if (!batch && !snapshot) CHECK(refused_snapshots == 3);
+    wl_session_test_completed_event = NULL;
+#endif
     CHECK(!wl_session_try_destroy(&session) && !session);
     wl_evaluation_control_release(control);
     wl_plan_free(plan);
