@@ -403,6 +403,7 @@ int wl_arena_compound_arena_gc_epoch_step_owned(wl_compound_arena_t *arena,
     uint32_t *result);
 
 #ifdef WL_SESSION_TEST_HOOKS
+extern void (*wl_arena_compound_arena_test_destroy_epoch)(uint32_t);
 /* A peer action may change the real atomic before its one-shot CAS. */
 extern void (*wl_arena_compound_arena_test_retirement_peer)(
     wl_compound_arena_t *, unsigned);

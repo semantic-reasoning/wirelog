@@ -7226,6 +7226,7 @@ test('bench_batch_append_smoke', test_bench_batch_append_smoke_exe,
 test_compound_gc_hold_exe = executable(
   'test_compound_gc_hold',
   files('test_compound_gc_hold.c'),
+  c_args: ['-DWL_SESSION_TEST_HOOKS=1'],
   include_directories: [wirelog_inc, wirelog_src_inc],
   dependencies: [nanoarrow_dep, threads_dep, xxhash_dep, mbedtls_dep, math_dep],
   link_with: [testlib_prod],
