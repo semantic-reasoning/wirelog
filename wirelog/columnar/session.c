@@ -26241,6 +26241,7 @@ wl_columnar_session_observed_action(wl_col_session_t *sess,
                 tx->entries[wl_columnar_session_head_slot(tx, plan->edb_count,
                     tx->filled_heads)].name = source->name;
             }
+            wl_session_source_reduce_frame_progress(&sess->base);
             /* Audit every rewritten slot separately from the preserved body. */
             if (body && tx->seed_selected &&
                 !wl_columnar_session_seed_recursive_shape(

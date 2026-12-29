@@ -1420,7 +1420,8 @@ wl_columnar_eval_delta_build_current_name(
 
 static int
 wl_columnar_eval_delta_build_action(wl_col_session_t *sess,
-    wl_columnar_eval_delta_observer_build_t *b)
+    wl_columnar_eval_delta_observer_build_t *b,
+    wl_evaluation_control_t *control, uint64_t id)
 {
     const wl_plan_t *plan = sess->plan;
     wl_columnar_eval_delta_observer_t *o = b->observer;
@@ -1480,6 +1481,9 @@ wl_columnar_eval_delta_build_action(wl_col_session_t *sess,
         && (!o || !o->count || !e || !e->name
         || e->name_length != b->length))
         return EINVAL;
+    /* The caller paid for this action. Recheck the same generation
+     * between phase validation and the actual allocation or copy. */
+    wl_evaluation_control_held_progress(control, id);
     switch (b->phase) {
     case WL_COLUMNAR_DELTA_BUILD_HEAD:
         if (b->si == plan->stratum_count) {
@@ -2027,7 +2031,7 @@ wl_columnar_eval_delta_observer_build_advance(wl_col_session_t *sess,
 #endif
         return 0;
     }
-    int action = wl_columnar_eval_delta_build_action(sess, b);
+    int action = wl_columnar_eval_delta_build_action(sess, b, control, id);
     if (action > 0) b->error = action;
 #ifdef WL_SESSION_TEST_HOOKS
     if (wl_columnar_eval_delta_test_observer_advanced)
@@ -3073,6 +3077,7 @@ wl_columnar_eval_delta_observer_prepare_advance(wl_col_session_t *sess,
     if (!sess || !control || !id || !ready
         || wl_evaluation_control_active_attempt_id(control) != id)
         return EINVAL;
+    wl_evaluation_control_held_progress(control, id);
     wl_columnar_eval_delta_observer_prepare_t *p =
         sess->delta_observer_prepare;
     if (!p || p->identity != (uintptr_t)p || p->session != sess

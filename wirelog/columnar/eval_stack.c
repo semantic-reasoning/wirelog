@@ -3565,10 +3565,13 @@ wl_columnar_eval_stack_cleanup_free(
             && receipt->state != WL_COLUMNAR_EVAL_CLEANUP_RECEIPT_TRANSFERRED))
             return EINVAL;
     }
-    if (!recursive && receipt &&
-        frame->session->base.source_ordinary_join_candidate)
-        wl_evaluation_control_join_original_progress(
-            frame->session->base.evaluation_control,
+    /* The checked receipt identifies the ordinary attempt across
+     * the reservation move. Sample before clearing the receipt. */
+    wl_evaluation_control_t *joined =
+        !recursive && receipt &&
+        frame->session->base.source_ordinary_join_candidate
+        ? frame->session->base.evaluation_control : NULL;
+    if (joined) wl_evaluation_control_join_original_progress(joined,
             receipt->key.operation_attempt_id);
     wl_evaluation_control_t *operation =
         recursive ? frame->session->base.evaluation_control : NULL;
@@ -3584,6 +3587,8 @@ wl_columnar_eval_stack_cleanup_free(
         return EINVAL;
     if (recursive) wl_evaluation_control_extrema_recursive_progress(operation,
             id);
+    if (joined) wl_evaluation_control_join_original_progress(joined,
+            receipt->key.operation_attempt_id);
     if (receipt) {
         receipt->state = WL_COLUMNAR_EVAL_CLEANUP_RECEIPT_FREED;
         receipt->cleanup_result = 0;

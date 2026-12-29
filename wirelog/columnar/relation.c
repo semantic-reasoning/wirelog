@@ -5315,6 +5315,7 @@ wl_columnar_relation_scalar_retirement_prepare(
             ? wl_columnar_memory_governor_ref_get(r->memory_governor) : NULL;
         wl_evaluation_control_held_progress(control, id);
         for (size_t i = 0; i < 4; ++i) {
+            if (i == 2) wl_evaluation_control_held_progress(control, id);
             wl_evaluation_control_extrema_grant_cut(control, id);
             uint64_t *bytes;
             wl_columnar_memory_reservation_t *token =

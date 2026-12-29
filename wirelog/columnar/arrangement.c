@@ -4266,6 +4266,7 @@ wl_columnar_arrangement_diff_ledger_finite(
     };
     if (d->phase == WL_COLUMNAR_MEM_LEDGER_DESCRIPTION_INERT) {
         if (j->report_valid) return EINVAL;
+        wl_evaluation_control_held_progress(control, id);
         int rc = wl_columnar_mem_ledger_publication_describe_controlled(d,
                 tx, ledger, &request, 1, control, id);
         return rc ? rc : EAGAIN;
@@ -4293,6 +4294,7 @@ wl_columnar_arrangement_diff_ledger_finite(
     rc = wl_columnar_mem_ledger_retirement_ack_prepaid_owned(j, tx, control,
             id, &applied);
     if (rc) return rc;
+    wl_evaluation_control_held_progress(control, id);
     if (applied) wl_columnar_arrangement_diff_ledger_advance(tx, target);
     return EAGAIN;
 }
