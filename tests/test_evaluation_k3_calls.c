@@ -46,6 +46,55 @@ tuple(const char *name, const int64_t *row, uint32_t width, void *data)
 static unsigned refused_snapshots;
 static unsigned guard_phase;
 static unsigned bind_retries;
+static unsigned lifecycle_cancel, lifecycle_reports;
+static uint64_t lifecycle_allocation;
+static wl_evaluation_control_report_t lifecycle_last;
+
+static void
+lifecycle_event(unsigned phase, wl_evaluation_control_t *control,
+    const wl_evaluation_control_report_t *report)
+{
+    if (phase ==
+        lifecycle_cancel) wl_evaluation_control_request_cancel(control);
+    if (phase != 4) return;
+    uint64_t allocation = wl_evaluation_control_identity(control);
+    CHECK(allocation &&
+        (!lifecycle_allocation || allocation == lifecycle_allocation));
+    CHECK(!wl_evaluation_control_active_attempt_id(control) && report &&
+        report->attempt_id == lifecycle_reports + 1 &&
+        report->limit == 10 &&
+        report->consumed == (lifecycle_cancel == 1 ? 0u : 10u) &&
+        report->result ==
+        (lifecycle_cancel ? WL_EVALUATION_CONTROL_CANCELLED : 0) &&
+        (int)report->stop_reason == report->result &&
+        !report->execution_status && !report->cleanup_status);
+    lifecycle_allocation = allocation;
+    lifecycle_last = *report;
+    ++lifecycle_reports;
+}
+
+static uint64_t rollback_identity;
+
+static void
+rollback_destroy(wl_session_t *session)
+{
+    const wl_evaluation_control_lexical_finance_birth_result_t *inner =
+        wl_evaluation_control_lifecycle_exchange(NULL);
+    CHECK(inner && inner->control && inner->id == 1 &&
+        inner->id == wl_evaluation_control_active_attempt_id(inner->control));
+    rollback_identity = wl_evaluation_control_identity(inner->control);
+    CHECK(rollback_identity == inner->identity);
+    CHECK(!wl_evaluation_control_lifecycle_exchange(inner));
+    wl_backend_columnar()->session_destroy(session);
+}
+
+static void
+race_transfer(wl_session_t *session)
+{
+    CHECK(!wl_evaluation_control_begin(session->evaluation_control,
+        session->operation_admission));
+}
+
 static uint64_t guard_ticket;
 static wl_evaluation_control_report_t guard_original;
 static wl_session_t *nested;
@@ -414,9 +463,47 @@ history(bool snapshot, bool batch)
     wl_session_options_init(&options);
     options.evaluation_control = control;
     wl_session_t *session = NULL;
+#ifdef WL_SESSION_TEST_HOOKS
+    for (int fail = 1; fail <= 2; ++fail) {
+        wl_evaluation_control_test_finance_birth_fail = fail;
+        CHECK(wl_session_create_with_options(wl_backend_columnar(), plan, 1,
+            &options, &session) == ENOMEM && !session &&
+            !wl_evaluation_control_test_finance_birth_fail);
+    }
+    /* A nested failed constructor must keep its own borrower during
+     * rollback and restore the enclosing occurrence before returning. */
+    wl_compute_backend_t backend = *wl_backend_columnar();
+    backend.session_destroy = rollback_destroy;
+    wl_evaluation_control_lexical_finance_birth_result_t outer = {0};
+    CHECK(!wl_evaluation_control_lifecycle_exchange(&outer));
+    lifecycle_cancel = lifecycle_reports = 0;
+    rollback_identity = lifecycle_allocation = 0;
+    wl_session_test_lifecycle_event = lifecycle_event;
+    wl_session_test_fail_second_reserve = true;
+    CHECK(wl_session_create_with_options(&backend, plan, 1, &options, &session)
+        == ENOMEM && !session && !wl_session_test_fail_second_reserve &&
+        lifecycle_reports == 1 && lifecycle_allocation == rollback_identity &&
+        wl_evaluation_control_lifecycle_exchange(NULL) == &outer);
+    for (unsigned phase = 1; phase <= 2; ++phase) {
+        lifecycle_cancel = phase;
+        lifecycle_allocation = lifecycle_reports = 0;
+        wl_evaluation_control_report_t original;
+        CHECK(wl_session_create_with_options(wl_backend_columnar(), plan, 1,
+            &options, &session) == WL_EVALUATION_CONTROL_CANCELLED &&
+            !session && lifecycle_reports == 1 &&
+            !wl_evaluation_control_active_attempt_id(control) &&
+            wl_evaluation_control_report(control, &original) == ENOENT);
+    }
+    lifecycle_cancel = lifecycle_reports = 0;
+    lifecycle_allocation = 0;
+#endif
     CHECK(!wl_session_create_with_options(wl_backend_columnar(), plan, 1,
         &options, &session));
     CHECK(session->source_ordinary_join_candidate);
+#ifdef WL_SESSION_TEST_HOOKS
+    CHECK(lifecycle_reports == 1 && lifecycle_last.attempt_id == 1);
+    wl_session_test_lifecycle_event = NULL;
+#endif
     output_t events = {0, 1};
     if (!snapshot) wl_session_set_delta_cb(session, delta, &events);
     const int64_t a[] = {1, 10, 2, 20};
@@ -625,8 +712,32 @@ history(bool snapshot, bool batch)
             && bank.stop_reason == WL_EVALUATION_CONTROL_CANCELLED
             && !bank.execution_status && !bank.cleanup_status);
     }
+    /* All retries below occur after BANK retirement. The same private
+     * slot survives both payment refusals and two failed owner transfers. */
+    wl_session_test_lifecycle_event = lifecycle_event;
+    for (unsigned phase = 1; phase <= 2; ++phase) {
+        lifecycle_cancel = phase;
+        CHECK(wl_session_try_destroy(&session) == EAGAIN && session == saved &&
+            lifecycle_reports == phase + 1 &&
+            wl_session_step(session) == EBUSY);
+    }
+    lifecycle_cancel = 0;
+    wl_session_test_before_destroy_seal = race_transfer;
+    for (unsigned retry = 0; retry < 2; ++retry) {
+        CHECK(wl_session_try_destroy(&session) == EBUSY && session == saved &&
+            lifecycle_reports == 4 + retry &&
+            !wl_evaluation_control_finish(control, session->operation_admission,
+            0, 0));
+    }
+    wl_session_test_before_destroy_seal = NULL;
+    lifecycle_cancel = 3;
 #endif
     CHECK(!wl_session_try_destroy(&session) && !session);
+#ifdef WL_SESSION_TEST_HOOKS
+    CHECK(lifecycle_reports == 6 &&
+        lifecycle_last.result == WL_EVALUATION_CONTROL_CANCELLED);
+    wl_session_test_lifecycle_event = NULL;
+#endif
     wl_evaluation_control_release(control);
     wl_plan_free(plan);
     wirelog_program_free(program);

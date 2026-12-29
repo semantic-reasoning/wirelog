@@ -444,6 +444,13 @@ typedef struct {
     uint64_t id, identity;
 } wl_evaluation_control_lexical_finance_birth_result_t;
 
+/* Borrow only a live admission-owned lifecycle occurrence. Restore the
+ * previous borrow before settling or returning from backend dispatch. */
+const wl_evaluation_control_lexical_finance_birth_result_t *
+wl_evaluation_control_lifecycle_exchange(
+    const wl_evaluation_control_lexical_finance_birth_result_t *next);
+void wl_evaluation_control_lifecycle_progress(void);
+
 /* Check only a genuine exclusively owned active financial pair. A checked
  * cancellation/work stop still owns both obligations and must be retired.
  * Wrong provenance/owner/ref/id refuses before the controller is polled. */

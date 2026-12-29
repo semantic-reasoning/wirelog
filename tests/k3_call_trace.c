@@ -32,6 +32,7 @@ static _Thread_local struct {
     wl_k3_attempt_t live[64];
     unsigned active;
     wl_k3_units_t clock, serial, turn;
+    wl_k3_units_t lifecycle_key;
     struct {
         wl_k3_units_t key, id, serial, tail, ended, terminal, payments;
     } retired[32];
@@ -259,6 +260,22 @@ wl_k3_publish(const void *control, wl_k3_units_t key, wl_k3_units_t id,
                 a->terminal : ledger.retired[j].tail;
         }
         wl_k3_interval(a);
+        /* Follow the actual allocation across the two public calls.
+         * A duplicate BANK debit or a terminal action is not this payer. */
+        if (!trace.fault && !strcmp(trace.api, "wl_session_create_with_options")
+            && !strcmp(a->issuer,
+            "wl_evaluation_control_lexical_finance_fresh_birth_try")) {
+            if (ledger.lifecycle_key || a->id != 1 || a->amount != 10 ||
+                a->payments != 1 || !a->marks || a->peak > 256) abort();
+            ledger.lifecycle_key = a->key;
+        } else if (!trace.fault && ledger.lifecycle_key == a->key) {
+            if (strcmp(trace.api, "wl_session_try_destroy") ||
+                strcmp(a->issuer,
+                "wl_evaluation_control_private_financier_rebegin_mode") ||
+                a->id != 2 || a->amount != 10 || a->payments != 1 ||
+                !a->marks || a->peak > 256) abort();
+            ledger.lifecycle_key = 0;
+        }
         if (a->terminal_reads) {
             /* Extra reads on a different occurrence cannot replace a
              * missing one on this deterministic success path. */
@@ -581,7 +598,8 @@ wl_k3_leave(int result)
         trace.prefix, trace.peak, suffix, trace.from, trace.to,
         trace.peak_crossing ? trace.peak_crossing : "-");
     if (!trace.fault) {
-        if (ledger.active) abort();
+        if (ledger.active || (!!ledger.lifecycle_key ==
+            !strcmp(trace.api, "wl_session_try_destroy"))) abort();
         wl_k3_slice(NULL);
         fprintf(stderr, "PAYER %s %u %llu %llu %llu %s %llu %llu %llu %llu\n",
             trace.api, trace.issued, trace.original.id, trace.original.marks,

@@ -368,9 +368,9 @@ ten reported units. The independent private maximum remains at most
 256, including the 19 terminal actions after Snapshot. A second gap
 and a matching debit/report shortfall are rejected in every history.
 
-The final BANK release through the public return still exceeds 256.
-Committed backend destruction is included in the diagnostic. No claim
-is made that the preparation guard or the last FINISH covers it.
+The preparation guard ends before BANK retirement. A distinct paid
+lifecycle generation covers the later observation points. The connected
+measurement includes the final BANK release and committed destruction.
 
 ## Fresh ordinary STEP
 
@@ -417,6 +417,45 @@ Cancellation at capture and endpoint OPEN checks the same pin and
 seven Original fields before retry. Cancellation at delivered release
 retains the pin but disables direct financial reentry. None of these lower bounds establishes a whole-path upper.
 
+## Construction and committed storage release
+
+The admission owns a private control in a stable slot. A fresh positive
+Source birth creates the attachment after Original attachment and before
+BANK creation. As for Snapshot funding, a lost identity claim is retried
+without credit. Charge the ten units for opening the observation before
+dispatch, sample the same occurrence through construction and settle it
+before returning the session. Failure unwinds the actual attachment. The
+Snapshot reservation remains a separate zero-consumption generation.
+
+A prepared CLOSE retires BANK first. It then rearms the private slot by
+owner, allocation identity, completed attempt and exclusive references.
+A payment refusal or unsuccessful transfer settles only this attempt and
+parks the same session. Retry does not require a surviving BANK. After
+transfer there is no fallible admission or BANK work. A late stop is
+reported during mandatory FINISH without retrying freed storage. Detach
+the private owner before freeing admission. Original retains its own
+attachment until backend storage has been released.
+
+The synchronous backend borrow is thread-local. Dispatch replaces it
+even for an uncontrolled nested session and restores the previous owner
+before FINISH. The progress checks only read cancellation. They neither
+pay for nested work nor change its existing Native authority.
+
+The two production success fixtures each create two sessions. For every
+session the diagnostic follows the same unique allocation from generation
+one through generation two. Each generation has exactly one positive
+ten-unit payment and a matching report. Separate hooks cover allocation
+and mutex failures, refusal before and after payment, two consecutive
+transfer races after BANK retirement and cancellation after commit.
+
+On both Linux providers the connected creation prefix is 243 and its
+suffix is 30. The largest individual constructor slice is 249. The
+checked CLOSE prefix is 219 and its suffix is 78. The 44 connected
+histories have no measured interval above 256. The ordinary and batch
+maxima are 255 and 256. These scalar lower bounds do not establish
+upper bounds, including contention on the identity counter, deeper cgroup
+trees, larger plans, overlapping owners or correlated carry.
+
 ## Whole success histories and replacement neighborhoods
 
 The earlier local 254 recovery expression was **insufficient** for the interval.
@@ -425,8 +464,9 @@ eight, the result bind one and its test two. The subtotal is 265 before
 the FRAME_OBSERVE tails. An upper above 256 leaves the path open.
 
 Run the diagnostic from the repository in the project's Python environment.
-Use a separate static Clang build per provider. Both commands deliberately
-report unresolved intervals with a nonzero exit status.
+Use a separate static Clang build per provider. The diagnostic retains a nonzero exit until the
+independent upper proof is supplied, even when there are no measured
+counterexamples.
 
 ```sh
 for provider in native posix

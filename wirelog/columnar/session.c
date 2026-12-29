@@ -4393,6 +4393,7 @@ session_ops_count_controlled_diff_join_candidates(const wl_plan_op_t *ops,
     if (!candidates)
         return EINVAL;
     for (uint32_t i = 0; ops && i < count; i++) {
+        wl_evaluation_control_lifecycle_progress();
         const wl_plan_op_t *op = &ops[i];
         if (op->op == WL_PLAN_OP_JOIN) {
             *has_join = true;
@@ -5253,6 +5254,7 @@ session_destroy_relation_array_pass(col_rel_t **relations, uint32_t count,
     int result = 0;
 
     for (uint32_t i = 0; i < count; i++) {
+        wl_evaluation_control_lifecycle_progress();
         col_rel_t *relation = relations[i];
         bool is_alias;
         if (!relation)
@@ -7739,6 +7741,7 @@ wl_columnar_session_inline_schema(col_rel_t *r, const wl_plan_t *plan,
         !plan->edb_column_types[edb] || !plan->intern) return EINVAL;
     uint64_t physical = 0;
     for (uint32_t i = 0; i < schema->column_count; i++) {
+        wl_evaluation_control_lifecycle_progress();
         const wirelog_column_t *c = &schema->columns[i];
         if (c->compound_kind == WIRELOG_COMPOUND_KIND_INLINE) {
             if (!c->compound_arity ||
@@ -7751,6 +7754,7 @@ wl_columnar_session_inline_schema(col_rel_t *r, const wl_plan_t *plan,
         else return EINVAL;
     }
     if (physical != plan->edb_column_type_counts[edb]) return EINVAL;
+    wl_evaluation_control_lifecycle_progress();
     uint64_t bytes;
     if (!wl_columnar_memory_size_mul(schema->column_count,
         sizeof(col_rel_logical_col_t),
@@ -7777,9 +7781,12 @@ wl_columnar_session_inline_schema(col_rel_t *r, const wl_plan_t *plan,
             WIRELOG_COMPOUND_KIND_INLINE ? 1 : 0;
     }
     int rc = 0;
+    wl_evaluation_control_lifecycle_progress();
     if (!r->ncols) rc = col_rel_set_schema(r, (uint32_t)physical, NULL);
+    wl_evaluation_control_lifecycle_progress();
     if (!rc) rc = col_rel_set_column_types(r, plan->edb_column_types[edb],
                 (uint32_t)physical);
+    wl_evaluation_control_lifecycle_progress();
     if (!rc) rc = col_rel_apply_compound_schema(r, layout,
                 schema->column_count);
     free(layout);
@@ -7995,11 +8002,13 @@ col_session_create_internal(const wl_plan_t *plan, uint32_t num_workers,
         wl_columnar_memory_sources_t memory_sources;
         const char *memory_budget = getenv("WIRELOG_MEMORY_BUDGET");
 
+        wl_evaluation_control_lifecycle_progress();
         if (wl_columnar_memory_probe_sources(&memory_sources) != 0)
             return EINVAL;
         if (options && options->windows_job_handle)
             (void)wl_columnar_memory_probe_windows_job(
                 options->windows_job_handle, &memory_sources);
+        wl_evaluation_control_lifecycle_progress();
         if (wl_columnar_memory_resolve(memory_budget, &memory_sources,
             &memory_resolution)
             != WL_COLUMNAR_MEMORY_OK)
@@ -8009,6 +8018,7 @@ col_session_create_internal(const wl_plan_t *plan, uint32_t num_workers,
         if (!memory_governor)
             return ENOMEM;
     }
+    wl_evaluation_control_lifecycle_progress();
     governor = wl_columnar_memory_governor_ref_get(memory_governor);
 
     wl_col_session_t *sess
@@ -8087,6 +8097,7 @@ col_session_create_internal(const wl_plan_t *plan, uint32_t num_workers,
 
     sess->plan = plan;
     sess->intern = plan->intern;
+    wl_evaluation_control_lifecycle_progress();
     if (sess->intern) {
         int intern_rc = wl_intern_attach_memory_governor(
             sess->intern, sess->memory_governor);
@@ -8111,6 +8122,7 @@ col_session_create_internal(const wl_plan_t *plan, uint32_t num_workers,
         }
     }
     sess->num_workers = num_workers > 0 ? num_workers : 1;
+    wl_evaluation_control_lifecycle_progress();
     WL_LOG(WL_LOG_SEC_SESSION, WL_LOG_INFO, "session created num_workers=%u",
         sess->num_workers);
 
@@ -8227,6 +8239,7 @@ col_session_create_internal(const wl_plan_t *plan, uint32_t num_workers,
 
     sess->rel_cap = 16;
     sess->pending_input_change = true;
+    wl_evaluation_control_lifecycle_progress();
     int rels_admit_rc = session_rels_admit(sess,
             (uint64_t)sess->rel_cap * sizeof(col_rel_t *),
             &sess->rels_reservation);
@@ -8275,6 +8288,7 @@ col_session_create_internal(const wl_plan_t *plan, uint32_t num_workers,
      * (COL_REL_INIT_CAP * ncols * sizeof(int64_t) per operator).
      * Reset at each iteration boundary alongside delta_pool_reset.
      * NULL arena is handled gracefully: operators fall back to malloc. */
+    wl_evaluation_control_lifecycle_progress();
     sess->eval_arena = wl_arena_create_managed(64UL * 1024 * 1024,
             wl_columnar_memory_governor_ref_get(sess->memory_governor));
     /* Non-fatal if NULL: col_rel_pool_new_auto falls back to malloc */
@@ -8294,11 +8308,13 @@ col_session_create_internal(const wl_plan_t *plan, uint32_t num_workers,
     (void)col_mat_cache_attach_reclaimer(&sess->mat_cache);
     ledger_charge_allocators(sess);
     bool has_join = false;
+    wl_evaluation_control_lifecycle_progress();
     relation_create_rc = session_diff_arr_registry_init(sess, &has_join);
     if (relation_create_rc != 0)
         goto oom;
     relation_create_rc = ENOMEM;
 
+    wl_evaluation_control_lifecycle_progress();
     /* Issue #264: Initialize differential path master switch.
      * Default: enabled (true). Users can disable via WIRELOG_DIFF_ENABLED=0
      * to force epoch-based evaluation regardless of affected_strata. */
@@ -8367,6 +8383,7 @@ col_session_create_internal(const wl_plan_t *plan, uint32_t num_workers,
      * default_gen_cap=4096 mirrors the smoke-test usage in
      * tests/test_compound_arena.c; max_epochs=0 selects the library
      * default (WL_COMPOUND_EPOCH_MAX + 1). */
+    wl_evaluation_control_lifecycle_progress();
     uint32_t compound_max_epochs = session_compound_max_epochs_from_env();
     wl_columnar_memory_admission_status_t arena_status;
     sess->compound_arena = wl_arena_compound_arena_create_managed_ref_status(
@@ -8392,8 +8409,10 @@ col_session_create_internal(const wl_plan_t *plan, uint32_t num_workers,
         "max_epochs=%u",
         0x53455353u, 4096u, sess->compound_arena->max_epochs);
 
+    wl_evaluation_control_lifecycle_progress();
     /* Pre-register EDB relations (ncols determined at first insert) */
     for (uint32_t i = 0; i < plan->edb_count; i++) {
+        wl_evaluation_control_lifecycle_progress();
         col_rel_t *r = NULL;
         int rc = wl_columnar_relation_alloc_governed(&r,
                 plan->edb_relations[i], sess->memory_governor);
@@ -8401,6 +8420,7 @@ col_session_create_internal(const wl_plan_t *plan, uint32_t num_workers,
             relation_create_rc = rc;
             goto oom;
         }
+        wl_evaluation_control_lifecycle_progress();
         /* Issue #535: propagate graph-column metadata from plan to col_rel_t.
          * Guard on non-NULL array to stay compatible with callers that have
          * not populated edb_has_graph_column (defensive; wl_plan_from_program
@@ -8422,6 +8442,7 @@ col_session_create_internal(const wl_plan_t *plan, uint32_t num_workers,
          * existing 64-bit storage lane and must not be accepted as legacy
          * integers merely because the relation starts empty. STRING IDs also
          * require their declared type before raw insertion or cold capture. */
+        wl_evaluation_control_lifecycle_progress();
         bool has_declared_lane_type = false;
         if (plan->edb_column_types && plan->edb_column_type_counts
             && plan->edb_column_types[i]
@@ -8445,6 +8466,7 @@ col_session_create_internal(const wl_plan_t *plan, uint32_t num_workers,
                 goto oom;
             }
         }
+        wl_evaluation_control_lifecycle_progress();
         rc = wl_columnar_session_inline_schema(r, plan, i);
         if (rc != 0) {
             relation_create_rc = rc == ENOMEM &&
@@ -8452,6 +8474,7 @@ col_session_create_internal(const wl_plan_t *plan, uint32_t num_workers,
             col_rel_destroy(r);
             goto oom;
         }
+        wl_evaluation_control_lifecycle_progress();
         rc = session_add_rel(sess, r);
         if (rc != 0) {
             relation_create_rc = rc == ENOMEM
@@ -8461,6 +8484,7 @@ col_session_create_internal(const wl_plan_t *plan, uint32_t num_workers,
         }
     }
 
+    wl_evaluation_control_lifecycle_progress();
     /* Issue #535: Auto-create __graph_metadata when any EDB has __graph_id.
      * The relation is empty at creation; user code populates it.
      * Duplicate guard: skip if already declared explicitly. */
@@ -8524,6 +8548,7 @@ col_session_create_internal(const wl_plan_t *plan, uint32_t num_workers,
     bool ack = has_join && options && options->evaluation_control;
     if (frames || ack) {
         for (unsigned i = frames ? 0 : 3; i < (ack ? 4u : 3u); ++i) {
+            wl_evaluation_control_lifecycle_progress();
             wl_evaluation_control_t *reserve = NULL;
             relation_create_rc = wl_evaluation_control_create(1, &reserve);
             if (relation_create_rc) goto oom;
@@ -8552,6 +8577,7 @@ col_session_create_internal(const wl_plan_t *plan, uint32_t num_workers,
         }
     }
 
+    wl_evaluation_control_lifecycle_progress();
     /* A controlled session's batch width and C1 admission are fixed here.
      * Resolve public refusal before any attempt can hold a funded parent. */
     if (options && options->evaluation_control) {
@@ -8579,6 +8605,7 @@ col_session_create_internal(const wl_plan_t *plan, uint32_t num_workers,
      * pairs to prevent incorrect skip-condition evaluation across epochs. */
     /* outer_epoch = 0; */ /* Already zeroed by calloc */
 
+    wl_evaluation_control_lifecycle_progress();
     /* Generic session creation has attached the normalized options control,
      * but assigns base.evaluation_control only after this backend succeeds.
      * Preserve sess->plan and every execution selector; this view has no
@@ -8591,6 +8618,7 @@ col_session_create_internal(const wl_plan_t *plan, uint32_t num_workers,
         relation_create_rc = wl_plan_scalar_view_create(plan, &allocator,
                 &sess->controlled_scalar_view);
         if (relation_create_rc) goto oom;
+        wl_evaluation_control_lifecycle_progress();
         relation_create_rc = wl_session_snapshot_source_funding_init(sess);
         if (relation_create_rc) goto oom;
     }
@@ -8619,6 +8647,7 @@ col_session_create_internal(const wl_plan_t *plan, uint32_t num_workers,
      * degrades gracefully (all_converged returns false, min returns UINT32_MAX).
      * The oom label does NOT free progress.entries because wl_frontier_progress_init
      * only sets entries on success; on ENOMEM entries remains NULL so destroy is safe. */
+    wl_evaluation_control_lifecycle_progress();
     wl_frontier_progress_init(&sess->progress, sess->num_workers, MAX_STRATA);
 
     *out = &sess->base;
@@ -8836,6 +8865,7 @@ col_session_destroy(wl_session_t *session)
             abort();
         }
     }
+    wl_evaluation_control_lifecycle_progress();
     wl_columnar_eval_tdd_dispose_channel(sess);
     /* Worker views may borrow coordinator relation storage.  Drain workers
      * before coordinator relations so their owner borrows are released before
@@ -8902,6 +8932,7 @@ col_session_destroy(wl_session_t *session)
             "cannot tear down differential arrangements: %d", diff_rc);
         return;
     }
+    wl_evaluation_control_lifecycle_progress();
     int lease_rc = wl_columnar_session_source_leases_release_all(sess);
     int deferred_rc = wl_columnar_session_retry_deferred(sess);
     int retained_eval_rc
@@ -8921,13 +8952,16 @@ col_session_destroy(wl_session_t *session)
         wl_columnar_session_test_cold_owner = NULL;
     }
 #endif
+    wl_evaluation_control_lifecycle_progress();
     int relation_alias_rc = session_destroy_relation_array_pass(sess->rels,
             sess->nrels, true);
     int pool_alias_rc = col_rel_pool_destroy_aliases_checked(
         sess->delta_pool, 0,
         sess->delta_pool ? sess->delta_pool->slot_used : 0);
+    wl_evaluation_control_lifecycle_progress();
     int relation_root_rc = session_destroy_relation_array_pass(sess->rels,
             sess->nrels, false);
+    wl_evaluation_control_lifecycle_progress();
     int pool_root_rc = col_rel_pool_destroy_roots_checked(sess->delta_pool,
             0, sess->delta_pool ? sess->delta_pool->slot_used : 0);
     if (lease_rc != 0 || deferred_rc != 0 || retained_eval_rc != 0
@@ -8945,6 +8979,7 @@ col_session_destroy(wl_session_t *session)
     col_mat_cache_detach_reclaimer(&sess->mat_cache);
     col_mat_cache_release_pins(&sess->mat_cache);
     assert(sess->mat_cache.active_pins == 0);
+    wl_evaluation_control_lifecycle_progress();
     col_mat_cache_clear(&sess->mat_cache);
     assert(sess->mat_cache.active_pins == 0);
     wl_workqueue_destroy(sess->wq);
@@ -8962,6 +8997,7 @@ col_session_destroy(wl_session_t *session)
     col_session_free_sorted_arrangements(sess);
     col_session_free_filt_arrangements(sess);
     ledger_credit_allocators(sess); /* Issue #1380 */
+    wl_evaluation_control_lifecycle_progress();
     delta_pool_destroy(sess->delta_pool);
     wl_arena_free(sess->eval_arena);
     /* Free exchange buffer matrix (Issue #316): coordinator-owned W x W grid */
@@ -8978,6 +9014,7 @@ col_session_destroy(wl_session_t *session)
     /* Issue #317: Free per-worker frontier progress tracker.
      * Worker sessions have progress.entries == NULL (set in col_worker_session_create)
      * so this is safe to call on both coordinator and worker sessions. */
+    wl_evaluation_control_lifecycle_progress();
     wl_frontier_progress_destroy(&sess->progress);
     /* Issue #386: Free filtered relation cache */
     assert(sess->filt_cache_active_pins == 0);
@@ -9022,6 +9059,7 @@ col_session_destroy(wl_session_t *session)
         wl_columnar_spill_store_retire(sess->spill_store);
     wl_plan_scalar_view_t *view = sess->controlled_scalar_view;
     sess->controlled_scalar_view = NULL;
+    wl_evaluation_control_lifecycle_progress();
     wl_plan_scalar_view_destroy(view);
     wl_columnar_memory_governor_ref_release(sess->memory_governor);
     free(sess);

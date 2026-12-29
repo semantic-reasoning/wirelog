@@ -116,6 +116,7 @@ session_rel_build_hash(wl_col_session_t *sess)
         &total_bytes)
         || head_bytes > SIZE_MAX || next_bytes > SIZE_MAX)
         return EOVERFLOW;
+    wl_evaluation_control_lifecycle_progress();
     wl_columnar_memory_reservation_t pending;
     wl_columnar_memory_reservation_init(&pending);
     if (sess->memory_governor) {
@@ -142,6 +143,7 @@ session_rel_build_hash(wl_col_session_t *sess)
 
     /* Index all non-NULL relations. */
     for (uint32_t i = 0; i < nrels; i++) {
+        wl_evaluation_control_lifecycle_progress();
         if (!sess->rels[i])
             continue; /* Skip holes from session_remove_rel */
         uint32_t bucket
@@ -152,6 +154,7 @@ session_rel_build_hash(wl_col_session_t *sess)
     free(sess->rel_hash_head);
     free(sess->rel_hash_next);
     session_reservation_release(&sess->rel_hash_reservation);
+    wl_evaluation_control_lifecycle_progress();
     session_reservation_move_if_reserved(&sess->rel_hash_reservation,
         &pending);
     sess->rel_hash_head = head;

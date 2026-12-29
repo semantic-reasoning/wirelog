@@ -749,6 +749,10 @@ typedef enum {
     WL_SESSION_TEST_COMPLETED_ENDPOINT_REVOKED,
     WL_SESSION_TEST_COMPLETED_BEFORE_COMMIT
 } wl_session_test_completed_event_t;
+/* Before debit, after debit, after seal, and the retired report. */
+extern void (*wl_session_test_lifecycle_event)(unsigned,
+    wl_evaluation_control_t *, const wl_evaluation_control_report_t *);
+extern bool wl_session_test_fail_second_reserve;
 extern unsigned wl_session_test_capture_cancel_at;
 extern bool wl_session_test_cancel_delivery;
 /* Receipt is borrowed only for the synchronous callback. No admission or

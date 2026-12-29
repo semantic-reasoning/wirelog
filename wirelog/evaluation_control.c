@@ -1048,6 +1048,30 @@ wl_evaluation_control_held_progress(wl_evaluation_control_t *control,
 #endif
 }
 
+/* Borrowed only across the synchronous constructor or destructor.
+ * An inner backend call shadows the outer borrow even when uncontrolled. */
+static WL_EVALUATION_CONTROL_SOURCE_THREAD_LOCAL const
+wl_evaluation_control_lexical_finance_birth_result_t *
+    wl_evaluation_control_lifecycle;
+
+const wl_evaluation_control_lexical_finance_birth_result_t *
+wl_evaluation_control_lifecycle_exchange(
+    const wl_evaluation_control_lexical_finance_birth_result_t *next)
+{
+    const wl_evaluation_control_lexical_finance_birth_result_t *previous =
+        wl_evaluation_control_lifecycle;
+    wl_evaluation_control_lifecycle = next;
+    return previous;
+}
+
+void
+wl_evaluation_control_lifecycle_progress(void)
+{
+    const wl_evaluation_control_lexical_finance_birth_result_t *owner =
+        wl_evaluation_control_lifecycle;
+    if (owner) wl_evaluation_control_held_progress(owner->control, owner->id);
+}
+
 /* The Original can coexist with a Native or Source child. Keep their
  * observations separate even when the numeric generation is identical. */
 void

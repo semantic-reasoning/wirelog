@@ -94,8 +94,11 @@ typedef enum {
     WL_SESSION_SOURCE_PARKED_COMPLETED_ACK
 } wl_session_source_parked_kind_t;
 
+typedef wl_evaluation_control_lexical_finance_birth_result_t
+    wl_session_lifecycle_t;
 struct wl_session_admission {
     wl_mutex_t mutex;
+    wl_session_lifecycle_t lifecycle;
     wl_cond_t idle;
     size_t active_operations;
     bool controlled_step_pending;
@@ -161,6 +164,9 @@ struct wl_session_admission {
 #endif
 static WL_SESSION_THREAD_LOCAL unsigned char wl_session_thread_cookie;
 #ifdef WL_SESSION_TEST_HOOKS
+void (*wl_session_test_lifecycle_event)(unsigned, wl_evaluation_control_t *,
+    const wl_evaluation_control_report_t *);
+bool wl_session_test_fail_second_reserve;
 unsigned wl_session_test_capture_cancel_at;
 bool wl_session_test_cancel_delivery;
 void (*wl_session_test_completed_event)(wl_session_test_completed_event_t,
@@ -6279,6 +6285,64 @@ wl_session_admission_create(void)
     return admission;
 }
 
+/* The permanent admission slot is the owner of both lifecycle
+ * generations. Neither the backend nor Original grants permission.
+ * Only the constructor allocates. A parked CLOSE may already have
+ * retired its BANK and must reuse this independent attachment. */
+static void
+wl_session_lifecycle_finish(wl_session_lifecycle_t *owner, bool paid)
+{
+    if (!owner->control) return;
+    wl_evaluation_control_held_progress(owner->control, owner->id);
+    wl_evaluation_control_report_t report;
+    if (wl_evaluation_control_financier_finish_report(owner->control, owner,
+        owner->id, &report) || report.attempt_id != owner->id ||
+        report.limit != WL_EVALUATION_CONTROL_SOURCE_OBSERVATION_WORK ||
+        report.consumed != (paid ? report.limit : 0) ||
+        report.execution_status || report.cleanup_status ||
+        report.result != (int)report.stop_reason) wl_session_gate_fatal();
+#ifdef WL_SESSION_TEST_HOOKS
+    if (wl_session_test_lifecycle_event)
+        wl_session_test_lifecycle_event(4, owner->control, &report);
+#endif
+}
+
+static int
+wl_session_lifecycle_arm(wl_session_lifecycle_t *owner)
+{
+    if (owner->control) {
+        wl_evaluation_control_attempt_begin_result_t next =
+            wl_evaluation_control_private_financier_rebegin(owner->control,
+                owner, owner->identity, owner->id,
+                WL_EVALUATION_CONTROL_SOURCE_OBSERVATION_WORK);
+        if (next.protocol) return next.protocol;
+        owner->id = next.attempt_id;
+    } else {
+        /* As with Snapshot funding, a lost identity claim has no
+        * generation and cannot pay for any part of this call. */
+        do {
+            *owner = wl_evaluation_control_lexical_finance_fresh_birth_try(
+                WL_EVALUATION_CONTROL_SOURCE_OBSERVATION_WORK, owner);
+        } while (owner->protocol == EAGAIN);
+        if (owner->protocol) return owner->protocol;
+    }
+#ifdef WL_SESSION_TEST_HOOKS
+    if (wl_session_test_lifecycle_event)
+        wl_session_test_lifecycle_event(1, owner->control, NULL);
+#endif
+    int stop = wl_evaluation_control_charge_attempt(owner->control, owner->id,
+            WL_EVALUATION_CONTROL_SOURCE_OBSERVATION_WORK);
+    bool paid = !stop;
+#ifdef WL_SESSION_TEST_HOOKS
+    if (paid && wl_session_test_lifecycle_event)
+        wl_session_test_lifecycle_event(2, owner->control, NULL);
+#endif
+    if (paid) stop = wl_evaluation_control_observe_attempt(owner->control,
+                owner->id);
+    if (stop) wl_session_lifecycle_finish(owner, paid);
+    return stop;
+}
+
 /* Mandatory settlement is complete before checked CLOSE. Its original
  * stable slot owns the sole created and attached references, including
  * constructor rollback. The real CLOSE lane admits the detach and final
@@ -6336,7 +6400,7 @@ wl_session_admission_retire_sources(wl_session_admission_t *admission)
     return wl_evaluation_control_source_bank_destroy(&admission->source_bank);
 }
 
-/* Committed teardown owns no remaining financial issuer. */
+/* Release the inactive lifecycle slot only after FINISH. */
 static void
 wl_session_admission_free(wl_session_admission_t *admission)
 {
@@ -6346,6 +6410,11 @@ wl_session_admission_free(wl_session_admission_t *admission)
         admission->k3_recovery_body.control ||
         admission->ordinary_snapshot_reserve ||
         admission->source_ticket.kind) wl_session_gate_fatal();
+    if (admission->lifecycle.control) {
+        if (wl_evaluation_control_detach(admission->lifecycle.control,
+            &admission->lifecycle)) wl_session_gate_fatal();
+        wl_evaluation_control_release(admission->lifecycle.control);
+    }
     wl_cond_destroy(&admission->idle);
     wl_mutex_destroy(&admission->mutex);
     free(admission);
@@ -6358,6 +6427,9 @@ wl_session_admission_destroy(wl_session_admission_t *admission)
 {
     if (!admission) return;
     if (admission->source_ticket.kind) wl_session_gate_fatal();
+    if (admission->lifecycle.control &&
+        wl_evaluation_control_active_attempt_id(admission->lifecycle.control))
+        wl_session_lifecycle_finish(&admission->lifecycle, true);
     if (wl_session_admission_retire_sources(admission))
         wl_session_gate_fatal();
     wl_session_admission_free(admission);
@@ -9279,6 +9351,16 @@ wl_session_create_with_snapshot_options(const wl_compute_backend_t *backend,
             wl_session_admission_destroy(admission);
             return rc;
         }
+        if (backend->session_k3_failure_metadata &&
+            backend->session_destroy_prepare){
+            rc = wl_session_lifecycle_arm(&admission->lifecycle);
+            if (rc) {
+                if (wl_evaluation_control_detach(control,
+                    admission)) wl_session_gate_fatal();
+                wl_session_admission_destroy(admission);
+                return rc;
+            }
+        }
         /* Financial BANK birth precedes backend construction, publication
         * and the first evaluation BEGIN. No engine/native debt exists. */
         admission->body_ack.owner = &admission->k3_failure_source;
@@ -9293,11 +9375,16 @@ wl_session_create_with_snapshot_options(const wl_compute_backend_t *backend,
         }
     }
 
+    const wl_session_lifecycle_t *prior =
+        wl_evaluation_control_lifecycle_exchange(admission->lifecycle.control ?
+            &admission->lifecycle : NULL);
+    wl_evaluation_control_lifecycle_progress();
     if (options && backend->session_create_with_options)
         rc = backend->session_create_with_options(plan, num_workers,
                 &normalized, out);
     else
         rc = backend->session_create(plan, num_workers, out);
+    wl_evaluation_control_lifecycle_progress();
     if (rc == 0 && *out) {
         /* Ensure the backend pointer is correctly bound */
         (*out)->backend = backend;
@@ -9312,6 +9399,16 @@ wl_session_create_with_snapshot_options(const wl_compute_backend_t *backend,
             unsigned first = ((*out)->source_k3_failure_candidate ||
                 (*out)->source_ordinary_join_candidate) ? 0 : 4;
             for (unsigned i = first; i < count && !rc; ++i) {
+                if (admission->lifecycle.control)
+                    wl_evaluation_control_held_progress(
+                        admission->lifecycle.control, admission->lifecycle.id);
+#ifdef WL_SESSION_TEST_HOOKS
+                if (i == 1 && wl_session_test_fail_second_reserve) {
+                    wl_session_test_fail_second_reserve = false;
+                    rc = ENOMEM;
+                    break;
+                }
+#endif
                 if (slots[i].limit != 240) {
                     rc = wl_evaluation_control_k3_reserve_create(slots[i].limit,
                             slots[i].home, slots[i].slot);
@@ -9328,6 +9425,7 @@ wl_session_create_with_snapshot_options(const wl_compute_backend_t *backend,
             if (rc) {
                 /* The fresh backend has no public operations or Core ownership. */
                 backend->session_destroy(*out);
+                (void)wl_evaluation_control_lifecycle_exchange(prior);
                 if (wl_evaluation_control_detach(control, admission))
                     wl_session_gate_fatal();
                 wl_session_admission_destroy(admission);
@@ -9335,6 +9433,8 @@ wl_session_create_with_snapshot_options(const wl_compute_backend_t *backend,
                 return rc;
             }
         }
+        (void)wl_evaluation_control_lifecycle_exchange(prior);
+        wl_session_lifecycle_finish(&admission->lifecycle, true);
         (*out)->input_sealed = false;
         (*out)->operation_admission = admission;
         (*out)->owns_operation_admission = true;
@@ -9347,6 +9447,7 @@ wl_session_create_with_snapshot_options(const wl_compute_backend_t *backend,
             (*out)->owns_extension_snapshot = true;
         }
     } else {
+        (void)wl_evaluation_control_lifecycle_exchange(prior);
         if (control && wl_evaluation_control_detach(control, admission))
             wl_session_gate_fatal();
         wl_session_admission_destroy(admission);
@@ -9377,7 +9478,10 @@ wl_session_destroy_owned(wl_session_t *session,
         wl_session_source_scope_initialize(&scope, session, admission,
             WL_EVALUATION_CONTROL_SOURCE_CLOSE, false, NULL);
         if (control && admission) wl_session_source_scope = &scope;
+        const wl_session_lifecycle_t *saved =
+            wl_evaluation_control_lifecycle_exchange(NULL);
         backend->session_destroy(session);
+        (void)wl_evaluation_control_lifecycle_exchange(saved);
         if (control && admission) wl_session_source_scope = scope.previous;
     }
     wirelog_extension_snapshot_release(snapshot);
@@ -9430,8 +9534,17 @@ wl_session_destroy_claimed(wl_session_t *session,
         wl_session_checked_close_scope = &checked_scope;
     }
     unsigned char commit_owner = 0;
+    /* A retry after BANK retirement still owns the lifecycle slot.
+     * Settle on transfer refusal or after irrevocable backend release. */
+    bool armed = false;
     if (prepared) {
-        if (!rc) rc = backend->session_destroy_prepare(session);
+        if (!rc) {
+            /* Preparation still owns its BANK, never a caller's guard. */
+            const wl_session_lifecycle_t *saved =
+                wl_evaluation_control_lifecycle_exchange(NULL);
+            rc = backend->session_destroy_prepare(session);
+            (void)wl_evaluation_control_lifecycle_exchange(saved);
+        }
         /* A refusal may precede the normal grant-release boundary. */
         if (scoped && scope.close_observation) {
             int stopped = wl_session_source_close_guard_end(session);
@@ -9440,6 +9553,10 @@ wl_session_destroy_claimed(wl_session_t *session,
         if (claimed) wl_session_checked_close_scope = previous_checked;
         if (scoped) wl_session_source_scope = scope.previous;
         if (!rc) rc = wl_session_admission_retire_sources(admission);
+        if (!rc && admission->lifecycle.control) {
+            rc = wl_session_lifecycle_arm(&admission->lifecycle);
+            armed = !rc;
+        }
         if (!rc && control) {
 #ifdef WL_SESSION_TEST_HOOKS
             if (wl_session_test_before_destroy_seal)
@@ -9453,6 +9570,7 @@ wl_session_destroy_claimed(wl_session_t *session,
 #endif
         }
         if (rc) {
+            if (armed) wl_session_lifecycle_finish(&admission->lifecycle, true);
             if (wl_session_admission_lock(admission)) wl_session_gate_fatal();
             if (!admission->closing
                 || admission->close_phase != WL_SESSION_CLOSE_PREPARING
@@ -9474,8 +9592,20 @@ wl_session_destroy_claimed(wl_session_t *session,
     admission->close_phase = WL_SESSION_CLOSE_COMMITTED;
     admission->close_owner = NULL;
     wl_session_checked_unlock(admission);
+    if (armed) wl_evaluation_control_held_progress(admission->lifecycle.control,
+            admission->lifecycle.id);
     if (session_slot) *session_slot = NULL;
+#ifdef WL_SESSION_TEST_HOOKS
+    if (armed && wl_session_test_lifecycle_event)
+        wl_session_test_lifecycle_event(3, admission->lifecycle.control, NULL);
+#endif
+    const wl_session_lifecycle_t *prior =
+        wl_evaluation_control_lifecycle_exchange(armed ? &admission->lifecycle :
+            NULL);
     if (backend && backend->session_destroy) backend->session_destroy(session);
+    (void)wl_evaluation_control_lifecycle_exchange(prior);
+    if (armed) wl_evaluation_control_held_progress(admission->lifecycle.control,
+            admission->lifecycle.id);
     /* Session may already be freed. Only captured owners remain below. */
     if (!prepared) {
         if (scoped) wl_session_source_scope = scope.previous;
@@ -9487,6 +9617,7 @@ wl_session_destroy_claimed(wl_session_t *session,
     wirelog_extension_snapshot_release(snapshot);
     if (control && wl_evaluation_control_detach(control, &commit_owner))
         wl_session_gate_fatal();
+    if (armed) wl_session_lifecycle_finish(&admission->lifecycle, true);
     wl_session_admission_free(admission);
     return 0;
 }

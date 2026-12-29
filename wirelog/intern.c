@@ -56,6 +56,7 @@
  */
 
 #include "intern.h"
+#include "evaluation_control.h"
 
 #include "columnar/memory_governor.h"
 
@@ -84,7 +85,9 @@ intern_retained_bytes_locked(const wl_intern_t *intern)
             total += bytes;
         }
     }
+    wl_evaluation_control_lifecycle_progress();
     for (uint32_t i = 0; i < count; i++) {
+        if (!(i % 4)) wl_evaluation_control_lifecycle_progress();
         const char *str = intern_string_at(intern, i);
         size_t len = strlen(str);
         if (len == SIZE_MAX)

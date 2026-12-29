@@ -2461,6 +2461,7 @@ col_rel_prospective_metadata_bytes(uint32_t ncols,
             + sizeof(struct ArrowSchema) + 2u), &bytes))
             return false;
         for (uint32_t i = 0; i < ncols; i++) {
+            wl_evaluation_control_lifecycle_progress();
             char fallback[32];
             const char *name = names ? names[i] : NULL;
             if (!name && generated_names) {
@@ -6283,6 +6284,7 @@ wl_columnar_relation_raw_drain(col_rel_t *r, wl_evaluation_control_t *op,
     int rc;
     do {
         if (op && id) wl_evaluation_control_held_progress(op, id);
+        else wl_evaluation_control_lifecycle_progress();
         rc = wl_columnar_relation_raw_step(&s, &r);
     } while (rc == EAGAIN);
     return rc;
@@ -6663,6 +6665,7 @@ col_rel_set_schema_impl_capacity(col_rel_t *r, uint32_t ncols,
         true, r->column_types != NULL, true, r->compound_arity_len, false,
         &metadata_bytes))
         return EOVERFLOW;
+    wl_evaluation_control_lifecycle_progress();
     failure_rc = col_rel_reserve_metadata(r, metadata_bytes,
             &metadata_pending);
     if (failure_rc != 0) {
@@ -6685,10 +6688,15 @@ col_rel_set_schema_impl_capacity(col_rel_t *r, uint32_t ncols,
         && image.timestamp_capacity < image.capacity)
         image.timestamp_capacity = image.capacity;
     uint64_t incoming_grid = 0, incoming_scratch = 0;
+    wl_evaluation_control_lifecycle_progress();
     if (!col_rel_payload_private_bytes(r, ncols, image.capacity,
         image.timestamp_capacity, r->memory_governor && ncols != 0,
-        &retained_bytes)
-        || !wl_columnar_relation_payload_grid_bytes(ncols, ncols,
+        &retained_bytes)) {
+        col_rel_reservation_rollback(&metadata_pending);
+        return EOVERFLOW;
+    }
+    wl_evaluation_control_lifecycle_progress();
+    if (!wl_columnar_relation_payload_grid_bytes(ncols, ncols,
         image.capacity,
         ncols != 0, &incoming_grid)
         || !wl_columnar_memory_size_mul(ncols, sizeof(int64_t),
@@ -6710,6 +6718,7 @@ col_rel_set_schema_impl_capacity(col_rel_t *r, uint32_t ncols,
             return EOVERFLOW;
         }
     }
+    wl_evaluation_control_lifecycle_progress();
     pending_rc = col_rel_payload_txn_begin(r, retained_bytes,
             incoming_grid, &pending);
     if (pending_rc < 0) {
@@ -6725,6 +6734,7 @@ col_rel_set_schema_impl_capacity(col_rel_t *r, uint32_t ncols,
         goto fail;
     }
 #endif
+    wl_evaluation_control_lifecycle_progress();
     if (ncols > 0) {
         image.columns = col_columns_alloc(ncols, image.capacity);
         if (!image.columns)
@@ -6762,8 +6772,10 @@ col_rel_set_schema_impl_capacity(col_rel_t *r, uint32_t ncols,
         image.timestamp_capacity = image.capacity;
         image_owns_timestamps = true;
     }
+    wl_evaluation_control_lifecycle_progress();
     if (wl_columnar_relation_init_arrow_schema(&image) != 0)
         goto fail;
+    wl_evaluation_control_lifecycle_progress();
     if (pending_rc > 0
         && col_rel_publish_payload_txn(r, &pending,
         retained_bytes, NULL) != 0)
@@ -6781,6 +6793,7 @@ col_rel_set_schema_impl_capacity(col_rel_t *r, uint32_t ncols,
     r->timestamp_capacity = image.timestamp_capacity;
     r->schema = image.schema;
     r->schema_ok = true;
+    wl_evaluation_control_lifecycle_progress();
     col_rel_publish_metadata(r, &metadata_pending, metadata_bytes,
         &old_metadata);
     if (old_schema_ok)
@@ -6832,11 +6845,13 @@ col_rel_set_schema(col_rel_t *r, uint32_t ncols, const char *const *col_names)
     if (rc != 0)
         return rc;
     r->memory_budget_denial_pending = false;
+    wl_evaluation_control_lifecycle_progress();
     rc = col_rel_set_schema_impl(r, ncols, col_names);
     if (rc == ENOMEM && r->memory_budget_denial_pending)
         rc = ENOSPC;
     if (rc == ENOSPC)
         r->memory_budget_denial_pending = false;
+    wl_evaluation_control_lifecycle_progress();
     release_rc = wl_columnar_source_access_writer_release(&writer);
     if (rc == 0 && release_rc != 0)
         rc = release_rc;
@@ -6911,6 +6926,7 @@ col_rel_set_column_types_impl(col_rel_t *r,
         true, true, r->compound_arity_len, r->col_shared != NULL,
         &metadata_bytes))
         return EOVERFLOW;
+    wl_evaluation_control_lifecycle_progress();
     rc = col_rel_reserve_metadata(r, metadata_bytes, &pending);
     if (rc != 0)
         return rc;
@@ -6921,6 +6937,7 @@ col_rel_set_column_types_impl(col_rel_t *r,
         return ENOMEM;
     }
 #endif
+    wl_evaluation_control_lifecycle_progress();
     rc = col_rel_prepare_column_types(r, types, ncols, &copy,
             &prepared_schema);
     if (rc != 0) {
@@ -6933,11 +6950,13 @@ col_rel_set_column_types_impl(col_rel_t *r,
     r->column_types = copy;
     r->schema = prepared_schema;
     r->schema_ok = true;
+    wl_evaluation_control_lifecycle_progress();
     col_rel_publish_metadata(r, &pending, metadata_bytes, &old_metadata);
     free(old_types);
     if (old_schema_ok)
         ArrowSchemaRelease(&old_schema);
     col_rel_release_reservation_or_abort(&old_metadata);
+    wl_evaluation_control_lifecycle_progress();
     if (r->column_types) {
         for (uint32_t c = 0; c < ncols; c++) {
             if (r->column_types[c] != WIRELOG_TYPE_FLOAT)
@@ -6967,11 +6986,13 @@ col_rel_set_column_types(col_rel_t *r, const wirelog_column_type_t *types,
     if (rc != 0)
         return rc;
     r->memory_budget_denial_pending = false;
+    wl_evaluation_control_lifecycle_progress();
     rc = col_rel_set_column_types_impl(r, types, ncols, true);
     if (rc == ENOMEM && r->memory_budget_denial_pending)
         rc = ENOSPC;
     if (rc == ENOSPC)
         r->memory_budget_denial_pending = false;
+    wl_evaluation_control_lifecycle_progress();
     release_rc = wl_columnar_source_access_writer_release(&writer);
     if (rc == 0 && release_rc != 0)
         rc = release_rc;
@@ -7220,12 +7241,14 @@ col_rel_apply_compound_schema_impl(col_rel_t *r,
 
     uint64_t metadata_bytes = 0;
     wl_columnar_memory_reservation_t pending, old_metadata;
+    wl_evaluation_control_lifecycle_progress();
     if (!col_rel_prospective_metadata_bytes(r->ncols,
         (const char *const *)r->col_names, r->col_names != NULL, false,
         r->column_types != NULL, r->schema_ok, logical_ncols,
         r->col_shared != NULL,
         &metadata_bytes))
         return EOVERFLOW;
+    wl_evaluation_control_lifecycle_progress();
     rc = col_rel_reserve_metadata(r, metadata_bytes, &pending);
     if (rc != 0)
         return rc == ENOSPC ? ENOMEM : rc;
@@ -7250,6 +7273,7 @@ col_rel_apply_compound_schema_impl(col_rel_t *r,
 
     bool has_inline = false;
     bool has_side = false;
+    wl_evaluation_control_lifecycle_progress();
     for (uint32_t i = 0; i < logical_ncols; i++) {
         arity_map[i] = col_rel_slot_width(&logical_cols[i]);
         if (logical_cols[i].kind == WIRELOG_COMPOUND_KIND_INLINE)
@@ -7275,8 +7299,10 @@ col_rel_apply_compound_schema_impl(col_rel_t *r,
         r->compound_kind = WIRELOG_COMPOUND_KIND_NONE;
         path_tag = "none";
     }
+    wl_evaluation_control_lifecycle_progress();
     col_rel_publish_metadata(r, &pending, metadata_bytes, &old_metadata);
     free(old_map);
+    wl_evaluation_control_lifecycle_progress();
     col_rel_release_reservation_or_abort(&old_metadata);
     WL_LOG(WL_LOG_SEC_COMPOUND, WL_LOG_DEBUG,
         "event=apply_schema path=%s rel=%s logical=%u compound_count=%u "
@@ -7439,7 +7465,9 @@ col_rel_apply_compound_schema(col_rel_t *r,
     rc = col_rel_published_writer_acquire(r, &writer);
     if (rc != 0)
         return rc;
+    wl_evaluation_control_lifecycle_progress();
     rc = col_rel_apply_compound_schema_impl(r, logical_cols, logical_ncols);
+    wl_evaluation_control_lifecycle_progress();
     release_rc = wl_columnar_source_access_writer_release(&writer);
     if (rc == 0 && release_rc != 0)
         rc = release_rc;

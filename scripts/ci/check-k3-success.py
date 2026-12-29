@@ -766,9 +766,22 @@ def check_success(stdout, parts, details, *, batch=False):
         if max(peaks[4:]) > 256 or (evaluating and not min(peaks[4:])):
             raise ValueError(f"unobserved or missing mixed interval at {i}")
         closing = position == 10
+        if not position or closing:
+            # Creation has an additional empty Snapshot reservation. CLOSE
+            # after Snapshot has nineteen independently paid terminal actions.
+            actions = 19 if closing and after_snapshot else 0
+            empty = int(not closing)
+            paid = actions * 128 + 10
+            if tuple(map(int, book.split()[13:18])) != (
+                actions + empty + 1, empty, actions + 1, paid, paid
+            ):
+                raise ValueError(f"unexpected private lifecycle settlement at {i}")
+            if not 0 < other <= 256 or not 0 < first <= 256 or not 0 < last <= 256 or maximum > 256:
+                raise ValueError(f"unobserved lifecycle interval at {i}")
+            if not closing and (births != 2 or not peaks[2]):
+                raise ValueError(f"missing independent constructor overlap at {i}")
         if closing:
-            # Exactly one new preparation guard. Do not credit a later
-            # teardown or hide a second gap behind a longer return.
+            # Preparation uses BANK. It cannot fund the committed release.
             prior = (51, 153, 6637) if after_snapshot else (10, 30, 5448)
             issues, stores, amount = prior
             if tuple(map(int, book.split()[8:13])) != (
@@ -779,12 +792,6 @@ def check_success(stdout, parts, details, *, batch=False):
                 amount + 10,
             ):
                 raise ValueError(f"unexpected CLOSE preparation settlement at {i}")
-            if (
-                not 0 < first <= 256
-                or int(bound.split()[4]) != int(last > 256)
-                or (last > 256 and (last != maximum or right != "return"))
-            ):
-                raise ValueError(f"unobserved CLOSE preparation at {i}")
         if (evaluating or closing) and not peaks[1]:
             raise ValueError(f"missing single private activation at {i}")
         if (evaluating or (closing and after_snapshot)) and not peaks[2]:
@@ -1187,33 +1194,45 @@ def run(build, work, jobs):
                     raise
             else:
                 raise ValueError(f"accepted overlong read-only Snapshot at {index}")
-        for index in (10, 21):
-            for fault in ("debit", "extra", "suffix", "endpoint"):
+        for index in (0, 10, 11, 21):
+            for fault in ("private", "payer", "middle", "suffix", "prefix", "bank"):
+                if fault == "bank" and index in (0, 11):
+                    continue
                 records = trace.splitlines()
-                reason = "unobserved CLOSE preparation"
-                if fault == "debit":
+                reason = "unobserved lifecycle interval"
+                if fault in ("private", "bank"):
                     book = records[7 * index + 6].split()
-                    book[11] = book[12] = str(int(book[11]) - 10)
+                    paid = 16 if fault == "private" else 11
+                    book[paid] = book[paid + 1] = str(int(book[paid]) + 10)
                     records[7 * index + 6] = " ".join(book)
-                    reason = "unexpected CLOSE preparation settlement"
-                elif fault == "extra":
-                    bound = records[7 * index + 3].split()
-                    bound[4] = bound[10] = str(int(bound[4]) + 1)
-                    records[7 * index + 3] = " ".join(bound)
+                    reason = (
+                        "unexpected private lifecycle settlement"
+                        if fault == "private"
+                        else "unexpected CLOSE preparation settlement"
+                    )
+                elif fault == "payer":
+                    payer = records[7 * index + 1].split()
+                    payer[7] = "257"
+                    records[7 * index + 1] = " ".join(payer)
                 else:
                     call = records[7 * index].split()
+                    bound = records[7 * index + 3].split()
+                    call[7], call[-1] = "257", call[1]
+                    bound[4] = bound[10] = "1"
                     if fault == "suffix":
-                        call[8] = "257"
-                    else:
-                        call[10] = "wl_evaluation_control_finish/atomic"
+                        call[8], call[10] = "257", "return"
+                    elif fault == "prefix":
+                        call[6], call[9] = "257", "entry"
+                        bound[5:8] = ["256", "257", call[1]]
                     records[7 * index] = " ".join(call)
+                    records[7 * index + 3] = " ".join(bound)
                 try:
                     check_success(expected, *split_records("\n".join(records)), batch=is_batch)
                 except ValueError as exc:
                     if reason not in str(exc):
                         raise
                 else:
-                    raise ValueError(f"accepted corrupt CLOSE preparation at {index}")
+                    raise ValueError(f"accepted corrupt lifecycle {fault} at {index}")
     for index in (1, 4, 7, 13, 16, 19):
         records = result.stderr.splitlines()
         book = records[7 * index + 6].split()
