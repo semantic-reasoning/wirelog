@@ -2580,6 +2580,7 @@ wl_columnar_eval_plan_numeric_composed_attempt_begin_internal(
     record->source_empty_reader.phase = WL_COLUMNAR_RELATION_EMPTY_SOURCE_INERT;
     if (session->base.source_reduce_candidate)
         wl_session_source_reduce_frame_progress(&session->base);
+    wl_evaluation_control_extrema_recursive_progress(control, id);
     record->source_registry = session->rels;
     record->source_count = private_bindings ? private_bindings->count
         : session->nrels;

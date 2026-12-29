@@ -500,12 +500,30 @@ controlled_make_ready(col_join_batch_producer_t *p, bool complete)
     if (p->controlled_batch_generation == UINT64_MAX)
         return controlled_stop(p, COL_JOIN_BATCH_CONTROL_EXECUTION_ERROR,
                    EOVERFLOW);
+    wl_evaluation_control_join_frame_cut(p->controlled_control,
+        p->controlled_attempt_id);
     ++p->controlled_batch_generation;
     p->controlled_ready = true;
     p->controlled_complete = complete;
     p->controlled_ready_next = p->controlled_next;
     p->batch->nrows = p->controlled_batch_rows;
     return COL_JOIN_BATCH_CONTROL_BATCH_READY;
+}
+
+static int
+wl_columnar_join_batch_write_cell(col_join_batch_producer_t *p, uint32_t column)
+{
+    uint32_t src = p->op->project_count && p->op->project_indices
+        ? p->op->project_indices[column]
+        : column;
+    int64_t value = src < p->left->ncols
+        ? p->left->columns[src][p->controlled_left_row]
+        : src - p->left->ncols < p->right->ncols
+        ? p->right->columns[src -
+            p->left->ncols][p->controlled_right_row]
+        : 0;
+    return col_rel_set_raw(p->batch, p->controlled_batch_rows, column,
+               value);
 }
 
 static col_join_batch_control_status_t
@@ -654,16 +672,7 @@ wl_columnar_join_batch_controlled_general_step(col_join_batch_producer_t *p,
                 return controlled_stop(p,
                            COL_JOIN_BATCH_CONTROL_EXECUTION_ERROR, EINVAL);
             uint32_t column = p->controlled_column;
-            uint32_t src = p->op->project_count ? p->op->project_indices[column]
-                : column;
-            int64_t value = src < p->left->ncols
-                ? p->left->columns[src][p->controlled_left_row]
-                : src - p->left->ncols < p->right->ncols
-                ? p->right->columns[src -
-                    p->left->ncols][p->controlled_right_row]
-                : 0;
-            int rc = col_rel_set_raw(p->batch, p->controlled_batch_rows, column,
-                    value);
+            int rc = wl_columnar_join_batch_write_cell(p, column);
             if (rc) return controlled_stop(p,
                            COL_JOIN_BATCH_CONTROL_EXECUTION_ERROR, rc);
             if (++p->controlled_column == p->batch->ncols) {
@@ -814,13 +823,20 @@ controlled_step(col_join_batch_producer_t *p, uint64_t max_work)
             else
                 p->controlled_phase = COL_JOIN_BATCH_ADVANCE;
             break;
-        case COL_JOIN_BATCH_WRITE:
-            if (col_join_write_pair_at(p->batch, p->controlled_batch_rows,
-                p->left, p->controlled_left_row, p->right,
-                p->controlled_right_row, p->op->project_indices,
-                p->op->project_count) != 0)
-                return controlled_stop(p,
-                           COL_JOIN_BATCH_CONTROL_EXECUTION_ERROR, EINVAL);
+        case COL_JOIN_BATCH_WRITE: {
+            /* The row has one Original debit. Sample the live generation
+             * inside the private copy without publishing a partial row. */
+            uint64_t width = p->op->project_count && p->op->project_indices
+                ? p->op->project_count
+                : (uint64_t)p->left->ncols + p->right->ncols;
+            for (uint32_t c = 0; c < width; ++c) {
+                if (wl_columnar_join_batch_write_cell(p, c))
+                    return controlled_stop(p,
+                               COL_JOIN_BATCH_CONTROL_EXECUTION_ERROR, EINVAL);
+                if (c & 1u)
+                    wl_evaluation_control_join_original_progress(
+                        p->controlled_control, p->controlled_attempt_id);
+            }
             wl_evaluation_control_join_original_progress(p->controlled_control,
                 p->controlled_attempt_id);
             if (p->batch->timestamps)
@@ -830,6 +846,7 @@ controlled_step(col_join_batch_producer_t *p, uint64_t max_work)
             p->batch->nrows = p->controlled_batch_rows;
             p->controlled_phase = COL_JOIN_BATCH_ADVANCE;
             break;
+        }
         case COL_JOIN_BATCH_ADVANCE:
             if (p->controlled_right_row == UINT32_MAX) {
                 ++p->controlled_left_row;
@@ -1627,6 +1644,8 @@ col_join_batch_control_peek(wl_columnar_continuation_t *cont,
             ? ECANCELED : EINVAL;
     if (!p->controlled_ready)
         return EAGAIN;
+    wl_evaluation_control_join_frame_cut(p->controlled_control,
+        p->controlled_attempt_id);
     *batch = p->batch;
     *generation = p->controlled_batch_generation;
     return 0;
@@ -3009,6 +3028,8 @@ wl_columnar_join_batch_prepare_step(wl_columnar_join_batch_prepare_t *a,
             wl_columnar_relation_snapshot(a->left))
             || !wl_columnar_relation_snapshot_equal(a->right_snapshot,
             wl_columnar_relation_snapshot(a->right)))) rc = EAGAIN;
+        if (!rc) wl_evaluation_control_join_frame_cut(a->control,
+                a->attempt_id);
         if (!rc) rc = wl_columnar_join_batch_prepare_action(a);
         if (!rc) rc = wl_evaluation_control_charge_attempt(a->control,
                     a->attempt_id, 0);
