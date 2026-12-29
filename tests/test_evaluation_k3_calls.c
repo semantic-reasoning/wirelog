@@ -235,6 +235,7 @@ history(bool snapshot, bool batch)
         events.seen = 0;
 #ifdef WL_SESSION_TEST_HOOKS
         cuts = wl_evaluation_control_test_join_original_samples();
+        unsigned repeats = wl_session_test_completed_repeat_count();
 #endif
         evaluate(session, false, expected);
 #ifdef WL_SESSION_TEST_HOOKS
@@ -242,6 +243,18 @@ history(bool snapshot, bool batch)
          * No samples from a preceding occurrence can satisfy this check. */
         CHECK(wl_evaluation_control_test_join_original_samples() - cuts ==
             (batch && snapshot ? 27u : 0u));
+        if (!batch && !snapshot) {
+            CHECK(wl_session_test_completed_repeat_count() == repeats + 1);
+            CHECK(!wl_session_step(session) &&
+                !wl_session_budget_denied(session));
+            CHECK(wl_session_test_completed_repeat_count() == repeats + 2);
+            if (pass == 2) {
+                /* Even reinstalling the same callback invalidates reuse. */
+                CHECK(!wl_session_set_delta_cb(session, delta, &events));
+                CHECK(!wl_session_step(session) && !events.seen);
+                CHECK(wl_session_test_completed_repeat_count() == repeats + 2);
+            }
+        } else CHECK(wl_session_test_completed_repeat_count() == repeats);
 #endif
         wl_evaluation_control_report_t clean;
         CHECK(!wl_evaluation_control_report(control, &clean) &&
@@ -250,7 +263,20 @@ history(bool snapshot, bool batch)
             clean.consumed == (snapshot ? 0u : report.consumed) &&
             clean.limit == report.limit && !clean.stop_reason &&
             !clean.result && !clean.execution_status && !clean.cleanup_status);
+#ifdef WL_SESSION_TEST_HOOKS
+        /* Leave the first repeat eligible until the input removal. */
+        if (!batch && !snapshot && !pass) {
+            CHECK(!events.seen);
+            continue;
+        }
+#endif
         evaluate(session, true, expected);
+#ifdef WL_SESSION_TEST_HOOKS
+        if (!batch && !snapshot && pass == 1) {
+            CHECK(!wl_session_step(session));
+            CHECK(wl_session_test_completed_repeat_count() == repeats + 2);
+        }
+#endif
         CHECK(!events.seen);
     }
     CHECK(!wl_session_try_destroy(&session) && !session);

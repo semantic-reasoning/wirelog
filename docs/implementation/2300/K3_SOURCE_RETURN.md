@@ -46,10 +46,30 @@ no credit for optimizer elimination or elapsed time.
 | STEP, foreign actor after ACK birth refusal | 189 |
 | STEP, foreign actor with a live ACK | 193 |
 | STEP, busy admission without a stopped ACK | 177 |
+| STEP, immediate repeat of a committed ordinary JOIN | 252 |
 | Snapshot and try_destroy during pending STEP, no source ticket | 185 and 142 |
 | STEP, Snapshot and try_destroy on admission lock failure | 117, 129 and 50 |
 | Unsupported controlled STEP and Snapshot | 73 and 101 |
 | Null STEP, null Snapshot and try_destroy with an empty slot | 52, 6 and 12 |
+
+For an ordinary JOIN the no-fail STEP commit can record an inert,
+published result after validating the retired transaction and a clean
+denial report. The bit belongs to idle admission. A generic operation
+clears it before release, including a mutation or callback replacement.
+A successful Snapshot admission clears it before dispatch. A STEP
+miss clears it before retirement or dispatch. Neither an adopted
+Snapshot transaction nor a C1 completion can grant it.
+
+The repeat checks idle admission, pending ownership, both parked channels,
+ACK, the financial head, input status and the real active Original ID.
+It releases admission after writing only the local disposition. No
+attempt is issued, no callback runs and no work is refunded. On Linux
+C11 and POSIX the wrapper costs 37, scoped caller 42 and local admission
+112. The lock, unlock, active ID and lease-end bodies add 61. The sum
+is 252 from entry through return, with a five-unit overflow fixture.
+The preceding commit and the first STEP after invalidation are outside
+this bound. The hooked history checks two consecutive hits, then input
+removal, Snapshot and callback replacement on successive passes.
 
 For the pending cases the caller holds a valid controlled session.
 No retirement lease has been installed on this invocation. A pending

@@ -784,6 +784,7 @@ def check_success(stdout, parts, details, *, batch=False):
                 raise ValueError(f"unexpected clean batch STEP at {i}")
         elif clean and (
             births != int(after_snapshot)
+            or (not after_snapshot and (int(marks) or maximum > 256))
             or (after_snapshot and (count != 14 or int(marks) != count or not 0 < own <= 256))
         ):
             raise ValueError(f"unexpected clean STEP at {i}")

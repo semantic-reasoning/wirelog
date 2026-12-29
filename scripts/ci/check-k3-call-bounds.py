@@ -104,6 +104,7 @@ ROUTES = {
     "foreign-parked": (STEP, {**REFUSE, BEGIN: "0011"}),
     "foreign-refused": (STEP, {**REFUSE, BEGIN: "0001011"}),
     "foreign-held": (STEP, {**REFUSE, BEGIN: "000111", POLL: "01"}),
+    "repeat-step": (STEP, {S + "step_scoped": "01001", BEGIN: "0000011"}),
     "busy-step": (STEP, {**REFUSE, BEGIN: "00001"}),
     "pending-snapshot": (S + "snapshot", {**SNAP, S + "operation_begin_controlled_snapshot": "000"}),
     "pending-close": (DESTROY, {DESTROY: "0000001"}),
@@ -615,6 +616,11 @@ def negative_fixtures(functions, backend, reference):
             return
         raise ValueError(f"accepted invalid fixture {message}")
 
+    # Five extra units take the complete 252-unit repeat through 257.
+    reject(
+        [{"kind": "IntegerLiteral", "value": "0"}] * 5 + original,
+        "repeat-step exceeded quantum at 257",
+    )
     current = E + "source_bank_current"
     body = functions[current]["inner"]
     reject(body[-1:], "unused decision", current)
@@ -686,4 +692,4 @@ if __name__ == "__main__":
     reference = Path(__file__).with_name("k3-call-bounds.txt").read_text(encoding="utf-8")
     verify(functions, backend, reference)
     negative_fixtures(functions, backend, reference)
-    print(f"{backend} matched {len(ROUTES)} calls, fourteen compositions and fourteen negative fixtures")
+    print(f"{backend} matched {len(ROUTES)} calls, fourteen compositions and fifteen negative fixtures")

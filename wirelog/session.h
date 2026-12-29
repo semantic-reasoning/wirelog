@@ -759,6 +759,7 @@ typedef struct {
     uint64_t ticket, operation_identity, completed_attempt_id;
     int result;
 } wl_session_test_completed_pin_t;
+unsigned wl_session_test_completed_repeat_count(void);
 int wl_session_test_completed_pin_view(const wl_session_t *,
     wl_session_test_completed_pin_t *);
 int wl_columnar_session_test_retained_bind_prove(const wl_session_t *,
@@ -828,6 +829,8 @@ bool wl_session_source_completed_endpoint_owned(const wl_session_t *,
     wl_backend_completed_source_kind_t, int source_result);
 /* Refusal-only guard for raw backend reentry during Core Source return. */
 bool wl_session_completed_postcall_pending(const wl_session_t *);
+/* Only under the admission lock during a successful inert STEP commit. */
+void wl_session_completed_allow_repeat(wl_session_t *);
 /* Broader financial CLOSE placement, including the legacy destructor; it
  * confers neither a checked claim nor a foreign Native ownership transfer. */
 bool wl_session_source_close_scope_owned(const wl_session_t *session);

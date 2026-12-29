@@ -45070,6 +45070,21 @@ col_session_controlled_completion_commit(wl_session_t *session,
         c->actor_valid = false; c->ticket = 0;
         sess->controlled_denial_open = false;
         sess->controlled_denial_attempt = 0;
+        /* This commit has just validated the complete inert transaction.
+         * An immediate ordinary STEP needs no new Original. Preserve
+         * Snapshot adoption, pending input and cold admission semantics. */
+        if (!session->source_c1_admission &&
+            session->source_ordinary_join_candidate &&
+            !completion->result && step->general_observed &&
+            !step->recursive_route &&
+            !step->snapshot && !step->snapshot_retry && !step->snapshot_owned &&
+            !step->callback_changed && !step->primary_result &&
+            !step->successor_mutation_seen && !sess->pending_input_change &&
+            !sess->pending_full_input_eval && !sess->cold_relation &&
+            !sess->coordinator && sess->controlled_denial_report &&
+            !sess->memory_budget_denied && !sess->controlled_denial_seen &&
+            wl_columnar_session_completed_quiet(sess, step))
+            wl_session_completed_allow_repeat(session);
         return;
     }
     if (!completion ||

@@ -100,6 +100,7 @@ struct wl_session_admission {
     size_t active_operations;
     bool controlled_step_pending;
     bool controlled_step_complete;
+    bool repeat_completed_step;
     bool closing;
     /* A source visit is running host callbacks (Issue #2487). */
     bool source_visit_active;
@@ -161,6 +162,7 @@ void (*wl_session_test_completed_event)(wl_session_test_completed_event_t,
 static WL_SESSION_THREAD_LOCAL bool wl_session_fail_next_admission_lock;
 static WL_SESSION_THREAD_LOCAL bool wl_session_fail_next_admission_unlock;
 static WL_SESSION_THREAD_LOCAL unsigned wl_session_refuse_source_read_after;
+static WL_SESSION_THREAD_LOCAL unsigned wl_session_test_completed_repeats;
 
 void
 wl_session_testhook_refuse_source_read(unsigned after)
@@ -181,6 +183,7 @@ typedef struct wl_session_source_scope {
     int ordinary_snapshot_stop;
     enum {
         WL_SESSION_SOURCE_METADATA_NONE,
+        WL_SESSION_SOURCE_METADATA_QUIET,
         WL_SESSION_SOURCE_METADATA_REQUEST,
         WL_SESSION_SOURCE_METADATA_RECIPE,
         WL_SESSION_SOURCE_METADATA_ISSUED,
@@ -6613,6 +6616,15 @@ wl_session_source_scope_initialize_step(wl_session_source_scope_t *scope,
         scope->reduce_cleanup_id = admission->extrema_retirement_id;
 }
 
+#ifdef WL_SESSION_TEST_HOOKS
+
+unsigned
+wl_session_test_completed_repeat_count(void)
+{
+    return wl_session_test_completed_repeats;
+}
+#endif
+
 static int
 wl_session_operation_begin_step(wl_session_t *session,
     wl_session_source_scope_t *scope,
@@ -6655,6 +6667,25 @@ wl_session_operation_begin_step(wl_session_t *session,
     if (admission->closing || admission->active_operations
         || admission->exclusive_attempt) {
         wl_session_checked_unlock(admission); return EBUSY;
+    }
+    /* The last committed completion can only answer an immediate repeat.
+     * Even a failed dispatch must reestablish eligibility at commit. */
+    if (admission->repeat_completed_step) {
+        if (!session->input_load_failed &&
+            !admission->controlled_step_pending &&
+            !admission->source_ticket.kind && !admission->parked_subject &&
+            !admission->body_context.identity && !admission->body_ack.id &&
+            !session->source_financial_head &&
+            !wl_evaluation_control_active_attempt_id(
+                session->evaluation_control)){
+#ifdef WL_SESSION_TEST_HOOKS
+            ++wl_session_test_completed_repeats;
+#endif
+            scope->metadata_mode = WL_SESSION_SOURCE_METADATA_QUIET;
+            wl_session_checked_unlock(admission);
+            return 0;
+        }
+        admission->repeat_completed_step = false;
     }
     wl_session_source_retirement_bank(session, admission, lease, NULL);
     if (admission->body_context.identity || admission->body_ack.id) {
@@ -7209,6 +7240,7 @@ wl_session_operation_begin_controlled_snapshot(wl_session_t *session)
             && (state == WL_CONTROLLED_STEP_IDLE
             || state == WL_CONTROLLED_STEP_DIRTY
             || state == WL_CONTROLLED_STEP_SNAPSHOT_RETRYABLE))) {
+            admission->repeat_completed_step = false;
             admission->active_operations++;
             rc = 0;
         } else if (state == WL_CONTROLLED_STEP_IDLE) rc = ENOTSUP;
@@ -8202,6 +8234,18 @@ wl_session_test_completed_pin_view(const wl_session_t *session,
 }
 #endif
 
+/* Called only by the backend's no-fail post-FINISH commit under
+ * admission. No completion ticket, active operation or control escapes. */
+void
+wl_session_completed_allow_repeat(wl_session_t *session)
+{
+    wl_session_admission_t *a = session->operation_admission;
+    if (!a || a->active_operations != 1 || !a->completed_owner.selected ||
+        !wl_session_completed_postcall_pending(session))
+        wl_session_gate_fatal();
+    a->repeat_completed_step = true;
+}
+
 static void
 wl_session_controlled_completion_end(wl_session_t *session,
     const wl_backend_controlled_completion_t *completion,
@@ -8463,6 +8507,7 @@ wl_session_operation_end(wl_session_t *session)
 
     if (wl_session_admission_lock(admission) != 0)
         wl_session_gate_fatal();
+    admission->repeat_completed_step = false;
     admission->active_operations--;
     if (admission->closing && admission->active_operations == 0)
         if (wl_cond_signal(&admission->idle) != 0)
@@ -9555,6 +9600,7 @@ wl_session_step_scoped(wl_session_t *session,
             return ENOTSUP;
         rc = wl_session_operation_begin_step(session, &scope, lease);
         if (rc) return rc;
+        if (scope.metadata_mode == WL_SESSION_SOURCE_METADATA_QUIET) return 0;
         if (scope.metadata_mode == WL_SESSION_SOURCE_METADATA_ISSUED_BIND
             || scope.metadata_mode ==
             WL_SESSION_SOURCE_METADATA_RETAINED_ISSUED_BIND)
