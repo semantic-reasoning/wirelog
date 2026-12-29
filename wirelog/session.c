@@ -1790,8 +1790,15 @@ wl_session_source_ready_validate(const wl_session_t *session,
 {
     wl_session_source_scope_t *scope = wl_session_source_scope;
     if (!scope || scope->session != session || !scope->metadata_step
-        || !scope->observation_open || session->source_c1_admission)
+        || !scope->observation_open)
         return validate(NULL, data);
+    if (session->source_c1_admission) {
+        /* C1 validates without lending the caller's BANK. Keep the
+         * admitted generation observable before entering the callback. */
+        if (session->source_ordinary_join_candidate)
+            wl_evaluation_control_source_linked_progress(&scope->bank_context);
+        return validate(NULL, data);
+    }
     wl_session_source_retirement_step_cut(scope);
     if (!scope->observation_recipe
         && scope->observation_state != WL_SESSION_READY_COMPLETED_ACK
@@ -2111,10 +2118,11 @@ wl_session_source_completed_entry(wl_session_t *session, const void *root)
 void
 wl_session_source_step_observe_entry(const wl_session_t *session)
 {
+    if (!session) return;
     if (wl_session_snapshot_entry) wl_session_snapshot_entry_tick(session);
     wl_session_source_k3_progress(session);
-    if (session && session->source_c1_admission &&
-        session->source_ordinary_join_candidate && session->operation_admission)
+    if (session->source_c1_admission && session->source_ordinary_join_candidate
+        && session->operation_admission)
         wl_evaluation_control_source_lexical_progress(
             session->operation_admission->source_bank);
     wl_session_source_scope_t *scope = wl_session_source_scope;
@@ -6980,7 +6988,9 @@ wl_session_operation_begin_step(wl_session_t *session,
             !offer->ordinary_bind_root &&
             offer->identity == offer && offer->session == session) {
             retained_role = false;
+#ifdef WL_SESSION_TEST_HOOKS
             published = true;
+#endif
             goto check_actor;
         }
     }
@@ -8375,8 +8385,10 @@ wl_session_source_step_metadata_execute_issued_body(
             wl_session_gate_fatal();
     }
     result->ready = true;
-    wl_session_source_retirement_step_cut(scope);
 #ifdef WL_SESSION_TEST_HOOKS
+    /* Only the test diagnostic can separate this observation from the
+     * one immediately before releasing the issued operation below. */
+    wl_session_source_retirement_step_cut(scope);
     /* The diagnostic may try destruction. The real active operation is
      * still reserved while it runs, just as in the ordinary issuer. */
     if (ending_admission) {
@@ -9924,7 +9936,7 @@ wl_session_step_run(wl_session_t *session, wl_session_source_scope_t *scope,
         scope->metadata_mode == WL_SESSION_SOURCE_METADATA_NONE;
     if (controlled && !session->source_c1_admission && scope->private_step &&
         (!scope->pending_before_dispatch || scope->post_finish ||
-        scope->admission->completed_owner.selected) &&
+        (scope->admission && scope->admission->completed_owner.selected)) &&
         (scope->post_finish || scope->observation_open) &&
         scope->observation_state == WL_SESSION_READY_REFUSAL_NONE) {
         if (scope->observation_open)

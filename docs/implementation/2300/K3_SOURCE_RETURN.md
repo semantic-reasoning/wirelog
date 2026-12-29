@@ -496,6 +496,13 @@ their existing path. A framed JOIN also observes the active caller before
 checking the three unary entries. The expanded counts then fall to 937
 ordinary intervals (peak 387) and 1,462 batch intervals (peak 412).
 
+A C1 validation callback still receives no BANK authority. Sample
+the linked caller before that callback. After a staged presentation,
+only a test callback can separate the two adjacent retirement checks.
+Production keeps the one before release. The same two histories now
+contain 808 and 1,132 expanded excess intervals respectively. The peaks
+remain 387 and 412.
+
 The larger count refutes the complete bound on these histories even
 where the historical count alone no longer does. The gate rejects either
 kind of excess and still requires a separate upper proof after both
