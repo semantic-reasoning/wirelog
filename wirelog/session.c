@@ -10340,7 +10340,21 @@ wl_session_snapshot_run(wl_session_t *session, wirelog_on_tuple_fn callback,
             if (wl_session_test_before_source_observation)
                 wl_session_test_before_source_observation(session, true);
 #endif
-            rc = wl_session_source_footer(session);
+            /* The columnar preflight returns this loan at its first
+             * BANK action. Nested and foreign backends settle here. */
+            if (callback && !scope->previous && !wl_session_snapshot_entry &&
+                session->owns_operation_admission &&
+                scope->admission->source_bank &&
+                session->backend == wl_backend_columnar() &&
+                !session->input_load_failed) {
+                rc = wl_evaluation_control_source_operation_open_owned(
+                    scope->admission->source_bank, &entry.context);
+                if (!rc) {
+                    entry.session = session;
+                    wl_session_snapshot_entry = &entry;
+                    wl_session_snapshot_entry_tick(session);
+                }
+            } else rc = wl_session_source_footer(session);
             if (rc) return wl_session_source_unstarted_end(scope, rc);
         }
     }

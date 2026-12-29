@@ -153,11 +153,12 @@ caller or Windows bound.
 
 For a lexical action and a constructor with neither a loan nor a parent,
 Core checks for a recursive host, outer Native issuer and bridge. With
-all three absent it can perform the sealed rearm and publication under
-the same control lock in `source_metadata_start`. BANK stays locked
-through context installation. The previous report, quiescence, private
-class, attachment, reference pair, inactive publication and fixed limit
-are checked before resetting the private counter. The NULL entry selects
+all three absent, `source_metadata_start` holds BANK through context
+installation. A fixed settlement preserves the private id of one, class,
+attachment, reference pair, inactive publication and fixed limit under
+that exclusion. Only a lexical request on a quiescent lane can consume
+that proof. Other reports and all metadata requests still take the control
+lock and check the full tuple before resetting the private counter. The NULL entry selects
 the same neutral cancellation read as generic BEGIN. BOOT still decides
 whether work can proceed. Both issuers publish private generation one
 directly. An unhosted lexical action rechecks the host after dispatch and
@@ -170,6 +171,15 @@ The rejection fixture presents both issuers with extra references,
 a transferred owner, an active attempt, an unverified report, foreign
 controls at exhaustion and during a live successor, and a changed limit.
 All must refuse before dispatch and preserve the previous accounting.
+
+On a non-nested controlled columnar C1 Snapshot with a callback, the
+first fixed OPERATION payment stays linked through backend entry. The
+first bind or state read ends it before acquiring BANK for a new action.
+An earlier return settles the same context in the caller. A stop before
+the debit consumes zero. A stop after it or at preflight exit consumes
+ten. No authority reaches a tuple callback. Other unhosted fixed
+observations use the locked constructor settlement immediately and
+retain the actual final checkpoint and report verification.
 
 A shorter rearm can leave the largest connected interval equal to the
 largest single membership slice. To catch resets at an overlapping BEGIN

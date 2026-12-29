@@ -4457,41 +4457,49 @@ wl_evaluation_control_source_metadata_start(
     if (lane->retained_state != WL_EVALUATION_CONTROL_SOURCE_QUIESCENT
         || !control || lane->context || lane->running || lane->callback_active
         || (lane->id && !lane->report_status)) return EBUSY;
-    if (wl_mutex_lock(&control->mutex)) return EIO;
+    /* Unhosted lexical reentry holds BANK. A fixed report proves
+     * the sealed owner, ref pair, inactive id1 and unchanged capacity.
+     * Other reports and every metadata request use the full proof. */
+    bool fixed = !entry && lane->report_status ==
+        WL_EVALUATION_CONTROL_SOURCE_REPORT_FIXED_REARM;
+    if (!fixed) {
+        if (wl_mutex_lock(&control->mutex)) return EIO;
 #ifdef _MSC_VER
-    uint64_t references = (uint64_t)atomic_fetch_add_explicit(
-        &control->references, UINT64_C(0), memory_order_acquire);
+        uint64_t references = (uint64_t)atomic_fetch_add_explicit(
+            &control->references, UINT64_C(0), memory_order_acquire);
 #else
-    uint64_t references = atomic_load_explicit(&control->references,
-            memory_order_acquire);
+        uint64_t references = atomic_load_explicit(&control->references,
+                memory_order_acquire);
 #endif
-    if (control->source_bank_class != bank || control->owner != lane
-        || references != UINT64_C(2) || control->active
-        || wl_evaluation_control_active_attempt_id(control)
-        || control->configured_limit !=
-        WL_EVALUATION_CONTROL_SOURCE_PHASE_CAPACITY) {
-        if (wl_mutex_unlock(&control->mutex)) abort();
-        return EBUSY;
+        if (control->source_bank_class != bank || control->owner != lane
+            || references != UINT64_C(2) || control->active
+            || wl_evaluation_control_active_attempt_id(control)
+            || control->configured_limit !=
+            WL_EVALUATION_CONTROL_SOURCE_PHASE_CAPACITY) {
+            if (wl_mutex_unlock(&control->mutex)) abort();
+            return EBUSY;
+        }
+        /* This exact Source class alone may reuse its private id space, after
+         * the prior actual report and ref2/quiescence proof. No Original reset. */
+        control->attempt_id = 1;
+        control->attempt_limit = control->configured_limit;
+        control->accounting_error = 0;
+        lane->id = 1;
     }
-    /* This exact Source class alone may reuse its private id space, after
-     * the prior actual report and ref2/quiescence proof. No Original reset. */
-    control->attempt_id = 1;
     lane->charged_total = 0;
     lane->report_status = WL_EVALUATION_CONTROL_SOURCE_REPORT_UNVERIFIED;
     control->active = true;
-    control->attempt_limit = control->configured_limit;
-    control->consumed = 0; control->stop = WL_EVALUATION_CONTROL_NONE;
+    control->consumed = 0;
+    control->stop = WL_EVALUATION_CONTROL_NONE;
     WL_RECEIPT_ISSUE(control);
-    control->accounting_error = 0;
     (void)atomic_exchange_explicit(&control->active_attempt_id,
         control->attempt_id, memory_order_release);
-    lane->id = 1; lane->running = true;
-    /* A lexical BEGIN needs the same neutral read as begin_record.
-     * BOOT still decides cancellation before dispatch. No metadata
-     * checkpoint or early settlement belongs to this caller. */
+    lane->running = true;
+    /* BOOT decides cancellation. The lexical caller only needs a
+     * neutral read of the published generation here. */
     if (!entry) {
         WL_EVALUATION_CONTROL_NEUTRAL_READ(control);
-        if (wl_mutex_unlock(&control->mutex)) abort();
+        if (!fixed && wl_mutex_unlock(&control->mutex)) abort();
         return 0;
     }
     entry->begun = true;
@@ -6011,15 +6019,13 @@ wl_evaluation_control_source_metadata_enter_close_owned(
     return WL_EVALUATION_CONTROL_SOURCE_METADATA_OPEN;
 }
 
-/* Fixed observation class: no recipe, callback, state read or Native body.
- * The local context never leaves this owning frame or supplies authority. */
-int
-wl_evaluation_control_source_operation_observe_owned(
-    wl_evaluation_control_source_bank_t *bank)
+static int
+wl_evaluation_control_source_operation_begin_owned(
+    wl_evaluation_control_source_bank_t *bank,
+    wl_evaluation_control_source_context_t *context, bool keep)
 {
-    wl_evaluation_control_source_context_t context;
     int entered = wl_evaluation_control_source_metadata_enter_issued(bank,
-            &context);
+            context);
     if (entered) return entered <
                0 ? -entered : WL_EVALUATION_CONTROL_CANCELLED;
     /* OPEN must settle before this automatic context dies. Lock failure is
@@ -6027,8 +6033,8 @@ wl_evaluation_control_source_operation_observe_owned(
     if (wl_evaluation_control_source_bank_lock(bank)) abort();
     wl_evaluation_control_source_lane_state_t *lane =
         &bank->lanes[WL_EVALUATION_CONTROL_SOURCE_OPERATION];
-    if (lane->context != &context || !lane->running || lane->callback_active
-        || context.identity != &context) abort();
+    if (lane->context != context || !lane->running || lane->callback_active
+        || context->identity != context) abort();
 #ifdef WL_SESSION_TEST_HOOKS
     wl_evaluation_control_source_metadata_test_cancel(lane, 2);
 #endif
@@ -6037,11 +6043,44 @@ wl_evaluation_control_source_operation_observe_owned(
 #ifdef WL_SESSION_TEST_HOOKS
     if (!rc) wl_evaluation_control_source_metadata_test_cancel(lane, 3);
 #endif
-    int finished = wl_evaluation_control_source_bank_finish_phase(lane);
+    /* Snapshot alone may retain the successful fixed payment across
+     * backend preflight. A stop at exit preserves the cold-input seal.
+     * Never publish this loan on a failed checkpoint. */
+    if (keep && !rc) {
+        rc = wl_evaluation_control_source_observation_zero_locked(lane);
+        if (!rc) {
+            lane->observation =
+                WL_EVALUATION_CONTROL_SOURCE_OBSERVATION_GENERIC;
+            wl_evaluation_control_source_bank_unlock(bank);
+            return 0;
+        }
+    }
+    int finished = wl_evaluation_control_source_bank_unhosted() ?
+        wl_evaluation_control_source_bank_finish_observed_constructor_phase(
+        bank, WL_EVALUATION_CONTROL_SOURCE_OPERATION, context, NULL, NULL) :
+        wl_evaluation_control_source_bank_finish_phase(lane);
     lane->context = NULL;
-    context.identity = NULL;
+    context->identity = NULL;
     wl_evaluation_control_source_bank_unlock(bank);
     return rc ? rc : finished;
+}
+
+int
+wl_evaluation_control_source_operation_observe_owned(
+    wl_evaluation_control_source_bank_t *bank)
+{
+    wl_evaluation_control_source_context_t context;
+    return wl_evaluation_control_source_operation_begin_owned(bank, &context,
+               false);
+}
+
+int
+wl_evaluation_control_source_operation_open_owned(
+    wl_evaluation_control_source_bank_t *bank,
+    wl_evaluation_control_source_context_t *context)
+{
+    return wl_evaluation_control_source_operation_begin_owned(bank, context,
+               true);
 }
 
 #ifdef WL_SESSION_TEST_HOOKS

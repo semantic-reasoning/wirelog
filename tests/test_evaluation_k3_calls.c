@@ -612,7 +612,7 @@ history(bool snapshot, bool batch)
                     && !bank.execution_status && !bank.cleanup_status);
             }
         }
-        if (!batch && snapshot) {
+        if (snapshot) {
             /* Fresh, removed and restored inputs. Refuse both sides of
              * the fixed debit and the last preflight observation. */
             const unsigned phases[] = {1, 2, 3, 5};
@@ -621,16 +621,22 @@ history(bool snapshot, bool batch)
                 wl_evaluation_control_report_t bank, before = {0}, after = {0};
                 int prior = pass ? 0 : ENOENT;
                 CHECK(wl_evaluation_control_report(control, &before) == prior);
-                wl_evaluation_control_test_source_observation_cancel_at =
-                    phases[i];
+                unsigned *cancel = batch && phases[i] < 5 ?
+                    &wl_evaluation_control_test_source_metadata_cancel_at :
+                    &wl_evaluation_control_test_source_observation_cancel_at;
+                *cancel = phases[i];
                 CHECK(wl_session_snapshot(session, tuple, &denied) ==
                     WL_EVALUATION_CONTROL_CANCELLED);
                 CHECK(
-                    !wl_evaluation_control_test_source_observation_cancel_at &&
+                    !*cancel &&
                     !denied.seen && !events.seen &&
                     !wl_evaluation_control_active_attempt_id(control) &&
                     wl_evaluation_control_report(control, &after) == prior &&
                     before.attempt_id == after.attempt_id &&
+                    before.limit == after.limit &&
+                    before.stop_reason == after.stop_reason &&
+                    before.execution_status == after.execution_status &&
+                    before.cleanup_status == after.cleanup_status &&
                     before.result == after.result &&
                     before.consumed == after.consumed &&
                     !wl_session_test_source_unstarted_reset_cancel(session,

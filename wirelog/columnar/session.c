@@ -44668,6 +44668,8 @@ col_session_snapshot_controlled(wl_session_t *session,
     }
     wl_controlled_step_state_t state;
     if (session->source_c1_admission) {
+        int cut = wl_session_snapshot_entry_end(session);
+        if (cut) return cut;
         int state_rc = wl_session_source_admission_state_read(session, &state);
         if (state_rc) return state_rc;
         if (wl_session_source_footer(session)) abort();

@@ -742,6 +742,12 @@ int wl_evaluation_control_source_metadata_enter_close_owned(
 int wl_evaluation_control_source_operation_observe_owned(
     wl_evaluation_control_source_bank_t *);
 
+/* C1 Snapshot extends the fixed OP through static guards. On success
+ * the final-address context must be ended before the next BANK action. */
+int wl_evaluation_control_source_operation_open_owned(
+    wl_evaluation_control_source_bank_t *,
+    wl_evaluation_control_source_context_t *);
+
 /* Private ordinary STEP observation lifetime. Fresh final-address context and
  * live owning BANK are accessible/disjoint. Only OPEN initializes context;
  * first0/fixed10/post10zero all precede publication. Poll/end have no positive
