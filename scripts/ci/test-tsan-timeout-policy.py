@@ -279,7 +279,7 @@ class TsanTimeoutPolicyTests(unittest.TestCase):
 
     def test_main_shard_matrix_matches_build_and_collector(self):
         workflow = self.sources["ci-main.yml"]
-        for compiler, count in (("gcc", 8), ("clang", 6)):
+        for compiler, count in (("gcc", 15), ("clang", 13)):
             for suffix in ("-build", "-shards", ""):
                 job_id = f"tsan-{compiler}{suffix}"
                 with self.subTest(job=job_id):
