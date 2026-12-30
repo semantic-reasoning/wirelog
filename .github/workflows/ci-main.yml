@@ -659,7 +659,7 @@ jobs:
     timeout-minutes: 60
     env:
       TSAN_COMPILER: gcc
-      TSAN_COUNT: 8
+      TSAN_COUNT: 15
     steps: &main-tsan-build
       - uses: actions/checkout@v5
 
@@ -743,7 +743,7 @@ jobs:
           if-no-files-found: error
 
   tsan-gcc-shards:
-    name: TSan / ubuntu-26.04 / gcc / shard ${{ matrix.shard }} of 8
+    name: TSan / ubuntu-26.04 / gcc / shard ${{ matrix.shard }} of 15
     needs: [tsan-gcc-build]
     if: always() && !cancelled()
     runs-on: ubuntu-26.04
@@ -752,10 +752,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
     env:
       TSAN_COMPILER: gcc
-      TSAN_COUNT: 8
+      TSAN_COUNT: 15
     steps: &main-tsan-shards
       - name: Start shard budget
         run: |
@@ -903,7 +903,7 @@ jobs:
     timeout-minutes: 10
     env:
       TSAN_COMPILER: gcc
-      TSAN_COUNT: 8
+      TSAN_COUNT: 15
     steps: &main-tsan-collector
       - uses: actions/checkout@v5
 
@@ -924,11 +924,11 @@ jobs:
     timeout-minutes: 60
     env:
       TSAN_COMPILER: clang
-      TSAN_COUNT: 6
+      TSAN_COUNT: 13
     steps: *main-tsan-build
 
   tsan-clang-shards:
-    name: TSan / ubuntu-26.04 / clang / shard ${{ matrix.shard }} of 6
+    name: TSan / ubuntu-26.04 / clang / shard ${{ matrix.shard }} of 13
     needs: [tsan-clang-build]
     if: always() && !cancelled()
     runs-on: ubuntu-26.04
@@ -937,10 +937,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]
     env:
       TSAN_COMPILER: clang
-      TSAN_COUNT: 6
+      TSAN_COUNT: 13
     steps: *main-tsan-shards
 
   tsan-clang:
@@ -952,5 +952,5 @@ jobs:
     timeout-minutes: 10
     env:
       TSAN_COMPILER: clang
-      TSAN_COUNT: 6
+      TSAN_COUNT: 13
     steps: *main-tsan-collector

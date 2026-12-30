@@ -1516,7 +1516,7 @@ probe and 3,020 without it.
 ### Main TSan sharding (#2479)
 
 The advisory Main TSan phase starts after the ASan/UBSan jobs. GCC uses
-eight shards and Clang uses six, each over the complete Meson inventory.
+fifteen shards and Clang uses thirteen, each over the complete Meson inventory.
 Each compiler builds once, publishes the ordered unsliced inventory, and
 shares the same build tree with its shards. A workspace or runner environment mismatch
 triggers a logged rebuild. The rebuilt tree must use the same compiler
@@ -1576,6 +1576,28 @@ minutes in `49195736594` and `49189679370`; GCC's six-shard layout reached
 to eight GCC shards and six Clang shards and aligned with PR's
 `--timeout-multiplier 8` allowance on the same hosted `ubuntu-26.04` runners.
 [Main run 49497268782](https://github.com/semantic-reasoning/wirelog/actions/runs/49497268782)
+
+In CI Main run `52504563570` (`12eeeac5`, #2566), after per-test sanitizer
+budgets were raised, all 14 TSan shards recorded zero test failures, zero
+Meson timeouts, and zero ThreadSanitizer warnings, yet GCC shard 5 of 8
+(`350/368` tests) and Clang shards 3 of 6 (`406/492`) and 4 of 6 (`481/492`)
+still hit the 240-minute test-step limit (with Clang shard 1 of 6 finishing at
+237.6 minutes). A replay of Meson's scheduling (`--num-processes 4`,
+non-parallel tests running alone, unexecuted tail tests filled from neighbours)
+reproduces all 11 completed shards within 0.3 minutes and gives whole-suite
+times of `W = 1,318.1` minutes for GCC and `1,134.7` minutes for Clang.
+Substituting Main's 240-minute test-step budget into the sizing formula from
+`docs/CI_TELEMETRY.md` (`1.3 x W / N <= 0.5 x 240`) sets Main TSan to 15 GCC
+shards (`114.2` min formula, `135.5` min slowest replayed shard, `56.5%` of
+240 min; `138.3` min worst phase shift; `189.7` min at 1.4x runner slowdown)
+and 13 Clang shards (`113.5` min formula, `123.9` min slowest replayed shard,
+`51.6%` of 240 min; `130.5` min worst phase shift; `130.6` min with filled tail
+durations doubled; `173.4` min from unrounded replay at 1.4x runner slowdown).
+Raising total Main TSan shard jobs from 14 to 28 increases peak runner demand
+and concurrent downloads of the shared build trees; track aggregate
+runner-minutes, queueing, artifact transfers, and collector runtime on the
+hosted Main run after landing.
+[Main run 52504563570](https://github.com/semantic-reasoning/wirelog/actions/runs/52504563570)
 
 ### TSan test timeout policy (#1728)
 
