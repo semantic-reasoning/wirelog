@@ -40263,9 +40263,11 @@ col_controlled_step_drive(wl_col_session_t *sess,
          * BEGIN refusal leaves it intact; no stale proof crosses forward work. */
         step->failed_retry_paid = step->failed_retry_ready =
             step->failed_retry_mutated = false;
-        if (step->snapshot_owned)
+        if (step->snapshot_owned) {
+            if (!step->snapshot) abort();
             wl_columnar_session_snapshot_attempt_set(step->snapshot,
                 begin.attempt_id);
+        }
         if (step->join_cleanup.phase == WL_COLUMNAR_SESSION_NATIVE_ERROR_DONE)
             step->join_cleanup.phase = WL_COLUMNAR_SESSION_NATIVE_ERROR_INERT;
         if (step->unary_cleanup.phase == WL_COLUMNAR_SESSION_NATIVE_ERROR_DONE)
