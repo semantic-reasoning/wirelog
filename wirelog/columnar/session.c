@@ -7858,13 +7858,17 @@ wl_columnar_session_plan_has_lftj(const wl_plan_t *plan)
 {
     if (!plan->strata || plan->stratum_count > MAX_STRATA) return false;
     for (uint32_t si = 0; si < plan->stratum_count; ++si) {
+        wl_evaluation_control_lifecycle_progress();
         const wl_plan_stratum_t *stratum = &plan->strata[si];
         if (!stratum->relations) continue;
         for (uint32_t ri = 0; ri < stratum->relation_count; ++ri) {
+            wl_evaluation_control_lifecycle_progress();
             const wl_plan_relation_t *relation = &stratum->relations[ri];
             if (!relation->ops) continue;
-            for (uint32_t oi = 0; oi < relation->op_count; ++oi)
+            for (uint32_t oi = 0; oi < relation->op_count; ++oi) {
+                wl_evaluation_control_lifecycle_progress();
                 if (relation->ops[oi].op == WL_PLAN_OP_LFTJ) return true;
+            }
         }
     }
     return false;
@@ -8572,10 +8576,12 @@ col_session_create_internal(const wl_plan_t *plan, uint32_t num_workers,
             sess->k3_emergency_grants[i] = reserve;
         }
     }
+    wl_evaluation_control_lifecycle_progress();
     sess->base.source_c1_admission = options && options->evaluation_control
         && sess->num_workers == 1 && plan->stratum_count <= MAX_STRATA
         && (sess->join_batch_bytes || wl_columnar_session_plan_has_lftj(plan));
     for (uint32_t si = 0; si < plan->stratum_count && si < MAX_STRATA; si++) {
+        wl_evaluation_control_lifecycle_progress();
         sess->stratum_is_monotone[si] = plan->strata[si].is_monotone;
         if (plan->strata[si].is_recursive)
             sess->base.source_c1_admission = false;
@@ -9006,6 +9012,7 @@ col_session_destroy(wl_session_t *session)
     }
     free((void *)sess->rels);
     session_rels_release(&sess->rels_reservation);
+    wl_evaluation_control_lifecycle_progress();
     /* Free relation name hash table (Issue #281) */
     session_rel_free_hash(sess);
     col_mat_cache_detach_reclaimer(&sess->mat_cache);
@@ -17879,6 +17886,10 @@ wl_columnar_session_prepared_retry_retention(const wl_col_session_t *sess,
            && wl_columnar_session_prepared_parent_actor(&step->prepared_parent);
 }
 
+static bool wl_columnar_session_observed_origin_check(
+    const wl_col_session_t *, const wl_columnar_controlled_step_t *,
+    const wl_session_source_finance_t *);
+
 static void
 wl_columnar_session_completed_capture(wl_col_session_t *sess,
     wl_columnar_controlled_step_t *step,
@@ -17904,7 +17915,8 @@ wl_columnar_session_completed_capture(wl_col_session_t *sess,
     if (source && sess->base.source_c1_admission &&
         sess->base.source_ordinary_join_candidate && source->active)
         wl_evaluation_control_held_progress(source->control, source->id);
-    if (!wl_columnar_session_observed_origin_current(sess, step)) return;
+    if (!wl_columnar_session_observed_origin_check(sess, step,
+        source && source->active ? source : NULL)) return;
     if (source && sess->base.source_c1_admission &&
         sess->base.source_ordinary_join_candidate && source->active)
         wl_evaluation_control_held_progress(source->control, source->id);
@@ -28723,8 +28735,9 @@ static bool wl_columnar_session_native_error_thread(
     const wl_columnar_controlled_step_t *);
 
 static bool
-wl_columnar_session_observed_origin_current(const wl_col_session_t *sess,
-    const wl_columnar_controlled_step_t *step)
+wl_columnar_session_observed_origin_check(const wl_col_session_t *sess,
+    const wl_columnar_controlled_step_t *step,
+    const wl_session_source_finance_t *source)
 {
     wl_columnar_session_extrema_retirement_cut(step);
     if (!sess || !step || sess->controlled_step != step) return false;
@@ -28734,6 +28747,10 @@ wl_columnar_session_observed_origin_current(const wl_col_session_t *sess,
         || o->transaction != step->transaction ||
         !o->thread_valid) return false;
     wl_session_source_k3_progress(&sess->base);
+    /* Original has already finished during completed-owner capture.
+     * Keep its caller's live financier across the identity checks. */
+    if (source) wl_evaluation_control_held_progress(source->control,
+            source->id);
     wl_columnar_session_extrema_retirement_cut(step);
     if (!o->control || o->control != sess->base.evaluation_control
         || !o->attempt_id || !o->operation_identity
@@ -28749,6 +28766,13 @@ wl_columnar_session_observed_origin_current(const wl_col_session_t *sess,
 #else
     return pthread_equal(o->thread, pthread_self()) != 0;
 #endif
+}
+
+static bool
+wl_columnar_session_observed_origin_current(const wl_col_session_t *sess,
+    const wl_columnar_controlled_step_t *step)
+{
+    return wl_columnar_session_observed_origin_check(sess, step, NULL);
 }
 
 static unsigned
@@ -34139,6 +34163,7 @@ wl_columnar_session_prepared_parent_drive(wl_col_session_t *sess,
     wl_columnar_session_observed_origin_t *o = &step->observed_origin;
     wl_columnar_session_financier_t *f = &o->terminal_funding;
     wl_session_source_k3_progress(&sess->base);
+    if (close) wl_session_source_close_progress(&sess->base);
     int entry = wl_session_source_original_entry(&sess->base, step, false);
     if (close) wl_session_source_close_progress(&sess->base);
     if (entry) {
@@ -41988,13 +42013,14 @@ wl_columnar_session_completed_validate(
     const wl_columnar_controlled_step_t *step = validation->step;
     if (!sess || !step || sess->controlled_step != step
         || !wl_columnar_session_completed_live(step)) return EINVAL;
+    wl_session_source_terminal_progress(&sess->base);
     const wl_columnar_session_completed_owner_t *c = &step->completed_owner;
     const wl_columnar_session_observed_origin_t *o = &step->observed_origin;
     if (c->session != sess || c->step != step || !c->actor_valid
         || c->phase > WL_COLUMNAR_SESSION_COMPLETED_HANDOFF
         || !c->ticket || !c->operation_id || !c->generation
         || c->operation_identity != step->operation_identity) return EINVAL;
-    wl_session_source_terminal_progress(&sess->base);
+    if (!context) wl_session_source_validation_progress(&sess->base);
     int pinned = wl_session_source_completed_rebegin_pin(&sess->base, step,
             c->ticket, c->operation_identity, c->operation_id);
     if (pinned) return pinned;

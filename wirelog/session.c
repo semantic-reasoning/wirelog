@@ -779,6 +779,19 @@ wl_session_source_private_step_progress(const wl_session_t *session)
         wl_evaluation_control_source_linked_progress(&scope->bank_context);
 }
 
+/* Completed validation can run outside the READY callback. Observe only
+* the current STEP's own linked OPERATION, never a different session. */
+void
+wl_session_source_validation_progress(const wl_session_t *session)
+{
+    const wl_session_source_scope_t *scope = wl_session_source_scope;
+    if (scope && scope->session == session && scope->observation_open &&
+        (scope->private_step || (scope->metadata_step &&
+        session->source_c1_admission &&
+        session->source_ordinary_join_candidate)))
+        wl_evaluation_control_source_linked_progress(&scope->bank_context);
+}
+
 void
 wl_session_source_join_original_progress(const void *root)
 {

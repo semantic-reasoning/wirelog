@@ -1444,6 +1444,7 @@ C1 can open its return observation before detaching a settled financier.
 
 ### Fixed arguments on actual internal calls
 
+The two tables in this section describe the measurement at `7ce650a2`.
 Each instrumented internal entry adds one target evaluation and one unit
 per fixed argument to the historical call unit. The declaration supplies
 the arity even for indirect calls. A call expression contributes nothing
@@ -1491,6 +1492,28 @@ private allocation and attachment together only after closing. Extra
 references survive. Differential retirement accounts the recorded bytes
 before freeing storage and clears the ledger link to avoid a second debit.
 
+### Incoming held cancellation read
+
+An atomic initializer is outside the call-free expression floor. Include
+the held cancellation front before its endpoint. The control identifier,
+member address and address operator cost three. The zero, memory order
+and intrinsic cost another three. Charging only those six omitted units
+at `7ce650a2` exposed 80 ordinary and 117 batch intervals above 256. The
+peak was 262 in both histories.
+
+Sample the live constructor during classification, including each stratum,
+relation and operator, and the destructor before releasing the hash.
+Bracket Original entry under the checked CLOSE guard. During completion,
+retain the active financier through the origin check, observe the terminal
+grant before owner validation and observe the linked STEP before the pin
+outside READY. The 44 BOOK rows and both public transcripts are unchanged.
+
+| Linux Clang C11 and POSIX | Intervals | Joined | CREATE | STEP | Snapshot | CLOSE |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Ordinary | 8,661,344 | 8,420,515 | 244 | 256 | 256 | 250 |
+| Batch | 22,824,700 | 22,276,332 | 244 | 255 | 256 | 250 |
+
+The four peaks include unmatched spans. These remain mandatory counts.
 These measurements still omit operations listed under expanded scalar
 counterexamples. Passing the regression checks leaves the independent
 whole-call upper, correlated carry and platform qualifications open.

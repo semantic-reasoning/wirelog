@@ -102,6 +102,15 @@ def entry_extra(fn):
     return 1 + sum(child["kind"] == "ParmVarDecl" for child in fn.get("inner", []))
 
 
+def held_front(op, args):
+    if op != "__c11_atomic_fetch_add" or len(args) != 3:
+        raise ValueError("changed held observation")
+    units = [floor(arg, True) for arg in args]
+    if units != [3, 1, 1]:
+        raise ValueError("changed held observation arguments")
+    return f"wl_k3_extra({1 + sum(units)}),"
+
+
 def rewrite(source, tree, controller, production):
     edits = {}
     stores = Counter()
@@ -388,6 +397,11 @@ def rewrite(source, tree, controller, production):
                             f"{control}->attempt_id,{control}->consumed,{work}),",
                         )
                     wrap(node, access + ",")
+                    if name == "wl_evaluation_control_held_progress" and atomic:
+                        # The containing declaration is excluded by plain().
+                        # Count the intrinsic, &control->cancelled, order and
+                        # zero on the incoming side of the actual read.
+                        wrap(node, held_front(op, args))
                     if store:
                         stores[name] += 1
                     identity = (
@@ -448,7 +462,13 @@ def rewrite(source, tree, controller, production):
         pieces.append(source[pos:index])
         pieces.extend(text)
         pos = index
-    return b"".join(pieces) + source[pos:]
+    result = b"".join(pieces) + source[pos:]
+    if controller and production:
+        # This is the only cancellation read in held_progress. A charge
+        # moved after the split would price the following interval.
+        if result.count(b'wl_k3_extra(6),((wl_k3_boundary("wl_evaluation_control_held_progress/atomic"') != 1:
+            raise ValueError("missing incoming held read cost")
+    return result
 
 
 def plain(node):
@@ -562,6 +582,10 @@ def check_extra_costs():
     # the loaded member, one explicit cast and one store. The shorter
     # historical count excludes the address, load and cast.
     member = {"kind": "MemberExpr", "inner": [{"kind": "DeclRefExpr"}]}
+    address = {"kind": "UnaryOperator", "opcode": "&", "inner": [member]}
+    args = [address, {"kind": "DeclRefExpr"}, {"kind": "IntegerLiteral"}]
+    if held_front("__c11_atomic_fetch_add", args) != "wl_k3_extra(6),":
+        raise ValueError("held RMW must take a 250 prefix to 256 and a 251 prefix to 257")
     load = {"kind": "ImplicitCastExpr", "castKind": "LValueToRValue", "inner": [member]}
     cast = {"kind": "CStyleCastExpr", "inner": [load]}
     store = {"kind": "BinaryOperator", "opcode": "=", "inner": [member, cast]}
