@@ -1017,6 +1017,26 @@ wl_evaluation_control_held_sample(wl_evaluation_control_t *control, uint64_t id)
 
 #ifdef WL_SESSION_TEST_HOOKS
 static WL_EVALUATION_CONTROL_SOURCE_THREAD_LOCAL uint64_t wl_held_samples;
+static WL_EVALUATION_CONTROL_SOURCE_THREAD_LOCAL const wl_evaluation_control_t *
+    wl_held_watch_control;
+static WL_EVALUATION_CONTROL_SOURCE_THREAD_LOCAL uint64_t wl_held_watch_id;
+static WL_EVALUATION_CONTROL_SOURCE_THREAD_LOCAL uint64_t wl_held_watch_samples;
+
+void
+wl_evaluation_control_test_watch_held(const wl_evaluation_control_t *control,
+    uint64_t id)
+{
+    wl_held_watch_control = control;
+    wl_held_watch_id = id;
+    wl_held_watch_samples = 0;
+}
+
+uint64_t
+wl_evaluation_control_test_watched_held_samples(void)
+{
+    return wl_held_watch_samples;
+}
+
 static WL_EVALUATION_CONTROL_SOURCE_THREAD_LOCAL uint64_t
     wl_join_original_samples;
 
@@ -1045,6 +1065,8 @@ wl_evaluation_control_held_progress(wl_evaluation_control_t *control,
     (void)observed;
 #ifdef WL_SESSION_TEST_HOOKS
     ++wl_held_samples;
+    if (control == wl_held_watch_control && id == wl_held_watch_id)
+        ++wl_held_watch_samples;
 #endif
 }
 

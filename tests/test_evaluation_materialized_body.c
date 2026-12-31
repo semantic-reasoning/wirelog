@@ -1341,8 +1341,22 @@ main(int argc, char **argv)
     CHECK(atomic_load_explicit(&memory_peer.state, memory_order_relaxed)
         == (memory_mode ? WL_COLUMNAR_MEMORY_RESERVATION_RELEASED
             : WL_COLUMNAR_MEMORY_RESERVATION_EMPTY));
-    for (unsigned i = 0; i != 2;
-        ++i) CHECK(!wl_session_try_destroy(&sessions[i]));
+    if (sticky_cut) {
+        /* The injected OPERATION cancellation also denies checked CLOSE.
+         * Reset only that cancellation, leaving identity exhaustion intact. */
+        wl_session_t *saved = sessions[0];
+        wl_evaluation_control_report_t bank;
+        CHECK(wl_session_try_destroy(&sessions[0]) == EAGAIN &&
+            sessions[0] == saved && wl_session_step(saved) == EBUSY &&
+            !wl_evaluation_control_active_attempt_id(control) &&
+            !wl_session_test_source_close_guard_reset(saved, &bank) &&
+            bank.attempt_id && bank.limit == 768 && !bank.consumed &&
+            bank.result == WL_EVALUATION_CONTROL_CANCELLED &&
+            bank.stop_reason == WL_EVALUATION_CONTROL_CANCELLED &&
+            !bank.execution_status && !bank.cleanup_status);
+    }
+    for (unsigned i = 0; i != 2; ++i)
+        CHECK(!wl_session_try_destroy(&sessions[i]) && !sessions[i]);
     wl_evaluation_control_release(control); wl_plan_free(plan);
     wirelog_program_free(program);
     CHECK(!wl_columnar_memory_reserved(wl_columnar_memory_governor_ref_get(

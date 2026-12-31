@@ -240,8 +240,21 @@ retained_bind(unsigned cursor, unsigned stop)
     fixture_t f; init(&f, true);
     wl_session_t *session = f.sessions[0];
     CHECK(wl_session_step(session) == EAGAIN);
-    for (unsigned i = 0; i != cursor;
-        ++i) CHECK(wl_session_step(session) == EAGAIN);
+    /* A successful predecessor parks its own transferable standby. Stop
+     * just after publishing the last predecessor so the target cursor
+     * can take an independent retained ticket. */
+    for (unsigned i = 0; i != cursor; ++i) {
+        if (i + 1 == cursor)
+            wl_evaluation_control_test_source_metadata_cancel_at = 4;
+        CHECK(wl_session_step(session) == EAGAIN);
+    }
+    if (cursor) {
+        wl_evaluation_control_report_t prior;
+        CHECK(!wl_evaluation_control_test_source_metadata_cancel_at &&
+            !wl_session_test_source_pending_reset_cancel(session, &prior) &&
+            prior.result == WL_EVALUATION_CONTROL_CANCELLED &&
+            prior.consumed == 10);
+    }
     wl_backend_pending_bind_t pending;
     CHECK(!session->backend->session_controlled_financial_offer(session,
         &pending)

@@ -218,6 +218,10 @@ void wl_evaluation_control_registration_sample(wl_evaluation_control_t *,
 extern unsigned wl_evaluation_control_test_registration_cancel_at;
 extern unsigned wl_evaluation_control_test_registration_samples;
 uint64_t wl_evaluation_control_test_held_samples(void);
+/* Count one generation on this thread. Pass NULL to stop watching. */
+void wl_evaluation_control_test_watch_held(const wl_evaluation_control_t *,
+    uint64_t);
+uint64_t wl_evaluation_control_test_watched_held_samples(void);
 uint64_t wl_evaluation_control_test_join_original_samples(void);
 extern unsigned wl_evaluation_control_test_registration_stops;
 #endif
