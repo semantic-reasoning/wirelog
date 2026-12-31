@@ -1492,7 +1492,7 @@ private allocation and attachment together only after closing. Extra
 references survive. Differential retirement accounts the recorded bytes
 before freeing storage and clears the ledger link to avoid a second debit.
 
-### Incoming held cancellation read
+### Incoming held cancellation read before schema staging
 
 An atomic initializer is outside the call-free expression floor. Include
 the held cancellation front before its endpoint. The control identifier,
@@ -1518,6 +1518,76 @@ These measurements still omit operations listed under expanded scalar
 counterexamples. Passing the regression checks leaves the independent
 whole-call upper, correlated carry and platform qualifications open.
 The diagnostic continues to fail closed without that proof.
+
+### Whole-call expression bounds
+
+Use the [two static configurations](#whole-success-histories-and-replacement-neighborhoods)
+and run `meson test -C "$build" ci_k3_upper ci_k3_call_bounds ci_k3_issuers`
+on each. The [44-row worksheet](K3_WHOLE_COST.md) gives separate C11 and
+POSIX bounds for each entry through final return. The histories include
+nested calls and all EAGAIN turns. The upper diagnostic deliberately exits
+nonzero when a span is still unresolved.
+
+**Scope.** Apply the [scalar rules](../2299/STRING_SOURCE_CARRY.md#expanded-upper-counts)
+to the reached expressions in the production archive. Use the preprocessed
+Clang AST from each translation unit. Count arguments at the call front
+and visit the actual callee body separately. Include internal inline
+wrappers. Count only the call front for external libraries, system calls,
+compiler intrinsics, reserved double-underscore helpers and client code
+outside the instrumented archive. The synthetic trace itself is excluded.
+These are bounds on that scalar projection of these executions. Opaque
+work such as a variable-length copy still needs its own prepaid or
+external boundary justification. The worksheet cannot certify other
+inputs, the fault build, Native carry or Windows ABI costs.
+
+**Derivation.** For a local expression sum the node prices and evaluated
+operands recursively. Pay the condition and decision, then add the
+selected arm once. Do the same for the right operand of a short circuit
+when reached. A zero initializer pays a value and a store per scalar leaf,
+recursing through records and multiplying fixed array lengths. By-value
+aggregate transfer adds the leaf count. Each executed loop condition,
+body and increment contributes separately. Sum these local costs over
+all frames for the whole-call work bound W. A reached unpriced expression,
+an overflowing sum or an exhausted trace stack aborts the diagnostic.
+
+For each span, charge the current expression before execution. When a
+matched access splits it, charge its full price again in the new span.
+A suspended caller does no work while its child runs. On each return
+across one or more splits, restore the suspended expression's price
+before its next operand can run. Induction over nested returns therefore
+covers the prefix and suffix even if a sibling argument crosses another
+split. The sum of padded span costs is W plus these replays. Padding
+cannot issue work, cancel debt or refund an unused grant.
+
+The span counter ignores unmatched events. For a fresh occurrence begin
+with the entire open span, then measure through each of its own accesses
+and retirement. An unrelated observation cannot reset this gross count.
+Check that the number of such intervals equals matched accesses plus
+births. Gross counts overlap. A match alone does not establish that this
+owner finances every action, or that every matched access is a valid
+Source boundary for that action.
+
+| History | W on C11 | W on POSIX | Replay | Matched spans including return | Upper above 256 | Peak |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Ordinary | 1,589,413,038 | 1,589,443,997 | 316,561,587 | 8,420,530 | 2,681,790 | 762 |
+| Batch | 4,193,947,191 | 4,194,083,638 | 795,161,514 | 22,276,356 | 6,568,100 | 729 |
+
+For ordinary STEP calls 3, 6 and 9 the expanded floor is 118. The replay
+upper and independent `repeat-step` static upper both give 256.
+Across 8,661,359 ordinary and 22,824,724 batch raw
+intervals the mandatory lower count finds no excess. A wide padded span
+leaves the quantum unresolved. Its upper alone cannot demonstrate an
+actual violation. Further qualification requires tighter ordering and
+disjoint cost attribution, plus the carry and ABI evidence above.
+
+**Repairs.** The two schema paths used complete zero-initialized relation
+images. Each had 144 scalar leaves on the inspected Linux layout, costing
+288 before surrounding work. Stage only 14 leaves for schema installation
+and build directly into a private Arrow schema for type replacement.
+Observe construction while populating names and Arrow fields. In the
+arrangement retirement path, observe the paid generation again before
+the prepaid ACK. The earlier trace reached 264 on this path. The new
+observation preserves the existing amount and acknowledgement sequence.
 
 On checked JOIN destruction, the preparation guard opens before scope
 setup. After the emergency grants settle, a remaining Snapshot funding

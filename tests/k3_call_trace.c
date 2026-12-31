@@ -3,6 +3,7 @@
  * rejected samples so this trace cannot grant any observation credit. */
 #include <errno.h>
 #include <limits.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -14,7 +15,7 @@ typedef struct {
     const void *control;
     const char *issuer;
     unsigned long long key, id, serial, last, peak, marks, terminal, payments;
-    unsigned long long amount, last_debit;
+    unsigned long long amount, last_debit, upper_start;
     /* O + one private, O + multiple private. Never move the amounts
      * across a new publication, even if key and generation repeat. */
     struct {
@@ -77,6 +78,105 @@ static _Thread_local struct {
     const char *crossing, *peak_crossing;
 } trace;
 
+/* Independent source envelope. An occurrence of a full expression is
+ * counted once in work. To cover arbitrary operand order around cuts,
+ * repeat the envelope in the next interval after a matching access and
+ * on each return to a suspended expression that crossed such an access.
+ * A replay cannot pay for work and never enters the receipt ledger. */
+static _Thread_local struct {
+    wl_k3_units_t clock, gap, work, replay, peak, excess, spans;
+    wl_k3_units_t owner_peak, owner_intervals;
+    unsigned depth;
+    struct {
+        wl_k3_units_t amount, since;
+    } frames[1024];
+} upper;
+
+void
+wl_k3_upper_push(void)
+{
+    if (upper.depth == 1024) abort();
+    upper.frames[upper.depth].amount = 0;
+    upper.frames[upper.depth].since = upper.clock;
+    ++upper.depth;
+}
+
+static void
+wl_k3_upper_add(wl_k3_units_t amount, bool replay)
+{
+    if (amount > ULLONG_MAX - upper.work - upper.replay) abort();
+    if (replay) upper.replay += amount;
+    else upper.work += amount;
+    upper.gap += amount;
+    if (upper.gap > upper.peak) upper.peak = upper.gap;
+}
+
+void
+wl_k3_upper_price(wl_k3_units_t amount, const char *fn, unsigned site)
+{
+    if (!trace.depth || trace.fault) return;
+    if (!upper.depth || !amount) {
+        fprintf(stderr, "unpriced expression in %s at byte %u\n", fn, site);
+        abort();
+    }
+    unsigned i = upper.depth - 1;
+    upper.frames[i].amount = amount;
+    upper.frames[i].since = upper.clock;
+    wl_k3_upper_add(amount, false);
+}
+
+int
+wl_k3_upper_arm(wl_k3_units_t yes, wl_k3_units_t no, int predicate)
+{
+    if (trace.depth && !trace.fault) {
+        if (!upper.depth) abort();
+        wl_k3_units_t amount = predicate ? yes : no;
+        wl_k3_upper_add(amount, false);
+        upper.frames[upper.depth - 1].amount += amount;
+    }
+    return predicate;
+}
+
+static void
+wl_k3_upper_resume(void)
+{
+    if (!upper.depth || !trace.depth || trace.fault) return;
+    unsigned i = upper.depth - 1;
+    if (upper.frames[i].since != upper.clock) {
+        upper.frames[i].since = upper.clock;
+        wl_k3_upper_add(upper.frames[i].amount, true);
+    }
+}
+
+void
+wl_k3_upper_pop(unsigned *unused)
+{
+    (void)unused;
+    if (!upper.depth) abort();
+    --upper.depth;
+    wl_k3_upper_resume();
+}
+
+static void
+wl_k3_upper_split(bool done)
+{
+    if (++upper.clock == 0) abort();
+    ++upper.spans;
+    if (upper.gap > 256) ++upper.excess;
+    upper.gap = 0;
+    if (!done) {
+        wl_k3_upper_resume();
+        return;
+    }
+    if (upper.spans != trace.linked_intervals ||
+        upper.owner_intervals != trace.retired_marks + trace.issued) abort();
+    fprintf(stderr, "UPPER %s %llu %llu %llu %llu %llu %llu %llu\n",
+        trace.api, upper.spans, upper.work, upper.replay, upper.peak,
+        upper.excess, upper.owner_intervals, upper.owner_peak);
+    upper.spans = upper.work = upper.replay = upper.peak = upper.excess = 0;
+    upper.owner_intervals = upper.owner_peak = 0;
+}
+
 void
 wl_k3_enter(const char *api, const void *root)
 {
@@ -96,6 +196,14 @@ wl_k3_interval(wl_k3_attempt_t *a)
     if (interval > a->terminal) a->terminal = interval;
     if (interval > a->peak) a->peak = interval;
     a->last = ledger.clock;
+    if (!trace.fault) {
+        wl_k3_units_t now = upper.work + upper.replay;
+        if (now < a->upper_start) abort();
+        wl_k3_units_t span = now - a->upper_start;
+        if (span > upper.owner_peak) upper.owner_peak = span;
+        ++upper.owner_intervals;
+        a->upper_start = now;
+    }
 }
 
 /* A change of membership ends a disjoint slice. It never ends a
@@ -310,6 +418,9 @@ wl_k3_publish(const void *control, wl_k3_units_t key, wl_k3_units_t id,
     ++trace.issued;
     ledger.live[ledger.active++] = (wl_k3_attempt_t){
         .control = control, .issuer = issuer, .key = key, .id = id,
+        /* Include the entire open interval on publication. A different
+         * controller's observation never restarts this occurrence. */
+        .upper_start = upper.work + upper.replay - upper.gap,
         .serial = ++ledger.serial, .last = ledger.clock
     };
 }
@@ -595,6 +706,7 @@ wl_k3_boundary(const char *site, unsigned long long identity,
                 trace.linked_peak = trace.linked_gap;
             trace.linked_gap = 0;
             ++trace.linked_intervals;
+            wl_k3_upper_split(!strcmp(site, "return"));
         }
         if (expanded > trace.expanded_peak) trace.expanded_peak = expanded;
         if (expanded > 256) ++trace.expanded_excess;

@@ -1187,6 +1187,10 @@ if host_machine.system() == 'linux' and cc.get_id() == 'clang'
        args: [meson.project_source_root() / 'scripts/ci/check-k3-call-bounds.py',
               meson.project_build_root()],
        suite: 'abi', timeout: 180)
+  test('ci_k3_upper', py3,
+       args: [meson.project_source_root() / 'scripts/ci/test-k3-upper.py',
+              meson.project_build_root()],
+       suite: 'abi', timeout: 60)
   test('ci_k3_issuers', py3,
        args: [meson.project_source_root() / 'scripts/ci/check-k3-issuers.py',
               meson.project_build_root()],

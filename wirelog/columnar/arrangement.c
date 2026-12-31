@@ -4301,6 +4301,7 @@ wl_columnar_arrangement_diff_ledger_finite(
             tx->committed ? 17 : 16, tx->cleanup_index);
     if (rc) return rc;
     bool applied;
+    wl_evaluation_control_held_progress(control, id);
     rc = wl_columnar_mem_ledger_retirement_ack_prepaid_owned(j, tx, control,
             id, &applied);
     if (rc) return rc;

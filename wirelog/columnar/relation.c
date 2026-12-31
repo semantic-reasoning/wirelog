@@ -6603,7 +6603,32 @@ col_rel_destroy(col_rel_t *r)
     (void)col_rel_destroy_checked(r);
 }
 
-/* Initialize Arrow metadata independently of heap or arena column storage. */
+/* Build an unpublished schema without initializing a complete relation.
+ * On failure the staging owner retains no Arrow resources. */
+static int
+wl_columnar_relation_build_arrow_schema(struct ArrowSchema *schema,
+    uint32_t ncols, char *const *names, const wirelog_column_type_t *types)
+{
+    ArrowSchemaInit(schema);
+    if (ArrowSchemaSetTypeStruct(schema, (int64_t)ncols) != NANOARROW_OK)
+        goto fail;
+    for (uint32_t i = 0; i < ncols; i++) {
+        enum ArrowType type = types && types[i] == WIRELOG_TYPE_FLOAT
+            ? NANOARROW_TYPE_DOUBLE : NANOARROW_TYPE_INT64;
+        wl_evaluation_control_lifecycle_progress();
+        ArrowSchemaRelease(schema->children[i]);
+        if (ArrowSchemaInitFromType(schema->children[i], type)
+            != NANOARROW_OK
+            || ArrowSchemaSetName(schema->children[i],
+            names && names[i] ? names[i] : "") != NANOARROW_OK)
+            goto fail;
+    }
+    return 0;
+fail:
+    ArrowSchemaRelease(schema);
+    return ENOMEM;
+}
+
 static int
 wl_columnar_relation_init_arrow_schema(col_rel_t *r)
 {
@@ -6611,28 +6636,20 @@ wl_columnar_relation_init_arrow_schema(col_rel_t *r)
         ArrowSchemaRelease(&r->schema);
         r->schema_ok = false;
     }
-    ArrowSchemaInit(&r->schema);
-    if (ArrowSchemaSetTypeStruct(&r->schema, (int64_t)r->ncols)
-        != NANOARROW_OK)
-        goto fail;
-    for (uint32_t i = 0; i < r->ncols; i++) {
-        enum ArrowType type = r->column_types
-            && r->column_types[i] == WIRELOG_TYPE_FLOAT
-            ? NANOARROW_TYPE_DOUBLE : NANOARROW_TYPE_INT64;
-        ArrowSchemaRelease(r->schema.children[i]);
-        if (ArrowSchemaInitFromType(r->schema.children[i], type)
-            != NANOARROW_OK
-            || ArrowSchemaSetName(r->schema.children[i],
-            r->col_names && r->col_names[i] ? r->col_names[i] : "")
-            != NANOARROW_OK)
-            goto fail;
-    }
-    r->schema_ok = true;
-    return 0;
-fail:
-    ArrowSchemaRelease(&r->schema);
-    return ENOMEM;
+    int rc = wl_columnar_relation_build_arrow_schema(&r->schema, r->ncols,
+            r->col_names, r->column_types);
+    if (!rc) r->schema_ok = true;
+    return rc;
 }
+
+typedef struct {
+    int64_t **columns;
+    int64_t *row_scratch;
+    char **col_names;
+    col_delta_timestamp_t *timestamps;
+    uint32_t timestamp_capacity;
+    struct ArrowSchema schema;
+} wl_columnar_relation_schema_stage_t;
 
 /*
  * col_rel_set_schema:
@@ -6645,7 +6662,7 @@ col_rel_set_schema_impl_capacity(col_rel_t *r, uint32_t ncols,
     const char *const *col_names, uint32_t initial_capacity,
     bool with_timestamps, bool *out_denied)
 {
-    col_rel_t image = { 0 };
+    wl_columnar_relation_schema_stage_t image = { 0 };
     col_rel_payload_txn_t pending;
     wl_columnar_memory_reservation_t metadata_pending;
     wl_columnar_memory_reservation_t old_metadata;
@@ -6688,22 +6705,15 @@ col_rel_set_schema_impl_capacity(col_rel_t *r, uint32_t ncols,
         return failure_rc;
     }
     failure_rc = ENOMEM;
-    image.ncols = ncols;
-    image.capacity = initial_capacity;
-    image.memory_governor = r->memory_governor;
-    image.retained_reserved_bytes = r->retained_reserved_bytes;
-    image.arena_owned = r->arena_owned;
-    image.col_shared = r->col_shared;
-    image.column_types = r->column_types;
     /* Existing timestamps remain owned by the source until publication. */
     image.timestamps = r->timestamps;
     image.timestamp_capacity = r->timestamp_capacity;
     if ((with_timestamps || image.timestamps)
-        && image.timestamp_capacity < image.capacity)
-        image.timestamp_capacity = image.capacity;
+        && image.timestamp_capacity < initial_capacity)
+        image.timestamp_capacity = initial_capacity;
     uint64_t incoming_grid = 0, incoming_scratch = 0;
     wl_evaluation_control_lifecycle_progress();
-    if (!col_rel_payload_private_bytes(r, ncols, image.capacity,
+    if (!col_rel_payload_private_bytes(r, ncols, initial_capacity,
         image.timestamp_capacity, r->memory_governor && ncols != 0,
         &retained_bytes)) {
         col_rel_reservation_rollback(&metadata_pending);
@@ -6711,7 +6721,7 @@ col_rel_set_schema_impl_capacity(col_rel_t *r, uint32_t ncols,
     }
     wl_evaluation_control_lifecycle_progress();
     if (!wl_columnar_relation_payload_grid_bytes(ncols, ncols,
-        image.capacity,
+        initial_capacity,
         ncols != 0, &incoming_grid)
         || !wl_columnar_memory_size_mul(ncols, sizeof(int64_t),
         &incoming_scratch)
@@ -6722,7 +6732,7 @@ col_rel_set_schema_impl_capacity(col_rel_t *r, uint32_t ncols,
         return EOVERFLOW;
     }
     if ((with_timestamps || image.timestamps) && image.timestamp_capacity
-        && (!image.timestamps || r->timestamp_capacity < image.capacity)) {
+        && (!image.timestamps || r->timestamp_capacity < initial_capacity)) {
         uint64_t timestamp_bytes;
         if (!wl_columnar_memory_size_mul(image.timestamp_capacity,
             sizeof(col_delta_timestamp_t), &timestamp_bytes)
@@ -6750,7 +6760,7 @@ col_rel_set_schema_impl_capacity(col_rel_t *r, uint32_t ncols,
 #endif
     wl_evaluation_control_lifecycle_progress();
     if (ncols > 0) {
-        image.columns = col_columns_alloc(ncols, image.capacity);
+        image.columns = col_columns_alloc(ncols, initial_capacity);
         if (!image.columns)
             goto fail;
         if (r->memory_governor) {
@@ -6763,6 +6773,7 @@ col_rel_set_schema_impl_capacity(col_rel_t *r, uint32_t ncols,
         if (!image.col_names)
             goto fail;
         for (uint32_t i = 0; i < ncols; i++) {
+            wl_evaluation_control_lifecycle_progress();
             if (col_names && col_names[i]) {
                 image.col_names[i] = wl_strdup(col_names[i]);
             } else {
@@ -6774,20 +6785,21 @@ col_rel_set_schema_impl_capacity(col_rel_t *r, uint32_t ncols,
                 goto fail;
         }
     }
-    if ((with_timestamps || image.timestamps) && image.capacity > 0
-        && (!image.timestamps || r->timestamp_capacity < image.capacity)) {
-        image.timestamps = (col_delta_timestamp_t *)calloc(image.capacity,
+    if ((with_timestamps || image.timestamps) && initial_capacity > 0
+        && (!image.timestamps || r->timestamp_capacity < initial_capacity)) {
+        image.timestamps = (col_delta_timestamp_t *)calloc(initial_capacity,
                 sizeof(*image.timestamps));
         if (!image.timestamps)
             goto fail;
         if (r->timestamps && r->nrows)
             memcpy(image.timestamps, r->timestamps,
                 (size_t)r->nrows * sizeof(*image.timestamps));
-        image.timestamp_capacity = image.capacity;
+        image.timestamp_capacity = initial_capacity;
         image_owns_timestamps = true;
     }
     wl_evaluation_control_lifecycle_progress();
-    if (wl_columnar_relation_init_arrow_schema(&image) != 0)
+    if (wl_columnar_relation_build_arrow_schema(&image.schema, ncols,
+        image.col_names, r->column_types) != 0)
         goto fail;
     wl_evaluation_control_lifecycle_progress();
     if (pending_rc > 0
@@ -6798,7 +6810,7 @@ col_rel_set_schema_impl_capacity(col_rel_t *r, uint32_t ncols,
     old_schema = r->schema;
     old_schema_ok = r->schema_ok;
     r->ncols = ncols;
-    r->capacity = image.capacity;
+    r->capacity = initial_capacity;
     r->columns = image.columns;
     r->row_scratch = image.row_scratch;
     r->col_names = image.col_names;
@@ -6878,7 +6890,7 @@ col_rel_prepare_column_types(const col_rel_t *r,
     const wirelog_column_type_t *types, uint32_t ncols,
     wirelog_column_type_t **out_types, struct ArrowSchema *out_schema)
 {
-    col_rel_t image = { 0 };
+    struct ArrowSchema schema;
     wirelog_column_type_t *copy = NULL;
     if (!r || !out_types || !out_schema || ncols != r->ncols)
         return EINVAL;
@@ -6909,14 +6921,12 @@ col_rel_prepare_column_types(const col_rel_t *r,
         }
     }
 
-    image.ncols = ncols;
-    image.col_names = r->col_names;
-    image.column_types = copy;
-    if (wl_columnar_relation_init_arrow_schema(&image) != 0) {
+    if (wl_columnar_relation_build_arrow_schema(&schema, ncols, r->col_names,
+        copy) != 0) {
         free(copy);
         return ENOMEM;
     }
-    *out_schema = image.schema;
+    *out_schema = schema;
     *out_types = copy;
     return 0;
 }

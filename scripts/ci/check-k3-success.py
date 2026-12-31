@@ -14,6 +14,8 @@ from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+import k3_upper
+
 ROOT = Path(__file__).resolve().parents[2]
 PUBLIC = {"wl_session_" + op for op in ("step", "snapshot", "try_destroy", "create_with_options")}
 SWAPS = {"wl_session_source_failure_replace", "wl_session_source_k3_recovery_replace"}
@@ -155,6 +157,7 @@ def rewrite(source, tree, controller, production):
             raise ValueError("unsafe controller expression")
         return spelling(base)
 
+    layout = k3_upper.Layout(tree) if production else None
     for fn in tree["inner"]:
         if fn["kind"] != "FunctionDecl":
             continue
@@ -178,6 +181,8 @@ def rewrite(source, tree, controller, production):
                     "int wl_k3_token __attribute__((cleanup(wl_k3_swapped))) = 0;",
                 )
             add(start(body) + 1, f"wl_k3_count(1,__func__);wl_k3_extra({entry_extra(fn)});")
+        if production:
+            choices = k3_upper.instrument(body, layout, add, start, wrap)
         for node in walk(body):
             kind, args = node.get("kind"), node.get("inner", [])
             if (
@@ -452,22 +457,24 @@ def rewrite(source, tree, controller, production):
                                     start(stmt),
                                     debit(var["inner"][0], 1) + ";",
                                 )
+        if production:
+            k3_upper.apply_choices(choices, add, start)
     if controller and exchanges != 1:
         raise ValueError("missing sealed pair exchange")
     if controller and stores != Counter(PAYERS):
         raise ValueError(f"payment site mismatch {stores}")
-    pieces = [DECLS]
+    pieces = [DECLS, k3_upper.DECLS]
     pos = 0
     for index, text in sorted(edits.items()):
         pieces.append(source[pos:index])
         pieces.extend(text)
         pos = index
     result = b"".join(pieces) + source[pos:]
-    if controller and production:
-        # This is the only cancellation read in held_progress. A charge
-        # moved after the split would price the following interval.
-        if result.count(b'wl_k3_extra(6),((wl_k3_boundary("wl_evaluation_control_held_progress/atomic"') != 1:
-            raise ValueError("missing incoming held read cost")
+    # This is the only cancellation read in held_progress. A charge
+    # moved after the split would price the following interval.
+    incoming = b'wl_k3_extra(6),((wl_k3_boundary("wl_evaluation_control_held_progress/atomic"'
+    if controller and production and result.count(incoming) != 1:
+        raise ValueError("missing incoming held read cost")
     return result
 
 
@@ -599,6 +606,43 @@ def check_extra_costs():
     ):
         if floor(node) != old or floor(node, True) != expanded:
             raise ValueError("changed mandatory scalar costs")
+
+
+def upper_records(trace, label):
+    """Pair caller envelopes with the independent occurrence and receipt rows."""
+    lines = trace.splitlines()
+    if len(lines) != 22 * 9:
+        raise ValueError("missing whole-call upper")
+    clean = []
+    unresolved = 0
+    for index in range(22):
+        upper, *rows = lines[9 * index : 9 * (index + 1)]
+        call, payer, expanded = (rows[i].split() for i in (0, 1, 7))
+        tag, api, *fields = upper.split()
+        spans, work, replay, peak, wide, intervals, owner_peak = map(int, fields)
+        total = work + replay
+        births = int(payer[2])
+        if (
+            (tag, api) != ("UPPER", call[1])
+            or api != payer[1]
+            or api != expanded[1]
+            or not 0 < spans == int(expanded[6])
+            or not int(expanded[3]) <= work <= total <= 2**64 - 1
+            or not int(expanded[7]) <= peak <= total
+            or not 0 <= wide <= spans
+            or (peak > 256) != bool(wide)
+            or total > wide * peak + (spans - wide) * min(peak, 256)
+            or (wide and total < peak + 257 * (wide - 1))
+            or intervals != spans - 1 + births
+            or bool(intervals) != bool(owner_peak)
+            or not max(int(payer[5]), int(payer[7])) <= owner_peak <= total
+            or (not intervals and (replay or work != peak))
+        ):
+            raise ValueError(f"inconsistent scalar upper at {label} {index + 1}: {upper}")
+        clean.extend(rows)
+        unresolved += wide
+        print(label, index + 1, upper)
+    return "\n".join(clean) + "\n", unresolved
 
 
 def expanded_records(trace, label):
@@ -1319,6 +1363,7 @@ def run(build, work, jobs):
     result = subprocess.run([traced], env=env, capture_output=True, encoding="utf-8", check=True)
     if baseline != result.stdout:
         raise ValueError("instrumentation changed public results")
+    result.stderr, ordinary_wide = upper_records(result.stderr, "ordinary")
     print(result.stderr, end="", flush=True)
     reject_overlong_calls(result.stderr)
     reject_corrupt_expanded(result.stderr)
@@ -1340,6 +1385,7 @@ def run(build, work, jobs):
     )
     if batch.stdout != control:
         raise ValueError("instrumentation changed batch results")
+    batch.stderr, batch_wide = upper_records(batch.stderr, "batch")
     for line in batch.stderr.splitlines():
         if line.startswith("EXPANDED "):
             print("BATCH", line)
@@ -1647,9 +1693,13 @@ def run(build, work, jobs):
     print(f"Historical lower above 256: ordinary {unresolved}/22, batch {batch_unresolved}/22")
     if ordinary_extra or batch_extra:
         return ordinary_extra + batch_extra + over
-    # Even a future zero lower-bound excess cannot certify the upper.
+    if ordinary_wide or batch_wide:
+        raise ValueError(
+            f"scalar upper unresolved above 256: ordinary {ordinary_wide}, batch {batch_wide}"
+        )
+    # Matching an occurrence never proves it owns all work in that interval.
     if not (unresolved or batch_unresolved):
-        raise ValueError("no counterexample remains, expanded upper proof required")
+        raise ValueError("scalar replay bounded, independent ownership and carry proof required")
     return unresolved + batch_unresolved + over
 
 
