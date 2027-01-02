@@ -19,6 +19,30 @@ extern wl_evaluation_control_t *wl_evaluation_control_test_last_rebegin;
                                       __FILE__, __LINE__, #x); abort(); \
                       } } while (0)
 
+#ifdef WL_K3_ACTOR_TRACE
+static uint64_t actors[7];
+
+static void
+actors_start(void)
+{
+    CHECK(!wl_columnar_eval_stack_test_actors);
+    memset(actors, 0, sizeof(actors));
+    wl_columnar_eval_stack_test_actors = actors;
+}
+
+static void
+actors_end(const char *api)
+{
+    CHECK(wl_columnar_eval_stack_test_actors == actors);
+    wl_columnar_eval_stack_test_actors = NULL;
+    static unsigned sequence;
+    fprintf(stderr, "ACTOR %u %s", ++sequence, api);
+    for (unsigned i = 0; i < 7; ++i)
+        fprintf(stderr, " %llu", (unsigned long long)actors[i]);
+    fputc('\n', stderr);
+}
+#endif
+
 typedef struct {
     unsigned seen;
     int sign;
@@ -271,6 +295,9 @@ evaluate(wl_session_t *session, bool snapshot, unsigned expected)
 {
     output_t out = {0, 1};
     int rc;
+#ifdef WL_K3_ACTOR_TRACE
+    actors_start();
+#endif
     unsigned turns = 0;
 #ifdef WL_SESSION_TEST_HOOKS
     uint64_t first = wl_evaluation_control_test_join_original_samples();
@@ -475,6 +502,9 @@ evaluate(wl_session_t *session, bool snapshot, unsigned expected)
         CHECK(wl_evaluation_control_test_join_original_samples() == last);
     }
 #endif
+#ifdef WL_K3_ACTOR_TRACE
+    actors_end(snapshot ? "snapshot" : "step");
+#endif
     CHECK(!rc && out.seen == (snapshot ? expected : 0));
     printf("%s %u %u\n", snapshot ? "snapshot" : "step", turns, out.seen);
 }
@@ -536,8 +566,14 @@ history(bool snapshot, bool batch)
     lifecycle_cancel = lifecycle_reports = 0;
     lifecycle_allocation = 0;
 #endif
+#ifdef WL_K3_ACTOR_TRACE
+    actors_start();
+#endif
     CHECK(!wl_session_create_with_options(wl_backend_columnar(), plan, 1,
         &options, &session));
+#ifdef WL_K3_ACTOR_TRACE
+    actors_end("create");
+#endif
     CHECK(session->source_ordinary_join_candidate);
 #ifdef WL_SESSION_TEST_HOOKS
     CHECK(lifecycle_reports == 1 && lifecycle_last.attempt_id == 1);
@@ -793,7 +829,13 @@ history(bool snapshot, bool batch)
     wl_session_test_before_destroy_seal = NULL;
     lifecycle_cancel = 3;
 #endif
+#ifdef WL_K3_ACTOR_TRACE
+    actors_start();
+#endif
     CHECK(!wl_session_try_destroy(&session) && !session);
+#ifdef WL_K3_ACTOR_TRACE
+    actors_end("close");
+#endif
 #ifdef WL_SESSION_TEST_HOOKS
     CHECK(lifecycle_reports == 6 &&
         lifecycle_last.result == WL_EVALUATION_CONTROL_CANCELLED);

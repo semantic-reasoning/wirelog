@@ -51,6 +51,22 @@
 #include <string.h>
 #include <time.h>
 
+#if defined(WL_SESSION_TEST_HOOKS) || defined(WL_K3_ACTOR_TRACE)
+/* Test archive only. Count reached actor operations, not helper entries. */
+#ifdef _MSC_VER
+#define WL_COLUMNAR_ACTOR_TLS __declspec(thread)
+#else
+#define WL_COLUMNAR_ACTOR_TLS _Thread_local
+#endif
+extern WL_COLUMNAR_ACTOR_TLS uint64_t *wl_columnar_eval_stack_test_actors;
+static inline void
+wl_columnar_eval_stack_test_actor(unsigned site)
+{
+    if (wl_columnar_eval_stack_test_actors)
+        ++wl_columnar_eval_stack_test_actors[site];
+}
+#endif
+
 #define WL_COLUMNAR_CMP_INCOMPATIBLE INT_MIN
 
 /* Float lanes use the existing 64-bit storage but retain binary64 semantics. */

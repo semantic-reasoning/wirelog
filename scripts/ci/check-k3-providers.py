@@ -431,7 +431,9 @@ def check(builddir, expected, extra_logs=(), msvc_env=None):
     message += f" - {prepared_profile(actual, lifecycle, sessions)}"
     message += " - " + ", ".join(sorted(batches))
     if actual[1] == "msvc" and msvc_env and msvc_env.get("WL_K3_ABI_DIR"):
-        capture_msvc(builddir, actual, msvc_env, Path(msvc_env["WL_K3_ABI_DIR"]), message)
+        windows = [item for route in ("default", "recursive", "observed", "snapshot")
+                   for item in check_paths(route, sessions["evaluation_join_prepared_init_" + route])]
+        capture_msvc(builddir, actual, msvc_env, Path(msvc_env["WL_K3_ABI_DIR"]), message, windows)
     print(message, flush=True)
     if os.getenv("GITHUB_STEP_SUMMARY"):
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
@@ -633,7 +635,80 @@ def linked_actors(symbols, code, threads):
     return result
 
 
-def capture_msvc(builddir, actual, env, directory, profile):
+# In source order. The two initializer proof comparisons have the same
+# transfer width, so code layout after LTCG cannot swap different prices.
+ACTOR_SITES = ("register", "initializer", "join_filter", "prepared", "unary",
+               "numeric", "framed")
+
+
+def actor_rows(output, trace, batch, transfers):
+    """Pair native test-archive operations with linked image operand widths."""
+    if transfers and (len(transfers) != 7 or any(
+            transfers[1][key] != transfers[2][key] for key in ("reads", "writes"))):
+        raise ValueError("inconsistent linked actor widths")
+    public = iter(output.splitlines())
+    samples = iter(trace.splitlines())
+    rows = []
+    for driver in ("step", "snapshot"):
+        actions = [("create", None, 0)]
+        for phase, mask in (("initial", 3), ("remove", 2), ("restore", 3)):
+            actions.extend(((driver, phase, mask), ("step", "repeat", 0),
+                            ("snapshot", "readback", mask)))
+        actions.append(("close", None, 0))
+        for api, phase, mask in actions:
+            index = len(rows) + 1
+            turns = 1
+            if phase:
+                name, retry, seen = next(public, "").split()
+                turns = int(retry)
+                if name != api or turns < 1 or int(seen) != (mask if api == "snapshot" else 0):
+                    raise ValueError("actor fixture output changed")
+            fields = next(samples, "").split()
+            if fields[:3] != ["ACTOR", str(index), api] or len(fields) != 10:
+                raise ValueError(f"missing actor operation row {index}")
+            hits = list(map(int, fields[3:]))
+            if any(not 0 <= n < 2**64 for n in hits):
+                raise ValueError("invalid actor count")
+            if phase in ("initial", "remove", "restore"):
+                if (hits[0] != (1 if batch else 2) or not all(hits[:2] + hits[3:])
+                        or hits[2] != (0 if batch else hits[1])):
+                    raise ValueError(f"missing prepared owner check at {index}")
+            elif any(hits):
+                raise ValueError("owner check outside evaluation")
+            row = dict(history="batch" if batch else "ordinary", index=index,
+                       driver=driver, api=api, phase=phase or api, turns=turns,
+                       observed_mask=mask if api == "snapshot" else 0,
+                       hits=dict(zip(ACTOR_SITES, hits)))
+            if transfers:
+                for key in ("reads", "writes"):
+                    row[key + "_bytes"] = sum(n * site[key] for n, site in zip(hits, transfers))
+            rows.append(row)
+    if next(samples, None) is not None or next(public, None) is not None:
+        raise ValueError("extra actor fixture row")
+    return rows
+
+
+def actor_histories(builddir, env, transfers):
+    """Replay both native fixtures, toggling only the thread-local observer."""
+    suffix = ".exe" if os.name == "nt" else ""
+    binaries = [builddir / "tests" / ("test_evaluation_k3_" + name + suffix)
+                for name in ("calls", "actors")]
+    rows = []
+    records = []
+    for batch in (False, True):
+        config = dict(env, WIRELOG_JOIN_BATCH_STRICT="", WIRELOG_JOIN_BATCH_BYTES="64" if batch else "")
+        plain, traced = [subprocess.run([exe] + (["--batch"] if batch else []),
+                         check=True, env=config, capture_output=True, encoding="utf-8")
+                         for exe in binaries]
+        if plain.stdout != traced.stdout or plain.stderr:
+            raise ValueError("actor counters changed public results")
+        records.append([plain.stdout, traced.stderr])
+        rows.extend(actor_rows(plain.stdout, traced.stderr, batch, transfers))
+    return {"fixtures": {exe.name: hashlib.sha256(exe.read_bytes()).hexdigest() for exe in binaries},
+            "routes": rows, "records": records}
+
+
+def capture_msvc(builddir, actual, env, directory, profile, windows=None):
     """Preserve linked code, including LTCG inlining and actual actor call sites."""
     revision = subprocess.check_output(["git", "rev-parse", "HEAD"], encoding="utf-8").strip()
     if revision != env["GITHUB_SHA"]:
@@ -658,7 +733,12 @@ def capture_msvc(builddir, actual, env, directory, profile):
         encoding="utf-8"))["host"]["c"]
     with (dest / "disasm.txt").open("rb") as code:
         transfers = linked_actors(symbols, code, actual[2])
-    manifest = {"actor_transfers": transfers, "addresses": addresses, "revision": revision, "provider": actual,
+    tree = subprocess.check_output(["git", "rev-parse", "HEAD^{tree}"], encoding="utf-8").strip()
+    if not windows or len(windows) != 132:
+        raise SystemExit("Missing prepared payment histories")
+    manifest = {"tree": tree, "retained_windows": windows, "qualified": False,
+                "native_actor_replay": actor_histories(builddir, env, transfers),
+                "actor_transfers": transfers, "addresses": addresses, "revision": revision, "provider": actual,
                 "compiler": compiler["version"], "profile": profile,
                 "commands": records, "CL": env.get("CL", ""), "image": dll.name,
                 "sha256": hashlib.sha256(dll.read_bytes()).hexdigest()}
@@ -674,7 +754,8 @@ def run_focused(builddir, expected, options, env):
     capture = expected[1] == "msvc" and env.get("WL_K3_ABI_DIR")
     if capture:
         link_msvc(builddir, expected, env)
-    subprocess.run(["meson", "test", "-C", str(builddir), "--print-errorlogs", *TESTS],
+    extra = ["evaluation_k3_calls", "evaluation_k3_actors"] if capture else []
+    subprocess.run(["meson", "test", "-C", str(builddir), "--print-errorlogs", *TESTS, *extra],
                    check=True, env=env)
     check(builddir, {expected}, msvc_env=env)
 

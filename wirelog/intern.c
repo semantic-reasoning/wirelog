@@ -77,6 +77,8 @@ intern_retained_bytes_locked(const wl_intern_t *intern)
     uint32_t count = WL_INTERN_LOAD_RELAXED(&intern->count);
 
     for (uint32_t seg = 0; seg < INTERN_MAX_SEGMENTS; seg++) {
+        /* Observe the scan even for unallocated segment pointers. */
+        if (!(seg % 4)) wl_evaluation_control_lifecycle_progress();
         if (intern->segments[seg]) {
             uint64_t bytes = (uint64_t)intern_seg_size(seg)
                 * sizeof(char *);
@@ -87,7 +89,7 @@ intern_retained_bytes_locked(const wl_intern_t *intern)
     }
     wl_evaluation_control_lifecycle_progress();
     for (uint32_t i = 0; i < count; i++) {
-        if (!(i % 4)) wl_evaluation_control_lifecycle_progress();
+        wl_evaluation_control_lifecycle_progress();
         const char *str = intern_string_at(intern, i);
         size_t len = strlen(str);
         if (len == SIZE_MAX)

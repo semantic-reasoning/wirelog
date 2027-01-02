@@ -89,6 +89,7 @@ def envelope(stores):
 
 
 def check_paths(route, stdout):
+    windows = []
     rows = iter(line.split() for line in stdout.splitlines() if line.startswith("K3PATH"))
     for case, count in (("max1", 2), ("max2", 1), ("max3", 1), ("max4", 1),
                         ("reserve", 1), ("retry", 25), ("short", 1), ("late", 1)):
@@ -134,9 +135,13 @@ def check_paths(route, stdout):
             # Every accepted window maps the entire input simplex into
             # itself. Check the tighter inherited result independently.
             base, shift = envelope(stores)
+            windows.append(dict(route=route, case=case, turn=turn, incoming=max(incoming),
+                                base=base, shift=shift, outgoing=max(remaining),
+                                payments=row[3:], priced=len(stores)))
             if remaining != frozenset(max(base, x + shift) for x in incoming):
                 raise SystemExit(f"{context}: carry composition mismatch")
         if max(remaining) != (186 if route != "snapshot" and case in ("retry", "max1", "max4") else 176):
             raise SystemExit(f"{context}: unexpected terminal carry")
     if next(rows, None) is not None:
         raise SystemExit(f"{route}: unexpected payment window")
+    return windows

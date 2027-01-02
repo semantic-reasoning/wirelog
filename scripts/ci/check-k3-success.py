@@ -14,6 +14,7 @@ from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+import k3_routes
 import k3_upper
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -1347,7 +1348,8 @@ def reject_corrupt_histories(baseline, summary, details):
         raise ValueError("accepted damaged public trace")
 
 
-def run(build, work, jobs):
+def run(build, work, jobs, certificate=None):
+    stamp = k3_routes.revision(build) if certificate else None
     check_extra_costs()
     prod = "libwirelog.a"
     hooks = "tests/libtestlib_prod.a"
@@ -1357,12 +1359,14 @@ def run(build, work, jobs):
     prepared = "test_evaluation_join_prepared_auto"
     env = dict(os.environ, WIRELOG_JOIN_BATCH_BYTES="", WIRELOG_JOIN_BATCH_STRICT="")
     env.pop("WL_K3_FAULT_TRACE", None)
+    env["WL_K3_ROUTE_WITNESS"] = "1"
     plain = link(build, work, fixture, prod, [])
     baseline = subprocess.check_output([plain], env=env, encoding="utf-8")
     traced = link(build, work, fixture, prod, shadow(build, work, prod, jobs))
     result = subprocess.run([traced], env=env, capture_output=True, encoding="utf-8", check=True)
     if baseline != result.stdout:
         raise ValueError("instrumentation changed public results")
+    histories, result.stderr = k3_routes.separate(result.stderr)
     result.stderr, ordinary_wide = upper_records(result.stderr, "ordinary")
     print(result.stderr, end="", flush=True)
     reject_overlong_calls(result.stderr)
@@ -1385,6 +1389,8 @@ def run(build, work, jobs):
     )
     if batch.stdout != control:
         raise ValueError("instrumentation changed batch results")
+    more, batch.stderr = k3_routes.separate(batch.stderr)
+    histories.extend(more)
     batch.stderr, batch_wide = upper_records(batch.stderr, "batch")
     for line in batch.stderr.splitlines():
         if line.startswith("EXPANDED "):
@@ -1609,6 +1615,9 @@ def run(build, work, jobs):
             o.name[len(Path(hooks).name) :] == v.name[len(Path(memory).name) :] for v in overrides
         )
     ]
+    binaries = [plain, traced, build / "tests" / prepared]
+    faults = {}
+    env.pop("WL_K3_ROUTE_WITNESS")
     env["WL_K3_FAULT_TRACE"] = "1"
     coverage = Counter()
     over = 0
@@ -1633,6 +1642,7 @@ def run(build, work, jobs):
         ),
     ):
         traced = link(build, work, binary, archive, probes)
+        binaries.append(traced)
         for mode in cases:
             baseline = subprocess.check_output(
                 [build / "tests" / binary, mode], env=env, encoding="utf-8"
@@ -1654,6 +1664,7 @@ def run(build, work, jobs):
             for line in records:
                 print(mode, line, flush=True)
             pairs = rotations(mode, records)
+            faults[mode] = records
             reject_corrupt_rotations(mode, records)
             for tag, caller, left, before, body, after, right in pairs:
                 if tag == "HEAD":
@@ -1691,6 +1702,10 @@ def run(build, work, jobs):
         f"{sum(coverage.values())} intervals across 17 rotations at five sites, {over} above 256 in fault builds"
     )
     print(f"Historical lower above 256: ordinary {unresolved}/22, batch {batch_unresolved}/22")
+    if certificate:
+        del env["WL_K3_FAULT_TRACE"]
+        evidence = {"records": faults, "intervals": sum(coverage.values()), "lower_excess": over}
+        k3_routes.write(certificate.resolve(), build, stamp, histories, evidence, binaries, env)
     if ordinary_extra or batch_extra:
         return ordinary_extra + batch_extra + over
     if ordinary_wide or batch_wide:
@@ -1707,6 +1722,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("build", type=Path)
     parser.add_argument("--jobs", type=int, default=4)
+    parser.add_argument("--certificate", type=Path, help="write scoped evidence even if qualification fails")
     options = parser.parse_args()
     with TemporaryDirectory() as tmp:
         build = options.build.resolve()
@@ -1719,10 +1735,11 @@ if __name__ == "__main__":
                 str(options.jobs),
                 "libwirelog.a",
                 "tests/test_evaluation_k3_calls",
+                "tests/test_evaluation_k3_actors",
                 "tests/test_evaluation_materialized_selectors",
                 "tests/test_evaluation_join_prepared_auto",
             ],
             check=True,
         )
-        if run(build, Path(tmp), options.jobs):
+        if run(build, Path(tmp), options.jobs, options.certificate):
             raise SystemExit("Unqualified complete intervals. See K3_SOURCE_RETURN.md.")

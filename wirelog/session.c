@@ -1916,23 +1916,22 @@ wl_session_source_original_entry(wl_session_t *session, const void *root,
     bool finish)
 {
     wl_session_source_scope_t *scope = wl_session_source_scope;
-    if (scope && scope->session == session && scope->reduce_host &&
+    if (!scope || scope->session != session) return 0;
+    if (scope->reduce_host &&
         scope->reduce_host->recursive)
         wl_evaluation_control_extrema_bridge_cut(session->evaluation_control,
             scope->reduce_cleanup_id);
-    if (scope && scope->session == session)
-        wl_session_source_retirement_step_cut(scope);
-    if (scope && scope->session == session && scope->reduce_cleanup_id)
+    wl_session_source_retirement_step_cut(scope);
+    if (scope->reduce_cleanup_id)
         wl_session_source_reduce_cleanup_original(scope);
-    if (scope && scope->session == session && scope->extrema_snapshot_writer)
+    if (scope->extrema_snapshot_writer)
         wl_session_source_extrema_financial_cut(scope);
-    if (!scope || scope->session != session
-        || (scope->observation_state != WL_SESSION_READY_ORIGINAL_ENTRY
+    if (scope->observation_state != WL_SESSION_READY_ORIGINAL_ENTRY
         && (finish ||
         (scope->observation_state != WL_SESSION_READY_MAIN_REBEGIN
         && scope->observation_state != WL_SESSION_READY_COMPLETED_REBEGIN
-        && scope->observation_state != WL_SESSION_READY_COMPLETED_ACK)))) {
-        if (scope && scope->session == session && scope->admission) {
+        && scope->observation_state != WL_SESSION_READY_COMPLETED_ACK))) {
+        if (scope->admission) {
             wl_session_source_k3_progress(session);
             wl_session_source_retirement_step_cut(scope);
             if (scope->metadata_step) {
@@ -1941,16 +1940,12 @@ wl_session_source_original_entry(wl_session_t *session, const void *root,
             } else if (scope->extrema_snapshot_writer)
                 wl_session_source_extrema_financial_cut(scope);
         }
-        if (scope && scope->session == session && scope->reduce_host &&
+        if (scope->reduce_host &&
             scope->reduce_host->recursive)
             wl_evaluation_control_extrema_bridge_cut(
                 session->evaluation_control, scope->reduce_cleanup_id);
-        if (scope &&
-            scope->session ==
-            session) wl_session_source_retirement_step_cut(scope);
-        if (scope &&
-            scope->session ==
-            session) wl_session_source_reduce_cleanup_original(scope);
+        wl_session_source_retirement_step_cut(scope);
+        wl_session_source_reduce_cleanup_original(scope);
         return 0;
     }
     if (!root || scope->metadata_bind_root != root) {
@@ -4017,23 +4012,21 @@ int
 wl_session_source_snapshot_body_progress(const wl_session_t *session)
 {
     wl_session_source_scope_t *scope = wl_session_source_scope;
-    if (scope && scope->session == session && scope->snapshot_observation) {
+    if (!scope || scope->session != session) return 0;
+    if (scope->snapshot_observation) {
         wl_session_source_join_snapshot_entry(scope->session);
         if (session->source_ordinary_join_candidate)
             wl_session_source_late_sample(scope->snapshot_observation->record);
         wl_session_source_join_original_cut(session, scope->admission);
     }
-    if (scope && scope->session == session && scope->metadata_step &&
+    if (scope->metadata_step &&
         scope->retirement_lease &&
         scope->retirement_lease->retirement) {
         wl_evaluation_control_extrema_bank_progress(scope->retirement_lease);
         return 0;
     }
-    if (scope &&
-        scope->session ==
-        session) wl_session_source_reduce_cleanup_original(scope);
-    if (!scope || !scope->body_return || scope->metadata_step ||
-        scope->session != session ||
+    wl_session_source_reduce_cleanup_original(scope);
+    if (!scope->body_return || scope->metadata_step ||
         scope->metadata_mode != WL_SESSION_SOURCE_METADATA_NONE) return 0;
     wl_session_source_reduce_cleanup_original(scope);
     const wl_session_source_snapshot_observation_t *binding =
@@ -4976,6 +4969,8 @@ wl_session_source_finance_charge_internal(wl_session_source_finance_t *record,
         scope->reduce_finance_identity ==
         wl_evaluation_control_identity(record->control)));
     if (related) wl_session_source_finance_progress(scope, host);
+    else if (!held) wl_evaluation_control_held_progress(record->control,
+            record->id);
     wl_evaluation_control_extrema_parent_t parent;
     int rc;
     bool paid = related && host && host->native &&

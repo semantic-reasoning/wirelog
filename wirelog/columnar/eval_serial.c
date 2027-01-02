@@ -50,6 +50,9 @@ wl_columnar_eval_serial_framed_thread(
     const wl_columnar_eval_serial_framed_attempt_t *ctx)
 {
     if (!ctx->thread_valid) return false;
+#ifdef WL_SESSION_TEST_HOOKS
+    wl_columnar_eval_stack_test_actor(6);
+#endif
 #if defined(WL_HAVE_C11_THREADS)
     return thrd_equal(ctx->owner_thread, thrd_current());
 #elif defined(_WIN32) || defined(_WIN64)

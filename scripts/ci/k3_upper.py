@@ -12,7 +12,7 @@ DECLS = b"""
 extern int wl_k3_upper_arm(unsigned long long, unsigned long long, int);
 extern void wl_k3_upper_push(void);
 extern void wl_k3_upper_pop(unsigned *);
-extern void wl_k3_upper_price(unsigned long long, const char *, unsigned);
+extern void wl_k3_upper_price(unsigned long long, const char *, unsigned, unsigned long long);
 """
 
 
@@ -188,6 +188,29 @@ def price(node, layout, choices=None):
     return base + sum(price(arg, layout, choices) for arg in args)
 
 
+def consumed_front(node, layout):
+    """On return from a sole call, its arguments and target are already evaluated.
+
+    Never subtract the returned aggregate. Keep the entire expression when
+    another call, an atomic, or conditional evaluation could cause ambiguity.
+    """
+    pending = [node]
+    call = None
+    while pending:
+        part = pending.pop()
+        if part["kind"] in ("AtomicExpr", "UnaryExprOrTypeTraitExpr", "InitListExpr"):
+            return 0
+        if part["kind"] == "CallExpr":
+            if call is not None:
+                return 0
+            call = part
+        pending.extend(part.get("inner", []))
+    if call is None:
+        return 0
+    width = layout.size(call["type"])
+    return price(call, layout) - (width if width > 1 else 0)
+
+
 def instrument(body, layout, add, start, wrap):
     # Clang cleanup also runs on early return. No operand is evaluated
     # by a probe and the compiler still chooses argument evaluation order.
@@ -199,15 +222,18 @@ def instrument(body, layout, add, start, wrap):
     choices = []
 
     def cost(node, branch=0, group=None):
+        spent = 0
         try:
             local = []
             amount = branch + sum(price(n, layout, local) for n in group or [node])
+            if not local and (not group or len(group) == 1):
+                spent = consumed_front(group[0] if group else node, layout)
             choices.extend(local)
         except ValueError:
             # System inline definitions can contain arbitrary extensions.
             # Fail closed when reached, even on an otherwise clean replay.
             amount = 0
-        return f"wl_k3_upper_price({amount},__func__,{start(node)})"
+        return f"wl_k3_upper_price({amount},__func__,{start(node)},{spent})"
 
     def visit(stmt):
         kind = stmt["kind"]
@@ -253,14 +279,14 @@ def instrument(body, layout, add, start, wrap):
         elif kind in ("GotoStmt", "ContinueStmt", "BreakStmt", "NullStmt"):
             add(
                 start(stmt),
-                f"if ((wl_k3_upper_price(1,__func__,{start(stmt)}),0)) {{}} else ",
+                f"if ((wl_k3_upper_price(1,__func__,{start(stmt)},0),0)) {{}} else ",
             )
         else:
             add(start(stmt), "if ((" + cost(stmt) + ",0)) {} else ")
 
     visit(body)
     end = body["range"]["end"]["offset"]
-    add(end, f"wl_k3_upper_price(1,__func__,{end});")
+    add(end, f"wl_k3_upper_price(1,__func__,{end},0);")
     return choices
 
 

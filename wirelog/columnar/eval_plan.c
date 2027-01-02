@@ -975,6 +975,9 @@ wl_columnar_eval_plan_numeric_thread(
     const wl_columnar_eval_plan_numeric_attempt_t *record)
 {
     if (!record->thread_valid) return false;
+#ifdef WL_SESSION_TEST_HOOKS
+    wl_columnar_eval_stack_test_actor(5);
+#endif
 #if defined(WL_HAVE_C11_THREADS)
     return thrd_equal(record->owner_thread, thrd_current()) != 0;
 #elif defined(_WIN32) || defined(_WIN64)

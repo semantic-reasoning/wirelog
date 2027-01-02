@@ -1551,13 +1551,17 @@ all frames for the whole-call work bound W. A reached unpriced expression,
 an overflowing sum or an exhausted trace stack aborts the diagnostic.
 
 For each span, charge the current expression before execution. When a
-matched access splits it, charge its full price again in the new span.
-A suspended caller does no work while its child runs. On each return
-across one or more splits, restore the suspended expression's price
-before its next operand can run. Induction over nested returns therefore
-covers the prefix and suffix even if a sibling argument crosses another
-split. The sum of padded span costs is W plus these replays. Padding
-cannot issue work, cancel debt or refund an unused grant.
+direct matched access splits it, replay its full price in the new span.
+A suspended caller does no work while its child runs. On a child return
+across one or more splits the caller still owes the suffix. For an
+expression with a single unconditional call, the target and arguments,
+argument transfers and invocation have necessarily completed before
+entry to the child. Deduct these from the replay only. Keep the result
+transfer and all surrounding work. For nested or sibling calls, priced
+choices, atomic expressions and ambiguous initializers, retain the full
+replay. Induction over child returns covers every pending frame before
+its next operand. The sum of padded span costs is W plus these replays.
+No replay changes a payment, grant or lifetime.
 
 The span counter ignores unmatched events. For a fresh occurrence begin
 with the entire open span, then measure through each of its own accesses
@@ -1569,12 +1573,12 @@ Source boundary for that action.
 
 | History | W on C11 | W on POSIX | Replay | Matched spans including return | Upper above 256 | Peak |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Ordinary | 1,589,413,038 | 1,589,443,997 | 316,561,587 | 8,420,530 | 2,681,790 | 762 |
-| Batch | 4,193,947,191 | 4,194,083,638 | 795,161,514 | 22,276,356 | 6,568,100 | 729 |
+| Ordinary | 1,564,531,251 | 1,564,562,210 | 213,236,096 | 8,629,193 | 1,863,881 | 676 |
+| Batch | 4,152,656,841 | 4,152,793,288 | 531,379,806 | 22,933,927 | 5,076,960 | 717 |
 
 For ordinary STEP calls 3, 6 and 9 the expanded floor is 118. The replay
 upper and independent `repeat-step` static upper both give 256.
-Across 8,661,359 ordinary and 22,824,724 batch raw
+Across 8,870,022 ordinary and 23,482,295 batch raw
 intervals the mandatory lower count finds no excess. A wide padded span
 leaves the quantum unresolved. Its upper alone cannot demonstrate an
 actual violation. Further qualification requires tighter ordering and
@@ -1604,3 +1608,51 @@ every lane is quiescent and verifies the final CLOSE report before
 marking the bank closed. No new borrowers are admitted. Each private
 controller then releases its allocation and attachment references
 together after clearing its owner.
+
+### Revision-bound route evidence
+
+Use a clean implementation checkout. Build both static Clang configurations
+as above. Choose an existing directory outside the checkout for the outputs.
+Run each command separately so that the diagnostic status is retained.
+
+```sh
+python scripts/ci/check-k3-success.py build-k3-native --certificate "$out/native.json"
+python scripts/ci/check-k3-success.py build-k3-posix --certificate "$out/posix.json"
+```
+
+A nonzero exit with a scalar upper diagnostic leaves **partial** evidence.
+Require a fresh file with the expected commit and tree. The generator checks
+the build roots, provider, compiler version, command database and archive
+before and after replay. It records binary hashes and the issuer and static
+bound checks. Never treat the existence of a file as qualification.
+The schema keeps `qualified` false while the full predicates are outstanding.
+
+* Key a route by history and 1-based index. In each history, rows 1–11
+  drive STEP and 12–22 drive Snapshot. Each session creates, evaluates
+  initial content, removes a row, restores it and closes. A repeated
+  STEP and Snapshot readback follow each evaluation. Retry turns stay
+  with their public call. The executable checks row values and signs.
+* Each route records the API result, observed mask, turns, seven actor
+  counters, unary ACK and delta, births and cumulative serial, plus
+  Original, BANK and private FINISH totals. Empty reports stay visible.
+  Positive work requires actual stores and matching reported work. A
+  quiet STEP can have zero stores. Do not infer payment from its upper.
+* `classes` gives [count, wide count] for same occurrence, changed
+  occurrence and entry/return spans. A sole entry-to-return span counts
+  once. The peak endpoints preserve site, issuer, allocation key, attempt
+  and occurrence serial by value even across address or BANK id reuse.
+  These identify the endpoints. They do not assign all intervening work.
+* `retained_windows` preserves 33 ordered windows per default, recursive,
+  observed and Snapshot profile, including positive payments and the
+  correlated carry transform. These fixtures do not establish carry for
+  the entire public history. `rotations` retains the separate forced
+  replacement records and lower-count result. Fault probes have no
+  whole-call upper. See [the Windows procedure](SOURCE_ISSUERS.md#native-actor-replay)
+  for the independent ABI evidence.
+
+The current repair observes the lifecycle during the intern segment and
+string scans, CLOSE before native error dispatch, and the enclosing JOIN
+during initializer inspection without a support grant. The standalone
+finance charge observes its own generation when no held or related owner
+supplies progress. The original-entry and Snapshot helpers validate their
+session scope once. No additional observation changes the WORK tariff.

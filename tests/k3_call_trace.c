@@ -80,23 +80,81 @@ static _Thread_local struct {
 
 /* Independent source envelope. An occurrence of a full expression is
  * counted once in work. To cover arbitrary operand order around cuts,
- * repeat the envelope in the next interval after a matching access and
- * on each return to a suspended expression that crossed such an access.
+ * repeat the envelope after an access. On resumption include the
+ * suspended expression except for a proven completed call front.
  * A replay cannot pay for work and never enters the receipt ledger. */
 static _Thread_local struct {
     wl_k3_units_t clock, gap, work, replay, peak, excess, spans;
     wl_k3_units_t owner_peak, owner_intervals;
     unsigned depth;
     struct {
-        wl_k3_units_t amount, since;
+        wl_k3_units_t amount, since, spent;
     } frames[1024];
 } upper;
+
+/* Endpoints are values. The live array moves entries on retirement and
+ * an address and generation may be reused by another BANK publication. */
+typedef struct {
+    const char *site, *issuer;
+    wl_k3_units_t key, generation, serial;
+} wl_k3_endpoint_t;
+
+static _Thread_local struct {
+    wl_k3_endpoint_t previous, start, end;
+    wl_k3_units_t peak, position, same, changed, outer;
+    wl_k3_units_t wide_same, wide_changed, wide_outer;
+    int enabled;
+} witness;
+
+static void
+wl_k3_witness(const char *site, const wl_k3_attempt_t *a)
+{
+    wl_k3_endpoint_t end = { site, "-", 0, 0, 0 };
+    if (a) {
+        end.issuer = a->issuer;
+        end.key = a->key;
+        end.generation = a->id;
+        end.serial = a->serial;
+    }
+    int wide = upper.gap > 256;
+    if (!a || !witness.previous.serial) {
+        ++witness.outer;
+        witness.wide_outer += wide;
+    } else if (a->serial != witness.previous.serial) {
+        ++witness.changed;
+        witness.wide_changed += wide;
+    } else {
+        ++witness.same;
+        witness.wide_same += wide;
+    }
+    if (upper.gap > witness.peak) {
+        witness.peak = upper.gap;
+        witness.position = upper.spans + 1;
+        witness.start = witness.previous;
+        witness.end = end;
+    }
+    witness.previous = end;
+    if (a) return;
+    if (witness.peak != upper.peak || strcmp(site, "return")) abort();
+    fprintf(stderr, "SPAN %s %llu %llu %llu %llu %llu %llu %llu %llu",
+        trace.api, witness.peak, witness.position, witness.same,
+        witness.changed, witness.outer, witness.wide_same,
+        witness.wide_changed, witness.wide_outer);
+    const wl_k3_endpoint_t *edges[] = { &witness.start, &witness.end };
+    for (unsigned i = 0; i < 2; ++i) {
+        const wl_k3_endpoint_t *e = edges[i];
+        fprintf(stderr, " %s %s %llu %llu %llu", e->site, e->issuer,
+            e->key, e->generation, e->serial);
+    }
+    fputc('\n', stderr);
+    memset(&witness, 0, sizeof(witness));
+}
 
 void
 wl_k3_upper_push(void)
 {
     if (upper.depth == 1024) abort();
-    upper.frames[upper.depth].amount = 0;
+    upper.frames[upper.depth].amount = upper.frames[upper.depth].spent = 0;
     upper.frames[upper.depth].since = upper.clock;
     ++upper.depth;
 }
@@ -112,15 +170,17 @@ wl_k3_upper_add(wl_k3_units_t amount, bool replay)
 }
 
 void
-wl_k3_upper_price(wl_k3_units_t amount, const char *fn, unsigned site)
+wl_k3_upper_price(wl_k3_units_t amount, const char *fn, unsigned site,
+    wl_k3_units_t spent)
 {
     if (!trace.depth || trace.fault) return;
-    if (!upper.depth || !amount) {
+    if (!upper.depth || !amount || spent > amount) {
         fprintf(stderr, "unpriced expression in %s at byte %u\n", fn, site);
         abort();
     }
     unsigned i = upper.depth - 1;
     upper.frames[i].amount = amount;
+    upper.frames[i].spent = spent;
     upper.frames[i].since = upper.clock;
     wl_k3_upper_add(amount, false);
 }
@@ -138,13 +198,16 @@ wl_k3_upper_arm(wl_k3_units_t yes, wl_k3_units_t no, int predicate)
 }
 
 static void
-wl_k3_upper_resume(void)
+wl_k3_upper_resume(bool returned)
 {
     if (!upper.depth || !trace.depth || trace.fault) return;
     unsigned i = upper.depth - 1;
     if (upper.frames[i].since != upper.clock) {
         upper.frames[i].since = upper.clock;
-        wl_k3_upper_add(upper.frames[i].amount, true);
+        /* A direct boundary occurs before its operation. Only an actual
+         * child return proves that the one call front was consumed. */
+        wl_k3_units_t spent = returned ? upper.frames[i].spent : 0;
+        wl_k3_upper_add(upper.frames[i].amount - spent, true);
     }
 }
 
@@ -154,7 +217,7 @@ wl_k3_upper_pop(unsigned *unused)
     (void)unused;
     if (!upper.depth) abort();
     --upper.depth;
-    wl_k3_upper_resume();
+    wl_k3_upper_resume(true);
 }
 
 static void
@@ -165,7 +228,7 @@ wl_k3_upper_split(bool done)
     if (upper.gap > 256) ++upper.excess;
     upper.gap = 0;
     if (!done) {
-        wl_k3_upper_resume();
+        wl_k3_upper_resume(false);
         return;
     }
     if (upper.spans != trace.linked_intervals ||
@@ -186,7 +249,14 @@ wl_k3_enter(const char *api, const void *root)
     trace.root = root;
     trace.fault = getenv("WL_K3_FAULT_TRACE") != NULL;
     trace.api = api;
-    if (!trace.turns++) trace.previous = "entry";
+    if (!trace.turns++) {
+        trace.previous = "entry";
+        if (!trace.fault && getenv("WL_K3_ROUTE_WITNESS")) {
+            witness.enabled = 1;
+            witness.previous.site = "entry";
+            witness.previous.issuer = "-";
+        }
+    }
 }
 
 static void
@@ -686,6 +756,8 @@ wl_k3_boundary(const char *site, unsigned long long identity,
         trace.after = 0;
         trace.split = 0;
     }
+    if (witness.enabled && (trace.access || !strcmp(site, "return")))
+        wl_k3_witness(site, trace.access);
     int linked = trace.access != NULL;
     trace.access = NULL;
     if (!trace.marks++) trace.prefix = trace.gap;

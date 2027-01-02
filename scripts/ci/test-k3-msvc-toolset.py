@@ -163,6 +163,50 @@ class LinkedActorTests(unittest.TestCase):
         with self.assertRaises(SystemExit):
             verify(store[:-1], current, equal, True)
 
+    def test_reject_stale_or_promoted_actor_manifest(self):
+        verify = runpy.run_path(str(Path(__file__).with_name("k3_routes.py")))["verify_windows"]
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = Path(tmp) / "thread_c11"
+            dest.mkdir()
+            manifest = {"revision": "merge", "tree": "implementation", "qualified": False,
+                        "provider": ["windows", "msvc", "thread_c11.c"]}
+            for change in ({"revision": "old"}, {"tree": "different"}, {"qualified": True},
+                           {"provider": ["windows", "msvc", "thread_msvc.c"]}):
+                (dest / "manifest.json").write_text(json.dumps({**manifest, **change}),
+                                                    encoding="utf-8")
+                with self.assertRaisesRegex(ValueError, "stale Windows evidence"):
+                    verify(Path(tmp), "merge", "implementation")
+
+    def test_actor_histories(self):
+        for batch in (False, True):
+            public, trace = [], []
+            for driver in ("step", "snapshot"):
+                trace.append(f"ACTOR {len(trace) + 1} create 0 0 0 0 0 0 0")
+                for mask in (3, 2, 3):
+                    for phase, api in enumerate((driver, "step", "snapshot")):
+                        public.append(f"{api} 1 {mask if api == 'snapshot' else 0}")
+                        hits = ("1 3 0 1 2 3 4" if batch else "2 3 3 1 2 3 4")
+                        trace.append(f"ACTOR {len(trace) + 1} {api} " +
+                                     ("0 0 0 0 0 0 0" if phase else hits))
+                trace.append(f"ACTOR {len(trace) + 1} close 0 0 0 0 0 0 0")
+            output = "\n".join(public)
+            sample = "\n".join(trace)
+            for sizes, expected in [([4] * 7, 56 if batch else 72),
+                                    ([16] + [32] * 6, 432 if batch else 544)]:
+                sites = [{"reads": n, "writes": n} for n in sizes]
+                rows = k3["actor_rows"](output, sample, batch, sites)
+                self.assertEqual(len(rows), 22)
+                self.assertEqual(rows[1]["reads_bytes"], expected)
+                self.assertEqual(rows[12]["writes_bytes"], expected)
+                self.assertEqual(rows[2]["reads_bytes"], 0)
+                for bad in (trace[:-1], trace + trace[:1],
+                            [trace[0], trace[2], trace[1], *trace[3:]],
+                            [trace[0], "ACTOR 2 step 0 0 0 0 0 0 0", *trace[2:]]):
+                    with self.assertRaises(ValueError):
+                        k3["actor_rows"](output, "\n".join(bad), batch, sites)
+                with self.assertRaises(ValueError):
+                    k3["actor_rows"](output, sample, batch, sites[:-1])
+
     def test_linked_calls(self):
         symbols = (b" 0001:00000000  wl_columnar_eval_stack_foo  0000000180001000 f x.obj\n"
                    b" 0001:00000100  wl_columnar_eval_serial_bar  0000000180001100 f y.obj\n"
@@ -470,8 +514,12 @@ class CheckExtraLogTests(unittest.TestCase):
     def test_retained_session_payments(self):
         check = k3["check_paths"]
         rows = self.payment_windows("default")
-        check("default", rows)
-        check("snapshot", self.payment_windows("snapshot"))
+        windows = check("default", rows)
+        self.assertEqual(len(windows), 33)
+        self.assertEqual(windows[0]["incoming"], 256)
+        self.assertEqual(windows[1]["incoming"], windows[0]["outgoing"])
+        self.assertEqual(windows[1]["outgoing"], 186)
+        self.assertEqual(len(check("snapshot", self.payment_windows("snapshot"))), 33)
         for source, replacement in (
                 ("R80.63.1.", "R80.62.1."), ("R80.63.1.", "R80.63.2."),
                 ("R157.62.18446744073709551615.", "R157.63.18446744073709551615."),

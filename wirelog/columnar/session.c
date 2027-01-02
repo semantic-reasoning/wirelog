@@ -41845,6 +41845,7 @@ wl_columnar_session_controlled_step_drain_for_destroy(wl_col_session_t *sess)
     if (!cleanup.selected) cleanup =
             wl_columnar_session_unary_cleanup_dispatch(sess,
                 sess->controlled_step);
+    wl_session_source_close_progress(&sess->base);
     if (!cleanup.selected) cleanup =
             wl_columnar_session_native_error_dispatch(sess, step);
     wl_session_source_join_original_progress(step);

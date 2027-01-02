@@ -15,6 +15,10 @@
 #include <string.h>
 
 #ifdef WL_SESSION_TEST_HOOKS
+WL_COLUMNAR_ACTOR_TLS uint64_t *wl_columnar_eval_stack_test_actors;
+#endif
+
+#ifdef WL_SESSION_TEST_HOOKS
 /* Observe real private operator publication before its input is retired. */
 void (*wl_columnar_eval_stack_test_physical_publication)(wl_col_session_t *,
     const col_rel_t *, const col_rel_t *);
@@ -1199,6 +1203,9 @@ wl_columnar_eval_stack_unary_thread_valid(
 {
     if (!frame->unary_thread_valid)
         return false;
+#ifdef WL_SESSION_TEST_HOOKS
+    wl_columnar_eval_stack_test_actor(4);
+#endif
 #if defined(WL_HAVE_C11_THREADS)
     return thrd_equal(frame->unary_owner_thread, thrd_current()) != 0;
 #elif defined(_WIN32) || defined(_WIN64)
@@ -6527,6 +6534,9 @@ wl_columnar_eval_stack_prepared_thread(
     const wl_columnar_eval_stack_unary_prepared_t *p)
 {
     if (!p->thread_valid) return false;
+#ifdef WL_SESSION_TEST_HOOKS
+    wl_columnar_eval_stack_test_actor(3);
+#endif
 #if defined(WL_HAVE_C11_THREADS)
     return thrd_equal(p->owner_thread, thrd_current()) != 0;
 #elif defined(_WIN32) || defined(_WIN64)
@@ -6778,6 +6788,9 @@ static bool
 wl_columnar_eval_stack_initializer_thread(
     const wl_columnar_eval_stack_prepared_initializer_t *i)
 {
+#ifdef WL_SESSION_TEST_HOOKS
+    wl_columnar_eval_stack_test_actor(1);
+#endif
 #if defined(WL_HAVE_C11_THREADS)
     return thrd_equal(i->actor, thrd_current());
 #elif defined(_WIN32) || defined(_WIN64)
@@ -6825,6 +6838,9 @@ wl_columnar_eval_stack_prepared_init_register(
      * support remains held through registration. Only R3 latches a new
      * stop here, including one racing this neutral observation. */
     if (funding) wl_evaluation_control_held_progress(funding, id);
+#ifdef WL_SESSION_TEST_HOOKS
+    wl_columnar_eval_stack_test_actor(0);
+#endif
 #if defined(WL_HAVE_C11_THREADS)
     i->actor = thrd_current();
 #elif defined(_WIN32) || defined(_WIN64)
@@ -6907,6 +6923,11 @@ wl_columnar_eval_stack_prepared_init_prove(
     if (i->identity != i || i->frame != frame || i->session != frame->session
         || !i->target || i->owner != owner || !owner
         || !wl_columnar_eval_stack_initializer_thread(i)) return EBUSY;
+    /* An inspection has no support grant. Retain its enclosing JOIN
+     * observation across the numeric and framed actor checks. */
+    if (!grant)
+        wl_session_source_join_original_progress(
+            frame->session->controlled_step);
     int sampled = wl_columnar_eval_stack_init_sample(grant);
     if (sampled) return sampled;
     if (i->busy || frame->unary_top > COL_STACK_MAX
@@ -6914,6 +6935,9 @@ wl_columnar_eval_stack_prepared_init_prove(
         frame->numeric_plan_owner != owner
         || !wl_columnar_eval_plan_numeric_owner_valid(owner,
         frame)) return EINVAL;
+    if (!grant)
+        wl_session_source_join_original_progress(
+            frame->session->controlled_step);
     sampled = wl_columnar_eval_stack_init_sample(grant);
     if (sampled) return sampled;
     if ((!i->join && i->batch_host != owner->join_host)
@@ -6925,6 +6949,9 @@ wl_columnar_eval_stack_prepared_init_prove(
         || &i->plan->ops[i->cursor] != i->operation
         || wl_evaluation_control_identity(i->original) !=
         i->original_identity) return EINVAL;
+    if (!grant)
+        wl_session_source_join_original_progress(
+            frame->session->controlled_step);
     sampled = wl_columnar_eval_stack_init_sample(grant);
     if (sampled) return sampled;
     if (frame->unary_control != i->original
@@ -6935,6 +6962,9 @@ wl_columnar_eval_stack_prepared_init_prove(
         return EINVAL;
     if (i->binding && (owner->private_bindings != i->binding
         || i->binding->generation != i->binding_generation)) return EINVAL;
+    if (!grant)
+        wl_session_source_join_original_progress(
+            frame->session->controlled_step);
     sampled = wl_columnar_eval_stack_init_sample(grant);
     if (sampled) return sampled;
     if (i->join) {
@@ -6944,6 +6974,9 @@ wl_columnar_eval_stack_prepared_init_prove(
             || c->control != i->original || c->attempt_id != i->original_id
             || !c->join_decision_pending || c->join_operation != i->operation
             || c->stage != WL_COLUMNAR_FILTER_STAGE_JOIN_DECIDE) return EINVAL;
+#ifdef WL_SESSION_TEST_HOOKS
+        wl_columnar_eval_stack_test_actor(2);
+#endif
 #if defined(WL_HAVE_C11_THREADS)
         if (!thrd_equal(c->owner_thread, thrd_current())) return EBUSY;
 #elif defined(_WIN32) || defined(_WIN64)
