@@ -1347,6 +1347,8 @@ wl_columnar_eval_delta_observer_build_start_internal(wl_col_session_t *sess,
         || sess->delta_observer_retirement
         != WL_COLUMNAR_EVAL_DELTA_OBSERVER_RETIRE_NONE)
         return EBUSY;
+    if (sess->base.source_ordinary_join_candidate)
+        wl_session_source_reduce_frame_progress(&sess->base);
     wl_columnar_eval_delta_observer_build_t *b = calloc(1, sizeof(*b));
     if (!b)
         return ENOMEM;
@@ -1420,7 +1422,8 @@ wl_columnar_eval_delta_build_current_name(
 
 static int
 wl_columnar_eval_delta_build_action(wl_col_session_t *sess,
-    wl_columnar_eval_delta_observer_build_t *b)
+    wl_columnar_eval_delta_observer_build_t *b,
+    wl_evaluation_control_t *control, uint64_t id)
 {
     const wl_plan_t *plan = sess->plan;
     wl_columnar_eval_delta_observer_t *o = b->observer;
@@ -1480,6 +1483,9 @@ wl_columnar_eval_delta_build_action(wl_col_session_t *sess,
         && (!o || !o->count || !e || !e->name
         || e->name_length != b->length))
         return EINVAL;
+    /* The caller paid for this action. Recheck the same generation
+     * between phase validation and the actual allocation or copy. */
+    wl_evaluation_control_held_progress(control, id);
     switch (b->phase) {
     case WL_COLUMNAR_DELTA_BUILD_HEAD:
         if (b->si == plan->stratum_count) {
@@ -1722,6 +1728,8 @@ wl_columnar_eval_delta_build_action(wl_col_session_t *sess,
                 if (!wl_columnar_memory_reservation_move(&o->metadata,
                     &b->metadata))
                     return EINVAL;
+                if (sess->base.source_ordinary_join_candidate)
+                    wl_session_source_reduce_frame_progress(&sess->base);
                 b->metadata_held = false;
                 o->governor = sess->memory_governor;
                 wl_columnar_memory_governor_ref_retain(o->governor);
@@ -1966,6 +1974,7 @@ wl_columnar_eval_delta_observer_build_advance(wl_col_session_t *sess,
     if (!sess || !control || !ready || !id
         || wl_evaluation_control_active_attempt_id(control) != id)
         return EINVAL;
+    wl_evaluation_control_held_progress(control, id);
     *ready = false;
     wl_columnar_eval_delta_observer_build_t *b = sess->delta_observer_build;
     if (!b || b->identity != (uintptr_t)b || b->session != sess
@@ -2026,7 +2035,7 @@ wl_columnar_eval_delta_observer_build_advance(wl_col_session_t *sess,
 #endif
         return 0;
     }
-    int action = wl_columnar_eval_delta_build_action(sess, b);
+    int action = wl_columnar_eval_delta_build_action(sess, b, control, id);
     if (action > 0) b->error = action;
 #ifdef WL_SESSION_TEST_HOOKS
     if (wl_columnar_eval_delta_test_observer_advanced)
@@ -2609,6 +2618,8 @@ wl_columnar_eval_delta_observer_prepare_start_with_override(
     wl_columnar_eval_delta_observer_t *o = sess->delta_observer;
     if (o->cancelled || o->delivered)
         return EINVAL;
+    if (sess->base.source_ordinary_join_candidate)
+        wl_session_source_reduce_frame_progress(&sess->base);
     wl_columnar_eval_delta_observer_prepare_t *p = calloc(1, sizeof(*p));
     if (!p) return ENOMEM;
     p->identity = (uintptr_t)p;
@@ -2769,6 +2780,7 @@ wl_columnar_eval_delta_observer_prepare_advance_action(wl_col_session_t *sess,
                 &bytes) || bytes > SIZE_MAX
                 || bytes > UINT64_MAX - o->metadata_bytes - o->payload_bytes)
                 return EOVERFLOW;
+            wl_evaluation_control_held_progress(control, id);
             rc = wl_columnar_eval_delta_reserve(sess, bytes, &o->staging);
             if (rc) return rc;
             o->staging_bytes = bytes;
@@ -3072,6 +3084,7 @@ wl_columnar_eval_delta_observer_prepare_advance(wl_col_session_t *sess,
     if (!sess || !control || !id || !ready
         || wl_evaluation_control_active_attempt_id(control) != id)
         return EINVAL;
+    wl_evaluation_control_held_progress(control, id);
     wl_columnar_eval_delta_observer_prepare_t *p =
         sess->delta_observer_prepare;
     if (!p || p->identity != (uintptr_t)p || p->session != sess
@@ -4395,10 +4408,12 @@ wl_columnar_eval_delta_resource_credit(
         r->rollback = state == WL_COLUMNAR_MEMORY_RESERVATION_RESERVED;
         r->token_mode_set = true;
     }
+    wl_evaluation_control_held_progress(funding, id);
     bool credited = false;
     int rc = wl_columnar_memory_reservation_finish_step_funded(token,
             r->rollback,
             &credited, funding, id);
+    wl_evaluation_control_held_progress(funding, id);
     /* RELEASED is acknowledged/reset by a separate admitted action before
      * governor release or another token can reuse this continuation. */
     return rc;
@@ -4975,6 +4990,7 @@ wl_columnar_eval_delta_observer_resource_observe_main_owned(wl_col_session_t *s,
         out.done = out.readers_done = true;
     } else {
         out = wl_columnar_eval_delta_resource_observe(s, r);
+        wl_evaluation_control_held_progress(funding, id);
         if (!out.protocol && out.readers_done
             && r->phase == WL_COLUMNAR_EVAL_DELTA_RESOURCE_READERS_DONE)
             out.protocol = wl_columnar_eval_delta_resource_barrier(s, r);
@@ -4998,6 +5014,7 @@ wl_columnar_eval_delta_observer_resource_step_main_owned(wl_col_session_t *s,
         return (wl_columnar_eval_delta_observer_resource_reply_t){
                    .protocol = permit.protocol
         };
+    wl_evaluation_control_held_progress(funding, id);
     r->busy = true;
     wl_columnar_eval_delta_observer_resource_reply_t out =
         wl_columnar_eval_delta_resource_step(s, r, funding, id);

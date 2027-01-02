@@ -232,6 +232,7 @@ probe_cgroup_tree(const char *mount_root, const char *path,
         uint64_t value;
         int written;
 
+        wl_evaluation_control_lifecycle_progress();
         written = snprintf(max_path, sizeof(max_path), "%s%s/%s",
                 mount_root, current, max_name);
         if (written > 0 && (size_t)written < sizeof(max_path)
@@ -598,6 +599,7 @@ wl_columnar_memory_reservation_move_mode(
             control, id);
     else if (control) wl_evaluation_control_extrema_install_progress(control,
             id);
+    if (retirement) wl_evaluation_control_held_progress(control, id);
     destination->governor = source->governor;
     destination->bytes = source->bytes;
     destination->transition_kind = source->transition_kind;
@@ -2080,6 +2082,7 @@ reserve_internal(wl_columnar_memory_governor_t *governor,
     atomic_store_explicit(&reservation->owner_bits, 0, memory_order_relaxed);
     old = atomic_load_explicit(&governor->reserved_bytes, memory_order_relaxed);
     for (;;) {
+        wl_evaluation_control_lifecycle_progress();
         uint64_t limit = atomic_load_explicit(&governor->usable_bytes,
                 memory_order_relaxed);
         uint64_t next;

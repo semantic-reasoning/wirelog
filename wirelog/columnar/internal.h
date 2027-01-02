@@ -51,6 +51,22 @@
 #include <string.h>
 #include <time.h>
 
+#if defined(WL_SESSION_TEST_HOOKS) || defined(WL_K3_ACTOR_TRACE)
+/* Test archive only. Count reached actor operations, not helper entries. */
+#ifdef _MSC_VER
+#define WL_COLUMNAR_ACTOR_TLS __declspec(thread)
+#else
+#define WL_COLUMNAR_ACTOR_TLS _Thread_local
+#endif
+extern WL_COLUMNAR_ACTOR_TLS uint64_t *wl_columnar_eval_stack_test_actors;
+static inline void
+wl_columnar_eval_stack_test_actor(unsigned site)
+{
+    if (wl_columnar_eval_stack_test_actors)
+        ++wl_columnar_eval_stack_test_actors[site];
+}
+#endif
+
 #define WL_COLUMNAR_CMP_INCOMPATIBLE INT_MIN
 
 /* Float lanes use the existing 64-bit storage but retain binary64 semantics. */
@@ -6994,7 +7010,8 @@ int wl_columnar_expr_simple_filter_attempt_controlled(const uint8_t *,
     uint32_t, bool *, wl_evaluation_control_t *, uint64_t);
 void wl_columnar_expr_attempt_numeric_free_observed(
     wl_columnar_expr_attempt_numeric_t *,
-    wl_evaluation_control_t *, uint64_t);
+    wl_evaluation_control_t *, uint64_t,
+    const wl_evaluation_control_t *, uint64_t);
 void wl_columnar_expr_attempt_numeric_free(
     wl_columnar_expr_attempt_numeric_t *);
 
@@ -8113,6 +8130,12 @@ void wl_columnar_relation_private_batch_drain_init(
 int wl_columnar_relation_private_batch_drain_step(
     wl_columnar_relation_private_batch_drain_t *,
     wl_columnar_relation_append_batch_t *, int, bool *);
+/* The synchronous JOIN caller can supply a live frame for observation.
+ * It cannot pay for release, decide a stop or replace the writer owner. */
+int wl_columnar_relation_private_batch_drain_step_observed(
+    wl_columnar_relation_private_batch_drain_t *,
+    wl_columnar_relation_append_batch_t *, int, bool *,
+    wl_evaluation_control_t *, uint64_t);
 /* LFTJ cleanup funding is distinct from Original. Physical release failures
  * remain on release_error with done=false for retry; protocol errors return. */
 int wl_columnar_relation_private_batch_drain_step_funded(

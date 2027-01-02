@@ -589,6 +589,12 @@ def validate(text: str) -> None:
         actual[operating_system] = int(timeout[1])
     assert actual == EXPECTED_TIMEOUTS, \
         f"unexpected build-matrix timeout mapping: {actual!r}"
+    windows = step_block(block, "Test (Windows / MSVC)")
+    command = "          meson test -C builddir --print-errorlogs --num-processes 4"
+    assert re.findall(r"^ +meson test .*", windows, re.MULTILINE) == [command], \
+        "Windows must run the full suite once with four test processes"
+    assert command + "\n          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }\n" in windows, \
+        "Windows suite failures must propagate before provider capture"
     validate_linux_clang_shards(text)
     validate_tsan_shards(text)
     validate_gcc_sanitizer_shards(text)
@@ -864,6 +870,20 @@ class CiPrBuildTimeoutTests(unittest.TestCase):
         self.assertNotEqual(mutated, self.text)
         with self.assertRaisesRegex(AssertionError, "lacks a timeout"):
             validate(mutated)
+
+    def test_windows_suite_process_limit(self):
+        command = "          meson test -C builddir --print-errorlogs --num-processes 4"
+        step = step_block(build_matrix(self.text), "Test (Windows / MSVC)")
+        uncapped = command.removesuffix(" --num-processes 4")
+        for change in ("", uncapped, command[:-1] + "8", command + " --suite abi",
+                       command + "\n" + command, command + "\n          echo done"):
+            with self.subTest(change=change):
+                mutated = self.text.replace(step, step.replace(command, change))
+                if change == uncapped:
+                    mac = step_block(build_matrix(self.text), "Test (macOS)")
+                    mutated = mutated.replace(mac, mac.rstrip() + " --num-processes 4\n")
+                with self.assertRaisesRegex(AssertionError, "Windows"):
+                    validate(mutated)
 
     def test_windows_budget_remains_150(self):
         mutated = self.change_platform_budget("windows-latest", 150, 120)

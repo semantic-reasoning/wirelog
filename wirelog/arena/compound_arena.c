@@ -65,6 +65,7 @@ compound_gate_store(wl_atomic_u64 *gate, uint64_t value)
 static void compound_arena_destroy(wl_compound_arena_t *arena);
 
 #ifdef WL_SESSION_TEST_HOOKS
+void (*wl_arena_compound_arena_test_destroy_epoch)(uint32_t);
 void (*wl_arena_compound_arena_test_retirement_peer)(wl_compound_arena_t *,
     unsigned);
 #endif
@@ -956,7 +957,16 @@ compound_arena_destroy(wl_compound_arena_t *arena)
     void *context = arena->admission_context;
     void (*release)(void *) = arena->admission_release;
     if (arena->gens) {
-        for (uint32_t e = 0; e < arena->max_epochs; e++) {
+        /* Only allocation in the current epoch can reserve storage.
+         * Both GC paths advance monotonically. Include the current slot
+         * unless current_epoch is the saturated one-past-end sentinel. */
+        uint32_t count = arena->current_epoch < arena->max_epochs
+            ? arena->current_epoch + 1 : arena->max_epochs;
+        for (uint32_t e = 0; e < count; e++) {
+#ifdef WL_SESSION_TEST_HOOKS
+            if (wl_arena_compound_arena_test_destroy_epoch)
+                wl_arena_compound_arena_test_destroy_epoch(e);
+#endif
             wl_compound_gen_t *gen = &arena->gens[e];
             free(gen->base);
             free(gen->entry_offsets);

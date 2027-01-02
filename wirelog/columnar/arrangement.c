@@ -10,6 +10,7 @@
  */
 
 #include "columnar/internal.h"
+#include "../session.h"
 
 #include "../wirelog-internal.h"
 
@@ -3377,10 +3378,19 @@ col_session_free_diff_arrangements(wl_col_session_t *cs)
     if (diff_registry_has_pins(cs) || cs->diff_txn_count > 0)
         return EBUSY;
     for (uint32_t i = 0; i < cs->diff_arr_count; i++) {
+        wl_session_source_close_progress(&cs->base);
         free(cs->diff_arr_entries[i].rel_name);
         free(cs->diff_arr_entries[i].key_cols);
-        col_diff_arrangement_destroy(cs->diff_arr_entries[i].diff_arr);
+        col_diff_arrangement_t *arr = cs->diff_arr_entries[i].diff_arr;
+        if (arr && arr->ledger) {
+            wl_mem_ledger_free(arr->ledger, WL_MEM_SUBSYS_ARRANGEMENT,
+                col_diff_arrangement_bytes(arr));
+            arr->ledger = NULL;
+            wl_session_source_close_progress(&cs->base);
+        }
+        col_diff_arrangement_destroy(arr);
     }
+    wl_session_source_close_progress(&cs->base);
     free(cs->diff_arr_entries);
     uint64_t metadata_and_array_bytes;
     if (!wl_columnar_memory_size_add(
@@ -3910,6 +3920,7 @@ wl_columnar_arrangement_diff_build(
     rc = wl_columnar_arrangement_diff_pay(control, id, 10, slot);
     if (rc) return rc;
     col_diff_arrangement_attach_ledger(arr, &sess->mem_ledger);
+    wl_evaluation_control_held_progress(control, id);
     tx->image[slot].diff_arr = arr; tx->slots[slot].owned = true;
     tx->image[slot].generation = tx->slots[slot].generation + 1;
     tx->building = NULL; tx->building_initialized = false;
@@ -4132,7 +4143,8 @@ enum {
 };
 
 static int
-wl_columnar_arrangement_diff_retire(wl_columnar_arrangement_diff_attempt_t *tx)
+wl_columnar_arrangement_diff_retire(wl_columnar_arrangement_diff_attempt_t *tx,
+    wl_evaluation_control_t *control, uint64_t id)
 {
     col_diff_arrangement_t *arr = tx->retiring;
     if (tx->retire_phase <= WL_COLUMNAR_ARRANGEMENT_DIFF_RETIRE_HEADER_FREE &&
@@ -4142,6 +4154,7 @@ wl_columnar_arrangement_diff_retire(wl_columnar_arrangement_diff_attempt_t *tx)
         tx->retire_governor = arr->memory_governor;
         tx->retire_ledger = arr->ledger;
         tx->retire_bytes = col_diff_arrangement_bytes(arr);
+        wl_evaluation_control_held_progress(control, id);
         if (arr->reservation.identity && arr->reservation.bytes
             && !wl_columnar_memory_reservation_move(&tx->retire_credit,
             &arr->reservation)) return EBUSY;
@@ -4263,6 +4276,7 @@ wl_columnar_arrangement_diff_ledger_finite(
     };
     if (d->phase == WL_COLUMNAR_MEM_LEDGER_DESCRIPTION_INERT) {
         if (j->report_valid) return EINVAL;
+        wl_evaluation_control_held_progress(control, id);
         int rc = wl_columnar_mem_ledger_publication_describe_controlled(d,
                 tx, ledger, &request, 1, control, id);
         return rc ? rc : EAGAIN;
@@ -4287,9 +4301,11 @@ wl_columnar_arrangement_diff_ledger_finite(
             tx->committed ? 17 : 16, tx->cleanup_index);
     if (rc) return rc;
     bool applied;
+    wl_evaluation_control_held_progress(control, id);
     rc = wl_columnar_mem_ledger_retirement_ack_prepaid_owned(j, tx, control,
             id, &applied);
     if (rc) return rc;
+    wl_evaluation_control_held_progress(control, id);
     if (applied) wl_columnar_arrangement_diff_ledger_advance(tx, target);
     return EAGAIN;
 }
@@ -4318,6 +4334,7 @@ wl_columnar_arrangement_diff_attempt_drain_internal(
     if (finite) {
         wl_columnar_arrangement_diff_ledger_target_t target =
             wl_columnar_arrangement_diff_ledger_target(tx);
+        wl_evaluation_control_held_progress(control, id);
         if (target != WL_COLUMNAR_ARRANGEMENT_DIFF_LEDGER_NONE)
             return wl_columnar_arrangement_diff_ledger_finite(tx, sess,
                        target, control, id);
@@ -4341,13 +4358,14 @@ wl_columnar_arrangement_diff_attempt_drain_internal(
             free(tx->building); tx->building = NULL; return EAGAIN;
         }
         if (!tx->retiring && !tx->retire_phase) tx->retiring = tx->building;
-        rc = wl_columnar_arrangement_diff_retire(tx);
+        rc = wl_columnar_arrangement_diff_retire(tx, control, id);
         if (rc) return rc;
         tx->building = NULL; tx->building_initialized = false;
         return EAGAIN;
     }
     rc = wl_columnar_arrangement_diff_finish_credit(&tx->build_credit);
     if (rc) return rc;
+    wl_evaluation_control_held_progress(control, id);
     uint32_t count = tx->committed ? tx->old_count : tx->count;
     col_diff_arr_entry_t *entries = tx->committed ? tx->original : tx->image;
     if (tx->cleanup_index < count) {
@@ -4362,7 +4380,7 @@ wl_columnar_arrangement_diff_attempt_drain_internal(
             return EAGAIN;
         }
         if (tx->cleanup_phase == 1) {
-            rc = wl_columnar_arrangement_diff_retire(tx);
+            rc = wl_columnar_arrangement_diff_retire(tx, control, id);
             if (rc) return rc;
             entry->diff_arr = NULL; tx->cleanup_phase = 2;
             return EAGAIN;

@@ -4850,7 +4850,7 @@ tx_checkpoint(wl_evaluation_control_t *control, unsigned phase,
 {
     if (phase == 17) { /* WL_SESSION_OBSERVED_DONE */
         tx_done_id = wl_evaluation_control_active_attempt_id(control);
-        tx_done_samples = wl_evaluation_control_test_held_samples();
+        tx_done_samples = wl_evaluation_control_test_watched_held_samples();
     }
     /* Recursive child checkpoint reports the active zero-based round. */
     if (phase == 24) recursive_round = index;
@@ -5226,11 +5226,13 @@ prog_quiet_join(fixture_t *f)
     wl_evaluation_control_report_t report;
     CHECK(!wl_evaluation_control_report(f->control, &report));
     uint64_t previous = report.attempt_id;
-    uint64_t samples = wl_evaluation_control_test_held_samples();
+    /* Private BANKs also sample on this thread and may reuse this ID. */
+    wl_evaluation_control_test_watch_held(f->control, previous + 1);
     tx_done_id = 0;
     CHECK(!until_done(f->s));
-    CHECK(tx_done_id == previous + 1 && tx_done_samples - samples == 6);
-    CHECK(wl_evaluation_control_test_held_samples() - samples == 14);
+    CHECK(tx_done_id == previous + 1 && tx_done_samples == 6);
+    CHECK(wl_evaluation_control_test_watched_held_samples() == 14);
+    wl_evaluation_control_test_watch_held(NULL, 0);
     CHECK(!wl_evaluation_control_active_attempt_id(f->control));
     CHECK(!wl_evaluation_control_report(f->control, &report));
     CHECK(report.attempt_id == tx_done_id && !report.result &&

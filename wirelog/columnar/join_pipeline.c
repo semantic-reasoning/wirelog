@@ -2801,7 +2801,8 @@ wl_columnar_join_host_forward(wl_columnar_join_host_t *h,
     case WL_COLUMNAR_JOIN_HOST_WRITER:
         rc = wl_columnar_join_host_original(h, 192);
         if (rc) return rc;
-        wl_columnar_filter_attempt_batch_init(&h->writer);
+        wl_columnar_filter_attempt_batch_init_observed(&h->writer,
+            r->control, r->attempt_id);
         wl_columnar_relation_private_batch_drain_init(&h->writer_drain);
         h->writer_initialized = true;
         rc =
@@ -3098,6 +3099,9 @@ wl_columnar_join_host_cleanup(wl_columnar_join_host_t *h,
         bool done = false;
         return wl_columnar_join_host_shape_retire(h, funding, id, &done);
     }
+    /* The schema and exchange guards can precede a complete drain
+     * turn. Observe the frame before selecting the next cleanup owner. */
+    wl_evaluation_control_join_frame_cut(funding, id);
     if (h->writer_initialized) {
         rc = wl_columnar_join_host_writer_end(h, funding, id);
         return rc ? rc : h->writer_drain.release_error;

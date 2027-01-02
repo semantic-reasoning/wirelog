@@ -14,6 +14,51 @@ static int failures;
             } \
 } while (0)
 
+static uint32_t visits;
+
+static void
+visit_epoch(uint32_t index)
+{
+    CHECK(index == visits);
+    ++visits;
+}
+
+static void
+test_destroy_prefix(uint32_t capacity, uint32_t advances)
+{
+    wl_columnar_memory_resolution_t resolution = { 0 };
+    wl_columnar_memory_governor_t governor;
+    resolution.budget_bytes = resolution.usable_bytes = 1048576;
+    resolution.mode = WL_COLUMNAR_MEMORY_MODE_ENFORCING;
+    resolution.source = WL_COLUMNAR_MEMORY_SOURCE_ENV;
+    resolution.status = WL_COLUMNAR_MEMORY_OK;
+    wl_columnar_memory_governor_init(&governor, &resolution);
+    wl_compound_arena_t *arena = wl_compound_arena_create_managed(7, 16,
+            capacity, &governor);
+    CHECK(arena != NULL);
+    if (!arena) return;
+    uint32_t limit = arena->max_epochs;
+    for (uint32_t e = 0; e <= advances && e < limit; ++e) {
+        uint64_t handle = wl_compound_arena_alloc(arena, 8);
+        CHECK(handle != WL_COMPOUND_HANDLE_NULL);
+        CHECK(wl_compound_arena_retain(arena, handle, -1) == 0);
+        if (e < advances) {
+            uint32_t reclaimed = 0;
+            CHECK(wl_arena_compound_arena_gc_epoch_boundary_checked(arena,
+                &reclaimed) == 0);
+            CHECK(reclaimed == 1);
+        }
+    }
+    CHECK(arena->current_epoch == advances);
+    CHECK(wl_columnar_memory_reserved(&governor) > 0);
+    visits = 0;
+    wl_arena_compound_arena_test_destroy_epoch = visit_epoch;
+    CHECK(wl_compound_arena_free_checked(arena));
+    wl_arena_compound_arena_test_destroy_epoch = NULL;
+    CHECK(visits == (advances == limit ? limit : advances + 1));
+    CHECK(wl_columnar_memory_reserved(&governor) == 0);
+}
+
 static void
 test_lifetime(void)
 {
@@ -281,6 +326,9 @@ test_retired_concurrent_release(void)
 int
 main(void)
 {
+    test_destroy_prefix(0, 0);
+    test_destroy_prefix(8, 2);
+    test_destroy_prefix(3, 3);
     test_retirement();
     test_retired_concurrent_release();
     test_lifetime();

@@ -208,6 +208,8 @@ typedef struct {
 const wl_evaluation_control_join_frame_t *
 wl_evaluation_control_join_frame_exchange(
     const wl_evaluation_control_join_frame_t *);
+void wl_evaluation_control_join_frame_cut(const wl_evaluation_control_t *,
+    uint64_t);
 /* The caller keeps the exact generation active through registration.
  * Cancellation remains visible to FINISH even after the point of no return. */
 void wl_evaluation_control_registration_sample(wl_evaluation_control_t *,
@@ -216,6 +218,10 @@ void wl_evaluation_control_registration_sample(wl_evaluation_control_t *,
 extern unsigned wl_evaluation_control_test_registration_cancel_at;
 extern unsigned wl_evaluation_control_test_registration_samples;
 uint64_t wl_evaluation_control_test_held_samples(void);
+/* Count one generation on this thread. Pass NULL to stop watching. */
+void wl_evaluation_control_test_watch_held(const wl_evaluation_control_t *,
+    uint64_t);
+uint64_t wl_evaluation_control_test_watched_held_samples(void);
 uint64_t wl_evaluation_control_test_join_original_samples(void);
 extern unsigned wl_evaluation_control_test_registration_stops;
 #endif
@@ -441,6 +447,13 @@ typedef struct {
     wl_evaluation_control_t *control;
     uint64_t id, identity;
 } wl_evaluation_control_lexical_finance_birth_result_t;
+
+/* Borrow only a live admission-owned lifecycle occurrence. Restore the
+ * previous borrow before settling or returning from backend dispatch. */
+const wl_evaluation_control_lexical_finance_birth_result_t *
+wl_evaluation_control_lifecycle_exchange(
+    const wl_evaluation_control_lexical_finance_birth_result_t *next);
+void wl_evaluation_control_lifecycle_progress(void);
 
 /* Check only a genuine exclusively owned active financial pair. A checked
  * cancellation/work stop still owns both obligations and must be retired.
@@ -733,6 +746,12 @@ int wl_evaluation_control_source_metadata_enter_close_owned(
 int wl_evaluation_control_source_operation_observe_owned(
     wl_evaluation_control_source_bank_t *);
 
+/* C1 Snapshot extends the fixed OP through static guards. On success
+ * the final-address context must be ended before the next BANK action. */
+int wl_evaluation_control_source_operation_open_owned(
+    wl_evaluation_control_source_bank_t *,
+    wl_evaluation_control_source_context_t *);
+
 /* Private ordinary STEP observation lifetime. Fresh final-address context and
  * live owning BANK are accessible/disjoint. Only OPEN initializes context;
  * first0/fixed10/post10zero all precede publication. Poll/end have no positive
@@ -769,6 +788,8 @@ int wl_evaluation_control_source_rearm_join_parent(
 void wl_evaluation_control_source_classifier_drop(const void *observer);
 /* Borrow only the current thread's linked, active context. This never
  * locks BANK, processes a stop or advances the observation protocol. */
+void wl_evaluation_control_source_lexical_progress(
+    const wl_evaluation_control_source_bank_t *);
 void wl_evaluation_control_source_linked_progress(
     const wl_evaluation_control_source_context_t *);
 int wl_evaluation_control_source_observation_tick(
@@ -1399,6 +1420,8 @@ extern unsigned wl_evaluation_control_test_source_final_cancel_at;
 extern unsigned wl_evaluation_control_test_source_final_geometry_fault;
 /* Cancel the actual generic lexical BANK after its next called action. */
 extern bool wl_evaluation_control_test_source_lexical_cancel_after_action;
+/* Understate the caller's BOOT claim without altering the real BANK. */
+extern bool wl_evaluation_control_test_source_wrong_bootstrap;
 /* Cancel after actual bootstrap admission, before CURRENT observes its stop. */
 extern bool wl_evaluation_control_test_source_lexical_cancel_before_action;
 /* Cancel issued metadata after the actual CLOSE payment, before final zero. */

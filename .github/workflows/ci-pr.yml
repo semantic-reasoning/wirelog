@@ -612,7 +612,9 @@ jobs:
             $threadsDll = Get-ChildItem "$env:VCToolsRedistDir/x64/Microsoft.VC*.CRT/vcruntime140_threads.dll" -ErrorAction SilentlyContinue | Select-Object -First 1
             if ($threadsDll) { $env:PATH = "$($threadsDll.DirectoryName);$env:PATH" }
           }
-          meson test -C builddir --print-errorlogs
+          # Twelve concurrent cold sweeps exhausted four case watchdogs
+          # in run 53269481483. Preserve the four-worker suite schedule.
+          meson test -C builddir --print-errorlogs --num-processes 4
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if ($env:K3_PROVIDERS -eq 'true') {
             if ($env:WL_K3_MINGW_BIN) { $env:PATH = "$env:PATH;$env:WL_K3_MINGW_BIN" }

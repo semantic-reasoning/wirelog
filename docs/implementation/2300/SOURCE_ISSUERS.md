@@ -1561,3 +1561,32 @@ fixture checks the actual RMW count after each stop, the independent
 Original debit, retained delta and eventual direct host resumption.
 The provider verifier reconstructs those rows from the earlier three
 host prefixes and requires the same single cumulative debit.
+
+### Native actor replay
+
+For a Windows PR build, download and extract the Actions artifact
+`k3-msvc-<checkout SHA>`. Verify the artifact digest against Actions.
+Fetch the exact PR test merge locally and run the verifier from the
+corresponding implementation HEAD.
+
+```sh
+git fetch origin "refs/pull/$pr/merge"
+python scripts/ci/k3_routes.py "$extracted" FETCH_HEAD
+```
+
+The checkout must be HEAD or a test merge with HEAD as second parent
+and the same tree. Both MSVC providers must name that checkout and tree.
+A new base or head can invalidate a prior test merge. Rerun on the new
+revision if that happens.
+
+The verifier re-reads the linked map and disassembly, matches the seven
+actor sites, and recomputes per-call read and write bytes for 22 ordinary
+and 22 batch calls. Each native test executable enables thread-local
+counters only during the public operation and its retries. Its public
+output must match the fixture with counters disabled. The production DLL
+provides operand widths and the test archive provides execution counts.
+The two initializer comparisons have the same operand widths and separate
+counters. JOIN and batch can reach different comparisons. The native
+manifest also retains 132 independently checked payment windows. Neither
+transfer bytes nor these windows establish a complete scalar upper or
+carry proof for the linked DLL.

@@ -455,9 +455,9 @@ issued_count_prepare(const void *recipe, unsigned group,
 static void
 sealed_metadata_start_rejections(void)
 {
-    for (unsigned variant = 0; variant < 28; ++variant) {
+    for (unsigned variant = 0; variant < 42; ++variant) {
         unsigned fault = variant % 7 + 1;
-        bool warm = variant >= 21;
+        bool warm = variant >= 35;
         unsigned issued = warm ? 1 : variant / 7;
         wl_evaluation_control_source_bank_t *bank = NULL;
         CHECK(!wl_evaluation_control_source_bank_create(&bank));
@@ -1152,6 +1152,25 @@ lexical_lifetime(wl_evaluation_control_source_bank_t *bank,
                 WL_EVALUATION_CONTROL_SOURCE_OPERATION, &invalid[i],
                 count_action, &calls);
         CHECK(r.financial_result == EINVAL && !r.action_called && !calls);
+    }
+    /* A stale BOOT claim must fail before CURRENT and callback. The
+     * true charge is still reported and the next call can use the lane. */
+    const wl_evaluation_control_source_phase_policy_t close = {208, 224, 160};
+    unsigned invoked = 0;
+    for (unsigned turn = 0; turn < 4; ++turn) {
+        wl_evaluation_control_test_source_wrong_bootstrap = turn != 3;
+        r = wl_evaluation_control_source_bank_run_lexical(bank,
+                WL_EVALUATION_CONTROL_SOURCE_CLOSE, &close,
+                count_action, &invoked);
+        CHECK(!wl_evaluation_control_test_source_wrong_bootstrap);
+        CHECK(r.financial_result == (turn == 3 ? 0 : EINVAL));
+        CHECK(r.action_called == (turn == 3));
+        CHECK(invoked == (turn == 3 ? 1u : 0u));
+        wl_evaluation_control_report_t paid;
+        CHECK(!wl_evaluation_control_test_source_early_report(bank,
+            WL_EVALUATION_CONTROL_SOURCE_CLOSE, &paid));
+        CHECK(paid.attempt_id == 1 && !paid.result && !paid.stop_reason);
+        CHECK(paid.consumed == (turn == 3 ? 592u : 208u));
     }
     negative_lexical_bank = bank;
     r = wl_evaluation_control_source_bank_run_lexical(bank,

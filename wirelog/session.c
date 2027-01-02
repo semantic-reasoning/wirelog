@@ -94,12 +94,21 @@ typedef enum {
     WL_SESSION_SOURCE_PARKED_COMPLETED_ACK
 } wl_session_source_parked_kind_t;
 
+typedef wl_evaluation_control_lexical_finance_birth_result_t
+    wl_session_lifecycle_t;
 struct wl_session_admission {
     wl_mutex_t mutex;
+    wl_session_lifecycle_t lifecycle;
     wl_cond_t idle;
     size_t active_operations;
     bool controlled_step_pending;
     bool controlled_step_complete;
+    bool repeat_completed_step;
+    /* A successful ordinary STEP can supply COMPLETE to the very next
+     * Snapshot. The sole active operation or the admission mutex owns it. */
+    bool snapshot_complete;
+    /* Pending JOIN bind or C1 post-FINISH pin, other channels idle. */
+    bool financial_reentry;
     bool closing;
     /* A source visit is running host callbacks (Issue #2487). */
     bool source_visit_active;
@@ -124,7 +133,9 @@ struct wl_session_admission {
      * Only the admitted backend publishes this binding. It confers neither
      * Native cleanup authority nor a Source receipt. */
     uintptr_t join_original_root;
-    uint64_t join_original_id;
+    /* A C1 JOIN has its own BANK protocol. Its observer cannot select
+    * Original reserve rotation or lend the Original to completion. */
+    uint64_t join_original_id, join_c1_id;
     const void *join_original_actor;
     uint64_t source_status_attempt, extrema_retirement_id;
     wl_evaluation_control_t *extrema_retirement_native;
@@ -153,12 +164,18 @@ struct wl_session_admission {
 #endif
 static WL_SESSION_THREAD_LOCAL unsigned char wl_session_thread_cookie;
 #ifdef WL_SESSION_TEST_HOOKS
+void (*wl_session_test_lifecycle_event)(unsigned, wl_evaluation_control_t *,
+    const wl_evaluation_control_report_t *);
+bool wl_session_test_fail_second_reserve;
+unsigned wl_session_test_capture_cancel_at;
+bool wl_session_test_cancel_delivery;
 void (*wl_session_test_completed_event)(wl_session_test_completed_event_t,
     const wl_session_t *, const wl_backend_controlled_completion_t *,
     wl_backend_completed_source_kind_t, int);
 static WL_SESSION_THREAD_LOCAL bool wl_session_fail_next_admission_lock;
 static WL_SESSION_THREAD_LOCAL bool wl_session_fail_next_admission_unlock;
 static WL_SESSION_THREAD_LOCAL unsigned wl_session_refuse_source_read_after;
+static WL_SESSION_THREAD_LOCAL unsigned wl_session_test_completed_repeats;
 
 void
 wl_session_testhook_refuse_source_read(unsigned after)
@@ -175,10 +192,12 @@ typedef struct wl_session_source_scope {
     wl_evaluation_control_source_lane_t lane;
     struct wl_session_source_scope *previous;
     bool metadata_step, body_return, body_ack, ordinary_return;
+    bool snapshot_classified_complete;
     uint64_t ordinary_snapshot_id;
     int ordinary_snapshot_stop;
     enum {
         WL_SESSION_SOURCE_METADATA_NONE,
+        WL_SESSION_SOURCE_METADATA_QUIET,
         WL_SESSION_SOURCE_METADATA_REQUEST,
         WL_SESSION_SOURCE_METADATA_RECIPE,
         WL_SESSION_SOURCE_METADATA_ISSUED,
@@ -232,8 +251,12 @@ typedef struct wl_session_source_scope {
     bool main_result_consumed;
     uint64_t original_entry_id; /* Only ORIGINAL_ACTIVE initializes this. */
     unsigned delivered_issue_phase; /* Set before DELIVERED is published. */
-    const wl_evaluation_control_source_context_t *close_observation;
+    wl_evaluation_control_source_context_t *close_observation;
+    wl_evaluation_control_source_context_t *close_parent;
     bool private_step;
+    /* Retain an ordinary Source verdict across Original FINISH,
+     * including refusal before an OPERATION context was published. */
+    bool post_finish;
     bool observation_open;
     int observation_stop;
     /* Initialized at each synchronous Snapshot classifier or host entry. */
@@ -267,10 +290,68 @@ typedef struct wl_session_completed_source_event {
     const wl_backend_controlled_completion_t *completion;
     wl_backend_completed_source_kind_t kind;
     int result;
+    wl_evaluation_control_source_context_t *guard;
+    int *failure;
 } wl_session_completed_source_event_t;
 static WL_SESSION_THREAD_LOCAL const wl_session_completed_source_event_t *
     wl_session_completed_source_event;
+/* Admission guards and static preflight precede the Snapshot financier.
+ * A lexical OPERATION observation pays its own fixed ten once. Neither
+ * its context nor a view of the BANK can escape to a callback. */
+typedef struct {
+    const wl_session_t *session;
+    wl_evaluation_control_source_context_t context;
+} wl_session_snapshot_entry_t;
+static WL_SESSION_THREAD_LOCAL wl_session_snapshot_entry_t *
+    wl_session_snapshot_entry;
+
+void
+wl_session_snapshot_entry_tick(const wl_session_t *session)
+{
+    wl_session_snapshot_entry_t *entry = wl_session_snapshot_entry;
+    if (entry && entry->session == session)
+        wl_evaluation_control_source_linked_progress(&entry->context);
+    else if (!session->source_c1_admission) {
+        /* Ordinary STEP and Snapshot share static preflight. Only
+        * observe the session actually admitted on this thread. */
+        wl_session_source_scope_t *scope = wl_session_source_scope;
+        if (scope && scope->session == session && scope->private_step
+            && scope->observation_open)
+            wl_evaluation_control_source_linked_progress(&scope->bank_context);
+        else if (scope && scope->session == session)
+            wl_session_source_reduce_frame_progress(session);
+    }
+}
+
+int
+wl_session_snapshot_entry_end(const wl_session_t *session)
+{
+    wl_session_snapshot_entry_t *entry = wl_session_snapshot_entry;
+    if (!entry || entry->session != session) return 0;
+    wl_session_snapshot_entry = NULL;
+    int rc = wl_evaluation_control_source_observation_continue(
+        &entry->context, true, NULL);
+    if (entry->context.identity) wl_session_gate_fatal();
+    return rc;
+}
+
 static WL_SESSION_THREAD_LOCAL const wl_session_t *wl_session_completed_postcall;
+/* Only the synchronous completion endpoint can link this guard.
+* The prior STEP verdict is immutable. Admission remains exclusive
+* until pending pin publication or committed HANDOFF release. */
+static WL_SESSION_THREAD_LOCAL wl_evaluation_control_source_context_t *
+    wl_session_completed_guard;
+
+static void
+wl_session_completed_guard_tick(const wl_session_t *session)
+{
+    if (wl_session_completed_postcall == session)
+        wl_evaluation_control_source_linked_progress(
+            wl_session_completed_guard);
+}
+
+static WL_SESSION_THREAD_LOCAL const wl_session_t *
+    wl_session_snapshot_repeat_owner;
 
 /* Initialize only live scope fields. Readers must test metadata_mode before
  * following compatibility request storage, which has no value in NONE mode. */
@@ -304,10 +385,12 @@ wl_session_source_scope_initialize(wl_session_source_scope_t *scope,
     scope->snapshot_observation = NULL;
     /* A reentry after Original retirement may have only private payers.
      * This hint selects extra polls, never the authority to issue work. */
+    scope->post_finish = false;
     scope->private_step = metadata_step && admission &&
         session->source_ordinary_join_candidate &&
         !wl_evaluation_control_active_attempt_id(session->evaluation_control);
     scope->close_observation = NULL;
+    scope->close_parent = NULL;
     scope->observation_open = false;
     scope->observation_stop = 0;
     scope->observation_state = WL_SESSION_READY_REFUSAL_NONE;
@@ -325,14 +408,16 @@ static int
 wl_session_source_observation_end(wl_session_source_scope_t *scope)
 {
     if (!scope->observation_open) return scope->observation_stop;
+    wl_evaluation_control_source_linked_progress(&scope->bank_context);
     wl_evaluation_control_extrema_parent_t parent;
     bool observed = scope->metadata_step &&
         wl_session_source_reduce_parent(scope, &parent);
     if (observed) wl_evaluation_control_extrema_parent_cut(&parent);
-    int result = (scope->observation_state == WL_SESSION_READY_ORIGINAL_ENTRY
+    bool unpaid = (scope->observation_state == WL_SESSION_READY_ORIGINAL_ENTRY
         || scope->observation_state == WL_SESSION_READY_MAIN_REBEGIN
         || scope->observation_state == WL_SESSION_READY_COMPLETED_REBEGIN
-        || scope->observation_state == WL_SESSION_READY_COMPLETED_ACK) ?
+        || scope->observation_state == WL_SESSION_READY_COMPLETED_ACK);
+    int result = unpaid ?
         wl_evaluation_control_source_observation_unpaid(
         &scope->bank_context, true,
         WL_EVALUATION_CONTROL_SOURCE_UNPAID_PROGRESS) :
@@ -343,10 +428,7 @@ wl_session_source_observation_end(wl_session_source_scope_t *scope)
     if (!scope->bank_context.identity) {
         scope->observation_open = false;
         if (result) scope->observation_stop = result;
-        if (scope->observation_state == WL_SESSION_READY_ORIGINAL_ENTRY
-            || scope->observation_state == WL_SESSION_READY_MAIN_REBEGIN
-            || scope->observation_state == WL_SESSION_READY_COMPLETED_REBEGIN
-            || scope->observation_state == WL_SESSION_READY_COMPLETED_ACK)
+        if (unpaid)
             scope->observation_state = WL_SESSION_READY_REFUSAL_NONE;
     }
     return result;
@@ -574,6 +656,7 @@ static void
 wl_session_source_terminal_cut(const wl_session_t *session,
     const wl_session_admission_t *a)
 {
+    if (wl_session_completed_guard) wl_session_completed_guard_tick(session);
     if (a && a->terminal_sample &&
         a->terminal_actor == &wl_session_thread_cookie)
         a->terminal_sample(session, a->terminal_root, a->terminal_allocation,
@@ -595,7 +678,6 @@ wl_session_source_terminal_bind(const wl_session_t *session,
     wl_session_source_scope_t *scope = wl_session_source_scope;
     if (!session || !scope || scope->session != session || !scope->admission ||
         !session->source_ordinary_join_candidate ||
-        session->source_c1_admission ||
         scope->admission != session->operation_admission ||
         (!scope->metadata_step &&
         scope->lane != WL_EVALUATION_CONTROL_SOURCE_CLOSE) ||
@@ -631,12 +713,13 @@ wl_session_source_join_snapshot_entry(const wl_session_t *session)
 {
     const wl_session_source_scope_t *scope = wl_session_source_scope;
     if (!scope || !session || scope->session != session ||
-        !scope->admission || scope->admission->join_original_id) return;
+        !scope->admission || scope->admission->join_original_id ||
+        scope->admission->join_c1_id) return;
     const wl_session_source_snapshot_observation_t *b =
         scope->snapshot_observation;
     if (!b || !session->source_ordinary_join_candidate ||
         b->session != session ||
-        scope->metadata_step || scope->session->source_c1_admission ||
+        scope->metadata_step ||
         b->scope != scope || b->identity != b ||
         b->thread_cookie != &wl_session_thread_cookie ||
         !b->control || !b->record || !b->record->active ||
@@ -652,11 +735,61 @@ static void
 wl_session_source_join_original_cut(const wl_session_t *session,
     const wl_session_admission_t *admission)
 {
-    if (admission && admission->join_original_id &&
+    if (admission &&
         admission->join_original_actor == &wl_session_thread_cookie)
         wl_evaluation_control_join_original_progress(
             session->evaluation_control,
-            admission->join_original_id);
+            admission->join_original_id ? admission->join_original_id :
+            admission->join_c1_id);
+}
+
+/* A checked CLOSE owns this separate OPERATION during preparation.
+ * It cannot authorize the CLOSE actions or replace their own samples. */
+void
+wl_session_source_close_progress(const wl_session_t *session)
+{
+    wl_session_source_scope_t *scope = wl_session_source_scope;
+    if (scope && scope->session == session && scope->close_observation)
+        wl_evaluation_control_source_linked_progress(scope->close_observation);
+}
+
+int
+wl_session_source_close_guard_end(const wl_session_t *session)
+{
+    wl_session_source_scope_t *scope = wl_session_source_scope;
+    if (!scope || scope->session != session ||
+        !scope->close_observation) return 0;
+    wl_evaluation_control_source_context_t *guard = scope->close_observation;
+    if (scope->close_parent) wl_session_gate_fatal();
+    scope->close_observation = NULL;
+    int rc = wl_evaluation_control_source_observation_continue(guard, true,
+            NULL);
+    if (guard->identity) wl_session_gate_fatal();
+    return rc;
+}
+
+/* An admitted private STEP can retain its own linked OPERATION while
+ * checking the terminal tuple. A checked CLOSE has a separate owner. */
+void
+wl_session_source_private_step_progress(const wl_session_t *session)
+{
+    const wl_session_source_scope_t *scope = wl_session_source_scope;
+    if (scope && scope->session == session && scope->private_step &&
+        scope->observation_open)
+        wl_evaluation_control_source_linked_progress(&scope->bank_context);
+}
+
+/* Completed validation can run outside the READY callback. Observe only
+* the current STEP's own linked OPERATION, never a different session. */
+void
+wl_session_source_validation_progress(const wl_session_t *session)
+{
+    const wl_session_source_scope_t *scope = wl_session_source_scope;
+    if (scope && scope->session == session && scope->observation_open &&
+        (scope->private_step || (scope->metadata_step &&
+        session->source_c1_admission &&
+        session->source_ordinary_join_candidate)))
+        wl_evaluation_control_source_linked_progress(&scope->bank_context);
 }
 
 void
@@ -664,9 +797,11 @@ wl_session_source_join_original_progress(const void *root)
 {
     const wl_session_source_scope_t *scope = wl_session_source_scope;
     if (!root || !scope || !scope->admission) return;
-    if (scope->close_observation)
+    if (scope->close_observation) {
         wl_evaluation_control_source_linked_progress(scope->close_observation);
-    else if (scope->private_step &&
+        if (scope->close_parent)
+            wl_evaluation_control_source_linked_progress(scope->close_parent);
+    } else if (scope->private_step &&
         (scope->observation_open || scope->issued_bound))
         wl_evaluation_control_source_linked_progress(&scope->bank_context);
     if (scope->admission->terminal_root == (uintptr_t)root)
@@ -685,13 +820,13 @@ wl_session_source_join_original_bind(const wl_session_t *session,
         !session->owns_evaluation_control ||
         !session->owns_operation_admission ||
         !session->source_ordinary_join_candidate ||
-        session->source_c1_admission ||
         scope->lane != WL_EVALUATION_CONTROL_SOURCE_OPERATION ||
         !id || id != wl_evaluation_control_active_attempt_id(
             session->evaluation_control)) return;
     scope->admission->join_original_actor = &wl_session_thread_cookie;
     scope->admission->join_original_root = (uintptr_t)root;
-    scope->admission->join_original_id = id;
+    if (session->source_c1_admission) scope->admission->join_c1_id = id;
+    else scope->admission->join_original_id = id;
     wl_evaluation_control_join_original_progress(session->evaluation_control,
         id);
 }
@@ -706,9 +841,11 @@ wl_session_source_status_observe(const wl_session_t *session,
         scope->reduce_host->recursive)
         wl_evaluation_control_extrema_bridge_cut(session->evaluation_control,
             scope->reduce_cleanup_id);
-    if (!scope && admission->source_status_attempt &&
+    /* Before opening a STEP scope the Original cut above is the only
+     * possible observer when no status attempt was published. */
+    if (!scope && (!admission->source_status_attempt ||
         wl_evaluation_control_extrema_retirement_status(admission,
-        admission->source_status_attempt))
+        admission->source_status_attempt)))
         return;
     if (scope && scope->session == session && scope->retirement_lease &&
         scope->retirement_lease->retirement)
@@ -1310,9 +1447,10 @@ wl_session_source_reduce_frame_progress(const wl_session_t *session)
 {
     wl_session_source_scope_t *scope = wl_session_source_scope;
     if (!scope || scope->session != session) return;
-    /* Only a private STEP reentry or the lexical Snapshot before BEGIN
-     * needs these extra observations during bootstrap. */
-    if (scope->private_step) {
+    /* Cleanup can revisit bootstrap under a checked CLOSE. */
+    if (scope->close_observation)
+        wl_evaluation_control_source_linked_progress(scope->close_observation);
+    else if (scope->private_step) {
         if (scope->observation_open)
             wl_evaluation_control_source_linked_progress(&scope->bank_context);
         if (scope->admission->terminal_sample)
@@ -1518,7 +1656,9 @@ wl_session_source_retirement_step_cut(const wl_session_source_scope_t *scope)
     if (scope->snapshot_observation)
         wl_session_source_join_snapshot_entry(scope->session);
     wl_session_source_join_original_cut(scope->session, scope->admission);
-    if (scope->private_step && scope->observation_open)
+    if (scope->observation_open && (scope->private_step ||
+        (scope->metadata_step && scope->session->source_c1_admission &&
+        scope->session->source_ordinary_join_candidate)))
         wl_evaluation_control_source_linked_progress(&scope->bank_context);
     if (scope->admission && scope->admission->terminal_sample)
         wl_session_source_terminal_cut(scope->session, scope->admission);
@@ -1676,8 +1816,15 @@ wl_session_source_ready_validate(const wl_session_t *session,
 {
     wl_session_source_scope_t *scope = wl_session_source_scope;
     if (!scope || scope->session != session || !scope->metadata_step
-        || !scope->observation_open || session->source_c1_admission)
+        || !scope->observation_open)
         return validate(NULL, data);
+    if (session->source_c1_admission) {
+        /* C1 validates without lending the caller's BANK. Keep the
+         * admitted generation observable before entering the callback. */
+        if (session->source_ordinary_join_candidate)
+            wl_evaluation_control_source_linked_progress(&scope->bank_context);
+        return validate(NULL, data);
+    }
     wl_session_source_retirement_step_cut(scope);
     if (!scope->observation_recipe
         && scope->observation_state != WL_SESSION_READY_COMPLETED_ACK
@@ -1724,6 +1871,11 @@ bool
 wl_session_source_ready_after_delivery(const wl_session_t *session,
     wl_evaluation_control_source_ready_cut_t cut)
 {
+    if (wl_session_completed_guard &&
+        wl_session_completed_postcall == session){
+        wl_session_completed_guard_tick(session);
+        return false;
+    }
     wl_session_source_scope_t *scope = wl_session_source_scope;
     if (!scope || scope->session != session) return false;
     wl_session_source_retirement_step_cut(scope);
@@ -1764,23 +1916,22 @@ wl_session_source_original_entry(wl_session_t *session, const void *root,
     bool finish)
 {
     wl_session_source_scope_t *scope = wl_session_source_scope;
-    if (scope && scope->session == session && scope->reduce_host &&
+    if (!scope || scope->session != session) return 0;
+    if (scope->reduce_host &&
         scope->reduce_host->recursive)
         wl_evaluation_control_extrema_bridge_cut(session->evaluation_control,
             scope->reduce_cleanup_id);
-    if (scope && scope->session == session)
-        wl_session_source_retirement_step_cut(scope);
-    if (scope && scope->session == session && scope->reduce_cleanup_id)
+    wl_session_source_retirement_step_cut(scope);
+    if (scope->reduce_cleanup_id)
         wl_session_source_reduce_cleanup_original(scope);
-    if (scope && scope->session == session && scope->extrema_snapshot_writer)
+    if (scope->extrema_snapshot_writer)
         wl_session_source_extrema_financial_cut(scope);
-    if (!scope || scope->session != session
-        || (scope->observation_state != WL_SESSION_READY_ORIGINAL_ENTRY
+    if (scope->observation_state != WL_SESSION_READY_ORIGINAL_ENTRY
         && (finish ||
         (scope->observation_state != WL_SESSION_READY_MAIN_REBEGIN
         && scope->observation_state != WL_SESSION_READY_COMPLETED_REBEGIN
-        && scope->observation_state != WL_SESSION_READY_COMPLETED_ACK)))) {
-        if (scope && scope->session == session && scope->admission) {
+        && scope->observation_state != WL_SESSION_READY_COMPLETED_ACK))) {
+        if (scope->admission) {
             wl_session_source_k3_progress(session);
             wl_session_source_retirement_step_cut(scope);
             if (scope->metadata_step) {
@@ -1789,16 +1940,12 @@ wl_session_source_original_entry(wl_session_t *session, const void *root,
             } else if (scope->extrema_snapshot_writer)
                 wl_session_source_extrema_financial_cut(scope);
         }
-        if (scope && scope->session == session && scope->reduce_host &&
+        if (scope->reduce_host &&
             scope->reduce_host->recursive)
             wl_evaluation_control_extrema_bridge_cut(
                 session->evaluation_control, scope->reduce_cleanup_id);
-        if (scope &&
-            scope->session ==
-            session) wl_session_source_retirement_step_cut(scope);
-        if (scope &&
-            scope->session ==
-            session) wl_session_source_reduce_cleanup_original(scope);
+        wl_session_source_retirement_step_cut(scope);
+        wl_session_source_reduce_cleanup_original(scope);
         return 0;
     }
     if (!root || scope->metadata_bind_root != root) {
@@ -1992,7 +2139,13 @@ wl_session_source_completed_entry(wl_session_t *session, const void *root)
 void
 wl_session_source_step_observe_entry(const wl_session_t *session)
 {
+    if (!session) return;
+    if (wl_session_snapshot_entry) wl_session_snapshot_entry_tick(session);
     wl_session_source_k3_progress(session);
+    if (session->source_c1_admission && session->source_ordinary_join_candidate
+        && session->operation_admission)
+        wl_evaluation_control_source_lexical_progress(
+            session->operation_admission->source_bank);
     wl_session_source_scope_t *scope = wl_session_source_scope;
     if (!scope || scope->session != session || !scope->observation_open) {
         wl_session_admission_t *admission =
@@ -2100,6 +2253,18 @@ wl_session_source_completed_rebegin_active(const wl_session_t *session)
     const wl_session_source_scope_t *scope = wl_session_source_scope;
     return scope && scope->session == session
            && scope->observation_state == WL_SESSION_READY_COMPLETED_REBEGIN;
+}
+
+int
+wl_session_source_terminal_handoff(wl_session_t *session)
+{
+    wl_session_source_scope_t *scope = wl_session_source_scope;
+    if (scope && scope->session == session && scope->private_step &&
+        scope->observation_open && !session->source_c1_admission &&
+        scope->admission->completed_owner.selected &&
+        scope->observation_state == WL_SESSION_READY_REFUSAL_NONE)
+        return wl_session_source_observation_end(scope);
+    return 0;
 }
 
 wl_session_source_step_checkpoint_result_t
@@ -2392,6 +2557,7 @@ wl_session_source_step_metadata_take_recipe(wl_session_t *session,
             WL_SESSION_SOURCE_METADATA_TAKE :
             WL_SESSION_SOURCE_METADATA_SELECT, NULL);
     if (rc) return -rc;
+    wl_session_source_private_step_progress(session);
     if (!result->semantic_valid && (!recipe->phase
         || *recipe->phase != result->before_phase
         || result->outcome.action_called || !result->financial_result))
@@ -2474,7 +2640,8 @@ wl_session_source_metadata_role_owned_mode(wl_session_t *session,
     }
     /* Keep the CLOSE link strictly lexical, including failed SELECT. */
     if (close && session->source_ordinary_join_candidate) {
-        if (scope->close_observation) wl_session_gate_fatal();
+        if (scope->close_parent) wl_session_gate_fatal();
+        scope->close_parent = scope->close_observation;
         scope->close_observation = &context;
     }
     /* All full slot/actor/class proof follows this invocation's real first0.
@@ -2520,7 +2687,10 @@ wl_session_source_metadata_role_owned_mode(wl_session_t *session,
         wl_evaluation_control_source_metadata_continue_issued(&context,
             policy, wl_session_source_metadata_prepare, recipe,
             &prepared.source);
-    if (close) scope->close_observation = NULL;
+    if (close) {
+        scope->close_observation = scope->close_parent;
+        scope->close_parent = NULL;
+    }
     if (bind) {
         wl_evaluation_control_extrema_bank_progress(scope->retirement_lease);
         scope->extrema_observer.issued_context = NULL;
@@ -2644,6 +2814,8 @@ wl_session_source_metadata_bind_issued(wl_session_t *session, void *root,
         && scope->metadata_mode !=
         WL_SESSION_SOURCE_METADATA_RETAINED_ISSUED_BIND)
         || scope->metadata_bind_root != root) return EINVAL;
+    if (!scope->issued_bound)
+        wl_session_source_join_original_cut(session, scope->admission);
     if (!out) wl_session_gate_fatal();
     out->settled = false;
     int rc;
@@ -2698,6 +2870,7 @@ wl_session_source_metadata_bind_roles(wl_session_t *session, void *root,
     static const wl_evaluation_control_source_phase_policy_t policy = {
         208, 224, 80
     };
+    wl_session_source_reduce_frame_progress(session);
     int ending = wl_session_source_observation_end(scope);
     if (ending) return ending;
     return wl_evaluation_control_source_bank_bind_metadata_roles(
@@ -2869,10 +3042,34 @@ wl_session_source_completed_endpoint_owned(const wl_session_t *session,
     if (!e || e->identity != e || e->scope != wl_session_source_scope
         || e->scope->session != session
         || e->scope->admission != session->operation_admission) return false;
-    (void)wl_session_source_ready_after_delivery(session,
-        WL_EVALUATION_CONTROL_SOURCE_READY_COMPLETION_ENDPOINT_PROOF);
+    if (e->kind != WL_BACKEND_COMPLETED_SOURCE_OBSERVATION ||
+        e->scope->admission->terminal_sample ||
+        !session->source_ordinary_join_candidate)
+        (void)wl_session_source_ready_after_delivery(session,
+            WL_EVALUATION_CONTROL_SOURCE_READY_COMPLETION_ENDPOINT_PROOF);
     return e->completion == completion && e->kind == kind &&
            e->result == result;
+}
+
+void
+wl_session_completed_guard_begin(wl_session_t *session,
+    const wl_backend_controlled_completion_t *receipt)
+{
+    const wl_session_completed_source_event_t *event =
+        wl_session_completed_source_event;
+    if (!event || event->completion != receipt ||
+        event->scope->session != session || wl_session_completed_guard ||
+        event->kind != WL_BACKEND_COMPLETED_SOURCE_OBSERVATION ||
+        !session->source_ordinary_join_candidate ||
+        event->result || event->scope->admission->terminal_sample ||
+        event->scope->admission->extrema_retirement_owners)
+        return;
+    /* The endpoint has consumed the earlier verdict. A new guard
+     * covers its own classification and release. A refused OPEN cannot
+     * authorize ACK or the subsequent reentry shortcut. */
+    *event->failure = wl_evaluation_control_source_observation_open(
+        event->scope->admission->source_bank, event->guard);
+    if (!*event->failure) wl_session_completed_guard = event->guard;
 }
 
 bool
@@ -2894,11 +3091,15 @@ wl_session_source_run(wl_session_t *session,
         || (scope->lane != WL_EVALUATION_CONTROL_SOURCE_OPERATION
         && scope->lane != WL_EVALUATION_CONTROL_SOURCE_CLOSE))
         return (wl_evaluation_control_source_phase_result_t){EINVAL, 0, false};
-    int ending = wl_session_source_observation_end(scope);
+    int ending =
+        scope->observation_open ? wl_session_source_observation_end(scope)
+        : scope->observation_stop;
     if (ending) return (wl_evaluation_control_source_phase_result_t){.
                                                                      financial_result
                                                                          =
                                                                          ending};
+    if (scope->admission->join_c1_id)
+        wl_session_source_join_original_cut(session, scope->admission);
     return wl_evaluation_control_source_bank_run_lexical(
         scope->admission->source_bank,
         scope->lane, policy, action, payload);
@@ -2912,7 +3113,9 @@ wl_session_source_run_birth(wl_session_t *session,
     wl_session_source_scope_t *scope = wl_session_source_scope;
     if (scope &&
         scope->session ==
-        session) wl_session_source_reduce_cleanup_original(scope);
+        session &&
+        scope->reduce_cleanup_id) wl_session_source_reduce_cleanup_original(
+            scope);
     if (!scope || scope->session != session || !session
         || !session->owns_operation_admission || !session->evaluation_control
         || scope->admission != session->operation_admission
@@ -2920,8 +3123,12 @@ wl_session_source_run_birth(wl_session_t *session,
         || (scope->lane != WL_EVALUATION_CONTROL_SOURCE_OPERATION
         && scope->lane != WL_EVALUATION_CONTROL_SOURCE_CLOSE))
         return (wl_evaluation_control_source_phase_result_t){EINVAL, 0, false};
-    wl_session_source_reduce_cleanup_original(scope);
-    int ending = wl_session_source_observation_end(scope);
+    if (scope &&
+        scope->reduce_cleanup_id) wl_session_source_reduce_cleanup_original(
+            scope);
+    int ending =
+        scope->observation_open ? wl_session_source_observation_end(scope)
+        : scope->observation_stop;
     if (ending) return (wl_evaluation_control_source_phase_result_t){.
                                                                      financial_result
                                                                          =
@@ -2936,6 +3143,8 @@ wl_session_source_run_birth(wl_session_t *session,
     wl_evaluation_control_extrema_parent_t parent;
     bool public_step = scope->metadata_step &&
         wl_session_source_reduce_parent(scope, &parent);
+    if (scope->admission->join_c1_id)
+        wl_session_source_join_original_cut(session, scope->admission);
     wl_evaluation_control_source_phase_result_t result =
         wl_evaluation_control_source_bank_run_lexical_constructor_loan(
         scope->admission->source_bank, scope->lane, policy, action, payload,
@@ -3040,6 +3249,11 @@ wl_session_source_snapshot_observation_unbind(wl_session_t *session,
         || binding->identity != binding || binding->session != session
         || binding->scope != scope
         || binding->thread_cookie != &wl_session_thread_cookie) return EINVAL;
+    if (binding->record && binding->record->active == binding->record &&
+        binding->record->attached &&
+        binding->record->control ==
+        binding->control) wl_evaluation_control_held_progress(binding->control,
+            binding->record->id);
     /* The backend owns this automatic binding. The public admission lease
      * can remain active through the subsequent classification and release. */
     if (scope->retirement_lease && scope->retirement_lease->bank &&
@@ -3460,6 +3674,8 @@ wl_session_source_classifier_begin_mode(wl_session_t *session, uint64_t id,
     if (!ordinary &&
         wl_evaluation_control_active_attempt_id(session->evaluation_control) !=
         id) return EINVAL;
+    if (ordinary) wl_session_source_join_original_cut(session,
+            scope->admission);
     owner->scope = scope;
     owner->session = session;
     owner->original = session->evaluation_control;
@@ -3796,19 +4012,21 @@ int
 wl_session_source_snapshot_body_progress(const wl_session_t *session)
 {
     wl_session_source_scope_t *scope = wl_session_source_scope;
-    if (scope && scope->session == session && scope->snapshot_observation)
+    if (!scope || scope->session != session) return 0;
+    if (scope->snapshot_observation) {
         wl_session_source_join_snapshot_entry(scope->session);
-    if (scope && scope->session == session && scope->metadata_step &&
+        if (session->source_ordinary_join_candidate)
+            wl_session_source_late_sample(scope->snapshot_observation->record);
+        wl_session_source_join_original_cut(session, scope->admission);
+    }
+    if (scope->metadata_step &&
         scope->retirement_lease &&
         scope->retirement_lease->retirement) {
         wl_evaluation_control_extrema_bank_progress(scope->retirement_lease);
         return 0;
     }
-    if (scope &&
-        scope->session ==
-        session) wl_session_source_reduce_cleanup_original(scope);
-    if (!scope || !scope->body_return || scope->metadata_step ||
-        scope->session != session ||
+    wl_session_source_reduce_cleanup_original(scope);
+    if (!scope->body_return || scope->metadata_step ||
         scope->metadata_mode != WL_SESSION_SOURCE_METADATA_NONE) return 0;
     wl_session_source_reduce_cleanup_original(scope);
     const wl_session_source_snapshot_observation_t *binding =
@@ -4095,6 +4313,50 @@ wl_session_source_step_checkpoint(wl_session_t *session)
                                                             (scope)};
 }
 
+/* The serial driver has returned from the body. When the child has
+ * already settled and no other observation is selected, open the actual
+ * OPERATION lane directly. Its caller ignores the checkpoint result, but
+ * the same sticky refusal must still reach the containing STEP. */
+bool
+wl_session_source_return_checkpoint(wl_session_t *session)
+{
+    wl_session_source_scope_t *scope = wl_session_source_scope;
+    if (!scope || scope->session != session || !scope->metadata_step ||
+        scope->observation_open || scope->observation_stop ||
+        scope->metadata_mode != WL_SESSION_SOURCE_METADATA_NONE ||
+        scope->lane != WL_EVALUATION_CONTROL_SOURCE_OPERATION ||
+        !scope->admission || scope->admission != session->operation_admission ||
+        !session->owns_operation_admission ||
+        !session->owns_evaluation_control ||
+        !session->evaluation_control || scope->snapshot_observation ||
+        scope->extrema_snapshot_writer || scope->reduce_host ||
+        scope->reduce_cleanup_id || scope->admission->terminal_sample ||
+        wl_evaluation_control_active_attempt_id(session->evaluation_control) ||
+        (scope->retirement_lease && scope->retirement_lease->retirement))
+        return false;
+    if (!session->source_c1_admission &&
+        session->source_ordinary_join_candidate){
+        if (scope->observation_state !=
+            WL_SESSION_READY_REFUSAL_NONE) return false;
+        /* A refused OPEN never publishes the context. The endpoint
+         * still verifies retirement after a sticky refusal. */
+#ifdef WL_SESSION_TEST_HOOKS
+        if (wl_session_test_capture_cancel_at) {
+            scope->bank_context.identity = &scope->bank_context;
+            wl_evaluation_control_test_source_observation_cancel_at =
+                wl_session_test_capture_cancel_at;
+            wl_session_test_capture_cancel_at = 0;
+        }
+#endif
+        scope->bank_context.identity = NULL;
+        scope->post_finish = true;
+        scope->private_step = true;
+    }
+    int stop = wl_session_source_observation_poll(scope);
+    if (scope->post_finish && stop) scope->observation_stop = stop;
+    return true;
+}
+
 static int
 wl_session_source_footer_noop(void *payload)
 {
@@ -4368,14 +4630,26 @@ wl_session_source_admission_read(wl_session_t *session,
     if (wl_session_refuse_source_read_after
         && !--wl_session_refuse_source_read_after) action = NULL;
 #endif
-    wl_evaluation_control_source_phase_result_t phase =
-        wl_session_source_run(session, &policy, action, payload);
+    wl_session_source_scope_t *scope = wl_session_source_scope;
+    /* The idle OPERATION has no observation to end and no C1
+     * binding to sample. The same lexical BANK still pays every read.
+     * Leave every other scope and stop to the full dispatcher. */
+    wl_evaluation_control_source_phase_result_t phase;
+    if (scope && session && scope->session == session &&
+        scope->lane == WL_EVALUATION_CONTROL_SOURCE_OPERATION &&
+        scope->admission && scope->admission == session->operation_admission &&
+        session->owns_operation_admission && session->evaluation_control &&
+        !scope->observation_open && !scope->observation_stop &&
+        !scope->admission->join_c1_id)
+        phase = wl_evaluation_control_source_bank_run_lexical(
+            scope->admission->source_bank,
+            WL_EVALUATION_CONTROL_SOURCE_OPERATION, &policy, action, payload);
+    else phase = wl_session_source_run(session, &policy, action, payload);
     int rc = phase.financial_result ? phase.financial_result
         : phase.action_called ? phase.action_result : EINVAL;
     /* Admitted read rejection still owns the public return path. A real
      * scope error remains a scope error; it never falls back to direct reads. */
-    wl_session_source_scope_t *scope = wl_session_source_scope;
-    if (rc && scope && scope->session == session
+    if (rc && session && scope && scope->session == session
         && scope->admission == session->operation_admission
         && session->owns_operation_admission)
         (void)wl_session_source_footer(session);
@@ -4590,12 +4864,16 @@ wl_session_source_finance_start_observed(wl_session_t *session,
 {
     wl_session_source_scope_t *scope = wl_session_source_scope;
     if (scope && scope->session != session) scope = NULL;
-    wl_session_source_reduce_cleanup_original(scope);
+    if (scope &&
+        scope->reduce_cleanup_id) wl_session_source_reduce_cleanup_original(
+            scope);
 
     if (parent_refusal) *parent_refusal = 0;
     if (!record || record->control || record->id || record->active
         || record->attached || !limit) return EINVAL;
-    wl_session_source_reduce_cleanup_original(scope);
+    if (scope &&
+        scope->reduce_cleanup_id) wl_session_source_reduce_cleanup_original(
+            scope);
     record->limit = limit;
     int rc;
     if (parent_refusal) {
@@ -4612,7 +4890,9 @@ wl_session_source_finance_start_observed(wl_session_t *session,
         rc = result.financial_result ? result.financial_result
             : !result.action_called ? EINVAL : result.action_result;
     }
-    wl_session_source_reduce_cleanup_original(scope);
+    if (scope &&
+        scope->reduce_cleanup_id) wl_session_source_reduce_cleanup_original(
+            scope);
     if (rc) {
         (void)wl_session_source_finance_dispose(record);
         return rc;
@@ -4689,6 +4969,8 @@ wl_session_source_finance_charge_internal(wl_session_source_finance_t *record,
         scope->reduce_finance_identity ==
         wl_evaluation_control_identity(record->control)));
     if (related) wl_session_source_finance_progress(scope, host);
+    else if (!held) wl_evaluation_control_held_progress(record->control,
+            record->id);
     wl_evaluation_control_extrema_parent_t parent;
     int rc;
     bool paid = related && host && host->native &&
@@ -4789,6 +5071,10 @@ wl_session_source_finance_finish(wl_session_source_finance_t *record)
             WL_EVALUATION_CONTROL_CANCELLED
             || finished.result == WL_EVALUATION_CONTROL_WORK_LIMIT;
     if (observed) wl_evaluation_control_extrema_parent_cut(&parent);
+    /* The child has no live attempt after FINISH. Only the owning
+     * actor can still sample the caller through report and disposal. */
+    if (scope && scope->lane == WL_EVALUATION_CONTROL_SOURCE_OPERATION)
+        wl_session_source_join_original_cut(scope->session, scope->admission);
     return finished.result;
 }
 
@@ -5746,9 +6032,9 @@ wl_session_test_source_unstarted_reset_cancel(wl_session_t *session,
                true);
 }
 
-int
-wl_session_test_source_parked_close_reset_cancel(wl_session_t *session,
-    wl_evaluation_control_report_t *report)
+static int
+wl_session_test_source_parked_reset(wl_session_t *session,
+    wl_evaluation_control_report_t *report, bool guard)
 {
     if (!session || !report || !session->owns_operation_admission
         || !session->evaluation_control || !session->operation_admission)
@@ -5759,13 +6045,29 @@ wl_session_test_source_parked_close_reset_cancel(wl_session_t *session,
     if (admission->closing && admission->close_phase == WL_SESSION_CLOSE_PARKED
         && !admission->close_owner && !admission->active_operations
         && !admission->exclusive_attempt && admission->source_bank) {
+        unsigned lane = guard ? WL_EVALUATION_CONTROL_SOURCE_OPERATION :
+            WL_EVALUATION_CONTROL_SOURCE_CLOSE;
         rc = wl_evaluation_control_test_source_early_report(
-            admission->source_bank, WL_EVALUATION_CONTROL_SOURCE_CLOSE, report);
+            admission->source_bank, lane, report);
         if (!rc) rc = wl_evaluation_control_test_source_final_reset_cancel(
-                admission->source_bank, WL_EVALUATION_CONTROL_SOURCE_CLOSE);
+                admission->source_bank, lane);
     }
     wl_session_checked_unlock(admission);
     return rc;
+}
+
+int
+wl_session_test_source_parked_close_reset_cancel(wl_session_t *session,
+    wl_evaluation_control_report_t *report)
+{
+    return wl_session_test_source_parked_reset(session, report, false);
+}
+
+int
+wl_session_test_source_close_guard_reset(wl_session_t *session,
+    wl_evaluation_control_report_t *report)
+{
+    return wl_session_test_source_parked_reset(session, report, true);
 }
 
 int
@@ -6057,6 +6359,78 @@ wl_session_admission_create(void)
     return admission;
 }
 
+/* The permanent admission slot is the owner of both lifecycle
+ * generations. Neither the backend nor Original grants permission.
+ * A parked CLOSE may already have retired its BANK. Reuse the
+ * independent attachment until its last generation has settled. */
+static void
+wl_session_lifecycle_finish(wl_session_lifecycle_t *owner, bool paid)
+{
+    if (!owner->control) return;
+    wl_evaluation_control_held_progress(owner->control, owner->id);
+    wl_evaluation_control_report_t report;
+    if (wl_evaluation_control_financier_finish_report(owner->control, owner,
+        owner->id, &report) || report.attempt_id != owner->id ||
+        report.limit != WL_EVALUATION_CONTROL_SOURCE_OBSERVATION_WORK ||
+        report.consumed != (paid ? report.limit : 0) ||
+        report.execution_status || report.cleanup_status ||
+        report.result != (int)report.stop_reason) wl_session_gate_fatal();
+#ifdef WL_SESSION_TEST_HOOKS
+    if (wl_session_test_lifecycle_event)
+        wl_session_test_lifecycle_event(4, owner->control, &report);
+#endif
+}
+
+static int
+wl_session_lifecycle_arm(wl_session_lifecycle_t *owner)
+{
+    if (owner->control) {
+        wl_evaluation_control_attempt_begin_result_t next =
+            wl_evaluation_control_private_financier_rebegin(owner->control,
+                owner, owner->identity, owner->id,
+                WL_EVALUATION_CONTROL_SOURCE_OBSERVATION_WORK);
+        if (next.protocol) {
+            /* Only exact, inactive, exclusively held exhaustion admits a
+             * successor. Keep the settled attachment on any failed claim. */
+            if (next.protocol != EOVERFLOW || owner->id != UINT64_MAX)
+                return next.protocol;
+            wl_session_lifecycle_t replacement =
+                wl_evaluation_control_lexical_finance_fresh_birth_try(
+                WL_EVALUATION_CONTROL_SOURCE_OBSERVATION_WORK, owner);
+            if (replacement.protocol) return replacement.protocol;
+            wl_evaluation_control_t *old = owner->control;
+            *owner = replacement;
+            wl_evaluation_control_held_progress(owner->control, owner->id);
+            if (wl_evaluation_control_detach(old,
+                owner)) wl_session_gate_fatal();
+            wl_evaluation_control_release(old);
+        } else owner->id = next.attempt_id;
+    } else {
+        /* As with Snapshot funding, a lost identity claim has no
+        * generation and cannot pay for any part of this call. */
+        do {
+            *owner = wl_evaluation_control_lexical_finance_fresh_birth_try(
+                WL_EVALUATION_CONTROL_SOURCE_OBSERVATION_WORK, owner);
+        } while (owner->protocol == EAGAIN);
+        if (owner->protocol) return owner->protocol;
+    }
+#ifdef WL_SESSION_TEST_HOOKS
+    if (wl_session_test_lifecycle_event)
+        wl_session_test_lifecycle_event(1, owner->control, NULL);
+#endif
+    int stop = wl_evaluation_control_charge_attempt(owner->control, owner->id,
+            WL_EVALUATION_CONTROL_SOURCE_OBSERVATION_WORK);
+    bool paid = !stop;
+#ifdef WL_SESSION_TEST_HOOKS
+    if (paid && wl_session_test_lifecycle_event)
+        wl_session_test_lifecycle_event(2, owner->control, NULL);
+#endif
+    if (paid) stop = wl_evaluation_control_observe_attempt(owner->control,
+                owner->id);
+    if (stop) wl_session_lifecycle_finish(owner, paid);
+    return stop;
+}
+
 /* Mandatory settlement is complete before checked CLOSE. Its original
  * stable slot owns the sole created and attached references, including
  * constructor rollback. The real CLOSE lane admits the detach and final
@@ -6114,7 +6488,7 @@ wl_session_admission_retire_sources(wl_session_admission_t *admission)
     return wl_evaluation_control_source_bank_destroy(&admission->source_bank);
 }
 
-/* Committed teardown owns no remaining financial issuer. */
+/* Release the inactive lifecycle slot only after FINISH. */
 static void
 wl_session_admission_free(wl_session_admission_t *admission)
 {
@@ -6124,6 +6498,11 @@ wl_session_admission_free(wl_session_admission_t *admission)
         admission->k3_recovery_body.control ||
         admission->ordinary_snapshot_reserve ||
         admission->source_ticket.kind) wl_session_gate_fatal();
+    if (admission->lifecycle.control) {
+        if (wl_evaluation_control_detach(admission->lifecycle.control,
+            &admission->lifecycle)) wl_session_gate_fatal();
+        wl_evaluation_control_release(admission->lifecycle.control);
+    }
     wl_cond_destroy(&admission->idle);
     wl_mutex_destroy(&admission->mutex);
     free(admission);
@@ -6136,6 +6515,9 @@ wl_session_admission_destroy(wl_session_admission_t *admission)
 {
     if (!admission) return;
     if (admission->source_ticket.kind) wl_session_gate_fatal();
+    if (admission->lifecycle.control &&
+        wl_evaluation_control_active_attempt_id(admission->lifecycle.control))
+        wl_session_lifecycle_finish(&admission->lifecycle, true);
     if (wl_session_admission_retire_sources(admission))
         wl_session_gate_fatal();
     wl_session_admission_free(admission);
@@ -6324,6 +6706,14 @@ wl_session_source_retained_pending(const wl_session_t *session)
     if (!session || !session->operation_admission) return false;
     wl_session_admission_t *admission = session->operation_admission;
     const wl_session_source_scope_t *scope = wl_session_source_scope;
+    /* A controlled Snapshot is exclusive until its public return.
+     * Admission already rejected a retained ticket. Only a STEP can
+     * install one, and the owning scope has not admitted a STEP. */
+    if (scope && !scope->metadata_step && scope->session == session &&
+        !scope->snapshot_observation && scope->admission == admission &&
+        scope->lane == WL_EVALUATION_CONTROL_SOURCE_OPERATION &&
+        session->source_ordinary_join_candidate)
+        return false;
     if (scope &&
         scope->session == session) wl_session_source_retirement_step_cut(scope);
     /* Attachment checked the empty ticket under this admission. Its sole
@@ -6565,6 +6955,7 @@ wl_session_source_scope_initialize_step(wl_session_source_scope_t *scope,
     wl_session_source_scope_initialize(scope, session, admission,
         WL_EVALUATION_CONTROL_SOURCE_OPERATION, true, lease);
     wl_session_source_retirement_lease_cut(lease);
+    wl_session_source_join_original_cut(session, admission);
     if (admission && lease && lease->bank &&
         (admission->extrema_retirement_owners &
         (WL_SESSION_EXTREMA_ENTRY | WL_SESSION_EXTREMA_CONSTRUCTOR)) &&
@@ -6572,6 +6963,15 @@ wl_session_source_scope_initialize_step(wl_session_source_scope_t *scope,
             admission->extrema_retirement_actor))
         scope->reduce_cleanup_id = admission->extrema_retirement_id;
 }
+
+#ifdef WL_SESSION_TEST_HOOKS
+
+unsigned
+wl_session_test_completed_repeat_count(void)
+{
+    return wl_session_test_completed_repeats;
+}
+#endif
 
 static int
 wl_session_operation_begin_step(wl_session_t *session,
@@ -6585,6 +6985,17 @@ wl_session_operation_begin_step(wl_session_t *session,
         return 0;
     }
     if (wl_session_admission_lock(admission)) return EIO;
+    /* All reentry publishers exclude a parked BODY, its stopped ACK
+     * and a completed repeat. Preserve admission exclusion and verify
+     * the live offer below. */
+    bool settled;
+    if (admission->financial_reentry) {
+        if (!admission->active_operations && !admission->closing &&
+            !admission->exclusive_attempt &&
+            !admission->body_context.identity &&
+            !admission->body_ack.stopped && !admission->repeat_completed_step &&
+            !admission->snapshot_complete) goto select_reentry;
+    }
     /* Only inspect the parked slot under idle admission. Reject a
      * foreign caller before preparing a retirement lease. The actual
      * owner still needs the authenticated parked tick below. */
@@ -6616,6 +7027,81 @@ wl_session_operation_begin_step(wl_session_t *session,
         || admission->exclusive_attempt) {
         wl_session_checked_unlock(admission); return EBUSY;
     }
+    /* The last committed completion can only answer an immediate repeat.
+     * Even a failed dispatch must reestablish eligibility at commit. */
+    if (admission->repeat_completed_step) {
+        if (!session->input_load_failed &&
+            !admission->controlled_step_pending &&
+            !admission->source_ticket.kind && !admission->parked_subject &&
+            !admission->body_context.identity && !admission->body_ack.id &&
+            !session->source_financial_head &&
+            !wl_evaluation_control_active_attempt_id(
+                session->evaluation_control)){
+#ifdef WL_SESSION_TEST_HOOKS
+            ++wl_session_test_completed_repeats;
+#endif
+            scope->metadata_mode = WL_SESSION_SOURCE_METADATA_QUIET;
+            wl_session_checked_unlock(admission);
+            return 0;
+        }
+        admission->repeat_completed_step = false;
+    }
+    if (admission->snapshot_complete) admission->snapshot_complete = false;
+    const wl_backend_financial_offer_t *offer;
+    bool retained_role, retained_bind, published;
+    bool generic_open;
+    const wl_session_source_metadata_recipe_t *observation_recipe;
+    /* A pending post-FINISH pin or the first pre-Original JOIN bind
+    * published a complete descriptive head. No active Original,
+    * retirement or parked role remains. Recheck the current head
+    * under admission and retain the normal busy and actor gates. */
+    wl_backend_pending_bind_t pending;
+    /* All three publishers exclude a live Original and terminal loan
+     * under admission. Only the exact published role may omit those
+     * retired observations. Keep the busy and actor checks below. */
+    if (admission->financial_reentry) {
+select_reentry:
+        admission->financial_reentry = false;
+        offer = session->source_financial_head;
+        if (!offer) {
+            generic_open = true;
+            observation_recipe = NULL;
+            goto observation_open;
+        }
+        if (offer->ordinary_bind_root && !*offer->ordinary_bind_busy) {
+            pending.root = offer->ordinary_bind_root;
+            retained_bind = false;
+            goto begin_bind;
+        }
+        if (offer->recipe && !offer->result_recipe &&
+            !offer->ordinary_bind_root &&
+            offer->identity == offer && offer->session == session) {
+            retained_role = false;
+#ifdef WL_SESSION_TEST_HOOKS
+            published = true;
+#endif
+            settled = true;
+            goto check_actor;
+        }
+    }
+    /* For a quiet JOIN the published head is authoritative. No
+     * retained read or Original owner can precede the generic guard. */
+    if (session->source_ordinary_join_candidate &&
+        !session->source_financial_head &&
+        !admission->controlled_step_pending && !admission->source_ticket.kind &&
+        !admission->parked_subject && !admission->body_context.identity &&
+        !admission->body_ack.id && !admission->source_status_attempt &&
+        !admission->extrema_retirement_id && !admission->terminal_sample &&
+        !admission->join_original_id &&
+        !wl_evaluation_control_active_attempt_id(session->evaluation_control)) {
+        if (session->backend->session_controlled_financial_offer &&
+            (session->backend->session_controlled_financial_offer(session,
+            &pending) || pending.root || pending.refusal)) goto select_offer;
+        generic_open = true;
+        observation_recipe = NULL;
+        goto observation_open;
+    }
+select_offer:
     wl_session_source_retirement_bank(session, admission, lease, NULL);
     if (admission->body_context.identity || admission->body_ack.id) {
         if (!admission->controlled_step_pending || admission->parked_subject ||
@@ -6682,12 +7168,11 @@ wl_session_operation_begin_step(wl_session_t *session,
     wl_session_source_join_original_cut(session, admission);
     wl_session_source_terminal_cut(session, admission);
     const void *parked_subject = admission->parked_subject;
-    const wl_session_source_metadata_recipe_t *observation_recipe;
     /* Its real linked context excludes a retained BANK activation. */
     if (parked_subject) goto attach_parked;
     wl_session_source_ticket_t *ticket = &admission->source_ticket;
     wl_session_source_ticket_kind_t kind = ticket->kind;
-    bool retained_role, retained_bind;
+
     if (kind) {
         retained_role = kind == WL_SESSION_SOURCE_TICKET_PREPARED_ROLE;
         retained_bind = kind == WL_SESSION_SOURCE_TICKET_PREPARED_BIND;
@@ -6700,12 +7185,12 @@ wl_session_operation_begin_step(wl_session_t *session,
             wl_session_checked_unlock(admission); return result;
         }
     }
-    wl_backend_pending_bind_t pending;
-    const wl_backend_financial_offer_t *offer = session->source_financial_head;
+
+    offer = session->source_financial_head;
     /* Publication and removal of the real offer are serialized by the
      * admitted operation. Its identity and owning session are fixed while
      * a recipe is published. Check the actual busy slot and caller below. */
-    bool published;
+
     if (kind) published = false;
     else if (!offer) {
         wl_session_source_status_transport(session, admission,
@@ -6756,6 +7241,8 @@ wl_session_operation_begin_step(wl_session_t *session,
                 wl_session_checked_unlock(admission); return EINVAL;
             }
         }
+        settled = false;
+check_actor:
         if (*offer->busy) {
             wl_session_checked_unlock(admission); return EBUSY;
         }
@@ -6773,7 +7260,7 @@ wl_session_operation_begin_step(wl_session_t *session,
                 ? WL_EVALUATION_CONTROL_WORK_LIMIT : EBUSY;
             wl_session_checked_unlock(admission); return result;
         }
-        wl_session_source_terminal_cut(session, admission);
+        if (!settled) wl_session_source_terminal_cut(session, admission);
         admission->controlled_step_pending = true;
         admission->active_operations = 1;
         int rc;
@@ -6783,7 +7270,10 @@ wl_session_operation_begin_step(wl_session_t *session,
             wl_session_test_before_issued_open(session, offer->recipe->role,
                 *offer->recipe->phase, published);
 #endif
-        if (retained_role) {
+        if (settled) {
+            rc = wl_evaluation_control_source_metadata_enter_observed(
+                admission->source_bank, &scope->bank_context, NULL, 0);
+        } else if (retained_role) {
             scope->bank_context = (wl_evaluation_control_source_context_t){0};
             rc = wl_evaluation_control_source_metadata_attach_retained_owned(
                 &admission->source_bank, &scope->bank_context,
@@ -6841,6 +7331,8 @@ initialize_offer:;
          * of the scope between observations and publish it only on success. */
         wl_session_source_scope_initialize_step(scope, session, admission,
             lease);
+        if (canonical)
+            wl_evaluation_control_source_linked_progress(&scope->bank_context);
         scope->metadata_mode = retained_role ?
             WL_SESSION_SOURCE_METADATA_RETAINED_ISSUED :
             WL_SESSION_SOURCE_METADATA_ISSUED;
@@ -6924,6 +7416,9 @@ initialize_bind:;
         scope->issued_pending_result = EAGAIN;
         scope->metadata_bind_root = pending.root;
         scope->issued_bound = bounded_bind;
+        if (bounded_bind || (session->source_c1_admission &&
+            session->source_ordinary_join_candidate))
+            wl_evaluation_control_source_linked_progress(&scope->bank_context);
         wl_session_source_retirement_lease_cut(lease);
         if (bounded_bind
             && wl_evaluation_control_source_metadata_observe_issued(
@@ -6938,9 +7433,18 @@ initialize_bind:;
     }
     wl_session_source_status_observe(session, admission);
     observation_recipe = NULL;
-    if (session->source_c1_admission) {
-        int entered = wl_evaluation_control_source_observation_open(
-            admission->source_bank, &scope->bank_context);
+    /* An ordinary JOIN may also have a completed pin after Original
+     * FINISH. Never start a second guard over a live terminal owner. */
+    generic_open = session->source_c1_admission ||
+        (session->source_ordinary_join_candidate &&
+        (!admission->controlled_step_pending ||
+        (admission->completed_owner.selected && !admission->terminal_sample &&
+        !admission->extrema_retirement_owners)) &&
+        !wl_evaluation_control_active_attempt_id(session->evaluation_control));
+observation_open:
+    if (generic_open) {
+        int entered = wl_evaluation_control_source_observation_open_from(
+            admission->source_bank, &scope->bank_context, NULL, 0, NULL);
         if (entered) {
             int result = entered <
                 0 ? -entered : WL_EVALUATION_CONTROL_CANCELLED;
@@ -7002,6 +7506,14 @@ attach_parked: {
             wl_session_checked_unlock(admission);
             return EAGAIN;
         }
+        /* The last transferable bind standby becomes the usual paid
+         * C1 observation. Only ordinary STEP uses unpaid entry. */
+        if (parked_kind == WL_SESSION_SOURCE_PARKED_ORIGINAL_ENTRY
+            && session->source_c1_admission) {
+            if (admission->source_ticket.kind) wl_session_gate_fatal();
+            observation_recipe = NULL;
+            goto adopt_take;
+        }
         if (parked_kind == WL_SESSION_SOURCE_PARKED_ORIGINAL_ENTRY
             || parked_kind == WL_SESSION_SOURCE_PARKED_MAIN_REBEGIN
             || parked_kind == WL_SESSION_SOURCE_PARKED_COMPLETED_REBEGIN
@@ -7024,6 +7536,7 @@ attach_parked: {
             scope->metadata_bind_root = parked_subject;
             scope->observation_recipe = NULL;
             scope->observation_open = true;
+            wl_evaluation_control_source_linked_progress(&scope->bank_context);
             scope->observation_state = parked_kind ==
                 WL_SESSION_SOURCE_PARKED_COMPLETED_ACK ?
                 WL_SESSION_READY_COMPLETED_ACK : parked_kind ==
@@ -7101,6 +7614,7 @@ begin_take: {
         }
     }
 adopt_take: {
+        generic_open = true;
         int rc = wl_evaluation_control_source_observation_adopt_issued(
             &scope->bank_context);
         if (rc) {
@@ -7115,8 +7629,9 @@ initialize_step:
     admission->active_operations++;
     wl_session_source_scope_initialize_step(scope, session, admission, lease);
     scope->observation_recipe = observation_recipe;
-    scope->observation_open = session->source_c1_admission ||
-        observation_recipe;
+    scope->observation_open = generic_open;
+    if (generic_open)
+        wl_evaluation_control_source_linked_progress(&scope->bank_context);
     if (observation_recipe && wl_session_source_ready_cut(scope,
         WL_EVALUATION_CONTROL_SOURCE_READY_SETUP)) {
         admission->active_operations--;
@@ -7135,7 +7650,8 @@ initialize_step:
  * the complete callback batch. Only its own stopped attempt can be retried;
  * a retained STEP continuation remains protected. */
 static int
-wl_session_operation_begin_controlled_snapshot(wl_session_t *session)
+wl_session_operation_begin_controlled_snapshot(wl_session_t *session,
+    wl_session_snapshot_entry_t *entry)
 {
     wl_session_admission_t *admission = session->operation_admission;
     if (!admission || !session->backend
@@ -7160,16 +7676,41 @@ wl_session_operation_begin_controlled_snapshot(wl_session_t *session)
                 return read_rc;
             }
             state = read.state;
-        } else state = session->backend->session_controlled_step_state(session);
+        } else if (admission->snapshot_complete) {
+            admission->repeat_completed_step = false;
+            admission->active_operations = 1;
+            wl_session_checked_unlock(admission);
+            return 0;
+        } else {
+            if (entry && session->source_ordinary_join_candidate &&
+                session->owns_operation_admission && admission->source_bank &&
+                !session->input_load_failed && !wl_session_source_scope &&
+                !wl_session_snapshot_entry &&
+                session->backend->session_snapshot_repeat &&
+                !session->source_financial_head && !admission->parked_subject) {
+                int open = wl_evaluation_control_source_observation_open(
+                    admission->source_bank, &entry->context);
+                if (open) {
+                    wl_session_checked_unlock(admission);
+                    return open < 0 ? -open : WL_EVALUATION_CONTROL_CANCELLED;
+                }
+                entry->session = session;
+                wl_session_snapshot_entry = entry;
+            }
+            state = session->backend->session_controlled_step_state(session);
+        }
         if (state == WL_CONTROLLED_STEP_COMPLETE
             || (session->backend->session_controlled_snapshot_evaluates
             && (state == WL_CONTROLLED_STEP_IDLE
             || state == WL_CONTROLLED_STEP_DIRTY
             || state == WL_CONTROLLED_STEP_SNAPSHOT_RETRYABLE))) {
+            admission->repeat_completed_step = false;
             admission->active_operations++;
             rc = 0;
         } else if (state == WL_CONTROLLED_STEP_IDLE) rc = ENOTSUP;
     }
+    if (rc && entry && wl_session_snapshot_entry == entry)
+        (void)wl_session_snapshot_entry_end(session);
     wl_session_checked_unlock(admission);
     return rc;
 }
@@ -7306,7 +7847,8 @@ wl_session_source_finish_completed_rebegin(wl_session_source_scope_t *scope)
     if (wl_session_source_ready_cut(scope,
         WL_EVALUATION_CONTROL_SOURCE_READY_SETUP)) return;
     wl_session_source_retirement_step_cut(scope);
-    (void)wl_evaluation_control_source_observation_ready_finish(
+    scope->observation_stop =
+        wl_evaluation_control_source_observation_ready_finish(
         &scope->bank_context, park ? &admission->parked_ready : NULL);
     if (scope->bank_context.identity) wl_session_gate_fatal();
     scope->observation_open = false;
@@ -7320,7 +7862,7 @@ wl_session_source_finish_completed_rebegin(wl_session_source_scope_t *scope)
 
 static void
 wl_session_source_finish_delivered(wl_session_t *session,
-    wl_session_source_scope_t *scope)
+    wl_session_source_scope_t *scope, bool exclusive)
 {
     if (scope->delivered_completed_rebegin || scope->delivered_completed_ack) {
         wl_session_source_finish_completed_rebegin(scope);
@@ -7352,9 +7894,17 @@ wl_session_source_finish_delivered(wl_session_t *session,
     if (main_rebegin && wl_session_source_ready_cut(scope,
         WL_EVALUATION_CONTROL_SOURCE_READY_SETUP)) return;
     wl_session_source_retirement_step_cut(scope);
-    (void)wl_evaluation_control_source_observation_ready_finish(
+    scope->observation_stop =
+        wl_evaluation_control_source_observation_ready_finish(
         &scope->bank_context, (park || main_rebegin) ?
         &admission->parked_ready : NULL);
+    /* No Original, terminal owner or retirement to sample once the
+     * sole OPERATION has settled. Never read a retired context. */
+    if (exclusive && !park && !main_rebegin) {
+        if (scope->bank_context.identity) wl_session_gate_fatal();
+        scope->observation_open = false;
+        return;
+    }
     wl_session_source_retirement_step_cut(scope);
     if (scope->bank_context.identity) wl_session_gate_fatal();
     scope->observation_open = false;
@@ -7404,9 +7954,51 @@ wl_session_completed_owner_pending_end(wl_session_t *session,
     admission->completed_owner = *completion;
     admission->controlled_step_pending = true;
     admission->controlled_step_complete = false;
+    /* A delivered owner can park a new subject during settlement.
+     * Only use the published head if that slot is still empty. */
+    bool eligible_delivery = delivered && delivered->observation_open &&
+        !delivered->observation_stop && !session->source_c1_admission &&
+        session->source_ordinary_join_candidate &&
+        !admission->source_ticket.kind && !admission->body_context.identity &&
+        !admission->body_ack.id && !admission->body_ack.stopped &&
+        !admission->parked_subject && !admission->source_status_attempt &&
+        !admission->extrema_retirement_owners && !admission->terminal_sample &&
+        !wl_evaluation_control_active_attempt_id(session->evaluation_control) &&
+        session->backend->session_controlled_financial_head_complete;
+#ifdef WL_SESSION_TEST_HOOKS
+    if (eligible_delivery && wl_session_test_cancel_delivery) {
+        wl_session_test_cancel_delivery = false;
+        wl_evaluation_control_test_source_observation_cancel_at =
+            WL_EVALUATION_CONTROL_TEST_SOURCE_READY_COMPLETION_RELEASE;
+    }
+#endif
     if (delivered && delivered->observation_open)
-        wl_session_source_finish_delivered(session, delivered);
-    wl_session_source_terminal_cut(session, admission);
+        wl_session_source_finish_delivered(session, delivered,
+            eligible_delivery);
+    if (eligible_delivery && !delivered->observation_stop &&
+        !admission->parked_subject)
+        admission->financial_reentry = true;
+    else wl_session_source_terminal_cut(session, admission);
+    if (wl_session_completed_guard &&
+        wl_session_completed_postcall == session) {
+        wl_evaluation_control_source_context_t *guard =
+            wl_session_completed_guard;
+        bool eligible = !admission->source_ticket.kind &&
+            !admission->body_context.identity && !admission->body_ack.id &&
+            !admission->body_ack.stopped && !admission->parked_subject &&
+            !admission->source_status_attempt &&
+            !admission->extrema_retirement_owners &&
+            !admission->terminal_sample &&
+            !wl_evaluation_control_active_attempt_id(
+            session->evaluation_control) &&
+            session->backend->session_controlled_financial_head_complete;
+        wl_session_completed_guard_tick(session);
+        wl_session_completed_guard = NULL;
+        int stop = wl_evaluation_control_source_observation_continue(guard,
+                true, NULL);
+        if (guard->identity) wl_session_gate_fatal();
+        admission->financial_reentry = eligible && !stop;
+    }
     admission->active_operations = 0;
     if (admission->closing && wl_cond_signal(&admission->idle))
         wl_session_gate_fatal();
@@ -7415,6 +8007,24 @@ wl_session_completed_owner_pending_end(wl_session_t *session,
             admission->source_bank, &admission->parked_ready, true) > 0)
         wl_session_gate_fatal();
     wl_session_checked_unlock(admission);
+}
+
+static void
+wl_session_retirement_binding_clear(wl_session_admission_t *admission)
+{
+    admission->extrema_retirement_id = 0;
+    admission->extrema_retirement_owners = 0;
+    admission->extrema_retirement_native = NULL;
+    admission->extrema_retirement_native_id = 0;
+}
+
+static void
+wl_session_join_binding_clear(wl_session_admission_t *admission)
+{
+    admission->join_original_root = 0;
+    admission->join_original_id = 0;
+    admission->join_c1_id = 0;
+    admission->join_original_actor = NULL;
 }
 
 static void
@@ -7429,6 +8039,31 @@ wl_session_operation_end_step(wl_session_t *session,
 
     if (wl_session_admission_lock(admission) != 0)
         wl_session_gate_fatal();
+    /* A completed operation with no live loan, ACK or Original can
+     * retire its bindings without revisiting inactive generations. */
+    if (!body_scope && !continuation_pending &&
+        state == WL_CONTROLLED_STEP_COMPLETE && (!lease || !lease->bank) &&
+        !admission->completed_owner.selected && !admission->body_ack.id &&
+        !admission->body_ack.stopped && !admission->body_context.identity &&
+        !admission->source_status_attempt &&
+        !wl_evaluation_control_active_attempt_id(session->evaluation_control) &&
+        !admission->ordinary_parent_rearm &&
+        !admission->closing && admission->active_operations == 1) {
+        admission->active_operations = 0;
+        admission->controlled_step_pending = false;
+        admission->controlled_step_complete = true;
+        wl_session_join_binding_clear(admission);
+        if (admission->extrema_retirement_id ||
+            admission->extrema_retirement_owners ||
+            admission->extrema_retirement_native ||
+            admission->extrema_retirement_native_id)
+            wl_session_retirement_binding_clear(admission);
+        admission->body_ack_parked = false;
+        wl_session_checked_unlock(admission);
+        return;
+    }
+    if (body_scope && body_scope->observation_open)
+        wl_evaluation_control_source_linked_progress(&body_scope->bank_context);
     wl_session_source_retirement_lease_cut(lease);
     if (admission->completed_owner.selected) {
         if (state != WL_CONTROLLED_STEP_PENDING) wl_session_gate_fatal();
@@ -7442,18 +8077,15 @@ wl_session_operation_end_step(wl_session_t *session,
      * were a continuation created by this STEP call. */
     admission->controlled_step_pending = continuation_pending;
     wl_session_source_join_original_cut(session, admission);
-    if (!continuation_pending || (admission->join_original_id &&
-        admission->join_original_id != wl_evaluation_control_active_attempt_id(
+    uint64_t generation = admission->join_original_id ?
+        admission->join_original_id : admission->join_c1_id;
+    if (!continuation_pending || (generation &&
+        generation != wl_evaluation_control_active_attempt_id(
             session->evaluation_control))) {
-        admission->join_original_root = 0;
-        admission->join_original_id = 0;
-        admission->join_original_actor = NULL;
+        wl_session_join_binding_clear(admission);
     }
     if (!continuation_pending) {
-        admission->extrema_retirement_id = 0;
-        admission->extrema_retirement_owners = 0;
-        admission->extrema_retirement_native = NULL;
-        admission->extrema_retirement_native_id = 0;
+        wl_session_retirement_binding_clear(admission);
     }
     if (!continuation_pending && admission->source_status_attempt
         && wl_session_source_actor_current_equal(
@@ -7504,6 +8136,35 @@ wl_session_operation_end_step(wl_session_t *session,
             }
         }
         wl_session_source_retirement_lease_cut(lease);
+        /* Keep the original admission observation through the handoff
+         * to the first bind. Only bypass the empty ACK tail after all
+         * competing owners and the active Original have been excluded. */
+        if (continuation_pending &&
+            session->source_financial_head &&
+            session->source_financial_head->ordinary_bind_root &&
+            body_scope->observation_open && !admission->source_ticket.kind &&
+            !admission->completed_owner.selected &&
+            !admission->parked_subject &&
+            !admission->body_ack.id && !admission->body_ack.stopped &&
+            !admission->body_context.identity &&
+            !admission->source_status_attempt &&
+            !admission->join_original_id && !admission->join_c1_id &&
+            !admission->extrema_retirement_id &&
+            !admission->extrema_retirement_owners &&
+            !admission->terminal_sample && !admission->closing &&
+            !wl_evaluation_control_active_attempt_id(
+                session->evaluation_control) &&
+            session->backend->session_controlled_financial_head_complete){
+            wl_evaluation_control_source_linked_progress(
+                &body_scope->bank_context);
+            admission->body_ack_parked = false;
+            admission->financial_reentry =
+                !wl_session_source_observation_end(body_scope);
+            if (body_scope->observation_open) wl_session_gate_fatal();
+            wl_session_source_scope = body_scope->previous;
+            wl_session_checked_unlock(admission);
+            return;
+        }
         (void)wl_session_source_observation_end(body_scope);
         if (body_scope->observation_open) wl_session_gate_fatal();
         wl_session_source_scope = body_scope->previous;
@@ -7703,11 +8364,20 @@ wl_session_source_metadata_prepare_bound(const void *opaque, unsigned group,
     case WL_EVALUATION_CONTROL_SOURCE_METADATA_RESULT_READY_PACKET: {
         wl_session_source_metadata_preparation_t *take = (void *)prepared;
         if (!take->publish_presentation) return ENOENT;
-        bool ready =
-            recipe->role == WL_SESSION_SOURCE_METADATA_MAIN
-            && !recipe->session->source_c1_admission
-            && prepared->result_published && prepared->outcome.action_called
-            && !prepared->outcome.action_result;
+        /* A completed C1 JOIN consumes the MAIN receipt on the next
+         * public turn. Park only after Original retirement. A live
+         * Original or its successor keeps the normal C1 OPEN path. */
+        const wl_session_t *session = recipe->session;
+        bool ready = recipe->role == WL_SESSION_SOURCE_METADATA_MAIN &&
+            prepared->result_published && prepared->outcome.action_called &&
+            !prepared->outcome.action_result &&
+            (!session->source_c1_admission ||
+            (session->source_ordinary_join_candidate &&
+            session->owns_operation_admission && session->operation_admission &&
+            session->owns_evaluation_control && session->evaluation_control &&
+            session->operation_admission->completed_owner.selected &&
+            !wl_evaluation_control_active_attempt_id(
+                session->evaluation_control)));
         /* The active Session reservation and busy slot still exclude a
          * receiver. The actual result becomes ready after BANK settlement. */
         take->publish_presentation(recipe, take->presentation_mask, ready);
@@ -7823,6 +8493,7 @@ wl_session_source_step_metadata_execute_issued_body(
     int financial;
     wl_session_source_retirement_step_cut(scope);
     if (canonical) {
+        wl_evaluation_control_source_linked_progress(&scope->bank_context);
         prepared.source.terminal_poll = scope->admission->terminal_sample !=
             NULL;
         financial = wl_evaluation_control_source_metadata_continue_issued_bound(
@@ -7869,9 +8540,14 @@ wl_session_source_step_metadata_execute_issued_body(
         if (r->resolve(r, WL_SESSION_SOURCE_METADATA_RESULT_STORED, NULL))
             wl_session_gate_fatal();
     }
+    if (ending_admission && ending_admission->parked_subject)
+        wl_evaluation_control_source_linked_progress(
+            &ending_admission->parked_ready);
     result->ready = true;
-    wl_session_source_retirement_step_cut(scope);
 #ifdef WL_SESSION_TEST_HOOKS
+    /* Only the test diagnostic can separate this observation from the
+     * one immediately before releasing the issued operation below. */
+    wl_session_source_retirement_step_cut(scope);
     /* The diagnostic may try destruction. The real active operation is
      * still reserved while it runs, just as in the ordinary issuer. */
     if (ending_admission) {
@@ -7930,6 +8606,8 @@ wl_session_source_step_metadata_execute_issued(wl_session_source_scope_t *scope)
         recipe->session == scope->session &&
         recipe->role == WL_SESSION_SOURCE_METADATA_MAIN ? recipe : NULL;
     wl_session_source_retirement_step_cut(scope);
+    if (scope->issued_bound) wl_evaluation_control_source_linked_progress(
+            &scope->bank_context);
     int rc = wl_session_source_step_metadata_execute_issued_body(scope);
     /* The issued operation may have released admission. Only restore TLS. */
     wl_session_extrema_issued_recipe = saved;
@@ -7943,8 +8621,14 @@ wl_session_source_step_metadata_execute_bind(wl_session_source_scope_t *scope)
     if (scope->issued_bound
         && wl_evaluation_control_source_metadata_observe_issued(
             &scope->bank_context)) wl_session_gate_fatal();
+    /* On reentry the issuing lane can settle inside the backend.
+     * Only the same actor's still-active JOIN spans its return. */
+    if (!scope->issued_bound)
+        wl_session_source_join_original_cut(scope->session, scope->admission);
     int rc = scope->session->backend->session_controlled_metadata_bind_continue(
         scope->session, scope->metadata_bind_root);
+    if (!scope->issued_bound)
+        wl_session_source_join_original_cut(scope->session, scope->admission);
     if (scope->bank_context.identity) {
         scope->retained_protocol_only = true;
         wl_evaluation_control_source_metadata_preparation_t rejected;
@@ -8012,7 +8696,7 @@ wl_session_source_ready_live_main_end(wl_session_source_scope_t *scope, int rc,
                 admission->parked_kind = WL_SESSION_SOURCE_PARKED_MAIN_REBEGIN;
                 admission->parked_subject = scope->metadata_bind_root;
             }
-        } else wl_session_source_finish_delivered(scope->session, scope);
+        } else wl_session_source_finish_delivered(scope->session, scope, false);
     }
     wl_session_source_scope = scope->previous;
     wl_session_source_metadata_admission_release_locked(admission);
@@ -8138,6 +8822,7 @@ wl_session_test_completed_pin_view(const wl_session_t *session,
     const wl_backend_controlled_completion_t *c = &admission->completed_owner;
     *out = (wl_session_test_completed_pin_t){
         .selected = c->selected,
+        .financial_reentry = admission->financial_reentry,
         .active_operations = admission->active_operations,
         .ticket = c->ticket, .operation_identity = c->operation_identity,
         .completed_attempt_id = c->completed_attempt_id, .result = c->result
@@ -8146,6 +8831,19 @@ wl_session_test_completed_pin_view(const wl_session_t *session,
     return 0;
 }
 #endif
+
+/* Called only by the backend's no-fail post-FINISH commit under
+ * admission. No completion ticket, active operation or control escapes. */
+void
+wl_session_completed_allow_repeat(wl_session_t *session)
+{
+    wl_session_admission_t *a = session->operation_admission;
+    if (!a || a->active_operations != 1 || !a->completed_owner.selected ||
+        !wl_session_completed_postcall_pending(session))
+        wl_session_gate_fatal();
+    a->repeat_completed_step = true;
+    a->snapshot_complete = session->backend->session_snapshot_repeat != NULL;
+}
 
 static void
 wl_session_controlled_completion_end(wl_session_t *session,
@@ -8169,6 +8867,7 @@ wl_session_controlled_completion_end(wl_session_t *session,
     if (wl_session_admission_lock(admission) != 0)
         wl_session_gate_fatal();
     if (admission->body_ack.stopped) wl_session_source_ack_complete(admission);
+    if (wl_session_completed_guard) wl_session_completed_guard_tick(session);
     if (admission->active_operations != 1)
         wl_session_gate_fatal();
     if (ack_scope && ack_scope->observation_open)
@@ -8187,6 +8886,7 @@ wl_session_controlled_completion_end(wl_session_t *session,
         || admission->completed_owner.selected) wl_session_gate_fatal();
     if (ack_scope && ack_scope->observation_open)
         (void)wl_session_source_unpaid_progress(ack_scope);
+    if (wl_session_completed_guard) wl_session_completed_guard_tick(session);
     session->backend->session_controlled_completion_commit(session, completion);
     if (ack_scope && ack_scope->observation_open)
         (void)wl_session_source_unpaid_progress(ack_scope);
@@ -8201,6 +8901,18 @@ wl_session_controlled_completion_end(wl_session_t *session,
     if (ack_scope) {
         (void)wl_session_source_observation_end(ack_scope);
         if (ack_scope->observation_open) wl_session_gate_fatal();
+    }
+    /* The last interruptible observation preceded ACK. Retire its
+     * generation under admission, preserving even a late stop in
+     * the BANK report without replaying committed work. */
+    if (wl_session_completed_guard &&
+        wl_session_completed_postcall == session) {
+        wl_evaluation_control_source_context_t *guard =
+            wl_session_completed_guard;
+        wl_session_completed_guard = NULL;
+        (void)wl_evaluation_control_source_observation_continue(guard, true,
+            NULL);
+        if (guard->identity) wl_session_gate_fatal();
     }
     admission->active_operations--;
     admission->controlled_step_pending = false;
@@ -8246,12 +8958,17 @@ wl_session_completed_owner_source_return(wl_session_t *session,
     } else if (delivered)
         (void)wl_session_source_ready_after_delivery(session,
             WL_EVALUATION_CONTROL_SOURCE_READY_COMPLETION_BACKEND_PROOF);
+    if (scope->observation_open) wl_evaluation_control_source_linked_progress(
+            &scope->bank_context);
     if (scope->session != session
         || scope->admission != session->operation_admission
         || scope->lane != WL_EVALUATION_CONTROL_SOURCE_OPERATION
         || !scope->metadata_step
         || scope->metadata_mode != WL_SESSION_SOURCE_METADATA_NONE
-        || had_observation != session->source_c1_admission
+        || had_observation != (session->source_c1_admission ||
+        (scope->private_step &&
+        (scope->post_finish || scope->observation_open) && !delivered &&
+        scope->observation_state == WL_SESSION_READY_REFUSAL_NONE))
         || (delivered && (had_observation || (!ack_scope && was_ready)
         || backend_result != EAGAIN || wl_session_source_scope != scope))
         || (!was_ready && (!backend_result
@@ -8274,6 +8991,9 @@ wl_session_completed_owner_source_return(wl_session_t *session,
         && backend_result == EAGAIN;
     if (!backend_result && !semantic_return) wl_session_gate_fatal();
     const wl_session_t *previous_postcall = wl_session_completed_postcall;
+    wl_evaluation_control_source_context_t *previous_guard =
+        wl_session_completed_guard;
+    wl_session_completed_guard = NULL;
     wl_session_completed_postcall = session;
 #ifdef WL_SESSION_TEST_HOOKS
     if (wl_session_test_completed_event)
@@ -8287,8 +9007,14 @@ wl_session_completed_owner_source_return(wl_session_t *session,
     if (had_observation) {
         if (wl_session_source_scope != scope) wl_session_gate_fatal();
         wl_session_source_step_checkpoint_result_t source =
-            wl_session_source_step_checkpoint(session);
+            session->source_c1_admission ?
+            wl_session_source_step_checkpoint(session) :
+            (wl_session_source_step_checkpoint_result_t){true,
+                                                         wl_session_source_observation_poll
+                                                             (scope)};
         if (!source.selected) wl_session_gate_fatal();
+        if (session->source_c1_admission)
+            wl_session_source_terminal_cut(session, scope->admission);
         int ended = wl_session_source_observation_end(scope);
         if (scope->observation_open || scope->bank_context.identity)
             wl_session_gate_fatal();
@@ -8305,7 +9031,11 @@ wl_session_completed_owner_source_return(wl_session_t *session,
         }
         source_kind = WL_BACKEND_COMPLETED_SOURCE_NOT_REQUIRED;
     }
+    wl_evaluation_control_source_context_t guard;
+    int failure = 0;
     wl_session_completed_source_event_t event = {
+        .failure = &failure,
+        .guard = &guard,
         .identity = &event, .scope = scope, .completion = completion,
         .kind = source_kind, .result = financial
     };
@@ -8372,11 +9102,24 @@ wl_session_completed_owner_source_return(wl_session_t *session,
         || after.state == WL_CONTROLLED_STEP_NATIVE_ERROR_CLEANUP_PENDING
         || after.state == WL_CONTROLLED_STEP_SNAPSHOT_RETRYABLE)))
         wl_session_gate_fatal();
+    if (wl_session_completed_guard == &guard) {
+        wl_session_completed_guard_tick(session);
+        if (observed_after ==
+            WL_BACKEND_CONTROLLED_OBSERVATION_COMPLETION_READY) {
+            /* A failed precommit check leaves the same owner pinned. */
+            failure = wl_evaluation_control_source_observation_continue(&guard,
+                    false, NULL);
+            if (failure) {
+                if (guard.identity) wl_session_gate_fatal();
+                wl_session_completed_guard = NULL;
+            }
+        }
+    }
     if (!delivered) wl_session_source_scope = scope->previous;
     if (delivered && !ack_scope && observed_after !=
         WL_BACKEND_CONTROLLED_OBSERVATION_COMPLETED_OWNER_PENDING)
         wl_session_gate_fatal();
-    if (!financial && observed_after ==
+    if (!financial && !failure && observed_after ==
         WL_BACKEND_CONTROLLED_OBSERVATION_COMPLETION_READY
         && (semantic_return || progress_return)) {
         if (ack_scope && scope->observation_open)
@@ -8384,6 +9127,7 @@ wl_session_completed_owner_source_return(wl_session_t *session,
         wl_session_controlled_completion_end(session, &after,
             ack_scope ? scope : NULL);
         if (ack_scope) wl_session_source_scope = scope->previous;
+        wl_session_completed_guard = previous_guard;
         wl_session_completed_postcall = previous_postcall;
         return after.result;
     }
@@ -8393,6 +9137,7 @@ wl_session_completed_owner_source_return(wl_session_t *session,
     wl_session_completed_owner_pending_end(session, &after,
         delivered ? scope : NULL);
     if (delivered) wl_session_source_scope = scope->previous;
+    wl_session_completed_guard = previous_guard;
     wl_session_completed_postcall = previous_postcall;
     return semantic_return ? EAGAIN : backend_result;
 }
@@ -8406,6 +9151,8 @@ wl_session_operation_end(wl_session_t *session)
 
     if (wl_session_admission_lock(admission) != 0)
         wl_session_gate_fatal();
+    admission->repeat_completed_step = false;
+    admission->snapshot_complete = false;
     admission->active_operations--;
     if (admission->closing && admission->active_operations == 0)
         if (wl_cond_signal(&admission->idle) != 0)
@@ -8666,13 +9413,22 @@ wl_session_options_normalize(const wl_session_options_t *options,
     } wl_session_options_v4_t;
     uint32_t size;
     uint32_t version;
-    wl_session_options_init(normalized);
-    if (!options)
+    if (!options) {
+        wl_session_options_init(normalized);
         return 1;
+    }
     memcpy(&size, options, sizeof(size));
     if (size < sizeof(size) + sizeof(version))
         return 0;
     memcpy(&version, (const char *)options + sizeof(size), sizeof(version));
+    /* The complete current layout overwrites every default. Only
+     * legacy prefixes need a default suffix before their fields land. */
+    if (version == WL_SESSION_OPTIONS_VERSION && size >= sizeof(*normalized)) {
+        memcpy(normalized, options, sizeof(*normalized));
+        normalized->size = (uint32_t)sizeof(*normalized);
+        return 1;
+    }
+    wl_session_options_init(normalized);
     if (version == 2 && size >= sizeof(wl_session_options_v2_t)) {
         wl_session_options_v2_t legacy;
         memcpy(&legacy, options, sizeof(legacy));
@@ -8699,11 +9455,7 @@ wl_session_options_normalize(const wl_session_options_t *options,
         normalized->spill_max_row_bytes = legacy.spill_max_row_bytes;
         return 1;
     }
-    if (version != WL_SESSION_OPTIONS_VERSION || size < sizeof(*normalized))
-        return 0;
-    memcpy(normalized, options, sizeof(*normalized));
-    normalized->size = (uint32_t)sizeof(*normalized);
-    return 1;
+    return 0;
 }
 
 int
@@ -8752,22 +9504,19 @@ wl_session_create_with_snapshot_options(const wl_compute_backend_t *backend,
     if (!backend || !backend->session_create
         || !wl_session_options_normalize(options, &normalized))
         return -1;
+    /* Spill JOIN caps are a pair and require a directory. Controlled
+     * cold reads still use only the metered cold scan (#2301). */
     if (normalized.spill_directory) {
         if (!normalized.spill_directory[0] || !normalized.spill_quota_bytes
-            || normalized.spill_max_row_bytes < 32)
+            || normalized.spill_max_row_bytes < 32
+            || ((normalized.spill_join_batch_bytes != 0)
+            != (normalized.spill_join_index_bytes != 0)))
             return EINVAL;
-    } else if (normalized.spill_quota_bytes || normalized.spill_max_row_bytes) {
+    } else if (normalized.spill_quota_bytes || normalized.spill_max_row_bytes
+        || normalized.spill_join_batch_bytes ||
+        normalized.spill_join_index_bytes)
         return EINVAL;
-    }
     control = normalized.evaluation_control;
-    if ((normalized.spill_join_batch_bytes != 0)
-        != (normalized.spill_join_index_bytes != 0))
-        return EINVAL;
-    /* An evaluation control may hold spill JOIN caps: such a session reads
-     * a cold source only through the controlled cold scan (#2301), and its
-     * JOINs never take the unmetered spill route. */
-    if (normalized.spill_join_batch_bytes && !normalized.spill_directory)
-        return EINVAL;
     if ((control || normalized.spill_directory)
         && !backend->session_create_with_options)
         return ENOTSUP;
@@ -8777,12 +9526,9 @@ wl_session_create_with_snapshot_options(const wl_compute_backend_t *backend,
     if ((backend->session_controlled_step_observe != NULL)
         != (backend->session_controlled_completion_commit != NULL))
         return EINVAL;
-    if (backend->session_controlled_metadata_bind_continue
-        && !backend->session_controlled_financial_offer)
-        return EINVAL;
-    if (backend->session_controlled_financial_head_complete
-        && (!backend->session_controlled_financial_offer
-        || !backend->session_controlled_metadata_bind_continue))
+    if (backend->session_controlled_metadata_bind_continue) {
+        if (!backend->session_controlled_financial_offer) return EINVAL;
+    } else if (backend->session_controlled_financial_head_complete)
         return EINVAL;
 
     admission = wl_session_admission_create();
@@ -8794,6 +9540,21 @@ wl_session_create_with_snapshot_options(const wl_compute_backend_t *backend,
             wl_session_admission_destroy(admission);
             return rc;
         }
+        if (backend->session_k3_failure_metadata &&
+            backend->session_destroy_prepare){
+            rc = wl_session_lifecycle_arm(&admission->lifecycle);
+            if (rc) {
+                if (wl_evaluation_control_detach(control,
+                    admission)) wl_session_gate_fatal();
+                wl_session_admission_destroy(admission);
+                return rc;
+            }
+        }
+    }
+    const wl_session_lifecycle_t *prior =
+        wl_evaluation_control_lifecycle_exchange(admission->lifecycle.control ?
+            &admission->lifecycle : NULL);
+    if (control) {
         /* Financial BANK birth precedes backend construction, publication
         * and the first evaluation BEGIN. No engine/native debt exists. */
         admission->body_ack.owner = &admission->k3_failure_source;
@@ -8801,6 +9562,7 @@ wl_session_create_with_snapshot_options(const wl_compute_backend_t *backend,
             &admission->source_bank, &admission->body_context,
             &admission->body_ack);
         if (rc) {
+            (void)wl_evaluation_control_lifecycle_exchange(prior);
             if (wl_evaluation_control_detach(control, admission))
                 wl_session_gate_fatal();
             wl_session_admission_destroy(admission);
@@ -8808,11 +9570,13 @@ wl_session_create_with_snapshot_options(const wl_compute_backend_t *backend,
         }
     }
 
+    wl_evaluation_control_lifecycle_progress();
     if (options && backend->session_create_with_options)
         rc = backend->session_create_with_options(plan, num_workers,
                 &normalized, out);
     else
         rc = backend->session_create(plan, num_workers, out);
+    wl_evaluation_control_lifecycle_progress();
     if (rc == 0 && *out) {
         /* Ensure the backend pointer is correctly bound */
         (*out)->backend = backend;
@@ -8827,6 +9591,16 @@ wl_session_create_with_snapshot_options(const wl_compute_backend_t *backend,
             unsigned first = ((*out)->source_k3_failure_candidate ||
                 (*out)->source_ordinary_join_candidate) ? 0 : 4;
             for (unsigned i = first; i < count && !rc; ++i) {
+                if (admission->lifecycle.control)
+                    wl_evaluation_control_held_progress(
+                        admission->lifecycle.control, admission->lifecycle.id);
+#ifdef WL_SESSION_TEST_HOOKS
+                if (i == 1 && wl_session_test_fail_second_reserve) {
+                    wl_session_test_fail_second_reserve = false;
+                    rc = ENOMEM;
+                    break;
+                }
+#endif
                 if (slots[i].limit != 240) {
                     rc = wl_evaluation_control_k3_reserve_create(slots[i].limit,
                             slots[i].home, slots[i].slot);
@@ -8843,6 +9617,7 @@ wl_session_create_with_snapshot_options(const wl_compute_backend_t *backend,
             if (rc) {
                 /* The fresh backend has no public operations or Core ownership. */
                 backend->session_destroy(*out);
+                (void)wl_evaluation_control_lifecycle_exchange(prior);
                 if (wl_evaluation_control_detach(control, admission))
                     wl_session_gate_fatal();
                 wl_session_admission_destroy(admission);
@@ -8850,6 +9625,8 @@ wl_session_create_with_snapshot_options(const wl_compute_backend_t *backend,
                 return rc;
             }
         }
+        (void)wl_evaluation_control_lifecycle_exchange(prior);
+        wl_session_lifecycle_finish(&admission->lifecycle, true);
         (*out)->input_sealed = false;
         (*out)->operation_admission = admission;
         (*out)->owns_operation_admission = true;
@@ -8862,6 +9639,7 @@ wl_session_create_with_snapshot_options(const wl_compute_backend_t *backend,
             (*out)->owns_extension_snapshot = true;
         }
     } else {
+        (void)wl_evaluation_control_lifecycle_exchange(prior);
         if (control && wl_evaluation_control_detach(control, admission))
             wl_session_gate_fatal();
         wl_session_admission_destroy(admission);
@@ -8892,7 +9670,10 @@ wl_session_destroy_owned(wl_session_t *session,
         wl_session_source_scope_initialize(&scope, session, admission,
             WL_EVALUATION_CONTROL_SOURCE_CLOSE, false, NULL);
         if (control && admission) wl_session_source_scope = &scope;
+        const wl_session_lifecycle_t *saved =
+            wl_evaluation_control_lifecycle_exchange(NULL);
         backend->session_destroy(session);
+        (void)wl_evaluation_control_lifecycle_exchange(saved);
         if (control && admission) wl_session_source_scope = scope.previous;
     }
     wirelog_extension_snapshot_release(snapshot);
@@ -8915,9 +9696,24 @@ wl_session_destroy_claimed(wl_session_t *session,
     bool prepared = backend && backend->session_destroy_prepare;
     wl_session_source_scope_t scope;
     bool scoped = control && admission->source_bank;
+    int rc = 0;
+    bool guarded = false;
+    wl_evaluation_control_source_context_t guard;
+    if (scoped && prepared && session_slot &&
+        session->source_ordinary_join_candidate) {
+        int entered = wl_evaluation_control_source_observation_open(
+            admission->source_bank, &guard);
+        if (!entered)
+            guarded = true;
+        else rc = entered < 0 ? -entered : WL_EVALUATION_CONTROL_CANCELLED;
+    }
     if (scoped) {
         wl_session_source_scope_initialize(&scope, session, admission,
             WL_EVALUATION_CONTROL_SOURCE_CLOSE, false, NULL);
+        if (guarded) {
+            scope.close_observation = &guard;
+            wl_evaluation_control_source_linked_progress(&guard);
+        }
         wl_session_source_scope = &scope;
     }
     const bool claimed = prepared && scoped;
@@ -8935,12 +9731,29 @@ wl_session_destroy_claimed(wl_session_t *session,
         wl_session_checked_close_scope = &checked_scope;
     }
     unsigned char commit_owner = 0;
-    int rc = 0;
+    /* A retry after BANK retirement still owns the lifecycle slot.
+     * Settle on transfer refusal or after irrevocable backend release. */
+    bool armed = false;
     if (prepared) {
-        rc = backend->session_destroy_prepare(session);
+        if (!rc) {
+            /* Preparation still owns its BANK, never a caller's guard. */
+            const wl_session_lifecycle_t *saved =
+                wl_evaluation_control_lifecycle_exchange(NULL);
+            rc = backend->session_destroy_prepare(session);
+            (void)wl_evaluation_control_lifecycle_exchange(saved);
+        }
+        /* A refusal may precede the normal grant-release boundary. */
+        if (scoped && scope.close_observation) {
+            int stopped = wl_session_source_close_guard_end(session);
+            if (!rc) rc = stopped;
+        }
         if (claimed) wl_session_checked_close_scope = previous_checked;
         if (scoped) wl_session_source_scope = scope.previous;
         if (!rc) rc = wl_session_admission_retire_sources(admission);
+        if (!rc && admission->lifecycle.control) {
+            rc = wl_session_lifecycle_arm(&admission->lifecycle);
+            armed = !rc;
+        }
         if (!rc && control) {
 #ifdef WL_SESSION_TEST_HOOKS
             if (wl_session_test_before_destroy_seal)
@@ -8954,6 +9767,7 @@ wl_session_destroy_claimed(wl_session_t *session,
 #endif
         }
         if (rc) {
+            if (armed) wl_session_lifecycle_finish(&admission->lifecycle, true);
             if (wl_session_admission_lock(admission)) wl_session_gate_fatal();
             if (!admission->closing
                 || admission->close_phase != WL_SESSION_CLOSE_PREPARING
@@ -8975,8 +9789,20 @@ wl_session_destroy_claimed(wl_session_t *session,
     admission->close_phase = WL_SESSION_CLOSE_COMMITTED;
     admission->close_owner = NULL;
     wl_session_checked_unlock(admission);
+    if (armed) wl_evaluation_control_held_progress(admission->lifecycle.control,
+            admission->lifecycle.id);
     if (session_slot) *session_slot = NULL;
+#ifdef WL_SESSION_TEST_HOOKS
+    if (armed && wl_session_test_lifecycle_event)
+        wl_session_test_lifecycle_event(3, admission->lifecycle.control, NULL);
+#endif
+    const wl_session_lifecycle_t *prior =
+        wl_evaluation_control_lifecycle_exchange(armed ? &admission->lifecycle :
+            NULL);
     if (backend && backend->session_destroy) backend->session_destroy(session);
+    (void)wl_evaluation_control_lifecycle_exchange(prior);
+    if (armed) wl_evaluation_control_held_progress(admission->lifecycle.control,
+            admission->lifecycle.id);
     /* Session may already be freed. Only captured owners remain below. */
     if (!prepared) {
         if (scoped) wl_session_source_scope = scope.previous;
@@ -8988,6 +9814,7 @@ wl_session_destroy_claimed(wl_session_t *session,
     wirelog_extension_snapshot_release(snapshot);
     if (control && wl_evaluation_control_detach(control, &commit_owner))
         wl_session_gate_fatal();
+    if (armed) wl_session_lifecycle_finish(&admission->lifecycle, true);
     wl_session_admission_free(admission);
     return 0;
 }
@@ -9244,6 +10071,8 @@ wl_session_step_run(wl_session_t *session, wl_session_source_scope_t *scope,
             wl_session_gate_fatal();
 #endif
         rc = step(session);
+        if (controlled && scope->private_step && scope->observation_open)
+            wl_evaluation_control_source_linked_progress(&scope->bank_context);
         if (controlled) wl_session_source_ack_held(scope->admission);
         if (controlled && scope->admission)
             wl_session_source_status_observe(session, scope->admission);
@@ -9283,6 +10112,15 @@ wl_session_step_run(wl_session_t *session, wl_session_source_scope_t *scope,
         scope->observation_open &&
         scope->observation_state == WL_SESSION_READY_REFUSAL_NONE &&
         scope->metadata_mode == WL_SESSION_SOURCE_METADATA_NONE;
+    if (controlled && !session->source_c1_admission && scope->private_step &&
+        (!scope->pending_before_dispatch || scope->post_finish ||
+        (scope->admission && scope->admission->completed_owner.selected)) &&
+        (scope->post_finish || scope->observation_open) &&
+        scope->observation_state == WL_SESSION_READY_REFUSAL_NONE) {
+        if (scope->observation_open)
+            wl_evaluation_control_source_linked_progress(&scope->bank_context);
+        body_capture = true;
+    }
     if (controlled && !session->source_c1_admission && !body_capture &&
         scope->observation_open) {
         if (ack_scope)
@@ -9330,6 +10168,9 @@ wl_session_step_run(wl_session_t *session, wl_session_source_scope_t *scope,
         if (capture_scoped) {
             wl_session_source_step_checkpoint_result_t cut =
                 wl_session_source_step_checkpoint(session);
+            if (body_capture && scope->observation_open)
+                wl_evaluation_control_source_linked_progress(
+                    &scope->bank_context);
             if (body_capture && cut.selected && !cut.financial_result)
                 WL_SESSION_BODY_RETURN_WITNESS(scope, 2);
         }
@@ -9457,8 +10298,24 @@ wl_session_step_run(wl_session_t *session, wl_session_source_scope_t *scope,
                 session->evaluation_control) != 0)
             || (rc == WL_EVALUATION_CONTROL_WORK_LIMIT
             && state == WL_CONTROLLED_STEP_PENDING);
+        if (!rc && !pending && state == WL_CONTROLLED_STEP_COMPLETE &&
+            (!capture_scoped || (body_capture && !scope->body_return)) &&
+            session->source_ordinary_join_candidate &&
+            !session->source_c1_admission &&
+            scope->admission && session->backend->session_snapshot_repeat) {
+            if (body_capture && scope->observation_open)
+                wl_evaluation_control_source_linked_progress(
+                    &scope->bank_context);
+            scope->admission->snapshot_complete = true;
+        }
         if (capture_scoped) {
             (void)wl_session_source_step_checkpoint(session);
+            if (!body_capture && pending && session->source_c1_admission
+                && session->source_ordinary_join_candidate
+                && session->source_financial_head
+                && session->source_financial_head->ordinary_bind_root
+                && scope->observation_open)
+                body_capture = true;
             if (!body_capture) {
                 (void)wl_session_source_observation_end(scope);
                 if (scope->observation_open) wl_session_gate_fatal();
@@ -9498,6 +10355,7 @@ wl_session_step_scoped(wl_session_t *session,
             return ENOTSUP;
         rc = wl_session_operation_begin_step(session, &scope, lease);
         if (rc) return rc;
+        if (scope.metadata_mode == WL_SESSION_SOURCE_METADATA_QUIET) return 0;
         if (scope.metadata_mode == WL_SESSION_SOURCE_METADATA_ISSUED_BIND
             || scope.metadata_mode ==
             WL_SESSION_SOURCE_METADATA_RETAINED_ISSUED_BIND)
@@ -9574,6 +10432,22 @@ wl_session_set_delta_cb(wl_session_t *session, wirelog_on_delta_fn callback,
     return 0;
 }
 
+bool
+wl_session_snapshot_repeat_take(const wl_session_t *session)
+{
+    if (!session || wl_session_snapshot_repeat_owner != session) return false;
+    wl_session_snapshot_repeat_owner = NULL;
+    return true;
+}
+
+void
+wl_session_source_snapshot_classified_complete(wl_session_t *session)
+{
+    wl_session_source_scope_t *scope = wl_session_source_scope;
+    if (wl_session_source_snapshot_observation_scope(session, scope))
+        scope->snapshot_classified_complete = true;
+}
+
 static int
 wl_session_snapshot_run(wl_session_t *session, wirelog_on_tuple_fn callback,
     void *user_data, wl_session_source_scope_t *scope,
@@ -9581,24 +10455,72 @@ wl_session_snapshot_run(wl_session_t *session, wirelog_on_tuple_fn callback,
 {
     int rc;
     bool controlled = session->evaluation_control != NULL;
-    rc = controlled ? wl_session_operation_begin_controlled_snapshot(session)
+    wl_session_snapshot_entry_t entry;
+    rc = controlled ? wl_session_operation_begin_controlled_snapshot(session,
+            callback ? &entry : NULL)
         : wl_session_operation_begin(session);
+    if (!rc &&
+        wl_session_snapshot_entry ==
+        &entry) wl_session_snapshot_entry_tick(session);
     if (rc != 0)
         return rc;
+    bool repeat = controlled && session->operation_admission->snapshot_complete;
+    if (repeat) session->operation_admission->snapshot_complete = false;
+    /* No Source loan exists on the ordinary read-only path. Nested
+     * invocations retain the full scope save and restore protocol. */
+    if (repeat && callback && !session->input_load_failed &&
+        !wl_session_source_scope && session->backend->session_snapshot &&
+        session->backend->session_snapshot_repeat &&
+        !wl_session_snapshot_repeat_owner) {
+        wl_session_snapshot_repeat_owner = session;
+        bool taken = session->backend->session_snapshot_repeat(session,
+                callback, user_data, &rc);
+        wl_session_snapshot_repeat_owner = NULL;
+        if (taken) {
+            wl_session_operation_end_step(session, WL_CONTROLLED_STEP_COMPLETE,
+                false, NULL, lease);
+            return rc;
+        }
+    }
+    /* Open the C1 preflight loan before building the scope body.
+     * A fault callback still receives the complete scope before BEGIN. */
+    bool c1 = controlled && session->source_c1_admission;
+#ifdef WL_SESSION_TEST_HOOKS
+    if (c1 && wl_session_test_before_source_observation) {
+        wl_session_source_scope_initialize(scope, session,
+            session->operation_admission,
+            WL_EVALUATION_CONTROL_SOURCE_OPERATION, false, lease);
+        scope->snapshot_classified_complete = false;
+        wl_session_source_scope = scope;
+        wl_session_test_before_source_observation(session, true);
+        wl_session_source_scope = scope->previous;
+    }
+#endif
+    bool early = c1 && callback && !wl_session_source_scope &&
+        !wl_session_snapshot_entry && session->owns_operation_admission &&
+        session->operation_admission->source_bank &&
+        session->backend->session_snapshot_repeat &&
+        !session->input_load_failed;
+    if (early) {
+        rc = wl_evaluation_control_source_operation_open_owned(
+            session->operation_admission->source_bank, &entry.context);
+        if (!rc) {
+            entry.session = session;
+            wl_session_snapshot_entry = &entry;
+            wl_session_snapshot_entry_tick(session);
+        }
+    }
     wl_session_source_scope_initialize(scope, session,
         session->operation_admission,
         WL_EVALUATION_CONTROL_SOURCE_OPERATION, false,
         controlled ? lease : NULL);
     if (controlled) {
+        scope->snapshot_classified_complete = false;
         wl_session_source_scope = scope;
-        if (session->source_c1_admission) {
-#ifdef WL_SESSION_TEST_HOOKS
-            if (wl_session_test_before_source_observation)
-                wl_session_test_before_source_observation(session, true);
-#endif
-            rc = wl_session_source_footer(session);
-            if (rc) return wl_session_source_unstarted_end(scope, rc);
-        }
+        if (wl_session_snapshot_entry == &entry)
+            wl_session_snapshot_entry_tick(session);
+        if (c1 && !early) rc = wl_session_source_footer(session);
+        if (rc) return wl_session_source_unstarted_end(scope, rc);
     }
     if (!session->backend || !session->backend->session_snapshot
         || session->input_load_failed)
@@ -9607,9 +10529,15 @@ wl_session_snapshot_run(wl_session_t *session, wirelog_on_tuple_fn callback,
         rc = EINVAL;
     else
         rc = session->backend->session_snapshot(session, callback, user_data);
+    if (wl_session_snapshot_entry == &entry) {
+        int stop = wl_session_snapshot_entry_end(session);
+        if (!rc) rc = stop;
+    }
     if (controlled) wl_session_source_scope = scope->previous;
     if (controlled)
         wl_session_operation_end_step(session,
+            !rc &&
+            scope->snapshot_classified_complete ? WL_CONTROLLED_STEP_COMPLETE :
             session->backend && session->backend->session_controlled_step_state
                 ? session->backend->session_controlled_step_state(session)
                 : WL_CONTROLLED_STEP_IDLE, false, NULL,

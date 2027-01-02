@@ -13,6 +13,7 @@
  */
 
 #include "columnar/progress.h"
+#include "../evaluation_control.h"
 
 #include <errno.h>
 #include <stdint.h>
@@ -55,6 +56,8 @@ wl_frontier_progress_init(wl_frontier_progress_t *p,
      * outer_epoch=0 matches coordinator's initial epoch; iteration=UINT32_MAX
      * indicates no report has arrived for this epoch yet. */
     for (uint32_t i = 0; i < count; i++) {
+        /* Bound runs of sentinel stores before the next lifecycle read. */
+        if (!(i % 8)) wl_evaluation_control_lifecycle_progress();
         p->entries[i].outer_epoch = 0;
         p->entries[i].iteration = UINT32_MAX;
     }

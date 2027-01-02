@@ -1126,9 +1126,14 @@ test('hosted_perf_calibration_contract', py3,
      suite: 'abi', timeout: 60)
 
 if host_machine.system() == 'linux'
-  test('perf_batch_append_plan_contract', py3,
-       args: [meson.project_source_root() / 'scripts/perf/test-prepare-batch-append-campaign.py'],
-       suite: 'abi', timeout: 120)
+  # Keep the original watchdog per slice. Each slice builds independent
+  # verified source templates and every case still gets private checkouts.
+  foreach part : ['1', '2']
+    test('perf_batch_append_plan_contract_' + part, py3,
+         args: [meson.project_source_root() / 'scripts/perf/test-prepare-batch-append-campaign.py',
+                '--part', part],
+         suite: 'abi', timeout: 120, is_parallel: false)
+  endforeach
   test('perf_batch_append_source_materializer_contract', py3,
        args: [meson.project_source_root() / 'scripts/perf/test-materialize-batch-append-sources.py'],
        suite: 'abi', timeout: 180, is_parallel: false)
@@ -1187,6 +1192,10 @@ if host_machine.system() == 'linux' and cc.get_id() == 'clang'
        args: [meson.project_source_root() / 'scripts/ci/check-k3-call-bounds.py',
               meson.project_build_root()],
        suite: 'abi', timeout: 180)
+  test('ci_k3_upper', py3,
+       args: [meson.project_source_root() / 'scripts/ci/test-k3-upper.py',
+              meson.project_build_root()],
+       suite: 'abi', timeout: 60)
   test('ci_k3_issuers', py3,
        args: [meson.project_source_root() / 'scripts/ci/check-k3-issuers.py',
               meson.project_build_root()],
@@ -7226,6 +7235,7 @@ test('bench_batch_append_smoke', test_bench_batch_append_smoke_exe,
 test_compound_gc_hold_exe = executable(
   'test_compound_gc_hold',
   files('test_compound_gc_hold.c'),
+  c_args: ['-DWL_SESSION_TEST_HOOKS=1'],
   include_directories: [wirelog_inc, wirelog_src_inc],
   dependencies: [nanoarrow_dep, threads_dep, xxhash_dep, mbedtls_dep, math_dep],
   link_with: [testlib_prod],
@@ -7582,6 +7592,22 @@ test('evaluation_k3_batch', test_evaluation_k3_calls_exe,
      env: ['WIRELOG_JOIN_BATCH_BYTES=64', 'WIRELOG_JOIN_BATCH_STRICT='],
      suite: ['unit', 'tsan'], timeout: 120)
 
+# Same success histories with counters enabled only around public calls.
+test_evaluation_k3_actors_exe = executable(
+  'test_evaluation_k3_actors', files('test_evaluation_k3_calls.c'),
+  include_directories: [wirelog_inc, wirelog_src_inc],
+  dependencies: [nanoarrow_dep, threads_dep, xxhash_dep, mbedtls_dep, math_dep],
+  c_args: ['-DWL_K3_ACTOR_TRACE=1'],
+  link_with: [testlib_prod],
+)
+test('evaluation_k3_actors', test_evaluation_k3_actors_exe,
+     env: ['WIRELOG_JOIN_BATCH_BYTES=', 'WIRELOG_JOIN_BATCH_STRICT='],
+     suite: ['unit', 'tsan'], timeout: 120)
+test('evaluation_k3_batch_actors', test_evaluation_k3_actors_exe,
+     args: ['--batch'],
+     env: ['WIRELOG_JOIN_BATCH_BYTES=64', 'WIRELOG_JOIN_BATCH_STRICT='],
+     suite: ['unit', 'tsan'], timeout: 120)
+
 # Keep the ordinary fixture linkable against a hook-free production archive.
 # The second build checks exact Original observations across public retries.
 test_evaluation_k3_original_exe = executable(
@@ -7593,6 +7619,11 @@ test_evaluation_k3_original_exe = executable(
 )
 test('evaluation_k3_original', test_evaluation_k3_original_exe,
      env: ['WIRELOG_JOIN_BATCH_BYTES=', 'WIRELOG_JOIN_BATCH_STRICT='],
+     suite: ['unit', 'tsan'], timeout: 120)
+
+test('evaluation_k3_batch_original', test_evaluation_k3_original_exe,
+     args: ['--batch'],
+     env: ['WIRELOG_JOIN_BATCH_BYTES=64', 'WIRELOG_JOIN_BATCH_STRICT='],
      suite: ['unit', 'tsan'], timeout: 120)
 
 test_evaluation_join_prepared_auto_exe = executable(

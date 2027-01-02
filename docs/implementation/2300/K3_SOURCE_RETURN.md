@@ -42,14 +42,41 @@ no credit for optimizer elimination or elapsed time.
 
 | Complete public call, from function entry through return | Upper |
 | --- | ---: |
-| STEP, foreign actor with a parked context | 165 |
-| STEP, foreign actor after ACK birth refusal | 189 |
-| STEP, foreign actor with a live ACK | 193 |
-| STEP, busy admission without a stopped ACK | 177 |
-| Snapshot and try_destroy during pending STEP, no source ticket | 185 and 142 |
-| STEP, Snapshot and try_destroy on admission lock failure | 117, 129 and 50 |
-| Unsupported controlled STEP and Snapshot | 73 and 101 |
+| STEP, foreign actor with a parked context | 169 |
+| STEP, foreign actor after ACK birth refusal | 193 |
+| STEP, foreign actor with a live ACK | 197 |
+| STEP, busy admission without a stopped ACK | 181 |
+| STEP, busy admission rejecting financial reentry | 224 |
+| STEP, immediate repeat of a committed ordinary JOIN | 256 |
+| Snapshot and try_destroy during pending STEP, no source ticket | 208 and 142 |
+| STEP, Snapshot and try_destroy on admission lock failure | 117, 142 and 50 |
+| Unsupported controlled STEP and Snapshot | 73 and 114 |
 | Null STEP, null Snapshot and try_destroy with an empty slot | 52, 6 and 12 |
+
+For an ordinary JOIN the no-fail STEP commit can record an inert,
+published result after validating the retired transaction and a clean
+denial report. The bit belongs to idle admission. A generic operation
+clears it before release, including a mutation or callback replacement.
+A successful Snapshot admission clears it before dispatch. A STEP
+miss clears it before retirement or dispatch. Neither an adopted
+Snapshot transaction nor a C1 completion can grant it.
+
+The repeat checks idle admission, pending ownership, both parked channels,
+ACK, the financial head, input status and the real active Original ID.
+It releases admission after writing only the local disposition. No
+attempt is issued, no callback runs and no work is refunded. On Linux
+C11 and POSIX the wrapper costs 37, scoped caller 42 and local admission
+116. The lock, unlock, active ID and lease-end bodies add 61. The sum
+is 256 from entry through return, with a one-unit overflow fixture.
+The preceding commit and the first STEP after invalidation are outside
+this bound. The hooked history checks two consecutive hits, then input
+removal, Snapshot and callback replacement on successive passes.
+
+The Snapshot refusal ledger expands both callback choices separately.
+For each choice the caller accounts for selection of the local entry
+slot and the return guard. The pending path also checks whether this
+call owns a guard to finish. The pending, lock-error and unsupported
+paths all refuse before issuing a guard or changing the active set.
 
 For the pending cases the caller holds a valid controlled session.
 No retirement lease has been installed on this invocation. A pending
@@ -64,11 +91,106 @@ new ACK sample or ID change before resuming.
 
 On owner reentry with a live ACK the complete successful poll costs 87.
 The foreign and owner paths share the prefix through the call front.
-From 193 remove the foreign poll body (19), checked unlock body (7)
+From 197 remove the foreign poll body (19), checked unlock body (7)
 and mutex unlock body (15). Keep all remaining post-call costs as
-slack. Adding 87 gives **239** through the return of the successful
+slack. Adding 87 gives **243** through the return of the successful
 owner poll. Only the real cancellation sample is an observation.
 This bound ends before dispatch.
+
+### Consecutive BANK payments on a fresh lane
+
+For the generic, lexical and locked metadata runners,
+`ci_k3_call_bounds` expands the successful BOOT and CURRENT debit
+expressions with the production Linux C11 and POSIX mutex wrappers.
+The same lane owns both stores. Its capacity is positive, its saved ID
+matches, no host or outer Native loan is installed, cancellation is
+clear, and neither charge fails. The success path traverses every
+operand of the guards. The scalar convention counts source operations
+even if an optimizer removes them. System mutex and atomic interiors
+supply no work.
+
+The previous direct pair cost at most 167 from one consumed store to
+the next. The complete successful BANK charge costs 157, including
+both wrappers, and the next decision and call cost 10. The two
+identical charges contribute one suffix and one prefix, hence one
+complete body. Even with no incoming carry, the CLOSE reserve-release
+policy's 208 followed by 224 needs at least 176 between stores.
+The old pair left at least 265 outstanding.
+
+Before authorizing CURRENT, BANK now checks the invocation's context,
+actor, report state, actual BOOT receipt and published generation. A
+stale claim refuses the action. The existing FINISH checks the real
+report, and the next invocation must acquire its own lane. The test
+understates the claim on three consecutive CLOSE invocations, checks
+zero callback deliveries, then checks one successful successor.
+
+| Success path | Between corresponding cancellation checks, upper | Between corresponding positive stores, lower |
+| --- | ---: | ---: |
+| Generic | 246 | 224 |
+| Lexical and locked metadata | 247 | 225 |
+
+The [checked ledger](../../../scripts/ci/k3-call-bounds.txt) records
+the two statements, their branch choices and the expanded callees.
+Remove the first call front and the synthetic fallthrough. Subtract
+one complete charge for the repeated parts before and after the two
+corresponding events. This includes the CURRENT wrapper's return in
+the upper, although the return occurs after the second event.
+For the lower discard 22 units from that sum. Discard seven for the
+disabled meter and receipt expressions including the comma, eleven
+for extra logical-operator decision costs, one for the wrapper return
+and three more for slack. All other operands execute on these named
+successes, including both sides of the positive-limit test. The two
+compound assignments count a destination, old value, right operand,
+addition and store. No matching operation is counted twice.
+
+For any combined incoming carry x up to 256 just after BOOT, a CURRENT
+price W up to 224 leaves at most max(0, x − 224) + W, at most 256.
+This local proof gives no credit on refusal. It assumes the incoming
+bound, and excludes first admission, other issuers, larger test prices,
+the callback and its CLOSE payment. It cannot establish the whole
+caller or Windows bound.
+
+### Unhosted lexical BEGIN
+
+For a lexical action and a constructor with neither a loan nor a parent,
+Core checks for a recursive host, outer Native issuer and bridge. With
+all three absent, `source_metadata_start` holds BANK through context
+installation. A fixed settlement preserves the private id of one, class,
+attachment, reference pair, inactive publication and fixed limit under
+that exclusion. Only a lexical request on a quiescent lane can consume
+that proof. Other reports and all metadata requests still take the control
+lock and check the full tuple before resetting the private counter. The NULL entry selects
+the same neutral cancellation read as generic BEGIN. BOOT still decides
+whether work can proceed. Both issuers publish private generation one
+directly. An unhosted lexical action rechecks the host after dispatch and
+uses the locked constructor settlement only if still unhosted. It verifies
+the saved generation, actual debit and report, samples before retirement
+and verifies the previous active ID returned by the exchange. Hosted calls
+retain their outer progress and publication callbacks.
+
+The rejection fixture presents both issuers with extra references,
+a transferred owner, an active attempt, an unverified report, foreign
+controls at exhaustion and during a live successor, and a changed limit.
+All must refuse before dispatch and preserve the previous accounting.
+
+On a non-nested controlled columnar C1 Snapshot with a callback, the
+first fixed OPERATION payment stays linked through backend entry. The
+first bind or state read ends it before acquiring BANK for a new action.
+An earlier return settles the same context in the caller. A stop before
+the debit consumes zero. A stop after it or at preflight exit consumes
+ten. No authority reaches a tuple callback. Other unhosted fixed
+observations use the locked constructor settlement immediately and
+retain the actual final checkpoint and report verification.
+
+A shorter rearm can leave the largest connected interval equal to the
+largest single membership slice. To catch resets at an overlapping BEGIN
+or FINISH, the probe independently adds the disjoint LIVE slices and
+compares the running sum and peak with the direct counter at every
+membership edge and access. A nonempty vacant slice clears both sums.
+BOUND includes the reconstructed peak and count of nonempty joins before
+the unary phase and delta fields. Every evaluating batch call must
+exercise a join. Both methods retain all vacant work in the whole-call
+count and give no payment credit for these diagnostic boundaries.
 
 ### Rotation of a settled pair
 
@@ -163,6 +285,297 @@ the earlier successful reentry worksheet below predates the current
 admission guards. Its central row requires re-expansion before use on
 this implementation.
 
+## Snapshot admission and classification
+
+For an ordinary controlled JOIN with a callback, an idle admission
+without a retained ticket, parked subject, financial head, outer scope
+or saved COMPLETE result may need a state scan and static preflight.
+A single OPERATION observation owns these reads. The admission mutex
+protects the first scan, then the active operation protects dispatch.
+The lexical slot belongs to the invoking thread and session. It is
+unlinked before settlement. Rejection settles under admission or
+before public release. A pending metadata bind or observer error
+settles before its own issuer runs. Successful preflight settles
+before creating the Snapshot financier and before Original BEGIN.
+
+The generic OPEN charges its established ten once. The pre-debit and
+post-debit cancellation fixtures expect respectively zero and ten,
+including the final preflight stop. All twelve denials preserve the
+previous Original report or its absence. Each of the three evaluating
+ordinary histories adds exactly one BANK generation with one store
+and one matching FINISH of ten. Original totals, other private totals,
+callback payloads and public return counts are unchanged. No unused
+capacity or failed observation offsets the debit.
+
+An immediately preceding completed STEP can instead provide the
+ordinary read-only classification. This dispatch consumes a single-use
+permission before the backend can start Original or deliver a tuple.
+The raw backend cannot acquire it during completion. For an evaluated
+JOIN the return classifier can borrow the still-active Snapshot payer
+after Original FINISH. It restores the incoming observer before unbind.
+A pending terminal phase or failed settlement retains the public scan.
+
+The 18 Snapshot histories now reject any whole-call gap above 256.
+Separate mutations exercise the interior and return of each evaluating
+history. These are checks of the instrumented lower bounds. The
+successful traces alone cannot bound the upper or certify all carry.
+
+## C1 JOIN post-FINISH return
+
+The columnar endpoint authenticates the exact current receipt before
+opening a separate lexical OPERATION for the subsequent return. The
+earlier observation has been settled. Its verdict is immutable. The
+return guard cannot reopen Original or fund a terminal action. Each
+of the three successful evaluating STEP traces has 48 such guards.
+Each guard pays the existing fixed ten once, adding 480 to the BANK
+stores and reports for that call. Non-BANK receipts are unchanged.
+
+The current thread owns the linked context until pending pin publication
+or committed ACK. At HANDOFF an unsuccessful OPEN or a failed final
+precommit sample leaves the same ticket pending. After successful
+precommit observation the mandatory commit and release run to completion.
+Even a late stop remains visible in the guard report. The five injections
+exercise zero or ten paid units, preserved Original, retry on the same
+ticket and a stop during irrevocable release. Every guard retires before
+admission is released. The reentry hint requires a pending owner, no
+competing channel, a complete financial head and successful settlement.
+The next actor still passes the admission, busy and actor checks. A
+binder or result descriptor goes through ordinary selection.
+
+## C1 JOIN initial bind
+
+Before Original activation, deferred C1 binding can use the existing
+bounded role protocol. Keep the admission observation live until the
+first pending bind is published. Only reuse a complete head after
+excluding competing owners and a failed final observation. Check busy
+again under the next admission. The four role publications use a BANK
+cookie for the exact parked context, so a different thread may claim the
+next role. The last standby becomes the regular paid C1 observation
+instead of an unpaid ordinary entry. A bind with a live Original stays
+on its existing path.
+
+The fixture cancels the first standby, drains the stopped attempt with
+no payment, retries on another thread and takes back its live standby.
+The cursor advances from one to two to three before publishing an operation ID.
+The connected lower-bound regression checks both ends and the interior
+of all nine C1 STEP calls. A synthetic 257 in each interior fails even
+when both endpoints and every receipt are intact. The successful bind
+adds no payment or generation relative to the previous C1 binder. These
+checks do not establish independent upper bounds.
+
+## Checked JOIN CLOSE preparation
+
+An admitted checked CLOSE with a BANK and a prepared backend opens one
+lexical OPERATION before invoking the backend. Its own ten-unit debit
+covers the guard. It cannot pay a child action. The outer link remains
+live through the controlled drain and arrangement teardown. The current
+CLOSE metadata link and its enclosing guard are sampled independently.
+Under the BANK lock only the current thread's generic OPERATION receives
+the two extra held reads around the action. No cancellation sample
+changes the child's verdict or replays a paid terminal action.
+
+Settle the guard before the emergency grants are released. Earlier
+refusals settle it on return from preparation. Cancellation leaves the
+same slot parked. The hooked cases stop on both sides of the payment
+and on final settlement, then retry to a single successful destruction.
+The four success histories each add one BANK generation, one debit and
+ten reported units. The independent private maximum remains at most
+256, including the 19 terminal actions after Snapshot. A second gap
+and a matching debit/report shortfall are rejected in every history.
+
+The preparation guard ends before BANK retirement. A distinct paid
+lifecycle generation covers the later observation points. The connected
+measurement includes the final BANK release and committed destruction.
+
+## Fresh ordinary STEP
+
+A fresh ordinary JOIN with no pending turn or active Original opens
+a separate OPERATION under admission. It reaches the shared static
+preflight and stays linked through the pending first bind or the
+classification of a quiet successor. The immediate repeat of the
+inert committed STEP still exits before OPEN. The pending bind takes
+the same verified reentry path as the initial C1 bind. The completed
+owner consumes the actual Source verdict before publishing its pin.
+
+Three evaluating calls and three quiet successors of Snapshot each
+add a single ten-unit BANK debit and matching report. The latter
+retain their zero-work Original. The 14 Original accesses at this stage
+became 15 with the plain BEGIN observation described below.
+The guard has its own samples at binding and after Original FINISH.
+No later read-only Snapshot reissues the admission. The fixture
+refuses initial admission on either side of the debit before retry.
+Neither cancellation nor an extra balanced debit can stand in for
+successful entry.
+
+## Ordinary STEP after FINISH
+
+An evaluating STEP can return repeatedly after Original FINISH. In the
+three ordinary histories the old gaps counted 15,486 and 6,655 apiece.
+The first starts at the Original clear. The second starts at settlement
+of a delivered role. Both include public reentry and end at Native rearm.
+
+After the successful Original retirement, a reserved completion selects
+a distinct OPERATION for capture. A refused OPEN retains the verdict.
+The endpoint consumes it before a separate guard can cover the pending
+pin. With no live Original, retirement or parked role, admission may
+use the complete financial head on the next turn. A delivered turn
+rechecks the parked slot after settlement. Before terminal REBEGIN,
+settle the generic observation. A stop returns to the same pending
+owner without starting terminal work.
+
+Each evaluating STEP adds ten post-FINISH generations in the ordinary
+fixture, in addition to its initial admission. Each pays and reports ten.
+The twenty terminal actions retain 83 samples each and a peak of 218.
+The observed whole-history maximum is 255 across all nine ordinary
+STEP calls. The checker rejects a 257-unit interior or return gap in
+each evaluating STEP and a duplicate debit even with a matching report.
+Cancellation at capture and endpoint OPEN checks the same pin and
+seven Original fields before retry. Cancellation at delivered release
+retains the pin but disables direct financial reentry. None of these lower bounds establishes a whole-path upper.
+
+## Construction and committed storage release
+
+The admission owns a private control in a stable slot. A fresh positive
+Source birth creates the attachment after Original attachment and before
+BANK creation. As for Snapshot funding, a lost identity claim is retried
+without credit. Charge the ten units for opening the observation before
+dispatch, sample the same occurrence through construction and settle it
+before returning the session. Failure unwinds the actual attachment. The
+Snapshot reservation remains a separate zero-consumption generation.
+
+A prepared CLOSE retires BANK first. It then rearms the private slot by
+owner, allocation identity, completed attempt and exclusive references.
+A payment refusal or unsuccessful transfer settles only this attempt and
+parks the same session. Retry does not require a surviving BANK. After
+transfer there is no fallible admission or BANK work. A late stop is
+reported during mandatory FINISH without retrying freed storage. Detach
+the private owner before freeing admission. Original retains its own
+attachment until backend storage has been released.
+
+After the last generation settles, the same exclusive owner can replace
+the exhausted allocation before transfer. A lost identity claim, failed
+allocation or failed mutex initialization leaves the old report attached
+and CLOSE parked. A successful birth starts at one on a fresh identity.
+It owes its own payment and report even if the transfer later fails.
+Both JOIN fixtures force two successive exhaustions, all three birth
+failures at each boundary, and a final successful release.
+
+The synchronous backend borrow is thread-local. Dispatch replaces it
+even for an uncontrolled nested session and restores the previous owner
+before FINISH. The progress checks only read cancellation. They neither
+pay for nested work nor change its existing Native authority.
+
+The two production success fixtures each create two sessions. For every
+session the diagnostic follows the same unique allocation from generation
+one through generation two. Each generation has exactly one positive
+ten-unit payment and a matching report. Separate hooks cover allocation
+and mutex failures, refusal before and after payment, two consecutive
+transfer races after BANK retirement and cancellation after commit.
+
+On both Linux providers the connected creation prefix is 243 and its
+suffix is 30. The largest individual constructor slice is 249. The
+checked CLOSE prefix is 219 and its suffix is 78. The 44 connected
+histories have no measured interval above 256. The ordinary and batch
+maxima are 255 and 256. These scalar lower bounds do not establish
+upper bounds, including contention on the identity counter, deeper cgroup
+trees, larger plans, overlapping owners or correlated carry.
+
+## Expanded scalar counterexamples
+
+The preceding lower counts are from the historical probe. The same
+production fixture now maintains a second clock. Every candidate boundary
+closes both intervals together, including on the last return. A retry
+closes neither. EXPANDED gives the operation, interval count, work, peak
+and number above 256. It retains the original scalar count and adds one
+for each internal call target, evaluated explicit cast and directly loaded
+member, the evaluated member address on assignment, and simple internal
+returns including their operand. The independent assignment fixture
+counts two for the destination member, three for the loaded source, one
+for a cast and one store. A skipped right operand contributes nothing.
+This baseline omitted fixed arguments. Complex argument expressions,
+aggregate widths and unexecuted branches remain incomplete. This is still a lower count.
+
+The additional count exposes excess work between lexical child FINISH,
+report validation, disposal and the next caller observation. Observe
+the caller only through the live actor binding, including at STEP scope
+initialization and Snapshot progress. The three clean batch STEPs after
+Snapshot had 28 explicit Original progress samples and 29 accesses
+including the existing controller access before the plain BEGIN change.
+At `6c101707` they have 30 accesses. At the earlier revision, removing just the
+observation after child FINISH restored the previous counts. No additional payment or
+permission results. The linked issued context and the active JOIN frame
+supply separate observations during setup, cleanup selection and filter
+batch drain.
+
+| Expanded lower | Before, excess intervals | After, excess intervals | Affected calls | Peak |
+| --- | ---: | ---: | ---: | ---: |
+| Ordinary | 3,496 | 1,304 | 19/22 | 487 |
+| Batch | 123,282 | 1,651 | 22/22 | 446 |
+
+The writer and row-copy paths had passed a null observer while preparing
+the mutation set, including a peak of 487 from the accepted copy charge
+through initialization to the next charge. The controlled path now passes
+the actual control and generation. Observe the held attempt during
+initialization and scalar retirement validation. Recursive grants retain
+their existing path. A framed JOIN also observes the active caller before
+checking the three unary entries. The expanded counts then fall to 937
+ordinary intervals (peak 387) and 1,462 batch intervals (peak 412).
+
+A C1 validation callback still receives no BANK authority. Sample
+the linked caller before that callback. After a staged presentation,
+only a test callback can separate the two adjacent retirement checks.
+Production keeps the one before release. The same two histories now
+contain 808 and 1,132 expanded excess intervals respectively. The peaks
+remain 387 and 412.
+
+The OPERATION now spans its own context retirement. Under BANK exclusion
+the issuer samples the published generation, links the paid context and
+samples again. On return it keeps the generation active through report
+construction and unlink, then takes a neutral read before publishing
+inactivity. No reader can start a successor before BANK unlock. A late
+request cannot change the fixed report. Bind and STEP setup use the linked
+context, including before the final status check. Bootstrap under CLOSE
+uses the separate CLOSE guard. Scalar recipient checks and terminal
+transitions sample the existing actor binding without consuming a new
+permit. The 44 ledgers and all per-occurrence terminal read counts agree
+with the preceding revision.
+
+A nonrecursive framed JOIN previously dropped its observer during private
+batch drain. Pass the caller's live pair into writer validation, release
+and final clear for serial evaluation, filter and merge. No observer is
+saved across calls. The separate recursive funding path still enforces
+its charges and the original unobserved entry still passes a null pair.
+
+This leaves 324 ordinary and 572 batch intervals above 256. The peaks
+remain 387 and 412. Of these intervals, 236 include work with no active
+generation. An overlapping attempt does not establish ownership of the
+remaining work.
+
+On a settled STEP reentry the publisher has already excluded a live
+Original, terminal sample, retained subject and retirement lease. A
+matching published role still checks identity, session, busy state and
+actor before opening its own OPERATION. No previous payment is reused.
+This removes 69 batch gaps between settlement and reentry. Together with
+the lexical changes there are 316 ordinary and 474 batch excess intervals
+(peaks 382 and 405). Of the 790 remaining intervals, 136 contain work
+without an active generation.
+
+The prepared parent now checks the bound caller on both sides of its
+ACK. A filter checks the current JOIN frame before program retirement
+and before returning its progress status. Reader initialization, observer
+build and credit, writer retirement and token movement sample the actual
+held generation. During relation construction the lifecycle borrower
+covers the transition from allocation to identity and reservation setup.
+These neutral reads do not establish new payment or publication authority.
+All 44 ledgers agree with the preceding revision. The remaining expanded
+excesses are 220 ordinary (peak 379) and 282 batch (peak 405), including
+136 intervals with work outside an active generation.
+
+The larger count refutes the complete bound on these histories even
+where the historical count alone no longer does. The gate rejects either
+kind of excess and still requires a separate upper proof after both
+reach zero.
+
 ## Whole success histories and replacement neighborhoods
 
 The earlier local 254 recovery expression was **insufficient** for the interval.
@@ -171,8 +584,9 @@ eight, the result bind one and its test two. The subtotal is 265 before
 the FRAME_OBSERVE tails. An upper above 256 leaves the path open.
 
 Run the diagnostic from the repository in the project's Python environment.
-Use a separate static Clang build per provider. Both commands deliberately
-report unresolved intervals with a nonzero exit status.
+Use a separate static Clang build per provider. The diagnostic retains a nonzero exit until the
+independent upper proof is supplied, even when there are no measured
+counterexamples.
 
 ```sh
 for provider in native posix
@@ -255,7 +669,15 @@ establish ownership of all intervening work. Another controller can
 finance a nested operation while the Original is live.
 
 An unchanged STEP after an evaluating STEP has no activation. After
-evaluating Snapshot it has exactly one. Before the fix, attempts 2, 5
+evaluating Snapshot it now has two activations, a paid admission guard
+and a zero-work Original. The Linux probe counts 245 before the first
+cut and 145 after the last. The largest partial slice is 251 for the
+guard and 90 for the Original. Fourteen held reads cover the Original.
+These are diagnostic counts. The additional BANK samples at binding,
+bootstrap, frontier and cold DONE change the expanded costs. Neither
+of the two historical worksheets below establishes a current upper.
+
+Before the admission guard, this successor had one activation. Before the fix, attempts 2, 5
 and 8 each ran **1,174** counted units from publication to retirement
 without a payment or observation. The dispatch through the committed
 transaction and FINISH alone accounted for 1,104 between the BEGIN
@@ -266,14 +688,14 @@ Original even excluding the unowned ends of the 11,331-unit call.
 For the resident JOIN's quiet adopted DONE transaction, STEP retains the ordinary
 BEGIN, owner binding and FINISH but skips repeat producer dispatch.
 Any cold binding keeps the observed DONE checkpoint on each unchanged
-STEP. The following interval bounds apply only to the resident path.
+STEP. The following historical measurements cover only the earlier resident path.
 Thirteen neutral held observations sample this same Original. They do
 not authorize a charge or change the completed result. All three attempts
 have zero consumption and no delivery. A wrong attempt or an injected
-257-unit gap fails the diagnostic. The current entry prefix is 12,687 and the
-suffix is 2,073. The largest live partial count is **69**.
+257-unit gap fails the diagnostic. The earlier entry prefix was 12,687 and the
+suffix was 2,073. The largest live partial count was **69**.
 
-### Separate expansion for the quiet STEP witness
+### Historical quiet STEP expansion before the admission guard
 
 The following worksheet applies only to attempts 2, 5 and 8 on the two
 Linux providers. The committed transaction is already adopted, there is
@@ -347,7 +769,7 @@ No payment, ACK or stop verdict is inferred from these neutral reads.
 The largest Original-only slice in the two histories is now 206.
 This partial count is not a whole-call upper.
 
-### Cold JOIN checkpoint after Snapshot
+### Historical cold JOIN checkpoint before the admission guard
 
 The sealed `third` and loaded `third_self` fixtures take the same held
 Original path. A cold binding selects one additional action between two
@@ -394,6 +816,15 @@ Native returns and one live proof now also have a middle observation.
 The probe checks the three allocation and generation pairs and invalidates
 its match across any intervening controller activation or settlement.
 The production bounds above rely on the checked scalar ledger.
+
+At `21519a30` the two root ACK switches have a new last cancellation
+read inside `wl_evaluation_control_financier_finish_report_mode`, while
+the generation is still active. The next locked charge and public return
+remain the respective right endpoints. On both Linux providers, the
+failure payment changes from 110 + 44 + 97 to 63 + 44 + 97 and ACK
+completion changes from 108 + 44 + 31 to 61 + 44 + 31. The trace must
+identify this read on both paths. Neither publication of inactivity nor
+the FINISH report supplies an observation. These are fault-build counts.
 
 ### Live controllers in the 22 completed operations
 
@@ -973,3 +1404,255 @@ observer, the resumed observer, and the resumed observer after Original
 turnover. Each checks that every observed reserve generation either paid
 224 once or closed once at zero, along with rows, callback history, pending
 input, successor balance and retry.
+
+### Expanded whole-call regression checks
+
+The production histories include two creations, nine STEP calls, nine
+Snapshots and two checked destructions per configuration. The checker
+requires each series in order and rejects an injected 257 at each of its
+22 positions. EAGAIN keeps the same unfinished interval. No work is
+deducted when a controller finishes or a private loan changes hands.
+
+The following baseline was measured at `6c101707`. Its expanded count
+omits actual arguments. Counting even one unit for each named parameter
+at traced internal entries exposes 94,246 additional overlong intervals
+on those same histories. Of these, 91,116 end at the constructor callback's
+first BEGIN observation. The paid CURRENT now observes the linked lane
+before invoking the action. A parked READY observes its linked generation
+under BANK. A private STEP checks its own OPERATION during terminal
+validation without borrowing the checked CLOSE owner.
+
+| Linux fixture | Intervals | CREATE peak | STEP peak | Snapshot peak | CLOSE peak |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Ordinary | 8,546,337 | 253 | 256 | 255 | 246 |
+| Batch | 22,504,803 | 253 | 256 | 255 | 246 |
+
+A plain BEGIN reads cancellation after publishing the generation and
+leaves the disposition to the existing charge. For the clean STEP after
+Snapshot this adds exactly one Original access to the previous 14 or 29.
+Removing only that read restores both counts and reintroduces six
+ordinary and three batch excesses. The 44 BOOK records stay unchanged.
+
+On quiet admission the current backend must still report no offer,
+pending bind or refusal. A preflight loan covers C1 Snapshot scope
+initialization. BANK excludes lane readers while the active id is
+published and observed, before installing the new lane totals.
+A private JOIN batch row retains its single Original debit through
+the entire copy. Only completed rows become visible. On return, a
+surviving financier spans metadata reset and Snapshot payload release.
+C1 can open its return observation before detaching a settled financier.
+
+### Fixed arguments on actual internal calls
+
+The two tables in this section describe the measurement at `7ce650a2`.
+Each instrumented internal entry adds one target evaluation and one unit
+per fixed argument to the historical call unit. The declaration supplies
+the arity even for indirect calls. A call expression contributes nothing
+to the expression floor. A skipped call has no entry. No extra allowance
+comes from a FINISH, an EAGAIN or the caller changing controllers.
+
+| Linux fixture | Intervals | CREATE peak | STEP peak | Snapshot peak | CLOSE peak |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Ordinary | 8,661,295 | 254 | 256 | 256 | 256 |
+| Batch | 22,824,282 | 244 | 254 | 256 | 256 |
+
+The last two fields of each EXPANDED row also join the same work
+across every unmatched candidate, including a zero-work store. Only
+an access registered to a live occurrence or the final return ends
+this interval. A cancellation read and a positive debit both count
+as accesses here. Neither proves that its controller pays every
+intervening cost. The number of intervals must equal one plus the sum
+of all retired occurrences' access counts. Keep work without any
+live controller and carry across EAGAIN. Inject 257 independently
+into both peaks at every call position.
+
+At `d4d694d6` the first clock missed nine ordinary and seven batch
+overages. The longest joined interval was 266. Observe the paid
+terminal grant before its action, the authenticated lane before bind
+preparation and the saved copy attempt before writer admission.
+The 44 receipt records match the previous revision.
+
+| Linux fixture | Joined intervals | CREATE peak | STEP peak | Snapshot peak | CLOSE peak |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Ordinary | 8,420,466 | 254 | 256 | 256 | 256 |
+| Batch | 22,275,914 | 244 | 255 | 256 | 256 |
+
+At `d64a1a0b` the same argument count still had 31 ordinary and 36
+batch excesses. The integrated paths retain the paid C1 read even when
+an idle OPERATION can dispatch straight to BANK. The checked Snapshot
+repeat consumes the same one-use authorization. The Original check
+between the abort fields belongs to Snapshot. Adding it to the successor
+STEP as well raised the three clean batch successors from 28 explicit
+samples to 29. They remain at 28, with 30 total Original accesses.
+
+Fresh private storage starts zeroed. The attempt limit is live before
+the first observation and the configured limit is installed before
+escape. Destruction verifies lane ownership under BANK and drops the
+private allocation and attachment together only after closing. Extra
+references survive. Differential retirement accounts the recorded bytes
+before freeing storage and clears the ledger link to avoid a second debit.
+
+### Incoming held cancellation read before schema staging
+
+An atomic initializer is outside the call-free expression floor. Include
+the held cancellation front before its endpoint. The control identifier,
+member address and address operator cost three. The zero, memory order
+and intrinsic cost another three. Charging only those six omitted units
+at `7ce650a2` exposed 80 ordinary and 117 batch intervals above 256. The
+peak was 262 in both histories.
+
+Sample the live constructor during classification, including each stratum,
+relation and operator, and the destructor before releasing the hash.
+Bracket Original entry under the checked CLOSE guard. During completion,
+retain the active financier through the origin check, observe the terminal
+grant before owner validation and observe the linked STEP before the pin
+outside READY. The 44 BOOK rows and both public transcripts are unchanged.
+
+| Linux Clang C11 and POSIX | Intervals | Joined | CREATE | STEP | Snapshot | CLOSE |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Ordinary | 8,661,344 | 8,420,515 | 244 | 256 | 256 | 250 |
+| Batch | 22,824,700 | 22,276,332 | 244 | 255 | 256 | 250 |
+
+The four peaks include unmatched spans. These remain mandatory counts.
+These measurements still omit operations listed under expanded scalar
+counterexamples. Passing the regression checks leaves the independent
+whole-call upper, correlated carry and platform qualifications open.
+The diagnostic continues to fail closed without that proof.
+
+### Whole-call expression bounds
+
+Use the [two static configurations](#whole-success-histories-and-replacement-neighborhoods)
+and run `meson test -C "$build" ci_k3_upper ci_k3_call_bounds ci_k3_issuers`
+on each. The [44-row worksheet](K3_WHOLE_COST.md) gives separate C11 and
+POSIX bounds for each entry through final return. The histories include
+nested calls and all EAGAIN turns. The upper diagnostic deliberately exits
+nonzero when a span is still unresolved.
+
+**Scope.** Apply the [scalar rules](../2299/STRING_SOURCE_CARRY.md#expanded-upper-counts)
+to the reached expressions in the production archive. Use the preprocessed
+Clang AST from each translation unit. Count arguments at the call front
+and visit the actual callee body separately. Include internal inline
+wrappers. Count only the call front for external libraries, system calls,
+compiler intrinsics, reserved double-underscore helpers and client code
+outside the instrumented archive. The synthetic trace itself is excluded.
+These are bounds on that scalar projection of these executions. Opaque
+work such as a variable-length copy still needs its own prepaid or
+external boundary justification. The worksheet cannot certify other
+inputs, the fault build, Native carry or Windows ABI costs.
+
+**Derivation.** For a local expression sum the node prices and evaluated
+operands recursively. Pay the condition and decision, then add the
+selected arm once. Do the same for the right operand of a short circuit
+when reached. A zero initializer pays a value and a store per scalar leaf,
+recursing through records and multiplying fixed array lengths. By-value
+aggregate transfer adds the leaf count. Each executed loop condition,
+body and increment contributes separately. Sum these local costs over
+all frames for the whole-call work bound W. A reached unpriced expression,
+an overflowing sum or an exhausted trace stack aborts the diagnostic.
+
+For each span, charge the current expression before execution. When a
+direct matched access splits it, replay its full price in the new span.
+A suspended caller does no work while its child runs. On a child return
+across one or more splits the caller still owes the suffix. For an
+expression with a single unconditional call, the target and arguments,
+argument transfers and invocation have necessarily completed before
+entry to the child. Deduct these from the replay only. Keep the result
+transfer and all surrounding work. For nested or sibling calls, priced
+choices, atomic expressions and ambiguous initializers, retain the full
+replay. Induction over child returns covers every pending frame before
+its next operand. The sum of padded span costs is W plus these replays.
+No replay changes a payment, grant or lifetime.
+
+The span counter ignores unmatched events. For a fresh occurrence begin
+with the entire open span, then measure through each of its own accesses
+and retirement. An unrelated observation cannot reset this gross count.
+Check that the number of such intervals equals matched accesses plus
+births. Gross counts overlap. A match alone does not establish that this
+owner finances every action, or that every matched access is a valid
+Source boundary for that action.
+
+| History | W on C11 | W on POSIX | Replay | Matched spans including return | Upper above 256 | Peak |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Ordinary | 1,564,531,251 | 1,564,562,210 | 213,236,096 | 8,629,193 | 1,863,881 | 676 |
+| Batch | 4,152,656,841 | 4,152,793,288 | 531,379,806 | 22,933,927 | 5,076,960 | 717 |
+
+For ordinary STEP calls 3, 6 and 9 the expanded floor is 118. The replay
+upper and independent `repeat-step` static upper both give 256.
+Across 8,870,022 ordinary and 23,482,295 batch raw
+intervals the mandatory lower count finds no excess. A wide padded span
+leaves the quantum unresolved. Its upper alone cannot demonstrate an
+actual violation. Further qualification requires tighter ordering and
+disjoint cost attribution, plus the carry and ABI evidence above.
+
+**Repairs.** The two schema paths used complete zero-initialized relation
+images. Each had 144 scalar leaves on the inspected Linux layout, costing
+288 before surrounding work. Stage only 14 leaves for schema installation
+and build directly into a private Arrow schema for type replacement.
+Observe construction while populating names and Arrow fields. In the
+arrangement retirement path, observe the paid generation again before
+the prepaid ACK. The earlier trace reached 264 on this path. The new
+observation preserves the existing amount and acknowledgement sequence.
+
+On checked JOIN destruction, the preparation guard opens before scope
+setup. After the emergency grants settle, a remaining Snapshot funding
+attachment uses its own CLOSE metadata action. BOOT pays 208, CURRENT
+pays 224 and CLOSE pays 80. A refusal before the action preserves the
+slot. A refusal after detach preserves the cleared slot. Neither failure
+commits destruction. The successor proceeds from the retained state.
+For each successful fixture this adds one BANK issue, three stores and
+512 settled BANK units. The Original and private totals are unchanged.
+
+The last unhosted BANK call uses the same sealed rearm and verified
+settlement as the lexical constructor. Under BANK exclusion it proves
+every lane is quiescent and verifies the final CLOSE report before
+marking the bank closed. No new borrowers are admitted. Each private
+controller then releases its allocation and attachment references
+together after clearing its owner.
+
+### Revision-bound route evidence
+
+Use a clean implementation checkout. Build both static Clang configurations
+as above. Choose an existing directory outside the checkout for the outputs.
+Run each command separately so that the diagnostic status is retained.
+
+```sh
+python scripts/ci/check-k3-success.py build-k3-native --certificate "$out/native.json"
+python scripts/ci/check-k3-success.py build-k3-posix --certificate "$out/posix.json"
+```
+
+A nonzero exit with a scalar upper diagnostic leaves **partial** evidence.
+Require a fresh file with the expected commit and tree. The generator checks
+the build roots, provider, compiler version, command database and archive
+before and after replay. It records binary hashes and the issuer and static
+bound checks. Never treat the existence of a file as qualification.
+The schema keeps `qualified` false while the full predicates are outstanding.
+
+* Key a route by history and 1-based index. In each history, rows 1–11
+  drive STEP and 12–22 drive Snapshot. Each session creates, evaluates
+  initial content, removes a row, restores it and closes. A repeated
+  STEP and Snapshot readback follow each evaluation. Retry turns stay
+  with their public call. The executable checks row values and signs.
+* Each route records the API result, observed mask, turns, seven actor
+  counters, unary ACK and delta, births and cumulative serial, plus
+  Original, BANK and private FINISH totals. Empty reports stay visible.
+  Positive work requires actual stores and matching reported work. A
+  quiet STEP can have zero stores. Do not infer payment from its upper.
+* `classes` gives [count, wide count] for same occurrence, changed
+  occurrence and entry/return spans. A sole entry-to-return span counts
+  once. The peak endpoints preserve site, issuer, allocation key, attempt
+  and occurrence serial by value even across address or BANK id reuse.
+  These identify the endpoints. They do not assign all intervening work.
+* `retained_windows` preserves 33 ordered windows per default, recursive,
+  observed and Snapshot profile, including positive payments and the
+  correlated carry transform. These fixtures do not establish carry for
+  the entire public history. `rotations` retains the separate forced
+  replacement records and lower-count result. Fault probes have no
+  whole-call upper. See [the Windows procedure](SOURCE_ISSUERS.md#native-actor-replay)
+  for the independent ABI evidence.
+
+The current repair observes the lifecycle during the intern segment and
+string scans, CLOSE before native error dispatch, and the enclosing JOIN
+during initializer inspection without a support grant. The standalone
+finance charge observes its own generation when no held or related owner
+supplies progress. The original-entry and Snapshot helpers validate their
+session scope once. No additional observation changes the WORK tariff.

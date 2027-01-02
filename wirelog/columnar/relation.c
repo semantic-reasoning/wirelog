@@ -1824,6 +1824,7 @@ wl_columnar_relation_reader_step(const col_rel_t *rel,
 {
     if (!rel || !record || (!control && !release))
         return EINVAL;
+    wl_evaluation_control_held_progress(control, attempt_id);
     int proof = wl_columnar_relation_reader_step_validate_funded(rel, record,
             release, control, attempt_id);
     if (proof) return proof;
@@ -2201,8 +2202,10 @@ col_rel_payload_shape_bytes(const col_rel_payload_shape_t *shape,
         shape->active_table, &active)
         || !wl_columnar_relation_payload_grid_bytes(shape->ncols,
         shape->merge_table ? shape->ncols : 0,
-        shape->merge_capacity, shape->merge_table, &merge)
-        || !wl_columnar_relation_payload_grid_bytes(shape->ncols,
+        shape->merge_capacity, shape->merge_table, &merge))
+        return false;
+    wl_evaluation_control_lifecycle_progress();
+    if (!wl_columnar_relation_payload_grid_bytes(shape->ncols,
         shape->backup_table ? shape->ncols : 0,
         shape->backup_capacity, shape->backup_table, &backup)
         || !wl_columnar_memory_size_mul(shape->timestamp_capacity,
@@ -2461,6 +2464,7 @@ col_rel_prospective_metadata_bytes(uint32_t ncols,
             + sizeof(struct ArrowSchema) + 2u), &bytes))
             return false;
         for (uint32_t i = 0; i < ncols; i++) {
+            wl_evaluation_control_lifecycle_progress();
             char fallback[32];
             const char *name = names ? names[i] : NULL;
             if (!name && generated_names) {
@@ -2614,6 +2618,7 @@ col_rel_publish_metadata(col_rel_t *r,
         && !wl_columnar_memory_reservation_move(old,
         &r->metadata_reservation))
         abort();
+    wl_evaluation_control_lifecycle_progress();
     if (bytes && (!wl_columnar_memory_reservation_move(
             &r->metadata_reservation, pending)
         || !wl_columnar_memory_commit(&r->metadata_reservation, r)))
@@ -4352,6 +4357,7 @@ wl_columnar_relation_managed_retirement_detach(
         return 0;
     }
     (void)wl_evaluation_control_extrema_grant_cut(control, id);
+    wl_evaluation_control_held_progress(control, id);
     if (!wl_columnar_memory_reservation_move_retirement(
             &retirement->tokens[index],
             source, control, id))
@@ -4405,6 +4411,7 @@ wl_columnar_relation_managed_retirement_credit(
     int terminal_status, rc;
 
     wl_evaluation_control_extrema_grant_cut(control, expected_attempt_id);
+    wl_evaluation_control_held_progress(control, expected_attempt_id);
     if (retirement->token_empty[index]) {
         rc = wl_columnar_relation_managed_retirement_charge(retirement,
                 control, expected_attempt_id);
@@ -4436,6 +4443,7 @@ wl_columnar_relation_managed_retirement_credit(
             retirement->governor, expected_owner, operation, receipt,
             control, expected_attempt_id);
         wl_evaluation_control_extrema_grant_cut(control, expected_attempt_id);
+        wl_evaluation_control_held_progress(control, expected_attempt_id);
         if (rc == 0)
             retirement->receipt_started[index] = true;
         return rc;
@@ -4445,6 +4453,7 @@ wl_columnar_relation_managed_retirement_credit(
     if (rc != 0)
         return rc;
     wl_evaluation_control_extrema_grant_cut(control, expected_attempt_id);
+    wl_evaluation_control_held_progress(control, expected_attempt_id);
     rc = wl_columnar_memory_retirement_status(receipt, &phase, &owns_claim,
             &terminal_status);
     if (rc != 0)
@@ -4489,6 +4498,7 @@ wl_columnar_relation_retirement_terminal_gate(
         return
             wl_columnar_source_access_gate_round_arm_terminal_consume_observed(
             round, progress, &funding);
+    wl_evaluation_control_held_progress(control, id);
     return wl_columnar_source_access_gate_round_consume_terminal_observed(
         round, progress, &funding);
 }
@@ -4857,6 +4867,7 @@ wl_columnar_relation_scalar_retirement_init_begin(
         || wl_columnar_relation_scalar_init_overlap(i, sizeof(*i), s,
         sizeof(*s))) return EINVAL;
     wl_evaluation_control_extrema_grant_cut(control, id);
+    wl_evaluation_control_held_progress(control, id);
     if (wl_columnar_relation_scalar_init_overlap(i, sizeof(*i), relation,
         sizeof(*relation))) return EINVAL;
     wl_evaluation_control_extrema_grant_cut(control, id);
@@ -4901,7 +4912,8 @@ wl_columnar_relation_scalar_retirement_init_step_mode(
         sizeof(*done)))
         return wl_columnar_relation_scalar_init_leave(i, EINVAL);
     if (observed) (void)wl_evaluation_control_extrema_grant_cut(control, id);
-    else (void)wl_evaluation_control_extrema_recursive_progress(control, id);
+    else if (!wl_evaluation_control_extrema_recursive_progress(control, id))
+        wl_evaluation_control_held_progress(control, id);
     if (wl_columnar_relation_scalar_init_overlap(s, sizeof(*s), done,
         sizeof(*done)))
         return wl_columnar_relation_scalar_init_leave(i, EINVAL);
@@ -5246,6 +5258,7 @@ wl_columnar_relation_scalar_retirement_prepare(
     (void)wl_evaluation_control_extrema_grant_cut(control, id);
     ArrowSchemaInit(&expected_schema);
     (void)wl_evaluation_control_extrema_grant_cut(control, id);
+    wl_evaluation_control_held_progress(control, id);
     if (s->phase == WL_COLUMNAR_RELATION_SCALAR_INLINE_HEADER
         || s->phase == WL_COLUMNAR_RELATION_SCALAR_INLINE_ARITIES) {
         rc = wl_columnar_relation_scalar_retirement_inline_advance(s);
@@ -5257,6 +5270,7 @@ wl_columnar_relation_scalar_retirement_prepare(
         rc = wl_columnar_relation_scalar_retirement_writers(
             &s->storage.gate_round, r, control, id);
         if (rc) return rc;
+        wl_evaluation_control_held_progress(control, id);
         s->phase = 1;
     } else if (s->phase == 1) {
         if (r->pool_owned || r->arena_owned || r->retract_backup_columns
@@ -5308,6 +5322,7 @@ wl_columnar_relation_scalar_retirement_prepare(
             ? wl_columnar_memory_governor_ref_get(r->memory_governor) : NULL;
         wl_evaluation_control_held_progress(control, id);
         for (size_t i = 0; i < 4; ++i) {
+            if (i == 2) wl_evaluation_control_held_progress(control, id);
             wl_evaluation_control_extrema_grant_cut(control, id);
             uint64_t *bytes;
             wl_columnar_memory_reservation_t *token =
@@ -6283,6 +6298,7 @@ wl_columnar_relation_raw_drain(col_rel_t *r, wl_evaluation_control_t *op,
     int rc;
     do {
         if (op && id) wl_evaluation_control_held_progress(op, id);
+        else wl_evaluation_control_lifecycle_progress();
         rc = wl_columnar_relation_raw_step(&s, &r);
     } while (rc == EAGAIN);
     return rc;
@@ -6587,7 +6603,32 @@ col_rel_destroy(col_rel_t *r)
     (void)col_rel_destroy_checked(r);
 }
 
-/* Initialize Arrow metadata independently of heap or arena column storage. */
+/* Build an unpublished schema without initializing a complete relation.
+ * On failure the staging owner retains no Arrow resources. */
+static int
+wl_columnar_relation_build_arrow_schema(struct ArrowSchema *schema,
+    uint32_t ncols, char *const *names, const wirelog_column_type_t *types)
+{
+    ArrowSchemaInit(schema);
+    if (ArrowSchemaSetTypeStruct(schema, (int64_t)ncols) != NANOARROW_OK)
+        goto fail;
+    for (uint32_t i = 0; i < ncols; i++) {
+        enum ArrowType type = types && types[i] == WIRELOG_TYPE_FLOAT
+            ? NANOARROW_TYPE_DOUBLE : NANOARROW_TYPE_INT64;
+        wl_evaluation_control_lifecycle_progress();
+        ArrowSchemaRelease(schema->children[i]);
+        if (ArrowSchemaInitFromType(schema->children[i], type)
+            != NANOARROW_OK
+            || ArrowSchemaSetName(schema->children[i],
+            names && names[i] ? names[i] : "") != NANOARROW_OK)
+            goto fail;
+    }
+    return 0;
+fail:
+    ArrowSchemaRelease(schema);
+    return ENOMEM;
+}
+
 static int
 wl_columnar_relation_init_arrow_schema(col_rel_t *r)
 {
@@ -6595,28 +6636,20 @@ wl_columnar_relation_init_arrow_schema(col_rel_t *r)
         ArrowSchemaRelease(&r->schema);
         r->schema_ok = false;
     }
-    ArrowSchemaInit(&r->schema);
-    if (ArrowSchemaSetTypeStruct(&r->schema, (int64_t)r->ncols)
-        != NANOARROW_OK)
-        goto fail;
-    for (uint32_t i = 0; i < r->ncols; i++) {
-        enum ArrowType type = r->column_types
-            && r->column_types[i] == WIRELOG_TYPE_FLOAT
-            ? NANOARROW_TYPE_DOUBLE : NANOARROW_TYPE_INT64;
-        ArrowSchemaRelease(r->schema.children[i]);
-        if (ArrowSchemaInitFromType(r->schema.children[i], type)
-            != NANOARROW_OK
-            || ArrowSchemaSetName(r->schema.children[i],
-            r->col_names && r->col_names[i] ? r->col_names[i] : "")
-            != NANOARROW_OK)
-            goto fail;
-    }
-    r->schema_ok = true;
-    return 0;
-fail:
-    ArrowSchemaRelease(&r->schema);
-    return ENOMEM;
+    int rc = wl_columnar_relation_build_arrow_schema(&r->schema, r->ncols,
+            r->col_names, r->column_types);
+    if (!rc) r->schema_ok = true;
+    return rc;
 }
+
+typedef struct {
+    int64_t **columns;
+    int64_t *row_scratch;
+    char **col_names;
+    col_delta_timestamp_t *timestamps;
+    uint32_t timestamp_capacity;
+    struct ArrowSchema schema;
+} wl_columnar_relation_schema_stage_t;
 
 /*
  * col_rel_set_schema:
@@ -6629,7 +6662,7 @@ col_rel_set_schema_impl_capacity(col_rel_t *r, uint32_t ncols,
     const char *const *col_names, uint32_t initial_capacity,
     bool with_timestamps, bool *out_denied)
 {
-    col_rel_t image = { 0 };
+    wl_columnar_relation_schema_stage_t image = { 0 };
     col_rel_payload_txn_t pending;
     wl_columnar_memory_reservation_t metadata_pending;
     wl_columnar_memory_reservation_t old_metadata;
@@ -6663,6 +6696,7 @@ col_rel_set_schema_impl_capacity(col_rel_t *r, uint32_t ncols,
         true, r->column_types != NULL, true, r->compound_arity_len, false,
         &metadata_bytes))
         return EOVERFLOW;
+    wl_evaluation_control_lifecycle_progress();
     failure_rc = col_rel_reserve_metadata(r, metadata_bytes,
             &metadata_pending);
     if (failure_rc != 0) {
@@ -6671,25 +6705,23 @@ col_rel_set_schema_impl_capacity(col_rel_t *r, uint32_t ncols,
         return failure_rc;
     }
     failure_rc = ENOMEM;
-    image.ncols = ncols;
-    image.capacity = initial_capacity;
-    image.memory_governor = r->memory_governor;
-    image.retained_reserved_bytes = r->retained_reserved_bytes;
-    image.arena_owned = r->arena_owned;
-    image.col_shared = r->col_shared;
-    image.column_types = r->column_types;
     /* Existing timestamps remain owned by the source until publication. */
     image.timestamps = r->timestamps;
     image.timestamp_capacity = r->timestamp_capacity;
     if ((with_timestamps || image.timestamps)
-        && image.timestamp_capacity < image.capacity)
-        image.timestamp_capacity = image.capacity;
+        && image.timestamp_capacity < initial_capacity)
+        image.timestamp_capacity = initial_capacity;
     uint64_t incoming_grid = 0, incoming_scratch = 0;
-    if (!col_rel_payload_private_bytes(r, ncols, image.capacity,
+    wl_evaluation_control_lifecycle_progress();
+    if (!col_rel_payload_private_bytes(r, ncols, initial_capacity,
         image.timestamp_capacity, r->memory_governor && ncols != 0,
-        &retained_bytes)
-        || !wl_columnar_relation_payload_grid_bytes(ncols, ncols,
-        image.capacity,
+        &retained_bytes)) {
+        col_rel_reservation_rollback(&metadata_pending);
+        return EOVERFLOW;
+    }
+    wl_evaluation_control_lifecycle_progress();
+    if (!wl_columnar_relation_payload_grid_bytes(ncols, ncols,
+        initial_capacity,
         ncols != 0, &incoming_grid)
         || !wl_columnar_memory_size_mul(ncols, sizeof(int64_t),
         &incoming_scratch)
@@ -6700,7 +6732,7 @@ col_rel_set_schema_impl_capacity(col_rel_t *r, uint32_t ncols,
         return EOVERFLOW;
     }
     if ((with_timestamps || image.timestamps) && image.timestamp_capacity
-        && (!image.timestamps || r->timestamp_capacity < image.capacity)) {
+        && (!image.timestamps || r->timestamp_capacity < initial_capacity)) {
         uint64_t timestamp_bytes;
         if (!wl_columnar_memory_size_mul(image.timestamp_capacity,
             sizeof(col_delta_timestamp_t), &timestamp_bytes)
@@ -6710,6 +6742,7 @@ col_rel_set_schema_impl_capacity(col_rel_t *r, uint32_t ncols,
             return EOVERFLOW;
         }
     }
+    wl_evaluation_control_lifecycle_progress();
     pending_rc = col_rel_payload_txn_begin(r, retained_bytes,
             incoming_grid, &pending);
     if (pending_rc < 0) {
@@ -6725,8 +6758,9 @@ col_rel_set_schema_impl_capacity(col_rel_t *r, uint32_t ncols,
         goto fail;
     }
 #endif
+    wl_evaluation_control_lifecycle_progress();
     if (ncols > 0) {
-        image.columns = col_columns_alloc(ncols, image.capacity);
+        image.columns = col_columns_alloc(ncols, initial_capacity);
         if (!image.columns)
             goto fail;
         if (r->memory_governor) {
@@ -6739,6 +6773,7 @@ col_rel_set_schema_impl_capacity(col_rel_t *r, uint32_t ncols,
         if (!image.col_names)
             goto fail;
         for (uint32_t i = 0; i < ncols; i++) {
+            wl_evaluation_control_lifecycle_progress();
             if (col_names && col_names[i]) {
                 image.col_names[i] = wl_strdup(col_names[i]);
             } else {
@@ -6750,28 +6785,32 @@ col_rel_set_schema_impl_capacity(col_rel_t *r, uint32_t ncols,
                 goto fail;
         }
     }
-    if ((with_timestamps || image.timestamps) && image.capacity > 0
-        && (!image.timestamps || r->timestamp_capacity < image.capacity)) {
-        image.timestamps = (col_delta_timestamp_t *)calloc(image.capacity,
+    if ((with_timestamps || image.timestamps) && initial_capacity > 0
+        && (!image.timestamps || r->timestamp_capacity < initial_capacity)) {
+        image.timestamps = (col_delta_timestamp_t *)calloc(initial_capacity,
                 sizeof(*image.timestamps));
         if (!image.timestamps)
             goto fail;
         if (r->timestamps && r->nrows)
             memcpy(image.timestamps, r->timestamps,
                 (size_t)r->nrows * sizeof(*image.timestamps));
-        image.timestamp_capacity = image.capacity;
+        image.timestamp_capacity = initial_capacity;
         image_owns_timestamps = true;
     }
-    if (wl_columnar_relation_init_arrow_schema(&image) != 0)
+    wl_evaluation_control_lifecycle_progress();
+    if (wl_columnar_relation_build_arrow_schema(&image.schema, ncols,
+        image.col_names, r->column_types) != 0)
         goto fail;
+    wl_evaluation_control_lifecycle_progress();
     if (pending_rc > 0
         && col_rel_publish_payload_txn(r, &pending,
         retained_bytes, NULL) != 0)
         goto fail;
+    wl_evaluation_control_lifecycle_progress();
     old_schema = r->schema;
     old_schema_ok = r->schema_ok;
     r->ncols = ncols;
-    r->capacity = image.capacity;
+    r->capacity = initial_capacity;
     r->columns = image.columns;
     r->row_scratch = image.row_scratch;
     r->col_names = image.col_names;
@@ -6781,6 +6820,7 @@ col_rel_set_schema_impl_capacity(col_rel_t *r, uint32_t ncols,
     r->timestamp_capacity = image.timestamp_capacity;
     r->schema = image.schema;
     r->schema_ok = true;
+    wl_evaluation_control_lifecycle_progress();
     col_rel_publish_metadata(r, &metadata_pending, metadata_bytes,
         &old_metadata);
     if (old_schema_ok)
@@ -6832,11 +6872,13 @@ col_rel_set_schema(col_rel_t *r, uint32_t ncols, const char *const *col_names)
     if (rc != 0)
         return rc;
     r->memory_budget_denial_pending = false;
+    wl_evaluation_control_lifecycle_progress();
     rc = col_rel_set_schema_impl(r, ncols, col_names);
     if (rc == ENOMEM && r->memory_budget_denial_pending)
         rc = ENOSPC;
     if (rc == ENOSPC)
         r->memory_budget_denial_pending = false;
+    wl_evaluation_control_lifecycle_progress();
     release_rc = wl_columnar_source_access_writer_release(&writer);
     if (rc == 0 && release_rc != 0)
         rc = release_rc;
@@ -6848,7 +6890,7 @@ col_rel_prepare_column_types(const col_rel_t *r,
     const wirelog_column_type_t *types, uint32_t ncols,
     wirelog_column_type_t **out_types, struct ArrowSchema *out_schema)
 {
-    col_rel_t image = { 0 };
+    struct ArrowSchema schema;
     wirelog_column_type_t *copy = NULL;
     if (!r || !out_types || !out_schema || ncols != r->ncols)
         return EINVAL;
@@ -6879,14 +6921,12 @@ col_rel_prepare_column_types(const col_rel_t *r,
         }
     }
 
-    image.ncols = ncols;
-    image.col_names = r->col_names;
-    image.column_types = copy;
-    if (wl_columnar_relation_init_arrow_schema(&image) != 0) {
+    if (wl_columnar_relation_build_arrow_schema(&schema, ncols, r->col_names,
+        copy) != 0) {
         free(copy);
         return ENOMEM;
     }
-    *out_schema = image.schema;
+    *out_schema = schema;
     *out_types = copy;
     return 0;
 }
@@ -6911,6 +6951,7 @@ col_rel_set_column_types_impl(col_rel_t *r,
         true, true, r->compound_arity_len, r->col_shared != NULL,
         &metadata_bytes))
         return EOVERFLOW;
+    wl_evaluation_control_lifecycle_progress();
     rc = col_rel_reserve_metadata(r, metadata_bytes, &pending);
     if (rc != 0)
         return rc;
@@ -6921,6 +6962,7 @@ col_rel_set_column_types_impl(col_rel_t *r,
         return ENOMEM;
     }
 #endif
+    wl_evaluation_control_lifecycle_progress();
     rc = col_rel_prepare_column_types(r, types, ncols, &copy,
             &prepared_schema);
     if (rc != 0) {
@@ -6933,11 +6975,13 @@ col_rel_set_column_types_impl(col_rel_t *r,
     r->column_types = copy;
     r->schema = prepared_schema;
     r->schema_ok = true;
+    wl_evaluation_control_lifecycle_progress();
     col_rel_publish_metadata(r, &pending, metadata_bytes, &old_metadata);
     free(old_types);
     if (old_schema_ok)
         ArrowSchemaRelease(&old_schema);
     col_rel_release_reservation_or_abort(&old_metadata);
+    wl_evaluation_control_lifecycle_progress();
     if (r->column_types) {
         for (uint32_t c = 0; c < ncols; c++) {
             if (r->column_types[c] != WIRELOG_TYPE_FLOAT)
@@ -6967,11 +7011,13 @@ col_rel_set_column_types(col_rel_t *r, const wirelog_column_type_t *types,
     if (rc != 0)
         return rc;
     r->memory_budget_denial_pending = false;
+    wl_evaluation_control_lifecycle_progress();
     rc = col_rel_set_column_types_impl(r, types, ncols, true);
     if (rc == ENOMEM && r->memory_budget_denial_pending)
         rc = ENOSPC;
     if (rc == ENOSPC)
         r->memory_budget_denial_pending = false;
+    wl_evaluation_control_lifecycle_progress();
     release_rc = wl_columnar_source_access_writer_release(&writer);
     if (rc == 0 && release_rc != 0)
         rc = release_rc;
@@ -7016,6 +7062,7 @@ wl_columnar_relation_alloc_governed(col_rel_t **out, const char *name,
         rc = ENOMEM;
         goto fail;
     }
+    wl_evaluation_control_lifecycle_progress();
     rc = col_rel_new_identity(&r->relation_identity);
     if (rc != 0) {
         rc = EOVERFLOW;
@@ -7028,6 +7075,7 @@ wl_columnar_relation_alloc_governed(col_rel_t **out, const char *name,
         rc = EINVAL;
         goto fail;
     }
+    wl_evaluation_control_lifecycle_progress();
     r->descriptor_reserved_bytes = bytes;
     r->memory_governor = governor;
     wl_columnar_memory_governor_ref_retain(governor);
@@ -7210,6 +7258,7 @@ col_rel_apply_compound_schema_impl(col_rel_t *r,
             &physical_ncols, NULL, &inline_offset, &compound_count);
     if (rc != 0)
         return rc;
+    wl_evaluation_control_lifecycle_progress();
     if (r->ncols != 0 && physical_ncols != r->ncols)
         return EINVAL;
     if (r->ncols != 0 && !wl_columnar_relation_compound_map_valid(r))
@@ -7220,12 +7269,14 @@ col_rel_apply_compound_schema_impl(col_rel_t *r,
 
     uint64_t metadata_bytes = 0;
     wl_columnar_memory_reservation_t pending, old_metadata;
+    wl_evaluation_control_lifecycle_progress();
     if (!col_rel_prospective_metadata_bytes(r->ncols,
         (const char *const *)r->col_names, r->col_names != NULL, false,
         r->column_types != NULL, r->schema_ok, logical_ncols,
         r->col_shared != NULL,
         &metadata_bytes))
         return EOVERFLOW;
+    wl_evaluation_control_lifecycle_progress();
     rc = col_rel_reserve_metadata(r, metadata_bytes, &pending);
     if (rc != 0)
         return rc == ENOSPC ? ENOMEM : rc;
@@ -7250,6 +7301,7 @@ col_rel_apply_compound_schema_impl(col_rel_t *r,
 
     bool has_inline = false;
     bool has_side = false;
+    wl_evaluation_control_lifecycle_progress();
     for (uint32_t i = 0; i < logical_ncols; i++) {
         arity_map[i] = col_rel_slot_width(&logical_cols[i]);
         if (logical_cols[i].kind == WIRELOG_COMPOUND_KIND_INLINE)
@@ -7275,8 +7327,10 @@ col_rel_apply_compound_schema_impl(col_rel_t *r,
         r->compound_kind = WIRELOG_COMPOUND_KIND_NONE;
         path_tag = "none";
     }
+    wl_evaluation_control_lifecycle_progress();
     col_rel_publish_metadata(r, &pending, metadata_bytes, &old_metadata);
     free(old_map);
+    wl_evaluation_control_lifecycle_progress();
     col_rel_release_reservation_or_abort(&old_metadata);
     WL_LOG(WL_LOG_SEC_COMPOUND, WL_LOG_DEBUG,
         "event=apply_schema path=%s rel=%s logical=%u compound_count=%u "
@@ -7439,7 +7493,9 @@ col_rel_apply_compound_schema(col_rel_t *r,
     rc = col_rel_published_writer_acquire(r, &writer);
     if (rc != 0)
         return rc;
+    wl_evaluation_control_lifecycle_progress();
     rc = col_rel_apply_compound_schema_impl(r, logical_cols, logical_ncols);
+    wl_evaluation_control_lifecycle_progress();
     release_rc = wl_columnar_source_access_writer_release(&writer);
     if (rc == 0 && release_rc != 0)
         rc = release_rc;
@@ -9383,12 +9439,11 @@ wl_columnar_relation_single_release(
                NULL, 0);
 }
 
-int
-wl_columnar_relation_mutation_single_finish_controlled(
+static int
+wl_columnar_relation_single_finish_observed(
     wl_columnar_relation_mutation_single_t *single, int result,
-    wl_evaluation_control_t *control)
+    wl_evaluation_control_t *control, uint64_t id)
 {
-    (void)control; /* Authority retirement cannot be cancelled. */
     if (!single)
         return wl_columnar_relation_cleanup_result(result, EINVAL);
     int rc = wl_columnar_relation_single_cleanup_validate(single);
@@ -9399,6 +9454,7 @@ wl_columnar_relation_mutation_single_finish_controlled(
         result = 0;
     if (!result)
         set->published = true;
+    if (control) wl_evaluation_control_held_progress(control, id);
     while (set->owners_acquired) {
         size_t index = set->owners_acquired - 1;
         rc = wl_columnar_relation_single_release(single, (unsigned)index + 1,
@@ -9428,6 +9484,15 @@ wl_columnar_relation_mutation_single_finish_controlled(
     }
     *single = (wl_columnar_relation_mutation_single_t){0};
     return result;
+}
+
+int
+wl_columnar_relation_mutation_single_finish_controlled(
+    wl_columnar_relation_mutation_single_t *single, int result,
+    wl_evaluation_control_t *control)
+{
+    (void)control;
+    return wl_columnar_relation_single_finish_observed(single, result, NULL, 0);
 }
 
 int
@@ -9984,6 +10049,10 @@ wl_columnar_relation_row_single_init_observed(
     wl_columnar_relation_mutation_single_t *single,
     wl_evaluation_control_t *control, uint64_t id)
 {
+    /* Recursive grants retain their existing observations. For a
+     * controlled writer without such a grant, observe the supplied
+     * active occurrence between groups of stores. Its caller still
+     * owns the stop decision before any publication. */
     single->set.identity = 0;
     single->set.acquisition_nonce = 0;
     single->set.roles = 0;
@@ -9991,8 +10060,8 @@ wl_columnar_relation_row_single_init_observed(
     single->set.owners = 0;
     single->set.leases = 0;
     single->set.initializations = 0;
-    if (control) (void)wl_evaluation_control_extrema_recursive_progress(control,
-            id);
+    if (control && !wl_evaluation_control_extrema_recursive_progress(control,
+        id)) wl_evaluation_control_held_progress(control, id);
     single->set.descriptor_count = 0;
     single->set.owner_count = 0;
     single->set.lease_count = 0;
@@ -10023,8 +10092,8 @@ wl_columnar_relation_row_single_init_observed(
     single->lease.self_owner_slot = 0;
     single->lease.relation_identity = 0;
     single->lease.relation_generation = 0;
-    if (control) (void)wl_evaluation_control_extrema_recursive_progress(control,
-            id);
+    if (control && !wl_evaluation_control_extrema_recursive_progress(control,
+        id)) wl_evaluation_control_held_progress(control, id);
     single->lease.owner_identity = 0;
     single->lease.owner_generation = 0;
     single->lease.role_flags = 0;
@@ -10044,8 +10113,8 @@ wl_columnar_relation_row_single_init_observed(
     single->owners[0].writer.secondary_owner = 0;
     single->owners[0].writer.identity = 0;
     single->owners[0].writer.thread_valid = 0;
-    if (control) (void)wl_evaluation_control_extrema_recursive_progress(control,
-            id);
+    if (control && !wl_evaluation_control_extrema_recursive_progress(control,
+        id)) wl_evaluation_control_held_progress(control, id);
     single->owners[1].writer.owner = 0;
     single->owners[1].writer.secondary_owner = 0;
     single->owners[1].writer.identity = 0;
@@ -10220,6 +10289,7 @@ wl_columnar_relation_row_body(col_rel_t *r, const int64_t *input,
     if (rc)
         return rc;
     wl_columnar_relation_row_records_init(&row, NULL, 0);
+    wl_evaluation_control_held_progress(control, attempt_id);
     row.scratch_owned = !borrowed;
     rc = wl_columnar_relation_attempt_tail(control, attempt_id,
             WL_COLUMNAR_RELATION_ROW_RECORD_WORK);
@@ -10872,6 +10942,7 @@ wl_columnar_relation_batch_validate(wl_columnar_relation_append_batch_t *batch)
         return EINVAL;
     (void)wl_evaluation_control_extrema_recursive_progress(batch->control,
         batch->attempt_id);
+    wl_evaluation_control_held_progress(batch->control, batch->attempt_id);
     const wl_columnar_relation_mutation_lease_t *lease = &s->lease;
     const wl_columnar_relation_mutation_set_t *set = &s->set;
 #ifdef WL_TEST_MUTATION_SET_HOOK
@@ -11674,7 +11745,7 @@ wl_columnar_relation_append_batch_begin_mode(
     batch->raw.relation = r;
     batch->phase = WL_COLUMNAR_RELATION_BATCH_ENDED;
     wl_columnar_relation_row_single_init_observed(&batch->raw.single,
-        recursive ? control : NULL, attempt_id);
+        control, attempt_id);
     rc = wl_columnar_relation_attempt_tail(control, attempt_id,
             WL_COLUMNAR_RELATION_BATCH_BEGIN_WORK);
     if (rc)
@@ -11844,13 +11915,6 @@ wl_columnar_relation_private_batch_authority_funded(
     return 0;
 }
 
-static int
-wl_columnar_relation_private_batch_authority(
-    const wl_columnar_relation_append_batch_t *batch)
-{
-    return wl_columnar_relation_private_batch_authority_funded(batch, NULL, 0);
-}
-
 static bool
 wl_columnar_relation_private_batch_writers_inert(
     const wl_columnar_relation_mutation_single_t *single,
@@ -11977,6 +12041,16 @@ wl_columnar_relation_private_batch_drain_step(
     wl_columnar_relation_append_batch_t *batch, int initiating_result,
     bool *done)
 {
+    return wl_columnar_relation_private_batch_drain_step_observed(drain,
+               batch, initiating_result, done, NULL, 0);
+}
+
+int
+wl_columnar_relation_private_batch_drain_step_observed(
+    wl_columnar_relation_private_batch_drain_t *drain,
+    wl_columnar_relation_append_batch_t *batch, int initiating_result,
+    bool *done, wl_evaluation_control_t *observer, uint64_t id)
+{
     if (!done)
         return EINVAL;
     *done = false;
@@ -11994,14 +12068,17 @@ wl_columnar_relation_private_batch_drain_step(
             inert = !batch->identity && !batch->raw_mode
                 && !batch->raw.active && !batch->raw.relation
                 && !batch->result_saved && !batch->saved_result
-                && wl_columnar_relation_single_inert(&batch->raw.single);
+                && wl_columnar_relation_single_inert_observed(
+                &batch->raw.single, observer, id);
         } else if (batch->phase == WL_COLUMNAR_RELATION_BATCH_ENDED) {
             inert = batch->identity == batch && !batch->raw_mode
                 && !batch->raw.active
-                && wl_columnar_relation_single_inert(&batch->raw.single);
+                && wl_columnar_relation_single_inert_observed(
+                &batch->raw.single, observer, id);
         }
         if (!inert) {
-            int rc = wl_columnar_relation_private_batch_authority(batch);
+            int rc = wl_columnar_relation_private_batch_authority_funded(batch,
+                    observer, id);
             if (rc)
                 return rc;
         }
@@ -12027,15 +12104,16 @@ wl_columnar_relation_private_batch_drain_step(
     wl_columnar_relation_mutation_single_t *single = &batch->raw.single;
     if (drain->phase == WL_COLUMNAR_RELATION_PRIVATE_BATCH_OWNER
         || drain->phase == WL_COLUMNAR_RELATION_PRIVATE_BATCH_DESCRIPTOR) {
-        int rc = wl_columnar_relation_private_batch_authority(batch);
+        int rc = wl_columnar_relation_private_batch_authority_funded(batch,
+                observer, id);
         if (rc || single->set.acquisition_nonce != drain->bound_nonce
             || batch->raw.relation != drain->bound_relation)
             return rc ? rc : EINVAL;
         drain->release_error = 0;
         if (drain->phase == WL_COLUMNAR_RELATION_PRIVATE_BATCH_OWNER) {
             if (single->set.owners_acquired) {
-                rc = wl_columnar_relation_single_release(single, 1,
-                        &single->owners[0].writer);
+                rc = wl_columnar_relation_single_release_observed(single, 1,
+                        &single->owners[0].writer, observer, id);
                 if (rc) {
                     drain->release_error = rc;
                     return rc;
@@ -12047,8 +12125,8 @@ wl_columnar_relation_private_batch_drain_step(
             if (single->set.owners_acquired)
                 return EINVAL;
             if (single->set.descriptors_acquired) {
-                rc = wl_columnar_relation_single_release(single, 0,
-                        &single->descriptor.writer);
+                rc = wl_columnar_relation_single_release_observed(single, 0,
+                        &single->descriptor.writer, observer, id);
                 if (rc) {
                     drain->release_error = rc;
                     return rc;
@@ -12060,7 +12138,7 @@ wl_columnar_relation_private_batch_drain_step(
         return 0;
     }
     return wl_columnar_relation_private_batch_drain_clear(drain, batch, done,
-               NULL, 0);
+               observer, id);
 }
 
 int
@@ -12592,8 +12670,8 @@ wl_columnar_relation_append_batch_end_observed(
     }
     if (control) wl_evaluation_control_held_progress(control, id);
     batch->phase = WL_COLUMNAR_RELATION_BATCH_DRAINING;
-    int rc = wl_columnar_relation_mutation_single_finish_controlled(
-        &batch->raw.single, 0, batch->control);
+    int rc = wl_columnar_relation_single_finish_observed(
+        &batch->raw.single, 0, control, id);
     if (rc)
         return batch->saved_result > 0 ? batch->saved_result : rc;
     batch->raw.active = false;
@@ -17055,8 +17133,9 @@ wl_columnar_relation_reader_acquire_attempt_controlled(
 }
 
 static void
-wl_columnar_relation_constructor_attempt_source_drain(
-    wl_columnar_relation_constructor_attempt_source_t *source)
+wl_columnar_relation_constructor_attempt_source_drain_observed(
+    wl_columnar_relation_constructor_attempt_source_t *source,
+    wl_evaluation_control_t *control, uint64_t id)
 {
 #ifdef WL_SESSION_TEST_HOOKS
     if (source->owner_reader.owner
@@ -17064,8 +17143,17 @@ wl_columnar_relation_constructor_attempt_source_drain(
         wl_columnar_relation_test_new_like_before_release(source->descriptor);
 #endif
     wl_columnar_relation_new_like_reader_drain(&source->owner_reader);
+    if (control) wl_evaluation_control_held_progress(control, id);
     wl_columnar_relation_new_like_reader_drain(&source->descriptor_reader);
     source->phase = WL_COLUMNAR_RELATION_CONSTRUCTOR_SOURCE_DRAINED;
+}
+
+static void
+wl_columnar_relation_constructor_attempt_source_drain(
+    wl_columnar_relation_constructor_attempt_source_t *source)
+{
+    wl_columnar_relation_constructor_attempt_source_drain_observed(source, NULL,
+        0);
 }
 
 /* Failure drains its own initialized record. A rejected initial charge has
@@ -17509,6 +17597,7 @@ wl_columnar_relation_constructor_attempt_build(const char *name,
     ctx.timestamps = NULL; ctx.columns_owned = 0; ctx.names_owned = 0;
     ctx.schema_initialized = false; ctx.saved_ref = governor;
     ctx.ref_held = false;
+    wl_evaluation_control_held_progress(control, attempt_id);
     for (unsigned i = 0; i < 3; i++) {
         ctx.admitted[i] = false; ctx.committed[i] = false;
         wl_columnar_relation_row_scratch_init(&ctx.tokens[i]);
@@ -17922,16 +18011,17 @@ wl_columnar_relation_constructor_attempt_build(const char *name,
             goto done;
     }
     /* Fund the complete irreversible move/install and ordinary caller edge;
-     * no callback or poll can split the three original authority moves. */
+     * a neutral read cannot interrupt the three authority moves. */
     rc = wl_columnar_relation_constructor_attempt_charge(control, attempt_id,
             WL_COLUMNAR_RELATION_CONSTRUCTOR_ATTEMPT_INSTALL_WORK);
     if (rc) goto done;
     rc = wl_columnar_relation_constructor_attempt_tail(control, attempt_id,
             WL_COLUMNAR_RELATION_CONSTRUCTOR_ATTEMPT_INSTALL_WORK);
     if (rc) goto done;
-    if ((ctx.admitted[0] && !wl_columnar_memory_reservation_move(
-            &r->descriptor_reservation, &ctx.tokens[0]))
-        || (ctx.admitted[1] && !wl_columnar_memory_reservation_move(
+    if (ctx.admitted[0] && !wl_columnar_memory_reservation_move(
+            &r->descriptor_reservation, &ctx.tokens[0])) abort();
+    wl_evaluation_control_held_progress(control, attempt_id);
+    if ((ctx.admitted[1] && !wl_columnar_memory_reservation_move(
             &r->metadata_reservation, &ctx.tokens[1]))
         || (ctx.admitted[2] && !wl_columnar_memory_reservation_move(
             &r->retained_reservation, &ctx.tokens[2])))
@@ -20966,6 +21056,7 @@ wl_columnar_relation_scalar_source_init_attempt_controlled(
     wl_columnar_relation_constructor_attempt_reader_inert(
         &source->owner_reader);
     (void)wl_evaluation_control_extrema_recursive_progress(control, attempt_id);
+    wl_evaluation_control_held_progress(control, attempt_id);
     source->descriptor = NULL; source->owner = NULL;
     source->columns = NULL; source->timestamps = NULL;
     source->names = NULL; source->types = NULL;
@@ -24392,7 +24483,8 @@ wl_columnar_relation_copy_rows_drain(
         ctx->ref_held = false;
     }
     if (ctx->source_held) {
-        wl_columnar_relation_constructor_attempt_source_drain(&ctx->source);
+        wl_columnar_relation_constructor_attempt_source_drain_observed(
+            &ctx->source, control, id);
         ctx->source_held = false;
     }
     return result;
@@ -24448,8 +24540,9 @@ wl_columnar_relation_copy_rows_controlled(const char *name,
     ctx.batch.raw.relation = NULL;
     ctx.batch.raw.active = false;
     ctx.batch.raw.verified_generation = 0;
-    wl_columnar_relation_row_single_init_observed(&ctx.batch.raw.single, NULL,
-        0);
+    wl_columnar_relation_row_single_init_observed(&ctx.batch.raw.single,
+        control,
+        attempt_id);
     ctx.batch_initialized = true;
     rc = wl_columnar_relation_constructor_attempt_tail(control, attempt_id,
             WL_COLUMNAR_RELATION_COPY_ROWS_INIT_WORK);
@@ -24620,6 +24713,7 @@ wl_columnar_relation_copy_rows_controlled(const char *name,
     rc = wl_columnar_relation_attempt_guard(control, attempt_id);
     if (rc)
         goto done;
+    wl_evaluation_control_held_progress(control, attempt_id);
     rc = wl_columnar_relation_append_batch_begin_attempt_controlled(&ctx.batch,
             ctx.local, control, attempt_id);
     if (rc)
