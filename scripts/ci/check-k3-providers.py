@@ -688,22 +688,54 @@ def actor_rows(output, trace, batch, transfers):
     return rows
 
 
-def actor_histories(builddir, env, transfers):
-    """Replay both native fixtures, toggling only the thread-local observer."""
+ACTOR_TESTS = ("evaluation_k3_calls", "evaluation_k3_actors",
+               "evaluation_k3_batch", "evaluation_k3_batch_actors")
+
+
+def meson_actor_records(builddir, binaries):
+    """Use the runs with Meson's runtime DLL paths. Never export its environment."""
+    results = {}
+    with (builddir / "meson-logs" / "testlog.json").open(encoding="utf-8") as log:
+        for line in log:
+            row = json.loads(line)
+            name = row["name"].rsplit(":", 1)[-1]
+            if name not in ACTOR_TESTS:
+                continue
+            batch, traced = divmod(ACTOR_TESTS.index(name), 2)
+            command = row.get("command") or []
+            if (name in results or row.get("result") != "OK" or row.get("returncode") != 0
+                    or not command or Path(command[0]).resolve() != binaries[traced].resolve()
+                    or command[1:] != (["--batch"] if batch else [])):
+                raise ValueError(f"{builddir}: invalid actor test {name}")
+            results[name] = (row.get("stdout") or "", row.get("stderr") or "")
+    if set(results) != set(ACTOR_TESTS):
+        raise ValueError(f"{builddir}: missing actor tests")
+    return [results[name] for name in ACTOR_TESTS]
+
+
+def actor_histories(builddir, env, transfers, *, from_log=False):
+    """Pair the plain and traced executions from the same build."""
     suffix = ".exe" if os.name == "nt" else ""
     binaries = [builddir / "tests" / ("test_evaluation_k3_" + name + suffix)
                 for name in ("calls", "actors")]
+    samples = []
+    if from_log:
+        samples = meson_actor_records(builddir, binaries)
+    else:
+        for batch in (False, True):
+            config = dict(env, WIRELOG_JOIN_BATCH_STRICT="", WIRELOG_JOIN_BATCH_BYTES="64" if batch else "")
+            for exe in binaries:
+                run = subprocess.run([exe] + (["--batch"] if batch else []),
+                                     check=True, env=config, capture_output=True, encoding="utf-8")
+                samples.append((run.stdout, run.stderr))
     rows = []
     records = []
-    for batch in (False, True):
-        config = dict(env, WIRELOG_JOIN_BATCH_STRICT="", WIRELOG_JOIN_BATCH_BYTES="64" if batch else "")
-        plain, traced = [subprocess.run([exe] + (["--batch"] if batch else []),
-                         check=True, env=config, capture_output=True, encoding="utf-8")
-                         for exe in binaries]
-        if plain.stdout != traced.stdout or plain.stderr:
+    for batch, offset in ((False, 0), (True, 2)):
+        (plain, errors), (traced, trace) = samples[offset:offset + 2]
+        if plain != traced or errors:
             raise ValueError("actor counters changed public results")
-        records.append([plain.stdout, traced.stderr])
-        rows.extend(actor_rows(plain.stdout, traced.stderr, batch, transfers))
+        records.append([plain, trace])
+        rows.extend(actor_rows(plain, trace, batch, transfers))
     return {"fixtures": {exe.name: hashlib.sha256(exe.read_bytes()).hexdigest() for exe in binaries},
             "routes": rows, "records": records}
 
@@ -737,7 +769,7 @@ def capture_msvc(builddir, actual, env, directory, profile, windows=None):
     if not windows or len(windows) != 132:
         raise SystemExit("Missing prepared payment histories")
     manifest = {"tree": tree, "retained_windows": windows, "qualified": False,
-                "native_actor_replay": actor_histories(builddir, env, transfers),
+                "native_actor_replay": actor_histories(builddir, env, transfers, from_log=True),
                 "actor_transfers": transfers, "addresses": addresses, "revision": revision, "provider": actual,
                 "compiler": compiler["version"], "profile": profile,
                 "commands": records, "CL": env.get("CL", ""), "image": dll.name,
@@ -754,7 +786,7 @@ def run_focused(builddir, expected, options, env):
     capture = expected[1] == "msvc" and env.get("WL_K3_ABI_DIR")
     if capture:
         link_msvc(builddir, expected, env)
-    extra = ["evaluation_k3_calls", "evaluation_k3_actors"] if capture else []
+    extra = ACTOR_TESTS if capture else []
     subprocess.run(["meson", "test", "-C", str(builddir), "--print-errorlogs", *TESTS, *extra],
                    check=True, env=env)
     check(builddir, {expected}, msvc_env=env)

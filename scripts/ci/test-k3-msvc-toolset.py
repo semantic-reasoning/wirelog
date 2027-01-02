@@ -83,6 +83,9 @@ class LinkedActorTests(unittest.TestCase):
                 else:
                     link.assert_not_called()
                 self.assertEqual([c.args[0][1] for c in run.call_args_list], ["setup", "test"])
+                args = run.call_args_list[-1].args[0]
+                for name in k3["ACTOR_TESTS"]:
+                    self.assertEqual(args.count(name), int(actual == alternate))
                 self.assertNotIn("LINK", env)
 
     def test_production_commands(self):
@@ -177,19 +180,64 @@ class LinkedActorTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "stale Windows evidence"):
                     verify(Path(tmp), "merge", "implementation")
 
+    @staticmethod
+    def actor_transcript(batch):
+        public, trace = [], []
+        for driver in ("step", "snapshot"):
+            trace.append(f"ACTOR {len(trace) + 1} create 0 0 0 0 0 0 0")
+            for mask in (3, 2, 3):
+                for phase, api in enumerate((driver, "step", "snapshot")):
+                    public.append(f"{api} 1 {mask if api == 'snapshot' else 0}")
+                    hits = ("1 3 0 1 2 3 4" if batch else "2 3 3 1 2 3 4")
+                    trace.append(f"ACTOR {len(trace) + 1} {api} " +
+                                 ("0 0 0 0 0 0 0" if phase else hits))
+            trace.append(f"ACTOR {len(trace) + 1} close 0 0 0 0 0 0 0")
+        return "\n".join(public), trace
+
+    def test_meson_actor_records(self):
+        with tempfile.TemporaryDirectory() as tmp, patch("subprocess.run") as launch:
+            root = Path(tmp)
+            (root / "tests").mkdir()
+            (root / "meson-logs").mkdir()
+            records = []
+            for index, name in enumerate(k3["ACTOR_TESTS"]):
+                batch, traced = divmod(index, 2)
+                output, trace = self.actor_transcript(batch)
+                binary = "test_evaluation_k3_" + ("actors" if traced else "calls")
+                exe = root / "tests" / (binary + (".exe" if os.name == "nt" else ""))
+                exe.write_bytes(binary.encode())
+                row = {"name": "unit - wirelog:" + name, "result": "OK", "returncode": 0,
+                       "stdout": output, "env": {"private": "never-export"},
+                       "command": [str(exe)] + (["--batch"] if batch else [])}
+                if traced:
+                    row["stderr"] = "\n".join(trace)
+                records.append(row)
+
+            def replay(rows):
+                log = root / "meson-logs" / "testlog.json"
+                log.write_text("\n".join(map(json.dumps, rows)), encoding="utf-8")
+                return k3["actor_histories"](root, {}, [], from_log=True)
+
+            actual = replay(list(reversed(records)))
+            self.assertEqual(len(actual["routes"]), 44)
+            self.assertNotIn("never-export", json.dumps(actual))
+            plain, actor, batch, instrumented = records
+            for bad in (records[:-1], records + [plain],
+                        [dict(plain, result="FAIL"), *records[1:]],
+                        [dict(plain, returncode=1), *records[1:]],
+                        [dict(plain, command=actor["command"]), *records[1:]],
+                        [dict(plain, command=[str(root / "other.exe")]), *records[1:]],
+                        [plain, actor, dict(batch, command=plain["command"]), instrumented],
+                        [dict(plain, stderr="unexpected"), *records[1:]],
+                        [dict(plain, stdout="changed"), *records[1:]],
+                        [*records[:-1], dict(instrumented, stderr=actor["stderr"])]):
+                with self.assertRaises(ValueError):
+                    replay(bad)
+            launch.assert_not_called()
+
     def test_actor_histories(self):
         for batch in (False, True):
-            public, trace = [], []
-            for driver in ("step", "snapshot"):
-                trace.append(f"ACTOR {len(trace) + 1} create 0 0 0 0 0 0 0")
-                for mask in (3, 2, 3):
-                    for phase, api in enumerate((driver, "step", "snapshot")):
-                        public.append(f"{api} 1 {mask if api == 'snapshot' else 0}")
-                        hits = ("1 3 0 1 2 3 4" if batch else "2 3 3 1 2 3 4")
-                        trace.append(f"ACTOR {len(trace) + 1} {api} " +
-                                     ("0 0 0 0 0 0 0" if phase else hits))
-                trace.append(f"ACTOR {len(trace) + 1} close 0 0 0 0 0 0 0")
-            output = "\n".join(public)
+            output, trace = self.actor_transcript(batch)
             sample = "\n".join(trace)
             for sizes, expected in [([4] * 7, 56 if batch else 72),
                                     ([16] + [32] * 6, 432 if batch else 544)]:
