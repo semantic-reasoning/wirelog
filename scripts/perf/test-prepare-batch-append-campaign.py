@@ -7,6 +7,7 @@ from pathlib import Path
 import runpy
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -555,4 +556,14 @@ class PreparePlanTests(unittest.TestCase):
 
 
 if __name__ == '__main__':
+    # Discover the same tests as the unsliced entry point. Alternate cases
+    # so each Meson slice includes both publication and rejection checks.
+    if sys.argv[1:2] == ['--part']:
+        if len(sys.argv) != 3 or sys.argv[2] not in ('1', '2'):
+            raise SystemExit('expected --part 1 or --part 2')
+        names = unittest.defaultTestLoader.getTestCaseNames(PreparePlanTests)
+        selected = names[int(sys.argv[2]) - 1::2]
+        if not selected:
+            raise SystemExit('empty plan contract slice')
+        sys.argv[1:] = [f'PreparePlanTests.{name}' for name in selected]
     unittest.main()

@@ -1126,9 +1126,14 @@ test('hosted_perf_calibration_contract', py3,
      suite: 'abi', timeout: 60)
 
 if host_machine.system() == 'linux'
-  test('perf_batch_append_plan_contract', py3,
-       args: [meson.project_source_root() / 'scripts/perf/test-prepare-batch-append-campaign.py'],
-       suite: 'abi', timeout: 120)
+  # Keep the original watchdog per slice. Each slice builds independent
+  # verified source templates and every case still gets private checkouts.
+  foreach part : ['1', '2']
+    test('perf_batch_append_plan_contract_' + part, py3,
+         args: [meson.project_source_root() / 'scripts/perf/test-prepare-batch-append-campaign.py',
+                '--part', part],
+         suite: 'abi', timeout: 120, is_parallel: false)
+  endforeach
   test('perf_batch_append_source_materializer_contract', py3,
        args: [meson.project_source_root() / 'scripts/perf/test-materialize-batch-append-sources.py'],
        suite: 'abi', timeout: 180, is_parallel: false)
